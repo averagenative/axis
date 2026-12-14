@@ -81,6 +81,7 @@ axis_import_title_file_free(AxisImportTitleFile *file)
 	g_free(file->label);
 	g_clear_pointer(&file->items, g_array_unref);
 	g_free(file->volume_name);
+	g_free(file->root_name);
 	g_free(file->left);
 	g_free(file);
 }
@@ -326,6 +327,7 @@ file_of_row(
 	f->inode = row_int(rows, i, C_INODE);
 	f->size = row_int(rows, i, C_SIZE);
 	f->volume_name = g_strdup(axis_db_result_get_text(rows, i, C_VOLUME_NAME));
+	f->root_name = g_strdup(axis_db_result_get_text(rows, i, C_ROOT_NAME));
 	f->items = g_array_new(FALSE, FALSE, sizeof(gint64));
 	*why = NULL;
 	if (g_strcmp0(axis_db_result_get_text(rows, i, C_MEDIA_TYPE), "downloads") == 0)

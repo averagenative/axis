@@ -6804,6 +6804,26 @@ test_file_missing(Fixture *fx, gconstpointer data)
 
 /* ── delete-with-files: the pages ───────────────────────────────── */
 
+/* @marks in @body, each found after the one before it (in the text with no
+ * <wbr />): the order of a confirmation page's cards (fixes-1.0.1). */
+static void
+assert_in_order(
+	const gchar        *body,
+	const gchar *const *marks
+){
+	g_autofree gchar *plain = axis_test_web_unbroken(body);
+	const gchar *at = plain;
+	guint i;
+
+	for (i = 0; marks[i] != NULL; i++) {
+		const gchar *found = strstr(at, marks[i]);
+
+		if (found == NULL)
+			g_error("expected '%s' after '%s' in:\n%s", marks[i], i > 0 ? marks[i - 1] : "the start", body);
+		at = found + strlen(marks[i]);
+	}
+}
+
 #define TF_FOLDER  "Harbour Lights (2024)"
 #define TF_S01E01  TF_FOLDER "/Season 01/Harbour Lights (2024) - S01E01.mkv"
 #define TF_S01SUB  TF_FOLDER "/Season 01/Harbour Lights (2024) - S01E01.en.srt"
@@ -6947,10 +6967,20 @@ test_title_files_season(Fixture *fx, gconstpointer data)
 	save_page("title-files-season.html", reply.body);
 	assert_contains(reply.body, "Delete the files of season 1 of Harbour Lights (2024)");
 	assert_contains(reply.body, "The series stays, with its other seasons");
-	assert_contains(reply.body, "Its 3 files (");
-	assert_contains(reply.body, "Harbour Lights (2024)/Season 01");
 	assert_contains(reply.body, "3 files go: 2 videos and 1 subtitle beside them.");
-	assert_contains(reply.body, "Harbour Lights (2024) - S01E01.en.srt");
+	/* What goes in a card of its own, the folder in its heading and each
+	 * file by its name below it; then the confirmation; then what stays
+	 * (fixes-1.0.1). */
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 3 files (", ") in Harbour Lights (2024)/Season 01</h2>",
+			"<bdi>Harbour Lights (2024) - S01E01.en.srt</bdi>", "<h2>Delete these files</h2>",
+			"Yes, delete these 3 files", ">Delete the files<", "<h2>What stays</h2>",
+			"The files of its other seasons, and the series itself, stay", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
 	assert_lacks(reply.body, "S02E01");
 	assert_contains(reply.body, ".axis-recycle at the top of Disk one");
 	assert_contains(reply.body, "Axis deletes them from there after 2 days");
@@ -7142,9 +7172,19 @@ test_title_files_series(Fixture *fx, gconstpointer data)
 	save_page("title-files-series.html", reply.body);
 	assert_contains(reply.body, "Remove Harbour Lights (2024)");
 	assert_contains(reply.body, "The button you press below says what becomes of its files");
-	assert_contains(reply.body, "Its files: 3 files (");
-	assert_contains(reply.body, "in 2 folders");
-	assert_contains(reply.body, "Harbour Lights (2024)/Season 02");
+	assert_contains(reply.body, "They are in 2 folders:");
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 3 files (", ") in Harbour Lights (2024)</h2>",
+			"These go only with the button &quot;Remove, and delete its 3 files&quot;.",
+			"Below Harbour Lights (2024), in the library folder ", "<bdi>Season 01/Harbour Lights (2024) - S01E01.mkv</bdi>",
+			"<bdi>Season 02/Harbour Lights (2024) - S02E01.mkv</bdi>", "<h2>Remove this series</h2>",
+			"Yes, remove this series", ">Remove, and keep its files<", ">Remove, and delete its 3 files<",
+			"<h2>What stays</h2>", "Nothing of it stays", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
 	assert_contains(reply.body, "Yes, remove this series");
 	assert_contains(reply.body, "&quot;Remove, and keep its files&quot; touches no file.");
 	assert_contains(reply.body, "&quot;Remove, and delete its 3 files&quot; deletes the 3 files (");
@@ -7264,8 +7304,15 @@ test_title_files_movie(Fixture *fx, gconstpointer data)
 	save_page("title-files-movie.html", reply.body);
 	assert_contains(reply.body, "Remove Hearth (1995)");
 	assert_contains(reply.body, "&quot;Remove, and keep its files&quot; touches no file. While its file is on disk");
-	assert_contains(reply.body, "Its files: 2 files (");
-	assert_contains(reply.body, "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt");
+	{
+		const gchar *const marks[] = {
+			"<h2>What is deleted: 2 files (", ") in Hearth (1995) {tmdb-6001}</h2>",
+			"<bdi>Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt</bdi>", "<h2>Remove this movie</h2>",
+			">Remove, and keep its files<", ">Remove, and delete its 2 files<", "<h2>What stays</h2>", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
 	assert_contains(reply.body, "2 files go: 1 video and 1 subtitle beside it.");
 	assert_contains(reply.body, "Yes, remove this movie");
 	assert_remove_buttons(reply.body, ">Remove, and delete its 2 files<");

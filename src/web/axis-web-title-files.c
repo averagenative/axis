@@ -72,16 +72,125 @@ left_item(const AxisImportTitleFile *f)
 	return HTMX_NODE(item);
 }
 
-HtmxNode *
-axis_web_title_files_review(const AxisImportTitleFiles *plan)
+/* The folder every file of @plan is in, the deepest one (stored form), when
+ * they are all in one library folder and under one folder of it; else
+ * %NULL. */
+static gchar *
+common_folder(const AxisImportTitleFiles *plan)
 {
-	HtmxDiv *box = htmx_div_new();
-	HtmxUl *list;
-	g_autofree gchar *when = axis_import_retention_words(plan->retention_s);
+	gchar *common = NULL;
+	gint64 root = 0;
 	guint i;
 
-	htmx_element_add_class(HTMX_ELEMENT(box), "title-files-review");
-	/* Where they go, and for how long: said first. */
+	for (i = 0; i < plan->take->len; i++) {
+		const AxisImportTitleFile *f = g_ptr_array_index(plan->take, i);
+		const gchar *slash = f->rel_path != NULL ? strrchr(f->rel_path, '/') : NULL;
+
+		if (slash == NULL || (i > 0 && f->root_id != root)) {
+			g_free(common);
+			return NULL;
+		}
+		if (i == 0) {
+			root = f->root_id;
+			common = g_strndup(f->rel_path, (gsize)(slash - f->rel_path));
+			continue;
+		}
+		/* Shortened a whole folder at a time, until the file is below it. */
+		for (;;) {
+			gsize len = strlen(common);
+			gchar *up;
+
+			if (strncmp(f->rel_path, common, len) == 0 && f->rel_path[len] == '/')
+				break;
+			up = strrchr(common, '/');
+			if (up == NULL) {
+				g_free(common);
+				return NULL;
+			}
+			*up = '\0';
+		}
+	}
+	return common;
+}
+
+/* A file that goes, as listed: its path below @common, when there is one. */
+static HtmxNode *
+take_item(
+	const AxisImportTitleFile *f,
+	const gchar               *common
+){
+	gsize len = common != NULL ? strlen(common) : 0;
+	const gchar *below = common != NULL && strncmp(f->rel_path, common, len) == 0 && f->rel_path[len] == '/' ?
+		f->rel_path + len + 1 : f->rel_path;
+	g_autofree gchar *shown = axis_library_name_display(below);
+
+	return name_item(shown);
+}
+
+/* "N more" closing a list cut at @shown of @total. */
+static void
+list_more(
+	HtmxUl *list,
+	guint   total,
+	guint   shown
+){
+	g_autofree gchar *more = NULL;
+
+	if (total <= shown)
+		return;
+	more = g_strdup_printf("and %u more", total - shown);
+	ADD(list, htmx_li_new_with_text(more));
+}
+
+HtmxNode *
+axis_web_title_files_deleted_card(
+	const AxisImportTitleFiles *plan,
+	const gchar                *note
+){
+	g_autofree gchar *common = common_folder(plan);
+	g_autofree gchar *size = axis_size_format(plan->bytes);
+	g_autofree gchar *count = axis_web_count(plan->take->len, "file", "files");
+	g_autofree gchar *heading = NULL;
+	g_autofree gchar *when = axis_import_retention_words(plan->retention_s);
+	HtmxNode *card;
+	HtmxUl *list;
+	guint i;
+
+	if (common != NULL) {
+		g_autofree gchar *shown = axis_library_name_display(common);
+
+		heading = g_strdup_printf("What is deleted: %s (%s) in %s", count, size, shown);
+	} else
+		heading = g_strdup_printf("What is deleted: %s (%s)", count, size);
+	card = axis_web_storage_card(heading);
+	htmx_element_add_class(HTMX_ELEMENT(card), "title-files-deleted");
+	if (note != NULL)
+		ADD(card, axis_web_storage_text(NULL, note));
+	/* What goes, short: each path below the folder the heading names. */
+	{
+		g_autofree gchar *what = axis_web_count(plan->take->len, "file goes", "files go");
+		g_autofree gchar *videos = axis_web_count(plan->n_videos, "video", "videos");
+		g_autofree gchar *head = g_strdup_printf("%s: %s and %u %s beside %s.", what, videos,
+			plan->take->len - plan->n_videos, plan->take->len - plan->n_videos == 1 ? "subtitle" : "subtitles",
+			plan->n_videos == 1 ? "it" : "them");
+
+		ADD(card, axis_web_storage_text(NULL, head));
+	}
+	if (common != NULL) {
+		const AxisImportTitleFile *first = g_ptr_array_index(plan->take, 0);
+		g_autofree gchar *shown = axis_library_name_display(common);
+		g_autofree gchar *text = first->root_name != NULL ? g_strdup_printf("Below %s, in the library folder %s:",
+			shown, first->root_name) : g_strdup_printf("Below %s:", shown);
+
+		ADD(card, axis_web_storage_text("help", text));
+	}
+	list = htmx_ul_new();
+	htmx_element_add_class(HTMX_ELEMENT(list), "title-files-take");
+	for (i = 0; i < plan->take->len && i < AXIS_WEB_TITLE_FILES_NAMED; i++)
+		ADD(list, take_item(g_ptr_array_index(plan->take, i), common));
+	list_more(list, plan->take->len, AXIS_WEB_TITLE_FILES_NAMED);
+	ADD(card, list);
+	/* Where they go, and for how long. */
 	{
 		g_autoptr(GString) disks = g_string_new(NULL);
 		g_autofree gchar *text = NULL;
@@ -102,78 +211,59 @@ axis_web_title_files_review(const AxisImportTitleFiles *plan)
 				"of %s), which keeps nothing here (import.recycle_retention is 0): they are deleted for good at the "
 				"next clean-up, within the hour, and cannot be brought back. A folder they leave goes only if it is "
 				"empty then; nothing else in it is touched.", disks->str);
-		ADD(box, axis_web_storage_text(plan->retention_s > 0 ? NULL : "notice notice-warning", text));
+		ADD(card, axis_web_storage_text(plan->retention_s > 0 ? NULL : "notice notice-warning", text));
 	}
 	/* By disk, when more than one. */
 	if (plan->disks->len > 1) {
 		list = htmx_ul_new();
 		for (i = 0; i < plan->disks->len; i++) {
 			const AxisImportTitleDisk *d = g_ptr_array_index(plan->disks, i);
-			g_autofree gchar *size = axis_size_format(d->bytes);
-			g_autofree gchar *count = axis_web_count(d->files, "file", "files");
-			g_autofree gchar *line = g_strdup_printf("%s (%s) on %s", count, size, d->name);
+			g_autofree gchar *bytes = axis_size_format(d->bytes);
+			g_autofree gchar *files = axis_web_count(d->files, "file", "files");
+			g_autofree gchar *line = g_strdup_printf("%s (%s) on %s", files, bytes, d->name);
 
 			ADD(list, htmx_li_new_with_text(line));
 		}
-		ADD(box, axis_web_storage_text("help", "By disk:"));
-		ADD(box, list);
+		ADD(card, axis_web_storage_text("help", "By disk:"));
+		ADD(card, list);
 	}
-	/* What goes. */
-	{
-		g_autofree gchar *count = axis_web_count(plan->take->len, "file goes", "files go");
-		g_autofree gchar *videos = axis_web_count(plan->n_videos, "video", "videos");
-		g_autofree gchar *head = g_strdup_printf("%s: %s and %u %s beside %s.", count, videos,
-			plan->take->len - plan->n_videos, plan->take->len - plan->n_videos == 1 ? "subtitle" : "subtitles",
-			plan->n_videos == 1 ? "it" : "them");
-
-		ADD(box, axis_web_storage_text(NULL, head));
-	}
-	list = htmx_ul_new();
-	htmx_element_add_class(HTMX_ELEMENT(list), "title-files-take");
-	for (i = 0; i < plan->take->len && i < AXIS_WEB_TITLE_FILES_NAMED; i++) {
-		const AxisImportTitleFile *f = g_ptr_array_index(plan->take, i);
-		g_autofree gchar *shown = axis_library_name_display(f->rel_path);
-
-		ADD(list, name_item(shown));
-	}
-	if (plan->take->len > AXIS_WEB_TITLE_FILES_NAMED) {
-		g_autofree gchar *more = g_strdup_printf("and %u more", plan->take->len - AXIS_WEB_TITLE_FILES_NAMED);
-
-		ADD(list, htmx_li_new_with_text(more));
-	}
-	ADD(box, list);
 	/* The folders. */
 	if (plan->n_folders > 1) {
 		g_autofree gchar *text = g_strdup_printf("They are in %u folders:", plan->n_folders);
 
-		ADD(box, axis_web_storage_text("help", text));
+		ADD(card, axis_web_storage_text("help", text));
 		list = htmx_ul_new();
 		for (i = 0; i < plan->folders->len; i++)
 			ADD(list, name_item(g_ptr_array_index(plan->folders, i)));
-		if (plan->n_folders > plan->folders->len) {
-			g_autofree gchar *more = g_strdup_printf("and %u more", plan->n_folders - plan->folders->len);
-
-			ADD(list, htmx_li_new_with_text(more));
-		}
-		ADD(box, list);
+		list_more(list, plan->n_folders, plan->folders->len);
+		ADD(card, list);
 	}
-	/* What stays, and why. */
+	return card;
+}
+
+HtmxNode *
+axis_web_title_files_stays_card(
+	const AxisImportTitleFiles *plan,
+	HtmxNode                   *extra
+){
+	HtmxNode *card = axis_web_storage_card("What stays");
+	HtmxUl *list;
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(card), "title-files-stays");
+	/* Its files that stay, and why. */
 	if (plan->left->len > 0) {
 		g_autofree gchar *count = axis_web_count(plan->left->len, "file of it stays", "files of it stay");
 		g_autofree gchar *text = g_strdup_printf("%s, and %s named here:", count,
 			plan->left->len == 1 ? "is" : "are");
 
-		ADD(box, axis_web_storage_text(NULL, text));
+		ADD(card, axis_web_storage_text(NULL, text));
 		list = htmx_ul_new();
 		htmx_element_add_class(HTMX_ELEMENT(list), "title-files-left");
 		for (i = 0; i < plan->left->len && i < AXIS_WEB_TITLE_FILES_NAMED; i++)
 			ADD(list, left_item(g_ptr_array_index(plan->left, i)));
-		if (plan->left->len > AXIS_WEB_TITLE_FILES_NAMED) {
-			g_autofree gchar *more = g_strdup_printf("and %u more", plan->left->len - AXIS_WEB_TITLE_FILES_NAMED);
-
-			ADD(list, htmx_li_new_with_text(more));
-		}
-		ADD(box, list);
+		list_more(list, plan->left->len, AXIS_WEB_TITLE_FILES_NAMED);
+		ADD(card, list);
 	}
 	/* What else is in those folders, which stays. */
 	if (plan->n_others > 0) {
@@ -183,19 +273,20 @@ axis_web_title_files_review(const AxisImportTitleFiles *plan)
 			plan->n_others == 1 ? "stays" : "stay", plan->n_others == 1 ? "it" : "they",
 			plan->n_others == 1 ? "is" : "are", plan->n_others == 1 ? "its" : "their");
 
-		ADD(box, axis_web_storage_text(NULL, text));
+		ADD(card, axis_web_storage_text(NULL, text));
 		list = htmx_ul_new();
 		htmx_element_add_class(HTMX_ELEMENT(list), "title-files-others");
 		for (i = 0; i < plan->others->len; i++)
 			ADD(list, name_item(g_ptr_array_index(plan->others, i)));
-		if (plan->n_others > plan->others->len) {
-			g_autofree gchar *more = g_strdup_printf("and %u more", plan->n_others - plan->others->len);
-
-			ADD(list, htmx_li_new_with_text(more));
-		}
-		ADD(box, list);
+		list_more(list, plan->n_others, plan->others->len);
+		ADD(card, list);
 	}
-	return HTMX_NODE(box);
+	if (extra != NULL)
+		ADD(card, extra);
+	if (plan->left->len == 0 && plan->n_others == 0 && extra == NULL)
+		ADD(card, axis_web_storage_text("help", "Nothing of it stays: every file Axis links to it is listed above, "
+			"and its folders hold no other file Axis knows of."));
+	return card;
 }
 
 HtmxNode *

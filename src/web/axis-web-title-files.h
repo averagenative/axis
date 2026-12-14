@@ -32,18 +32,47 @@ axis_web_title_files_digest_valid(const gchar *digest);
 gchar *
 axis_web_title_files_what(const AxisImportTitleFiles *plan);
 
+/*
+ * A confirmation page in cards (fixes-1.0.1): first what is deleted, then the
+ * confirmation in a card of its own titled for what it does, then what stays;
+ * nothing that stays is between the list of what goes and the button.
+ */
+
 /**
- * axis_web_title_files_review:
+ * axis_web_title_files_deleted_card:
  * @plan: a review with files to take
+ * @note: (nullable): a sentence first, for a page where they go only with
+ *   one of its buttons
  *
- * What goes (each file, at most %AXIS_WEB_TITLE_FILES_NAMED), by disk;
- * what stays and why; what else the folders hold, which stays; the
- * folders; and where the files go and for how long.
+ * "What is deleted: N files (size) in <folder>": the folder they are all in
+ * is named in the heading and each file listed by its path below it (at most
+ * %AXIS_WEB_TITLE_FILES_NAMED); then where they go and for how long, by
+ * disk, and the folders.
  *
- * Returns: (transfer full): the pieces, in a div
+ * Returns: (transfer full): a card
  */
 HtmxNode *
-axis_web_title_files_review(const AxisImportTitleFiles *plan);
+axis_web_title_files_deleted_card(
+	const AxisImportTitleFiles *plan,
+	const gchar                *note
+);
+
+/**
+ * axis_web_title_files_stays_card:
+ * @plan: a review
+ * @extra: (nullable) (transfer full): more that stays, said by the page
+ *
+ * "What stays": the files of the title that stay and why, and the other
+ * files of the folders, which stay; @extra after them; when there is none of
+ * these, that nothing of it stays.
+ *
+ * Returns: (transfer full): a card
+ */
+HtmxNode *
+axis_web_title_files_stays_card(
+	const AxisImportTitleFiles *plan,
+	HtmxNode                   *extra
+);
 
 /**
  * axis_web_title_files_job_notice:

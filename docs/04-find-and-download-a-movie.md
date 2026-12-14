@@ -900,9 +900,11 @@ Only an administrator can do this. Removing a movie deletes none of its
 files unless you press the button that says so.
 
 1. On the movie's page, select **Remove** under its state.
-2. Read the page. It writes nothing. It lists the files that go if you
-   delete them, the files that stay and why, and the other files in the same
-   folder, which stay.
+2. Read the page. It writes nothing. It has three cards, in this order:
+   **What is deleted: N files (size) in folder**, with the files that go if
+   you delete them; **Remove this movie**, with the confirmation and the
+   buttons; and **What stays**, with the files that stay and why and the
+   other files in the same folder.
 3. Select **Yes, remove this movie**.
 4. Select one of the two buttons. Each one says what it does:
    - **Remove, and keep its files**: Axis forgets the movie, its searches,

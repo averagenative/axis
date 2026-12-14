@@ -140,14 +140,18 @@ remove_page(
 		"below says what becomes of its files: kept on disk, or deleted too."));
 	if (notice != NULL)
 		ADD(content, axis_web_auth_notice(TRUE, notice));
-	card = axis_web_storage_card("What to remove");
+	/* What is deleted with the second button, first; then the confirmation;
+	 * then what stays. */
 	if (can_delete) {
-		g_autofree gchar *what = axis_web_title_files_what(plan);
-		g_autofree gchar *line = g_strdup_printf("Its files: %s.", what);
+		g_autofree gchar *count = axis_web_count(plan->take->len, "file", "files");
+		g_autofree gchar *note = g_strdup_printf("These go only with the button \"Remove, and delete its %s\".",
+			count);
 
-		ADD(card, axis_web_storage_text(NULL, line));
-		ADD(card, axis_web_title_files_review(plan));
-	} else if (plan->busy != NULL) {
+		ADD(content, axis_web_title_files_deleted_card(plan, note));
+	}
+	card = axis_web_storage_card("Remove this series");
+	htmx_element_add_class(HTMX_ELEMENT(card), "title-files-confirm");
+	if (plan->busy != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Its files cannot be deleted now: %s", plan->busy);
 
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
@@ -157,11 +161,8 @@ remove_page(
 			if (link != NULL)
 				ADD(card, link);
 		}
-	} else {
+	} else if (!can_delete)
 		ADD(card, axis_web_storage_text("help", "It has no file Axis could delete."));
-		if (plan->left->len > 0)
-			ADD(card, axis_web_title_files_review(plan));
-	}
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	htmx_element_add_class(HTMX_ELEMENT(form), "title-remove-form");
@@ -169,6 +170,8 @@ remove_page(
 		"disk, it stays in TV as a series on disk that Axis does not manage.", back);
 	ADD(card, form);
 	ADD(content, card);
+	if (can_delete || (plan->busy == NULL && plan->left->len > 0))
+		ADD(content, axis_web_title_files_stays_card(plan, NULL));
 	return respond(request, title, content, status);
 }
 
@@ -204,9 +207,9 @@ season_page(
 	}
 	if (notice != NULL)
 		ADD(content, axis_web_auth_notice(TRUE, notice));
-	card = axis_web_storage_card("What is deleted");
-	ADD(content, card);
 	if (plan->busy != NULL) {
+		card = axis_web_storage_card("Delete these files");
+		ADD(content, card);
 		ADD(card, axis_web_auth_notice(TRUE, plan->busy));
 		{
 			HtmxNode *link = axis_web_title_files_busy_link(plan);
@@ -222,19 +225,18 @@ season_page(
 		g_autofree gchar *text = g_strdup_printf("%c%s has no file Axis could delete.", g_ascii_toupper(which[0]),
 			which + 1);
 
+		card = axis_web_storage_card("Delete these files");
+		ADD(content, card);
 		ADD(card, axis_web_storage_text(NULL, text));
 		if (plan->left->len > 0)
-			ADD(card, axis_web_title_files_review(plan));
+			ADD(content, axis_web_title_files_stays_card(plan, NULL));
 		ADD(content, axis_web_browser_link(back, "Back to the series"));
 		return respond(request, title, content, status);
 	}
-	{
-		g_autofree gchar *what = axis_web_title_files_what(plan);
-		g_autofree gchar *text = g_strdup_printf("Its %s.", what);
-
-		ADD(card, axis_web_storage_text(NULL, text));
-	}
-	ADD(card, axis_web_title_files_review(plan));
+	/* What is deleted, then the confirmation, then what stays. */
+	ADD(content, axis_web_title_files_deleted_card(plan, NULL));
+	card = axis_web_storage_card("Delete these files");
+	htmx_element_add_class(HTMX_ELEMENT(card), "title-files-confirm");
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	htmx_element_add_class(HTMX_ELEMENT(form), "season-delete-form");
@@ -255,6 +257,13 @@ season_page(
 	ADD(actions, axis_web_browser_link(back, "Keep them"));
 	ADD(form, actions);
 	ADD(card, form);
+	ADD(content, card);
+	{
+		g_autofree gchar *others = g_strdup_printf("The files of its other seasons, and the series itself, stay: only "
+			"the files of %s go.", which);
+
+		ADD(content, axis_web_title_files_stays_card(plan, axis_web_storage_text("help", others)));
+	}
 	return respond(request, title, content, status);
 }
 

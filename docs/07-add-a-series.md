@@ -1303,9 +1303,13 @@ files unless you press the button that says so.
 To remove a series:
 
 1. On the series' page, select **Remove** under the series' name.
-2. Read the page. It writes nothing. It lists the files that go if you
-   delete them, the files that stay and why, the other files in the same
-   folders, which stay, and the disks.
+2. Read the page. It writes nothing. It has three cards, in this order:
+   - **What is deleted: N files (size) in folder**: the files that go if
+     you delete them, each named by its path below that folder, where they
+     go, and the disks.
+   - **Remove this series**: the confirmation and the buttons.
+   - **What stays**: the files of the series that stay and why, and the
+     other files in the same folders, which stay.
 3. Select **Yes, remove this series**.
 4. Select one of the two buttons. Each one says what it does:
    - **Remove, and keep its files**: Axis forgets the series, its searches,
@@ -1336,8 +1340,8 @@ To delete the files of one season and keep the series:
 1. On the series' page, select **Delete this season's files** among the
    season's controls, or **Delete the files of the specials**. A season with
    at least one file has the link, folded or not.
-2. Read the page. It writes nothing. It lists what goes and what stays, as
-   for a series.
+2. Read the page. It writes nothing. Its cards are **What is deleted**,
+   **Delete these files** and **What stays**, as for a series.
 3. **Stop monitoring this season** is selected. Leave it selected unless you
    want new copies: otherwise Axis sees the season's episodes as missing once
    their files are gone, and downloads them again.
@@ -1498,9 +1502,10 @@ box: follow the reason's link to deal with it.
 ## Verified
 
 - Removing a series with the two buttons, **Remove, and keep its files**
-  and **Remove, and delete its N files**, and the notice on the list of
-  series after it, have run in the tests only, with made-up series. They
-  have not been seen in a browser yet.
+  and **Remove, and delete its N files**, the notice on the list of series
+  after it, and the order of the cards on the removal's page and on a
+  season's page, have run in the tests only, with made-up series. They have
+  not been seen in a browser yet.
 - Stopping the monitoring of many episodes at once from **Wanted**, and the
   filters by reason and by series, have run in the tests only, with made-up
   series. They have not been seen in a browser yet.

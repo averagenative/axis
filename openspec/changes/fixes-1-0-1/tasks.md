@@ -11,9 +11,9 @@
 
 ## 2. The confirmation pages in cards
 
-- [ ] 2.1 **What is deleted: N files (size)**, its list below the folder the heading names; then the confirmation in a card of its own; then **What stays**.
-- [ ] 2.2 The removal pages and the season's page.
-- [ ] 2.3 Tests and guides.
+- [x] 2.1 **What is deleted: N files (size)**, its list below the folder the heading names; then the confirmation in a card of its own; then **What stays**.
+- [x] 2.2 The removal pages and the season's page.
+- [x] 2.3 Tests and guides.
 
 ## 3. The files on no episode
 

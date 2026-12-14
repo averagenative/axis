@@ -3347,6 +3347,7 @@ axis_import_title_video_free(AxisImportTitleVideo *video);
  * @label, @items, @folders: as the owner named them (a subtitle: its
  *   video's)
  * @volume_name: (nullable): its disk
+ * @root_name: (nullable): its library folder's name
  * @left: (nullable): why it stays
  */
 typedef struct
@@ -3363,6 +3364,7 @@ typedef struct
 	GArray  *items;
 	guint    folders;
 	gchar   *volume_name;
+	gchar   *root_name;
 	gchar   *left;
 } AxisImportTitleFile;
 
