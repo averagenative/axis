@@ -180,7 +180,7 @@ axisd 0.1.0 (abc1234)
 ### How Axis runs
 
 Runs as: Compose
-Image tag: 0.1.0-rc7
+Image tag: 0.1.0
 Architecture: x86_64
 PostgreSQL: 17.2
 
