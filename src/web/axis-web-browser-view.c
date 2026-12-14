@@ -230,6 +230,7 @@ static HtmxNode *
 file_table(
 	GPtrArray *files,
 	gboolean   show_directory,
+	gboolean   ticked,
 	guint     *n_picks
 ){
 	static const AxisWebColumn columns[] = {
@@ -265,7 +266,7 @@ file_table(
 		if (n_picks != NULL && (g_strcmp0(file->state, "suspected") == 0 || g_strcmp0(file->state, "missing") == 0)) {
 			g_autofree gchar *label = axis_library_name_display(slash != NULL ? slash + 1 : file->rel_path);
 
-			BROWSER_ADD(name, axis_web_unmonitor_tick(file->id, label));
+			BROWSER_ADD(name, axis_web_unmonitor_tick(file->id, label, ticked));
 			(*n_picks)++;
 		}
 		BROWSER_ADD(link, axis_web_browser_name_node(slash != NULL ? slash + 1 : file->rel_path));
@@ -301,17 +302,18 @@ axis_web_browser_file_table(
 	GPtrArray *files,
 	gboolean   show_directory
 ){
-	return file_table(files, show_directory, NULL);
+	return file_table(files, show_directory, FALSE, NULL);
 }
 
 HtmxNode *
 axis_web_browser_file_table_picked(
 	GPtrArray *files,
 	gboolean   show_directory,
+	gboolean   ticked,
 	guint     *n_picks
 ){
 	*n_picks = 0;
-	return file_table(files, show_directory, n_picks);
+	return file_table(files, show_directory, ticked, n_picks);
 }
 
 HtmxNode *

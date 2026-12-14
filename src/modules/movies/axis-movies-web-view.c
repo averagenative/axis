@@ -38,6 +38,7 @@
 #include "web/axis-web-downloads-private.h"
 #include "web/axis-web-manual.h"
 #include "web/axis-web-meta-private.h"
+#include "web/axis-web-picks.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
@@ -2738,6 +2739,8 @@ wanted_done(
 	HtmxNav *tabs;
 	HtmxUl *list;
 	HtmxNode *form = NULL;
+	/* The ticks: none, unless the address says "picks=all". */
+	gboolean ticked = axis_web_picks_ticked(axis_web_picks_read(request), FALSE);
 	guint n_ticks = 0;
 	guint n_all = 0;
 	guint total;
@@ -2797,7 +2800,7 @@ wanted_done(
 			ADD(link, name);
 			if (form != NULL && shown->state == AXIS_MOVIE_ATTENTION &&
 			    axis_acquire_attention_ends_unmonitored(shown->kind)) {
-				ADD(first, axis_web_unmonitor_tick(f->id, label));
+				ADD(first, axis_web_unmonitor_tick(f->id, label, ticked));
 				n_ticks++;
 				if (work->by_reason && n_all < AXIS_WEB_UNMONITOR_MAX) {
 					g_string_append_printf(all_ids, "%s%" G_GINT64_FORMAT, all_ids->len > 0 ? "," : "", f->id);
@@ -2830,6 +2833,14 @@ wanted_done(
 		} else {
 			g_autofree gchar *help = NULL;
 
+			/* Every one ticked or none: the box in the heading, and the
+			 * links for a phone and a browser without htmx. */
+			if (n_ticks > 0) {
+				g_autofree gchar *href = wanted_reason_href(work->by_reason, work->reason);
+
+				axis_web_picks_add(table, 0, "wanted-picks", "movies", href, ticked);
+				ADD(form, axis_web_picks_links(href, AXIS_WEB_UNMONITOR_PLACE));
+			}
 			ADD(form, table);
 			if (n_ticks == 0)
 				help = g_strdup("None of these can be put right by not monitoring it: what is in flight (a blocked "

@@ -30,11 +30,13 @@ G_BEGIN_DECLS
 #define AXIS_WEB_UNMONITOR_PLACE  "wanted-list"
 
 /* The tick box of a row, to put at the start of its first cell, named for
- * a screen reader (aria-label) "Select <@label>". */
+ * a screen reader (aria-label) "Select <@label>"; ticked when @ticked (the
+ * list's "picks", axis-web-picks.h: none by default). */
 HtmxNode *
 axis_web_unmonitor_tick(
 	gint64       id,
-	const gchar *label
+	const gchar *label,
+	gboolean     ticked
 );
 
 /**

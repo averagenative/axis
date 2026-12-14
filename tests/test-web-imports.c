@@ -5376,7 +5376,8 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 
 		g_assert_true(g_regex_match(wrapped, reply.body, 0, NULL));
 	}
-	assert_contains(reply.body, "<th class=\"col-text\" scope=\"col\">Include</th>");
+	/* The column keeps its heading; the box there ticks every row or none. */
+	assert_contains(reply.body, "<th class=\"col-text\" scope=\"col\">Include<input ");
 	/* A tick, ticked and named, for the overridable rows only. */
 	tag = anyway_tick_of(reply.body, orchard);
 	g_assert_nonnull(tag);
@@ -5534,6 +5535,184 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_lacks(reply.body, "queued again");
 	assert_lacks(reply.body, "No import was queued");
 	axis_test_reply_clear(&reply);
+}
+
+/* The first tag of @element whose attributes match @attribute. */
+static gchar *
+tag_of(
+	const gchar *body,
+	const gchar *element,
+	const gchar *attribute
+){
+	g_autofree gchar *pattern = g_strdup_printf("<%s[^>]*%s[^>]*>", element, attribute);
+	g_autoptr(GRegex) tag = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+
+	if (!g_regex_match(tag, body, 0, &info))
+		return NULL;
+	return g_match_info_fetch(info, 0);
+}
+
+/* How many times @needle is in @haystack. */
+static guint
+count_of(
+	const gchar *haystack,
+	const gchar *needle
+){
+	const gchar *at;
+	guint n = 0;
+
+	for (at = strstr(haystack, needle); at != NULL; at = strstr(at + strlen(needle), needle))
+		n++;
+	return n;
+}
+
+/* The Blocked imports card as "picks" leaves it: every tick ticked or none,
+ * the heading's box the same, and its htmx asking for the other way. */
+static void
+assert_picks(
+	const gchar *body,
+	gboolean     ticked,
+	gint64       first,
+	gint64       second
+){
+	g_autofree gchar *box = tag_of(body, "input", "id=\"imports-picks-all\"");
+	g_autofree gchar *table = tag_of(body, "table", "id=\"imports-picks\"");
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+
+	g_assert_nonnull(box);
+	assert_contains(box, "type=\"checkbox\"");
+	assert_contains(box, "aria-label=\"Select all imports on this page\"");
+	assert_contains(box, ticked ? "hx-get=\"/imports?picks=none\"" : "hx-get=\"/imports?picks=all\"");
+	assert_contains(box, "hx-trigger=\"change\"");
+	assert_contains(box, "hx-target=\"#imports-picks\"");
+	assert_contains(box, "hx-select=\"#imports-picks\"");
+	assert_contains(box, "hx-swap=\"outerHTML\"");
+	/* Never posted with the form. */
+	assert_lacks(box, "name=");
+	if (ticked)
+		assert_contains(box, "checked");
+	else
+		assert_lacks(box, "checked");
+	/* One box, in the heading of the ticks' column, which keeps its word;
+	 * the table it swaps has the id. */
+	g_assert_cmpuint(count_of(body, "hx-select="), ==, 1);
+	assert_contains(body, "<th class=\"col-text\" scope=\"col\">Include<input ");
+	g_assert_nonnull(table);
+	assert_contains(table, "kind-imports-pick");
+	/* The links, for a phone and a browser without htmx: back at the card. */
+	assert_contains(body, "<a href=\"/imports?picks=all#imports-blocked\">Select all</a>");
+	assert_contains(body, "<a href=\"/imports?picks=none#imports-blocked\">Select none</a>");
+	/* Each tick as the box is. */
+	one = anyway_tick_of(body, first);
+	two = anyway_tick_of(body, second);
+	g_assert_nonnull(one);
+	g_assert_nonnull(two);
+	if (ticked) {
+		assert_contains(one, "checked");
+		assert_contains(two, "checked");
+	} else {
+		assert_lacks(one, "checked");
+		assert_lacks(two, "checked");
+	}
+	assert_csp_clean(body);
+	assert_lacks(body, "<noscript");
+}
+
+/*
+ * Select all and Select none on Blocked imports (select-all): the box in
+ * the heading of Include, ticked as every tick is by default, and the two
+ * links.  "picks=none" in the address unticks every tick and the box,
+ * "picks=all" ticks them, any other value is the default.  htmx asks for the
+ * same page and takes the table from it (a fragment, with the table's id).
+ * Nothing is stored: a post from a page with "picks" takes the ticks it
+ * sends, as before, and comes back without "picks".
+ */
+static void
+test_anyway_select_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *location = NULL;
+	gint64 offline;
+	gint64 orchard;
+	gint64 meridian;
+	AxisTestReply reply;
+
+	offline = stopped_import(fx, "movies", "Copper Valley (2007)", "Copper.Valley.2007.1080p.BluRay.x264-MADEUP",
+		"blocked", "volume_offline", FALSE);
+	orchard = stopped_import(fx, "movies", "Lantern Orchard (2003)", "Lantern.Orchard.2003.1080p.BluRay.x264-MADEUP",
+		"blocked", "runtime", TRUE);
+	meridian = stopped_import(fx, "movies", "Quiet Meridian (2015)", "Quiet.Meridian.2015.1080p.WEB-DL.x264-MADEUP",
+		"blocked", "wrong_name", TRUE);
+
+	/* By default: every tick ticked, so is the box, which asks for none. */
+	reply = get_as(fx, fx->admin, "/imports");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_picks(reply.body, TRUE, orchard, meridian);
+	g_assert_null(anyway_tick_of(reply.body, offline));
+	save_page("imports-picks-default.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* None: no tick ticked, nor the box, which asks for all. */
+	reply = get_as(fx, fx->admin, "/imports?picks=none");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_picks(reply.body, FALSE, orchard, meridian);
+	assert_contains(reply.body, "Each of them has a box, ticked unless you selected none.");
+	axis_test_reply_clear(&reply);
+
+	/* All, and a value that is neither: as the default. */
+	reply = get_as(fx, fx->admin, "/imports?picks=all");
+	assert_picks(reply.body, TRUE, orchard, meridian);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/imports?picks=some");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_picks(reply.body, TRUE, orchard, meridian);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/imports?picks=");
+	assert_picks(reply.body, TRUE, orchard, meridian);
+	axis_test_reply_clear(&reply);
+
+	/* What the box asks htmx for: the page's content, the table in it with
+	 * its id, and the box the other way. */
+	{
+		const gchar *extra[] = { "HX-Request", "true", "HX-Target", "imports-picks", "HX-Trigger",
+			"imports-picks-all", NULL };
+
+		reply = axis_test_web_request(fx->session, fx->port, "GET", "/imports?picks=none", fx->admin, extra, NULL);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_lacks(reply.body, "<html");
+		assert_picks(reply.body, FALSE, orchard, meridian);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* A viewer: the list alone, no box and no links. */
+	reply = get_as(fx, fx->viewer, "/imports?picks=all");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Lantern Orchard (2003)");
+	assert_lacks(reply.body, "imports-picks");
+	assert_lacks(reply.body, "Select none");
+	axis_test_reply_clear(&reply);
+
+	/* The post from a page with picks=none: what it sends, as before, and
+	 * back to the list as it opens by default. */
+	form = g_strdup_printf("pick_%" G_GINT64_FORMAT "=yes&confirm=yes", meridian);
+	reply = post_as(fx, fx->admin, "/imports?picks=none", "/imports/anyway", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = g_strdup(axis_test_reply_header(&reply, "Location"));
+	g_assert_true(g_str_has_prefix(location, "/imports?queued=1&cannot=1&unticked=1&done=import_all"));
+	g_assert_null(strstr(location, "picks"));
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "waiting/{wrong_name}/root", "SELECT state || '/' || override_codes::text || '/' || override_by"
+		" FROM import WHERE id = %" G_GINT64_FORMAT, meridian);
+	assert_qf(fx, "blocked/", "SELECT state || '/' || coalesce(override_by, '') FROM import WHERE id = %"
+		G_GINT64_FORMAT, orchard);
+	/* None ticked from a page with picks=none: refused as before. */
+	reply = post_as(fx, fx->admin, "/imports?picks=none", "/imports/anyway", "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Tick at least one import.");
+	axis_test_reply_clear(&reply);
+	assert_qf(fx, "1", "SELECT count(*) FROM import_action");
 }
 
 /* ── Playing a file of a download ───────────────────────────────── */
@@ -7792,6 +7971,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/by-hand/restore-standing", test_restore_standing);
 	ADD("/web/imports/anyway-for-a-series", test_anyway_for_a_series);
 	ADD("/web/imports/anyway-all", test_anyway_all);
+	ADD("/web/imports/anyway-select-all", test_anyway_select_all);
 	ADD("/web/imports/play/link", test_play_link);
 	ADD("/web/imports/play/disc", test_play_disc);
 	ADD("/web/imports/disc/folds-by-folder", test_disc_folds_by_folder);

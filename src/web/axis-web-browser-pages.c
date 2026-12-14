@@ -17,6 +17,7 @@
 #include "db/axis-db-error.h"
 #include "library/axis-library-name.h"
 #include "web/axis-web-notice.h"
+#include "web/axis-web-picks.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-titles.h"
 #include "web/axis-web-unmonitor.h"
@@ -1673,7 +1674,10 @@ forget_notice(HtmxRequest *request)
 /* The table of the files the last scan did not find, in the form that
  * forgets the ones a person removed: a tick box on each, "I removed these:
  * forget them now", and the button for every file of the list (at most
- * AXIS_LIBRARY_FORGET_MAX).  @query: the list's filter, to come back to. */
+ * AXIS_LIBRARY_FORGET_MAX).  @query: the list's filter, to come back to.
+ * The boxes are not ticked unless the address says "picks=all"; the box in
+ * the heading and the links above the table tick every one of the page or
+ * none (axis-web-picks.h). */
 static HtmxNode *
 forget_form(
 	HtmxRequest    *request,
@@ -1683,13 +1687,28 @@ forget_form(
 	HtmxNode *form = axis_web_auth_post_form(request, "/library/files/forget");
 	g_autofree gchar *since = g_strdup_printf("%" G_GINT64_FORMAT, work->latest);
 	HtmxDiv *buttons = htmx_div_new();
+	gboolean ticked = axis_web_picks_ticked(axis_web_picks_read(request), FALSE);
 	guint n_picks = 0;
-	HtmxNode *table = axis_web_browser_file_table_picked(work->list->files, TRUE, &n_picks);
+	HtmxNode *table = axis_web_browser_file_table_picked(work->list->files, TRUE, ticked, &n_picks);
 	const AxisFileList *list = work->list;
 	gboolean all_known = !list->count_unknown && !list->count_capped && list->count <= AXIS_LIBRARY_FORGET_MAX;
 
 	BROWSER_ADD(form, axis_web_auth_hidden("filter", query));
 	BROWSER_ADD(form, axis_web_auth_hidden("since", since));
+	if (n_picks > 0) {
+		/* This page of the list: its filter and its place in it. */
+		AxisLibraryFilter page;
+		g_autofree gchar *here = NULL;
+		g_autofree gchar *href = NULL;
+
+		axis_library_filter_copy(&page, &work->filter);
+		page.since = 0;
+		here = axis_library_filter_to_query(&page, TRUE);
+		axis_library_filter_clear(&page);
+		href = here[0] != '\0' ? g_strdup_printf("/library/files?%s", here) : g_strdup("/library/files");
+		axis_web_picks_add(table, 0, "files-picks", "files", href, ticked);
+		BROWSER_ADD(form, axis_web_picks_links(href, AXIS_WEB_BROWSER_FORGET_PLACE));
+	}
 	BROWSER_ADD(form, table);
 	htmx_element_add_class(HTMX_ELEMENT(buttons), "film-actions");
 	if (n_picks > 0) {

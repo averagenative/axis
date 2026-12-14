@@ -27,6 +27,7 @@
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-notice.h"
+#include "web/axis-web-picks.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
 
@@ -257,11 +258,13 @@ name_cell(const AxisImportInfo *info)
 }
 
 /* The tick of one blocked import its page offers "Import anyway" for,
- * ticked: one element a row (a page holds a hundred), named for a screen
- * reader by an attribute. */
+ * ticked unless the address says "picks=none": one element a row (a page
+ * holds a hundred), named for a screen reader by an attribute. */
 static HtmxNode *
-anyway_tick(const AxisImportInfo *info)
-{
+anyway_tick(
+	const AxisImportInfo *info,
+	gboolean              ticked
+){
 	g_autofree gchar *name = g_strdup_printf(ANYWAY_PICK "%" G_GINT64_FORMAT, info->id);
 	g_autofree gchar *text = g_strdup_printf("Import anyway: %s", info->title_label != NULL ? info->title_label :
 		"this one");
@@ -269,17 +272,20 @@ anyway_tick(const AxisImportInfo *info)
 
 	htmx_input_set_name(tick, name);
 	htmx_input_set_value(tick, "yes");
-	htmx_element_set_attribute(HTMX_ELEMENT(tick), "checked", "checked");
+	if (ticked)
+		htmx_element_set_attribute(HTMX_ELEMENT(tick), "checked", "checked");
 	htmx_element_set_attribute(HTMX_ELEMENT(tick), "aria-label", text);
 	return HTMX_NODE(tick);
 }
 
 /* The table of @imports; with @ticks, a first column of ticks for the rows
- * "Import anyway" can override (an empty cell for the others). */
+ * "Import anyway" can override (an empty cell for the others), each ticked
+ * when @ticked. */
 static HtmxNode *
 open_table(
 	GPtrArray *imports,
-	gboolean   ticks
+	gboolean   ticks,
+	gboolean   ticked
 ){
 	HtmxNode *table = axis_web_table_new(ticks ? "imports-pick" : "imports-open", ticks ? tick_columns : open_columns);
 	HtmxTbody *body = htmx_tbody_new();
@@ -290,7 +296,7 @@ open_table(
 		HtmxTr *row = htmx_tr_new();
 
 		if (ticks)
-			ADD(row, cell_node(anyway_offered(info) ? anyway_tick(info) : NULL));
+			ADD(row, cell_node(anyway_offered(info) ? anyway_tick(info, ticked) : NULL));
 		ADD(row, name_cell(info));
 		ADD(row, cell_node(state_badge(info)));
 		ADD(row, cell_text(info->reason_text != NULL ? info->reason_text : g_strcmp0(info->state, "running") == 0 ?
@@ -342,7 +348,9 @@ recent_table(GPtrArray *imports)
  * person unticks to leave the import out, and the button imports the ticked
  * ones.  The form carries nothing else of the list: an import not ticked,
  * whether left out or blocked after the page was drawn, is left as it is.
- * A person who cannot import sees the table alone. */
+ * A person who cannot import sees the table alone.  The heading of the
+ * ticks and the links above the table tick every one or none
+ * (axis-web-picks.h): "picks=none" in the address unticks them all. */
 static void
 blocked_add(
 	HtmxNode    *card,
@@ -350,7 +358,9 @@ blocked_add(
 	GPtrArray   *blocked
 ){
 	g_autofree gchar *help = NULL;
+	gboolean ticked = axis_web_picks_ticked(axis_web_picks_read(request), TRUE);
 	HtmxNode *form;
+	HtmxNode *table;
 	guint n = 0;
 	guint i;
 
@@ -359,20 +369,23 @@ blocked_add(
 			n++;
 	}
 	if (n == 0) {
-		ADD(card, open_table(blocked, FALSE));
+		ADD(card, open_table(blocked, FALSE, FALSE));
 		return;
 	}
 	help = g_strdup_printf("%u of the imports below %s blocked only by what \"Import anyway\" can override: the name, "
-		"the runtime or the quality check, or a file that could not be read. Each of them has a box, ticked. Untick "
-		"the ones to leave out. When you have checked that the ticked ones are the right files, import them. Each "
-		"ticked import is imported anyway as on its own page, and what you override is recorded with your name. A "
-		"row without a box cannot be overridden: a disk that is away or read-only, a copy that does not verify, or a "
-		"path outside a known disk is never overridden. An import blocked after this page was shown is not "
-		"included.", n, n == 1 ? "is" : "are");
+		"the runtime or the quality check, or a file that could not be read. Each of them has a box, ticked unless you "
+		"selected none. Untick the ones to leave out. When you have checked that the ticked ones are the right files, "
+		"import them. Each ticked import is imported anyway as on its own page, and what you override is recorded "
+		"with your name. A row without a box cannot be overridden: a disk that is away or read-only, a copy that does "
+		"not verify, or a path outside a known disk is never overridden. An import blocked after this page was shown "
+		"is not included.", n, n == 1 ? "is" : "are");
 	ADD(card, axis_web_storage_text("help", help));
 	form = axis_web_auth_post_form(request, "/imports/anyway");
 	htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
-	ADD(form, open_table(blocked, TRUE));
+	table = open_table(blocked, TRUE, ticked);
+	axis_web_picks_add(table, 0, "imports-picks", "imports", "/imports", ticked);
+	ADD(form, axis_web_picks_links("/imports", BLOCKED_PLACE));
+	ADD(form, table);
 	ADD(form, axis_web_storage_checkbox("imports-anyway-confirm", "I checked: these are the right files", "confirm",
 		TRUE));
 	ADD(form, axis_web_auth_button("Import the selected anyway", "button-primary"));
@@ -498,7 +511,7 @@ list_done(
 	if (work->waiting->len == 0)
 		ADD(card, axis_web_storage_text("help", "Nothing waits to be imported."));
 	else
-		ADD(card, open_table(work->waiting, FALSE));
+		ADD(card, open_table(work->waiting, FALSE, FALSE));
 	ADD(content, card);
 
 	card = axis_web_storage_card("Recent imports");

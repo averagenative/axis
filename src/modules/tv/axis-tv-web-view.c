@@ -44,6 +44,7 @@
 #include "web/axis-web-manual.h"
 #include "web/axis-web-meta-private.h"
 #include "web/axis-web-notice.h"
+#include "web/axis-web-picks.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-titles.h"
@@ -5067,6 +5068,8 @@ wanted_done(
 	gboolean stopping = work->admin && work->filtered && !upgrades;
 	/* The button for every one: of one reason (held is one). */
 	gboolean every = stopping && (work->by_reason || work->held);
+	/* Their ticks: none, unless the address says "picks=all". */
+	gboolean ticked = axis_web_picks_ticked(axis_web_picks_read(request), FALSE);
 
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
@@ -5145,7 +5148,7 @@ wanted_done(
 			if (form != NULL && state == AXIS_TV_ATTENTION && axis_acquire_attention_ends_unmonitored(kind)) {
 				g_autofree gchar *named = g_strdup_printf("%s %s", label, number);
 
-				ADD(cell, axis_web_unmonitor_tick(e->id, named));
+				ADD(cell, axis_web_unmonitor_tick(e->id, named, ticked));
 				ticks++;
 			}
 			ADD(cell, link_text(href, label));
@@ -5234,6 +5237,14 @@ wanted_done(
 	} else if (form != NULL) {
 		g_autofree gchar *help = NULL;
 
+		/* Every one of the page ticked or none: the box in the heading, and
+		 * the links for a phone and a browser without htmx. */
+		if (ticks > 0) {
+			g_autofree gchar *href = axis_web_list_href(&address);
+
+			axis_web_picks_add(table, 0, "wanted-picks", "episodes", href, ticked);
+			ADD(form, axis_web_picks_links(href, AXIS_WEB_UNMONITOR_PLACE));
+		}
 		ADD(form, table);
 		if (ticks == 0)
 			help = g_strdup("None of these can be put right by not monitoring it: what is in flight (a blocked import, "

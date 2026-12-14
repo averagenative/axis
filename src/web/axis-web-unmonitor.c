@@ -17,7 +17,8 @@
 HtmxNode *
 axis_web_unmonitor_tick(
 	gint64       id,
-	const gchar *label
+	const gchar *label,
+	gboolean     ticked
 ){
 	g_autofree gchar *name = g_strdup_printf(AXIS_WEB_UNMONITOR_PICK "%" G_GINT64_FORMAT, id);
 	g_autofree gchar *text = g_strdup_printf("Select %s", label != NULL ? label : "this one");
@@ -27,6 +28,8 @@ axis_web_unmonitor_tick(
 	 * reader is an attribute, not a label of its own. */
 	htmx_input_set_name(tick, name);
 	htmx_input_set_value(tick, "yes");
+	if (ticked)
+		htmx_element_set_attribute(HTMX_ELEMENT(tick), "checked", "checked");
 	htmx_element_set_attribute(HTMX_ELEMENT(tick), "aria-label", text);
 	return HTMX_NODE(tick);
 }

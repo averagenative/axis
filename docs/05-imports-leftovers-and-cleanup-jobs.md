@@ -150,7 +150,10 @@ with one button:
 2. Check the imports in the list. Open one to see its files and its
    reasons.
 3. Untick the box of each import that you want to leave out. Leave it
-   ticked to import it. A row without a box cannot be imported anyway.
+   ticked to import it. A row without a box cannot be imported anyway. To
+   tick or untick every box on the page at once, use the box in the
+   **Include** heading or the links **Select all** and **Select none**
+   above the list.
 4. Tick **I checked: these are the right files**.
 5. Select **Import the selected anyway**. If you ticked none, Axis says
    "Tick at least one import." and does nothing.
@@ -874,10 +877,12 @@ them now:
    listed for 30 days: to forget those, set **Scan state** to **Missing**.
    The same buttons are there.
 2. Tick the files you removed, and select **I removed these: forget them
-   now**. To take every file of the list, select **I removed all N files of
-   this list: forget them now** instead. That button takes at most 500
-   files. When the list holds more, it says **forget the first 500 now**,
-   and you select it again for the rest.
+   now**. To tick or untick every file on the page at once, use the box in
+   the **Name** heading or the links **Select all** and **Select none**
+   above the list. To take every file of the list, select **I removed all
+   N files of this list: forget them now** instead. That button takes at
+   most 500 files. When the list holds more, it says **forget the first 500
+   now**, and you select it again for the rest.
 
 Axis first looks for each file on its disk:
 
@@ -1044,6 +1049,7 @@ Here is what happens in each case:
 | **Retry job** on the **Jobs** page says "This job cannot be retried from the Jobs page. Retry the import on its page under Imports" | An import is tried again from its own page, which resets it and checks that no other import of its title is open. Open the import under **Imports** and select **Retry** there. Axis also takes up a waiting import by itself. |
 | The import is **Blocked** | Open it. The **What resolves it** card lists what you can do. Reasons Axis never lets you override: a volume that is away or read-only, a copy that does not verify, a path outside a volume. |
 | A torrent's import waits for its client | The client has not confirmed that it let go. Check that it answers, then **Import anyway** on the import's page if you know it is safe. |
+| Ticking the box in a list's heading does not tick the boxes of the rows | The page could not load its script library, or Axis did not answer. Select **Select all** or **Select none** above the list: each loads the page again with every box ticked or none. On a phone the heading is not shown, and these links do the same. |
 | **Blocked imports** has no boxes and no **Import the selected anyway** button | No blocked import in the list can be imported anyway, or you are not an administrator. Open each import to resolve it on its own page. |
 | After **Import the selected anyway**, the page says that some imports were "left as they are" | "Import anyway" cannot override what blocks them, they were not ticked (you left them out, or they were blocked after you opened the page), or Axis refused them when it looked again. Each is still under **Blocked imports**. Open it to see what blocks it. |
 | Every import is a copy and space doubles for a while | The download folder and the library are on different disks, or on one disk mounted twice. See the layout rule above. |
@@ -1088,6 +1094,12 @@ Here is what happens in each case:
 - **I removed these: forget them now** has run in tests only, with made-up
   files on a scratch folder and a real database. It has not been seen in a
   browser or run on a real library yet.
+
+- The box in the heading of a list's tick boxes, and **Select all** and
+  **Select none**, on **Blocked imports** and on the files that the last
+  scan did not find, have run in tests, on a real database. On **Blocked
+  imports** they have also run in a headless Chrome on the demo instance,
+  with made-up imports. They have not run on a real server yet.
 
 - **Play** on an import's file has run in tests only, with an HTTP client, on
   a real database and a real directory. No browser, VLC or mpv has played a
