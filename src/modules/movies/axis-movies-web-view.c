@@ -42,6 +42,7 @@
 #include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-titles.h"
+#include "web/axis-web-title-files.h"
 #include "web/axis-web-unmonitor.h"
 
 #define ADD axis_web_storage_add
@@ -173,11 +174,15 @@ axis_movies_web_done_message(const gchar *key)
 		  "was searched for just now." },
 		{ "not_held", "This movie was not held: Axis searches for it by itself already." },
 		{ "saved", "The movie's settings were saved." },
-		{ "removed", "The movie was removed. No file was touched." },
+		{ "removed", "The movie was removed. Its files were not touched. Identification finds no file of it on disk, "
+		  "so it is not listed as In library; a file of it that is still in a library folder can be deleted from its "
+		  "own page (Library, Delete this file)." },
+		{ "removed_files", "The movie was removed. Its files are being deleted: they go into the recycle folder of "
+		  "their disk, and the deletion's job says which went." },
 		{ "managed", "Axis manages this movie now. Its file was on disk already, so nothing was searched for, and "
 		  "nothing on disk was touched." },
-		{ "unmanaged", "Axis no longer manages this movie. No file was touched: its file is still on disk, so it "
-		  "stays in Movies as In library." },
+		{ "unmanaged", "Axis no longer manages this movie. Its files were not touched: its file is still on disk, so "
+		  "it stays in Movies as In library. To delete it, open the file below and use Delete this file." },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -2219,6 +2224,10 @@ typedef struct
 	AxisMoviesListPage  page;
 	GPtrArray          *shown;	/* AxisMoviesShown, the page's */
 	GError             *error;
+	/* After a removal with files (done=removed_files&job=): the deletion's
+	 * job, for the notice. */
+	gint64                    files_job_id;
+	AxisImportTitleFilesJob  *files_job;
 } ListWork;
 
 static void
@@ -2235,6 +2244,7 @@ list_work_free(gpointer data)
 	g_free(work->done);
 	axis_movies_list_page_clear(&work->page);
 	g_clear_pointer(&work->shown, g_ptr_array_unref);
+	axis_import_title_files_job_free(work->files_job);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -2250,6 +2260,14 @@ list_run(
 	AxisMovieRules rules;
 
 	axis_web_view_choose(self->pool, work->user_id, "films", work->view_asked, &work->view);
+	/* The deletion a removal with files queued, for its notice (one row). */
+	if (work->files_job_id > 0 && self->import != NULL) {
+		g_autoptr(GError) local = NULL;
+
+		if (!axis_import_title_files_job_get(self->import, work->files_job_id, AXIS_MOVIES_MODULE_ID,
+		        &work->files_job, &local))
+			g_debug("movies: the deletion's job could not be read: %s", local->message);
+	}
 	memset(&query, 0, sizeof(query));
 	if (work->state != NULL && axis_movie_state_from_name(work->state, &state))
 		query.states = 1u << state;
@@ -2444,7 +2462,10 @@ list_done(
 
 	ADD(content, heading(1, "All movies"));
 	done = axis_movies_web_done_message(work->done);
-	if (done != NULL)
+	/* A removal with files: what became of them, from the deletion's job. */
+	if (g_strcmp0(work->done, "removed_files") == 0)
+		ADD(content, axis_web_title_files_removed_notice(work->files_job, work->files_job_id, "movie"));
+	else if (done != NULL)
 		ADD(content, axis_web_auth_notice(FALSE, done));
 
 	/* The states, with how many of the films (by name, when filtered) are
@@ -2598,6 +2619,15 @@ handle_list(
 	work->before = query_value(request, "before", 2000);
 	if (axis_movies_web_done_message(done) != NULL)
 		work->done = g_strdup(done);
+	/* The job of a removal with files, read for its notice; an administrator's
+	 * alone (the job's page is theirs too). */
+	if (g_strcmp0(done, "removed_files") == 0 && axis_web_request_is_admin(request)) {
+		const gchar *job = htmx_request_get_query_param(request, "job");
+		guint64 id = 0;
+
+		if (job != NULL && g_ascii_string_to_unsigned(job, 10, 1, G_MAXINT64, &id, NULL))
+			work->files_job_id = (gint64)id;
+	}
 	{
 		AxisWeb *web = axis_web_from_request(request);
 		AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;

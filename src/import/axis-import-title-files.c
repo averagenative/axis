@@ -1884,6 +1884,67 @@ axis_import_title_files_run(
 
 /* ── For the title's page ───────────────────────────────────────── */
 
+/* The columns of a job read for a page, and the row made of them. */
+#define JOB_COLUMNS \
+	"id, state::text, payload->>'season', payload->>'label', progress, progress_message, last_error," \
+	" CASE WHEN jsonb_typeof(payload->'files') = 'array' THEN jsonb_array_length(payload->'files') ELSE 0 END," \
+	" (SELECT coalesce(sum(CASE WHEN jsonb_typeof(f->'size') = 'number' THEN (f->>'size')::numeric ELSE 0 END), 0)" \
+	"  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload->'files') = 'array' THEN payload->'files'" \
+	"  ELSE '[]'::jsonb END) f)::text," \
+	" CASE WHEN jsonb_typeof(payload->'retention_s') = 'number' THEN (payload->>'retention_s')::numeric ELSE 0 END" \
+	"  ::text," \
+	" coalesce(payload->>'removed' = 'true', false)"
+
+static AxisImportTitleFilesJob *
+job_of_row(AxisDbResult *rows)
+{
+	AxisImportTitleFilesJob *out = g_new0(AxisImportTitleFilesJob, 1);
+	const gchar *bytes = axis_db_result_get_text(rows, 0, 8);
+	const gchar *retention = axis_db_result_get_text(rows, 0, 9);
+
+	out->id = row_int(rows, 0, 0);
+	out->state = g_strdup(axis_db_result_get_text(rows, 0, 1));
+	out->season = axis_db_result_is_null(rows, 0, 2) ? -1 : (gint)g_ascii_strtoll(axis_db_result_get_text(rows, 0, 2),
+		NULL, 10);
+	out->label = g_strdup(axis_db_result_get_text(rows, 0, 3));
+	out->progress = axis_db_result_is_null(rows, 0, 4) ? 0 : g_ascii_strtod(axis_db_result_get_text(rows, 0, 4), NULL);
+	out->message = g_strdup(axis_db_result_get_text(rows, 0, 5));
+	out->last_error = g_strdup(axis_db_result_get_text(rows, 0, 6));
+	out->n_files = (guint)CLAMP(row_int(rows, 0, 7), 0, G_MAXINT32);
+	out->bytes = bytes != NULL ? g_ascii_strtoull(bytes, NULL, 10) : 0;
+	out->retention_s = retention != NULL ? MAX(g_ascii_strtoll(retention, NULL, 10), 0) : 0;
+	out->removed = row_bool(rows, 0, 10);
+	return out;
+}
+
+gboolean
+axis_import_title_files_job_get(
+	AxisImport                *self,
+	gint64                     job_id,
+	const gchar               *module,
+	AxisImportTitleFilesJob  **job,
+	GError                   **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_import_int_text(job_id);
+	const gchar *params[3];
+
+	g_return_val_if_fail(self != NULL && job != NULL && module != NULL, FALSE);
+
+	*job = NULL;
+	if (job_id <= 0)
+		return TRUE;
+	params[0] = id;
+	params[1] = AXIS_IMPORT_TITLE_FILES_KIND;
+	params[2] = module;
+	if (!axis_db_pool_exec(self->pool, "SELECT " JOB_COLUMNS " FROM job WHERE id = $1::bigint AND kind = $2"
+	        " AND payload->>'module' = $3", 3, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) > 0)
+		*job = job_of_row(rows);
+	return TRUE;
+}
+
 gboolean
 axis_import_title_files_job(
 	AxisImport                *self,
@@ -1896,28 +1957,17 @@ axis_import_title_files_job(
 	g_autofree gchar *key = g_strdup_printf(AXIS_IMPORT_TITLE_FILES_KEY_PREFIX "%s:%" G_GINT64_FORMAT, module,
 		owner_id);
 	const gchar *params[3];
-	AxisImportTitleFilesJob *out;
 
 	*job = NULL;
 	params[0] = AXIS_IMPORT_TITLE_FILES_KIND;
 	params[1] = AXIS_JOB_MAINTENANCE_QUEUE;
 	params[2] = key;
-	if (!axis_db_pool_exec(self->pool, "SELECT id, state::text, payload->>'season', payload->>'label', progress,"
-	        " progress_message, last_error FROM job WHERE kind = $1 AND queue = $2 AND dedupe_key = $3"
-	        " AND (state IN ('queued', 'running') OR finished_at > now() - interval '1 hour')"
+	if (!axis_db_pool_exec(self->pool, "SELECT " JOB_COLUMNS " FROM job WHERE kind = $1 AND queue = $2"
+	        " AND dedupe_key = $3 AND (state IN ('queued', 'running') OR finished_at > now() - interval '1 hour')"
 	        " ORDER BY state IN ('queued', 'running') DESC, id DESC LIMIT 1", 3, params, &rows, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(rows) == 0)
 		return TRUE;
-	out = g_new0(AxisImportTitleFilesJob, 1);
-	out->id = row_int(rows, 0, 0);
-	out->state = g_strdup(axis_db_result_get_text(rows, 0, 1));
-	out->season = axis_db_result_is_null(rows, 0, 2) ? -1 : (gint)g_ascii_strtoll(axis_db_result_get_text(rows, 0, 2),
-		NULL, 10);
-	out->label = g_strdup(axis_db_result_get_text(rows, 0, 3));
-	out->progress = axis_db_result_is_null(rows, 0, 4) ? 0 : g_ascii_strtod(axis_db_result_get_text(rows, 0, 4), NULL);
-	out->message = g_strdup(axis_db_result_get_text(rows, 0, 5));
-	out->last_error = g_strdup(axis_db_result_get_text(rows, 0, 6));
-	*job = out;
+	*job = job_of_row(rows);
 	return TRUE;
 }

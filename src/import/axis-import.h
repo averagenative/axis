@@ -3543,6 +3543,9 @@ axis_import_title_files_run(
  * @label: what it deletes, in words (the plan's @label)
  * @progress, @message: how far it is, while it runs
  * @last_error: (nullable): why it stopped
+ * @n_files: the files it was asked to take; @bytes: their size
+ * @retention_s: how long the recycle folder keeps them
+ * @removed: the title was removed with them
  */
 typedef struct
 {
@@ -3553,6 +3556,10 @@ typedef struct
 	gdouble  progress;
 	gchar   *message;
 	gchar   *last_error;
+	guint    n_files;
+	guint64  bytes;
+	gint64   retention_s;
+	gboolean removed;
 } AxisImportTitleFilesJob;
 
 void
@@ -3578,6 +3585,24 @@ axis_import_title_files_job(
 	AxisImport                *self,
 	const gchar               *module,
 	gint64                     owner_id,
+	AxisImportTitleFilesJob  **job,
+	GError                   **error
+);
+
+/**
+ * axis_import_title_files_job_get:
+ * @job_id: a job named by an address
+ * @module: the owner's module the job must be of
+ * @job: (out) (transfer full) (nullable): the deletion of a title's files of
+ *   @module that is the job @job_id, or %NULL when there is no such job
+ *
+ * For the page a removal with files comes back to.  Reads only.
+ */
+gboolean
+axis_import_title_files_job_get(
+	AxisImport                *self,
+	gint64                     job_id,
+	const gchar               *module,
 	AxisImportTitleFilesJob  **job,
 	GError                   **error
 );

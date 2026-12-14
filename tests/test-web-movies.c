@@ -948,17 +948,27 @@ test_actions(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, action);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Remove the movie only.");
+	assert_contains(reply.body, ">Remove, and keep its files<");
 	assert_contains(reply.body, "its import module is not running.");
+	/* No button that deletes, when nothing can be. */
+	assert_lacks(reply.body, "name=\"delete_files\"");
 	assert_lacks(reply.body, "name=\"files_confirm\"");
 	axis_test_reply_clear(&reply);
-	reply = post_as(fx, fx->viewer, page, action, "confirm=yes");
+	reply = post_as(fx, fx->viewer, page, action, "keep_files=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
 	reply = post_as(fx, fx->admin, page, action, NULL);
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
+	/* The removal's tick, but no button: refused; the button without the
+	 * tick: refused. */
 	reply = post_as(fx, fx->admin, page, action, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, page, action, "keep_files=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, page, action, "keep_files=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 303);
 	assert_contains(axis_test_reply_header(&reply, "Location"), "/films?done=removed");
 	axis_test_reply_clear(&reply);
@@ -4052,7 +4062,7 @@ test_library(Fixture *fx, gconstpointer data)
 
 			reply = get_as(fx, fx->admin, remove);
 			g_assert_cmpuint(reply.status, ==, 200);
-			assert_contains(reply.body, "while its file is on disk and recognised by identification, it stays in "
+			assert_contains(reply.body, "While its file is on disk and recognised by identification, it stays in "
 				"Movies as In library, not managed");
 			axis_test_reply_clear(&reply);
 		}
@@ -4072,7 +4082,7 @@ test_library(Fixture *fx, gconstpointer data)
 		g_autofree gchar *action = g_strdup_printf("/films/%s/remove", movie);
 		g_autofree gchar *done = g_strdup_printf("%s?done=unmanaged", lantern_page);
 
-		reply = post_as(fx, fx->admin, lantern_page, action, "confirm=yes");
+		reply = post_as(fx, fx->admin, lantern_page, action, "keep_files=yes&confirm=yes");
 		g_assert_cmpuint(reply.status, ==, 303);
 		assert_contains(axis_test_reply_header(&reply, "Location"), done);
 		axis_test_reply_clear(&reply);
@@ -4123,7 +4133,7 @@ test_library(Fixture *fx, gconstpointer data)
 		g_free(q(fx, "INSERT INTO movie_file (file_id, movie_id, quality) SELECT id, %" G_GINT64_FORMAT ","
 			" 'webdl_1080p' FROM library_file WHERE rel_path LIKE 'Tin Lighthouse (2021)/%%' RETURNING 1", tin));
 		action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", tin);
-		reply = post_as(fx, fx->admin, tin_page, action, "confirm=yes");
+		reply = post_as(fx, fx->admin, tin_page, action, "keep_files=yes&confirm=yes");
 		g_assert_cmpuint(reply.status, ==, 303);
 		assert_contains(axis_test_reply_header(&reply, "Location"), "/films?done=removed");
 		axis_test_reply_clear(&reply);

@@ -7063,12 +7063,42 @@ test_title_files_season(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* The removal's two buttons in @body: the one that keeps first and plain,
+ * the one that deletes second and drawn as dangerous, saying how many files;
+ * no choice and no tick of the files' own. */
+static void
+assert_remove_buttons(
+	const gchar *body,
+	const gchar *delete_label
+){
+	const gchar *keep = strstr(body, ">Remove, and keep its files<");
+	const gchar *drop = strstr(body, delete_label);
+	g_autofree gchar *drop_tag = NULL;
+	const gchar *open;
+
+	g_assert_nonnull(keep);
+	g_assert_nonnull(drop);
+	g_assert_true(keep < drop);
+	open = drop;
+	while (open > body && *open != '<')
+		open--;
+	drop_tag = g_strndup(open, (gsize)(drop - open));
+	assert_contains(drop_tag, "button-danger");
+	assert_contains(drop_tag, "name=\"delete_files\"");
+	assert_contains(drop_tag, "value=\"yes\"");
+	assert_contains(body, "name=\"keep_files\"");
+	assert_lacks(body, "type=\"radio\"");
+	assert_lacks(body, "name=\"files_confirm\"");
+	assert_lacks(body, "name=\"files\"");
+}
+
 /*
- * delete-with-files, a series removed with its files: the removal's page
- * keeps "Remove the series only" as the default and asks for the files' own
- * tick; without it, or without the removal's, nothing is done; with both,
- * the series is gone at once, the job's page is next, and the job empties
- * its folders.
+ * delete-with-files, a series removed with its files: the removal's page has
+ * no choice of its own for the files, only two buttons that each say what
+ * they do (fixes-1.0.1); a post that names both, neither, or a field of the
+ * earlier form is refused with 400 and nothing is done; the button that
+ * deletes removes the series at once, and the list of series that follows
+ * says so and links the job, which empties the folders.
  */
 static void
 test_title_files_series(Fixture *fx, gconstpointer data)
@@ -7085,6 +7115,7 @@ test_title_files_series(Fixture *fx, gconstpointer data)
 	g_autofree gchar *digest = NULL;
 	g_autofree gchar *form = NULL;
 	g_autofree gchar *location = NULL;
+	g_autofree gchar *job_href = NULL;
 	AxisTestReply reply;
 	gint64 job;
 
@@ -7110,51 +7141,62 @@ test_title_files_series(Fixture *fx, gconstpointer data)
 	assert_forms_carry_token(reply.body);
 	save_page("title-files-series.html", reply.body);
 	assert_contains(reply.body, "Remove Harbour Lights (2024)");
-	assert_contains(reply.body, "Its files stay on disk unless you choose below to delete them too.");
-	assert_contains(reply.body, "Remove the series only. No file is touched");
-	assert_contains(reply.body, "Also delete its 3 files (");
+	assert_contains(reply.body, "The button you press below says what becomes of its files");
+	assert_contains(reply.body, "Its files: 3 files (");
 	assert_contains(reply.body, "in 2 folders");
 	assert_contains(reply.body, "Harbour Lights (2024)/Season 02");
-	assert_contains(reply.body, "Yes, delete these 3 files too");
 	assert_contains(reply.body, "Yes, remove this series");
-	{
-		const gchar *only = strstr(reply.body, "id=\"series-remove-only\"");
-		const gchar *with = strstr(reply.body, "id=\"series-remove-files\"");
-		g_autofree gchar *tag_only = NULL;
-		g_autofree gchar *tag_with = NULL;
-
-		g_assert_nonnull(only);
-		g_assert_nonnull(with);
-		tag_only = g_strndup(only, (gsize)(strchr(only, '>') - only));
-		tag_with = g_strndup(with, (gsize)(strchr(with, '>') - with));
-		g_assert_nonnull(strstr(tag_only, "checked"));
-		g_assert_null(strstr(tag_with, "checked"));
-	}
+	assert_contains(reply.body, "&quot;Remove, and keep its files&quot; touches no file.");
+	assert_contains(reply.body, "&quot;Remove, and delete its 3 files&quot; deletes the 3 files (");
+	assert_remove_buttons(reply.body, ">Remove, and delete its 3 files<");
 	digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
 
-	/* The files chosen without their own tick, or without the removal's:
-	 * nothing done. */
+	/* Both buttons, neither, a value that is not yes, the earlier form's
+	 * fields (with either of its choices), or the delete without the
+	 * removal's tick: refused, and nothing done. */
 	{
-		g_autofree gchar *no_files_tick = g_strdup_printf("files=yes&confirm=yes&digest=%s", digest);
-		g_autofree gchar *no_confirm = g_strdup_printf("files=yes&files_confirm=yes&digest=%s", digest);
+		g_autofree gchar *both = g_strdup_printf("keep_files=yes&delete_files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *neither = g_strdup_printf("confirm=yes&digest=%s", digest);
+		g_autofree gchar *other = g_strdup_printf("delete_files=1&confirm=yes&digest=%s", digest);
+		g_autofree gchar *earlier = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *earlier_mixed = g_strdup_printf("files=no&delete_files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *no_confirm = g_strdup_printf("delete_files=yes&digest=%s", digest);
 
-		assert_post(fx, action, action, no_files_tick, 400, "Tick the box to delete its files too, or choose to "
-			"remove the series only. Nothing was removed.");
+		assert_post(fx, action, action, both, 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, neither, 400, "Nothing was removed and no file was touched");
+		assert_post(fx, action, action, other, 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, earlier, 400, "This form is from an earlier version of the page.");
+		assert_post(fx, action, action, "files=no&confirm=yes", 400, "This form is from an earlier version");
+		assert_post(fx, action, action, earlier_mixed, 400, "This form is from an earlier version");
 		assert_post(fx, action, action, no_confirm, 400, "Tick the box to confirm.");
-		assert_post(fx, action, action, "files=yes&files_confirm=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
+		assert_post(fx, action, action, "delete_files=yes&confirm=yes", 400, "The form is not complete");
+		assert_post(fx, action, action, "delete_files=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
 			409, "what would be deleted changed since the page was shown");
 	}
 	assert_qf(fx, "1", "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT, series);
 	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'import.title_files'");
+	g_assert_true(g_file_test(e1, G_FILE_TEST_IS_REGULAR));
 
-	/* Both: the series is gone at once, and the job's page is next. */
-	form = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+	/* The button that deletes: the series is gone at once, and the list of
+	 * series says so, with the job. */
+	form = g_strdup_printf("delete_files=yes&confirm=yes&digest=%s", digest);
 	reply = post_as(fx, fx->admin, action, action, form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
-	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	location = g_strdup_printf("/series?done=removed_files&job=%" G_GINT64_FORMAT, job);
 	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, location);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Harbour Lights (2024) was removed. Its 3 files are being deleted (they wait in the "
+		"recycle folder for ");
+	job_href = g_strdup_printf("href=\"/jobs/%" G_GINT64_FORMAT "\"", job);
+	assert_contains(reply.body, job_href);
+	axis_test_reply_clear(&reply);
+	/* Someone else's job, or none, named in the address: a plain sentence. */
+	reply = get_as(fx, fx->admin, "/series?done=removed_files&job=999999");
+	assert_contains(reply.body, "The series was removed. Its files are being deleted");
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "0", "SELECT count(*) FROM series WHERE id = %" G_GINT64_FORMAT, series);
 	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Removed by root, with its files: 3 files (%%) go into the recycle"
@@ -7221,29 +7263,38 @@ test_title_files_movie(Fixture *fx, gconstpointer data)
 	assert_forms_carry_token(reply.body);
 	save_page("title-files-movie.html", reply.body);
 	assert_contains(reply.body, "Remove Hearth (1995)");
-	assert_contains(reply.body, "Remove the movie only. No file is touched: while its file is on disk");
-	assert_contains(reply.body, "Also delete its 2 files (");
+	assert_contains(reply.body, "&quot;Remove, and keep its files&quot; touches no file. While its file is on disk");
+	assert_contains(reply.body, "Its files: 2 files (");
 	assert_contains(reply.body, "Hearth (1995) {tmdb-6001} [WEB-DL 1080p].en.srt");
 	assert_contains(reply.body, "2 files go: 1 video and 1 subtitle beside it.");
-	assert_contains(reply.body, "Yes, delete these 2 files too");
+	assert_contains(reply.body, "Yes, remove this movie");
+	assert_remove_buttons(reply.body, ">Remove, and delete its 2 files<");
 	digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
 
 	{
-		g_autofree gchar *no_files_tick = g_strdup_printf("files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *both = g_strdup_printf("keep_files=yes&delete_files=yes&confirm=yes&digest=%s", digest);
+		g_autofree gchar *earlier = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
 
-		assert_post(fx, action, action, no_files_tick, 400, "Tick the box to delete its files too");
-		assert_post(fx, action, action, "files=yes&files_confirm=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
+		assert_post(fx, action, action, both, 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, "confirm=yes", 400, "The form must say one thing about the files");
+		assert_post(fx, action, action, earlier, 400, "This form is from an earlier version of the page.");
+		assert_post(fx, action, action, "delete_files=yes&confirm=yes&digest=0123456789abcdef0123456789abcdef",
 			409, "Nothing was removed or deleted");
 	}
 	assert_qf(fx, "1", "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT, hearth);
 
-	form = g_strdup_printf("files=yes&files_confirm=yes&confirm=yes&digest=%s", digest);
+	form = g_strdup_printf("delete_files=yes&confirm=yes&digest=%s", digest);
 	reply = post_as(fx, fx->admin, action, action, form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
-	location = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+	location = g_strdup_printf("/films?done=removed_files&job=%" G_GINT64_FORMAT, job);
 	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, location);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, location);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Hearth (1995) was removed. Its 2 files are being deleted (they wait in the recycle "
+		"folder for ");
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "0", "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT, hearth);
 	assert_qf(fx, "true", "SELECT bool_or(text LIKE 'Removed by root, with its files: 2 files (%%) go into the recycle"

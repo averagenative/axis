@@ -1,0 +1,43 @@
+# Tasks
+
+## 1. Two buttons for a removal
+
+- [x] 1.1 `axis_web_title_files_remove_choice()`: exactly one of `keep_files=yes` and `delete_files=yes`; both, neither, another value or `files=`/`files_confirm=` refused with 400.
+- [x] 1.2 `axis_web_title_files_remove_buttons()`: the removal's tick, a sentence for each button, **Remove, and keep its files** and **Remove, and delete its N files** (second, dangerous, only when the files can be deleted).
+- [x] 1.3 The series' and the movie's removal pages and posts use them; the radio group and the files' tick are gone.
+- [x] 1.4 After a removal with files, the list of series (movies) says what became of the files, from the job (`axis_import_title_files_job_get()`), with a link to it; after one without, that the files were not touched and how to delete them.
+- [x] 1.5 Tests: `/web/imports/title-files/series`, `/web/imports/title-files/movie`, the removals in `test-web-tv`, `test-web-movies`, `test-web-tv-disk` and `test-web-attention`.
+- [x] 1.6 Guides 04, 06 and 07.
+
+## 2. The confirmation pages in cards
+
+- [ ] 2.1 **What is deleted: N files (size)**, its list below the folder the heading names; then the confirmation in a card of its own; then **What stays**.
+- [ ] 2.2 The removal pages and the season's page.
+- [ ] 2.3 Tests and guides.
+
+## 3. The files on no episode
+
+- [ ] 3.1 One rule for a series' files on no episode (`AXIS_TV_NO_EPISODE_FILES`), used by the series' page and by the removal.
+- [ ] 3.2 A series removed with its files takes them, with their subtitles; the page lists them under their own heading.
+- [ ] 3.3 A season's page says how many the series has and where to delete them.
+- [ ] 3.4 A series on disk that Axis does not manage: **Delete its files**.
+- [ ] 3.5 Tests in `tests/test-tv.c` (`/tv/files/*`) and the pages; guide 07.
+
+## 4. The job's page in words
+
+- [ ] 4.1 A per-kind card on the job's page; the raw payload folded for every kind.
+- [ ] 4.2 The deletion's job writes its outcome into its payload.
+- [ ] 4.3 The card for `import.title_files`: what was asked, what was done, the files, the links.
+- [ ] 4.4 Tests and guides 05 and 07.
+
+## 5. Blocked imports picked one by one
+
+- [ ] 5.1 A tick box per overridable row, ticked; **Import the selected anyway**; none ticked refused.
+- [ ] 5.2 The post takes the ticked ids still blocked and overridable; the notice counts what was left and why.
+- [ ] 5.3 Tests and guide 05.
+
+## 6. Summary notices count episodes
+
+- [ ] 6.1 Distinct episodes, ranges and season packs counted; unknown when they cannot be.
+- [ ] 6.2 The true remainder after "and"; a window saved by 1.0.0 still loads.
+- [ ] 6.3 Tests and guide 26.

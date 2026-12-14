@@ -57,12 +57,82 @@ axis_web_title_files_review(const AxisImportTitleFiles *plan);
 HtmxNode *
 axis_web_title_files_job_notice(const AxisImportTitleFilesJob *job);
 
-G_END_DECLS
-
 /* A link to what stands in the way of a deletion (@plan->busy): the import
  * that is open, or the job of the deletion under way; %NULL when it is
  * neither.  The caller adds it after the reason. */
 HtmxNode *
 axis_web_title_files_busy_link(const AxisImportTitleFiles *plan);
+
+/*
+ * The removal of a movie or a series (fixes-1.0.1): the form has no choice of
+ * its own for the files, only two buttons, each saying what it does:
+ * "Remove, and keep its files" (keep_files=yes), and second, drawn as a
+ * dangerous one, "Remove, and delete its N files" (delete_files=yes).  A
+ * browser sends the one pressed, and for Enter the first, which keeps.
+ */
+#define AXIS_WEB_TITLE_FILES_KEEP    "keep_files"
+#define AXIS_WEB_TITLE_FILES_DELETE  "delete_files"
+
+/**
+ * axis_web_title_files_remove_choice:
+ * @delete: (out): the files are to be deleted too
+ * @why: (out) (transfer none): when %FALSE, why the post is refused, for a
+ *   400 that removes nothing
+ *
+ * What a removal's post asks for: exactly one of the two buttons, each with
+ * "yes".  Both, neither, another value, or a field of the earlier form
+ * (files=, files_confirm=, which a page drawn by 1.0.0 posts) make no sense
+ * together and are refused, never read as either.
+ */
+gboolean
+axis_web_title_files_remove_choice(
+	HtmxRequest  *request,
+	gboolean     *delete,
+	const gchar **why
+);
+
+/**
+ * axis_web_title_files_remove_buttons:
+ * @plan: (nullable): the review; the delete button only when it can delete
+ * @noun: "series", "movie"
+ * @back: where "Keep it" goes
+ *
+ * The removal's confirmation, in @form: the required tick "Yes, remove this
+ * <noun>", what each button does, the two buttons (the delete one second and
+ * drawn as dangerous) and "Keep it".
+ */
+void
+axis_web_title_files_remove_buttons(
+	HtmxNode                   *form,
+	const AxisImportTitleFiles *plan,
+	const gchar                *id_prefix,
+	const gchar                *noun,
+	const gchar                *keep_words,
+	const gchar                *back
+);
+
+/* "for 2 days", "for 1 hour"; "" for 0. */
+gchar *
+axis_web_title_files_wait_words(gint64 seconds);
+
+/**
+ * axis_web_title_files_removed_notice:
+ * @job: (nullable): the deletion's job, as read back for the page that
+ *   follows a removal with files
+ * @job_id: the job named in the address, for the link when @job is %NULL
+ * @noun: "series", "movie"
+ *
+ * The notice of the list a removal with files comes back to: the title was
+ * removed, and its N files are being deleted (they wait in the recycle folder
+ * for 2 days), or were, or the deletion stopped; with a link to the job.
+ */
+HtmxNode *
+axis_web_title_files_removed_notice(
+	const AxisImportTitleFilesJob *job,
+	gint64                         job_id,
+	const gchar                   *noun
+);
+
+G_END_DECLS
 
 #endif /* AXIS_WEB_TITLE_FILES_H */

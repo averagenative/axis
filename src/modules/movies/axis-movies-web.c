@@ -42,6 +42,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-ready.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-title-files.h"
 
 #define ADD axis_web_storage_add
 
@@ -1047,12 +1048,19 @@ handle_edit(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return start_act(request, params, user_data, ACT_EDIT);
 }
 
-/* POST /films/:id/remove: the movie only (files=no or none, as before), or
- * with its files (files=yes: axis-movies-web-files.c). */
+/* POST /films/:id/remove: the movie only (keep_files=yes), or with its files
+ * (delete_files=yes: axis-movies-web-files.c); the button pressed says which,
+ * and a post that says both, neither or anything else is refused
+ * (axis_web_title_files_remove_choice()). */
 static HtmxResponse *
 handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
-	if (g_strcmp0(htmx_request_get_form_value(request, "files"), "yes") == 0)
+	const gchar *why = NULL;
+	gboolean delete = FALSE;
+
+	if (!axis_web_title_files_remove_choice(request, &delete, &why))
+		return axis_web_error_respond(request, 400, "Not removed", why);
+	if (delete)
 		return axis_movies_web_files_remove(request, params, user_data);
 	return start_act(request, params, user_data, ACT_REMOVE);
 }

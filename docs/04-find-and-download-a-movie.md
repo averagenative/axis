@@ -897,23 +897,33 @@ in two folders stays in two folders.
 ## Remove a movie
 
 Only an administrator can do this. Removing a movie deletes none of its
-files unless you choose to.
+files unless you press the button that says so.
 
 1. On the movie's page, select **Remove** under its state.
-2. Read the page. It writes nothing. **Remove the movie only** is selected:
-   Axis forgets the movie, its searches, its blocklist and its monitoring,
-   and touches no file. While its file is on disk and identification
-   recognises it, the movie stays in **Movies** as **In library**, not
-   managed.
-3. To delete its files too, select **Also delete its N files (size) in
-   folder**. The page lists the files that go, the files that stay and why,
-   and the other files in the same folder, which stay. Then select **Yes,
-   delete these N files too** as well. Deleting needs both.
-4. Select **Yes, remove this movie**, then **Remove**.
+2. Read the page. It writes nothing. It lists the files that go if you
+   delete them, the files that stay and why, and the other files in the same
+   folder, which stay.
+3. Select **Yes, remove this movie**.
+4. Select one of the two buttons. Each one says what it does:
+   - **Remove, and keep its files**: Axis forgets the movie, its searches,
+     its blocklist and its monitoring, and touches no file. While its file
+     is on disk and identification recognises it, the movie stays in
+     **Movies** as **In library**, not managed.
+   - **Remove, and delete its N files**: Axis forgets the movie in the same
+     way and deletes the files that the page lists. This button is red. It
+     is missing when Axis cannot delete the files now, and the page says
+     why.
 
 With the files, Axis removes the movie at once and starts a job that moves
-the files. The job's page opens and shows how far the job is. When it ends,
-the history, under **History**, says which files went and which stayed.
+the files. The list of movies opens with a notice: "Hearth (1995) was
+removed. Its 2 files are being deleted (they wait in the recycle folder for
+2 days)." The notice links to the job, which shows how far it is. When it
+ends, the history, under **History**, says which files went and which
+stayed.
+
+Without the files, the notice says that the files were not touched, and how
+to delete one of them later: open the file from **Library**, then select
+**Delete this file**.
 
 What goes, what stays, and when Axis refuses are the same as for a series:
 see
@@ -966,6 +976,10 @@ itself.
 
 ## Verified
 
+- Removing a movie with the two buttons, **Remove, and keep its files** and
+  **Remove, and delete its N files**, and the notice on the list of movies
+  after it, have run in the tests only, with made-up movies. They have not
+  been seen in a browser yet.
 - Stopping the monitoring of many movies at once from **Wanted** has run in
   the tests only, with made-up movies. It has not been seen in a browser
   yet.

@@ -243,6 +243,155 @@ axis_web_title_files_job_notice(const AxisImportTitleFilesJob *job)
 	return HTMX_NODE(box);
 }
 
+gboolean
+axis_web_title_files_remove_choice(
+	HtmxRequest  *request,
+	gboolean     *delete,
+	const gchar **why
+){
+	const gchar *keep = htmx_request_get_form_value(request, AXIS_WEB_TITLE_FILES_KEEP);
+	const gchar *drop = htmx_request_get_form_value(request, AXIS_WEB_TITLE_FILES_DELETE);
+
+	*delete = FALSE;
+	*why = NULL;
+	/* The fields of the form before this one: its radio and its second tick
+	 * could disagree, and a post that has them is not read at all. */
+	if (htmx_request_get_form_value(request, "files") != NULL ||
+	    htmx_request_get_form_value(request, "files_confirm") != NULL) {
+		*why = "This form is from an earlier version of the page. Nothing was removed and no file was touched: open "
+			"the page again, and press the button that says what you want.";
+		return FALSE;
+	}
+	if ((keep != NULL && strcmp(keep, "yes") != 0) || (drop != NULL && strcmp(drop, "yes") != 0) ||
+	    (keep != NULL) == (drop != NULL)) {
+		*why = "The form must say one thing about the files: keep them, or delete them. Nothing was removed and no "
+			"file was touched: open the page again, and press one of its two buttons.";
+		return FALSE;
+	}
+	*delete = drop != NULL;
+	return TRUE;
+}
+
+void
+axis_web_title_files_remove_buttons(
+	HtmxNode                   *form,
+	const AxisImportTitleFiles *plan,
+	const gchar                *id_prefix,
+	const gchar                *noun,
+	const gchar                *keep_words,
+	const gchar                *back
+){
+	gboolean can_delete = plan != NULL && plan->busy == NULL && plan->take->len > 0;
+	g_autofree gchar *tick_id = g_strdup_printf("%s-remove-confirm", id_prefix);
+	g_autofree gchar *tick = g_strdup_printf("Yes, remove this %s", noun);
+	g_autofree gchar *count = can_delete ? axis_web_count(plan->take->len, "file", "files") : NULL;
+	g_autofree gchar *delete_label = can_delete ? g_strdup_printf("Remove, and delete its %s", count) : NULL;
+	g_autofree gchar *keep_text = g_strdup_printf("\"Remove, and keep its files\" touches no file.%s%s",
+		keep_words != NULL && keep_words[0] != '\0' ? " " : "", keep_words != NULL ? keep_words : "");
+	HtmxDiv *actions = htmx_div_new();
+	HtmxButton *keep = htmx_button_new_submit();
+
+	ADD(form, axis_web_storage_checkbox(tick_id, tick, "confirm", TRUE));
+	ADD(form, axis_web_storage_text("help title-remove-keep", keep_text));
+	if (can_delete) {
+		g_autofree gchar *wait = axis_web_title_files_wait_words(plan->retention_s);
+		g_autofree gchar *size = axis_size_format(plan->bytes);
+		g_autofree gchar *text = plan->retention_s > 0 ?
+			g_strdup_printf("\"%s\" deletes the %s (%s) listed on this page: they go into the recycle folder of their "
+				"disk and wait there %s, then Axis deletes them for good.", delete_label, count, size, wait) :
+			g_strdup_printf("\"%s\" deletes the %s (%s) listed on this page: they go into the recycle folder of their "
+				"disk and are deleted for good at the next clean-up, within the hour.", delete_label, count, size);
+
+		ADD(form, axis_web_storage_text("help title-remove-delete", text));
+		ADD(form, axis_web_auth_hidden("digest", plan->digest));
+	}
+	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
+	htmx_element_add_class(HTMX_ELEMENT(actions), "title-remove-actions");
+	/* The one that keeps first: Enter in the form presses it. */
+	htmx_node_set_text_content(HTMX_NODE(keep), "Remove, and keep its files");
+	htmx_element_set_attribute(HTMX_ELEMENT(keep), "name", AXIS_WEB_TITLE_FILES_KEEP);
+	htmx_element_set_attribute(HTMX_ELEMENT(keep), "value", "yes");
+	ADD(actions, keep);
+	if (can_delete) {
+		HtmxButton *drop = htmx_button_new_submit();
+
+		htmx_node_set_text_content(HTMX_NODE(drop), delete_label);
+		htmx_element_add_class(HTMX_ELEMENT(drop), "button-danger");
+		htmx_element_set_attribute(HTMX_ELEMENT(drop), "name", AXIS_WEB_TITLE_FILES_DELETE);
+		htmx_element_set_attribute(HTMX_ELEMENT(drop), "value", "yes");
+		ADD(actions, drop);
+	}
+	ADD(actions, axis_web_browser_link(back, "Keep it"));
+	ADD(form, actions);
+}
+
+gchar *
+axis_web_title_files_wait_words(gint64 seconds)
+{
+	if (seconds <= 0)
+		return g_strdup("");
+	if (seconds % 86400 == 0)
+		return g_strdup_printf("for %" G_GINT64_FORMAT " %s", seconds / 86400, seconds == 86400 ? "day" : "days");
+	if (seconds % 3600 == 0)
+		return g_strdup_printf("for %" G_GINT64_FORMAT " %s", seconds / 3600, seconds == 3600 ? "hour" : "hours");
+	if (seconds % 60 == 0)
+		return g_strdup_printf("for %" G_GINT64_FORMAT " %s", seconds / 60, seconds == 60 ? "minute" : "minutes");
+	return g_strdup_printf("for %" G_GINT64_FORMAT " seconds", seconds);
+}
+
+HtmxNode *
+axis_web_title_files_removed_notice(
+	const AxisImportTitleFilesJob *job,
+	gint64                         job_id,
+	const gchar                   *noun
+){
+	HtmxDiv *box = htmx_div_new();
+	HtmxP *line = htmx_p_new();
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *href = NULL;
+	gboolean warn = FALSE;
+
+	htmx_element_add_class(HTMX_ELEMENT(box), "notice");
+	htmx_element_add_class(HTMX_ELEMENT(box), "title-files-removed");
+	htmx_element_set_attribute(HTMX_ELEMENT(box), "role", "status");
+	if (job == NULL) {
+		text = g_strdup_printf("The %s was removed. Its files are being deleted: they go into the recycle folder of "
+			"their disk, and its job says which went.", noun);
+	} else {
+		const gchar *what = job->label != NULL && job->label[0] != '\0' ? job->label : "The title";
+		g_autofree gchar *count = axis_web_count(job->n_files, "file", "files");
+		g_autofree gchar *wait = axis_web_title_files_wait_words(job->retention_s);
+		g_autofree gchar *where = job->retention_s > 0 ? g_strdup_printf("they wait in the recycle folder %s", wait) :
+			g_strdup("they are deleted for good at the next clean-up, within the hour");
+
+		if (g_strcmp0(job->state, "queued") == 0 || g_strcmp0(job->state, "running") == 0)
+			text = g_strdup_printf("%s was removed. Its %s %s being deleted (%s).", what, count,
+				job->n_files == 1 ? "is" : "are", where);
+		else if (g_strcmp0(job->state, "succeeded") == 0)
+			text = g_strdup_printf("%s was removed. The deletion of its %s is done (%s); its job says which went and "
+				"which stayed.", what, count, where);
+		else {
+			warn = TRUE;
+			text = g_strdup_printf("%s was removed, but the deletion of its files stopped: its job says which went "
+				"and which stay, and can retry it.", what);
+		}
+	}
+	if (warn)
+		htmx_element_add_class(HTMX_ELEMENT(box), "notice-warning");
+	else
+		htmx_element_add_class(HTMX_ELEMENT(box), "notice-ok");
+	htmx_node_set_text_content(HTMX_NODE(line), text);
+	ADD(box, line);
+	if (job_id > 0) {
+		HtmxP *more = htmx_p_new();
+
+		href = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job_id);
+		ADD(more, axis_web_browser_link(href, "See what was deleted"));
+		ADD(box, more);
+	}
+	return HTMX_NODE(box);
+}
+
 HtmxNode *
 axis_web_title_files_busy_link(const AxisImportTitleFiles *plan)
 {

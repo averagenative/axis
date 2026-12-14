@@ -168,11 +168,12 @@ To manage every identified title of a library folder at once, use the **Manage e
 identified movie** (or **series**) card on the library folder's page. Choose a
 **Quality profile** and **Monitoring**, and select **Manage N movies**.
 
-To stop, select **Remove this movie** (or **Remove this series**), keep
-**Remove the movie only** (or **Remove the series only**) selected, and
-confirm. Axis forgets its searches and blocklist. No file is touched, and
-the title stays listed as on disk. The same page can delete the title's
-files too, but only when you choose that (see
+To stop, select **Remove this movie** (or **Remove this series**), select
+**Yes, remove this movie** (or **Yes, remove this series**), and then select
+**Remove, and keep its files**. Axis forgets its searches and blocklist. No
+file is touched, and the title stays listed as on disk. The same page can
+delete the title's files too, but only with the button **Remove, and delete
+its N files** (see
 [Remove a movie](04-find-and-download-a-movie.md#remove-a-movie)).
 
 ## What the screen shows
