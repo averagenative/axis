@@ -281,7 +281,9 @@ administrator does this:
    the tabs, such as **Every acceptable release failed**. Each reason shows
    how many movies it has.
 3. Tick the movies you want to stop, and select **Stop monitoring the
-   selected**. When you chose a reason, you can select **Stop monitoring
+   selected**. To tick or untick every movie on the page at once, use the
+   box in the **Movie** heading or the links **Select all** and **Select
+   none** above the list. When you chose a reason, you can select **Stop monitoring
    all N that need attention for this reason** instead. N is the number of
    movies the page listed, at most 500.
 
@@ -965,6 +967,7 @@ itself.
 | **Grab this one** shows **A download is in flight** | Another release of the movie is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
 | A movie with a file is never searched for a better release, and no movie says **Upgrade wanted** | **Better releases** is **Never replace a file Axis has with another release**, the default. Set it to **As each quality profile says**, or replace the file from **Manual search**. See [Choose whether Axis replaces a file with a better release](#choose-whether-axis-replaces-a-file-with-a-better-release). |
 | **Wanted** forever, last search found nothing | Check that an indexer is **Working** and that it covers movies. |
+| Ticking the box in the **Movie** heading does not tick the movies' boxes | The page could not load its script library, or Axis did not answer. Select **Select all** or **Select none** above the list: each loads the page again with every box ticked or none. On a phone the heading is not shown, and these links do the same. |
 | **Stop monitoring the selected** leaves a movie with "needs attention for another reason now" or "no longer needed attention" | The movie changed after the page was shown, and Axis changed nothing. Load the page again and choose again. |
 | A movie that needs attention has no tick box on **Wanted** | Its import is blocked or a download of it is left at its client. Stopping the monitoring does not end that: follow the reason's link and deal with the import or the download. |
 | **Wanted** with "Waiting for 2160p: ...", and releases rejected with "accepted from ..." | The quality profile waits for a better quality. Wait for the day it names, grab a release now with **Grab this one** from **Manual search**, or shorten the waits in the profile. See [Wait for a better quality, then settle](#wait-for-a-better-quality-then-settle). |
@@ -988,7 +991,9 @@ itself.
   made-up series. It has not been seen in a browser yet.
 - Stopping the monitoring of many movies at once from **Wanted** has run in
   the tests only, with made-up movies. It has not been seen in a browser
-  yet.
+  yet. The box in the **Movie** heading, **Select all** and **Select
+  none** have run in the tests and in a headless Chrome on the demo
+  instance, with made-up movies. They have not run on a real library yet.
 - One movie has been taken end to end on a real server: search, SABnzbd,
   a hardlinked import, and Plex.
 - Where the movie's file goes, in its own folder or in the folder that Axis

@@ -2862,6 +2862,234 @@ test_wanted_series_search(Fixture *fx, gconstpointer data)
 }
 
 
+/* The tag of the first <@element> whose attributes match @attribute, or
+ * NULL. */
+static gchar *
+tag_of(
+	const gchar *body,
+	const gchar *element,
+	const gchar *attribute
+){
+	g_autofree gchar *pattern = g_strdup_printf("<%s[^>]*%s[^>]*>", element, attribute);
+	g_autoptr(GRegex) tag = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+
+	if (!g_regex_match(tag, body, 0, &info))
+		return NULL;
+	return g_match_info_fetch(info, 0);
+}
+
+/* Whether the tick of @id is ticked; it must be there. */
+static gboolean
+tick_ticked(
+	const gchar *body,
+	gint64       id
+){
+	g_autofree gchar *name = g_strdup_printf("name=\"pick_%" G_GINT64_FORMAT "\"", id);
+	g_autofree gchar *tag = tag_of(body, "input", name);
+
+	g_assert_nonnull(tag);
+	return strstr(tag, "checked") != NULL;
+}
+
+/* A Wanted list as "picks" leaves it (select-all): the box in the heading of
+ * the first column, ticked or not, asking htmx for @other (the list's own
+ * address with "picks" the other way, as written in the page); the links,
+ * @links (the list's address with its query, as written) with "picks"; no
+ * script. */
+static void
+assert_wanted_picks(
+	const gchar *body,
+	const gchar *noun,
+	gboolean     ticked,
+	const gchar *other,
+	const gchar *links
+){
+	g_autofree gchar *box = tag_of(body, "input", "id=\"wanted-picks-all\"");
+	g_autofree gchar *table = tag_of(body, "table", "id=\"wanted-picks\"");
+	g_autofree gchar *label = g_strdup_printf("aria-label=\"Select all %s on this page\"", noun);
+	g_autofree gchar *get = g_strdup_printf("hx-get=\"%s\"", other);
+	g_autofree gchar *all = g_strdup_printf("<a href=\"%s&amp;picks=all#wanted-list\">Select all</a>", links);
+	g_autofree gchar *none = g_strdup_printf("<a href=\"%s&amp;picks=none#wanted-list\">Select none</a>", links);
+	g_autoptr(GRegex) script = g_regex_new("<script(?![^>]*\\ssrc=)", 0, 0, NULL);
+	g_autoptr(GRegex) handler = g_regex_new("<[a-zA-Z][^>]*\\son[a-z]+=", 0, 0, NULL);
+
+	g_assert_nonnull(box);
+	g_assert_nonnull(table);
+	assert_contains(box, label);
+	assert_contains(box, get);
+	assert_contains(box, "hx-target=\"#wanted-picks\"");
+	assert_contains(box, "hx-select=\"#wanted-picks\"");
+	assert_contains(box, "hx-swap=\"outerHTML\"");
+	assert_contains(box, "hx-trigger=\"change\"");
+	g_assert_null(strstr(box, "name="));
+	g_assert_true((strstr(box, "checked") != NULL) == ticked);
+	assert_contains(body, all);
+	assert_contains(body, none);
+	g_assert_false(g_regex_match(script, body, 0, NULL));
+	g_assert_false(g_regex_match(handler, body, 0, NULL));
+	assert_lacks(body, "<noscript");
+}
+
+/* Spec (web-shell): Select all and Select none on Wanted, for Movies and TV:
+ * none ticked by default, "picks=all" ticks every one of the page,
+ * "picks=none" none, any other value is the default; the box keeps the tab,
+ * the reason, the series, the search and the page; what is posted is the
+ * ticked boxes, as before, and the list comes back without "picks". */
+static void
+test_wanted_select_all(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *links = NULL;
+	gint64 lantern;
+	gint64 copper;
+	gint64 kettle;
+	gint64 watch;
+	gint64 slack;
+	gint64 mooring;
+
+	start(fx);
+	lantern = add_movie(fx, "Lantern Bay", "exhausted", TRUE, NULL);
+	copper = add_movie(fx, "Copper Kettle Lane", "exhausted", TRUE, NULL);
+	/* Its import is blocked: no tick, whatever the address says. */
+	kettle = add_movie(fx, "Kettle Point", NULL, TRUE, NULL);
+	sql(fx, "INSERT INTO import (module, owner_id, title_label, source_path, state) VALUES ('movies', %"
+		G_GINT64_FORMAT ", 'Kettle Point (2001)', 'downloads/kettle.point', 'blocked')", kettle);
+	watch = qi(fx, "WITH t AS (INSERT INTO meta_title (kind, title, year, status, provider, provider_id) VALUES"
+		" ('series', 'Harbour Watch', 2020, 'ended', 'fixture', 's2') RETURNING id)"
+		" INSERT INTO series (title_id, quality_profile_id) SELECT id, (SELECT id FROM quality_profile"
+		" WHERE slug = 'balanced') FROM t RETURNING id");
+	sql(fx, "INSERT INTO series_season (series_id, number, monitored) VALUES (%" G_GINT64_FORMAT ", 1, true)", watch);
+	slack = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 1, 'Slack Tide', DATE '2020-05-01', true) RETURNING id", watch);
+	mooring = qi(fx, "INSERT INTO series_episode (series_id, season_number, number, title, air_date, monitored)"
+		" VALUES (%" G_GINT64_FORMAT ", 1, 2, 'Mooring Lines', DATE '2020-05-08', true) RETURNING id", watch);
+	clock_at(fx, 20);
+
+	/* Movies, by default: no tick ticked, nor the box, which asks for all. */
+	body = body_of(fx, fx->admin, "/films/wanted?state=attention");
+	g_assert_false(tick_ticked(body, lantern));
+	g_assert_false(tick_ticked(body, copper));
+	assert_tick(body, kettle, FALSE);
+	assert_wanted_picks(body, "movies", FALSE, "/films/wanted?state=attention&amp;picks=all",
+		"/films/wanted?state=attention");
+	/* The column keeps its heading. */
+	assert_contains(body, "<th class=\"col-name\" scope=\"col\">Movie<input ");
+	g_clear_pointer(&body, g_free);
+	/* All: every tick of the page ticked, and the box, which asks for none;
+	 * the one in flight has none still. */
+	body = body_of(fx, fx->admin, "/films/wanted?state=attention&picks=all");
+	g_assert_true(tick_ticked(body, lantern));
+	g_assert_true(tick_ticked(body, copper));
+	assert_tick(body, kettle, FALSE);
+	assert_wanted_picks(body, "movies", TRUE, "/films/wanted?state=attention&amp;picks=none",
+		"/films/wanted?state=attention");
+	g_clear_pointer(&body, g_free);
+	/* One reason's: the reason is kept. */
+	body = body_of(fx, fx->admin, "/films/wanted?state=attention&reason=exhausted&picks=all");
+	g_assert_true(tick_ticked(body, lantern));
+	assert_wanted_picks(body, "movies", TRUE, "/films/wanted?state=attention&amp;reason=exhausted&amp;picks=none",
+		"/films/wanted?state=attention&amp;reason=exhausted");
+	g_clear_pointer(&body, g_free);
+	/* None, and a value that is neither: unticked. */
+	body = body_of(fx, fx->admin, "/films/wanted?state=attention&picks=none");
+	g_assert_false(tick_ticked(body, lantern));
+	assert_wanted_picks(body, "movies", FALSE, "/films/wanted?state=attention&amp;picks=all",
+		"/films/wanted?state=attention");
+	g_clear_pointer(&body, g_free);
+	body = body_of(fx, fx->admin, "/films/wanted?state=attention&picks=everything");
+	g_assert_false(tick_ticked(body, lantern));
+	g_assert_false(tick_ticked(body, copper));
+	g_clear_pointer(&body, g_free);
+	/* A viewer: the list, no box. */
+	body = body_of(fx, fx->viewer, "/films/wanted?state=attention&picks=all");
+	assert_contains(body, "Lantern Bay");
+	assert_lacks(body, "wanted-picks");
+	assert_lacks(body, "Select none");
+	g_clear_pointer(&body, g_free);
+	/* What the box asks htmx for: the content, the table with its id. */
+	{
+		const gchar *extra[] = { "HX-Request", "true", "HX-Target", "wanted-picks", NULL };
+		AxisTestReply reply = axis_test_web_request(fx->session, fx->port, "GET",
+			"/films/wanted?state=attention&picks=all", fx->admin, extra, NULL);
+
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_null(strstr(reply.body, "<html"));
+		g_assert_true(tick_ticked(reply.body, lantern));
+		assert_wanted_picks(reply.body, "movies", TRUE, "/films/wanted?state=attention&amp;picks=none",
+			"/films/wanted?state=attention");
+		axis_test_reply_clear(&reply);
+	}
+	/* The post is what it sends, and comes back without "picks". */
+	form = g_strdup_printf("which=picked&pick_%" G_GINT64_FORMAT "=yes", copper);
+	{
+		AxisTestReply reply = post_as(fx, fx->admin, TRUE, "/films/wanted/unmonitor", form);
+
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/films/wanted?state=attention&stopped=1"
+			"&done=unmonitored&at=wanted-list#wanted-list");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM movie WHERE NOT monitored"), ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM movie WHERE id = %" G_GINT64_FORMAT " AND monitored", lantern), ==, 1);
+
+	/* TV: one reason of one series, searched, on its first page: the box
+	 * keeps every one of them. */
+	path = g_strdup_printf("/series/wanted?state=attention&reason=no_root&series=%" G_GINT64_FORMAT "&q=watch",
+		watch);
+	body = body_of(fx, fx->admin, path);
+	g_assert_false(tick_ticked(body, slack));
+	g_assert_false(tick_ticked(body, mooring));
+	links = g_strdup_printf("/series/wanted?state=attention&amp;reason=no_root&amp;series=%" G_GINT64_FORMAT
+		"&amp;q=watch&amp;view=posters", watch);
+	expected = g_strdup_printf("%s&amp;picks=all", links);
+	assert_wanted_picks(body, "episodes", FALSE, expected, links);
+	assert_contains(body, "<th class=\"col-name\" scope=\"col\">Episode<input ");
+	g_clear_pointer(&body, g_free);
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("/series/wanted?state=attention&reason=no_root&series=%" G_GINT64_FORMAT
+		"&q=watch&picks=all", watch);
+	body = body_of(fx, fx->admin, path);
+	g_assert_true(tick_ticked(body, slack));
+	g_assert_true(tick_ticked(body, mooring));
+	g_clear_pointer(&expected, g_free);
+	expected = g_strdup_printf("%s&amp;picks=none", links);
+	assert_wanted_picks(body, "episodes", TRUE, expected, links);
+	/* The forms of the page do not carry it. */
+	assert_lacks(body, "name=\"picks\"");
+	g_clear_pointer(&body, g_free);
+	/* A page after the first: kept. */
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("/series/wanted?state=attention&after=%" G_GINT64_FORMAT "&picks=all", slack);
+	body = body_of(fx, fx->admin, path);
+	g_assert_true(tick_ticked(body, mooring));
+	g_clear_pointer(&links, g_free);
+	links = g_strdup_printf("/series/wanted?state=attention&amp;view=posters&amp;after=%" G_GINT64_FORMAT, slack);
+	g_clear_pointer(&expected, g_free);
+	expected = g_strdup_printf("%s&amp;picks=none", links);
+	assert_wanted_picks(body, "episodes", TRUE, expected, links);
+	g_clear_pointer(&body, g_free);
+	/* "Waiting for Grab this one" is the same list: no episode here. */
+	body = body_of(fx, fx->admin, "/series/wanted?state=held&picks=all");
+	assert_lacks(body, "wanted-picks");
+	g_clear_pointer(&body, g_free);
+	/* The post from a picks page: what it sends; back without "picks". */
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("which=picked&q=watch&pick_%" G_GINT64_FORMAT "=yes", mooring);
+	{
+		AxisTestReply reply = post_as(fx, fx->admin, TRUE, "/series/wanted/unmonitor", form);
+
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/series/wanted?state=attention&q=watch"
+			"&stopped=1&done=unmonitored&at=wanted-list#wanted-list");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode WHERE NOT monitored"), ==, 1);
+	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series_episode WHERE id = %" G_GINT64_FORMAT " AND monitored", slack),
+		==, 1);
+}
+
 /* Finding 2: a disk this daemon has not checked is not judged by the age its
  * row gives. */
 static void
@@ -5554,6 +5782,7 @@ main(int argc, char **argv)
 	ADD("/web-attention/person/wanted-unmonitor-movies", test_wanted_unmonitor_movies);
 	ADD("/web-attention/person/wanted-unmonitor-series", test_wanted_unmonitor_series);
 	ADD("/web-attention/person/wanted-series-search", test_wanted_series_search);
+	ADD("/web-attention/person/wanted-select-all", test_wanted_select_all);
 	AXIS_TEST_ADD_DB_CASE("/web-attention/review/disk-not-checked-yet", Fixture, OFFLINE_BEFORE_START,
 		test_disk_not_checked_yet);
 	ADD("/web-attention/review/reason-changes", test_reason_changes_keep_the_clock);

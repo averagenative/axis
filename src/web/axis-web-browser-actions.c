@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "db/axis-db-error.h"
+#include "web/axis-web-picks.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-unmonitor.h"
 
@@ -231,9 +232,11 @@ handle_reprobe(
 
 /* ── I removed these: forget them now ──────────────────────────── */
 
-/* The parts of a redirect's address that are its notice's. */
+/* The parts of a redirect's address that are its notice's, and the list's
+ * "picks", which is not a filter either. */
 static const gchar *const notice_keys[] = {
-	AXIS_WEB_PLACE_DONE, AXIS_WEB_PLACE_AT, "forgot", "there", "away", "unchecked", "scanned", "busy", "gone", NULL
+	AXIS_WEB_PLACE_DONE, AXIS_WEB_PLACE_AT, "forgot", "there", "away", "unchecked", "scanned", "busy", "gone",
+	AXIS_WEB_PICKS_PARAM, NULL
 };
 
 gchar *

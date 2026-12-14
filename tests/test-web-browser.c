@@ -2037,6 +2037,186 @@ test_forget_suspected(Fixture *fx, gconstpointer data)
 	assert_query(fx, link, "0");
 }
 
+/* The tag of the first <@element> whose attributes match @attribute, or
+ * NULL. */
+static gchar *
+tag_of(
+	const gchar *body,
+	const gchar *element,
+	const gchar *attribute
+){
+	g_autofree gchar *pattern = g_strdup_printf("<%s[^>]*%s[^>]*>", element, attribute);
+	g_autoptr(GRegex) tag = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+
+	if (!g_regex_match(tag, body, 0, &info))
+		return NULL;
+	return g_match_info_fetch(info, 0);
+}
+
+/* Whether the tick of @id is ticked; it must be there. */
+static gboolean
+tick_ticked(
+	const gchar *body,
+	gint64       id
+){
+	g_autofree gchar *name = g_strdup_printf("name=\"pick_%" G_GINT64_FORMAT "\"", id);
+	g_autofree gchar *tag = tag_of(body, "input", name);
+
+	g_assert_nonnull(tag);
+	return strstr(tag, "checked") != NULL;
+}
+
+/* The list of the files the last scan did not find as "picks" leaves it
+ * (select-all): the box in the heading of Name, asking htmx for @other (as
+ * written in the page), the links to @links with "picks", no script. */
+static void
+assert_files_picks(
+	const gchar *body,
+	gboolean     ticked,
+	const gchar *other,
+	const gchar *links
+){
+	g_autofree gchar *box = tag_of(body, "input", "id=\"files-picks-all\"");
+	g_autofree gchar *table = tag_of(body, "table", "id=\"files-picks\"");
+	g_autofree gchar *get = g_strdup_printf("hx-get=\"%s\"", other);
+	g_autofree gchar *all = g_strdup_printf("<a href=\"%s&amp;picks=all#matching-files\">Select all</a>", links);
+	g_autofree gchar *none = g_strdup_printf("<a href=\"%s&amp;picks=none#matching-files\">Select none</a>", links);
+	g_autoptr(GRegex) script = g_regex_new("<script(?![^>]*\\ssrc=)", 0, 0, NULL);
+	g_autoptr(GRegex) handler = g_regex_new("<[a-zA-Z][^>]*\\son[a-z]+=", 0, 0, NULL);
+
+	g_assert_nonnull(box);
+	g_assert_nonnull(table);
+	assert_contains(table, "kind-files");
+	assert_contains(box, "aria-label=\"Select all files on this page\"");
+	assert_contains(box, get);
+	assert_contains(box, "hx-target=\"#files-picks\"");
+	assert_contains(box, "hx-select=\"#files-picks\"");
+	assert_contains(box, "hx-swap=\"outerHTML\"");
+	assert_contains(box, "hx-trigger=\"change\"");
+	assert_lacks(box, "name=");
+	g_assert_true((strstr(box, "checked") != NULL) == ticked);
+	assert_contains(body, "scope=\"col\">Name<input ");
+	assert_contains(body, all);
+	assert_contains(body, none);
+	g_assert_false(g_regex_match(script, body, 0, NULL));
+	g_assert_false(g_regex_match(handler, body, 0, NULL));
+	assert_lacks(body, "<noscript");
+}
+
+/* Spec (web-shell): Select all and Select none on the files the last scan did
+ * not find: none ticked by default, "picks=all" ticks every one of the
+ * page, "picks=none" none, anything else the default; "picks" is not a
+ * filter, so the list takes it; the box keeps the filter, the order and the
+ * page; the post is the ticked boxes, as before, and comes back without
+ * "picks". */
+static void
+test_forget_select_all(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *since = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *box = NULL;
+	g_autofree gchar *path = NULL;
+	AxisTestReply page;
+	AxisTestReply reply;
+	gint64 subtitle;
+	gint64 extra;
+	gint64 notes;
+
+	SKIP_WITHOUT_DB(fx);
+	tree(fx);
+	scan_now(fx);
+	subtitle = id_of(fx, "Alder (1979)/Alder.en.srt");
+	extra = id_of(fx, "Alder (1979)/Extras/making-of.mp4");
+	notes = id_of(fx, "notes.txt");
+	remove_file(fx, "Alder (1979)/Alder.en.srt");
+	remove_file(fx, "Alder (1979)/Extras/making-of.mp4");
+	remove_file(fx, "notes.txt");
+	scan_now(fx);
+	assert_query(fx, "SELECT count(*) FROM library_file WHERE state = 'suspected'", "3");
+
+	/* By default: none ticked, nor the box, which asks for all. */
+	page = get_as(fx, fx->admin, "/library/files?state=suspected");
+	g_assert_cmpuint(page.status, ==, 200);
+	g_assert_false(tick_ticked(page.body, subtitle));
+	g_assert_false(tick_ticked(page.body, notes));
+	assert_files_picks(page.body, FALSE, "/library/files?state=suspected&amp;picks=all", "/library/files?state=suspected");
+	since = since_of(page.body);
+	axis_test_reply_clear(&page);
+	/* All: every one ticked, the box too, which asks for none. */
+	page = get_as(fx, fx->admin, "/library/files?state=suspected&picks=all");
+	g_assert_cmpuint(page.status, ==, 200);
+	g_assert_true(tick_ticked(page.body, subtitle));
+	g_assert_true(tick_ticked(page.body, extra));
+	g_assert_true(tick_ticked(page.body, notes));
+	assert_files_picks(page.body, TRUE, "/library/files?state=suspected&amp;picks=none", "/library/files?state=suspected");
+	/* Not in the form's filter, which brings the list back after a post. */
+	assert_contains(page.body, "name=\"filter\" value=\"state=suspected\"");
+	axis_test_reply_clear(&page);
+	/* None, and a value that is neither: none ticked, the list as it is. */
+	page = get_as(fx, fx->admin, "/library/files?state=suspected&picks=none");
+	g_assert_cmpuint(page.status, ==, 200);
+	g_assert_false(tick_ticked(page.body, subtitle));
+	assert_files_picks(page.body, FALSE, "/library/files?state=suspected&amp;picks=all", "/library/files?state=suspected");
+	axis_test_reply_clear(&page);
+	page = get_as(fx, fx->admin, "/library/files?state=suspected&picks=x%3D1");
+	g_assert_cmpuint(page.status, ==, 200);
+	g_assert_false(tick_ticked(page.body, subtitle));
+	assert_contains(page.body, "3 files.");
+	axis_test_reply_clear(&page);
+	/* The order and the page are kept. */
+	path = g_strdup_printf("/library/files?state=suspected&sort=size&dir=asc&after=%" G_GINT64_FORMAT "&picks=all",
+		subtitle);
+	page = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(page.status, ==, 200);
+	box = tag_of(page.body, "input", "id=\"files-picks-all\"");
+	g_assert_nonnull(box);
+	assert_contains(box, "state=suspected");
+	assert_contains(box, "sort=size");
+	assert_contains(box, "dir=asc");
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("after=%" G_GINT64_FORMAT "&amp;picks=none\"", subtitle);
+	assert_contains(box, path);
+	axis_test_reply_clear(&page);
+	/* A viewer: the list, no box. */
+	page = get_as(fx, fx->viewer, "/library/files?state=suspected&picks=all");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_lacks(page.body, "files-picks");
+	assert_lacks(page.body, "pick_");
+	axis_test_reply_clear(&page);
+	/* A list that is not of such files: no box. */
+	page = get_as(fx, fx->admin, "/library/files?picks=all");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_lacks(page.body, "files-picks");
+	axis_test_reply_clear(&page);
+	/* What the box asks htmx for: the content, the table with its id. */
+	{
+		const gchar *htmx[] = { "HX-Request", "true", "HX-Target", "files-picks", NULL };
+
+		page = axis_test_web_request(fx->session, fx->port, "GET", "/library/files?state=suspected&picks=all",
+			fx->admin, htmx, NULL);
+		g_assert_cmpuint(page.status, ==, 200);
+		assert_lacks(page.body, "<html");
+		g_assert_true(tick_ticked(page.body, notes));
+		assert_files_picks(page.body, TRUE, "/library/files?state=suspected&amp;picks=none",
+			"/library/files?state=suspected");
+		axis_test_reply_clear(&page);
+	}
+
+	/* The post: the boxes it sends, as before; back without "picks", even
+	 * from a filter that names it. */
+	form = g_strdup_printf("filter=state%%3Dsuspected%%26picks%%3Dall&since=%s&which=picked&pick_%" G_GINT64_FORMAT
+		"=yes", since, notes);
+	reply = post_as(fx, fx->admin, "/library/files/forget", form);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/library/files?state=suspected&forgot=1"
+		"&done=forgotten&at=matching-files#matching-files");
+	axis_test_reply_clear(&reply);
+	assert_query(fx, "SELECT count(*) FROM library_file WHERE state = 'suspected'", "2");
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("SELECT count(*) FROM library_file WHERE id = %" G_GINT64_FORMAT, notes);
+	assert_query(fx, path, "0");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2059,6 +2239,7 @@ main(int argc, char **argv)
 	ADD("/web/browser/actions/reprobe-folder", test_reprobe_folder);
 	ADD("/web/browser/actions/reprobe-capped", test_reprobe_is_capped);
 	ADD("/web/browser/actions/forget-suspected", test_forget_suspected);
+	ADD("/web/browser/actions/forget-select-all", test_forget_select_all);
 	ADD("/web/browser/back-to-place", test_back_to_place);
 	ADD("/web/browser/live", test_live);
 #undef ADD

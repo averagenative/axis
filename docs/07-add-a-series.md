@@ -1531,7 +1531,9 @@ each series' page. An administrator does this:
    works the same way.
 2. Choose a reason, a series, or both, if you want.
 3. Tick the episodes you want to stop, and select **Stop monitoring the
-   selected**. When you chose a reason, or on **Waiting for Grab this one**,
+   selected**. To tick or untick every episode on the page at once, use
+   the box in the **Episode** heading or the links **Select all** and
+   **Select none** above the list. When you chose a reason, or on **Waiting for Grab this one**,
    you can select **Stop monitoring all N that need attention for this
    reason** instead. That button takes every episode the filter lists, on
    every page of the list, at most 500.
@@ -1565,6 +1567,7 @@ box: follow the reason's link to deal with it.
 | **Grab this one** says "the search that found it has expired: search again" | Select **Manual search again**, then grab the release from the new list. |
 | **Grab this one** shows **A download is in flight** | Another release that holds one of its episodes is downloading. To take the release you chose instead, see [Replace a download in flight](#replace-a-download-in-flight). |
 | **Needs attention** on an episode | Read the line beside it, and follow its link to what you can do: a missing destination, an offline disk or a search that ended badly. |
+| Ticking the box in the **Episode** heading on **Wanted** does not tick the episodes' boxes | The page could not load its script library, or Axis did not answer. Select **Select all** or **Select none** above the list: each loads the page again with every box ticked or none. On a phone the heading is not shown, and these links do the same. |
 | After **Stop monitoring the selected**, the notice says some episodes were left | An episode changed after the page was shown, or its import is blocked or its download is left at its client. Load the page again; deal with what is in flight from the reason's link. |
 | "No air date is known for it." | Select **Search anyway**, or wait until the provider gives a date. |
 | A folded season shows only **Show the episodes of season 3** when you unfold it | The page could not fetch the season's episodes: the browser does not run scripts, or Axis did not answer. Select the link; it opens the page with that season unfolded. |
@@ -1604,7 +1607,10 @@ box: follow the reason's link to deal with it.
   yet.
 - Stopping the monitoring of many episodes at once from **Wanted**, and the
   filters by reason and by series, have run in the tests only, with made-up
-  series. They have not been seen in a browser yet.
+  series. They have not been seen in a browser yet. The box in the
+  **Episode** heading, **Select all** and **Select none** have run in the
+  tests and in a headless Chrome on the demo instance, with made-up
+  series. They have not run on a real library yet.
 - The runtime check of an episode's file, a longer file imported with a note
   and one more than 3 times as long blocked, has run in the tests only, with
   made-up files. It has not run on a real library yet.

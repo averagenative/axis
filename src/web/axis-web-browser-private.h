@@ -135,8 +135,8 @@ axis_web_browser_progress_block(const AxisRootOverview *root);
 #define AXIS_WEB_BROWSER_FORGET_PLACE "matching-files"
 
 /* @query without the parts a post's redirect adds for its notice ("done",
- * "at" and the counts), for axis_library_filter_parse() (transfer full;
- * %NULL for %NULL). */
+ * "at" and the counts) and without the page's "picks" (axis-web-picks.h),
+ * for axis_library_filter_parse() (transfer full; %NULL for %NULL). */
 gchar *
 axis_web_browser_query_without_notice(const gchar *query);
 
@@ -156,12 +156,13 @@ axis_web_browser_file_table(
 );
 
 /* The same, with a tick box ("pick_<id>", axis-web-unmonitor.h) on each row
- * of a file the last complete scan did not find (forget-suspected-files);
- * *@n_picks: how many. */
+ * of a file the last complete scan did not find (forget-suspected-files),
+ * ticked when @ticked; *@n_picks: how many. */
 HtmxNode *
 axis_web_browser_file_table_picked(
 	GPtrArray *files,
 	gboolean   show_directory,
+	gboolean   ticked,
 	guint     *n_picks
 );
 
