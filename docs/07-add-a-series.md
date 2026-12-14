@@ -1329,8 +1329,9 @@ With the files, Axis removes the series at once and starts a job that moves
 the files. The list of series opens with a notice: "Harbour Lights (2024)
 was removed. Its 3 files are being deleted (they wait in the recycle folder
 for 2 days)." The notice links to the job, which shows how far it is. When
-it ends, the series' history, under **History**, says which files went and
-which stayed.
+it ends, the job's page says what was done (see
+[The deletion's job page](#the-deletions-job-page)), and the series'
+history, under **History**, says which files went and which stayed.
 
 Without the files, the notice says that the files were not touched, and how
 to delete them later.
@@ -1421,6 +1422,33 @@ While the job runs:
   and out of the index. The rest stay where they are, and the history says
   how many. No folder is removed. To take the rest, select **Retry** on the
   job's page, or delete again from the series' page.
+
+#### The deletion's job page
+
+Only an administrator sees this. The page of a job that deletes a title's
+files, under **Jobs**, says in words what the job was asked and what it
+did, below the job's state and progress:
+
+- **What was asked**: who asked, which title or season, why (the title was
+  removed, or Axis does not manage the series), and how many files, how big.
+  While the job waits or runs, the card names the files that it is to move,
+  up to 50. The files that the page left on disk are named too.
+- **What was done**, once the job ends:
+  - How many files moved, how big, into the recycle folder of which disk,
+    and when Axis deletes them for good, with the date.
+  - The files that stayed on disk, each with why, up to 50.
+  - The files that were gone already, the empty folders removed, and the
+    folders that stay with what they still hold.
+  - If the job stopped, why, and how many files it did not look at.
+  - The files moved, up to 50.
+- Links to the title's page and to **Recycled duplicates**, where each file
+  can be put back until it is deleted for good.
+
+The job's input, as the job was given it, is folded below under **Job
+input (payload)**. Select it to open it.
+
+A deletion that ran before Axis 1.0.1 does not say what it did on its page.
+Its title's history does.
 
 ### Delete the files of a series that Axis does not manage
 
@@ -1542,6 +1570,9 @@ box: follow the reason's link to deal with it.
   page, and **Delete its files** for a series that Axis does not manage,
   have run in the tests only, with made-up series and files. They have not
   been seen in a browser or run on a real library yet.
+- The deletion's job page in words, with the job's input folded, has run in
+  the tests only, with a made-up series. It has not been seen in a browser
+  yet.
 - Stopping the monitoring of many episodes at once from **Wanted**, and the
   filters by reason and by series, have run in the tests only, with made-up
   series. They have not been seen in a browser yet.

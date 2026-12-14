@@ -25,10 +25,10 @@
 
 ## 4. The job's page in words
 
-- [ ] 4.1 A per-kind card on the job's page; the raw payload folded for every kind.
-- [ ] 4.2 The deletion's job writes its outcome into its payload.
-- [ ] 4.3 The card for `import.title_files`: what was asked, what was done, the files, the links.
-- [ ] 4.4 Tests and guides 05 and 07.
+- [x] 4.1 A per-kind card on the job's page (`axis_web_jobs_add_describe()`); the raw payload folded for every kind.
+- [x] 4.2 The deletion's job writes its outcome into its payload when its run ends.
+- [x] 4.3 The card for `import.title_files`: what was asked, what was done, the files, the links.
+- [x] 4.4 Tests (`tests/test-web-imports.c`, `/web/imports/title-files/job-page`) and guides 04 and 07.
 
 ## 5. Blocked imports picked one by one
 

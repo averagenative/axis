@@ -3618,6 +3618,94 @@ axis_import_title_files_job_get(
 	GError                   **error
 );
 
+/* At most this many files are named in a job's outcome, and on its page. */
+#define AXIS_IMPORT_TITLE_FILES_SHOWN  50
+
+/**
+ * AxisImportTitleFilesDescription:
+ *
+ * A deletion of a title's files, for its job's page, in what was asked (the
+ * payload) and what was done (the outcome its run wrote into the payload).
+ *
+ * What was asked: @module, @owner_id (0 for a series on disk that Axis does
+ * not manage), @season (-1: the whole title), @title_id, @title_label,
+ * @label ("season 1 of Harbour Lights (2024)"), @user (nullable: who asked),
+ * @removed (the title was removed with it), @retention_s; @n_files of them,
+ * @n_videos videos (the rest subtitles), @n_no_item on no episode, @bytes in
+ * all; @asked: the first %AXIS_IMPORT_TITLE_FILES_SHOWN files as a person
+ * reads their paths; @n_review_left the files the review left, @review_left
+ * the first of them, "name (why)".
+ *
+ * The job: @state ("queued", "running", "succeeded", "failed",
+ * "cancelled"), @finished_us (0 while it has not ended).
+ *
+ * What was done, when @has_outcome (the last run that ended): @moved files
+ * (@moved_bytes) into the recycle folder of @disks (names), @gone already,
+ * @left (each in @left_files, the first named, "name (why)"),
+ * @remaining not looked at because it @stopped (@stop says why;
+ * @cancelled), @folders_removed, @kept: the folders that stay with what
+ * they still hold; @moved_files: the first files moved; @ended_us: when the
+ * run ended.
+ */
+typedef struct
+{
+	gchar      *module;
+	gint64      owner_id;
+	gint        season;
+	gint64      title_id;
+	gchar      *title_label;
+	gchar      *label;
+	gchar      *user;
+	gboolean    removed;
+	gint64      retention_s;
+	guint       n_files;
+	guint       n_videos;
+	guint       n_no_item;
+	guint64     bytes;
+	GPtrArray  *asked;
+	guint       n_review_left;
+	GPtrArray  *review_left;
+	gchar      *state;
+	gint64      finished_us;
+	gboolean    has_outcome;
+	guint       moved;
+	guint64     moved_bytes;
+	guint       gone;
+	guint       left;
+	guint       remaining;
+	guint       folders_removed;
+	gboolean    stopped;
+	gboolean    cancelled;
+	gchar      *stop;
+	GPtrArray  *disks;
+	GPtrArray  *left_files;
+	GPtrArray  *kept;
+	GPtrArray  *moved_files;
+	gint64      ended_us;
+} AxisImportTitleFilesDescription;
+
+void
+axis_import_title_files_description_free(AxisImportTitleFilesDescription *self);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportTitleFilesDescription, axis_import_title_files_description_free)
+
+/**
+ * axis_import_title_files_describe:
+ * @job_id: a job
+ * @out: (out) (transfer full) (nullable): what the deletion of a title's
+ *   files that is the job @job_id was asked and did; %NULL when the job is
+ *   not one
+ *
+ * For the job's page.  Reads only.
+ */
+gboolean
+axis_import_title_files_describe(
+	AxisImport                        *self,
+	gint64                             job_id,
+	AxisImportTitleFilesDescription  **out,
+	GError                           **error
+);
+
 G_END_DECLS
 
 #endif /* AXIS_IMPORT_H */

@@ -29,6 +29,18 @@ G_BEGIN_DECLS
 /* A fragment is split into events of about this size. */
 #define AXIS_JOBS_EVENT_CHUNK      (48 * 1024)
 
+/* The kinds whose job's page has a card in words. */
+#define AXIS_JOBS_MAX_DESCRIBE     8
+
+typedef struct
+{
+	gchar                     *kind;
+	AxisWebJobDescribeCollect  collect;
+	AxisWebJobDescribeRender   render;
+	GDestroyNotify             free_figures;
+	gpointer                   data;
+} AxisJobsDescribe;
+
 struct _AxisWebJobs
 {
 	AxisDbPool   *pool;
@@ -54,6 +66,10 @@ struct _AxisWebJobs
 	/* What needs attention is read again after a job ended (nullable: set
 	 * when the routes are registered). */
 	AxisAttentionPing *attention;
+
+	/* The cards in words, by kind (axis_web_jobs_add_describe()). */
+	AxisJobsDescribe describe[AXIS_JOBS_MAX_DESCRIBE];
+	guint            n_describe;
 };
 
 typedef void (*AxisJobsWorkFunc)(AxisWebJobs *jobs, gpointer data);

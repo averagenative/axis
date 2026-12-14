@@ -15,6 +15,7 @@
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
 
 #define ADD axis_web_storage_add
@@ -552,4 +553,266 @@ axis_web_title_files_busy_link(const AxisImportTitleFiles *plan)
 		return axis_web_browser_link(href, "Open the job");
 	}
 	return NULL;
+}
+
+/* ── The job's page ─────────────────────────────────────────────── */
+
+gpointer
+axis_web_title_files_job_collect(
+	gint64    job_id,
+	gboolean  admin,
+	gpointer  user_data
+){
+	AxisImport *import = user_data;
+	AxisImportTitleFilesDescription *d = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (!admin || import == NULL)
+		return NULL;
+	if (!axis_import_title_files_describe(import, job_id, &d, &error)) {
+		g_warning("job %" G_GINT64_FORMAT ": what it did could not be read for its page: %s", job_id, error->message);
+		return NULL;
+	}
+	return d;
+}
+
+void
+axis_web_title_files_job_free(gpointer figures)
+{
+	axis_import_title_files_description_free(figures);
+}
+
+/* A list of @texts, and "and N more" when @total is more. */
+static HtmxNode *
+named_list(
+	const GPtrArray *texts,
+	guint            total,
+	const gchar     *css_class
+){
+	HtmxUl *list = htmx_ul_new();
+	guint i;
+
+	if (css_class != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(list), css_class);
+	for (i = 0; i < texts->len; i++) {
+		HtmxLi *item = htmx_li_new();
+
+		ADD(item, axis_web_browser_name_node(g_ptr_array_index(texts, i)));
+		ADD(list, item);
+	}
+	list_more(list, MAX(total, texts->len), texts->len);
+	return HTMX_NODE(list);
+}
+
+/* The title's page, as the job left it: the season's series, the series on
+ * disk, or the removed title's page; %NULL for none. */
+static gchar *
+title_href(const AxisImportTitleFilesDescription *d)
+{
+	if (g_strcmp0(d->module, "tv") == 0 && !d->removed && d->owner_id > 0)
+		return g_strdup_printf("/series/%" G_GINT64_FORMAT, d->owner_id);
+	if (g_strcmp0(d->module, "tv") == 0 && d->owner_id <= 0 && d->title_id > 0)
+		return g_strdup_printf("/series/on-disk/%" G_GINT64_FORMAT, d->title_id);
+	if (d->title_id > 0)
+		return g_strdup_printf("/title/%" G_GINT64_FORMAT, d->title_id);
+	return NULL;
+}
+
+/* "Harbour Lights (2024), a series removed with it", ... */
+static gchar *
+asked_words(const AxisImportTitleFilesDescription *d)
+{
+	g_autofree gchar *count = axis_web_count(d->n_files, "file", "files");
+	g_autofree gchar *size = axis_size_format(d->bytes);
+	g_autofree gchar *videos = axis_web_count(d->n_videos, "video", "videos");
+	const gchar *label = d->label != NULL && d->label[0] != '\0' ? d->label : d->title_label != NULL ?
+		d->title_label : "a title";
+	const gchar *noun = g_strcmp0(d->module, "movies") == 0 ? "movie" : "series";
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *parts = NULL;
+	g_autofree gchar *who = NULL;
+
+	if (d->removed && d->owner_id > 0)
+		why = g_strdup_printf(", when the %s was removed", noun);
+	else if (d->owner_id <= 0)
+		why = g_strdup(", a series on disk that Axis does not manage");
+	else
+		why = g_strdup("");
+	parts = d->n_files == d->n_videos ? g_strdup_printf("%s", videos) : g_strdup_printf("%s and %u %s beside %s",
+		videos, d->n_files - d->n_videos, d->n_files - d->n_videos == 1 ? "subtitle" : "subtitles",
+		d->n_videos == 1 ? "it" : "them");
+	who = d->user != NULL ? g_strdup_printf("%s asked", d->user) : g_strdup("Axis was asked");
+	return g_strdup_printf("%s to delete the files of %s%s: %s (%s), %s.", who, label, why, count, size, parts);
+}
+
+static HtmxNode *
+asked_card(const AxisImportTitleFilesDescription *d)
+{
+	HtmxNode *card = axis_web_storage_card("What was asked");
+	g_autofree gchar *words = asked_words(d);
+	gboolean ended = d->finished_us > 0 || (g_strcmp0(d->state, "queued") != 0 && g_strcmp0(d->state, "running") != 0);
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "job-asked");
+	htmx_element_add_class(HTMX_ELEMENT(card), "title-files-job");
+	ADD(card, axis_web_storage_text(NULL, words));
+	if (d->n_no_item > 0) {
+		g_autofree gchar *files = axis_web_count(d->n_no_item, "of them is a file", "of them are files");
+		g_autofree gchar *text = g_strdup_printf("%s of the series on no episode.", files);
+
+		ADD(card, axis_web_storage_text("help", text));
+	}
+	/* The files it was to move, until it says what it moved. */
+	if ((!ended || !d->has_outcome) && d->asked->len > 0) {
+		ADD(card, axis_web_storage_text("help", d->n_files == 1 ? "The file it is to move into the recycle folder:" :
+			"The files it is to move into the recycle folder:"));
+		ADD(card, named_list(d->asked, d->n_files, "title-files-job-asked"));
+	}
+	if (d->n_review_left > 0) {
+		g_autofree gchar *files = axis_web_count(d->n_review_left, "file", "files");
+		g_autofree gchar *text = g_strdup_printf("The page that asked left %s on disk, which the job does not touch:",
+			files);
+
+		ADD(card, axis_web_storage_text("help", text));
+		ADD(card, named_list(d->review_left, d->n_review_left, "title-files-job-review-left"));
+	}
+	return card;
+}
+
+/* The words for when the files moved are deleted for good. */
+static gchar *
+until_words(const AxisImportTitleFilesDescription *d)
+{
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *when = NULL;
+	gint64 ended = d->ended_us > 0 ? d->ended_us : d->finished_us;
+
+	if (d->retention_s <= 0)
+		return g_strdup("The recycle folder keeps nothing here (import.recycle_retention is 0), so Axis deletes them "
+			"for good at the next clean-up, and they cannot be put back.");
+	after = axis_import_retention_words(d->retention_s);
+	if (ended <= 0)
+		return g_strdup_printf("Axis deletes them for good %s. Until then an administrator can put each back from "
+			"Recycled duplicates.", after);
+	when = axis_web_format_time(ended + d->retention_s * G_USEC_PER_SEC, "");
+	return g_strdup_printf("Axis deletes them for good %s, at about %s. Until then an administrator can put each back "
+		"from Recycled duplicates.", after, when);
+}
+
+static HtmxNode *
+done_card(const AxisImportTitleFilesDescription *d)
+{
+	HtmxNode *card = axis_web_storage_card("What was done");
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "job-done");
+	htmx_element_add_class(HTMX_ELEMENT(card), "title-files-job");
+	if (g_strcmp0(d->state, "queued") == 0) {
+		ADD(card, axis_web_storage_text(NULL, "Nothing yet: the job waits for its turn. Open this page again once it "
+			"has ended to see what it did."));
+		return card;
+	}
+	if (g_strcmp0(d->state, "running") == 0) {
+		ADD(card, axis_web_storage_text(NULL, "The job is running: the progress above says how far it is. Open this "
+			"page again once it has ended to see what it did."));
+		return card;
+	}
+	if (!d->has_outcome) {
+		ADD(card, axis_web_storage_text(NULL, g_strcmp0(d->state, "succeeded") == 0 ? "This job does not say here what "
+			"it did: it ran before Axis kept that for this page. The title's history says which files went." :
+			"The job ended before it moved any file: its error is above. Retry it, or delete again from the title's "
+			"page."));
+		return card;
+	}
+	if (d->moved > 0) {
+		g_autofree gchar *count = axis_web_count(d->moved, "file", "files");
+		g_autofree gchar *size = axis_size_format(d->moved_bytes);
+		g_autoptr(GString) disks = g_string_new(NULL);
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *until = until_words(d);
+		guint i;
+
+		for (i = 0; i < d->disks->len; i++)
+			g_string_append_printf(disks, "%s%s", i == 0 ? "" : i + 1 == d->disks->len ? " and " : ", ",
+				(const gchar *)g_ptr_array_index(d->disks, i));
+		text = g_strdup_printf("Moved %s (%s) into the recycle folder of %s (.axis-recycle at the top of the disk).",
+			count, size, disks->len > 0 ? disks->str : "their disk");
+		ADD(card, axis_web_storage_text("title-files-job-moved", text));
+		ADD(card, axis_web_storage_text(NULL, until));
+	} else {
+		ADD(card, axis_web_storage_text("title-files-job-moved", "No file was moved."));
+	}
+	if (d->gone > 0) {
+		g_autofree gchar *text = g_strdup_printf("%u %s gone already: an earlier run of this job, or something else, "
+			"took %s.", d->gone, d->gone == 1 ? "file was" : "files were", d->gone == 1 ? "it" : "them");
+
+		ADD(card, axis_web_storage_text(NULL, text));
+	}
+	if (d->stopped) {
+		g_autofree gchar *text = NULL;
+
+		if (d->cancelled)
+			text = g_strdup_printf("The job was cancelled. %u %s not looked at, and %s where %s %s: retry the job, or "
+				"delete again from the title's page, to take %s.", d->remaining, d->remaining == 1 ? "file was" :
+				"files were", d->remaining == 1 ? "stays" : "stay", d->remaining == 1 ? "it" : "they",
+				d->remaining == 1 ? "was" : "were", d->remaining == 1 ? "it" : "them");
+		else
+			text = g_strdup_printf("The job stopped: %s. %u %s not looked at, and %s where %s %s; no folder was "
+				"removed. Retry the job, or delete again from the title's page, to take %s.", d->stop != NULL ?
+				d->stop : "it could not go on", d->remaining, d->remaining == 1 ? "file was" : "files were",
+				d->remaining == 1 ? "stays" : "stay", d->remaining == 1 ? "it" : "they", d->remaining == 1 ? "was" :
+				"were", d->remaining == 1 ? "it" : "them");
+		ADD(card, axis_web_storage_text("title-files-job-stopped", text));
+	}
+	if (d->left > 0) {
+		g_autofree gchar *text = g_strdup_printf("%u %s on disk, each with why:", d->left, d->left == 1 ? "file stayed" :
+			"files stayed");
+
+		ADD(card, axis_web_storage_text(NULL, text));
+		ADD(card, named_list(d->left_files, d->left, "title-files-job-left"));
+	}
+	if (d->folders_removed > 0) {
+		g_autofree gchar *text = g_strdup_printf("%u empty %s removed.", d->folders_removed, d->folders_removed == 1 ?
+			"folder was" : "folders were");
+
+		ADD(card, axis_web_storage_text(NULL, text));
+	}
+	if (d->kept->len > 0) {
+		ADD(card, axis_web_storage_text(NULL, d->kept->len == 1 ? "This folder stays, with what it still holds:" :
+			"These folders stay, with what they still hold:"));
+		ADD(card, named_list(d->kept, d->kept->len, "title-files-job-kept"));
+	}
+	if (d->moved_files->len > 0) {
+		ADD(card, axis_web_storage_text("help", d->moved == 1 ? "The file moved:" : "The files moved:"));
+		ADD(card, named_list(d->moved_files, d->moved, "title-files-job-files"));
+	}
+	return card;
+}
+
+HtmxNode *
+axis_web_title_files_job_render(
+	HtmxRequest *request,
+	gint64       job_id,
+	gpointer     figures,
+	gpointer     user_data
+){
+	const AxisImportTitleFilesDescription *d = figures;
+	HtmxDiv *box = htmx_div_new();
+	HtmxDiv *links = htmx_div_new();
+	g_autofree gchar *href = title_href(d);
+
+	(void)request;
+	(void)job_id;
+	(void)user_data;
+	htmx_element_add_class(HTMX_ELEMENT(box), "title-files-job-words");
+	ADD(box, asked_card(d));
+	ADD(box, done_card(d));
+	htmx_element_add_class(HTMX_ELEMENT(links), "actions");
+	if (href != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Open %s", d->title_label != NULL && d->title_label[0] != '\0' ?
+			d->title_label : "the title");
+
+		ADD(links, axis_web_browser_link(href, text));
+	}
+	ADD(links, axis_web_browser_link("/duplicates/recycled", "Recycled duplicates"));
+	ADD(box, links);
+	return HTMX_NODE(box);
 }

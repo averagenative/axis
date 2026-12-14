@@ -919,9 +919,11 @@ files unless you press the button that says so.
 With the files, Axis removes the movie at once and starts a job that moves
 the files. The list of movies opens with a notice: "Hearth (1995) was
 removed. Its 2 files are being deleted (they wait in the recycle folder for
-2 days)." The notice links to the job, which shows how far it is. When it
-ends, the history, under **History**, says which files went and which
-stayed.
+2 days)." The notice links to the job, which shows how far it is. The
+job's page says in words what was asked and, once the job ends, what was
+done: see
+[The deletion's job page](07-add-a-series.md#the-deletions-job-page). The
+history, under **History**, also says which files went and which stayed.
 
 Without the files, the notice says that the files were not touched, and how
 to delete one of them later: open the file from **Library**, then select
@@ -982,6 +984,8 @@ itself.
   **Remove, and delete its N files**, and the notice on the list of movies
   after it, have run in the tests only, with made-up movies. They have not
   been seen in a browser yet.
+- The deletion's job page in words has run in the tests only, with a
+  made-up series. It has not been seen in a browser yet.
 - Stopping the monitoring of many movies at once from **Wanted** has run in
   the tests only, with made-up movies. It has not been seen in a browser
   yet.

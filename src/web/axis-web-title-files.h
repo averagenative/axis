@@ -162,6 +162,33 @@ axis_web_title_files_removed_notice(
 	const gchar                   *noun
 );
 
+/*
+ * The job's page of a deletion of a title's files, in words
+ * (web/axis-web-jobs.h, axis_web_jobs_add_describe(); @user_data the
+ * AxisImport): what was asked, by whom, and what was done (moved, where,
+ * until when; left and why; gone; the folders removed and kept and what
+ * they still hold), with the files named up to
+ * %AXIS_IMPORT_TITLE_FILES_SHOWN, and links to the title's page and to
+ * Recycled duplicates.  For administrators only, as the payload is.
+ */
+gpointer
+axis_web_title_files_job_collect(
+	gint64    job_id,
+	gboolean  admin,
+	gpointer  user_data
+);
+
+HtmxNode *
+axis_web_title_files_job_render(
+	HtmxRequest *request,
+	gint64       job_id,
+	gpointer     figures,
+	gpointer     user_data
+);
+
+void
+axis_web_title_files_job_free(gpointer figures);
+
 G_END_DECLS
 
 #endif /* AXIS_WEB_TITLE_FILES_H */

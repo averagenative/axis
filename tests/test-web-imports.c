@@ -47,6 +47,8 @@
 #include "download/axis-download.h"
 #include "import/axis-import.h"
 #include "import/axis-import-private.h"
+#include "jobs/axis-job-builtin.h"
+#include "jobs/axis-job-private.h"
 #include "indexer/axis-indexer.h"
 #include "indexer/axis-indexer-prowlarr.h"
 #include "library/axis-library-keep.h"
@@ -63,6 +65,8 @@
 #include "web/axis-web-hub.h"
 #include "web/axis-web-imports.h"
 #include "web/axis-web-imports-private.h"
+#include "web/axis-web-jobs.h"
+#include "web/axis-web-title-files.h"
 #include "web/axis-web-library.h"
 #include "web/axis-web-preview.h"
 #include "web/axis-web-probe.h"
@@ -115,6 +119,7 @@ typedef struct
 	AxisWebPreview       *preview;	/* (play) plays the files of imports, and the library's */
 	gchar                *tool[3];
 	AxisWebHub           *hub;
+	AxisWebJobs          *jobs;	/* the job's page of a deletion of a title's files */
 	AxisWebStorage       *storage_ui;
 	AxisWebLibrary       *library_ui;	/* (file-delete-and-replace) the file page's tests only */
 	AxisWebProbe         *probe_ui;	/* the same: the page of one library file */
@@ -227,6 +232,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		axis_web_imports_set_preview(fx->imports_ui, fx->preview);
 	}
 	fx->hub = axis_web_hub_new(NULL);
+	fx->jobs = axis_web_jobs_new(fx->t->pool, fx->hub);
+	axis_web_jobs_add_describe(fx->jobs, AXIS_IMPORT_TITLE_FILES_KIND, axis_web_title_files_job_collect,
+		axis_web_title_files_job_render, axis_web_title_files_job_free, fx->import);
 	fx->storage_ui = axis_web_storage_new(fx->t->storage, fx->hub);
 	if (data == FILE_PAGE) {
 		fx->library_ui = axis_web_library_new(fx->t->library, fx->t->storage);
@@ -240,6 +248,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
 		&error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(), fx->storage_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_jobs_get_module(), fx->jobs, &error));
 	if (data == FILE_PAGE) {
 		g_assert_true(axis_module_registry_register(fx->registry, axis_web_library_get_module(), fx->library_ui,
 			&error));
@@ -333,6 +342,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 		axis_web_probe_stop(fx->probe_ui);
 	if (fx->library_ui != NULL)
 		axis_web_library_stop(fx->library_ui);
+	axis_web_jobs_stop(fx->jobs);
 	axis_web_imports_stop(fx->imports_ui);
 	axis_web_preview_stop(fx->preview);
 	axis_module_registry_stop_all(fx->registry);
@@ -345,6 +355,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 		;
 	axis_web_free(fx->web);
 	axis_web_hub_free(fx->hub);
+	axis_web_jobs_free(fx->jobs);
 	axis_web_storage_free(fx->storage_ui);
 	axis_web_auth_free(fx->auth);
 	g_object_unref(fx->server);
@@ -6873,7 +6884,8 @@ text_file(
 	axis_test_db_exec(fx->t->db, "UPDATE library_root_state SET complete_generation = generation");
 }
 
-/* The deletion's job, run once as the queue would run it. */
+/* The deletion's job, run once as the queue would run it, with its context
+ * (so that it writes what it did for its page). */
 static void
 title_files_run(
 	Fixture *fx,
@@ -6883,12 +6895,25 @@ title_files_run(
 	g_autoptr(JsonParser) parser = json_parser_new();
 	g_autoptr(GError) error = NULL;
 	AxisImportTitleFilesReport report;
+	AxisJobContext *context;
+	AxisJobClaim claim;
 
 	g_assert_nonnull(text);
 	g_assert_true(json_parser_load_from_data(parser, text, -1, &error));
 	g_assert_no_error(error);
-	g_assert_true(axis_import_title_files_run(fx->import, json_node_get_object(json_parser_get_root(parser)), NULL,
+	memset(&claim, 0, sizeof(claim));
+	claim.id = job;
+	claim.kind = (gchar *)AXIS_IMPORT_TITLE_FILES_KIND;
+	claim.queue = (gchar *)AXIS_JOB_MAINTENANCE_QUEUE;
+	claim.payload = (gchar *)"{}";
+	claim.attempt = 1;
+	claim.max_attempts = 1;
+	claim.lease_token = (gchar *)"00000000-0000-0000-0000-000000000000";
+	context = axis_job_context_new(&claim, json_node_get_object(json_parser_get_root(parser)), fx->t->pool, NULL,
+		NULL, NULL);
+	g_assert_true(axis_import_title_files_run(fx->import, json_node_get_object(json_parser_get_root(parser)), context,
 		&report, &error));
+	axis_job_context_unref(context);
 	g_assert_no_error(error);
 	g_assert_false(report.stopped);
 	axis_import_title_files_report_clear(&report);
@@ -7431,6 +7456,98 @@ test_title_files_on_disk(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * fixes-1.0.1: the job's page of a deletion of a title's files says in
+ * words what was asked and what was done, for an administrator: while it
+ * waits, the files it is to move; once it ran, what moved, where and until
+ * when, what stayed and why, the folders removed and kept with what they
+ * hold, and links to the title's page and to Recycled duplicates; the
+ * payload is folded below.  A viewer sees neither.
+ */
+static void
+test_title_files_job_page(Fixture *fx, gconstpointer data)
+{
+	gint64 series = add_harbour(fx);
+	gint64 title = qi(fx, "SELECT title_id FROM series WHERE id = %" G_GINT64_FORMAT, series);
+	g_autofree gchar *action = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", series);
+	g_autofree gchar *e3 = g_build_filename(fx->shows, TF_S02E01, NULL);
+	g_autofree gchar *second = g_build_filename(fx->shows, TF_FOLDER, "Season 02", "second-name.mkv", NULL);
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *title_href = g_strdup_printf("href=\"/title/%" G_GINT64_FORMAT "\"", title);
+	AxisTestReply reply;
+	gint64 job;
+
+	season_video(fx, series, TF_S01E01, 1, "1", 75);
+	season_video(fx, series, TF_S02E01, 2, "1", 76);
+	text_file(fx, fx->shows, fx->series_root, TF_S01SUB);
+	reply = get_as(fx, fx->admin, action);
+	g_assert_cmpuint(reply.status, ==, 200);
+	digest = digest_of(reply.body);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("delete_files=yes&confirm=yes&digest=%s", digest);
+	reply = post_as(fx, fx->admin, action, action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	job = qi(fx, "SELECT id FROM job WHERE kind = 'import.title_files'");
+	page = g_strdup_printf("/jobs/%" G_GINT64_FORMAT, job);
+
+	/* Queued: what was asked, and the files it is to move. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	save_page("title-files-job-queued.html", reply.body);
+	{
+		const gchar *const marks[] = {
+			"<h2>What was asked</h2>", "root asked to delete the files of Harbour Lights (2024), when the series was "
+			"removed: 3 files (", "), 2 videos and 1 subtitle beside them.", "The files it is to move into the recycle "
+			"folder:", "<bdi>Harbour Lights (2024)/Season 01/Harbour Lights (2024) - S01E01.mkv</bdi>",
+			"<h2>What was done</h2>", "Nothing yet: the job waits for its turn.", title_href,
+			"href=\"/duplicates/recycled\"", "id=\"job-payload\"", "<summary>Job input (payload)</summary>", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+
+	/* Run, with a second name on the disk for the season 2 file: it stays,
+	 * and so does its folder. */
+	g_assert_cmpint(link(e3, second), ==, 0);
+	title_files_run(fx, job);
+	g_assert_true(g_file_test(e3, G_FILE_TEST_IS_REGULAR));
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	save_page("title-files-job-done.html", reply.body);
+	assert_lacks(reply.body, "The files it is to move");
+	{
+		const gchar *const marks[] = {
+			"<h2>What was asked</h2>", "<h2>What was done</h2>", "Moved 2 files (",
+			") into the recycle folder of Disk one (.axis-recycle at the top of the disk).",
+			"Axis deletes them for good after 2 days, at about ", "Until then an administrator can put each back "
+			"from Recycled duplicates.", "1 file stayed on disk, each with why:",
+			"Harbour Lights (2024) - S02E01.mkv (The file has another name on its disk", "1 empty folder was removed.",
+			"This folder stays, with what it still holds:", "Harbour Lights (2024), which still holds 1 file",
+			"The files moved:",
+			"Harbour Lights (2024) - S01E01.mkv", "Open Harbour Lights (2024)", "Recycled duplicates", NULL
+		};
+
+		assert_in_order(reply.body, marks);
+	}
+	axis_test_reply_clear(&reply);
+	/* The payload holds what was done, for this page. */
+	assert_qf(fx, "2", "SELECT payload->'outcome'->>'moved' FROM job WHERE id = %" G_GINT64_FORMAT, job);
+
+	/* A viewer: the job, without the words or the payload. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "What was asked");
+	assert_lacks(reply.body, "Job input (payload)");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(g_unlink(second), ==, 0);
+}
+
+/*
  * delete-with-files, a movie removed with its file and the subtitle beside
  * it, from the Remove link on its page: the folder goes once it is empty.
  */
@@ -7586,6 +7703,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/title-files/series", test_title_files_series);
 	ADD("/web/imports/title-files/no-episode", test_title_files_no_episode);
 	ADD("/web/imports/title-files/on-disk", test_title_files_on_disk);
+	ADD("/web/imports/title-files/job-page", test_title_files_job_page);
 	ADD("/web/imports/title-files/movie", test_title_files_movie);
 #define ADD_FILE_PAGE(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, FILE_PAGE, func)
 	ADD_FILE_PAGE("/web/imports/file/delete", test_file_delete);

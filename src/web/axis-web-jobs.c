@@ -557,6 +557,8 @@ typedef struct
 	guint       status;		/* nonzero: answer with this instead */
 	const gchar *status_text;
 	gchar      *status_owned;	/* a status text made for this answer */
+	const AxisJobsDescribe *describe;	/* the kind's card in words, if any */
+	gpointer    figures;	/* what it shows, read on the worker */
 	GError     *error;
 } JobWork;
 
@@ -565,6 +567,8 @@ job_work_free(gpointer data)
 {
 	JobWork *work = data;
 
+	if (work->figures != NULL && work->describe->free_figures != NULL)
+		work->describe->free_figures(work->figures);
 	axis_job_row_free(work->row);
 	g_free(work->by);
 	g_free(work->status_owned);
@@ -722,6 +726,16 @@ job_work_run(
 	axis_web_jobs_get(jobs->pool, jobs->kinds, work->id, FALSE, &work->row, &work->error);
 	if (work->error == NULL && work->row == NULL)
 		work->status = 404;
+	/* The page: its kind's card in words, read here. */
+	if (work->kind == WORK_VIEW && work->row != NULL && work->row->kind != NULL) {
+		guint i;
+
+		for (i = 0; i < jobs->n_describe && work->describe == NULL; i++)
+			if (strcmp(jobs->describe[i].kind, work->row->kind) == 0)
+				work->describe = &jobs->describe[i];
+		if (work->describe != NULL)
+			work->figures = work->describe->collect(work->id, work->admin, work->describe->data);
+	}
 }
 
 static HtmxResponse *
@@ -800,6 +814,14 @@ job_build(
 	htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(back));
 	node = axis_web_jobs_detail_new(work->row, work->admin);
 	htmx_node_add_child(HTMX_NODE(content), node);
+	if (work->figures != NULL) {
+		HtmxNode *words = work->describe->render(request, work->id, work->figures, work->describe->data);
+
+		if (words != NULL) {
+			htmx_node_add_child(HTMX_NODE(content), words);
+			g_object_unref(words);
+		}
+	}
 	{
 		g_autoptr(HtmxNode) earlier = axis_web_jobs_earlier_new(work->row, work->admin);
 
@@ -1250,10 +1272,37 @@ axis_web_jobs_free(AxisWebJobs *self)
 		return;
 
 	axis_web_jobs_stop(self);
+	while (self->n_describe > 0)
+		g_free(self->describe[--self->n_describe].kind);
 	axis_attention_ping_unref(self->attention);
 	g_hash_table_unref(self->dirty);
 	g_clear_pointer(&self->kinds, axis_job_registry_unref);
 	g_free(self);
+}
+
+void
+axis_web_jobs_add_describe(
+	AxisWebJobs                *self,
+	const gchar                *kind,
+	AxisWebJobDescribeCollect   collect,
+	AxisWebJobDescribeRender    render,
+	GDestroyNotify              free_figures,
+	gpointer                    user_data
+){
+	AxisJobsDescribe *d;
+	guint i;
+
+	g_return_if_fail(self != NULL && kind != NULL && collect != NULL && render != NULL);
+	g_return_if_fail(self->n_describe < AXIS_JOBS_MAX_DESCRIBE);
+	for (i = 0; i < self->n_describe; i++)
+		g_return_if_fail(strcmp(self->describe[i].kind, kind) != 0);
+
+	d = &self->describe[self->n_describe++];
+	d->kind = g_strdup(kind);
+	d->collect = collect;
+	d->render = render;
+	d->free_figures = free_figures;
+	d->data = user_data;
 }
 
 void
