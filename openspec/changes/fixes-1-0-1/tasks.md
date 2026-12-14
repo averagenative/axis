@@ -32,9 +32,9 @@
 
 ## 5. Blocked imports picked one by one
 
-- [ ] 5.1 A tick box per overridable row, ticked; **Import the selected anyway**; none ticked refused.
-- [ ] 5.2 The post takes the ticked ids still blocked and overridable; the notice counts what was left and why.
-- [ ] 5.3 Tests and guide 05.
+- [x] 5.1 A tick box per overridable row, ticked, in one form that wraps the table; **Import the selected anyway**; none ticked refused; no hidden list of ids.
+- [x] 5.2 The post takes the ticked ids still blocked and overridable; the notice counts what was left and why (not ticked, cannot be overridden, refused, no longer blocked).
+- [x] 5.3 Tests (`tests/test-web-imports.c`, `/web/imports/anyway-all`) and guides 05 and 23.
 
 ## 6. Summary notices count episodes
 

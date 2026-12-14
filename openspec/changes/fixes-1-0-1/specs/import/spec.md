@@ -30,3 +30,30 @@ Axis SHALL delete the files of a movie, a series or one season of a series only 
 #### Scenario: A file that identification ties to another title meanwhile
 - **WHEN** a series is removed with its files, one of them a file on no episode that identification tied to it, and identification ties that file to another title before the job reaches it
 - **THEN** that file stays, and the history says Identify no longer ties it to this title
+
+### Requirement: Every blocked import that a person checked can be imported anyway at once
+The Imports page SHALL offer an administrator, when at least one listed blocked import is one whose own page offers "Import anyway", one form that wraps the card's table of blocked imports: each such row SHALL have a box in a first "Include" column, ticked, named for a screen reader with the import's title; a row that "Import anyway" cannot override SHALL have no box; the form SHALL have a required tick ("I checked: these are the right files") and the button "Import the selected anyway", and SHALL carry no other list of imports. It SHALL offer no form otherwise, and a person who is not an administrator SHALL see the table alone. Its post SHALL require the session's CSRF token, an administrator and the tick, SHALL refuse with 400 a post with no import ticked ("Tick at least one import.") or a box whose name is not an import's id, and SHALL change nothing then. It SHALL apply to each ticked import the single "import anyway" of that import's page, with its rules and its record of who overrode what, when the import is still blocked when the post is made and the single action would be offered for it; it SHALL leave every other import as it is, among them one that "import anyway" cannot override, one not ticked (left out, or blocked after the page was drawn), and one that the single action refuses. The post SHALL be answered with a redirect to the Imports page, which SHALL say how many imports were queued and how many were left, and why, in brief.
+
+#### Scenario: Eighteen imports stopped by the runtime check
+- **WHEN** 18 imports are blocked only by the runtime check, and an administrator leaves every box ticked, ticks "I checked: these are the right files" and selects **Import the selected anyway**
+- **THEN** each is queued again with the runtime check overridden in that administrator's name and recorded as on its own page, and the Imports page says that 18 imports were queued
+
+#### Scenario: One left out
+- **WHEN** an administrator unticks one of four imports that can be overridden, and posts
+- **THEN** the other three are queued, the unticked one stays blocked, and the page counts it among those that were not ticked
+
+#### Scenario: One that cannot be overridden
+- **WHEN** one of the blocked imports waits on a disk that is away, and the others can be overridden
+- **THEN** that row has no box, the post leaves that import blocked, and the page says that one was left because "Import anyway" cannot override it
+
+#### Scenario: The list changed after the page was drawn
+- **WHEN** another import is blocked, and one of those ticked is retried by another person, between the page and the post
+- **THEN** the new one is left blocked and counted as not ticked, the retried one is left as it is and counted as no longer blocked, the rest are queued, and the page counts each
+
+#### Scenario: Without the tick, or with no box ticked
+- **WHEN** the form is posted without its tick, or with no import ticked
+- **THEN** the post is refused with 400 and no import changes
+
+#### Scenario: Nothing to override
+- **WHEN** no listed import can be imported anyway, or the person is not an administrator
+- **THEN** the card has no such form and no boxes

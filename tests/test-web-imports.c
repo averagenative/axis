@@ -5242,37 +5242,55 @@ stopped_import(
 	return g_ascii_strtoll(id, NULL, 10);
 }
 
-/* The ids the page's "Import all anyway" form carries. */
+/* The ids the page's "Import the selected anyway" form carries a tick
+ * for, in the order of the page ("12,15,40"). */
 static gchar *
 anyway_ids_of(const gchar *body)
 {
-	g_autoptr(GRegex) after = g_regex_new("name=\"ids\"[^>]*value=\"([0-9,]+)\"", 0, 0, NULL);
-	g_autoptr(GRegex) before = g_regex_new("value=\"([0-9,]+)\"[^>]*name=\"ids\"", 0, 0, NULL);
-	g_autoptr(GMatchInfo) first = NULL;
-	g_autoptr(GMatchInfo) second = NULL;
+	g_autoptr(GRegex) tick = g_regex_new("<input[^>]*name=\"pick_([0-9]+)\"", 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+	GString *ids = g_string_new(NULL);
 
-	if (g_regex_match(after, body, 0, &first))
-		return g_match_info_fetch(first, 1);
-	if (g_regex_match(before, body, 0, &second))
-		return g_match_info_fetch(second, 1);
-	g_error("no ids in:\n%s", body);
-	return NULL;
+	g_regex_match(tick, body, 0, &info);
+	while (g_match_info_matches(info)) {
+		g_autofree gchar *id = g_match_info_fetch(info, 1);
+
+		g_string_append_printf(ids, "%s%s", ids->len > 0 ? "," : "", id);
+		g_match_info_next(info, NULL);
+	}
+	return g_string_free(ids, FALSE);
+}
+
+/* The tag of the tick of @id, which is ticked and named for a screen reader;
+ * NULL when there is none. */
+static gchar *
+anyway_tick_of(
+	const gchar *body,
+	gint64       id
+){
+	g_autofree gchar *pattern = g_strdup_printf("<input[^>]*name=\"pick_%" G_GINT64_FORMAT "\"[^>]*>", id);
+	g_autoptr(GRegex) tick = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+
+	if (!g_regex_match(tick, body, 0, &info))
+		return NULL;
+	return g_match_info_fetch(info, 0);
 }
 
 /*
- * "Import all anyway" on the Imports page is offered for the blocked
- * imports whose own page offers "Import anyway", and for those alone.  Its
- * post takes each of them as that page does (overridden in the user's
- * name, recorded, queued), leaves the others as they are, takes none that
- * was blocked after the page was shown, and comes back to the card with a
- * notice that counts both.  Without its tick, its token or an
- * administrator it changes nothing.
+ * "Import the selected anyway" on the Imports page has a tick, ticked, for
+ * the blocked imports whose own page offers "Import anyway", and for those
+ * alone, in one form that wraps the table.  Its post takes the ticked ones
+ * as that page does (overridden in the user's name, recorded, queued),
+ * leaves the others as they are, takes none that was blocked after the page
+ * was shown, and comes back to the card with a notice that counts what was
+ * queued and what was left.  Without a tick, its confirmation, its token or
+ * an administrator it changes nothing.
  */
 static void
 test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 {
 	g_autofree gchar *ids = NULL;
-	g_autofree gchar *escaped = NULL;
 	g_autofree gchar *form = NULL;
 	g_autofree gchar *no_tick = NULL;
 	g_autofree gchar *expected = NULL;
@@ -5282,8 +5300,10 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	gint64 orchard;
 	gint64 meridian;
 	gint64 harbour;
+	gint64 brook;
 	gint64 partial;
 	gint64 later;
+	g_autofree gchar *tag = NULL;
 	AxisTestReply reply;
 
 	/* Nothing that "import anyway" can override: no form. */
@@ -5294,6 +5314,7 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_contains(reply.body, "Copper Valley (2007)");
 	assert_lacks(reply.body, "/imports/anyway");
 	assert_lacks(reply.body, "I checked: these are the right files");
+	assert_lacks(reply.body, "pick_");
 	axis_test_reply_clear(&reply);
 
 	/* Two movies and a series' episode it can override; one partly
@@ -5304,22 +5325,45 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 		"blocked", "wrong_name", TRUE);
 	harbour = stopped_import(fx, "tv", "Harbour Lights (2024)", "Harbour.Lights.S01E01.1080p.WEB-DL.x264-MADEUP",
 		"blocked", "runtime", TRUE);
+	brook = stopped_import(fx, "movies", "Silver Brook (2012)", "Silver.Brook.2012.1080p.BluRay.x264-MADEUP",
+		"blocked", "runtime", TRUE);
 	partial = stopped_import(fx, "movies", "Thornbury Gate (1999)", "Thornbury.Gate.1999.1080p.BluRay.x264-MADEUP",
 		"partial", "runtime", TRUE);
 	reply = get_as(fx, fx->admin, "/imports");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "id=\"imports-blocked\"");
-	assert_contains(reply.body, "3 of the imports above are blocked only by what");
-	assert_contains(reply.body, "When you have checked that they are the right files, import them all at once. Each is "
-		"imported anyway as on its own page, and what you override is recorded with your name.");
+	assert_contains(reply.body, "4 of the imports below are blocked only by what");
+	assert_contains(reply.body, "Untick the ones to leave out.");
+	assert_contains(reply.body, "Each ticked import is imported anyway as on its own page, and what you override is "
+		"recorded with your name.");
 	assert_contains(reply.body, "I checked: these are the right files");
-	assert_contains(reply.body, "Import all 3 anyway");
+	assert_contains(reply.body, "Import the selected anyway");
+	assert_lacks(reply.body, "Import all");
+	assert_lacks(reply.body, "name=\"ids\"");
+	assert_lacks(reply.body, "name=\"shown\"");
+	/* One form wraps the blocked table; the waiting table has no tick. */
+	{
+		g_autoptr(GRegex) wrapped = g_regex_new("<form[^>]*action=\"/imports/anyway\".*?<table.*?Lantern Orchard.*?"
+			"</table>.*?</form>", G_REGEX_DOTALL, 0, NULL);
+
+		g_assert_true(g_regex_match(wrapped, reply.body, 0, NULL));
+	}
+	assert_contains(reply.body, "<th class=\"col-text\" scope=\"col\">Include</th>");
+	/* A tick, ticked and named, for the overridable rows only. */
+	tag = anyway_tick_of(reply.body, orchard);
+	g_assert_nonnull(tag);
+	assert_contains(tag, "checked");
+	assert_contains(tag, "aria-label=\"Import anyway: Lantern Orchard (2003)\"");
+	assert_contains(tag, "value=\"yes\"");
+	g_clear_pointer(&tag, g_free);
+	g_assert_null((tag = anyway_tick_of(reply.body, offline)));
+	g_assert_null((tag = anyway_tick_of(reply.body, partial)));
 	assert_csp_clean(reply.body);
 	assert_forms_carry_token(reply.body);
 	axis_test_web_assert_tables(reply.body);
 	ids = anyway_ids_of(reply.body);
-	expected = g_strdup_printf("%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT, orchard, meridian,
-		harbour);
+	expected = g_strdup_printf("%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT,
+		orchard, meridian, harbour, brook);
 	g_assert_cmpstr(ids, ==, expected);
 	save_page("imports-anyway-all.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -5330,11 +5374,13 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_lacks(reply.body, "/imports/anyway");
 	axis_test_reply_clear(&reply);
 
-	/* No token, a viewer, no tick, no ids or ids that are not numbers:
+	/* No token, a viewer, no tick, or a tick whose name is not an id:
 	 * refused, and nothing changed. */
-	escaped = g_uri_escape_string(ids, NULL, TRUE);
-	form = g_strdup_printf("ids=%s&confirm=yes", escaped);
-	no_tick = g_strdup_printf("ids=%s", escaped);
+	/* The page's own post with brook unticked: the ticks of the other three,
+	 * and nothing else of the list. */
+	form = g_strdup_printf("pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT
+		"=yes&confirm=yes", orchard, meridian, harbour);
+	no_tick = g_strdup_printf("pick_%" G_GINT64_FORMAT "=yes", orchard);
 	reply = post_as(fx, fx->admin, NULL, "/imports/anyway", form);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
@@ -5345,14 +5391,30 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	g_assert_cmpuint(reply.status, ==, 400);
 	assert_contains(reply.body, "Tick the box to confirm.");
 	axis_test_reply_clear(&reply);
+	/* None ticked (a tick that is not "yes" is none): nothing done. */
 	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Tick at least one import.");
 	axis_test_reply_clear(&reply);
-	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "ids=1%2C-2&confirm=yes");
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_1=no&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Tick at least one import.");
+	axis_test_reply_clear(&reply);
+	/* A name that is not an id. */
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_x1=yes&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_-2=yes&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_0=yes&confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", "pick_1234567890123456789=yes&confirm=yes");
 	g_assert_cmpuint(reply.status, ==, 400);
 	axis_test_reply_clear(&reply);
 	assert_qf(fx, "0", "SELECT count(*) FROM import_action");
-	assert_qf(fx, "4/1", "SELECT count(*) FILTER (WHERE state = 'blocked') || '/' || count(*) FILTER (WHERE state ="
+	assert_qf(fx, "5/1", "SELECT count(*) FILTER (WHERE state = 'blocked') || '/' || count(*) FILTER (WHERE state ="
 		" 'partial') FROM import");
 	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE dedupe_key LIKE '" AXIS_IMPORT_KEY_PREFIX "%%'");
 
@@ -5366,7 +5428,8 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	location = g_strdup(axis_test_reply_header(&reply, "Location"));
-	g_assert_true(g_str_has_prefix(location, "/imports?queued=2&cannot=2&newer=1&gone=1&done=import_all"));
+	g_assert_true(g_str_has_prefix(location,
+		"/imports?queued=2&cannot=2&unticked=2&gone=1&done=import_all"));
 	assert_back_to_place(fx, &reply, "imports-blocked");
 
 	/* Each one as its own page takes it: overridden in the user's name,
@@ -5383,7 +5446,10 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE dedupe_key = '" AXIS_IMPORT_KEY_PREFIX "%" G_GINT64_FORMAT
 		"' AND state = 'queued'", harbour);
 	/* The others are as they were: the disk away, the partly imported one,
-	 * the one blocked since, and the one retried meanwhile. */
+	 * the one left unticked, the one blocked since, and the one retried
+	 * meanwhile. */
+	assert_qf(fx, "blocked/runtime/", "SELECT state || '/' || reason || '/' || coalesce(override_by, '')"
+		" FROM import WHERE id = %" G_GINT64_FORMAT, brook);
 	assert_qf(fx, "blocked/volume_offline/", "SELECT state || '/' || reason || '/' || coalesce(override_by, '')"
 		" FROM import WHERE id = %" G_GINT64_FORMAT, offline);
 	assert_qf(fx, "partial/runtime/", "SELECT state || '/' || reason || '/' || coalesce(override_by, '')"
@@ -5399,20 +5465,31 @@ test_anyway_all(Fixture *fx, gconstpointer data G_GNUC_UNUSED)
 	reply = get_as(fx, fx->admin, after);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "2 imports are queued again, with what blocked them overridden in your name.");
-	assert_contains(reply.body, "3 are left as they are: 2 that &quot;Import anyway&quot; cannot override, 1 blocked "
-		"after the page was shown. Open each to see what blocks it.");
+	assert_contains(reply.body, "4 are left as they are: 2 that &quot;Import anyway&quot; cannot override, 2 that were "
+		"not ticked (left out, or blocked after the page was shown). Open each to see what blocks it.");
 	assert_contains(reply.body, "1 was no longer blocked, and was left alone.");
-	assert_contains(reply.body, "Import 1 anyway");
-	assert_contains(reply.body, "1 of the imports above is blocked only by what");
-	assert_contains(reply.body, "When you have checked that it has the right files, import it from here. It is "
-		"imported anyway as on its own page");
+	assert_contains(reply.body, "Import the selected anyway");
+	assert_contains(reply.body, "2 of the imports below are blocked only by what");
 	g_clear_pointer(&ids, g_free);
 	ids = anyway_ids_of(reply.body);
 	g_free(expected);
-	expected = g_strdup_printf("%" G_GINT64_FORMAT, later);
+	expected = g_strdup_printf("%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT, brook, later);
 	g_assert_cmpstr(ids, ==, expected);
 	save_page("imports-anyway-all-done.html", reply.body);
 	axis_test_reply_clear(&reply);
+
+	/* A ticked import that is no longer blocked: it counts as gone, and
+	 * what was not ticked as not ticked. */
+	{
+		g_autofree gchar *gone_form = g_strdup_printf("pick_%" G_GINT64_FORMAT "=yes&confirm=yes", meridian);
+
+		reply = post_as(fx, fx->admin, "/imports", "/imports/anyway", gone_form);
+		g_assert_cmpuint(reply.status, ==, 303);
+		g_assert_true(g_str_has_prefix(axis_test_reply_header(&reply, "Location"),
+			"/imports?queued=0&cannot=2&unticked=2&gone=1&done=import_all"));
+		axis_test_reply_clear(&reply);
+	}
+	assert_qf(fx, "2", "SELECT count(*) FROM import_action");
 
 	/* The notice's words for one, and for a refusal; a count that is not a
 	 * number is none; without its word there is no notice. */
