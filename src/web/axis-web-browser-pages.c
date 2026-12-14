@@ -1823,9 +1823,11 @@ list_done(
 				g_strdup("/library/files");
 		axis_library_filter_clear(&plain);
 
-		/* The files the last scan did not find: an administrator forgets
-		 * the ones removed by hand (forget-suspected-files). */
-		if (axis_web_request_is_admin(request) && g_strcmp0(work->filter.state, "suspected") == 0 &&
+		/* The files the last scan did not find, and the ones a second scan
+		 * confirmed missing, which are listed for 30 days: an administrator
+		 * forgets the ones removed by hand (forget-suspected-files). */
+		if (axis_web_request_is_admin(request) && (g_strcmp0(work->filter.state, "suspected") == 0 ||
+		    g_strcmp0(work->filter.state, "missing") == 0) &&
 		    !axis_library_filter_needs_estimator(&work->filter))
 			BROWSER_ADD(card, forget_form(request, work, query));
 		else

@@ -262,7 +262,7 @@ file_table(
 		HtmxA *link = htmx_a_new_with_href(href);
 
 		htmx_element_add_class(HTMX_ELEMENT(name), "scan-path");
-		if (n_picks != NULL && g_strcmp0(file->state, "suspected") == 0) {
+		if (n_picks != NULL && (g_strcmp0(file->state, "suspected") == 0 || g_strcmp0(file->state, "missing") == 0)) {
 			g_autofree gchar *label = axis_library_name_display(slash != NULL ? slash + 1 : file->rel_path);
 
 			BROWSER_ADD(name, axis_web_unmonitor_tick(file->id, label));

@@ -316,7 +316,7 @@ forget_list(
 	guint pages;
 
 	axis_library_filter_copy(&filter, &work->filter);
-	filter.state = "suspected";
+	filter.state = g_strcmp0(work->filter.state, "missing") == 0 ? "missing" : "suspected";
 	filter.after = 0;
 	filter.since = 0;
 	for (pages = 0; ok && work->ids->len < AXIS_LIBRARY_FORGET_MAX && pages <= AXIS_LIBRARY_FORGET_MAX /
