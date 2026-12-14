@@ -14,7 +14,8 @@
 # this file.  The token is never given on the command line.  A key the portal
 # does not know stops it, with the key's name: it has no setting for a
 # database, a media path, an indexer, a download client or a details
-# provider, and it writes no file.
+# provider, and it writes no file but its own log files, in log_dir, when
+# that is set.
 
 [portal]
 # The daemon's portal listener (server.portal_listen_port of axisd; 7801 in
@@ -57,3 +58,17 @@ trusted_proxies = 127.0.0.1
 
 # log_level = info
 # log_format = text
+
+# The portal's own log files, beside standard error: axis.log (every line
+# of its log) and access.log (one line for each request: the account, the
+# client's address, the method, the path, the status, the bytes and the
+# milliseconds; never a query string, a cookie, a password or the token).
+# Not set: the portal writes no file at all.  The folder is made if it is
+# missing (mode 0750); one that every user may write is refused.  The other
+# keys are the daemon's log.max_size, log.keep, log.max_total and
+# log.access_routine.
+# log_dir = /var/log/axis-portal
+# log_max_size = 10MiB
+# log_keep = 10
+# log_max_total = 500MiB
+# log_access_routine = false

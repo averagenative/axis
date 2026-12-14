@@ -238,8 +238,10 @@ axis_portal_app_new(
 	GError                 **error
 );
 
-/* Installs the request limits and the one function that answers every
- * request on @server, which must not listen yet. */
+/* Installs the request limits, the access log (web/axis-access-log.h: a
+ * line in access.log for every request once log files are installed) and
+ * the one function that answers every request on @server, which must not
+ * listen yet. */
 void
 axis_portal_app_install(
 	AxisPortalApp *self,
@@ -312,6 +314,15 @@ axis_portal_app_get_counted_sessions(AxisPortalApp *self);
 /* How many answers of requests and withdrawals wait for their page. */
 guint
 axis_portal_app_get_told_kept(AxisPortalApp *self);
+
+/* Whether access.log leaves out a request at @path answered @status unless
+ * log_access_routine is set: the stylesheet, and the probe, when they
+ * succeeded (as the daemon leaves out its static files). */
+gboolean
+axis_portal_app_access_is_routine(
+	const gchar *path,
+	guint        status
+);
 
 G_END_DECLS
 

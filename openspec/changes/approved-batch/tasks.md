@@ -6,3 +6,12 @@
 - [x] 1.2 The form under the tabs (**Series**, **Filter**, **Clear**), keeping the tab, the reason and the series; the tabs, the reasons, the pages and the stop form keep `q`; the redirect after a post keeps it.
 - [x] 1.3 Tests: `/web-attention/person/wanted-series-search`; the page's cost with a search in `/web/tv-scale/pages`.
 - [x] 1.4 Guide 07.
+
+## 2. The request portal's own log files
+
+- [x] 2.1 The portal's keys `log_dir`, `log_max_size`, `log_keep`, `log_max_total`, `log_access_routine` (`AXIS_PORTAL_LOG_*`), with the daemon's defaults and bounds; `log_dir` an absolute path of plain parts.
+- [x] 2.2 `main.c`: the lines of the start kept, the files opened in `log_dir` and installed, flushed at the end; a folder that can't be written said once.
+- [x] 2.3 The access log on the portal's listener: the client the portal decided, the account the daemon gave (or the one that logged in); the stylesheet and the probe routine.
+- [x] 2.4 The image makes `/var/log/axis-portal`; the three examples have the lines to uncomment; the Log files page says where the portal's files are.
+- [x] 2.5 Tests: `/portal/config/log-files`, `/portal/process/log-files`, `/log-files/web/page`.
+- [x] 2.6 Deployment guide, guides 20 and 23, the project record's known limits.

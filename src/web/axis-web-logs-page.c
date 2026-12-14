@@ -182,6 +182,11 @@ handle_logs(
 	files = files_card();
 	if (files != NULL)
 		axis_web_auth_add(content, files);
+	/* The portal is another program, often in another container: its
+	 * files are where it writes them, out of this daemon's reach. */
+	axis_web_auth_add(content, paragraph("The request portal (axis-portal) writes its own log files, axis.log and "
+		"access.log, in a folder of its own when its log_dir (AXIS_PORTAL_LOG_DIR) is set. Axis cannot read that "
+		"folder, so they are not listed here: read them where the portal writes them."));
 	axis_log_files_state_clear(&state);
 	return axis_web_page_respond(request, "Log files", HTMX_NODE(content));
 }

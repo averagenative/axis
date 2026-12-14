@@ -829,6 +829,74 @@ load_env(
 	return axis_portal_config_load(NULL, envp, TRUE, error);
 }
 
+/* Spec (portal): The portal's log files -- no folder, no file (the default);
+ * log_dir and the rotation keys as the daemon's log.* read them; a folder
+ * that is not an absolute plain path, or a size or count out of range, is
+ * refused by its key. */
+static void
+test_config_log_files(void)
+{
+	static const gchar *const bad[] = {
+		"AXIS_PORTAL_LOG_DIR", "logs", "absolute path",
+		"AXIS_PORTAL_LOG_DIR", "/var/log/../etc", "\"..\" part",
+		"AXIS_PORTAL_LOG_DIR", "/var//log", "empty",
+		"AXIS_PORTAL_LOG_DIR", "/", "absolute path",
+		"AXIS_PORTAL_LOG_MAX_SIZE", "1KiB", "AXIS_PORTAL_LOG_MAX_SIZE is not a size",
+		"AXIS_PORTAL_LOG_MAX_SIZE", "ten", "AXIS_PORTAL_LOG_MAX_SIZE is not a size",
+		"AXIS_PORTAL_LOG_MAX_TOTAL", "2TiB", "AXIS_PORTAL_LOG_MAX_TOTAL is not a size",
+		"AXIS_PORTAL_LOG_KEEP", "1001", "AXIS_PORTAL_LOG_KEEP is not a number of rotated files",
+		"AXIS_PORTAL_LOG_ACCESS_ROUTINE", "sometimes", "AXIS_PORTAL_LOG_ACCESS_ROUTINE is not true or false",
+		NULL
+	};
+	g_autoptr(AxisPortalConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	/* The default: no folder, nothing written; the daemon's sizes. */
+	config = load_env((const gchar *const[]){ NULL }, &error);
+	g_assert_no_error(error);
+	g_assert_null(config->log_dir);
+	g_assert_cmpuint(config->log_max_size, ==, 10 * 1024 * 1024);
+	g_assert_cmpuint(config->log_keep, ==, 10);
+	g_assert_cmpuint(config->log_max_total, ==, G_GUINT64_CONSTANT(500) * 1024 * 1024);
+	g_assert_false(config->log_access_routine);
+	g_clear_pointer(&config, axis_portal_config_free);
+
+	/* Every key, from the environment. */
+	config = load_env((const gchar *const[]){ "AXIS_PORTAL_LOG_DIR", "/var/log/axis-portal/",
+		"AXIS_PORTAL_LOG_MAX_SIZE", "5MiB", "AXIS_PORTAL_LOG_KEEP", "3", "AXIS_PORTAL_LOG_MAX_TOTAL", "64MiB",
+		"AXIS_PORTAL_LOG_ACCESS_ROUTINE", "true", NULL }, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(config->log_dir, ==, "/var/log/axis-portal");
+	g_assert_cmpuint(config->log_max_size, ==, 5 * 1024 * 1024);
+	g_assert_cmpuint(config->log_keep, ==, 3);
+	g_assert_cmpuint(config->log_max_total, ==, 64 * 1024 * 1024);
+	g_assert_true(config->log_access_routine);
+	{
+		g_autofree gchar *described = axis_portal_config_describe(config);
+
+		assert_has(described, "log_dir=/var/log/axis-portal");
+		assert_has(described, "log_access_routine=true");
+	}
+	g_clear_pointer(&config, axis_portal_config_free);
+
+	/* And from the file. */
+	config = load("[portal]\nurl = http://127.0.0.1:7801\n" TOKEN_LINE "log_dir = /srv/portal-logs\nlog_keep = 0\n",
+		NULL, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(config->log_dir, ==, "/srv/portal-logs");
+	g_assert_cmpuint(config->log_keep, ==, 0);
+	g_clear_pointer(&config, axis_portal_config_free);
+
+	for (i = 0; bad[i] != NULL; i += 3) {
+		g_clear_error(&error);
+		config = load_env((const gchar *const[]){ bad[i], bad[i + 1], NULL }, &error);
+		g_assert_null(config);
+		g_assert_nonnull(error);
+		assert_has(error->message, bad[i + 2]);
+	}
+}
+
 /* Found by the review of P3 (S4): Kubernetes puts variables into every pod
  * of a namespace for each Service there, so a Service called axis-portal
  * stopped the portal from starting, and for most of them the message did not
@@ -4271,6 +4339,7 @@ main(int argc, char **argv)
 	g_test_add_func("/portal/config/unknown-key", test_config_unknown_key);
 	g_test_add_func("/portal/config/plain-http-refused", test_config_plain_http);
 	g_test_add_func("/portal/config/service-links", test_config_service_links);
+	g_test_add_func("/portal/config/log-files", test_config_log_files);
 	g_test_add_func("/portal/wire/bodies", test_wire_bodies);
 	g_test_add_func("/portal/wire/answers", test_wire_answers);
 	g_test_add_func("/portal/wire/looks", test_wire_looks);

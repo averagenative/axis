@@ -299,6 +299,16 @@ running, and a login page at your own address.
 deployment guide explains the networks, what the reverse proxy must do, and
 what someone who takes over the portal can and cannot do.
 
+To keep the portal's own log in files, with a line for each page a
+requester opens, set `AXIS_PORTAL_LOG_DIR` and give the portal a volume
+there. Each example has the lines to uncomment. The portal then writes
+`axis.log` and `access.log` in that folder and rotates them itself. A line
+of `access.log` names the requester's account, the address the request came
+from, the path, and the status, and never a password, a cookie, the token or
+what was searched for. The daemon's **Log files** page does not list these
+files: read them in the portal's folder. See
+[The request portal's log files](../deploy/README.md#the-request-portals-log-files).
+
 ### What a requester does in the portal
 
 1. Open the portal's address and log in.
@@ -541,6 +551,11 @@ ask for the title either.
   the daemon's main port is open in this example. The script posted the
   administrator's correct password to it: Axis answered as for a wrong
   password and made no session.
+- The portal's own log files (`AXIS_PORTAL_LOG_DIR`) are covered by the test
+  suite, under the sanitizers: the real `axis-portal` against a real Axis
+  wrote `axis.log` and `access.log` with the requester's name and the
+  forwarded address, and no query string, password, cookie or token. The
+  commented lines of the examples have not been run in a container.
 - Not run: Docker, the Kubernetes manifests of the portal on a cluster of more
   than one node, a reverse proxy in front of the Quadlet example, a certificate from a real
   certificate authority, a real browser, and a phone.

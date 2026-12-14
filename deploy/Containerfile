@@ -215,7 +215,8 @@ RUN apt-get update \
 	&& groupadd --gid 1000 axis \
 	&& useradd --uid 1000 --gid 1000 --no-create-home --home-dir /tmp \
 		--shell /usr/sbin/nologin axis \
-	&& install -d -m 0770 -o 1000 -g 0 /var/lib/axis
+	&& install -d -m 0770 -o 1000 -g 0 /var/lib/axis \
+	&& install -d -m 0770 -o 1000 -g 0 /var/log/axis-portal
 
 COPY --from=build /stage/usr/bin/axisd /usr/bin/axisd
 COPY --from=build /stage/usr/bin/axis-worker /usr/bin/axis-worker
@@ -228,7 +229,9 @@ COPY --from=build /stage/usr/lib/axis/plugins /usr/lib/axis/plugins
 # another entrypoint, as the worker is.  It is linked with nothing of the
 # database, needs none of the variables set below and no volume, and writes
 # no file: it runs read-only, with no capability and no writable directory
-# (deploy/README.md, "The request portal").
+# (deploy/README.md, "The request portal").  Its own log files are optional
+# (AXIS_PORTAL_LOG_DIR): /var/log/axis-portal, made above with the owner and
+# mode a volume mounted there starts with, is where the examples put them.
 COPY --from=build /stage/usr/bin/axis-portal /usr/bin/axis-portal
 COPY --from=build /stage/usr/share/axis/axis-portal.conf.example /usr/share/axis/axis-portal.conf.example
 # yt-dlp, on the PATH Axis gives its tools, and the version the build took

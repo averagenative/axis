@@ -17,6 +17,7 @@
 #include "api/axis-portal-proto.h"
 #include "core/axis-proxy.h"
 #include "core/axis-proxy-resolver.h"
+#include "web/axis-access-log.h"
 #include "web/axis-login-throttle.h"
 #include "web/axis-secret.h"
 #include "web/axis-web-auth-input.h"
@@ -344,6 +345,7 @@ struct _AxisPortalApp
 	AxisProxyList     *trusted;
 	AxisProxyResolver *resolver;	/* nullable: only with names in the list */
 	gboolean           insecure;	/* tests: plain http from a browser is served */
+	gboolean           log_access_routine;	/* access.log has the stylesheet and the probe too */
 	guint              max_connections;
 	guint              max_per_address;
 	gchar             *form_key;	/* the key of the pre-login forms: secret, never leaves */
@@ -492,6 +494,7 @@ typedef struct
 	gchar           *user_agent;	/* printable, cut */
 	AxisPortalForm  *query;
 	AxisPortalForm  *form;
+	SoupServerMessage *message;	/* a reference: for what access.log says of who */
 } Visit;
 
 static void
@@ -510,6 +513,7 @@ visit_clear(Visit *visit)
 	g_free(visit->user_agent);
 	axis_portal_form_free(visit->query);
 	axis_portal_form_free(visit->form);
+	g_clear_object(&visit->message);
 	memset(visit, 0, sizeof(*visit));
 }
 
@@ -1297,6 +1301,9 @@ page_finish(
 ){
 	AxisPortalApp *self = page->app;
 
+	/* access.log names the account the daemon said the session is of. */
+	if (page->who != NULL && page->who->name != NULL)
+		axis_access_log_note(page->visit.message, page->who->name, NULL, NULL);
 	htmx_response_complete(page->deferred, response);
 	g_object_unref(response);
 	g_object_unref(page->deferred);
@@ -1966,6 +1973,7 @@ step_login(
 		return;
 	}
 	g_message("login: %s from %s", login->name, visit->client);
+	axis_access_log_note(visit->message, login->name, NULL, NULL);
 	/* A login that worked forgets the address's failed ones, so that the
 	 * mistakes of a home do not add up to a delay for everyone there. */
 	axis_login_throttle_clear(self->logins, visit->client_key);
@@ -2477,6 +2485,12 @@ serve(
 	/* (Said here: a page that waits for the daemon takes the visit.) */
 	*https = visit.https;
 	visit.client_key = axis_proxy_address_key(visit.client);
+	/* access.log names the client so decided (the proxy's word only when it
+	 * is a trusted proxy's), and later the account. */
+	if (message != NULL) {
+		visit.message = g_object_ref(message);
+		axis_access_log_note(message, NULL, visit.client, NULL);
+	}
 	proxied =peer != NULL && axis_ip_address_parse(peer, &from) && axis_proxy_list_contains(self->trusted, &from);
 	if (self->resolver != NULL && peer != NULL && axis_ip_address_parse(peer, &from) && !proxied)
 		axis_proxy_resolver_poke(self->resolver);
@@ -2718,6 +2732,26 @@ portal_middleware(
 
 /* ── Lifetime ───────────────────────────────────────────────────── */
 
+/* What access.log leaves out unless log_access_routine is set, as the
+ * daemon's access.log does: the stylesheet and a probe that succeeded. */
+static gboolean
+access_routine(
+	const gchar *path,
+	guint        status
+){
+	if (path == NULL || status >= 400)
+		return FALSE;
+	return g_str_has_prefix(path, "/static/") || strcmp(path, "/healthz") == 0;
+}
+
+gboolean
+axis_portal_app_access_is_routine(
+	const gchar *path,
+	guint        status
+){
+	return access_routine(path, status);
+}
+
 static AxisProxyList *
 limits_trusted(gpointer user_data)
 {
@@ -2742,6 +2776,7 @@ axis_portal_app_new(
 	}
 	self = g_new0(AxisPortalApp, 1);
 	self->insecure = config->insecure_browser_http;
+	self->log_access_routine = config->log_access_routine;
 	self->max_connections = config->max_connections;
 	self->max_per_address = config->max_per_address;
 	self->trusted = axis_proxy_list_parse(config->trusted_proxies != NULL ? config->trusted_proxies : "", &local);
@@ -2809,6 +2844,17 @@ axis_portal_app_install(
 	options.content_security_policy = AXIS_PORTAL_CSP;
 	limits = axis_web_limits_install(server, &options);
 	axis_web_limits_set_sources(limits, limits_trusted, NULL, self);
+	/* A line in access.log for every request, when the log files are
+	 * installed (log_dir): as the daemon's, never a query string, a header,
+	 * a cookie or a body. */
+	{
+		AxisAccessLogOptions log;
+
+		memset(&log, 0, sizeof(log));
+		log.stream = AXIS_LOG_STREAM_ACCESS;
+		log.routine = self->log_access_routine ? NULL : access_routine;
+		axis_access_log_install(server, &log);
+	}
 	htmx_server_use(server, portal_middleware, self, NULL);
 }
 

@@ -28,6 +28,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -39,6 +40,7 @@
 #endif
 
 #include "../clients/portal/axis-portal-app.h"
+#include "../clients/portal/axis-portal-form.h"
 #include "api/axis-portal-proto.h"
 #include "axis-test-db.h"
 #include "axis-test-offline.h"
@@ -82,6 +84,7 @@ typedef struct
 	gint64       robin;
 	gint64       sam;
 	gint64       film;		/* a title that can be asked for */
+	const gchar *const *extra_env;	/* (nullable) more for start_portal(): names and values */
 } Fixture;
 
 /* ── Requests ───────────────────────────────────────────────────── */
@@ -439,6 +442,14 @@ start_portal(
 		env[n++] = directory;
 		env[n++] = "XDG_RUNTIME_DIR";
 		env[n++] = directory;
+	}
+	if (fx->extra_env != NULL) {
+		guint i;
+
+		for (i = 0; fx->extra_env[i] != NULL && n < G_N_ELEMENTS(env) - 2; i += 2) {
+			env[n++] = fx->extra_env[i];
+			env[n++] = fx->extra_env[i + 1];
+		}
 	}
 	env[n] = NULL;
 	launcher = portal_launcher(fx, env, G_SUBPROCESS_FLAGS_STDOUT_SILENCE);
@@ -1395,12 +1406,106 @@ test_nothing_writable(Fixture *fx, gconstpointer data)
 	browser_clear(&robin);
 }
 
+/* Spec (portal): The portal's own log files -- with log_dir, axis.log has
+ * the portal's own lines and access.log a line for each request in the
+ * daemon's format, naming the account once the daemon has said who the
+ * session is, and the client as the trusted proxy forwarded it; never a
+ * query string, a cookie, a password or the token; the stylesheet and the
+ * probe left out unless log_access_routine. */
+static void
+test_log_files(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *logs = NULL;
+	g_autofree gchar *access_path = NULL;
+	g_autofree gchar *main_path = NULL;
+	g_autofree gchar *access = NULL;
+	g_autofree gchar *main_log = NULL;
+	struct stat st;
+	Browser robin;
+	Reply reply;
+
+	if (fx->db == NULL)
+		return;
+	logs = g_build_filename(fx->scratch, "portal-logs", NULL);
+	access_path = g_build_filename(logs, "access.log", NULL);
+	main_path = g_build_filename(logs, "axis.log", NULL);
+	{
+		const gchar *const env[] = { "AXIS_PORTAL_LOG_DIR", logs, NULL };
+
+		fx->extra_env = env;
+		start_portal(fx, NULL, NULL);
+		fx->extra_env = NULL;
+	}
+	g_assert_cmpuint(portal_login(fx, "robin", ROBIN_PASSWORD, OUTSIDE, NULL, &robin), ==, 303);
+	reply = page(fx, "GET", "/", robin.session, NULL);
+	assert_status(&reply, 200);
+	reply_clear(&reply);
+	reply = page(fx, "GET", "/search?q=lantern-orchard-pass", robin.session, NULL);
+	assert_status(&reply, 200);
+	reply_clear(&reply);
+	reply = page(fx, "GET", AXIS_PORTAL_STYLE_PATH, NULL, NULL);
+	assert_status(&reply, 200);
+	reply_clear(&reply);
+	reply = page(fx, "GET", "/no-such-page", NULL, NULL);
+	assert_status(&reply, 404);
+	reply_clear(&reply);
+	g_assert_cmpint(stop(&fx->portal), ==, 0);
+
+	/* The folder and its files are the portal's user's alone. */
+	g_assert_cmpint(stat(logs, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0750);
+	g_assert_cmpint(stat(access_path, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0640);
+	g_assert_true(g_file_get_contents(access_path, &access, NULL, NULL));
+	g_assert_true(g_file_get_contents(main_path, &main_log, NULL, NULL));
+	/* TIME USER CLIENT METHOD PATH STATUS BYTES MS: the login, by the name
+	 * the daemon gave; the pages of the session, by its account. */
+	assert_has(access, " robin " OUTSIDE " POST /login 303 ");
+	assert_has(access, " robin " OUTSIDE " GET / 200 ");
+	assert_has(access, " robin " OUTSIDE " GET /search 200 ");
+	assert_has(access, " - " OUTSIDE " GET /no-such-page 404 ");
+	/* Nothing secret, no query string; the stylesheet and the probe are
+	 * routine. */
+	assert_lacks(access, "lantern-orchard-pass");
+	assert_lacks(access, ROBIN_PASSWORD);
+	assert_lacks(access, "q=");
+	assert_lacks(access, robin.proof);
+	assert_lacks(access, fx->token);
+	assert_lacks(access, AXIS_PORTAL_STYLE_PATH);
+	assert_lacks(access, "/healthz");
+	/* axis.log: the portal's own lines, from its start. */
+	assert_has(main_log, "axis-portal");
+	assert_has(main_log, "log files: in ");
+	assert_has(main_log, "login: robin from " OUTSIDE);
+	assert_lacks(main_log, fx->token);
+	assert_lacks(main_log, ROBIN_PASSWORD);
+	browser_clear(&robin);
+
+	/* log_access_routine: the stylesheet and the probe too. */
+	{
+		const gchar *const env[] = { "AXIS_PORTAL_LOG_DIR", logs, "AXIS_PORTAL_LOG_ACCESS_ROUTINE", "true", NULL };
+
+		fx->extra_env = env;
+		start_portal(fx, NULL, NULL);
+		fx->extra_env = NULL;
+	}
+	reply = page(fx, "GET", AXIS_PORTAL_STYLE_PATH, NULL, NULL);
+	assert_status(&reply, 200);
+	reply_clear(&reply);
+	g_assert_cmpint(stop(&fx->portal), ==, 0);
+	g_clear_pointer(&access, g_free);
+	g_assert_true(g_file_get_contents(access_path, &access, NULL, NULL));
+	assert_has(access, " - " OUTSIDE " GET " AXIS_PORTAL_STYLE_PATH " 200 ");
+	assert_has(access, " GET /healthz 200 ");
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add("/portal/process/restart", Fixture, NULL, fixture_setup, test_restart, fixture_teardown);
+	g_test_add("/portal/process/log-files", Fixture, NULL, fixture_setup, test_log_files, fixture_teardown);
 	g_test_add("/portal/process/refuses-to-start", Fixture, NULL, fixture_setup, test_refuses_to_start,
 		fixture_teardown);
 	g_test_add("/portal/process/token-out-of-sight", Fixture, NULL, fixture_setup, test_token_out_of_sight,

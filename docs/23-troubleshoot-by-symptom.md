@@ -23,7 +23,11 @@ of the log, `access.log` a line for each request to the web interface with
 its status and the account, `api.log` a line for each request of a worker or
 the request portal, and `audit.log` what accounts did
 ([Log files](../deploy/README.md#log-files)). The same log goes to standard
-error, which `docker compose logs axis` or `kubectl logs` shows.
+error, which `docker compose logs axis` or `kubectl logs` shows. The request
+portal keeps its own `axis.log` and `access.log` only when you give it a
+folder (`AXIS_PORTAL_LOG_DIR`), and that page does not list them: read them
+in the portal's folder
+([The request portal's log files](../deploy/README.md#the-request-portals-log-files)).
 
 If nothing here explains the problem, see [Report a problem](REPORTING.md)
 for what to gather and how to file it, for a person or for an agent.

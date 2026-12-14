@@ -1394,6 +1394,8 @@ The portal's own settings all begin with `AXIS_PORTAL_`:
 | `AXIS_PORTAL_WEB_LISTEN_HOST`, `AXIS_PORTAL_WEB_LISTEN_PORT` | Where the portal serves its pages (`127.0.0.1` and 7802; `0.0.0.0` in a container) |
 | `AXIS_PORTAL_ALLOW_INSECURE_HTTP` | Allows plain HTTP to a daemon that is not on the same machine |
 | `AXIS_PORTAL_CA_FILE` | Certificate authorities for an `https` daemon address |
+| `AXIS_PORTAL_LOG_DIR` | A folder for the portal's own log files; not set by default, and then the portal writes no file ([The request portal's log files](#the-request-portals-log-files)) |
+| `AXIS_PORTAL_LOG_MAX_SIZE`, `AXIS_PORTAL_LOG_KEEP`, `AXIS_PORTAL_LOG_MAX_TOTAL`, `AXIS_PORTAL_LOG_ACCESS_ROUTINE` | The rotation and what `access.log` leaves out, as the daemon's `AXIS_LOG_MAX_SIZE`, `AXIS_LOG_KEEP`, `AXIS_LOG_MAX_TOTAL` and `AXIS_LOG_ACCESS_ROUTINE` |
 
 The portal refuses to start with a setting it does not know, and names it.
 `/usr/share/axis/axis-portal.conf.example` in the image lists every setting.
@@ -1500,7 +1502,9 @@ listed:
 Run the portal as each example does:
 
 - A read-only root filesystem, no volume and no writable directory. The
-  portal writes no file.
+  portal writes no file, unless you give it a folder for its own log files
+  ([The request portal's log files](#the-request-portals-log-files)): then
+  that one volume, and nothing else, is writable.
 - No Linux capability, no new privileges, a user that is not root (any user
   id works), and a limit on processes and memory.
 - One secret, the token, as a file.
@@ -1512,6 +1516,57 @@ cannot read its memory.
 The image is the same one that runs `axisd`. The portal's container
 therefore also holds `ffmpeg`, Python, Node.js and `yt-dlp`, which the
 portal never runs. There is no smaller image for the portal.
+
+### The request portal's log files
+
+By default the portal writes no file: its log goes to standard error, which
+the container runtime keeps. To keep its log in files of its own, as `axisd`
+does ([Log files](#log-files)), set `AXIS_PORTAL_LOG_DIR` to a folder and
+give the container a volume there. Each example has the lines to uncomment:
+
+| Example | The lines |
+| --- | --- |
+| [Traefik, Compose](examples/traefik/compose.portal.yaml) | `volumes: - portal-logs:/var/log/axis-portal` on the service `portal`, `AXIS_PORTAL_LOG_DIR: /var/log/axis-portal`, and the volume `portal-logs` at the end of the file |
+| [Kubernetes](examples/kubernetes/portal.yaml) | The variable `AXIS_PORTAL_LOG_DIR`, the volume mount `logs` and the volume `logs` (an `emptyDir`; use a PersistentVolumeClaim to keep the files) |
+| [Podman Quadlet](examples/quadlet/axis-portal.container) | `Environment=AXIS_PORTAL_LOG_DIR=/var/log/axis-portal` and `Volume=axis-portal-logs:/var/log/axis-portal:U` |
+
+The image has `/var/log/axis-portal`, owned by user 1000 and group 0 with
+mode 0770, so a new named volume mounted there can be written by the
+portal's user. The portal writes two files there and rotates them itself:
+
+| File | What it holds |
+| --- | --- |
+| `axis.log` | Every line of the portal's log, in the same format as standard error |
+| `access.log` | One line for each request to the portal |
+
+A line of the portal's `access.log` has the fields of the daemon's
+`access.log`:
+
+    2026-11-18T11:06:40.123Z made-up-requester 192.0.2.10 GET /search 200 5120 12
+
+The user is the account that is logged in, by the name the daemon gave for
+the session, and `-` before the daemon has said who it is (a visit without a
+session, or a login that failed). The client's address is the one your
+proxy forwards for when the proxy is in `AXIS_PORTAL_TRUSTED_PROXIES`, and
+the connection's otherwise. A line never holds a password, the token, a
+cookie, a CSRF token, a header, a form or a query string: a search is
+written as `/search`, without what was searched for. By default the
+stylesheet and the probe `/healthz` are left out while they succeed;
+`AXIS_PORTAL_LOG_ACCESS_ROUTINE=true` logs them too.
+
+`AXIS_PORTAL_LOG_MAX_SIZE`, `AXIS_PORTAL_LOG_KEEP` and
+`AXIS_PORTAL_LOG_MAX_TOTAL` work as the daemon's settings without `PORTAL_`
+do, with the same defaults (10 MiB, 10 rotated files, 500 MiB in all). The
+portal makes the folder when it is missing (mode 0750), refuses one that
+every user may write, and never writes through a symbolic link at a log
+file's name. If the folder can't be written, the portal says so once on
+standard error and goes on without the files.
+
+The folder is the portal's alone. The daemon does not read it, and the
+**Log files** page of Axis does not list these files: read them where the
+portal writes them, for example `docker compose exec portal tail -f
+/var/log/axis-portal/access.log`. Before you share them, read them: they
+name the requesters who logged in and the addresses they came from.
 
 ### If the portal is taken over
 
@@ -1874,8 +1929,11 @@ again. Axis does not write through a symbolic link at a log file's name, and
 refuses a folder that every user may write. A crash report goes to standard
 error only.
 
-`axis-worker` and `axis-portal` write no log files; their log goes to
-standard error, which the container runtime keeps. The Compose examples cap
+`axis-worker` writes no log files; its log goes to standard error, which the
+container runtime keeps. `axis-portal` writes none either unless you give it
+a folder: see
+[The request portal's log files](#the-request-portals-log-files). The
+**Log files** page lists the daemon's files only. The Compose examples cap
 what Docker or Podman keeps of each container's standard error with
 `logging: driver: json-file` and `max-size`/`max-file`; on Kubernetes the
 kubelet rotates it (`containerLogMaxSize`, 10 MiB by default).

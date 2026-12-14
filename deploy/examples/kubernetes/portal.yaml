@@ -179,6 +179,12 @@ spec:
               value: 10.42.0.0/16
             - name: AXIS_PORTAL_LOG_FORMAT
               value: json
+            # Optional: the portal's own log files, axis.log and access.log,
+            # rotated by the portal (deploy/README.md, "The request portal's
+            # log files"), with the volume logs below.  Without it the
+            # portal writes no file, and its log is what kubectl logs shows.
+            # - name: AXIS_PORTAL_LOG_DIR
+            #   value: /var/log/axis-portal
           # The portal answers its probe to its own machine only, so the
           # probes ask from inside the container.
           startupProbe:
@@ -214,6 +220,9 @@ spec:
             - name: token
               mountPath: /run/secrets/axis-portal
               readOnly: true
+            # Optional, with AXIS_PORTAL_LOG_DIR above.
+            # - name: logs
+            #   mountPath: /var/log/axis-portal
       volumes:
         - name: token
           secret:
@@ -222,6 +231,13 @@ spec:
             items:
               - key: token
                 path: token
+        # Optional, with AXIS_PORTAL_LOG_DIR above: a volume of the portal's
+        # own, writable by fsGroup.  An emptyDir goes with the pod; to keep
+        # the files, use a PersistentVolumeClaim of a few hundred MiB
+        # (AXIS_PORTAL_LOG_MAX_TOTAL, 500MiB by default).
+        # - name: logs
+        #   emptyDir:
+        #     sizeLimit: 600Mi
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
