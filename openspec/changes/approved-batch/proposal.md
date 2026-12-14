@@ -11,6 +11,7 @@ The owner approved a list of small changes after 1.0.0. Each is one commit of th
 5. The portal's error page offers only the main page: a requester whose search led to an error must search again.
 6. Leftovers in the download folders is reached only from a line on Downloads that shows while something is left, so an administrator who wants to look cannot find it.
 7. Automatic approval needs the default folder and profile of its kind; when one is missing, the requests wait, and only the People page's general warning and a notice under Worth a look say so, neither naming what is missing, and the Users page says nothing.
+8. A card of Axis's own search results and Discover lists for a movie in the library shows two marks of one meaning, "In library" from the Movies module and "Available" from the Requests module ("Downloading" twice while it downloads). The request portal's cards (Discover, Released, My requests, a title's page) draw one state each and have no such pair.
 
 ## What changes
 
@@ -21,6 +22,7 @@ The owner approved a list of small changes after 1.0.0. Each is one commit of th
 - **5. A way back from the portal's error page.** `axis_portal_form_came_from()` reads the Referer once per request: the request's own scheme, its host and port, no credentials, and a path that `axis_portal_form_safe_next()` takes. The message page then has **Back to the page you came from**, escaped, above the link to the main page. No redirect; the strict content security policy and the `same-origin` referrer policy are as they were.
 - **6. A fixed place for the leftovers.** The Imports module's navigation gets **Download leftovers** (administrators only) under Activity, after Imports and before Jobs, to `/downloads/leftovers`. The line on Downloads stays.
 - **7. A missing default named where automatic approval is on.** The defaults read says which of the four defaults exists. People who ask warns on the row of a person whose switch is on and in the New accounts card; the User accounts page asks the Requests module, off the main loop and only while it is on, and warns with the number of accounts (not an administrator's, not a disabled one). Each warning names the missing defaults and links to Set the defaults (`/requests#defaults`).
+- **8. One mark of where a title is.** On a card (search results, Discover), the Requests module's piece leaves out its mark for Available and Downloading, which the Movies or TV module's mark says; it keeps its other states, the line after a request and the form, and shows nothing when nothing is left. A title's page keeps both.
 - No migration.
 
 ## What does not change

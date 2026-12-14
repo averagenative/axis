@@ -480,11 +480,23 @@ actions_render(
 	htmx_element_add_class(HTMX_ELEMENT(piece), "request-piece");
 	done = done_line(request, title->id, place == AXIS_WEB_ACTION_PAGE);
 	if (place != AXIS_WEB_ACTION_PAGE) {
-		ADD(piece, state_mark(state->state, &view));
+		/* (approved-batch 8.)  In the library or being downloaded: the
+		 * Movies or TV module's mark on the same card says so already ("In
+		 * library", "Downloading"), and a second mark of the same meaning
+		 * ("Available") is not added. */
+		gboolean said = state->state == AXIS_REQUEST_STATE_AVAILABLE ||
+			state->state == AXIS_REQUEST_STATE_DOWNLOADING;
+
+		if (!said)
+			ADD(piece, state_mark(state->state, &view));
 		if (done != NULL)
 			ADD(piece, done);
 		if (offered)
 			ADD(piece, request_form(request, state, FALSE));
+		if (said && done == NULL && !offered) {
+			g_object_unref(piece);
+			return NULL;
+		}
 		return HTMX_NODE(piece);
 	}
 

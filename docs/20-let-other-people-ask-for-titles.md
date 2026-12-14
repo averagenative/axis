@@ -56,6 +56,12 @@ the profile, and no request is approved automatically.
    | **Declined** | An administrator declined the last request for it. You can ask again. |
    | **Closed to requests** | An administrator decided that nobody can ask for it. |
 
+   On a card in search results and on **Discover**, a title that is in the
+   library or being downloaded shows the state of the **Movies** or **TV**
+   page in place of **Available** or **Downloading**, for example **In
+   library**: one mark, not two with the same meaning. The title's own page
+   shows both.
+
 3. Select **Request**. Axis shows "Requested. It waits for an administrator."
 
 A movie that is not out yet is looked for only when it is out. By default,
@@ -578,6 +584,9 @@ ask for the title either.
   the test suite: a page of the portal, another site, another port or
   scheme, an address with a user name, a malformed one, and none. It has not
   been tried in a real browser.
+- One state mark on a card for a title in the library or being downloaded
+  is covered by the test suite, for search results. **Discover** draws the
+  same piece and was not tested separately.
 - The warnings about a missing default for automatic approval, on a
   person's row, in **New accounts** and on the **User accounts** page, are
   covered by the test suite.

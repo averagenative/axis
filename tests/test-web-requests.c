@@ -406,19 +406,52 @@ ask_movie(
 
 /* The state a title's card on a list of results reads: the name in the class
  * of the first request mark after the link to the title. */
+/* The card of @title on @page, from its <article> to its end. */
 static gchar *
-card_state(
+card_of(
 	const gchar *page,
 	gint64       title
 ){
 	g_autofree gchar *link = g_strdup_printf("/title/%" G_GINT64_FORMAT, title);
 	const gchar *at = strstr(page, link);
-	const gchar *mark;
+	const gchar *start = at;
 	const gchar *end;
 
 	g_assert_nonnull(at);
-	mark = strstr(at, "request-mark-");
-	g_assert_nonnull(mark);
+	while (start > page && strncmp(start, "<article", 8) != 0)
+		start--;
+	end = strstr(at, "</article>");
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start));
+}
+
+/* How many state marks (the Movies or TV module's, the requests') a card has. */
+static guint
+card_marks(const gchar *card)
+{
+	const gchar *at = card;
+	guint n = 0;
+
+	while ((at = strstr(at, "-mark ")) != NULL) {
+		n++;
+		at++;
+	}
+	return n;
+}
+
+/* The request state a card shows (the end of its request-mark- class), or
+ * %NULL when it shows none. */
+static gchar *
+card_state(
+	const gchar *page,
+	gint64       title
+){
+	g_autofree gchar *card = card_of(page, title);
+	const gchar *mark = strstr(card, "request-mark-");
+	const gchar *end;
+
+	if (mark == NULL)
+		return NULL;
 	mark += strlen("request-mark-");
 	end = mark;
 	while (g_ascii_isalpha(*end))
@@ -1115,12 +1148,26 @@ test_states_of_a_search(Fixture *fx, gconstpointer data)
 		s3 = card_state(reply.body, kiln);
 		s4 = card_state(reply.body, bells);
 		s5 = card_state(reply.body, compass);
-		g_assert_cmpstr(s1, ==, "available");
-		g_assert_cmpstr(s2, ==, "downloading");
+		/* (approved-batch 8.)  In the library and being downloaded: the
+		 * Movies module's mark says so, and the card has no second mark of
+		 * the same meaning. */
+		g_assert_null(s1);
+		g_assert_null(s2);
 		g_assert_cmpstr(s3, ==, "requested");
 		g_assert_cmpstr(s4, ==, "declined");
 		g_assert_cmpstr(s5, ==, "can");
-		assert_contains(reply.body, "Available");
+		{
+			g_autofree gchar *had = card_of(reply.body, orchard);
+			g_autofree gchar *coming = card_of(reply.body, ledger);
+			g_autofree gchar *asked = card_of(reply.body, kiln);
+
+			assert_contains(had, ">In library<");
+			assert_lacks(had, "Available");
+			g_assert_cmpuint(card_marks(had), ==, 1);
+			assert_contains(coming, ">Downloading<");
+			g_assert_cmpuint(card_marks(coming), ==, 1);
+			g_assert_cmpuint(card_marks(asked), ==, 1);
+		}
 		assert_contains(reply.body, "Downloading");
 		assert_contains(reply.body, "Requested");
 		assert_contains(reply.body, "Declined");

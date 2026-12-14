@@ -51,3 +51,10 @@
 - [x] 7.3 The warning on the User accounts page, through a hook the Requests module sets, read on a worker.
 - [x] 7.4 Tests: `/web/requests/switches-and-limits`, `/web/requests/new-account-switches`, `/web/requests/users-warning`.
 - [x] 7.5 Guides 12 and 20.
+
+## 8. One mark of where a title is
+
+- [x] 8.1 Looked at the portal's cards (Discover, Released, My requests, a title's page): one state each, nothing doubled.
+- [x] 8.2 Axis's own cards: the request mark left out for Available and Downloading.
+- [x] 8.3 Test: `/web/requests/states-of-a-search` (one mark on each card; "In library", no "Available").
+- [x] 8.4 Guide 20.

@@ -14,3 +14,14 @@ When automatic approval of a kind is on and a default that it needs (the library
 #### Scenario: The defaults are set
 - **WHEN** every default is set
 - **THEN** none of the three places says anything of it
+
+### Requirement: A card has one mark of where a title is
+On a card of Axis's own search results and Discover lists, the request's mark SHALL NOT be shown when the request state is Available or Downloading, because the Movies or TV module's mark on the same card already says where the title is (for example "In library"); the request's other states, the line after a request and the request form SHALL be shown as before. A title's own page SHALL keep both.
+
+#### Scenario: A movie in the library
+- **WHEN** a person searches and a result is a movie in the library
+- **THEN** its card shows "In library" and no "Available"
+
+#### Scenario: A movie that waits for approval
+- **WHEN** a result is a movie whose request waits
+- **THEN** its card shows the one mark "Requested"
