@@ -518,7 +518,7 @@ events were dropped.
 A summary is one line:
 
 ```text
-The Lantern Keepers (2031): 2 more downloads failed in the last 6 minutes (1 incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02 and S05E03. 9 episodes still have no file. https://axis.example.com/series/3?season=5
+The Lantern Keepers (2031): 2 more downloads failed for 2 episodes in the last 6 minutes (1 incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02 and S05E03. 9 episodes still have no file. https://axis.example.com/series/3?season=5
 ```
 
 ```text
@@ -528,11 +528,18 @@ The Lantern Keepers (2031): 6 more episodes were imported in the last 15 minutes
 It says "more" because the first event of the kind was sent on its own. The
 summary has these parts:
 
-- The title, how many more events of the kind came, and over how long,
-  counted from the first event that was held.
+- The title, how many more events of the kind came, how many different
+  episodes they were for, and over how long, counted from the first event
+  that was held. An episode counts once, however many downloads of it
+  failed: 74 failed downloads of 10 episodes read "74 more downloads failed
+  for 10 episodes". A season pack counts as the episodes of its season. When
+  Axis cannot tell how many episodes there are, the summary leaves out "for
+  N episodes" instead of giving a number that could be wrong.
 - For failed downloads, how many failed for each reason.
 - What Axis does about them, when each event said so.
-- The episodes, at most 10, then how many more.
+- The episodes, at most 10, then how many more. When there are more than
+  Axis keeps for a summary (200), it says "and more than N more" instead of
+  a number.
 - For failed downloads of a series, how many of its aired, monitored
   episodes still have no file.
 - The link to the title's page, at the season when all were of one season.
@@ -576,7 +583,7 @@ of the first event it holds, and its `attempt` counts the tries of the
 summary:
 
 ```json
-{"event":"summary","id":"group-1042","time":1965000420,"attempt":1,"test":false,"fields":{"summary_of":"download.failed","title":"The Lantern Keepers","title_id":"7","title_kind":"series","year":"2031","count":"2","first":"1965000060","last":"1965000120","failures":"incomplete=1,repair=1","episodes":"S05E02, S05E03","episode_count":"2","season":"5","missing":"9","link":"/series/3?season=5","text":"The Lantern Keepers (2031): 2 more downloads failed in the last 6 minutes (1 incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02 and S05E03. 9 episodes still have no file."}}
+{"event":"summary","id":"group-1042","time":1965000420,"attempt":1,"test":false,"fields":{"summary_of":"download.failed","title":"The Lantern Keepers","title_id":"7","title_kind":"series","year":"2031","count":"2","first":"1965000060","last":"1965000120","failures":"incomplete=1,repair=1","episodes":"S05E02, S05E03","episode_count":"2","season":"5","missing":"9","link":"/series/3?season=5","text":"The Lantern Keepers (2031): 2 more downloads failed for 2 episodes in the last 6 minutes (1 incomplete on Usenet, 1 could not be repaired). Axis put them on the blocklist and is looking for other releases. Episodes: S05E02 and S05E03. 9 episodes still have no file."}}
 ```
 
 | Field | What it is |
@@ -586,7 +593,7 @@ summary:
 | `count` | how many events it stands for |
 | `first`, `last` | when the first and the last of them came, in seconds since 1970 |
 | `failures` | for `download.failed`, how many of each kind of reason, such as `incomplete=13,repair=1` |
-| `episodes`, `episode_count` | the episodes, and how many, when the events said |
+| `episodes`, `episode_count` | the episodes, and how many different episodes they are (an episode counts once, however many events name it), when Axis can tell; `episode_count` is left out when it cannot |
 | `season` | the season, when all were of one |
 | `missing` | for a series, how many aired, monitored episodes still have no file |
 | `link` | the title's page in Axis, a path |
@@ -731,7 +738,7 @@ you stop using it, or remove it on the Notices page.
   the tests' own clock (`tests/test-plugin-builtins.c`): the first event at
   once and the next ones held, a summary after the quiet time and at the
   longest wait, a summary of one event, **Off**, a restart, what a person
-  asked for, what is never held, a series' imports, and the JSON summary.
+  asked for, what is never held, a series' imports, the count of distinct episodes (runs, season packs and a summary that was written before the count existed), and the JSON summary.
   The plain words for the clients' reasons are covered by
   `tests/test-download-words.c` and a fuzz target
   (`tests/fuzz/fuzz-download-sabnzbd.c`), the fields that each event carries

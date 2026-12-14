@@ -38,6 +38,6 @@
 
 ## 6. Summary notices count episodes
 
-- [ ] 6.1 Distinct episodes, ranges and season packs counted; unknown when they cannot be.
-- [ ] 6.2 The true remainder after "and"; a window saved by 1.0.0 still loads.
-- [ ] 6.3 Tests and guide 26.
+- [x] 6.1 Distinct episodes, ranges and season packs counted; unknown when they cannot be.
+- [x] 6.2 The true remainder after "and"; a window saved by 1.0.0 still loads.
+- [x] 6.3 Tests and guide 26.
