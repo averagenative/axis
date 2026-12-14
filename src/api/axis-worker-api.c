@@ -17,6 +17,7 @@
 #include "storage/axis-volume-marker.h"
 #include "transcode/axis-conversion.h"
 #include "transcode/axis-convert-caps.h"
+#include "web/axis-access-log.h"
 #include "web/axis-web-auth-private.h"
 
 #define DEFAULT_REAP_MS        250
@@ -106,6 +107,8 @@ typedef struct
 	AxisWorkerApi *api;
 	Op             op;
 	HtmxResponse  *deferred;
+	SoupServerMessage *message;	/* a reference: for its line in api.log */
+	gboolean       idle;	/* a claim that was given nothing to do */
 	GBytes        *body;
 	gint64         worker;
 	gchar         *name;
@@ -735,6 +738,7 @@ op_claim(Work *work)
 	}
 	if (paused != NULL) {
 		axis_db_pool_release(self->pool, conn);
+		work->idle = TRUE;
 		reply_set(&work->reply, 200, axis_worker_claimed_to_json(NULL, paused));
 		return;
 	}
@@ -758,6 +762,7 @@ op_claim(Work *work)
 	g_mutex_unlock(&self->lock);
 	if (busy) {
 		axis_db_pool_release(self->pool, conn);
+		work->idle = TRUE;
 		reply_set(&work->reply, 200, axis_worker_claimed_to_json(NULL, NULL));
 		return;
 	}
@@ -880,6 +885,7 @@ op_claim(Work *work)
 	known_locked(self, work->worker)->claiming--;
 	g_mutex_unlock(&self->lock);
 	if (claim == NULL) {
+		work->idle = TRUE;
 		reply_set(&work->reply, 200, axis_worker_claimed_to_json(NULL, NULL));
 		return;
 	}
@@ -1311,6 +1317,7 @@ op_fail(Work *work)
 static void
 work_free(Work *work)
 {
+	g_clear_object(&work->message);
 	g_clear_object(&work->deferred);
 	if (work->body != NULL)
 		g_bytes_unref(work->body);
@@ -1430,6 +1437,11 @@ work_finished(
 	htmx_response_set_content_type(response, "application/json");
 	if (work->reply.status == 503)
 		htmx_response_add_header(response, "Retry-After", "5");
+	/* A worker asks for work every few seconds: a claim that was given
+	 * nothing is routine, and is left out of api.log as a static file is
+	 * left out of access.log (log.access_routine writes it all the same). */
+	if (work->idle && work->reply.status == 200)
+		axis_access_log_routine(work->message);
 	if (work->op == OP_REGISTER && work->reply.status == 200 && work->api->registered != NULL &&
 	    !work->api->stopping)
 		work->api->registered(work->name, work->api->registered_data);
@@ -1506,6 +1518,9 @@ dispatch(
 	work->holder = axis_worker_holder(state->worker_name);
 	work->machine = axis_worker_machine(state->worker_name);
 	work->address = g_strdup(state->client_address);
+	work->message = htmx_request_get_message(request);
+	if (work->message != NULL)
+		g_object_ref(work->message);
 	work->deferred = htmx_response_new_deferred();
 	returned = g_object_ref(work->deferred);
 

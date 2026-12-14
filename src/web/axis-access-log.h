@@ -82,6 +82,14 @@ axis_access_log_note(
 gboolean
 axis_access_log_logs_routine(void);
 
+/* Says that the request of @message is routine, whatever its path: one a
+ * client makes every few seconds and that changed nothing (a worker's claim
+ * that was given nothing to do).  Its line is left out when it is answered
+ * 2xx, as a static file's is, unless the listener logs routine requests too
+ * (log.access_routine); one that fails is always written. */
+void
+axis_access_log_routine(SoupServerMessage *message);
+
 /* A refusal about to be written straight to the connection, which libsoup
  * then no longer reports: its line, now, with @bytes the refusal's body. */
 void

@@ -34,6 +34,7 @@ typedef struct
 	gchar     *client;
 	gchar     *caller;
 	gboolean   done;	/* its line is written (or left out) */
+	gboolean   routine;	/* its handler said so: left out when it succeeded */
 } Record;
 
 /* Set when a listener logs its routine requests too. */
@@ -98,7 +99,7 @@ write_line(
 		return;
 	if (path == NULL || *path == '\0')
 		path = "-";
-	if (log->routine != NULL && log->routine(path, status))
+	if (log->routine != NULL && (log->routine(path, status) || (record->routine && status >= 200 && status < 300)))
 		return;
 
 	masked = axis_log_files_mask_path(path, (const gchar *const *)log->secret_prefixes);
@@ -235,6 +236,18 @@ axis_access_log_note(
 	replace(&record->user, user);
 	replace(&record->client, client);
 	replace(&record->caller, caller);
+}
+
+void
+axis_access_log_routine(SoupServerMessage *message)
+{
+	Record *record;
+
+	if (message == NULL)
+		return;
+	record = g_object_get_data(G_OBJECT(message), RECORD_KEY);
+	if (record != NULL)
+		record->routine = TRUE;
 }
 
 void

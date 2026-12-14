@@ -245,7 +245,7 @@ interface and kept in the database.
 | `AXIS_LOG_KEEP` | `10` | Rotated files kept of each log (`0` to `1000`) |
 | `AXIS_LOG_KEEP_AUDIT` | `20` | Rotated files kept of `audit.log` (`0` to `1000`) |
 | `AXIS_LOG_MAX_TOTAL` | `500MiB` | The most the log files may take together; the oldest rotated files go first (`1MiB` to `1TiB`) |
-| `AXIS_LOG_ACCESS_ROUTINE` | `false` | `true`: `access.log` has a line for static files, icons and successful probes too |
+| `AXIS_LOG_ACCESS_ROUTINE` | `false` | `true`: `access.log` has a line for static files, icons and successful probes too, and `api.log` for a worker's requests for work that were given nothing |
 | `AXIS_CORE_DUMPS` | not set | `1`: `axisd` (and an `axis-worker` given it) stays dumpable, so that the kernel can write a core dump of it ([When a program crashes](#when-a-program-crashes)). Without it, no other process of its user can read its memory. |
 | `AXIS_LISTEN_HOST`, `AXIS_LISTEN_PORT` | `0.0.0.0`, `7800` in the image | Where it listens. This server's own worker reaches it over loopback, so it must listen on `0.0.0.0` or a loopback address ([This server's own worker](#this-servers-own-worker)) |
 | `AXIS_CONVERT_ON_THIS_SERVER` | not set | `off` or `on`: whether this server converts files itself, instead of the setting **Convert on this server** ([This server's own worker](#this-servers-own-worker)). Not set, the setting decides; it is on by default. |
@@ -1853,7 +1853,9 @@ than 1024 bytes (a path) or 128 bytes (a name) is cut and ends with `...`.
 By default `access.log` leaves out the requests that would fill it with
 nothing to read: static files, the icons a browser asks for, and the probes
 `/livez`, `/readyz` and `/healthz`, while they succeed. One of them that
-fails is logged. `AXIS_LOG_ACCESS_ROUTINE=true` logs them all.
+fails is logged. `api.log` leaves out a worker's request for work that was
+given nothing to do, which each worker makes every few seconds; one that is
+given a job, or fails, is logged. `AXIS_LOG_ACCESS_ROUTINE=true` logs them all.
 
 To read the files, open **System**, **Health**, **Log files** in the web
 interface: it lists each file with its size and when it was last written, and

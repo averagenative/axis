@@ -875,6 +875,15 @@ page_livez(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return axis_web_health_probe_response(200, "alive");
 }
 
+/* A worker's request that was given nothing to do: routine when it is
+ * answered 200 (?fail: answered 503, which is always written). */
+static HtmxResponse *
+worker_idle(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	axis_access_log_routine(htmx_request_get_message(request));
+	return axis_web_health_probe_response(htmx_request_get_query_param(request, "fail") != NULL ? 503 : 200, "idle");
+}
+
 static HtmxResponse *
 worker_echo(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
@@ -890,6 +899,8 @@ pages_routes(AxisWeb *web, gpointer user_data)
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_WEB_PREVIEW_LINK_PREFIX "file/:token", AXIS_WEB_ROUTE_PUBLIC,
 		page_livez, NULL);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_WORKER_API_PREFIX "echo", AXIS_WEB_ROUTE_WORKER, worker_echo,
+		NULL);
+		axis_web_route_full(web, HTMX_METHOD_POST, AXIS_WORKER_API_PREFIX "idle", AXIS_WEB_ROUTE_WORKER, worker_idle,
 		NULL);
 	/* The page Log files, as the settings module registers it. */
 	axis_web_logs_register_page(NULL, web);
@@ -1092,8 +1103,33 @@ test_web_worker_api(Fixture *fx, gconstpointer data)
 	answer = axis_test_web_send(fx->session, message, &error);
 	g_assert_no_error(error);
 	g_assert_cmpuint(soup_message_get_status(message), ==, 200);
-	api = wait_lines(fx, "api.log", 1);
-	g_assert_cmpuint(count_lines(api), ==, 1);
+	/* A request its handler calls routine is left out while it succeeds, as
+	 * a worker's claim that was given nothing is; one that fails is written. */
+	{
+		const gchar *paths[] = { "idle", "idle?fail=1", NULL };
+		guint i;
+
+		for (i = 0; paths[i] != NULL; i++) {
+			g_autofree gchar *idle_url = g_strdup_printf("http://127.0.0.1:%u" AXIS_WORKER_API_PREFIX "%s",
+				(guint)fx->port, paths[i]);
+			g_autoptr(SoupMessage) idle = soup_message_new("POST", idle_url);
+			g_autoptr(GBytes) idle_body = g_bytes_new_static("{}", 2);
+			g_autoptr(GBytes) idle_answer = NULL;
+
+			soup_message_headers_append(soup_message_get_request_headers(idle), "Authorization", bearer);
+			soup_message_set_request_body_from_bytes(idle, "application/json", idle_body);
+			idle_answer = axis_test_web_send(fx->session, idle, &error);
+			g_assert_no_error(error);
+			g_assert_cmpuint(soup_message_get_status(idle), ==, i == 0 ? 200 : 503);
+		}
+	}
+	api = wait_lines(fx, "api.log", 2);
+	axis_test_pump_for(100);
+	g_free(api);
+	api = wait_lines(fx, "api.log", 2);
+	g_assert_cmpuint(count_lines(api), ==, 2);
+	g_assert_null(strstr(api, "idle 200 "));
+	g_assert_nonnull(strstr(api, " worker:garage - 127.0.0.1 POST " AXIS_WORKER_API_PREFIX "idle 503 "));
 	g_assert_nonnull(strstr(api, " worker:garage - 127.0.0.1 POST " AXIS_WORKER_API_PREFIX "echo 200 "));
 	g_assert_null(strstr(api, fx->worker_token));
 	access = read_log(fx->dir, "access.log");
