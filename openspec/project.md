@@ -632,6 +632,7 @@ Three phrases are used with a fixed meaning:
 - Movies linked under the first version of the rules are not looked at again for a new version, only when something in their folder changes.
 - A folder left unknown is not looked at again when the provider comes to know its movie, until something in the folder changes or a person searches for it on its page.
 - Parts (CD1, CD2) are linked as copies of one movie; the runtime check takes the longest, so they go to review.
+- Since `approved-batch` (2026-12-14) an episode's file that runs longer than its episodes is blocked only when it is more than 3 times as long (a note on the import's page says it ran long); a shorter one, and a movie's either way, by the setting. The 3 is reasoning, not measured. The metadata has no mark for a finale or an extended episode; a special is season 0 and has its own runtime when the provider gives one. An episode with no runtime of its own is judged by the series' runtime, so a long special without one is the case the rule most often lets through.
 - An identifier from an `.nfo` makes a folder sure only when one of its names reads as that title. No `tvshow.nfo` is read.
 - A person's decision belongs to a folder's path. When a folder's grouping changes (a second movie put into a movie's folder), the decision is lost and the new units are looked at afresh.
 - A series folder without a year is sure only when exactly one series of its name fits its episodes. A daily show without a year in its folder name waits for a person.

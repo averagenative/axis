@@ -712,7 +712,7 @@ review(
 		file->quality = g_strdup(quality != AXIS_QUALITY_UNKNOWN ? axis_quality_label(quality) : "unknown quality");
 		file->name = name_of(&settings, target, f, release, own, quality, proper, unit);
 		file->expected_ms = (gint64)runtime * 60000;
-		file->runtime_off = axis_import_runtime_off(&settings, file->duration_ms, runtime);
+		file->runtime_off = axis_import_runtime_off(&settings, file->duration_ms, runtime, out->by_file);
 		replaces_of(file, existing, quality, ask, placed, file->label);
 		g_string_append_printf(digest, "|C%d:%s:%s:%d", a->position, file->label, file->quality, file->runtime_off);
 		for (k = 0; k < a->ids->len; k++)

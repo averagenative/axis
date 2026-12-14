@@ -232,15 +232,22 @@ judge_video(
 	if (pick->runtime_minutes > 0 && video->duration_s > 0) {
 		gint64 tolerance = axis_tv_setting_integer(self, AXIS_IMPORT_SETTING_RUNTIME, 25);
 		gint64 runtime_s = (gint64)pick->runtime_minutes * 60;
-		gint64 off = ABS(video->duration_s - runtime_s);
 
-		if (off > MAX(runtime_s * tolerance / 100, (gint64)600)) {
+		/* (An episode's: a longer one stops only at 3 times as long.) */
+		if (axis_import_runtime_judge((gint)CLAMP(tolerance, 0, 1000), video->duration_s * 1000, pick->runtime_minutes,
+		        TRUE) == AXIS_IMPORT_RUNTIME_OFF) {
 			g_autofree gchar *runs = minutes_words(video->duration_s);
 
-			pick->length_note = g_strdup_printf("The video runs %s, and %s is listed at %d minutes: more than an "
-				"import allows (\"Runtime difference that blocks an import\", %" G_GINT64_FORMAT " percent and at least "
-				"10 minutes). Its import will stop and ask you to confirm it with Import anyway.", runs,
-				pick->episode_label, pick->runtime_minutes, tolerance);
+			if (video->duration_s < runtime_s)
+				pick->length_note = g_strdup_printf("The video runs %s, and %s is listed at %d minutes: more than an "
+					"import allows (\"Runtime difference that blocks an import\", %" G_GINT64_FORMAT " percent and at "
+					"least 10 minutes). Its import will stop and ask you to confirm it with Import anyway.", runs,
+					pick->episode_label, pick->runtime_minutes, tolerance);
+			else
+				pick->length_note = g_strdup_printf("The video runs %s, and %s is listed at %d minutes: more than %d "
+					"times as long, which an import of an episode does not allow. Its import will stop and ask you to "
+					"confirm it with Import anyway.", runs, pick->episode_label, pick->runtime_minutes,
+					AXIS_IMPORT_EPISODE_LONG_TIMES);
 		}
 	}
 	/* "<Series> S01E02 1080p WEB-DL-YouTube [<id>]": the source and the group

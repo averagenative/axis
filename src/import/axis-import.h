@@ -115,6 +115,42 @@ G_BEGIN_DECLS
 #define AXIS_IMPORT_SETTING_TORRENTS    "import.torrents_after"
 #define AXIS_IMPORT_SETTING_TAKE        "import.take_files"
 
+/* The runtime check (import.runtime_tolerance).  A file further from the
+ * runtime than the setting's percent, and than 10 minutes, blocks its
+ * import, with one exception: an episode's file that runs longer is blocked
+ * only when it also runs more than AXIS_IMPORT_EPISODE_LONG_TIMES times as
+ * long (a special, a finale or an extended cut runs long; another
+ * episode's runtime is rarely 3 times as long).  A shorter episode's file,
+ * and a movie's file either way, is held to the setting alone. */
+#define AXIS_IMPORT_RUNTIME_SLACK_MINUTES 10
+#define AXIS_IMPORT_EPISODE_LONG_TIMES    3
+
+typedef enum
+{
+	AXIS_IMPORT_RUNTIME_FITS,	/* within the setting, or a length not known */
+	AXIS_IMPORT_RUNTIME_OFF,	/* blocks the import */
+	AXIS_IMPORT_RUNTIME_LONG	/* an episode's file longer than the setting
+					 * allows, at most 3 times as long: imported */
+} AxisImportRuntime;
+
+/**
+ * axis_import_runtime_judge:
+ * @tolerance_percent: import.runtime_tolerance
+ * @duration_ms: what the file runs (0 or less: not known)
+ * @runtime_minutes: what the title or the episodes run (0 or less: not
+ *   known; a file of several episodes, their sum)
+ * @episode: whether the file is an episode's
+ *
+ * The runtime check of an import, by the rule above.
+ */
+AxisImportRuntime
+axis_import_runtime_judge(
+	gint     tolerance_percent,
+	gint64   duration_ms,
+	gint     runtime_minutes,
+	gboolean episode
+);
+
 /* What happens to a torrent once every wanted file of it is in the library:
  * "remove" (the default; its client lets go of it, and its files are moved
  * into the library, or, with import.take_files "hardlink", its client removes

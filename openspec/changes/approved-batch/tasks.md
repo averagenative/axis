@@ -15,3 +15,12 @@
 - [x] 2.4 The image makes `/var/log/axis-portal`; the three examples have the lines to uncomment; the Log files page says where the portal's files are.
 - [x] 2.5 Tests: `/portal/config/log-files`, `/portal/process/log-files`, `/log-files/web/page`.
 - [x] 2.6 Deployment guide, guides 20 and 23, the project record's known limits.
+
+## 3. The runtime check of an episode's longer file
+
+- [x] 3.1 `axis_import_runtime_judge()`: fits, off, or an episode's longer file let through (more than the setting, at most 3 times as long); never stricter than the setting.
+- [x] 3.2 The decision: the shorter side's words as before, the words for more than 3 times as long, and the note `runtime_long` after "Holds ...: imported.".
+- [x] 3.3 Assign by hand's runtime tick and the YouTube pick's warning by the same rule.
+- [x] 3.4 The setting's help; guides 05, 07 and 17; the project record.
+- [x] 3.5 Tests: `/import/runtime-rule`, `/tv/import/runtime-episode`.
+

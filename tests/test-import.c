@@ -8962,11 +8962,55 @@ test_delete_download_block_and_dismiss(Fixture *fx, gconstpointer data)
 	unwanted_clear(&u);
 }
 
+/* The runtime check's rule (axis_import_runtime_judge()): a movie's file
+ * either way, and an episode's shorter file, by the setting (and at least 10
+ * minutes); an episode's longer file only past 3 times as long, and never
+ * held where the setting alone would let it through. */
+static void
+test_runtime_rule(void)
+{
+#define MIN_MS(m) ((gint64)(m) * 60000)
+	/* Not known: nothing is judged. */
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(500), 0, TRUE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	g_assert_cmpint(axis_import_runtime_judge(25, 0, 44, TRUE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	/* A movie of 120 minutes, 25 percent (30 minutes): as before. */
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(60), 120, FALSE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(90), 120, FALSE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(150), 120, FALSE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(150) + 1, 120, FALSE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(300), 120, FALSE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	/* An episode of 44 minutes (11 minutes allowed): shorter, as before. */
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(33), 44, TRUE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(33) - 1, 44, TRUE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(12), 44, TRUE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	/* Longer: within the setting it fits; past it, let through up to 3
+	 * times as long, with a note; past that, blocked. */
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(55), 44, TRUE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(55) + 1, 44, TRUE), ==, AXIS_IMPORT_RUNTIME_LONG);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(92), 44, TRUE), ==, AXIS_IMPORT_RUNTIME_LONG);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(132), 44, TRUE), ==, AXIS_IMPORT_RUNTIME_LONG);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(132) + 1, 44, TRUE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	/* The same file as a movie's is blocked. */
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(92), 44, FALSE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	/* A short episode (3 minutes): the 10 minutes still allow 13, though
+	 * that is past 3 times as long; 14 is blocked. */
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(13), 3, TRUE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(14), 3, TRUE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	/* A setting wider than 3 times (200 percent): it still lets through
+	 * what it allows. */
+	g_assert_cmpint(axis_import_runtime_judge(200, MIN_MS(60), 20, TRUE), ==, AXIS_IMPORT_RUNTIME_FITS);
+	g_assert_cmpint(axis_import_runtime_judge(200, MIN_MS(61), 20, TRUE), ==, AXIS_IMPORT_RUNTIME_OFF);
+	/* A double episode: the sum of its runtimes (2 x 44). */
+	g_assert_cmpint(axis_import_runtime_judge(25, MIN_MS(150), 88, TRUE), ==, AXIS_IMPORT_RUNTIME_LONG);
+#undef MIN_MS
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	axis_test_sandbox_enforce();
+	g_test_add_func("/import/runtime-rule", test_runtime_rule);
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, NULL, func)
 	ADD("/import/delete-download/usenet", test_delete_download_usenet);
 	ADD("/import/delete-download/torrent-at-client", test_delete_download_torrent_at_client);
