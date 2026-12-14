@@ -3402,6 +3402,8 @@ typedef struct
  *   @others: (element-type utf8) a few of their names, as shown
  * @busy: (nullable): why nothing can be deleted now, in a sentence
  * @job_id: a deletion of the title's files is queued or running: its job
+ * @import_id: an import of the title is open, which is why (@busy): the
+ *   import, for a link to it
  * @retention_s: import.recycle_retention
  * @digest: what a deletion must find unchanged
  */
@@ -3425,6 +3427,7 @@ typedef struct
 	GPtrArray    *others;
 	gchar        *busy;
 	gint64        job_id;
+	gint64        import_id;
 	gint64        retention_s;
 	gchar        *digest;
 } AxisImportTitleFiles;

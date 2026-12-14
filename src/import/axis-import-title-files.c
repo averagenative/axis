@@ -617,9 +617,8 @@ busy_title(
 		return FALSE;
 	if (axis_db_result_get_n_rows(jobs) > 0) {
 		plan->job_id = row_int(jobs, 0, 0);
-		plan->busy = g_strdup_printf("A deletion of files of %s is under way already (/jobs/%" G_GINT64_FORMAT "). "
-			"Let it finish, then look again.", plan->title_label != NULL ? plan->title_label : "this title",
-			plan->job_id);
+		plan->busy = g_strdup_printf("A deletion of files of %s is under way already. Let it finish, then look again.",
+			plan->title_label != NULL ? plan->title_label : "this title");
 		return TRUE;
 	}
 	params[0] = plan->module;
@@ -632,9 +631,10 @@ busy_title(
 	if (axis_db_result_get_n_rows(imports) == 0)
 		return TRUE;
 	state = axis_db_result_get_text(imports, 0, 1);
-	plan->busy = g_strdup_printf("An import of %s is open (/imports/%s: %s). It may place files where these are. "
-		"Let it finish, or dismiss it there, then look again.", plan->title_label != NULL ? plan->title_label :
-		"this title", axis_db_result_get_text(imports, 0, 0), g_strcmp0(state, "running") == 0 ? "running" :
+	plan->import_id = row_int(imports, 0, 0);
+	plan->busy = g_strdup_printf("An import of %s is open (%s). It may place files where these are. "
+		"Let it finish, or dismiss it on its page, then look again.", plan->title_label != NULL ? plan->title_label :
+		"this title", g_strcmp0(state, "running") == 0 ? "running" :
 		g_strcmp0(state, "blocked") == 0 ? "waiting for a person to decide" : g_strcmp0(state, "partial") == 0 ?
 		"partly imported" : "waiting to go on");
 	return TRUE;
