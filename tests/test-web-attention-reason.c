@@ -78,6 +78,13 @@ static const Case cases[] = {
 	  "No title migrated through the connection waits for you to start searching now, down from 4.", F },
 	{ "arr.waiting", "2", 4, "module-off", NULL, "Harbor films", 0, NULL, "Axis no longer counts the titles migrated "
 	  "through the connection Harbor films that wait for you: its module is switched off.", T },
+	{ "books.signin", "hardcover", 1, "-", NULL, NULL, 0, NULL,
+	  "Axis is signed in to Hardcover again, or no longer needs to be.", T },
+	{ "books.signin", "hardcover", 1, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer checks its sign-in to Hardcover: its module is switched off.", T },
+	{ "books.unreadable", "hardcover", 1, "-", NULL, NULL, 0, NULL, "Axis can read Hardcover's answers again.", T },
+	{ "books.unreadable", "hardcover", 1, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer checks whether it can read Hardcover's answers: its module is switched off.", T },
 	{ "client.failing", "1", 1, "ok", "Harbor", "Harbor", 2400, NULL,
 	  "The download client Harbor works again, after 40 minutes down.", T },
 	{ "client.failing", "1", 1, "ok", "Harbor", NULL, 0, NULL, "The download client Harbor works again.", T },

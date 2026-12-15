@@ -8,9 +8,10 @@
  * by the title (AxisMetaTitle.book) and stored by the metadata layer in the
  * same transaction as the title (meta_book_* tables, books_catalogue): the
  * people in order with their roles, the editions as evidence (each with its
- * ISBNs, language and format family), and the work's subtitle, the precision
- * of its first publication date and whether the provider marks it a
- * compilation or a part of a book.
+ * ISBNs, language and format family), the work's places in series
+ * (books_hardcover), and the work's subtitle, the precision of its first
+ * publication date and whether the provider marks it a compilation or a
+ * part of a book.
  *
  * Provider data is untrusted: a provider builds this part with the cleaning
  * helpers of meta/axis-meta-model.h, and axis_meta_book_check() looks at it
@@ -28,6 +29,10 @@ G_BEGIN_DECLS
 #define AXIS_META_BOOK_MAX_CREDITS   20
 #define AXIS_META_BOOK_MAX_EDITIONS  200
 #define AXIS_META_BOOK_MAX_KEYS      8
+#define AXIS_META_BOOK_MAX_SERIES    10
+
+/* The largest number a place in a series may have (meta_book_series_member). */
+#define AXIS_META_BOOK_MAX_POSITION  99999
 
 /* The identifier scheme of an edition's ISBN (AxisMetaExternalId, a lookup
  * by axis_meta_find()): ISBN-13 only, the form every ISBN-10 is made into. */
@@ -111,6 +116,30 @@ typedef struct
 } AxisMetaBookEdition;
 
 /**
+ * AxisMetaBookSeries:
+ * @key: the provider's own key of the series (axis_meta_id_valid() in its
+ *   scheme), or %NULL when it gives none
+ * @name: the series' name, cleaned
+ * @works: how many works the provider counts in the series (its main
+ *   books), or -1 when it does not say
+ * @position: (nullable): the work's place as the provider writes it,
+ *   normalised (axis_meta_book_position_valid()): "3", "2.5", "0", "1-3" for
+ *   a compilation; %NULL when it is not numbered
+ * @main: a main book of the series: a whole-number place, and the work is
+ *   neither a compilation nor a part of a book
+ *
+ * A work's place in a series (meta_book_series_member).
+ */
+typedef struct
+{
+	gchar    *key;
+	gchar    *name;
+	gint      works;
+	gchar    *position;
+	gboolean  main;
+} AxisMetaBookSeries;
+
+/**
  * AxisMetaBook:
  * @credits: (element-type AxisMetaBookCredit) (nullable): the work's people
  *   in the provider's order; %NULL when the answer did not include them, so
@@ -123,6 +152,9 @@ typedef struct
  *   with no date when only the year is known
  * @compilation: the provider marks it a compilation (an omnibus, a box set)
  * @partial: the provider marks it a part of a book (a serial's part)
+ * @series: (element-type AxisMetaBookSeries) (nullable): the work's places
+ *   in series, each series once; %NULL when the answer did not say, so that
+ *   the stored ones are kept (an empty list: in none)
  */
 typedef struct _AxisMetaBook
 {
@@ -132,6 +164,7 @@ typedef struct _AxisMetaBook
 	AxisMetaDatePrecision  precision;
 	gboolean               compilation;
 	gboolean               partial;
+	GPtrArray             *series;
 } AxisMetaBook;
 
 AxisMetaBook *
@@ -149,6 +182,31 @@ void
 axis_meta_book_edition_free(AxisMetaBookEdition *edition);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMetaBookEdition, axis_meta_book_edition_free)
+
+void
+axis_meta_book_series_free(AxisMetaBookSeries *series);
+
+/**
+ * axis_meta_book_position_of:
+ * @number: a place as a number (a provider's float), at least 0 and at most
+ *   %AXIS_META_BOOK_MAX_POSITION
+ *
+ * Returns: (transfer full) (nullable): its text: a whole number without a
+ *   fraction ("3"), else with at most three decimals and no trailing zero
+ *   ("2.5"); %NULL when it is out of range or not a number
+ */
+gchar *
+axis_meta_book_position_of(gdouble number);
+
+/* Whether @position is a place as stored: a number of 1 to 5 digits with an
+ * optional fraction of 1 to 3, or two such joined by '-' ("1-3"), the second
+ * not below the first. */
+gboolean
+axis_meta_book_position_valid(const gchar *position);
+
+/* Whether @position is a whole number ("3", not "2.5" or "1-3"). */
+gboolean
+axis_meta_book_position_whole(const gchar *position);
 
 /* Adds a credit (copies), when @name is not empty after cleaning and @role
  * is one of the five; returns whether it was added. */
@@ -178,7 +236,8 @@ axis_meta_book_format_valid(const gchar *format);
  * a clean name, a role and a valid key or none; at most
  * %AXIS_META_BOOK_MAX_EDITIONS editions, each with a key or an ISBN-13,
  * valid ISBNs, dates, codes and clean texts, and no ISBN-13 or key twice; a
- * clean subtitle.
+ * clean subtitle; at most %AXIS_META_BOOK_MAX_SERIES series, each with a
+ * clean name, a valid key or none, a valid place or none, and no key twice.
  *
  * Returns: %TRUE if it may be stored
  */

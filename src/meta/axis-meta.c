@@ -13,6 +13,7 @@
 #include "core/axis-http.h"
 #include "library/axis-library-name.h"
 #include "meta/axis-meta-book.h"
+#include "meta/axis-meta-oauth-parse.h"
 
 /* ── Settings ───────────────────────────────────────────────────── */
 
@@ -92,7 +93,7 @@ build_table(AxisMeta *self)
 
 			n_extra += entry->info->settings != NULL ? entry->info->n_settings : 0;
 		}
-		table = g_new0(AxisSettingInfo, n_core + 2 * self->providers->len + n_extra + 1);
+		table = g_new0(AxisSettingInfo, n_core + 3 * self->providers->len + n_extra + 1);
 		memcpy(table, core_settings, sizeof(core_settings));
 		for (i = 0; i < self->providers->len; i++) {
 			const AxisMetaProviderEntry *entry = g_ptr_array_index(self->providers, i);
@@ -118,6 +119,22 @@ build_table(AxisMeta *self)
 				table[n].help = g_intern_string(help);
 				table[n].flags = AXIS_SETTING_SECRET;
 				table[n].maximum = 255;
+				n++;
+				g_clear_pointer(&label, g_free);
+				g_clear_pointer(&help, g_free);
+			}
+			if (entry->refresh_setting != NULL) {
+				/* The sign-in's refresh token: never on the Settings page, and
+				 * never given by the environment (AXIS_SETTING_INTERNAL). */
+				label = g_strdup_printf("%s sign-in", info->label);
+				help = g_strdup_printf("Kept by Axis when it is signed in to %s on the Book details page, and sent "
+					"only to %s.", info->label, info->api_origin);
+				table[n].key = entry->refresh_setting;
+				table[n].type = AXIS_SETTING_STRING;
+				table[n].label = g_intern_string(label);
+				table[n].help = g_intern_string(help);
+				table[n].flags = AXIS_SETTING_SECRET | AXIS_SETTING_INTERNAL;
+				table[n].maximum = AXIS_META_OAUTH_MAX_SECRET_BYTES;
 				n++;
 				g_clear_pointer(&label, g_free);
 				g_clear_pointer(&help, g_free);
@@ -246,6 +263,7 @@ entry_free(AxisMetaProviderEntry *entry)
 	axis_http_origin_clear(&entry->api);
 	axis_http_origin_clear(&entry->image);
 	axis_meta_limiter_free(entry->limiter);
+	axis_meta_signin_free(entry->signin);
 	axis_meta_fetch_clear_provider(entry);
 	g_free(entry);
 }
@@ -335,6 +353,8 @@ axis_meta_stop(AxisMeta *self)
 			g_thread_pool_free(entry->threads, TRUE, TRUE);
 			entry->threads = NULL;
 		}
+		if (entry->signin != NULL)
+			axis_meta_signin_stop(entry);
 	}
 	g_mutex_lock(&self->lock);
 	g_hash_table_foreach_remove(self->inflight, drop_pending, self);
@@ -460,7 +480,14 @@ axis_meta_add_provider(
 	    (info->login != NULL && info->key_header == NULL) ||
 	    (info->pin_setting != NULL && info->login == NULL) ||
 	    ((info->order != NULL) != (info->sources != NULL && info->sources[0] != NULL)) ||
-	    (info->rate_without_contact < 0.0) || (info->rate_without_contact > 0.0 && info->contact_setting == NULL)) {
+	    (info->rate_without_contact < 0.0) || (info->rate_without_contact > 0.0 && info->contact_setting == NULL) ||
+	    /* A provider a person signs in to has no key of its own, and is asked
+	     * for books only (its sign-in is on the Book details page). */
+	    (info->signin != NULL && (info->key_header != NULL || info->login != NULL ||
+	     info->kinds != AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK) || info->signin->client_setting == NULL ||
+	     info->signin->scope == NULL || info->signin->link == NULL || info->signin->link_host == NULL ||
+	     info->signin->account_url == NULL || info->signin->day_budget <= 0 ||
+	     !g_str_has_prefix(info->signin->link, "https://")))) {
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "the metadata provider %s is not complete",
 			info->name != NULL ? info->name : "(unnamed)");
 		return FALSE;
@@ -516,6 +543,12 @@ axis_meta_add_provider(
 	}
 	rate = g_strdup_printf("%s.%s_rate", AXIS_META_MODULE_ID, info->name);
 	entry->rate_setting = g_intern_string(rate);
+	if (info->signin != NULL) {
+		g_autofree gchar *refresh = g_strdup_printf("%s.%s_refresh_token", AXIS_META_MODULE_ID, info->name);
+
+		entry->refresh_setting = g_intern_string(refresh);
+		entry->signin = axis_meta_signin_new();
+	}
 	axis_meta_fetch_init_provider(self, entry);
 	g_ptr_array_add(self->providers, entry);
 	return TRUE;
@@ -609,6 +642,49 @@ axis_meta_provider_status(
 	axis_meta_limiter_get_status(entry->limiter, &status->limit);
 	status->answered = status->limit.answered;
 	axis_meta_fetch_login_status(self, entry, status);
+	g_mutex_lock(&entry->token_lock);
+	status->unreadable_us = entry->unreadable_us;
+	g_mutex_unlock(&entry->token_lock);
+	if (entry->signin != NULL)
+		axis_meta_signin_fill_status(self, entry, status);
+}
+
+gboolean
+axis_meta_provider_ready(const AxisMetaProviderStatus *status)
+{
+	if (status == NULL || status->info == NULL)
+		return FALSE;
+	if (status->needs_key && !status->key_set)
+		return FALSE;
+	return !status->signs_in || (status->signed_in && !status->day_spent);
+}
+
+const AxisMetaProviderInfo *
+axis_meta_provider_for_kind(
+	AxisMeta                   *self,
+	AxisMetaKind                kind,
+	const AxisMetaProviderInfo *after
+){
+	const AxisMetaProviderInfo *found = NULL;
+	gboolean past = after == NULL;
+	guint i;
+
+	g_return_val_if_fail(self != NULL, NULL);
+
+	for (i = 0; found == NULL && i < self->providers->len; i++) {
+		AxisMetaProviderStatus status;
+
+		if (!past) {
+			past = axis_meta_provider_at(self, i) == after;
+			continue;
+		}
+		axis_meta_provider_status(self, i, &status);
+		if ((status.info->kinds & AXIS_META_KIND_BIT(kind)) != 0 && !status.info->secondary &&
+		    axis_meta_provider_ready(&status))
+			found = status.info;
+		axis_meta_provider_status_clear(&status);
+	}
+	return found;
 }
 
 void

@@ -4,8 +4,9 @@
  * modules beside, a real database and a real volume
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Spec scenarios: (books) Viewer; (metadata) A book's page, the Open
- * Library half (the Hardcover half waits for the Hardcover provider);
+ * Spec scenarios: (books) Viewer; (metadata) A book's page, both halves
+ * (details and cover from Open Library; details from Hardcover and the
+ * cover from Open Library, with a stand-in Hardcover on loopback too);
  * (web-shell) Three media types; A checklist item.  And the module's pages
  * as an administrator uses them: found by ISBN, added, added again,
  * changed and removed, each in the history with its user, and every page
@@ -27,6 +28,7 @@
 #include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-hardcover.h"
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-web.h"
@@ -57,6 +59,7 @@ typedef struct
 	AxisDataDir         *data;
 	AxisSettings        *settings;
 	AxisWebSettings     *web_settings;
+	AxisTestHardcover   *hc;
 	AxisTestOpenLibrary *ol;
 	AxisMeta            *meta;
 	AxisWebMeta         *meta_ui;
@@ -106,11 +109,16 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->web_settings = axis_web_settings_new(fx->settings, fx->t->pool);
 	fx->meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
 	g_assert_no_error(error);
+	/* As the daemon: Hardcover first (not signed in until a test signs in),
+	 * then Open Library. */
+	fx->hc = axis_test_hardcover_new();
 	fx->ol = axis_test_openlibrary_new();
+	g_assert_true(axis_meta_add_provider(fx->meta, &fx->hc->info, &error));
 	g_assert_true(axis_meta_add_provider(fx->meta, &fx->ol->info, &error));
 	memset(&meta_tuning, 0, sizeof(meta_tuning));
 	meta_tuning.request_timeout_ms = 3000;
 	meta_tuning.background_ms = 8000;
+	meta_tuning.signin_poll_ms = 20;
 	axis_meta_set_tuning(fx->meta, &meta_tuning);
 	fx->meta_ui = axis_web_meta_new(fx->meta);
 	fx->indexers = axis_indexers_new(fx->t->pool, fx->settings);
@@ -201,6 +209,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_web_meta_free(fx->meta_ui);
 	axis_meta_unref(fx->meta);
 	axis_web_settings_free(fx->web_settings);
+	axis_test_hardcover_free(fx->hc);
 	axis_test_openlibrary_free(fx->ol);
 	axis_settings_unref(fx->settings);
 	axis_data_dir_unref(fx->data);
@@ -507,10 +516,11 @@ test_viewer(Fixture *fx, gconstpointer data)
 }
 
 /*
- * Spec (metadata): A book's page, the Open Library half.  The page names
- * the provider of its details and cover; and an administrator's way
- * through: added, refused a second time with the way to the book, found
- * again as In Books, changed and removed, each in the history.
+ * Spec (metadata): A book's page.  The page names the provider of its
+ * details and cover: Open Library for both, and then Hardcover for the
+ * details with Open Library's cover.  And an administrator's way through:
+ * added, refused a second time with the way to the book, found again as In
+ * Books, changed and removed, each in the history.
  */
 static void
 test_attribution(Fixture *fx, gconstpointer data)
@@ -522,6 +532,7 @@ test_attribution(Fixture *fx, gconstpointer data)
 	g_autofree gchar *edit = NULL;
 	g_autofree gchar *remove = NULL;
 	g_autofree gchar *profile = NULL;
+	g_autofree gchar *hardcover = NULL;
 	gint64 title;
 	gint64 book;
 
@@ -618,12 +629,13 @@ test_attribution(Fixture *fx, gconstpointer data)
 	save_page("history.html", reply.body);
 	axis_test_reply_clear(&reply);
 
-	/* Book details: Hardcover is not available yet; Open Library is used. */
+	/* Book details: not signed in to Hardcover, which was never asked;
+	 * Open Library is used. */
 	reply = get_as(fx, fx->admin, "/books/details");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Hardcover sign-in is not available yet: this version of Axis cannot sign in to "
-		"Hardcover.");
-	assert_contains(reply.body, "Open Library is used for book details and covers meanwhile.");
+	assert_contains(reply.body, "Axis is not signed in to Hardcover.");
+	assert_contains(reply.body, "Open Library gives the details and covers of books.");
+	assert_contains(reply.body, "action=\"/books/details/sign-in\"");
 	assert_contains(reply.body, "No contact address is set");
 	assert_contains(reply.body, "href=\"/admin/settings#module-books\"");
 	assert_csp_clean(reply.body);
@@ -634,6 +646,47 @@ test_attribution(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "EPUB, AZW3, MOBI");
 	assert_contains(reply.body, "Ebook, any format");
 	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->hc->api), ==, 0);
+
+	/* The Hardcover half, on a catalogue that has not met the book: signed
+	 * in, Hardcover gives the work of the paperback's ISBN, and the add asks
+	 * Open Library for one of its ISBNs, whose work (the same, found twice)
+	 * brings its cover.  The page names both. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_search");
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_artwork");
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_title WHERE kind = 'book'");
+	axis_test_hardcover_sign_in(fx->hc, fx->meta);
+	reply = get_as(fx, fx->admin, "/books/add?q=978-0-00-000001-9");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	hardcover = axis_test_db_query(fx->t->db, "SELECT id FROM meta_title WHERE provider = 'hardcover' AND"
+		" provider_id = '9100001'");
+	g_assert_nonnull(hardcover);
+	form = g_strdup_printf("profile=0&root=0&monitored=yes&title=%s", hardcover);
+	reply = post_as(fx, fx->admin, "/books/add", "/books", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_free(page);
+	page = g_strndup(axis_test_reply_header(&reply, "Location"),
+		strcspn(axis_test_reply_header(&reply, "Location"), "?"));
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE kind = 'book'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE provider = 'hardcover' AND poster_provider ="
+		" 'openlibrary' AND poster_ref = '/b/id/9000001'"), ==, 1);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "href=\"https://hardcover.app\"");
+	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	assert_contains(reply.body, "href=\"https://openlibrary.org\"");
+	assert_contains(reply.body, "Saltmere Cycle, book 1");
+	assert_contains(reply.body, "From Hardcover, fetched");
+	assert_contains(reply.body, "hx-get=\"/search/poster?provider=openlibrary&amp;ref=%2Fb%2Fid%2F9000001&amp;");
+	assert_csp_clean(reply.body);
+	save_page("book-hardcover.html", reply.body);
 	axis_test_reply_clear(&reply);
 }
 

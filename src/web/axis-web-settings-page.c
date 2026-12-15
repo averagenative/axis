@@ -351,7 +351,8 @@ axis_web_settings_form_new(
 		const gchar *submitted = form != NULL && form->texts != NULL ?
 			g_hash_table_lookup(form->texts, table[i].key) : NULL;
 
-		if (!form_shows(form, table[i].key))
+		/* What Axis keeps itself is never on the page. */
+		if (!form_shows(form, table[i].key) || (table[i].flags & AXIS_SETTING_INTERNAL))
 			continue;
 		if (form != NULL && form->choice_key != NULL && strcmp(form->choice_key, table[i].key) == 0 &&
 		    form->n_choices > 0 && (table[i].flags & AXIS_SETTING_SECRET) == 0) {
@@ -388,7 +389,7 @@ clear_forms(
 		g_autofree gchar *text = NULL;
 		g_autofree gchar *erase_text = NULL;
 
-		if (!(table[i].flags & AXIS_SETTING_SECRET) ||
+		if (!(table[i].flags & AXIS_SETTING_SECRET) || (table[i].flags & AXIS_SETTING_INTERNAL) ||
 		    !axis_settings_is_set(self->settings, table[i].key))
 			continue;
 
@@ -682,9 +683,11 @@ handle_save(
 	work->texts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_secret_free);
 
 	for (i = 0; table[i].key != NULL; i++) {
-		const gchar *text = htmx_request_get_form_value(request, table[i].key);
+		const gchar *text = (table[i].flags & AXIS_SETTING_INTERNAL) ? NULL :
+			htmx_request_get_form_value(request, table[i].key);
 		AxisSettingProblem *problem = NULL;
 
+		/* A value posted for what Axis keeps itself is not read. */
 		if (text == NULL)
 			continue;
 		/* A secret is replaced by typing a new value; empty keeps it. */
@@ -791,7 +794,8 @@ handle_clear(
 
 	/* Only a secret of this module can be removed from here. */
 	for (i = 0; table[i].key != NULL; i++) {
-		if (strcmp(table[i].key, key) == 0 && (table[i].flags & AXIS_SETTING_SECRET))
+		if (strcmp(table[i].key, key) == 0 && (table[i].flags & AXIS_SETTING_SECRET) &&
+		    !(table[i].flags & AXIS_SETTING_INTERNAL))
 			break;
 	}
 	if (table[i].key == NULL)

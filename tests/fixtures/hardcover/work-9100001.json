@@ -1,0 +1,73 @@
+{
+ "data": {
+  "books_by_pk": {
+   "id": 9100001,
+   "title": "The Saltmere Ledger",
+   "subtitle": null,
+   "release_date": "2019-03-12",
+   "release_year": 2019,
+   "compilation": false,
+   "is_partial_book": false,
+   "canonical_id": null,
+   "contributions": [
+    {
+     "contribution": null,
+     "author": {
+      "id": 8100001,
+      "name": "Ann Example"
+     }
+    }
+   ],
+   "description": "A made-up first tale of the Saltmere Cycle.",
+   "book_series": [
+    {
+     "position": 1,
+     "details": "1",
+     "compilation": false,
+     "featured": true,
+     "series": {
+      "id": 7100001,
+      "name": "Saltmere Cycle",
+      "primary_books_count": 5
+     }
+    }
+   ],
+   "editions": [
+    {
+     "id": 6100001,
+     "isbn_13": "9780000000019",
+     "isbn_10": "0000000019",
+     "asin": null,
+     "title": "The Saltmere Ledger",
+     "edition_format": "Paperback",
+     "reading_format_id": 1,
+     "release_date": "2019-03-12",
+     "language": {
+      "code2": "en",
+      "code3": "eng"
+     },
+     "publisher": {
+      "name": "Made-up House"
+     }
+    },
+    {
+     "id": 6100002,
+     "isbn_13": "9780000000026",
+     "isbn_10": null,
+     "asin": "B000000001",
+     "title": "The Saltmere Ledger",
+     "edition_format": "Kindle Edition",
+     "reading_format_id": 4,
+     "release_date": "2019-03-12",
+     "language": {
+      "code2": "en",
+      "code3": "eng"
+     },
+     "publisher": {
+      "name": "Made-up House"
+     }
+    }
+   ]
+  }
+ }
+}

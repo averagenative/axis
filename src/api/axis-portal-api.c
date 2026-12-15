@@ -1052,7 +1052,7 @@ ready_provider(
 
 		axis_meta_provider_status(meta, i, &status);
 		if ((status.info->kinds & AXIS_META_KIND_BIT(kind)) != 0 && !status.info->secondary &&
-		    (!status.needs_key || status.key_set))
+		    axis_meta_provider_ready(&status))
 			found = status.info;
 		axis_meta_provider_status_clear(&status);
 	}

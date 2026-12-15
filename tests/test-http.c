@@ -1818,6 +1818,439 @@ test_login_is_the_only_provider_write(void)
 		g_assert_false(axis_http_login_permitted("POST", paths[p]));
 }
 
+/* ── A books provider's sign-in and queries (add-books-module) ──── */
+
+/* Obviously fake: a client id, a device code and tokens of tests only. */
+#define OAUTH_CLIENT  "00000000-test-client-0000"
+#define OAUTH_DEVICE  "fake-device-code-0000"
+#define OAUTH_REFRESH "hc_rt_fake-refresh-for-tests-0000"
+#define OAUTH_ACCESS  "hc_at_fake-access-for-tests-0000"
+
+static AxisHttpConfig
+oauth_config_for(const Fixture *fx)
+{
+	AxisHttpConfig config = login_config_for(fx);
+
+	config.peer = "Hardcover";
+	return config;
+}
+
+/* The body of the only request received. */
+static const gchar *
+only_body(GPtrArray *requests)
+{
+	const gchar *text;
+
+	g_assert_cmpuint(requests->len, ==, 1);
+	text = g_ptr_array_index(requests, 0);
+	g_assert_nonnull(strstr(text, "\n\n"));
+	return strstr(text, "\n\n") + 2;
+}
+
+/* Each of the four OAuth requests as it arrives: its method and path, a
+ * form of its fixed fields and the two values, escaped, no credential
+ * header; the secret in the body only. */
+static void
+test_oauth_requests_are_the_pinned_ones(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		AxisHttpOauthStep  step;
+		const gchar       *path;
+		const gchar       *value;
+		const gchar       *form;
+	} steps[] = {
+		{ AXIS_HTTP_OAUTH_DEVICE, "/oauth2/device", "read:catalog",
+		  "scope=read%3Acatalog&client_id=" OAUTH_CLIENT "\n" },
+		{ AXIS_HTTP_OAUTH_POLL, "/oauth2/token", OAUTH_DEVICE,
+		  "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=" OAUTH_DEVICE
+		  "&client_id=" OAUTH_CLIENT "\n" },
+		{ AXIS_HTTP_OAUTH_REFRESH, "/oauth2/token", OAUTH_REFRESH,
+		  "grant_type=refresh_token&refresh_token=" OAUTH_REFRESH "&client_id=" OAUTH_CLIENT "\n" },
+		{ AXIS_HTTP_OAUTH_REVOKE, "/oauth2/revoke", OAUTH_REFRESH,
+		  "token=" OAUTH_REFRESH "&token_type_hint=refresh_token&client_id=" OAUTH_CLIENT "\n" },
+	};
+	AxisHttpConfig config = oauth_config_for(fx);
+	g_autoptr(GBytes) answer = text_bytes("{\"ok\":true}");
+	guint i;
+
+	axis_test_plex_route_full(fx->plex, "/oauth2/device", 200, "application/json", answer, NULL);
+	axis_test_plex_route_full(fx->plex, "/oauth2/token", 200, "application/json", answer, NULL);
+	axis_test_plex_route_full(fx->plex, "/oauth2/revoke", 200, "application/json", answer, NULL);
+	for (i = 0; i < G_N_ELEMENTS(steps); i++) {
+		g_autoptr(GBytes) body = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GPtrArray) requests = NULL;
+		g_autofree gchar *type = NULL;
+		g_autofree gchar *line = g_strconcat("POST ", steps[i].path, "\n", NULL);
+		const gchar *text;
+
+		axis_test_plex_reset_requests(fx->plex);
+		g_assert_true(axis_http_post_oauth(&config, steps[i].step, OAUTH_CLIENT, steps[i].value, &body, NULL,
+			&error));
+		g_assert_no_error(error);
+		g_assert_cmpmem(g_bytes_get_data(body, NULL), g_bytes_get_size(body), "{\"ok\":true}", 11);
+		requests = axis_test_plex_requests(fx->plex);
+		text = g_ptr_array_index(requests, 0);
+		g_assert_true(g_str_has_prefix(text, line));
+		g_assert_cmpstr(only_body(requests), ==, steps[i].form);
+		g_assert_true(strstr(text, steps[i].value) == NULL || strstr(text, steps[i].value) > strstr(text, "\n\n"));
+		g_assert_null(strstr(text, "Authorization"));
+		type = axis_test_plex_last_header(fx->plex, steps[i].path, "Content-Type");
+		g_assert_cmpstr(type, ==, "application/x-www-form-urlencoded");
+		g_assert_true(axis_test_plex_saw_non_get(fx->plex));
+	}
+}
+
+/* A client id or a value out of shape, a step that is none, or a credential
+ * header, is refused before anything is sent, and no message holds it. */
+static void
+test_oauth_shape_is_enforced(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bad_values[] = {
+		"", "two words", "quote\"d", "back\\slash", "tab\there", "new\nline", "caf\xc3\xa9", "del\x7f", NULL
+	};
+	static const gchar *const bad_clients[] = { "", "a b", "a&b", "a=b", "a/b", "a%20", "a+b", "caf\xc3\xa9", NULL };
+	AxisHttpConfig config = oauth_config_for(fx);
+	AxisHttpConfig with_header = config_for(fx);
+	g_autofree gchar *fill = g_strnfill(AXIS_HTTP_OAUTH_MAX_VALUE_BYTES + 1, 'k');
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisHttpResponse response;
+	guint i;
+
+	axis_test_plex_route(fx->plex, "/oauth2/token", -1, AXIS_TEST_PLEX_NORMAL, 200, "{}", 0);
+	for (i = 0; bad_values[i] != NULL; i++) {
+		g_assert_false(axis_http_post_oauth(&config, AXIS_HTTP_OAUTH_REFRESH, OAUTH_CLIENT, bad_values[i], &body,
+			&response, &error));
+		assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+		g_assert_false(response.sent);
+		if (bad_values[i][0] != '\0')
+			g_assert_null(strstr(error->message, bad_values[i]));
+		g_clear_error(&error);
+	}
+	for (i = 0; bad_clients[i] != NULL; i++) {
+		g_assert_false(axis_http_post_oauth(&config, AXIS_HTTP_OAUTH_REFRESH, bad_clients[i], OAUTH_REFRESH, &body,
+			NULL, &error));
+		assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+		g_assert_null(strstr(error->message, OAUTH_REFRESH));
+		g_clear_error(&error);
+	}
+	g_assert_false(axis_http_post_oauth(&config, AXIS_HTTP_OAUTH_REFRESH, OAUTH_CLIENT, NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(axis_http_post_oauth(&config, AXIS_HTTP_OAUTH_REFRESH, OAUTH_CLIENT, fill, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(axis_http_post_oauth(&config, (AxisHttpOauthStep)0, OAUTH_CLIENT, OAUTH_REFRESH, &body, NULL,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(axis_http_post_oauth(&config, (AxisHttpOauthStep)9, OAUTH_CLIENT, OAUTH_REFRESH, &body, NULL,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	/* The form is the only credential. */
+	g_assert_false(axis_http_post_oauth(&with_header, AXIS_HTTP_OAUTH_REFRESH, OAUTH_CLIENT, OAUTH_REFRESH, &body,
+		NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->plex), ==, 0);
+	g_assert_null(body);
+}
+
+/* An OAuth error is read from the start of its body, whatever its status;
+ * no message holds the device code or the token, even when the answer echoes
+ * them; a redirect is never followed. */
+static void
+test_oauth_refusal_and_redirect(Fixture *fx, gconstpointer data)
+{
+	AxisHttpConfig config = oauth_config_for(fx);
+	AxisTestPlex *other = axis_test_plex_new();
+	g_autofree gchar *base = axis_test_plex_base(other);
+	g_autofree gchar *elsewhere = g_strconcat(base, "/oauth2/token", NULL);
+	g_autofree gchar *filler = g_strnfill(2 * AXIS_HTTP_REFUSAL_BYTES, 'x');
+	g_autofree gchar *long_error = g_strdup_printf("{\"error\":\"invalid_grant\",\"error_description\":\"%s\"}",
+		filler);
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisHttpResponse response;
+
+	axis_test_plex_route(fx->plex, "/oauth2/token", -1, AXIS_TEST_PLEX_NORMAL, 400,
+		"{\"error\":\"authorization_pending\",\"echo\":\"" OAUTH_DEVICE "\"}", 0);
+	g_assert_false(axis_http_post_oauth(&config, AXIS_HTTP_OAUTH_POLL, OAUTH_CLIENT, OAUTH_DEVICE, &body, &response,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_STATUS);
+	g_assert_cmpuint(response.status, ==, 400);
+	g_assert_true(response.sent);
+	g_assert_nonnull(response.refusal);
+	g_assert_nonnull(strstr(response.refusal, "authorization_pending"));
+	g_assert_null(strstr(error->message, OAUTH_DEVICE));
+	axis_http_response_clear(&response);
+	g_clear_error(&error);
+
+	/* A 401 is read too, and only its start is kept. */
+	axis_test_plex_clear_routes(fx->plex);
+	axis_test_plex_route(fx->plex, "/oauth2/token", -1, AXIS_TEST_PLEX_NORMAL, 401, long_error, 0);
+	g_assert_false(axis_http_post_oauth(&config, AXIS_HTTP_OAUTH_REFRESH, OAUTH_CLIENT, OAUTH_REFRESH, &body,
+		&response, &error));
+	assert_error(error, AXIS_HTTP_ERROR_STATUS);
+	g_assert_cmpuint(response.status, ==, 401);
+	g_assert_nonnull(response.refusal);
+	g_assert_cmpuint(strlen(response.refusal), ==, AXIS_HTTP_REFUSAL_BYTES);
+	g_assert_true(g_str_has_prefix(response.refusal, "{\"error\":\"invalid_grant\""));
+	g_assert_null(strstr(error->message, OAUTH_REFRESH));
+	axis_http_response_clear(&response);
+	g_clear_error(&error);
+
+	/* A redirect: the form is not sent again, anywhere. */
+	axis_test_plex_clear_routes(fx->plex);
+	axis_test_plex_reset_requests(fx->plex);
+	axis_test_plex_route(fx->plex, "/oauth2/token", -1, AXIS_TEST_PLEX_REDIRECT, 307, elsewhere, 0);
+	g_assert_false(axis_http_post_oauth(&config, AXIS_HTTP_OAUTH_REFRESH, OAUTH_CLIENT, OAUTH_REFRESH, &body, NULL,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_assert_null(strstr(error->message, OAUTH_REFRESH));
+	g_assert_cmpuint(axis_test_plex_n_requests(other), ==, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->plex, "/oauth2/token"), ==, 1);
+	axis_test_plex_free(other);
+}
+
+/* The one GraphQL query: its body built here, the access token in the
+ * bearer header, the RateLimit headers of the answer kept for the caller. */
+static void
+test_graphql_request_is_the_pinned_one(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const limits[] = {
+		"RateLimit-Policy", "\"Free\";q=60;w=60;burst=10, \"daily\";q=5000;w=86400",
+		"RateLimit", "\"Free\";r=58;t=0, \"daily\";r=4990;t=51234",
+		NULL
+	};
+	static const AxisHttpGraphqlVariable variables[] = {
+		{ "q", AXIS_HTTP_GRAPHQL_STRING, "The \"Saltmere\" Ledger \\ caf\xc3\xa9" },
+		{ "n", AXIS_HTTP_GRAPHQL_INT, "25" },
+		{ "ids", AXIS_HTTP_GRAPHQL_INT_LIST, "1,20,300" },
+	};
+	AxisHttpConfig config = config_for(fx);
+	g_autoptr(GBytes) answer = text_bytes("{\"data\":{}}");
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) requests = NULL;
+	g_autofree gchar *type = NULL;
+	g_autofree gchar *auth = NULL;
+	AxisHttpResponse response;
+	const gchar *text;
+
+	config.auth_header = "Authorization";
+	config.auth_value = "Bearer " OAUTH_ACCESS;
+	config.token = OAUTH_ACCESS;
+	axis_test_plex_route_full(fx->plex, "/v1/graphql", 200, "application/json", answer, limits);
+	g_assert_true(axis_http_post_graphql(&config, "query Find($q: String!, $n: Int!, $ids: [Int!]) {\n"
+		"  search(query: $q, query_type: \"Book\", per_page: $n) { ids }\n}", variables, G_N_ELEMENTS(variables),
+		&body, &response, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(response.ratelimit_policy, ==, "\"Free\";q=60;w=60;burst=10, \"daily\";q=5000;w=86400");
+	g_assert_cmpstr(response.ratelimit, ==, "\"Free\";r=58;t=0, \"daily\";r=4990;t=51234");
+	axis_http_response_clear(&response);
+	requests = axis_test_plex_requests(fx->plex);
+	text = g_ptr_array_index(requests, 0);
+	g_assert_true(g_str_has_prefix(text, "POST /v1/graphql\n"));
+	g_assert_cmpstr(only_body(requests), ==, "{\"query\":\"query Find($q: String!, $n: Int!, $ids: [Int!]) {   "
+		"search(query: $q, query_type: \\\"Book\\\", per_page: $n) { ids } }\",\"variables\":{\"q\":\"The "
+		"\\\"Saltmere\\\" Ledger \\\\ caf\xc3\xa9\",\"n\":25,\"ids\":[1,20,300]}}\n");
+	type = axis_test_plex_last_header(fx->plex, "/v1/graphql", "Content-Type");
+	g_assert_cmpstr(type, ==, "application/json");
+	auth = axis_test_plex_last_header(fx->plex, "/v1/graphql", "Authorization");
+	g_assert_cmpstr(auth, ==, "Bearer " OAUTH_ACCESS);
+
+	/* No variables: an empty object. */
+	axis_test_plex_reset_requests(fx->plex);
+	g_clear_pointer(&body, g_bytes_unref);
+	g_clear_pointer(&requests, g_ptr_array_unref);
+	g_assert_true(axis_http_post_graphql(&config, "query { me { id } }", NULL, 0, &body, NULL, &error));
+	requests = axis_test_plex_requests(fx->plex);
+	g_assert_cmpstr(only_body(requests), ==, "{\"query\":\"query { me { id } }\",\"variables\":{}}\n");
+}
+
+/* A write, a comment, a document or a variable out of shape is refused
+ * before anything is sent. */
+static void
+test_graphql_shape_is_enforced(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bad_documents[] = {
+		"", "mutation { delete_everything }", "query { a } mutation { b }", "query { a } MUTATION { b }",
+		"subscription { a }", "query { a # mutation\n }", "{ a }", "queryx { a }", "query { caf\xc3\xa9 }",
+		"query {\ta }", NULL
+	};
+	static const AxisHttpGraphqlVariable bad_variables[] = {
+		{ "", AXIS_HTTP_GRAPHQL_STRING, "x" },
+		{ "1a", AXIS_HTTP_GRAPHQL_STRING, "x" },
+		{ "a-b", AXIS_HTTP_GRAPHQL_STRING, "x" },
+		{ "a\"", AXIS_HTTP_GRAPHQL_STRING, "x" },
+		{ "a", AXIS_HTTP_GRAPHQL_STRING, "new\nline" },
+		{ "a", AXIS_HTTP_GRAPHQL_STRING, "\xff\xfe" },
+		{ "a", AXIS_HTTP_GRAPHQL_STRING, NULL },
+		{ "a", AXIS_HTTP_GRAPHQL_INT, "" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT, "-1" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT, "01" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT, "1e3" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT, "1234567890123456" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT_LIST, "" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT_LIST, "1,,2" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT_LIST, "1, 2" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT_LIST, "1,2," },
+		{ "a", AXIS_HTTP_GRAPHQL_INT_LIST, "[1]" },
+		{ "a", (AxisHttpGraphqlType)0, "1" },
+	};
+	static const AxisHttpGraphqlVariable twice[] = {
+		{ "a", AXIS_HTTP_GRAPHQL_INT, "1" },
+		{ "a", AXIS_HTTP_GRAPHQL_INT, "2" },
+	};
+	AxisHttpConfig config = config_for(fx);
+	g_autofree gchar *long_string = g_strnfill(AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES + 1, 's');
+	g_autofree gchar *filler = g_strnfill(AXIS_HTTP_GRAPHQL_MAX_DOCUMENT_BYTES, 'a');
+	g_autofree gchar *long_document = g_strconcat("query { ", filler, " }", NULL);
+	GString *list = g_string_new("1");
+	AxisHttpGraphqlVariable variable;
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	axis_test_plex_route(fx->plex, "/v1/graphql", -1, AXIS_TEST_PLEX_NORMAL, 200, "{}", 0);
+	for (i = 0; bad_documents[i] != NULL; i++) {
+		g_assert_false(axis_http_graphql_document_ok(bad_documents[i]));
+		g_assert_false(axis_http_post_graphql(&config, bad_documents[i], NULL, 0, &body, NULL, &error));
+		assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+		g_clear_error(&error);
+	}
+	g_assert_false(axis_http_graphql_document_ok(NULL));
+	g_assert_false(axis_http_graphql_document_ok(long_document));
+	g_assert_true(axis_http_graphql_document_ok("\n query Q($id: Int!) {\n books_by_pk(id: $id) { id }\n}\n"));
+	for (i = 0; i < G_N_ELEMENTS(bad_variables); i++) {
+		g_assert_false(axis_http_post_graphql(&config, "query { a }", &bad_variables[i], 1, &body, NULL, &error));
+		assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+		g_clear_error(&error);
+	}
+	variable.name = "a";
+	variable.type = AXIS_HTTP_GRAPHQL_STRING;
+	variable.value = long_string;
+	g_assert_false(axis_http_post_graphql(&config, "query { a }", &variable, 1, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	for (i = 1; i <= AXIS_HTTP_GRAPHQL_MAX_LIST_ITEMS; i++)
+		g_string_append(list, ",1");
+	variable.type = AXIS_HTTP_GRAPHQL_INT_LIST;
+	variable.value = list->str;
+	g_assert_false(axis_http_post_graphql(&config, "query { a }", &variable, 1, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(axis_http_post_graphql(&config, "query { a }", twice, 2, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(axis_http_post_graphql(&config, "query { a }", NULL, 1, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_string_free(list, TRUE);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->plex), ==, 0);
+	g_assert_null(body);
+}
+
+/* GraphQL's error statuses are read as the OAuth ones are; a refusal never
+ * puts the token in a message. */
+static void
+test_graphql_refusal(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const wait[] = { "Retry-After", "30", NULL };
+	AxisHttpConfig config = config_for(fx);
+	g_autoptr(GBytes) refused = text_bytes("{\"errors\":[\"request_exceeds_capacity\"],\"message\":\"" OAUTH_ACCESS
+		"\"}");
+	g_autoptr(GBytes) slow = text_bytes("{\"error\":\"Throttled\"}");
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisHttpResponse response;
+
+	config.auth_header = "Authorization";
+	config.auth_value = "Bearer " OAUTH_ACCESS;
+	config.token = OAUTH_ACCESS;
+	axis_test_plex_route_full(fx->plex, "/v1/graphql", 403, "application/json", refused, NULL);
+	g_assert_false(axis_http_post_graphql(&config, "query { a }", NULL, 0, &body, &response, &error));
+	assert_error(error, AXIS_HTTP_ERROR_STATUS);
+	g_assert_null(strstr(error->message, OAUTH_ACCESS));
+	g_assert_nonnull(strstr(response.refusal, "request_exceeds_capacity"));
+	axis_http_response_clear(&response);
+	g_clear_error(&error);
+	axis_test_plex_clear_routes(fx->plex);
+	axis_test_plex_route_full(fx->plex, "/v1/graphql", 429, "application/json", slow, wait);
+	g_assert_false(axis_http_post_graphql(&config, "query { a }", NULL, 0, &body, &response, &error));
+	assert_error(error, AXIS_HTTP_ERROR_STATUS);
+	g_assert_cmpint(response.retry_after_s, ==, 30);
+	g_assert_nonnull(strstr(response.refusal, "Throttled"));
+	axis_http_response_clear(&response);
+}
+
+/* The gates of the sign-in and the query are data: exactly these methods and
+ * these paths, each for its own request. */
+static void
+test_oauth_is_the_only_signin_write(void)
+{
+	static const gchar *const methods[] = { "GET", "PUT", "DELETE", "PATCH", "post", "POST ", "", NULL };
+	static const gchar *const paths[] = {
+		"/oauth2/token/", "/OAUTH2/token", "/oauth2/token?x=1", "/oauth2", "/token", "//oauth2/token",
+		"oauth2/token", "/v4/login", "/v1/graphql", "/oauth2/introspect", "/oauth2/authorize", "", NULL
+	};
+	guint m;
+	guint p;
+
+	g_assert_cmpstr(AXIS_HTTP_OAUTH_METHOD, ==, "POST");
+	g_assert_cmpstr(AXIS_HTTP_GRAPHQL_METHOD, ==, "POST");
+	g_assert_true(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_DEVICE, "POST", "/oauth2/device"));
+	g_assert_true(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_POLL, "POST", "/oauth2/token"));
+	g_assert_true(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_REFRESH, "POST", "/oauth2/token"));
+	g_assert_true(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_REVOKE, "POST", "/oauth2/revoke"));
+	g_assert_true(axis_http_graphql_permitted("POST", "/v1/graphql"));
+	/* Each gate opens for its own request only. */
+	g_assert_false(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_DEVICE, "POST", "/oauth2/token"));
+	g_assert_false(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_REVOKE, "POST", "/oauth2/token"));
+	g_assert_false(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_POLL, "POST", "/oauth2/revoke"));
+	g_assert_false(axis_http_oauth_permitted((AxisHttpOauthStep)0, "POST", "/oauth2/token"));
+	g_assert_false(axis_http_login_permitted("POST", "/oauth2/token"));
+	g_assert_false(axis_http_rescan_permitted("POST", "/v1/graphql"));
+	g_assert_false(axis_http_graphql_permitted("POST", "/oauth2/token"));
+	g_assert_false(axis_http_graphql_permitted(NULL, "/v1/graphql"));
+	g_assert_false(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_POLL, NULL, "/oauth2/token"));
+	for (m = 0; methods[m] != NULL; m++) {
+		g_assert_false(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_POLL, methods[m], "/oauth2/token"));
+		g_assert_false(axis_http_graphql_permitted(methods[m], "/v1/graphql"));
+	}
+	for (p = 0; paths[p] != NULL; p++) {
+		g_assert_false(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_POLL, "POST", paths[p]));
+		g_assert_false(axis_http_oauth_permitted(AXIS_HTTP_OAUTH_REFRESH, "POST", paths[p]));
+		if (strcmp(paths[p], "/v1/graphql") != 0)
+			g_assert_false(axis_http_graphql_permitted("POST", paths[p]));
+	}
+}
+
+/* A read session cannot send the sign-in's or the query's path as a POST. */
+static void
+test_oauth_paths_refused_for_a_read_session(Fixture *fx, gconstpointer data)
+{
+	AxisHttpConfig config = oauth_config_for(fx);
+	g_autoptr(AxisHttpSession) session = axis_http_session_new(&config, AXIS_HTTP_PURPOSE_READ);
+	g_autoptr(GBytes) payload = text_bytes("grant_type=refresh_token&refresh_token=" OAUTH_REFRESH);
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+
+	axis_test_plex_route(fx->plex, "/oauth2/token", -1, AXIS_TEST_PLEX_NORMAL, 200, "{}", 0);
+	g_assert_false(axis_http_session_post(session, "/oauth2/token", "application/x-www-form-urlencoded", payload,
+		NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(axis_http_session_post(session, "/v1/graphql", "application/json", payload, NULL, &body, NULL,
+		&error));
+	assert_error(error, AXIS_HTTP_ERROR_CONFIG);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->plex), ==, 0);
+}
+
 /* A read session cannot send the login's path as a POST either. */
 static void
 test_login_path_refused_for_a_read_session(Fixture *fx, gconstpointer data)
@@ -2164,6 +2597,52 @@ test_one_rescan_call_site(void)
  * from the settings itself: no provider sees it), and its data is named
  * nowhere else.
  */
+/*
+ * add-books-module: a books provider's sign-in and queries.  Outside the
+ * client, the OAuth requests and the GraphQL query are made only by the
+ * metadata layer's sign-in (src/meta/axis-meta-signin.c, which reads the
+ * client id and the refresh token from the settings itself: no provider sees
+ * them), each by one call, and their data is named nowhere else.
+ */
+static void
+test_one_signin_call_site(void)
+{
+	static const gchar *const data_names[] = {
+		"AXIS_HTTP_OAUTH_METHOD", "AXIS_HTTP_OAUTH_DEVICE_PATH", "AXIS_HTTP_OAUTH_TOKEN_PATH",
+		"AXIS_HTTP_OAUTH_REVOKE_PATH", "AXIS_HTTP_GRAPHQL_METHOD", "AXIS_HTTP_GRAPHQL_PATH",
+		"axis_http_oauth_permitted", "axis_http_graphql_permitted", NULL
+	};
+	guint j;
+	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *client = read_source("src/core/axis-http.c");
+	guint oauth_calls = 0;
+	guint graphql_calls = 0;
+	guint i;
+
+	scan_sources("src", files);
+	for (i = 0; i < files->len; i++) {
+		const gchar *path = g_ptr_array_index(files, i);
+		g_autofree gchar *text = read_source(path);
+
+		if (strcmp(path, "src/core/axis-http.c") == 0 || strcmp(path, "src/core/axis-http.h") == 0)
+			continue;
+		for (j = 0; data_names[j] != NULL; j++) {
+			if (strstr(text, data_names[j]) != NULL)
+				g_error("%s names the pinned sign-in's data (%s); only the client may", path, data_names[j]);
+		}
+		if (strstr(text, "axis_http_post_oauth") != NULL || strstr(text, "axis_http_post_graphql") != NULL) {
+			if (strcmp(path, "src/meta/axis-meta-signin.c") != 0)
+				g_error("%s signs in to a provider or queries it; only the metadata layer's sign-in may", path);
+			oauth_calls += count_of(text, "axis_http_post_oauth(");
+			graphql_calls += count_of(text, "axis_http_post_graphql(");
+		}
+	}
+	g_assert_cmpuint(oauth_calls, ==, 1);
+	g_assert_cmpuint(graphql_calls, ==, 1);
+	g_assert_cmpuint(count_of(client, "AXIS_HTTP_OAUTH_METHOD, oauth_requests[i].path"), ==, 1);
+	g_assert_cmpuint(count_of(client, "graphql_request.method, graphql_request.path"), ==, 1);
+}
+
 static void
 test_one_login_call_site(void)
 {
@@ -2358,6 +2837,13 @@ main(int argc, char **argv)
 	ADD("login/body-shape", test_login_body_shape_is_enforced);
 	ADD("login/redirect-and-failures", test_login_redirect_and_failures);
 	ADD("login/read-session-refused", test_login_path_refused_for_a_read_session);
+	ADD("oauth/pinned-requests", test_oauth_requests_are_the_pinned_ones);
+	ADD("oauth/shape", test_oauth_shape_is_enforced);
+	ADD("oauth/refusal-and-redirect", test_oauth_refusal_and_redirect);
+	ADD("oauth/read-session-refused", test_oauth_paths_refused_for_a_read_session);
+	ADD("graphql/pinned-request", test_graphql_request_is_the_pinned_one);
+	ADD("graphql/shape", test_graphql_shape_is_enforced);
+	ADD("graphql/refusal", test_graphql_refusal);
 	ADD("post/cookies-stay-with-origin", test_session_cookies_stay_with_their_origin);
 	ADD("post/sent", test_sent_says_whether_a_request_went_out);
 	ADD("post/body-limit", test_post_body_limit);
@@ -2377,6 +2863,8 @@ main(int argc, char **argv)
 	g_test_add_func("/http/rescan/one-call-site", test_one_rescan_call_site);
 	g_test_add_func("/http/login/no-other-write-permitted", test_login_is_the_only_provider_write);
 	g_test_add_func("/http/login/one-call-site", test_one_login_call_site);
+	g_test_add_func("/http/oauth/no-other-write-permitted", test_oauth_is_the_only_signin_write);
+	g_test_add_func("/http/oauth/one-call-site", test_one_signin_call_site);
 	g_test_add_func("/http/offsite/only-from-the-release-fetch", test_offsite_only_from_the_release_fetch);
 	g_test_add_func("/http/offsite/public-addresses", test_public_addresses);
 	g_test_add_func("/http/offsite/followed", test_offsite_followed);

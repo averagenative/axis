@@ -69,7 +69,9 @@ typedef struct
 	gboolean      finished;
 	gboolean      timed_out;
 	gboolean      too_large;
-	gboolean      reading_refusal;	/* the body being read is a 403's, kept in part */
+	gboolean      reading_refusal;	/* the body being read is a refusal's, kept in part */
+	guint         refusal_status;	/* its status */
+	gboolean      keep_refusal;	/* a pinned OAuth or GraphQL request: any 4xx or 5xx body is kept in part */
 	gboolean      sent;		/* a request's head was written */
 	/* A release's fetch (axis_http_fetch_release()): its one redirect off
 	 * the origin, to the indexer's site. */
@@ -192,6 +194,8 @@ axis_http_response_clear(AxisHttpResponse *response)
 	g_clear_pointer(&response->content_type, g_free);
 	g_clear_pointer(&response->location, g_free);
 	g_clear_pointer(&response->refusal, g_free);
+	g_clear_pointer(&response->ratelimit_policy, g_free);
+	g_clear_pointer(&response->ratelimit, g_free);
 	response->status = 0;
 	response->retry_after_s = -1;
 	response->ratelimit_wait_s = -1;
@@ -580,7 +584,11 @@ on_read(
 		}
 		if (run->body->len > 0)
 			run->response->refusal = g_strndup((const gchar *)run->body->data, run->body->len);
-		fail(run, AXIS_HTTP_ERROR_STATUS, "%s answered 403: the %s was refused", run->peer, run->secret_name);
+		if (run->refusal_status == 401 || run->refusal_status == 403)
+			fail(run, AXIS_HTTP_ERROR_STATUS, "%s answered %u: the %s was refused", run->peer, run->refusal_status,
+				run->secret_name);
+		else
+			fail(run, AXIS_HTTP_ERROR_STATUS, "%s answered %u", run->peer, run->refusal_status);
 		return;
 	}
 	if (n < 0) {
@@ -894,6 +902,24 @@ axis_http_parse_ratelimit_reset(
 	return CLAMP(reset - now_s, 0, (gint64)AXIS_HTTP_MAX_RETRY_AFTER_S);
 }
 
+/* A RateLimit header as it is kept: printable ASCII within the limit. */
+static gchar *
+ratelimit_header(
+	SoupMessageHeaders *headers,
+	const gchar        *name
+){
+	const gchar *value = soup_message_headers_get_list(headers, name);
+	const gchar *p;
+
+	if (value == NULL || value[0] == '\0' || strlen(value) > AXIS_HTTP_RATELIMIT_BYTES)
+		return NULL;
+	for (p = value; *p != '\0'; p++) {
+		if ((guchar)*p < 0x20 || (guchar)*p >= 0x7f)
+			return NULL;
+	}
+	return g_strdup(value);
+}
+
 /* What the answer said beside its body, for the caller. */
 static void
 note_response(
@@ -911,6 +937,12 @@ note_response(
 	run->response->ratelimit_wait_s = -1;
 	run->response->challenged = FALSE;
 	g_clear_pointer(&run->response->content_type, g_free);
+	g_clear_pointer(&run->response->ratelimit_policy, g_free);
+	g_clear_pointer(&run->response->ratelimit, g_free);
+	if (!run->offsite) {
+		run->response->ratelimit_policy = ratelimit_header(headers, "RateLimit-Policy");
+		run->response->ratelimit = ratelimit_header(headers, "RateLimit");
+	}
 	if (success) {
 		const gchar *type = soup_message_headers_get_content_type(headers, NULL);
 
@@ -982,13 +1014,16 @@ on_sent(
 		return;
 	}
 	note_response(run, status, status >= 200 && status <= 299);
-	if (status == 403 && !run->offsite && run->response != NULL &&
-	    ((run->session != NULL && (run->session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ||
-	      run->session->purpose == AXIS_HTTP_PURPOSE_PLUGIN)) ||
-	     (run->session == NULL && run->config->traffic == AXIS_OUTBOUND_TRAFFIC_INDEXER))) {
+	if ((status == 403 && !run->offsite && run->response != NULL &&
+	     ((run->session != NULL && (run->session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ||
+	       run->session->purpose == AXIS_HTTP_PURPOSE_PLUGIN)) ||
+	      (run->session == NULL && run->config->traffic == AXIS_OUTBOUND_TRAFFIC_INDEXER))) ||
+	    (run->keep_refusal && run->response != NULL && status >= 400 && status <= 599)) {
 		/* A download client's 403 may say why in its body, and an indexer's
-		 * may be a browser challenge's page: read the first bytes. */
+		 * may be a browser challenge's page; a pinned OAuth or GraphQL
+		 * request's error says why in its body: read the first bytes. */
 		run->reading_refusal = TRUE;
+		run->refusal_status = status;
 		run->stream = stream;
 		g_input_stream_read_async(run->stream, run->buffer, READ_CHUNK, G_PRIORITY_DEFAULT, run->cancel, on_read, run);
 		return;
@@ -1265,7 +1300,11 @@ typedef enum
 {
 	PINNED_NONE = 0,
 	PINNED_RESCAN,	/* axis_http_post_rescan() */
-	PINNED_LOGIN	/* axis_http_post_login() */
+	PINNED_LOGIN,	/* axis_http_post_login() */
+	PINNED_OAUTH_DEVICE,	/* axis_http_post_oauth() */
+	PINNED_OAUTH_TOKEN,
+	PINNED_OAUTH_REVOKE,
+	PINNED_GRAPHQL	/* axis_http_post_graphql() */
 } Pinned;
 
 static gboolean pinned_permitted(Pinned pinned, const gchar *method, const gchar *path);
@@ -1308,6 +1347,8 @@ request(
 		response->offsite = FALSE;
 		response->refusal = NULL;
 		response->challenged = FALSE;
+		response->ratelimit_policy = NULL;
+		response->ratelimit = NULL;
 	}
 	peer = config->peer != NULL ? config->peer : "the media server";
 	if (config->origin->base == NULL || !path_is_plain(path)) {
@@ -1316,9 +1357,10 @@ request(
 		return FALSE;
 	}
 	if (strcmp(method, SOUP_METHOD_GET) != 0) {
-		/* Only a download client's connection, and the two pinned requests
-		 * (made by axis_http_post_rescan() and axis_http_post_login() alone,
-		 * with no session), send anything but GET. */
+		/* Only a download client's connection, and the pinned requests
+		 * (made by axis_http_post_rescan(), axis_http_post_login(),
+		 * axis_http_post_oauth() and axis_http_post_graphql() alone, with no
+		 * session), send anything but GET. */
 		gboolean download_post = session != NULL && (session->purpose == AXIS_HTTP_PURPOSE_DOWNLOAD_CLIENT ||
 			session->purpose == AXIS_HTTP_PURPOSE_PLUGIN) &&
 			strcmp(method, SOUP_METHOD_POST) == 0;
@@ -1330,7 +1372,8 @@ request(
 		if (!download_post && !is_pinned) {
 			g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG,
 				"only a download client's connection may send anything but GET (and a media server one request, "
-				"to rescan a folder, and a metadata provider one, to log in); nothing was sent to %s", peer);
+				"to rescan a folder, and a metadata provider those of its login, its sign-in and its queries); "
+				"nothing was sent to %s", peer);
 			return FALSE;
 		}
 		if (request_body == NULL || !content_type_is_plain(content_type)) {
@@ -1357,6 +1400,8 @@ request(
 	run.content_type = content_type;
 	run.request_body = request_body;
 	run.body_secret = body_secret;
+	run.keep_refusal = session == NULL && (pinned == PINNED_OAUTH_DEVICE || pinned == PINNED_OAUTH_TOKEN ||
+		pinned == PINNED_OAUTH_REVOKE || pinned == PINNED_GRAPHQL);
 	run.peer = peer;
 	run.secret_name = config->secret_name != NULL ? config->secret_name : "token";
 	run.response = response;
@@ -1752,6 +1797,15 @@ pinned_permitted(
 		return axis_http_rescan_permitted(method, path);
 	case PINNED_LOGIN:
 		return axis_http_login_permitted(method, path);
+	case PINNED_OAUTH_DEVICE:
+		return axis_http_oauth_permitted(AXIS_HTTP_OAUTH_DEVICE, method, path);
+	case PINNED_OAUTH_TOKEN:
+		/* The poll and the refresh go to the same path. */
+		return axis_http_oauth_permitted(AXIS_HTTP_OAUTH_POLL, method, path);
+	case PINNED_OAUTH_REVOKE:
+		return axis_http_oauth_permitted(AXIS_HTTP_OAUTH_REVOKE, method, path);
+	case PINNED_GRAPHQL:
+		return axis_http_graphql_permitted(method, path);
 	default:
 		return FALSE;
 	}
@@ -1808,6 +1862,339 @@ axis_http_post_login(
 	ok = request(&login, NULL, login_request.method, login_request.path, "application/json", payload, NULL, FALSE,
 		PINNED_LOGIN, with_pin ? pin : NULL, body, response, error);
 	return ok;
+}
+
+/* ── A books provider's sign-in and queries ─────────────────────── */
+
+/* The pinned OAuth requests and the GraphQL query, as data: with the rescan
+ * and the login, the only requests without a download client's session that
+ * may be anything but a GET. */
+static const struct
+{
+	AxisHttpOauthStep  step;
+	const gchar       *path;
+	const gchar       *grant;	/* the grant_type field, or NULL for none */
+	const gchar       *field;	/* the field the value goes in */
+	const gchar       *hint;	/* token_type_hint, or NULL */
+	Pinned             pinned;
+	gboolean           secret;	/* the value is blanked out of messages */
+} oauth_requests[] = {
+	{ AXIS_HTTP_OAUTH_DEVICE, AXIS_HTTP_OAUTH_DEVICE_PATH, NULL, "scope", NULL, PINNED_OAUTH_DEVICE, FALSE },
+	{ AXIS_HTTP_OAUTH_POLL, AXIS_HTTP_OAUTH_TOKEN_PATH, "urn:ietf:params:oauth:grant-type:device_code",
+	  "device_code", NULL, PINNED_OAUTH_TOKEN, TRUE },
+	{ AXIS_HTTP_OAUTH_REFRESH, AXIS_HTTP_OAUTH_TOKEN_PATH, "refresh_token", "refresh_token", NULL,
+	  PINNED_OAUTH_TOKEN, TRUE },
+	{ AXIS_HTTP_OAUTH_REVOKE, AXIS_HTTP_OAUTH_REVOKE_PATH, NULL, "token", "refresh_token", PINNED_OAUTH_REVOKE,
+	  TRUE },
+};
+
+static const struct
+{
+	const gchar *method;
+	const gchar *path;
+} graphql_request = { AXIS_HTTP_GRAPHQL_METHOD, AXIS_HTTP_GRAPHQL_PATH };
+
+gboolean
+axis_http_oauth_permitted(
+	AxisHttpOauthStep  step,
+	const gchar       *method,
+	const gchar       *path
+){
+	guint i;
+
+	if (method == NULL || path == NULL || strcmp(method, AXIS_HTTP_OAUTH_METHOD) != 0)
+		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(oauth_requests); i++) {
+		if (oauth_requests[i].step == step)
+			return strcmp(path, oauth_requests[i].path) == 0;
+	}
+	return FALSE;
+}
+
+gboolean
+axis_http_graphql_permitted(
+	const gchar *method,
+	const gchar *path
+){
+	return method != NULL && path != NULL && strcmp(method, graphql_request.method) == 0 &&
+		strcmp(path, graphql_request.path) == 0;
+}
+
+/* A client id as a form carries it unescaped: letters, digits and "-._~". */
+static gboolean
+client_id_ok(const gchar *id)
+{
+	const gchar *p;
+
+	if (id == NULL || id[0] == '\0' || strlen(id) > AXIS_HTTP_OAUTH_MAX_VALUE_BYTES)
+		return FALSE;
+	for (p = id; *p != '\0'; p++) {
+		if (!g_ascii_isalnum(*p) && strchr("-._~", *p) == NULL)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* A scope, a device code or a token: printable ASCII with no space, quote or
+ * backslash (escaped as it goes into the form). */
+static gboolean
+oauth_value_ok(const gchar *value)
+{
+	const gchar *p;
+
+	if (value == NULL || value[0] == '\0' || strlen(value) > AXIS_HTTP_OAUTH_MAX_VALUE_BYTES)
+		return FALSE;
+	for (p = value; *p != '\0'; p++) {
+		if ((guchar)*p <= 0x20 || (guchar)*p >= 0x7f || *p == '"' || *p == '\\')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* "name=value", the value escaped as a form's (RFC 3986 unreserved kept). */
+static void
+append_form_field(
+	GString     *out,
+	const gchar *name,
+	const gchar *value
+){
+	gchar *escaped = g_uri_escape_string(value, NULL, FALSE);
+
+	if (out->len > 0)
+		g_string_append_c(out, '&');
+	g_string_append(out, name);
+	g_string_append_c(out, '=');
+	g_string_append(out, escaped);
+	memset(escaped, 0, strlen(escaped));
+	g_free(escaped);
+}
+
+gboolean
+axis_http_post_oauth(
+	const AxisHttpConfig  *config,
+	AxisHttpOauthStep      step,
+	const gchar           *client_id,
+	const gchar           *value,
+	GBytes               **body,
+	AxisHttpResponse      *response,
+	GError               **error
+){
+	g_autoptr(GBytes) payload = NULL;
+	AxisHttpConfig oauth;
+	GString *form;
+	gsize length;
+	gchar *text;
+	guint i;
+
+	g_return_val_if_fail(config != NULL && config->origin != NULL && body != NULL, FALSE);
+
+	*body = NULL;
+	if (response != NULL)
+		memset(response, 0, sizeof(*response));
+	for (i = 0; i < G_N_ELEMENTS(oauth_requests) && oauth_requests[i].step != step; i++)
+		;
+	if (i == G_N_ELEMENTS(oauth_requests) || config->auth_header != NULL || !client_id_ok(client_id) ||
+	    !oauth_value_ok(value)) {
+		g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG,
+			"the sign-in request to %s is not one Axis can send; nothing was sent",
+			config->peer != NULL ? config->peer : "the provider");
+		return FALSE;
+	}
+	/* The device code and the token are blanked out of every message,
+	 * whatever the caller set. */
+	oauth = *config;
+	oauth.token = oauth_requests[i].secret ? value : NULL;
+	oauth.auth_value = NULL;
+	form = g_string_new(NULL);
+	if (oauth_requests[i].grant != NULL)
+		append_form_field(form, "grant_type", oauth_requests[i].grant);
+	append_form_field(form, oauth_requests[i].field, value);
+	if (oauth_requests[i].hint != NULL)
+		append_form_field(form, "token_type_hint", oauth_requests[i].hint);
+	append_form_field(form, "client_id", client_id);
+	length = form->len;
+	text = g_string_free(form, FALSE);
+	payload = g_bytes_new_with_free_func(text, length, (GDestroyNotify)wipe, text);
+	return request(&oauth, NULL, AXIS_HTTP_OAUTH_METHOD, oauth_requests[i].path, "application/x-www-form-urlencoded",
+		payload, NULL, FALSE, oauth_requests[i].pinned, NULL, body, response, error);
+}
+
+/* Whether @word occurs in @text. */
+static gboolean
+holds_word(
+	const gchar *text,
+	const gchar *word
+){
+	g_autofree gchar *lower = g_ascii_strdown(text, -1);
+
+	return strstr(lower, word) != NULL;
+}
+
+gboolean
+axis_http_graphql_document_ok(const gchar *document)
+{
+	const gchar *p;
+	gsize n;
+
+	if (document == NULL)
+		return FALSE;
+	n = strlen(document);
+	if (n == 0 || n > AXIS_HTTP_GRAPHQL_MAX_DOCUMENT_BYTES)
+		return FALSE;
+	for (p = document; *p != '\0'; p++) {
+		/* No comment: the newlines become spaces in the body. */
+		if (((guchar)*p < 0x20 && *p != '\n') || (guchar)*p >= 0x7f || *p == '#')
+			return FALSE;
+	}
+	for (p = document; *p == ' ' || *p == '\n'; p++)
+		;
+	if (strncmp(p, "query", 5) != 0 || g_ascii_isalnum(p[5]) || p[5] == '_')
+		return FALSE;
+	return !holds_word(document, "mutation") && !holds_word(document, "subscription");
+}
+
+static gboolean
+graphql_name_ok(const gchar *name)
+{
+	gsize n;
+	gsize i;
+
+	if (name == NULL || (n = strlen(name)) == 0 || n > 32 || g_ascii_isdigit(name[0]))
+		return FALSE;
+	for (i = 0; i < n; i++) {
+		if (!g_ascii_isalnum(name[i]) && name[i] != '_')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static gboolean
+graphql_int_ok(
+	const gchar *text,
+	gsize        n
+){
+	gsize i;
+
+	if (n == 0 || n > 15)
+		return FALSE;
+	for (i = 0; i < n; i++) {
+		if (!g_ascii_isdigit(text[i]))
+			return FALSE;
+	}
+	return n == 1 || text[0] != '0';
+}
+
+/* @variable as JSON in @out, or %FALSE when it is out of shape. */
+static gboolean
+append_graphql_variable(
+	GString                       *out,
+	const AxisHttpGraphqlVariable *variable
+){
+	const gchar *value = variable->value;
+	const gchar *p;
+
+	if (!graphql_name_ok(variable->name) || value == NULL)
+		return FALSE;
+	switch (variable->type) {
+	case AXIS_HTTP_GRAPHQL_STRING:
+		if (strlen(value) > AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES || !g_utf8_validate(value, -1, NULL))
+			return FALSE;
+		for (p = value; *p != '\0'; p++) {
+			if ((guchar)*p < 0x20 || (guchar)*p == 0x7f)
+				return FALSE;
+		}
+		g_string_append_printf(out, "\"%s\":", variable->name);
+		append_json_string(out, value);
+		return TRUE;
+	case AXIS_HTTP_GRAPHQL_INT:
+		if (!graphql_int_ok(value, strlen(value)))
+			return FALSE;
+		g_string_append_printf(out, "\"%s\":%s", variable->name, value);
+		return TRUE;
+	case AXIS_HTTP_GRAPHQL_INT_LIST: {
+		const gchar *start = value;
+		guint items = 0;
+
+		g_string_append_printf(out, "\"%s\":[", variable->name);
+		for (p = value;; p++) {
+			if (*p != ',' && *p != '\0')
+				continue;
+			if (!graphql_int_ok(start, (gsize)(p - start)) || ++items > AXIS_HTTP_GRAPHQL_MAX_LIST_ITEMS)
+				return FALSE;
+			if (items > 1)
+				g_string_append_c(out, ',');
+			g_string_append_len(out, start, p - start);
+			if (*p == '\0')
+				break;
+			start = p + 1;
+		}
+		g_string_append_c(out, ']');
+		return TRUE;
+	}
+	default:
+		return FALSE;
+	}
+}
+
+gboolean
+axis_http_post_graphql(
+	const AxisHttpConfig           *config,
+	const gchar                    *document,
+	const AxisHttpGraphqlVariable  *variables,
+	guint                           n_variables,
+	GBytes                        **body,
+	AxisHttpResponse               *response,
+	GError                        **error
+){
+	g_autoptr(GBytes) payload = NULL;
+	GString *text;
+	gboolean ok = TRUE;
+	gsize length;
+	gchar *built;
+	guint i;
+	guint j;
+
+	g_return_val_if_fail(config != NULL && config->origin != NULL && body != NULL, FALSE);
+
+	*body = NULL;
+	if (response != NULL)
+		memset(response, 0, sizeof(*response));
+	text = g_string_new("{\"query\":");
+	if (!axis_http_graphql_document_ok(document) || n_variables > 8 || (n_variables > 0 && variables == NULL))
+		ok = FALSE;
+	else {
+		/* The document is printable ASCII and newlines: a newline is the one
+		 * character that needs more than a backslash. */
+		gchar **lines = g_strsplit(document, "\n", -1);
+		g_autofree gchar *joined = g_strjoinv(" ", lines);
+
+		g_strfreev(lines);
+		append_json_string(text, joined);
+		g_string_append(text, ",\"variables\":{");
+		for (i = 0; ok && i < n_variables; i++) {
+			for (j = 0; j < i; j++) {
+				if (g_strcmp0(variables[i].name, variables[j].name) == 0)
+					ok = FALSE;
+			}
+			if (i > 0)
+				g_string_append_c(text, ',');
+			if (ok)
+				ok = append_graphql_variable(text, &variables[i]);
+		}
+		g_string_append(text, "}}");
+	}
+	if (!ok) {
+		g_string_free(text, TRUE);
+		g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG,
+			"the query to %s is not one Axis can send; nothing was sent",
+			config->peer != NULL ? config->peer : "the provider");
+		return FALSE;
+	}
+	length = text->len;
+	built = g_string_free(text, FALSE);
+	payload = g_bytes_new_take(built, length);
+	return request(config, NULL, graphql_request.method, graphql_request.path, "application/json", payload, NULL,
+		FALSE, PINNED_GRAPHQL, NULL, body, response, error);
 }
 
 guint

@@ -771,6 +771,12 @@ entry_declare(
 			"setting '%s' is secret, so it must be a string without a default", info->key);
 		return NULL;
 	}
+	if ((info->flags & AXIS_SETTING_INTERNAL) &&
+	    (!(info->flags & AXIS_SETTING_SECRET) || (info->flags & AXIS_SETTING_DEPLOYMENT))) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,
+			"setting '%s' is kept by Axis itself, so it must be a secret the deployment cannot give", info->key);
+		return NULL;
+	}
 	if ((info->flags & AXIS_SETTING_ZERO_OFF) && info->type != AXIS_SETTING_INTEGER &&
 	    info->type != AXIS_SETTING_DURATION && info->type != AXIS_SETTING_BYTE_SIZE) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,
@@ -1265,7 +1271,8 @@ axis_settings_give(
 	g_return_val_if_fail(self != NULL && text != NULL && origin != NULL, FALSE);
 
 	entry = key != NULL ? g_hash_table_lookup(self->entries, key) : NULL;
-	if (entry == NULL || !(entry->info->flags & (AXIS_SETTING_SECRET | AXIS_SETTING_DEPLOYMENT))) {
+	if (entry == NULL || !(entry->info->flags & (AXIS_SETTING_SECRET | AXIS_SETTING_DEPLOYMENT)) ||
+	    (entry->info->flags & AXIS_SETTING_INTERNAL)) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING, "%s: %s is not a setting that can be given",
 			origin, key != NULL ? key : "(null)");
 		return FALSE;

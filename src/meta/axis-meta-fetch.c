@@ -105,8 +105,8 @@ contact_of(
 
 /* The User-Agent: Axis and its version, and the provider's contact when it
  * asks for one and one is set. */
-static gchar *
-user_agent_for(
+gchar *
+axis_meta_fetch_user_agent(
 	AxisMeta                    *self,
 	const AxisMetaProviderEntry *provider
 ){
@@ -191,8 +191,8 @@ held_beyond(
 }
 
 /* Waits for the provider's budget, as long as @fetch may. */
-static gboolean
-take_token(
+gboolean
+axis_meta_fetch_take_token(
 	AxisMetaFetch  *fetch,
 	GError        **error
 ){
@@ -218,8 +218,8 @@ take_token(
 }
 
 /* What a failed request means for the provider and the caller. */
-static void
-report_failure(
+void
+axis_meta_fetch_report_failure(
 	AxisMetaFetch          *fetch,
 	const AxisHttpResponse *response,
 	const GError           *local,
@@ -264,8 +264,8 @@ report_failure(
 /* The connection to @fetch's provider: its API origin (or its image origin,
  * which gets no credential), with @auth in its key header and @secret blanked
  * out of every message. */
-static AxisHttpConfig
-config_for(
+AxisHttpConfig
+axis_meta_fetch_config(
 	AxisMetaFetch  *fetch,
 	gboolean        image,
 	const gchar    *auth,
@@ -322,12 +322,12 @@ send_one(
 	*status = 0;
 	if (content_type != NULL)
 		*content_type = NULL;
-	if (!take_token(fetch, error))
+	if (!axis_meta_fetch_take_token(fetch, error))
 		return FALSE;
 	if (!image && secret != NULL)
 		auth = g_strconcat(info->key_prefix != NULL ? info->key_prefix : "", secret, NULL);
-	agent = user_agent_for(fetch->meta, fetch->provider);
-	config = config_for(fetch, image, auth, secret, agent);
+	agent = axis_meta_fetch_user_agent(fetch->meta, fetch->provider);
+	config = axis_meta_fetch_config(fetch, image, auth, secret, agent);
 	ok = axis_http_get_full(&config, path, NULL, body, &response, &local);
 	axis_meta_secret_free(auth);
 	*status = response.status;
@@ -351,7 +351,7 @@ send_one(
 		axis_http_response_clear(&response);
 		return FALSE;
 	}
-	report_failure(fetch, &response, local, error);
+	axis_meta_fetch_report_failure(fetch, &response, local, error);
 	axis_http_response_clear(&response);
 	return FALSE;
 }
@@ -704,11 +704,11 @@ axis_meta_fetch_login(
 		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "a login is made by the layer only");
 		return FALSE;
 	}
-	if (!take_token(fetch, error))
+	if (!axis_meta_fetch_take_token(fetch, error))
 		return FALSE;
 	/* No credential header: the key and the PIN are in the body only. */
-	agent = user_agent_for(fetch->meta, fetch->provider);
-	config = config_for(fetch, FALSE, NULL, fetch->login_key, agent);
+	agent = axis_meta_fetch_user_agent(fetch->meta, fetch->provider);
+	config = axis_meta_fetch_config(fetch, FALSE, NULL, fetch->login_key, agent);
 	config.max_bytes = AXIS_META_TOKEN_MAX_BYTES * 2;
 	ok = axis_http_post_login(&config, fetch->login_key, fetch->login_pin, body, &response, &local);
 	if (ok) {
@@ -732,7 +732,7 @@ axis_meta_fetch_login(
 		axis_http_response_clear(&response);
 		return FALSE;
 	}
-	report_failure(fetch, &response, local, error);
+	axis_meta_fetch_report_failure(fetch, &response, local, error);
 	axis_http_response_clear(&response);
 	return FALSE;
 }
@@ -1235,7 +1235,7 @@ run_order(
 
 /* Asks and stores, on whatever thread calls it. */
 static gboolean
-run(
+run_ask(
 	AxisMeta        *self,
 	AxisMetaPending *pending,
 	GCancellable    *cancellable,
@@ -1290,6 +1290,42 @@ run(
 		ok = run_order(self, &fetch, pending, error);
 		break;
 	}
+	return ok;
+}
+
+void
+axis_meta_fetch_mark_readable(
+	AxisMetaProviderEntry *provider,
+	gboolean               readable
+){
+	g_mutex_lock(&provider->token_lock);
+	provider->unreadable_us = readable ? 0 : g_get_real_time();
+	g_mutex_unlock(&provider->token_lock);
+}
+
+/* Runs @pending, and remembers whether the provider's answer to a search, a
+ * title or a lookup could be read (AxisMetaProviderStatus.unreadable_us, the
+ * notice that its answers cannot be read). */
+static gboolean
+run(
+	AxisMeta        *self,
+	AxisMetaPending *pending,
+	GCancellable    *cancellable,
+	guint            budget_ms,
+	GError         **error
+){
+	GError *local = NULL;
+	gboolean ok = run_ask(self, pending, cancellable, budget_ms, &local);
+
+	if (pending->ask == AXIS_META_ASK_SEARCH || pending->ask == AXIS_META_ASK_FIND ||
+	    pending->ask == AXIS_META_ASK_TITLE) {
+		if (ok)
+			axis_meta_fetch_mark_readable(pending->provider, TRUE);
+		else if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE))
+			axis_meta_fetch_mark_readable(pending->provider, FALSE);
+	}
+	if (local != NULL)
+		g_propagate_error(error, local);
 	return ok;
 }
 

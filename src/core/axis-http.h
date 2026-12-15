@@ -28,7 +28,12 @@
  *    media server.  The third is one pinned request to a metadata provider
  *    (%AXIS_HTTP_LOGIN_METHOD, %AXIS_HTTP_LOGIN_PATH): axis_http_post_login()
  *    exchanges TheTVDB's key (and PIN) for a token, with a body this file
- *    builds from those two values alone.
+ *    builds from those two values alone.  The fourth and fifth are a books
+ *    provider's sign-in and its queries (Hardcover, add-books-module):
+ *    axis_http_post_oauth() sends one of four OAuth requests to its pinned
+ *    path, with a form this file builds from fixed field names and the
+ *    caller's values, and axis_http_post_graphql() one GraphQL query (never
+ *    a mutation) to %AXIS_HTTP_GRAPHQL_PATH, with a body built here.
  *  - A redirect is followed only to the same scheme, host and port, at most
  *    %AXIS_HTTP_MAX_REDIRECTS times.  Any other redirect fails the request
  *    without a request to the other place: the secret is not sent there.
@@ -216,6 +221,16 @@ typedef struct
  * @challenged: an answer that is not a 2xx came with Cloudflare's
  *   "cf-mitigated: challenge" header: a browser challenge in place of what
  *   was asked, whatever its status (403 or 503)
+ * @ratelimit_policy: (nullable): the answer's RateLimit-Policy header (the
+ *   IETF draft "RateLimit header fields for HTTP"), whatever its status,
+ *   when it is printable ASCII of at most %AXIS_HTTP_RATELIMIT_BYTES bytes;
+ *   untrusted text, for the caller's parser
+ * @ratelimit: (nullable): its RateLimit header, likewise
+ *
+ * For a pinned OAuth or GraphQL request (axis_http_post_oauth(),
+ * axis_http_post_graphql()), @refusal holds the first
+ * %AXIS_HTTP_REFUSAL_BYTES bytes of any answer of 400 to 599, which says
+ * why in a member "error" or "errors".
  *
  * What the server said, beside the body: for a caller that must honour a
  * request to wait (a 429), check what the server claims a body is, know
@@ -233,10 +248,15 @@ typedef struct
 	gboolean  offsite;
 	gchar    *refusal;
 	gboolean  challenged;
+	gchar    *ratelimit_policy;
+	gchar    *ratelimit;
 } AxisHttpResponse;
 
 /* How much of a 403's body is kept in AxisHttpResponse.refusal. */
 #define AXIS_HTTP_REFUSAL_BYTES 512
+
+/* The longest RateLimit-Policy or RateLimit header kept. */
+#define AXIS_HTTP_RATELIMIT_BYTES 512
 
 void
 axis_http_response_clear(AxisHttpResponse *response);
@@ -525,6 +545,180 @@ axis_http_post_login(
 	GBytes               **body,
 	AxisHttpResponse      *response,
 	GError               **error
+);
+
+/* ── A books provider's sign-in and queries ─────────────────────── */
+
+/* Declared as data, as the login is: the OAuth 2.0 requests of a sign-in by
+ * the device authorization grant (RFC 8628), its refresh (RFC 6749, 6) and
+ * its revocation (RFC 7009), each this method to exactly its path (no
+ * query), and the one GraphQL path.  Hardcover's (add-books-module; its
+ * assumptions are in meta/axis-meta-hardcover-assumed.h). */
+#define AXIS_HTTP_OAUTH_METHOD        "POST"
+#define AXIS_HTTP_OAUTH_DEVICE_PATH   "/oauth2/device"
+#define AXIS_HTTP_OAUTH_TOKEN_PATH    "/oauth2/token"
+#define AXIS_HTTP_OAUTH_REVOKE_PATH   "/oauth2/revoke"
+#define AXIS_HTTP_GRAPHQL_METHOD      "POST"
+#define AXIS_HTTP_GRAPHQL_PATH        "/v1/graphql"
+
+/* The longest client id, scope, device code or token a form carries. */
+#define AXIS_HTTP_OAUTH_MAX_VALUE_BYTES 2048
+
+/* The longest GraphQL document, string variable, and integer list. */
+#define AXIS_HTTP_GRAPHQL_MAX_DOCUMENT_BYTES 8192
+#define AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES   1024
+#define AXIS_HTTP_GRAPHQL_MAX_LIST_ITEMS     100
+
+/**
+ * AxisHttpOauthStep:
+ * @AXIS_HTTP_OAUTH_DEVICE: start a sign-in: client_id and scope to
+ *   %AXIS_HTTP_OAUTH_DEVICE_PATH; @value is the scope (not a secret)
+ * @AXIS_HTTP_OAUTH_POLL: ask whether it was approved: grant_type
+ *   urn:ietf:params:oauth:grant-type:device_code, device_code and client_id
+ *   to %AXIS_HTTP_OAUTH_TOKEN_PATH; @value is the device code
+ * @AXIS_HTTP_OAUTH_REFRESH: exchange a refresh token: grant_type
+ *   refresh_token, refresh_token and client_id to
+ *   %AXIS_HTTP_OAUTH_TOKEN_PATH; @value is the refresh token
+ * @AXIS_HTTP_OAUTH_REVOKE: end a sign-in: token, token_type_hint
+ *   refresh_token and client_id to %AXIS_HTTP_OAUTH_REVOKE_PATH; @value is
+ *   the refresh token
+ */
+typedef enum
+{
+	AXIS_HTTP_OAUTH_DEVICE = 1,
+	AXIS_HTTP_OAUTH_POLL,
+	AXIS_HTTP_OAUTH_REFRESH,
+	AXIS_HTTP_OAUTH_REVOKE
+} AxisHttpOauthStep;
+
+/**
+ * axis_http_oauth_permitted:
+ *
+ * Whether a request that is not a download client's may be sent as the
+ * pinned OAuth request @step: exactly %AXIS_HTTP_OAUTH_METHOD to its path.
+ */
+gboolean
+axis_http_oauth_permitted(
+	AxisHttpOauthStep  step,
+	const gchar       *method,
+	const gchar       *path
+);
+
+/**
+ * axis_http_post_oauth:
+ * @config: the provider's connection, as for axis_http_get(), without an
+ *   @auth_header (the form is the only credential); @token is ignored: the
+ *   value is blanked out of every message whatever the caller set
+ * @step: which request
+ * @client_id: the public client's id: 1 to %AXIS_HTTP_OAUTH_MAX_VALUE_BYTES
+ *   of letters, digits, '-', '.', '_' and '~'
+ * @value: the scope, the device code or the refresh token (see
+ *   #AxisHttpOauthStep): 1 to %AXIS_HTTP_OAUTH_MAX_VALUE_BYTES printable
+ *   ASCII characters without a space, a quote or a backslash
+ * @body: (out) (transfer full): the body of a 2xx answer
+ * @response: (out) (optional): as for axis_http_get_full(); for an answer of
+ *   400 to 599, @refusal holds the start of its body (the OAuth "error")
+ *
+ * POSTs an application/x-www-form-urlencoded form, built here from the
+ * step's fixed field names and the two values, each escaped.  A value out
+ * of shape fails with %AXIS_HTTP_ERROR_CONFIG, sending nothing.  The device
+ * code and the refresh token are blanked out of every message.  A redirect
+ * of any kind fails the request with %AXIS_HTTP_ERROR_REDIRECT.
+ *
+ * Returns: %TRUE on a 2xx answer within the limits
+ */
+gboolean
+axis_http_post_oauth(
+	const AxisHttpConfig  *config,
+	AxisHttpOauthStep      step,
+	const gchar           *client_id,
+	const gchar           *value,
+	GBytes               **body,
+	AxisHttpResponse      *response,
+	GError               **error
+);
+
+/**
+ * AxisHttpGraphqlType:
+ * @AXIS_HTTP_GRAPHQL_STRING: a JSON string: valid UTF-8 without a control
+ *   character, at most %AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES bytes
+ * @AXIS_HTTP_GRAPHQL_INT: a JSON number: an integer of 1 to 15 digits
+ * @AXIS_HTTP_GRAPHQL_INT_LIST: a JSON array of such integers, written
+ *   "1,2,3" (no spaces), 1 to %AXIS_HTTP_GRAPHQL_MAX_LIST_ITEMS of them
+ */
+typedef enum
+{
+	AXIS_HTTP_GRAPHQL_STRING = 1,
+	AXIS_HTTP_GRAPHQL_INT,
+	AXIS_HTTP_GRAPHQL_INT_LIST
+} AxisHttpGraphqlType;
+
+/**
+ * AxisHttpGraphqlVariable:
+ * @name: 1 to 32 letters, digits and '_', not starting with a digit
+ * @type: what @value is
+ * @value: the value as text
+ */
+typedef struct
+{
+	const gchar         *name;
+	AxisHttpGraphqlType  type;
+	const gchar         *value;
+} AxisHttpGraphqlVariable;
+
+/**
+ * axis_http_graphql_permitted:
+ *
+ * Whether a request that is not a download client's may be sent as the
+ * pinned GraphQL query: exactly %AXIS_HTTP_GRAPHQL_METHOD to
+ * %AXIS_HTTP_GRAPHQL_PATH.
+ */
+gboolean
+axis_http_graphql_permitted(
+	const gchar *method,
+	const gchar *path
+);
+
+/**
+ * axis_http_graphql_document_ok:
+ *
+ * Whether @document may be sent: 1 to %AXIS_HTTP_GRAPHQL_MAX_DOCUMENT_BYTES
+ * of printable ASCII, spaces and newlines, without a comment ('#'),
+ * starting with the word "query" and holding neither "mutation" nor
+ * "subscription" anywhere (in any case): a read, never a write.
+ */
+gboolean
+axis_http_graphql_document_ok(const gchar *document);
+
+/**
+ * axis_http_post_graphql:
+ * @config: the provider's connection, as for axis_http_get(), with the
+ *   access token in its @auth_header ("Authorization", "Bearer ...") and as
+ *   its @token
+ * @document: the query (axis_http_graphql_document_ok()): the caller's own
+ *   constant text, never anything an answer or a person gave
+ * @variables: (array length=n_variables) (nullable): its variables, each
+ *   name once
+ * @n_variables: how many, at most 8
+ * @body: (out) (transfer full): the body of a 2xx answer
+ * @response: (out) (optional): as for axis_http_post_oauth()
+ *
+ * POSTs {"query":"...","variables":{...}} as application/json, built here.
+ * A document or a variable out of shape fails with %AXIS_HTTP_ERROR_CONFIG,
+ * sending nothing.  A redirect of any kind fails the request.
+ *
+ * Returns: %TRUE on a 2xx answer within the limits (whose body may still
+ *   hold GraphQL "errors": the caller reads it)
+ */
+gboolean
+axis_http_post_graphql(
+	const AxisHttpConfig           *config,
+	const gchar                    *document,
+	const AxisHttpGraphqlVariable  *variables,
+	guint                           n_variables,
+	GBytes                        **body,
+	AxisHttpResponse               *response,
+	GError                        **error
 );
 
 /* ── Sessions ───────────────────────────────────────────────────── */

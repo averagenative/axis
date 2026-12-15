@@ -1,0 +1,140 @@
+/*
+ * axis-test-hardcover.h - a stand-in Hardcover for the tests: its sign-in
+ * by the device authorization grant, its rotating refresh tokens, and its
+ * GraphQL API, on loopback
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * It answers as src/meta/axis-meta-hardcover-assumed.h assumes Hardcover
+ * does, from the made-up answers of tests/fixtures/hardcover (written by
+ * tests/tools/make-hardcover-fixtures.py): the work "The Saltmere Ledger"
+ * (9100001, ISBNs 9780000000019 and 9780000000026, the stand-in Open
+ * Library's OL9000001W too), "The Copperfen Gate" (9100003, book 3 of
+ * "Saltmere Cycle", ISBNs 9780000000033 and 9780000000040), an omnibus
+ * (9100004) and a merged duplicate (9100099).  Any search answers those.
+ *
+ * Its tokens are made up here, a new pair at every sign-in and renewal
+ * ("hc_at_made_up_N", "hc_rt_made_up_N"), and it keeps every one it gave,
+ * for a test to look for them where they must not be.  A refresh token sent
+ * a second time revokes the whole chain, as Hardcover's does.
+ */
+
+#ifndef AXIS_TEST_HARDCOVER_H
+#define AXIS_TEST_HARDCOVER_H
+
+#include <glib.h>
+
+#include "axis-test-plex.h"
+#include "meta/axis-meta.h"
+#include "meta/axis-meta-provider.h"
+
+G_BEGIN_DECLS
+
+#define AXIS_TEST_HARDCOVER_LEDGER        "9100001"
+#define AXIS_TEST_HARDCOVER_GATE          "9100003"
+#define AXIS_TEST_HARDCOVER_GATE_ISBN     "9780000000033"
+#define AXIS_TEST_HARDCOVER_USER_CODE     "WXYZ-2345"
+#define AXIS_TEST_HARDCOVER_DEVICE_CODE   "made-up-device-code-0001"
+
+/* How the stand-in answers a renewal of the sign-in, or a query. */
+typedef enum
+{
+	AXIS_TEST_HARDCOVER_OK,
+	AXIS_TEST_HARDCOVER_REFUSE,	/* 400 invalid_grant (a renewal), 401 (a query) */
+	AXIS_TEST_HARDCOVER_DROP,	/* never answers (after taking the request in) */
+	AXIS_TEST_HARDCOVER_BUSY,	/* 429 with Retry-After: 1 */
+	AXIS_TEST_HARDCOVER_BROKEN,	/* 500, after rotating the token (a renewal) */
+	AXIS_TEST_HARDCOVER_OTHER_SHAPE,	/* a work of another shape (a query) */
+	AXIS_TEST_HARDCOVER_CAPACITY	/* 403 request_exceeds_capacity (a query) */
+} AxisTestHardcoverMode;
+
+typedef struct _AxisTestHardcover AxisTestHardcover;
+
+struct _AxisTestHardcover
+{
+	AxisTestPlex         *api;
+	gchar                *origin;
+	AxisMetaProviderInfo  info;	/* Hardcover's, pointed at the stand-in, at 50 a second */
+	/* All below under @lock. */
+	GMutex                lock;
+	gboolean              approved;	/* a person approved the code */
+	gboolean              denied;	/* a person declined it */
+	gboolean              slow_down;	/* the next poll is answered slow_down */
+	gboolean              elsewhere;	/* the device answer's addresses are on another host */
+	gboolean              ratelimit;	/* RateLimit headers on every answer */
+	gint64                day_remaining;	/* for the headers */
+	AxisTestHardcoverMode renew_mode;
+	AxisTestHardcoverMode query_mode;
+	gchar                *access;	/* the good access token, or NULL */
+	gchar                *refresh;	/* the good refresh token, or NULL */
+	gboolean              device_used;
+	gboolean              chain_revoked;	/* a spent refresh token came back */
+	GPtrArray            *spent;	/* refresh tokens used */
+	GPtrArray            *given;	/* every token and device code given */
+	guint                 serial;
+	guint                 polls;
+	guint                 renewals;
+	guint                 revokes;
+	guint                 queries;
+	guint                 refused_queries;	/* answered 401 */
+};
+
+AxisTestHardcover *
+axis_test_hardcover_new(void);
+
+void
+axis_test_hardcover_free(AxisTestHardcover *self);
+
+/* The person approves (or declines) the code at "hardcover.app/link". */
+void
+axis_test_hardcover_approve(AxisTestHardcover *self);
+
+void
+axis_test_hardcover_deny(AxisTestHardcover *self);
+
+/* The access token given last is no longer good (its week is over): the
+ * next query is answered 401. */
+void
+axis_test_hardcover_expire_access(AxisTestHardcover *self);
+
+void
+axis_test_hardcover_set_modes(
+	AxisTestHardcover     *self,
+	AxisTestHardcoverMode  renew,
+	AxisTestHardcoverMode  query
+);
+
+/* A counter, read under the lock. */
+guint
+axis_test_hardcover_count(
+	AxisTestHardcover *self,
+	const guint       *counter
+);
+
+/* Every token and device code the stand-in gave, copied. */
+GPtrArray *
+axis_test_hardcover_secrets(AxisTestHardcover *self);
+
+/* The refresh token that is good now, copied, or NULL. */
+gchar *
+axis_test_hardcover_refresh(AxisTestHardcover *self);
+
+/* Signs @meta in to the stand-in as a person would: starts the sign-in,
+ * approves the code, and waits until @meta says it is signed in.  The
+ * sign-in's tuning (signin_poll_ms) must be short. */
+void
+axis_test_hardcover_sign_in(
+	AxisTestHardcover *self,
+	AxisMeta          *meta
+);
+
+/* Waits (up to @ms) until @meta's sign-in to the stand-in is in @state. */
+gboolean
+axis_test_hardcover_wait_state(
+	AxisMeta            *meta,
+	AxisMetaSigninState  state,
+	guint                ms
+);
+
+G_END_DECLS
+
+#endif /* AXIS_TEST_HARDCOVER_H */

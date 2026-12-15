@@ -348,7 +348,9 @@ static const AxisMetaProviderInfo tmdb_info = {
 	/* No image host but its own, no contact. */
 	NULL,
 	NULL,
-	0
+	0,
+	/* No sign-in. */
+	NULL
 };
 
 const AxisMetaProviderInfo *

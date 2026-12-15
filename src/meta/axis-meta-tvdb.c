@@ -373,7 +373,9 @@ static const AxisMetaProviderInfo tvdb_info = {
 	tvdb_test,
 	NULL,
 	NULL,
-	0
+	0,
+	/* No sign-in. */
+	NULL
 };
 
 const AxisMetaProviderInfo *

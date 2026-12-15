@@ -667,8 +667,9 @@ test_sources(void)
 	}
 	/* Indexers, metadata, download clients, the media servers' reads,
 	 * Jellyfin's rescan, the reading of a Radarr or Sonarr, the fetch of
-	 * indexer definitions from Jackett's repository, and what plugins send. */
-	g_assert_cmpuint(configs, ==, 8);
+	 * indexer definitions from Jackett's repository, what plugins send, and
+	 * a metadata provider's sign-in. */
+	g_assert_cmpuint(configs, ==, 9);
 }
 
 /* ── In a private network namespace ─────────────────────────────── */

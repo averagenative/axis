@@ -57,13 +57,20 @@ typedef enum
  *   variable or the configuration file, axis_settings_give()), as it may a
  *   secret; the Settings page then shows the value given and does not change
  *   it.
+ * @AXIS_SETTING_INTERNAL: kept by Axis itself, never by a person: the
+ *   Settings page neither shows it nor takes it (no field, no form to remove
+ *   it, a value posted for it ignored), and the deployment cannot give it;
+ *   only the code that declared it reads and writes it.  Only with
+ *   %AXIS_SETTING_SECRET, never with %AXIS_SETTING_DEPLOYMENT (a books
+ *   provider's refresh token, add-books-module).
  */
 typedef enum
 {
 	AXIS_SETTING_SECRET     = 1 << 0,
 	AXIS_SETTING_RESTART    = 1 << 1,
 	AXIS_SETTING_ZERO_OFF   = 1 << 2,
-	AXIS_SETTING_DEPLOYMENT = 1 << 3
+	AXIS_SETTING_DEPLOYMENT = 1 << 3,
+	AXIS_SETTING_INTERNAL   = 1 << 4
 } AxisSettingFlags;
 
 #define AXIS_SETTING_DEFAULT_MAX_STRING 4096

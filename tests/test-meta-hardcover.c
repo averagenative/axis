@@ -1,0 +1,1505 @@
+/*
+ * test-meta-hardcover.c - Hardcover as the books' details provider
+ * (add-books-module, task 1.3): its answers read strictly, the sign-in by
+ * the device authorization grant on the Book details page, the rotating
+ * refresh token kept safe, the day's budget, and Open Library answering
+ * when Hardcover does not; with the real shell on loopback, stand-ins of
+ * Hardcover and Open Library on loopback, and a real database
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Spec scenarios (metadata): A work with its series; An answer of another
+ * shape; Signed in; Refused.
+ *
+ * No request ever goes to Hardcover or Open Library: the stand-ins are
+ * tests/axis-test-hardcover.h and tests/axis-test-books.h, answering the
+ * made-up fixtures of tests/fixtures/hardcover and tests/fixtures/openlibrary.
+ * They prove that Axis follows what src/meta/axis-meta-hardcover-assumed.h
+ * assumes of Hardcover, not that Hardcover does (task 1.5 tries that).
+ *
+ * With AXIS_TEST_BOOKS_PAGES set to a directory, the pages are also saved
+ * there, for looking at in a browser.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <glib.h>
+#include <htmx-glib.h>
+#include <libsoup/soup.h>
+#include <string.h>
+
+#include "axis-test-books.h"
+#include "axis-test-case.h"
+#include "axis-test-db.h"
+#include "axis-test-hardcover.h"
+#include "axis-test-jobs.h"
+#include "axis-test-library.h"
+#include "axis-test-web.h"
+#include "check/axis-database-check.h"
+#include "core/axis-data-dir.h"
+#include "core/axis-module-state.h"
+#include "download/axis-download.h"
+#include "indexer/axis-indexer.h"
+#include "meta/axis-meta.h"
+#include "meta/axis-meta-book.h"
+#include "meta/axis-meta-hardcover.h"
+#include "meta/axis-meta-hardcover-assumed.h"
+#include "meta/axis-meta-hardcover-parse.h"
+#include "meta/axis-meta-oauth-parse.h"
+#include "modules/books/axis-books.h"
+#include "quality/axis-quality-store.h"
+#include "web/axis-session-store.h"
+#include "web/axis-web.h"
+#include "web/axis-web-auth.h"
+#include "web/axis-web-downloads.h"
+#include "web/axis-web-indexers.h"
+#include "web/axis-web-meta.h"
+#include "web/axis-web-quality.h"
+#include "web/axis-web-settings.h"
+
+#define DIR "tests/fixtures/hardcover/"
+#define WAIT 5000
+#define REFRESH_SETTING "metadata.hardcover_refresh_token"
+#define ALL_LEVELS (G_LOG_LEVEL_DEBUG | G_LOG_LEVEL_INFO | G_LOG_LEVEL_MESSAGE | G_LOG_LEVEL_WARNING | \
+	G_LOG_LEVEL_CRITICAL)
+
+/* ── Parsing, without a network ─────────────────────────────────── */
+
+static gchar *
+read_fixture(
+	const gchar *name,
+	gsize       *length
+){
+	g_autofree gchar *path = g_strconcat(DIR, name, NULL);
+	g_autoptr(GError) error = NULL;
+	gchar *text = NULL;
+
+	if (!g_file_get_contents(path, &text, length, &error))
+		g_error("cannot read %s: %s", path, error->message);
+	return text;
+}
+
+static AxisMetaTitle *
+parse_work(
+	const gchar *name,
+	const gchar *id
+){
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture(name, &length);
+	g_autoptr(GError) error = NULL;
+	AxisMetaTitle *title = NULL;
+	gint64 canonical = -1;
+
+	if (!axis_meta_hardcover_parse_work(text, length, id, &title, &canonical, &error))
+		g_error("%s was not read: %s", name, error->message);
+	g_assert_cmpint(canonical, ==, 0);
+	return title;
+}
+
+static const AxisMetaBookSeries *
+series_at(
+	const AxisMetaTitle *title,
+	guint                i
+){
+	g_assert_nonnull(title->book->series);
+	g_assert_cmpuint(i, <, title->book->series->len);
+	return g_ptr_array_index(title->book->series, i);
+}
+
+static const AxisMetaBookEdition *
+edition_at(
+	const AxisMetaTitle *title,
+	guint                i
+){
+	g_assert_nonnull(title->book->editions);
+	g_assert_cmpuint(i, <, title->book->editions->len);
+	return g_ptr_array_index(title->book->editions, i);
+}
+
+static const AxisMetaBookCredit *
+credit_at(
+	const AxisMetaTitle *title,
+	guint                i
+){
+	g_assert_nonnull(title->book->credits);
+	g_assert_cmpuint(i, <, title->book->credits->len);
+	return g_ptr_array_index(title->book->credits, i);
+}
+
+/* A work with its people by role, its places in series, and its editions
+ * (the paperback given twice read once), as the store takes them. */
+static void
+test_parse_work(void)
+{
+	g_autoptr(AxisMetaTitle) gate = parse_work("work-9100003.json", AXIS_TEST_HARDCOVER_GATE);
+	g_autoptr(AxisMetaTitle) omnibus = parse_work("work-9100004.json", "9100004");
+	const AxisMetaBookSeries *series;
+	const AxisMetaBookEdition *edition;
+
+	g_assert_cmpstr(gate->provider, ==, AXIS_META_HARDCOVER_NAME);
+	g_assert_cmpstr(gate->provider_id, ==, AXIS_TEST_HARDCOVER_GATE);
+	g_assert_cmpstr(gate->title, ==, "The Copperfen Gate");
+	g_assert_cmpstr(gate->book->subtitle, ==, "A Saltmere Tale");
+	g_assert_cmpstr(gate->release_date, ==, "2021-04-06");
+	g_assert_cmpint(gate->year, ==, 2021);
+	g_assert_cmpint(gate->book->precision, ==, AXIS_META_DATE_DAY);
+	g_assert_true(gate->detail);
+	g_assert_true(gate->adult_known);
+	g_assert_false(gate->book->compilation);
+	g_assert_false(gate->book->partial);
+	g_assert_null(gate->poster_ref);
+	g_assert_cmpstr(gate->overview, ==, "A made-up third tale of the Saltmere Cycle.");
+	g_assert_cmpstr(axis_meta_title_get_id(gate, AXIS_META_HARDCOVER_NAME), ==, AXIS_TEST_HARDCOVER_GATE);
+	g_assert_true(axis_meta_title_check(gate, AXIS_META_HARDCOVER_NAME, NULL));
+
+	/* Its people: the author (no role said), a translator, and a foreword's
+	 * writer, who is a contributor. */
+	g_assert_cmpuint(gate->book->credits->len, ==, 3);
+	g_assert_cmpstr(credit_at(gate, 0)->name, ==, "Ann Example");
+	g_assert_cmpstr(credit_at(gate, 0)->role, ==, "author");
+	g_assert_cmpstr(credit_at(gate, 0)->key, ==, "8100001");
+	g_assert_cmpstr(credit_at(gate, 1)->name, ==, "Bea Sample");
+	g_assert_cmpstr(credit_at(gate, 1)->role, ==, "translator");
+	g_assert_cmpstr(credit_at(gate, 2)->role, ==, "contributor");
+
+	/* Book 3 of five main books of "Saltmere Cycle", and in a series without
+	 * a place. */
+	g_assert_cmpuint(gate->book->series->len, ==, 2);
+	series = series_at(gate, 0);
+	g_assert_cmpstr(series->key, ==, "7100001");
+	g_assert_cmpstr(series->name, ==, "Saltmere Cycle");
+	g_assert_cmpstr(series->position, ==, "3");
+	g_assert_cmpint(series->works, ==, 5);
+	g_assert_true(series->main);
+	series = series_at(gate, 1);
+	g_assert_cmpstr(series->name, ==, "Made-up Harbour Tales");
+	g_assert_null(series->position);
+	g_assert_cmpint(series->works, ==, -1);
+	g_assert_false(series->main);
+
+	/* Its editions: printed, ebook, audio, a translation; the paperback's
+	 * second record is left out. */
+	g_assert_cmpuint(gate->book->editions->len, ==, 4);
+	edition = edition_at(gate, 0);
+	g_assert_cmpstr(edition->key, ==, "6100003");
+	g_assert_cmpstr(edition->isbn13, ==, AXIS_TEST_HARDCOVER_GATE_ISBN);
+	g_assert_cmpstr(edition->isbn10, ==, "0000000035");
+	g_assert_cmpstr(edition->format, ==, "print");
+	g_assert_cmpstr(edition->language, ==, "eng");
+	g_assert_cmpstr(edition->publisher, ==, "Made-up House");
+	g_assert_cmpstr(edition->date, ==, "2021-04-06");
+	edition = edition_at(gate, 1);
+	g_assert_cmpstr(edition->isbn13, ==, "9780000000040");
+	g_assert_cmpstr(edition->asin, ==, "B000000002");
+	g_assert_cmpstr(edition->format, ==, "ebook");
+	edition = edition_at(gate, 2);
+	g_assert_null(edition->isbn13);
+	g_assert_cmpstr(edition->format, ==, "audio");
+	g_assert_null(edition->language);
+	g_assert_null(edition->publisher);
+	edition = edition_at(gate, 3);
+	g_assert_cmpstr(edition->language, ==, "fre");
+	g_assert_cmpstr(edition->title, ==, "La Porte de Copperfen");
+	g_assert_true(axis_meta_book_check(gate->book, AXIS_META_HARDCOVER_NAME, NULL));
+
+	/* An omnibus of books 1 to 3: a compilation, in the series but not one
+	 * of its main books. */
+	g_assert_true(omnibus->book->compilation);
+	g_assert_null(omnibus->overview);
+	series = series_at(omnibus, 0);
+	g_assert_cmpstr(series->position, ==, "1-3");
+	g_assert_false(series->main);
+}
+
+/* A search: the ids in order (numbers and strings of digits), then the
+ * books in that order, the duplicate merged into another left out. */
+static void
+test_parse_search(void)
+{
+	gsize length = 0;
+	g_autofree gchar *found = read_fixture("search.json", &length);
+	g_autofree gchar *books = NULL;
+	g_autofree gchar *empty = NULL;
+	g_autofree gchar *isbn = NULL;
+	g_autoptr(GArray) ids = NULL;
+	g_autoptr(GPtrArray) titles = NULL;
+	g_autoptr(GError) error = NULL;
+	const AxisMetaTitle *title;
+	gint64 book = -1;
+
+	g_assert_true(axis_meta_hardcover_parse_search(found, length, &ids, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(ids->len, ==, 4);
+	g_assert_cmpint(g_array_index(ids, gint64, 0), ==, 9100003);
+	g_assert_cmpint(g_array_index(ids, gint64, 1), ==, 9100001);
+	g_assert_cmpint(g_array_index(ids, gint64, 3), ==, 9100099);
+
+	books = read_fixture("books.json", &length);
+	g_assert_true(axis_meta_hardcover_parse_books(books, length, ids, &titles, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(titles->len, ==, 3);
+	title = g_ptr_array_index(titles, 0);
+	g_assert_cmpstr(title->provider_id, ==, "9100003");
+	g_assert_cmpstr(title->title, ==, "The Copperfen Gate");
+	g_assert_false(title->detail);
+	g_assert_null(title->book->series);
+	g_assert_null(title->book->editions);
+	title = g_ptr_array_index(titles, 1);
+	g_assert_cmpstr(title->provider_id, ==, "9100001");
+	g_assert_cmpstr(title->release_date, ==, "2019-03-12");
+	title = g_ptr_array_index(titles, 2);
+	g_assert_cmpstr(title->provider_id, ==, "9100004");
+	g_assert_true(title->book->compilation);
+
+	empty = read_fixture("search-empty.json", &length);
+	g_clear_pointer(&ids, g_array_unref);
+	g_assert_true(axis_meta_hardcover_parse_search(empty, length, &ids, &error));
+	g_assert_cmpuint(ids->len, ==, 0);
+
+	isbn = read_fixture("isbn-9100003.json", &length);
+	g_assert_true(axis_meta_hardcover_parse_isbn(isbn, length, &book, &error));
+	g_assert_cmpint(book, ==, 9100003);
+	g_free(isbn);
+	isbn = read_fixture("isbn-none.json", &length);
+	g_assert_true(axis_meta_hardcover_parse_isbn(isbn, length, &book, &error));
+	g_assert_cmpint(book, ==, 0);
+}
+
+static void
+assert_unreadable(
+	const gchar *text,
+	const gchar *id
+){
+	g_autoptr(GError) error = NULL;
+	AxisMetaTitle *title = NULL;
+	gint64 canonical = 0;
+
+	g_assert_false(axis_meta_hardcover_parse_work(text, strlen(text), id, &title, &canonical, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE);
+	g_assert_null(title);
+	g_assert_true(g_str_has_prefix(error->message, "Hardcover"));
+}
+
+/* What is not read: a field of another type, an answer with "errors", a
+ * book other than the one asked for, and a missing book. */
+static void
+test_parse_refusals(void)
+{
+	gsize length = 0;
+	g_autofree gchar *other = read_fixture("work-other-shape.json", &length);
+	g_autofree gchar *errors = read_fixture("errors.json", &length);
+	g_autofree gchar *missing = read_fixture("work-missing.json", &length);
+	g_autofree gchar *gate = read_fixture("work-9100003.json", &length);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GArray) ids = NULL;
+	AxisMetaTitle *title = NULL;
+	gint64 canonical = 0;
+	static const gchar *const not_shaped[] = {
+		"{\"data\": {\"books_by_pk\": {\"id\": \"9100003\"}}}",
+		"{\"data\": {\"books_by_pk\": []}}",
+		"{\"data\": null}",
+		"{\"data\": {\"books_by_pk\": {\"id\": 9100003, \"title\": 7}}}",
+		"[]",
+		"{\"data\": {\"books_by_pk\": null}, \"errors\": [{\"message\": \"made up\"}]}",
+	};
+	guint i;
+
+	assert_unreadable(other, AXIS_TEST_HARDCOVER_GATE);
+	assert_unreadable(errors, AXIS_TEST_HARDCOVER_GATE);
+	assert_unreadable(gate, "9100004");
+	for (i = 0; i < G_N_ELEMENTS(not_shaped); i++)
+		assert_unreadable(not_shaped[i], AXIS_TEST_HARDCOVER_GATE);
+	g_assert_false(axis_meta_hardcover_parse_work(missing, strlen(missing), "9100005", &title, &canonical, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	/* A search whose ids are not numbers. */
+	g_assert_false(axis_meta_hardcover_parse_search("{\"data\": {\"search\": {\"ids\": [\"9a\"]}}}", 38, &ids,
+		&error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE);
+	g_assert_null(ids);
+	g_assert_true(axis_meta_hardcover_id_valid("9100003"));
+	g_assert_false(axis_meta_hardcover_id_valid("09100003"));
+	g_assert_false(axis_meta_hardcover_id_valid("91000031234567"));
+	g_assert_false(axis_meta_hardcover_id_valid("9100003 "));
+}
+
+/* The sign-in's answers: the device answer, the tokens, the errors of the
+ * fixtures, and both RateLimit headers. */
+static void
+test_parse_oauth(void)
+{
+	static const struct
+	{
+		const gchar        *file;
+		AxisMetaOauthError  said;
+	} errors[] = {
+		{ "pending.json", AXIS_META_OAUTH_ERROR_PENDING },
+		{ "slow-down.json", AXIS_META_OAUTH_ERROR_SLOW_DOWN },
+		{ "denied.json", AXIS_META_OAUTH_ERROR_DENIED },
+		{ "expired.json", AXIS_META_OAUTH_ERROR_EXPIRED },
+		{ "invalid-grant.json", AXIS_META_OAUTH_ERROR_INVALID_GRANT },
+		{ "invalid-token.json", AXIS_META_OAUTH_ERROR_INVALID_TOKEN },
+		{ "insufficient-scope.json", AXIS_META_OAUTH_ERROR_SCOPE },
+		{ "capacity.json", AXIS_META_OAUTH_ERROR_CAPACITY },
+	};
+	static const gchar *const bad_tokens[] = {
+		"{\"access_token\": \"hc_at_made_up_0001\", \"refresh_token\": \"hc_at_made_up_0001\"}",
+		"{\"access_token\": \"hc_at_made_up_0001\", \"refresh_token\": \"hc_rt_made_up_0001\", \"token_type\": \"mac\"}",
+		"{\"access_token\": \"short\", \"refresh_token\": \"hc_rt_made_up_0001\"}",
+		"{\"access_token\": \"hc_at made up\", \"refresh_token\": \"hc_rt_made_up_0001\"}",
+		"{\"access_token\": \"hc_at_made_up_0001\"}",
+		"{\"access_token\": \"hc_at_made_up_0001\", \"refresh_token\": \"hc_rt_made_up_0001\", \"expires_in\": 5}",
+	};
+	static const gchar *const bad_devices[] = {
+		"{\"device_code\": \"made-up-device-code-0001\", \"user_code\": \"wxyz-2345\","
+		" \"verification_uri\": \"https://hardcover.app/link\", \"expires_in\": 900}",
+		"{\"device_code\": \"made-up-device-code-0001\", \"user_code\": \"WXYZ-2345\","
+		" \"verification_uri\": \"http://hardcover.app/link\", \"expires_in\": 900}",
+		"{\"device_code\": \"made-up-device-code-0001\", \"user_code\": \"WXYZ-2345\","
+		" \"verification_uri\": \"https://hardcover.app/link\", \"expires_in\": 0}",
+		"{\"user_code\": \"WXYZ-2345\", \"verification_uri\": \"https://hardcover.app/link\", \"expires_in\": 900}",
+	};
+	gsize length = 0;
+	g_autofree gchar *device_text = read_fixture("device.json", &length);
+	AxisMetaOauthDevice device;
+	AxisMetaOauthTokens tokens;
+	AxisMetaRatelimit limits;
+	guint i;
+
+	g_assert_true(axis_meta_oauth_parse_device(device_text, length, &device));
+	g_assert_cmpstr(device.device_code, ==, AXIS_TEST_HARDCOVER_DEVICE_CODE);
+	g_assert_cmpstr(device.user_code, ==, AXIS_TEST_HARDCOVER_USER_CODE);
+	g_assert_cmpstr(device.verification_uri, ==, "https://hardcover.app/link");
+	g_assert_cmpstr(device.verification_uri_complete, ==, "https://hardcover.app/link?user_code=WXYZ-2345");
+	g_assert_cmpint(device.expires_in, ==, 900);
+	g_assert_cmpint(device.interval, ==, 5);
+	axis_meta_oauth_device_clear(&device);
+	g_assert_null(device.device_code);
+	for (i = 0; i < G_N_ELEMENTS(bad_devices); i++) {
+		g_assert_false(axis_meta_oauth_parse_device(bad_devices[i], strlen(bad_devices[i]), &device));
+		g_assert_null(device.device_code);
+	}
+
+	{
+		static const gchar good[] = "{\"access_token\": \"hc_at_made_up_0001\", \"refresh_token\":"
+			" \"hc_rt_made_up_0001\", \"token_type\": \"Bearer\", \"expires_in\": 604800}";
+
+		g_assert_true(axis_meta_oauth_parse_tokens(good, strlen(good), &tokens));
+		g_assert_cmpstr(tokens.access_token, ==, "hc_at_made_up_0001");
+		g_assert_cmpstr(tokens.refresh_token, ==, "hc_rt_made_up_0001");
+		g_assert_cmpint(tokens.expires_in, ==, 604800);
+		axis_meta_oauth_tokens_clear(&tokens);
+	}
+	for (i = 0; i < G_N_ELEMENTS(bad_tokens); i++) {
+		g_assert_false(axis_meta_oauth_parse_tokens(bad_tokens[i], strlen(bad_tokens[i]), &tokens));
+		g_assert_null(tokens.access_token);
+		g_assert_null(tokens.refresh_token);
+	}
+
+	for (i = 0; i < G_N_ELEMENTS(errors); i++) {
+		g_autofree gchar *text = read_fixture(errors[i].file, &length);
+
+		if (axis_meta_oauth_error_of(text) != errors[i].said)
+			g_error("%s is not read as %d", errors[i].file, errors[i].said);
+	}
+	/* Cut off where the answer's start was kept. */
+	g_assert_cmpint(axis_meta_oauth_error_of("{\"error\": \"slow_do"), ==, AXIS_META_OAUTH_ERROR_OTHER);
+	g_assert_cmpint(axis_meta_oauth_error_of("{\"errors\": [\"request_exceeds_capacity\"], \"mess"), ==,
+		AXIS_META_OAUTH_ERROR_CAPACITY);
+	g_assert_cmpint(axis_meta_oauth_error_of(NULL), ==, AXIS_META_OAUTH_ERROR_NONE);
+
+	g_assert_true(axis_meta_ratelimit_parse("\"Free\";q=60;w=60;burst=10, \"daily\";q=5000;w=86400",
+		"\"Free\";r=8;t=0, \"daily\";r=4231;t=51234", &limits));
+	g_assert_cmpint(limits.minute_limit, ==, 60);
+	g_assert_cmpint(limits.minute_window_s, ==, 60);
+	g_assert_cmpint(limits.burst, ==, 10);
+	g_assert_cmpint(limits.minute_remaining, ==, 8);
+	g_assert_cmpint(limits.minute_reset_s, ==, 0);
+	g_assert_cmpint(limits.day_limit, ==, 5000);
+	g_assert_cmpint(limits.day_remaining, ==, 4231);
+	g_assert_cmpint(limits.day_reset_s, ==, 51234);
+	/* The day used up: the plan's entry left out. */
+	g_assert_true(axis_meta_ratelimit_parse(NULL, "\"daily\";r=0;t=600", &limits));
+	g_assert_cmpint(limits.day_remaining, ==, 0);
+	g_assert_cmpint(limits.minute_remaining, ==, -1);
+	g_assert_false(axis_meta_ratelimit_parse(NULL, NULL, &limits));
+	g_assert_false(axis_meta_ratelimit_parse("garbage", "\"Free\";r=x", &limits));
+}
+
+/* The provider as the daemon registers it: books only, Hardcover's own
+ * address, 60 requests a minute in bursts of 10, 5,000 a day, the scope
+ * read:catalog, the project's public client by default, and no image of
+ * Hardcover's fetched. */
+static void
+test_info(void)
+{
+	const AxisMetaProviderInfo *info = axis_meta_hardcover_get_info();
+
+	g_assert_cmpstr(info->name, ==, AXIS_META_HARDCOVER_NAME);
+	g_assert_cmpstr(info->label, ==, "Hardcover");
+	g_assert_cmpuint(info->kinds, ==, AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK));
+	g_assert_cmpstr(info->api_origin, ==, "https://api.hardcover.app");
+	g_assert_cmpfloat(info->default_rate * 60.0, ==, 60.0);
+	g_assert_cmpuint(info->burst, ==, 10);
+	g_assert_false(info->secondary);
+	g_assert_null(info->key_header);
+	g_assert_nonnull(info->signin);
+	g_assert_cmpstr(info->signin->scope, ==, "read:catalog");
+	g_assert_cmpstr(info->signin->client_setting, ==, "books.hardcover_client_id");
+	g_assert_cmpstr(info->signin->client_default, ==, AXIS_BOOKS_HARDCOVER_CLIENT_ID);
+	g_assert_cmpstr(info->signin->link, ==, "https://hardcover.app/link");
+	g_assert_cmpstr(info->signin->link_host, ==, "hardcover.app");
+	g_assert_cmpint(info->signin->day_budget, ==, 5000);
+	g_assert_cmpuint(info->signin->slow_down_s, ==, 5);
+	g_assert_null(info->image_path(info, "/made-up.jpg", AXIS_META_ART_POSTER));
+	g_assert_cmpstr(info->attribution, ==, "Book details from Hardcover.");
+}
+
+/* ── With the shell, the stand-ins and a database ───────────────── */
+
+typedef struct
+{
+	AxisTestLibrary     *t;
+	gchar               *disk;
+	gint64               volume_id;
+	AxisDataDir         *data;
+	AxisSettings        *settings;
+	AxisWebSettings     *web_settings;
+	AxisTestHardcover   *hc;
+	AxisTestOpenLibrary *ol;
+	AxisMeta            *meta;
+	AxisWebMeta         *meta_ui;
+	AxisIndexers        *indexers;
+	AxisWebIndexers     *indexers_ui;
+	AxisDownloads       *downloads;
+	AxisWebDownloads    *downloads_ui;
+	AxisQualityStore    *quality;
+	AxisWebQuality      *quality_ui;
+	AxisBooks           *books;
+	AxisModuleRegistry  *registry;
+	HtmxServer          *server;
+	AxisWebAuth         *auth;
+	AxisWeb             *web;
+	SoupSession         *session;
+	guint16              port;
+	gchar               *admin;
+	GPtrArray           *pages;	/* every page body a test got, for the tokens */
+} Fixture;
+
+static void
+fixture_setup(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	AxisMetaTuning tuning;
+
+	memset(fx, 0, sizeof(*fx));
+	axis_test_log_init();
+	axis_test_log_reset();
+	axis_session_store_set_idle_seconds(30 * 24 * 3600);
+	fx->t = axis_test_library_new(16);
+	if (fx->t == NULL)
+		return;
+	fx->pages = g_ptr_array_new_with_free_func(g_free);
+	fx->disk = axis_test_library_disk(fx->t, "disk1");
+	fx->volume_id = axis_test_library_add_volume(fx->t, fx->disk, "Disk one");
+	path = g_build_filename(fx->t->dir, "data", NULL);
+	fx->data = axis_data_dir_open(path, &error);
+	g_assert_no_error(error);
+
+	fx->settings = axis_settings_new();
+	fx->web_settings = axis_web_settings_new(fx->settings, fx->t->pool);
+	fx->meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
+	g_assert_no_error(error);
+	/* As the daemon: Hardcover first, then Open Library. */
+	fx->hc = axis_test_hardcover_new();
+	fx->ol = axis_test_openlibrary_new();
+	g_assert_true(axis_meta_add_provider(fx->meta, &fx->hc->info, &error));
+	g_assert_true(axis_meta_add_provider(fx->meta, &fx->ol->info, &error));
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 1500;
+	tuning.background_ms = 8000;
+	tuning.signin_poll_ms = 20;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	fx->meta_ui = axis_web_meta_new(fx->meta);
+	fx->indexers = axis_indexers_new(fx->t->pool, fx->settings);
+	fx->indexers_ui = axis_web_indexers_new(fx->indexers);
+	fx->downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	fx->downloads_ui = axis_web_downloads_new(fx->downloads, fx->t->storage, NULL);
+	fx->quality = axis_quality_store_new(fx->t->pool, fx->settings);
+	fx->quality_ui = axis_web_quality_new(fx->quality);
+	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, fx->t->storage);
+
+	fx->registry = axis_module_registry_new();
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_meta_get_module(fx->meta_ui), fx->meta_ui,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_downloads_get_module(), fx->downloads_ui,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_indexers_get_module(), fx->indexers_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_quality_get_module(), fx->quality_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), fx->books, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
+	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
+	g_assert_no_error(error);
+	axis_web_settings_sync(fx->web_settings);
+
+	fx->server = htmx_server_new();
+	g_assert_true(htmx_server_listen_on(fx->server, "127.0.0.1", 0, &error));
+	fx->auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
+	g_assert_no_error(error);
+	fx->web = axis_web_new(fx->server, fx->registry, fx->auth);
+	g_assert_true(htmx_server_start(fx->server, &error));
+	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+	g_assert_no_error(error);
+	fx->admin = axis_web_auth_open_test_session(fx->auth, "root", AXIS_USER_ROLE_ADMIN);
+	fx->port = axis_test_web_port(fx->server);
+	fx->session = soup_session_new_with_options("timeout", 30, "idle-timeout", 30, NULL);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
+	g_assert_no_error(error);
+}
+
+static void
+fixture_teardown(Fixture *fx, gconstpointer data)
+{
+	if (fx->t == NULL) {
+		axis_test_log_reset();
+		return;
+	}
+	g_object_unref(fx->session);
+	htmx_server_stop(fx->server);
+	axis_web_stop(fx->web);
+	axis_books_stop(fx->books);
+	axis_web_meta_stop(fx->meta_ui);
+	axis_web_downloads_stop(fx->downloads_ui);
+	axis_web_indexers_stop(fx->indexers_ui);
+	axis_web_quality_stop(fx->quality_ui);
+	axis_module_registry_stop_all(fx->registry);
+	axis_web_settings_stop(fx->web_settings);
+	axis_downloads_stop(fx->downloads);
+	axis_indexers_stop(fx->indexers);
+	axis_meta_stop(fx->meta);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	axis_web_free(fx->web);
+	axis_web_auth_free(fx->auth);
+	g_object_unref(fx->server);
+	axis_module_registry_free(fx->registry);
+	axis_books_unref(fx->books);
+	axis_web_quality_free(fx->quality_ui);
+	axis_quality_store_unref(fx->quality);
+	axis_web_downloads_free(fx->downloads_ui);
+	axis_downloads_unref(fx->downloads);
+	axis_web_indexers_free(fx->indexers_ui);
+	axis_indexers_unref(fx->indexers);
+	axis_web_meta_free(fx->meta_ui);
+	axis_meta_unref(fx->meta);
+	axis_web_settings_free(fx->web_settings);
+	axis_test_hardcover_free(fx->hc);
+	axis_test_openlibrary_free(fx->ol);
+	axis_settings_unref(fx->settings);
+	axis_data_dir_unref(fx->data);
+	g_free(fx->disk);
+	g_free(fx->admin);
+	g_ptr_array_unref(fx->pages);
+	axis_test_library_free(fx->t);
+	axis_test_log_reset();
+}
+
+AXIS_TEST_DB_CASES(Fixture, fx->t != NULL)
+
+/* ── Helpers ────────────────────────────────────────────────────── */
+
+static void
+save_page(
+	const gchar *name,
+	const gchar *body
+){
+	const gchar *dir = g_getenv("AXIS_TEST_BOOKS_PAGES");
+	g_autofree gchar *path = NULL;
+
+	if (dir == NULL || dir[0] == '\0' || body == NULL)
+		return;
+	path = g_build_filename(dir, name, NULL);
+	g_assert_true(g_file_set_contents(path, body, -1, NULL));
+}
+
+/* Every page is kept, to look for the tokens in. */
+static AxisTestReply
+get_page(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *const *extra
+){
+	AxisTestReply reply = axis_test_web_request(fx->session, fx->port, "GET", path, fx->admin, extra, NULL);
+
+	g_ptr_array_add(fx->pages, g_strdup(reply.body != NULL ? reply.body : ""));
+	return reply;
+}
+
+static AxisTestReply
+get_as_admin(
+	Fixture     *fx,
+	const gchar *path
+){
+	return get_page(fx, path, NULL);
+}
+
+static AxisTestReply
+post_as_admin(
+	Fixture     *fx,
+	const gchar *token_from,
+	const gchar *path,
+	const gchar *form
+){
+	AxisTestReply opened = get_as_admin(fx, token_from);
+	g_autofree gchar *token = axis_test_web_csrf_token(opened.body);
+	g_autofree gchar *escaped = g_uri_escape_string(token != NULL ? token : "", NULL, TRUE);
+	g_autofree gchar *body = g_strdup_printf("_csrf=%s%s%s", escaped, form != NULL ? "&" : "",
+		form != NULL ? form : "");
+	AxisTestReply reply;
+
+	axis_test_reply_clear(&opened);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", path, fx->admin, NULL, body);
+	g_ptr_array_add(fx->pages, g_strdup(reply.body != NULL ? reply.body : ""));
+	return reply;
+}
+
+/* @html as one line, with the apostrophes and quotes of its text as typed. */
+static gchar *
+plain_of(const gchar *html)
+{
+	g_autofree gchar *unbroken = NULL;
+	GString *text;
+
+	if (html == NULL)
+		return NULL;
+	unbroken = axis_test_web_unbroken(html);
+	text = g_string_new(unbroken);
+	g_string_replace(text, "&#39;", "'", 0);
+	g_string_replace(text, "&quot;", "\"", 0);
+	return g_string_free(text, FALSE);
+}
+
+static void
+assert_contains(
+	const gchar *haystack,
+	const gchar *needle
+){
+	g_autofree gchar *plain = plain_of(haystack);
+
+	if (plain == NULL || strstr(plain, needle) == NULL)
+		g_error("expected to find '%s' in:\n%s\n(expected to find '%s')", needle, haystack != NULL ? haystack : "(null)",
+			needle);
+}
+
+static void
+assert_lacks(
+	const gchar *haystack,
+	const gchar *needle
+){
+	g_autofree gchar *plain = plain_of(haystack);
+
+	if (plain != NULL && strstr(plain, needle) != NULL)
+		g_error("did not expect '%s' in:\n%s\n(did not expect '%s')", needle, haystack, needle);
+}
+
+/* No script of the page's own, no inline style, no handler attribute. */
+static void
+assert_csp_clean(const gchar *body)
+{
+	g_autoptr(GRegex) inline_script = g_regex_new("<script(?![^>]*\\ssrc=)", 0, 0, NULL);
+	g_autoptr(GRegex) handler = g_regex_new("<[a-zA-Z][^>]*\\son[a-z]+=", 0, 0, NULL);
+
+	assert_lacks(body, "style=\"");
+	assert_lacks(body, "<style");
+	g_assert_false(g_regex_match(inline_script, body, 0, NULL));
+	g_assert_false(g_regex_match(handler, body, 0, NULL));
+	assert_lacks(body, "javascript:");
+}
+
+static gint64
+query_int(
+	Fixture     *fx,
+	const gchar *sql
+){
+	g_autofree gchar *text = axis_test_db_query(fx->t->db, sql);
+
+	return text != NULL ? g_ascii_strtoll(text, NULL, 10) : -1;
+}
+
+static guint
+requests_to_hardcover(Fixture *fx)
+{
+	return axis_test_plex_n_requests(fx->hc->api);
+}
+
+/* The work of @isbn found on the Add page, by Hardcover or Open Library;
+ * returns the stored work's id. */
+static gint64
+find_on_add_page(
+	Fixture     *fx,
+	const gchar *query,
+	const gchar *title,
+	const gchar *page_name
+){
+	g_autofree gchar *path = g_strdup_printf("/books/add?q=%s", query);
+	g_autofree gchar *escaped = g_strescape(title, NULL);
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *id = NULL;
+	AxisTestReply reply = get_as_admin(fx, path);
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, title);
+	assert_csp_clean(reply.body);
+	save_page(page_name, reply.body);
+	axis_test_reply_clear(&reply);
+	sql = g_strdup_printf("SELECT min(id) FROM meta_title WHERE kind = 'book' AND title = '%s'", escaped);
+	id = axis_test_db_query(fx->t->db, sql);
+	g_assert_nonnull(id);
+	return g_ascii_strtoll(id, NULL, 10);
+}
+
+/* Added as the Add page's form does it; returns the book's page. */
+static gchar *
+add_book(
+	Fixture *fx,
+	gint64   title
+){
+	g_autofree gchar *form = g_strdup_printf("profile=0&root=0&monitored=yes&title=%" G_GINT64_FORMAT, title);
+	AxisTestReply reply = post_as_admin(fx, "/books/add", "/books", form);
+	const gchar *location;
+	gint64 book;
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	g_assert_nonnull(location);
+	g_assert_true(g_str_has_prefix(location, "/books/"));
+	book = g_ascii_strtoll(location + strlen("/books/"), NULL, 10);
+	g_assert_cmpint(book, >, 0);
+	axis_test_reply_clear(&reply);
+	return g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+}
+
+static gchar *
+attention_page(Fixture *fx)
+{
+	AxisTestReply reply;
+	gchar *body;
+
+	axis_test_web_read_attention(fx->web);
+	reply = get_as_admin(fx, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	body = g_strdup(reply.body);
+	axis_test_reply_clear(&reply);
+	return body;
+}
+
+static void
+sign_in(Fixture *fx)
+{
+	axis_test_hardcover_sign_in(fx->hc, fx->meta);
+}
+
+static gchar *
+stored_refresh(Fixture *fx)
+{
+	gchar *token = axis_settings_get_string(fx->settings, REFRESH_SETTING);
+
+	if (token != NULL && token[0] == '\0')
+		g_clear_pointer(&token, g_free);
+	return token;
+}
+
+/* Every token and device code the stand-in gave: in no page the tests got,
+ * no log line, no table of the database but the setting that keeps the
+ * refresh token that is good now, and not in `axisd --check-database`'s
+ * output. */
+static void
+assert_secrets_kept(Fixture *fx)
+{
+	g_autoptr(GPtrArray) secrets = axis_test_hardcover_secrets(fx->hc);
+	g_autofree gchar *current = axis_test_hardcover_refresh(fx->hc);
+	g_autofree gchar *kept = stored_refresh(fx);
+	g_autoptr(AxisDatabaseCheckReport) report = axis_database_check_run(fx->t->pool, NULL);
+	g_autofree gchar *checked = axis_database_check_report_text(report);
+	guint i;
+	guint j;
+
+	g_assert_cmpuint(secrets->len, >=, 3);
+	for (i = 0; i < secrets->len; i++) {
+		const gchar *secret = g_ptr_array_index(secrets, i);
+		g_autofree gchar *pattern = g_strdup_printf("*%s*", secret);
+		g_autofree gchar *sql = g_strdup_printf("SELECT coalesce(string_agg(t.table_name::text, ',' ORDER BY"
+			" t.table_name), '') FROM information_schema.tables t WHERE t.table_schema = current_schema()"
+			" AND t.table_type = 'BASE TABLE' AND query_to_xml(format('SELECT * FROM %%I', t.table_name), true,"
+			" false, '')::text LIKE '%%%s%%'", secret);
+		g_autofree gchar *tables = axis_test_db_query(fx->t->db, sql);
+
+		for (j = 0; j < fx->pages->len; j++) {
+			if (strstr(g_ptr_array_index(fx->pages, j), secret) != NULL)
+				g_error("a page holds a secret of the sign-in:\n%s", (gchar *)g_ptr_array_index(fx->pages, j));
+		}
+		g_assert_cmpuint(axis_test_log_count(ALL_LEVELS, pattern), ==, 0);
+		g_assert_null(strstr(checked, secret));
+		if (g_strcmp0(secret, kept) == 0)
+			g_assert_cmpstr(tables, ==, "setting");
+		else
+			g_assert_cmpstr(tables, ==, "");
+	}
+	/* The setting holds the refresh token that is good now, if any, and
+	 * nothing else of the sign-in. */
+	if (kept != NULL)
+		g_assert_cmpstr(kept, ==, current);
+}
+
+/* ── Tests ──────────────────────────────────────────────────────── */
+
+/*
+ * Spec (metadata): A work with its series.  With Axis signed in, "The
+ * Copperfen Gate" by Ann Example is found by its ISBN at Hardcover, which
+ * gives it at position 3 of "Saltmere Cycle": the work, its people, its
+ * editions with their ISBNs and its places in series are stored, and its
+ * page shows "Saltmere Cycle, book 3".  Its cover would be Open Library's;
+ * the stand-in Open Library has none for this work, which is no failure.
+ */
+static void
+test_work_with_series(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *page = NULL;
+	gint64 title;
+
+	sign_in(fx);
+	title = find_on_add_page(fx, "978-0-00-000003-3", "The Copperfen Gate", "hardcover-add.html");
+	/* Two questions to Hardcover: the ISBN's book and the book. */
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->queries), ==, 2);
+
+	/* Added: its full record fetched and stored. */
+	page = add_book(fx, title);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE provider = 'hardcover' AND provider_id ="
+		" '9100003' AND detail_fetched_at IS NOT NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_edition e JOIN meta_title t ON t.id = e.title_id"
+		" WHERE t.provider_id = '9100003' AND e.isbn13 IN ('9780000000033', '9780000000040')"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_edition e JOIN meta_title t ON t.id = e.title_id"
+		" WHERE t.provider_id = '9100003'"), ==, 4);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_credit c JOIN meta_book_author a ON a.id ="
+		" c.author_id JOIN meta_title t ON t.id = c.title_id WHERE t.provider_id = '9100003' AND"
+		" ((a.name = 'Ann Example' AND c.role = 'author') OR (a.name = 'Bea Sample' AND c.role = 'translator'))"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_series_member m JOIN meta_book_series s ON s.id ="
+		" m.series_id JOIN meta_book_series_key k ON k.series_id = s.id JOIN meta_title t ON t.id = m.title_id"
+		" WHERE t.provider_id = '9100003' AND s.name = 'Saltmere Cycle' AND s.works = 5 AND m.position = '3'"
+		" AND m.sort_key = 3 AND m.main AND k.scheme = 'hardcover' AND k.value = '7100001'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_series_member m JOIN meta_book_series s ON s.id ="
+		" m.series_id WHERE s.name = 'Made-up Harbour Tales' AND m.position IS NULL AND NOT m.main"), ==, 1);
+	reply = get_as_admin(fx, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Copperfen Gate");
+	assert_contains(reply.body, "Saltmere Cycle, book 3; Made-up Harbour Tales");
+	assert_contains(reply.body, "From Hardcover, fetched");
+	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "href=\"https://hardcover.app\"");
+	assert_contains(reply.body, "<code>9780000000033</code>");
+	assert_contains(reply.body, "La Porte de Copperfen");
+	assert_csp_clean(reply.body);
+	save_page("hardcover-book.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The omnibus, found by a search: in the same series, books 1-3, not a
+	 * main book; the merged duplicate is not a result of its own. */
+	reply = get_as_admin(fx, "/books/add?q=saltmere");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Saltmere Cycle Omnibus");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE provider_id = '9100099'"), ==, 0);
+}
+
+/*
+ * Spec (metadata): An answer of another shape.  Hardcover answers a stored
+ * work's request with a field of another type: the request fails, the
+ * stored work is shown with its age, and "Needs attention" says that
+ * Hardcover's answers cannot be read, linking to the Book details page.
+ */
+static void
+test_other_shape(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *board = NULL;
+	AxisMetaTitleAnswer answer;
+	AxisTestReply reply;
+	gint64 title;
+
+	sign_in(fx);
+	title = find_on_add_page(fx, "978-0-00-000003-3", "The Copperfen Gate", "other-add.html");
+	page = add_book(fx, title);
+	board = attention_page(fx);
+	assert_lacks(board, "Hardcover's answers cannot be read");
+	g_clear_pointer(&board, g_free);
+
+	/* A month later, Hardcover's answer has another shape. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET detail_fetched_at = now() - interval '400 days'"
+		" WHERE provider = 'hardcover'");
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OTHER_SHAPE);
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_get_title(fx->meta, title, WAIT, &answer, &error));
+	g_assert_no_error(error);
+	g_assert_true(answer.saved);
+	g_assert_nonnull(answer.problem);
+	g_assert_nonnull(answer.title);
+	g_assert_cmpstr(answer.title->title, ==, "The Copperfen Gate");
+	g_assert_true(answer.stale);
+	g_assert_cmpint(answer.fetched_us, >, 0);
+	axis_meta_title_answer_clear(&answer);
+	/* Nothing of it was kept: the place in the series is still 3. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_series_member WHERE position = '3'"), ==, 1);
+
+	reply = get_as_admin(fx, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Copperfen Gate");
+	assert_contains(reply.body, "Saltmere Cycle, book 3");
+	assert_contains(reply.body, "From Hardcover, fetched");
+	assert_contains(reply.body, "(to be refreshed)");
+	axis_test_reply_clear(&reply);
+
+	board = attention_page(fx);
+	assert_contains(board, "Hardcover's answers cannot be read: the details stored before are shown");
+	assert_contains(board, "href=\"/books/details#hardcover\"");
+	assert_contains(board, "Open Book details");
+	save_page("other-attention.html", board);
+	reply = get_as_admin(fx, "/books/details");
+	assert_contains(reply.body, "Hardcover's answers could not be read (last on");
+	assert_contains(reply.body, "Axis is signed in to Hardcover since");
+	assert_csp_clean(reply.body);
+	save_page("other-details.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Read again: the notice ends. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_get_title(fx->meta, title, WAIT, &answer, &error));
+	g_assert_false(answer.saved);
+	axis_meta_title_answer_clear(&answer);
+	g_free(board);
+	board = attention_page(fx);
+	assert_lacks(board, "Hardcover's answers cannot be read");
+}
+
+/*
+ * Spec (metadata): Signed in.  An administrator starts the sign-in on the
+ * Book details page, which shows the code and Hardcover's address and
+ * follows the sign-in by itself (htmx, no script of its own), and approves
+ * Axis at Hardcover: the page says that Axis is signed in to Hardcover and
+ * since when, and the budget used today.  Hardcover then leads, and its
+ * tokens, renewed once on the way, are in no page, log line, stored job,
+ * table or `axisd --check-database` output.  Signed out, the refresh token
+ * is revoked at Hardcover and forgotten.
+ */
+static void
+test_signed_in(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const htmx_request[] = { "HX-Request", "true", NULL };
+	AxisTestReply reply;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+
+	/* Not signed in: Open Library gives the details; nothing is sent to
+	 * Hardcover. */
+	reply = get_as_admin(fx, "/books/details");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis is not signed in to Hardcover. Open Library gives the details and covers of "
+		"books.");
+	assert_contains(reply.body, "action=\"/books/details/sign-in\"");
+	assert_contains(reply.body, "Open Library gives the details and covers of books.");
+	assert_lacks(reply.body, "hx-get=\"/books/details/sign-in\"");
+	assert_csp_clean(reply.body);
+	save_page("signin-out.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/books/add?q=saltmere");
+	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	axis_test_reply_clear(&reply);
+	/* The Metadata page sends a person to the Book details page. */
+	reply = get_as_admin(fx, "/metadata");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "A sign-in, on the Book details page");
+	assert_contains(reply.body, "Not signed in");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(requests_to_hardcover(fx), ==, 0);
+
+	/* The sign-in: the code, Hardcover's address, the address with the code
+	 * in it, and the part that follows it. */
+	reply = post_as_admin(fx, "/books/details", "/books/details/sign-in", NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/books/details");
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/books/details");
+	assert_contains(reply.body, "<code>" AXIS_TEST_HARDCOVER_USER_CODE "</code>");
+	assert_contains(reply.body, "href=\"https://hardcover.app/link\"");
+	assert_contains(reply.body, "href=\"https://hardcover.app/link?user_code=WXYZ-2345\"");
+	assert_contains(reply.body, "hx-get=\"/books/details/sign-in\"");
+	assert_contains(reply.body, "hx-trigger=\"every 3s\"");
+	assert_contains(reply.body, "hx-swap=\"outerHTML\"");
+	assert_contains(reply.body, "action=\"/books/details/cancel\"");
+	assert_csp_clean(reply.body);
+	save_page("signin-waiting.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_page(fx, "/books/details/sign-in", htmx_request);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "id=\"hardcover-signin\"");
+	assert_contains(reply.body, AXIS_TEST_HARDCOVER_USER_CODE);
+	g_assert_null(axis_test_reply_header(&reply, "HX-Refresh"));
+	axis_test_reply_clear(&reply);
+	/* Asked again: the same code, no second request for one. */
+	reply = post_as_admin(fx, "/books/details", "/books/details/sign-in", NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/oauth2/device"), ==, 1);
+
+	/* Approved at Hardcover: the part says so by drawing the page again. */
+	axis_test_hardcover_approve(fx->hc);
+	g_assert_true(axis_test_hardcover_wait_state(fx->meta, AXIS_META_SIGNIN_SIGNED_IN, WAIT));
+	reply = get_page(fx, "/books/details/sign-in", htmx_request);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "HX-Refresh"), ==, "true");
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/books/details");
+	assert_contains(reply.body, "Axis is signed in to Hardcover since");
+	assert_contains(reply.body, "Hardcover does not tell Axis whose account it is signed in with");
+	assert_contains(reply.body, "Questions to Hardcover today: 0 of 5000 used");
+	assert_contains(reply.body, "action=\"/books/details/sign-out\"");
+	assert_contains(reply.body, "Hardcover gives the details of books, and Open Library their covers.");
+	assert_lacks(reply.body, AXIS_TEST_HARDCOVER_USER_CODE);
+	assert_csp_clean(reply.body);
+	save_page("signin-in.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_signin WHERE provider = 'hardcover' AND signed_in_at IS"
+		" NOT NULL AND renewing_since IS NULL AND ended_at IS NULL"), ==, 1);
+	first = stored_refresh(fx);
+	g_assert_nonnull(first);
+
+	/* Hardcover leads: a search and an add ask it. */
+	{
+		g_autofree gchar *page = add_book(fx, find_on_add_page(fx, "copperfen", "The Copperfen Gate",
+			"signin-add.html"));
+
+		reply = get_as_admin(fx, page);
+		assert_contains(reply.body, "From Hardcover, fetched");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->queries), >=, 3);
+
+	/* A week later the access token is refused: renewed once, the new
+	 * refresh token stored before the new access token is used, and the
+	 * question asked again. */
+	axis_test_hardcover_expire_access(fx->hc);
+	reply = get_as_admin(fx, "/books/add?q=ledger");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, 1);
+	g_assert_false(fx->hc->chain_revoked);
+	second = stored_refresh(fx);
+	g_assert_nonnull(second);
+	g_assert_cmpstr(second, !=, first);
+
+	/* The Settings page neither shows the sign-in nor offers it. */
+	reply = get_as_admin(fx, "/admin/settings");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, REFRESH_SETTING);
+	assert_lacks(reply.body, "Hardcover sign-in");
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/books/details");
+	assert_contains(reply.body, "Questions to Hardcover today:");
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/metadata");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Not signed in");
+	axis_test_reply_clear(&reply);
+
+	assert_secrets_kept(fx);
+
+	/* Signed out: revoked at Hardcover, then forgotten. */
+	reply = post_as_admin(fx, "/books/details", "/books/details/sign-out", NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=signed-out");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->revokes), ==, 1);
+	g_assert_null(fx->hc->refresh);
+	g_assert_null(stored_refresh(fx));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_signin"), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "audit: a sign-in to Hardcover started by=root*"), ==, 2);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, "audit: signed Axis out of Hardcover by=root*"), ==, 1);
+	reply = get_as_admin(fx, "/books/details?done=signed-out");
+	assert_contains(reply.body, "Signed out: Hardcover revoked Axis's access, and Axis forgot it.");
+	assert_contains(reply.body, "Axis is not signed in to Hardcover.");
+	axis_test_reply_clear(&reply);
+	assert_secrets_kept(fx);
+}
+
+/*
+ * Spec (metadata): Refused.  Hardcover refuses the refresh token: nothing
+ * more is sent to Hardcover, Open Library answers the searches, and "Needs
+ * attention" says to sign in to Hardcover again, linking to the Book
+ * details page.
+ */
+static void
+test_refused(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *board = NULL;
+	guint sent;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "Hardcover refused Axis's sign-in*");
+	sign_in(fx);
+	reply = get_as_admin(fx, "/books/add?q=copperfen");
+	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	axis_test_reply_clear(&reply);
+
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_REFUSE, AXIS_TEST_HARDCOVER_OK);
+	axis_test_hardcover_expire_access(fx->hc);
+	reply = get_as_admin(fx, "/books/add?q=ledger");
+	g_assert_cmpuint(reply.status, ==, 200);
+	/* Open Library answered instead, and the page says why. */
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	assert_contains(reply.body, "Hardcover did not answer (");
+	assert_contains(reply.body, "so Open Library answered instead.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, 1);
+	g_assert_null(stored_refresh(fx));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_signin WHERE ended_why = 'refused' AND signed_in_at IS"
+		" NULL AND renewing_since IS NULL"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "Hardcover refused Axis's sign-in*"), ==, 1);
+
+	/* Nothing more is sent to Hardcover: searches, the header's search,
+	 * the pages, the notices. */
+	sent = requests_to_hardcover(fx);
+	reply = get_as_admin(fx, "/books/add?q=saltmere+again");
+	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	assert_lacks(reply.body, "Hardcover did not answer");
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/search?q=saltmere&kind=book");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+	board = attention_page(fx);
+	assert_contains(board, "Hardcover refused Axis's sign-in: sign in to Hardcover again.");
+	assert_contains(board, "href=\"/books/details#hardcover\"");
+	assert_contains(board, "Open Book details");
+	save_page("refused-attention.html", board);
+	reply = get_as_admin(fx, "/books/details");
+	assert_contains(reply.body, "Hardcover refused Axis's sign-in on");
+	assert_contains(reply.body, "href=\"" AXIS_META_HARDCOVER_ACCOUNT_URL "\"");
+	assert_contains(reply.body, "action=\"/books/details/sign-in\"");
+	assert_contains(reply.body, "Open Library gives the details and covers of books.");
+	assert_csp_clean(reply.body);
+	save_page("refused-details.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(requests_to_hardcover(fx), ==, sent);
+	g_assert_false(fx->hc->chain_revoked);
+	assert_secrets_kept(fx);
+
+	/* Signed in again: the notice ends. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	sign_in(fx);
+	g_free(board);
+	board = attention_page(fx);
+	assert_lacks(board, "sign in to Hardcover again");
+}
+
+/*
+ * The refresh token's rotation, step by step (axis-meta-signin.c): a 429
+ * keeps it; an answer that is lost spends it, so it is never sent again
+ * and the sign-in is lost; one renewal at a time for many questions; and a
+ * daemon stopped in the middle of one.
+ */
+static gpointer
+search_thread(gpointer data)
+{
+	gpointer *args = data;
+	Fixture *fx = args[0];
+	g_autoptr(GError) error = NULL;
+	AxisMetaSearchAnswer answer;
+
+	if (!axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, args[1], 0, WAIT, &answer, &error))
+		g_error("the search failed: %s", error->message);
+	axis_meta_search_answer_clear(&answer);
+	return NULL;
+}
+
+static AxisMeta *
+restarted(
+	Fixture   *fx,
+	gboolean   with_provider
+){
+	g_autoptr(GError) error = NULL;
+	AxisMeta *meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
+	AxisMetaTuning tuning;
+
+	g_assert_no_error(error);
+	if (with_provider)
+		g_assert_true(axis_meta_add_provider(meta, &fx->hc->info, &error));
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 1500;
+	tuning.signin_poll_ms = 20;
+	axis_meta_set_tuning(meta, &tuning);
+	return meta;
+}
+
+static void
+test_rotation(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *after = NULL;
+	AxisMetaSearchAnswer answer;
+	AxisMetaSigninStatus status;
+	GThread *threads[3];
+	gpointer args[3][2];
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "Hardcover: the answer to the renewal*");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "Hardcover: the daemon stopped while the sign-in was being renewed*");
+	sign_in(fx);
+	kept = stored_refresh(fx);
+
+	/* A 429 to the renewal: the token was not spent, and is kept. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_BUSY, AXIS_TEST_HARDCOVER_OK);
+	axis_test_hardcover_expire_access(fx->hc);
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "first", 0, WAIT, &answer,
+		&error));
+	g_assert_true(answer.saved);
+	axis_meta_search_answer_clear(&answer);
+	after = stored_refresh(fx);
+	g_assert_cmpstr(after, ==, kept);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_signin WHERE renewing_since IS NULL AND ended_at IS"
+		" NULL"), ==, 1);
+
+	/* Three questions at once, the Retry-After waited out: one renewal, with
+	 * the token kept, and the three answered. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	g_usleep(1100 * 1000);
+	for (i = 0; i < G_N_ELEMENTS(threads); i++) {
+		args[i][0] = fx;
+		args[i][1] = i == 0 ? "second" : i == 1 ? "third" : "fourth";
+		threads[i] = g_thread_new("search", search_thread, args[i]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(threads); i++)
+		g_thread_join(threads[i]);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, 2);
+	g_assert_false(fx->hc->chain_revoked);
+	g_free(after);
+	after = stored_refresh(fx);
+	g_assert_cmpstr(after, !=, kept);
+	{
+		g_autofree gchar *good = axis_test_hardcover_refresh(fx->hc);
+
+		g_assert_cmpstr(after, ==, good);
+	}
+
+	/* A daemon stopped after marking a renewal but before sending it: the
+	 * token in the store is good, and is used. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_signin SET renewing_since = now()");
+	{
+		AxisMeta *meta = restarted(fx, TRUE);
+
+		axis_meta_signin_get_status(meta, AXIS_META_HARDCOVER_NAME, &status);
+		g_assert_cmpint(status.state, ==, AXIS_META_SIGNIN_SIGNED_IN);
+		axis_meta_signin_status_clear(&status);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_signin WHERE renewing_since IS NULL"), ==, 1);
+		axis_meta_stop(meta);
+		axis_meta_unref(meta);
+	}
+
+	/* The answer to a renewal lost: the token may be spent, so it is never
+	 * sent again; the sign-in is lost, and the page and the notice say so. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_DROP, AXIS_TEST_HARDCOVER_OK);
+	axis_test_hardcover_expire_access(fx->hc);
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "fifth", 0, WAIT, &answer,
+		&error));
+	g_assert_true(answer.saved);
+	axis_meta_search_answer_clear(&answer);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, 3);
+	g_assert_null(stored_refresh(fx));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_signin WHERE ended_why = 'lost'"), ==, 1);
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "sixth", 0, WAIT, &answer,
+		&error));
+	axis_meta_search_answer_clear(&answer);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, 3);
+	g_assert_false(fx->hc->chain_revoked);
+	{
+		AxisTestReply reply = get_as_admin(fx, "/books/details");
+		g_autofree gchar *board = attention_page(fx);
+
+		assert_contains(reply.body, "Axis's sign-in to Hardcover was lost on");
+		assert_contains(reply.body, "so it may have been used up, and Axis does not use it again");
+		axis_test_reply_clear(&reply);
+		assert_contains(board, "Axis's sign-in to Hardcover was lost: sign in to Hardcover again.");
+	}
+
+	/* A daemon stopped after taking the token out of the store, and before
+	 * the answer was stored: lost, and said so. */
+	sign_in(fx);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_signin SET renewing_since = now()");
+	g_assert_true(axis_settings_clear(fx->settings, REFRESH_SETTING, &error));
+	{
+		AxisMeta *meta = restarted(fx, TRUE);
+
+		axis_meta_signin_get_status(meta, AXIS_META_HARDCOVER_NAME, &status);
+		g_assert_cmpint(status.state, ==, AXIS_META_SIGNIN_LOST);
+		axis_meta_signin_status_clear(&status);
+		axis_meta_stop(meta);
+		axis_meta_unref(meta);
+	}
+	assert_secrets_kept(fx);
+}
+
+/*
+ * The day's budget: Hardcover's RateLimit headers say what is left; when
+ * nothing is, no question is sent, Open Library answers the Books pages,
+ * and the Book details page says how much was used.  Without the headers,
+ * Axis counts its own questions.
+ */
+static void
+test_budget(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMetaSearchAnswer answer;
+	AxisMetaSigninStatus status;
+	AxisTestReply reply;
+	guint sent;
+
+	sign_in(fx);
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "counted", 0, WAIT,
+		&answer, &error));
+	axis_meta_search_answer_clear(&answer);
+	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
+	g_assert_false(status.budget_from_provider);
+	g_assert_cmpint(status.budget_used, ==, 2);
+	g_assert_cmpint(status.budget_limit, ==, AXIS_META_HARDCOVER_DAY_BUDGET);
+	axis_meta_signin_status_clear(&status);
+
+	g_mutex_lock(&fx->hc->lock);
+	fx->hc->ratelimit = TRUE;
+	fx->hc->day_remaining = 2;
+	g_mutex_unlock(&fx->hc->lock);
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "the last two", 0, WAIT,
+		&answer, &error));
+	g_assert_false(answer.saved);
+	axis_meta_search_answer_clear(&answer);
+	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
+	g_assert_true(status.budget_from_provider);
+	g_assert_cmpint(status.budget_used, ==, 5000);
+	g_assert_cmpint(status.budget_limit, ==, 5000);
+	g_assert_cmpint(status.budget_reset_us, >, g_get_real_time());
+	axis_meta_signin_status_clear(&status);
+
+	/* Spent: nothing is sent, and Open Library answers. */
+	sent = requests_to_hardcover(fx);
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "one more", 0, WAIT,
+		&answer, &error));
+	g_assert_true(answer.saved);
+	assert_contains(answer.problem, "questions for today are used up");
+	axis_meta_search_answer_clear(&answer);
+	reply = get_as_admin(fx, "/books/add?q=ledger");
+	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(requests_to_hardcover(fx), ==, sent);
+	reply = get_as_admin(fx, "/books/details");
+	assert_contains(reply.body, "Questions to Hardcover today: 5000 of 5000 used, as Hardcover counts them");
+	assert_contains(reply.body, "Open Library gives the details and covers of books.");
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * The sign-in's other ends: Hardcover asks Axis to slow down, a person
+ * declines, the code's addresses are on another host (the declared one is
+ * shown), a sign-in is cancelled, and a second one while signed in is
+ * refused.
+ */
+static void
+test_signin_ends(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisMetaSigninStatus status;
+	AxisTestReply reply;
+
+	/* Declined, after a slow_down. */
+	g_mutex_lock(&fx->hc->lock);
+	fx->hc->slow_down = TRUE;
+	g_mutex_unlock(&fx->hc->lock);
+	g_assert_true(axis_meta_signin_start(fx->meta, AXIS_META_HARDCOVER_NAME, &error));
+	g_assert_no_error(error);
+	axis_test_hardcover_deny(fx->hc);
+	g_assert_true(axis_test_hardcover_wait_state(fx->meta, AXIS_META_SIGNIN_SIGNED_OUT, WAIT));
+	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
+	g_assert_cmpstr(status.problem, ==, "The sign-in was declined at Hardcover.");
+	axis_meta_signin_status_clear(&status);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->polls), >=, 2);
+	reply = get_as_admin(fx, "/books/details");
+	assert_contains(reply.body, "The sign-in was declined at Hardcover.");
+	axis_test_reply_clear(&reply);
+
+	/* Addresses elsewhere: never shown. */
+	g_mutex_lock(&fx->hc->lock);
+	fx->hc->denied = FALSE;
+	fx->hc->elsewhere = TRUE;
+	g_mutex_unlock(&fx->hc->lock);
+	g_assert_true(axis_meta_signin_start(fx->meta, AXIS_META_HARDCOVER_NAME, &error));
+	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
+	g_assert_cmpint(status.state, ==, AXIS_META_SIGNIN_WAITING);
+	g_assert_cmpstr(status.link, ==, "https://hardcover.app/link");
+	g_assert_null(status.link_complete);
+	axis_meta_signin_status_clear(&status);
+	reply = get_as_admin(fx, "/books/details");
+	assert_lacks(reply.body, "link.example");
+	axis_test_reply_clear(&reply);
+
+	/* Cancelled. */
+	reply = post_as_admin(fx, "/books/details", "/books/details/cancel", NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
+	g_assert_cmpint(status.state, ==, AXIS_META_SIGNIN_SIGNED_OUT);
+	axis_meta_signin_status_clear(&status);
+
+	/* Signed in, a second sign-in is refused. */
+	g_mutex_lock(&fx->hc->lock);
+	fx->hc->elsewhere = FALSE;
+	g_mutex_unlock(&fx->hc->lock);
+	sign_in(fx);
+	g_assert_false(axis_meta_signin_start(fx->meta, AXIS_META_HARDCOVER_NAME, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID);
+	g_clear_error(&error);
+	reply = post_as_admin(fx, "/books/details", "/books/details/sign-in", NULL);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Axis is signed in to Hardcover already");
+	axis_test_reply_clear(&reply);
+	assert_secrets_kept(fx);
+}
+
+int
+main(int argc, char **argv)
+{
+	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/meta/hardcover/parse/work", test_parse_work);
+	g_test_add_func("/meta/hardcover/parse/search", test_parse_search);
+	g_test_add_func("/meta/hardcover/parse/refusals", test_parse_refusals);
+	g_test_add_func("/meta/hardcover/parse/oauth", test_parse_oauth);
+	g_test_add_func("/meta/hardcover/info", test_info);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/work-with-series", Fixture, NULL, test_work_with_series);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/other-shape", Fixture, NULL, test_other_shape);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signed-in", Fixture, NULL, test_signed_in);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refused", Fixture, NULL, test_refused);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/rotation", Fixture, NULL, test_rotation);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/budget", Fixture, NULL, test_budget);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-ends", Fixture, NULL, test_signin_ends);
+	return g_test_run();
+}

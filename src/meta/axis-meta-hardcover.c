@@ -1,0 +1,352 @@
+/*
+ * axis-meta-hardcover.c - Hardcover as the details provider of books
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include "meta/axis-meta-hardcover.h"
+
+#include <string.h>
+
+#include "meta/axis-meta-book.h"
+
+/* ── The queries ────────────────────────────────────────────────── */
+
+/* Every one a read of the catalogue (read:catalog), one top-level field
+ * each (one request of the day's budget each), nested no deeper than three
+ * below it (assumption 10). */
+
+#define BRIEF_FIELDS \
+	"    id title subtitle release_date release_year compilation is_partial_book canonical_id\n" \
+	"    contributions { contribution author { id name } }\n"
+
+static const gchar work_query[] =
+	"query Work($id: Int!) {\n"
+	"  books_by_pk(id: $id) {\n"
+	BRIEF_FIELDS
+	"    description\n"
+	"    book_series { position details compilation featured series { id name primary_books_count } }\n"
+	"    editions(limit: 100) { id isbn_13 isbn_10 asin title edition_format reading_format_id release_date\n"
+	"      language { code2 code3 } publisher { name } }\n"
+	"  }\n"
+	"}";
+
+static const gchar search_query[] =
+	"query Search($q: String!, $page: Int!) {\n"
+	"  search(query: $q, query_type: \"Book\", per_page: 20, page: $page) { ids }\n"
+	"}";
+
+static const gchar books_query[] =
+	"query Books($ids: [Int!]!) {\n"
+	"  books(where: {id: {_in: $ids}}) {\n"
+	BRIEF_FIELDS
+	"  }\n"
+	"}";
+
+static const gchar isbn_query[] =
+	"query Isbn($isbn13: String!, $isbn10: String!) {\n"
+	"  editions(where: {_or: [{isbn_13: {_eq: $isbn13}}, {isbn_10: {_eq: $isbn10}}]}, limit: 5) { book_id }\n"
+	"}";
+
+G_STATIC_ASSERT(AXIS_META_HARDCOVER_SEARCH_PAGE == 20);
+G_STATIC_ASSERT(AXIS_META_HARDCOVER_EDITIONS == 100);
+
+static gboolean
+not_books(
+	AxisMetaKind   kind,
+	GError       **error
+){
+	if (kind == AXIS_META_KIND_BOOK)
+		return FALSE;
+	g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "Hardcover knows about books only");
+	return TRUE;
+}
+
+static gboolean
+ask(
+	AxisMetaFetch                  *fetch,
+	const gchar                    *document,
+	const AxisHttpGraphqlVariable  *variables,
+	guint                           n_variables,
+	GBytes                        **body,
+	const gchar                   **data,
+	gsize                          *length,
+	GError                        **error
+){
+	if (!axis_meta_fetch_graphql(fetch, document, variables, n_variables, body, error))
+		return FALSE;
+	*data = g_bytes_get_data(*body, length);
+	return TRUE;
+}
+
+/* ── A search ───────────────────────────────────────────────────── */
+
+static gboolean
+hc_search(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	AxisMetaKind                 kind,
+	const gchar                 *text,
+	gint                         year,
+	guint                        page,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autofree gchar *page_text = NULL;
+	g_autofree gchar *query = NULL;
+	g_autoptr(GBytes) found = NULL;
+	g_autoptr(GBytes) brief = NULL;
+	g_autoptr(GArray) ids = NULL;
+	AxisHttpGraphqlVariable variables[2];
+	GString *list;
+	const gchar *data = NULL;
+	gsize length = 0;
+	guint i;
+
+	*results = NULL;
+	if (not_books(kind, error))
+		return FALSE;
+	query = g_utf8_make_valid(text, -1);
+	if (strlen(query) > AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES) {
+		gchar *end = query + AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES;
+
+		/* Cut at a character's start. */
+		while (end > query && ((guchar)*end & 0xc0) == 0x80)
+			end--;
+		*end = '\0';
+	}
+	for (i = 0; query[i] != '\0'; i++) {
+		if ((guchar)query[i] < 0x20 || query[i] == 0x7f)
+			query[i] = ' ';
+	}
+	page_text = g_strdup_printf("%u", MAX(page, 1));
+	variables[0].name = "q";
+	variables[0].type = AXIS_HTTP_GRAPHQL_STRING;
+	variables[0].value = query;
+	variables[1].name = "page";
+	variables[1].type = AXIS_HTTP_GRAPHQL_INT;
+	variables[1].value = page_text;
+	if (!ask(fetch, search_query, variables, 2, &found, &data, &length, error) ||
+	    !axis_meta_hardcover_parse_search(data, length, &ids, error))
+		return FALSE;
+	if (ids->len == 0) {
+		*results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+		return TRUE;
+	}
+	list = g_string_new(NULL);
+	for (i = 0; i < ids->len && i < AXIS_HTTP_GRAPHQL_MAX_LIST_ITEMS; i++)
+		g_string_append_printf(list, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(ids, gint64, i));
+	variables[0].name = "ids";
+	variables[0].type = AXIS_HTTP_GRAPHQL_INT_LIST;
+	variables[0].value = list->str;
+	if (!ask(fetch, books_query, variables, 1, &brief, &data, &length, error) ||
+	    !axis_meta_hardcover_parse_books(data, length, ids, results, error)) {
+		g_string_free(list, TRUE);
+		return FALSE;
+	}
+	g_string_free(list, TRUE);
+	/* A year narrows the results to works first published then. */
+	if (year != 0) {
+		for (i = (*results)->len; i > 0; i--) {
+			const AxisMetaTitle *title = g_ptr_array_index(*results, i - 1);
+
+			if (title->year != 0 && title->year != year)
+				g_ptr_array_remove_index(*results, i - 1);
+		}
+	}
+	return TRUE;
+}
+
+/* ── A work ─────────────────────────────────────────────────────── */
+
+static gboolean
+work(
+	AxisMetaFetch   *fetch,
+	const gchar     *id,
+	AxisMetaTitle  **title,
+	gint64          *canonical,
+	GError         **error
+){
+	g_autoptr(GBytes) body = NULL;
+	AxisHttpGraphqlVariable variable;
+	const gchar *data = NULL;
+	gsize length = 0;
+
+	*title = NULL;
+	*canonical = 0;
+	if (!axis_meta_hardcover_id_valid(id)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a book of Hardcover's");
+		return FALSE;
+	}
+	variable.name = "id";
+	variable.type = AXIS_HTTP_GRAPHQL_INT;
+	variable.value = id;
+	return ask(fetch, work_query, &variable, 1, &body, &data, &length, error) &&
+	       axis_meta_hardcover_parse_work(data, length, id, title, canonical, error);
+}
+
+static gboolean
+hc_title(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	AxisMetaKind                 kind,
+	const gchar                 *id,
+	AxisMetaTitle              **title,
+	GError                     **error
+){
+	gint64 canonical = 0;
+
+	*title = NULL;
+	if (not_books(kind, error))
+		return FALSE;
+	/* The work asked for, even when Hardcover merged it into another: the
+	 * layer stores what was asked for (a search leaves such a work out). */
+	return work(fetch, id, title, &canonical, error);
+}
+
+/* An edition by its ISBN: the work it belongs to (the one it was merged
+ * into, once), with the edition among its editions.  An ISBN Hardcover does
+ * not know finds nothing. */
+static gboolean
+hc_find(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	AxisMetaKind                 kind,
+	const gchar                 *scheme,
+	const gchar                 *value,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autoptr(GPtrArray) out = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	g_autoptr(AxisMetaTitle) title = NULL;
+	g_autoptr(GBytes) body = NULL;
+	g_autofree gchar *isbn10 = NULL;
+	g_autofree gchar *id = NULL;
+	AxisHttpGraphqlVariable variables[2];
+	const gchar *data = NULL;
+	gsize length = 0;
+	gint64 book_id = 0;
+	gint64 canonical = 0;
+	guint i;
+
+	*results = NULL;
+	if (not_books(kind, error))
+		return FALSE;
+	if (strcmp(scheme, AXIS_META_ISBN_SCHEME) != 0 || !axis_meta_isbn13_valid(value)) {
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "Hardcover cannot look a book up by a %s "
+			"identifier", scheme);
+		return FALSE;
+	}
+	isbn10 = axis_meta_isbn10_of(value);
+	variables[0].name = "isbn13";
+	variables[0].type = AXIS_HTTP_GRAPHQL_STRING;
+	variables[0].value = value;
+	variables[1].name = "isbn10";
+	variables[1].type = AXIS_HTTP_GRAPHQL_STRING;
+	/* An ISBN of 979 has no ISBN-10: the second test matches nothing. */
+	variables[1].value = isbn10 != NULL ? isbn10 : value;
+	if (!ask(fetch, isbn_query, variables, 2, &body, &data, &length, error) ||
+	    !axis_meta_hardcover_parse_isbn(data, length, &book_id, error))
+		return FALSE;
+	if (book_id == 0) {
+		*results = g_steal_pointer(&out);
+		return TRUE;
+	}
+	id = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
+	if (!work(fetch, id, &title, &canonical, error))
+		return FALSE;
+	if (canonical != 0) {
+		g_autofree gchar *other = g_strdup_printf("%" G_GINT64_FORMAT, canonical);
+		gint64 again = 0;
+
+		g_clear_pointer(&title, axis_meta_title_free);
+		if (!work(fetch, other, &title, &again, error))
+			return FALSE;
+	}
+	for (i = 0; i < title->book->editions->len; i++) {
+		const AxisMetaBookEdition *edition = g_ptr_array_index(title->book->editions, i);
+
+		if (g_strcmp0(edition->isbn13, value) == 0)
+			break;
+	}
+	if (i == title->book->editions->len) {
+		AxisMetaBookEdition *edition = g_new0(AxisMetaBookEdition, 1);
+
+		if (title->book->editions->len >= AXIS_META_BOOK_MAX_EDITIONS)
+			g_ptr_array_remove_index(title->book->editions, title->book->editions->len - 1);
+		edition->isbn13 = g_strdup(value);
+		edition->isbn10 = axis_meta_isbn10_of(value);
+		g_ptr_array_add(title->book->editions, edition);
+	}
+	g_ptr_array_add(out, g_steal_pointer(&title));
+	*results = g_steal_pointer(&out);
+	return TRUE;
+}
+
+/* Assumption 12: no image of Hardcover's is fetched. */
+static gchar *
+hc_image_path(
+	const AxisMetaProviderInfo *info,
+	const gchar                *ref,
+	AxisMetaArtSize             size
+){
+	return NULL;
+}
+
+/* ── The provider ───────────────────────────────────────────────── */
+
+static const AxisMetaSigninInfo hardcover_signin = {
+	AXIS_META_HARDCOVER_CLIENT_SETTING,
+	AXIS_BOOKS_HARDCOVER_CLIENT_ID,
+	AXIS_META_HARDCOVER_SCOPE,
+	AXIS_META_HARDCOVER_LINK,
+	AXIS_META_HARDCOVER_LINK_HOST,
+	AXIS_META_HARDCOVER_ACCOUNT_URL,
+	AXIS_META_HARDCOVER_DAY_BUDGET,
+	AXIS_META_HARDCOVER_SLOW_DOWN_S
+};
+
+static const AxisMetaProviderInfo hardcover_info = {
+	AXIS_META_HARDCOVER_NAME,
+	AXIS_META_HARDCOVER_LABEL,
+	AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK),
+	AXIS_META_HARDCOVER_ATTRIBUTION,
+	AXIS_META_HARDCOVER_API_ORIGIN,
+	AXIS_META_HARDCOVER_IMAGE_ORIGIN,
+	AXIS_META_HARDCOVER_RATE,
+	AXIS_META_HARDCOVER_BURST,
+	/* No key: a sign-in. */
+	NULL,
+	NULL,
+	NULL,
+	hc_search,
+	hc_title,
+	NULL,
+	hc_find,
+	hc_image_path,
+	NULL,
+	0,
+	NULL,
+	NULL,
+	/* No lists, no genres. */
+	NULL,
+	NULL,
+	0,
+	0,
+	FALSE,
+	AXIS_META_HARDCOVER_ATTRIBUTION_URL,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+	0,
+	&hardcover_signin
+};
+
+const AxisMetaProviderInfo *
+axis_meta_hardcover_get_info(void)
+{
+	return &hardcover_info;
+}

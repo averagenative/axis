@@ -1,0 +1,11 @@
+0{
+ "errors": [
+  {
+   "message": "field 'made_up_field' not found in type: 'books'",
+   "extensions": {
+    "path": "$.selectionSet.books_by_pk",
+    "code": "validation-failed"
+   }
+  }
+ ]
+}

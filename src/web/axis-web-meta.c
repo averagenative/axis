@@ -284,7 +284,7 @@ page_run(
 			for (i = 0; i < work->answer.titles->len; i++) {
 				const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
 
-				g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, title->provider,
+				g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title),
 					title->poster_ref, AXIS_META_ART_POSTER_SMALL, TRUE));
 			}
 		}
@@ -306,6 +306,11 @@ state_badge(const AxisMetaProviderStatus *status)
 {
 	if (status->needs_key && !status->key_set)
 		return axis_web_browser_badge("No key", "badge-note");
+	/* A provider Axis signs in to (Hardcover): on the Book details page. */
+	if (status->signs_in && !status->signed_in)
+		return axis_web_browser_badge("Not signed in", "badge-note");
+	if (status->signs_in && status->day_spent)
+		return axis_web_browser_badge("Day's budget spent", "badge-warn");
 	if (status->key_refused)
 		return axis_web_browser_badge("Key refused", "badge-failed");
 	if (status->limit.paused_until_us != 0)
@@ -414,6 +419,8 @@ providers_card(
 		else if (status->needs_key)
 			ADD(row, cell_node(axis_web_browser_badge(status->key_set ? "Set" : "Not set",
 				status->key_set ? "badge-succeeded" : "badge-note")));
+		else if (status->signs_in)
+			ADD(row, cell_text("A sign-in, on the Book details page"));
 		else
 			ADD(row, cell_text("Not needed"));
 		ADD(row, cell_node(state_badge(status)));

@@ -1,0 +1,4 @@
+{
+ "error": "insufficient_scope",
+ "scope": "read:catalog"
+}

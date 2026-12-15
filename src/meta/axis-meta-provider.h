@@ -29,6 +29,7 @@
 
 #include <glib.h>
 
+#include "core/axis-http.h"
 #include "core/axis-setting.h"
 #include "meta/axis-meta-model.h"
 
@@ -161,6 +162,74 @@ axis_meta_fetch_login(
 	GError        **error
 );
 
+/**
+ * axis_meta_fetch_graphql:
+ * @fetch: the handle the provider function was given
+ * @document: the provider's own constant query: a read, never a write
+ * @variables: (array length=n_variables) (nullable): its variables
+ * @n_variables: how many, at most 8
+ * @body: (out) (transfer full): the answer, which may still hold GraphQL
+ *   "errors" for the provider to read
+ *
+ * For a provider a person signs in to (AxisMetaProviderInfo.signin), and
+ * only for it: one query to its API's pinned GraphQL path, with the access
+ * token of the sign-in, within its budget for the minute and for the day.
+ * The layer holds the tokens: a provider never sees them.  An access token
+ * that is old, or that the provider answers 401, is renewed once with the
+ * refresh token (axis-meta-signin.c says how a renewal keeps the rotating
+ * refresh token safe) and the query sent once more.  Fails with
+ * %AXIS_META_ERROR_NO_KEY when Axis is not signed in (or the sign-in has
+ * ended), %AXIS_META_ERROR_RATE_LIMITED when the day's budget is spent or
+ * the provider asked Axis to wait, and as axis_meta_fetch_get() otherwise.
+ * No message holds a token.
+ *
+ * Returns: %TRUE on a 2xx answer
+ */
+gboolean
+axis_meta_fetch_graphql(
+	AxisMetaFetch                  *fetch,
+	const gchar                    *document,
+	const AxisHttpGraphqlVariable  *variables,
+	guint                           n_variables,
+	GBytes                        **body,
+	GError                        **error
+);
+
+/**
+ * AxisMetaSigninInfo:
+ * @client_setting: the key of a setting (any module's) whose value, when
+ *   not empty, is the id of the provider's public client that Axis signs in
+ *   as
+ * @client_default: (nullable): the id when the setting is empty (built in);
+ *   with neither, there is no sign-in
+ * @scope: the one scope asked for
+ * @link: where a person types the code (shown when the provider's answer
+ *   names no address on @link_host)
+ * @link_host: the only host an address from the provider's answer may be on
+ *   to be shown
+ * @account_url: where a person sees, and may remove, the applications they
+ *   approved
+ * @day_budget: the requests a day when the provider's answers do not say
+ * @slow_down_s: what the poll's slow_down adds to its interval
+ *
+ * A provider that a person signs Axis in to by the device authorization
+ * grant (RFC 8628) of a public client, from the Book details page.  The
+ * refresh token is a secret setting of the layer's
+ * ("metadata.<name>_refresh_token", internal: never on the Settings page);
+ * the access token is held in memory only.
+ */
+typedef struct
+{
+	const gchar *client_setting;
+	const gchar *client_default;
+	const gchar *scope;
+	const gchar *link;
+	const gchar *link_host;
+	const gchar *account_url;
+	gint64       day_budget;
+	guint        slow_down_s;
+} AxisMetaSigninInfo;
+
 typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
 
 /**
@@ -242,6 +311,9 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  *   while no contact is set, whatever the rate setting says (Open Library
  *   allows 3 a second to an application that names a contact and 1 to one
  *   that does not); 0: no such limit
+ * @signin: (nullable): a provider a person signs Axis in to (Hardcover):
+ *   it has no key (@key_header %NULL, no @login), serves books only, and
+ *   asks with axis_meta_fetch_graphql()
  *
  * The fields for books (add-books-module): a provider whose @kinds hold
  * %AXIS_META_KIND_BOOK has @search, @title and @image_path; its @title
@@ -305,6 +377,8 @@ struct _AxisMetaProviderInfo
 	const gchar *const *image_hosts;
 	const gchar *contact_setting;
 	gdouble      rate_without_contact;
+
+	const AxisMetaSigninInfo *signin;
 };
 
 /* A contact address that may go in a User-Agent: 3 to 100 printable ASCII

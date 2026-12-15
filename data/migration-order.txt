@@ -129,3 +129,4 @@
 20261212171339_home_release_date.sql
 20261213194955_notice_grouping.sql
 20261215195804_books_catalogue.sql
+20261215214053_books_hardcover.sql

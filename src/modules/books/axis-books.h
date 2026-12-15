@@ -44,6 +44,7 @@
 #include "db/axis-db-pool.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-book.h"
+#include "meta/axis-meta-hardcover.h"
 #include "storage/axis-storage.h"
 
 G_BEGIN_DECLS
@@ -55,21 +56,15 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_SETTING_CONTACT        "books.contact"
 
 /* The Hardcover client: the id of the Axis project's own client at
- * Hardcover, built in, which an administrator may replace in Settings.  It
- * is a public client (no secret, the device authorization grant), so its id
- * is no secret either: Hardcover gives it to anyone who signs in through it.
- * A build may blank it (-DAXIS_BOOKS_HARDCOVER_CLIENT_ID='""'); with no id
- * built in and none set, Hardcover's sign-in is not offered and Open
- * Library answers for books.  The sign-in itself is not built yet
- * (add-books-module task 1.3). */
-#define AXIS_BOOKS_SETTING_HARDCOVER_CLIENT "books.hardcover_client_id"
-#ifndef AXIS_BOOKS_HARDCOVER_CLIENT_ID
-#define AXIS_BOOKS_HARDCOVER_CLIENT_ID    "8d23e70d-7dec-48c1-9fc0-432f6d139a66"
-#endif
+ * Hardcover, built in (AXIS_BOOKS_HARDCOVER_CLIENT_ID, in
+ * meta/axis-meta-hardcover.h, which a build may blank), which an
+ * administrator may replace in Settings.  With no id built in and none set,
+ * Hardcover's sign-in is not offered and Open Library answers for books. */
+#define AXIS_BOOKS_SETTING_HARDCOVER_CLIENT AXIS_META_HARDCOVER_CLIENT_SETTING
 
 /* The one scope Axis asks Hardcover for: it reads the catalogue, and no
  * list or anything of the person's. */
-#define AXIS_BOOKS_HARDCOVER_SCOPE        "read:catalog"
+#define AXIS_BOOKS_HARDCOVER_SCOPE        AXIS_META_HARDCOVER_SCOPE
 
 /* How long a page waits for the metadata provider. */
 #define AXIS_BOOKS_META_WAIT_MS           4000
@@ -142,6 +137,8 @@ axis_book_state_label(AxisBookState state);
  * @precision: how much of @published is known
  * @future: @published is after today
  * @provider, @poster_ref: the record's provider and its cover
+ * @poster_provider: whose cover @poster_ref is (Open Library's for a work
+ *   whose record is Hardcover's): the provider to fetch it from
  * @monitored: whether Axis looks for it
  * @profile_id, @profile: its format profile
  * @root_id, @root: (nullable): its library folder, 0 and %NULL for none
@@ -172,6 +169,7 @@ typedef struct
 	gchar                 *added_how;
 	gchar                 *added_by;
 	gint64                 added_us;
+	gchar                 *poster_provider;
 } AxisBookFacts;
 
 void
@@ -264,9 +262,27 @@ gboolean
 axis_books_contact_set(AxisBooks *self);
 
 /* The provider books are looked up with: the first that serves books and
- * is able to answer; %NULL when none is. */
+ * is able to answer (Hardcover while Axis is signed in to it with budget
+ * left, else Open Library); %NULL when none is. */
 const AxisMetaProviderInfo *
 axis_books_provider(AxisBooks *self);
+
+/* The provider to ask when @provider, one a person signs in to, did not
+ * answer (Open Library after Hardcover); %NULL for any other. */
+const AxisMetaProviderInfo *
+axis_books_fallback(
+	AxisBooks                  *self,
+	const AxisMetaProviderInfo *provider
+);
+
+/* The books provider a person signs Axis in to (Hardcover), or %NULL. */
+const AxisMetaProviderInfo *
+axis_books_signin_provider(AxisBooks *self);
+
+/* The books provider that needs no sign-in (Open Library): the one asked
+ * for a cover of a work another provider's record made. */
+const AxisMetaProviderInfo *
+axis_books_cover_provider(AxisBooks *self);
 
 /* ── Adding, changing, removing ─────────────────────────────────── */
 

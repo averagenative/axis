@@ -98,6 +98,7 @@ test-library-name 0
 test-library-scan 235
 test-log 1
 test-meta 66
+test-meta-hardcover 40
 test-meta-sources 29
 test-meta-tmdb 39
 test-meta-tvdb 51

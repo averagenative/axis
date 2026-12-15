@@ -311,6 +311,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/probe/axis-sandbox.c \
                     $(SRCDIR)/meta/axis-meta-model.c $(SRCDIR)/meta/axis-meta-image.c \
                     $(SRCDIR)/meta/axis-meta-book.c $(SRCDIR)/meta/axis-meta-openlibrary-parse.c \
+                    $(SRCDIR)/meta/axis-meta-hardcover-parse.c $(SRCDIR)/meta/axis-meta-oauth-parse.c \
                     $(SRCDIR)/meta/axis-meta-tmdb-parse.c $(TESTDIR)/axis-test-meta-fixture-parse.c \
                     $(SRCDIR)/meta/axis-meta-json.c $(SRCDIR)/meta/axis-meta-tvdb-parse.c \
                     $(SRCDIR)/download/axis-download-bencode.c $(SRCDIR)/download/axis-download-model.c \
@@ -818,6 +819,7 @@ check-made-up:
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py --self-test
 	$(Q)python3 -I $(TESTDIR)/tools/scrub-fixture.py --self-test
 	$(Q)python3 -I $(TESTDIR)/tools/make-tvdb-recordings.py --check
+	$(Q)python3 -I $(TESTDIR)/tools/make-hardcover-fixtures.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py
 
 # The documents and the program agree on whether the request portal has been

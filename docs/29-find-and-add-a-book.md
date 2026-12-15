@@ -2,8 +2,10 @@
 
 This page shows you how to switch the Books module on, find an ebook by its
 title, its author or an ISBN, and add it to the list of books that Axis
-looks after. The example book is "The Saltmere Ledger" by Ann Example.
-Allow about 10 minutes.
+looks after. It also shows you how to sign Axis in to Hardcover, which
+knows the series a book belongs to and its place in them. The example
+books are "The Saltmere Ledger" and "The Copperfen Gate" by Ann Example.
+Allow about 10 minutes, and 5 more for Hardcover.
 
 This version of Axis keeps the list of books you want. It does not search
 for books or download them yet: a book you add reads **Wanted** and waits.
@@ -20,6 +22,10 @@ You need:
   Library gives the details and the covers of books, and its covers come
   from the Internet Archive (`archive.org`). Open Library needs no account
   and no key.
+
+Optional: a Hardcover account, to sign Axis in to Hardcover. Axis then
+also reaches `api.hardcover.app`. Without a sign-in, Open Library gives
+everything, and nothing is sent to Hardcover.
 
 A library folder for books is optional for now. A book can wait without
 one, and Axis needs one before it files books in a later version.
@@ -51,6 +57,77 @@ seconds longer.
 Axis sends the address with each request to Open Library, and to no one
 else.
 
+## Sign Axis in to Hardcover
+
+Hardcover knows the series of a book and the book's place in each, which
+Open Library doesn't always know. Axis signs in to Hardcover with your
+approval: it shows a code, and you enter the code at Hardcover. You never
+type a password or a token into Axis.
+
+1. Open **System**, then **Sources**, then **Book details**.
+2. In the **Hardcover** card, select **Sign in to Hardcover**.
+
+   The card shows a code, such as `WXYZ-2345`, and the address
+   `https://hardcover.app/link`. The code is good for a few minutes.
+
+3. Open `https://hardcover.app/link` in a browser, sign in to Hardcover if
+   it asks, enter the code, and approve Axis. You can also open the second
+   address on the card, which has the code in it.
+
+The card follows the sign-in by itself and says "Axis is signed in to
+Hardcover since" the time you approved it. If the card doesn't change,
+reload the page. To stop waiting, select **Cancel the sign-in**.
+
+Axis asks Hardcover for one kind of access, `read:catalog`: reading
+Hardcover's catalog of books. It reads nothing of your account, so the
+card doesn't say which account it is signed in with.
+
+Axis keeps what Hardcover gives it as secrets. They are on no page, in no
+log line and in no output of `axisd --check-database`, and the **Settings**
+page doesn't list them.
+
+### What changes when Axis is signed in
+
+- **Find** asks Hardcover first, for a title, an author or an ISBN. The
+  results name Hardcover.
+- A book's page has a **Series** line, such as "Saltmere Cycle, book 3",
+  and a **Details** line that says where its details came from and when.
+- Covers still come from Open Library. When you add a book from Hardcover,
+  Axis asks Open Library for the book by one of its ISBNs, and the page
+  names both: Hardcover for the details and Open Library for the cover.
+- If Hardcover doesn't answer, refuses, or Axis has used the day's
+  questions, Open Library answers, and the page says so.
+
+### Hardcover's limits
+
+Axis asks Hardcover at most 60 questions a minute, at most 10 at once, and
+at most 5,000 a day, as Hardcover's free plan allows. The **Hardcover**
+card shows how many questions Axis used today. When the day's questions
+are used up, Open Library answers until the day renews, at the time the
+card gives.
+
+### Sign out of Hardcover
+
+In the **Hardcover** card, select **Sign out of Hardcover**. Axis asks
+Hardcover to revoke its access, then forgets it. Open Library then gives
+the details of books. If Hardcover doesn't confirm the revocation, the
+page says so: remove Axis from the applications you approved at
+`https://hardcover.app/account/api/authorized-apps`.
+
+### When the sign-in ends by itself
+
+Hardcover renews Axis's access every week. The access can end without you:
+
+- **Hardcover refused Axis's sign-in**: for example, you removed Axis at
+  Hardcover. Axis sends nothing more to Hardcover.
+- **Axis's sign-in to Hardcover was lost**: the answer to a renewal didn't
+  arrive, so the access may have been used up. Hardcover cancels access
+  that is used twice, so Axis doesn't try it again.
+
+In both cases, Open Library gives the details of books, **Needs
+attention** lists the line "sign in to Hardcover again" with a link to
+**Book details**, and you sign in again as in the preceding steps.
+
 ## Find and add a book
 
 1. Open **Media**, then **Books**, then **All**, and select **Add a book**.
@@ -78,8 +155,9 @@ The book's page opens and says "Added to Books." Its state reads
 the list of books and does not search for them or download them yet.
 
 A book is the work, not one edition. Its page lists the **Editions** that
-Open Library knows, with their ISBNs. Axis keeps them to recognize a file
-of the book later. It never looks for one edition.
+the details provider knows, with their ISBNs. Axis keeps them to recognize
+a file of the book later. It never looks for one edition. A book that
+Hardcover and Open Library both know is one book in Axis.
 
 If the book is in Books already, its card says **In Books: open it**
 instead of **Add**, and adding it again is refused with a link to it.
@@ -118,13 +196,16 @@ with the account that did it.
 
 Open **System**, then **Sources**, then **Book details**. The page says:
 
-- That Open Library gives the details and covers of books.
-- That Hardcover sign-in is not available yet. Hardcover knows series and
-  their order, which Open Library doesn't always know. A later version lets
-  an administrator sign in to Hardcover here.
+- Which provider gives the details of books: Hardcover while Axis is
+  signed in to it, and Open Library otherwise. Open Library gives the
+  covers.
+- Whether Axis is signed in to Hardcover, since when, and how many of the
+  day's questions it used.
+- Whether Hardcover's answers could not be read, and when.
 - Whether a contact address for Open Library is set.
 
-Every page that shows a book's details or cover names Open Library.
+Every page that shows a book's details or cover names the provider that
+gave them.
 
 ## The checklist on the dashboard
 
@@ -140,6 +221,10 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | --- | --- | --- |
 | **Books** is missing from **Media** | The Books module is off. | Switch it on under **System**, then **General**, then **Modules**. |
 | "No books provider can answer now" | Axis can't use Open Library, for example because the module was switched off while the page was open. | Open **Book details**, which says why. |
+| "Hardcover did not answer (...), so Open Library answered instead." | Hardcover refused, didn't answer in time, or Axis used the day's questions. | Open **Book details**, which says why. |
+| "Hardcover sign-in is not available" | This build of Axis has no Hardcover client id, and none is set in **Settings**. | Set **Hardcover client id** in the **Books** card of **Settings**, or use a build that has one. |
+| "Hardcover's answers cannot be read" in **Needs attention** | Hardcover answered in a shape that this version of Axis doesn't read. Axis keeps the details it stored before and shows them. | Update Axis. |
+| "The sign-in was declined at Hardcover." | Someone declined Axis at Hardcover. | Start the sign-in again. |
 | "... knows no book with the ISBN ..." | Open Library has no edition with that ISBN. | Check the digits, or search by the title or the author. |
 | "Axis manages that book already." | The book is in Books, perhaps found by another edition's ISBN. | Follow **Open the book**. |
 | A cover is missing | Open Library has no cover for the book, or Axis could not fetch it yet. | Open the page again later. |
@@ -158,4 +243,9 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   stand-in Open Library (`tests/test-books.c`, `tests/test-web-books.c`,
   `tests/test-meta-openlibrary.c`).
 - Not tried in a browser.
-- Hardcover is not built yet.
+- Not run against the real Hardcover. The sign-in, the renewal of its
+  access, the questions and their limits follow Hardcover's documentation,
+  and the tests use a stand-in Hardcover with made-up answers of the shape
+  the documentation shows (`tests/test-meta-hardcover.c`). Each thing Axis
+  takes as given about Hardcover is listed in
+  `src/meta/axis-meta-hardcover-assumed.h`.
