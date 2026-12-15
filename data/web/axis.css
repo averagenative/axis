@@ -6306,6 +6306,28 @@ a.folder-mark:hover {
 		margin: 0 -1.125rem;
 	}
 
+	/* A row's tick box that stands before a link in one cell lies under
+	 * the link's widened tap area: the box is drawn above it, so that a
+	 * tap on the box ticks it and does not follow the link. */
+	.data-table td > input[type="checkbox"] {
+		position: relative;
+		z-index: 1;
+	}
+
+	/* Such a box is a thumb's size, as a box beside its label is, and the
+	 * link after it starts clear of it, its lines beside the box. */
+	.data-table td > input[type="checkbox"]:has(+ a) {
+		width: 2.75rem;
+		height: 2.75rem;
+		margin: 0 0.75rem 0.25rem 0;
+		float: left;
+	}
+
+	.data-table td > input[type="checkbox"] + a {
+		margin-left: 0;
+		padding-left: 0;
+	}
+
 	/* The padding of a link at the edge of a line may reach past the screen: clipped, not scrolled to. */
 	.content {
 		overflow-x: clip;
