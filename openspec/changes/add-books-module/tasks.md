@@ -2,7 +2,7 @@
 
 The work is in seven stages, and stage 1 in three pull requests. Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a task for its test. Where it can be done, see the test fail with its check switched off before the stage is merged.
 
-The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 2 needs question 4; stage 3 needs question 5; stage 5 needs question 6; stage 6 needs question 3. A stage whose question is not answered waits.
+The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 2 needs question 4; stage 3 needs question 5; stage 5 needs question 6; stage 6 needs question 3. A stage whose question is not answered waits. The owner answered all six on 2026-12-15, with the recommendations.
 
 Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
 
@@ -20,23 +20,23 @@ Every stage also does these, which are not repeated below:
 
 Build:
 
-- [ ] 1.1 `AxisMetaKind` gains `book`; the provider's validation accepts a books provider (no `season`, `find_by_external` by ISBN, a cover for `image_path`) and a books part of the provider table (a work with credits, editions and series; an author's works; a series' works; an edition by ISBN); the branches on film or series in `src/meta/` answer for books; the header's search gains a Books tab.
-- [ ] 1.2 Migration `books_catalogue`: the kind `book` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_book_author`, `meta_book_credit`, `meta_book_edition`; `book`, `book_profile` (with "Ebook, EPUB first" and "Ebook, any format"), `book_event`.
-- [ ] 1.3 `src/meta/axis-meta-hardcover.c`: the GraphQL reader, strict and bounded; the device authorization grant on the Book details page; the refresh token as a secret setting, the access token in memory; 60 a minute with bursts of 10 and the day's budget; `Retry-After`. Its fuzz target `tests/fuzz/fuzz-meta-hardcover.c`.
-- [ ] 1.4 `src/meta/axis-meta-openlibrary.c`: lookup by ISBN, search, a work's editions, covers by cover id; the User-Agent with `books.contact`; 3 or 1 requests a second. Its fuzz target `tests/fuzz/fuzz-meta-openlibrary.c`.
-- [ ] 1.5 The scripted session against the real Hardcover and Open Library with the owner's sign-in (needs the owner), its answers kept as recordings of their shape only in `tests/fixtures/hardcover/recorded/` and `tests/fixtures/openlibrary/recorded/`, and what each assumption came to in `src/meta/axis-meta-hardcover-assumed.h`.
-- [ ] 1.6 `src/modules/books/`: the module (off by default, after TV, depending on meta, indexers, downloads and quality), its settings, add, edit, remove, the state worked out from facts, the Add form, the book's page, All, Wanted, History, Format profiles, the dashboard part and the checklist item "A library folder for Books".
-- [ ] 1.7 Registration in `src/axisd/main.c`; Books in Media's second row.
-- [ ] 1.8 The guide page "Find and add a book" (the sign-in, the Add form, what a book's page says), marked as not yet downloading.
+- [x] 1.1 `AxisMetaKind` gains `book`; the provider's validation accepts a books provider (no `season`, `find_by_external` by ISBN, a cover for `image_path`) and a books part of the provider table (a work with credits, editions and series; an author's works; a series' works; an edition by ISBN); the branches on film or series in `src/meta/` answer for books; the header's search gains a Books tab. (Built for Open Library. The provider table's parts for a series' works and an author's works wait for stages 4 and 5, which are the first to use them; a work's series waits for Hardcover, 1.3.)
+- [x] 1.2 Migration `books_catalogue`: the kind `book` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_book_author`, `meta_book_credit`, `meta_book_edition`; `book`, `book_profile` (with "Ebook, EPUB first" and "Ebook, any format"), `book_event`.
+- [ ] 1.3 `src/meta/axis-meta-hardcover.c`: the GraphQL reader, strict and bounded; the device authorization grant on the Book details page; the refresh token as a secret setting, the access token in memory; 60 a minute with bursts of 10 and the day's budget; `Retry-After`. Its fuzz target `tests/fuzz/fuzz-meta-hardcover.c`. (Open: the project has not registered its Hardcover client yet; `AXIS_BOOKS_HARDCOVER_CLIENT_ID` is empty and the setting `books.hardcover_client_id` overrides it.)
+- [x] 1.4 `src/meta/axis-meta-openlibrary.c`: lookup by ISBN, search, a work's editions, covers by cover id; the User-Agent with `books.contact`; 3 or 1 requests a second. Its fuzz target `tests/fuzz/fuzz-meta-openlibrary.c`.
+- [ ] 1.5 The scripted session against the real Hardcover and Open Library with the owner's sign-in (needs the owner), its answers kept as recordings of their shape only in `tests/fixtures/hardcover/recorded/` and `tests/fixtures/openlibrary/recorded/`, and what each assumption came to in `src/meta/axis-meta-hardcover-assumed.h`. (Open: needs the owner.)
+- [x] 1.6 `src/modules/books/`: the module (off by default, after TV, depending on meta, indexers, downloads and quality), its settings, add, edit, remove, the state worked out from facts, the Add form, the book's page, All, Wanted, History, Format profiles, the dashboard part and the checklist item "A library folder for Books".
+- [x] 1.7 Registration in `src/axisd/main.c`; Books in Media's second row.
+- [x] 1.8 The guide page "Find and add a book" (the sign-in, the Add form, what a book's page says), marked as not yet downloading. (`docs/29-find-and-add-a-book.md`, without the sign-in until 1.3.)
 
 Tests, `books`:
 
-- [ ] 1.10 `/books/module/off-by-default`: A fresh installation.
-- [ ] 1.11 `/books/module/switched-off-keeps`: Switched off with books.
-- [ ] 1.12 `/books/add/by-isbn`: Added by ISBN.
-- [ ] 1.13 `/books/add/twice`: Twice.
-- [ ] 1.14 `/books/state/not-out-yet`: Not out yet.
-- [ ] 1.15 `/web/books/viewer`: Viewer.
+- [x] 1.10 `/books/module/off-by-default`: A fresh installation.
+- [x] 1.11 `/books/module/switched-off-keeps`: Switched off with books.
+- [x] 1.12 `/books/add/by-isbn`: Added by ISBN.
+- [x] 1.13 `/books/add/twice`: Twice.
+- [x] 1.14 `/books/state/not-out-yet`: Not out yet.
+- [x] 1.15 `/web/books/viewer`: Viewer.
 
 Tests, `metadata`:
 
@@ -44,15 +44,15 @@ Tests, `metadata`:
 - [ ] 1.21 `/meta/hardcover/other-shape`: An answer of another shape.
 - [ ] 1.22 `/meta/hardcover/signed-in`: Signed in (the tokens in no page, log line, stored job or `axisd --check-database` output).
 - [ ] 1.23 `/meta/hardcover/refused`: Refused.
-- [ ] 1.24 `/meta/openlibrary/isbn`: An ISBN.
-- [ ] 1.25 `/meta/openlibrary/without-contact`: Without a contact.
-- [ ] 1.26 `/meta/books/found-twice`: Found twice.
-- [ ] 1.27 `/web/books/attribution`: A book's page.
+- [x] 1.24 `/meta/openlibrary/isbn`: An ISBN.
+- [x] 1.25 `/meta/openlibrary/without-contact`: Without a contact.
+- [x] 1.26 `/meta/books/found-twice`: Found twice.
+- [ ] 1.27 `/web/books/attribution`: A book's page. (The Open Library half is tested in `/web/books/attribution`; the Hardcover half waits for 1.3.)
 
 Tests, `web-shell`:
 
-- [ ] 1.30 `/web/books/three-media-types`: Three media types.
-- [ ] 1.31 `/web/books/checklist-item`: A checklist item.
+- [x] 1.30 `/web/books/three-media-types`: Three media types.
+- [x] 1.31 `/web/books/checklist-item`: A checklist item.
 
 ## 2. Stage 1b: book names, the book search and the grab (hard)
 
