@@ -133,8 +133,9 @@ NAMED_HOSTS = (
     # Metadata providers.
     "themoviedb.org", "tmdb.org", "imdb.com", "thetvdb.com", "thetvdb.github.io",
     # The details providers of books (add-books-module), and the archive
-    # Open Library's covers are served from.
-    "openlibrary.org", "archive.org",
+    # Open Library's covers are served from; hardcover.app is where an
+    # administrator approves the project's Hardcover client.
+    "openlibrary.org", "archive.org", "hardcover.app",
     # The sites supported by name (A18, A58), the mirrors and caches their
     # design names, and the public trackers a magnet link is given.
     "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "yts.pw", "movies-api.accel.li", "eztvx.to",

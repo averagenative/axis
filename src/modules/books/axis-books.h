@@ -54,12 +54,22 @@ G_BEGIN_DECLS
  * Library takes three requests a second, without it one). */
 #define AXIS_BOOKS_SETTING_CONTACT        "books.contact"
 
-/* The Hardcover client: the id the project registers with Hardcover, built
- * in, which an administrator may replace in Settings.  It is empty until the
- * project has registered its client, and Hardcover's sign-in is not built
- * yet (add-books-module task 1.3): Open Library answers for books. */
+/* The Hardcover client: the id of the Axis project's own client at
+ * Hardcover, built in, which an administrator may replace in Settings.  It
+ * is a public client (no secret, the device authorization grant), so its id
+ * is no secret either: Hardcover gives it to anyone who signs in through it.
+ * A build may blank it (-DAXIS_BOOKS_HARDCOVER_CLIENT_ID='""'); with no id
+ * built in and none set, Hardcover's sign-in is not offered and Open
+ * Library answers for books.  The sign-in itself is not built yet
+ * (add-books-module task 1.3). */
 #define AXIS_BOOKS_SETTING_HARDCOVER_CLIENT "books.hardcover_client_id"
-#define AXIS_BOOKS_HARDCOVER_CLIENT_ID    ""
+#ifndef AXIS_BOOKS_HARDCOVER_CLIENT_ID
+#define AXIS_BOOKS_HARDCOVER_CLIENT_ID    "8d23e70d-7dec-48c1-9fc0-432f6d139a66"
+#endif
+
+/* The one scope Axis asks Hardcover for: it reads the catalogue, and no
+ * list or anything of the person's. */
+#define AXIS_BOOKS_HARDCOVER_SCOPE        "read:catalog"
 
 /* How long a page waits for the metadata provider. */
 #define AXIS_BOOKS_META_WAIT_MS           4000
@@ -239,6 +249,15 @@ axis_books_get_pool(AxisBooks *self);
  * one; %NULL when there is none.  Transfer full. */
 gchar *
 axis_books_hardcover_client_id(AxisBooks *self);
+
+/* The choice behind axis_books_hardcover_client_id(): @set (the setting's
+ * value) when it is not empty, else @built_in when it is not empty, else
+ * %NULL.  Transfer full. */
+gchar *
+axis_books_hardcover_client_choose(
+	const gchar *set,
+	const gchar *built_in
+);
 
 /* Whether a contact for Open Library is set. */
 gboolean

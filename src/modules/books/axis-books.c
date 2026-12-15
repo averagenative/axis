@@ -54,8 +54,9 @@ static const AxisSettingInfo settings_table[] = {
 	  "here, Axis sends it with each request and may ask up to three times a second; without one, Axis asks at most "
 	  "once a second. The address goes to Open Library and nowhere else.", 0, "", 0, 100, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, AXIS_SETTING_STRING, "Hardcover client id",
-	  "Leave empty. The id of the application Axis signs in to Hardcover as, for a version of Axis that can sign "
-	  "in; this version cannot yet, and Open Library gives the book details.", 0, "", 0, 200, 0, 0, NULL },
+	  "Leave empty to use the Axis project's own client at Hardcover. Set it only to sign in through a client "
+	  "of your own. This version of Axis cannot sign in to Hardcover yet, and Open Library gives the book "
+	  "details.", 0, "", 0, 200, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -73,9 +74,17 @@ axis_books_hardcover_client_id(AxisBooks *self)
 	g_autofree gchar *set = declared(self, AXIS_BOOKS_SETTING_HARDCOVER_CLIENT) ?
 		axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_HARDCOVER_CLIENT) : NULL;
 
+	return axis_books_hardcover_client_choose(set, AXIS_BOOKS_HARDCOVER_CLIENT_ID);
+}
+
+gchar *
+axis_books_hardcover_client_choose(
+	const gchar *set,
+	const gchar *built_in
+){
 	if (set != NULL && set[0] != '\0')
-		return g_steal_pointer(&set);
-	return AXIS_BOOKS_HARDCOVER_CLIENT_ID[0] != '\0' ? g_strdup(AXIS_BOOKS_HARDCOVER_CLIENT_ID) : NULL;
+		return g_strdup(set);
+	return built_in != NULL && built_in[0] != '\0' ? g_strdup(built_in) : NULL;
 }
 
 gboolean

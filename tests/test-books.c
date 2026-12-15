@@ -191,14 +191,39 @@ test_off_by_default(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	g_assert_cmpuint(answer.titles->len, ==, 3);
 	axis_meta_search_answer_clear(&answer);
-	/* With no client id built in or set, there is no Hardcover client. */
-	g_assert_null(axis_books_hardcover_client_id(fx->books));
-	g_assert_true(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, "made-up-client", &error));
+	/* The project's client id is built in; a setting replaces it. */
 	{
-		g_autofree gchar *client = axis_books_hardcover_client_id(fx->books);
+		g_autofree gchar *built_in = axis_books_hardcover_client_id(fx->books);
+		g_autofree gchar *client = NULL;
 
+		g_assert_cmpstr(built_in, ==, AXIS_BOOKS_HARDCOVER_CLIENT_ID);
+		g_assert_true(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, "made-up-client",
+			&error));
+		client = axis_books_hardcover_client_id(fx->books);
 		g_assert_cmpstr(client, ==, "made-up-client");
+		/* A client id goes in a request: no space, no quote. */
+		g_assert_false(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, "made up", &error));
+		g_clear_error(&error);
 	}
+}
+
+/* A build that blanks the built-in client id has no Hardcover client
+ * unless one is set. */
+static void
+test_client_id(void)
+{
+	g_autofree gchar *none = axis_books_hardcover_client_choose(NULL, "");
+	g_autofree gchar *unset = axis_books_hardcover_client_choose("", "");
+	g_autofree gchar *set = axis_books_hardcover_client_choose("made-up-client", "");
+	g_autofree gchar *built_in = axis_books_hardcover_client_choose("", "built-in-client");
+	g_autofree gchar *both = axis_books_hardcover_client_choose("made-up-client", "built-in-client");
+
+	g_assert_null(none);
+	g_assert_null(unset);
+	g_assert_cmpstr(set, ==, "made-up-client");
+	g_assert_cmpstr(built_in, ==, "built-in-client");
+	g_assert_cmpstr(both, ==, "made-up-client");
+	g_assert_cmpstr(AXIS_BOOKS_HARDCOVER_SCOPE, ==, "read:catalog");
 }
 
 /* Spec (books): Switched off with books.  The books and their history stay,
@@ -404,6 +429,7 @@ main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/books/state/dates-in-words", test_dates_in_words);
+	g_test_add_func("/books/hardcover/client-id", test_client_id);
 	AXIS_TEST_ADD_DB_CASE("/books/module/off-by-default", Fixture, NULL, test_off_by_default);
 	AXIS_TEST_ADD_DB_CASE("/books/module/switched-off-keeps", Fixture, NULL, test_switched_off_keeps);
 	AXIS_TEST_ADD_DB_CASE("/books/add/by-isbn", Fixture, NULL, test_by_isbn);

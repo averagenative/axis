@@ -402,7 +402,7 @@ Found by reading the code and the outside documents:
 
 ## Believed and not confirmed
 
-- That Hardcover's device authorization grant works for an application with no address of its own to return to, and that its tokens can be refreshed by a daemon for six months, as its documentation says.
+- That Hardcover's device authorization grant works for an application with no address of its own to return to, and that its tokens can be refreshed by a daemon for six months, rotating on every use, as its documentation says.
 - That Hardcover's terms allow a private installation to keep what it read for as long as it is used (they say nothing of caching), and that showing a book's details in the request portal to the people of a household is not a "public site".
 - That Open Library gives covers by cover id without a limit, and keeps to its published rate for a User-Agent with a contact.
 - That indexers state `book-search` in their capabilities as Torznab 1.3 and Prowlarr write it; Newznab's own documentation does not list it.
@@ -433,7 +433,15 @@ The questions that change the design are "Decisions for the owner" below. Smalle
 
 Each answer changes the design. The recommendation is what this design and the specifications assume.
 
-Answered by the owner on 2026-12-15: every recommendation was chosen. Each question below ends with its answer. For stage 1a this means that the Hardcover client id comes from one place, the build-time constant `AXIS_BOOKS_HARDCOVER_CLIENT_ID`, which is empty until the project registers its client, and which the setting `books.hardcover_client_id` overrides. With no client id, the Book details page says that Hardcover sign-in is not available yet and that Open Library is used, and everything in stage 1a works with Open Library alone.
+Answered by the owner on 2026-12-15: every recommendation was chosen. Each question below ends with its answer. For stage 1a this means that the Hardcover client id comes from one place, the build-time constant `AXIS_BOOKS_HARDCOVER_CLIENT_ID`, which the setting `books.hardcover_client_id` overrides. A build may blank the constant; with no client id, the Book details page says that Hardcover sign-in is not available, and everything in stage 1a works with Open Library alone.
+
+The project registered its Hardcover client on 2026-12-15, and the constant holds its id. What is known of the client, for task 1.3:
+
+- It is a public client (Hardcover's type "Mobile, desktop, or CLI"), with no secret and the device authorization grant switched on. Its id belongs in the source as the default; it is not a key.
+- Axis asks for the scope `read:catalog` only (`AXIS_BOOKS_HARDCOVER_SCOPE`). The client is also allowed `read:lists`, which Axis does not use.
+- Access tokens last one week. Refresh tokens last six months and rotate on every use, and a refresh token used twice revokes the whole chain. So Axis stores the newest refresh token before it uses the new access token, and never retries a refresh with an old refresh token: a refresh whose answer is lost ends in a sign-in again, not in a second try.
+- The address that the administrator opens is `hardcover.app/link`, and the code is shaped like `ABCD-1234`.
+- Task 1.5, the first session against the real Hardcover, needs the owner's sign-in.
 
 1. **Which provider leads?** Recommended: Hardcover first, for works, authors, series and new books, and Open Library second, for ISBN lookups, covers and a search when Hardcover is not signed in. The other choice is Open Library alone: no account and no budget, but it has had series only since 2026 (4,334 works with one on 2026-12-15) and few books not yet out, so following a series or an author's new books would miss much. Cost of the recommendation: a Hardcover account for each installation, a budget of 5,000 requests a day, and an API that Hardcover calls beta. **Answer (2026-12-15):** Hardcover first, Open Library second, as recommended.
 2. **How does Axis sign in to Hardcover?** Hardcover's documentation forbids asking a person to paste a personal token into an application. Recommended: the project registers one public client with Hardcover and ships its id (an id, not a secret), and each administrator signs in with the device authorization grant on the Book details page. The other choice is that each administrator registers an application of their own at Hardcover and types its id into Axis. Cost of the recommendation: the project holds an account at Hardcover and answers for its client; Axis's rule "no key is shipped" holds, since a public client id is not a key, but the project becomes known to Hardcover. **Answer (2026-12-15):** the project registers one public client with Hardcover, and administrators sign in with the device authorization grant, as recommended.

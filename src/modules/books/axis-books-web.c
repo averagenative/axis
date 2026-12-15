@@ -1499,10 +1499,10 @@ handle_details(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 	card = card_new("Hardcover");
 	htmx_element_set_id(HTMX_ELEMENT(card), "hardcover");
-	ADD(card, axis_web_storage_text(NULL, client == NULL ? "Hardcover sign-in is not available yet: the Axis "
-		"project has not registered its Hardcover application. Open Library is used for book details and covers "
-		"meanwhile." : "Hardcover sign-in is not available yet: this version of Axis cannot sign in to Hardcover, "
-		"although a Hardcover client id is set. Open Library is used for book details and covers meanwhile."));
+	ADD(card, axis_web_storage_text(NULL, client == NULL ? "Hardcover sign-in is not available yet: this build of "
+		"Axis has no Hardcover client id, and none is set in Settings. Open Library is used for book details and "
+		"covers meanwhile." : "Hardcover sign-in is not available yet: this version of Axis cannot sign in to "
+		"Hardcover. Open Library is used for book details and covers meanwhile."));
 	ADD(card, axis_web_storage_text("help", "Hardcover knows series and their order, which Open Library does not "
 		"always know. Once Axis can sign in, this page is where an administrator does it."));
 	ADD(content, card);

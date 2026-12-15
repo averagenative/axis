@@ -621,7 +621,8 @@ test_attribution(Fixture *fx, gconstpointer data)
 	/* Book details: Hardcover is not available yet; Open Library is used. */
 	reply = get_as(fx, fx->admin, "/books/details");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Hardcover sign-in is not available yet");
+	assert_contains(reply.body, "Hardcover sign-in is not available yet: this version of Axis cannot sign in to "
+		"Hardcover.");
 	assert_contains(reply.body, "Open Library is used for book details and covers meanwhile.");
 	assert_contains(reply.body, "No contact address is set");
 	assert_contains(reply.body, "href=\"/admin/settings#module-books\"");
