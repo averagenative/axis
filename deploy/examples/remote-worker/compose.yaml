@@ -25,7 +25,7 @@ x-logging: &logging
 services:
   worker:
     # EDIT: the same version as Axis on the server.
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.0}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.1}
     container_name: axis-worker
     entrypoint: ["/usr/bin/axis-worker"]
     restart: unless-stopped
