@@ -466,6 +466,38 @@ test_viewer(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event"), ==, 1);
 
+	/* Pages of 60: forward and back, and the name filter. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_title (kind, title, provider, provider_id) SELECT 'book',"
+		" 'Made-up Book ' || lpad(g::text, 2, '0'), 'openlibrary', 'OL' || (9100000 + g) || 'W'"
+		" FROM generate_series(1, 61) g");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book (title_id, profile_id) SELECT id, (SELECT min(id) FROM"
+		" book_profile) FROM meta_title WHERE title LIKE 'Made-up Book %'");
+	reply = get_as(fx, fx->viewer, "/books?view=table");
+	assert_contains(reply.body, "60 of 62 books on this page");
+	assert_contains(reply.body, "after=60");
+	assert_lacks(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?view=table&after=60");
+	assert_contains(reply.body, "2 of 62 books on this page");
+	assert_contains(reply.body, "Made-up Book 61");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "before=0");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?view=table&before=0");
+	assert_contains(reply.body, "Made-up Book 01");
+	assert_lacks(reply.body, "Made-up Book 61");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?q=saltmere");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_lacks(reply.body, "Made-up Book");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?q=ann%20example");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_lacks(reply.body, "Made-up Book");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "DELETE FROM book WHERE title_id IN (SELECT id FROM meta_title WHERE title LIKE"
+		" 'Made-up Book %')");
+
 	/* Switched off: the pages go, the book stays. */
 	switch_books(fx, FALSE);
 	reply = get_as(fx, fx->viewer, page);

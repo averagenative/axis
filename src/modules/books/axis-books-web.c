@@ -528,6 +528,8 @@ start_list(
 	const gchar *state = htmx_request_get_query_param(request, "state");
 	const gchar *view = htmx_request_get_query_param(request, "view");
 	const gchar *after = htmx_request_get_query_param(request, "after");
+	/* The pager's "Previous page" names the start of that page too. */
+	const gchar *before = htmx_request_get_query_param(request, "before");
 	AxisBookState parsed;
 
 	work->wanted = wanted;
@@ -537,7 +539,7 @@ start_list(
 		work->state = g_strdup(state);
 	if (view != NULL && strlen(view) <= 16)
 		work->view_asked = g_strdup(view);
-	work->offset = (guint)MIN(number_of(after), 1000000);
+	work->offset = (guint)MIN(after != NULL ? number_of(after) : number_of(before), 1000000);
 	work->user_id = axis_web_request_get_user_id(request);
 	return axis_books_web_dispatch(user_data, request, list_run, list_done, work, list_work_free);
 }
