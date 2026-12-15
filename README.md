@@ -131,7 +131,8 @@ says what has been run for real, and
 unverified, weak or missing. Each guide page also ends with a **Verified**
 note. Axis writes nothing to a library while **Read-only storage** is on.
 
-Version 1.0.0 is the first release. It holds everything planned for 1.0
+Version 1.0.1 is the current release: 1.0.0 with fixes and small
+improvements to its pages. Version 1.0.0 is the first release. It holds everything planned for 1.0
 ([the list](openspec/project.md#the-10-release)), and more that its first
 real installation asked for. Its release candidates were numbered
 0.1.0-rc1 to 0.1.0-rc7; from 0.1.0-rc3 on they ran on that installation with a real library, against the
@@ -149,7 +150,7 @@ You need Linux, `git`, and Docker with the Compose plugin or Podman with
 `podman compose`.
 
 The image is `ghcr.io/averagenative/axis`. The release is published under
-the tag `1.0.0` and under the moving tags `1.0` and `latest`, for amd64 and
+the tag `1.0.1` and under the moving tags `1.0` and `latest`, for amd64 and
 arm64.
 The tag `nightly` is the main branch as it was last night, for trying a
 change before it is released.
@@ -167,7 +168,7 @@ change before it is released.
      there is nothing to change:
 
      ```sh
-     docker pull ghcr.io/averagenative/axis:1.0.0    # or: podman pull
+     docker pull ghcr.io/averagenative/axis:1.0.1    # or: podman pull
      ```
 
    - **Build the image yourself.** This also needs GNU Make. It doesn't need

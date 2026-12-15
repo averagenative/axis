@@ -35,13 +35,13 @@ Images are built and pushed by the GitHub Actions workflow
 `.github/workflows/images.yml`, when a version tag is pushed and once a
 night. A release
 candidate (a tag with a suffix, such as `v1.0.1-rc1`) and a final release
-(such as `v1.0.0`) get different tags:
+(such as `v1.0.1`) get different tags:
 
 | Tag | Published by | Moves? | Use it when |
 | --- | --- | --- | --- |
 | `1.0.1-rc1` | a release candidate | never | you want exactly this release candidate |
 | `rc` | a release candidate | to each new release candidate | you want to try what the next release will be |
-| `1.0.0` | a final release | never | you want exactly this build (recommended for a server) |
+| `1.0.1` | a final release | never | you want exactly this build (recommended for a server) |
 | `1.0` | a final release | to each new `1.0.x` | you want fixes without changes in behaviour |
 | `latest` | a final release | to every final release | trying things out |
 | `nightly` | the nightly build of the main branch | every night that main has a new commit | trying a change before it is released; never for a server you rely on |
@@ -52,8 +52,9 @@ someone starts by hand at a commit without a version tag publishes
 
 The first published image is from the tag `v0.1.0-rc2` (`v0.1.0-rc1` has no
 image: its build failed). The first final release is `1.0.0`: it exists
-under that name, as `1.0` and as `latest`, and the examples name `1.0.0`.
-Its release candidates were numbered `0.1.0-rc1` to `0.1.0-rc7`, and the tag
+under that name. The newest is `1.0.1`: it is also `1.0` and `latest`, and
+the examples name it.
+The release candidates of `1.0.0` were numbered `0.1.0-rc1` to `0.1.0-rc7`, and the tag
 `rc` stays at the last of them until a later version has a candidate.
 Before a tag's run finishes, or to run your own build, build the
 image where you run it, or for both architectures on machines of your own
@@ -66,7 +67,7 @@ candidate the version includes the suffix (`axisd 1.0.1-rc1`). Images are
 signed with cosign, keyless, by the workflow's identity:
 
 ```sh
-cosign verify ghcr.io/averagenative/axis:1.0.0 \
+cosign verify ghcr.io/averagenative/axis:1.0.1 \
     --certificate-identity-regexp '^https://github.com/averagenative/axis/' \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

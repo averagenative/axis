@@ -148,7 +148,7 @@ services:
 
   portal:
     # EDIT: the same image as axis in compose.yaml.
-    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.0}
+    image: ${AXIS_IMAGE:-ghcr.io/averagenative/axis:1.0.1}
     entrypoint: ["/usr/bin/axis-portal"]
     restart: unless-stopped
     logging: *logging
