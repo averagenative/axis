@@ -973,6 +973,183 @@ test_offsite_limits(void)
 	offsite_teardown(&os);
 }
 
+/* ── An image's hosts (AxisHttpConfig.redirect_hosts) ──────────── */
+
+#define IMAGE_BYTES "made-up image bytes"
+
+/* A cover's request: no secret, the hosts it may be redirected to. */
+static AxisHttpConfig
+image_config(
+	const Offsite      *os,
+	const gchar *const *hosts
+){
+	AxisHttpConfig config;
+
+	memset(&config, 0, sizeof(config));
+	config.origin = &os->origin;
+	config.timeout_ms = 5000;
+	config.peer = "the covers' host";
+	config.user_agent = "Axis/test";
+	config.accept = "image/jpeg, image/png, image/webp";
+	config.traffic = AXIS_OUTBOUND_TRAFFIC_METADATA;
+	config.redirect_hosts = hosts;
+	return config;
+}
+
+static gchar *
+site_path(
+	Offsite     *os,
+	const gchar *host,
+	const gchar *path
+){
+	return g_strdup_printf("https://%s:%u%s", host, axis_test_plex_port(os->site), path);
+}
+
+/*
+ * An image behind two redirects to the hosts its provider lists (Open
+ * Library's covers, on the Internet Archive) is fetched: each hop over
+ * https, to a listed host, with nothing of the caller's sent there.  The
+ * same request without the list is refused at the first redirect, as ever.
+ */
+static void
+test_image_hosts_followed(void)
+{
+	static const gchar *const hosts[] = { "127.0.0.1", NULL };
+	Offsite os;
+	AxisHttpConfig config;
+	AxisHttpResponse response;
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GBytes) image = g_bytes_new_static(IMAGE_BYTES, strlen(IMAGE_BYTES));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *transcript = NULL;
+	const gchar *headers[] = { "X-Extra", "from-the-caller", NULL };
+
+	if (!offsite_setup(&os)) {
+		g_test_skip("the TLS test server could not start");
+		return;
+	}
+	axis_http_set_offsite_testing(TRUE, os.database);
+	first = site_path(&os, "127.0.0.1", "/download/archive/cover.jpg");
+	second = site_path(&os, "127.0.0.1", "/view/cover.jpg");
+	axis_test_plex_route(os.plex, "/b/id/1-S.jpg", -1, AXIS_TEST_PLEX_REDIRECT, 302, first, 0);
+	axis_test_plex_route(os.site, "/download/archive/cover.jpg", -1, AXIS_TEST_PLEX_REDIRECT, 302, second, 0);
+	axis_test_plex_route_full(os.site, "/view/cover.jpg", 200, "image/jpeg", image, NULL);
+
+	/* Without the list: refused at the first redirect. */
+	config = image_config(&os, NULL);
+	g_assert_false(axis_http_get_full(&config, "/b/id/1-S.jpg", headers, &body, &response, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	axis_http_response_clear(&response);
+	g_assert_cmpuint(axis_test_plex_n_requests(os.site), ==, 0);
+	g_clear_error(&error);
+
+	config = image_config(&os, hosts);
+	g_assert_true(axis_http_get_full(&config, "/b/id/1-S.jpg", headers, &body, &response, &error));
+	g_assert_no_error(error);
+	g_assert_cmpmem(g_bytes_get_data(body, NULL), g_bytes_get_size(body), IMAGE_BYTES, strlen(IMAGE_BYTES));
+	g_assert_true(response.offsite);
+	g_assert_cmpstr(response.content_type, ==, "image/jpeg");
+	axis_http_response_clear(&response);
+	g_assert_cmpuint(axis_test_plex_count(os.site, "/download/archive/cover.jpg"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(os.site, "/view/cover.jpg"), ==, 1);
+	/* Nothing of the caller's reached the other host. */
+	transcript = axis_test_plex_transcript(os.site);
+	g_assert_null(strstr(transcript, "from-the-caller"));
+	g_assert_null(strstr(transcript, "X-Extra"));
+	offsite_teardown(&os);
+}
+
+/* An image's redirect to a host not listed, a third hop, one that is not
+ * https, and any redirect of a request that carries a secret, are refused
+ * with nothing sent there. */
+static void
+test_image_hosts_refused(void)
+{
+	static const gchar *const loopback[] = { "127.0.0.1", NULL };
+	static const gchar *const others[] = { "images.example.org", ".example.org", NULL };
+	Offsite os;
+	AxisHttpConfig config;
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GBytes) image = g_bytes_new_static(IMAGE_BYTES, strlen(IMAGE_BYTES));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *three = NULL;
+	g_autofree gchar *plain = NULL;
+	guint i;
+
+	if (!offsite_setup(&os)) {
+		g_test_skip("the TLS test server could not start");
+		return;
+	}
+	axis_http_set_offsite_testing(TRUE, os.database);
+	one = site_path(&os, "127.0.0.1", "/one");
+	two = site_path(&os, "127.0.0.1", "/two");
+	three = site_path(&os, "127.0.0.1", "/three");
+	axis_test_plex_route(os.site, "/one", -1, AXIS_TEST_PLEX_REDIRECT, 302, two, 0);
+	axis_test_plex_route(os.site, "/two", -1, AXIS_TEST_PLEX_REDIRECT, 302, three, 0);
+	axis_test_plex_route_full(os.site, "/three", 200, "image/jpeg", image, NULL);
+
+	/* A host that is not listed. */
+	{
+		const gchar *const unlisted[] = { "127.0.0.1", "example.net", "localhost", NULL };
+
+		for (i = 0; unlisted[i] != NULL; i++) {
+			g_autofree gchar *location = g_strdup_printf("https://%s:%u/three", unlisted[i],
+				axis_test_plex_port(os.site));
+
+			axis_test_plex_clear_routes(os.plex);
+			axis_test_plex_route(os.plex, "/cover", -1, AXIS_TEST_PLEX_REDIRECT, 302, location, 0);
+			config = image_config(&os, others);
+			g_assert_false(axis_http_get_full(&config, "/cover", NULL, &body, NULL, &error));
+			assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+			g_clear_error(&error);
+		}
+	}
+	g_assert_cmpuint(axis_test_plex_n_requests(os.site), ==, 0);
+
+	/* A third redirect off the origin. */
+	axis_test_plex_clear_routes(os.plex);
+	axis_test_plex_route(os.plex, "/cover", -1, AXIS_TEST_PLEX_REDIRECT, 302, one, 0);
+	config = image_config(&os, loopback);
+	g_assert_false(axis_http_get_full(&config, "/cover", NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_count(os.site, "/one"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(os.site, "/two"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(os.site, "/three"), ==, 0);
+
+	/* Not https. */
+	plain = g_strdup_printf("http://127.0.0.1:%u/three", axis_test_plex_port(os.site));
+	axis_test_plex_clear_routes(os.plex);
+	axis_test_plex_route(os.plex, "/cover", -1, AXIS_TEST_PLEX_REDIRECT, 302, plain, 0);
+	g_assert_false(axis_http_get_full(&config, "/cover", NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_clear_error(&error);
+
+	/* A request with a secret follows no list. */
+	axis_test_plex_clear_routes(os.plex);
+	axis_test_plex_route(os.plex, "/cover", -1, AXIS_TEST_PLEX_REDIRECT, 302, three, 0);
+	config.auth_header = "Authorization";
+	config.auth_value = "Bearer " TOKEN;
+	config.token = TOKEN;
+	g_assert_false(axis_http_get_full(&config, "/cover", NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_clear_error(&error);
+	g_assert_cmpuint(axis_test_plex_count(os.site, "/three"), ==, 0);
+
+	/* And a listed host is still checked for a public address. */
+	axis_http_set_offsite_testing(FALSE, os.database);
+	config = image_config(&os, loopback);
+	g_assert_false(axis_http_get_full(&config, "/cover", NULL, &body, NULL, &error));
+	assert_error(error, AXIS_HTTP_ERROR_REDIRECT);
+	g_assert_nonnull(strstr(error->message, "not at a public address"));
+	g_assert_cmpuint(axis_test_plex_count(os.site, "/three"), ==, 0);
+	offsite_teardown(&os);
+}
+
 /* A Location of about 1.1 kB (a magnet link with its trackers, as Prowlarr's
  * are) is read; one beyond the cap is not. */
 static void
@@ -2205,6 +2382,8 @@ main(int argc, char **argv)
 	g_test_add_func("/http/offsite/followed", test_offsite_followed);
 	g_test_add_func("/http/offsite/refused", test_offsite_refused);
 	g_test_add_func("/http/offsite/limits", test_offsite_limits);
+	g_test_add_func("/http/image-hosts/followed", test_image_hosts_followed);
+	g_test_add_func("/http/image-hosts/refused", test_image_hosts_refused);
 	g_test_add_func("/http/tls/untrusted", test_untrusted_certificate);
 	return g_test_run();
 }

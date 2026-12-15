@@ -1,0 +1,15 @@
+3{
+  "key": "/books/OL9000101M",
+  "title": "The Saltmere Ledger",
+  "authors": [{"key": "/authors/OL9000001A"}],
+  "works": [{"key": "/works/OL9000001W"}],
+  "isbn_13": ["9780000000019"],
+  "isbn_10": ["0000000019"],
+  "languages": [{"key": "/languages/eng"}],
+  "physical_format": "Paperback",
+  "publishers": ["Example Press"],
+  "publish_date": "March 3, 2019",
+  "number_of_pages": 312,
+  "covers": [9000001],
+  "type": {"key": "/type/edition"}
+}

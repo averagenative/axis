@@ -539,6 +539,24 @@ axis_meta_find(
 );
 
 /**
+ * axis_meta_find_book_by_isbn:
+ * @isbn: an ISBN-13 (axis_meta_isbn13_of())
+ * @title_id: (out): the stored work that holds an edition of it, 0 for none
+ *
+ * Reads the store only: a book Axis has already been told of, whatever
+ * provider told it (add-books-module: a work found twice).
+ *
+ * Returns: %FALSE only when the store could not be read
+ */
+gboolean
+axis_meta_find_book_by_isbn(
+	AxisMeta     *self,
+	const gchar  *isbn,
+	gint64       *title_id,
+	GError      **error
+);
+
+/**
  * AxisMetaTitleAnswer:
  * @title: (nullable): the stored title with its ids, other names and
  *   seasons; %NULL when there is none

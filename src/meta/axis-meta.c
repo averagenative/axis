@@ -12,6 +12,7 @@
 #include "core/axis-error.h"
 #include "core/axis-http.h"
 #include "library/axis-library-name.h"
+#include "meta/axis-meta-book.h"
 
 /* ── Settings ───────────────────────────────────────────────────── */
 
@@ -905,6 +906,29 @@ axis_meta_find(
 	pending->text = g_strdup(scheme);
 	pending->query = g_strdup(value);
 	return lookup_answer(self, entry, kind, "find", query, 0, pending, wait_ms, answer, error);
+}
+
+gboolean
+axis_meta_find_book_by_isbn(
+	AxisMeta     *self,
+	const gchar  *isbn,
+	gint64       *title_id,
+	GError      **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && title_id != NULL, FALSE);
+
+	*title_id = 0;
+	if (!axis_meta_isbn13_valid(isbn))
+		return invalid(error, "that is not an ISBN");
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_meta_store_find_id(conn, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME, isbn, title_id, error);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
 }
 
 /* The stored record of @entry's title @id: *@title_out and whether a

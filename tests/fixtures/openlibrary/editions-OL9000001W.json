@@ -1,0 +1,47 @@
+{
+  "links": {
+    "self": "/works/OL9000001W/editions.json?limit=50",
+    "work": "/works/OL9000001W"
+  },
+  "size": 5,
+  "entries": [
+    {
+      "key": "/books/OL9000101M",
+      "title": "The Saltmere Ledger",
+      "isbn_13": ["978-0-00-000001-9"],
+      "isbn_10": ["0000000019"],
+      "languages": [{"key": "/languages/eng"}],
+      "physical_format": "Paperback",
+      "publishers": ["Example Press"],
+      "publish_date": "March 3, 2019",
+      "works": [{"key": "/works/OL9000001W"}],
+      "type": {"key": "/type/edition"}
+    },
+    {
+      "key": "/books/OL9000102M",
+      "title": "The Saltmere Ledger",
+      "isbn_10": ["0000000027"],
+      "languages": [{"key": "/languages/eng"}],
+      "physical_format": "E-book",
+      "publishers": ["Sample House Digital"],
+      "publish_date": "2019",
+      "works": [{"key": "/works/OL9000001W"}]
+    },
+    {
+      "key": "/books/OL9000103M",
+      "title": "Le Registre de Saltmere",
+      "languages": [{"key": "/languages/fre"}],
+      "physical_format": "Audio CD",
+      "publish_date": "Oct 2020",
+      "works": [{"key": "/works/OL9000001W"}]
+    },
+    {
+      "title": "Neither a key nor an ISBN",
+      "publish_date": "2021"
+    },
+    {
+      "key": "/books/OL9000101M",
+      "title": "The same edition twice"
+    }
+  ]
+}
