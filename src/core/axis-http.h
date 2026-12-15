@@ -36,7 +36,13 @@
  *    its body is sent once, to the address it was meant for.  (libsoup's
  *    own redirect handling is switched off: each hop is checked here.)
  *    The one exception is axis_http_fetch_release(), below: an indexer's
- *    release file, behind one redirect to the indexer's own site.
+ *    release file, behind one redirect to the indexer's own site.  The
+ *    other is an image that a config with @redirect_hosts asks for: a GET
+ *    that carries no secret may follow at most
+ *    %AXIS_HTTP_MAX_IMAGE_REDIRECTS redirects off its origin, each to https
+ *    on one of the hosts the config lists, as a release's site is followed
+ *    (a session of its own, the address checked public where it is
+ *    connected to, nothing of the caller's sent there).
  *  - The body is read in pieces and refused beyond a size cap, and the
  *    whole exchange (connecting, the head, the body) has a deadline, so
  *    that a response that is too large, never ends or arrives a byte at a
@@ -82,6 +88,10 @@
 G_BEGIN_DECLS
 
 #define AXIS_HTTP_MAX_REDIRECTS      3
+
+/* How many redirects off its origin a request with @redirect_hosts may
+ * follow (an image behind an archive's two: Open Library's covers). */
+#define AXIS_HTTP_MAX_IMAGE_REDIRECTS 2
 #define AXIS_HTTP_DEFAULT_TIMEOUT_MS 15000
 #define AXIS_HTTP_DEFAULT_MAX_BYTES  (4 * 1024 * 1024)
 
@@ -139,6 +149,13 @@ axis_http_error_quark(void);
  *   %AXIS_OUTBOUND_TRAFFIC_UNNAMED, which is bound as an indexer's is, so a
  *   config that forgets to say is bound rather than not (a test reads the
  *   sources to check that every config says)
+ * @redirect_hosts: (nullable) (array zero-terminated=1): for a GET with no
+ *   secret (no @auth_value, no session) only: the hosts a redirect off the
+ *   origin may lead to, at most %AXIS_HTTP_MAX_IMAGE_REDIRECTS times, each
+ *   over https.  An entry is a host name, matched whole, or ".name", which
+ *   matches any host under name (not name itself).  A redirect to any other
+ *   host is refused as ever.  Declared by the caller, never taken from an
+ *   answer; borrowed
  *
  * Fields added later are at the end: a config made with memset() to zero
  * and the fields it needs behaves as before.
@@ -158,6 +175,7 @@ typedef struct
 	const gchar          *user_agent;
 	const gchar          *accept;
 	AxisOutboundTraffic   traffic;
+	const gchar *const   *redirect_hosts;
 } AxisHttpConfig;
 
 /**

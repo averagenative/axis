@@ -195,9 +195,9 @@ axis_web_meta_poster_new(
 static HtmxNode *
 card_line(const AxisMetaTitle *title)
 {
-	g_autofree gchar *text = title->year > 0 ?
-		g_strdup_printf("%s, %d", title->kind == AXIS_META_KIND_SERIES ? "TV series" : "Movie", title->year) :
-		g_strdup(title->kind == AXIS_META_KIND_SERIES ? "TV series" : "Movie");
+	const gchar *kind = title->kind == AXIS_META_KIND_SERIES ? "TV series" : title->kind == AXIS_META_KIND_BOOK ?
+		"Book" : "Movie";
+	g_autofree gchar *text = title->year > 0 ? g_strdup_printf("%s, %d", kind, title->year) : g_strdup(kind);
 
 	return axis_web_storage_text("title-card-line", text);
 }
@@ -302,6 +302,8 @@ service_url(
 ){
 	gboolean series = title->kind == AXIS_META_KIND_SERIES;
 
+	if (strcmp(id->scheme, "openlibrary") == 0 && title->kind == AXIS_META_KIND_BOOK)
+		return g_strdup_printf("https://openlibrary.org/works/%s", id->value);
 	if (strcmp(id->scheme, "imdb") == 0)
 		return g_strdup_printf("https://www.imdb.com/title/%s/", id->value);
 	if (strcmp(id->scheme, "tmdb") == 0)

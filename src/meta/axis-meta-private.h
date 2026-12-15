@@ -186,6 +186,14 @@ axis_meta_provider_key(
 void
 axis_meta_secret_free(gchar *secret);
 
+/* The requests a second the provider is held to now: its rate setting, and
+ * its limit without a contact while none is set. */
+gdouble
+axis_meta_provider_rate(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *provider
+);
+
 /* A GET on the image origin (no key), within the budget. */
 gboolean
 axis_meta_fetch_image(

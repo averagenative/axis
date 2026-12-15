@@ -231,6 +231,23 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  *   seasons are its own (@season)
  * @test: (nullable): asks something about no title, to check the key
  *   ("Test TheTVDB key"), and says in @summary (transfer full) what came back
+ * @image_hosts: (nullable) (array zero-terminated=1): the hosts its images
+ *   may be redirected to from @image_origin (AxisHttpConfig.redirect_hosts):
+ *   an archive that holds them (Open Library's covers); %NULL: none
+ * @contact_setting: (nullable): the key of a setting (any module's) whose
+ *   value, a contact address (axis_meta_contact_valid()), the provider asks
+ *   to be named in the User-Agent: "Axis/<version> (<contact>)".  Nothing
+ *   else about the installation is ever sent
+ * @rate_without_contact: with @contact_setting, the most requests a second
+ *   while no contact is set, whatever the rate setting says (Open Library
+ *   allows 3 a second to an application that names a contact and 1 to one
+ *   that does not); 0: no such limit
+ *
+ * The fields for books (add-books-module): a provider whose @kinds hold
+ * %AXIS_META_KIND_BOOK has @search, @title and @image_path; its @title
+ * gives a work with its books part (AxisMetaTitle.book), and its
+ * @find_by_external answers the scheme %AXIS_META_ISBN_SCHEME with the work
+ * of that edition, the edition among the work's editions.
  *
  * Everything a provider function returns has been through
  * axis_meta_title_check(), axis_meta_season_check(),
@@ -284,7 +301,16 @@ struct _AxisMetaProviderInfo
 	                  const gchar *source, GPtrArray **seasons, GError **error);
 	const gchar *const *sources;
 	gboolean (*test)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, gchar **summary, GError **error);
+
+	const gchar *const *image_hosts;
+	const gchar *contact_setting;
+	gdouble      rate_without_contact;
 };
+
+/* A contact address that may go in a User-Agent: 3 to 100 printable ASCII
+ * characters with an "@", none of them a space or one of ()<>;,"\. */
+gboolean
+axis_meta_contact_valid(const gchar *contact);
 
 /* A token got by a login is renewed after this long (TheTVDB's are valid a
  * month). */

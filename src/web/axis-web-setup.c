@@ -925,7 +925,9 @@ collect(
 
 		/* The guide's step is the provider of titles; a secondary one
 		 * (TheTVDB) is set on the Metadata page. */
-		if (axis_meta_provider_at(self->meta, i)->secondary)
+		if (axis_meta_provider_at(self->meta, i)->secondary ||
+		    (axis_meta_provider_at(self->meta, i)->kinds & (AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) |
+		     AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES))) == 0)
 			continue;
 		axis_meta_provider_status(self->meta, i, &status);
 		g_array_append_val(f->providers, status);
@@ -1016,7 +1018,9 @@ check_titles(
 	for (i = 0; self->meta != NULL && i < axis_meta_n_providers(self->meta); i++) {
 		const AxisMetaProviderInfo *info = axis_meta_provider_at(self->meta, i);
 
-		if (info->secondary)
+		/* Books' providers are not the guide's step (the Books module's). */
+		if (info->secondary || (info->kinds & (AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) |
+		    AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES))) == 0)
 			continue;
 		if (provider == NULL || info->key_header != NULL) {
 			provider = info->name;

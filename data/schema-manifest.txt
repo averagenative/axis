@@ -154,6 +154,36 @@ column	axis_schema_migration.applied_at	type=timestamp with time zone	null=no	de
 column	axis_schema_migration.checksum	type=text	null=no	default=	identity=	generated=
 column	axis_schema_migration.name	type=text	null=no	default=	identity=	generated=
 column	axis_schema_migration.version	type=bigint	null=no	default=	identity=	generated=
+column	book.added_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book.added_by	type=text	null=yes	default=	identity=	generated=
+column	book.added_how	type=text	null=no	default='hand'::text	identity=	generated=
+column	book.id	type=bigint	null=no	default=	identity=always	generated=
+column	book.last_search_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book.monitored	type=boolean	null=no	default=true	identity=	generated=
+column	book.next_search_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book.profile_id	type=bigint	null=no	default=	identity=	generated=
+column	book.root_id	type=bigint	null=yes	default=	identity=	generated=
+column	book.search_floor_s	type=integer	null=no	default=21600	identity=	generated=
+column	book.title_id	type=bigint	null=no	default=	identity=	generated=
+column	book.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_event.book_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_event.by_user	type=text	null=yes	default=	identity=	generated=
+column	book_event.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_event.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_event.kind	type=text	null=no	default=	identity=	generated=
+column	book_event.text	type=text	null=no	default=	identity=	generated=
+column	book_event.title_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_event.title_label	type=text	null=no	default=	identity=	generated=
+column	book_profile.built_in	type=boolean	null=no	default=false	identity=	generated=
+column	book_profile.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_profile.formats	type=text[]	null=no	default=	identity=	generated=
+column	book_profile.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_profile.languages	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	book_profile.max_bytes	type=bigint	null=no	default=52428800	identity=	generated=
+column	book_profile.name	type=text	null=no	default=	identity=	generated=
+column	book_profile.prefer_retail	type=boolean	null=no	default=true	identity=	generated=
+column	book_profile.refused_words	type=text[]	null=no	default='{}'::text[]	identity=	generated=
+column	book_profile.unstated_ok	type=boolean	null=no	default=false	identity=	generated=
 column	compat_device.client_id	type=text	null=no	default=	identity=	generated=
 column	compat_device.first_seen	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	compat_device.last_seen	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -1270,6 +1300,34 @@ column	meta_artwork.sha256	type=text	null=yes	default=	identity=	generated=
 column	meta_artwork.size	type=text	null=no	default=	identity=	generated=
 column	meta_artwork.source_ref	type=text	null=no	default=	identity=	generated=
 column	meta_artwork.width	type=integer	null=yes	default=	identity=	generated=
+column	meta_book_author.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_book_author.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_book_author.id	type=bigint	null=no	default=	identity=always	generated=
+column	meta_book_author.name	type=text	null=no	default=	identity=	generated=
+column	meta_book_author.photo_ref	type=text	null=yes	default=	identity=	generated=
+column	meta_book_author.sort_name	type=text	null=yes	default=	identity=	generated=
+column	meta_book_author_key.author_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_book_author_key.scheme	type=text	null=no	default=	identity=	generated=
+column	meta_book_author_key.value	type=text	null=no	default=	identity=	generated=
+column	meta_book_credit.author_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_book_credit.position	type=integer	null=no	default=	identity=	generated=
+column	meta_book_credit.role	type=text	null=no	default=	identity=	generated=
+column	meta_book_credit.title_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_book_edition.asin	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.date_precision	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_book_edition.format	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.id	type=bigint	null=no	default=	identity=always	generated=
+column	meta_book_edition.isbn10	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.isbn13	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.language	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.published	type=date	null=yes	default=	identity=	generated=
+column	meta_book_edition.publisher	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.title	type=text	null=yes	default=	identity=	generated=
+column	meta_book_edition.title_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_book_edition_key.edition_id	type=bigint	null=no	default=	identity=	generated=
+column	meta_book_edition_key.scheme	type=text	null=no	default=	identity=	generated=
+column	meta_book_edition_key.value	type=text	null=no	default=	identity=	generated=
 column	meta_episode.absolute_number	type=integer	null=yes	default=	identity=	generated=
 column	meta_episode.air_date	type=date	null=yes	default=	identity=	generated=
 column	meta_episode.name	type=text	null=yes	default=	identity=	generated=
@@ -1310,7 +1368,9 @@ column	meta_season.source	type=text	null=no	default=	identity=	generated=
 column	meta_season.title_id	type=bigint	null=no	default=	identity=	generated=
 column	meta_title.adult	type=boolean	null=yes	default=	identity=	generated=
 column	meta_title.backdrop_ref	type=text	null=yes	default=	identity=	generated=
+column	meta_title.compilation	type=boolean	null=no	default=false	identity=	generated=
 column	meta_title.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	meta_title.date_precision	type=text	null=yes	default=	identity=	generated=
 column	meta_title.detail_fetched_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	meta_title.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	meta_title.first_air_date	type=date	null=yes	default=	identity=	generated=
@@ -1323,6 +1383,7 @@ column	meta_title.name_keys	type=text	null=yes	default=	identity=	generated=
 column	meta_title.original_language	type=text	null=yes	default=	identity=	generated=
 column	meta_title.original_title	type=text	null=yes	default=	identity=	generated=
 column	meta_title.overview	type=text	null=yes	default=	identity=	generated=
+column	meta_title.partial_book	type=boolean	null=no	default=false	identity=	generated=
 column	meta_title.poster_ref	type=text	null=yes	default=	identity=	generated=
 column	meta_title.provider	type=text	null=no	default=	identity=	generated=
 column	meta_title.provider_id	type=text	null=no	default=	identity=	generated=
@@ -1330,6 +1391,7 @@ column	meta_title.regional_year	type=integer	null=yes	default=	identity=	generat
 column	meta_title.release_date	type=date	null=yes	default=	identity=	generated=
 column	meta_title.runtime_minutes	type=integer	null=yes	default=	identity=	generated=
 column	meta_title.status	type=text	null=yes	default=	identity=	generated=
+column	meta_title.subtitle	type=text	null=yes	default=	identity=	generated=
 column	meta_title.title	type=text	null=no	default=	identity=	generated=
 column	meta_title.viewed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	meta_title.year	type=integer	null=yes	default=	identity=	generated=
@@ -1922,6 +1984,26 @@ constraint	attention_told.attention_told_name	type=check	definition=CHECK name I
 constraint	attention_told.attention_told_pkey	type=primary key	columns=kind, subject	nulls=distinct	deferrable=no	valid=yes
 constraint	axis_schema_migration.axis_schema_migration_pkey	type=primary key	columns=version	nulls=distinct	deferrable=no	valid=yes
 constraint	axis_schema_migration.axis_schema_migration_version_check	type=check	definition=CHECK version > 0	deferrable=no	valid=yes
+constraint	book.book_added_by	type=check	definition=CHECK added_by IS NULL OR char_lengthadded_by >= 1 AND char_lengthadded_by <= 200	deferrable=no	valid=yes
+constraint	book.book_added_how	type=check	definition=CHECK added_how = ANY ARRAY['hand'::text, 'series'::text, 'author'::text, 'request'::text]	deferrable=no	valid=yes
+constraint	book.book_floor	type=check	definition=CHECK search_floor_s >= 60 AND search_floor_s <= 31536000	deferrable=no	valid=yes
+constraint	book.book_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book.book_profile_id_fkey	type=foreign key	columns=profile_id	references=book_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
+constraint	book.book_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book.book_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
+constraint	book.book_title_unique	type=unique	columns=title_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_event.book_event_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text]	deferrable=no	valid=yes
+constraint	book_event.book_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_event.book_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
+constraint	book_event.book_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_profile.book_profile_formats	type=check	definition=CHECK cardinalityformats >= 1 AND cardinalityformats <= 8 AND formats <@ ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text]	deferrable=no	valid=yes
+constraint	book_profile.book_profile_languages	type=check	definition=CHECK cardinalitylanguages <= 20	deferrable=no	valid=yes
+constraint	book_profile.book_profile_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 100	deferrable=no	valid=yes
+constraint	book_profile.book_profile_name_unique	type=unique	columns=name	nulls=distinct	deferrable=no	valid=yes
+constraint	book_profile.book_profile_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_profile.book_profile_size	type=check	definition=CHECK max_bytes >= 10240 AND max_bytes <= '4294967296'::bigint	deferrable=no	valid=yes
+constraint	book_profile.book_profile_words	type=check	definition=CHECK cardinalityrefused_words <= 50	deferrable=no	valid=yes
 constraint	compat_device.compat_device_form	type=check	definition=CHECK client_id ~ '^[A-Za-z0-9_.:-]{1,128}$'::text AND name IS NULL OR char_lengthname <= 128 AND platform IS NULL OR char_lengthplatform <= 64 AND product IS NULL OR char_lengthproduct <= 64	deferrable=no	valid=yes
 constraint	compat_device.compat_device_kind	type=check	definition=CHECK server_kind ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
 constraint	compat_device.compat_device_pkey	type=primary key	columns=server_kind, client_id	nulls=distinct	deferrable=no	valid=yes
@@ -2413,13 +2495,36 @@ constraint	meta_artwork.meta_artwork_problem	type=check	definition=CHECK problem
 constraint	meta_artwork.meta_artwork_ref_form	type=check	definition=CHECK source_ref ~ '^/[A-Za-z0-9._/-]{1,199}$'::text	deferrable=no	valid=yes
 constraint	meta_artwork.meta_artwork_size	type=check	definition=CHECK size = ANY ARRAY['poster-small'::text, 'poster'::text, 'backdrop'::text]	deferrable=no	valid=yes
 constraint	meta_artwork.meta_artwork_type	type=check	definition=CHECK content_type IS NULL OR content_type = ANY ARRAY['image/jpeg'::text, 'image/png'::text, 'image/webp'::text]	deferrable=no	valid=yes
+constraint	meta_book_author.meta_book_author_photo	type=check	definition=CHECK photo_ref IS NULL OR photo_ref ~ '^/[A-Za-z0-9._/-]{1,199}$'::text	deferrable=no	valid=yes
+constraint	meta_book_author.meta_book_author_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_book_author.meta_book_author_texts	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 200 AND sort_name IS NULL OR char_lengthsort_name >= 1 AND char_lengthsort_name <= 200	deferrable=no	valid=yes
+constraint	meta_book_author_key.meta_book_author_key_author_id_fkey	type=foreign key	columns=author_id	references=meta_book_author (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_book_author_key.meta_book_author_key_pkey	type=primary key	columns=scheme, value	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_book_author_key.meta_book_author_key_scheme	type=check	definition=CHECK scheme ~ '^[a-z][a-z0-9]{1,15}$'::text	deferrable=no	valid=yes
+constraint	meta_book_author_key.meta_book_author_key_value	type=check	definition=CHECK value ~ '^[A-Za-z0-9]{1,24}$'::text	deferrable=no	valid=yes
+constraint	meta_book_credit.meta_book_credit_author_id_fkey	type=foreign key	columns=author_id	references=meta_book_author (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_book_credit.meta_book_credit_pkey	type=primary key	columns=title_id, position	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_book_credit.meta_book_credit_position	type=check	definition=CHECK "position" >= 0 AND "position" <= 99	deferrable=no	valid=yes
+constraint	meta_book_credit.meta_book_credit_role	type=check	definition=CHECK role = ANY ARRAY['author'::text, 'editor'::text, 'translator'::text, 'illustrator'::text, 'contributor'::text]	deferrable=no	valid=yes
+constraint	meta_book_credit.meta_book_credit_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_book_edition.meta_book_edition_codes	type=check	definition=CHECK isbn13 IS NULL OR isbn13 ~ '^97[89][0-9]{10}$'::text AND isbn10 IS NULL OR isbn10 ~ '^[0-9]{9}[0-9X]$'::text AND asin IS NULL OR asin ~ '^[0-9A-Z]{10}$'::text AND language IS NULL OR language ~ '^[a-z]{2,3}$'::text	deferrable=no	valid=yes
+constraint	meta_book_edition.meta_book_edition_format	type=check	definition=CHECK format IS NULL OR format = ANY ARRAY['ebook'::text, 'print'::text, 'audio'::text]	deferrable=no	valid=yes
+constraint	meta_book_edition.meta_book_edition_isbn13_unique	type=unique	columns=isbn13	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_book_edition.meta_book_edition_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_book_edition.meta_book_edition_precision	type=check	definition=CHECK date_precision IS NULL OR date_precision = ANY ARRAY['day'::text, 'month'::text, 'year'::text]	deferrable=no	valid=yes
+constraint	meta_book_edition.meta_book_edition_texts	type=check	definition=CHECK title IS NULL OR char_lengthtitle >= 1 AND char_lengthtitle <= 500 AND publisher IS NULL OR char_lengthpublisher >= 1 AND char_lengthpublisher <= 200	deferrable=no	valid=yes
+constraint	meta_book_edition.meta_book_edition_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_book_edition_key.meta_book_edition_key_edition_id_fkey	type=foreign key	columns=edition_id	references=meta_book_edition (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	meta_book_edition_key.meta_book_edition_key_pkey	type=primary key	columns=scheme, value	nulls=distinct	deferrable=no	valid=yes
+constraint	meta_book_edition_key.meta_book_edition_key_scheme	type=check	definition=CHECK scheme ~ '^[a-z][a-z0-9]{1,15}$'::text	deferrable=no	valid=yes
+constraint	meta_book_edition_key.meta_book_edition_key_value	type=check	definition=CHECK value ~ '^[A-Za-z0-9]{1,24}$'::text	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_absolute	type=check	definition=CHECK absolute_number IS NULL OR absolute_number >= 1 AND absolute_number <= 1000000	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_number	type=check	definition=CHECK number >= 0 AND number <= 100000	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_pkey	type=primary key	columns=title_id, season_number, number, source	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_provider_id	type=check	definition=CHECK provider_id IS NULL OR provider_id ~ '^[A-Za-z0-9]{1,24}$'::text	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_runtime	type=check	definition=CHECK runtime_minutes IS NULL OR runtime_minutes >= 1 AND runtime_minutes <= 10000	deferrable=no	valid=yes
 constraint	meta_episode.meta_episode_season	type=foreign key	columns=title_id, season_number, source	references=meta_season (title_id, number, source)	on update=cascade	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	meta_external_id.meta_external_id_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text]	deferrable=no	valid=yes
+constraint	meta_external_id.meta_external_id_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	meta_external_id.meta_external_id_pkey	type=primary key	columns=kind, scheme, value	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_external_id.meta_external_id_scheme	type=check	definition=CHECK scheme ~ '^[a-z][a-z0-9]{1,15}$'::text	deferrable=no	valid=yes
 constraint	meta_external_id.meta_external_id_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
@@ -2428,7 +2533,7 @@ constraint	meta_id_claim.meta_id_claim_form	type=check	definition=CHECK provider
 constraint	meta_id_claim.meta_id_claim_held_by_fkey	type=foreign key	columns=held_by	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	meta_id_claim.meta_id_claim_pkey	type=primary key	columns=title_id, provider, scheme	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_id_claim.meta_id_claim_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	meta_search.meta_search_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text]	deferrable=no	valid=yes
+constraint	meta_search.meta_search_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	meta_search.meta_search_lookup	type=check	definition=CHECK lookup = ANY ARRAY['search'::text, 'search2'::text, 'find'::text, 'title'::text]	deferrable=no	valid=yes
 constraint	meta_search.meta_search_pkey	type=primary key	columns=provider, kind, lookup, query, year	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_search.meta_search_query	type=check	definition=CHECK char_lengthquery >= 1 AND char_lengthquery <= 300	deferrable=no	valid=yes
@@ -2440,7 +2545,8 @@ constraint	meta_season.meta_season_number	type=check	definition=CHECK number >= 
 constraint	meta_season.meta_season_pkey	type=primary key	columns=title_id, number, source	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_season.meta_season_source	type=check	definition=CHECK source ~ '^[a-z][a-z0-9]{0,15}-[a-z]{1,16}?$'::text	deferrable=no	valid=yes
 constraint	meta_season.meta_season_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	meta_title.meta_title_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text]	deferrable=no	valid=yes
+constraint	meta_title.meta_title_book_facts	type=check	definition=CHECK subtitle IS NULL OR char_lengthsubtitle >= 1 AND char_lengthsubtitle <= 500 AND date_precision IS NULL OR date_precision = ANY ARRAY['day'::text, 'month'::text, 'year'::text]	deferrable=no	valid=yes
+constraint	meta_title.meta_title_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	meta_title.meta_title_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_title.meta_title_provider_form	type=check	definition=CHECK provider ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
 constraint	meta_title.meta_title_ref_form	type=check	definition=CHECK poster_ref IS NULL OR poster_ref ~ '^/[A-Za-z0-9._/-]{1,199}$'::text AND backdrop_ref IS NULL OR backdrop_ref ~ '^/[A-Za-z0-9._/-]{1,199}$'::text	deferrable=no	valid=yes
@@ -2729,6 +2835,7 @@ function	attention_items(p_items jsonb)	returns=TABLE(kind text, subject text, s
 function	attention_level_name(p_severity integer)	returns=text	language=sql	volatility=immutable	strict=no	security=invoker	body=6fcb57154e3a45a5d634003f31ffa2d6ce2ee0509eb385759a7e8a0c372ae45c
 function	attention_tell(p_items jsonb, p_unknown jsonb, p_whole boolean, p_now timestamp with time zone, p_started timestamp with time zone, p_quiet interval, p_settle interval, p_reasons jsonb)	returns=integer	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=cd1031f096b152efa729d64fb2397af715bcf76d58bba830b370df4dffd53b82
 function	attention_unknown(p_unknown jsonb, p_kind text, p_subject text)	returns=boolean	language=sql	volatility=immutable	strict=no	security=invoker	body=7cdecf1cde447c584f6ae56f28a2d12fe4c515013e90612df3ebf6456c593712
+function	book_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=62808f064eb31857e94e87f92e93e2d3465270e4ee07c0b67666ac99c126508a
 function	conversion_profile_guard()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=0a311cccef9c2bd731ed12c54f2108774d8d3bdc21ce379a434b18d9dab7053f
 function	conversion_profile_proof_check()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=445f66fb272feeaeac0e3399a9b820c87e3e4220e91163edf471615e378a0aa0
 function	conversion_profile_revision_add()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=beae7325080aa726d1f2f830de12cdca43378e4a9551da7762a279797a1c6676
@@ -2796,6 +2903,11 @@ index	arr_brought.arr_brought_series	unique=no	definition=USING btree (series_id
 index	arr_brought.arr_brought_title	unique=no	definition=USING btree (title_id)	valid=yes
 index	arr_plan.arr_plan_source	unique=no	definition=USING btree (source_id, id DESC)	valid=yes
 index	arr_plan_item.arr_plan_item_title	unique=no	definition=USING btree (title_id) WHERE (title_id IS NOT NULL)	valid=yes
+index	book.book_profile_ref	unique=no	definition=USING btree (profile_id)	valid=yes
+index	book.book_root	unique=no	definition=USING btree (root_id)	valid=yes
+index	book_event.book_event_book	unique=no	definition=USING btree (book_id, id DESC)	valid=yes
+index	book_event.book_event_created	unique=no	definition=USING btree (created_at DESC)	valid=yes
+index	book_event.book_event_title	unique=no	definition=USING btree (title_id)	valid=yes
 index	compat_device.compat_device_plex_idx	unique=no	definition=USING btree (plex_id) WHERE (plex_id IS NOT NULL)	valid=yes
 index	compat_notify.compat_notify_due	unique=no	definition=USING btree (due_at) WHERE (state = 'pending'::text)	valid=yes
 index	compat_notify.compat_notify_pending	unique=yes	definition=USING btree (server_kind, folder) WHERE (state = 'pending'::text)	valid=yes
@@ -2933,6 +3045,10 @@ index	media_info.media_info_resolution_idx	unique=no	definition=USING btree (res
 index	media_info.media_info_version_idx	unique=no	definition=USING btree (probe_version)	valid=yes
 index	media_info.media_info_video_codec_idx	unique=no	definition=USING btree (video_codec, file_id) WHERE (video_codec IS NOT NULL)	valid=yes
 index	meta_artwork.meta_artwork_hash	unique=no	definition=USING btree (sha256) WHERE (sha256 IS NOT NULL)	valid=yes
+index	meta_book_author_key.meta_book_author_key_author	unique=no	definition=USING btree (author_id)	valid=yes
+index	meta_book_credit.meta_book_credit_author	unique=no	definition=USING btree (author_id)	valid=yes
+index	meta_book_edition.meta_book_edition_title	unique=no	definition=USING btree (title_id)	valid=yes
+index	meta_book_edition_key.meta_book_edition_key_edition	unique=no	definition=USING btree (edition_id)	valid=yes
 index	meta_episode.meta_episode_air_date	unique=no	definition=USING btree (title_id, air_date, source) WHERE (air_date IS NOT NULL)	valid=yes
 index	meta_external_id.meta_external_id_title	unique=no	definition=USING btree (title_id)	valid=yes
 index	meta_id_claim.meta_id_claim_held_by	unique=no	definition=USING btree (held_by)	valid=yes
@@ -3031,6 +3147,9 @@ sequence	app_user.id	type=bigint	increment=1	minimum=1	maximum=92233720368547758
 sequence	arr_brought.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	arr_plan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	arr_source.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_notify.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_path_map.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_session.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3061,6 +3180,8 @@ sequence	library_identity_action.id	type=bigint	increment=1	minimum=1	maximum=92
 sequence	library_rename.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	library_root.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	library_scan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	meta_book_author.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	meta_book_edition.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	meta_title.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	movie.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	movie_blocklist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3099,6 +3220,9 @@ table	attention_count
 table	attention_dismissal
 table	attention_told
 table	axis_schema_migration
+table	book
+table	book_event
+table	book_profile
 table	compat_device
 table	compat_evidence
 table	compat_library
@@ -3172,6 +3296,11 @@ table	media_probe_defer
 table	media_stream
 table	meta_alt_title
 table	meta_artwork
+table	meta_book_author
+table	meta_book_author_key
+table	meta_book_credit
+table	meta_book_edition
+table	meta_book_edition_key
 table	meta_episode
 table	meta_external_id
 table	meta_id_claim
@@ -3247,6 +3376,7 @@ trigger	library_rename.plugin_rename	timing=after	events=insert	columns=	level=r
 trigger	library_scan.plugin_scan_changed	timing=after	events=update	columns=status	level=row	function=plugin_on_scan	arguments=	when=(old.status IS DISTINCT FROM new.status)	enabled=yes
 trigger	library_scan.plugin_scan_made	timing=after	events=insert	columns=	level=row	function=plugin_on_scan	arguments=	when=	enabled=yes
 trigger	meta_episode.meta_episode_takes_default_source	timing=before	events=insert	columns=	level=row	function=meta_default_source	arguments=	when=	enabled=yes
+trigger	meta_external_id.book_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=book_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_external_id.discover_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=discover_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_external_id.library_identity_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=library_identity_follow_title_merge	arguments=	when=	enabled=yes
 trigger	meta_external_id.movie_follows_title_merge	timing=after	events=update	columns=title_id	level=row	function=movie_follow_title_merge	arguments=	when=	enabled=yes

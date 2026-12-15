@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "db/axis-db-result.h"
+#include "meta/axis-meta-book.h"
 #include "release/axis-release.h"
 
 /* Microseconds since 1970 of a timestamptz column, NULL as NULL. */
@@ -297,6 +298,9 @@ merge(
 		" ON CONFLICT DO NOTHING",
 		"UPDATE meta_season SET title_id = $1::bigint WHERE title_id = $2::bigint"
 		" AND (source, number) NOT IN (SELECT source, number FROM meta_season WHERE title_id = $1::bigint)",
+		/* A work's editions are the kept work's; its people are the kept
+		 * record's own (the other's go with it). */
+		"UPDATE meta_book_edition SET title_id = $1::bigint WHERE title_id = $2::bigint",
 		/* A claim between the two is settled by the merge. */
 		"DELETE FROM meta_id_claim WHERE (title_id = $1::bigint AND held_by = $2::bigint)"
 		" OR (title_id = $2::bigint AND held_by = $1::bigint)",
@@ -406,6 +410,217 @@ choose_title(
 	return *keep != 0;
 }
 
+/* ── A book's part ──────────────────────────────────────────────── */
+
+/* The author @provider knows as @key (a new one when it is not known, or
+ * when there is no key), named @name now when @record. */
+static gboolean
+book_author(
+	AxisDbConn   *conn,
+	const gchar  *provider,
+	const gchar  *key,
+	const gchar  *name,
+	gint64       *author_id,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[3];
+
+	*author_id = 0;
+	if (key != NULL) {
+		params[0] = provider;
+		params[1] = key;
+		params[2] = name;
+		if (!axis_db_conn_exec(conn, "UPDATE meta_book_author a SET name = $3, fetched_at = now()"
+		        " FROM meta_book_author_key k WHERE k.scheme = $1 AND k.value = $2 AND a.id = k.author_id"
+		        " RETURNING a.id", 3, params, &result, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(result) > 0) {
+			*author_id = result_int(result, 0, 0);
+			return TRUE;
+		}
+		g_clear_pointer(&result, axis_db_result_free);
+	}
+	params[0] = name;
+	if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_author (name) VALUES ($1) RETURNING id", 1, params, &result,
+	        error))
+		return FALSE;
+	*author_id = result_int(result, 0, 0);
+	if (key != NULL) {
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, *author_id);
+
+		params[0] = provider;
+		params[1] = key;
+		params[2] = id;
+		if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_author_key (scheme, value, author_id)"
+		        " VALUES ($1, $2, $3::bigint)", 3, params, NULL, error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* One edition of the work @id_text: the stored one of its ISBN-13 or of the
+ * provider's key, filled in, or a new one.  An edition another work holds
+ * stays that work's. */
+static gboolean
+book_edition(
+	AxisDbConn                *conn,
+	const gchar               *id_text,
+	const gchar               *provider,
+	const AxisMetaBookEdition *edition,
+	GError                   **error
+){
+	g_autoptr(AxisDbResult) found = NULL;
+	g_autoptr(AxisDbResult) inserted = NULL;
+	g_autofree gchar *edition_id = NULL;
+	const gchar *params[11];
+
+	params[0] = edition->isbn13;
+	params[1] = provider;
+	params[2] = edition->key;
+	if (!axis_db_conn_exec(conn, "SELECT e.id, e.title_id FROM meta_book_edition e WHERE e.isbn13 = $1"
+	        " UNION ALL SELECT e.id, e.title_id FROM meta_book_edition e JOIN meta_book_edition_key k"
+	        " ON k.edition_id = e.id AND k.scheme = $2 AND k.value = $3 LIMIT 1", 3, params, &found, error))
+		return FALSE;
+	params[0] = id_text;
+	params[1] = edition->isbn13;
+	params[2] = edition->isbn10;
+	params[3] = edition->asin;
+	params[4] = edition->title;
+	params[5] = edition->language;
+	params[6] = edition->format;
+	params[7] = edition->publisher;
+	params[8] = edition->date;
+	params[9] = edition->date != NULL ? axis_meta_date_precision_to_string(edition->precision) : NULL;
+	if (axis_db_result_get_n_rows(found) > 0) {
+		/* Another work's edition is that work's: nothing of it changes. */
+		if (g_strcmp0(axis_db_result_get_text(found, 0, 1), id_text) != 0)
+			return TRUE;
+		edition_id = result_text(found, 0, 0);
+		params[10] = edition_id;
+		if (!axis_db_conn_exec(conn, "UPDATE meta_book_edition SET"
+		        " isbn13 = coalesce(isbn13, $2), isbn10 = coalesce($3, isbn10), asin = coalesce($4, asin),"
+		        " title = coalesce($5, title), language = coalesce($6, language), format = coalesce($7, format),"
+		        " publisher = coalesce($8, publisher), published = coalesce($9::date, published),"
+		        " date_precision = CASE WHEN $9::date IS NULL THEN date_precision ELSE $10 END, fetched_at = now()"
+		        " WHERE id = $11::bigint AND title_id = $1::bigint", 11, params, NULL, error))
+			return FALSE;
+	} else {
+		if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_edition (title_id, isbn13, isbn10, asin, title, language,"
+		        " format, publisher, published, date_precision) VALUES ($1::bigint, $2, $3, $4, $5, $6, $7, $8,"
+		        " $9::date, $10) RETURNING id", 10, params, &inserted, error))
+			return FALSE;
+		edition_id = result_text(inserted, 0, 0);
+	}
+	if (edition->key == NULL)
+		return TRUE;
+	params[0] = provider;
+	params[1] = edition->key;
+	params[2] = edition_id;
+	return axis_db_conn_exec(conn, "INSERT INTO meta_book_edition_key (scheme, value, edition_id)"
+		" VALUES ($1, $2, $3::bigint) ON CONFLICT (scheme, value) DO NOTHING", 3, params, NULL, error);
+}
+
+/*
+ * A book's part of an answer, for the work @id_text: from the record
+ * provider (@record), its own facts and its people in order (the people a
+ * full record names replace those stored); from either, its editions,
+ * added to those stored.
+ */
+static gboolean
+store_book(
+	AxisDbConn          *conn,
+	const gchar         *id_text,
+	const AxisMetaTitle *title,
+	gboolean             record,
+	GError             **error
+){
+	const AxisMetaBook *book = title->book;
+	guint i;
+
+	if (book == NULL)
+		return TRUE;
+	if (record) {
+		const gchar *params[5];
+
+		params[0] = id_text;
+		params[1] = book->subtitle;
+		params[2] = axis_meta_date_precision_to_string(book->precision);
+		params[3] = book->compilation ? "true" : "false";
+		params[4] = book->partial ? "true" : "false";
+		if (!axis_db_conn_exec(conn, "UPDATE meta_title SET subtitle = coalesce($2, subtitle),"
+		        " date_precision = coalesce($3, date_precision), compilation = $4::boolean, partial_book = $5::boolean"
+		        " WHERE id = $1::bigint", 5, params, NULL, error))
+			return FALSE;
+	}
+	if (record && book->credits != NULL) {
+		g_autoptr(AxisDbResult) stored = NULL;
+		const gchar *params[1];
+
+		params[0] = id_text;
+		/* A brief record (a search's) names people only where none are
+		 * stored: a full record's stand. */
+		if (!title->detail) {
+			if (!axis_db_conn_exec(conn, "SELECT 1 FROM meta_book_credit WHERE title_id = $1::bigint LIMIT 1", 1,
+			        params, &stored, error))
+				return FALSE;
+			if (axis_db_result_get_n_rows(stored) > 0)
+				goto editions;
+		}
+		if (!axis_db_conn_exec(conn, "DELETE FROM meta_book_credit WHERE title_id = $1::bigint", 1, params, NULL,
+		        error))
+			return FALSE;
+		for (i = 0; i < book->credits->len; i++) {
+			const AxisMetaBookCredit *credit = g_ptr_array_index(book->credits, i);
+			g_autofree gchar *author = NULL;
+			g_autofree gchar *position = g_strdup_printf("%u", i);
+			const gchar *row[4];
+			gint64 author_id = 0;
+
+			if (!book_author(conn, title->provider, credit->key, credit->name, &author_id, error))
+				return FALSE;
+			author = g_strdup_printf("%" G_GINT64_FORMAT, author_id);
+			row[0] = id_text;
+			row[1] = position;
+			row[2] = author;
+			row[3] = credit->role;
+			if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_credit (title_id, position, author_id, role)"
+			        " VALUES ($1::bigint, $2::integer, $3::bigint, $4)", 4, row, NULL, error))
+				return FALSE;
+		}
+		/* An author no work names and no provider knows by a key is no one's. */
+		if (!axis_db_conn_exec(conn, "DELETE FROM meta_book_author a WHERE NOT EXISTS (SELECT 1 FROM meta_book_credit c"
+		        " WHERE c.author_id = a.id) AND NOT EXISTS (SELECT 1 FROM meta_book_author_key k WHERE k.author_id = a.id)",
+		        0, NULL, NULL, error))
+			return FALSE;
+	}
+editions:
+	for (i = 0; book->editions != NULL && i < book->editions->len; i++) {
+		if (!book_edition(conn, id_text, title->provider, g_ptr_array_index(book->editions, i), error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The ISBN-13s of a book's editions in an answer, as an array literal, or
+ * %NULL. */
+static gchar *
+answer_isbns(const AxisMetaTitle *title)
+{
+	g_autoptr(GPtrArray) isbns = g_ptr_array_new();
+	guint i;
+
+	if (title->kind != AXIS_META_KIND_BOOK || title->book == NULL || title->book->editions == NULL)
+		return NULL;
+	for (i = 0; i < title->book->editions->len; i++) {
+		const AxisMetaBookEdition *edition = g_ptr_array_index(title->book->editions, i);
+
+		if (edition->isbn13 != NULL)
+			g_ptr_array_add(isbns, edition->isbn13);
+	}
+	return isbns->len > 0 ? axis_meta_sql_text_array(isbns) : NULL;
+}
+
 static gboolean
 store_title_in_transaction(
 	AxisDbConn           *conn,
@@ -425,6 +640,7 @@ store_title_in_transaction(
 	g_autoptr(AxisDbResult) found = NULL;
 	g_autoptr(GPtrArray) params = NULL;
 	g_autoptr(GArray) merged = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autofree gchar *isbns = answer_isbns(title);
 	gboolean record;
 	gint64 keep = 0;
 	guint i;
@@ -455,7 +671,23 @@ store_title_in_transaction(
 	        " GROUP BY e.title_id, t.provider ORDER BY e.title_id", params, &found, error))
 		return FALSE;
 
-	if (!choose_title(found, title->provider, &keep, &keep_provider, merged)) {
+	if (!choose_title(found, title->provider, &keep, &keep_provider, merged) && isbns != NULL) {
+		g_autoptr(AxisDbResult) by_isbn = NULL;
+
+		/* A work another provider's record holds an edition of, by its
+		 * ISBN, is that work (add-books-module: found twice): the oldest
+		 * such. */
+		g_ptr_array_set_size(params, 0);
+		g_ptr_array_add(params, isbns);
+		if (!exec(conn, "SELECT t.id, t.provider FROM meta_book_edition e JOIN meta_title t ON t.id = e.title_id"
+		        " WHERE e.isbn13 = ANY ($1::text[]) AND t.kind = 'book' ORDER BY t.id LIMIT 1", params, &by_isbn, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(by_isbn) > 0) {
+			keep = result_int(by_isbn, 0, 0);
+			keep_provider = result_text(by_isbn, 0, 1);
+		}
+	}
+	if (keep == 0) {
 		g_autoptr(AxisDbResult) inserted = NULL;
 
 		/* A secondary provider (TheTVDB) adds to a title Axis holds and
@@ -487,6 +719,10 @@ store_title_in_transaction(
 	 * identifiers, other names and its own seasons only (TMDb whenever TMDb
 	 * knows it). */
 	record = !secondary || g_strcmp0(keep_provider, title->provider) == 0;
+	/* A book's record stays the provider's that made it; another adds its
+	 * identifiers and editions (add-books-module). */
+	if (title->kind == AXIS_META_KIND_BOOK && g_strcmp0(keep_provider, title->provider) != 0)
+		record = FALSE;
 
 	if (record) {
 		g_autofree gchar *year = int_text(title->year);
@@ -693,6 +929,9 @@ store_title_in_transaction(
 			return FALSE;
 	}
 
+	if (title->kind == AXIS_META_KIND_BOOK && !store_book(conn, id_text, title, record, error))
+		return FALSE;
+
 	*id_out = keep;
 	return TRUE;
 }
@@ -737,7 +976,7 @@ axis_meta_store_title_from(
 	" array_to_string(genres, E'\\x1f'), cardinality(genres), original_language, release_date::text," \
 	" first_air_date::text, last_air_date::text, poster_ref, backdrop_ref, provider, provider_id, " \
 	EPOCH_US("fetched_at") ", " EPOCH_US("detail_fetched_at") ", " EPOCH_US("viewed_at") ", coalesce(regional_year, 0), adult," \
-	" home_release_date::text"
+	" home_release_date::text, subtitle, date_precision, compilation, partial_book"
 
 static AxisMetaTitle *
 title_from_row(
@@ -784,7 +1023,116 @@ title_from_row(
 		axis_db_result_get_boolean(result, row, 22, &title->adult);
 	title->home_release_date = result_text(result, row, 23);
 	title->detail = title->detail_fetched_us > 0;
+	if (kind == AXIS_META_KIND_BOOK) {
+		title->book = axis_meta_book_new();
+		title->book->subtitle = result_text(result, row, 24);
+		title->book->precision = axis_meta_date_precision_from_string(axis_db_result_get_text(result, row, 25));
+		axis_db_result_get_boolean(result, row, 26, &title->book->compilation);
+		axis_db_result_get_boolean(result, row, 27, &title->book->partial);
+	}
 	return title;
+}
+
+/* A stored book's people and editions, with each one's key at the record
+ * provider. */
+static gboolean
+load_book(
+	AxisDbConn     *conn,
+	AxisMetaTitle  *title,
+	GError        **error
+){
+	g_autofree gchar *id_text = g_strdup_printf("%" G_GINT64_FORMAT, title->id);
+	g_autoptr(AxisDbResult) credits = NULL;
+	g_autoptr(AxisDbResult) editions = NULL;
+	const gchar *params[2];
+	guint i;
+
+	params[0] = id_text;
+	params[1] = title->provider;
+	if (!axis_db_conn_exec(conn, "SELECT a.name, c.role, (SELECT k.value FROM meta_book_author_key k"
+	        " WHERE k.author_id = a.id AND k.scheme = $2 ORDER BY k.value LIMIT 1)"
+	        " FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id"
+	        " WHERE c.title_id = $1::bigint ORDER BY c.position", 2, params, &credits, error))
+		return FALSE;
+	if (!axis_db_conn_exec(conn, "SELECT (SELECT k.value FROM meta_book_edition_key k WHERE k.edition_id = e.id"
+	        " AND k.scheme = $2 ORDER BY k.value LIMIT 1), e.isbn13, e.isbn10, e.asin, e.title, e.language, e.format,"
+	        " e.publisher, e.published::text, e.date_precision"
+	        " FROM meta_book_edition e WHERE e.title_id = $1::bigint ORDER BY e.published NULLS LAST, e.id LIMIT 200", 2,
+	        params, &editions, error))
+		return FALSE;
+	if (title->book == NULL)
+		title->book = axis_meta_book_new();
+	title->book->credits = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_book_credit_free);
+	for (i = 0; i < axis_db_result_get_n_rows(credits); i++) {
+		AxisMetaBookCredit *credit = g_new0(AxisMetaBookCredit, 1);
+
+		credit->name = result_text(credits, i, 0);
+		credit->role = result_text(credits, i, 1);
+		credit->key = result_text(credits, i, 2);
+		g_ptr_array_add(title->book->credits, credit);
+	}
+	title->book->editions = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_book_edition_free);
+	for (i = 0; i < axis_db_result_get_n_rows(editions); i++) {
+		AxisMetaBookEdition *edition = g_new0(AxisMetaBookEdition, 1);
+
+		edition->key = result_text(editions, i, 0);
+		edition->isbn13 = result_text(editions, i, 1);
+		edition->isbn10 = result_text(editions, i, 2);
+		edition->asin = result_text(editions, i, 3);
+		edition->title = result_text(editions, i, 4);
+		edition->language = result_text(editions, i, 5);
+		edition->format = result_text(editions, i, 6);
+		edition->publisher = result_text(editions, i, 7);
+		edition->date = result_text(editions, i, 8);
+		edition->precision = axis_meta_date_precision_from_string(axis_db_result_get_text(editions, i, 9));
+		g_ptr_array_add(title->book->editions, edition);
+	}
+	return TRUE;
+}
+
+/* The first author of each book of @titles, as its only credit, for lists
+ * and cards (a brief record's people). */
+static gboolean
+load_first_authors(
+	AxisDbConn  *conn,
+	GPtrArray   *titles,
+	GError     **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *array = NULL;
+	const gchar *params[1];
+	guint i;
+	guint j;
+
+	for (i = 0; i < titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(titles, i);
+
+		if (title->kind == AXIS_META_KIND_BOOK)
+			g_array_append_val(ids, title->id);
+	}
+	if (ids->len == 0)
+		return TRUE;
+	array = axis_meta_sql_int_array(ids);
+	params[0] = array;
+	if (!axis_db_conn_exec(conn, "SELECT DISTINCT ON (c.title_id) c.title_id, a.name, c.role FROM meta_book_credit c"
+	        " JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = ANY ($1::bigint[])"
+	        " ORDER BY c.title_id, (c.role = 'author') DESC, c.position", 1, params, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 id = result_int(result, i, 0);
+
+		for (j = 0; j < titles->len; j++) {
+			AxisMetaTitle *title = g_ptr_array_index(titles, j);
+
+			if (title != NULL && title->id == id && title->book != NULL) {
+				axis_meta_book_add_credit(title->book, NULL, axis_db_result_get_text(result, i, 1),
+					axis_db_result_get_text(result, i, 2));
+				break;
+			}
+		}
+	}
+	return TRUE;
 }
 
 /* Every title of @titles gets its identifiers. */
@@ -893,6 +1241,10 @@ axis_meta_store_load_title(
 			season->episodes_fetched_us = result_int(seasons, i, 6);
 			g_ptr_array_add(title->seasons, season);
 		}
+		if (title->kind == AXIS_META_KIND_BOOK && !load_book(conn, title, error))
+			return FALSE;
+	} else if (!load_first_authors(conn, one, error)) {
+		return FALSE;
 	}
 	*title_out = g_ptr_array_steal_index(one, 0);
 	return TRUE;
@@ -921,7 +1273,7 @@ axis_meta_store_load_titles(
 			return FALSE;
 		for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 			g_ptr_array_add(loaded, title_from_row(result, i));
-		if (!load_ids(conn, loaded, error))
+		if (!load_ids(conn, loaded, error) || !load_first_authors(conn, loaded, error))
 			return FALSE;
 	}
 	ordered = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
@@ -959,8 +1311,13 @@ axis_meta_store_find_id(
 	params[0] = axis_meta_kind_to_string(kind);
 	params[1] = scheme;
 	params[2] = value;
-	if (!axis_db_conn_exec(conn, "SELECT title_id FROM meta_external_id WHERE kind = $1 AND scheme = $2 AND value = $3",
-	        3, params, &result, error))
+	/* A book by an ISBN: the work that holds that edition. */
+	if (kind == AXIS_META_KIND_BOOK && g_strcmp0(scheme, AXIS_META_ISBN_SCHEME) == 0) {
+		if (!axis_db_conn_exec(conn, "SELECT title_id FROM meta_book_edition WHERE isbn13 = $1", 1, params + 2,
+		        &result, error))
+			return FALSE;
+	} else if (!axis_db_conn_exec(conn, "SELECT title_id FROM meta_external_id WHERE kind = $1 AND scheme = $2"
+	        " AND value = $3", 3, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) > 0)
 		*id = result_int(result, 0, 0);

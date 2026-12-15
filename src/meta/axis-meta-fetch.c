@@ -65,9 +65,60 @@ axis_meta_fetch_get_setting(
 	return axis_settings_get_string(settings, key);
 }
 
-/* The rate setting, applied to the limiter before each request. */
-static void
-apply_rate(
+gboolean
+axis_meta_contact_valid(const gchar *contact)
+{
+	gsize n;
+	gsize i;
+
+	if (contact == NULL)
+		return FALSE;
+	n = strlen(contact);
+	if (n < 3 || n > 100 || strchr(contact, '@') == NULL)
+		return FALSE;
+	for (i = 0; i < n; i++) {
+		guchar c = (guchar)contact[i];
+
+		if (c <= 0x20 || c >= 0x7f || strchr("()<>;,\"\\", c) != NULL)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The provider's contact (AxisMetaProviderInfo.contact_setting), when one
+ * is set and valid. */
+static gchar *
+contact_of(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *provider
+){
+	const gchar *key = provider->info->contact_setting;
+	gchar *contact;
+
+	if (key == NULL || self->settings == NULL || axis_settings_lookup(self->settings, key, NULL) == NULL)
+		return NULL;
+	contact = axis_settings_get_string(self->settings, key);
+	if (!axis_meta_contact_valid(contact))
+		g_clear_pointer(&contact, g_free);
+	return contact;
+}
+
+/* The User-Agent: Axis and its version, and the provider's contact when it
+ * asks for one and one is set. */
+static gchar *
+user_agent_for(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *provider
+){
+	g_autofree gchar *contact = contact_of(self, provider);
+
+	if (contact == NULL)
+		return g_strdup(USER_AGENT);
+	return g_strdup_printf(USER_AGENT " (%s)", contact);
+}
+
+gdouble
+axis_meta_provider_rate(
 	AxisMeta                    *self,
 	const AxisMetaProviderEntry *provider
 ){
@@ -76,7 +127,23 @@ apply_rate(
 	if (self->settings != NULL && provider->rate_setting != NULL &&
 	    axis_settings_lookup(self->settings, provider->rate_setting, NULL) != NULL)
 		rate = axis_settings_get_decimal(self->settings, provider->rate_setting);
-	axis_meta_limiter_set_rate(provider->limiter, rate, provider->info->burst);
+	/* Without its contact, no faster than the provider allows then. */
+	if (provider->info->contact_setting != NULL && provider->info->rate_without_contact > 0) {
+		g_autofree gchar *contact = contact_of(self, provider);
+
+		if (contact == NULL)
+			rate = MIN(rate, provider->info->rate_without_contact);
+	}
+	return rate;
+}
+
+/* The rate, applied to the limiter before each request. */
+static void
+apply_rate(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *provider
+){
+	axis_meta_limiter_set_rate(provider->limiter, axis_meta_provider_rate(self, provider), provider->info->burst);
 }
 
 /* ── One request ────────────────────────────────────────────────── */
@@ -202,7 +269,8 @@ config_for(
 	AxisMetaFetch  *fetch,
 	gboolean        image,
 	const gchar    *auth,
-	const gchar    *secret
+	const gchar    *secret,
+	const gchar    *agent
 ){
 	const AxisMetaProviderInfo *info = fetch->provider->info;
 	AxisHttpConfig config;
@@ -218,9 +286,11 @@ config_for(
 	config.cancellable = fetch->cancellable;
 	config.peer = info->label;
 	config.secret_name = "key";
-	config.user_agent = USER_AGENT;
+	config.user_agent = agent;
 	config.accept = image ? "image/jpeg, image/png, image/webp" : "application/json";
 	config.traffic = AXIS_OUTBOUND_TRAFFIC_METADATA;
+	/* An image (no credential) may be behind the provider's archive. */
+	config.redirect_hosts = image ? info->image_hosts : NULL;
 	return config;
 }
 
@@ -245,6 +315,7 @@ send_one(
 	AxisHttpResponse response;
 	g_autoptr(GError) local = NULL;
 	gchar *auth = NULL;
+	g_autofree gchar *agent = NULL;
 	gboolean ok;
 
 	*body = NULL;
@@ -255,7 +326,8 @@ send_one(
 		return FALSE;
 	if (!image && secret != NULL)
 		auth = g_strconcat(info->key_prefix != NULL ? info->key_prefix : "", secret, NULL);
-	config = config_for(fetch, image, auth, secret);
+	agent = user_agent_for(fetch->meta, fetch->provider);
+	config = config_for(fetch, image, auth, secret, agent);
 	ok = axis_http_get_full(&config, path, NULL, body, &response, &local);
 	axis_meta_secret_free(auth);
 	*status = response.status;
@@ -621,6 +693,7 @@ axis_meta_fetch_login(
 	AxisHttpConfig config;
 	AxisHttpResponse response;
 	g_autoptr(GError) local = NULL;
+	g_autofree gchar *agent = NULL;
 	gboolean ok;
 
 	g_return_val_if_fail(fetch != NULL && body != NULL, FALSE);
@@ -634,7 +707,8 @@ axis_meta_fetch_login(
 	if (!take_token(fetch, error))
 		return FALSE;
 	/* No credential header: the key and the PIN are in the body only. */
-	config = config_for(fetch, FALSE, NULL, fetch->login_key);
+	agent = user_agent_for(fetch->meta, fetch->provider);
+	config = config_for(fetch, FALSE, NULL, fetch->login_key, agent);
 	config.max_bytes = AXIS_META_TOKEN_MAX_BYTES * 2;
 	ok = axis_http_post_login(&config, fetch->login_key, fetch->login_pin, body, &response, &local);
 	if (ok) {
@@ -900,7 +974,7 @@ run_title(
 		const gchar *overview;
 
 		axis_plugin_ask("metadata.title", &decision, "title", title->title, "title_kind", pending->kind == AXIS_META_KIND_SERIES ?
-			"series" : "movie", "year", year, "overview", title->overview, "provider", info->name, NULL);
+			"series" : pending->kind == AXIS_META_KIND_BOOK ? "book" : "movie", "year", year, "overview", title->overview, "provider", info->name, NULL);
 		overview = decision.set != NULL ? g_hash_table_lookup(decision.set, "overview") : NULL;
 		if (overview != NULL) {
 			g_autofree gchar *before = title->overview;
@@ -1407,7 +1481,7 @@ list_provider(
 	offered = axis_meta_provider_lists(entry->info, kind);
 	if (offered == 0 || (list >= 0 && (offered & AXIS_META_LIST_BIT(list)) == 0)) {
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "%s offers no such list of %s", entry->info->label,
-			kind == AXIS_META_KIND_SERIES ? "series" : "movies");
+			kind == AXIS_META_KIND_SERIES ? "series" : kind == AXIS_META_KIND_BOOK ? "books" : "movies");
 		return NULL;
 	}
 	if (g_atomic_int_get(&self->stopped)) {

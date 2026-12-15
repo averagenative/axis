@@ -411,14 +411,18 @@ axis_meta_add_provider(
 	g_return_val_if_fail(self != NULL && info != NULL, FALSE);
 
 	if (!axis_meta_provider_name_valid(info->name) || info->label == NULL || info->attribution == NULL ||
-	    (info->kinds & (AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) | AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES))) == 0 ||
+	    (info->kinds & (AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) | AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES) |
+	                    AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK))) == 0 ||
+	    (info->kinds & ~(AXIS_META_KIND_BIT(AXIS_META_KIND_FILM) | AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES) |
+	                     AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK))) != 0 ||
 	    info->search == NULL || info->title == NULL || info->find_by_external == NULL || info->image_path == NULL ||
 	    ((info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0 && info->season == NULL) ||
 	    !(info->default_rate > 0.0) ||
 	    /* A login sends a key, and its token goes in the key's header. */
 	    (info->login != NULL && info->key_header == NULL) ||
 	    (info->pin_setting != NULL && info->login == NULL) ||
-	    ((info->order != NULL) != (info->sources != NULL && info->sources[0] != NULL))) {
+	    ((info->order != NULL) != (info->sources != NULL && info->sources[0] != NULL)) ||
+	    (info->rate_without_contact < 0.0) || (info->rate_without_contact > 0.0 && info->contact_setting == NULL)) {
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "the metadata provider %s is not complete",
 			info->name != NULL ? info->name : "(unnamed)");
 		return FALSE;
@@ -432,6 +436,19 @@ axis_meta_add_provider(
 			if (!axis_meta_source_valid(info->sources[i]) || g_strcmp0(owner, info->name) != 0) {
 				g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID,
 					"the metadata provider %s names a source of numbering that is not its own", info->name);
+				return FALSE;
+			}
+		}
+	}
+	if (info->image_hosts != NULL) {
+		guint i;
+
+		for (i = 0; info->image_hosts[i] != NULL; i++) {
+			const gchar *host = info->image_hosts[i][0] == '.' ? info->image_hosts[i] + 1 : info->image_hosts[i];
+
+			if (host[0] == '\0' || strchr(host, '.') == NULL || strlen(host) > 253) {
+				g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID,
+					"the metadata provider %s names an image host that is not a host name", info->name);
 				return FALSE;
 			}
 		}
@@ -550,8 +567,7 @@ axis_meta_provider_status(
 	    axis_settings_lookup(self->settings, entry->pin_setting, NULL) != NULL)
 		status->pin_given_by = axis_settings_given_by(self->settings, entry->pin_setting);
 	if (self->settings != NULL && axis_settings_lookup(self->settings, entry->rate_setting, NULL) != NULL)
-		axis_meta_limiter_set_rate(entry->limiter, axis_settings_get_decimal(self->settings, entry->rate_setting),
-			entry->info->burst);
+		axis_meta_limiter_set_rate(entry->limiter, axis_meta_provider_rate(self, entry), entry->info->burst);
 	axis_meta_limiter_get_status(entry->limiter, &status->limit);
 	status->answered = status->limit.answered;
 	axis_meta_fetch_login_status(self, entry, status);
@@ -702,7 +718,7 @@ provider_for(
 	}
 	if (axis_meta_kind_to_string(kind) == NULL || (entry->info->kinds & AXIS_META_KIND_BIT(kind)) == 0) {
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "%s does not know about %s", entry->info->label,
-			kind == AXIS_META_KIND_SERIES ? "series" : "movies");
+			kind == AXIS_META_KIND_SERIES ? "series" : kind == AXIS_META_KIND_BOOK ? "books" : "movies");
 		return NULL;
 	}
 	return entry;

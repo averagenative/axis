@@ -310,6 +310,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/transcode/axis-verify-judge.c $(SRCDIR)/probe/axis-probe-run.c \
                     $(SRCDIR)/probe/axis-sandbox.c \
                     $(SRCDIR)/meta/axis-meta-model.c $(SRCDIR)/meta/axis-meta-image.c \
+                    $(SRCDIR)/meta/axis-meta-book.c $(SRCDIR)/meta/axis-meta-openlibrary-parse.c \
                     $(SRCDIR)/meta/axis-meta-tmdb-parse.c $(TESTDIR)/axis-test-meta-fixture-parse.c \
                     $(SRCDIR)/meta/axis-meta-json.c $(SRCDIR)/meta/axis-meta-tvdb-parse.c \
                     $(SRCDIR)/download/axis-download-bencode.c $(SRCDIR)/download/axis-download-model.c \

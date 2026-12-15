@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "library/axis-library-name.h"
+#include "meta/axis-meta-book.h"
 #include "meta/axis-meta-provider.h"
 
 G_DEFINE_QUARK(axis-meta-error-quark, axis_meta_error)
@@ -37,6 +38,8 @@ axis_meta_kind_to_string(AxisMetaKind kind)
 		return "film";
 	case AXIS_META_KIND_SERIES:
 		return "series";
+	case AXIS_META_KIND_BOOK:
+		return "book";
 	default:
 		return NULL;
 	}
@@ -53,6 +56,10 @@ axis_meta_kind_from_string(
 	}
 	if (g_strcmp0(text, "series") == 0) {
 		*kind = AXIS_META_KIND_SERIES;
+		return TRUE;
+	}
+	if (g_strcmp0(text, "book") == 0) {
+		*kind = AXIS_META_KIND_BOOK;
 		return TRUE;
 	}
 	return FALSE;
@@ -196,6 +203,7 @@ axis_meta_title_free(AxisMetaTitle *title)
 		g_ptr_array_unref(title->seasons);
 	if (title->sources != NULL)
 		g_ptr_array_unref(title->sources);
+	axis_meta_book_free(title->book);
 	g_free(title);
 }
 
@@ -412,6 +420,8 @@ axis_meta_id_valid(
 
 	if (!axis_meta_scheme_valid(scheme) || value == NULL)
 		return FALSE;
+	if (strcmp(scheme, AXIS_META_ISBN_SCHEME) == 0)
+		return axis_meta_isbn13_valid(value);
 	if (strcmp(scheme, "imdb") == 0)
 		return value[0] == 't' && value[1] == 't' && all_digits(value + 2, 7, 10);
 	if (strcmp(scheme, "tmdb") == 0 || strcmp(scheme, "tvdb") == 0)
@@ -524,7 +534,7 @@ axis_meta_title_check(
 	guint j;
 
 	if (title == NULL || axis_meta_kind_to_string(title->kind) == NULL)
-		return refuse(problem, "it is neither a movie nor a series");
+		return refuse(problem, "it is neither a movie, a series nor a book");
 	if (!text_is_clean(title->title, AXIS_META_TITLE_MAX_CHARS))
 		return refuse(problem, "it has no title");
 	if (!axis_meta_provider_name_valid(provider) || g_strcmp0(title->provider, provider) != 0)
@@ -608,6 +618,12 @@ axis_meta_title_check(
 					return refuse(problem, "a season is listed twice");
 			}
 		}
+	}
+	if (title->book != NULL) {
+		if (title->kind != AXIS_META_KIND_BOOK)
+			return refuse(problem, "a movie or a series has a book's part");
+		if (!axis_meta_book_check(title->book, provider, problem))
+			return FALSE;
 	}
 	if (title->sources != NULL) {
 		if (title->kind != AXIS_META_KIND_SERIES)
