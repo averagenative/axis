@@ -239,7 +239,8 @@ search_box(
 	ADD(form, kind_select_new(on_search ? htmx_request_get_query_param(request, "kind") : NULL, books_on(request)));
 
 	htmx_element_add_class(HTMX_ELEMENT(label), "visually-hidden");
-	htmx_node_set_text_content(HTMX_NODE(label), "Search movies and series");
+	htmx_node_set_text_content(HTMX_NODE(label), books_on(request) ? "Search movies, series and books" :
+		"Search movies and series");
 	ADD(form, label);
 
 	htmx_element_set_id(HTMX_ELEMENT(input), "search-q");
@@ -812,7 +813,7 @@ search_done(
 	g_autoptr(HtmxNode) region = NULL;
 	g_autoptr(HtmxDiv) content = NULL;
 	g_autofree gchar *page_title = work->query != NULL ? g_strdup_printf("Search for \"%s\"", work->query) :
-		g_strdup("Search movies and TV");
+		g_strdup(work->books ? "Search movies, TV and books" : "Search movies and TV");
 	HtmxResponse *response;
 
 	if (work->error != NULL)
@@ -835,7 +836,8 @@ search_done(
 
 		content = htmx_div_new();
 		htmx_element_add_class(HTMX_ELEMENT(content), "search-page");
-		htmx_node_set_text_content(HTMX_NODE(title), "Search movies and TV");
+		htmx_node_set_text_content(HTMX_NODE(title), work->books ? "Search movies, TV and books" :
+			"Search movies and TV");
 		ADD(content, title);
 		/* An Add came back to a result's card: its notice there. */
 		axis_web_notice_begin(&placed, request, FALSE, done_text(work, request), HTMX_NODE(content));

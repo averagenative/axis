@@ -492,11 +492,17 @@ list_done(
 			rows[i].quality = facts->authors;
 			rows[i].size = -1;
 			rows[i].added_us = facts->added_us;
+			/* "Ann Example, 2019" above the name: a book is known by its
+			 * author. */
+			if (facts->authors != NULL)
+				rows[i].line = facts->year > 0 ? g_strdup_printf("%s, %d", facts->authors, facts->year) :
+					g_strdup(facts->authors);
 		}
 		ADD(content, axis_web_titles_new(work->view, "Book", "Author", rows, work->facts->len));
 		for (i = 0; i < work->facts->len; i++) {
 			g_free((gchar *)rows[i].href);
 			g_free((gchar *)rows[i].reason);
+			g_free((gchar *)rows[i].line);
 			axis_web_title_row_clear(&rows[i]);
 		}
 		g_free(rows);
@@ -518,7 +524,7 @@ start_list(
 	gboolean     wanted
 ){
 	ListWork *work = g_new0(ListWork, 1);
-	const gchar *name = htmx_request_get_query_param(request, "name");
+	const gchar *name = htmx_request_get_query_param(request, "q");
 	const gchar *state = htmx_request_get_query_param(request, "state");
 	const gchar *view = htmx_request_get_query_param(request, "view");
 	const gchar *after = htmx_request_get_query_param(request, "after");

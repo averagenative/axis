@@ -322,6 +322,8 @@ service_label(const gchar *scheme)
 		return "TMDb";
 	if (strcmp(scheme, "tvdb") == 0)
 		return "TVDB";
+	if (strcmp(scheme, "openlibrary") == 0)
+		return "Open Library";
 	return scheme;
 }
 
