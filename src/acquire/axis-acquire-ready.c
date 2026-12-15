@@ -115,7 +115,7 @@ check_metadata(
 
 		axis_meta_provider_status(meta, i, &status);
 		/* A secondary provider (TheTVDB) searches and adds nothing itself. */
-		if (!status.info->secondary && (!status.needs_key || status.key_set)) {
+		if (!status.info->secondary && axis_meta_provider_ready(&status)) {
 			if ((status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_FILM)) != 0)
 				films = TRUE;
 			if ((status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0)

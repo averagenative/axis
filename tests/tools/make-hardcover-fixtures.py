@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# make-hardcover-fixtures.py - writes the stand-in Hardcover's answers of
+# tests/fixtures/hardcover/ from made-up books
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+#   python3 -I tests/tools/make-hardcover-fixtures.py [DIR]   write the files
+#   python3 -I tests/tools/make-hardcover-fixtures.py --check [DIR]
+#                                   exit 1, naming each file, when a file is
+#                                   not exactly what this writes
+#
+# No answer of the real Hardcover was ever fetched for these: their shape is
+# what src/meta/axis-meta-hardcover-assumed.h assumes from Hardcover's
+# documentation (its GraphQL schema pages and its sign-in guide), and every
+# value is made up here.  Task 1.5 of add-books-module records the real
+# shape, and these files change if it differs.
+#
+#  - The books are made-up ones by made-up people: "The Saltmere Ledger"
+#    (9100001), whose paperback and ebook have the ISBNs of the stand-in
+#    Open Library's work OL9000001W (tests/fixtures/openlibrary), so the two
+#    are one work found twice; "The Copperfen Gate" (9100003), book 3 of
+#    "Saltmere Cycle"; an omnibus of books 1 to 3 (9100004), a compilation;
+#    and a duplicate of the third (9100099) merged into it (canonical_id).
+#  - Identifiers are numbers chosen here (books 91000NN, editions 61000NN,
+#    people 81000NN, series 71000NN); ISBNs are of the reserved-looking run
+#    978-0-00-0000NN-C with their right check digits.
+#  - An answer of another shape (other-shape.json) has one member of another
+#    type than Axis reads: the place in a series as text.
+#
+# The files are written in a fixed order with fixed indentation, so running
+# this again writes the same bytes; `make check-made-up` runs --check.
+#
+# It writes files only, runs nothing it reads, and fetches nothing.
+
+import json
+import os
+import sys
+
+sys.dont_write_bytecode = True
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_DIR = os.path.join(ROOT, "tests", "fixtures", "hardcover")
+
+ANN = {"id": 8100001, "name": "Ann Example"}
+BEA = {"id": 8100002, "name": "Bea Sample"}
+CAL = {"id": 8100003, "name": "Cal Placeholder"}
+
+CYCLE = {"id": 7100001, "name": "Saltmere Cycle", "primary_books_count": 5}
+TALES = {"id": 7100002, "name": "Made-up Harbour Tales", "primary_books_count": None}
+
+ENGLISH = {"code2": "en", "code3": "eng"}
+FRENCH = {"code2": "fr", "code3": "fre"}
+HOUSE = {"name": "Made-up House"}
+
+
+def isbn13(stem):
+    """The ISBN-13 of the 12 digits @stem, with its check digit."""
+    total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(stem))
+    return stem + str((10 - total % 10) % 10)
+
+
+def isbn10(stem):
+    """The ISBN-10 of the 9 digits @stem, with its check digit."""
+    total = sum(int(d) * (10 - i) for i, d in enumerate(stem))
+    check = (11 - total % 11) % 11
+    return stem + ("X" if check == 10 else str(check))
+
+
+def credit(person, role=None):
+    return {"contribution": role, "author": person}
+
+
+def place(series, position, details=None, compilation=False, featured=True):
+    return {"position": position, "details": details, "compilation": compilation, "featured": featured,
+            "series": series}
+
+
+def edition(number, title, reading_format, edition_format, thirteen=None, ten=None, asin=None, date=None,
+            language=ENGLISH, publisher=HOUSE):
+    return {"id": 6100000 + number, "isbn_13": thirteen, "isbn_10": ten, "asin": asin, "title": title,
+            "edition_format": edition_format, "reading_format_id": reading_format, "release_date": date,
+            "language": language, "publisher": publisher}
+
+
+def brief(number, title, date, year, people, subtitle=None, compilation=False, partial=False, canonical=None):
+    """A book as the search's second question gives it."""
+    return {"id": 9100000 + number, "title": title, "subtitle": subtitle, "release_date": date,
+            "release_year": year, "compilation": compilation, "is_partial_book": partial,
+            "canonical_id": canonical, "contributions": people}
+
+
+def full(book, description, series, editions):
+    """A book as books_by_pk gives it."""
+    out = dict(book)
+    out["description"] = description
+    out["book_series"] = series
+    out["editions"] = editions
+    return out
+
+
+LEDGER = brief(1, "The Saltmere Ledger", "2019-03-12", 2019, [credit(ANN)])
+GATE = brief(3, "The Copperfen Gate", "2021-04-06", 2021, [credit(ANN), credit(BEA, "Translator"),
+                                                          credit(CAL, "Foreword")],
+             subtitle="A Saltmere Tale")
+OMNIBUS = brief(4, "Saltmere Cycle Omnibus", "2022-10-04", 2022, [credit(ANN)], compilation=True)
+DUPLICATE = brief(99, "The Copperfen Gate", None, 2021, [credit(ANN)], canonical=9100003)
+
+LEDGER_PAPERBACK = isbn13("978000000001")
+LEDGER_EBOOK = isbn13("978000000002")
+GATE_PAPERBACK = isbn13("978000000003")
+GATE_EBOOK = isbn13("978000000004")
+
+
+def work_ledger():
+    return full(LEDGER, "A made-up first tale of the Saltmere Cycle.", [place(CYCLE, 1, "1")], [
+        edition(1, "The Saltmere Ledger", 1, "Paperback", LEDGER_PAPERBACK, isbn10("000000001"),
+                date="2019-03-12"),
+        edition(2, "The Saltmere Ledger", 4, "Kindle Edition", LEDGER_EBOOK, asin="B000000001",
+                date="2019-03-12"),
+    ])
+
+
+def work_gate():
+    return full(GATE, "A made-up third tale of the Saltmere Cycle.", [
+        place(CYCLE, 3, "3"),
+        place(TALES, None, None, featured=False),
+    ], [
+        edition(3, "The Copperfen Gate", 1, "Paperback", GATE_PAPERBACK, isbn10("000000003"), date="2021-04-06"),
+        edition(4, "The Copperfen Gate", 4, "Kindle Edition", GATE_EBOOK, asin="B000000002", date="2021-04-06"),
+        edition(5, "The Copperfen Gate", 2, "Audiobook", language=None, publisher=None),
+        edition(6, "La Porte de Copperfen", 1, "Paperback", None, None, date="2022-09-01", language=FRENCH,
+                publisher={"name": "Made-up Maison"}),
+        # The paperback again, under another id: read once.
+        edition(7, "The Copperfen Gate", 3, "Paperback", GATE_PAPERBACK, None),
+    ])
+
+
+def work_omnibus():
+    return full(OMNIBUS, None, [place(CYCLE, 1, "1-3", compilation=True)], [
+        edition(8, "Saltmere Cycle Omnibus", 4, "Ebook", None, None),
+    ])
+
+
+def other_shape():
+    work = work_gate()
+    work["book_series"] = [dict(work["book_series"][0], position="three")]
+    return work
+
+
+def data(member, value):
+    return {"data": {member: value}}
+
+
+def fixtures():
+    out = {}
+    out["work-9100001.json"] = data("books_by_pk", work_ledger())
+    out["work-9100003.json"] = data("books_by_pk", work_gate())
+    out["work-9100004.json"] = data("books_by_pk", work_omnibus())
+    out["work-other-shape.json"] = data("books_by_pk", other_shape())
+    out["work-missing.json"] = data("books_by_pk", None)
+    # Ids as Typesense keeps them (strings) and as numbers; both are read.
+    out["search.json"] = data("search", {"ids": ["9100003", 9100001, "9100004", "9100099"]})
+    out["search-empty.json"] = data("search", {"ids": []})
+    out["books.json"] = data("books", [DUPLICATE, OMNIBUS, LEDGER, GATE])
+    out["isbn-9100001.json"] = data("editions", [{"book_id": 9100001}])
+    out["isbn-9100003.json"] = data("editions", [{"book_id": 9100003}, {"book_id": 9100003}])
+    out["isbn-none.json"] = data("editions", [])
+    out["errors.json"] = {"errors": [{"message": "field 'made_up_field' not found in type: 'books'",
+                                      "extensions": {"path": "$.selectionSet.books_by_pk", "code": "validation-failed"}}]}
+    out["device.json"] = {"device_code": "made-up-device-code-0001", "user_code": "WXYZ-2345",
+                          "verification_uri": "https://hardcover.app/link",
+                          "verification_uri_complete": "https://hardcover.app/link?user_code=WXYZ-2345",
+                          "expires_in": 900, "interval": 5}
+    # An answer whose addresses are on another host: never shown.
+    out["device-elsewhere.json"] = {"device_code": "made-up-device-code-0002", "user_code": "WXYZ-6789",
+                                    "verification_uri": "https://link.example/hardcover",
+                                    "verification_uri_complete": "https://link.example/hardcover?c=WXYZ-6789",
+                                    "expires_in": 900, "interval": 5}
+    out["pending.json"] = {"error": "authorization_pending"}
+    out["slow-down.json"] = {"error": "slow_down"}
+    out["denied.json"] = {"error": "access_denied"}
+    out["expired.json"] = {"error": "expired_token"}
+    out["invalid-grant.json"] = {"error": "invalid_grant", "error_description": "The refresh token is not valid."}
+    out["invalid-token.json"] = {"error": "invalid_token"}
+    out["insufficient-scope.json"] = {"error": "insufficient_scope", "scope": "read:catalog"}
+    out["capacity.json"] = {"errors": ["request_exceeds_capacity"], "message": "The query asks for too much."}
+    return out
+
+
+def text_of(document):
+    return json.dumps(document, ensure_ascii=False, indent=1) + "\n"
+
+
+def main(argv):
+    check = len(argv) > 1 and argv[1] == "--check"
+    args = argv[2:] if check else argv[1:]
+    if len(args) > 1 or (args and args[0].startswith("-")):
+        sys.stderr.write("usage: make-hardcover-fixtures.py [--check] [DIR]\n")
+        return 2
+    directory = args[0] if args else DEFAULT_DIR
+    files = fixtures()
+    if check:
+        stale = []
+        for name, document in files.items():
+            path = os.path.join(directory, name)
+            try:
+                with open(path, "r", encoding="utf-8") as source:
+                    same = source.read() == text_of(document)
+            except OSError:
+                same = False
+            if not same:
+                stale.append(name)
+        present = set(n for n in os.listdir(directory) if n.endswith(".json")) if os.path.isdir(directory) else set()
+        stale += sorted(present - set(files))
+        for name in stale:
+            print("%s: not what tests/tools/make-hardcover-fixtures.py writes" % os.path.join(directory, name))
+        return 1 if stale else 0
+    os.makedirs(directory, exist_ok=True)
+    for name, document in files.items():
+        with open(os.path.join(directory, name), "w", encoding="utf-8") as out:
+            out.write(text_of(document))
+    sys.stderr.write("written: %d files in %s (ISBNs %s %s %s %s)\n" % (len(files), directory, LEDGER_PAPERBACK,
+                                                                        LEDGER_EBOOK, GATE_PAPERBACK, GATE_EBOOK))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

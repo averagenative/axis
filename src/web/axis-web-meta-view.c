@@ -181,7 +181,7 @@ axis_web_meta_poster_new(
 		g_autofree gchar *cut = cut_text(title->title != NULL ? title->title : "", PLACEHOLDER_TITLE_BYTES);
 		g_autofree gchar *name = g_uri_escape_string(cut, NULL, FALSE);
 		g_autofree gchar *url = g_strdup_printf(AXIS_WEB_META_POSTER_PATH "?provider=%s&ref=%s&size=%s&try=%u&t=%s",
-			title->provider, ref, large ? "page" : "card", attempt, name);
+			axis_meta_title_poster_provider(title), ref, large ? "page" : "card", attempt, name);
 
 		htmx_element_set_attribute(HTMX_ELEMENT(box), "hx-get", url);
 		/* The first load waits until the card is on screen; a retry (the

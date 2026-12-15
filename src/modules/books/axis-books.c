@@ -55,8 +55,7 @@ static const AxisSettingInfo settings_table[] = {
 	  "once a second. The address goes to Open Library and nowhere else.", 0, "", 0, 100, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, AXIS_SETTING_STRING, "Hardcover client id",
 	  "Leave empty to use the Axis project's own client at Hardcover. Set it only to sign in through a client "
-	  "of your own. This version of Axis cannot sign in to Hardcover yet, and Open Library gives the book "
-	  "details.", 0, "", 0, 200, 0, 0, NULL },
+	  "of your own. The sign-in itself is on the Book details page.", 0, "", 0, 200, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -195,6 +194,7 @@ axis_book_facts_free(AxisBookFacts *facts)
 	g_free(facts->root);
 	g_free(facts->added_how);
 	g_free(facts->added_by);
+	g_free(facts->poster_provider);
 	g_free(facts);
 }
 
@@ -304,19 +304,44 @@ axis_books_get_pool(AxisBooks *self)
 const AxisMetaProviderInfo *
 axis_books_provider(AxisBooks *self)
 {
-	const AxisMetaProviderInfo *found = NULL;
+	return axis_meta_provider_for_kind(self->meta, AXIS_META_KIND_BOOK, NULL);
+}
+
+const AxisMetaProviderInfo *
+axis_books_fallback(
+	AxisBooks                  *self,
+	const AxisMetaProviderInfo *provider
+){
+	return provider != NULL && provider->signin != NULL ?
+		axis_meta_provider_for_kind(self->meta, AXIS_META_KIND_BOOK, provider) : NULL;
+}
+
+const AxisMetaProviderInfo *
+axis_books_signin_provider(AxisBooks *self)
+{
 	guint i;
 
-	for (i = 0; found == NULL && i < axis_meta_n_providers(self->meta); i++) {
-		AxisMetaProviderStatus status;
+	for (i = 0; i < axis_meta_n_providers(self->meta); i++) {
+		const AxisMetaProviderInfo *info = axis_meta_provider_at(self->meta, i);
 
-		axis_meta_provider_status(self->meta, i, &status);
-		if ((status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK)) != 0 && !status.info->secondary &&
-		    (!status.needs_key || status.key_set))
-			found = status.info;
-		axis_meta_provider_status_clear(&status);
+		if (info->signin != NULL && (info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK)) != 0)
+			return info;
 	}
-	return found;
+	return NULL;
+}
+
+const AxisMetaProviderInfo *
+axis_books_cover_provider(AxisBooks *self)
+{
+	guint i;
+
+	for (i = 0; i < axis_meta_n_providers(self->meta); i++) {
+		const AxisMetaProviderInfo *info = axis_meta_provider_at(self->meta, i);
+
+		if (info->signin == NULL && !info->secondary && (info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK)) != 0)
+			return info;
+	}
+	return NULL;
 }
 
 /* ── The module ─────────────────────────────────────────────────── */
@@ -377,8 +402,9 @@ axis_books_get_module(void)
 		info.register_routes = register_routes;
 		info.nav_entries = nav_entries;
 		info.description = "The ebooks Axis looks after: find a book by its title, its author or an ISBN, with "
-			"details and covers from Open Library, and keep the list of the books you want. This version does not "
-			"search for books or download them yet.";
+			"details from Hardcover once Axis is signed in to it and from Open Library otherwise, covers from Open "
+			"Library, and keep the list of the books you want. This version does not search for books or download "
+			"them yet.";
 		info.settings = settings_table;
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
@@ -394,7 +420,7 @@ axis_books_get_module(void)
 	"   JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND c.role = 'author')," \
 	" t.year, t.release_date::text, t.date_precision, coalesce(t.release_date > current_date, false)," \
 	" t.provider, t.poster_ref, b.monitored, b.profile_id, p.name, coalesce(b.root_id, 0), r.name, b.added_how," \
-	" b.added_by, floor(extract(epoch FROM b.added_at))::bigint" \
+	" b.added_by, floor(extract(epoch FROM b.added_at))::bigint, coalesce(t.poster_provider, t.provider)" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id" \
 	" LEFT JOIN library_root r ON r.id = b.root_id"
 
@@ -438,6 +464,7 @@ facts_from_row(
 	facts->added_by = text_at(result, row, 17);
 	if (axis_db_result_get_int64(result, row, 18, &number))
 		facts->added_us = number * G_USEC_PER_SEC;
+	facts->poster_provider = text_at(result, row, 19);
 	return facts;
 }
 
@@ -825,6 +852,36 @@ check_choices(
 	return TRUE;
 }
 
+/* A work whose record is Hardcover's has no cover of its own (no image of
+ * Hardcover's is fetched): Open Library is asked for the work of one of its
+ * ISBNs, whose answer joins the same stored work (found twice) and gives it
+ * Open Library's cover.  Nothing is lost when it does not answer. */
+static void
+find_cover(
+	AxisBooks           *self,
+	const AxisMetaTitle *title
+){
+	const AxisMetaProviderInfo *record = axis_meta_provider_find(self->meta, title->provider);
+	const AxisMetaProviderInfo *covers = axis_books_cover_provider(self);
+	g_autoptr(GError) local = NULL;
+	AxisMetaSearchAnswer found;
+	const gchar *isbn = NULL;
+	guint i;
+
+	if (title->poster_ref != NULL || record == NULL || record->signin == NULL || covers == NULL ||
+	    title->book == NULL || title->book->editions == NULL)
+		return;
+	for (i = 0; isbn == NULL && i < title->book->editions->len; i++)
+		isbn = ((const AxisMetaBookEdition *)g_ptr_array_index(title->book->editions, i))->isbn13;
+	if (isbn == NULL)
+		return;
+	memset(&found, 0, sizeof(found));
+	if (!axis_meta_find(self->meta, covers->name, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME, isbn,
+	        AXIS_BOOKS_META_WAIT_MS, &found, &local))
+		g_debug("books: %s was not asked for a cover: %s", covers->label, local->message);
+	axis_meta_search_answer_clear(&found);
+}
+
 gboolean
 axis_books_add(
 	AxisBooks           *self,
@@ -860,6 +917,8 @@ axis_books_add(
 		return FALSE;
 	}
 	ok = answer.title != NULL && answer.title->kind == AXIS_META_KIND_BOOK;
+	if (ok)
+		find_cover(self, answer.title);
 	axis_meta_title_answer_clear(&answer);
 	if (!ok)
 		return invalid(error, "that title is not a book");

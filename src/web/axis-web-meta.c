@@ -284,7 +284,7 @@ page_run(
 			for (i = 0; i < work->answer.titles->len; i++) {
 				const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
 
-				g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, title->provider,
+				g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title),
 					title->poster_ref, AXIS_META_ART_POSTER_SMALL, TRUE));
 			}
 		}

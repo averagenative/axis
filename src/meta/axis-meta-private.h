@@ -6,6 +6,7 @@
 #ifndef AXIS_META_PRIVATE_H
 #define AXIS_META_PRIVATE_H
 
+#include "core/axis-http.h"
 #include "core/axis-http-origin.h"
 #include "db/axis-db-conn.h"
 #include "meta/axis-meta.h"
@@ -53,6 +54,13 @@ typedef struct
 	gchar                      *test_text;	/* (token_lock) what the latest "Test the key" said */
 	gboolean                    test_ok;	/* (token_lock) */
 	gint64                      test_us;	/* (token_lock) real time */
+	/* When the provider's last answer to a search, a title or a lookup could
+	 * not be read; 0 when the last one could (token_lock). */
+	gint64                      unreadable_us;	/* (token_lock) real time */
+	/* A provider a person signs in to (info->signin): its refresh token's
+	 * setting (SECRET, internal) and its sign-in (axis-meta-signin.c). */
+	const gchar                *refresh_setting;	/* interned, nullable */
+	struct _AxisMetaSignin     *signin;		/* nullable */
 } AxisMetaProviderEntry;
 
 typedef struct
@@ -210,6 +218,73 @@ gdouble
 axis_meta_provider_rate(
 	AxisMeta                    *self,
 	const AxisMetaProviderEntry *provider
+);
+
+/* Waits for the provider's budget, as long as @fetch may. */
+gboolean
+axis_meta_fetch_take_token(
+	AxisMetaFetch  *fetch,
+	GError        **error
+);
+
+/* What a failed request means for the provider (its limiter) and the
+ * caller (an %AXIS_META_ERROR). */
+void
+axis_meta_fetch_report_failure(
+	AxisMetaFetch          *fetch,
+	const AxisHttpResponse *response,
+	const GError           *local,
+	GError                **error
+);
+
+/* The connection to @fetch's provider: its API origin (or its image origin,
+ * which gets no credential), with @auth in its key header and @secret
+ * blanked out of every message. */
+AxisHttpConfig
+axis_meta_fetch_config(
+	AxisMetaFetch  *fetch,
+	gboolean        image,
+	const gchar    *auth,
+	const gchar    *secret,
+	const gchar    *agent
+);
+
+/* The User-Agent for @provider (transfer full). */
+gchar *
+axis_meta_fetch_user_agent(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *provider
+);
+
+/* Marks @provider's answers readable or not (AxisMetaProviderStatus.unreadable_us). */
+void
+axis_meta_fetch_mark_readable(
+	AxisMetaProviderEntry *provider,
+	gboolean               readable
+);
+
+/* ── Signing in (axis-meta-signin.c) ────────────────────────────── */
+
+/* A provider's sign-in, made by axis_meta_add_provider() for a provider
+ * with info->signin. */
+struct _AxisMetaSignin *
+axis_meta_signin_new(void);
+
+/* Ends a sign-in waiting for a person and waits for its thread (from
+ * axis_meta_stop(); the sign-in can be started again after). */
+void
+axis_meta_signin_stop(AxisMetaProviderEntry *provider);
+
+/* Wipes and frees (axis-meta.c's entry_free(), after the stop). */
+void
+axis_meta_signin_free(struct _AxisMetaSignin *signin);
+
+/* The sign-in's part of @status. */
+void
+axis_meta_signin_fill_status(
+	AxisMeta               *self,
+	AxisMetaProviderEntry  *provider,
+	AxisMetaProviderStatus *status
 );
 
 /* A GET on the image origin (no key), within the budget. */

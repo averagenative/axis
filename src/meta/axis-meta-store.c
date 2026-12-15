@@ -612,7 +612,8 @@ store_book_series(
 		params[3] = place->main ? "true" : "false";
 		/* The first number of a place sorts it ("1-3" with the 1s). */
 		if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_series_member (series_id, title_id, position, sort_key, main)"
-		        " VALUES ($1::bigint, $2::bigint, $3, CASE WHEN $3 IS NULL THEN NULL ELSE split_part($3, '-', 1)::numeric"
+		        " VALUES ($1::bigint, $2::bigint, $3::text, CASE WHEN $3::text IS NULL THEN NULL"
+		        " ELSE split_part($3::text, '-', 1)::numeric"
 		        " END, $4::boolean) ON CONFLICT (series_id, title_id) DO UPDATE SET position = EXCLUDED.position,"
 		        " sort_key = EXCLUDED.sort_key, main = EXCLUDED.main", 4, params, NULL, error))
 			return FALSE;

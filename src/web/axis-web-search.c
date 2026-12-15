@@ -351,7 +351,7 @@ ready_provider(
 
 		axis_meta_provider_status(meta, i, &status);
 		if ((status.info->kinds & AXIS_META_KIND_BIT(kind)) != 0 && !status.info->secondary &&
-		    (!status.needs_key || status.key_set))
+		    axis_meta_provider_ready(&status))
 			found = status.info;
 		axis_meta_provider_status_clear(&status);
 	}
@@ -404,6 +404,21 @@ search_run(
 			}
 			found->problem = g_strdup(local->message);
 			memset(&found->answer, 0, sizeof(found->answer));
+			continue;
+		}
+		/* A provider a person signs in to (Hardcover) that did not answer:
+		 * the next one (Open Library) is asked instead. */
+		if (found->answer.saved && found->provider->signin != NULL) {
+			const AxisMetaProviderInfo *next = axis_meta_provider_for_kind(self->meta, found->kind, found->provider);
+			AxisMetaSearchAnswer other;
+
+			memset(&other, 0, sizeof(other));
+			if (next != NULL && axis_meta_search(self->meta, next->name, found->kind, work->query, 0,
+			        AXIS_META_DEFAULT_WAIT_MS, &other, NULL)) {
+				axis_meta_search_answer_clear(&found->answer);
+				found->answer = other;
+				found->provider = next;
+			}
 		}
 	}
 
@@ -418,7 +433,7 @@ search_run(
 		for (i = 0; i < found->shown; i++) {
 			const AxisMetaTitle *title = g_ptr_array_index(found->answer.titles, i);
 
-			g_ptr_array_add(found->posters, axis_meta_artwork_find(self->meta, title->provider,
+			g_ptr_array_add(found->posters, axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title),
 				title->poster_ref, AXIS_META_ART_POSTER_SMALL, TRUE));
 			g_ptr_array_add(work->shown, (gpointer)title);
 		}

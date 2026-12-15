@@ -1,0 +1,8 @@
+{
+ "device_code": "made-up-device-code-0002",
+ "user_code": "WXYZ-6789",
+ "verification_uri": "https://link.example/hardcover",
+ "verification_uri_complete": "https://link.example/hardcover?c=WXYZ-6789",
+ "expires_in": 900,
+ "interval": 5
+}

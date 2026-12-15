@@ -401,7 +401,7 @@ list_run(
 	for (i = 0; i < work->facts->len; i++) {
 		const AxisBookFacts *facts = g_ptr_array_index(work->facts, i);
 
-		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, facts->provider, facts->poster_ref,
+		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, facts->poster_provider, facts->poster_ref,
 			AXIS_META_ART_POSTER_SMALL, TRUE));
 	}
 	work->provider = axis_books_provider(self);
@@ -482,7 +482,7 @@ list_done(
 			rows[i].title = facts->title;
 			rows[i].year = facts->year;
 			rows[i].kind = AXIS_META_KIND_BOOK;
-			rows[i].provider = facts->provider;
+			rows[i].provider = facts->poster_provider;
 			rows[i].poster_ref = facts->poster_ref;
 			rows[i].poster = g_ptr_array_index(work->posters, i);
 			rows[i].mark = state_badge(state);
@@ -723,8 +723,8 @@ book_run(
 	if (!axis_meta_get_title(self->meta, work->facts->title_id, 0, &work->answer, &local))
 		g_debug("books: the record of book %" G_GINT64_FORMAT " could not be read: %s", work->id, local->message);
 	if (work->answer.title != NULL)
-		work->poster = axis_meta_artwork_find(self->meta, work->answer.title->provider, work->answer.title->poster_ref,
-			AXIS_META_ART_POSTER, TRUE);
+		work->poster = axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(work->answer.title),
+			work->answer.title->poster_ref, AXIS_META_ART_POSTER, TRUE);
 	if (!axis_books_history(self, work->id, 0, BOOK_HISTORY, &work->events, &work->error))
 		return;
 	if (work->admin && (!axis_books_profiles(self, &work->profiles, &work->error) ||
@@ -830,6 +830,48 @@ remove_card(
 	return card;
 }
 
+/* "Saltmere Cycle, book 3", one per series, main series first:
+ * "books 1-3" for a range, the name alone without a place. */
+static gchar *
+series_text(const AxisMetaBook *book)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < book->series->len; i++) {
+		const AxisMetaBookSeries *series = g_ptr_array_index(book->series, i);
+
+		if (i > 0)
+			g_string_append(text, "; ");
+		g_string_append(text, series->name);
+		if (series->position != NULL)
+			g_string_append_printf(text, ", %s %s", strchr(series->position, '-') != NULL ? "books" : "book",
+				series->position);
+	}
+	return g_strdup(text->str);
+}
+
+/* "From Hardcover, fetched 2026-12-15 10:15 UTC", with "(not refreshed:
+ * ...)" when the provider did not answer this time. */
+static gchar *
+details_from(
+	AxisMeta                  *meta,
+	const AxisMetaTitleAnswer *answer
+){
+	const AxisMetaProviderInfo *info;
+	g_autofree gchar *when = NULL;
+
+	if (answer->title == NULL || answer->fetched_us <= 0)
+		return NULL;
+	info = axis_meta_provider_find(meta, answer->title->provider);
+	when = axis_web_storage_format_time(answer->fetched_us, "");
+	if (answer->saved && answer->problem != NULL)
+		return g_strdup_printf("From %s, fetched %s (not refreshed: %s)", info != NULL ? info->label :
+			answer->title->provider, when, answer->problem);
+	return g_strdup_printf("From %s, fetched %s%s", info != NULL ? info->label : answer->title->provider, when,
+		answer->stale ? " (to be refreshed)" : "");
+}
+
 static HtmxResponse *
 book_done(
 	AxisBooks   *self,
@@ -910,11 +952,19 @@ book_done(
 	} else {
 		axis_web_browser_fact(facts, "Added", added);
 	}
+	if (title != NULL && title->book != NULL && title->book->series != NULL && title->book->series->len > 0) {
+		g_autofree gchar *places = series_text(title->book);
+
+		axis_web_browser_fact(facts, "Series", places);
+	}
 	if (title != NULL) {
 		HtmxNode *ids = axis_web_meta_id_links(title);
+		g_autofree gchar *from = details_from(self->meta, &work->answer);
 
 		if (ids != NULL)
 			axis_web_browser_fact_node(facts, "Known as", ids);
+		if (from != NULL)
+			axis_web_browser_fact(facts, "Details", from);
 	}
 	{
 		HtmxNode *card = card_new("About this book");
@@ -937,11 +987,18 @@ book_done(
 			ADD(card, history_table(work->events, FALSE));
 		ADD(content, card);
 	}
-	/* Whoever gave the details and the cover is named, as their terms ask. */
+	/* Whoever gave the details and the cover is named, as their terms ask:
+	 * the record's provider, and the cover's when it is another (Open
+	 * Library's cover of a work Hardcover's record made). */
 	{
-		HtmxNode *named = attribution(self->meta, title != NULL ? title->provider : work->facts->provider);
+		const gchar *details = title != NULL ? title->provider : work->facts->provider;
+		const gchar *cover = title != NULL ? axis_meta_title_poster_provider(title) : work->facts->poster_provider;
+		HtmxNode *named = attribution(self->meta, details);
 
 		if (named != NULL)
+			ADD(content, named);
+		if (title != NULL && title->poster_ref != NULL && g_strcmp0(cover, details) != 0 &&
+		    (named = attribution(self->meta, cover)) != NULL)
 			ADD(content, named);
 	}
 	return axis_web_page_respond(request, work->facts->title, HTMX_NODE(content));
@@ -971,6 +1028,7 @@ typedef struct
 	const AxisMetaProviderInfo *provider;
 	AxisMetaSearchAnswer        answer;
 	gchar                      *problem;
+	gchar                      *fell_back;	/* nullable: the first provider did not answer */
 	GPtrArray                  *posters;
 	GHashTable                 *books;	/* title id -> book id */
 	GPtrArray                  *profiles;
@@ -987,6 +1045,7 @@ add_work_free(gpointer data)
 	g_free(work->isbn);
 	axis_meta_search_answer_clear(&work->answer);
 	g_free(work->problem);
+	g_free(work->fell_back);
 	g_clear_pointer(&work->posters, g_ptr_array_unref);
 	g_clear_pointer(&work->books, g_hash_table_unref);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
@@ -1018,6 +1077,29 @@ add_run(
 	else
 		ok = axis_meta_search(self->meta, work->provider->name, AXIS_META_KIND_BOOK, work->query, 0,
 			AXIS_BOOKS_META_WAIT_MS, &work->answer, &local);
+	/* Hardcover did not answer (it refused, the day's budget is spent, or
+	 * the network failed): Open Library is asked, and the page says so. */
+	if (ok && work->answer.saved && axis_books_fallback(self, work->provider) != NULL) {
+		const AxisMetaProviderInfo *first = work->provider;
+		g_autofree gchar *why = work->answer.problem != NULL ? g_strdup(work->answer.problem) : NULL;
+		AxisMetaSearchAnswer other;
+
+		work->provider = axis_books_fallback(self, first);
+		memset(&other, 0, sizeof(other));
+		if (work->isbn != NULL)
+			ok = axis_meta_find(self->meta, work->provider->name, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME,
+				work->isbn, AXIS_BOOKS_META_WAIT_MS, &other, &local);
+		else
+			ok = axis_meta_search(self->meta, work->provider->name, AXIS_META_KIND_BOOK, work->query, 0,
+				AXIS_BOOKS_META_WAIT_MS, &other, &local);
+		if (ok) {
+			axis_meta_search_answer_clear(&work->answer);
+			work->answer = other;
+			work->fell_back = why != NULL ? g_strdup_printf("%s did not answer (%s), so %s answered instead.",
+				first->label, why, work->provider->label) : g_strdup_printf("%s did not answer, so %s answered "
+				"instead.", first->label, work->provider->label);
+		}
+	}
 	if (!ok) {
 		if (!g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_INVALID)) {
 			work->error = g_steal_pointer(&local);
@@ -1032,8 +1114,8 @@ add_run(
 	for (i = 0; work->answer.titles != NULL && i < work->answer.titles->len; i++) {
 		const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
 
-		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, title->provider, title->poster_ref,
-			AXIS_META_ART_POSTER_SMALL, TRUE));
+		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title),
+			title->poster_ref, AXIS_META_ART_POSTER_SMALL, TRUE));
 		if (title->id > 0)
 			g_array_append_val(ids, title->id);
 	}
@@ -1113,6 +1195,8 @@ add_done(
 	}
 	if (work->problem != NULL)
 		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
+	if (work->fell_back != NULL)
+		ADD(content, axis_web_storage_text("notice notice-warning", work->fell_back));
 	if (work->answer.saved) {
 		g_autofree gchar *why = axis_web_meta_why_text(work->provider->label, work->answer.problem);
 
@@ -1476,46 +1560,445 @@ handle_profiles(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 /* ── Book details ───────────────────────────────────────────────── */
 
-static HtmxResponse *
-handle_details(HtmxRequest *request, GHashTable *params, gpointer user_data)
+typedef enum
 {
-	AxisBooks *self = user_data;
-	const AxisMetaProviderInfo *provider = axis_books_provider(self);
-	g_autofree gchar *client = axis_books_hardcover_client_id(self);
+	SIGNIN_SHOW,
+	SIGNIN_START,
+	SIGNIN_CANCEL,
+	SIGNIN_OUT
+} SigninAct;
+
+typedef struct
+{
+	SigninAct                   act;
+	gboolean                    fragment;	/* the polled part only */
+	const AxisMetaProviderInfo *provider;	/* the primary, now */
+	const AxisMetaProviderInfo *hardcover;	/* nullable */
+	AxisMetaSigninStatus        signin;
+	gint64                      unreadable_us;
+	gboolean                    contact;
+	gboolean                    revoked;
+	GError                     *error;
+} DetailsWork;
+
+static void
+details_work_free(gpointer data)
+{
+	DetailsWork *work = data;
+
+	axis_meta_signin_status_clear(&work->signin);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+/* The provider's status: when its answers last could not be read. */
+static gint64
+unreadable_since(
+	AxisMeta                   *meta,
+	const AxisMetaProviderInfo *info
+){
+	gint64 since = 0;
+	guint i;
+
+	for (i = 0; info != NULL && i < axis_meta_n_providers(meta); i++) {
+		AxisMetaProviderStatus status;
+
+		if (axis_meta_provider_at(meta, i) != info)
+			continue;
+		axis_meta_provider_status(meta, i, &status);
+		since = status.unreadable_us;
+		axis_meta_provider_status_clear(&status);
+	}
+	return since;
+}
+
+static void
+details_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	DetailsWork *work = data;
+	AxisMeta *meta = axis_books_get_meta(self);
+
+	work->hardcover = axis_books_signin_provider(self);
+	switch (work->act) {
+	case SIGNIN_START:
+		if (work->hardcover != NULL)
+			(void)axis_meta_signin_start(meta, work->hardcover->name, &work->error);
+		return;
+	case SIGNIN_CANCEL:
+		if (work->hardcover != NULL)
+			axis_meta_signin_cancel(meta, work->hardcover->name);
+		return;
+	case SIGNIN_OUT:
+		if (work->hardcover != NULL)
+			(void)axis_meta_signin_sign_out(meta, work->hardcover->name, &work->revoked, &work->error);
+		return;
+	case SIGNIN_SHOW:
+		break;
+	}
+	work->provider = axis_books_provider(self);
+	work->contact = axis_books_contact_set(self);
+	if (work->hardcover != NULL) {
+		axis_meta_signin_get_status(meta, work->hardcover->name, &work->signin);
+		work->unreadable_us = unreadable_since(meta, work->hardcover);
+	}
+}
+
+static HtmxNode *
+signin_form(
+	HtmxRequest *request,
+	const gchar *action,
+	const gchar *label,
+	const gchar *css
+){
+	HtmxForm *form = post_form(request, action);
+
+	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+	ADD(form, submit_button(label, css));
+	return HTMX_NODE(form);
+}
+
+/* The day's budget: "12 of 5000 used today, as Hardcover counts them; the
+ * day renews at 14:00 UTC." */
+static HtmxNode *
+budget_line(const AxisMetaSigninStatus *signin)
+{
+	g_autofree gchar *when = axis_web_storage_format_time(signin->budget_reset_us, "");
+	g_autofree gchar *text = g_strdup_printf("Questions to Hardcover today: %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT
+		" used, %s; the day's budget renews at %s.", signin->budget_used, signin->budget_limit,
+		signin->budget_from_provider ? "as Hardcover counts them" : "as Axis counts them since midnight UTC",
+		when);
+
+	return axis_web_storage_text(NULL, text);
+}
+
+/* The sign-in while it waits for a person: polled (htmx, no script of this
+ * page's own) until it ends, when the page is drawn again. */
+static HtmxNode *
+waiting_block(
+	HtmxRequest                *request,
+	const AxisMetaProviderInfo *hardcover,
+	const AxisMetaSigninStatus *signin
+){
+	HtmxDiv *block = htmx_div_new();
+	HtmxP *line = htmx_p_new();
+	HtmxP *code = htmx_p_new();
+	g_autofree gchar *expires = axis_web_storage_format_time(signin->expires_us, "");
+	g_autofree gchar *until = g_strdup_printf("The code is good until %s. This part of the page follows the sign-in "
+		"by itself; you can also reload the page.", expires);
+
+	htmx_element_set_id(HTMX_ELEMENT(block), "hardcover-signin");
+	htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-get", "/books/details/sign-in");
+	htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-trigger", "every 3s");
+	htmx_element_set_attribute(HTMX_ELEMENT(block), "hx-swap", "outerHTML");
+	text_node(HTMX_NODE(line), NULL, "To sign Axis in, open ");
+	ADD(line, axis_web_browser_link(signin->link, signin->link));
+	{
+		HtmxSpan *rest = htmx_span_new();
+
+		htmx_node_set_text_content(HTMX_NODE(rest), ", sign in to Hardcover there if it asks, and enter this code:");
+		ADD(line, rest);
+	}
+	ADD(block, line);
+	htmx_element_add_class(HTMX_ELEMENT(code), "signin-code");
+	ADD(code, htmx_code_new_with_text(signin->user_code));
+	ADD(block, code);
+	if (signin->link_complete != NULL) {
+		HtmxP *direct = htmx_p_new();
+
+		text_node(HTMX_NODE(direct), NULL, "Or open this address, which has the code in it: ");
+		ADD(direct, axis_web_browser_link(signin->link_complete, signin->link_complete));
+		ADD(block, direct);
+	}
+	ADD(block, axis_web_storage_text("help", until));
+	ADD(block, signin_form(request, "/books/details/cancel", "Cancel the sign-in", NULL));
+	(void)hardcover;
+	return HTMX_NODE(block);
+}
+
+/* The Hardcover card's sign-in part (id hardcover-signin). */
+static HtmxNode *
+signin_block(
+	HtmxRequest *request,
+	DetailsWork *work
+){
+	const AxisMetaSigninStatus *signin = &work->signin;
+	const AxisMetaProviderInfo *hardcover = work->hardcover;
+	HtmxDiv *block;
+
+	if (hardcover != NULL && signin->state == AXIS_META_SIGNIN_WAITING)
+		return waiting_block(request, hardcover, signin);
+	block = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(block), "hardcover-signin");
+	switch (hardcover != NULL ? signin->state : AXIS_META_SIGNIN_UNAVAILABLE) {
+	case AXIS_META_SIGNIN_SIGNED_IN: {
+		g_autofree gchar *since = axis_web_storage_format_time(signin->signed_in_us, "");
+		g_autofree gchar *text = signin->signed_in_us != 0 ?
+			g_strdup_printf("Axis is signed in to Hardcover since %s.", since) :
+			g_strdup("Axis is signed in to Hardcover.");
+
+		ADD(block, axis_web_storage_text(NULL, text));
+		ADD(block, axis_web_storage_text("help", "Hardcover does not tell Axis whose account it is signed in "
+			"with: that needs more access than Axis asks for. Axis reads Hardcover's catalogue only "
+			"(read:catalog), and nothing of the account."));
+		ADD(block, budget_line(signin));
+		ADD(block, signin_form(request, "/books/details/sign-out", "Sign out of Hardcover", "button-danger"));
+		ADD(block, axis_web_storage_text("help", "Signing out revokes Axis's access at Hardcover and forgets it "
+			"here. Open Library then gives the details of books."));
+		return HTMX_NODE(block);
+	}
+	case AXIS_META_SIGNIN_REFUSED:
+	case AXIS_META_SIGNIN_LOST: {
+		g_autofree gchar *when = axis_web_storage_format_time(signin->ended_us, "");
+		g_autofree gchar *text = signin->state == AXIS_META_SIGNIN_REFUSED ?
+			g_strdup_printf("Hardcover refused Axis's sign-in on %s: nothing is sent to Hardcover until you sign "
+				"in again. Open Library gives the details of books meanwhile.", when) :
+			g_strdup_printf("Axis's sign-in to Hardcover was lost on %s: the answer to a renewal of the sign-in did "
+				"not arrive, so it may have been used up, and Axis does not use it again. Sign in again. Open "
+				"Library gives the details of books meanwhile.", when);
+		HtmxP *tidy = htmx_p_new();
+
+		ADD(block, axis_web_browser_warning(text));
+		if (signin->problem != NULL)
+			ADD(block, axis_web_browser_warning(signin->problem));
+		htmx_element_add_class(HTMX_ELEMENT(tidy), "help");
+		text_node(HTMX_NODE(tidy), NULL, "Hardcover lists the applications you approved, where you can remove the "
+			"old one: ");
+		ADD(tidy, axis_web_browser_link(hardcover->signin->account_url, hardcover->signin->account_url));
+		ADD(block, tidy);
+		ADD(block, signin_form(request, "/books/details/sign-in", "Sign in to Hardcover", "button-primary"));
+		return HTMX_NODE(block);
+	}
+	case AXIS_META_SIGNIN_SIGNED_OUT:
+		ADD(block, axis_web_storage_text(NULL, "Axis is not signed in to Hardcover. Open Library gives the details "
+			"and covers of books."));
+		if (signin->problem != NULL)
+			ADD(block, axis_web_browser_warning(signin->problem));
+		ADD(block, axis_web_storage_text("help", "Hardcover knows series and their order, which Open Library does "
+			"not always know. To sign in, Axis shows a code here, and you enter it at Hardcover and approve Axis. "
+			"Axis asks to read Hardcover's catalogue only (read:catalog), and nothing of your account; it keeps "
+			"what Hardcover gives it as secrets, never shown on any page."));
+		ADD(block, signin_form(request, "/books/details/sign-in", "Sign in to Hardcover", "button-primary"));
+		return HTMX_NODE(block);
+	default:
+		ADD(block, axis_web_storage_text(NULL, "Hardcover sign-in is not available: this build of Axis has no "
+			"Hardcover client id, and none is set in Settings. Open Library gives the details and covers of "
+			"books."));
+		return HTMX_NODE(block);
+	}
+}
+
+static HtmxResponse *
+details_page(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	DetailsWork *work
+){
 	g_autoptr(HtmxDiv) content = htmx_div_new();
-	HtmxNode *card;
+	const gchar *done = htmx_request_get_query_param(request, "done");
 	g_autofree gchar *primary = NULL;
+	HtmxNode *card;
 
 	ADD(content, heading(1, "Book details"));
-	ADD(content, axis_web_page_intro("Where Axis gets the details of books: titles, authors, editions and covers."));
+	ADD(content, axis_web_page_intro("Where Axis gets the details of books: titles, authors, series, editions and "
+		"covers."));
+	if (g_strcmp0(done, "signed-out") == 0)
+		ADD(content, axis_web_storage_text("notice notice-ok", "Signed out: Hardcover revoked Axis's access, and "
+			"Axis forgot it."));
+	else if (g_strcmp0(done, "signed-out-here") == 0)
+		ADD(content, axis_web_storage_text("notice notice-warning", "Signed out here: Axis forgot its access, but "
+			"Hardcover did not confirm that it revoked it. Remove Axis from the applications you approved at "
+			"Hardcover."));
 
 	card = card_new("Primary provider for books");
-	primary = provider != NULL ? g_strdup_printf("%s gives the details and covers of books.", provider->label) :
-		g_strdup("No books provider can answer now.");
+	if (work->provider == NULL)
+		primary = g_strdup("No books provider can answer now.");
+	else if (work->provider->signin != NULL)
+		primary = g_strdup_printf("%s gives the details of books, and Open Library their covers. Open Library also "
+			"answers when %s does not.", work->provider->label, work->provider->label);
+	else
+		primary = g_strdup_printf("%s gives the details and covers of books.", work->provider->label);
 	ADD(card, axis_web_storage_text(NULL, primary));
-	if (provider != NULL)
-		ADD(card, axis_web_meta_attribution(provider));
+	if (work->provider != NULL)
+		ADD(card, axis_web_meta_attribution(work->provider));
 	ADD(content, card);
 
 	card = card_new("Hardcover");
 	htmx_element_set_id(HTMX_ELEMENT(card), "hardcover");
-	ADD(card, axis_web_storage_text(NULL, client == NULL ? "Hardcover sign-in is not available yet: this build of "
-		"Axis has no Hardcover client id, and none is set in Settings. Open Library is used for book details and "
-		"covers meanwhile." : "Hardcover sign-in is not available yet: this version of Axis cannot sign in to "
-		"Hardcover. Open Library is used for book details and covers meanwhile."));
-	ADD(card, axis_web_storage_text("help", "Hardcover knows series and their order, which Open Library does not "
-		"always know. Once Axis can sign in, this page is where an administrator does it."));
+	if (work->unreadable_us != 0) {
+		g_autofree gchar *when = axis_web_storage_format_time(work->unreadable_us, "");
+		g_autofree gchar *text = g_strdup_printf("Hardcover's answers could not be read (last on %s): its answer did "
+			"not have the shape Axis reads, so nothing of it was kept, and the details stored before are shown. "
+			"A newer version of Axis may be needed.", when);
+
+		ADD(card, axis_web_browser_warning(text));
+	}
+	ADD(card, signin_block(request, work));
 	ADD(content, card);
 
 	card = card_new("Open Library");
 	htmx_element_set_id(HTMX_ELEMENT(card), "openlibrary");
-	ADD(card, axis_web_storage_text(NULL, axis_books_contact_set(self) ? "A contact address is set: Axis sends it "
-		"with each request to Open Library and asks up to three times a second." : "No contact address is set: Axis "
-		"asks Open Library at most once a second. Open Library asks applications to give one, and then allows three "
+	ADD(card, axis_web_storage_text(NULL, work->contact ? "A contact address is set: Axis sends it with each "
+		"request to Open Library and asks up to three times a second." : "No contact address is set: Axis asks "
+		"Open Library at most once a second. Open Library asks applications to give one, and then allows three "
 		"requests a second."));
 	ADD(card, axis_web_browser_link("/admin/settings#module-books", "Set the contact address in Settings"));
 	ADD(content, card);
+	(void)self;
 	return axis_web_page_respond(request, "Book details", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+details_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	DetailsWork *work = data;
+
+	switch (work->act) {
+	case SIGNIN_START:
+		if (work->error != NULL) {
+			if (work->error->domain != AXIS_META_ERROR)
+				return axis_web_internal_error(request, work->error);
+			return axis_web_error_respond(request, work->error->code == AXIS_META_ERROR_INVALID ? 409 : 502,
+				"Not signed in", work->error->message);
+		}
+		axis_web_storage_audit(request, "a sign-in to Hardcover started");
+		return axis_web_place_redirect(request, "/books/details", NULL, "hardcover");
+	case SIGNIN_CANCEL:
+		return axis_web_place_redirect(request, "/books/details", NULL, "hardcover");
+	case SIGNIN_OUT:
+		if (work->error != NULL)
+			return axis_web_internal_error(request, work->error);
+		axis_web_storage_audit(request, "signed Axis out of Hardcover%s", work->revoked ? "" :
+			" (Hardcover did not confirm the revocation)");
+		return axis_web_place_redirect(request, "/books/details", work->revoked ? "signed-out" : "signed-out-here",
+			"hardcover");
+	case SIGNIN_SHOW:
+		break;
+	}
+	if (work->fragment) {
+		HtmxNode *block = signin_block(request, work);
+		HtmxResponse *response = htmx_response_new();
+		g_autofree gchar *markup = htmx_element_render(HTMX_ELEMENT(block));
+
+		htmx_response_set_content(response, markup);
+		htmx_response_set_content_type(response, "text/html; charset=utf-8");
+		htmx_response_add_header(response, "Vary", "HX-Request, HX-History-Restore-Request");
+		/* The sign-in ended: the page is drawn again, with how. */
+		if (work->signin.state != AXIS_META_SIGNIN_WAITING)
+			htmx_response_add_header(response, "HX-Refresh", "true");
+		g_object_unref(block);
+		return response;
+	}
+	return details_page(self, request, work);
+}
+
+static HtmxResponse *
+start_details(
+	HtmxRequest *request,
+	gpointer     user_data,
+	SigninAct    act,
+	gboolean     fragment
+){
+	DetailsWork *work = g_new0(DetailsWork, 1);
+
+	work->act = act;
+	work->fragment = fragment;
+	return axis_books_web_dispatch(user_data, request, details_run, details_done, work, details_work_free);
+}
+
+static HtmxResponse *
+handle_details(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_details(request, user_data, SIGNIN_SHOW, FALSE);
+}
+
+static HtmxResponse *
+handle_signin_status(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_details(request, user_data, SIGNIN_SHOW, TRUE);
+}
+
+static HtmxResponse *
+handle_signin_start(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_details(request, user_data, SIGNIN_START, FALSE);
+}
+
+static HtmxResponse *
+handle_signin_cancel(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_details(request, user_data, SIGNIN_CANCEL, FALSE);
+}
+
+static HtmxResponse *
+handle_signin_out(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_details(request, user_data, SIGNIN_OUT, FALSE);
+}
+
+/* ── Notices ────────────────────────────────────────────────────── */
+
+/*
+ * The sign-in to Hardcover, for "Needs attention", while the Books module is
+ * on: refused or lost (only a person signs in again: "Waiting for you"), and
+ * its answers that cannot be read ("Worth a look").  Each links to the Book
+ * details page, where it is dealt with.  One small statement (how the
+ * sign-in ended, as stored); the rest is in memory, and nothing waits for a
+ * renewal of the sign-in.
+ */
+static gboolean
+signin_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisBooks *self = user_data;
+	const AxisMetaProviderInfo *hardcover = axis_books_signin_provider(self);
+	g_autoptr(AxisDbResult) result = NULL;
+	AxisAttentionItem *item;
+	const gchar *params[1];
+	gint64 unreadable;
+
+	if (hardcover == NULL)
+		return TRUE;
+	params[0] = hardcover->name;
+	if (self->pool != NULL &&
+	    !axis_db_pool_exec(self->pool, "SELECT ended_why, (extract(epoch FROM ended_at) * 1000000)::bigint"
+	        " FROM meta_signin WHERE provider = $1 AND ended_why IS NOT NULL", 1, params, &result, error))
+		return FALSE;
+	if (result != NULL && axis_db_result_get_n_rows(result) > 0) {
+		gboolean refused = g_strcmp0(axis_db_result_get_text(result, 0, 0), "refused") == 0;
+		gint64 ended = 0;
+
+		axis_db_result_get_int64(result, 0, 1, &ended);
+		item = axis_attention_item_new("books.signin", hardcover->name, AXIS_ATTENTION_WAITING, 1,
+			ended / G_USEC_PER_SEC);
+		axis_attention_item_say(item, refused ?
+			"Hardcover refused Axis's sign-in: sign in to Hardcover again. Open Library gives the details of books "
+			"meanwhile." :
+			"Axis's sign-in to Hardcover was lost: sign in to Hardcover again. Open Library gives the details of "
+			"books meanwhile.", NULL, NULL);
+		axis_attention_item_link(item, "/books/details#hardcover", "Open Book details");
+		item->since_us = ended;
+		g_ptr_array_add(items, item);
+	}
+	unreadable = unreadable_since(axis_books_get_meta(self), hardcover);
+	if (unreadable != 0) {
+		item = axis_attention_item_new("books.unreadable", hardcover->name, AXIS_ATTENTION_LOOK, 1,
+			unreadable / G_USEC_PER_SEC);
+		axis_attention_item_say(item, "Hardcover's answers cannot be read: the details stored before are shown, "
+			"and a newer version of Axis may be needed.", NULL, NULL);
+		axis_attention_item_link(item, "/books/details#hardcover", "Open Book details");
+		item->since_us = unreadable;
+		g_ptr_array_add(items, item);
+	}
+	(void)reading;
+	return TRUE;
 }
 
 /* ── A book's card and title page elsewhere ─────────────────────── */
@@ -1672,6 +2155,7 @@ axis_books_web_register(
 	AxisWeb   *web
 ){
 	axis_web_add_title_actions(web, actions_collect, actions_render, actions_free, self);
+	axis_web_add_attention_source(web, "the books provider's sign-in", signin_source, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
 	/* The fixed addresses before the one with a parameter in its place. */
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
@@ -1680,6 +2164,14 @@ axis_books_web_register(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/add", AXIS_WEB_ROUTE_ADMIN, handle_add_page, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/profiles", AXIS_WEB_ROUTE_ADMIN, handle_profiles, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/details", AXIS_WEB_ROUTE_ADMIN, handle_details, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/details/sign-in", AXIS_WEB_ROUTE_ADMIN, handle_signin_status,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/details/sign-in", AXIS_WEB_ROUTE_ADMIN, handle_signin_start,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/details/cancel", AXIS_WEB_ROUTE_ADMIN, handle_signin_cancel,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/details/sign-out", AXIS_WEB_ROUTE_ADMIN, handle_signin_out,
+		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/:id", AXIS_WEB_ROUTE_DEFAULT, handle_book, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books", AXIS_WEB_ROUTE_ADMIN, handle_add, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/edit", AXIS_WEB_ROUTE_ADMIN, handle_edit, self);

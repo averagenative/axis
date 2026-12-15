@@ -142,7 +142,7 @@ axis_discover_provider(
 		if (status.info != NULL && axis_meta_provider_lists(status.info, kind) != 0) {
 			if (first == NULL)
 				first = status.info;
-			if (!status.needs_key || status.key_set)
+			if (axis_meta_provider_ready(&status))
 				found = status.info;
 		}
 		axis_meta_provider_status_clear(&status);

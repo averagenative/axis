@@ -1,0 +1,324 @@
+/*
+ * fuzz-meta-hardcover.c - libFuzzer target for the Hardcover provider's
+ * reading of Hardcover's answers (meta/axis-meta-hardcover-parse.h) and of
+ * the sign-in's answers and headers (meta/axis-meta-oauth-parse.h)
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The first byte chooses what is read ('0' a work, '1' a search's ids, '2'
+ * the books of a search, '3' an ISBN's book, '4' the device answer, '5' the
+ * token answer, '6' an error answer's start, '7' the two RateLimit headers,
+ * the first line the policy); the rest is the input.  Whatever it is, the
+ * reader returns without crashing or allocating without bound, and what it
+ * returns passes the checks the store applies before anything is kept:
+ * axis_meta_title_check() and axis_meta_book_check() for every work.  A
+ * failure of a GraphQL answer is always %AXIS_META_ERROR_UNREADABLE (or
+ * %AXIS_META_ERROR_NOT_FOUND for a work that is not there) and returns
+ * nothing.  A sign-in's answer read is within the limits the sign-in keeps
+ * (a code a person can type, https addresses, tokens of printable
+ * characters that differ); one not read leaves nothing behind.
+ */
+
+#include <glib.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "meta/axis-meta-book.h"
+#include "meta/axis-meta-hardcover-parse.h"
+#include "meta/axis-meta-oauth-parse.h"
+#include "meta/axis-meta-provider.h"
+
+int
+LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+
+#define ASKED "9100003"
+
+static const gint64 search_ids[] = { 9100003, 9100001, 9100004, 9100099 };
+
+static void
+check_failure(
+	GError   *error,
+	gboolean  may_be_missing
+){
+	if (error == NULL || error->domain != AXIS_META_ERROR ||
+	    (error->code != AXIS_META_ERROR_UNREADABLE && !(may_be_missing && error->code == AXIS_META_ERROR_NOT_FOUND)))
+		abort();
+	g_error_free(error);
+}
+
+static void
+check_title(
+	const AxisMetaTitle *title,
+	gboolean             detail
+){
+	guint i;
+
+	if (title == NULL || title->kind != AXIS_META_KIND_BOOK || title->detail != detail || title->book == NULL ||
+	    !axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, NULL) ||
+	    !axis_meta_book_check(title->book, AXIS_META_HARDCOVER_NAME, NULL))
+		abort();
+	if (!axis_meta_hardcover_id_valid(title->provider_id) || title->poster_ref != NULL)
+		abort();
+	for (i = 0; title->book->series != NULL && i < title->book->series->len; i++) {
+		const AxisMetaBookSeries *series = g_ptr_array_index(title->book->series, i);
+
+		if (series->name == NULL || (series->position != NULL && !axis_meta_book_position_valid(series->position)) ||
+		    (series->main && (series->position == NULL || !axis_meta_book_position_whole(series->position))))
+			abort();
+	}
+}
+
+static void
+check_work(
+	const gchar *text,
+	gsize        length
+){
+	AxisMetaTitle *title = NULL;
+	GError *error = NULL;
+	gint64 canonical = -1;
+
+	if (!axis_meta_hardcover_parse_work(text, length, ASKED, &title, &canonical, &error)) {
+		if (title != NULL)
+			abort();
+		check_failure(error, TRUE);
+		return;
+	}
+	if (error != NULL || canonical < 0 || canonical == 9100003)
+		abort();
+	check_title(title, TRUE);
+	if (strcmp(title->provider_id, ASKED) != 0)
+		abort();
+	axis_meta_title_free(title);
+}
+
+static void
+check_search(
+	const gchar *text,
+	gsize        length
+){
+	GArray *ids = NULL;
+	GError *error = NULL;
+	guint i;
+	guint j;
+
+	if (!axis_meta_hardcover_parse_search(text, length, &ids, &error)) {
+		if (ids != NULL)
+			abort();
+		check_failure(error, FALSE);
+		return;
+	}
+	if (error != NULL || ids == NULL || ids->len > AXIS_META_MAX_RESULTS)
+		abort();
+	for (i = 0; i < ids->len; i++) {
+		gint64 id = g_array_index(ids, gint64, i);
+
+		if (id < 1 || id > G_GINT64_CONSTANT(999999999999))
+			abort();
+		for (j = 0; j < i; j++) {
+			if (g_array_index(ids, gint64, j) == id)
+				abort();
+		}
+	}
+	g_array_unref(ids);
+}
+
+static void
+check_books(
+	const gchar *text,
+	gsize        length
+){
+	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	GPtrArray *titles = NULL;
+	GError *error = NULL;
+	guint i;
+
+	g_array_append_vals(ids, search_ids, G_N_ELEMENTS(search_ids));
+	if (!axis_meta_hardcover_parse_books(text, length, ids, &titles, &error)) {
+		if (titles != NULL)
+			abort();
+		check_failure(error, FALSE);
+	} else {
+		if (error != NULL || titles == NULL || titles->len > ids->len)
+			abort();
+		for (i = 0; i < titles->len; i++) {
+			const AxisMetaTitle *title = g_ptr_array_index(titles, i);
+			gint64 id;
+
+			check_title(title, FALSE);
+			id = g_ascii_strtoll(title->provider_id, NULL, 10);
+			if (id != search_ids[0] && id != search_ids[1] && id != search_ids[2] && id != search_ids[3])
+				abort();
+		}
+		g_ptr_array_unref(titles);
+	}
+	g_array_unref(ids);
+}
+
+static void
+check_isbn(
+	const gchar *text,
+	gsize        length
+){
+	GError *error = NULL;
+	gint64 book = -1;
+
+	if (!axis_meta_hardcover_parse_isbn(text, length, &book, &error)) {
+		check_failure(error, FALSE);
+		return;
+	}
+	if (error != NULL || book < 0)
+		abort();
+}
+
+static gboolean
+https_link(const gchar *link)
+{
+	return link != NULL && g_str_has_prefix(link, "https://") && strlen(link) <= AXIS_META_OAUTH_MAX_LINK_BYTES &&
+		strpbrk(link, "\"<> ") == NULL;
+}
+
+static void
+check_device(
+	const gchar *text,
+	gsize        length
+){
+	AxisMetaOauthDevice device;
+	const gchar *p;
+
+	if (!axis_meta_oauth_parse_device(text, length, &device)) {
+		if (device.device_code != NULL || device.user_code != NULL || device.verification_uri != NULL ||
+		    device.verification_uri_complete != NULL)
+			abort();
+		return;
+	}
+	if (device.device_code == NULL || device.user_code == NULL || !https_link(device.verification_uri) ||
+	    (device.verification_uri_complete != NULL && !https_link(device.verification_uri_complete)) ||
+	    device.expires_in < 1 || device.expires_in > 86400 || device.interval < 1 || device.interval > 300 ||
+	    strlen(device.user_code) > AXIS_META_OAUTH_MAX_USER_CODE || device.user_code[0] == '\0' ||
+	    strlen(device.device_code) > AXIS_META_OAUTH_MAX_SECRET_BYTES)
+		abort();
+	for (p = device.user_code; *p != '\0'; p++) {
+		if (!g_ascii_isupper(*p) && !g_ascii_isdigit(*p) && *p != '-')
+			abort();
+	}
+	axis_meta_oauth_device_clear(&device);
+	if (device.device_code != NULL)
+		abort();
+}
+
+static gboolean
+token_shaped(const gchar *token)
+{
+	const gchar *p;
+	gsize n;
+
+	if (token == NULL)
+		return FALSE;
+	n = strlen(token);
+	if (n < 8 || n > AXIS_META_OAUTH_MAX_SECRET_BYTES)
+		return FALSE;
+	for (p = token; *p != '\0'; p++) {
+		if ((guchar)*p <= 0x20 || (guchar)*p >= 0x7f || *p == '"' || *p == '\\')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+check_tokens(
+	const gchar *text,
+	gsize        length
+){
+	AxisMetaOauthTokens tokens;
+
+	if (!axis_meta_oauth_parse_tokens(text, length, &tokens)) {
+		if (tokens.access_token != NULL || tokens.refresh_token != NULL)
+			abort();
+		return;
+	}
+	if (!token_shaped(tokens.access_token) || !token_shaped(tokens.refresh_token) ||
+	    strcmp(tokens.access_token, tokens.refresh_token) == 0 || tokens.expires_in < 60 ||
+	    tokens.expires_in > 31536000)
+		abort();
+	axis_meta_oauth_tokens_clear(&tokens);
+	if (tokens.access_token != NULL || tokens.refresh_token != NULL)
+		abort();
+}
+
+static void
+check_error(
+	const gchar *data,
+	gsize        length
+){
+	gchar *text = g_strndup(data, length);
+	AxisMetaOauthError said = axis_meta_oauth_error_of(text);
+
+	if (said < AXIS_META_OAUTH_ERROR_NONE || said > AXIS_META_OAUTH_ERROR_OTHER)
+		abort();
+	g_free(text);
+}
+
+static void
+check_limits(
+	const gchar *data,
+	gsize        length
+){
+	gchar *text = g_strndup(data, length);
+	gchar *newline = strchr(text, '\n');
+	const gchar *ratelimit = NULL;
+	AxisMetaRatelimit limits;
+
+	if (newline != NULL) {
+		*newline = '\0';
+		ratelimit = newline + 1;
+	}
+	if (axis_meta_ratelimit_parse(text, ratelimit, &limits)) {
+		if (limits.day_limit < -1 || limits.day_remaining < -1 || limits.day_reset_s < -1 ||
+		    limits.minute_limit < -1 || limits.minute_window_s < -1 || limits.burst < -1 ||
+		    limits.minute_remaining < -1 || limits.minute_reset_s < -1)
+			abort();
+	}
+	g_free(text);
+}
+
+int
+LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+	const gchar *text;
+	gsize length;
+
+	if (size < 1 || size > 1 << 20)
+		return 0;
+	text = (const gchar *)data + 1;
+	length = size - 1;
+	switch (data[0]) {
+	case '0':
+		check_work(text, length);
+		break;
+	case '1':
+		check_search(text, length);
+		break;
+	case '2':
+		check_books(text, length);
+		break;
+	case '3':
+		check_isbn(text, length);
+		break;
+	case '4':
+		check_device(text, length);
+		break;
+	case '5':
+		check_tokens(text, length);
+		break;
+	case '6':
+		check_error(text, length);
+		break;
+	case '7':
+		check_limits(text, length);
+		break;
+	default:
+		break;
+	}
+	return 0;
+}

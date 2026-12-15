@@ -1,0 +1,96 @@
+{
+ "data": {
+  "books": [
+   {
+    "id": 9100099,
+    "title": "The Copperfen Gate",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2021,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": 9100003,
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100001,
+       "name": "Ann Example"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100004,
+    "title": "Saltmere Cycle Omnibus",
+    "subtitle": null,
+    "release_date": "2022-10-04",
+    "release_year": 2022,
+    "compilation": true,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100001,
+       "name": "Ann Example"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100001,
+    "title": "The Saltmere Ledger",
+    "subtitle": null,
+    "release_date": "2019-03-12",
+    "release_year": 2019,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100001,
+       "name": "Ann Example"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100003,
+    "title": "The Copperfen Gate",
+    "subtitle": "A Saltmere Tale",
+    "release_date": "2021-04-06",
+    "release_year": 2021,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100001,
+       "name": "Ann Example"
+      }
+     },
+     {
+      "contribution": "Translator",
+      "author": {
+       "id": 8100002,
+       "name": "Bea Sample"
+      }
+     },
+     {
+      "contribution": "Foreword",
+      "author": {
+       "id": 8100003,
+       "name": "Cal Placeholder"
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

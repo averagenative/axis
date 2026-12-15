@@ -27,6 +27,13 @@ answer of TheTVDB's goes through `tests/tools/scrub-fixture.py --tvdb`
 first, which keeps its shape and makes up every value, to show the shape
 to write into the generator.
 
+The stand-in Hardcover's answers in `hardcover/` are written whole the same
+way, by `tests/tools/make-hardcover-fixtures.py` from made-up books, and
+`make check-made-up` checks them too. No answer of the real Hardcover was
+fetched for them: their shape is the one
+`src/meta/axis-meta-hardcover-assumed.h` assumes from Hardcover's
+documentation.
+
 ## The check
 
 `make check-made-up` (part of `make check`; Python 3, no network) runs

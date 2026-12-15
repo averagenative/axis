@@ -185,6 +185,8 @@ axis_meta_get_setting_table(AxisMeta *self);
  * @request_timeout_ms: one request's deadline (0: the default)
  * @background_ms: how long a fetch nobody waits for may wait for its
  *   provider's budget (0: a minute)
+ * @signin_poll_ms: a sign-in's polls are this far apart, and slow_down adds
+ *   this (0: as the provider says)
  *
  * For tests.
  */
@@ -193,6 +195,7 @@ typedef struct
 	guint request_timeout_ms;
 	guint background_ms;
 	guint token_renew_s;	/* a login's token is renewed after this (0: AXIS_META_TOKEN_RENEW_S) */
+	guint signin_poll_ms;
 } AxisMetaTuning;
 
 void
@@ -342,6 +345,14 @@ axis_meta_provider_find(
  * @test_text: (nullable): what the latest "Test the key" said, safe to show
  * @test_ok: whether it worked
  * @test_us: when (real time), 0 if never
+ * @signs_in: a person signs Axis in to it (AxisMetaProviderInfo.signin)
+ * @signed_in: Axis is signed in to it now
+ * @day_spent: its budget for the day is spent: nothing is sent to it until
+ *   the day renews
+ * @unreadable_us: when its last answer to a search, a title or a lookup
+ *   could not be read (real time); 0 when the last one could
+ *
+ * axis_meta_provider_ready() says whether it can be asked.
  */
 typedef struct
 {
@@ -358,6 +369,10 @@ typedef struct
 	gint64                      test_us;
 	gchar                      *key_given_by;
 	gchar                      *pin_given_by;
+	gboolean                    signs_in;
+	gboolean                    signed_in;
+	gboolean                    day_spent;
+	gint64                      unreadable_us;
 } AxisMetaProviderStatus;
 
 void
@@ -369,6 +384,148 @@ axis_meta_provider_status(
 
 void
 axis_meta_provider_status_clear(AxisMetaProviderStatus *status);
+
+/* Whether the provider of @status can be asked now: it needs no key or has
+ * one, and it needs no sign-in or Axis is signed in with budget left. */
+gboolean
+axis_meta_provider_ready(const AxisMetaProviderStatus *status);
+
+/**
+ * axis_meta_provider_for_kind:
+ * @after: (nullable): a provider: only those after it are considered
+ *
+ * The first provider (in the order they were added) that serves @kind, is
+ * not secondary and can be asked now (axis_meta_provider_ready()); with
+ * @after, the next such one after it (the one to fall back to).
+ *
+ * Returns: (nullable): the provider
+ */
+const AxisMetaProviderInfo *
+axis_meta_provider_for_kind(
+	AxisMeta                   *self,
+	AxisMetaKind                kind,
+	const AxisMetaProviderInfo *after
+);
+
+/* ── Signing in (axis-meta-signin.c) ────────────────────────────── */
+
+/**
+ * AxisMetaSigninState:
+ * @AXIS_META_SIGNIN_UNAVAILABLE: the provider has no sign-in, or no client
+ *   id is set (a build without one, or the setting emptied)
+ * @AXIS_META_SIGNIN_SIGNED_OUT: not signed in
+ * @AXIS_META_SIGNIN_WAITING: a code is shown, waiting for a person to
+ *   approve Axis at the provider
+ * @AXIS_META_SIGNIN_SIGNED_IN: signed in
+ * @AXIS_META_SIGNIN_REFUSED: the provider refused the refresh token: the
+ *   sign-in ended, and nothing is sent until a person signs in again
+ * @AXIS_META_SIGNIN_LOST: the answer to a renewal of the refresh token was
+ *   lost (the daemon stopped, or the network failed, after it was sent):
+ *   the token may have been spent, so it is not sent again, and a person
+ *   signs in again
+ */
+typedef enum
+{
+	AXIS_META_SIGNIN_UNAVAILABLE,
+	AXIS_META_SIGNIN_SIGNED_OUT,
+	AXIS_META_SIGNIN_WAITING,
+	AXIS_META_SIGNIN_SIGNED_IN,
+	AXIS_META_SIGNIN_REFUSED,
+	AXIS_META_SIGNIN_LOST
+} AxisMetaSigninState;
+
+/**
+ * AxisMetaSigninStatus:
+ * @state: where the sign-in is
+ * @user_code: (nullable): while waiting, the code a person types
+ * @link: (nullable): while waiting, where they type it
+ * @link_complete: (nullable): while waiting, the address with the code in
+ *   it, when the provider gave one on its own host
+ * @expires_us: while waiting, when the code expires (real time)
+ * @signed_in_us: signed in: since when (real time)
+ * @ended_us: refused or lost: when (real time)
+ * @problem: (nullable): what ended the last attempt to sign in, safe to
+ *   show ("The code expired before Axis was approved.")
+ * @budget_limit: the day's requests
+ * @budget_used: how many of them are used
+ * @budget_reset_us: when the day renews (real time), 0 if not known
+ * @budget_from_provider: the figures are the provider's own (its RateLimit
+ *   headers); otherwise Axis counted its own requests since midnight UTC
+ *
+ * Never a token, a device code or anything the provider could use as one.
+ */
+typedef struct
+{
+	AxisMetaSigninState  state;
+	gchar               *user_code;
+	gchar               *link;
+	gchar               *link_complete;
+	gint64               expires_us;
+	gint64               signed_in_us;
+	gint64               ended_us;
+	gchar               *problem;
+	gint64               budget_limit;
+	gint64               budget_used;
+	gint64               budget_reset_us;
+	gboolean             budget_from_provider;
+} AxisMetaSigninStatus;
+
+/* The sign-in of the provider @name (reads the store). */
+void
+axis_meta_signin_get_status(
+	AxisMeta             *self,
+	const gchar          *name,
+	AxisMetaSigninStatus *status
+);
+
+void
+axis_meta_signin_status_clear(AxisMetaSigninStatus *status);
+
+/**
+ * axis_meta_signin_start:
+ *
+ * Starts a sign-in to the provider @name: asks it for a code (one request,
+ * which may block for its deadline), then asks every interval, on a thread
+ * of its own, whether a person approved Axis, until they do, refuse, the
+ * code expires, axis_meta_signin_cancel() or the daemon stops.  A sign-in
+ * already waiting is kept.  While Axis is signed in it is refused
+ * (AXIS_META_ERROR_INVALID): sign out first.
+ *
+ * Returns: %TRUE if a code is shown now; otherwise *@error says why
+ */
+gboolean
+axis_meta_signin_start(
+	AxisMeta     *self,
+	const gchar  *name,
+	GError      **error
+);
+
+/* Stops waiting for a person (the code is forgotten). */
+void
+axis_meta_signin_cancel(
+	AxisMeta    *self,
+	const gchar *name
+);
+
+/**
+ * axis_meta_signin_sign_out:
+ * @revoked: (out) (optional): the provider confirmed it revoked the token
+ *
+ * Signs out of the provider @name: revokes the refresh token at the
+ * provider (which ends its access token too), then forgets both tokens and
+ * the sign-in, whatever the revocation answered.  When it was not
+ * confirmed, the person removes Axis at the provider
+ * (AxisMetaSigninInfo.account_url).
+ *
+ * Returns: %FALSE only if the store could not forget the sign-in
+ */
+gboolean
+axis_meta_signin_sign_out(
+	AxisMeta     *self,
+	const gchar  *name,
+	gboolean     *revoked,
+	GError      **error
+);
 
 /* Whether @info may be offered: it is not secondary, or its key is set
  * (a provider that needs none is always offered). */

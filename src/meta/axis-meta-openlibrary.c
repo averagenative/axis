@@ -298,7 +298,9 @@ static const AxisMetaProviderInfo openlibrary_info = {
 	NULL,
 	image_hosts,
 	AXIS_META_OPENLIBRARY_CONTACT_SETTING,
-	AXIS_META_OPENLIBRARY_RATE_ANONYMOUS
+	AXIS_META_OPENLIBRARY_RATE_ANONYMOUS,
+	/* No sign-in. */
+	NULL
 };
 
 const AxisMetaProviderInfo *

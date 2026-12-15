@@ -57,6 +57,7 @@
 #include "library/axis-library.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-tmdb.h"
+#include "meta/axis-meta-hardcover.h"
 #include "meta/axis-meta-openlibrary.h"
 #include "meta/axis-meta-tvdb.h"
 #include "modules/movies/axis-movies.h"
@@ -1515,12 +1516,15 @@ serve(
 	/* Metadata: titles from the providers, kept in the database, and their
 	 * artwork in the data directory.  TMDb is the provider of films and
 	 * series; TheTVDB, after it, a second source of series' details, asked
-	 * only where it is named and offered only with its key.  Open Library
-	 * gives the details and covers of books, and is asked only while the
+	 * only where it is named and offered only with its key.  Hardcover gives
+	 * the details of books once a person signs Axis in to it on the Book
+	 * details page, so it comes before Open Library, which gives the covers
+	 * and answers for books without a sign-in; both are asked only while the
 	 * Books module is on. */
 	meta = axis_meta_new(pool, settings, data, error);
 	if (meta == NULL || !axis_meta_add_provider(meta, axis_meta_tmdb_get_info(), error) ||
 	    !axis_meta_add_provider(meta, axis_meta_tvdb_get_info(), error) ||
+	    !axis_meta_add_provider(meta, axis_meta_hardcover_get_info(), error) ||
 	    !axis_meta_add_provider(meta, axis_meta_openlibrary_get_info(), error))
 		return 1;
 	add_plugin_kinds(plugins, NULL, NULL, meta);

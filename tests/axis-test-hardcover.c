@@ -1,0 +1,488 @@
+/*
+ * axis-test-hardcover.c - a stand-in Hardcover for the tests
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include "axis-test-hardcover.h"
+
+#include <string.h>
+
+#include "meta/axis-meta-hardcover.h"
+
+#define DIR "tests/fixtures/hardcover/"
+
+static GBytes *
+fixture(const gchar *name)
+{
+	g_autofree gchar *path = g_strconcat(DIR, name, NULL);
+	g_autoptr(GError) error = NULL;
+	gchar *text = NULL;
+	gsize length = 0;
+
+	if (!g_file_get_contents(path, &text, &length, &error))
+		g_error("cannot read %s: %s", path, error->message);
+	return g_bytes_new_take(text, length);
+}
+
+static void
+answer_json(
+	AxisTestPlexAnswer *answer,
+	guint               status,
+	GBytes             *body
+){
+	answer->status = status;
+	answer->content_type = g_strdup("application/json");
+	answer->body = body;
+}
+
+static void
+answer_file(
+	AxisTestPlexAnswer *answer,
+	guint               status,
+	const gchar        *name
+){
+	answer_json(answer, status, fixture(name));
+}
+
+/* With the lock held: the headers of every answer, when asked for. */
+static void
+add_headers(
+	AxisTestHardcover  *self,
+	AxisTestPlexAnswer *answer,
+	gboolean            busy
+){
+	GPtrArray *headers = g_ptr_array_new();
+
+	if (self->ratelimit) {
+		g_ptr_array_add(headers, g_strdup("RateLimit-Policy"));
+		g_ptr_array_add(headers, g_strdup("\"Free\";q=60;w=60;burst=10, \"daily\";q=5000;w=86400"));
+		g_ptr_array_add(headers, g_strdup("RateLimit"));
+		g_ptr_array_add(headers, g_strdup_printf("\"Free\";r=8;t=0, \"daily\";r=%" G_GINT64_FORMAT ";t=51234",
+			self->day_remaining));
+	}
+	if (busy) {
+		g_ptr_array_add(headers, g_strdup("Retry-After"));
+		g_ptr_array_add(headers, g_strdup("1"));
+	}
+	if (headers->len == 0) {
+		g_ptr_array_free(headers, TRUE);
+		return;
+	}
+	g_ptr_array_add(headers, NULL);
+	answer->headers = (gchar **)g_ptr_array_free(headers, FALSE);
+}
+
+static gboolean
+form_of(
+	const AxisTestPlexRequest *request,
+	GHashTable               **form
+){
+	gsize length = 0;
+	const gchar *body = request->body != NULL ? g_bytes_get_data(request->body, &length) : NULL;
+
+	*form = body != NULL ? g_uri_parse_params(body, (gssize)length, "&", G_URI_PARAMS_WWW_FORM, NULL) : NULL;
+	return *form != NULL;
+}
+
+/* With the lock held: a new pair of tokens. */
+static GBytes *
+new_tokens(AxisTestHardcover *self)
+{
+	gchar *text;
+
+	self->serial++;
+	g_free(self->access);
+	g_free(self->refresh);
+	self->access = g_strdup_printf("hc_at_made_up_%04u", self->serial);
+	self->refresh = g_strdup_printf("hc_rt_made_up_%04u", self->serial);
+	g_ptr_array_add(self->given, g_strdup(self->access));
+	g_ptr_array_add(self->given, g_strdup(self->refresh));
+	text = g_strdup_printf("{\"access_token\": \"%s\", \"refresh_token\": \"%s\", \"token_type\": \"Bearer\","
+		" \"expires_in\": 604800, \"scope\": \"read:catalog\"}", self->access, self->refresh);
+	return g_bytes_new_take(text, strlen(text));
+}
+
+static gboolean
+spent(
+	AxisTestHardcover *self,
+	const gchar       *token
+){
+	guint i;
+
+	for (i = 0; i < self->spent->len; i++) {
+		if (g_strcmp0(g_ptr_array_index(self->spent, i), token) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* With the lock held. */
+static void
+handle_token(
+	AxisTestHardcover   *self,
+	GHashTable          *form,
+	AxisTestPlexAnswer  *answer
+){
+	const gchar *grant = g_hash_table_lookup(form, "grant_type");
+
+	if (g_strcmp0(g_hash_table_lookup(form, "client_id"), AXIS_BOOKS_HARDCOVER_CLIENT_ID) != 0) {
+		answer_json(answer, 401, g_bytes_new_static("{\"error\": \"invalid_client\"}", 27));
+		return;
+	}
+	if (g_strcmp0(grant, "urn:ietf:params:oauth:grant-type:device_code") == 0) {
+		self->polls++;
+		if (g_strcmp0(g_hash_table_lookup(form, "device_code"), AXIS_TEST_HARDCOVER_DEVICE_CODE) != 0 ||
+		    self->device_used)
+			answer_file(answer, 400, "invalid-grant.json");
+		else if (self->slow_down) {
+			self->slow_down = FALSE;
+			answer_file(answer, 400, "slow-down.json");
+		} else if (self->denied)
+			answer_file(answer, 400, "denied.json");
+		else if (!self->approved)
+			answer_file(answer, 400, "pending.json");
+		else {
+			self->device_used = TRUE;
+			answer_json(answer, 200, new_tokens(self));
+		}
+		return;
+	}
+	if (g_strcmp0(grant, "refresh_token") == 0) {
+		const gchar *token = g_hash_table_lookup(form, "refresh_token");
+
+		self->renewals++;
+		if (g_hash_table_lookup(form, "scope") != NULL)
+			g_error("a renewal sent a scope");
+		if (token != NULL && spent(self, token)) {
+			/* Sent twice: the whole chain is revoked. */
+			self->chain_revoked = TRUE;
+			g_clear_pointer(&self->access, g_free);
+			g_clear_pointer(&self->refresh, g_free);
+			answer_file(answer, 400, "invalid-grant.json");
+			return;
+		}
+		switch (self->renew_mode) {
+		case AXIS_TEST_HARDCOVER_BUSY:
+			answer_json(answer, 429, g_bytes_new_static("{}", 2));
+			add_headers(self, answer, TRUE);
+			return;
+		case AXIS_TEST_HARDCOVER_REFUSE:
+			if (token != NULL)
+				g_ptr_array_add(self->spent, g_strdup(token));
+			g_clear_pointer(&self->access, g_free);
+			g_clear_pointer(&self->refresh, g_free);
+			answer_file(answer, 400, "invalid-grant.json");
+			return;
+		case AXIS_TEST_HARDCOVER_DROP:
+		case AXIS_TEST_HARDCOVER_BROKEN:
+			/* Taken in, and rotated: the answer is lost. */
+			if (token != NULL && g_strcmp0(token, self->refresh) == 0) {
+				g_ptr_array_add(self->spent, g_strdup(token));
+				g_bytes_unref(new_tokens(self));
+			}
+			if (self->renew_mode == AXIS_TEST_HARDCOVER_DROP) {
+				answer->hang = TRUE;
+				answer->status = 200;
+			} else {
+				answer_json(answer, 500, g_bytes_new_static("{}", 2));
+			}
+			return;
+		default:
+			break;
+		}
+		if (token == NULL || g_strcmp0(token, self->refresh) != 0) {
+			answer_file(answer, 400, "invalid-grant.json");
+			return;
+		}
+		g_ptr_array_add(self->spent, g_strdup(token));
+		answer_json(answer, 200, new_tokens(self));
+		add_headers(self, answer, FALSE);
+		return;
+	}
+	answer_json(answer, 400, g_bytes_new_static("{\"error\": \"unsupported_grant_type\"}", 35));
+}
+
+/* The value of "name":N or "name":"text" in a GraphQL request's body. */
+static gchar *
+variable(
+	const gchar *body,
+	const gchar *name
+){
+	g_autofree gchar *key = g_strdup_printf("\"%s\":", name);
+	const gchar *at = strstr(body, key);
+	const gchar *end;
+
+	if (at == NULL)
+		return NULL;
+	at += strlen(key);
+	if (*at == '"') {
+		at++;
+		end = strchr(at, '"');
+	} else {
+		end = at + strspn(at, "0123456789");
+	}
+	return end != NULL ? g_strndup(at, (gsize)(end - at)) : NULL;
+}
+
+/* With the lock held. */
+static void
+handle_query(
+	AxisTestHardcover          *self,
+	const AxisTestPlexRequest  *request,
+	AxisTestPlexAnswer         *answer
+){
+	const gchar *auth = axis_test_plex_request_header(request, "Authorization");
+	gsize length = 0;
+	const gchar *data = request->body != NULL ? g_bytes_get_data(request->body, &length) : NULL;
+	g_autofree gchar *body = data != NULL ? g_strndup(data, length) : g_strdup("");
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *name = NULL;
+
+	if (auth == NULL || !g_str_has_prefix(auth, "Bearer ") || self->access == NULL ||
+	    strcmp(auth + 7, self->access) != 0 || self->query_mode == AXIS_TEST_HARDCOVER_REFUSE) {
+		self->refused_queries++;
+		answer_file(answer, 401, "invalid-token.json");
+		return;
+	}
+	if (strstr(body, "mutation") != NULL)
+		g_error("a query to Hardcover holds a mutation");
+	self->queries++;
+	if (self->ratelimit && self->day_remaining > 0)
+		self->day_remaining--;
+	switch (self->query_mode) {
+	case AXIS_TEST_HARDCOVER_BUSY:
+		answer_json(answer, 429, g_bytes_new_static("{}", 2));
+		add_headers(self, answer, TRUE);
+		return;
+	case AXIS_TEST_HARDCOVER_CAPACITY:
+		answer_file(answer, 403, "capacity.json");
+		add_headers(self, answer, FALSE);
+		return;
+	case AXIS_TEST_HARDCOVER_BROKEN:
+		answer_json(answer, 500, g_bytes_new_static("{}", 2));
+		return;
+	default:
+		break;
+	}
+	if (strstr(body, "books_by_pk") != NULL) {
+		id = variable(body, "id");
+		if (self->query_mode == AXIS_TEST_HARDCOVER_OTHER_SHAPE && g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0)
+			name = g_strdup("work-other-shape.json");
+		else if (g_strcmp0(id, "9100001") == 0 || g_strcmp0(id, "9100003") == 0 || g_strcmp0(id, "9100004") == 0)
+			name = g_strdup_printf("work-%s.json", id);
+		else
+			name = g_strdup("work-missing.json");
+	} else if (strstr(body, "search(") != NULL) {
+		g_autofree gchar *q = variable(body, "q");
+
+		name = g_strdup(q != NULL && strstr(q, "nothing") != NULL ? "search-empty.json" : "search.json");
+	} else if (strstr(body, "books(where") != NULL) {
+		name = g_strdup("books.json");
+	} else if (strstr(body, "editions(where") != NULL) {
+		g_autofree gchar *isbn = variable(body, "isbn13");
+
+		if (g_strcmp0(isbn, "9780000000019") == 0 || g_strcmp0(isbn, "9780000000026") == 0)
+			name = g_strdup("isbn-9100001.json");
+		else if (g_strcmp0(isbn, "9780000000033") == 0 || g_strcmp0(isbn, "9780000000040") == 0)
+			name = g_strdup("isbn-9100003.json");
+		else
+			name = g_strdup("isbn-none.json");
+	} else {
+		name = g_strdup("errors.json");
+	}
+	answer_file(answer, 200, name);
+	add_headers(self, answer, FALSE);
+}
+
+static void
+handle(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	AxisTestHardcover *self = user_data;
+	g_autoptr(GHashTable) form = NULL;
+
+	if (strcmp(request->method, "POST") != 0) {
+		answer->status = 405;
+		return;
+	}
+	g_mutex_lock(&self->lock);
+	if (strcmp(request->path, "/v1/graphql") == 0) {
+		handle_query(self, request, answer);
+	} else if (!form_of(request, &form)) {
+		answer->status = 400;
+	} else if (strcmp(request->path, "/oauth2/device") == 0) {
+		if (g_strcmp0(g_hash_table_lookup(form, "scope"), AXIS_META_HARDCOVER_SCOPE) != 0)
+			answer_file(answer, 400, "insufficient-scope.json");
+		else if (g_strcmp0(g_hash_table_lookup(form, "client_id"), AXIS_BOOKS_HARDCOVER_CLIENT_ID) != 0)
+			answer_json(answer, 401, g_bytes_new_static("{\"error\": \"invalid_client\"}", 27));
+		else {
+			self->device_used = FALSE;
+			g_ptr_array_add(self->given, g_strdup(AXIS_TEST_HARDCOVER_DEVICE_CODE));
+			answer_file(answer, 200, self->elsewhere ? "device-elsewhere.json" : "device.json");
+		}
+	} else if (strcmp(request->path, "/oauth2/token") == 0) {
+		handle_token(self, form, answer);
+	} else if (strcmp(request->path, "/oauth2/revoke") == 0) {
+		const gchar *token = g_hash_table_lookup(form, "token");
+
+		self->revokes++;
+		if (token != NULL && g_strcmp0(token, self->refresh) == 0) {
+			g_clear_pointer(&self->access, g_free);
+			g_clear_pointer(&self->refresh, g_free);
+		}
+		answer_json(answer, 200, g_bytes_new_static("{}", 2));
+	} else {
+		answer->status = 404;
+	}
+	g_mutex_unlock(&self->lock);
+}
+
+AxisTestHardcover *
+axis_test_hardcover_new(void)
+{
+	AxisTestHardcover *self = g_new0(AxisTestHardcover, 1);
+
+	g_mutex_init(&self->lock);
+	self->spent = g_ptr_array_new_with_free_func(g_free);
+	self->given = g_ptr_array_new_with_free_func(g_free);
+	self->day_remaining = 4231;
+	self->api = axis_test_plex_new();
+	self->origin = axis_test_plex_base(self->api);
+	self->info = *axis_meta_hardcover_get_info();
+	self->info.api_origin = self->origin;
+	self->info.image_origin = self->origin;
+	/* The tests ask more than ten times in a row. */
+	self->info.default_rate = 50.0;
+	self->info.burst = 20;
+	axis_test_plex_set_handler(self->api, handle, self);
+	return self;
+}
+
+void
+axis_test_hardcover_free(AxisTestHardcover *self)
+{
+	if (self == NULL)
+		return;
+	axis_test_plex_free(self->api);
+	g_free(self->origin);
+	g_free(self->access);
+	g_free(self->refresh);
+	g_ptr_array_unref(self->spent);
+	g_ptr_array_unref(self->given);
+	g_mutex_clear(&self->lock);
+	g_free(self);
+}
+
+void
+axis_test_hardcover_approve(AxisTestHardcover *self)
+{
+	g_mutex_lock(&self->lock);
+	self->approved = TRUE;
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_hardcover_deny(AxisTestHardcover *self)
+{
+	g_mutex_lock(&self->lock);
+	self->denied = TRUE;
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_hardcover_expire_access(AxisTestHardcover *self)
+{
+	g_mutex_lock(&self->lock);
+	g_clear_pointer(&self->access, g_free);
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_hardcover_set_modes(
+	AxisTestHardcover     *self,
+	AxisTestHardcoverMode  renew,
+	AxisTestHardcoverMode  query
+){
+	g_mutex_lock(&self->lock);
+	self->renew_mode = renew;
+	self->query_mode = query;
+	g_mutex_unlock(&self->lock);
+}
+
+guint
+axis_test_hardcover_count(
+	AxisTestHardcover *self,
+	const guint       *counter
+){
+	guint value;
+
+	g_mutex_lock(&self->lock);
+	value = *counter;
+	g_mutex_unlock(&self->lock);
+	return value;
+}
+
+GPtrArray *
+axis_test_hardcover_secrets(AxisTestHardcover *self)
+{
+	GPtrArray *copy = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	g_mutex_lock(&self->lock);
+	for (i = 0; i < self->given->len; i++)
+		g_ptr_array_add(copy, g_strdup(g_ptr_array_index(self->given, i)));
+	g_mutex_unlock(&self->lock);
+	return copy;
+}
+
+gchar *
+axis_test_hardcover_refresh(AxisTestHardcover *self)
+{
+	gchar *token;
+
+	g_mutex_lock(&self->lock);
+	token = g_strdup(self->refresh);
+	g_mutex_unlock(&self->lock);
+	return token;
+}
+
+gboolean
+axis_test_hardcover_wait_state(
+	AxisMeta            *meta,
+	AxisMetaSigninState  state,
+	guint                ms
+){
+	gint64 until = g_get_monotonic_time() + (gint64)ms * 1000;
+
+	for (;;) {
+		AxisMetaSigninStatus status;
+		gboolean there;
+
+		axis_meta_signin_get_status(meta, AXIS_META_HARDCOVER_NAME, &status);
+		there = status.state == state;
+		axis_meta_signin_status_clear(&status);
+		if (there)
+			return TRUE;
+		if (g_get_monotonic_time() >= until)
+			return FALSE;
+		while (g_main_context_iteration(NULL, FALSE))
+			;
+		g_usleep(10000);
+	}
+}
+
+void
+axis_test_hardcover_sign_in(
+	AxisTestHardcover *self,
+	AxisMeta          *meta
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!axis_meta_signin_start(meta, AXIS_META_HARDCOVER_NAME, &error))
+		g_error("the sign-in did not start: %s", error->message);
+	axis_test_hardcover_approve(self);
+	if (!axis_test_hardcover_wait_state(meta, AXIS_META_SIGNIN_SIGNED_IN, 10000))
+		g_error("the sign-in did not end signed in");
+}

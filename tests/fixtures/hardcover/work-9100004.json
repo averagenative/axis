@@ -1,0 +1,56 @@
+{
+ "data": {
+  "books_by_pk": {
+   "id": 9100004,
+   "title": "Saltmere Cycle Omnibus",
+   "subtitle": null,
+   "release_date": "2022-10-04",
+   "release_year": 2022,
+   "compilation": true,
+   "is_partial_book": false,
+   "canonical_id": null,
+   "contributions": [
+    {
+     "contribution": null,
+     "author": {
+      "id": 8100001,
+      "name": "Ann Example"
+     }
+    }
+   ],
+   "description": null,
+   "book_series": [
+    {
+     "position": 1,
+     "details": "1-3",
+     "compilation": true,
+     "featured": true,
+     "series": {
+      "id": 7100001,
+      "name": "Saltmere Cycle",
+      "primary_books_count": 5
+     }
+    }
+   ],
+   "editions": [
+    {
+     "id": 6100008,
+     "isbn_13": null,
+     "isbn_10": null,
+     "asin": null,
+     "title": "Saltmere Cycle Omnibus",
+     "edition_format": "Ebook",
+     "reading_format_id": 4,
+     "release_date": null,
+     "language": {
+      "code2": "en",
+      "code3": "eng"
+     },
+     "publisher": {
+      "name": "Made-up House"
+     }
+    }
+   ]
+  }
+ }
+}
