@@ -1024,6 +1024,12 @@ test_signed_in(Fixture *fx, gconstpointer data)
 	reply = get_as_admin(fx, "/books/add?q=saltmere");
 	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
 	axis_test_reply_clear(&reply);
+	/* The Metadata page sends a person to the Book details page. */
+	reply = get_as_admin(fx, "/metadata");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "A sign-in, on the Book details page");
+	assert_contains(reply.body, "Not signed in");
+	axis_test_reply_clear(&reply);
 	g_assert_cmpuint(requests_to_hardcover(fx), ==, 0);
 
 	/* The sign-in: the code, Hardcover's address, the address with the code
@@ -1109,6 +1115,10 @@ test_signed_in(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = get_as_admin(fx, "/books/details");
 	assert_contains(reply.body, "Questions to Hardcover today:");
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/metadata");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Not signed in");
 	axis_test_reply_clear(&reply);
 
 	assert_secrets_kept(fx);
