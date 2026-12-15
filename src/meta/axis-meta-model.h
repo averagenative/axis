@@ -174,6 +174,10 @@ typedef struct
  *   editions and its own facts; %NULL for a film or a series, and for a book
  *   whose answer said nothing of them.  A book's first publication is
  *   @release_date (at @book's precision) and its year @year
+ * @poster_provider: (nullable): from the store only: a book's cover that
+ *   another provider than its record's gave (Open Library's for a work
+ *   Hardcover's record made), the name of that provider; %NULL: @poster_ref
+ *   is @provider's (axis_meta_title_poster_provider())
  *
  * Text fields are cleaned (valid UTF-8, no control characters, cut to
  * their limits) or %NULL; numbers are 0 for unknown.
@@ -210,6 +214,7 @@ typedef struct
 	gboolean        adult;
 	gboolean        adult_known;
 	struct _AxisMetaBook *book;
+	gchar          *poster_provider;
 } AxisMetaTitle;
 
 AxisMetaTitle *
@@ -217,6 +222,11 @@ axis_meta_title_new(AxisMetaKind kind);
 
 void
 axis_meta_title_free(AxisMetaTitle *title);
+
+/* The provider whose image @title's poster_ref is: its poster_provider, else
+ * its provider. */
+const gchar *
+axis_meta_title_poster_provider(const AxisMetaTitle *title);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMetaTitle, axis_meta_title_free)
 

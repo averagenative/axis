@@ -61,6 +61,17 @@ axis_meta_book_edition_free(AxisMetaBookEdition *edition)
 	g_free(edition);
 }
 
+void
+axis_meta_book_series_free(AxisMetaBookSeries *series)
+{
+	if (series == NULL)
+		return;
+	g_free(series->key);
+	g_free(series->name);
+	g_free(series->position);
+	g_free(series);
+}
+
 AxisMetaBook *
 axis_meta_book_new(void)
 {
@@ -76,8 +87,99 @@ axis_meta_book_free(AxisMetaBook *book)
 		g_ptr_array_unref(book->credits);
 	if (book->editions != NULL)
 		g_ptr_array_unref(book->editions);
+	if (book->series != NULL)
+		g_ptr_array_unref(book->series);
 	g_free(book->subtitle);
 	g_free(book);
+}
+
+/* ── Places in a series ─────────────────────────────────────────── */
+
+gchar *
+axis_meta_book_position_of(gdouble number)
+{
+	gint64 thousandths;
+	gint64 whole;
+	gint64 fraction;
+	gchar *text;
+	gsize n;
+
+	if (!(number >= 0 && number <= AXIS_META_BOOK_MAX_POSITION))
+		return NULL;
+	thousandths = (gint64)(number * 1000.0 + 0.5);
+	whole = thousandths / 1000;
+	fraction = thousandths % 1000;
+	if (whole > AXIS_META_BOOK_MAX_POSITION)
+		return NULL;
+	if (fraction == 0)
+		return g_strdup_printf("%" G_GINT64_FORMAT, whole);
+	text = g_strdup_printf("%" G_GINT64_FORMAT ".%03" G_GINT64_FORMAT, whole, fraction);
+	n = strlen(text);
+	while (text[n - 1] == '0')
+		text[--n] = '\0';
+	return text;
+}
+
+/* One number of a place: 1 to 5 digits, then optionally '.' and 1 to 3;
+ * *@end after it, *@value its value. */
+static gboolean
+position_number(
+	const gchar  *text,
+	const gchar **end,
+	gdouble      *value
+){
+	const gchar *p = text;
+	guint n = 0;
+	guint f = 0;
+
+	while (g_ascii_isdigit(*p) && n < 6) {
+		p++;
+		n++;
+	}
+	if (n == 0 || n > 5)
+		return FALSE;
+	if (*p == '.') {
+		p++;
+		while (g_ascii_isdigit(*p) && f < 4) {
+			p++;
+			f++;
+		}
+		if (f == 0 || f > 3)
+			return FALSE;
+	}
+	*value = g_ascii_strtod(text, NULL);
+	*end = p;
+	return TRUE;
+}
+
+gboolean
+axis_meta_book_position_valid(const gchar *position)
+{
+	const gchar *end = NULL;
+	gdouble first = 0;
+	gdouble last = 0;
+
+	if (position == NULL || !position_number(position, &end, &first))
+		return FALSE;
+	if (*end == '\0')
+		return TRUE;
+	if (*end != '-' || !position_number(end + 1, &end, &last) || *end != '\0')
+		return FALSE;
+	return last >= first;
+}
+
+gboolean
+axis_meta_book_position_whole(const gchar *position)
+{
+	const gchar *p;
+
+	if (!axis_meta_book_position_valid(position))
+		return FALSE;
+	for (p = position; *p != '\0'; p++) {
+		if (!g_ascii_isdigit(*p))
+			return FALSE;
+	}
+	return TRUE;
 }
 
 static const gchar *const roles[] = { "author", "editor", "translator", "illustrator", "contributor", NULL };
@@ -243,6 +345,31 @@ axis_meta_book_check(
 				if ((edition->isbn13 != NULL && g_strcmp0(other->isbn13, edition->isbn13) == 0) ||
 				    (edition->key != NULL && g_strcmp0(other->key, edition->key) == 0))
 					return refuse(problem, "an edition is listed twice");
+			}
+		}
+	}
+	if (book->series != NULL) {
+		if (book->series->len > AXIS_META_BOOK_MAX_SERIES)
+			return refuse(problem, "it is in too many series");
+		for (i = 0; i < book->series->len; i++) {
+			const AxisMetaBookSeries *series = g_ptr_array_index(book->series, i);
+
+			if (series->name == NULL || !clean_or_null(series->name, AXIS_META_TITLE_MAX_CHARS))
+				return refuse(problem, "a series' name is not clean");
+			if (series->key != NULL && !axis_meta_id_valid(provider, series->key))
+				return refuse(problem, "a series' key is not valid");
+			if (series->position != NULL && !axis_meta_book_position_valid(series->position))
+				return refuse(problem, "a place in a series is not one Axis reads");
+			if (series->works < -1 || series->works > 100000)
+				return refuse(problem, "a series' count of works is out of range");
+			if (series->main && (!axis_meta_book_position_whole(series->position) || book->compilation ||
+			    book->partial))
+				return refuse(problem, "a main book of a series has a place that is not a whole number");
+			for (j = 0; j < i; j++) {
+				const AxisMetaBookSeries *other = g_ptr_array_index(book->series, j);
+
+				if (series->key != NULL && g_strcmp0(other->key, series->key) == 0)
+					return refuse(problem, "a series is listed twice");
 			}
 		}
 	}

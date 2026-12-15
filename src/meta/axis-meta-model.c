@@ -204,7 +204,14 @@ axis_meta_title_free(AxisMetaTitle *title)
 	if (title->sources != NULL)
 		g_ptr_array_unref(title->sources);
 	axis_meta_book_free(title->book);
+	g_free(title->poster_provider);
 	g_free(title);
+}
+
+const gchar *
+axis_meta_title_poster_provider(const AxisMetaTitle *title)
+{
+	return title->poster_provider != NULL ? title->poster_provider : title->provider;
 }
 
 const gchar *

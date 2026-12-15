@@ -218,8 +218,10 @@ axis_meta_artwork_find_shown(
 	 * request merely names. */
 	params[0] = entry->info->name;
 	params[1] = ref;
-	if (axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM meta_title WHERE provider = $1 AND (poster_ref = $2"
-	        " OR backdrop_ref = $2))", 2, params, &shown, &error))
+	/* A book's cover may be another provider's than its record's
+	 * (poster_provider, add-books-module). */
+	if (axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM meta_title WHERE (coalesce(poster_provider, provider) = $1"
+	        " AND poster_ref = $2) OR (provider = $1 AND backdrop_ref = $2))", 2, params, &shown, &error))
 		axis_db_result_get_boolean(shown, 0, 0, &is_shown);
 	else
 		g_debug("artwork: cannot read the store: %s", error->message);
@@ -788,7 +790,8 @@ cleanup_rows(
 		return FALSE;
 	/* What no stored title shows any more. */
 	if (!axis_db_conn_exec(conn, "DELETE FROM meta_artwork a WHERE NOT EXISTS (SELECT 1 FROM meta_title t"
-	        " WHERE t.provider = a.provider AND (t.poster_ref = a.source_ref OR t.backdrop_ref = a.source_ref))"
+	        " WHERE (coalesce(t.poster_provider, t.provider) = a.provider AND t.poster_ref = a.source_ref)"
+	        " OR (t.provider = a.provider AND t.backdrop_ref = a.source_ref))"
 	        " RETURNING sha256", 0, NULL, &unreferenced, error))
 		return FALSE;
 	collect(unreferenced, dropped, &report->unreferenced);

@@ -301,6 +301,14 @@ merge(
 		/* A work's editions are the kept work's; its people are the kept
 		 * record's own (the other's go with it). */
 		"UPDATE meta_book_edition SET title_id = $1::bigint WHERE title_id = $2::bigint",
+		/* Its places in series too, where the kept work has none in that
+		 * series (the rest go with the other). */
+		"UPDATE meta_book_series_member SET title_id = $1::bigint WHERE title_id = $2::bigint"
+		" AND series_id NOT IN (SELECT series_id FROM meta_book_series_member WHERE title_id = $1::bigint)",
+		/* A cover the kept work lacks. */
+		"UPDATE meta_title k SET poster_ref = o.poster_ref, poster_provider = coalesce(o.poster_provider, o.provider)"
+		" FROM meta_title o WHERE k.id = $1::bigint AND o.id = $2::bigint AND k.kind = 'book'"
+		" AND k.poster_ref IS NULL AND o.poster_ref IS NOT NULL",
 		/* A claim between the two is settled by the merge. */
 		"DELETE FROM meta_id_claim WHERE (title_id = $1::bigint AND held_by = $2::bigint)"
 		" OR (title_id = $2::bigint AND held_by = $1::bigint)",
@@ -521,11 +529,105 @@ book_edition(
 		" VALUES ($1, $2, $3::bigint) ON CONFLICT (scheme, value) DO NOTHING", 3, params, NULL, error);
 }
 
+/* The series @provider knows as @key (a new one when it is not known, or
+ * when there is no key), with its name and count of works now. */
+static gboolean
+book_series(
+	AxisDbConn                *conn,
+	const gchar               *provider,
+	const AxisMetaBookSeries  *series,
+	gint64                    *series_id,
+	GError                   **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *works = series->works >= 0 ? g_strdup_printf("%d", series->works) : NULL;
+	const gchar *params[4];
+
+	*series_id = 0;
+	if (series->key != NULL) {
+		params[0] = provider;
+		params[1] = series->key;
+		params[2] = series->name;
+		params[3] = works;
+		if (!axis_db_conn_exec(conn, "UPDATE meta_book_series s SET name = $3, works = coalesce($4::integer, works),"
+		        " fetched_at = now() FROM meta_book_series_key k WHERE k.scheme = $1 AND k.value = $2"
+		        " AND s.id = k.series_id RETURNING s.id", 4, params, &result, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(result) > 0) {
+			*series_id = result_int(result, 0, 0);
+			return TRUE;
+		}
+		g_clear_pointer(&result, axis_db_result_free);
+	}
+	params[0] = series->name;
+	params[1] = works;
+	if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_series (name, works) VALUES ($1, $2::integer) RETURNING id", 2,
+	        params, &result, error))
+		return FALSE;
+	*series_id = result_int(result, 0, 0);
+	if (series->key != NULL) {
+		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, *series_id);
+
+		params[0] = provider;
+		params[1] = series->key;
+		params[2] = id;
+		if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_series_key (scheme, value, series_id)"
+		        " VALUES ($1, $2, $3::bigint)", 3, params, NULL, error))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* The work @id_text's places in series as @provider's answer gives them:
+ * those of the provider's series replace what was stored of them (a series
+ * of another provider's, or of no key, stays). */
+static gboolean
+store_book_series(
+	AxisDbConn          *conn,
+	const gchar         *id_text,
+	const AxisMetaTitle *title,
+	GError             **error
+){
+	const GPtrArray *places = title->book->series;
+	const gchar *params[5];
+	guint i;
+
+	params[0] = id_text;
+	params[1] = title->provider;
+	if (!axis_db_conn_exec(conn, "DELETE FROM meta_book_series_member m WHERE m.title_id = $1::bigint"
+	        " AND EXISTS (SELECT 1 FROM meta_book_series_key k WHERE k.series_id = m.series_id AND k.scheme = $2)", 2,
+	        params, NULL, error))
+		return FALSE;
+	for (i = 0; i < places->len; i++) {
+		const AxisMetaBookSeries *place = g_ptr_array_index(places, i);
+		g_autofree gchar *series_text = NULL;
+		gint64 series_id = 0;
+
+		if (!book_series(conn, title->provider, place, &series_id, error))
+			return FALSE;
+		series_text = g_strdup_printf("%" G_GINT64_FORMAT, series_id);
+		params[0] = series_text;
+		params[1] = id_text;
+		params[2] = place->position;
+		params[3] = place->main ? "true" : "false";
+		/* The first number of a place sorts it ("1-3" with the 1s). */
+		if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_series_member (series_id, title_id, position, sort_key, main)"
+		        " VALUES ($1::bigint, $2::bigint, $3, CASE WHEN $3 IS NULL THEN NULL ELSE split_part($3, '-', 1)::numeric"
+		        " END, $4::boolean) ON CONFLICT (series_id, title_id) DO UPDATE SET position = EXCLUDED.position,"
+		        " sort_key = EXCLUDED.sort_key, main = EXCLUDED.main", 4, params, NULL, error))
+			return FALSE;
+	}
+	/* A series no work is in and no provider knows by a key is no one's. */
+	return axis_db_conn_exec(conn, "DELETE FROM meta_book_series s WHERE NOT EXISTS (SELECT 1 FROM"
+		" meta_book_series_member m WHERE m.series_id = s.id) AND NOT EXISTS (SELECT 1 FROM meta_book_series_key k"
+		" WHERE k.series_id = s.id)", 0, NULL, NULL, error);
+}
+
 /*
  * A book's part of an answer, for the work @id_text: from the record
  * provider (@record), its own facts and its people in order (the people a
  * full record names replace those stored); from either, its editions,
- * added to those stored.
+ * added to those stored, and its places in the provider's series.
  */
 static gboolean
 store_book(
@@ -599,6 +701,10 @@ editions:
 		if (!book_edition(conn, id_text, title->provider, g_ptr_array_index(book->editions, i), error))
 			return FALSE;
 	}
+	/* Its places in series, from either provider: each provider's own
+	 * series, as evidence the editions are (add-books-module, Hardcover). */
+	if (book->series != NULL && !store_book_series(conn, id_text, title, error))
+		return FALSE;
 	return TRUE;
 }
 
@@ -776,6 +882,7 @@ store_title_in_transaction(
 		        "  THEN coalesce($11::date, first_air_date) ELSE first_air_date END,"
 		        " last_air_date = coalesce($12::date, last_air_date),"
 		        " poster_ref = coalesce($13, poster_ref),"
+		        " poster_provider = CASE WHEN $13 IS NULL THEN poster_provider ELSE NULL END,"
 		        " backdrop_ref = coalesce($14, backdrop_ref),"
 		        " provider = $15, provider_id = $16, fetched_at = now(),"
 		        " detail_fetched_at = CASE WHEN $17::boolean THEN now() ELSE detail_fetched_at END,"
@@ -931,6 +1038,19 @@ store_title_in_transaction(
 
 	if (title->kind == AXIS_META_KIND_BOOK && !store_book(conn, id_text, title, record, error))
 		return FALSE;
+	/* A work whose record has no cover takes another provider's: Open
+	 * Library's covers for works Hardcover's record made (add-books-module).
+	 * The page says whose it is. */
+	if (title->kind == AXIS_META_KIND_BOOK && !record && title->poster_ref != NULL) {
+		const gchar *cover[3];
+
+		cover[0] = id_text;
+		cover[1] = title->poster_ref;
+		cover[2] = title->provider;
+		if (!axis_db_conn_exec(conn, "UPDATE meta_title SET poster_ref = $2, poster_provider = $3"
+		        " WHERE id = $1::bigint AND kind = 'book' AND poster_ref IS NULL", 3, cover, NULL, error))
+			return FALSE;
+	}
 
 	*id_out = keep;
 	return TRUE;
@@ -976,7 +1096,7 @@ axis_meta_store_title_from(
 	" array_to_string(genres, E'\\x1f'), cardinality(genres), original_language, release_date::text," \
 	" first_air_date::text, last_air_date::text, poster_ref, backdrop_ref, provider, provider_id, " \
 	EPOCH_US("fetched_at") ", " EPOCH_US("detail_fetched_at") ", " EPOCH_US("viewed_at") ", coalesce(regional_year, 0), adult," \
-	" home_release_date::text, subtitle, date_precision, compilation, partial_book"
+	" home_release_date::text, subtitle, date_precision, compilation, partial_book, poster_provider"
 
 static AxisMetaTitle *
 title_from_row(
@@ -1029,12 +1149,13 @@ title_from_row(
 		title->book->precision = axis_meta_date_precision_from_string(axis_db_result_get_text(result, row, 25));
 		axis_db_result_get_boolean(result, row, 26, &title->book->compilation);
 		axis_db_result_get_boolean(result, row, 27, &title->book->partial);
+		title->poster_provider = result_text(result, row, 28);
 	}
 	return title;
 }
 
-/* A stored book's people and editions, with each one's key at the record
- * provider. */
+/* A stored book's people, editions and places in series, with each one's key
+ * at the record provider. */
 static gboolean
 load_book(
 	AxisDbConn     *conn,
@@ -1044,6 +1165,7 @@ load_book(
 	g_autofree gchar *id_text = g_strdup_printf("%" G_GINT64_FORMAT, title->id);
 	g_autoptr(AxisDbResult) credits = NULL;
 	g_autoptr(AxisDbResult) editions = NULL;
+	g_autoptr(AxisDbResult) places = NULL;
 	const gchar *params[2];
 	guint i;
 
@@ -1060,8 +1182,26 @@ load_book(
 	        " FROM meta_book_edition e WHERE e.title_id = $1::bigint ORDER BY e.published NULLS LAST, e.id LIMIT 200", 2,
 	        params, &editions, error))
 		return FALSE;
+	/* Its series: the main ones first, then by name; each with the record
+	 * provider's key, else any provider's. */
+	if (!axis_db_conn_exec(conn, "SELECT (SELECT k.value FROM meta_book_series_key k WHERE k.series_id = s.id"
+	        " ORDER BY k.scheme = $2 DESC, k.scheme, k.value LIMIT 1), s.name, coalesce(s.works, -1), m.position, m.main"
+	        " FROM meta_book_series_member m JOIN meta_book_series s ON s.id = m.series_id"
+	        " WHERE m.title_id = $1::bigint ORDER BY m.main DESC, s.name, s.id LIMIT 10", 2, params, &places, error))
+		return FALSE;
 	if (title->book == NULL)
 		title->book = axis_meta_book_new();
+	title->book->series = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_book_series_free);
+	for (i = 0; i < axis_db_result_get_n_rows(places); i++) {
+		AxisMetaBookSeries *place = g_new0(AxisMetaBookSeries, 1);
+
+		place->key = result_text(places, i, 0);
+		place->name = result_text(places, i, 1);
+		place->works = (gint)result_int(places, i, 2);
+		place->position = result_text(places, i, 3);
+		axis_db_result_get_boolean(places, i, 4, &place->main);
+		g_ptr_array_add(title->book->series, place);
+	}
 	title->book->credits = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_book_credit_free);
 	for (i = 0; i < axis_db_result_get_n_rows(credits); i++) {
 		AxisMetaBookCredit *credit = g_new0(AxisMetaBookCredit, 1);
