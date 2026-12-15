@@ -1,0 +1,774 @@
+/*
+ * test-web-books.c - the Books pages with the real shell on an ephemeral
+ * loopback port, Open Library as a stand-in on loopback, the Movies and TV
+ * modules beside, a real database and a real volume
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Spec scenarios: (books) Viewer; (metadata) A book's page, the Open
+ * Library half (the Hardcover half waits for the Hardcover provider);
+ * (web-shell) Three media types; A checklist item.  And the module's pages
+ * as an administrator uses them: found by ISBN, added, added again,
+ * changed and removed, each in the history with its user, and every page
+ * free of scripts and inline styles.
+ *
+ * With AXIS_TEST_BOOKS_PAGES set to a directory, the pages are also saved
+ * there, for looking at in a browser.
+ */
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <glib.h>
+#include <htmx-glib.h>
+#include <libsoup/soup.h>
+#include <string.h>
+
+#include "axis-test-books.h"
+#include "axis-test-case.h"
+#include "axis-test-db.h"
+#include "axis-test-jobs.h"
+#include "axis-test-library.h"
+#include "axis-test-web.h"
+#include "core/axis-data-dir.h"
+#include "core/axis-module-state.h"
+#include "download/axis-download.h"
+#include "indexer/axis-indexer.h"
+#include "meta/axis-meta.h"
+#include "modules/books/axis-books.h"
+#include "modules/movies/axis-movies.h"
+#include "modules/tv/axis-tv.h"
+#include "quality/axis-quality-store.h"
+#include "web/axis-session-store.h"
+#include "web/axis-web.h"
+#include "web/axis-web-auth.h"
+#include "web/axis-web-downloads.h"
+#include "web/axis-web-indexers.h"
+#include "web/axis-web-meta.h"
+#include "web/axis-web-quality.h"
+#include "web/axis-web-ready.h"
+#include "web/axis-web-settings.h"
+
+typedef struct
+{
+	AxisTestLibrary     *t;
+	gchar               *disk;
+	gint64               volume_id;
+	AxisDataDir         *data;
+	AxisSettings        *settings;
+	AxisWebSettings     *web_settings;
+	AxisTestOpenLibrary *ol;
+	AxisMeta            *meta;
+	AxisWebMeta         *meta_ui;
+	AxisIndexers        *indexers;
+	AxisWebIndexers     *indexers_ui;
+	AxisDownloads       *downloads;
+	AxisWebDownloads    *downloads_ui;
+	AxisQualityStore    *quality;
+	AxisWebQuality      *quality_ui;
+	AxisMovies          *movies;
+	AxisTv              *tv;
+	AxisBooks           *books;
+	AxisWebReady        *ready_ui;
+	AxisModuleRegistry  *registry;
+	HtmxServer          *server;
+	AxisWebAuth         *auth;
+	AxisWeb             *web;
+	SoupSession         *session;
+	guint16              port;
+	gchar               *admin;
+	gchar               *viewer;
+} Fixture;
+
+static void
+fixture_setup(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	AxisMetaTuning meta_tuning;
+
+	memset(fx, 0, sizeof(*fx));
+	axis_test_log_init();
+	axis_test_log_reset();
+	axis_session_store_set_idle_seconds(30 * 24 * 3600);
+	fx->t = axis_test_library_new(16);
+	if (fx->t == NULL)
+		return;
+	fx->disk = axis_test_library_disk(fx->t, "disk1");
+	fx->volume_id = axis_test_library_add_volume(fx->t, fx->disk, "Disk one");
+	(void)axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "films", AXIS_MEDIA_MOVIES);
+	(void)axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "series", AXIS_MEDIA_TV);
+	path = g_build_filename(fx->t->dir, "data", NULL);
+	fx->data = axis_data_dir_open(path, &error);
+	g_assert_no_error(error);
+
+	fx->settings = axis_settings_new();
+	fx->web_settings = axis_web_settings_new(fx->settings, fx->t->pool);
+	fx->meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
+	g_assert_no_error(error);
+	fx->ol = axis_test_openlibrary_new();
+	g_assert_true(axis_meta_add_provider(fx->meta, &fx->ol->info, &error));
+	memset(&meta_tuning, 0, sizeof(meta_tuning));
+	meta_tuning.request_timeout_ms = 3000;
+	meta_tuning.background_ms = 8000;
+	axis_meta_set_tuning(fx->meta, &meta_tuning);
+	fx->meta_ui = axis_web_meta_new(fx->meta);
+	fx->indexers = axis_indexers_new(fx->t->pool, fx->settings);
+	fx->indexers_ui = axis_web_indexers_new(fx->indexers);
+	fx->downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	fx->downloads_ui = axis_web_downloads_new(fx->downloads, fx->t->storage, NULL);
+	fx->quality = axis_quality_store_new(fx->t->pool, fx->settings);
+	fx->quality_ui = axis_web_quality_new(fx->quality);
+	fx->movies = axis_movies_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage,
+		fx->quality);
+	fx->tv = axis_tv_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage,
+		fx->quality);
+	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, fx->t->storage);
+	fx->ready_ui = axis_web_ready_new(fx->meta, fx->indexers, fx->downloads, fx->t->storage);
+
+	fx->registry = axis_module_registry_new();
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_meta_get_module(fx->meta_ui), fx->meta_ui,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_downloads_get_module(), fx->downloads_ui,
+		&error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_indexers_get_module(), fx->indexers_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_quality_get_module(), fx->quality_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_movies_get_module(), fx->movies, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), fx->tv, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), fx->books, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_ready_get_module(), fx->ready_ui, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
+	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
+	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
+	g_assert_no_error(error);
+	axis_web_settings_sync(fx->web_settings);
+
+	fx->server = htmx_server_new();
+	g_assert_true(htmx_server_listen_on(fx->server, "127.0.0.1", 0, &error));
+	fx->auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
+	g_assert_no_error(error);
+	fx->web = axis_web_new(fx->server, fx->registry, fx->auth);
+	g_assert_true(htmx_server_start(fx->server, &error));
+	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+	g_assert_no_error(error);
+	fx->admin = axis_web_auth_open_test_session(fx->auth, "root", AXIS_USER_ROLE_ADMIN);
+	fx->viewer = axis_web_auth_open_test_session(fx->auth, "viewer", AXIS_USER_ROLE_USER);
+	fx->port = axis_test_web_port(fx->server);
+	fx->session = soup_session_new_with_options("timeout", 30, "idle-timeout", 30, NULL);
+}
+
+static void
+fixture_teardown(Fixture *fx, gconstpointer data)
+{
+	if (fx->t == NULL) {
+		axis_test_log_reset();
+		return;
+	}
+	g_object_unref(fx->session);
+	htmx_server_stop(fx->server);
+	axis_web_stop(fx->web);
+	axis_books_stop(fx->books);
+	axis_tv_stop(fx->tv);
+	axis_movies_stop(fx->movies);
+	axis_web_meta_stop(fx->meta_ui);
+	axis_web_downloads_stop(fx->downloads_ui);
+	axis_web_indexers_stop(fx->indexers_ui);
+	axis_web_quality_stop(fx->quality_ui);
+	axis_module_registry_stop_all(fx->registry);
+	axis_web_settings_stop(fx->web_settings);
+	axis_downloads_stop(fx->downloads);
+	axis_indexers_stop(fx->indexers);
+	axis_meta_stop(fx->meta);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	axis_web_free(fx->web);
+	axis_web_auth_free(fx->auth);
+	g_object_unref(fx->server);
+	axis_module_registry_free(fx->registry);
+	axis_web_ready_free(fx->ready_ui);
+	axis_books_unref(fx->books);
+	axis_tv_unref(fx->tv);
+	axis_movies_unref(fx->movies);
+	axis_web_quality_free(fx->quality_ui);
+	axis_quality_store_unref(fx->quality);
+	axis_web_downloads_free(fx->downloads_ui);
+	axis_downloads_unref(fx->downloads);
+	axis_web_indexers_free(fx->indexers_ui);
+	axis_indexers_unref(fx->indexers);
+	axis_web_meta_free(fx->meta_ui);
+	axis_meta_unref(fx->meta);
+	axis_web_settings_free(fx->web_settings);
+	axis_test_openlibrary_free(fx->ol);
+	axis_settings_unref(fx->settings);
+	axis_data_dir_unref(fx->data);
+	g_free(fx->disk);
+	g_free(fx->admin);
+	g_free(fx->viewer);
+	axis_test_library_free(fx->t);
+	axis_test_log_reset();
+}
+
+AXIS_TEST_DB_CASES(Fixture, fx->t != NULL)
+
+/* ── Helpers ────────────────────────────────────────────────────── */
+
+static AxisTestReply
+get_as(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *path
+){
+	return axis_test_web_request(fx->session, fx->port, "GET", path, cookie, NULL, NULL);
+}
+
+/* A form posted from a page the user has open: its CSRF token from there. */
+static AxisTestReply
+post_as(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *token_from,
+	const gchar *path,
+	const gchar *form
+){
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *body = NULL;
+
+	if (token_from != NULL) {
+		AxisTestReply opened = get_as(fx, cookie, token_from);
+
+		token = axis_test_web_csrf_token(opened.body);
+		axis_test_reply_clear(&opened);
+	}
+	escaped = token != NULL ? g_uri_escape_string(token, NULL, TRUE) : g_strdup("");
+	body = g_strdup_printf("_csrf=%s%s%s", escaped, form != NULL && form[0] != '\0' ? "&" : "",
+		form != NULL ? form : "");
+	return axis_test_web_request(fx->session, fx->port, "POST", path, cookie, NULL, body);
+}
+
+static void
+assert_contains(
+	const gchar *haystack,
+	const gchar *needle
+){
+	g_autofree gchar *plain = haystack != NULL ? axis_test_web_unbroken(haystack) : NULL;
+
+	if (plain == NULL || strstr(plain, needle) == NULL)
+		g_error("expected to find '%s' in:\n%s\n(expected to find '%s')", needle, haystack != NULL ? haystack : "(null)",
+			needle);
+}
+
+static void
+assert_lacks(
+	const gchar *haystack,
+	const gchar *needle
+){
+	if (haystack != NULL && strstr(haystack, needle) != NULL)
+		g_error("did not expect '%s' in:\n%s\n(did not expect '%s')", needle, haystack, needle);
+}
+
+static void
+assert_csp_clean(const gchar *body)
+{
+	g_autoptr(GRegex) inline_script = g_regex_new("<script(?![^>]*\\ssrc=)", 0, 0, NULL);
+	g_autoptr(GRegex) handler = g_regex_new("<[a-zA-Z][^>]*\\son[a-z]+=", 0, 0, NULL);
+
+	assert_lacks(body, "style=\"");
+	assert_lacks(body, "<style");
+	g_assert_false(g_regex_match(inline_script, body, 0, NULL));
+	g_assert_false(g_regex_match(handler, body, 0, NULL));
+	assert_lacks(body, "javascript:");
+}
+
+/* No form of the page posts to Books. */
+static void
+assert_no_action(const gchar *body)
+{
+	g_autoptr(GRegex) post = g_regex_new("<form[^>]*action=\"/books[^\"]*\"[^>]*method=\"post\"", 0, 0, NULL);
+
+	g_assert_false(g_regex_match(post, body, 0, NULL));
+}
+
+static void
+save_page(
+	const gchar *name,
+	const gchar *body
+){
+	const gchar *dir = g_getenv("AXIS_TEST_BOOKS_PAGES");
+	g_autofree gchar *path = NULL;
+
+	if (dir == NULL || dir[0] == '\0')
+		return;
+	path = g_build_filename(dir, name, NULL);
+	g_assert_true(g_file_set_contents(path, body, -1, NULL));
+}
+
+static gint64
+query_int(
+	Fixture     *fx,
+	const gchar *sql
+){
+	g_autofree gchar *text = axis_test_db_query(fx->t->db, sql);
+
+	return text != NULL ? g_ascii_strtoll(text, NULL, 10) : -1;
+}
+
+static gboolean
+cover_kept(gpointer data)
+{
+	return query_int(data, "SELECT count(*) FROM meta_artwork WHERE source_ref = '/b/id/9000001' AND"
+		" sha256 IS NOT NULL AND size = 'poster'") == 1;
+}
+
+static void
+switch_books(
+	Fixture  *fx,
+	gboolean  on
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, on, &error));
+	g_assert_no_error(error);
+}
+
+/* The ISBN of the paperback, with hyphens, as a person would type it; the
+ * Add page shows the work with an Add button.  Returns the work's id. */
+static gint64
+find_paperback(Fixture *fx)
+{
+	AxisTestReply reply = get_as(fx, fx->admin, "/books/add?q=978-0-00-000001-9");
+	g_autofree gchar *id = NULL;
+	gint64 title;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "by Ann Example");
+	assert_contains(reply.body, "<form id=\"books-add\" action=\"/books\" method=\"post\">");
+	assert_contains(reply.body, "aria-label=\"Add The Saltmere Ledger\"");
+	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	assert_csp_clean(reply.body);
+	save_page("add.html", reply.body);
+	axis_test_reply_clear(&reply);
+	id = axis_test_db_query(fx->t->db, "SELECT id FROM meta_title WHERE provider_id = '" AXIS_TEST_BOOKS_WORK "'");
+	g_assert_nonnull(id);
+	title = g_ascii_strtoll(id, NULL, 10);
+	g_assert_cmpint(title, >, 0);
+	return title;
+}
+
+/* Added as the Add page's form does it; returns the book's id. */
+static gint64
+add_as_admin(
+	Fixture *fx,
+	gint64   title
+){
+	g_autofree gchar *form = g_strdup_printf("profile=0&root=0&monitored=yes&title=%" G_GINT64_FORMAT, title);
+	AxisTestReply reply = post_as(fx, fx->admin, "/books/add", "/books", form);
+	const gchar *location;
+	gint64 book;
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	g_assert_nonnull(location);
+	g_assert_true(g_str_has_prefix(location, "/books/"));
+	assert_contains(location, "done=added");
+	book = g_ascii_strtoll(location + strlen("/books/"), NULL, 10);
+	g_assert_cmpint(book, >, 0);
+	axis_test_reply_clear(&reply);
+	return book;
+}
+
+/* ── Tests ──────────────────────────────────────────────────────── */
+
+/*
+ * Spec (books): Viewer.  Someone who is not an administrator sees the books
+ * and their states, is offered no action, and a post is refused.  And
+ * while the module is off its pages are not there.
+ */
+static void
+test_viewer(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 title;
+	gint64 book;
+
+	/* Off: no pages, no Books in the menus. */
+	reply = get_as(fx, fx->admin, "/books");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/films");
+	assert_lacks(reply.body, "href=\"/books\"");
+	axis_test_reply_clear(&reply);
+
+	switch_books(fx, TRUE);
+	title = find_paperback(fx);
+	book = add_as_admin(fx, title);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+
+	reply = get_as(fx, fx->viewer, "/books");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Books</h1>");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "Wanted");
+	assert_contains(reply.body, "Ann Example");
+	assert_lacks(reply.body, "href=\"/books/add\"");
+	assert_no_action(reply.body);
+	assert_csp_clean(reply.body);
+	save_page("books.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1><bdi>The Saltmere Ledger</bdi></h1>");
+	assert_contains(reply.body, "by Ann Example");
+	assert_contains(reply.body, "This version of Axis keeps the list of books and does not search for them or "
+		"download them yet.");
+	assert_contains(reply.body, "<code>9780000000019</code>");
+	assert_lacks(reply.body, "/edit\"");
+	assert_lacks(reply.body, "/remove\"");
+	assert_no_action(reply.body);
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->viewer, "/books/wanted");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books/history");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Saltmere Ledger by Ann Example");
+	assert_contains(reply.body, "root");
+	axis_test_reply_clear(&reply);
+
+	/* The administrators' pages and every post are refused. */
+	reply = get_as(fx, fx->viewer, "/books/add?q=saltmere");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books/details");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT, title);
+	reply = post_as(fx, fx->viewer, "/books", "/books", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *remove = g_strdup_printf("%s/remove", page);
+
+		reply = post_as(fx, fx->viewer, page, remove, "confirm=yes");
+		g_assert_cmpuint(reply.status, ==, 403);
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event"), ==, 1);
+
+	/* Pages of 60: forward and back, and the name filter. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_title (kind, title, provider, provider_id) SELECT 'book',"
+		" 'Made-up Book ' || lpad(g::text, 2, '0'), 'openlibrary', 'OL' || (9100000 + g) || 'W'"
+		" FROM generate_series(1, 61) g");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book (title_id, profile_id) SELECT id, (SELECT min(id) FROM"
+		" book_profile) FROM meta_title WHERE title LIKE 'Made-up Book %'");
+	reply = get_as(fx, fx->viewer, "/books?view=table");
+	assert_contains(reply.body, "60 of 62 books on this page");
+	assert_contains(reply.body, "after=60");
+	assert_lacks(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?view=table&after=60");
+	assert_contains(reply.body, "2 of 62 books on this page");
+	assert_contains(reply.body, "Made-up Book 61");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "before=0");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?view=table&before=0");
+	assert_contains(reply.body, "Made-up Book 01");
+	assert_lacks(reply.body, "Made-up Book 61");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?q=saltmere");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_lacks(reply.body, "Made-up Book");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?q=ann%20example");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_lacks(reply.body, "Made-up Book");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "DELETE FROM book WHERE title_id IN (SELECT id FROM meta_title WHERE title LIKE"
+		" 'Made-up Book %')");
+
+	/* Switched off: the pages go, the book stays. */
+	switch_books(fx, FALSE);
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+}
+
+/*
+ * Spec (metadata): A book's page, the Open Library half.  The page names
+ * the provider of its details and cover; and an administrator's way
+ * through: added, refused a second time with the way to the book, found
+ * again as In Books, changed and removed, each in the history.
+ */
+static void
+test_attribution(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *added = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *edit = NULL;
+	g_autofree gchar *remove = NULL;
+	g_autofree gchar *profile = NULL;
+	gint64 title;
+	gint64 book;
+
+	switch_books(fx, TRUE);
+	title = find_paperback(fx);
+	book = add_as_admin(fx, title);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+	added = g_strdup_printf("%s?done=added", page);
+
+	reply = get_as(fx, fx->admin, added);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Added to Books.");
+	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	assert_contains(reply.body, "href=\"https://openlibrary.org\"");
+	assert_contains(reply.body, "March 2019");
+	assert_contains(reply.body, "Ebook, EPUB first");
+	assert_contains(reply.body, "None yet: a book can wait without one");
+	/* The editions, the audio one among them; the paperback by its ISBN. */
+	assert_contains(reply.body, "Le Registre de Saltmere");
+	assert_contains(reply.body, "<code>9780000000019</code>");
+	assert_contains(reply.body, ">Open Library</a>");
+	assert_contains(reply.body, "href=\"https://openlibrary.org/works/OL9000001W\"");
+	/* The cover, fetched once the page shows it and served from Axis's own
+	 * copy. */
+	assert_contains(reply.body, "hx-get=\"/search/poster?provider=openlibrary&amp;ref=%2Fb%2Fid%2F9000001&amp;");
+	{
+		const gchar *start = strstr(reply.body, "hx-get=\"/search/poster?");
+		const gchar *end = start != NULL ? strchr(start + 8, '"') : NULL;
+		g_autofree gchar *escaped = end != NULL ? g_strndup(start + 8, (gsize)(end - start - 8)) : NULL;
+		g_autoptr(GString) href = g_string_new(escaped);
+		AxisTestReply poster;
+
+		g_assert_nonnull(escaped);
+		g_string_replace(href, "&amp;", "&", 0);
+		poster = get_as(fx, fx->admin, href->str);
+		g_assert_cmpuint(poster.status, ==, 200);
+		axis_test_reply_clear(&poster);
+		g_assert_true(axis_test_pump_until(cover_kept, fx, AXIS_TEST_WAIT_MS));
+		g_string_replace(href, "try=0", "try=1", 0);
+		poster = get_as(fx, fx->admin, href->str);
+		g_assert_cmpuint(poster.status, ==, 200);
+		assert_contains(poster.body, "src=\"/art/");
+		axis_test_reply_clear(&poster);
+		g_assert_cmpuint(axis_test_plex_count(fx->ol->images, "/b/id/9000001-M.jpg"), ==, 1);
+	}
+	assert_csp_clean(reply.body);
+	save_page("book.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Twice: refused, with the way to the book. */
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT, title);
+	reply = post_as(fx, fx->admin, "/books/add", "/books", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Axis manages that book already.");
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\"", page);
+
+		assert_contains(reply.body, link);
+	}
+	axis_test_reply_clear(&reply);
+	/* Found again: In Books, not a second Add. */
+	reply = get_as(fx, fx->admin, "/books/add?q=saltmere");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "In Books: open it");
+	assert_lacks(reply.body, "aria-label=\"Add The Saltmere Ledger\"");
+	axis_test_reply_clear(&reply);
+
+	/* Changed: not monitored, then the state says so. */
+	profile = axis_test_db_query(fx->t->db, "SELECT id FROM book_profile WHERE name = 'Ebook, any format'");
+	edit = g_strdup_printf("%s/edit", page);
+	g_free(form);
+	form = g_strdup_printf("profile=%s&root=0", profile);
+	reply = post_as(fx, fx->admin, page, edit, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Not monitored");
+	assert_contains(reply.body, "Ebook, any format");
+	assert_contains(reply.body, "Not monitored any more");
+	axis_test_reply_clear(&reply);
+
+	/* Removed: unticked, refused; ticked, gone, its history kept. */
+	remove = g_strdup_printf("%s/remove", page);
+	reply = post_as(fx, fx->admin, page, remove, NULL);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, page, remove, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 0);
+	reply = get_as(fx, fx->admin, "/books/history");
+	assert_contains(reply.body, "Removed");
+	assert_contains(reply.body, "The Saltmere Ledger by Ann Example");
+	save_page("history.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Book details: Hardcover is not available yet; Open Library is used. */
+	reply = get_as(fx, fx->admin, "/books/details");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Hardcover sign-in is not available yet: this version of Axis cannot sign in to "
+		"Hardcover.");
+	assert_contains(reply.body, "Open Library is used for book details and covers meanwhile.");
+	assert_contains(reply.body, "No contact address is set");
+	assert_contains(reply.body, "href=\"/admin/settings#module-books\"");
+	assert_csp_clean(reply.body);
+	save_page("details.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/profiles");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "EPUB, AZW3, MOBI");
+	assert_contains(reply.body, "Ebook, any format");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+}
+
+/*
+ * Spec (web-shell): Three media types.  With Movies, TV and Books on and a
+ * book's page open, Media's second row reads Movies, TV, Books with Books
+ * marked, and the third row lists Books' pages.  The header search has a
+ * Books tab.
+ */
+static void
+test_three_media_types(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autofree gchar *page = NULL;
+	gint64 book;
+
+	switch_books(fx, TRUE);
+	book = add_as_admin(fx, find_paperback(fx));
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	{
+		const gchar *types = strstr(reply.body, "aria-label=\"Media sections\"");
+		const gchar *pages = strstr(reply.body, "aria-label=\"Books pages\"");
+		const gchar *movies = types != NULL ? strstr(types, ">Movies</a>") : NULL;
+		const gchar *tv = types != NULL ? strstr(types, ">TV</a>") : NULL;
+		const gchar *books = types != NULL ? strstr(types, ">Books</a>") : NULL;
+		g_autoptr(GRegex) marked = g_regex_new("aria-current=\"[a-z]+\"[^>]*>Books</a>", 0, 0, NULL);
+
+		g_assert_nonnull(types);
+		g_assert_nonnull(pages);
+		g_assert_nonnull(movies);
+		g_assert_nonnull(tv);
+		g_assert_nonnull(books);
+		g_assert_true(movies < tv && tv < books && books < pages);
+		g_assert_true(g_regex_match(marked, types, 0, NULL));
+		assert_contains(pages, "href=\"/books\"");
+		assert_contains(pages, "href=\"/books/wanted\"");
+		assert_contains(pages, "href=\"/books/history\"");
+		assert_contains(pages, "href=\"/books/profiles\"");
+	}
+	save_page("book-nav.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* System, Sources: Book details beside Movie and TV details. */
+	reply = get_as(fx, fx->admin, "/books/details");
+	assert_contains(reply.body, "href=\"/metadata\"");
+	assert_contains(reply.body, ">Book details</a>");
+	axis_test_reply_clear(&reply);
+
+	/* The header search: a Books tab while the module is on. */
+	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<option selected=\"selected\" value=\"book\">Books</option>");
+	assert_contains(reply.body, "<h1>Search movies, TV and books</h1>");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "In Books: open it");
+	assert_csp_clean(reply.body);
+	save_page("search.html", reply.body);
+	axis_test_reply_clear(&reply);
+	switch_books(fx, FALSE);
+	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "<option value=\"book\"");
+	assert_lacks(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+}
+
+/* The card "Still needed before Axis can download", or NULL. */
+static gchar *
+setup_card(Fixture *fx)
+{
+	AxisTestReply board = get_as(fx, fx->admin, "/");
+	const gchar *start;
+	const gchar *end;
+	gchar *card = NULL;
+
+	g_assert_cmpuint(board.status, ==, 200);
+	start = strstr(board.body, "<section id=\"dash-setup\"");
+	if (start != NULL) {
+		end = strstr(start, "</section>");
+		g_assert_nonnull(end);
+		card = g_strndup(start, (gsize)(end - start));
+	}
+	save_page("dashboard.html", board.body);
+	axis_test_reply_clear(&board);
+	return card;
+}
+
+/*
+ * Spec (web-shell): A checklist item.  With a book added and no library
+ * folder for Books, the card asks for one; with one, it does not; with the
+ * module off, books are not mentioned.
+ */
+static void
+test_checklist_item(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *card = NULL;
+	AxisTestReply board;
+
+	card = setup_card(fx);
+	g_assert_nonnull(card);
+	assert_lacks(card, "A library folder for Books");
+	assert_lacks(card, "books");
+	g_clear_pointer(&card, g_free);
+
+	switch_books(fx, TRUE);
+	(void)add_as_admin(fx, find_paperback(fx));
+	card = setup_card(fx);
+	g_assert_nonnull(card);
+	assert_contains(card, "<h2>Still needed before Axis can download</h2>");
+	assert_contains(card, "Before movies, series and books can be found and downloaded");
+	assert_contains(card, "A library folder for Books");
+	assert_contains(card, "No library folder for books is set up, so a book has nowhere to go.");
+	g_clear_pointer(&card, g_free);
+
+	/* The dashboard counts the book. */
+	board = get_as(fx, fx->admin, "/");
+	assert_contains(board.body, "href=\"/books?state=wanted\"");
+	axis_test_reply_clear(&board);
+
+	(void)axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "books", AXIS_MEDIA_BOOKS);
+	card = setup_card(fx);
+	g_assert_nonnull(card);
+	assert_contains(card, "takes new books.");
+}
+
+int
+main(int argc, char **argv)
+{
+	g_test_init(&argc, &argv, NULL);
+
+	AXIS_TEST_ADD_DB_CASE("/web/books/viewer", Fixture, NULL, test_viewer);
+	AXIS_TEST_ADD_DB_CASE("/web/books/attribution", Fixture, NULL, test_attribution);
+	AXIS_TEST_ADD_DB_CASE("/web/books/three-media-types", Fixture, NULL, test_three_media_types);
+	AXIS_TEST_ADD_DB_CASE("/web/books/checklist-item", Fixture, NULL, test_checklist_item);
+	return g_test_run();
+}

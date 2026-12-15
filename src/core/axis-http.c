@@ -77,6 +77,10 @@ typedef struct
 	gboolean      offsite;		/* the request now goes to the indexer's site */
 	gchar        *offsite_url;	/* SECRET (the indexer's key is in it), wiped */
 	SoupSession  *offsite_soup;	/* its own: nothing of the first is shared */
+	/* An image's request (AxisHttpConfig.redirect_hosts): its redirects off
+	 * the origin, each to a listed host. */
+	gboolean      listed_allowed;
+	guint         offsite_hops;
 	gboolean      address_checked;	/* the address connected to was found public */
 	/* outbound.bind (core/axis-outbound.h), for a run it may apply to. */
 	guint         bound;		/* connections tied to the outbound interface */
@@ -693,6 +697,82 @@ follow_offsite(
 	send_offsite(run);
 }
 
+/* Whether @host is one of @hosts: a name matched whole, or under ".name". */
+static gboolean
+host_listed(
+	const gchar *const *hosts,
+	const gchar        *host
+){
+	gsize n = strlen(host);
+	guint i;
+
+	if (n == 0 || n > 253 || host[n - 1] == '.')
+		return FALSE;
+	for (i = 0; hosts != NULL && hosts[i] != NULL; i++) {
+		const gchar *entry = hosts[i];
+		gsize m = strlen(entry);
+
+		if (entry[0] == '.') {
+			/* Under it: at least one label before the dot. */
+			if (m > 1 && n > m && g_ascii_strcasecmp(host + n - m, entry) == 0 && host[n - m - 1] != '.')
+				return TRUE;
+		} else if (m > 0 && g_ascii_strcasecmp(host, entry) == 0) {
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/*
+ * A redirect of an image's request (AxisHttpConfig.redirect_hosts) off its
+ * origin: over https, to a host the caller listed, at most
+ * %AXIS_HTTP_MAX_IMAGE_REDIRECTS times, sent as a release's site is
+ * (send_offsite()).  The request carries no secret: there is none to keep
+ * from the host.
+ */
+static void
+follow_listed(
+	Run         *run,
+	const gchar *location,
+	GUri        *target
+){
+	const gchar *scheme = g_uri_get_scheme(target);
+	const gchar *host = g_uri_get_host(target);
+	g_autoptr(GUri) exact = NULL;
+
+	if (run->offsite_hops >= AXIS_HTTP_MAX_IMAGE_REDIRECTS) {
+		fail(run, AXIS_HTTP_ERROR_REDIRECT, "%s redirected too many times", run->peer);
+		return;
+	}
+	if (scheme == NULL || g_ascii_strcasecmp(scheme, "https") != 0 || host == NULL ||
+	    !host_listed(run->config->redirect_hosts, host)) {
+		fail(run, AXIS_HTTP_ERROR_REDIRECT,
+			"%s redirected to an address that is not one of its image hosts; refused, and nothing was sent there",
+			run->peer);
+		return;
+	}
+	exact = g_uri_parse_relative(soup_message_get_uri(run->message), location, G_URI_FLAGS_ENCODED, NULL);
+	if (exact == NULL || !plain_ascii(location) || g_uri_get_host(exact) == NULL ||
+	    g_ascii_strcasecmp(g_uri_get_host(exact), host) != 0 || g_uri_get_user(exact) != NULL ||
+	    g_uri_get_password(exact) != NULL) {
+		fail(run, AXIS_HTTP_ERROR_REDIRECT,
+			"%s redirected to an address that cannot be used; refused, and nothing was sent there", run->peer);
+		return;
+	}
+	if (run->offsite_url != NULL) {
+		memset(run->offsite_url, 0, strlen(run->offsite_url));
+		g_clear_pointer(&run->offsite_url, g_free);
+	}
+	run->offsite_url = g_uri_to_string_partial(exact, G_URI_HIDE_FRAGMENT);
+	run->offsite = TRUE;
+	run->offsite_hops++;
+	run->peer = "the image's host";
+	if (run->response != NULL)
+		run->response->offsite = TRUE;
+	g_clear_object(&run->stream);
+	send_offsite(run);
+}
+
 static void
 follow_redirect(Run *run)
 {
@@ -716,6 +796,13 @@ follow_redirect(Run *run)
 	}
 	/* The indexer's site answers once and is not followed further: one
 	 * redirect off the origin, and no more of any kind. */
+	if (run->offsite && run->listed_allowed) {
+		target = g_uri_parse_relative(soup_message_get_uri(run->message), location, G_URI_FLAGS_NONE, &error);
+		if (target != NULL) {
+			follow_listed(run, location, target);
+			return;
+		}
+	}
 	if (run->offsite) {
 		note_location(run, location);
 		fail(run, AXIS_HTTP_ERROR_REDIRECT, "%s redirected again; only one redirect is followed, so this was not",
@@ -725,6 +812,10 @@ follow_redirect(Run *run)
 	target = g_uri_parse_relative(soup_message_get_uri(run->message), location, G_URI_FLAGS_NONE, &error);
 	if (target != NULL && !same_origin(run->config->origin, target) && run->offsite_allowed) {
 		follow_offsite(run, location, target);
+		return;
+	}
+	if (target != NULL && !same_origin(run->config->origin, target) && run->listed_allowed) {
+		follow_listed(run, location, target);
 		return;
 	}
 	if (target == NULL || !same_origin(run->config->origin, target)) {
@@ -1089,6 +1180,8 @@ send_offsite(Run *run)
 		database = g_object_ref(testing_database);
 	g_mutex_unlock(&testing_lock);
 
+	/* A second hop (an image's) gets a session of its own again. */
+	g_clear_object(&run->offsite_soup);
 	run->offsite_soup = new_soup(run->config, run->timeout_ms);
 	if (database != NULL) {
 		soup_session_set_tls_database(run->offsite_soup, database);
@@ -1273,6 +1366,10 @@ request(
 	run.context = g_main_context_new();
 	run.loop = g_main_loop_new(run.context, FALSE);
 	run.offsite_allowed = offsite_allowed && session == NULL && strcmp(method, SOUP_METHOD_GET) == 0;
+	/* Only a GET that carries no secret follows an image's hosts. */
+	run.listed_allowed = !run.offsite_allowed && config->redirect_hosts != NULL && config->redirect_hosts[0] != NULL &&
+		session == NULL && strcmp(method, SOUP_METHOD_GET) == 0 &&
+		(config->auth_value == NULL || config->auth_value[0] == '\0') && config->token == NULL;
 	timeout_ms = config->timeout_ms != 0 ? config->timeout_ms : AXIS_HTTP_DEFAULT_TIMEOUT_MS;
 	run.timeout_ms = timeout_ms;
 

@@ -341,7 +341,10 @@ axis_meta_run_refresh(
 			break;
 		memset(&status, 0, sizeof(status));
 		axis_meta_limiter_get_status(entry->limiter, &status);
-		held = status.paused_until_us != 0 || status.backoff_until_us != 0;
+		/* A provider whose media module is off is not asked (nor counted as
+		 * held back by its limit). */
+		held = status.paused_until_us != 0 || status.backoff_until_us != 0 ||
+			axis_meta_provider_switched_off(self, entry);
 		axis_meta_limit_status_clear(&status);
 		key = entry->key_setting != NULL ? axis_meta_provider_key(self, entry) : NULL;
 		if (held || (entry->key_setting != NULL && key == NULL)) {

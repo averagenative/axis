@@ -1,0 +1,1687 @@
+/*
+ * axis-books-web.c - the Books module's pages, its part of the dashboard and
+ * its piece of a book's cards and title page
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ *   GET  /books                 every book Axis manages, with its state
+ *   GET  /books/wanted          the books that are wanted, each with why
+ *   GET  /books/history         what Axis did for books
+ *   GET  /books/add?q=          find a book by title, author or ISBN, and
+ *                               add it (administrators)
+ *   GET  /books/:id             a book: its cover, people, state and why,
+ *                               editions, settings and history
+ *   GET  /books/profiles        the format profiles (administrators)
+ *   GET  /books/details         Book details: which provider gives the
+ *                               details, Hardcover's sign-in, Open
+ *                               Library's contact (administrators; System,
+ *                               Sources)
+ *   POST /books                 add a book (title=, profile=, root=,
+ *                               monitored=yes)
+ *   POST /books/:id/edit        its profile, folder and monitoring
+ *   POST /books/:id/remove      stop managing it (confirm=yes)
+ *
+ * Anyone logged in sees the books and their states; every action is an
+ * administrator's (AXIS_WEB_ROUTE_ADMIN and the shell's CSRF check), and is
+ * recorded in the book's history with the user.  While the module is off
+ * the shell answers 404 for all of these.  No page has a script of its own:
+ * the forms are plain forms.
+ */
+
+#include "modules/books/axis-books-private.h"
+
+#include <string.h>
+
+#include "web/axis-web-auth-private.h"
+#include "web/axis-web-browser-private.h"
+#include "web/axis-web-meta-private.h"
+#include "web/axis-web-place.h"
+#include "web/axis-web-storage-private.h"
+#include "web/axis-web-table.h"
+#include "web/axis-web-titles.h"
+
+#define ADD axis_web_storage_add
+
+/* Events on a page of the history, and on a book's page. */
+#define HISTORY_PAGE      50
+#define BOOK_HISTORY      20
+
+/* Books on a page of a list. */
+#define LIST_PAGE         60
+
+/* The longest search taken. */
+#define MAX_QUERY_BYTES   200
+
+/* ── Work off the main loop ─────────────────────────────────────── */
+
+typedef struct
+{
+	AxisBooks          *owner;
+	AxisBooksWorkFunc   work;
+	AxisBooksDoneFunc   done;
+	HtmxRequest        *request;
+	HtmxResponse       *deferred;
+	gpointer            data;
+	GDestroyNotify      free_data;
+} Task;
+
+static void
+task_thread(
+	GTask        *gtask,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	Task *task = task_data;
+
+	task->work(task->owner, task->data);
+	g_task_return_boolean(gtask, TRUE);
+}
+
+static void
+task_finished(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Task *task = user_data;
+	HtmxResponse *response;
+
+	task->owner->pending--;
+	response = task->done(task->owner, task->request, task->data);
+	if (task->deferred != NULL)
+		htmx_response_complete(task->deferred, response);
+	if (response != NULL)
+		g_object_unref(response);
+	if (task->free_data != NULL)
+		task->free_data(task->data);
+	g_clear_object(&task->request);
+	g_clear_object(&task->deferred);
+	axis_books_unref(task->owner);
+	g_free(task);
+}
+
+HtmxResponse *
+axis_books_web_dispatch(
+	AxisBooks          *self,
+	HtmxRequest        *request,
+	AxisBooksWorkFunc   work,
+	AxisBooksDoneFunc   done,
+	gpointer            data,
+	GDestroyNotify      free_data
+){
+	HtmxResponse *returned;
+	GTask *gtask;
+	Task *task;
+
+	if (self->stopping || self->pending >= AXIS_BOOKS_MAX_PENDING) {
+		if (free_data != NULL)
+			free_data(data);
+		returned = axis_web_error_respond(request, 503, "Busy", "The server is busy. Try again in a few seconds.");
+		htmx_response_add_header(returned, "Retry-After", "5");
+		return returned;
+	}
+	task = g_new0(Task, 1);
+	task->owner = axis_books_ref(self);
+	task->work = work;
+	task->done = done;
+	task->data = data;
+	task->free_data = free_data;
+	task->request = g_object_ref(request);
+	task->deferred = htmx_response_new_deferred();
+	returned = g_object_ref(task->deferred);
+	self->pending++;
+	gtask = g_task_new(NULL, NULL, task_finished, task);
+	g_task_set_task_data(gtask, task, NULL);
+	g_task_run_in_thread(gtask, task_thread);
+	g_object_unref(gtask);
+	return returned;
+}
+
+/* ── Pieces ─────────────────────────────────────────────────────── */
+
+static HtmxNode *
+text_node(
+	HtmxNode    *node,
+	const gchar *css,
+	const gchar *text
+){
+	if (css != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(node), css);
+	htmx_node_set_text_content(node, text);
+	return node;
+}
+
+static HtmxNode *
+heading(
+	guint        level,
+	const gchar *text
+){
+	HtmxNode *node = level == 1 ? HTMX_NODE(htmx_h1_new()) : HTMX_NODE(htmx_h2_new());
+
+	htmx_node_set_text_content(node, text);
+	return node;
+}
+
+static HtmxNode *
+card_new(const gchar *title)
+{
+	return axis_web_storage_card(title);
+}
+
+static HtmxNode *
+state_badge(AxisBookState state)
+{
+	return axis_web_browser_badge(axis_book_state_label(state), state == AXIS_BOOK_WANTED ? "badge-warn" :
+		state == AXIS_BOOK_NOT_OUT_YET ? "badge-note" : NULL);
+}
+
+static gchar *
+book_href(gint64 id)
+{
+	return g_strdup_printf("/books/%" G_GINT64_FORMAT, id);
+}
+
+/* A whole number of a form or a query (1 to 18 digits); 0 for none. */
+static gint64
+number_of(const gchar *text)
+{
+	guint64 value = 0;
+
+	if (text == NULL || text[0] == '\0' || strlen(text) > 18 ||
+	    !g_ascii_string_to_unsigned(text, 10, 1, G_MAXINT64, &value, NULL))
+		return 0;
+	return (gint64)value;
+}
+
+static gint64
+param_id(GHashTable *params)
+{
+	return number_of(params != NULL ? g_hash_table_lookup(params, "id") : NULL);
+}
+
+/* A select of the profiles, @chosen marked (0: the first). */
+static HtmxNode *
+profile_field(
+	const GPtrArray *profiles,
+	gint64           chosen,
+	const gchar     *id
+){
+	HtmxDiv *field = htmx_div_new();
+	HtmxLabel *label = htmx_label_new_for(id);
+	HtmxSelect *select = htmx_select_new_with_name("profile");
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(field), "field");
+	htmx_node_set_text_content(HTMX_NODE(label), "Format profile");
+	ADD(field, label);
+	htmx_element_set_id(HTMX_ELEMENT(select), id);
+	for (i = 0; profiles != NULL && i < profiles->len; i++) {
+		const AxisBookProfile *profile = g_ptr_array_index(profiles, i);
+		g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, profile->id);
+		HtmxOption *option = htmx_option_new_with_value(value, profile->name);
+
+		if (profile->id == chosen || (chosen == 0 && i == 0))
+			htmx_option_set_selected(option, TRUE);
+		ADD(select, option);
+	}
+	ADD(field, select);
+	return HTMX_NODE(field);
+}
+
+/* A select of the library folders for Books, with "None yet"; @chosen
+ * marked (-1: the only folder when there is one, else none). */
+static HtmxNode *
+folder_field(
+	const GPtrArray *folders,
+	gint64           chosen,
+	const gchar     *id
+){
+	HtmxDiv *field = htmx_div_new();
+	HtmxLabel *label = htmx_label_new_for(id);
+	HtmxSelect *select = htmx_select_new_with_name("root");
+	HtmxOption *none = htmx_option_new_with_value("0", "None yet");
+	guint n = folders != NULL ? folders->len : 0;
+	guint i;
+
+	htmx_element_add_class(HTMX_ELEMENT(field), "field");
+	htmx_node_set_text_content(HTMX_NODE(label), "Library folder");
+	ADD(field, label);
+	htmx_element_set_id(HTMX_ELEMENT(select), id);
+	if (chosen == 0 || (chosen < 0 && n != 1))
+		htmx_option_set_selected(none, TRUE);
+	ADD(select, none);
+	for (i = 0; i < n; i++) {
+		const AxisBooksFolder *folder = g_ptr_array_index(folders, i);
+		g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, folder->id);
+		HtmxOption *option = htmx_option_new_with_value(value, folder->label);
+
+		if (folder->id == chosen || (chosen < 0 && n == 1))
+			htmx_option_set_selected(option, TRUE);
+		ADD(select, option);
+	}
+	ADD(field, select);
+	if (n == 0)
+		ADD(field, axis_web_storage_text("help", "There is no library folder for Books yet. A book can wait without "
+			"one; add one under Storage before Axis files books."));
+	return HTMX_NODE(field);
+}
+
+static HtmxNode *
+submit_button(
+	const gchar *label,
+	const gchar *css
+){
+	HtmxButton *button = htmx_button_new_submit();
+
+	htmx_node_set_text_content(HTMX_NODE(button), label);
+	if (css != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(button), css);
+	return HTMX_NODE(button);
+}
+
+static HtmxForm *
+post_form(
+	HtmxRequest *request,
+	const gchar *action
+){
+	HtmxForm *form = htmx_form_new();
+	HtmxNode *csrf = axis_web_csrf_field(request);
+
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "method", "post");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "action", action);
+	if (csrf != NULL)
+		ADD(form, csrf);
+	return form;
+}
+
+static HtmxNode *
+hidden(
+	const gchar *name,
+	const gchar *value
+){
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_HIDDEN);
+
+	htmx_input_set_name(input, name);
+	htmx_input_set_value(input, value);
+	return HTMX_NODE(input);
+}
+
+/* The notice a page shows after an action came back to it. */
+static HtmxNode *
+done_notice(HtmxRequest *request)
+{
+	const gchar *done = htmx_request_get_query_param(request, "done");
+	const gchar *text = NULL;
+
+	if (g_strcmp0(done, "added") == 0)
+		text = "Added to Books. Its state below says where it stands.";
+	else if (g_strcmp0(done, "saved") == 0)
+		text = "Saved.";
+	else if (g_strcmp0(done, "removed") == 0)
+		text = "Removed: Axis does not manage that book any more. Its history keeps its name.";
+	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
+}
+
+/* "Book details and covers from Open Library.", linking to it. */
+static HtmxNode *
+attribution(
+	AxisMeta    *meta,
+	const gchar *provider
+){
+	const AxisMetaProviderInfo *info = provider != NULL ? axis_meta_provider_find(meta, provider) : NULL;
+
+	return info != NULL ? axis_web_meta_attribution(info) : NULL;
+}
+
+/* ── The lists ──────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean    wanted;		/* the Wanted page */
+	gchar      *name;		/* the name filter */
+	gchar      *state;		/* a state's name, or NULL for all */
+	gchar      *view_asked;
+	AxisWebView view;
+	guint       offset;
+	gint64      user_id;
+	GPtrArray  *facts;		/* AxisBookFacts, those of this page */
+	GPtrArray  *posters;		/* gchar * (nullable), one per fact */
+	guint       counts[AXIS_BOOK_N_STATES];
+	guint       matching;
+	const AxisMetaProviderInfo *provider;
+	GError     *error;
+} ListWork;
+
+static void
+list_work_free(gpointer data)
+{
+	ListWork *work = data;
+
+	g_free(work->name);
+	g_free(work->state);
+	g_free(work->view_asked);
+	g_clear_pointer(&work->facts, g_ptr_array_unref);
+	g_clear_pointer(&work->posters, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+list_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	ListWork *work = data;
+	g_autoptr(GPtrArray) all = NULL;
+	AxisBookState wanted_state = AXIS_BOOK_WANTED;
+	AxisBookState state = AXIS_BOOK_WANTED;
+	gboolean by_state = work->wanted || (work->state != NULL && axis_book_state_from_name(work->state, &state));
+	guint i;
+
+	if (work->wanted)
+		state = wanted_state;
+	axis_web_view_choose(self->pool, work->user_id, work->wanted ? "books-wanted" : "books", work->view_asked,
+		&work->view);
+	if (!axis_books_list(self, work->name, &all, &work->error))
+		return;
+	work->facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_book_facts_free);
+	work->posters = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < all->len; i++) {
+		AxisBookFacts *facts = g_ptr_array_index(all, i);
+		AxisBookState its = axis_book_derive(facts, NULL);
+
+		work->counts[its]++;
+		if (by_state && its != state)
+			continue;
+		if (work->matching++ < work->offset || work->facts->len >= LIST_PAGE)
+			continue;
+		g_ptr_array_add(work->facts, g_ptr_array_steal_index(all, i));
+		i--;
+	}
+	for (i = 0; i < work->facts->len; i++) {
+		const AxisBookFacts *facts = g_ptr_array_index(work->facts, i);
+
+		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, facts->provider, facts->poster_ref,
+			AXIS_META_ART_POSTER_SMALL, TRUE));
+	}
+	work->provider = axis_books_provider(self);
+}
+
+static HtmxResponse *
+list_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ListWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	gboolean admin = axis_web_request_is_admin(request);
+	g_autofree gchar *next = NULL;
+	g_autofree gchar *previous = NULL;
+	AxisWebTitleRow *rows;
+	AxisWebListAddress address;
+	static const gchar *const sorts[] = { "title", NULL };
+	static const gchar *const sort_labels[] = { "Title", NULL };
+	guint total = 0;
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	for (i = 0; i < AXIS_BOOK_N_STATES; i++)
+		total += work->counts[i];
+	ADD(content, heading(1, work->wanted ? "Wanted books" : "Books"));
+	ADD(content, axis_web_page_intro(work->wanted ? "The books Axis would look for, each with why. This version "
+		"keeps the list and does not search for books yet." : "The ebooks Axis looks after for you, each with its "
+		"state. This version keeps the list of books you want and does not search for them or download them yet."));
+	{
+		HtmxNode *notice = done_notice(request);
+
+		if (notice != NULL)
+			ADD(content, notice);
+	}
+	if (admin) {
+		HtmxP *line = htmx_p_new();
+
+		ADD(line, axis_web_browser_link("/books/add", "Add a book"));
+		ADD(content, line);
+	}
+
+	memset(&address, 0, sizeof(address));
+	address.path = work->wanted ? "/books/wanted" : "/books";
+	address.state = work->wanted ? NULL : work->state;
+	address.name = work->name;
+	address.default_sort = "title";
+	address.view = work->view;
+	if (!work->wanted) {
+		HtmxNav *nav = htmx_nav_new();
+		HtmxUl *tabs = htmx_ul_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(nav), "state-tabs");
+		htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Books by state");
+		ADD(tabs, axis_web_list_tab_new(&address, NULL, "All", total));
+		for (i = 0; i < AXIS_BOOK_N_STATES; i++)
+			ADD(tabs, axis_web_list_tab_new(&address, axis_book_state_name(i), axis_book_state_label(i),
+				work->counts[i]));
+		ADD(nav, tabs);
+		ADD(content, nav);
+	}
+	ADD(content, axis_web_list_bar_new(&address, "books", sorts, sort_labels));
+
+	if (work->facts->len == 0) {
+		ADD(content, axis_web_storage_text("no-results", total == 0 ? (admin ? "No books yet. Add one: find it by "
+			"its title, its author or an ISBN." : "No books yet. An administrator adds them.") :
+			work->wanted ? "No book is wanted now." : "No book matches."));
+	} else {
+		rows = g_new0(AxisWebTitleRow, work->facts->len);
+		for (i = 0; i < work->facts->len; i++) {
+			const AxisBookFacts *facts = g_ptr_array_index(work->facts, i);
+			gchar *reason = NULL;
+			AxisBookState state = axis_book_derive(facts, &reason);
+
+			rows[i].href = book_href(facts->id);
+			rows[i].title = facts->title;
+			rows[i].year = facts->year;
+			rows[i].kind = AXIS_META_KIND_BOOK;
+			rows[i].provider = facts->provider;
+			rows[i].poster_ref = facts->poster_ref;
+			rows[i].poster = g_ptr_array_index(work->posters, i);
+			rows[i].mark = state_badge(state);
+			rows[i].state = axis_book_state_label(state);
+			rows[i].reason = reason;
+			rows[i].facts = facts->authors;
+			rows[i].quality = facts->authors;
+			rows[i].size = -1;
+			rows[i].added_us = facts->added_us;
+			/* "Ann Example, 2019" above the name: a book is known by its
+			 * author. */
+			if (facts->authors != NULL)
+				rows[i].line = facts->year > 0 ? g_strdup_printf("%s, %d", facts->authors, facts->year) :
+					g_strdup(facts->authors);
+		}
+		ADD(content, axis_web_titles_new(work->view, "Book", "Author", rows, work->facts->len));
+		for (i = 0; i < work->facts->len; i++) {
+			g_free((gchar *)rows[i].href);
+			g_free((gchar *)rows[i].reason);
+			g_free((gchar *)rows[i].line);
+			axis_web_title_row_clear(&rows[i]);
+		}
+		g_free(rows);
+	}
+	if (work->offset + work->facts->len < work->matching)
+		next = g_strdup_printf("%u", work->offset + LIST_PAGE);
+	if (work->offset > 0)
+		previous = g_strdup_printf("%u", work->offset > LIST_PAGE ? work->offset - LIST_PAGE : 0);
+	ADD(content, axis_web_list_foot_new(&address, work->matching, work->facts->len, "book", "books", next, previous));
+	if (work->facts->len > 0 && work->provider != NULL)
+		ADD(content, axis_web_meta_attribution(work->provider));
+	return axis_web_page_respond(request, work->wanted ? "Wanted books" : "Books", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+start_list(
+	HtmxRequest *request,
+	gpointer     user_data,
+	gboolean     wanted
+){
+	ListWork *work = g_new0(ListWork, 1);
+	const gchar *name = htmx_request_get_query_param(request, "q");
+	const gchar *state = htmx_request_get_query_param(request, "state");
+	const gchar *view = htmx_request_get_query_param(request, "view");
+	const gchar *after = htmx_request_get_query_param(request, "after");
+	/* The pager's "Previous page" names the start of that page too. */
+	const gchar *before = htmx_request_get_query_param(request, "before");
+	AxisBookState parsed;
+
+	work->wanted = wanted;
+	if (name != NULL && name[0] != '\0' && strlen(name) <= MAX_QUERY_BYTES && g_utf8_validate(name, -1, NULL))
+		work->name = g_strstrip(g_strdup(name));
+	if (state != NULL && axis_book_state_from_name(state, &parsed))
+		work->state = g_strdup(state);
+	if (view != NULL && strlen(view) <= 16)
+		work->view_asked = g_strdup(view);
+	work->offset = (guint)MIN(after != NULL ? number_of(after) : number_of(before), 1000000);
+	work->user_id = axis_web_request_get_user_id(request);
+	return axis_books_web_dispatch(user_data, request, list_run, list_done, work, list_work_free);
+}
+
+static HtmxResponse *
+handle_list(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_list(request, user_data, FALSE);
+}
+
+static HtmxResponse *
+handle_wanted(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_list(request, user_data, TRUE);
+}
+
+/* ── History ────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64     before;
+	GPtrArray *events;
+	GError    *error;
+} HistoryWork;
+
+static void
+history_work_free(gpointer data)
+{
+	HistoryWork *work = data;
+
+	g_clear_pointer(&work->events, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+history_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	HistoryWork *work = data;
+
+	(void)axis_books_history(self, 0, work->before, HISTORY_PAGE, &work->events, &work->error);
+}
+
+static const AxisWebColumn history_columns[] = {
+	{ "When", AXIS_WEB_COL_DATE },
+	{ "Book", AXIS_WEB_COL_NAME },
+	{ "What", AXIS_WEB_COL_WIDE },
+	{ "By", AXIS_WEB_COL_TEXT },
+	{ NULL, 0 }
+};
+
+static HtmxNode *
+history_table(
+	const GPtrArray *events,
+	gboolean         with_book
+){
+	static const AxisWebColumn own_columns[] = {
+		{ "When", AXIS_WEB_COL_DATE },
+		{ "What", AXIS_WEB_COL_WIDE },
+		{ "By", AXIS_WEB_COL_TEXT },
+		{ NULL, 0 }
+	};
+	HtmxNode *table = with_book ? axis_web_table_new("book-history", history_columns) :
+		axis_web_table_new("book-own-history", own_columns);
+	HtmxTbody *body = htmx_tbody_new();
+	guint i;
+
+	for (i = 0; i < events->len; i++) {
+		const AxisBookEvent *event = g_ptr_array_index(events, i);
+		g_autofree gchar *when = axis_web_storage_format_time(event->created_us, "");
+		HtmxTr *row = htmx_tr_new();
+
+		ADD(row, htmx_td_new_with_text(when));
+		if (with_book) {
+			HtmxTd *cell = htmx_td_new();
+			HtmxBdi *name = htmx_bdi_new();
+
+			htmx_node_set_text_content(HTMX_NODE(name), event->title);
+			if (event->book_id > 0) {
+				g_autofree gchar *href = book_href(event->book_id);
+				HtmxA *link = htmx_a_new_with_href(href);
+
+				ADD(link, name);
+				ADD(cell, link);
+			} else {
+				ADD(cell, name);
+			}
+			ADD(row, cell);
+		}
+		ADD(row, htmx_td_new_with_text(event->text));
+		ADD(row, htmx_td_new_with_text(event->by_user != NULL ? event->by_user : "Axis"));
+		ADD(body, row);
+	}
+	ADD(table, body);
+	return table;
+}
+
+static HtmxResponse *
+history_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	HistoryWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Book history"));
+	ADD(content, axis_web_page_intro("What Axis did for books, the latest first: added, changed and removed, and "
+		"who did it."));
+	if (work->events->len == 0) {
+		ADD(content, axis_web_storage_text("no-results", "Nothing yet."));
+	} else {
+		ADD(content, history_table(work->events, TRUE));
+		if (work->events->len == HISTORY_PAGE) {
+			const AxisBookEvent *last = g_ptr_array_index(work->events, work->events->len - 1);
+			g_autofree gchar *href = g_strdup_printf("/books/history?before=%" G_GINT64_FORMAT, last->id);
+			HtmxP *line = htmx_p_new();
+
+			ADD(line, axis_web_browser_link(href, "Older"));
+			ADD(content, line);
+		}
+	}
+	return axis_web_page_respond(request, "Book history", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_history(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	HistoryWork *work = g_new0(HistoryWork, 1);
+
+	work->before = number_of(htmx_request_get_query_param(request, "before"));
+	return axis_books_web_dispatch(user_data, request, history_run, history_done, work, history_work_free);
+}
+
+/* ── A book's page ──────────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64               id;
+	AxisBookFacts       *facts;
+	AxisMetaTitleAnswer  answer;
+	gchar               *poster;
+	GPtrArray           *events;
+	GPtrArray           *profiles;
+	GPtrArray           *folders;
+	gboolean             admin;
+	GError              *error;
+} BookWork;
+
+static void
+book_work_free(gpointer data)
+{
+	BookWork *work = data;
+
+	axis_book_facts_free(work->facts);
+	axis_meta_title_answer_clear(&work->answer);
+	g_free(work->poster);
+	g_clear_pointer(&work->events, g_ptr_array_unref);
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_clear_pointer(&work->folders, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+book_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	BookWork *work = data;
+	g_autoptr(GError) local = NULL;
+
+	if (!axis_books_get(self, work->id, &work->facts, &work->error) || work->facts == NULL)
+		return;
+	/* What is stored is shown at once; a stale record is fetched again in
+	 * the background, for the next time. */
+	if (!axis_meta_get_title(self->meta, work->facts->title_id, 0, &work->answer, &local))
+		g_debug("books: the record of book %" G_GINT64_FORMAT " could not be read: %s", work->id, local->message);
+	if (work->answer.title != NULL)
+		work->poster = axis_meta_artwork_find(self->meta, work->answer.title->provider, work->answer.title->poster_ref,
+			AXIS_META_ART_POSTER, TRUE);
+	if (!axis_books_history(self, work->id, 0, BOOK_HISTORY, &work->events, &work->error))
+		return;
+	if (work->admin && (!axis_books_profiles(self, &work->profiles, &work->error) ||
+	    !axis_books_folders(self, &work->folders, &work->error)))
+		return;
+}
+
+static const gchar *
+format_label(const gchar *format)
+{
+	if (g_strcmp0(format, "ebook") == 0)
+		return "Ebook";
+	if (g_strcmp0(format, "print") == 0)
+		return "Print";
+	if (g_strcmp0(format, "audio") == 0)
+		return "Audio";
+	return "";
+}
+
+static HtmxNode *
+editions_card(const AxisMetaBook *book)
+{
+	static const AxisWebColumn columns[] = {
+		{ "ISBN-13", AXIS_WEB_COL_CODE },
+		{ "Title", AXIS_WEB_COL_NAME },
+		{ "Format", AXIS_WEB_COL_TEXT },
+		{ "Language", AXIS_WEB_COL_TEXT },
+		{ "Publisher", AXIS_WEB_COL_TEXT },
+		{ "Published", AXIS_WEB_COL_TEXT },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = card_new("Editions");
+	guint n = book != NULL && book->editions != NULL ? book->editions->len : 0;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "editions");
+	ADD(card, axis_web_storage_text("help", "The editions the details provider lists. Axis keeps them to recognise "
+		"a file of this book later; it never looks for one edition."));
+	if (n == 0) {
+		ADD(card, axis_web_storage_text(NULL, "No edition is known yet."));
+		return card;
+	}
+	{
+		HtmxNode *table = axis_web_table_new("book-editions", columns);
+		HtmxTbody *body = htmx_tbody_new();
+
+		for (i = 0; i < n; i++) {
+			const AxisMetaBookEdition *edition = g_ptr_array_index(book->editions, i);
+			g_autofree gchar *date = axis_book_date_text(edition->date, edition->precision);
+			HtmxTr *row = htmx_tr_new();
+			HtmxTd *isbn = htmx_td_new();
+
+			if (edition->isbn13 != NULL)
+				ADD(isbn, htmx_code_new_with_text(edition->isbn13));
+			ADD(row, isbn);
+			ADD(row, htmx_td_new_with_text(edition->title != NULL ? edition->title : ""));
+			ADD(row, htmx_td_new_with_text(format_label(edition->format)));
+			ADD(row, htmx_td_new_with_text(edition->language != NULL ? edition->language : ""));
+			ADD(row, htmx_td_new_with_text(edition->publisher != NULL ? edition->publisher : ""));
+			ADD(row, htmx_td_new_with_text(date != NULL ? date : ""));
+			ADD(body, row);
+		}
+		ADD(table, body);
+		ADD(card, table);
+	}
+	return card;
+}
+
+static HtmxNode *
+settings_card(
+	HtmxRequest *request,
+	BookWork    *work
+){
+	HtmxNode *card = card_new("Settings");
+	g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/edit", work->id);
+	HtmxForm *form = post_form(request, action);
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "settings");
+	ADD(form, profile_field(work->profiles, work->facts->profile_id, "book-profile"));
+	ADD(form, folder_field(work->folders, work->facts->root_id, "book-root"));
+	ADD(form, axis_web_storage_checkbox_full("book-monitored", "Monitored: Axis looks for it", "monitored", FALSE,
+		work->facts->monitored));
+	ADD(form, submit_button("Save", "button-primary"));
+	ADD(card, form);
+	return card;
+}
+
+static HtmxNode *
+remove_card(
+	HtmxRequest *request,
+	BookWork    *work
+){
+	HtmxNode *card = card_new("Remove");
+	g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/remove", work->id);
+	HtmxForm *form = post_form(request, action);
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "remove");
+	ADD(card, axis_web_storage_text("help", "Axis stops managing this book. Its details stay known, and its "
+		"history keeps its name."));
+	ADD(form, axis_web_storage_checkbox("book-remove-confirm", "Yes, remove it from Books", "confirm", TRUE));
+	ADD(form, submit_button("Remove", "button-danger"));
+	ADD(card, form);
+	return card;
+}
+
+static HtmxResponse *
+book_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	BookWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *published = NULL;
+	g_autofree gchar *added = NULL;
+	const AxisMetaTitle *title;
+	AxisBookState state;
+	HtmxNode *facts;
+	HtmxDiv *head;
+	HtmxDiv *words;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->facts == NULL)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such book.");
+	title = work->answer.title;
+	state = axis_book_derive(work->facts, &reason);
+
+	htmx_element_add_class(HTMX_ELEMENT(content), "title-page");
+	{
+		HtmxNode *notice = done_notice(request);
+
+		if (notice != NULL)
+			ADD(content, notice);
+	}
+	head = htmx_div_new();
+	htmx_element_add_class(HTMX_ELEMENT(head), "title-head");
+	if (title != NULL)
+		ADD(head, axis_web_meta_poster_new(title, work->poster, TRUE, 0));
+	words = htmx_div_new();
+	htmx_element_add_class(HTMX_ELEMENT(words), "title-words");
+	{
+		HtmxHeading *h1 = htmx_h1_new();
+		HtmxBdi *name = htmx_bdi_new();
+
+		htmx_node_set_text_content(HTMX_NODE(name), work->facts->title);
+		ADD(h1, name);
+		ADD(words, h1);
+	}
+	if (work->facts->subtitle != NULL)
+		ADD(words, text_node(HTMX_NODE(htmx_p_new()), "title-subtitle", work->facts->subtitle));
+	if (work->facts->authors != NULL) {
+		g_autofree gchar *by = g_strdup_printf("by %s", work->facts->authors);
+
+		ADD(words, text_node(HTMX_NODE(htmx_p_new()), "title-people", by));
+	}
+	{
+		HtmxP *line = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(line), "state-line");
+		ADD(line, state_badge(state));
+		ADD(line, text_node(HTMX_NODE(htmx_span_new()), "state-reason", reason));
+		ADD(words, line);
+	}
+	if (title != NULL && title->overview != NULL)
+		ADD(words, text_node(HTMX_NODE(htmx_p_new()), "title-overview", title->overview));
+	ADD(head, words);
+	ADD(content, head);
+
+	facts = axis_web_browser_facts_new();
+	published = axis_book_date_text(work->facts->published, work->facts->precision);
+	axis_web_browser_fact(facts, "First published", published != NULL ? published : "Not known");
+	axis_web_browser_fact(facts, "Format profile", work->facts->profile);
+	axis_web_browser_fact(facts, "Library folder", work->facts->root != NULL ? work->facts->root :
+		"None yet: a book can wait without one, and needs one before Axis files it");
+	axis_web_browser_fact(facts, "Monitored", work->facts->monitored ? "Yes" : "No");
+	added = axis_web_storage_format_time(work->facts->added_us, "");
+	if (work->facts->added_by != NULL) {
+		g_autofree gchar *text = g_strdup_printf("%s, by %s", added, work->facts->added_by);
+
+		axis_web_browser_fact(facts, "Added", text);
+	} else {
+		axis_web_browser_fact(facts, "Added", added);
+	}
+	if (title != NULL) {
+		HtmxNode *ids = axis_web_meta_id_links(title);
+
+		if (ids != NULL)
+			axis_web_browser_fact_node(facts, "Known as", ids);
+	}
+	{
+		HtmxNode *card = card_new("About this book");
+
+		ADD(card, facts);
+		ADD(content, card);
+	}
+	ADD(content, editions_card(title != NULL ? title->book : NULL));
+	if (work->admin) {
+		ADD(content, settings_card(request, work));
+		ADD(content, remove_card(request, work));
+	}
+	{
+		HtmxNode *card = card_new("History");
+
+		htmx_element_set_id(HTMX_ELEMENT(card), "history");
+		if (work->events->len == 0)
+			ADD(card, axis_web_storage_text(NULL, "Nothing yet."));
+		else
+			ADD(card, history_table(work->events, FALSE));
+		ADD(content, card);
+	}
+	/* Whoever gave the details and the cover is named, as their terms ask. */
+	{
+		HtmxNode *named = attribution(self->meta, title != NULL ? title->provider : work->facts->provider);
+
+		if (named != NULL)
+			ADD(content, named);
+	}
+	return axis_web_page_respond(request, work->facts->title, HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_book(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	BookWork *work;
+	gint64 id = param_id(params);
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is nothing at this address.");
+	work = g_new0(BookWork, 1);
+	work->id = id;
+	work->admin = axis_web_request_is_admin(request);
+	return axis_books_web_dispatch(user_data, request, book_run, book_done, work, book_work_free);
+}
+
+/* ── Adding a book ──────────────────────────────────────────────── */
+
+typedef struct
+{
+	gchar                      *query;
+	gchar                      *isbn;	/* the query as an ISBN-13, when it is one */
+	gboolean                    too_long;
+	const AxisMetaProviderInfo *provider;
+	AxisMetaSearchAnswer        answer;
+	gchar                      *problem;
+	GPtrArray                  *posters;
+	GHashTable                 *books;	/* title id -> book id */
+	GPtrArray                  *profiles;
+	GPtrArray                  *folders;
+	GError                     *error;
+} AddWork;
+
+static void
+add_work_free(gpointer data)
+{
+	AddWork *work = data;
+
+	g_free(work->query);
+	g_free(work->isbn);
+	axis_meta_search_answer_clear(&work->answer);
+	g_free(work->problem);
+	g_clear_pointer(&work->posters, g_ptr_array_unref);
+	g_clear_pointer(&work->books, g_hash_table_unref);
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_clear_pointer(&work->folders, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+add_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	AddWork *work = data;
+	g_autoptr(GError) local = NULL;
+	g_autoptr(GArray) ids = NULL;
+	gboolean ok;
+	guint i;
+
+	if (!axis_books_profiles(self, &work->profiles, &work->error) ||
+	    !axis_books_folders(self, &work->folders, &work->error))
+		return;
+	work->provider = axis_books_provider(self);
+	if (work->query == NULL || work->provider == NULL)
+		return;
+	if (work->isbn != NULL)
+		ok = axis_meta_find(self->meta, work->provider->name, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME, work->isbn,
+			AXIS_BOOKS_META_WAIT_MS, &work->answer, &local);
+	else
+		ok = axis_meta_search(self->meta, work->provider->name, AXIS_META_KIND_BOOK, work->query, 0,
+			AXIS_BOOKS_META_WAIT_MS, &work->answer, &local);
+	if (!ok) {
+		if (!g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_INVALID)) {
+			work->error = g_steal_pointer(&local);
+			return;
+		}
+		work->problem = g_strdup(local->message);
+		memset(&work->answer, 0, sizeof(work->answer));
+		return;
+	}
+	work->posters = g_ptr_array_new_with_free_func(g_free);
+	ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	for (i = 0; work->answer.titles != NULL && i < work->answer.titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
+
+		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, title->provider, title->poster_ref,
+			AXIS_META_ART_POSTER_SMALL, TRUE));
+		if (title->id > 0)
+			g_array_append_val(ids, title->id);
+	}
+	(void)axis_books_find_titles(self, ids, &work->books, &work->error);
+}
+
+/* "by Ann Example" under a card's overview. */
+static HtmxNode *
+people_line(const AxisMetaTitle *title)
+{
+	g_autoptr(GString) text = NULL;
+	guint i;
+
+	if (title->book == NULL || title->book->credits == NULL || title->book->credits->len == 0)
+		return NULL;
+	text = g_string_new("by ");
+	for (i = 0; i < title->book->credits->len && i < 3; i++) {
+		const AxisMetaBookCredit *credit = g_ptr_array_index(title->book->credits, i);
+
+		g_string_append_printf(text, "%s%s", i > 0 ? ", " : "", credit->name);
+	}
+	return text_node(HTMX_NODE(htmx_p_new()), "card-people", text->str);
+}
+
+static HtmxResponse *
+add_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	AddWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	HtmxForm *search = htmx_form_new();
+	HtmxInput *box = htmx_input_new(HTMX_INPUT_SEARCH);
+	HtmxLabel *label = htmx_label_new_for("books-q");
+	guint n = work->answer.titles != NULL ? work->answer.titles->len : 0;
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Add a book"));
+	ADD(content, axis_web_page_intro("Find the book by its title, its author or an ISBN, and add it. A book is the "
+		"work, whatever its edition: an ISBN finds the work of that edition."));
+
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "method", "get");
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "action", "/books/add");
+	htmx_element_set_attribute(HTMX_ELEMENT(search), "role", "search");
+	htmx_element_add_class(HTMX_ELEMENT(search), "inline-form");
+	{
+		HtmxDiv *field = htmx_div_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(field), "field");
+		htmx_node_set_text_content(HTMX_NODE(label), "Title, author or ISBN");
+		ADD(field, label);
+		htmx_element_set_id(HTMX_ELEMENT(box), "books-q");
+		htmx_input_set_name(box, "q");
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "maxlength", "200");
+		if (work->query != NULL)
+			htmx_input_set_value(box, work->query);
+		ADD(field, box);
+		ADD(search, field);
+	}
+	ADD(search, submit_button("Find", "button-primary"));
+	ADD(content, search);
+
+	if (work->too_long) {
+		ADD(content, axis_web_storage_text("notice notice-warning", "That search is too long."));
+		return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
+	}
+	if (work->query == NULL)
+		return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
+	if (work->provider == NULL) {
+		ADD(content, axis_web_storage_text("notice notice-warning", "No books provider can answer now, so nothing "
+			"can be found. The Book details page says why."));
+		ADD(content, axis_web_browser_link("/books/details", "Open Book details"));
+		return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
+	}
+	if (work->problem != NULL)
+		ADD(content, axis_web_storage_text("notice notice-warning", work->problem));
+	if (work->answer.saved) {
+		g_autofree gchar *why = axis_web_meta_why_text(work->provider->label, work->answer.problem);
+
+		ADD(content, axis_web_storage_text("notice notice-warning", why));
+	}
+	if (n == 0) {
+		g_autofree gchar *text = work->isbn != NULL ?
+			g_strdup_printf("%s knows no book with the ISBN %s.", work->provider->label, work->isbn) :
+			g_strdup_printf("Nothing matches \"%s\". Check the spelling, or try the author's name or an ISBN.",
+				work->query);
+
+		ADD(content, axis_web_storage_text("no-results", text));
+		return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
+	}
+
+	/* One form for the results: the choices once, an Add on each card. */
+	{
+		HtmxForm *form = post_form(request, "/books");
+		HtmxDiv *choices = htmx_div_new();
+		HtmxDiv *grid = htmx_div_new();
+
+		htmx_element_set_id(HTMX_ELEMENT(form), "books-add");
+		htmx_element_add_class(HTMX_ELEMENT(choices), "inline-form");
+		ADD(choices, profile_field(work->profiles, 0, "add-profile"));
+		ADD(choices, folder_field(work->folders, -1, "add-root"));
+		ADD(choices, axis_web_storage_checkbox_full("add-monitored", "Monitored", "monitored", FALSE, TRUE));
+		ADD(form, choices);
+		htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
+		for (i = 0; i < n; i++) {
+			const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
+			const gchar *poster = work->posters != NULL && i < work->posters->len ?
+				g_ptr_array_index(work->posters, i) : NULL;
+			const gint64 *book = work->books != NULL && title->id > 0 ?
+				g_hash_table_lookup(work->books, &title->id) : NULL;
+			HtmxNode *corner;
+
+			if (book != NULL) {
+				/* Managed already: its page, never a second Add. */
+				g_autofree gchar *href = book_href(*book);
+
+				corner = axis_web_browser_link(href, "In Books: open it");
+			} else if (title->id > 0) {
+				g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, title->id);
+				g_autofree gchar *aria = g_strdup_printf("Add %s", title->title);
+				HtmxButton *button = htmx_button_new_submit();
+
+				htmx_node_set_text_content(HTMX_NODE(button), "Add");
+				htmx_element_set_attribute(HTMX_ELEMENT(button), "name", "title");
+				htmx_element_set_attribute(HTMX_ELEMENT(button), "value", value);
+				htmx_element_set_attribute(HTMX_ELEMENT(button), "aria-label", aria);
+				htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
+				corner = HTMX_NODE(button);
+			} else {
+				corner = NULL;
+			}
+			ADD(grid, axis_web_meta_card_new_full(title, poster, corner, FALSE, NULL, NULL, people_line(title)));
+		}
+		ADD(form, grid);
+		ADD(content, form);
+	}
+	ADD(content, axis_web_meta_attribution(work->provider));
+	return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_add_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	AddWork *work = g_new0(AddWork, 1);
+	const gchar *raw = htmx_request_get_query_param(request, "q");
+
+	if (raw != NULL && (strlen(raw) > MAX_QUERY_BYTES || !g_utf8_validate(raw, -1, NULL))) {
+		work->too_long = TRUE;
+	} else {
+		work->query = axis_meta_query_clean(raw);
+		if (work->query != NULL && g_utf8_strlen(work->query, -1) < 2)
+			g_clear_pointer(&work->query, g_free);
+		if (work->query != NULL)
+			work->isbn = axis_meta_isbn13_of(work->query);
+	}
+	return axis_books_web_dispatch(user_data, request, add_run, add_done, work, add_work_free);
+}
+
+/* ── The actions ────────────────────────────────────────────────── */
+
+typedef enum
+{
+	ACT_ADD,
+	ACT_EDIT,
+	ACT_REMOVE
+} Act;
+
+typedef struct
+{
+	Act          act;
+	gint64       id;		/* the book (edit, remove) */
+	AxisBooksAdd add;
+	gboolean     root_given;
+	gchar       *user;
+	gint64       book_id;		/* out: the book added, or the one managed already */
+	GError      *error;
+} ActWork;
+
+static void
+act_work_free(gpointer data)
+{
+	ActWork *work = data;
+
+	g_free(work->user);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+act_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	ActWork *work = data;
+
+	switch (work->act) {
+	case ACT_ADD:
+		/* No folder chosen (an Add from a card): the only one, when there is
+		 * exactly one. */
+		if (!work->root_given) {
+			g_autoptr(GPtrArray) folders = NULL;
+
+			if (!axis_books_folders(self, &folders, &work->error))
+				return;
+			if (folders->len == 1)
+				work->add.root_id = ((const AxisBooksFolder *)g_ptr_array_index(folders, 0))->id;
+		}
+		(void)axis_books_add(self, &work->add, work->user, &work->book_id, &work->error);
+		break;
+	case ACT_EDIT:
+		(void)axis_books_edit(self, work->id, work->add.profile_id, work->add.root_id, work->add.monitored, work->user,
+			&work->error);
+		break;
+	default:
+		(void)axis_books_remove(self, work->id, work->user, &work->error);
+		break;
+	}
+}
+
+static HtmxResponse *
+act_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	ActWork *work = data;
+	g_autofree gchar *location = NULL;
+	const gchar *headings[] = { "Not added", "Not saved", "Not removed" };
+
+	if (work->error != NULL) {
+		g_autofree gchar *message = NULL;
+		guint status;
+
+		if (work->error->domain != AXIS_BOOKS_ERROR)
+			return axis_web_internal_error(request, work->error);
+		message = g_strdup_printf("%c%s.", g_ascii_toupper(work->error->message[0]), work->error->message + 1);
+		if (work->error->code == AXIS_BOOKS_ERROR_EXISTS && work->book_id > 0) {
+			/* Refused, with the way to the book that is managed. */
+			g_autoptr(HtmxDiv) content = htmx_div_new();
+			g_autofree gchar *href = book_href(work->book_id);
+			HtmxResponse *response;
+			HtmxP *line = htmx_p_new();
+
+			ADD(content, heading(1, "Not added"));
+			ADD(content, axis_web_storage_text(NULL, message));
+			ADD(line, axis_web_browser_link(href, "Open the book"));
+			ADD(content, line);
+			response = axis_web_page_respond(request, "Not added", HTMX_NODE(content));
+			htmx_response_set_status(response, 409);
+			return response;
+		}
+		status = work->error->code == AXIS_BOOKS_ERROR_NOT_FOUND ? 404 :
+			work->error->code == AXIS_BOOKS_ERROR_INVALID ? 400 : 409;
+		return axis_web_error_respond(request, status, headings[work->act], message);
+	}
+	switch (work->act) {
+	case ACT_ADD:
+		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " added", work->book_id);
+		location = book_href(work->book_id);
+		return axis_web_place_redirect(request, location, "added", NULL);
+	case ACT_EDIT:
+		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " changed", work->id);
+		location = book_href(work->id);
+		return axis_web_place_redirect(request, location, "saved", "settings");
+	default:
+		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " removed", work->id);
+		return axis_web_place_redirect(request, "/books", "removed", NULL);
+	}
+}
+
+static HtmxResponse *
+start_act(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data,
+	Act          act
+){
+	ActWork *work = g_new0(ActWork, 1);
+	const gchar *user = axis_web_request_get_username(request);
+	const gchar *root = htmx_request_get_form_value(request, "root");
+
+	work->act = act;
+	work->user = g_strdup(user);
+	work->add.title_id = number_of(htmx_request_get_form_value(request, "title"));
+	work->add.profile_id = number_of(htmx_request_get_form_value(request, "profile"));
+	work->root_given = root != NULL;
+	work->add.root_id = number_of(root);
+	work->add.monitored = axis_web_storage_form_yes(request, "monitored");
+	switch (act) {
+	case ACT_ADD:
+		if (work->add.title_id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not added", "Choose a book to add.");
+		}
+		/* An Add from a card has only the title: monitored, as the form's
+		 * box is ticked by default. */
+		if (htmx_request_get_form_value(request, "profile") == NULL)
+			work->add.monitored = TRUE;
+		break;
+	case ACT_EDIT:
+		work->id = param_id(params);
+		if (work->id <= 0 || work->add.profile_id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not saved", "Choose a format profile.");
+		}
+		break;
+	default:
+		work->id = param_id(params);
+		if (work->id <= 0 || !axis_web_storage_form_yes(request, "confirm")) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 400, "Not removed", "Tick the box to say that the book is to be "
+				"removed.");
+		}
+		break;
+	}
+	return axis_books_web_dispatch(user_data, request, act_run, act_done, work, act_work_free);
+}
+
+static HtmxResponse *
+handle_add(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_ADD);
+}
+
+static HtmxResponse *
+handle_edit(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_EDIT);
+}
+
+static HtmxResponse *
+handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_REMOVE);
+}
+
+/* ── Format profiles ────────────────────────────────────────────── */
+
+typedef struct
+{
+	GPtrArray *profiles;
+	GError    *error;
+} ProfilesWork;
+
+static void
+profiles_work_free(gpointer data)
+{
+	ProfilesWork *work = data;
+
+	g_clear_pointer(&work->profiles, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+profiles_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	ProfilesWork *work = data;
+
+	(void)axis_books_profiles(self, &work->profiles, &work->error);
+}
+
+/* "EPUB, AZW3, MOBI". */
+static gchar *
+formats_text(gchar **formats)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; formats != NULL && formats[i] != NULL; i++) {
+		g_autofree gchar *upper = g_ascii_strup(formats[i], -1);
+
+		g_string_append_printf(text, "%s%s", i > 0 ? ", " : "", upper);
+	}
+	return g_strdup(text->str);
+}
+
+static HtmxResponse *
+profiles_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	static const AxisWebColumn columns[] = {
+		{ "Name", AXIS_WEB_COL_NAME },
+		{ "Formats, best first", AXIS_WEB_COL_TEXT },
+		{ "A release that names no format", AXIS_WEB_COL_TEXT },
+		{ "Languages", AXIS_WEB_COL_TEXT },
+		{ "Largest", AXIS_WEB_COL_SIZE },
+		{ "Books", AXIS_WEB_COL_COUNT },
+		{ NULL, 0 }
+	};
+	ProfilesWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	HtmxNode *table;
+	HtmxTbody *body;
+	guint i;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	ADD(content, heading(1, "Format profiles"));
+	ADD(content, axis_web_page_intro("A format profile says which releases of a book Axis would take, and which "
+		"first. Axis uses them once it searches for books, in a later version; until then they cannot be "
+		"changed."));
+	table = axis_web_table_new("book-profiles", columns);
+	body = htmx_tbody_new();
+	for (i = 0; i < work->profiles->len; i++) {
+		const AxisBookProfile *profile = g_ptr_array_index(work->profiles, i);
+		g_autofree gchar *formats = formats_text(profile->formats);
+		g_autofree gchar *languages = profile->languages != NULL && profile->languages[0] != NULL ?
+			g_strjoinv(", ", profile->languages) : g_strdup("Any");
+		g_autofree gchar *size = axis_web_browser_format_size((guint64)profile->max_bytes);
+		g_autofree gchar *count = g_strdup_printf("%" G_GINT64_FORMAT, profile->books);
+		HtmxTr *row = htmx_tr_new();
+
+		ADD(row, htmx_td_new_with_text(profile->name));
+		ADD(row, htmx_td_new_with_text(formats));
+		ADD(row, htmx_td_new_with_text(profile->unstated_ok ? "Taken, after the formats named" : "Refused"));
+		ADD(row, htmx_td_new_with_text(languages));
+		ADD(row, htmx_td_new_with_text(size));
+		ADD(row, htmx_td_new_with_text(count));
+		ADD(body, row);
+	}
+	ADD(table, body);
+	ADD(content, table);
+	return axis_web_page_respond(request, "Format profiles", HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_profiles(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return axis_books_web_dispatch(user_data, request, profiles_run, profiles_done, g_new0(ProfilesWork, 1),
+		profiles_work_free);
+}
+
+/* ── Book details ───────────────────────────────────────────────── */
+
+static HtmxResponse *
+handle_details(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	AxisBooks *self = user_data;
+	const AxisMetaProviderInfo *provider = axis_books_provider(self);
+	g_autofree gchar *client = axis_books_hardcover_client_id(self);
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	HtmxNode *card;
+	g_autofree gchar *primary = NULL;
+
+	ADD(content, heading(1, "Book details"));
+	ADD(content, axis_web_page_intro("Where Axis gets the details of books: titles, authors, editions and covers."));
+
+	card = card_new("Primary provider for books");
+	primary = provider != NULL ? g_strdup_printf("%s gives the details and covers of books.", provider->label) :
+		g_strdup("No books provider can answer now.");
+	ADD(card, axis_web_storage_text(NULL, primary));
+	if (provider != NULL)
+		ADD(card, axis_web_meta_attribution(provider));
+	ADD(content, card);
+
+	card = card_new("Hardcover");
+	htmx_element_set_id(HTMX_ELEMENT(card), "hardcover");
+	ADD(card, axis_web_storage_text(NULL, client == NULL ? "Hardcover sign-in is not available yet: this build of "
+		"Axis has no Hardcover client id, and none is set in Settings. Open Library is used for book details and "
+		"covers meanwhile." : "Hardcover sign-in is not available yet: this version of Axis cannot sign in to "
+		"Hardcover. Open Library is used for book details and covers meanwhile."));
+	ADD(card, axis_web_storage_text("help", "Hardcover knows series and their order, which Open Library does not "
+		"always know. Once Axis can sign in, this page is where an administrator does it."));
+	ADD(content, card);
+
+	card = card_new("Open Library");
+	htmx_element_set_id(HTMX_ELEMENT(card), "openlibrary");
+	ADD(card, axis_web_storage_text(NULL, axis_books_contact_set(self) ? "A contact address is set: Axis sends it "
+		"with each request to Open Library and asks up to three times a second." : "No contact address is set: Axis "
+		"asks Open Library at most once a second. Open Library asks applications to give one, and then allows three "
+		"requests a second."));
+	ADD(card, axis_web_browser_link("/admin/settings#module-books", "Set the contact address in Settings"));
+	ADD(content, card);
+	return axis_web_page_respond(request, "Book details", HTMX_NODE(content));
+}
+
+/* ── A book's card and title page elsewhere ─────────────────────── */
+
+/* The books of the titles shown: title id -> book id. */
+static gpointer
+actions_collect(
+	const GPtrArray    *titles,
+	AxisWebActionPlace  place,
+	gpointer            user_data
+){
+	AxisBooks *self = user_data;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GError) error = NULL;
+	GHashTable *books = NULL;
+	guint i;
+
+	for (i = 0; titles != NULL && i < titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(titles, i);
+
+		if (title->kind == AXIS_META_KIND_BOOK && title->id > 0)
+			g_array_append_val(ids, title->id);
+	}
+	if (ids->len == 0)
+		return NULL;
+	if (!axis_books_find_titles(self, ids, &books, &error)) {
+		g_debug("books: the cards' books could not be read: %s", error->message);
+		return NULL;
+	}
+	return books;
+}
+
+static HtmxNode *
+actions_render(
+	HtmxRequest         *request,
+	AxisWebActionPlace   place,
+	const AxisMetaTitle *title,
+	gpointer             figures,
+	gpointer             user_data
+){
+	GHashTable *books = figures;
+	const gint64 *book;
+
+	if (books == NULL || title->kind != AXIS_META_KIND_BOOK || title->id <= 0 ||
+	    (place != AXIS_WEB_ACTION_CARD && place != AXIS_WEB_ACTION_PAGE))
+		return NULL;
+	book = g_hash_table_lookup(books, &title->id);
+	if (book != NULL) {
+		g_autofree gchar *href = book_href(*book);
+
+		return axis_web_browser_link(href, "In Books: open it");
+	}
+	if (!axis_web_request_is_admin(request))
+		return NULL;
+	{
+		HtmxForm *form = post_form(request, "/books");
+		g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, title->id);
+		g_autofree gchar *aria = g_strdup_printf("Add %s to Books", title->title);
+		HtmxNode *button = submit_button("Add to Books", "button-small");
+
+		htmx_element_add_class(HTMX_ELEMENT(form), "film-button");
+		ADD(form, hidden("title", value));
+		htmx_element_set_attribute(HTMX_ELEMENT(button), "aria-label", aria);
+		ADD(form, button);
+		return HTMX_NODE(form);
+	}
+}
+
+static void
+actions_free(gpointer figures)
+{
+	if (figures != NULL)
+		g_hash_table_unref(figures);
+}
+
+/* ── The dashboard ──────────────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean ok;
+	guint    counts[AXIS_BOOK_N_STATES];
+	gint64   taken_us;
+} DashFigures;
+
+static gpointer
+dash_collect(gpointer user_data)
+{
+	AxisBooks *self = user_data;
+	DashFigures *figures = g_new0(DashFigures, 1);
+	g_autoptr(GError) error = NULL;
+
+	figures->taken_us = g_get_real_time();
+	figures->ok = axis_books_count(self, figures->counts, &error);
+	if (!figures->ok)
+		g_debug("dashboard: the books could not be counted: %s", error->message);
+	return figures;
+}
+
+static void
+dash_render(
+	AxisWebDashboard *board,
+	HtmxRequest      *request,
+	gpointer          data,
+	gpointer          user_data
+){
+	DashFigures *figures = data;
+	HtmxDiv *piece;
+	HtmxUl *list;
+	guint total;
+	guint i;
+
+	if (figures == NULL || !figures->ok)
+		return;
+	total = figures->counts[0] + figures->counts[1] + figures->counts[2];
+	if (total == 0)
+		return;
+	piece = htmx_div_new();
+	htmx_element_add_class(HTMX_ELEMENT(piece), "dash-piece");
+	ADD(piece, text_node(HTMX_NODE(htmx_p_new()), "dash-subhead", "Books"));
+	list = htmx_ul_new();
+	htmx_element_add_class(HTMX_ELEMENT(list), "space-list");
+	for (i = 0; i < AXIS_BOOK_N_STATES; i++) {
+		g_autofree gchar *href = NULL;
+		g_autofree gchar *count = NULL;
+		HtmxLi *item;
+		HtmxSpan *name;
+		HtmxA *link;
+
+		if (figures->counts[i] == 0)
+			continue;
+		href = g_strdup_printf("/books?state=%s", axis_book_state_name(i));
+		count = g_strdup_printf("%u", figures->counts[i]);
+		item = htmx_li_new();
+		name = htmx_span_new();
+		link = htmx_a_new_with_href(href);
+		htmx_element_add_class(HTMX_ELEMENT(item), "space-item");
+		htmx_element_add_class(HTMX_ELEMENT(name), "space-name");
+		htmx_node_set_text_content(HTMX_NODE(link), axis_book_state_label(i));
+		ADD(name, link);
+		ADD(item, name);
+		ADD(item, text_node(HTMX_NODE(htmx_span_new()), "space-figures", count));
+		ADD(list, item);
+	}
+	ADD(piece, list);
+	ADD(piece, axis_web_dashboard_as_of("As of", figures->taken_us));
+	axis_web_dashboard_add(board, AXIS_WEB_DASHBOARD_COMING_IN, 30, "/books", HTMX_NODE(piece));
+}
+
+/* ── The routes ─────────────────────────────────────────────────── */
+
+void
+axis_books_web_register(
+	AxisBooks *self,
+	AxisWeb   *web
+){
+	axis_web_add_title_actions(web, actions_collect, actions_render, actions_free, self);
+	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
+	/* The fixed addresses before the one with a parameter in its place. */
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/add", AXIS_WEB_ROUTE_ADMIN, handle_add_page, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/profiles", AXIS_WEB_ROUTE_ADMIN, handle_profiles, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/details", AXIS_WEB_ROUTE_ADMIN, handle_details, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/:id", AXIS_WEB_ROUTE_DEFAULT, handle_book, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books", AXIS_WEB_ROUTE_ADMIN, handle_add, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/edit", AXIS_WEB_ROUTE_ADMIN, handle_edit, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove, self);
+}

@@ -149,6 +149,8 @@ kinds_text(guint kinds)
 	gboolean films = (kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_FILM)) != 0;
 	gboolean series = (kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0;
 
+	if (!films && !series)
+		return "books";
 	return films && series ? "movies, series" : films ? "movies" : "series";
 }
 
@@ -262,7 +264,8 @@ page_run(
 
 		work->searched = TRUE;
 		if (!axis_meta_kind_from_string(work->kind, &kind) || !parse_year(work->year, &year)) {
-			work->problem = g_strdup("Choose movie or series, and give the year as four digits (or leave it empty).");
+			work->problem = g_strdup("Choose movie, series or book, and give the year as four digits (or leave it "
+				"empty).");
 		} else if (axis_meta_provider_find(self->meta, work->provider) != NULL &&
 		           axis_meta_provider_find(self->meta, work->provider)->secondary) {
 			work->problem = g_strdup_printf("%s is not searched by name: it adds its own episode numbering to a series "
@@ -576,8 +579,8 @@ lookup_form(
 	AxisWebMeta *self,
 	PageWork    *work
 ){
-	static const gchar *const kind_values[] = { "film", "series", NULL };
-	static const gchar *const kind_labels[] = { "Movie", "TV series", NULL };
+	static const gchar *const kind_values[] = { "film", "series", "book", NULL };
+	static const gchar *const kind_labels[] = { "Movie", "TV series", "Book", NULL };
 	g_autoptr(GPtrArray) names = g_ptr_array_new();
 	g_autoptr(GPtrArray) labels = g_ptr_array_new();
 	HtmxForm *form = htmx_form_new();
@@ -604,7 +607,7 @@ lookup_form(
 	g_ptr_array_add(labels, NULL);
 	ADD(form, select_field("meta-provider", "Provider", "provider", (const gchar *const *)names->pdata,
 		(const gchar *const *)labels->pdata, work->provider));
-	ADD(form, select_field("meta-kind", "Movie or series", "kind", kind_values, kind_labels,
+	ADD(form, select_field("meta-kind", "Movie, series or book", "kind", kind_values, kind_labels,
 		work->kind != NULL ? work->kind : "film"));
 	query = axis_web_storage_text_field("meta-q", "Name", "q", work->query, "The Mazework", NULL);
 	htmx_element_add_class(HTMX_ELEMENT(query), "field-wide");

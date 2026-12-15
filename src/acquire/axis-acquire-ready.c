@@ -20,6 +20,7 @@ static const struct
 	 * a check say "films" and "series". */
 	[AXIS_READY_FILMS_ROOT] = { "A library folder for Movies", "/storage", "Add a library folder for Movies" },
 	[AXIS_READY_SERIES_ROOT] = { "A library folder for TV", "/storage", "Add a library folder for TV" },
+	[AXIS_READY_BOOKS_ROOT] = { "A library folder for Books", "/storage", "Add a library folder for Books" },
 	[AXIS_READY_WRITABLE] = { "Axis may write to the library", "/admin/settings#module-storage",
 		"Switch read-only mode off in Settings" }
 };
@@ -350,7 +351,8 @@ check_root(
 	AxisReadiness  *ready,
 	GError        **error
 ){
-	const gchar *noun = type == AXIS_MEDIA_MOVIES ? "movies" : "series";
+	const gchar *noun = type == AXIS_MEDIA_MOVIES ? "movies" : type == AXIS_MEDIA_BOOKS ? "books" : "series";
+	const gchar *one = type == AXIS_MEDIA_MOVIES ? "movie" : type == AXIS_MEDIA_BOOKS ? "book" : "series";
 	g_autoptr(GPtrArray) roots = NULL;
 	g_autoptr(GPtrArray) good = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *problem = NULL;
@@ -396,7 +398,7 @@ check_root(
 			NULL);
 	} else if (found == 0) {
 		set_check(ready, item, FALSE, g_strdup_printf("No library folder for %s is set up, so a %s has nowhere to go.",
-			noun, type == AXIS_MEDIA_MOVIES ? "movie" : "series"),
+			noun, one),
 			g_strdup_printf("no library folder for %s is set up", noun));
 	} else {
 		set_check(ready, item, FALSE, g_strdup_printf("%s, so nothing can be put there.", problem),
@@ -426,7 +428,9 @@ axis_acquire_check_ready(
 	    ((kinds & AXIS_READY_FILMS) != 0 &&
 	     !check_root(storage, AXIS_MEDIA_MOVIES, AXIS_READY_FILMS_ROOT, ready, error)) ||
 	    ((kinds & AXIS_READY_SERIES) != 0 &&
-	     !check_root(storage, AXIS_MEDIA_TV, AXIS_READY_SERIES_ROOT, ready, error))) {
+	     !check_root(storage, AXIS_MEDIA_TV, AXIS_READY_SERIES_ROOT, ready, error)) ||
+	    ((kinds & AXIS_READY_BOOKS) != 0 &&
+	     !check_root(storage, AXIS_MEDIA_BOOKS, AXIS_READY_BOOKS_ROOT, ready, error))) {
 		axis_readiness_clear(ready);
 		return FALSE;
 	}
@@ -465,6 +469,8 @@ axis_readiness_can_get(
 	if ((kinds & AXIS_READY_FILMS) != 0 && !ready->checks[AXIS_READY_FILMS_ROOT].done)
 		return FALSE;
 	if ((kinds & AXIS_READY_SERIES) != 0 && !ready->checks[AXIS_READY_SERIES_ROOT].done)
+		return FALSE;
+	if ((kinds & AXIS_READY_BOOKS) != 0 && !ready->checks[AXIS_READY_BOOKS_ROOT].done)
 		return FALSE;
 	return TRUE;
 }

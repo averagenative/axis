@@ -10,9 +10,11 @@
 #include <string.h>
 
 /* The media modules whose roots the card asks about (their ids, from
- * modules/movies/axis-movies.h and modules/tv/axis-tv.h). */
+ * modules/movies/axis-movies.h, modules/tv/axis-tv.h and
+ * modules/books/axis-books.h). */
 #define FILMS_MODULE_ID  "movies"
 #define SERIES_MODULE_ID "tv"
+#define BOOKS_MODULE_ID  "books"
 
 struct _AxisWebReady
 {
@@ -71,6 +73,8 @@ guide_action(AxisReadyItem item)
 		return "Add a library folder for Movies";
 	case AXIS_READY_SERIES_ROOT:
 		return "Add a library folder for TV";
+	case AXIS_READY_BOOKS_ROOT:
+		return "Add a library folder for Books";
 	default:
 		return "Allow Axis to write to the library";
 	}
@@ -148,6 +152,8 @@ blocks(
 		return (kinds & AXIS_READY_FILMS) != 0;
 	case AXIS_READY_SERIES_ROOT:
 		return (kinds & AXIS_READY_SERIES) != 0;
+	case AXIS_READY_BOOKS_ROOT:
+		return (kinds & AXIS_READY_BOOKS) != 0;
 	default:
 		return FALSE;
 	}
@@ -311,7 +317,7 @@ dash_collect(gpointer user_data)
 
 	figures->taken_us = g_get_real_time();
 	figures->ok = axis_acquire_check_ready(self->meta, self->indexers, self->downloads, self->storage,
-		AXIS_READY_FILMS | AXIS_READY_SERIES, &figures->ready, &error);
+		AXIS_READY_FILMS | AXIS_READY_SERIES | AXIS_READY_BOOKS, &figures->ready, &error);
 	if (!figures->ok) {
 		g_debug("dashboard: cannot tell what is needed to download: %s", error->message);
 		return figures;
@@ -339,18 +345,23 @@ dash_render(
 	AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
 	gboolean films = registry == NULL || axis_module_registry_is_enabled(registry, FILMS_MODULE_ID);
 	gboolean series = registry == NULL || axis_module_registry_is_enabled(registry, SERIES_MODULE_ID);
+	/* Books are off until switched on (add-books-module). */
+	gboolean books = registry != NULL && axis_module_registry_is_enabled(registry, BOOKS_MODULE_ID);
 	gboolean admin = axis_web_request_is_admin(request);
+	g_autofree gchar *help = NULL;
 	gboolean guide = admin && registry != NULL && axis_module_registry_is_enabled(registry, AXIS_WEB_SETUP_MODULE_ID);
 	HtmxDiv *piece;
 	guint i;
 
-	if (figures == NULL || !figures->ok || (!films && !series))
+	if (figures == NULL || !figures->ok || (!films && !series && !books))
 		return;
 	/* A media module that is off has no root to ask for. */
 	if (!films)
 		figures->ready.checks[AXIS_READY_FILMS_ROOT].asked = FALSE;
 	if (!series)
 		figures->ready.checks[AXIS_READY_SERIES_ROOT].asked = FALSE;
+	if (!books)
+		figures->ready.checks[AXIS_READY_BOOKS_ROOT].asked = FALSE;
 	/* Nor is what the setup guide was told is not used (only where the
 	 * guide is: it is where that is said, and undone). */
 	for (i = 0; registry != NULL && axis_module_registry_is_enabled(registry, AXIS_WEB_SETUP_MODULE_ID) &&
@@ -364,11 +375,21 @@ dash_render(
 
 	piece = htmx_div_new();
 	htmx_element_add_class(HTMX_ELEMENT(piece), "dash-piece");
-	add(piece, text_node(HTMX_NODE(htmx_p_new()), "help", films && series ?
-		"Before movies and series can be found and downloaded, Axis needs each of these. This card goes once they "
-		"are all here." : films ? "Before movies can be found and downloaded, Axis needs each of these. This card "
-		"goes once they are all here." : "Before series can be found and downloaded, Axis needs each of these. "
-		"This card goes once they are all here."));
+	{
+		const gchar *nouns[3];
+		guint n = 0;
+
+		if (films)
+			nouns[n++] = "movies";
+		if (series)
+			nouns[n++] = "series";
+		if (books)
+			nouns[n++] = "books";
+		help = g_strdup_printf("Before %s%s%s%s%s can be found and downloaded, Axis needs each of these. This card "
+			"goes once they are all here.", nouns[0], n == 3 ? ", " : n == 2 ? " and " : "", n > 1 ? nouns[1] : "",
+			n == 3 ? " and " : "", n == 3 ? nouns[2] : "");
+	}
+	add(piece, text_node(HTMX_NODE(htmx_p_new()), "help", help));
 	add(piece, checklist_new(&figures->ready, admin, guide));
 	if (!admin)
 		add(piece, text_node(HTMX_NODE(htmx_p_new()), "help", "An administrator can set these up."));

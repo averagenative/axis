@@ -14,6 +14,7 @@
  *   films root   a library root for films on a volume that is online and
  *                writable (asked for with AXIS_READY_FILMS)
  *   series root  the same for series (AXIS_READY_SERIES)
+ *   books root   the same for books (AXIS_READY_BOOKS)
  *   writable     storage.read_only off: imports may write to the library
  *
  * The first four decide whether anything can be searched for and sent; the
@@ -43,6 +44,7 @@ typedef enum
 	AXIS_READY_CLIENT,
 	AXIS_READY_FILMS_ROOT,
 	AXIS_READY_SERIES_ROOT,
+	AXIS_READY_BOOKS_ROOT,
 	AXIS_READY_WRITABLE
 } AxisReadyItem;
 
@@ -51,6 +53,7 @@ typedef enum
 /* What to ask about besides the shared items. */
 #define AXIS_READY_FILMS  (1u << 0)
 #define AXIS_READY_SERIES (1u << 1)
+#define AXIS_READY_BOOKS  (1u << 2)
 
 /**
  * AxisReadyCheck:
@@ -87,7 +90,8 @@ axis_readiness_clear(AxisReadiness *ready);
 /**
  * axis_acquire_check_ready:
  * @meta, @indexers, @downloads, @storage: the layers asked
- * @kinds: %AXIS_READY_FILMS and/or %AXIS_READY_SERIES: which roots to look for
+ * @kinds: %AXIS_READY_FILMS, %AXIS_READY_SERIES and %AXIS_READY_BOOKS: which
+ *   roots to look for
  * @ready: (out caller-allocates): the answer; clear it with
  *   axis_readiness_clear()
  *

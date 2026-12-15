@@ -370,7 +370,10 @@ static const AxisMetaProviderInfo tvdb_info = {
 	tvdb_login,
 	tvdb_order,
 	NULL,
-	tvdb_test
+	tvdb_test,
+	NULL,
+	NULL,
+	0
 };
 
 const AxisMetaProviderInfo *

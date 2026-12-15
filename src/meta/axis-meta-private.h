@@ -74,12 +74,30 @@ struct _AxisMeta
 	GCancellable  *cancel;		/* cancelled by axis_meta_stop() */
 	gint           enabled;		/* atomic */
 	gint           stopped;		/* atomic */
+	guint          kinds_off;	/* atomic: AXIS_META_KIND_BIT()s of the kinds whose module is off */
 
 	GMutex         lock;
 	GCond          done;		/* (lock) a pending fetch ended */
 	GHashTable    *inflight;	/* (lock) key -> AxisMetaPending */
 	GHashTable    *answered;	/* (lock) key -> when it was last answered (monotonic us, boxed) */
 };
+
+/* Whether every kind @entry serves is switched off
+ * (axis_meta_set_kind_enabled()): it is then not asked at all. */
+gboolean
+axis_meta_provider_switched_off(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *entry
+);
+
+/* Sets @error, with @code, to "Open Library is not asked while the Books
+ * module is off". */
+void
+axis_meta_set_switched_off(
+	const AxisMetaProviderEntry  *entry,
+	AxisMetaError                 code,
+	GError                      **error
+);
 
 /* ── Fetching (axis-meta-fetch.c) ───────────────────────────────── */
 
@@ -185,6 +203,14 @@ axis_meta_provider_key(
 
 void
 axis_meta_secret_free(gchar *secret);
+
+/* The requests a second the provider is held to now: its rate setting, and
+ * its limit without a contact while none is set. */
+gdouble
+axis_meta_provider_rate(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *provider
+);
 
 /* A GET on the image origin (no key), within the budget. */
 gboolean

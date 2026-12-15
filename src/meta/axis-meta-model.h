@@ -46,19 +46,22 @@ G_BEGIN_DECLS
  * AxisMetaKind:
  * @AXIS_META_KIND_FILM: a film
  * @AXIS_META_KIND_SERIES: a series, with seasons and episodes
+ * @AXIS_META_KIND_BOOK: a book: one work, never an edition, with its books
+ *   part (AxisMetaTitle.book; meta/axis-meta-book.h)
  *
- * Music and books add theirs later.
+ * Music adds its own later.
  */
 typedef enum
 {
 	AXIS_META_KIND_FILM = 1,
-	AXIS_META_KIND_SERIES = 2
+	AXIS_META_KIND_SERIES = 2,
+	AXIS_META_KIND_BOOK = 3
 } AxisMetaKind;
 
 /* The bit of @kind in a provider's set of kinds. */
 #define AXIS_META_KIND_BIT(kind) (1u << (guint)(kind))
 
-/* "film", "series"; %NULL for anything else. */
+/* "film", "series", "book"; %NULL for anything else. */
 const gchar *
 axis_meta_kind_to_string(AxisMetaKind kind);
 
@@ -167,6 +170,10 @@ typedef struct
  *   For anyone who is not an administrator, a title whose mark is not known
  *   is treated as marked.  Storing a title with it unset leaves the stored
  *   mark as it is
+ * @book: (nullable): a book's part (meta/axis-meta-book.h): its people, its
+ *   editions and its own facts; %NULL for a film or a series, and for a book
+ *   whose answer said nothing of them.  A book's first publication is
+ *   @release_date (at @book's precision) and its year @year
  *
  * Text fields are cleaned (valid UTF-8, no control characters, cut to
  * their limits) or %NULL; numbers are 0 for unknown.
@@ -202,6 +209,7 @@ typedef struct
 	GPtrArray      *sources;
 	gboolean        adult;
 	gboolean        adult_known;
+	struct _AxisMetaBook *book;
 } AxisMetaTitle;
 
 AxisMetaTitle *

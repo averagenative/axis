@@ -128,3 +128,4 @@
 20261212165421_discover_released_list.sql
 20261212171339_home_release_date.sql
 20261213194955_notice_grouping.sql
+20261215195804_books_catalogue.sql

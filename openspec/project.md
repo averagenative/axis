@@ -62,14 +62,14 @@ src/storage/    volumes, library folders, guards, the volume write layer
 src/library/    scanner, file index, browser queries, analysis, links made by hand
 src/probe/      ffprobe output read into a stream model; the runner of every helper program and its sandbox
 src/identify/   matching movies and series on disk to titles
-src/meta/       details providers (TMDb, TheTVDB), the title store, artwork
+src/meta/       details providers (TMDb, TheTVDB, Open Library), the title store, artwork
 src/release/    release-name parser
 src/quality/    quality profiles and the upgrade decision
 src/indexer/    Newznab, Torznab, Prowlarr, built-in sites; def/ is the definition engine
 src/download/   download clients (SABnzbd, Deluge, qBittorrent, the built-in kind)
 src/acquire/    search, grab, follow-up and blocklist code shared by Movies and TV
 src/import/     the import pipeline, leftovers, duplicates
-src/modules/    movies/ and tv/
+src/modules/    movies/, tv/ and books/
 src/requests/   requests by people who are not administrators: quotas, followers, decisions
 src/discover/   Discover lists and recommendations
 src/arr/        migration from Radarr and Sonarr
@@ -220,9 +220,10 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Players | `client-compatibility` | Built for Plex and Jellyfin |
 | Conversion | `space-estimate`, `conversion-profiles`, `conversion-arguments`, `conversion-execution`, `conversion-runs`, `worker-protocol` | Built for video, with this server's own worker (`built-in-worker`); see the roadmap for what a run does not do yet |
 | Extension | `plugins` | Built; not reviewed, and not run on a real server |
-| Operations | `deployment`, `user-documentation` | Built; the guide has 28 pages and 24 images |
+| Operations | `deployment`, `user-documentation` | Built; the guide has 29 pages and 24 images |
 | Safety | `helper-sandbox` (ffprobe, ffmpeg and yt-dlp in a sandbox) | Built; NVENC and VA-API test encodes run in it; not run in a container or with a real yt-dlp |
-| Planned | Music, books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
+| Media | `books` (change `add-books-module`) | Stage 1a built: the list of books, Open Library, no search or download yet (see "Books" under "Known limits") |
+| Planned | Music, the rest of books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
 
 ## The 1.0 release
 
@@ -1058,6 +1059,18 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - The guard was run on x86-64 with glibc 2.41 and 2.42 only. Where glibc's `__abort_msg` is missing, every abort ends the daemon.
 - A plugin's search request is refused for a title that is not due for a search, and is a scheduled search otherwise: it ends no hold. It has no test of its own.
 - Kubernetes: links inside the plugin folder and the pod's group are taken (a ConfigMap with `fsGroup`), tried in the tests and not in a cluster.
+
+### Books
+
+- Stage 1a of `add-books-module` only. Axis keeps the list of books and their states (Not out yet, Wanted, Not monitored). It does not search for books, download them, read their files or file them: a book you add stays Wanted. Stages 1b to 6 add the rest.
+- Open Library is the only books provider. Hardcover, which the owner chose as the first provider on 2026-12-15, is not built. The project's public Hardcover client is registered and its id is built in (`AXIS_BOOKS_HARDCOVER_CLIENT_ID`, which the setting `books.hardcover_client_id` replaces), but the sign-in is not written, so the Book details page says that Hardcover sign-in is not available yet. Nothing sends the id anywhere yet. Tasks 1.3, 1.5 and 1.20 to 1.23 are open.
+- Not run against the real Open Library from a running Axis. The shape of its answers was checked on 2026-12-15 with five requests, and the tests use made-up answers of that shape. A cover is fetched from covers.openlibrary.org and follows up to two https redirects to archive.org or its storage hosts, and to no other host; that exception in the HTTP client was not reviewed by someone who did not write it.
+- A work's details cost three requests (the work, its people, its editions), and an ISBN two more (the edition, then its work). Without a contact address Axis asks Open Library at most once a second, with one up to three times a second.
+- A book's record stays with the provider that made it. Open Library's languages are MARC codes ("eng", "fre") as Open Library gives them.
+- The format profiles are the two built in, shown and not changeable. No language filter, size limit or refused word is applied yet, because nothing is searched.
+- A book can be added without a library folder for books. The dashboard's checklist asks for one while the module is on.
+- A book's page is `/books/<id>`. The title page of a book (`/title/<id>`) is the shared one, with **In Books** or **Add to Books** on it.
+- Not tried in a browser.
 
 ### Notices outside Axis
 
