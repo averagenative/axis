@@ -834,6 +834,7 @@ query_once(
 	auth = g_strconcat("Bearer ", access, NULL);
 	agent = axis_meta_fetch_user_agent(fetch->meta, provider);
 	config = axis_meta_fetch_config(fetch, FALSE, auth, access, agent);
+	config.traffic = AXIS_OUTBOUND_TRAFFIC_METADATA;
 	config.auth_header = "Authorization";
 	config.secret_name = "access token";
 	g_mutex_lock(&s->lock);
