@@ -790,6 +790,10 @@ request(
 	*body = NULL;
 	if (content_type != NULL)
 		*content_type = NULL;
+	if (axis_meta_provider_switched_off(fetch->meta, fetch->provider)) {
+		axis_meta_set_switched_off(fetch->provider, AXIS_META_ERROR_UNAVAILABLE, error);
+		return FALSE;
+	}
 	if (!image && info->login != NULL)
 		return token_request(fetch, path, body, error);
 	if (!image && info->key_header != NULL) {

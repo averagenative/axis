@@ -288,7 +288,7 @@ axis_web_meta_added_text(
 	if (g_strcmp0(done, "managed") == 0)
 		return g_strdup_printf("Axis manages %s now: its files on disk count as in the library.", label);
 	return g_strdup_printf("Added %s to %s. Its card shows where it stands now; its page has the details.", label,
-		title->kind == AXIS_META_KIND_FILM ? "Movies" : "TV");
+		title->kind == AXIS_META_KIND_FILM ? "Movies" : title->kind == AXIS_META_KIND_BOOK ? "Books" : "TV");
 }
 
 /* ── Identifiers ────────────────────────────────────────────────── */

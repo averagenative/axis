@@ -1,0 +1,998 @@
+/*
+ * axis-books.c - the Books module: its lifetime and settings, a book's
+ * state, and adding, changing, removing and reading books
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include "modules/books/axis-books-private.h"
+
+#include <string.h>
+
+#include <stdio.h>
+
+#include "core/axis-setting.h"
+#include "download/axis-download.h"
+#include "indexer/axis-indexer.h"
+#include "quality/axis-quality-store.h"
+
+G_DEFINE_QUARK(axis-books-error-quark, axis_books_error)
+
+/* ── Settings ───────────────────────────────────────────────────── */
+
+static gboolean
+contact_validate(
+	const gchar  *text,
+	gchar       **reason
+){
+	if (axis_meta_contact_valid(text))
+		return TRUE;
+	*reason = g_strdup("must be an e-mail address of printable characters, without spaces, quotes, brackets, "
+		"commas or semicolons");
+	return FALSE;
+}
+
+/* A client id goes in a request to Hardcover: printable, no space. */
+static gboolean
+client_validate(
+	const gchar  *text,
+	gchar       **reason
+){
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p++) {
+		if (!g_ascii_isgraph(*p) || *p == '"' || *p == '\\') {
+			*reason = g_strdup("must be printable characters without spaces or quotes");
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+static const AxisSettingInfo settings_table[] = {
+	{ AXIS_BOOKS_SETTING_CONTACT, AXIS_SETTING_STRING, "Contact address for Open Library",
+	  "Open Library asks applications to name themselves and a contact in each request. With an e-mail address "
+	  "here, Axis sends it with each request and may ask up to three times a second; without one, Axis asks at most "
+	  "once a second. The address goes to Open Library and nowhere else.", 0, "", 0, 100, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, AXIS_SETTING_STRING, "Hardcover client id",
+	  "Leave empty. The id of the application Axis signs in to Hardcover as, for a version of Axis that can sign "
+	  "in; this version cannot yet, and Open Library gives the book details.", 0, "", 0, 200, 0, 0, NULL },
+	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
+};
+
+static gboolean
+declared(
+	AxisBooks   *self,
+	const gchar *key
+){
+	return self->settings != NULL && axis_settings_lookup(self->settings, key, NULL) != NULL;
+}
+
+gchar *
+axis_books_hardcover_client_id(AxisBooks *self)
+{
+	g_autofree gchar *set = declared(self, AXIS_BOOKS_SETTING_HARDCOVER_CLIENT) ?
+		axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_HARDCOVER_CLIENT) : NULL;
+
+	if (set != NULL && set[0] != '\0')
+		return g_steal_pointer(&set);
+	return AXIS_BOOKS_HARDCOVER_CLIENT_ID[0] != '\0' ? g_strdup(AXIS_BOOKS_HARDCOVER_CLIENT_ID) : NULL;
+}
+
+gboolean
+axis_books_contact_set(AxisBooks *self)
+{
+	g_autofree gchar *contact = declared(self, AXIS_BOOKS_SETTING_CONTACT) ?
+		axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_CONTACT) : NULL;
+
+	return axis_meta_contact_valid(contact);
+}
+
+/* ── States ─────────────────────────────────────────────────────── */
+
+static const gchar *const state_names[AXIS_BOOK_N_STATES] = { "not_out_yet", "wanted", "not_monitored" };
+static const gchar *const state_labels[AXIS_BOOK_N_STATES] = { "Not out yet", "Wanted", "Not monitored" };
+
+const gchar *
+axis_book_state_name(AxisBookState state)
+{
+	return (guint)state < AXIS_BOOK_N_STATES ? state_names[state] : "wanted";
+}
+
+const gchar *
+axis_book_state_label(AxisBookState state)
+{
+	return (guint)state < AXIS_BOOK_N_STATES ? state_labels[state] : "Wanted";
+}
+
+gboolean
+axis_book_state_from_name(
+	const gchar   *name,
+	AxisBookState *state
+){
+	guint i;
+
+	for (i = 0; name != NULL && i < AXIS_BOOK_N_STATES; i++) {
+		if (strcmp(name, state_names[i]) == 0) {
+			*state = (AxisBookState)i;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static const gchar *const month_names[] = {
+	"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+	"December"
+};
+
+gchar *
+axis_book_date_text(
+	const gchar           *date,
+	AxisMetaDatePrecision  precision
+){
+	guint year;
+	guint month;
+	guint day;
+
+	if (date == NULL || sscanf(date, "%4u-%2u-%2u", &year, &month, &day) != 3 || month < 1 || month > 12)
+		return NULL;
+	switch (precision) {
+	case AXIS_META_DATE_YEAR:
+		return g_strdup_printf("%u", year);
+	case AXIS_META_DATE_MONTH:
+		return g_strdup_printf("%s %u", month_names[month - 1], year);
+	default:
+		return g_strdup_printf("%s %u, %u", month_names[month - 1], day, year);
+	}
+}
+
+AxisBookState
+axis_book_derive(
+	const AxisBookFacts  *facts,
+	gchar               **reason
+){
+	g_autofree gchar *when = NULL;
+
+	if (!facts->monitored) {
+		if (reason != NULL)
+			*reason = g_strdup("A person stopped it: Axis does not look for it.");
+		return AXIS_BOOK_NOT_MONITORED;
+	}
+	if (facts->future) {
+		when = axis_book_date_text(facts->published, facts->precision);
+		if (reason != NULL)
+			*reason = g_strdup_printf("It is out %s %s. Nothing is searched for it before then.",
+				facts->precision == AXIS_META_DATE_DAY ? "on" : "in", when != NULL ? when : "later");
+		return AXIS_BOOK_NOT_OUT_YET;
+	}
+	if (reason != NULL)
+		*reason = g_strdup("Axis has no file of it. This version of Axis keeps the list of books and does not "
+			"search for them or download them yet.");
+	return AXIS_BOOK_WANTED;
+}
+
+void
+axis_book_facts_free(AxisBookFacts *facts)
+{
+	if (facts == NULL)
+		return;
+	g_free(facts->title);
+	g_free(facts->subtitle);
+	g_free(facts->authors);
+	g_free(facts->published);
+	g_free(facts->provider);
+	g_free(facts->poster_ref);
+	g_free(facts->profile);
+	g_free(facts->root);
+	g_free(facts->added_how);
+	g_free(facts->added_by);
+	g_free(facts);
+}
+
+void
+axis_book_event_free(AxisBookEvent *event)
+{
+	if (event == NULL)
+		return;
+	g_free(event->title);
+	g_free(event->kind);
+	g_free(event->text);
+	g_free(event->by_user);
+	g_free(event);
+}
+
+void
+axis_book_profile_free(AxisBookProfile *profile)
+{
+	if (profile == NULL)
+		return;
+	g_free(profile->name);
+	g_strfreev(profile->formats);
+	g_strfreev(profile->languages);
+	g_strfreev(profile->refused_words);
+	g_free(profile);
+}
+
+void
+axis_books_folder_free(AxisBooksFolder *folder)
+{
+	if (folder == NULL)
+		return;
+	g_free(folder->label);
+	g_free(folder);
+}
+
+/* ── Lifetime ───────────────────────────────────────────────────── */
+
+AxisBooks *
+axis_books_new(
+	AxisDbPool   *pool,
+	AxisSettings *settings,
+	AxisMeta     *meta,
+	AxisStorage  *storage
+){
+	AxisBooks *self;
+
+	g_return_val_if_fail(pool != NULL && meta != NULL && storage != NULL, NULL);
+
+	self = g_new0(AxisBooks, 1);
+	self->refs = 1;
+	self->pool = pool;
+	self->settings = settings != NULL ? axis_settings_ref(settings) : NULL;
+	self->meta = axis_meta_ref(meta);
+	self->storage = axis_storage_ref(storage);
+	/* Off until it is started: no books provider is asked. */
+	axis_meta_set_kind_enabled(meta, AXIS_META_KIND_BOOK, FALSE);
+	/* The books are kept fresh. */
+	axis_meta_add_reference(meta, "books", "SELECT title_id FROM book");
+	axis_setting_set_validator(AXIS_BOOKS_SETTING_CONTACT, contact_validate);
+	axis_setting_set_validator(AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, client_validate);
+	return self;
+}
+
+AxisBooks *
+axis_books_ref(AxisBooks *self)
+{
+	g_return_val_if_fail(self != NULL, NULL);
+	g_atomic_int_inc(&self->refs);
+	return self;
+}
+
+void
+axis_books_unref(AxisBooks *self)
+{
+	if (self == NULL || !g_atomic_int_dec_and_test(&self->refs))
+		return;
+	axis_meta_unref(self->meta);
+	axis_storage_unref(self->storage);
+	if (self->settings != NULL)
+		axis_settings_unref(self->settings);
+	g_free(self);
+}
+
+void
+axis_books_stop(AxisBooks *self)
+{
+	if (self == NULL)
+		return;
+	self->stopping = TRUE;
+	while (self->pending > 0)
+		g_main_context_iteration(NULL, TRUE);
+}
+
+AxisMeta *
+axis_books_get_meta(AxisBooks *self)
+{
+	return self->meta;
+}
+
+AxisDbPool *
+axis_books_get_pool(AxisBooks *self)
+{
+	return self->pool;
+}
+
+const AxisMetaProviderInfo *
+axis_books_provider(AxisBooks *self)
+{
+	const AxisMetaProviderInfo *found = NULL;
+	guint i;
+
+	for (i = 0; found == NULL && i < axis_meta_n_providers(self->meta); i++) {
+		AxisMetaProviderStatus status;
+
+		axis_meta_provider_status(self->meta, i, &status);
+		if ((status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK)) != 0 && !status.info->secondary &&
+		    (!status.needs_key || status.key_set))
+			found = status.info;
+		axis_meta_provider_status_clear(&status);
+	}
+	return found;
+}
+
+/* ── The module ─────────────────────────────────────────────────── */
+
+static gboolean
+start(
+	gpointer   user_data,
+	GError   **error
+){
+	AxisBooks *self = user_data;
+
+	self->stopping = FALSE;
+	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, TRUE);
+	return TRUE;
+}
+
+static void
+stop(gpointer user_data)
+{
+	AxisBooks *self = user_data;
+
+	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, FALSE);
+}
+
+static void
+register_routes(
+	AxisWeb  *web,
+	gpointer  user_data
+){
+	axis_books_web_register(user_data, web);
+}
+
+/* Media -> Books, after Movies and TV.  Series and Authors (stages 4 and 5)
+ * come between Wanted and History, Book sources (stage 6) last. */
+static const AxisNavEntry nav_entries[] = {
+	{ "All", "/books", 150, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
+	{ "Wanted", "/books/wanted", 155, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
+	{ "History", "/books/history", 170, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
+	{ "Format profiles", "/books/profiles", 180, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
+	{ "Book details", "/books/details", 35, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
+	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
+};
+
+static const gchar *const depends[] = {
+	AXIS_META_MODULE_ID, AXIS_INDEXER_MODULE_ID, AXIS_DOWNLOAD_MODULE_ID, AXIS_QUALITY_MODULE_ID, NULL
+};
+
+const AxisModuleInfo *
+axis_books_get_module(void)
+{
+	static AxisModuleInfo info;
+
+	if (info.id == NULL) {
+		info.id = AXIS_BOOKS_MODULE_ID;
+		info.name = "Books";
+		info.start = start;
+		info.stop = stop;
+		info.register_routes = register_routes;
+		info.nav_entries = nav_entries;
+		info.description = "The ebooks Axis looks after: find a book by its title, its author or an ISBN, with "
+			"details and covers from Open Library, and keep the list of the books you want. This version does not "
+			"search for books or download them yet.";
+		info.settings = settings_table;
+		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
+		info.depends_on = depends;
+	}
+	return &info;
+}
+
+/* ── Reading ────────────────────────────────────────────────────── */
+
+#define FACTS_COLUMNS \
+	"SELECT b.id, b.title_id, t.title, t.subtitle," \
+	" (SELECT string_agg(a.name, ', ' ORDER BY c.position) FROM meta_book_credit c" \
+	"   JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND c.role = 'author')," \
+	" t.year, t.release_date::text, t.date_precision, coalesce(t.release_date > current_date, false)," \
+	" t.provider, t.poster_ref, b.monitored, b.profile_id, p.name, coalesce(b.root_id, 0), r.name, b.added_how," \
+	" b.added_by, floor(extract(epoch FROM b.added_at))::bigint" \
+	" FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id" \
+	" LEFT JOIN library_root r ON r.id = b.root_id"
+
+static gchar *
+text_at(
+	AxisDbResult *result,
+	guint         row,
+	guint         column
+){
+	return g_strdup(axis_db_result_get_text(result, row, column));
+}
+
+static AxisBookFacts *
+facts_from_row(
+	AxisDbResult *result,
+	guint         row
+){
+	AxisBookFacts *facts = g_new0(AxisBookFacts, 1);
+	gint64 number = 0;
+
+	axis_db_result_get_int64(result, row, 0, &facts->id);
+	axis_db_result_get_int64(result, row, 1, &facts->title_id);
+	facts->title = text_at(result, row, 2);
+	facts->subtitle = text_at(result, row, 3);
+	facts->authors = text_at(result, row, 4);
+	if (axis_db_result_get_int64(result, row, 5, &number))
+		facts->year = (gint)number;
+	facts->published = text_at(result, row, 6);
+	facts->precision = axis_meta_date_precision_from_string(axis_db_result_get_text(result, row, 7));
+	if (facts->published != NULL && facts->precision == AXIS_META_DATE_UNKNOWN)
+		facts->precision = AXIS_META_DATE_DAY;
+	axis_db_result_get_boolean(result, row, 8, &facts->future);
+	facts->provider = text_at(result, row, 9);
+	facts->poster_ref = text_at(result, row, 10);
+	axis_db_result_get_boolean(result, row, 11, &facts->monitored);
+	axis_db_result_get_int64(result, row, 12, &facts->profile_id);
+	facts->profile = text_at(result, row, 13);
+	axis_db_result_get_int64(result, row, 14, &facts->root_id);
+	facts->root = text_at(result, row, 15);
+	facts->added_how = text_at(result, row, 16);
+	facts->added_by = text_at(result, row, 17);
+	if (axis_db_result_get_int64(result, row, 18, &number))
+		facts->added_us = number * G_USEC_PER_SEC;
+	return facts;
+}
+
+gboolean
+axis_books_get(
+	AxisBooks      *self,
+	gint64          book_id,
+	AxisBookFacts **facts,
+	GError        **error
+){
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*facts = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = id;
+	ok = axis_db_conn_exec(conn, FACTS_COLUMNS " WHERE b.id = $1::bigint", 1, params, &result, error);
+	axis_db_pool_release(self->pool, conn);
+	if (ok && axis_db_result_get_n_rows(result) == 1)
+		*facts = facts_from_row(result, 0);
+	return ok;
+}
+
+gboolean
+axis_books_list(
+	AxisBooks    *self,
+	const gchar  *name,
+	GPtrArray   **facts,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *pattern = NULL;
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	*facts = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	if (name != NULL && name[0] != '\0') {
+		GString *escaped = g_string_new("%");
+		const gchar *p;
+
+		/* What is typed is matched as it is: its wildcards are not. */
+		for (p = name; *p != '\0'; p++) {
+			if (*p == '%' || *p == '_' || *p == '\\')
+				g_string_append_c(escaped, '\\');
+			g_string_append_c(escaped, *p);
+		}
+		g_string_append_c(escaped, '%');
+		pattern = g_string_free(escaped, FALSE);
+		params[0] = pattern;
+		ok = axis_db_conn_exec(conn, FACTS_COLUMNS " WHERE t.title ILIKE $1 OR t.subtitle ILIKE $1 OR EXISTS"
+			" (SELECT 1 FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id"
+			"  WHERE c.title_id = t.id AND a.name ILIKE $1) ORDER BY lower(t.title), b.id", 1, params, &result,
+			error);
+	} else {
+		ok = axis_db_conn_exec(conn, FACTS_COLUMNS " ORDER BY lower(t.title), b.id", 0, NULL, &result, error);
+	}
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	*facts = g_ptr_array_new_with_free_func((GDestroyNotify)axis_book_facts_free);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++)
+		g_ptr_array_add(*facts, facts_from_row(result, i));
+	return TRUE;
+}
+
+gboolean
+axis_books_find_titles(
+	AxisBooks    *self,
+	GArray       *title_ids,
+	GHashTable  **books,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GString) list = g_string_new("{");
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	*books = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	if (title_ids == NULL || title_ids->len == 0)
+		return TRUE;
+	for (i = 0; i < title_ids->len; i++)
+		g_string_append_printf(list, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(title_ids, gint64, i));
+	g_string_append_c(list, '}');
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL) {
+		g_clear_pointer(books, g_hash_table_unref);
+		return FALSE;
+	}
+	params[0] = list->str;
+	ok = axis_db_conn_exec(conn, "SELECT title_id, id FROM book WHERE title_id = ANY ($1::bigint[])", 1, params,
+		&result, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		g_clear_pointer(books, g_hash_table_unref);
+		return FALSE;
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 *title = g_new0(gint64, 1);
+		gint64 *book = g_new0(gint64, 1);
+
+		axis_db_result_get_int64(result, i, 0, title);
+		axis_db_result_get_int64(result, i, 1, book);
+		g_hash_table_insert(*books, title, book);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_books_history(
+	AxisBooks    *self,
+	gint64        book_id,
+	gint64        before,
+	guint         limit,
+	GPtrArray   **events,
+	GError      **error
+){
+	g_autofree gchar *book = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
+	g_autofree gchar *cursor = g_strdup_printf("%" G_GINT64_FORMAT, before > 0 ? before : G_MAXINT64);
+	g_autofree gchar *count = g_strdup_printf("%u", CLAMP(limit, 1, 500));
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[3];
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	*events = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = book;
+	params[1] = cursor;
+	params[2] = count;
+	ok = axis_db_conn_exec(conn, "SELECT id, coalesce(book_id, 0), title_label, kind, text, by_user,"
+		" floor(extract(epoch FROM created_at))::bigint FROM book_event"
+		" WHERE ($1::bigint = 0 OR book_id = $1::bigint) AND id < $2::bigint ORDER BY id DESC LIMIT $3::integer",
+		3, params, &result, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	*events = g_ptr_array_new_with_free_func((GDestroyNotify)axis_book_event_free);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisBookEvent *event = g_new0(AxisBookEvent, 1);
+		gint64 at = 0;
+
+		axis_db_result_get_int64(result, i, 0, &event->id);
+		axis_db_result_get_int64(result, i, 1, &event->book_id);
+		event->title = text_at(result, i, 2);
+		event->kind = text_at(result, i, 3);
+		event->text = text_at(result, i, 4);
+		event->by_user = text_at(result, i, 5);
+		axis_db_result_get_int64(result, i, 6, &at);
+		event->created_us = at * G_USEC_PER_SEC;
+		g_ptr_array_add(*events, event);
+	}
+	return TRUE;
+}
+
+/* "{epub,azw3}" (text[] in text form, of plain words) as a vector. */
+static gchar **
+words_of(const gchar *array)
+{
+	g_autofree gchar *inner = NULL;
+	gsize n;
+
+	if (array == NULL || array[0] != '{')
+		return g_new0(gchar *, 1);
+	n = strlen(array);
+	if (n < 2 || array[n - 1] != '}' || n == 2)
+		return g_new0(gchar *, 1);
+	inner = g_strndup(array + 1, n - 2);
+	return g_strsplit(inner, ",", -1);
+}
+
+gboolean
+axis_books_profiles(
+	AxisBooks    *self,
+	GPtrArray   **profiles,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+
+	*profiles = NULL;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_exec(conn, "SELECT p.id, p.name, p.formats::text, p.unstated_ok, p.languages::text,"
+		" p.max_bytes, p.prefer_retail, p.refused_words::text, p.built_in,"
+		" (SELECT count(*) FROM book b WHERE b.profile_id = p.id) FROM book_profile p ORDER BY p.id", 0, NULL,
+		&result, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	*profiles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_book_profile_free);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisBookProfile *profile = g_new0(AxisBookProfile, 1);
+
+		axis_db_result_get_int64(result, i, 0, &profile->id);
+		profile->name = text_at(result, i, 1);
+		profile->formats = words_of(axis_db_result_get_text(result, i, 2));
+		axis_db_result_get_boolean(result, i, 3, &profile->unstated_ok);
+		profile->languages = words_of(axis_db_result_get_text(result, i, 4));
+		axis_db_result_get_int64(result, i, 5, &profile->max_bytes);
+		axis_db_result_get_boolean(result, i, 6, &profile->prefer_retail);
+		profile->refused_words = words_of(axis_db_result_get_text(result, i, 7));
+		axis_db_result_get_boolean(result, i, 8, &profile->built_in);
+		axis_db_result_get_int64(result, i, 9, &profile->books);
+		g_ptr_array_add(*profiles, profile);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_books_folders(
+	AxisBooks    *self,
+	GPtrArray   **folders,
+	GError      **error
+){
+	g_autoptr(GPtrArray) roots = NULL;
+	guint i;
+
+	*folders = NULL;
+	if (!axis_storage_list_roots(self->storage, 0, &roots, error))
+		return FALSE;
+	*folders = g_ptr_array_new_with_free_func((GDestroyNotify)axis_books_folder_free);
+	for (i = 0; i < roots->len; i++) {
+		const AxisRootInfo *root = g_ptr_array_index(roots, i);
+		g_autoptr(AxisVolumeInfo) volume = NULL;
+		AxisBooksFolder *folder;
+
+		if (root->media_type != AXIS_MEDIA_BOOKS)
+			continue;
+		volume = axis_storage_get_volume(self->storage, root->volume_id);
+		folder = g_new0(AxisBooksFolder, 1);
+		folder->id = root->id;
+		folder->label = volume != NULL ? g_strdup_printf("%s, on %s", root->name, volume->name) :
+			g_strdup(root->name);
+		g_ptr_array_add(*folders, folder);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_books_count(
+	AxisBooks  *self,
+	guint       counts[AXIS_BOOK_N_STATES],
+	GError    **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+	gint64 n = 0;
+
+	memset(counts, 0, sizeof(guint) * AXIS_BOOK_N_STATES);
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	/* As axis_book_derive() decides, in one statement. */
+	ok = axis_db_conn_exec(conn, "SELECT count(*) FILTER (WHERE b.monitored AND t.release_date > current_date),"
+		" count(*) FILTER (WHERE b.monitored AND NOT coalesce(t.release_date > current_date, false)),"
+		" count(*) FILTER (WHERE NOT b.monitored) FROM book b JOIN meta_title t ON t.id = b.title_id", 0, NULL,
+		&result, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	axis_db_result_get_int64(result, 0, 0, &n);
+	counts[AXIS_BOOK_NOT_OUT_YET] = (guint)n;
+	axis_db_result_get_int64(result, 0, 1, &n);
+	counts[AXIS_BOOK_WANTED] = (guint)n;
+	axis_db_result_get_int64(result, 0, 2, &n);
+	counts[AXIS_BOOK_NOT_MONITORED] = (guint)n;
+	return TRUE;
+}
+
+/* ── Adding, changing, removing ─────────────────────────────────── */
+
+static gboolean
+invalid(
+	GError      **error,
+	const gchar  *message
+){
+	g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID, message);
+	return FALSE;
+}
+
+/* "The Saltmere Ledger by Ann Example", for the history. */
+static gchar *
+label_of(
+	AxisDbConn  *conn,
+	gint64       title_id,
+	GError     **error
+){
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[1];
+	const gchar *title;
+	const gchar *by;
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT t.title, (SELECT a.name FROM meta_book_credit c JOIN meta_book_author a"
+	        " ON a.id = c.author_id WHERE c.title_id = t.id ORDER BY c.position LIMIT 1) FROM meta_title t"
+	        " WHERE t.id = $1::bigint", 1, params, &result, error))
+		return NULL;
+	if (axis_db_result_get_n_rows(result) != 1)
+		return g_strdup("A book");
+	title = axis_db_result_get_text(result, 0, 0);
+	by = axis_db_result_get_text(result, 0, 1);
+	return by != NULL ? g_strdup_printf("%s by %s", title, by) : g_strdup(title);
+}
+
+static gboolean
+record_event(
+	AxisDbConn   *conn,
+	gint64        book_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *kind,
+	const gchar  *text,
+	const gchar  *user,
+	GError      **error
+){
+	g_autofree gchar *book = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
+	g_autofree gchar *title = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	g_autofree gchar *who = user != NULL ? g_utf8_make_valid(user, MIN(strlen(user), 200)) : NULL;
+	g_autofree gchar *name = g_utf8_substring(label, 0, MIN(g_utf8_strlen(label, -1), 600));
+	const gchar *params[6];
+
+	params[0] = book;
+	params[1] = title;
+	params[2] = name;
+	params[3] = kind;
+	params[4] = text;
+	params[5] = who != NULL && who[0] != '\0' ? who : NULL;
+	return axis_db_conn_exec(conn, "INSERT INTO book_event (book_id, title_id, title_label, kind, text, by_user)"
+		" VALUES (nullif($1::bigint, 0), $2::bigint, $3, $4, $5, $6)", 6, params, NULL, error);
+}
+
+/* The profile and the folder a book may have: *@profile_id becomes the
+ * first built-in one when it is 0. */
+static gboolean
+check_choices(
+	AxisBooks    *self,
+	AxisDbConn   *conn,
+	gint64       *profile_id,
+	gint64        root_id,
+	GError      **error
+){
+	g_autofree gchar *profile = g_strdup_printf("%" G_GINT64_FORMAT, *profile_id);
+	g_autofree gchar *root = g_strdup_printf("%" G_GINT64_FORMAT, root_id);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[2];
+	gint64 found = 0;
+
+	params[0] = profile;
+	params[1] = root;
+	if (!axis_db_conn_exec(conn, "SELECT (SELECT id FROM book_profile WHERE ($1::bigint = 0 AND built_in)"
+	        "  OR id = $1::bigint ORDER BY id LIMIT 1),"
+	        " $2::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $2::bigint AND media_type = 'books')", 2,
+	        params, &result, error))
+		return FALSE;
+	if (!axis_db_result_get_int64(result, 0, 0, &found) || found <= 0)
+		return invalid(error, "there is no such format profile");
+	*profile_id = found;
+	{
+		gboolean ok = FALSE;
+
+		axis_db_result_get_boolean(result, 0, 1, &ok);
+		if (!ok)
+			return invalid(error, "that is not a library folder for Books");
+	}
+	return TRUE;
+}
+
+gboolean
+axis_books_add(
+	AxisBooks           *self,
+	const AxisBooksAdd  *add,
+	const gchar         *user,
+	gint64              *book_id,
+	GError             **error
+){
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *profile = NULL;
+	g_autofree gchar *root = NULL;
+	g_autofree gchar *label = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) local = NULL;
+	AxisMetaTitleAnswer answer;
+	const gchar *params[5];
+	gint64 profile_id = add->profile_id;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && add != NULL && book_id != NULL, FALSE);
+
+	*book_id = 0;
+	/* Its whole record (its people and its editions), when its provider
+	 * answers in time; what is stored is enough when it does not. */
+	if (!axis_meta_get_title(self->meta, add->title_id, AXIS_BOOKS_META_WAIT_MS, &answer, &local)) {
+		if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND)) {
+			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such title");
+			return FALSE;
+		}
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	ok = answer.title != NULL && answer.title->kind == AXIS_META_KIND_BOOK;
+	axis_meta_title_answer_clear(&answer);
+	if (!ok)
+		return invalid(error, "that title is not a book");
+
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	title = g_strdup_printf("%" G_GINT64_FORMAT, add->title_id);
+	params[0] = title;
+	ok = axis_db_conn_begin(conn, error) && check_choices(self, conn, &profile_id, add->root_id, error);
+	if (ok) {
+		profile = g_strdup_printf("%" G_GINT64_FORMAT, profile_id);
+		root = g_strdup_printf("%" G_GINT64_FORMAT, add->root_id);
+		params[1] = profile;
+		params[2] = root;
+		params[3] = add->monitored ? "true" : "false";
+		params[4] = user != NULL && user[0] != '\0' && strlen(user) <= 200 && g_utf8_validate(user, -1, NULL) ?
+			user : NULL;
+		ok = axis_db_conn_exec(conn, "INSERT INTO book (title_id, profile_id, root_id, monitored, added_by)"
+			" VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), $4::boolean, $5)"
+			" ON CONFLICT (title_id) DO NOTHING RETURNING id", 5, params, &result, error);
+	}
+	if (ok && axis_db_result_get_n_rows(result) == 0) {
+		g_autoptr(AxisDbResult) existing = NULL;
+
+		axis_db_conn_rollback(conn, NULL);
+		if (axis_db_conn_exec(conn, "SELECT id FROM book WHERE title_id = $1::bigint", 1, params, &existing, NULL) &&
+		    axis_db_result_get_n_rows(existing) == 1)
+			axis_db_result_get_int64(existing, 0, 0, book_id);
+		axis_db_pool_release(self->pool, conn);
+		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_EXISTS, "Axis manages that book already");
+		return FALSE;
+	}
+	if (ok) {
+		axis_db_result_get_int64(result, 0, 0, book_id);
+		label = label_of(conn, add->title_id, error);
+		ok = label != NULL;
+	}
+	if (ok) {
+		text = g_strdup_printf("Added%s.", add->monitored ? "" : ", not monitored");
+		ok = record_event(conn, *book_id, add->title_id, label, "added", text, user, error) &&
+			axis_db_conn_commit(conn, error);
+	}
+	if (!ok) {
+		axis_db_conn_rollback(conn, NULL);
+		*book_id = 0;
+	}
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_books_edit(
+	AxisBooks    *self,
+	gint64        book_id,
+	gint64        profile_id,
+	gint64        root_id,
+	gboolean      monitored,
+	const gchar  *user,
+	GError      **error
+){
+	g_autoptr(AxisBookFacts) before = NULL;
+	g_autofree gchar *book = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
+	g_autofree gchar *profile = NULL;
+	g_autofree gchar *root = g_strdup_printf("%" G_GINT64_FORMAT, root_id);
+	g_autofree gchar *label = NULL;
+	g_autoptr(GString) text = g_string_new(NULL);
+	const gchar *params[4];
+	AxisDbConn *conn;
+	gboolean ok;
+
+	if (!axis_books_get(self, book_id, &before, error))
+		return FALSE;
+	if (before == NULL) {
+		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such book");
+		return FALSE;
+	}
+	if (profile_id <= 0)
+		return invalid(error, "there is no such format profile");
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && check_choices(self, conn, &profile_id, root_id, error);
+	if (ok) {
+		profile = g_strdup_printf("%" G_GINT64_FORMAT, profile_id);
+		params[0] = book;
+		params[1] = profile;
+		params[2] = root;
+		params[3] = monitored ? "true" : "false";
+		ok = axis_db_conn_exec(conn, "UPDATE book SET profile_id = $2::bigint, root_id = nullif($3::bigint, 0),"
+			" monitored = $4::boolean, updated_at = now() WHERE id = $1::bigint", 4, params, NULL, error);
+	}
+	if (ok && profile_id != before->profile_id)
+		g_string_append(text, "Format profile changed. ");
+	if (ok && root_id != before->root_id)
+		g_string_append(text, root_id != 0 ? "Library folder changed. " : "Library folder taken away. ");
+	if (ok && monitored != before->monitored)
+		g_string_append(text, monitored ? "Monitored again. " : "Not monitored any more. ");
+	if (ok && text->len > 0) {
+		g_string_truncate(text, text->len - 1);
+		label = label_of(conn, before->title_id, error);
+		ok = label != NULL && record_event(conn, book_id, before->title_id, label, "changed", text->str, user, error);
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_books_remove(
+	AxisBooks    *self,
+	gint64        book_id,
+	const gchar  *user,
+	GError      **error
+){
+	g_autoptr(AxisBookFacts) before = NULL;
+	g_autofree gchar *book = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
+	g_autofree gchar *label = NULL;
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean ok;
+
+	if (!axis_books_get(self, book_id, &before, error))
+		return FALSE;
+	if (before == NULL) {
+		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such book");
+		return FALSE;
+	}
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = book;
+	label = label_of(conn, before->title_id, error);
+	ok = label != NULL && axis_db_conn_begin(conn, error) &&
+		record_event(conn, book_id, before->title_id, label, "removed", "Removed: Axis does not manage it any more.",
+			user, error) &&
+		axis_db_conn_exec(conn, "DELETE FROM book WHERE id = $1::bigint", 1, params, NULL, error) &&
+		axis_db_conn_commit(conn, error);
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}

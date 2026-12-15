@@ -912,6 +912,47 @@ test_found_twice(Fixture *fx, gconstpointer data)
 		" ON k.author_id = c.author_id WHERE k.scheme = 'bookfixture'"), ==, 1);
 }
 
+/* While the Books module is off, Open Library is not asked: not for a
+ * search, a lookup, a cover or the refresh of a stored book. */
+static void
+test_switched_off(Fixture *fx, gconstpointer data)
+{
+	AxisMetaSearchAnswer answer;
+	AxisMetaRefreshReport report;
+	g_autofree gchar *hash = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_meta_find(fx->meta, "openlibrary", AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME, PAPERBACK, WAIT,
+		&answer, &error));
+	axis_meta_search_answer_clear(&answer);
+	axis_test_plex_reset_requests(fx->api);
+	axis_test_db_exec(fx->db, "UPDATE meta_title SET detail_fetched_at = now() - interval '400 days',"
+		" fetched_at = now() - interval '400 days', viewed_at = now()");
+
+	axis_meta_set_kind_enabled(fx->meta, AXIS_META_KIND_BOOK, FALSE);
+	g_assert_false(axis_meta_search(fx->meta, "openlibrary", AXIS_META_KIND_BOOK, "saltmere", 0, WAIT, &answer,
+		&error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "Books module is off"));
+	g_clear_error(&error);
+	g_assert_false(axis_meta_artwork_fetch(fx->meta, "openlibrary", "/b/id/9000001", AXIS_META_ART_POSTER_SMALL,
+		&hash, &error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
+	g_clear_error(&error);
+	g_assert_true(axis_meta_run_refresh(fx->meta, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.titles, ==, 0);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->api), ==, 0);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->images), ==, 0);
+
+	/* On again: asked as before. */
+	axis_meta_set_kind_enabled(fx->meta, AXIS_META_KIND_BOOK, TRUE);
+	g_assert_true(axis_meta_run_refresh(fx->meta, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.titles, ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(fx->api, "/works/OL9000001W.json"), ==, 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -928,6 +969,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/openlibrary/isbn", Fixture, NULL, test_isbn);
 	AXIS_TEST_ADD_DB_CASE("/meta/openlibrary/without-contact", Fixture, NULL, test_without_contact);
 	AXIS_TEST_ADD_DB_CASE("/meta/openlibrary/cover", Fixture, NULL, test_cover);
+	AXIS_TEST_ADD_DB_CASE("/meta/openlibrary/switched-off", Fixture, NULL, test_switched_off);
 	AXIS_TEST_ADD_DB_CASE("/meta/books/found-twice", Fixture, NULL, test_found_twice);
 	return g_test_run();
 }

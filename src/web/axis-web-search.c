@@ -3,7 +3,8 @@
  * page, the posters that arrive after the text
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- *   GET /search?q=&kind=&page=   films and series that match, as cards
+ *   GET /search?q=&kind=&page=   films, series and books that match, as
+ *                                cards (books while the Books module is on)
  *   GET /search/poster?...       one poster, for the card that is waiting
  *                                for it (htmx only; see below)
  *
@@ -140,20 +141,36 @@ axis_web_search_free(AxisWebMeta *self)
 /* ── The box ────────────────────────────────────────────────────── */
 
 /* The kinds a search can be narrowed to, as the box's select and the
- * results' tabs name them (kind=). */
-static const gchar *const kind_values[] = { "all", "film", "series", NULL };
-static const gchar *const kind_labels[] = { "All", "Movies", "TV", NULL };
+ * results' tabs name them (kind=); books only while the Books module is
+ * on (the last). */
+static const gchar *const kind_values[] = { "all", "film", "series", "book", NULL };
+static const gchar *const kind_labels[] = { "All", "Movies", "TV", "Books", NULL };
+
+#define BOOKS_MODULE_ID "books"
+
+/* Whether the Books module is on, for @request's shell. */
+static gboolean
+books_on(HtmxRequest *request)
+{
+	AxisWeb *web = axis_web_from_request(request);
+	AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+
+	return registry != NULL && axis_module_registry_is_enabled(registry, BOOKS_MODULE_ID);
+}
 
 #define KIND_ID "search-kind"
 
-/* @current as one of kind_values, "all" for anything else. */
+/* @current as one of kind_values, "all" for anything else (and for books
+ * without @books). */
 static const gchar *
-kind_value_of(const gchar *current)
-{
+kind_value_of(
+	const gchar *current,
+	gboolean     books
+){
 	guint i;
 
 	for (i = 0; kind_values[i] != NULL; i++) {
-		if (g_strcmp0(current, kind_values[i]) == 0)
+		if (g_strcmp0(current, kind_values[i]) == 0 && (books || strcmp(kind_values[i], "book") != 0))
 			return kind_values[i];
 	}
 	return kind_values[0];
@@ -166,16 +183,22 @@ kind_value_of(const gchar *current)
  * handle_search()), and typing sends it with the box.
  */
 static HtmxNode *
-kind_select_new(const gchar *current)
-{
+kind_select_new(
+	const gchar *current,
+	gboolean     books
+){
 	HtmxSelect *select = htmx_select_new_with_name("kind");
-	const gchar *chosen = kind_value_of(current);
+	const gchar *chosen = kind_value_of(current, books);
 	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(select), KIND_ID);
 	htmx_element_add_class(HTMX_ELEMENT(select), "search-kind");
 	for (i = 0; kind_values[i] != NULL; i++) {
-		HtmxOption *option = htmx_option_new_with_value(kind_values[i], kind_labels[i]);
+		HtmxOption *option;
+
+		if (!books && strcmp(kind_values[i], "book") == 0)
+			continue;
+		option = htmx_option_new_with_value(kind_values[i], kind_labels[i]);
 
 		if (strcmp(chosen, kind_values[i]) == 0)
 			htmx_option_set_selected(option, TRUE);
@@ -213,7 +236,7 @@ search_box(
 	htmx_node_set_text_content(HTMX_NODE(kind_label), "Search in");
 	ADD(form, kind_label);
 	/* The kind asked for, on the search page itself. */
-	ADD(form, kind_select_new(on_search ? htmx_request_get_query_param(request, "kind") : NULL));
+	ADD(form, kind_select_new(on_search ? htmx_request_get_query_param(request, "kind") : NULL, books_on(request)));
 
 	htmx_element_add_class(HTMX_ELEMENT(label), "visually-hidden");
 	htmx_node_set_text_content(HTMX_NODE(label), "Search movies and series");
@@ -250,10 +273,23 @@ typedef enum
 {
 	TAB_ALL,
 	TAB_FILMS,
-	TAB_SERIES
+	TAB_SERIES,
+	TAB_BOOKS
 } Tab;
 
-#define N_KINDS 2
+/* Films, series and books, in that order (found[] and the tabs). */
+#define N_KINDS 3
+
+static const AxisMetaKind kinds_searched[N_KINDS] = {
+	AXIS_META_KIND_FILM, AXIS_META_KIND_SERIES, AXIS_META_KIND_BOOK
+};
+
+/* The tab that shows @kind alone. */
+static Tab
+tab_of(AxisMetaKind kind)
+{
+	return kind == AXIS_META_KIND_FILM ? TAB_FILMS : kind == AXIS_META_KIND_SERIES ? TAB_SERIES : TAB_BOOKS;
+}
 
 typedef struct
 {
@@ -272,6 +308,7 @@ typedef struct
 	gboolean          too_long;
 	gboolean          too_short;
 	gboolean          region_only;	/* only the results region is wanted */
+	gboolean          books;	/* the Books module is on: books are searched too */
 	Tab               tab;
 	guint             page;
 	Found             found[N_KINDS];
@@ -330,7 +367,7 @@ shown_of(
 
 	if (work->tab == TAB_ALL)
 		limit = PAGE_SIZE;
-	else if ((work->tab == TAB_FILMS) == (kind == AXIS_META_KIND_FILM))
+	else if (work->tab == tab_of(kind))
 		limit = PAGE_SIZE * work->page;
 	return MIN(limit, total);
 }
@@ -350,7 +387,10 @@ search_run(
 		Found *found = &work->found[k];
 		g_autoptr(GError) local = NULL;
 
-		found->kind = k == 0 ? AXIS_META_KIND_FILM : AXIS_META_KIND_SERIES;
+		found->kind = kinds_searched[k];
+		/* Books only while their module is on. */
+		if (found->kind == AXIS_META_KIND_BOOK && !work->books)
+			continue;
 		found->provider = ready_provider(self->meta, found->kind);
 		if (found->provider == NULL)
 			continue;
@@ -390,13 +430,13 @@ search_run(
 static const gchar *
 kind_word(AxisMetaKind kind)
 {
-	return kind == AXIS_META_KIND_FILM ? "movies" : "series";
+	return kind == AXIS_META_KIND_FILM ? "movies" : kind == AXIS_META_KIND_BOOK ? "books" : "series";
 }
 
 static const gchar *
 tab_value(Tab tab)
 {
-	return tab == TAB_FILMS ? "film" : tab == TAB_SERIES ? "series" : "all";
+	return tab == TAB_FILMS ? "film" : tab == TAB_SERIES ? "series" : tab == TAB_BOOKS ? "book" : "all";
 }
 
 static gchar *
@@ -490,7 +530,7 @@ saved_notices(
 	const SearchWork *work,
 	HtmxNode         *region
 ){
-	gboolean done[N_KINDS] = { FALSE, FALSE };
+	gboolean done[N_KINDS] = { FALSE, FALSE, FALSE };
 	guint i;
 	guint j;
 
@@ -539,24 +579,32 @@ tabs_new(const SearchWork *work)
 	HtmxUl *list = htmx_ul_new();
 	guint films = work->found[0].answer.titles != NULL ? work->found[0].answer.titles->len : 0;
 	guint series = work->found[1].answer.titles != NULL ? work->found[1].answer.titles->len : 0;
+	guint books = work->found[2].answer.titles != NULL ? work->found[2].answer.titles->len : 0;
 	const struct
 	{
 		Tab          tab;
 		const gchar *label;
 		guint        count;
 	} tabs[] = {
-		{ TAB_ALL, "All", films + series },
+		{ TAB_ALL, "All", films + series + books },
 		{ TAB_FILMS, "Movies", films },
-		{ TAB_SERIES, "TV", series }
+		{ TAB_SERIES, "TV", series },
+		{ TAB_BOOKS, "Books", books }
 	};
 	guint i;
 
 	htmx_element_add_class(HTMX_ELEMENT(nav), "kind-tabs");
-	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Movies or TV");
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", work->books ? "Movies, TV or Books" : "Movies or TV");
 	for (i = 0; i < G_N_ELEMENTS(tabs); i++) {
-		HtmxLi *item = htmx_li_new();
-		g_autofree gchar *href = search_url(work, tabs[i].tab, 1);
-		HtmxA *link = region_link_new(href);
+		HtmxLi *item;
+		g_autofree gchar *href = NULL;
+		HtmxA *link;
+
+		if (tabs[i].tab == TAB_BOOKS && !work->books)
+			continue;
+		item = htmx_li_new();
+		href = search_url(work, tabs[i].tab, 1);
+		link = region_link_new(href);
 
 		add_label_and_count(link, tabs[i].label, tabs[i].count);
 		if (tabs[i].tab == work->tab) {
@@ -618,7 +666,8 @@ group_new(
 	if (work->tab == TAB_ALL) {
 		HtmxHeading *heading = htmx_h2_new();
 
-		add_label_and_count(heading, found->kind == AXIS_META_KIND_FILM ? "Movies" : "TV", total);
+		add_label_and_count(heading, found->kind == AXIS_META_KIND_FILM ? "Movies" :
+			found->kind == AXIS_META_KIND_BOOK ? "Books" : "TV", total);
 		ADD(group, heading);
 	}
 	htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
@@ -649,7 +698,7 @@ group_new(
 
 		if (work->tab == TAB_ALL) {
 			text = g_strdup_printf("Show all %u %s", total, kind_word(found->kind));
-			href = search_url(work, found->kind == AXIS_META_KIND_FILM ? TAB_FILMS : TAB_SERIES, 1);
+			href = search_url(work, tab_of(found->kind), 1);
 		} else {
 			text = g_strdup_printf("Show more %s (%u of %u shown)", kind_word(found->kind), found->shown, total);
 			href = search_url(work, work->tab, MIN(work->page + 1, MAX_PAGES));
@@ -738,10 +787,15 @@ results_new(
 	for (i = 0; i < N_KINDS; i++) {
 		const Found *found = &work->found[i];
 
+		gboolean named = FALSE;
+		guint j;
+
 		if (found->provider == NULL || found->shown == 0)
 			continue;
 		/* Once per provider, not once per kind. */
-		if (i == 1 && work->found[0].shown > 0 && work->found[0].provider == found->provider)
+		for (j = 0; j < i; j++)
+			named = named || (work->found[j].shown > 0 && work->found[j].provider == found->provider);
+		if (named)
 			continue;
 		ADD(region, axis_web_meta_attribution(found->provider));
 	}
@@ -768,7 +822,7 @@ search_done(
 		 * the old one.  A tab chose another kind: the box's select follows,
 		 * so what is typed next keeps it. */
 		g_autoptr(HtmxFragment) both = htmx_fragment_new();
-		HtmxNode *select = kind_select_new(tab_value(work->tab));
+		HtmxNode *select = kind_select_new(tab_value(work->tab), work->books);
 
 		region = results_new(work, request, NULL);
 		htmx_element_set_attribute(HTMX_ELEMENT(select), "hx-swap-oob", "true");
@@ -811,11 +865,14 @@ handle_search(
 	guint retry = 0;
 
 	work->web = axis_web_from_request(request);
+	work->books = books_on(request);
 	work->tab = TAB_ALL;
 	if (g_strcmp0(kind, "film") == 0)
 		work->tab = TAB_FILMS;
 	else if (g_strcmp0(kind, "series") == 0)
 		work->tab = TAB_SERIES;
+	else if (g_strcmp0(kind, "book") == 0 && work->books)
+		work->tab = TAB_BOOKS;
 	work->page = 1;
 	if (page != NULL && page[0] >= '1' && page[0] < '1' + MAX_PAGES && page[1] == '\0')
 		work->page = (guint)(page[0] - '0');

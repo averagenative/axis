@@ -57,8 +57,10 @@
 #include "library/axis-library.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-tmdb.h"
+#include "meta/axis-meta-openlibrary.h"
 #include "meta/axis-meta-tvdb.h"
 #include "modules/movies/axis-movies.h"
+#include "modules/books/axis-books.h"
 #include "modules/tv/axis-tv.h"
 #include "plugin/axis-fault-guard.h"
 #include "plugin/axis-plugin-manager.h"
@@ -164,6 +166,7 @@ static AxisQualityStore *quality_left_open;
 static AxisWebQuality   *quality_ui_left_open;
 static AxisMovies       *movies_left_open;
 static AxisTv           *tv_left_open;
+static AxisBooks        *books_left_open;
 static AxisImport       *import_left_open;
 static AxisWebImports   *imports_ui_left_open;
 static AxisIdentify     *identify_left_open;
@@ -1304,6 +1307,7 @@ serve(
 	g_autoptr(AxisRequests) requests = NULL;	/* after @web; it keeps its own references */
 	g_autoptr(AxisMovies) movies = NULL;	/* after @web */
 	g_autoptr(AxisTv) tv = NULL;	/* after @web */
+	g_autoptr(AxisBooks) books = NULL;	/* after @web */
 	g_autoptr(AxisWebReady) ready_ui = NULL;	/* after @web */
 	g_autoptr(AxisWebSetup) setup_ui = NULL;	/* after @web */
 	g_autoptr(AxisWebIdentify) identify_ui = NULL;	/* after @web */
@@ -1511,10 +1515,13 @@ serve(
 	/* Metadata: titles from the providers, kept in the database, and their
 	 * artwork in the data directory.  TMDb is the provider of films and
 	 * series; TheTVDB, after it, a second source of series' details, asked
-	 * only where it is named and offered only with its key. */
+	 * only where it is named and offered only with its key.  Open Library
+	 * gives the details and covers of books, and is asked only while the
+	 * Books module is on. */
 	meta = axis_meta_new(pool, settings, data, error);
 	if (meta == NULL || !axis_meta_add_provider(meta, axis_meta_tmdb_get_info(), error) ||
-	    !axis_meta_add_provider(meta, axis_meta_tvdb_get_info(), error))
+	    !axis_meta_add_provider(meta, axis_meta_tvdb_get_info(), error) ||
+	    !axis_meta_add_provider(meta, axis_meta_openlibrary_get_info(), error))
 		return 1;
 	add_plugin_kinds(plugins, NULL, NULL, meta);
 	meta_ui = axis_web_meta_new(meta);
@@ -1618,6 +1625,12 @@ serve(
 	axis_tv_set_import(tv, import);
 	axis_tv_set_identify(tv, identify);
 	if (!axis_module_registry_register(registry, axis_tv_get_module(), tv, error))
+		return 1;
+	/* Books: the third media module, off until an administrator switches it
+	 * on.  This version finds books and keeps the list of those wanted; it
+	 * does not search for them or download them yet. */
+	books = axis_books_new(pool, settings, meta, storage);
+	if (!axis_module_registry_register(registry, axis_books_get_module(), books, error))
 		return 1;
 	/* The Library's folders of a films or series root show the title each
 	 * holds; the pages' work is awaited (axis_web_browser_stop()) before
@@ -2089,6 +2102,7 @@ serve(
 	axis_requests_stop(requests);
 	axis_movies_stop(movies);
 	axis_tv_stop(tv);
+	axis_books_stop(books);
 	/* What is left of the grace period that began when the daemon began to
 	 * stop (axis_job_queue_stop_begin() above). */
 	*pool_in_use = !axis_job_queue_stop(jobs, axis_config_get_jobs_grace_period(config) * 1000);
@@ -2135,6 +2149,7 @@ serve(
 		youtube_left_open = g_steal_pointer(&youtube);
 		movies_left_open = g_steal_pointer(&movies);
 		tv_left_open = g_steal_pointer(&tv);
+		books_left_open = g_steal_pointer(&books);
 		imports_ui_left_open = g_steal_pointer(&imports_ui);
 		import_left_open = g_steal_pointer(&import);
 		quality_ui_left_open = g_steal_pointer(&quality_ui);

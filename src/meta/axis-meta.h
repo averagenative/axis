@@ -37,8 +37,10 @@
  *    least recently used first.
  *
  * What leaves the machine: the search text or a title's identifier, the
- * key (in a header, to its provider's API origin only) and a fixed user
- * agent naming Axis and its version.  Search text is never logged.
+ * key (in a header, to its provider's API origin only) and a user agent
+ * naming Axis and its version, and for a provider that asks for one the
+ * contact address an administrator set (books.contact, for Open Library).
+ * Search text is never logged.
  *
  * Threads: the reads, the jobs and the artwork functions block on the
  * database and the network: call them from a worker thread.  Create, start
@@ -204,6 +206,25 @@ void
 axis_meta_set_enabled(
 	AxisMeta *self,
 	gboolean  enabled
+);
+
+/**
+ * axis_meta_set_kind_enabled:
+ * @kind: the kind a media module is about (%AXIS_META_KIND_BOOK)
+ * @enabled: whether that module is on
+ *
+ * A provider that serves only kinds that are switched off is not asked at
+ * all: no search, lookup, refresh or image goes to it, and a request of it
+ * fails with %AXIS_META_ERROR_UNAVAILABLE ("Open Library is not asked while
+ * the Books module is off").  What is stored is still read and shown.
+ * Every kind is on until its module says otherwise: the module calls this
+ * when it is made, started and stopped.  Any thread.
+ */
+void
+axis_meta_set_kind_enabled(
+	AxisMeta     *self,
+	AxisMetaKind  kind,
+	gboolean      enabled
 );
 
 gboolean

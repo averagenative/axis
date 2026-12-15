@@ -378,6 +378,43 @@ axis_meta_set_enabled(
 	g_atomic_int_set(&self->enabled, enabled ? 1 : 0);
 }
 
+void
+axis_meta_set_kind_enabled(
+	AxisMeta     *self,
+	AxisMetaKind  kind,
+	gboolean      enabled
+){
+	g_return_if_fail(self != NULL && axis_meta_kind_to_string(kind) != NULL);
+
+	if (enabled)
+		g_atomic_int_and(&self->kinds_off, ~(guint)AXIS_META_KIND_BIT(kind));
+	else
+		g_atomic_int_or(&self->kinds_off, (guint)AXIS_META_KIND_BIT(kind));
+}
+
+gboolean
+axis_meta_provider_switched_off(
+	AxisMeta                    *self,
+	const AxisMetaProviderEntry *entry
+){
+	guint off = g_atomic_int_or(&self->kinds_off, 0);
+
+	return (entry->info->kinds & ~off) == 0;
+}
+
+void
+axis_meta_set_switched_off(
+	const AxisMetaProviderEntry  *entry,
+	AxisMetaError                 code,
+	GError                      **error
+){
+	guint kinds = entry->info->kinds;
+
+	g_set_error(error, AXIS_META_ERROR, code, "%s is not asked while the %s module is off", entry->info->label,
+		(kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_FILM)) != 0 ? "Movies" :
+		(kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0 ? "TV" : "Books");
+}
+
 gboolean
 axis_meta_is_enabled(AxisMeta *self)
 {
@@ -720,6 +757,10 @@ provider_for(
 	if (axis_meta_kind_to_string(kind) == NULL || (entry->info->kinds & AXIS_META_KIND_BIT(kind)) == 0) {
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "%s does not know about %s", entry->info->label,
 			kind == AXIS_META_KIND_SERIES ? "series" : kind == AXIS_META_KIND_BOOK ? "books" : "movies");
+		return NULL;
+	}
+	if (axis_meta_provider_switched_off(self, entry)) {
+		axis_meta_set_switched_off(entry, AXIS_META_ERROR_INVALID, error);
 		return NULL;
 	}
 	return entry;

@@ -1,0 +1,51 @@
+/*
+ * axis-test-books.h - a stand-in Open Library for the Books module's tests,
+ * and the modules the Books module depends on
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The stand-in answers from the made-up fixtures of
+ * tests/fixtures/openlibrary: "The Saltmere Ledger" (OL9000001W) by Ann
+ * Example, with its paperback (ISBN 9780000000019, OL9000101M), its ebook
+ * (9780000000026, OL9000102M) and an audio edition; any search answers the
+ * search fixture.
+ */
+
+#ifndef AXIS_TEST_BOOKS_H
+#define AXIS_TEST_BOOKS_H
+
+#include <glib.h>
+
+#include "axis-test-plex.h"
+#include "core/axis-module.h"
+#include "meta/axis-meta.h"
+
+G_BEGIN_DECLS
+
+#define AXIS_TEST_BOOKS_PAPERBACK "9780000000019"
+#define AXIS_TEST_BOOKS_EBOOK     "9780000000026"
+#define AXIS_TEST_BOOKS_WORK      "OL9000001W"
+
+typedef struct
+{
+	AxisTestPlex         *api;
+	AxisTestPlex         *images;
+	gchar                *api_origin;
+	gchar                *image_origin;
+	AxisMetaProviderInfo  info;	/* Open Library's, pointed at the stand-ins */
+} AxisTestOpenLibrary;
+
+AxisTestOpenLibrary *
+axis_test_openlibrary_new(void);
+
+void
+axis_test_openlibrary_free(AxisTestOpenLibrary *self);
+
+/* Registers stand-ins of the modules the Books module depends on besides
+ * the metadata layer's (indexers, downloads, quality): modules with no
+ * pages, settings or jobs. */
+void
+axis_test_books_register_dependencies(AxisModuleRegistry *registry);
+
+G_END_DECLS
+
+#endif /* AXIS_TEST_BOOKS_H */
