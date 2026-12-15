@@ -134,19 +134,6 @@ runs_text(const AxisImportDupFile *f)
 	return g_strdup_printf("%" G_GINT64_FORMAT " s", seconds);
 }
 
-/* The same for a sentence: "runs 1 h 32 min", "not analysed yet". */
-static gchar *
-runs_words(const AxisImportDupFile *f)
-{
-	g_autofree gchar *runs = runs_text(f);
-
-	if (f->probe == NULL)
-		return g_strdup("not analysed yet");
-	if (strcmp(f->probe, "ok") != 0 || f->duration_ms <= 0)
-		return g_strdup("could not be read by the analysis");
-	return g_strdup_printf("runs %s", runs);
-}
-
 /* How the file came to be the title's, and who keeps it. */
 static gchar *
 linked_text(const AxisImportDupFile *f)
@@ -187,30 +174,6 @@ review_href(const AxisImportDupGroup *group)
 {
 	return g_strdup_printf("/duplicates/review?module=%s&owner=%" G_GINT64_FORMAT "&item=%" G_GINT64_FORMAT,
 		group->module, group->owner_id, group->item_id);
-}
-
-/* A checkbox that posts "yes", ticked when @checked. */
-static HtmxNode *
-tick_box(
-	const gchar *id,
-	const gchar *label,
-	const gchar *name,
-	gboolean     checked
-){
-	HtmxDiv *field = htmx_div_new();
-	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
-	HtmxLabel *text = htmx_label_new_for(id);
-
-	htmx_element_add_class(HTMX_ELEMENT(field), "field-check");
-	htmx_element_set_id(HTMX_ELEMENT(box), id);
-	htmx_input_set_name(box, name);
-	htmx_input_set_value(box, "yes");
-	if (checked)
-		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
-	htmx_node_set_text_content(HTMX_NODE(text), label);
-	ADD(field, box);
-	ADD(field, text);
-	return HTMX_NODE(field);
 }
 
 /* One group on the list: its files, the recommendation, and for an
@@ -425,53 +388,91 @@ recycled_done(
 	return axis_web_page_respond(request, "Recycled duplicates", HTMX_NODE(content));
 }
 
-/* The review of one group: what goes and what stays, and the form. */
+/* The review's box for a file that can be removed, named for a screen
+ * reader after the file. */
+static HtmxNode *
+remove_tick(const AxisImportDupFile *f)
+{
+	g_autofree gchar *shown = axis_library_name_display(f->file->rel_path);
+	g_autofree gchar *id = g_strdup_printf("dup-remove-%" G_GINT64_FORMAT, f->file->library_file_id);
+	g_autofree gchar *name = g_strdup_printf(REMOVE_PREFIX "%" G_GINT64_FORMAT, f->file->library_file_id);
+	g_autofree gchar *label = g_strdup_printf("Remove %s", shown);
+	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
+
+	htmx_element_set_id(HTMX_ELEMENT(box), id);
+	htmx_input_set_name(box, name);
+	htmx_input_set_value(box, "yes");
+	if (f->ticked)
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
+	htmx_element_set_attribute(HTMX_ELEMENT(box), "aria-label", label);
+	return HTMX_NODE(box);
+}
+
+/* The review of one group: what goes and what stays, and the form.  Every
+ * file is a row of one table, as on the list: a file that can be removed has
+ * a box in the first column, and one that cannot has "Stays" there, with
+ * why under Recommendation. */
 static HtmxNode *
 review_card(
 	HtmxRequest              *request,
 	const AxisImportDupGroup *group
 ){
+	static const AxisWebColumn columns[] = {
+		{ "Remove", AXIS_WEB_COL_TEXT },
+		{ "File", AXIS_WEB_COL_WIDE },
+		{ "Quality", AXIS_WEB_COL_TEXT },
+		{ "Size", AXIS_WEB_COL_SIZE },
+		{ "Running time", AXIS_WEB_COL_TEXT },
+		{ "Recommendation", AXIS_WEB_COL_WIDE },
+		{ NULL, 0 }
+	};
 	g_autofree gchar *owner = g_strdup_printf("%" G_GINT64_FORMAT, group->owner_id);
 	g_autofree gchar *item = g_strdup_printf("%" G_GINT64_FORMAT, group->item_id);
 	HtmxNode *card = axis_web_storage_card("Which files go, and which stay");
 	HtmxNode *form = axis_web_auth_post_form(request, "/duplicates/remove");
-	HtmxUl *stays = htmx_ul_new();
+	HtmxNode *table = axis_web_table_new("duplicates-review", columns);
+	HtmxTbody *body = htmx_tbody_new();
 	gboolean any_stays = FALSE;
 	gboolean any_offered = FALSE;
 	guint i;
 
-	htmx_element_add_class(HTMX_ELEMENT(stays), "release-reasons");
 	ADD(card, axis_web_storage_text(NULL, group->summary));
 	for (i = 0; i < group->files->len; i++) {
 		const AxisImportDupFile *f = g_ptr_array_index(group->files, i);
-		g_autofree gchar *shown = axis_library_name_display(f->file->rel_path);
 		g_autofree gchar *size = axis_size_format((guint64)MAX(f->file->size, 0));
 		g_autofree gchar *linked = linked_text(f);
-		g_autofree gchar *runs = runs_words(f);
+		g_autofree gchar *runs = runs_text(f);
+		HtmxTr *row = htmx_tr_new();
+		HtmxTd *pick = htmx_td_new();
+		HtmxTd *name = htmx_td_new();
 
 		if (f->fixed != NULL) {
-			g_autofree gchar *text = g_strdup_printf("%s (%s, %s, %s). %s %s", shown, quality_of(f), size, runs, linked,
-				f->advice_text);
-			HtmxLi *li = htmx_li_new();
-
-			ADD(li, axis_web_breakable(text));
-			ADD(stays, li);
+			htmx_node_set_text_content(HTMX_NODE(pick), "Stays");
 			any_stays = TRUE;
 		} else {
-			g_autofree gchar *id = g_strdup_printf("dup-remove-%" G_GINT64_FORMAT, f->file->library_file_id);
-			g_autofree gchar *name = g_strdup_printf(REMOVE_PREFIX "%" G_GINT64_FORMAT, f->file->library_file_id);
-			g_autofree gchar *label = g_strdup_printf("Remove %s (%s, %s, %s). %s %s%s%s", shown, quality_of(f), size, runs,
-				linked, f->advice_text, f->also != NULL ? " " : "", f->also != NULL ? f->also : "");
-
-			ADD(form, tick_box(id, label, name, f->ticked));
+			ADD(pick, remove_tick(f));
 			any_offered = TRUE;
 		}
+		ADD(row, pick);
+		ADD(name, axis_web_browser_name_node(f->file->rel_path));
+		ADD(name, axis_web_storage_text("range-detail", linked));
+		if (f->also != NULL)
+			ADD(name, axis_web_storage_text("range-detail", f->also));
+		ADD(row, name);
+		ADD(row, htmx_td_new_with_text(quality_of(f)));
+		ADD(row, htmx_td_new_with_text(size));
+		ADD(row, htmx_td_new_with_text(runs));
+		ADD(row, htmx_td_new_with_text(f->advice_text));
+		ADD(body, row);
 	}
-	if (any_stays) {
-		ADD(card, axis_web_storage_text("help", "These stay whatever you tick: Axis does not offer them for removal."));
-		ADD(card, stays);
-	} else {
-		g_object_unref(stays);
+	ADD(table, body);
+	if (any_offered)
+		ADD(form, table);
+	else
+		ADD(card, table);
+	if (any_stays && any_offered) {
+		ADD(form, axis_web_storage_text("help", "A file marked Stays has no box: it stays whatever you tick, and its "
+			"row says why."));
 	}
 	if (!any_offered) {
 		g_object_unref(form);

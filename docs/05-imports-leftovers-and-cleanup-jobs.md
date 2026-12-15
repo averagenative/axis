@@ -620,7 +620,9 @@ only when one of its episodes has another file too.
 2. Read the line under the card's title. "Axis would keep ..." names the
    file to keep and the reason. Any other line means that nothing is
    recommended, and you decide. The line says why.
-3. Select **Review the clean-up**. The review lists each file with a tick.
+3. Select **Review the clean-up**. The review lists the files in a table,
+   with a tick box under **Remove** for each file that can be removed. A
+   file that cannot be removed shows **Stays** there, and its row says why.
    A file that Axis recommends removing is ticked for you. Change the ticks
    if you want another outcome.
 4. Select **Move the ticked files to the recycle folder**.

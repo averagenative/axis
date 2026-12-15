@@ -3444,7 +3444,7 @@ test_duplicates(Fixture *fx, gconstpointer data)
 	save_page("duplicates-review.html", reply.body);
 	g_assert_true(tick_set(reply.body, hearth_poor));
 	g_assert_false(tick_set(reply.body, hearth_good));
-	assert_contains(reply.body, "runs 1 h 30 min");
+	assert_contains(reply.body, "1 h 30 min</td>");
 	assert_contains(reply.body, "deleted from there after 2 days");
 	assert_contains(reply.body, "At least one file must stay");
 	digest = digest_of(reply.body);
@@ -3522,7 +3522,7 @@ test_duplicates(Fixture *fx, gconstpointer data)
 		g_assert_false(tick_set(reply.body, hearth_poor));
 		g_assert_false(tick_set(reply.body, hearth_good));
 		assert_contains(reply.body, "Axis could not read one of these files");
-		assert_contains(reply.body, "could not be read by the analysis");
+		assert_contains(reply.body, "Could not be read</td>");
 		fresh = digest_of(reply.body);
 		axis_test_reply_clear(&reply);
 		assert_refused(fx, hearth, review, fresh, ticks, "could not be read as a video when it was analysed", good_path,
@@ -3579,7 +3579,8 @@ test_duplicates(Fixture *fx, gconstpointer data)
 
 		assert_lacks(reply.body, field);
 	}
-	assert_contains(reply.body, "These stay whatever you tick");
+	assert_contains(reply.body, ">Stays</td>");
+	assert_contains(reply.body, "A file marked Stays has no box");
 	thistle_digest = digest_of(reply.body);
 	axis_test_reply_clear(&reply);
 	{
