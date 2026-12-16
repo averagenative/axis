@@ -692,6 +692,30 @@ test_search_path(Fixture *fx, gconstpointer data)
 	events_are(fx, "");
 }
 
+/* A function of the events for plugins is found by the search path its
+ * migration ran with (0101_plugins.sql set it on each; a CREATE OR REPLACE
+ * without SET search_path FROM CURRENT drops it), so that a change made
+ * under another search path calls the tables Axis means: every function
+ * that 20261216154032_books_import.sql writes keeps it, among them the
+ * three of books (a book's title fields, the title of a book's file, a book
+ * file linked by other than an import). */
+static void
+test_search_path_kept(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *without = axis_test_db_query(fx->db, "SELECT coalesce(string_agg(p.proname, ','"
+		" ORDER BY p.proname), '') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+		" WHERE n.nspname = current_schema() AND p.proname IN ('plugin_title_fields', 'plugin_title_of_file',"
+		" 'plugin_on_book_file', 'plugin_grab_facts', 'plugin_import_facts', 'plugin_on_grab', 'plugin_on_download')"
+		" AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) c WHERE c LIKE 'search\\_path=%')");
+	g_autofree gchar *found = axis_test_db_query(fx->db, "SELECT count(*) FROM pg_proc p JOIN pg_namespace n"
+		" ON n.oid = p.pronamespace WHERE n.nspname = current_schema() AND p.proname IN ('plugin_title_fields',"
+		" 'plugin_title_of_file', 'plugin_on_book_file', 'plugin_grab_facts', 'plugin_import_facts', 'plugin_on_grab',"
+		" 'plugin_on_download')");
+
+	g_assert_cmpstr(found, ==, "7");
+	g_assert_cmpstr(without, ==, "");
+}
+
 /* Two callers at once tell a notice once: the second waits for the first to
  * commit, which pg_locks shows, and then finds the row.  Nothing here depends
  * on how fast anything is: the second statement is sent, and the test waits
@@ -986,6 +1010,7 @@ main(
 	g_test_add_func("/plugin-events/document", test_document);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/tell-lock", Fixture, NULL, test_tell_lock);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/search-path", Fixture, NULL, test_search_path);
+	AXIS_TEST_ADD_DB_CASE("/plugin-events/search-path-kept", Fixture, NULL, test_search_path_kept);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/same", Fixture, NULL, test_same);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows", Fixture, NULL, test_many_rows);
 	AXIS_TEST_ADD_DB_CASE("/plugin-events/many-rows-warm", Fixture, NULL, test_many_rows_warm);

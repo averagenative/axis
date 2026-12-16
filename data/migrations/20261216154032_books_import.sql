@@ -23,9 +23,16 @@
 --    book carries its authors ("authors"); a book file linked by anything
 --    but an import (which has its own event) is file.linked.
 --
--- Safe on a live database: a new table; the checks are dropped and added
--- NOT VALID, then validated (a read of each table under a lock that lets
--- reads and writes go on); the trigger functions are replaced in place.
+-- On a live database: the migration runs in one transaction, and a lock a
+-- statement takes is held until it commits.  The changes of the checks of
+-- import_file, library_file and book_event hold an exclusive lock on each
+-- of those tables (no reads, no writes) from the change to the commit,
+-- about the length of one scan of each (VALIDATE reads the whole table, and
+-- NOT VALID before it does not shorten the lock here); import_file and
+-- library_file are the large ones.  The new table's references hold writes
+-- to the tables they name until then too.  The functions are replaced in
+-- place, each found by the search path 0101_plugins.sql set (SET
+-- search_path FROM CURRENT), which CREATE OR REPLACE would otherwise drop.
 
 CREATE TABLE book_file (
 	id            bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -94,7 +101,7 @@ CREATE INDEX book_event_grab ON book_event (grab_id) WHERE grab_id IS NOT NULL;
 
 -- As 0101_plugins.sql, with a book's authors.
 CREATE OR REPLACE FUNCTION plugin_title_fields(p_title bigint) RETURNS jsonb
-	LANGUAGE sql STABLE AS $$
+	LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
 	SELECT coalesce((SELECT jsonb_build_object('title', t.title, 'title_id', t.id,
 		'title_kind', CASE t.kind WHEN 'film' THEN 'movie' ELSE t.kind END, 'year', t.year,
 		'tmdb_id', (SELECT min(value) FROM meta_external_id x WHERE x.title_id = t.id AND x.scheme = 'tmdb'),
@@ -108,7 +115,7 @@ $$;
 
 -- As 0101_plugins.sql, with a book's file.
 CREATE OR REPLACE FUNCTION plugin_title_of_file(p_file bigint) RETURNS text
-	LANGUAGE sql STABLE AS $$
+	LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
 	SELECT t.title FROM meta_title t WHERE t.id = coalesce(
 		(SELECT m.title_id FROM movie_file f JOIN movie m ON m.id = f.movie_id WHERE f.file_id = p_file),
 		(SELECT s.title_id FROM series_file f JOIN series s ON s.id = f.series_id WHERE f.file_id = p_file),
@@ -119,7 +126,7 @@ $$;
 -- page, and whether a person asked for it as a film's.
 CREATE OR REPLACE FUNCTION plugin_grab_facts(p_module text, p_grab bigint, p_at timestamptz, p_failed boolean)
 	RETURNS jsonb
-	LANGUAGE sql STABLE AS $$
+	LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
 	SELECT CASE WHEN p_module = 'movies' THEN (
 		SELECT jsonb_build_object('link', '/films/' || g.movie_id,
 			'by_hand', g.manual OR coalesce(s.cause IN ('manual', 'list'), false)
@@ -155,7 +162,7 @@ $$;
 -- As 20261213194955_notice_grouping.sql: the import of a book links to the
 -- book's page (one that needs a person or waits, to its own).
 CREATE OR REPLACE FUNCTION plugin_import_facts(p_event text, p_import bigint, p_at timestamptz) RETURNS jsonb
-	LANGUAGE sql STABLE AS $$
+	LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
 	SELECT (coalesce(f.v, '{}') - 'link' - 'blocklist' - 'retry' - 'missing') || jsonb_build_object(
 		'link', CASE WHEN p_event IN ('import.needs-review', 'import.waiting') OR i.owner_id IS NULL
 			OR i.module NOT IN ('movies', 'tv', 'books') THEN '/imports/' || i.id
@@ -172,7 +179,7 @@ $$;
 
 -- As 20261213194955_notice_grouping.sql, with a book's grab.
 CREATE OR REPLACE FUNCTION plugin_on_grab() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 DECLARE
 	n        jsonb;
 	v_events text[] := '{}';
@@ -228,7 +235,7 @@ CREATE TRIGGER plugin_book_grab AFTER INSERT OR UPDATE OF sent_at, close_reason 
 -- As 20261213194955_notice_grouping.sql, with the grab of a book's
 -- download.
 CREATE OR REPLACE FUNCTION plugin_on_download() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 DECLARE
 	v_old text;
 	v_event text;
@@ -286,7 +293,7 @@ END $$;
 -- person; later stages): file.linked, as an import's file is
 -- (plugin_on_import_file()).
 CREATE FUNCTION plugin_on_book_file() RETURNS trigger
-	LANGUAGE plpgsql AS $$
+	LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 BEGIN
 	IF NOT plugin_wants('{file.linked}') THEN
 		RETURN NULL;
