@@ -122,7 +122,9 @@ Two cases need its poll mode instead, in which it looks at the folder every
   the same name. Axis then gives the file its name in the folder by a
   second link and removes the first, which the file events report as a
   new name, not as a move, so Calibre-Web-Automated may not see it until
-  it restarts.
+  it restarts. On such a filesystem, if Axis stops between those two steps
+  and Calibre-Web-Automated takes the file before Axis starts again, Axis
+  hands the book over a second time.
 
 To switch poll mode on, add `NETWORK_SHARE_MODE=true` (or
 `CWA_WATCH_MODE=poll`) to the environment of the Calibre-Web-Automated
@@ -147,13 +149,24 @@ folder's page from **Library folders on these disks**, choose the kind
 under **Kind of folder**, and select **Save the kind of folder**. The folder's page shows
 its kind, and that Axis never scans an ingest folder.
 
-Axis refuses the change, and says why, when:
+Axis refuses an ingest folder, when you add it or change its kind, and
+says why, when:
 
 - The folder is the top of the disk.
+- The folder is Axis's work area (`.axis-work`) or recycle folder
+  (`.axis-recycle`), or a folder inside one of them.
 - The folder holds files that Axis keeps in its library. Move them to
   another library folder first.
 - An import began to put a file into the folder and hasn't finished. Let
   it finish, or dismiss it under **Imports**.
+
+If you change the kind while an import of a book into the folder is
+starting, the import writes nothing, waits a minute, and then uses the
+folder as it is now.
+
+Axis doesn't remove an ingest folder from its library folders while an
+import is handing a book into it, and names the book. Let the import
+finish, or dismiss it under **Imports**, then remove the folder.
 
 Then choose the ingest folder as the **Library folder** of your books: on
 the **Add** form for a new book, or in the **Settings** card of a book's
@@ -174,7 +187,11 @@ says. If the book's folder is an ingest folder, the import then:
    is always a copy, never a move or a hard link, whatever **Files taken
    from a download** says in **Settings**, because Calibre-Web-Automated
    removes the file it takes.
-3. Checks that the copy's SHA-256 is the one of the file it checked.
+3. Checks that the copy's SHA-256 is the one of the file it checked. If
+   it isn't, the book's file changed after Axis checked it: Axis removes
+   the copy, hands nothing over, and blocks the import. If the check
+   couldn't read the whole file, Axis copies nothing and tries again a
+   minute later.
 4. Makes the copy readable by everyone, and moves it into the top of the
    ingest folder as `<Title> - <Author>.<ext>`, never over a file that has
    that name.
@@ -189,7 +206,12 @@ name and when Axis handed it over. Axis doesn't search for the book again.
 
 If Axis is stopped in the middle, the next run of the import finishes the
 hand-over or starts it again. The ingest folder never holds a part of the
-file.
+file. If that run can't look at the work area or the ingest folder, it
+removes nothing and records nothing, and looks again.
+
+The hand-over is made when the file gets its name in the ingest folder.
+Calibre-Web-Automated may take the file at once, and the book counts as
+handed over all the same.
 
 ## What "Handed over" does and doesn't say
 
@@ -234,30 +256,45 @@ To take the file back instead:
 1. Open the book's page.
 2. In the **Handed over** card, select **Take it back**.
 
-Axis moves its file, while it's still the one it handed over, into the
-recycle folder of its disk (`.axis-recycle/books-inbox/` at the top of the
-disk), where it's deleted after the retention time of **Keep files
-replaced by an upgrade for**. The book is wanted again. If
-Calibre-Web-Automated took the file in the meantime, nothing is moved,
-and the book is **Handed over**. If the file's size changed, Axis leaves
-it where it is, because Calibre-Web-Automated may be working on it.
+Axis moves its file, while it's still the one it handed over (the same
+file, size and SHA-256), into the recycle folder of its disk
+(`.axis-recycle/books-inbox/` at the top of the disk), where it's deleted
+after the retention time of **Keep files replaced by an upgrade for**. The
+book is wanted again. If Calibre-Web-Automated took the file in the
+meantime, or the file at that name isn't the one Axis wrote, nothing is
+moved, and the book is **Handed over**. If the file's size changed, Axis
+leaves it where it is, because Calibre-Web-Automated may be working on it.
+
+If you select **Take it back** twice, or two people select it at once, the
+second finds nothing to take back. If Axis moved the file but couldn't
+record that, the page says where the file is in the recycle folder, and
+Axis records the book as taken back the next time it looks at the ingest
+folder, within the hour.
 
 ## Troubleshooting
 
 | What you see | Why | What to do |
 | --- | --- | --- |
 | "The ingest folder must be a folder inside the disk, not the top of the disk" | You chose the top of a disk as an ingest folder. | Make a folder inside the disk, and choose that folder. |
+| "The ingest folder cannot be Axis's work area (.axis-work) or recycle folder (.axis-recycle), nor a folder inside them" | Calibre-Web-Automated would take Axis's unfinished copies or the files kept for you to get back. | Make a folder of its own on the disk, and choose that folder. |
+| "The library folder was not removed": "Axis is handing ... to this ingest folder" | An import is handing a book into the folder and hasn't recorded it. | Let the import finish, or dismiss it under **Imports**, then remove the folder. |
 | "The folder holds ... files that Axis keeps in its library" | Calibre-Web-Automated would take those files. | Choose an empty folder for the ingest folder. |
 | An import is blocked: "... is not there ... Axis never makes an ingest folder itself" | The folder is missing, or the disk isn't mounted. | Make the folder, or mount the share, then select **Retry this import**. |
 | An import is blocked: "Axis may not write in the ingest folder ..." | The user Axis runs as can't write to the folder. | Set the folder's owner and mode as described earlier, then select **Retry this import**. |
 | An import is blocked: "Axis does not hand a book to the ingest folder ...: The path passes through a symbolic link" | The folder is a link, or another filesystem is mounted on it. | Make the folder a folder of the disk itself, then select **Retry this import**. |
 | An import is blocked: "A file named ... is in the ingest folder ... already" | A file with the book's name waits in the folder. Axis never replaces it. | Wait until Calibre-Web-Automated has taken that file, or move it away, then select **Retry this import**. |
 | An import waits: "... has ... free; the book's copy needs ..." | The disk is too full for the copy and the free-space floor. | Free some space. Axis tries again in 10 minutes. |
-| An import is blocked: "The copy of the book in the work area is not the one that was verified." | Something changed the copy while Axis was stopped. Axis removed its copy, or left what isn't its own. | Select **Retry this import** to copy the book again. |
+| An import is blocked: "The copy of the book in the work area is not the one that was verified." | Something changed Axis's copy while Axis was stopped. Axis removed its copy. | Select **Retry this import** to copy the book again. |
+| An import is blocked: "The book's file changed after it was checked" | The download's file changed between the check and the copy. Axis removed its copy and handed nothing over. | Select **Retry this import** to check the file again. If the download's file is gone, dismiss the import. |
+| An import is blocked: "Something Axis did not make is at .axis-work/..." | A file that isn't Axis's copy has the name of Axis's work file. Axis leaves it as it is. | Move that file away, then select **Retry this import**. |
+| An import is blocked: "the download's file is no longer there as it was checked" | The download's file was removed or replaced before Axis could copy it. | Check the download, then select **Retry this import**, or dismiss the import. |
+| An import waits: "Axis cannot tell whether the book was handed to ..." | After a restart, Axis can't look at its work area at the top of the disk, or at the ingest folder. | Put right what stops Axis from reading there. Axis looks again three times, a minute apart, and then blocks the import until you retry it. |
+| An import waits: "The library folder ... changed its kind ... as this import began" | You changed the folder's kind as the import began. Nothing was written. | Nothing: Axis begins again in a minute, with the folder as it is now. |
 | An import is blocked: "... was handed to the ingest folder ... and it waits there for the library application to take it" | The book's earlier file still waits in the ingest folder. | Wait for it to be taken, or take it back on the book's page, then retry. |
 | An import is blocked: "... The library application has the book, and Axis does not hand it over or file it again by itself." | Calibre-Web-Automated took the book's earlier file, and would add this one as a second record. | Select **Import anyway** if you want the book twice. Otherwise dismiss the import. |
 | A book stays **To import** with "Its file was handed to the ingest folder" | Calibre-Web-Automated hasn't taken the file yet. | Check that it's running and watches the folder. After one hour, **Needs attention** tells you. |
 | **Needs attention**: "... the library application has not taken it" | The file is still in the folder after the waiting time. | Check Calibre-Web-Automated, or select **Take it back** on the book's page. |
+| **Take it back** says "the file was moved into the recycle folder of its disk ..., and Axis could not record that" | Axis couldn't write to its database right after the move. | Nothing: the file is in the recycle folder, and Axis records the book as taken back the next time it looks, within the hour. |
 
 ## Verified
 
@@ -276,6 +313,18 @@ it where it is, because Calibre-Web-Automated may be working on it.
   real database and a real disk (`tests/test-books.c`, on 2026-12-16). A
   watch on the folder in the test sees one move into it under the book's
   name, and no other name, write or read.
+- So are, from the review of this stage (on 2026-12-16): **Take it back**
+  twice at once, during the watch's look, cut short after the move, and of
+  a file of the same size with other content; the download's file changed
+  or gone during the hand-over; a check with no SHA-256; the file taken
+  the moment it gets its name, with another file put at that name, and
+  the same where the rename can't refuse to replace (that path taken by a
+  switch of the test's own); a second link left in the work area; a work
+  area that a run taken up again can't look at; the folder's kind changed
+  as an import began; an ingest folder at or under `.axis-work` or
+  `.axis-recycle`; removing an ingest folder while a book is handed into
+  it, and one removed all the same; and something that isn't Axis's at
+  the work file's name, retried.
 - The ingest folder on another filesystem than the download, and a full
   disk, are covered with a small `tmpfs` in a namespace of the test's own;
   where namespaces aren't available, that test is skipped. The folder that
