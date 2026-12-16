@@ -23,3 +23,26 @@ A page of a module that is switched off SHALL answer 404 to everyone. When a sig
 #### Scenario: Someone who is not an administrator
 - **WHEN** the Books module is switched off and a user who is not an administrator, or nobody logged in, opens `/books/details`
 - **THEN** the answer is what an address that does not exist answers, word for word, and it names no module
+
+### Requirement: A page that asks for something of an outside service says where to get it
+Wherever a page asks a person for a key, an account, an address or an approval of an outside service, the page SHALL name where the person gets it and SHALL link straight to that page of the service, or, when the service has no stable address for that page, SHALL write out the steps. A link SHALL be an address that Axis's code holds, or one made from the host that an administrator set for a source, and SHALL carry nothing of the installation: no key, token, user name or address of Axis. Where the service asks for something that costs money, such as a paid membership, the page SHALL say so.
+
+#### Scenario: A member's key
+- **WHEN** an administrator opens the row of Anna's Archive's download for members on Book sources, with its host set to `books-mirror.example`
+- **THEN** the key's field links to the account page at `books-mirror.example` that shows a member's key, and says that a paid membership is needed
+
+#### Scenario: A Kindle's address
+- **WHEN** a person adds a device address on their account page
+- **THEN** the page says where Amazon shows a Kindle's address and where the approved senders list is, with a link to each or the steps written out, and shows the address that Axis sends from
+
+#### Scenario: An app password
+- **WHEN** an administrator opens the SMTP settings for sending books
+- **THEN** the password's field says that a Gmail account takes an app password and links to Google's page where one is made
+
+#### Scenario: Hardcover's authorised applications
+- **WHEN** an administrator opens the Book details page while Axis is signed in to Hardcover
+- **THEN** the page links to the page of Hardcover where an authorised application is revoked, or writes out the steps
+
+#### Scenario: An IRC network
+- **WHEN** an administrator opens the row of the IRC source on Book sources
+- **THEN** it names the network and the channel, links to the network's own page, and says where the channel's rules are read
