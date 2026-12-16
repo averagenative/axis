@@ -18,6 +18,7 @@
 #include "storage/axis-storage-private.h"
 #include "storage/axis-storage-path.h"
 #include "storage/axis-volume-guard.h"
+#include "storage/axis-volume-write.h"
 
 #include <gio/gio.h>
 #include <string.h>
@@ -70,6 +71,21 @@ axis_storage_root_mode_refusal(
 		return "The ingest folder must be a folder inside the disk, not the top of the disk: the disk's top holds "
 			"Axis's own files (its marker, its recycle folder and its work area), which the program that empties the "
 			"ingest folder must never see. Make a folder on the disk for it, and choose that.";
+	/* (Nor Axis's own folders, or a folder in them, at any depth: the
+	 * hand-over's work file is written in the work area, and the recycle
+	 * folder keeps files for a person to get back.) */
+	{
+		g_auto(GStrv) parts = g_strsplit(rel_path, "/", -1);
+		guint i;
+
+		for (i = 0; parts[i] != NULL; i++) {
+			if (strcmp(parts[i], AXIS_VOLUME_WORK_DIR) == 0 || strcmp(parts[i], AXIS_VOLUME_RECYCLE_DIR) == 0)
+				return "The ingest folder cannot be Axis's work area (.axis-work) or recycle folder (.axis-recycle), "
+					"nor a folder inside them: Axis writes its unfinished copies in the one and keeps files for you to "
+					"get back in the other, and the program that empties the ingest folder would take them. Make a "
+					"folder of its own on the disk for it, and choose that.";
+		}
+	}
 	return NULL;
 }
 
@@ -411,18 +427,17 @@ axis_storage_set_root_mode(
 	if (conn == NULL)
 		return FALSE;
 	params[0] = id_text;
-	/* The folder's row held while it is looked at and changed, and the
-	 * files the index has as present in it counted under that hold (a scan
-	 * that runs now finds the folder of its kind when it reads it). */
+	/* The folder's row held while it is looked at and changed.  An import
+	 * of a book reads the kind again under that row's share lock before it
+	 * writes anything in the folder, and records its first step before it
+	 * lets go (axis-import-run.c, kind_held()): so the row is taken first,
+	 * which waits for such an import, and what is in the folder is counted
+	 * in a statement of its own after, which sees what that import
+	 * recorded.  (A scan that runs now finds the folder of its kind when it
+	 * reads it.) */
 	if (!axis_db_conn_begin(conn, error) ||
-	    !axis_db_conn_exec(conn, "SELECT rel_path, media_type, mode, (SELECT count(*) FROM library_file f"
-	                       " WHERE f.root_id = r.id AND f.state = 'present'),"
-	                       " (SELECT count(*) FROM import i WHERE i.state IN ('waiting', 'running', 'blocked')"
-	                       "  AND ((i.root_id = r.id AND EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id"
-	                       "   AND f.step IS NOT NULL AND f.library_file_id IS NULL))"
-	                       "  OR EXISTS (SELECT 1 FROM import_handover h WHERE h.import_id = i.id AND h.root_id = r.id"
-	                       "   AND h.step <> 'recorded')))"
-	                       " FROM library_root r WHERE r.id = $1::bigint FOR UPDATE", 1, params, &result, error))
+	    !axis_db_conn_exec(conn, "SELECT rel_path, media_type, mode FROM library_root WHERE id = $1::bigint FOR UPDATE",
+	                       1, params, &result, error))
 		goto fail;
 	if (axis_db_result_get_n_rows(result) != 1) {
 		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND,
@@ -433,8 +448,20 @@ axis_storage_set_root_mode(
 		media_type = AXIS_MEDIA_OTHER;
 	if (!axis_root_mode_from_string(axis_db_result_get_text(result, 0, 2), &was))
 		was = AXIS_ROOT_MODE_KEEP;
-	axis_db_result_get_int64(result, 0, 3, &present);
-	axis_db_result_get_int64(result, 0, 4, &placing);
+	{
+		g_autoptr(AxisDbResult) counts = NULL;
+
+		if (!axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM library_file f"
+		                       " WHERE f.root_id = $1::bigint AND f.state = 'present'),"
+		                       " (SELECT count(*) FROM import i WHERE i.state IN ('waiting', 'running', 'blocked')"
+		                       "  AND ((i.root_id = $1::bigint AND EXISTS (SELECT 1 FROM import_file f"
+		                       "   WHERE f.import_id = i.id AND f.step IS NOT NULL AND f.library_file_id IS NULL))"
+		                       "  OR EXISTS (SELECT 1 FROM import_handover h WHERE h.import_id = i.id"
+		                       "   AND h.root_id = $1::bigint AND h.step <> 'recorded')))", 1, params, &counts, error))
+			goto fail;
+		axis_db_result_get_int64(counts, 0, 0, &present);
+		axis_db_result_get_int64(counts, 0, 1, &placing);
+	}
 	if (was == mode) {
 		axis_db_conn_rollback(conn, NULL);
 		axis_db_pool_release(self->pool, conn);
@@ -516,13 +543,52 @@ axis_storage_remove_root(
 	}
 
 	params[0] = id_text;
-	if (!axis_db_pool_exec(self->pool, "DELETE FROM library_root WHERE id = $1::bigint", 1, params,
-	                       &result, error))
-		return FALSE;
-	if (axis_db_result_get_affected_rows(result) != 1) {
-		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND,
-			"there is no root %" G_GINT64_FORMAT, id);
-		return FALSE;
+	/* Not while a book is being handed into it (an import that has begun to
+	 * and not yet recorded it): that import finishes in the folder and
+	 * records it as one of Axis's.  The row is taken first, which waits for
+	 * an import that is recording its first step of a hand-over under the
+	 * row's share lock (axis-import-run.c, kind_held()), and the hand-overs
+	 * are counted after, in a statement that sees that step. */
+	{
+		g_autoptr(AxisDbResult) open = NULL;
+		AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+		gboolean ok;
+
+		if (conn == NULL)
+			return FALSE;
+		ok = axis_db_conn_begin(conn, error) &&
+			axis_db_conn_exec(conn, "SELECT id FROM library_root WHERE id = $1::bigint FOR UPDATE", 1, params, NULL,
+			                  error) &&
+			axis_db_conn_exec(conn, "SELECT count(*), min(i.title_label) FROM import_handover h"
+			                  " JOIN import i ON i.id = h.import_id WHERE h.root_id = $1::bigint AND h.step <> 'recorded'"
+			                  " AND i.state IN ('waiting', 'running', 'blocked')", 1, params, &open, error);
+		if (ok) {
+			gint64 n = 0;
+
+			axis_db_result_get_int64(open, 0, 0, &n);
+			if (n > 0) {
+				const gchar *label = axis_db_result_get_text(open, 0, 1);
+
+				g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, "Axis is handing %s to this "
+					"ingest folder%s, and records the hand-over in it. Let %s finish, or dismiss %s under Imports, then "
+					"remove the folder.", label != NULL ? label : "a book", n > 1 ? " (and other books besides)" : "",
+					n > 1 ? "those imports" : "its import", n > 1 ? "them" : "it");
+				ok = FALSE;
+			}
+		}
+		ok = ok && axis_db_conn_exec(conn, "DELETE FROM library_root WHERE id = $1::bigint", 1, params, &result,
+		                             error);
+		if (ok && axis_db_result_get_affected_rows(result) != 1) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND,
+				"there is no root %" G_GINT64_FORMAT, id);
+			ok = FALSE;
+		}
+		ok = ok && axis_db_conn_commit(conn, error);
+		if (!ok)
+			axis_db_conn_rollback(conn, NULL);
+		axis_db_pool_release(self->pool, conn);
+		if (!ok)
+			return FALSE;
 	}
 
 	axis_storage_count_roots(self, root->volume_id, -1);

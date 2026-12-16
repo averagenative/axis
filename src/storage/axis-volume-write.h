@@ -448,6 +448,21 @@ axis_volume_write_test_fail_folder_sync(gboolean fail);
 void
 axis_volume_write_test_refuse_owner(gboolean refuse);
 
+/* Tests: while @on, axis_volume_write_hand_over() acts as on a filesystem
+ * that has no RENAME_NOREPLACE. */
+void
+axis_volume_write_test_hand_over_no_noreplace(gboolean on);
+
+/* Tests: called by axis_volume_write_hand_over() the moment the kernel has
+ * given the copy @name in the folder @dir, before anything else is done. */
+typedef void (*AxisVolumeWriteHandedHook)(gint dir, const gchar *name, gpointer data);
+
+void
+axis_volume_write_test_hand_over_hook(
+	AxisVolumeWriteHandedHook hook,
+	gpointer                  data
+);
+
 /* Flushes the directory @dir (on the guard's filesystem) to the disk, as a
  * publish does after it: for a run taken up again that finds a file given its
  * name by an earlier one.  Changes nothing.  %FALSE when it could not be
@@ -969,9 +984,14 @@ axis_volume_write_adopt(
  * nor a part of it: the program sees one whole file appear.  A name that is
  * taken fails with %G_IO_ERROR_EXISTS, changing nothing; a temporary name
  * that does not lead to @ino, or is not of @size, with
- * %AXIS_STORAGE_ERROR_NOT_CONTAINED.  Both directories are fsynced after.
+ * %AXIS_STORAGE_ERROR_NOT_CONTAINED.  Once the kernel has given the file its
+ * name in @dir this succeeds: nothing at @final_name is looked at, moved or
+ * removed after (the program may have taken the file at once, and another
+ * file may be there).  Where the work-area name could not be removed after
+ * a link it stays, a second name of the file handed over (said in the log).
+ * Both directories are fsynced after.
  *
- * Returns: %TRUE on success
+ * Returns: %TRUE when the file was handed over
  */
 gboolean
 axis_volume_write_hand_over(
