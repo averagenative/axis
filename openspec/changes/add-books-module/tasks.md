@@ -1,12 +1,28 @@
 # Tasks: a Books module
 
-The work is in eight stages (1 to 7, and 2b, which the owner added on 2026-12-15 right after stage 2), and stage 1 in three pull requests. Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a task for its test. Where it can be done, see the test fail with its check switched off before the stage is merged.
+The work is in nine stages (1 to 7; 2b, which the owner added on 2026-12-15 right after stage 2; and 6b, IRC, which the owner added the same day right after stage 6), and stage 1 in three pull requests. Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a task for its test. Where it can be done, see the test fail with its check switched off before the stage is merged.
 
-The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 2 needs question 4; stage 3 needs question 5; stage 5 needs question 6; stage 6 needs question 3. A stage whose question is not answered waits. The owner answered all six on 2026-12-15, with the recommendations.
+**The order of the work** that the owner accepted on 2026-12-15, by section of this file, with the stages that someone who did not write them reviews before they are merged marked **(review)**:
+
+| Order | Stage | Section | Review |
+|---|---|---|---|
+| Built | 1a | 1 | **(review)**: keeps a provider's token. Task 1.44 is open. |
+| 1 | 1b | 2 | |
+| 2 | 1c | 3 | **(review)** |
+| 3 | 2 | 4 | **(review)** |
+| 4 | 2b | 10 | **(review)** of its two designs before any code, and of its code. |
+| 5 | 3 | 5 | **(review)** |
+| 6 | 4 | 6 | |
+| 7 | 5 | 7 | |
+| 8 | 6, Library Genesis and the download for members first | 8 | **(review)** |
+| 9 | 6b, IRC | 11 | **(review)** of its design before any code, and of its code. |
+| 10 | 7 | 9 | **(review)** |
+
+The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 2 needs question 4; stage 3 needs question 5; stage 5 needs question 6; stages 6 and 6b need question 3. A stage whose question is not answered waits. The owner answered all six on 2026-12-15, with the recommendations, and revisited questions 3 and 5 the same day: the tasks below follow the answers in force.
 
 Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
 
-Test programs: `tests/test-books.c` (the module, with a database), `tests/test-books-unit.c` (state, profiles, matching, no database), `tests/test-web-books.c` (the pages), `tests/test-book-file.c` (the readers of EPUB, MOBI, AZW3 and PDF), `tests/test-meta-hardcover.c` and `tests/test-meta-openlibrary.c` (the providers against stand-ins), `tests/test-books-handover.c` (stage 2), `tests/test-identify-books.c` (stage 3), `tests/test-books-sources.c` and `tests/test-download-direct.c` (stage 6). Book names are tested in `tests/test-release.c`, indexers in `tests/test-indexer-newznab.c`, `tests/test-indexer-sites.c` and `tests/test-indexer-cardigann.c`, requests in `tests/test-requests.c`, `tests/test-web-requests.c` and `tests/test-portal-api.c`.
+Test programs: `tests/test-books.c` (the module, with a database), `tests/test-books-unit.c` (state, profiles, matching, no database), `tests/test-web-books.c` (the pages), `tests/test-book-file.c` (the readers of EPUB, MOBI, AZW3 and PDF, and the repair of a copy for a Kindle), `tests/test-meta-hardcover.c` and `tests/test-meta-openlibrary.c` (the providers against stand-ins), `tests/test-books-handover.c` (stage 2), `tests/test-books-kindle.c` (stage 2b, sending against a stand-in mail server), `tests/test-identify-books.c` (stage 3), `tests/test-books-sources.c` and `tests/test-download-direct.c` (stage 6), `tests/test-books-irc.c` (stage 6b, against a stand-in IRC server and stand-in bots). Book names are tested in `tests/test-release.c`, indexers in `tests/test-indexer-newznab.c`, `tests/test-indexer-sites.c` and `tests/test-indexer-cardigann.c`, the binding in `tests/test-outbound.c`, requests in `tests/test-requests.c`, `tests/test-web-requests.c` and `tests/test-portal-api.c`.
 
 Every stage also does these, which are not repeated below:
 
@@ -15,6 +31,7 @@ Every stage also does these, which are not repeated below:
 - **The guide and the limits.** A page of the user guide for what the stage lets a person do, with what can go wrong and its **Verified** note, and the stage's known limits in `openspec/project.md` (a part "Books" under "Known limits"), in the same pull request.
 - **Migrations.** Made with `make new-migration`, committed with `data/schema-manifest.txt`; each new foreign key with its index.
 - **Fuzz targets.** Every parser of outside input that the stage adds has a fuzz target with seeds of every form it reads.
+- **Where to get it.** Every field that asks for a key, an account, an address or an approval of an outside service names where to get it and links straight to that page of the service, or writes out the steps when the service has no stable address for it (web-shell, "A page that asks for something of an outside service says where to get it"). Its test checks the link's address and that it carries nothing of the installation. A link's host is added to `NAMED_HOSTS` with the code that names it.
 
 ## 1. Stage 1a: the module, the providers and adding a book (hard)
 
@@ -60,6 +77,10 @@ Found when the owner first used stage 1a on their own installation (2026-12-15),
 - [x] 1.41 Every Books place that says a library folder for Books is missing links an administrator to where one is added, the address of the dashboard's checklist item "Add a library folder for Books" (`axis_ready_item_href`): the folder select's help line (the Add form and a book's Settings) says to open a disk under Storage and add a library folder whose "What it holds" is Books, and a book's "Library folder" fact links to Storage, or to the page's Settings when a folder exists. Someone who is not an administrator sees the words and no link. Tests `/web/books/viewer`, `/web/books/attribution`, `/web/books/checklist-item`.
 - [x] 1.42 Covers from Hardcover: a book's `image { url }` is read in a search's briefs and in a work's record, and kept only when it is HTTPS on `assets.hardcover.app` with a plain path (no user, port, query, fragment, or `.` or `..` segment); the artwork cache fetches it without a token or a redirect, only while Axis is signed in; a cover of Open Library's already stored is never replaced. Decision and what was read in `design.md` ("Changed after the owner first used stage 1a"); item 12 of `axis-meta-hardcover-assumed.h` rewritten. Tests `/meta/hardcover/parse/image`, `/meta/hardcover/parse/work`, `/meta/hardcover/parse/search`, `/meta/hardcover/info`, `/meta/hardcover/work-with-series` (A cover from Hardcover; An Open Library cover stays), `/meta/hardcover/refused` (no cover asked for after a refusal). Scenario A cover on another host: `/meta/hardcover/parse/image`.
 - [x] 1.43 A search by words also searches the authors' names, most read first, at Hardcover (`author_names`, sorted by `users_count`) and at Open Library (`author=`, sorted by `readinglog`), and a page shows a book whose title is the words, then the works of an author whose name has every word, then the other books, each once; the Add page pages ("Next page", "Previous page", and "First page" from the third) to the provider's last page or the hundredth, says how many books the provider found, and keeps a page after the first with the provider that answered it. Three questions of Hardcover's day a page, two requests to Open Library. Migration `books_search_pages` (`meta_search.total` and `.more`, the lookups `search2` to `search100`). Tests `/meta/hardcover/author-pages` (A search by an author's name, with the made-up Gus Mockname's 25 works over two pages, at both providers), `/meta/hardcover/merge`, `/meta/hardcover/words`, `/meta/hardcover/budget`, `/meta/openlibrary/parse/search`, `/meta/openlibrary/without-contact`.
+
+Decided after stage 1a (2026-12-15), open:
+
+- [ ] 1.44 Where to get it, for Hardcover: the Book details page, while Axis is signed in, links to the page of Hardcover's account settings where an authorised application is revoked (its address read in task 1.5), or writes out the steps when Hardcover has no stable address for it. Test `/web/books/details-revoke-link` (web-shell: Hardcover's authorised applications).
 
 ## 2. Stage 1b: book names, the book search and the grab (hard)
 
@@ -148,7 +169,7 @@ Numbered 10 so that the tasks of the later stages keep their numbers. This stage
 
 Design, before any code:
 
-- [ ] 10.1 The design pass of the mail client: SMTP (TLS required, the password a secret setting) and the Gmail sign-in (Google's OAuth with `gmail.send`, sent through the Gmail API; the grant, since Google's device grant does not allow Gmail's scopes; the project's client registered with Google and its verification for a sensitive scope; the refresh token a secret setting); the outbound binding for mail; the size limits of the mail service and of Amazon, and the formats Amazon takes by mail, read in their documents; each person's device addresses; the approved-sender note; the record and the daily limit of sends; the spec requirements and scenarios.
+- [ ] 10.1 The design pass of the mail client: SMTP (TLS required, the password a secret setting) and the Gmail sign-in (Google's OAuth with `gmail.send`, sent through the Gmail API; the grant, since Google's device grant does not allow Gmail's scopes; the project's client registered with Google and its verification for a sensitive scope; the refresh token a secret setting), with SMTP and a Gmail app password recommended as the simple route and both kept by the owner's choice; the outbound binding for mail; the size limits of the mail service and of Amazon (50 MB believed), the formats Amazon takes by mail (EPUB believed, converted by Amazon) and its approved list, read on Amazon's page; the repaired copy (the four faults confirmed where Amazon names them, the ZIP writer, the bounds); "send when it arrives"; each person's device addresses; the approved-sender note; where to get each thing at Amazon and Google, and whether Amazon's links are made for a country store or written out as steps; the record and the daily limit of sends; the spec requirements and scenarios that the decisions of 2026-12-15 did not already write.
 - [ ] 10.2 The design pass of the reader: the chapter pages from the EPUB reader of stage 1c, the allowlist of elements and attributes, the rewriting of links and images, the image serving, the size of a page, each person's place, the content security policy unchanged, and the spec requirements and scenarios.
 - [ ] 10.3 Both designs reviewed by someone who did not write them, and the findings answered in the designs, before 10.4 starts.
 
@@ -158,17 +179,34 @@ Build:
 - [ ] 10.5 Send to Kindle: device addresses on each person's account page, the two ways of sending and their settings, the limits checked before a send, the approved-sender note, the record; its review by someone who did not write it.
 - [ ] 10.6 Reading in the browser: the chapter pages, the images through Axis, the place kept for each person, "Continue reading"; a fuzz target for the sanitizer with seeds of every hostile form in `design.md`, section 6b; its review by someone who did not write it.
 - [ ] 10.7 The guide page "Read a book, or send it to a Kindle", with its **Verified** note, and the stage's known limits.
+- [ ] 10.8 The repaired copy: Axis's own repair of the four faults on a copy in the work area of the book's volume (the UTF-8 declaration, a contents link to a body element's id, the language tag, an image element without a source), bounded as the EPUB reader is, with Axis's first ZIP writer (`mimetype` first and stored, the rest through GIO's `GZlibCompressor`); the copy removed after the send; the filed book unchanged. Fuzz target `tests/fuzz/fuzz-book-kindle-fix.c`, with seeds of each fault, a ZIP bomb, an entry with `..`, and a document that is not UTF-8. In the review of 10.5.
+- [ ] 10.9 No converter: a book whose only file is a MOBI or an AZW3 says on its page that it cannot be sent to a Kindle by e-mail as it is, and offers no Send to Kindle.
+- [ ] 10.10 "Send to <device> when it arrives" on a book's page, each person's own, off by default; the send after the import, with the same repair, checks, limits and record; the history's reason when a book is not sent. (For a follow: tasks 6.4 and 7.3.)
+- [ ] 10.11 Where to get it: the device address form (where Amazon shows a Kindle's address, the approved senders list, the address Axis sends from), the SMTP password (Google's page where an app password is made), and the Gmail sign-in's own client (the page of the Google Cloud console where a client is made, with the steps).
 
-Out of scope for now: an OPDS catalogue served by Axis (offered and not chosen).
+Tests, `books`:
+
+- [ ] 10.20 `/book-file/kindle-fix/repaired-copy`: A repaired copy.
+- [ ] 10.21 `/book-file/kindle-fix/hostile`: A copy that cannot be repaired (and each fuzz seed).
+- [ ] 10.22 `/web/books/mobi-not-sent`: A MOBI only.
+- [ ] 10.23 `/books/kindle/send-when-it-arrives`: Sent when it arrives.
+- [ ] 10.24 `/books/kindle/send-when-it-arrives-off`: Off by default.
+
+Tests, `web-shell`:
+
+- [ ] 10.30 `/web/books/device-address-where`: A Kindle's address.
+- [ ] 10.31 `/web/books/mail-app-password-where`: An app password.
+
+Out of scope for now: an OPDS catalogue served by Axis (offered and not chosen; it may come later), Kobo and KOReader sync, shelves, and a converter.
 
 ## 5. Stage 3: books already there (hard)
 
 Build:
 
-- [ ] 5.1 Identification learns books: an owner of the kind `book`, Books folders, the file kind `book`, evidence from inside the file and its ISBN, the run's statements asked of the owner (Migration `books_identify` where a check names the kinds).
-- [ ] 5.2 Duplicates of a work by format, without a probe.
-- [ ] 5.3 The library application's catalogue, by the answer to question 5: its reader with bounds and a fuzz target (`tests/fuzz/fuzz-book-opds.c` for OPDS), its account as a secret setting, the daily read, the match, the evidence.
-- [ ] 5.4 The guide page "Recognize the books you already have".
+- [ ] 5.1 Identification learns books: an owner of the kind `book`, Books folders, the file kind `book`, evidence from inside the file and its ISBN, filed files and loose ones (a loose file without the folder's names, never moved), the run's statements asked of the owner (Migration `books_identify` where a check names the kinds).
+- [ ] 5.2 Duplicates of books on the Duplicates page, without a probe: one work's files by an ISBN of the same work first, then by the folded title without its subtitle and the first author; each with its format, size, folder and what it says of itself; removal only at a person's word, and never offered for a file in a Calibre library.
+- [ ] 5.3 A Calibre library, by question 5's revisited answer: the third kind of Books folder, "A Calibre library that Axis only reads", with what follows from it on the folder's form; the field of an ingest folder that names its Calibre library; the read of `Author/Title (id)/` folders within bounds (two levels, 100,000 book folders), at most daily and when a person asks; the reader of `metadata.opf` (libxml2 without network or entities, at most 1 MiB) with its fuzz target `tests/fuzz/fuzz-book-opf.c`, and the book file when there is none; the match by ISBN, the other identifiers, then title and authors; the evidence; never opening `metadata.db`; nothing written. Migration `books_identify`.
+- [ ] 5.4 The guide page "Recognize the books you already have": a Books folder, loose files, and a Calibre library mounted read-only; the review by someone who did not write it.
 
 Tests, `books`:
 
@@ -176,6 +214,10 @@ Tests, `books`:
 - [ ] 5.11 `/identify/books/two-works-fit`: Two works fit.
 - [ ] 5.12 `/books/library-app/already-there`: Already in the library.
 - [ ] 5.13 `/books/library-app/handover-confirmed`: A hand-over confirmed.
+- [ ] 5.14 `/identify/books/loose-file`: A loose file.
+- [ ] 5.15 `/books/library-app/metadata-db-untouched`: Its database is never opened (the test's library holds a `metadata.db` that the test watches, and compares the library's files before and after).
+- [ ] 5.16 `/books/duplicates/by-isbn`: By ISBN.
+- [ ] 5.17 `/books/duplicates/by-title-author`: By title and first author.
 
 ## 6. Stage 4: series (simple, after stage 1)
 
@@ -184,11 +226,13 @@ Build:
 - [ ] 6.1 Migration `books_series`: `meta_book_series`, `meta_book_series_member`, `book_follow`.
 - [ ] 6.2 Follow and unfollow a series; the refresh of follows within `books.provider_budget`; "Only main books"; the Series page.
 - [ ] 6.3 The guide page "Follow a book series".
+- [ ] 6.4 "Send to <device> when it arrives" on a followed series, each person's own, off by default, for the books filed after the choice (stage 2b, task 10.10).
 
 Tests, `books`:
 
 - [ ] 6.10 `/books/series/four`: A series of four.
 - [ ] 6.11 `/books/series/published-later`: A book published later.
+- [ ] 6.12 `/books/kindle/send-when-it-arrives-series`: From a followed series.
 
 Tests, `metadata`:
 
@@ -200,6 +244,7 @@ Build:
 
 - [ ] 7.1 Follow an author, "only new books" or "all books" with the review list; the Authors page.
 - [ ] 7.2 The guide page "Follow an author".
+- [ ] 7.3 "Send to <device> when it arrives" on a followed author, as for a series (task 6.4), with its test in `/books/kindle/send-when-it-arrives-series`.
 
 Tests, `books`:
 
@@ -208,18 +253,28 @@ Tests, `books`:
 
 ## 8. Stage 6: direct sources (hard)
 
+Library Genesis and Anna's Archive's download for members come first, then Project Gutenberg and Standard Ebooks (question 3, revisited). IRC is stage 6b, section 11. Axis passes no browser challenge in any way: no task here or later bundles, runs, automates or imitates a browser, or calls a challenge solver.
+
 Build, first pull request:
 
-- [ ] 8.1 The definition format of a direct source, read by the definition engine within its bounds, with the fetch steps; a fuzz target `tests/fuzz/fuzz-book-source.c`.
-- [ ] 8.2 The protocol `direct` (Migration `books_sources`: `book_source`, `book_source_use`, and the protocol in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`); a second built-in kind; a built-in kind's own folder as a property of the kind, not a YouTube branch; `axis_acquire_read_clients()` counting a built-in client apart.
-- [ ] 8.3 The fetch: HTTPS only, listed hosts only, no private address, no redirect to another host, the limits from rows, the temporary name, the checks, the challenge rest.
+- [ ] 8.1 The definition format of a direct source, read by the definition engine within its bounds, with the fetch steps, a host left to a setting with no default, the meanings of answers (a key refused, a quota spent, a file unknown), a quota read from an answer, and a step that takes a file's MD5 from another source's result; a fuzz target `tests/fuzz/fuzz-book-source.c`.
+- [ ] 8.2 The protocol `direct` (Migration `books_sources`: `book_source` with its host and its quota last read, `book_source_use`, and the protocol in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`); a second built-in kind; a built-in kind's own folder as a property of the kind, not a YouTube branch; `axis_acquire_read_clients()` counting a built-in client apart.
+- [ ] 8.3 The fetch: HTTPS only, listed hosts only, no private address, no redirect to another host, the limits from rows, the temporary name, the checks, the challenge rest; an answer not of the definition's shape reported as a host that may be parked or seized, never as "nothing found".
 - [ ] 8.4 The preferred kind of source as an ordered list of three.
+- [ ] 8.8 The book sources' traffic kind in `src/core/axis-outbound.h`, bound as an indexer's under the scope "internet", and listed on the Outbound network page.
+
+Before the second pull request (needs the owner):
+
+- [ ] 8.30 One request to Anna's Archive's interface for members with the owner's key, made only on the owner's word, to settle: whether the interface is behind the browser challenge, the shape of its answer today (the source read is from 2023), and on which hosts its download addresses are. Its answer is kept as a recording of its shape only, with made-up values. If the interface is behind the challenge, task 8.32 is dropped and `design.md` says so.
 
 Build, second pull request:
 
-- [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the limits, the use, the last refusal.
-- [ ] 8.6 The definitions of question 3's answer, each off.
+- [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal.
+- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) and the download for members (8.32) first, then Project Gutenberg and Standard Ebooks, which may come in a third pull request.
 - [ ] 8.7 The guide page "Get books from a direct source", and the review by someone who did not write it.
+- [ ] 8.31 The definition of Library Genesis: its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the fetch through the download for members while it is on with downloads left; the file checked against the listed MD5; the host a setting with no default.
+- [ ] 8.32 The definition of Anna's Archive's download for members, by the shape that 8.30 found: by MD5 and key only, never a search; the key a secret setting sent only to the host set; the quota read and shown; 403, 404 and 429 as `design.md` says; the download address fetched under the rules of `design.md`; the host a setting with no default.
+- [ ] 8.33 Where to get it, on Book sources: the key's field of the download for members links to the account page at the host set that shows a member's key, and says that a paid membership is needed; with no host set, it says to set the host first.
 
 Tests, `books`:
 
@@ -228,6 +283,13 @@ Tests, `books`:
 - [ ] 8.12 `/books/sources/another-host`: Another host.
 - [ ] 8.13 `/books/sources/daily-limit`: The daily limit.
 - [ ] 8.14 `/books/sources/challenge`: A challenge.
+- [ ] 8.15 `/books/sources/no-host`: No host.
+- [ ] 8.16 `/books/sources/parked-host`: A parked host.
+- [ ] 8.17 `/books/sources/libgen-through-members`: Through the download for members.
+- [ ] 8.18 `/books/sources/libgen-own-pages`: From Library Genesis.
+- [ ] 8.19 `/books/sources/members-quota`: The quota is shown (the key in no page, log line, job or error message).
+- [ ] 8.40 `/books/sources/members-none-left`: None left.
+- [ ] 8.41 `/books/sources/members-not-a-member`: Not a member.
 
 Tests, `downloaders`:
 
@@ -235,6 +297,53 @@ Tests, `downloaders`:
 - [ ] 8.21 `/download/direct/checksum-differs`: A checksum that differs.
 - [ ] 8.22 `/web/downloads/direct-not-configured`: Not a configured client.
 - [ ] 8.23 `/acquire/clients/direct-not-torrent`: A torrent client is not a direct client.
+
+Tests, `outbound-binding`:
+
+- [ ] 8.24 `/outbound/book-sources/direct-interface-down`: A direct source while the interface is down.
+
+Tests, `web-shell`:
+
+- [ ] 8.42 `/web/books/sources-members-key-where`: A member's key.
+
+## 11. Stage 6b: IRC (hard, after stage 6)
+
+Numbered 11 so that the tasks of the other stages keep their numbers. IRC is a direct source built into Axis (`design.md`, section 5, "IRC (stage 6b)"). Nothing is built before its design pass is written and reviewed. Nobody connects to an IRC network for this stage before the code is reviewed; the tests use a stand-in server and stand-in bots.
+
+Design, before any code:
+
+- [ ] 11.1 The design pass of the IRC source, answering conservatively, in `design.md` or a change of its own: the settings (network, TLS port, channel, the made-up nickname); the standing connection, its reconnection and its state; the channel's rules and pace, read from the network's and the channel's own words; the search bot's list and its bounds; which DCC offers Axis takes (asked for, from the bot asked, of the name and about the size expected, within a time window); passive and active DCC, and that Axis only connects outward and never listens (or, if that proves impossible, what is needed instead, for the owner's decision); the bounds of size and time; resume and retry without asking twice; ZIP within bounds and no other archive; what a client must answer on the network; the traffic kind and the outbound binding; the place of the code in the tree; the spec requirements and scenarios that the decisions of 2026-12-15 did not already write.
+- [ ] 11.2 The design reviewed by someone who did not write it, and the findings answered in the design, before 11.3 starts.
+
+Build:
+
+- [ ] 11.3 The IRC client: one standing connection while the source is on, TLS with the certificate checked where the network offers it, the channel joined, the nickname, the reconnection with a growing pause, the state on the source's row, the notice after an hour down, no port listened on; the book sources' traffic kind and the binding on its socket before connect. Fuzz target `tests/fuzz/fuzz-irc-line.c`, with seeds of every line it reads and lines that are too long.
+- [ ] 11.4 The searches: queued, one at a time, spaced; the search bot's list received by DCC, unpacked and read within bounds; each name read by the book name reader, matched and judged; the request to the holding bot, once; the manual search's part that shows IRC's releases as they arrive, without a script of the page's own; the scheduler's use of IRC as `design.md` assumes. Fuzz target `tests/fuzz/fuzz-irc-list.c`. Migration `books_irc`.
+- [ ] 11.5 DCC: offers taken only as asked; passive offers, addresses that are not public and ports below 1024 refused; the transfer into the built-in direct client's work area, bound, within its size and time; resume and retry, never asking twice; the checks of a direct download and the import's check from inside; a ZIP unpacked within the EPUB reader's bounds, and no other archive. Fuzz target `tests/fuzz/fuzz-irc-dcc.c`, with seeds of every offer form it reads.
+- [ ] 11.6 The IRC source's row on Book sources: the switch with its terms note, the network, channel, nickname and TLS settings, the connection's state, and where to get it (the network and its page, the channel, where its rules are read).
+- [ ] 11.7 The guide page "Get books from IRC", with its **Verified** note; the stage's known limits in `openspec/project.md`, among them that the import unpacks a ZIP for books from IRC (the Import part says today that an archive is never unpacked) and that not every outbound connection is made by the HTTP client; IRCHighway's host in `NAMED_HOSTS`; the review of the code by someone who did not write it, with its findings fixed and tested.
+
+Tests, `books`:
+
+- [ ] 11.10 `/books/irc/connected`: Connected with its defaults.
+- [ ] 11.11 `/books/irc/reconnect`: The connection drops.
+- [ ] 11.12 `/books/irc/stays-down`: It stays down.
+- [ ] 11.13 `/books/irc/searches-spaced`: Spaced.
+- [ ] 11.14 `/web/books/irc-results-arrive`: Results as they arrive.
+- [ ] 11.15 `/books/irc/offer-not-asked`: An offer not asked for.
+- [ ] 11.16 `/books/irc/passive-offer`: A passive offer.
+- [ ] 11.17 `/books/irc/address-not-public`: An address that is not public.
+- [ ] 11.18 `/books/irc/larger-than-said`: Larger than it said.
+- [ ] 11.19 `/books/irc/broken-transfer`: A transfer that breaks.
+- [ ] 11.20 `/books/irc/archive`: An archive.
+
+Tests, `outbound-binding`:
+
+- [ ] 11.30 `/outbound/book-sources/irc-interface-down`: IRC while the interface is down.
+
+Tests, `web-shell`:
+
+- [ ] 11.31 `/web/books/irc-where`: An IRC network.
 
 ## 9. Stage 7: requests for books (hard)
 
