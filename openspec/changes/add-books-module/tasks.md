@@ -18,6 +18,8 @@ The work is in nine stages (1 to 7; 2b, which the owner added on 2026-12-15 righ
 | 9 | 6b, IRC | 11 | **(review)** of its design before any code, and of its code. |
 | 10 | 7 | 9 | **(review)** |
 
+Section 12, the adversarial check of the whole module, is not a stage: it is done before the release that carries Books and again after stages 6, 6b and 7.
+
 The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 2 needs question 4; stage 3 needs question 5; stage 5 needs question 6; stages 6 and 6b need question 3. A stage whose question is not answered waits. The owner answered all six on 2026-12-15, with the recommendations, and revisited questions 3 and 5 the same day: the tasks below follow the answers in force.
 
 Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
@@ -359,3 +361,22 @@ Tests, `requests`:
 - [ ] 9.10 `/requests/decide/book-approved`: A book asked for and approved.
 - [ ] 9.11 `/portal/books/series-not-offered`: A series is not offered.
 - [ ] 9.12 `/requests/model/books-module-off`: The module is off.
+
+## 12. The adversarial check of the whole module (hard, before the release that carries Books, and again after stages 6, 6b and 7)
+
+The owner asked for this on 2026-12-16, as one part of the review of the whole repository (`openspec/changes/adversarial-review-of-axis`), whose rules hold here too. A stage's review reads that stage's change. This check attacks the module as it stands, across its stages, as someone who wants it to do harm would. It is done by someone who wrote none of the code under attack, on a copy of the code and a test installation with made-up books, never on a person's library. A finding counts when an input or a sequence of events that produces it is written down, and it is closed by a test that fails before its fix.
+
+What is attacked:
+
+- [ ] 12.1 A hostile book file, in every format a profile can take: a file made to crash, hang or exhaust a reader, an archive that expands without end, an entry name that leaves the archive, a file whose stated title, authors, ISBN or language are made to be refused by the database, to break a path or to pass as another book, and a file that is locked but does not say so where Axis looks.
+- [ ] 12.2 A hostile answer of a provider, an indexer, a download client and (from stage 6) a direct source or an IRC bot: a title or an author's name made to become a path outside the library folder or the name of another book's file, text made to be read as markup in a page or a notice, an answer without end, a redirect or an address that points into the local network, and a cover's address on another host.
+- [ ] 12.3 A person's files: every sequence that could replace, delete, move or orphan a file in a library or a download, with two imports of one book at once, a daemon stopped at each step between the check and the record of the file, a disk that fills, a library folder that goes away and comes back, and a name that differs from one on disk only by case or by Unicode form.
+- [ ] 12.4 The pages and forms of the module: each state-changing form without its token, from an account that is not an administrator and for a book of another kind, an identifier of a film or a series where a book's is expected, and the module switched off between the page and the form.
+- [ ] 12.5 Secrets: that no provider's token, indexer's key, member's key, mail password or sign-in to a mail service is in a page, a log line, a job's payload, a plugin's event, an audit line or an error's text, with each fault path forced.
+- [ ] 12.6 From stage 2b: a book's file given to a browser (its type, its file name, a book made to run script in the reader's pages under the content security policy), and mail (an address or a title made to add a header or a recipient, a book sent to an address that no administrator approved).
+- [ ] 12.7 From stage 7: a requester who asks beyond the quota, for a book that a rule refuses, or through the portal for what only an administrator may do.
+- [ ] 12.8 The fuzz targets of the module: that each one reaches the code it names, asserts what the database and the file system need of the result and not only that nothing crashes, and has seeds for each finding above.
+
+How it ends:
+
+- [ ] 12.9 A report among the documents of this repository, with made-up values only: what was attacked and how, each finding with its input, what was not attacked, and the fix and the test of each finding. No release carries Books while a finding that touches a person's files or a secret is open.
