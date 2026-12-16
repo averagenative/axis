@@ -8371,7 +8371,10 @@ decide(
  * starts again; in 'copied' it finds the file at its name in the folder (by
  * the work file's inode: handed; a second name of it left in the work area by
  * a link and a removal cut short goes), or the work file still there and
- * still the copy that was verified (handed now), or neither, both looked at
+ * still the copy that was verified (handed now), or another file there, which
+ * is never removed whatever its inode is (blocked; 'removing' with no inode
+ * records it, and a retry blocks again while it is there and starts afresh
+ * once it is gone), or neither, both looked at
  * and found absent (handed, and taken by the application before the run came
  * back, as nothing else removes a work file of an open import); a lookup that
  * fails otherwise (the work area or the folder gone or unreadable) concludes
@@ -8878,8 +8881,11 @@ handover_unsure(
 	}
 }
 
-/* Something at the work file's name that Axis did not make (another inode):
- * left as it is, and the import blocked until a person moves it away. */
+/* A file at the work file's name that Axis cannot prove is the copy it
+ * verified (its SHA-256, read through an open descriptor, is not the
+ * decision's): never removed, whatever its inode is, as an inode number
+ * proves nothing (a file system gives a freed one to the next file made).
+ * Left as it is, and the import blocked until a person removes or moves it. */
 static gboolean
 handover_not_ours(
 	Run     *run,
@@ -8887,10 +8893,11 @@ handover_not_ours(
 ){
 	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(run->self->storage, run->root->volume_id);
 	g_autofree gchar *where = handover_where(run);
-	g_autofree gchar *text = g_strdup_printf("Axis did not hand the book to %s. Something Axis did not make is at %s/%s "
-		"in the work area of disk %s: it is left as it is. Nothing was written in the folder. Move it away, then retry "
-		"the import; or dismiss it.", where, AXIS_VOLUME_WORK_DIR, run->ho_work_name, volume != NULL ? volume->name :
-		"?");
+	g_autofree gchar *text = g_strdup_printf("Axis did not hand %s to %s: the file at %s/%s in the work area of disk %s "
+		"is not the copy Axis verified. Axis left it as it is and wrote nothing in the ingest folder. Remove or move "
+		"that file, then retry the import (it starts afresh from the download's file, if that is still there); or "
+		"dismiss it.", run->target->label != NULL ? run->target->label : "the book", where, AXIS_VOLUME_WORK_DIR,
+		run->ho_work_name, volume != NULL ? volume->name : "?");
 
 	return block_one(run, "copy_changed", FALSE, text, error);
 }
@@ -9009,8 +9016,21 @@ handover_settle(
 		if (work < 0 && !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
 			return handover_not_removed(run, local, error);
 		g_clear_error(&local);
-		if (work >= 0 && !axis_volume_write_unlink_temp(run->dest, work, run->ho_work_name, run->ho_work_inode, TRUE,
-		        NULL, &local)) {
+		/* 'removing' with no inode is the record of a file that Axis could not
+		 * prove its own (below, in 'copied'): never removed.  Found there, it
+		 * blocks again; gone, the hand-over starts afresh. */
+		if (work >= 0 && g_strcmp0(run->ho_step, "removing") == 0 && run->ho_work_inode == 0) {
+			if (fstatat(work, run->ho_work_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+				close(work);
+				return handover_not_ours(run, error);
+			}
+			if ((err = errno) != ENOENT) {
+				close(work);
+				g_set_error(&local, G_IO_ERROR, g_io_error_from_errno(err), "%s", g_strerror(err));
+				return handover_not_removed(run, local, error);
+			}
+		} else if (work >= 0 && !axis_volume_write_unlink_temp(run->dest, work, run->ho_work_name, run->ho_work_inode,
+		        TRUE, NULL, &local)) {
 			close(work);
 			/* (Another inode at its name: not Axis's, left as it is.) */
 			if (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED)) {
@@ -9081,27 +9101,20 @@ handover_settle(
 	}
 	if (fstatat(work, run->ho_work_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
 		/* Something at the work file's name that is not the verified copy
-		 * (changed since): not handed over. */
-		gboolean ours = S_ISREG(st.st_mode) && (guint64)st.st_ino == run->ho_work_inode;
-
+		 * (its SHA-256, read through an open descriptor, is not the
+		 * decision's): never removed, whatever its inode is, for an inode
+		 * number does not prove a file is Axis's (a file system gives a
+		 * freed one to the next file made).  Left as it is, nothing handed
+		 * over.  'removing' is recorded with no inode, so that a retry
+		 * finds the file still there and blocks again, or finds it gone
+		 * and starts afresh from the download's file. */
 		close(dir);
-		if (!ours) {
-			/* Not the copy Axis made (which is gone): left as it is, and what
-			 * a retry finds there is not taken for it ('removing'). */
-			close(work);
-			g_clear_pointer(&run->ho_sha256, g_free);
-			if (!handover_write(run, "removing", error))
-				return FALSE;
-			return handover_not_ours(run, error);
-		}
-		/* Axis's own copy, gone wrong: removed, never handed over (the
-		 * download's file, when it is still there, is copied again by a
-		 * retry). */
-		g_set_error_literal(&local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The copy of the book in the work area "
-			"is not the one that was verified.");
-		ok = handover_not_handed(run, work, local, FALSE, error);
 		close(work);
-		return ok;
+		g_clear_pointer(&run->ho_sha256, g_free);
+		run->ho_work_inode = 0;
+		if (!handover_write(run, "removing", error))
+			return FALSE;
+		return handover_not_ours(run, error);
 	} else if ((err = errno) != ENOENT) {
 		g_autofree gchar *why = g_strdup_printf("its verified copy in the work area %s of disk %s cannot be looked at (%s)",
 			AXIS_VOLUME_WORK_DIR, volume != NULL ? volume->name : "?", g_strerror(err));

@@ -209,6 +209,17 @@ hand-over or starts it again. The ingest folder never holds a part of the
 file. If that run can't look at the work area or the ingest folder, it
 removes nothing and records nothing, and looks again.
 
+If the run finds a file at the work file's name after a restart, it
+removes that file only when its SHA-256 shows that it's the copy Axis
+verified, and then it hands the copy over. Any other file there stays as
+it is, whatever its inode number is, because an inode number doesn't prove
+that Axis made a file: a file system gives a freed number to the next file
+made. Axis hands nothing over, writes nothing in the ingest folder, and
+blocks the import until you remove or move that file. The limit is the
+copy itself: while Axis is still writing its copy into the work area, it
+recognizes an unfinished file by its name in its own work area and its
+inode number, and removes it when the run is taken up again.
+
 The hand-over is made when the file gets its name in the ingest folder.
 Calibre-Web-Automated may take the file at once, and the book counts as
 handed over all the same.
@@ -284,9 +295,8 @@ folder, within the hour.
 | An import is blocked: "Axis does not hand a book to the ingest folder ...: The path passes through a symbolic link" | The folder is a link, or another filesystem is mounted on it. | Make the folder a folder of the disk itself, then select **Retry this import**. |
 | An import is blocked: "A file named ... is in the ingest folder ... already" | A file with the book's name waits in the folder. Axis never replaces it. | Wait until Calibre-Web-Automated has taken that file, or move it away, then select **Retry this import**. |
 | An import waits: "... has ... free; the book's copy needs ..." | The disk is too full for the copy and the free-space floor. | Free some space. Axis tries again in 10 minutes. |
-| An import is blocked: "The copy of the book in the work area is not the one that was verified." | Something changed Axis's copy while Axis was stopped. Axis removed its copy. | Select **Retry this import** to copy the book again. |
 | An import is blocked: "The book's file changed after it was checked" | The download's file changed between the check and the copy. Axis removed its copy and handed nothing over. | Select **Retry this import** to check the file again. If the download's file is gone, dismiss the import. |
-| An import is blocked: "Something Axis did not make is at .axis-work/..." | A file that isn't Axis's copy has the name of Axis's work file. Axis leaves it as it is. | Move that file away, then select **Retry this import**. |
+| An import is blocked: "... the file at .axis-work/.axis-partial-... in the work area of disk ... is not the copy Axis verified" | After a restart, the file at the name of Axis's work file isn't the copy Axis verified: it changed, or another file has that name. Axis left it as it is, handed nothing over, and wrote nothing in the ingest folder. A retry while the file is there blocks again. | Remove or move that file, then select **Retry this import**; it starts afresh from the download's file, if that is still there. Or dismiss the import. |
 | An import is blocked: "the download's file is no longer there as it was checked" | The download's file was removed or replaced before Axis could copy it. | Check the download, then select **Retry this import**, or dismiss the import. |
 | An import waits: "Axis cannot tell whether the book was handed to ..." | After a restart, Axis can't look at its work area at the top of the disk, or at the ingest folder. | Put right what stops Axis from reading there. Axis looks again three times, a minute apart, and then blocks the import until you retry it. |
 | An import waits: "The library folder ... changed its kind ... as this import began" | You changed the folder's kind as the import began. Nothing was written. | Nothing: Axis begins again in a minute, with the folder as it is now. |
@@ -305,7 +315,7 @@ folder, within the hour.
   its source on 2026-12-15, and is not confirmed against a running copy.
 - Handing a book over, a run stopped before the rename (in the copy and
   after it) and after it (before and after the record, and with the file
-  taken meanwhile), a file taken, another file at its name, a file grown,
+  taken meanwhile), a file taken, another file at its name, a file grown, a file at the work file's name that is not the verified copy (written over, or replaced by another file, with or without the old inode number),
   a file not taken after the waiting time, **Take it back** (moved, gone,
   and grown), a missing folder, a folder Axis may not write to, a folder
   that is a link, a name taken in the folder, a disk without room, and a

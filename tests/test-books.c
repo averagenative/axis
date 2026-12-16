@@ -2079,6 +2079,7 @@ test_import_relink_keeps(Fixture *fx, gconstpointer data)
 #define INGEST "ingest"
 #define HANDED_NAME "The Saltmere Ledger - Ann Example.epub"
 #define HANDED INGEST "/" HANDED_NAME
+#define HANDED_TITLE "The Saltmere Ledger by Ann Example"
 #define DOWNLOADED "downloads/complete/" EPUB "/The Saltmere Ledger.epub"
 
 /* "The Saltmere Ledger" in an ingest folder ("Reader inbox", the folder
@@ -2365,9 +2366,10 @@ test_handover_handed_over(Fixture *fx, gconstpointer data)
  * Spec (books): A crash before the rename.  A run that stops with the file
  * written to the work area leaves nothing of it in the ingest folder, and
  * the next run finishes the hand-over; one that stops in the copy (its file
- * left partly written) has that file removed and copies again.  A copy that
- * changed in the work area while the run was away is removed and not handed
- * over; something in the work area that Axis did not make is left as it is.
+ * left partly written) has that file removed and copies again.  A file at
+ * the work file's name that is not the verified copy (the copy changed in
+ * place, or another file there, whatever its inode) is left as it is, not
+ * handed over, and blocks the import until a person removes it.
  * The kind of the folder is not changed while the hand-over is under way.
  */
 static void
@@ -2419,59 +2421,81 @@ test_handover_crash_before_rename(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
 	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
 
-	/* The verified copy written over in place while the run was away, the
-	 * download's file still there: removed, and nothing handed over; a
-	 * retry copies again. */
-	import = hand_again(fx, book);
-	crash_run(fx, import, "handover-copied");
-	g_free(work);
-	work = work_file(import);
+	/* A file at the work file's name that is not the verified copy, while the
+	 * run was away: never removed, whatever its inode is (an inode number
+	 * proves nothing: a file system may give a freed one to the next file
+	 * made).  It is left as it is, nothing is handed over, and the import
+	 * blocks with one sentence, again at a retry while the file is there.
+	 * Three ways to come by it: the copy written over in place; the copy's
+	 * file removed and another made (on a file system that reuses inode
+	 * numbers it gets the old one); another made first and moved over the
+	 * copy (it never gets the old one). */
 	{
-		g_autofree gchar *path = on_disk(fx, work);
-		gint fd = g_open(path, O_WRONLY, 0);
+		static const gchar *const ways[] = { "in place", "removed and made", "moved over" };
+		guint way;
 
-		g_assert_cmpint(fd, >=, 0);
-		g_assert_cmpint(write(fd, "XX", 2), ==, 2);
-		g_assert_cmpint(close(fd), ==, 0);
+		for (way = 0; way < G_N_ELEMENTS(ways); way++) {
+			g_autofree gchar *path = NULL;
+			g_autofree gchar *after = NULL;
+			g_autofree gchar *sentence = NULL;
+			const gchar *content = way == 0 ? "XX" : "not Axis's";
+
+			g_test_message("the file at the work name: %s", ways[way]);
+			import = hand_again(fx, book);
+			crash_run(fx, import, "handover-copied");
+			g_free(work);
+			work = work_file(import);
+			path = on_disk(fx, work);
+			if (way == 0) {
+				gint fd = g_open(path, O_WRONLY, 0);
+
+				g_assert_cmpint(fd, >=, 0);
+				g_assert_cmpint(write(fd, "XX", 2), ==, 2);
+				g_assert_cmpint(close(fd), ==, 0);
+			} else if (way == 1) {
+				g_assert_cmpint(g_unlink(path), ==, 0);
+				g_assert_true(g_file_set_contents(path, content, -1, &error));
+			} else {
+				g_autofree gchar *other = g_strconcat(path, ".other", NULL);
+
+				g_assert_true(g_file_set_contents(other, content, -1, &error));
+				g_assert_cmpint(g_rename(other, path), ==, 0);
+			}
+			sentence = g_strdup_printf("blocked copy_changed: Axis did not hand %s to the ingest folder Reader inbox "
+				"(folder " INGEST " on disk Disk one): the file at %s in the work area of disk Disk one is not "
+				"the copy Axis verified. Axis left it as it is and wrote nothing in the ingest folder. Remove or move "
+				"that file, then retry the import", HANDED_TITLE, work);
+			g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+			g_free(text);
+			text = import_state(fx, import);
+			g_assert_nonnull(strstr(text, sentence));
+			g_assert_nonnull(strstr(text, "starts afresh from the download's file"));
+			g_assert_null(strstr(text, "removed its copy"));
+			g_assert_true(g_file_get_contents(path, &after, NULL, &error));
+			if (way == 0)
+				g_assert_cmpmem(after, 2, "XX", 2);
+			else
+				g_assert_cmpstr(after, ==, content);
+			g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+
+			/* A retry while the file is there blocks again, the same way. */
+			retry(fx, import);
+			g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+			g_free(text);
+			text = import_state(fx, import);
+			g_assert_nonnull(strstr(text, sentence));
+			g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+			g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+
+			/* Removed by the person, a retry starts afresh. */
+			g_assert_cmpint(g_unlink(path), ==, 0);
+			retry(fx, import);
+			g_assert_cmpstr(run_import(fx, import), ==, "imported");
+			g_assert_true(holds_the_book(fx, HANDED));
+			g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+			g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+		}
 	}
-	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
-	text = import_state(fx, import);
-	g_assert_nonnull(strstr(text, "blocked copy_changed: Axis did not hand the book to the ingest folder Reader inbox "
-		"(folder " INGEST " on disk Disk one): The copy of the book in the work area is not the one that was verified. "
-		"Nothing was written in the folder, and Axis removed its copy from the work area. Retry the import to read the "
-		"download's file again; or dismiss it."));
-	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
-	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
-	retry(fx, import);
-	g_assert_cmpstr(run_import(fx, import), ==, "imported");
-	g_assert_true(holds_the_book(fx, HANDED));
-
-	/* Something Axis did not make at the work file's name: left as it is,
-	 * nothing handed over; moved away, a retry starts afresh. */
-	import = hand_again(fx, book);
-	crash_run(fx, import, "handover-copied");
-	g_free(work);
-	work = work_file(import);
-	{
-		g_autofree gchar *path = on_disk(fx, work);
-		g_autofree gchar *after = NULL;
-
-		g_assert_cmpint(g_unlink(path), ==, 0);
-		g_assert_true(g_file_set_contents(path, "not Axis's", -1, &error));
-		g_assert_cmpstr(run_import(fx, import), ==, "blocked");
-		g_free(text);
-		text = import_state(fx, import);
-		g_assert_nonnull(strstr(text, "blocked copy_changed: "));
-		g_assert_nonnull(strstr(text, "Something Axis did not make is at .axis-work/.axis-partial-"));
-		g_assert_true(g_file_get_contents(path, &after, NULL, &error));
-		g_assert_cmpstr(after, ==, "not Axis's");
-		g_assert_cmpuint(entries(fx, INGEST), ==, 0);
-		g_assert_cmpint(g_unlink(path), ==, 0);
-	}
-	retry(fx, import);
-	g_assert_cmpstr(run_import(fx, import), ==, "imported");
-	g_assert_true(holds_the_book(fx, HANDED));
-	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
 	g_assert_true(axis_storage_set_root_mode(fx->t->storage, root, AXIS_ROOT_MODE_KEEP, &error));
 	g_assert_no_error(error);
 }
@@ -3715,11 +3739,10 @@ test_handover_kind_changed(Fixture *fx, gconstpointer data)
 }
 
 /*
- * The work area after a run was cut short: something Axis did not make at
- * the work file's name is left as it is, and a retry says so again (not
- * that the folder is reached through a link); Axis's own copy, changed
- * there, that cannot be removed says so, not that the download's file is
- * gone, and a retry removes it and hands the book over.
+ * The work area after a run was cut short: a file at the work file's name
+ * that is not the verified copy is left as it is, whatever its inode is, and
+ * a retry says so again (not that the folder is reached through a link), in
+ * a work area where Axis could remove it or one where it could not.
  */
 static void
 test_handover_work_area(Fixture *fx, gconstpointer data)
@@ -3734,7 +3757,7 @@ test_handover_work_area(Fixture *fx, gconstpointer data)
 	gint64 import = 0;
 	gint64 book = handed_saltmere(fx, &root, &import);
 
-	/* Not Axis's, and retried before it is moved away. */
+	/* Another file, and retried before it is moved away. */
 	crash_run(fx, import, "handover-copied");
 	work = work_file(import);
 	path = on_disk(fx, work);
@@ -3744,10 +3767,11 @@ test_handover_work_area(Fixture *fx, gconstpointer data)
 	retry(fx, import);
 	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
 	text = import_state(fx, import);
-	expected = g_strdup_printf("blocked copy_changed: Axis did not hand the book to the ingest folder Reader inbox "
-		"(folder " INGEST " on disk Disk one). Something Axis did not make is at .axis-work/.axis-partial-%"
-		G_GINT64_FORMAT " in the work area of disk Disk one: it is left as it is. Nothing was written in the folder. "
-		"Move it away, then retry the import; or dismiss it.", import);
+	expected = g_strdup_printf("blocked copy_changed: Axis did not hand " HANDED_TITLE " to the ingest folder Reader "
+		"inbox (folder " INGEST " on disk Disk one): the file at .axis-work/.axis-partial-%" G_GINT64_FORMAT " in the "
+		"work area of disk Disk one is not the copy Axis verified. Axis left it as it is and wrote nothing in the "
+		"ingest folder. Remove or move that file, then retry the import (it starts afresh from the download's file, if "
+		"that is still there); or dismiss it.", import);
 	g_assert_cmpstr(text, ==, expected);
 	g_assert_true(g_file_get_contents(path, &after, NULL, &error));
 	g_assert_cmpstr(after, ==, "not Axis's");
@@ -3757,8 +3781,9 @@ test_handover_work_area(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(run_import(fx, import), ==, "imported");
 	g_assert_true(holds_the_book(fx, HANDED));
 
-	/* Axis's own copy, written over in place, in a work area where it cannot
-	 * be removed (root may remove anywhere: not tried as root). */
+	/* The copy written over in place, in a work area where nothing can be
+	 * removed (root may remove anywhere: not tried as root): the same, and
+	 * nothing is tried that could fail. */
 	if (geteuid() != 0) {
 		g_autofree gchar *work_dir = on_disk(fx, ".axis-work");
 		gint fd;
@@ -3779,15 +3804,14 @@ test_handover_work_area(Fixture *fx, gconstpointer data)
 		g_free(text);
 		text = import_state(fx, import);
 		g_free(expected);
-		expected = g_strdup_printf("blocked copy_changed: Axis did not hand the book to the ingest folder Reader inbox "
-			"(folder " INGEST " on disk Disk one): The copy of the book in the work area is not the one that was "
-			"verified. Nothing was written in the folder. Axis's unfinished copy in the work area of disk Disk one "
-			"(.axis-work/.axis-partial-%" G_GINT64_FORMAT ") could not be removed (", import);
+		expected = g_strdup_printf("blocked copy_changed: Axis did not hand " HANDED_TITLE " to the ingest folder Reader "
+			"inbox (folder " INGEST " on disk Disk one): the file at .axis-work/.axis-partial-%" G_GINT64_FORMAT " in "
+			"the work area of disk Disk one is not the copy Axis verified.", import);
 		g_assert_true(g_str_has_prefix(text, expected));
-		g_assert_true(g_str_has_suffix(text, "); a retry of the import removes it."));
-		g_assert_null(strstr(text, "no longer there"));
+		g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
 		g_assert_true(holds_the_book(fx, DOWNLOADED));
 		g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+		g_assert_cmpint(g_unlink(path), ==, 0);
 		retry(fx, import);
 		g_assert_cmpstr(run_import(fx, import), ==, "imported");
 		g_assert_true(holds_the_book(fx, HANDED));
