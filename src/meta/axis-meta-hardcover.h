@@ -43,7 +43,7 @@ G_BEGIN_DECLS
  * person's. */
 #define AXIS_META_HARDCOVER_SCOPE "read:catalog"
 
-#define AXIS_META_HARDCOVER_ATTRIBUTION     "Book details from Hardcover."
+#define AXIS_META_HARDCOVER_ATTRIBUTION     "Book details and covers from Hardcover."
 #define AXIS_META_HARDCOVER_ATTRIBUTION_URL "https://hardcover.app"
 
 const AxisMetaProviderInfo *

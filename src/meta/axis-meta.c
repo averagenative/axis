@@ -890,7 +890,7 @@ read_lookup(
 	}
 	g_clear_pointer(&answer->titles, g_ptr_array_unref);
 	ok = axis_meta_store_get_lookup(conn, entry->info->name, kind, lookup, query, year, found, &ids,
-		&answer->fetched_us, error) &&
+		&answer->fetched_us, &answer->total, &answer->more, error) &&
 		axis_meta_store_load_titles(conn, ids, &answer->titles, error);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
@@ -915,6 +915,7 @@ lookup_answer(
 
 	axis_meta_get_freshness(self, &freshness);
 	answer->provider = entry->info;
+	answer->total = -1;
 	if (!read_lookup(self, entry, kind, lookup, query, year, &found, answer, error)) {
 		axis_meta_pending_unref(self, pending);
 		return FALSE;
@@ -964,16 +965,19 @@ axis_meta_search_page(
 	AxisMetaProviderEntry *entry;
 	g_autofree gchar *sent = NULL;
 	g_autofree gchar *key = NULL;
+	g_autofree gchar *lookup = NULL;
 	AxisMetaPending *pending;
 
 	g_return_val_if_fail(self != NULL && answer != NULL, FALSE);
 
 	memset(answer, 0, sizeof(*answer));
+	answer->total = -1;
 	entry = provider_for(self, provider, kind, error);
 	if (entry == NULL)
 		return FALSE;
-	if (page < 1 || page > 2)
-		return invalid(error, "only the first two pages of a search are asked for");
+	if (page < 1 || page > (kind == AXIS_META_KIND_BOOK ? AXIS_META_BOOK_SEARCH_MAX_PAGE : 2))
+		return invalid(error, kind == AXIS_META_KIND_BOOK ? "a search of books is not asked past its hundredth page" :
+			"only the first two pages of a search are asked for");
 	sent = axis_meta_query_clean(text);
 	key = axis_meta_query_key(text);
 	if (sent == NULL || key == NULL)
@@ -981,16 +985,15 @@ axis_meta_search_page(
 	if (year != 0 && !axis_meta_year_valid(year))
 		return invalid(error, "that is not a year");
 
+	lookup = axis_meta_search_lookup_name(page);
 	pending = axis_meta_pending_new(AXIS_META_ASK_SEARCH, entry);
-	pending->key = g_strdup_printf("%s:%s:%d:%d:%s", page > 1 ? "search2" : "search", entry->info->name, (gint)kind,
-		year, key);
+	pending->key = g_strdup_printf("%s:%s:%d:%d:%s", lookup, entry->info->name, (gint)kind, year, key);
 	pending->kind = kind;
 	pending->text = g_steal_pointer(&sent);
 	pending->query = g_strdup(key);
 	pending->number = year;
 	pending->page = page;
-	return lookup_answer(self, entry, kind, page > 1 ? "search2" : "search", key, year, pending, wait_ms, answer,
-		error);
+	return lookup_answer(self, entry, kind, lookup, key, year, pending, wait_ms, answer, error);
 }
 
 gboolean
@@ -1085,7 +1088,7 @@ read_title(
 		ok = axis_meta_store_mark_viewed(conn, title_id, error);
 	if (ok)
 		ok = axis_meta_store_get_lookup(conn, entry->info->name, kind, "title", id, 0, &found, &ids, &fetched,
-			error);
+			NULL, NULL, error);
 	if (ok && today != NULL && *today == NULL)
 		*today = axis_meta_store_today(conn, NULL);
 	axis_db_pool_release(self->pool, conn);

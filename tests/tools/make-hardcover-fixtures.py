@@ -25,6 +25,17 @@
 #    978-0-00-0000NN-C with their right check digits.
 #  - An answer of another shape (other-shape.json) has one member of another
 #    type than Axis reads: the place in a series as text.
+#  - Covers: the third book's on assets.hardcover.app, the host Axis reads
+#    (assumption 12); the omnibus's on another host and the duplicate's over
+#    http, which Axis does not read; the first book has none.
+#  - A search by an author's name, of two pages: "Gus Mockname", made up
+#    here, has 25 works ("Made-up Tale 01" to "Made-up Tale 25", 91003NN).
+#    The plain search (search-gus-1.json, search-gus-2.json) finds 28
+#    books: three of other people's with the words in their titles (one,
+#    9100203, titled "Gus Mockname" exactly) and his 25 in an order of the
+#    words alone; the search of the authors' names (author-gus-1.json,
+#    author-gus-2.json) finds his 25, most read first, which is not the
+#    order of their numbers.  books-gus.json has the 28 briefs.
 #
 # The files are written in a fixed order with fixed indentation, so running
 # this again writes the same bytes; `make check-made-up` runs --check.
@@ -81,11 +92,16 @@ def edition(number, title, reading_format, edition_format, thirteen=None, ten=No
             "language": language, "publisher": publisher}
 
 
-def brief(number, title, date, year, people, subtitle=None, compilation=False, partial=False, canonical=None):
-    """A book as the search's second question gives it."""
+def cover(url):
+    return {"url": url}
+
+
+def brief(number, title, date, year, people, subtitle=None, compilation=False, partial=False, canonical=None,
+          image=None):
+    """A book as the search's last question gives it."""
     return {"id": 9100000 + number, "title": title, "subtitle": subtitle, "release_date": date,
             "release_year": year, "compilation": compilation, "is_partial_book": partial,
-            "canonical_id": canonical, "contributions": people}
+            "canonical_id": canonical, "image": image, "contributions": people}
 
 
 def full(book, description, series, editions):
@@ -98,11 +114,41 @@ def full(book, description, series, editions):
 
 
 LEDGER = brief(1, "The Saltmere Ledger", "2019-03-12", 2019, [credit(ANN)])
+GATE_COVER = "/editions/6100003/made-up-copperfen-cover.jpg"
 GATE = brief(3, "The Copperfen Gate", "2021-04-06", 2021, [credit(ANN), credit(BEA, "Translator"),
                                                           credit(CAL, "Foreword")],
-             subtitle="A Saltmere Tale")
-OMNIBUS = brief(4, "Saltmere Cycle Omnibus", "2022-10-04", 2022, [credit(ANN)], compilation=True)
-DUPLICATE = brief(99, "The Copperfen Gate", None, 2021, [credit(ANN)], canonical=9100003)
+             subtitle="A Saltmere Tale", image=cover("https://assets.hardcover.app" + GATE_COVER))
+OMNIBUS = brief(4, "Saltmere Cycle Omnibus", "2022-10-04", 2022, [credit(ANN)], compilation=True,
+                image=cover("https://images.example/editions/6100008/omnibus.jpg"))
+DUPLICATE = brief(99, "The Copperfen Gate", None, 2021, [credit(ANN)], canonical=9100003,
+                  image=cover("http://assets.hardcover.app/editions/6100099/duplicate.jpg"))
+
+GUS = {"id": 8100010, "name": "Gus Mockname"}
+IVY = {"id": 8100011, "name": "Ivy Sample"}
+JO = {"id": 8100012, "name": "Jo Example"}
+KIT = {"id": 8100013, "name": "Kit Placeholder"}
+GUS_WORKS = 25
+# His works by how many people read them, most first: tale numbers in an
+# order that is not theirs.
+GUS_READ = [((rank * 7 + 3) % GUS_WORKS) + 1 for rank in range(GUS_WORKS)]
+# The other people's books with his name's words in their titles.
+GUS_OTHERS = [
+    brief(201, "The Mockname Papers", "2016-02-02", 2016, [credit(IVY)]),
+    brief(202, "Gus and the Mockname Fair", "2018-08-08", 2018, [credit(JO)]),
+    brief(203, "Gus Mockname", "2020-05-05", 2020, [credit(KIT)]),
+]
+
+
+def gus_tale(number):
+    return brief(300 + number, "Made-up Tale %02d" % number, None, 2000 + number, [credit(GUS)],
+                 image=cover("https://assets.hardcover.app/editions/%d/made-up-tale.jpg" % (6100300 + number)))
+
+
+def search_page(ids, found, page):
+    """A page of a search: the ids, and Typesense's own answer, of which
+    Axis reads the count alone."""
+    return {"ids": ids, "results": {"found": found, "out_of": 100000, "page": page, "search_time_ms": 3,
+                                    "hits": [{"document": {"id": str(i)}} for i in ids]}}
 
 LEDGER_PAPERBACK = isbn13("978000000001")
 LEDGER_EBOOK = isbn13("978000000002")
@@ -158,9 +204,20 @@ def fixtures():
     out["work-other-shape.json"] = data("books_by_pk", other_shape())
     out["work-missing.json"] = data("books_by_pk", None)
     # Ids as Typesense keeps them (strings) and as numbers; both are read.
-    out["search.json"] = data("search", {"ids": ["9100003", 9100001, "9100004", "9100099"]})
-    out["search-empty.json"] = data("search", {"ids": []})
+    out["search.json"] = data("search", search_page(["9100003", 9100001, "9100004", "9100099"], 4, 1))
+    out["search-empty.json"] = data("search", search_page([], 0, 1))
     out["books.json"] = data("books", [DUPLICATE, OMNIBUS, LEDGER, GATE])
+    # The plain search by his name: the titles with his words first, then
+    # his works by the words alone (least read first, as the words do not
+    # tell them apart), 20 a page.
+    by_words = [b["id"] for b in GUS_OTHERS] + [9100300 + n for n in reversed(GUS_READ)]
+    total = len(by_words)
+    out["search-gus-1.json"] = data("search", search_page(by_words[:20], total, 1))
+    out["search-gus-2.json"] = data("search", search_page(by_words[20:], total, 2))
+    by_author = [9100300 + n for n in GUS_READ]
+    out["author-gus-1.json"] = data("search", search_page(by_author[:20], GUS_WORKS, 1))
+    out["author-gus-2.json"] = data("search", search_page(by_author[20:], GUS_WORKS, 2))
+    out["books-gus.json"] = data("books", GUS_OTHERS + [gus_tale(n) for n in range(1, GUS_WORKS + 1)])
     out["isbn-9100001.json"] = data("editions", [{"book_id": 9100001}])
     out["isbn-9100003.json"] = data("editions", [{"book_id": 9100003}, {"book_id": 9100003}])
     out["isbn-none.json"] = data("editions", [])

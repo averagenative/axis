@@ -867,7 +867,8 @@ store_title_in_transaction(
 		 * the region stand, whatever date a search gives; the year of its
 		 * theatrical release in the region, and its date to buy, rent or
 		 * stream, are a full record's alone (one that gives no date clears
-		 * it). */
+		 * it).  A book's cover that another provider gave (poster_provider)
+		 * stays: the record's own cover does not replace it. */
 		if (!exec(conn, "UPDATE meta_title SET title = $2,"
 		        " original_title = coalesce($3, original_title),"
 		        " year = CASE WHEN $17::boolean OR detail_fetched_at IS NULL THEN coalesce($4::integer, year)"
@@ -882,8 +883,7 @@ store_title_in_transaction(
 		        " first_air_date = CASE WHEN $17::boolean OR detail_fetched_at IS NULL"
 		        "  THEN coalesce($11::date, first_air_date) ELSE first_air_date END,"
 		        " last_air_date = coalesce($12::date, last_air_date),"
-		        " poster_ref = coalesce($13, poster_ref),"
-		        " poster_provider = CASE WHEN $13 IS NULL THEN poster_provider ELSE NULL END,"
+		        " poster_ref = CASE WHEN poster_provider IS NULL THEN coalesce($13, poster_ref) ELSE poster_ref END,"
 		        " backdrop_ref = coalesce($14, backdrop_ref),"
 		        " provider = $15, provider_id = $16, fetched_at = now(),"
 		        " detail_fetched_at = CASE WHEN $17::boolean THEN now() ELSE detail_fetched_at END,"
@@ -1478,6 +1478,8 @@ axis_meta_store_get_lookup(
 	gboolean     *found,
 	GArray      **ids,
 	gint64       *fetched_us,
+	gint64       *total,
+	gboolean     *more,
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
@@ -1487,12 +1489,16 @@ axis_meta_store_get_lookup(
 	*found = FALSE;
 	*ids = NULL;
 	*fetched_us = 0;
+	if (total != NULL)
+		*total = -1;
+	if (more != NULL)
+		*more = FALSE;
 	params[0] = provider;
 	params[1] = axis_meta_kind_to_string(kind);
 	params[2] = lookup;
 	params[3] = query;
 	params[4] = year_text;
-	if (!axis_db_conn_exec(conn, "SELECT result_ids::text, " EPOCH_US("fetched_at") " FROM meta_search"
+	if (!axis_db_conn_exec(conn, "SELECT result_ids::text, " EPOCH_US("fetched_at") ", total, more FROM meta_search"
 	        " WHERE provider = $1 AND kind = $2 AND lookup = $3 AND query = $4 AND year = $5::integer",
 	        5, params, &result, error))
 		return FALSE;
@@ -1503,6 +1509,10 @@ axis_meta_store_get_lookup(
 	*found = TRUE;
 	*ids = parse_int_array(axis_db_result_get_text(result, 0, 0));
 	*fetched_us = result_int(result, 0, 1);
+	if (total != NULL && !axis_db_result_is_null(result, 0, 2))
+		*total = result_int(result, 0, 2);
+	if (more != NULL)
+		*more = g_strcmp0(axis_db_result_get_text(result, 0, 3), "t") == 0;
 	return TRUE;
 }
 
@@ -1515,11 +1525,15 @@ axis_meta_store_put_lookup(
 	const gchar  *query,
 	gint          year,
 	GArray       *ids,
+	gint64        total,
+	gboolean      more,
 	GError      **error
 ){
 	g_autofree gchar *year_text = g_strdup_printf("%d", year);
 	g_autofree gchar *array = axis_meta_sql_int_array(ids);
-	const gchar *params[6];
+	g_autofree gchar *total_text = total >= 0 ? g_strdup_printf("%" G_GINT64_FORMAT, MIN(total,
+		AXIS_META_SEARCH_MAX_TOTAL)) : NULL;
+	const gchar *params[8];
 
 	params[0] = provider;
 	params[1] = axis_meta_kind_to_string(kind);
@@ -1527,10 +1541,19 @@ axis_meta_store_put_lookup(
 	params[3] = query;
 	params[4] = year_text;
 	params[5] = array;
-	return axis_db_conn_exec(conn, "INSERT INTO meta_search (provider, kind, lookup, query, year, result_ids)"
-		" VALUES ($1, $2, $3, $4, $5::integer, $6::bigint[])"
+	params[6] = total_text;
+	params[7] = more ? "true" : "false";
+	return axis_db_conn_exec(conn, "INSERT INTO meta_search (provider, kind, lookup, query, year, result_ids, total,"
+		" more) VALUES ($1, $2, $3, $4, $5::integer, $6::bigint[], $7::integer, $8::boolean)"
 		" ON CONFLICT (provider, kind, lookup, query, year)"
-		" DO UPDATE SET result_ids = EXCLUDED.result_ids, fetched_at = now()", 6, params, NULL, error);
+		" DO UPDATE SET result_ids = EXCLUDED.result_ids, total = EXCLUDED.total, more = EXCLUDED.more,"
+		" fetched_at = now()", 8, params, NULL, error);
+}
+
+gchar *
+axis_meta_search_lookup_name(guint page)
+{
+	return page > 1 ? g_strdup_printf("search%u", page) : g_strdup("search");
 }
 
 /* ── Seasons ────────────────────────────────────────────────────── */

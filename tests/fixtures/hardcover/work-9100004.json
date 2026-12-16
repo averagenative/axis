@@ -9,6 +9,9 @@
    "compilation": true,
    "is_partial_book": false,
    "canonical_id": null,
+   "image": {
+    "url": "https://images.example/editions/6100008/omnibus.jpg"
+   },
    "contributions": [
     {
      "contribution": null,

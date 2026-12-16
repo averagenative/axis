@@ -13,6 +13,28 @@ When the Books module is on, the daemon SHALL provide Hardcover as the primary p
 - **WHEN** Hardcover answers a work's request with a field of another type than Axis reads
 - **THEN** the request fails, the stored work is shown with its age, and "Needs attention" says that Hardcover's answers cannot be read, linking to the Book details page
 
+### Requirement: A cover from Hardcover is fetched by Axis from Hardcover's image host only
+While Axis is signed in to Hardcover, the daemon SHALL read a work's cover from the address Hardcover gives for its image only when that address is HTTPS on Hardcover's image host (`assets.hardcover.app`), with no user, port, query or fragment, and with a plain path. Any other address SHALL be ignored, and Open Library's cover SHALL then be the work's cover, as before. Axis SHALL fetch the image itself into its artwork cache, without Hardcover's token and without following a redirect, and SHALL show it only from its own copy, on pages for people signed in to Axis. A cover of Open Library's already stored for a work SHALL NOT be replaced by Hardcover's. While Axis is not signed in to Hardcover, no cover SHALL be fetched from Hardcover.
+
+#### Scenario: A cover from Hardcover
+- **WHEN** Axis is signed in to Hardcover and the page of "The Copperfen Gate" shows its cover, whose address Hardcover gives on its image host
+- **THEN** Axis fetches the image without the Authorization header, keeps it, and the page shows Axis's own copy
+
+#### Scenario: A cover on another host
+- **WHEN** Hardcover gives a work's cover at an address on another host, over HTTP, with a port or a query, or with ".." in its path
+- **THEN** the address is not kept, and nothing is fetched from it
+
+#### Scenario: An Open Library cover stays
+- **WHEN** a work with a cover from Open Library is fetched again from Hardcover, which gives a cover of its own
+- **THEN** the work keeps Open Library's cover
+
+### Requirement: A search for books by words finds an author's works, page by page
+A search of books by words SHALL ask the provider for works that match the words and, when no year is given, for works whose authors' names match them, most read first. A page of results SHALL show first a work whose title is the words, then the works of an author whose name holds every word, most read first, then the other works, each work once. Results SHALL come 20 to a provider's page, with how many the provider counts when it says, and a link to the next page while the provider has more, up to its hundredth page. A page SHALL cost at most three questions of Hardcover's day, or two requests to Open Library. A page after the first SHALL be asked of the provider that answered the first.
+
+#### Scenario: A search by an author's name
+- **WHEN** an administrator searches for "gus mockname", the name of a made-up author with 25 works, on the Add page
+- **THEN** the first page shows the book titled "Gus Mockname", then 20 of his works most read first, then the other books with those words, and says how many books the provider found; the second page shows his 5 other works and no link to a third
+
 ### Requirement: Axis is signed in to Hardcover by a person, and the token stays with Hardcover
 An administrator SHALL sign Axis in to Hardcover on the Book details page by the device authorization grant: Axis shows the code and Hardcover's address, the administrator approves Axis at Hardcover, and Axis receives a refresh token and an access token. Axis SHALL NOT offer a field for a personal token. The refresh token SHALL be a secret setting; the access token SHALL be kept in memory only; both SHALL be sent only to Hardcover's own address and SHALL NOT appear in a page, a log line, an error message, a stored job or the output of `axisd --check-database`. A refresh token that Hardcover refuses SHALL stop every request to Hardcover and be a notice that links to the Book details page, where the administrator signs in again.
 

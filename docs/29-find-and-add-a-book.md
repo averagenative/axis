@@ -24,8 +24,9 @@ You need:
   and no key.
 
 Optional: a Hardcover account, to sign Axis in to Hardcover. Axis then
-also reaches `api.hardcover.app`. Without a sign-in, Open Library gives
-everything, and nothing is sent to Hardcover.
+also reaches `api.hardcover.app`, and `assets.hardcover.app` for covers.
+Without a sign-in, Open Library gives everything, and nothing is sent to
+Hardcover.
 
 A library folder for books is optional for now. A book can wait without
 one, and Axis needs one before it files books in a later version.
@@ -92,9 +93,16 @@ page doesn't list them.
   results name Hardcover.
 - A book's page has a **Series** line, such as "Saltmere Cycle, book 3",
   and a **Details** line that says where its details came from and when.
-- Covers still come from Open Library. When you add a book from Hardcover,
-  Axis asks Open Library for the book by one of its ISBNs, and the page
-  names both: Hardcover for the details and Open Library for the cover.
+- Covers come from Hardcover, in the results and on a book's page. Axis
+  fetches each cover itself, keeps a copy, and shows only its copy, to
+  people signed in to Axis. It takes covers only from Hardcover's image
+  host, `assets.hardcover.app`, and ignores a cover address of any other
+  form.
+- A book that Hardcover has no cover for gets Open Library's: when you add
+  it, Axis asks Open Library for the book by one of its ISBNs, and the page
+  names both, Hardcover for the details and Open Library for the cover. A
+  cover that Open Library gave a book stays, even when Hardcover has one
+  too.
 - If Hardcover doesn't answer, refuses, or Axis has used the day's
   questions, Open Library answers, and the page says so.
 
@@ -136,6 +144,18 @@ attention** lists the line "sign in to Hardcover again" with a link to
 
    An ISBN can have hyphens or none, and can be an ISBN-10 or an ISBN-13.
    An ISBN finds the book that the edition belongs to.
+
+   The results show, in this order: a book whose title is the words you
+   typed, then the books of an author whose name has every word you typed,
+   the most read first, then the other books that match. Each book is
+   listed once. Above them, the page says how many books the provider
+   found, when the provider says.
+
+   The results come a page at a time. Select **Next page** to see more,
+   to the last page the provider has, and **Previous page**, or from the
+   third page **First page**, to go back. A search by an author's name lists all of the
+   author's books over its pages. Each page asks Hardcover three
+   questions of the day, or Open Library two.
 
 3. Above the results, choose:
 
@@ -204,7 +224,7 @@ Open **System**, then **Sources**, then **Book details**. The page says:
 
 - Which provider gives the details of books: Hardcover while Axis is
   signed in to it, and Open Library otherwise. Open Library gives the
-  covers.
+  cover of a book that Hardcover has none for.
 - Whether Axis is signed in to Hardcover, since when, and how many of the
   day's questions it used.
 - Whether Hardcover's answers could not be read, and when.
@@ -233,7 +253,9 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "The sign-in was declined at Hardcover." | Someone declined Axis at Hardcover. | Start the sign-in again. |
 | "... knows no book with the ISBN ..." | Open Library has no edition with that ISBN. | Check the digits, or search by the title or the author. |
 | "Axis manages that book already." | The book is in Books, perhaps found by another edition's ISBN. | Follow **Open the book**. |
-| A cover is missing | Open Library has no cover for the book, or Axis could not fetch it yet. | Open the page again later. |
+| A cover is missing | Neither provider has a cover for the book, Hardcover gave its cover at an address Axis does not take, or Axis could not fetch it yet. | Open the page again later. |
+| An author's books are not all on the first page | A page holds one page of each of the provider's two searches. | Select **Next page**. |
+| "There are no more results." | You opened a page after the last one. | Select **First page**. |
 
 ## Verified
 
@@ -248,10 +270,15 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   checklist item are covered by the test suite, with a real database and a
   stand-in Open Library (`tests/test-books.c`, `tests/test-web-books.c`,
   `tests/test-meta-openlibrary.c`).
+- A search by a made-up author's name with 25 books, over two pages, at
+  Open Library and at Hardcover, and a cover from Hardcover's image host,
+  are covered by the test suite with stand-ins
+  (`tests/test-meta-hardcover.c`).
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,
   and the tests use a stand-in Hardcover with made-up answers of the shape
   the documentation shows (`tests/test-meta-hardcover.c`). Each thing Axis
   takes as given about Hardcover is listed in
-  `src/meta/axis-meta-hardcover-assumed.h`.
+  `src/meta/axis-meta-hardcover-assumed.h`, among them that its covers are
+  on `assets.hardcover.app`, which its documentation does not say.

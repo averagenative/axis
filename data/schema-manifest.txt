@@ -1364,9 +1364,11 @@ column	meta_id_claim.value	type=text	null=no	default=	identity=	generated=
 column	meta_search.fetched_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	meta_search.kind	type=text	null=no	default=	identity=	generated=
 column	meta_search.lookup	type=text	null=no	default=	identity=	generated=
+column	meta_search.more	type=boolean	null=no	default=false	identity=	generated=
 column	meta_search.provider	type=text	null=no	default=	identity=	generated=
 column	meta_search.query	type=text	null=no	default=	identity=	generated=
 column	meta_search.result_ids	type=bigint[]	null=no	default='{}'::bigint[]	identity=	generated=
+column	meta_search.total	type=integer	null=yes	default=	identity=	generated=
 column	meta_search.year	type=integer	null=no	default=0	identity=	generated=
 column	meta_season.air_date	type=date	null=yes	default=	identity=	generated=
 column	meta_season.empty_answers	type=integer	null=no	default=0	identity=	generated=
@@ -2566,10 +2568,11 @@ constraint	meta_id_claim.meta_id_claim_held_by_fkey	type=foreign key	columns=hel
 constraint	meta_id_claim.meta_id_claim_pkey	type=primary key	columns=title_id, provider, scheme	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_id_claim.meta_id_claim_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	meta_search.meta_search_kind	type=check	definition=CHECK kind = ANY ARRAY['film'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
-constraint	meta_search.meta_search_lookup	type=check	definition=CHECK lookup = ANY ARRAY['search'::text, 'search2'::text, 'find'::text, 'title'::text]	deferrable=no	valid=yes
+constraint	meta_search.meta_search_lookup	type=check	definition=CHECK lookup = ANY ARRAY['search'::text, 'find'::text, 'title'::text] OR lookup ~ '^search[2-9]|[1-9][0-9]|100$'::text	deferrable=no	valid=yes
 constraint	meta_search.meta_search_pkey	type=primary key	columns=provider, kind, lookup, query, year	nulls=distinct	deferrable=no	valid=yes
 constraint	meta_search.meta_search_query	type=check	definition=CHECK char_lengthquery >= 1 AND char_lengthquery <= 300	deferrable=no	valid=yes
 constraint	meta_search.meta_search_results	type=check	definition=CHECK cardinalityresult_ids <= 100	deferrable=no	valid=yes
+constraint	meta_search.meta_search_total	type=check	definition=CHECK total IS NULL OR total >= 0 AND total <= 1000000000	deferrable=no	valid=yes
 constraint	meta_search.meta_search_year	type=check	definition=CHECK year = 0 OR year >= 1870 AND year <= 2200	deferrable=no	valid=yes
 constraint	meta_season.meta_season_count	type=check	definition=CHECK episode_count IS NULL OR episode_count >= 0 AND episode_count <= 100000	deferrable=no	valid=yes
 constraint	meta_season.meta_season_empty	type=check	definition=CHECK empty_answers >= 0 AND empty_answers = 0 = empty_since IS NULL	deferrable=no	valid=yes

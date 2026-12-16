@@ -196,6 +196,24 @@ axis_meta_fetch_graphql(
 );
 
 /**
+ * axis_meta_fetch_set_found:
+ * @fetch: the handle the provider's search function was given
+ * @total: how many results the provider counts for the whole search, all
+ *   pages; -1 when it does not say
+ * @more: the provider has a page after the one asked for
+ *
+ * From a search function only: what the provider said of its whole answer,
+ * kept with the page (AxisMetaSearchAnswer.total and .more).  A search that
+ * does not call it keeps "not said" and "no page after".
+ */
+void
+axis_meta_fetch_set_found(
+	AxisMetaFetch *fetch,
+	gint64         total,
+	gboolean       more
+);
+
+/**
  * AxisMetaSigninInfo:
  * @client_setting: the key of a setting (any module's) whose value, when
  *   not empty, is the id of the provider's public client that Axis signs in

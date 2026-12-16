@@ -10,7 +10,12 @@
  * (9100001, ISBNs 9780000000019 and 9780000000026, the stand-in Open
  * Library's OL9000001W too), "The Copperfen Gate" (9100003, book 3 of
  * "Saltmere Cycle", ISBNs 9780000000033 and 9780000000040), an omnibus
- * (9100004) and a merged duplicate (9100099).  Any search answers those.
+ * (9100004) and a merged duplicate (9100099).  Any search answers those,
+ * but a search with "nothing" in it (no book) and one with "gus" in it: the
+ * two pages of the works of the made-up "Gus Mockname" and three books with
+ * his name's words in their titles.  The search of the authors' names alone
+ * finds his works, most read first, and nothing for any other words.  A GET
+ * of a cover's path (/editions/...) is answered with a small PNG.
  *
  * Its tokens are made up here, a new pair at every sign-in and renewal
  * ("hc_at_made_up_N", "hc_rt_made_up_N"), and it keeps every one it gave,
@@ -32,6 +37,7 @@ G_BEGIN_DECLS
 #define AXIS_TEST_HARDCOVER_LEDGER        "9100001"
 #define AXIS_TEST_HARDCOVER_GATE          "9100003"
 #define AXIS_TEST_HARDCOVER_GATE_ISBN     "9780000000033"
+#define AXIS_TEST_HARDCOVER_GATE_COVER    "/editions/6100003/made-up-copperfen-cover.jpg"
 #define AXIS_TEST_HARDCOVER_USER_CODE     "WXYZ-2345"
 #define AXIS_TEST_HARDCOVER_DEVICE_CODE   "made-up-device-code-0001"
 
@@ -76,6 +82,8 @@ struct _AxisTestHardcover
 	guint                 revokes;
 	guint                 queries;
 	guint                 refused_queries;	/* answered 401 */
+	guint                 images;	/* GETs of a cover */
+	guint                 images_with_auth;	/* of them, with an Authorization header */
 };
 
 AxisTestHardcover *

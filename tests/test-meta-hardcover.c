@@ -8,7 +8,8 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Spec scenarios (metadata): A work with its series; An answer of another
- * shape; Signed in; Refused.
+ * shape; Signed in; Refused; A search by an author's name; A cover from
+ * Hardcover.
  *
  * No request ever goes to Hardcover or Open Library: the stand-ins are
  * tests/axis-test-hardcover.h and tests/axis-test-books.h, answering the
@@ -148,7 +149,8 @@ test_parse_work(void)
 	g_assert_true(gate->adult_known);
 	g_assert_false(gate->book->compilation);
 	g_assert_false(gate->book->partial);
-	g_assert_null(gate->poster_ref);
+	/* Its cover, on Hardcover's image host: the path is the reference. */
+	g_assert_cmpstr(gate->poster_ref, ==, AXIS_TEST_HARDCOVER_GATE_COVER);
 	g_assert_cmpstr(gate->overview, ==, "A made-up third tale of the Saltmere Cycle.");
 	g_assert_cmpstr(axis_meta_title_get_id(gate, AXIS_META_HARDCOVER_NAME), ==, AXIS_TEST_HARDCOVER_GATE);
 	g_assert_true(axis_meta_title_check(gate, AXIS_META_HARDCOVER_NAME, NULL));
@@ -204,8 +206,9 @@ test_parse_work(void)
 	g_assert_true(axis_meta_book_check(gate->book, AXIS_META_HARDCOVER_NAME, NULL));
 
 	/* An omnibus of books 1 to 3: a compilation, in the series but not one
-	 * of its main books. */
+	 * of its main books.  Its cover is on another host: not read. */
 	g_assert_true(omnibus->book->compilation);
+	g_assert_null(omnibus->poster_ref);
 	g_assert_null(omnibus->overview);
 	series = series_at(omnibus, 0);
 	g_assert_cmpstr(series->position, ==, "1-3");
@@ -227,9 +230,11 @@ test_parse_search(void)
 	g_autoptr(GError) error = NULL;
 	const AxisMetaTitle *title;
 	gint64 book = -1;
+	gint64 count = -2;
 
-	g_assert_true(axis_meta_hardcover_parse_search(found, length, &ids, &error));
+	g_assert_true(axis_meta_hardcover_parse_search(found, length, &ids, &count, &error));
 	g_assert_no_error(error);
+	g_assert_cmpint(count, ==, 4);
 	g_assert_cmpuint(ids->len, ==, 4);
 	g_assert_cmpint(g_array_index(ids, gint64, 0), ==, 9100003);
 	g_assert_cmpint(g_array_index(ids, gint64, 1), ==, 9100001);
@@ -242,20 +247,33 @@ test_parse_search(void)
 	title = g_ptr_array_index(titles, 0);
 	g_assert_cmpstr(title->provider_id, ==, "9100003");
 	g_assert_cmpstr(title->title, ==, "The Copperfen Gate");
+	g_assert_cmpstr(title->poster_ref, ==, AXIS_TEST_HARDCOVER_GATE_COVER);
 	g_assert_false(title->detail);
 	g_assert_null(title->book->series);
 	g_assert_null(title->book->editions);
 	title = g_ptr_array_index(titles, 1);
 	g_assert_cmpstr(title->provider_id, ==, "9100001");
 	g_assert_cmpstr(title->release_date, ==, "2019-03-12");
+	g_assert_null(title->poster_ref);
 	title = g_ptr_array_index(titles, 2);
 	g_assert_cmpstr(title->provider_id, ==, "9100004");
 	g_assert_true(title->book->compilation);
+	g_assert_null(title->poster_ref);
 
 	empty = read_fixture("search-empty.json", &length);
 	g_clear_pointer(&ids, g_array_unref);
-	g_assert_true(axis_meta_hardcover_parse_search(empty, length, &ids, &error));
+	g_assert_true(axis_meta_hardcover_parse_search(empty, length, &ids, &count, &error));
 	g_assert_cmpuint(ids->len, ==, 0);
+	g_assert_cmpint(count, ==, 0);
+	/* No count: the page is read all the same. */
+	g_clear_pointer(&ids, g_array_unref);
+	{
+		static const gchar no_count[] = "{\"data\": {\"search\": {\"ids\": [9100001], \"results\": null}}}";
+
+		g_assert_true(axis_meta_hardcover_parse_search(no_count, sizeof(no_count) - 1, &ids, &count, &error));
+	}
+	g_assert_cmpuint(ids->len, ==, 1);
+	g_assert_cmpint(count, ==, -1);
 
 	isbn = read_fixture("isbn-9100003.json", &length);
 	g_assert_true(axis_meta_hardcover_parse_isbn(isbn, length, &book, &error));
@@ -295,6 +313,7 @@ test_parse_refusals(void)
 	g_autoptr(GArray) ids = NULL;
 	AxisMetaTitle *title = NULL;
 	gint64 canonical = 0;
+	gint64 count = 0;
 	static const gchar *const not_shaped[] = {
 		"{\"data\": {\"books_by_pk\": {\"id\": \"9100003\"}}}",
 		"{\"data\": {\"books_by_pk\": []}}",
@@ -315,13 +334,175 @@ test_parse_refusals(void)
 	g_clear_error(&error);
 	/* A search whose ids are not numbers. */
 	g_assert_false(axis_meta_hardcover_parse_search("{\"data\": {\"search\": {\"ids\": [\"9a\"]}}}", 38, &ids,
-		&error));
+		&count, &error));
 	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE);
 	g_assert_null(ids);
 	g_assert_true(axis_meta_hardcover_id_valid("9100003"));
 	g_assert_false(axis_meta_hardcover_id_valid("09100003"));
 	g_assert_false(axis_meta_hardcover_id_valid("91000031234567"));
 	g_assert_false(axis_meta_hardcover_id_valid("9100003 "));
+}
+
+/* A cover's address: read only when it is https on Hardcover's image host
+ * with a plain path (assumption 12). */
+static void
+test_parse_image(void)
+{
+	static const gchar *const refused[] = {
+		"http://assets.hardcover.app/editions/1/a.jpg",
+		"https://images.example/editions/1/a.jpg",
+		"https://assets.hardcover.app.example/editions/1/a.jpg",
+		"https://cdn.assets.hardcover.app/editions/1/a.jpg",
+		"https://assets.hardcover.app:8443/editions/1/a.jpg",
+		"https://assets.hardcover.app@images.example/editions/1/a.jpg",
+		"https://:@assets.hardcover.app/editions/1/a.jpg",
+		"https://@assets.hardcover.app/editions/1/a.jpg",
+		"https://assets.hardcover.app/editions/1/a.jpg?width=200",
+		"https://assets.hardcover.app/editions/1/a.jpg#cover",
+		"https://assets.hardcover.app/editions/../a.jpg",
+		"https://assets.hardcover.app/editions/1/a%20b.jpg",
+		"https://assets.hardcover.app/",
+		"https://assets.hardcover.app",
+		"//assets.hardcover.app/editions/1/a.jpg",
+		"/editions/1/a.jpg",
+		"",
+	};
+	guint i;
+
+	{
+		g_autofree gchar *ref = axis_meta_hardcover_image_ref("https://assets.hardcover.app/editions/6100003/"
+			"made-up-copperfen-cover.jpg");
+		g_autofree gchar *upper = axis_meta_hardcover_image_ref("https://ASSETS.hardcover.app/editions/1/a.webp");
+
+		g_assert_cmpstr(ref, ==, AXIS_TEST_HARDCOVER_GATE_COVER);
+		g_assert_cmpstr(upper, ==, "/editions/1/a.webp");
+	}
+	for (i = 0; i < G_N_ELEMENTS(refused); i++) {
+		g_autofree gchar *ref = axis_meta_hardcover_image_ref(refused[i]);
+
+		if (ref != NULL)
+			g_error("%s was read as %s", refused[i], ref);
+	}
+	g_assert_null(axis_meta_hardcover_image_ref(NULL));
+}
+
+/* The words of a search, folded; an author's name among them. */
+static void
+test_words(void)
+{
+	g_autofree gchar *one = axis_meta_book_words("  Gus  MOCKNAME!  ");
+	g_autofree gchar *two = axis_meta_book_words("G\xc3\xbcs Mockn\xc3\xa4me");
+	g_autofree gchar *none = axis_meta_book_words(" -- ");
+	g_autoptr(AxisMetaTitle) tale = axis_meta_title_new(AXIS_META_KIND_BOOK);
+
+	g_assert_cmpstr(one, ==, "gus mockname");
+	g_assert_cmpstr(two, ==, "gus mockname");
+	g_assert_null(none);
+	tale->book = axis_meta_book_new();
+	g_assert_true(axis_meta_book_add_credit(tale->book, "8100010", "Gus Mockname", "author"));
+	g_assert_true(axis_meta_book_add_credit(tale->book, "8100002", "Bea Sample", "translator"));
+	g_assert_true(axis_meta_book_by_author(tale, "gus mockname"));
+	g_assert_true(axis_meta_book_by_author(tale, "mockname"));
+	g_assert_false(axis_meta_book_by_author(tale, "gus mock"));
+	g_assert_false(axis_meta_book_by_author(tale, "gus other"));
+	/* A translator is not the author. */
+	g_assert_false(axis_meta_book_by_author(tale, "bea sample"));
+}
+
+static GArray *
+ids_of(
+	const gchar *name,
+	gint64      *count
+){
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture(name, &length);
+	g_autoptr(GError) error = NULL;
+	GArray *ids = NULL;
+
+	if (!axis_meta_hardcover_parse_search(text, length, &ids, count, &error))
+		g_error("%s was not read: %s", name, error->message);
+	return ids;
+}
+
+static GPtrArray *
+briefs_of(GArray *ids)
+{
+	gsize length = 0;
+	g_autofree gchar *text = read_fixture("books-gus.json", &length);
+	g_autoptr(GError) error = NULL;
+	GPtrArray *titles = NULL;
+
+	if (!axis_meta_hardcover_parse_books(text, length, ids, &titles, &error))
+		g_error("books-gus.json was not read: %s", error->message);
+	return titles;
+}
+
+/* Spec (metadata): A search by an author's name, as the page is made of
+ * its two searches: the book of that title first, then the author's works
+ * most read first, then the other books with the words in their titles;
+ * and on the second page the author's works that are left, each once. */
+static void
+test_merge(void)
+{
+	static const guint read[] = { 4, 11, 18, 25, 7, 14, 21, 3, 10, 17, 24, 6, 13, 20, 2, 9, 16, 23, 5, 12, 19, 1, 8,
+		15, 22 };
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	guint page;
+	guint at = 0;
+
+	for (page = 1; page <= 2; page++) {
+		g_autofree gchar *title_name = g_strdup_printf("search-gus-%u.json", page);
+		g_autofree gchar *author_name = g_strdup_printf("author-gus-%u.json", page);
+		gint64 title_count = 0;
+		gint64 author_count = 0;
+		g_autoptr(GArray) by_title = ids_of(title_name, &title_count);
+		g_autoptr(GArray) by_author = ids_of(author_name, &author_count);
+		g_autoptr(GPtrArray) merged = axis_meta_book_merge_search("Gus Mockname", briefs_of(by_title),
+			briefs_of(by_author));
+		guint i = 0;
+
+		g_assert_cmpint(title_count, ==, 28);
+		g_assert_cmpint(author_count, ==, 25);
+		if (page == 1) {
+			g_assert_cmpuint(merged->len, ==, 23);
+			g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(merged, 0))->title, ==, "Gus Mockname");
+			i = 1;
+		} else {
+			g_assert_cmpuint(merged->len, ==, 5);
+		}
+		for (; i < merged->len; i++) {
+			const AxisMetaTitle *title = g_ptr_array_index(merged, i);
+			g_autofree gchar *want = NULL;
+
+			if (page == 1 && i >= 21) {
+				g_assert_false(g_str_has_prefix(title->title, "Made-up Tale"));
+				continue;
+			}
+			want = g_strdup_printf("Made-up Tale %02u", read[at++]);
+			g_assert_cmpstr(title->title, ==, want);
+			g_assert_true(g_hash_table_add(seen, g_strdup(title->title)));
+		}
+		if (page == 1) {
+			g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(merged, 21))->title, ==, "The Mockname Papers");
+			g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(merged, 22))->title, ==, "Gus and the Mockname Fair");
+		}
+	}
+	/* All 25 of his works, once each. */
+	g_assert_cmpuint(at, ==, 25);
+	g_assert_cmpuint(g_hash_table_size(seen), ==, 25);
+
+	/* Without the search of the authors' names (a year asked for): the
+	 * plain search's order, the book of that title first. */
+	{
+		gint64 count = 0;
+		g_autoptr(GArray) by_title = ids_of("search-gus-1.json", &count);
+		g_autoptr(GPtrArray) merged = axis_meta_book_merge_search("gus mockname", briefs_of(by_title), NULL);
+
+		g_assert_cmpuint(merged->len, ==, 20);
+		g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(merged, 0))->title, ==, "Gus Mockname");
+		g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(merged, 1))->title, ==, "The Mockname Papers");
+		g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(merged, 3))->title, ==, "Made-up Tale 22");
+	}
 }
 
 /* The sign-in's answers: the device answer, the tokens, the errors of the
@@ -429,8 +610,8 @@ test_parse_oauth(void)
 
 /* The provider as the daemon registers it: books only, Hardcover's own
  * address, 60 requests a minute in bursts of 10, 5,000 a day, the scope
- * read:catalog, the project's public client by default, and no image of
- * Hardcover's fetched. */
+ * read:catalog, the project's public client by default, and covers from
+ * its image host, at the path of the reference, without a redirect. */
 static void
 test_info(void)
 {
@@ -452,8 +633,16 @@ test_info(void)
 	g_assert_cmpstr(info->signin->link_host, ==, "hardcover.app");
 	g_assert_cmpint(info->signin->day_budget, ==, 5000);
 	g_assert_cmpuint(info->signin->slow_down_s, ==, 5);
-	g_assert_null(info->image_path(info, "/made-up.jpg", AXIS_META_ART_POSTER));
-	g_assert_cmpstr(info->attribution, ==, "Book details from Hardcover.");
+	g_assert_cmpstr(info->image_origin, ==, "https://assets.hardcover.app");
+	g_assert_null(info->image_hosts);
+	{
+		g_autofree gchar *path = info->image_path(info, AXIS_TEST_HARDCOVER_GATE_COVER, AXIS_META_ART_POSTER_SMALL);
+		g_autofree gchar *bad = info->image_path(info, "/editions/../a.jpg", AXIS_META_ART_POSTER);
+
+		g_assert_cmpstr(path, ==, AXIS_TEST_HARDCOVER_GATE_COVER);
+		g_assert_null(bad);
+	}
+	g_assert_cmpstr(info->attribution, ==, "Book details and covers from Hardcover.");
 }
 
 /* ── With the shell, the stand-ins and a database ───────────────── */
@@ -857,6 +1046,90 @@ assert_secrets_kept(Fixture *fx)
 		g_assert_cmpstr(kept, ==, current);
 }
 
+static gboolean
+cover_kept(gpointer data)
+{
+	gpointer *args = data;
+	Fixture *fx = args[0];
+	g_autofree gchar *sql = g_strdup_printf("SELECT count(*) FROM meta_artwork WHERE provider = '%s' AND"
+		" source_ref = '%s' AND sha256 IS NOT NULL AND size = 'poster'", (const gchar *)args[1], (const gchar *)args[2]);
+
+	return query_int(fx, sql) >= 1;
+}
+
+/* The cover @ref of @provider that @body shows: its placeholder asks for it,
+ * Axis fetches and keeps it, and the placeholder asked again shows Axis's
+ * own copy. */
+static void
+fetch_cover(
+	Fixture     *fx,
+	const gchar *body,
+	const gchar *provider,
+	const gchar *ref
+){
+	g_autofree gchar *escaped = g_uri_escape_string(ref, NULL, TRUE);
+	g_autofree gchar *wanted = g_strdup_printf("hx-get=\"/search/poster?provider=%s&amp;ref=%s&amp;", provider,
+		escaped);
+	const gchar *start = strstr(body, wanted);
+	const gchar *end = start != NULL ? strchr(start + 8, '"') : NULL;
+	g_autofree gchar *href = end != NULL ? g_strndup(start + 8, (gsize)(end - start - 8)) : NULL;
+	g_autoptr(GString) path = NULL;
+	gpointer args[3];
+	AxisTestReply poster;
+
+	if (href == NULL)
+		g_error("expected to find '%s' in:\n%s", wanted, body);
+	path = g_string_new(href);
+	g_string_replace(path, "&amp;", "&", 0);
+	poster = get_as_admin(fx, path->str);
+	g_assert_cmpuint(poster.status, ==, 200);
+	axis_test_reply_clear(&poster);
+	args[0] = fx;
+	args[1] = (gpointer)provider;
+	args[2] = (gpointer)ref;
+	g_assert_true(axis_test_pump_until(cover_kept, args, AXIS_TEST_WAIT_MS));
+	g_string_replace(path, "try=0", "try=1", 0);
+	poster = get_as_admin(fx, path->str);
+	g_assert_cmpuint(poster.status, ==, 200);
+	assert_contains(poster.body, "src=\"/art/");
+	axis_test_reply_clear(&poster);
+}
+
+static guint
+count_of(
+	const gchar *haystack,
+	const gchar *needle
+){
+	guint count = 0;
+	const gchar *p = haystack;
+
+	while ((p = strstr(p, needle)) != NULL) {
+		count++;
+		p += strlen(needle);
+	}
+	return count;
+}
+
+/* Where the card of @title's Add button is in @body (it must be there). */
+static const gchar *
+card_at(
+	const gchar *body,
+	const gchar *title
+){
+	g_autofree gchar *needle = g_strdup_printf("aria-label=\"Add %s\"", title);
+	const gchar *at = strstr(body, needle);
+
+	if (at == NULL)
+		g_error("expected the card of '%s' in:\n%s", title, body);
+	return at;
+}
+
+static gboolean
+never(gpointer data)
+{
+	return FALSE;
+}
+
 /* ── Tests ──────────────────────────────────────────────────────── */
 
 /*
@@ -864,8 +1137,12 @@ assert_secrets_kept(Fixture *fx)
  * Copperfen Gate" by Ann Example is found by its ISBN at Hardcover, which
  * gives it at position 3 of "Saltmere Cycle": the work, its people, its
  * editions with their ISBNs and its places in series are stored, and its
- * page shows "Saltmere Cycle, book 3".  Its cover would be Open Library's;
- * the stand-in Open Library has none for this work, which is no failure.
+ * page shows "Saltmere Cycle, book 3".
+ *
+ * Spec (metadata): A cover from Hardcover.  Its cover is Hardcover's, on
+ * the image host: fetched once its page shows it, without the Authorization
+ * header, kept in Axis's own copy, and served from there.  A cover Open
+ * Library gave a book stays when Hardcover's record is fetched again.
  */
 static void
 test_work_with_series(Fixture *fx, gconstpointer data)
@@ -901,13 +1178,37 @@ test_work_with_series(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "The Copperfen Gate");
 	assert_contains(reply.body, "Saltmere Cycle, book 3; Made-up Harbour Tales");
 	assert_contains(reply.body, "From Hardcover, fetched");
-	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
 	assert_contains(reply.body, "href=\"https://hardcover.app\"");
 	assert_contains(reply.body, "<code>9780000000033</code>");
 	assert_contains(reply.body, "La Porte de Copperfen");
 	assert_csp_clean(reply.body);
 	save_page("hardcover-book.html", reply.body);
+	fetch_cover(fx, reply.body, "hardcover", AXIS_TEST_HARDCOVER_GATE_COVER);
 	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->images), >=, 1);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->images_with_auth), ==, 0);
+	/* Nothing was asked of Open Library for a cover. */
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->ol->api), ==, 0);
+
+	/* A cover of Open Library's, once stored, stays: the record fetched
+	 * again keeps it. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET poster_ref = '/b/id/9000001', poster_provider ="
+		" 'openlibrary', detail_fetched_at = now() - interval '400 days' WHERE provider = 'hardcover' AND"
+		" provider_id = '9100003'");
+	{
+		g_autoptr(GError) error = NULL;
+		AxisMetaTitleAnswer answer;
+
+		memset(&answer, 0, sizeof(answer));
+		g_assert_true(axis_meta_get_title(fx->meta, title, WAIT, &answer, &error));
+		g_assert_no_error(error);
+		g_assert_false(answer.saved);
+		axis_meta_title_answer_clear(&answer);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE provider = 'hardcover' AND provider_id ="
+		" '9100003' AND poster_provider = 'openlibrary' AND poster_ref = '/b/id/9000001' AND detail_fetched_at >"
+		" now() - interval '1 day'"), ==, 1);
 
 	/* The omnibus, found by a search: in the same series, books 1-3, not a
 	 * main book; the merged duplicate is not a result of its own. */
@@ -915,7 +1216,7 @@ test_work_with_series(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Saltmere Cycle Omnibus");
 	assert_contains(reply.body, "The Saltmere Ledger");
-	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE provider_id = '9100099'"), ==, 0);
 }
@@ -1072,7 +1373,8 @@ test_signed_in(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Hardcover does not tell Axis whose account it is signed in with");
 	assert_contains(reply.body, "Questions to Hardcover today: 0 of 5000 used");
 	assert_contains(reply.body, "action=\"/books/details/sign-out\"");
-	assert_contains(reply.body, "Hardcover gives the details of books, and Open Library their covers.");
+	assert_contains(reply.body, "Hardcover gives the details and covers of books. Open Library gives the cover of a "
+		"book that Hardcover has none for, and answers when Hardcover does not.");
 	assert_lacks(reply.body, AXIS_TEST_HARDCOVER_USER_CODE);
 	assert_csp_clean(reply.body);
 	save_page("signin-in.html", reply.body);
@@ -1099,7 +1401,7 @@ test_signed_in(Fixture *fx, gconstpointer data)
 	axis_test_hardcover_expire_access(fx->hc);
 	reply = get_as_admin(fx, "/books/add?q=ledger");
 	assert_contains(reply.body, "The Saltmere Ledger");
-	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, 1);
 	g_assert_false(fx->hc->chain_revoked);
@@ -1143,7 +1445,8 @@ test_signed_in(Fixture *fx, gconstpointer data)
 
 /*
  * Spec (metadata): Refused.  Hardcover refuses the refresh token: nothing
- * more is sent to Hardcover, Open Library answers the searches, and "Needs
+ * more is sent to Hardcover, not even a request for a cover, Open Library
+ * answers the searches, and "Needs
  * attention" says to sign in to Hardcover again, linking to the Book
  * details page.
  */
@@ -1157,7 +1460,7 @@ test_refused(Fixture *fx, gconstpointer data)
 	axis_test_log_allow(G_LOG_LEVEL_WARNING, "Hardcover refused Axis's sign-in*");
 	sign_in(fx);
 	reply = get_as_admin(fx, "/books/add?q=copperfen");
-	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
 	axis_test_reply_clear(&reply);
 
 	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_REFUSE, AXIS_TEST_HARDCOVER_OK);
@@ -1200,6 +1503,15 @@ test_refused(Fixture *fx, gconstpointer data)
 	assert_csp_clean(reply.body);
 	save_page("refused-details.html", reply.body);
 	axis_test_reply_clear(&reply);
+	/* Not even a cover of Hardcover's that is not kept yet: it waits for a
+	 * sign-in. */
+	reply = get_as_admin(fx, "/search/poster?provider=hardcover&ref=%2Feditions%2F6100003%2Fmade-up-copperfen-cover.jpg"
+		"&size=page&try=0&t=The%20Copperfen%20Gate");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	(void)axis_test_pump_until(never, NULL, 500);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_artwork WHERE provider = 'hardcover' AND size = 'poster'"
+		" AND sha256 IS NOT NULL"), ==, 0);
 	g_assert_cmpuint(requests_to_hardcover(fx), ==, sent);
 	g_assert_false(fx->hc->chain_revoked);
 	assert_secrets_kept(fx);
@@ -1361,6 +1673,121 @@ test_rotation(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (metadata): A search by an author's name.  "gus mockname" on the Add
+ * page, first answered by Open Library (Axis not signed in to Hardcover),
+ * then by Hardcover: the book of that title first, then the made-up Gus
+ * Mockname's works, most read first, then the other books with his name's
+ * words in their titles, and how many books the provider counts; the next
+ * page has the rest of his works, and no page after it.  Each of his 25
+ * works is on one page, once.  A page is two questions to Open Library, or
+ * three to Hardcover.
+ */
+static void
+test_author_pages(Fixture *fx, gconstpointer data)
+{
+	static const guint read[] = { 4, 11, 18, 25, 7, 14, 21, 3, 10, 17, 24, 6, 13, 20, 2, 9, 16, 23, 5, 12, 19, 1, 8,
+		15, 22 };
+	guint pass;
+
+	for (pass = 0; pass < 2; pass++) {
+		const gchar *label = pass == 0 ? "Open Library" : "Hardcover";
+		const gchar *name = pass == 0 ? "openlibrary" : "hardcover";
+		g_autofree gchar *found = g_strdup_printf("%s found 28 books.", label);
+		g_autofree gchar *second = g_strdup_printf("/books/add?q=gus%%20mockname&page=2&from=%s", name);
+		g_autofree gchar *next = g_strdup_printf("href=\"/books/add?q=gus%%20mockname&amp;page=2&amp;from=%s\"", name);
+		g_autofree gchar *first = g_strdup_printf("href=\"/books/add?q=gus%%20mockname&amp;page=1&amp;from=%s\"",
+			name);
+		guint questions;
+		guint searches;
+		AxisTestReply reply;
+		const gchar *before;
+		guint i;
+
+		if (pass == 1)
+			sign_in(fx);
+		questions = axis_test_hardcover_count(fx->hc, &fx->hc->queries);
+		searches = axis_test_plex_count(fx->ol->api, "/search.json");
+		reply = get_as_admin(fx, "/books/add?q=gus%20mockname");
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, found);
+		/* The book of that title, his works most read first, the others. */
+		before = card_at(reply.body, "Gus Mockname");
+		for (i = 0; i < 20; i++) {
+			g_autofree gchar *tale = g_strdup_printf("Made-up Tale %02u", read[i]);
+			const gchar *at = card_at(reply.body, tale);
+
+			g_assert_true(at > before);
+			before = at;
+		}
+		g_assert_true(card_at(reply.body, "The Mockname Papers") > before);
+		g_assert_true(card_at(reply.body, "Gus and the Mockname Fair") > before);
+		g_assert_cmpuint(count_of(reply.body, "aria-label=\"Add Made-up Tale "), ==, 20);
+		g_assert_cmpuint(count_of(reply.body, "aria-label=\"Add "), ==, 23);
+		assert_contains(reply.body, "<nav class=\"pager\" aria-label=\"Pages\">");
+		assert_contains(reply.body, next);
+		assert_contains(reply.body, ">Next page</a>");
+		assert_lacks(reply.body, "Previous page");
+		if (pass == 1)
+			assert_contains(reply.body, "provider=hardcover&amp;ref=%2Feditions%2F6100304%2Fmade-up-tale.jpg");
+		assert_csp_clean(reply.body);
+		save_page(pass == 0 ? "author-openlibrary-1.html" : "author-hardcover-1.html", reply.body);
+		axis_test_reply_clear(&reply);
+		if (pass == 1) {
+			g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->queries), ==, questions + 3);
+		} else {
+			g_assert_cmpuint(axis_test_plex_count(fx->ol->api, "/search.json"), ==, searches + 2);
+			g_assert_cmpuint(requests_to_hardcover(fx), ==, 0);
+		}
+
+		/* The next page: the rest of his works, and none after it. */
+		reply = get_as_admin(fx, second);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, found);
+		assert_contains(reply.body, "This is page 2 of them.");
+		before = reply.body;
+		for (i = 20; i < G_N_ELEMENTS(read); i++) {
+			g_autofree gchar *tale = g_strdup_printf("Made-up Tale %02u", read[i]);
+			const gchar *at = card_at(reply.body, tale);
+
+			g_assert_true(at > before);
+			before = at;
+		}
+		g_assert_cmpuint(count_of(reply.body, "aria-label=\"Add "), ==, 5);
+		/* The page before is the first. */
+		assert_contains(reply.body, first);
+		assert_contains(reply.body, ">Previous page</a>");
+		assert_lacks(reply.body, "First page");
+		assert_lacks(reply.body, "Next page");
+		assert_csp_clean(reply.body);
+		save_page(pass == 0 ? "author-openlibrary-2.html" : "author-hardcover-2.html", reply.body);
+		axis_test_reply_clear(&reply);
+		if (pass == 1)
+			g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->queries), ==, questions + 6);
+		else
+			g_assert_cmpuint(axis_test_plex_count(fx->ol->api, "/search.json"), ==, searches + 4);
+	}
+
+	/* Past the last page: said, with the way back. */
+	{
+		AxisTestReply reply = get_as_admin(fx, "/books/add?q=gus%20mockname&page=3&from=hardcover");
+
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "There are no more results.");
+		assert_contains(reply.body, ">First page</a>");
+		axis_test_reply_clear(&reply);
+	}
+	/* A page that is not one: the first. */
+	{
+		AxisTestReply reply = get_as_admin(fx, "/books/add?q=gus%20mockname&page=0x2&from=..%2F");
+
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Hardcover found 28 books.");
+		assert_lacks(reply.body, "This is page");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
  * The day's budget: Hardcover's RateLimit headers say what is left; when
  * nothing is, no question is sent, Open Library answers the Books pages,
  * and the Book details page says how much was used.  Without the headers,
@@ -1381,15 +1808,16 @@ test_budget(Fixture *fx, gconstpointer data)
 	axis_meta_search_answer_clear(&answer);
 	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
 	g_assert_false(status.budget_from_provider);
-	g_assert_cmpint(status.budget_used, ==, 2);
+	/* A search is three questions. */
+	g_assert_cmpint(status.budget_used, ==, 3);
 	g_assert_cmpint(status.budget_limit, ==, AXIS_META_HARDCOVER_DAY_BUDGET);
 	axis_meta_signin_status_clear(&status);
 
 	g_mutex_lock(&fx->hc->lock);
 	fx->hc->ratelimit = TRUE;
-	fx->hc->day_remaining = 2;
+	fx->hc->day_remaining = 3;
 	g_mutex_unlock(&fx->hc->lock);
-	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "the last two", 0, WAIT,
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "the last three", 0, WAIT,
 		&answer, &error));
 	g_assert_false(answer.saved);
 	axis_meta_search_answer_clear(&answer);
@@ -1492,6 +1920,9 @@ main(int argc, char **argv)
 	g_test_add_func("/meta/hardcover/parse/work", test_parse_work);
 	g_test_add_func("/meta/hardcover/parse/search", test_parse_search);
 	g_test_add_func("/meta/hardcover/parse/refusals", test_parse_refusals);
+	g_test_add_func("/meta/hardcover/parse/image", test_parse_image);
+	g_test_add_func("/meta/hardcover/words", test_words);
+	g_test_add_func("/meta/hardcover/merge", test_merge);
 	g_test_add_func("/meta/hardcover/parse/oauth", test_parse_oauth);
 	g_test_add_func("/meta/hardcover/info", test_info);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/work-with-series", Fixture, NULL, test_work_with_series);
@@ -1499,6 +1930,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signed-in", Fixture, NULL, test_signed_in);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refused", Fixture, NULL, test_refused);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/rotation", Fixture, NULL, test_rotation);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/author-pages", Fixture, NULL, test_author_pages);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/budget", Fixture, NULL, test_budget);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-ends", Fixture, NULL, test_signin_ends);
 	return g_test_run();

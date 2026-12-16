@@ -1,0 +1,616 @@
+{
+ "data": {
+  "books": [
+   {
+    "id": 9100201,
+    "title": "The Mockname Papers",
+    "subtitle": null,
+    "release_date": "2016-02-02",
+    "release_year": 2016,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": null,
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100011,
+       "name": "Ivy Sample"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100202,
+    "title": "Gus and the Mockname Fair",
+    "subtitle": null,
+    "release_date": "2018-08-08",
+    "release_year": 2018,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": null,
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100012,
+       "name": "Jo Example"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100203,
+    "title": "Gus Mockname",
+    "subtitle": null,
+    "release_date": "2020-05-05",
+    "release_year": 2020,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": null,
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100013,
+       "name": "Kit Placeholder"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100301,
+    "title": "Made-up Tale 01",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2001,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100301/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100302,
+    "title": "Made-up Tale 02",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2002,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100302/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100303,
+    "title": "Made-up Tale 03",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2003,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100303/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100304,
+    "title": "Made-up Tale 04",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2004,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100304/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100305,
+    "title": "Made-up Tale 05",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2005,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100305/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100306,
+    "title": "Made-up Tale 06",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2006,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100306/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100307,
+    "title": "Made-up Tale 07",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2007,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100307/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100308,
+    "title": "Made-up Tale 08",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2008,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100308/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100309,
+    "title": "Made-up Tale 09",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2009,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100309/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100310,
+    "title": "Made-up Tale 10",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2010,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100310/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100311,
+    "title": "Made-up Tale 11",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2011,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100311/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100312,
+    "title": "Made-up Tale 12",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2012,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100312/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100313,
+    "title": "Made-up Tale 13",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2013,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100313/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100314,
+    "title": "Made-up Tale 14",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2014,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100314/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100315,
+    "title": "Made-up Tale 15",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2015,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100315/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100316,
+    "title": "Made-up Tale 16",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2016,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100316/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100317,
+    "title": "Made-up Tale 17",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2017,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100317/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100318,
+    "title": "Made-up Tale 18",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2018,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100318/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100319,
+    "title": "Made-up Tale 19",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2019,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100319/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100320,
+    "title": "Made-up Tale 20",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2020,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100320/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100321,
+    "title": "Made-up Tale 21",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2021,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100321/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100322,
+    "title": "Made-up Tale 22",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2022,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100322/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100323,
+    "title": "Made-up Tale 23",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2023,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100323/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100324,
+    "title": "Made-up Tale 24",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2024,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100324/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   },
+   {
+    "id": 9100325,
+    "title": "Made-up Tale 25",
+    "subtitle": null,
+    "release_date": null,
+    "release_year": 2025,
+    "compilation": false,
+    "is_partial_book": false,
+    "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100325/made-up-tale.jpg"
+    },
+    "contributions": [
+     {
+      "contribution": null,
+      "author": {
+       "id": 8100010,
+       "name": "Gus Mockname"
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

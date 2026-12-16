@@ -130,3 +130,4 @@
 20261213194955_notice_grouping.sql
 20261215195804_books_catalogue.sql
 20261215214053_books_hardcover.sql
+20261216014351_books_search_pages.sql

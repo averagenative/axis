@@ -676,7 +676,7 @@ test_attribution(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/books/add?q=978-0-00-000001-9");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "The Saltmere Ledger");
-	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
 	axis_test_reply_clear(&reply);
 	g_free(form);
 	hardcover = axis_test_db_query(fx->t->db, "SELECT id FROM meta_title WHERE provider = 'hardcover' AND"
@@ -694,7 +694,7 @@ test_attribution(Fixture *fx, gconstpointer data)
 		" 'openlibrary' AND poster_ref = '/b/id/9000001'"), ==, 1);
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Hardcover: Book details from Hardcover.");
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
 	assert_contains(reply.body, "href=\"https://hardcover.app\"");
 	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
 	assert_contains(reply.body, "href=\"https://openlibrary.org\"");

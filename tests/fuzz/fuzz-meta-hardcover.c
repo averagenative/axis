@@ -99,16 +99,17 @@ check_search(
 ){
 	GArray *ids = NULL;
 	GError *error = NULL;
+	gint64 found = -2;
 	guint i;
 	guint j;
 
-	if (!axis_meta_hardcover_parse_search(text, length, &ids, &error)) {
+	if (!axis_meta_hardcover_parse_search(text, length, &ids, &found, &error)) {
 		if (ids != NULL)
 			abort();
 		check_failure(error, FALSE);
 		return;
 	}
-	if (error != NULL || ids == NULL || ids->len > AXIS_META_MAX_RESULTS)
+	if (error != NULL || ids == NULL || ids->len > AXIS_META_MAX_RESULTS || found < -1 || found > 1000000000)
 		abort();
 	for (i = 0; i < ids->len; i++) {
 		gint64 id = g_array_index(ids, gint64, i);

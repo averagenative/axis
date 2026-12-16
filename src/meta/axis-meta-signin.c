@@ -1339,6 +1339,19 @@ axis_meta_signin_sign_out(
 
 /* ── Status ─────────────────────────────────────────────────────── */
 
+gboolean
+axis_meta_signin_held(
+	AxisMeta              *self,
+	AxisMetaProviderEntry *provider
+){
+	g_autofree gchar *client = NULL;
+
+	if (provider->signin == NULL)
+		return FALSE;
+	client = client_id_of(self, provider);
+	return client != NULL && holds_signin(self, provider);
+}
+
 void
 axis_meta_signin_fill_status(
 	AxisMeta               *self,

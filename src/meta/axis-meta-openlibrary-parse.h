@@ -89,12 +89,15 @@ axis_meta_openlibrary_format_of(const gchar *physical_format);
  * @titles: (out) (transfer full) (element-type AxisMetaTitle): the works
  *   found, as brief records with their people, at most
  *   %AXIS_META_OPENLIBRARY_RESULTS, each once
+ * @found: (out): how many works the whole search has (numFound), or -1
+ *   when the answer does not say
  */
 gboolean
 axis_meta_openlibrary_parse_search(
 	const gchar  *data,
 	gsize         length,
 	GPtrArray   **titles,
+	gint64       *found,
 	GError      **error
 );
 

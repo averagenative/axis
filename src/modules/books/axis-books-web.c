@@ -38,6 +38,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
+#include "web/axis-web-text.h"
 #include "web/axis-web-titles.h"
 
 #define ADD axis_web_storage_add
@@ -1071,6 +1072,8 @@ typedef struct
 {
 	gchar                      *query;
 	gchar                      *isbn;	/* the query as an ISBN-13, when it is one */
+	guint                       page;	/* of a search by words: 1 and on */
+	gchar                      *from;	/* nullable: the provider that answered the first page */
 	gboolean                    too_long;
 	const AxisMetaProviderInfo *provider;
 	AxisMetaSearchAnswer        answer;
@@ -1090,6 +1093,7 @@ add_work_free(gpointer data)
 
 	g_free(work->query);
 	g_free(work->isbn);
+	g_free(work->from);
 	axis_meta_search_answer_clear(&work->answer);
 	g_free(work->problem);
 	g_free(work->fell_back);
@@ -1118,11 +1122,20 @@ add_run(
 	work->provider = axis_books_provider(self);
 	if (work->query == NULL || work->provider == NULL)
 		return;
+	/* A page after the first stays with the provider that answered the
+	 * first: Open Library, when it answered because Hardcover did not, is
+	 * asked again without asking Hardcover first. */
+	if (work->from != NULL && strcmp(work->from, work->provider->name) != 0) {
+		const AxisMetaProviderInfo *fallback = axis_books_fallback(self, work->provider);
+
+		if (fallback != NULL && strcmp(work->from, fallback->name) == 0)
+			work->provider = fallback;
+	}
 	if (work->isbn != NULL)
 		ok = axis_meta_find(self->meta, work->provider->name, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME, work->isbn,
 			AXIS_BOOKS_META_WAIT_MS, &work->answer, &local);
 	else
-		ok = axis_meta_search(self->meta, work->provider->name, AXIS_META_KIND_BOOK, work->query, 0,
+		ok = axis_meta_search_page(self->meta, work->provider->name, AXIS_META_KIND_BOOK, work->query, 0, work->page,
 			AXIS_BOOKS_META_WAIT_MS, &work->answer, &local);
 	/* Hardcover did not answer (it refused, the day's budget is spent, or
 	 * the network failed): Open Library is asked, and the page says so. */
@@ -1137,8 +1150,8 @@ add_run(
 			ok = axis_meta_find(self->meta, work->provider->name, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME,
 				work->isbn, AXIS_BOOKS_META_WAIT_MS, &other, &local);
 		else
-			ok = axis_meta_search(self->meta, work->provider->name, AXIS_META_KIND_BOOK, work->query, 0,
-				AXIS_BOOKS_META_WAIT_MS, &other, &local);
+			ok = axis_meta_search_page(self->meta, work->provider->name, AXIS_META_KIND_BOOK, work->query, 0,
+				work->page, AXIS_BOOKS_META_WAIT_MS, &other, &local);
 		if (ok) {
 			axis_meta_search_answer_clear(&work->answer);
 			work->answer = other;
@@ -1167,6 +1180,71 @@ add_run(
 			g_array_append_val(ids, title->id);
 	}
 	(void)axis_books_find_titles(self, ids, &work->books, &work->error);
+}
+
+/* The Add page's address for page @page of the search, with the provider
+ * that answered. */
+static gchar *
+add_href(
+	const AddWork *work,
+	guint          page
+){
+	g_autofree gchar *q = g_uri_escape_string(work->query, NULL, TRUE);
+
+	return g_strdup_printf("/books/add?q=%s&page=%u&from=%s", q, page, work->provider->name);
+}
+
+static HtmxNode *
+pager_link(
+	const AddWork *work,
+	guint          page,
+	const gchar   *text
+){
+	g_autofree gchar *href = add_href(work, page);
+
+	return axis_web_browser_link(href, text);
+}
+
+/* What the provider counts, for the line above the results. */
+static gchar *
+count_text(const AddWork *work)
+{
+	g_autofree gchar *number = NULL;
+
+	if (work->isbn != NULL || work->answer.total < 0)
+		return work->page > 1 ? g_strdup_printf("Page %u of the results.", work->page) : NULL;
+	number = axis_web_format_count((guint)MIN(work->answer.total, (gint64)G_MAXUINT));
+	if (work->page > 1)
+		return g_strdup_printf("%s found %s %s. This is page %u of them.", work->provider->label, number,
+			work->answer.total == 1 ? "book" : "books", work->page);
+	return g_strdup_printf("%s found %s %s.", work->provider->label, number, work->answer.total == 1 ? "book" :
+		"books");
+}
+
+/* The pages of a search: the first (from the third on) and the one before,
+ * and the one after while the provider has more (to the last page Axis
+ * asks for). */
+static HtmxNode *
+add_pager(const AddWork *work)
+{
+	HtmxDiv *foot = htmx_div_new();
+	gboolean next = work->isbn == NULL && work->answer.more && work->page < AXIS_META_BOOK_SEARCH_MAX_PAGE;
+
+	htmx_element_add_class(HTMX_ELEMENT(foot), "list-foot");
+	if (work->page > 1 || next) {
+		HtmxNav *pager = htmx_nav_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
+		htmx_element_set_attribute(HTMX_ELEMENT(pager), "aria-label", "Pages");
+		if (work->page > 2)
+			ADD(pager, pager_link(work, 1, "First page"));
+		if (work->page > 1)
+			ADD(pager, pager_link(work, work->page - 1, "Previous page"));
+		if (next)
+			ADD(pager, pager_link(work, work->page + 1, "Next page"));
+		ADD(foot, pager);
+	}
+	return HTMX_NODE(foot);
 }
 
 /* "by Ann Example" under a card's overview. */
@@ -1249,6 +1327,11 @@ add_done(
 
 		ADD(content, axis_web_storage_text("notice notice-warning", why));
 	}
+	if (n == 0 && work->page > 1 && work->isbn == NULL) {
+		ADD(content, axis_web_storage_text("no-results", "There are no more results."));
+		ADD(content, add_pager(work));
+		return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
+	}
 	if (n == 0) {
 		g_autofree gchar *text = work->isbn != NULL ?
 			g_strdup_printf("%s knows no book with the ISBN %s.", work->provider->label, work->isbn) :
@@ -1257,6 +1340,12 @@ add_done(
 
 		ADD(content, axis_web_storage_text("no-results", text));
 		return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
+	}
+	{
+		g_autofree gchar *count = count_text(work);
+
+		if (count != NULL)
+			ADD(content, axis_web_storage_text("list-count", count));
 	}
 
 	/* One form for the results: the choices once, an Add on each card. */
@@ -1304,6 +1393,7 @@ add_done(
 		ADD(form, grid);
 		ADD(content, form);
 	}
+	ADD(content, add_pager(work));
 	ADD(content, axis_web_meta_attribution(work->provider));
 	return axis_web_page_respond(request, "Add a book", HTMX_NODE(content));
 }
@@ -1313,7 +1403,19 @@ handle_add_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	AddWork *work = g_new0(AddWork, 1);
 	const gchar *raw = htmx_request_get_query_param(request, "q");
+	const gchar *page = htmx_request_get_query_param(request, "page");
+	const gchar *from = htmx_request_get_query_param(request, "from");
 
+	/* A page the Add page links to; anything else is the first. */
+	work->page = 1;
+	if (page != NULL && strlen(page) <= 3 && page[strspn(page, "0123456789")] == '\0' && page[0] != '\0') {
+		guint64 number = g_ascii_strtoull(page, NULL, 10);
+
+		if (number >= 1 && number <= AXIS_META_BOOK_SEARCH_MAX_PAGE)
+			work->page = (guint)number;
+	}
+	if (from != NULL && axis_meta_provider_name_valid(from))
+		work->from = g_strdup(from);
 	if (raw != NULL && (strlen(raw) > MAX_QUERY_BYTES || !g_utf8_validate(raw, -1, NULL))) {
 		work->too_long = TRUE;
 	} else {
@@ -1322,6 +1424,9 @@ handle_add_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 			g_clear_pointer(&work->query, g_free);
 		if (work->query != NULL)
 			work->isbn = axis_meta_isbn13_of(work->query);
+		/* An ISBN finds one work: there are no pages. */
+		if (work->isbn != NULL)
+			work->page = 1;
 	}
 	return axis_books_web_dispatch(user_data, request, add_run, add_done, work, add_work_free);
 }
@@ -1862,8 +1967,9 @@ details_page(
 	if (work->provider == NULL)
 		primary = g_strdup("No books provider can answer now.");
 	else if (work->provider->signin != NULL)
-		primary = g_strdup_printf("%s gives the details of books, and Open Library their covers. Open Library also "
-			"answers when %s does not.", work->provider->label, work->provider->label);
+		primary = g_strdup_printf("%s gives the details and covers of books. Open Library gives the cover of a "
+			"book that %s has none for, and answers when %s does not.", work->provider->label, work->provider->label,
+			work->provider->label);
 	else
 		primary = g_strdup_printf("%s gives the details and covers of books.", work->provider->label);
 	ADD(card, axis_web_storage_text(NULL, primary));

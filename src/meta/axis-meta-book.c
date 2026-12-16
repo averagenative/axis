@@ -490,3 +490,159 @@ axis_meta_isbn10_of(const gchar *isbn13)
 	out[10] = '\0';
 	return g_strdup(out);
 }
+
+/* ── A search by words ──────────────────────────────────────────── */
+
+#define WORDS_MAX_BYTES 1024
+
+gchar *
+axis_meta_book_words(const gchar *text)
+{
+	g_autofree gchar *valid = NULL;
+	g_autofree gchar *folded = NULL;
+	g_autofree gchar *split = NULL;
+	GString *out;
+	const gchar *p;
+	gboolean space = FALSE;
+
+	if (text == NULL)
+		return NULL;
+	valid = g_utf8_make_valid(text, MIN(strlen(text), WORDS_MAX_BYTES));
+	folded = g_utf8_casefold(valid, -1);
+	split = g_utf8_normalize(folded, -1, G_NORMALIZE_NFKD);
+	if (split == NULL)
+		return NULL;
+	out = g_string_new(NULL);
+	for (p = split; *p != '\0'; p = g_utf8_next_char(p)) {
+		gunichar c = g_utf8_get_char(p);
+
+		if (g_unichar_ismark(c))
+			continue;
+		if (!g_unichar_isalnum(c)) {
+			space = out->len > 0;
+			continue;
+		}
+		if (space)
+			g_string_append_c(out, ' ');
+		space = FALSE;
+		g_string_append_unichar(out, c);
+	}
+	if (out->len == 0) {
+		g_string_free(out, TRUE);
+		return NULL;
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* Whether every word of @words is a word of @name (both folded). */
+static gboolean
+words_in(
+	const gchar *words,
+	const gchar *name
+){
+	g_auto(GStrv) wanted = g_strsplit(words, " ", -1);
+	g_auto(GStrv) have = g_strsplit(name, " ", -1);
+	guint i;
+
+	for (i = 0; wanted[i] != NULL; i++) {
+		if (!g_strv_contains((const gchar *const *)have, wanted[i]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_meta_book_by_author(
+	const AxisMetaTitle *title,
+	const gchar         *words
+){
+	guint i;
+
+	if (words == NULL || title->book == NULL || title->book->credits == NULL)
+		return FALSE;
+	for (i = 0; i < title->book->credits->len; i++) {
+		const AxisMetaBookCredit *credit = g_ptr_array_index(title->book->credits, i);
+		g_autofree gchar *name = NULL;
+
+		if (g_strcmp0(credit->role, "author") != 0)
+			continue;
+		name = axis_meta_book_words(credit->name);
+		if (name != NULL && words_in(words, name))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Whether @title's own title, folded, is @words. */
+static gboolean
+titled(
+	const AxisMetaTitle *title,
+	const gchar         *words
+){
+	g_autofree gchar *own = axis_meta_book_words(title->title);
+
+	return words != NULL && g_strcmp0(own, words) == 0;
+}
+
+/* Moves @title from @from (at @index) to @page unless a work of the same id
+ * is there; leaves a hole in @from. */
+static void
+take(
+	GPtrArray *page,
+	GPtrArray *from,
+	guint      index
+){
+	AxisMetaTitle *title = g_ptr_array_index(from, index);
+	guint i;
+
+	if (page->len >= AXIS_META_MAX_RESULTS)
+		return;
+	for (i = 0; i < page->len; i++) {
+		const AxisMetaTitle *other = g_ptr_array_index(page, i);
+
+		if (g_strcmp0(other->provider, title->provider) == 0 && g_strcmp0(other->provider_id, title->provider_id) == 0)
+			return;
+	}
+	g_ptr_array_add(page, title);
+	from->pdata[index] = NULL;
+}
+
+GPtrArray *
+axis_meta_book_merge_search(
+	const gchar *text,
+	GPtrArray   *by_title,
+	GPtrArray   *by_author
+){
+	GPtrArray *page = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	g_autofree gchar *words = axis_meta_book_words(text);
+	guint i;
+
+	/* The work of that title. */
+	for (i = 0; by_title != NULL && i < by_title->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(by_title, i);
+
+		if (title != NULL && titled(title, words))
+			take(page, by_title, i);
+	}
+	/* The works of the author of that name, most read first. */
+	for (i = 0; by_author != NULL && i < by_author->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(by_author, i);
+
+		if (title != NULL && !titled(title, words) && axis_meta_book_by_author(title, words))
+			take(page, by_author, i);
+	}
+	/* Everything else, in the provider's order, but the works of such an
+	 * author when the provider was asked for them: a page of by_author has
+	 * them. */
+	for (i = 0; by_title != NULL && i < by_title->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(by_title, i);
+
+		if (title != NULL && (by_author == NULL || !axis_meta_book_by_author(title, words)))
+			take(page, by_title, i);
+	}
+	if (by_title != NULL)
+		g_ptr_array_unref(by_title);
+	if (by_author != NULL)
+		g_ptr_array_unref(by_author);
+	return page;
+}

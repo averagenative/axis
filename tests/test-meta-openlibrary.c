@@ -72,10 +72,12 @@ test_parse_search(void)
 	const AxisMetaTitle *one;
 	const AxisMetaTitle *two;
 	const AxisMetaTitle *four;
+	gint64 found = 0;
 	guint i;
 
-	g_assert_true(axis_meta_openlibrary_parse_search(text, length, &titles, &error));
+	g_assert_true(axis_meta_openlibrary_parse_search(text, length, &titles, &found, &error));
 	g_assert_no_error(error);
+	g_assert_cmpint(found, ==, 5);
 	/* The edition, the repeat and the work without a title are left out. */
 	g_assert_cmpuint(titles->len, ==, 3);
 	for (i = 0; i < titles->len; i++) {
@@ -249,8 +251,10 @@ test_parse_refused(void)
 		switch (cases[i].which) {
 		case 0: {
 			g_autoptr(GPtrArray) titles = NULL;
+			gint64 found = 0;
 
-			ok = axis_meta_openlibrary_parse_search(cases[i].text, length, &titles, &error);
+			ok = axis_meta_openlibrary_parse_search(cases[i].text, length, &titles, &found, &error);
+			g_assert_cmpint(found, ==, -1);
 			g_assert_null(titles);
 			break;
 		}
@@ -795,8 +799,9 @@ ask_search(gpointer data)
 	AxisMetaSearchAnswer answer;
 	g_autoptr(GError) error = NULL;
 
-	g_assert_true(axis_meta_search(ask->fx->meta, "openlibrary", AXIS_META_KIND_BOOK, ask->text, 0, 8000, &answer,
+	g_assert_true(axis_meta_search(ask->fx->meta, "openlibrary", AXIS_META_KIND_BOOK, ask->text, 0, 15000, &answer,
 		&error));
+	g_assert_false(answer.saved);
 	g_assert_no_error(error);
 	axis_meta_search_answer_clear(&answer);
 	return NULL;
@@ -823,7 +828,8 @@ test_without_contact(Fixture *fx, gconstpointer data)
 	for (i = 0; i < G_N_ELEMENTS(texts); i++)
 		g_thread_join(threads[i]);
 	times = axis_test_plex_request_times(fx->api);
-	g_assert_cmpuint(times->len, ==, G_N_ELEMENTS(texts));
+	/* Two requests a search: by every field, and by the authors' names. */
+	g_assert_cmpuint(times->len, ==, 2 * G_N_ELEMENTS(texts));
 	for (i = 1; i < times->len; i++) {
 		gint64 gap = g_array_index(times, gint64, i) - g_array_index(times, gint64, i - 1);
 

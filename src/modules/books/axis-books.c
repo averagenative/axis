@@ -402,9 +402,8 @@ axis_books_get_module(void)
 		info.register_routes = register_routes;
 		info.nav_entries = nav_entries;
 		info.description = "The ebooks Axis looks after: find a book by its title, its author or an ISBN, with "
-			"details from Hardcover once Axis is signed in to it and from Open Library otherwise, covers from Open "
-			"Library, and keep the list of the books you want. This version does not search for books or download "
-			"them yet.";
+			"details and covers from Hardcover once Axis is signed in to it and from Open Library otherwise, and "
+			"keep the list of the books you want. This version does not search for books or download them yet.";
 		info.settings = settings_table;
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;

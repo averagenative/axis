@@ -645,6 +645,9 @@ axis_meta_title_period(
  * @saved: the provider did not answer this time (in time): what is shown is
  *   what was saved before (or nothing, when @fetched_us is 0)
  * @problem: (nullable): why the provider did not answer, safe to show
+ * @total: how many results the provider counts for the whole search, all
+ *   pages; -1 when it does not say (a search of books says it)
+ * @more: the provider has a page after this one (a search of books)
  */
 typedef struct
 {
@@ -654,7 +657,16 @@ typedef struct
 	gboolean                    stale;
 	gboolean                    saved;
 	gchar                      *problem;
+	gint64                      total;
+	gboolean                    more;
 } AxisMetaSearchAnswer;
+
+/* The last page of a search of books that is asked for (of a film or a
+ * series: 2). */
+#define AXIS_META_BOOK_SEARCH_MAX_PAGE 100
+
+/* The most results a provider's count is kept as (meta_search.total). */
+#define AXIS_META_SEARCH_MAX_TOTAL 1000000000
 
 void
 axis_meta_search_answer_clear(AxisMetaSearchAnswer *answer);
@@ -687,8 +699,9 @@ axis_meta_search(
 	GError               **error
 );
 
-/* As axis_meta_search(), for page @page (1 or 2) of the provider's answer;
- * the second page is kept as a lookup of its own. */
+/* As axis_meta_search(), for page @page of the provider's answer (1 or 2
+ * of a film or a series, 1 to %AXIS_META_BOOK_SEARCH_MAX_PAGE of a book);
+ * every page after the first is kept as a lookup of its own. */
 gboolean
 axis_meta_search_page(
 	AxisMeta              *self,

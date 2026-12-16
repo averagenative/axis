@@ -32,14 +32,85 @@ read_fixture(
 	return text;
 }
 
-/* A search by a work's key answers its people; any other the search
- * fixture. */
+/* The made-up Gus Mockname's 25 works ("Made-up Tale 01" to "25"), by how
+ * many people read them, most first: tale numbers in an order that is not
+ * theirs (as tests/tools/make-hardcover-fixtures.py makes Hardcover's). */
+static guint
+gus_read(guint rank)
+{
+	return ((rank * 7 + 3) % AXIS_TEST_BOOKS_GUS_WORKS) + 1;
+}
+
+static void
+add_doc(
+	GString     *out,
+	const gchar *key,
+	const gchar *title,
+	const gchar *author,
+	const gchar *author_key,
+	guint        year
+){
+	g_string_append_printf(out, "%s{\"key\": \"/works/%s\", \"title\": \"%s\", \"author_name\": [\"%s\"],"
+		" \"author_key\": [\"%s\"], \"first_publish_year\": %u}", out->str[out->len - 1] == '[' ? "" : ", ", key,
+		title, author, author_key, year);
+}
+
+/* A page of 20 of a search with "gus" in it: by the authors' names (his
+ * works, most read first, 25), or by every field (three books of other
+ * people's with his words in their titles, then his works least read
+ * first, 28). */
+static gchar *
+gus_page(
+	gboolean by_author,
+	guint    page
+){
+	static const struct
+	{
+		const gchar *key;
+		const gchar *title;
+		const gchar *author;
+		const gchar *author_key;
+		guint        year;
+	} others[] = {
+		{ "OL9100201W", "The Mockname Papers", "Ivy Sample", "OL9100011A", 2016 },
+		{ "OL9100202W", "Gus and the Mockname Fair", "Jo Example", "OL9100012A", 2018 },
+		{ "OL9100203W", "Gus Mockname", "Kit Placeholder", "OL9100013A", 2020 },
+	};
+	guint total = by_author ? AXIS_TEST_BOOKS_GUS_WORKS : AXIS_TEST_BOOKS_GUS_WORKS + G_N_ELEMENTS(others);
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	g_string_append_printf(out, "{\"numFound\": %u, \"start\": %u, \"docs\": [", total, (page - 1) * 20);
+	for (i = (page - 1) * 20; i < page * 20 && i < total; i++) {
+		guint tale;
+		g_autofree gchar *key = NULL;
+		g_autofree gchar *title = NULL;
+
+		if (!by_author && i < G_N_ELEMENTS(others)) {
+			add_doc(out, others[i].key, others[i].title, others[i].author, others[i].author_key, others[i].year);
+			continue;
+		}
+		tale = by_author ? gus_read(i) : gus_read(total - 1 - i);
+		key = g_strdup_printf("OL91003%02uW", tale);
+		title = g_strdup_printf("Made-up Tale %02u", tale);
+		add_doc(out, key, title, "Gus Mockname", "OL9100010A", 2000 + tale);
+	}
+	g_string_append(out, "]}");
+	return g_string_free(out, FALSE);
+}
+
+/* A search by a work's key answers its people; one with "gus" in it a page
+ * of Gus Mockname's (gus_page()); one by the authors' names alone nothing
+ * else; any other the search fixture. */
 static void
 handle(
 	const AxisTestPlexRequest *request,
 	AxisTestPlexAnswer        *answer,
 	gpointer                   user_data
 ){
+	g_autoptr(GHashTable) params = NULL;
+	const gchar *page_text;
+	gboolean by_author;
 	gsize length = 0;
 	gchar *text;
 
@@ -47,10 +118,22 @@ handle(
 		answer->status = 404;
 		return;
 	}
-	if (request->query != NULL && strstr(request->query, "q=key:/works/OL9000001W") != NULL)
+	params = request->query != NULL ? g_uri_parse_params(request->query, -1, "&", G_URI_PARAMS_NONE, NULL) : NULL;
+	page_text = params != NULL ? g_hash_table_lookup(params, "page") : NULL;
+	by_author = params != NULL && g_hash_table_lookup(params, "author") != NULL;
+	if (request->query != NULL && strstr(request->query, "q=key:/works/OL9000001W") != NULL) {
 		text = read_fixture("people-OL9000001W.json", &length);
-	else
+	} else if (request->query != NULL && strstr(request->query, "gus") != NULL) {
+		guint page = page_text != NULL ? (guint)g_ascii_strtoull(page_text, NULL, 10) : 1;
+
+		text = page >= 1 && page <= 2 ? gus_page(by_author, page) : g_strdup("{\"numFound\": 0, \"docs\": []}");
+		length = strlen(text);
+	} else if (by_author) {
+		text = g_strdup("{\"numFound\": 0, \"start\": 0, \"docs\": []}");
+		length = strlen(text);
+	} else {
 		text = read_fixture("search-works.json", &length);
+	}
 	answer->status = 200;
 	answer->content_type = g_strdup("application/json");
 	answer->body = g_bytes_new_take(text, length);
