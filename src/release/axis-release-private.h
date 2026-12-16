@@ -91,6 +91,23 @@ axis_release_extension(
 	guint       *stop
 );
 
+/* A book's format word ("epub", "KEPUB"): its AxisBookFormat, 0 for
+ * anything else. */
+gint
+axis_release_book_format_word(
+	const gchar *word,
+	gsize        length
+);
+
+/* A language a book's name states ("eng", "English"; "en" only with
+ * @short_ok): its ISO 639-1 code, %NULL for anything else. */
+const gchar *
+axis_release_book_language_word(
+	const gchar *word,
+	gsize        length,
+	gboolean     short_ok
+);
+
 /* Whether @label (@length bytes) is a top-level domain that sites use. */
 gboolean
 axis_release_tld(

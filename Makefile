@@ -330,6 +330,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/release/axis-release.c $(SRCDIR)/release/axis-release-tables.c \
                     $(SRCDIR)/release/axis-release-parse.c $(SRCDIR)/release/axis-release-match.c \
                     $(SRCDIR)/release/axis-release-episodes.c $(SRCDIR)/release/axis-release-after.c \
+                    $(SRCDIR)/release/axis-release-book.c \
                     $(SRCDIR)/quality/axis-quality-ladder.c $(SRCDIR)/quality/axis-quality-rule.c \
                     $(SRCDIR)/quality/axis-quality-profile.c $(SRCDIR)/quality/axis-quality-builtin.c \
                     $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/quality/axis-quality-wait.c \

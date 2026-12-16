@@ -32,6 +32,7 @@
 
 #include "axis-test-release.h"
 #include "release/axis-release.h"
+#include "release/axis-release-book.h"
 
 #define DIR "tests/fixtures/release/"
 
@@ -1749,6 +1750,189 @@ test_after_hostile(void)
 	g_assert_false(after.read);
 }
 
+/* ── A book's name (add-books-module, stage 1b) ─────────────────── */
+
+static void
+test_book_author_title_year_format(void)
+{
+	g_autoptr(AxisReleaseBook) book = axis_release_book_parse("Ann Example - The Saltmere Ledger (2021) (retail) (epub)");
+	g_autoptr(AxisReleaseBook) scene = axis_release_book_parse("Ann_Example-The_Saltmere_Ledger-RETAIL-EPUB-2021-NOGRP");
+	g_autoptr(AxisReleaseBook) swapped = axis_release_book_parse("The Saltmere Ledger (2021) - Ann Example.epub");
+	g_autoptr(AxisReleaseBook) by = axis_release_book_parse("The Saltmere Ledger by Ann Example [ENG / epub]");
+	g_autoptr(AxisReleaseBook) archive = axis_release_book_parse("Ann Example - The Saltmere Ledger (Epub).rar");
+	g_autoptr(AxisReleaseBook) kepub = axis_release_book_parse("Example, Ann - The Saltmere Ledger.kepub.epub");
+	g_autoptr(AxisReleaseBook) plain = axis_release_book_parse("Ann Example - The Saltmere Ledger");
+
+	g_assert_null(book->refused);
+	g_assert_cmpstr(book->author, ==, "Ann Example");
+	g_assert_cmpstr(book->title, ==, "The Saltmere Ledger");
+	g_assert_cmpint(book->year, ==, 2021);
+	g_assert_cmpint(book->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_cmpuint(book->formats, ==, AXIS_BOOK_FORMAT_BIT(AXIS_BOOK_FORMAT_EPUB));
+	g_assert_true(book->retail);
+	g_assert_false(book->pack || book->summary || book->study_guide || book->audio);
+	g_assert_cmpuint(book->unknown->len, ==, 0);
+
+	/* The other forms of section 4 of the design. */
+	g_assert_cmpstr(scene->author, ==, "Ann Example");
+	g_assert_cmpstr(scene->title, ==, "The Saltmere Ledger");
+	g_assert_cmpint(scene->year, ==, 2021);
+	g_assert_true(scene->retail);
+	g_assert_cmpint(scene->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_cmpstr(swapped->author, ==, "The Saltmere Ledger");
+	g_assert_cmpstr(swapped->title, ==, "Ann Example");
+	g_assert_true(swapped->either_order);
+	g_assert_cmpint(swapped->year, ==, 2021);
+	g_assert_cmpint(swapped->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_cmpstr(by->author, ==, "Ann Example");
+	g_assert_cmpstr(by->title, ==, "The Saltmere Ledger");
+	g_assert_cmpstr(by->language, ==, "en");
+	g_assert_cmpint(by->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_cmpstr(archive->title, ==, "The Saltmere Ledger");
+	g_assert_cmpint(archive->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_cmpstr(kepub->author, ==, "Example, Ann");
+	g_assert_cmpint(kepub->format, ==, AXIS_BOOK_FORMAT_KEPUB);
+	/* Nothing inferred: no format stated, none reported. */
+	g_assert_cmpint(plain->format, ==, AXIS_BOOK_FORMAT_NONE);
+	g_assert_cmpuint(plain->formats, ==, 0);
+	g_assert_cmpint(plain->year, ==, 0);
+	g_assert_false(plain->retail);
+}
+
+static void
+test_book_series_number(void)
+{
+	g_autoptr(AxisReleaseBook) book = axis_release_book_parse("Ann Example - Saltmere Cycle 03 - The Copperfen Gate [epub]");
+	g_autoptr(AxisReleaseBook) bracketed = axis_release_book_parse("Ann Example - [Saltmere Cycle 03] - The Copperfen Gate");
+	g_autoptr(AxisReleaseBook) after = axis_release_book_parse("Ann Example - The Copperfen Gate (Saltmere Cycle #3) (mobi)");
+
+	g_assert_cmpstr(book->author, ==, "Ann Example");
+	g_assert_cmpstr(book->series, ==, "Saltmere Cycle");
+	g_assert_cmpint(book->series_number, ==, 3);
+	g_assert_cmpstr(book->title, ==, "The Copperfen Gate");
+	g_assert_cmpint(book->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_false(book->pack);
+	g_assert_cmpstr(bracketed->series, ==, "Saltmere Cycle");
+	g_assert_cmpint(bracketed->series_number, ==, 3);
+	g_assert_cmpstr(bracketed->title, ==, "The Copperfen Gate");
+	g_assert_cmpint(bracketed->format, ==, AXIS_BOOK_FORMAT_NONE);
+	g_assert_cmpstr(after->series, ==, "Saltmere Cycle");
+	g_assert_cmpint(after->series_number, ==, 3);
+	g_assert_cmpstr(after->title, ==, "The Copperfen Gate");
+	g_assert_cmpint(after->format, ==, AXIS_BOOK_FORMAT_MOBI);
+}
+
+static void
+test_book_pack(void)
+{
+	static const gchar *const packs[] = {
+		"Ann Example - Saltmere Cycle Books 1-4 (epub)",
+		"Ann Example - Collected Works (mobi)",
+		"Ann Example - Saltmere Cycle Complete Series [epub]",
+		"Ann Example - Saltmere Cycle Box Set (azw3)",
+		"Ann Example - Saltmere Cycle #1-3",
+		NULL
+	};
+	g_autoptr(AxisReleaseBook) one = axis_release_book_parse("Ann Example - Saltmere Cycle 03 - The Copperfen Gate");
+	guint i;
+
+	for (i = 0; packs[i] != NULL; i++) {
+		g_autoptr(AxisReleaseBook) book = axis_release_book_parse(packs[i]);
+		g_autofree gchar *said = axis_release_book_describe(book);
+
+		if (!book->pack)
+			g_error("%s is not read as a pack: %s", packs[i], said);
+		g_assert_nonnull(book->pack_words);
+	}
+	g_assert_false(one->pack);
+}
+
+static void
+test_book_no_author_part(void)
+{
+	g_autoptr(AxisReleaseBook) book = axis_release_book_parse("The.Saltmere.Ledger.2021.EPUB");
+	g_autoptr(AxisReleaseBook) spaced = axis_release_book_parse("The Saltmere Ledger epub");
+
+	g_assert_null(book->refused);
+	g_assert_null(book->author);
+	g_assert_cmpstr(book->title, ==, "The Saltmere Ledger");
+	g_assert_cmpint(book->year, ==, 2021);
+	g_assert_cmpint(book->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_null(spaced->author);
+	g_assert_cmpstr(spaced->title, ==, "The Saltmere Ledger");
+	g_assert_cmpint(spaced->format, ==, AXIS_BOOK_FORMAT_EPUB);
+}
+
+static void
+test_book_summary(void)
+{
+	g_autoptr(AxisReleaseBook) book = axis_release_book_parse("Summary of The Saltmere Ledger by Ann Example (epub)");
+	g_autoptr(AxisReleaseBook) study = axis_release_book_parse("Study Guide for The Saltmere Ledger by Ann Example");
+	g_autoptr(AxisReleaseBook) marked = axis_release_book_parse("Ann Example - The Saltmere Ledger (Summary) (pdf)");
+	g_autoptr(AxisReleaseBook) audio = axis_release_book_parse("Ann Example - The Saltmere Ledger (Unabridged) (m4b)");
+	g_autoptr(AxisReleaseBook) narrated = axis_release_book_parse("The Saltmere Ledger narrated by Bo Sample");
+
+	g_assert_true(book->summary);
+	g_assert_false(book->study_guide);
+	g_assert_cmpstr(book->title, ==, "The Saltmere Ledger");
+	g_assert_cmpstr(book->author, ==, "Ann Example");
+	g_assert_cmpint(book->format, ==, AXIS_BOOK_FORMAT_EPUB);
+	g_assert_true(study->study_guide);
+	g_assert_cmpstr(study->title, ==, "The Saltmere Ledger");
+	g_assert_true(marked->summary);
+	g_assert_cmpint(marked->format, ==, AXIS_BOOK_FORMAT_PDF);
+	g_assert_true(audio->audio);
+	g_assert_true(narrated->audio);
+}
+
+static void
+test_book_too_long(void)
+{
+	g_autofree gchar *name = g_strnfill(600, 'a');
+	g_autoptr(AxisReleaseBook) book = NULL;
+	g_autoptr(AxisReleaseBook) bad = axis_release_book_parse("Ann Example - \xff (epub)");
+	g_autoptr(AxisReleaseBook) control = axis_release_book_parse("Ann Example\t- Title (epub)");
+	g_autoptr(AxisReleaseBook) edge = NULL;
+	g_autofree gchar *at_limit = g_strnfill(AXIS_RELEASE_NAME_MAX - 5, 'b');
+	g_autofree gchar *limit_name = g_strconcat(at_limit, ".epub", NULL);
+
+	/* 600 bytes, and words that would be read in a shorter name. */
+	memcpy(name, "Ann Example - The Saltmere Ledger (epub) ", 41);
+	book = axis_release_book_parse(name);
+	g_assert_cmpstr(book->refused, ==, "it is longer than 512 bytes");
+	g_assert_null(book->author);
+	g_assert_null(book->title);
+	g_assert_cmpint(book->format, ==, AXIS_BOOK_FORMAT_NONE);
+	g_assert_cmpuint(book->formats, ==, 0);
+	g_assert_cmpint(book->year, ==, 0);
+	g_assert_false(book->retail || book->pack || book->summary || book->audio);
+	g_assert_cmpstr(bad->refused, ==, "it is not text");
+	g_assert_null(bad->title);
+	g_assert_cmpstr(control->refused, ==, "it is not text");
+	/* 512 bytes are read. */
+	g_assert_cmpuint(strlen(limit_name), ==, AXIS_RELEASE_NAME_MAX);
+	edge = axis_release_book_parse(limit_name);
+	g_assert_null(edge->refused);
+	g_assert_cmpint(edge->format, ==, AXIS_BOOK_FORMAT_EPUB);
+}
+
+static void
+test_book_formats(void)
+{
+	AxisBookFormat format = AXIS_BOOK_FORMAT_NONE;
+	guint i;
+
+	for (i = 1; i < AXIS_BOOK_N_FORMATS; i++) {
+		g_assert_true(axis_book_format_from_name(axis_book_format_name(i), &format));
+		g_assert_cmpint(format, ==, (gint)i);
+		g_assert_true(axis_book_format_from_name(axis_book_format_label(i), &format));
+		g_assert_cmpint(format, ==, (gint)i);
+	}
+	g_assert_false(axis_book_format_from_name("mkv", NULL));
+	g_assert_false(axis_book_format_from_name(NULL, NULL));
+	g_assert_false(axis_book_format_from_name("", NULL));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1780,6 +1964,13 @@ main(int argc, char **argv)
 	g_test_add_func("/release/names", test_names);
 	g_test_add_func("/release/states", test_states);
 	g_test_add_func("/release/states/season-shapes", test_season_shapes);
+	g_test_add_func("/release/book/author-title-year-format", test_book_author_title_year_format);
+	g_test_add_func("/release/book/series-number", test_book_series_number);
+	g_test_add_func("/release/book/pack", test_book_pack);
+	g_test_add_func("/release/book/no-author-part", test_book_no_author_part);
+	g_test_add_func("/release/book/summary", test_book_summary);
+	g_test_add_func("/release/book/too-long", test_book_too_long);
+	g_test_add_func("/release/book/formats", test_book_formats);
 
 	return g_test_run();
 }
