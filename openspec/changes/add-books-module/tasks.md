@@ -1,6 +1,6 @@
 # Tasks: a Books module
 
-The work is in seven stages, and stage 1 in three pull requests. Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a task for its test. Where it can be done, see the test fail with its check switched off before the stage is merged.
+The work is in eight stages (1 to 7, and 2b, which the owner added on 2026-12-15 right after stage 2), and stage 1 in three pull requests. Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a task for its test. Where it can be done, see the test fail with its check switched off before the stage is merged.
 
 The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 2 needs question 4; stage 3 needs question 5; stage 5 needs question 6; stage 6 needs question 3. A stage whose question is not answered waits. The owner answered all six on 2026-12-15, with the recommendations.
 
@@ -132,6 +132,7 @@ Build:
 - [ ] 4.3 The hand-over: the work area, the copy across volumes with verification, the rename into the folder's top under a name not taken, mode 0644, the record; a run taken up after a crash finishes it or removes the work file.
 - [ ] 4.4 The watch: a job that looks for each open hand-over by name, size and inode, once a minute for an hour, hourly after; Handed over; the notice after `books.handover_wait`; "Take it back" into the recycle folder, under the folder's guard, giving up when the file is gone.
 - [ ] 4.5 The guide page "Hand books to Calibre-Web-Automated": the folder shared by both containers, its owner and mode, the poll mode on a network share, and what "Handed over" does and does not say. The review by someone who did not write it.
+- [ ] 4.6 The form of a Books library folder (added under Storage, changed on the folder's page) says plainly which of two kinds the folder is, a folder Axis keeps itself (Author/Title) or an ingest folder that a library application watches, and under each what follows from it (`design.md`, section 6, step 0). Its test checks both texts and that a folder's kind is shown on its page.
 
 Tests, `books`:
 
@@ -140,6 +141,25 @@ Tests, `books`:
 - [ ] 4.12 `/web/books/handover-volume-top`: The volume's top.
 - [ ] 4.13 `/books/handover/taken`: Taken.
 - [ ] 4.14 `/books/handover/not-taken`: Not taken.
+
+## 10. Stage 2b: a book in a person's hands (hard, after stage 1c)
+
+Numbered 10 so that the tasks of the later stages keep their numbers. This stage brings Axis's first mail client and its first reader (`design.md`, section 6b). Nothing is built before its design pass is written and reviewed.
+
+Design, before any code:
+
+- [ ] 10.1 The design pass of the mail client: SMTP (TLS required, the password a secret setting) and the Gmail sign-in (Google's OAuth with `gmail.send`, sent through the Gmail API; the grant, since Google's device grant does not allow Gmail's scopes; the project's client registered with Google and its verification for a sensitive scope; the refresh token a secret setting); the outbound binding for mail; the size limits of the mail service and of Amazon, and the formats Amazon takes by mail, read in their documents; each person's device addresses; the approved-sender note; the record and the daily limit of sends; the spec requirements and scenarios.
+- [ ] 10.2 The design pass of the reader: the chapter pages from the EPUB reader of stage 1c, the allowlist of elements and attributes, the rewriting of links and images, the image serving, the size of a page, each person's place, the content security policy unchanged, and the spec requirements and scenarios.
+- [ ] 10.3 Both designs reviewed by someone who did not write them, and the findings answered in the designs, before 10.4 starts.
+
+Build:
+
+- [ ] 10.4 Download: a book's file for administrators, and the switch for household members who may make requests, which stage 7 turns on.
+- [ ] 10.5 Send to Kindle: device addresses on each person's account page, the two ways of sending and their settings, the limits checked before a send, the approved-sender note, the record; its review by someone who did not write it.
+- [ ] 10.6 Reading in the browser: the chapter pages, the images through Axis, the place kept for each person, "Continue reading"; a fuzz target for the sanitizer with seeds of every hostile form in `design.md`, section 6b; its review by someone who did not write it.
+- [ ] 10.7 The guide page "Read a book, or send it to a Kindle", with its **Verified** note, and the stage's known limits.
+
+Out of scope for now: an OPDS catalogue served by Axis (offered and not chosen).
 
 ## 5. Stage 3: books already there (hard)
 
