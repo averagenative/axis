@@ -8,6 +8,8 @@
 
 #include <htmx-glib.h>
 
+#include "core/axis-setting.h"
+#include "db/axis-db-conn.h"
 #include "modules/books/axis-books.h"
 #include "web/axis-web.h"
 
@@ -23,6 +25,7 @@ struct _AxisBooks
 	AxisSettings *settings;		/* owned reference, nullable */
 	AxisMeta     *meta;
 	AxisStorage  *storage;
+	AxisAcquire  *acquire;		/* owned, nullable: no indexers or download clients to search with */
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
 };
@@ -41,6 +44,49 @@ axis_books_web_dispatch(
 	gpointer            data,
 	GDestroyNotify      free_data
 );
+
+/* The module's settings, with the words of their choices. */
+const AxisSettingInfo *
+axis_books_setting_table(void);
+
+/* "The Saltmere Ledger by Ann Example", for the history; %NULL on error. */
+gchar *
+axis_books_label_of(
+	AxisDbConn  *conn,
+	gint64       title_id,
+	GError     **error
+);
+
+/* One entry of a book's history, in the open transaction or alone. */
+gboolean
+axis_books_store_event(
+	AxisDbConn   *conn,
+	gint64        book_id,
+	gint64        title_id,
+	const gchar  *label,
+	const gchar  *kind,
+	const gchar  *text,
+	const gchar  *user,
+	gint64        search_id,
+	gint64        grab_id,
+	GError      **error
+);
+
+/* Queues a book's search (books.search); a manual search ("list") has a key
+ * of its own, and a person's search is raised above the scheduler's. */
+gboolean
+axis_books_store_enqueue_search(
+	AxisDbConn   *conn,
+	gint64        book_id,
+	const gchar  *cause,
+	const gchar  *user,
+	gboolean     *created,
+	GError      **error
+);
+
+/* The format profile's words and order, for the manual search's page. */
+const AxisAcquireOwnJudge *
+axis_books_judge(void);
 
 /* The module's pages, its part of the dashboard and its title actions
  * (axis-books-web.c). */

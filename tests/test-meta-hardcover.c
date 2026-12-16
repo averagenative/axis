@@ -718,7 +718,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->downloads_ui = axis_web_downloads_new(fx->downloads, fx->t->storage, NULL);
 	fx->quality = axis_quality_store_new(fx->t->pool, fx->settings);
 	fx->quality_ui = axis_web_quality_new(fx->quality);
-	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, fx->t->storage);
+	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, NULL, NULL, fx->t->storage);
 
 	fx->registry = axis_module_registry_new();
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
