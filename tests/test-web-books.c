@@ -358,6 +358,13 @@ find_paperback(Fixture *fx)
 	assert_contains(reply.body, "<form id=\"books-add\" action=\"/books\" method=\"post\">");
 	assert_contains(reply.body, "aria-label=\"Add The Saltmere Ledger\"");
 	assert_contains(reply.body, "Open Library: Book details and covers from Open Library.");
+	/* No library folder for Books: where one is added, as the dashboard's
+	 * checklist item links. */
+	if (query_int(fx, "SELECT count(*) FROM library_root WHERE media_type = 'books'") == 0) {
+		assert_contains(reply.body, "There is no library folder for Books yet. A book can wait without one. Before "
+			"Axis files books, open </span><a href=\"/storage\">Storage</a><span>, open a disk");
+		assert_contains(reply.body, "open a disk, and add a library folder whose &quot;What it holds&quot; is Books.");
+	}
 	assert_csp_clean(reply.body);
 	save_page("add.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -438,6 +445,10 @@ test_viewer(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "This version of Axis keeps the list of books and does not search for them or "
 		"download them yet.");
 	assert_contains(reply.body, "<code>9780000000019</code>");
+	/* No library folder: said, with no link a viewer cannot use. */
+	assert_contains(reply.body, "<dd>None yet: a book can wait without one, and needs one before Axis files it</dd>");
+	assert_lacks(reply.body, "href=\"/storage\"");
+	assert_lacks(reply.body, "Add a library folder for Books");
 	assert_lacks(reply.body, "/edit\"");
 	assert_lacks(reply.body, "/remove\"");
 	assert_no_action(reply.body);
@@ -550,6 +561,11 @@ test_attribution(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "March 2019");
 	assert_contains(reply.body, "Ebook, EPUB first");
 	assert_contains(reply.body, "None yet: a book can wait without one");
+	/* No library folder for Books: the fact and the Settings card's help
+	 * line link where one is added, as the dashboard's checklist item does. */
+	assert_contains(reply.body, "<dd><span><span>None yet: a book can wait without one, and needs one before Axis files "
+		"it. </span><a href=\"/storage\">Add a library folder for Books</a><span>: open a disk under Storage");
+	assert_contains(reply.body, "Before Axis files books, open </span><a href=\"/storage\">Storage</a>");
 	/* The editions, the audio one among them; the paperback by its ISBN. */
 	assert_contains(reply.body, "Le Registre de Saltmere");
 	assert_contains(reply.body, "<code>9780000000019</code>");
@@ -812,6 +828,21 @@ test_checklist_item(Fixture *fx, gconstpointer data)
 	card = setup_card(fx);
 	g_assert_nonnull(card);
 	assert_contains(card, "takes new books.");
+
+	/* A folder now exists and the book has none: its page says where to
+	 * choose it, and sends nobody to Storage. */
+	{
+		g_autofree gchar *id = axis_test_db_query(fx->t->db, "SELECT max(id) FROM book");
+		g_autofree gchar *page = g_strdup_printf("/books/%s", id);
+
+		board = get_as(fx, fx->admin, page);
+		g_assert_cmpuint(board.status, ==, 200);
+		assert_contains(board.body, "needs one before Axis files it. </span><a href=\"#settings\">Choose one under "
+			"Settings</a>");
+		assert_lacks(board.body, "There is no library folder for Books yet.");
+		assert_lacks(board.body, ">Add a library folder for Books</a>");
+		axis_test_reply_clear(&board);
+	}
 }
 
 int

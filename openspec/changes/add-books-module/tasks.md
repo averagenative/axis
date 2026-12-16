@@ -57,6 +57,7 @@ Tests, `web-shell`:
 Found when the owner first used stage 1a on their own installation (2026-12-15), fixed in one pull request:
 
 - [x] 1.40 A page of a module that is switched off tells a signed-in administrator, on a GET, which module is off and links to Modules; everyone else gets the page of an unknown address, word for word. Test `/web/errors/module-off` (`tests/test-web.c`): A page of a module that is switched off; Someone who is not an administrator.
+- [x] 1.41 Every Books place that says a library folder for Books is missing links an administrator to where one is added, the address of the dashboard's checklist item "Add a library folder for Books" (`axis_ready_item_href`): the folder select's help line (the Add form and a book's Settings) says to open a disk under Storage and add a library folder whose "What it holds" is Books, and a book's "Library folder" fact links to Storage, or to the page's Settings when a folder exists. Someone who is not an administrator sees the words and no link. Tests `/web/books/viewer`, `/web/books/attribution`, `/web/books/checklist-item`.
 
 ## 2. Stage 1b: book names, the book search and the grab (hard)
 

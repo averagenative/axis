@@ -31,6 +31,7 @@
 
 #include <string.h>
 
+#include "acquire/axis-acquire-ready.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-meta-private.h"
@@ -228,8 +229,41 @@ profile_field(
 	return HTMX_NODE(field);
 }
 
+/* Text, a link, text: one line of running words. */
+static HtmxNode *
+words_with_link(
+	HtmxNode    *node,
+	const gchar *before,
+	const gchar *href,
+	const gchar *label,
+	const gchar *after
+){
+	if (before != NULL)
+		ADD(node, text_node(HTMX_NODE(htmx_span_new()), NULL, before));
+	ADD(node, axis_web_browser_link(href, label));
+	if (after != NULL)
+		ADD(node, text_node(HTMX_NODE(htmx_span_new()), NULL, after));
+	return node;
+}
+
+/* What to do when no library folder for Books exists, with Storage a link
+ * to the address of the dashboard's checklist item "Add a library folder
+ * for Books".  Only an administrator's forms have it: nobody else can add a
+ * folder. */
+static HtmxNode *
+no_folder_help(void)
+{
+	HtmxNode *line = HTMX_NODE(htmx_p_new());
+
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	return words_with_link(line, "There is no library folder for Books yet. A book can wait without one. Before "
+		"Axis files books, open ", axis_ready_item_href(AXIS_READY_BOOKS_ROOT), "Storage", ", open a disk, and add a "
+		"library folder whose \"What it holds\" is Books.");
+}
+
 /* A select of the library folders for Books, with "None yet"; @chosen
- * marked (-1: the only folder when there is one, else none). */
+ * marked (-1: the only folder when there is one, else none).  Only an
+ * administrator's forms have it. */
 static HtmxNode *
 folder_field(
 	const GPtrArray *folders,
@@ -261,8 +295,7 @@ folder_field(
 	}
 	ADD(field, select);
 	if (n == 0)
-		ADD(field, axis_web_storage_text("help", "There is no library folder for Books yet. A book can wait without "
-			"one; add one under Storage before Axis files books."));
+		ADD(field, no_folder_help());
 	return HTMX_NODE(field);
 }
 
@@ -941,8 +974,22 @@ book_done(
 	published = axis_book_date_text(work->facts->published, work->facts->precision);
 	axis_web_browser_fact(facts, "First published", published != NULL ? published : "Not known");
 	axis_web_browser_fact(facts, "Format profile", work->facts->profile);
-	axis_web_browser_fact(facts, "Library folder", work->facts->root != NULL ? work->facts->root :
-		"None yet: a book can wait without one, and needs one before Axis files it");
+	if (work->facts->root != NULL) {
+		axis_web_browser_fact(facts, "Library folder", work->facts->root);
+	} else if (!work->admin) {
+		axis_web_browser_fact(facts, "Library folder", "None yet: a book can wait without one, and needs one before "
+			"Axis files it");
+	} else if (work->folders != NULL && work->folders->len > 0) {
+		/* There is one to choose, on this page. */
+		axis_web_browser_fact_node(facts, "Library folder", words_with_link(HTMX_NODE(htmx_span_new()),
+			"None yet: a book can wait without one, and needs one before Axis files it. ", "#settings",
+			"Choose one under Settings", "."));
+	} else {
+		axis_web_browser_fact_node(facts, "Library folder", words_with_link(HTMX_NODE(htmx_span_new()),
+			"None yet: a book can wait without one, and needs one before Axis files it. ",
+			axis_ready_item_href(AXIS_READY_BOOKS_ROOT), axis_ready_item_action(AXIS_READY_BOOKS_ROOT),
+			": open a disk under Storage and add a library folder whose \"What it holds\" is Books."));
+	}
 	axis_web_browser_fact(facts, "Monitored", work->facts->monitored ? "Yes" : "No");
 	added = axis_web_storage_format_time(work->facts->added_us, "");
 	if (work->facts->added_by != NULL) {

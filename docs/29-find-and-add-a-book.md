@@ -144,7 +144,9 @@ attention** lists the line "sign in to Hardcover again" with a link to
      **Ebook, any format** also takes PDF and a release that names no
      format.
    - **Library folder**: a library folder for books, or **None yet**. With
-     exactly one library folder for books, Axis chooses it for you.
+     exactly one library folder for books, Axis chooses it for you. With
+     none, the form says so and links to **Storage**: open a disk there and
+     add a library folder whose **What it holds** is **Books**.
    - **Monitored**: whether Axis looks for the book. It is ticked by
      default.
 
@@ -184,6 +186,10 @@ with its reason. The dashboard counts the books in each state.
 1. Open the book's page.
 2. In **Settings**, change the **Format profile**, the **Library folder**,
    or **Monitored**, and select **Save**.
+
+A book with no library folder says **None yet** in **Library folder**. For
+an administrator, the line links to **Settings** on the same page when a
+library folder for books exists, and to **Storage** when none exists yet.
 
 To stop managing a book, tick **Yes, remove it from Books** in **Remove**,
 and select **Remove**. Axis keeps the book's details, and **History** keeps
