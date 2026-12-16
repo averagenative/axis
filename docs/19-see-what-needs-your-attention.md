@@ -60,9 +60,10 @@ The number changes while the page is open. You do not need to reload.
 | --- | --- | --- |
 | A disk is offline | After the disk has been offline for 10 minutes | The disk's page under **Library**, **Disks** |
 | A disk is not recognized at its path | At once | The disk's page |
-| Imports are blocked or partly done | At once | **Activity**, **Imports** |
+| Imports are blocked or partly done. A book's import isn't counted here: the book's own notice names it. | At once | **Activity**, **Imports** |
 | Movies need attention | At once | **Media**, **Movies**, **Wanted** |
 | Series need attention | At once | **Media**, **TV**, **Wanted** |
+| A book needs you: its import is blocked, or 20 searches found no release its format profile accepts. One notice for each book, which names it. | At once | The book's page, which links to its import. See [Find and download a book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book). |
 | A download client refused the password or key | At once | The client's page under **System**, **Sources**, **Download clients** |
 | A download client cannot take Axis's downloads as it is set up, for example Deluge with its Label plugin off. The notice says what to change. It goes away at the client's next check after you change it. | At once | The client's page |
 | A download client does not answer, or fails | After 30 minutes | The client's page |

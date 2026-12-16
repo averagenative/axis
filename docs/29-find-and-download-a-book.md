@@ -1,18 +1,21 @@
-# Find and add a book
+# Find and download a book
 
 This page shows you how to switch the Books module on, find an ebook by its
 title, its author or an ISBN, add it to the list of books that Axis looks
-after, and have Axis search for it and download it. It also shows you how
-to sign Axis in to Hardcover, which knows the series a book belongs to and
-its place in them, and how to read why Axis chose a release. The example
+after, and have Axis search for it, download it and file it in a library
+folder. It also shows you how to sign Axis in to Hardcover, which knows the
+series a book belongs to and its place in them, how to read why Axis chose
+a release, and what to do when a downloaded file isn't filed. The example
 books are "The Saltmere Ledger" and "The Copperfen Gate" by Ann Example.
 Allow about 15 minutes, and 5 more for Hardcover.
 
 Axis searches your indexers for a wanted book, takes the best release that
-the book's format profile accepts, and sends it to a download client. This
-version doesn't file books yet: once a book has downloaded, it waits at its
-download client, its state reads **To import**, and Axis neither moves nor
-deletes it. Filing books in a library folder comes in a later version.
+the book's format profile accepts, and sends it to a download client. When
+the download has arrived, Axis reads the book's file from inside, checks
+that it's the book and that it isn't locked by DRM, and files it in the
+book's library folder as `Ann Example/The Saltmere Ledger/The Saltmere
+Ledger - Ann Example.epub`. Axis doesn't hand books to a library
+application such as Calibre-Web-Automated yet.
 
 ## Before you begin
 
@@ -34,8 +37,13 @@ To search for books and download them, you also need:
   Axis asks for books only the indexers whose capabilities list book
   categories (7000, Books, and its children except magazines and comics).
 - A library folder for books. A book can wait without one, but Axis
-  searches for a book only once it has one. See
+  searches for a book only once it has one. Axis files each book in it, so
+  it must be a folder that Axis keeps, not the folder that a library
+  application watches for new books. See
   [Add disks and library folders](02-add-disks-and-library-folders.md).
+- **Read-only storage** switched off in **Settings**, so that Axis can
+  write to your disks. See
+  [Imports, leftovers and cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md).
 
 Optional: a Hardcover account, to sign Axis in to Hardcover. Axis then
 also reaches `api.hardcover.app`, and `assets.hardcover.app` for covers.
@@ -210,8 +218,9 @@ Each book has one state, worked out from what Axis knows of it:
 | **Wanted** | Axis has no file of the book and looks for it. The reason says what its last search found, or that the book has no library folder yet. |
 | **Searching** | A search for the book is queued or running. |
 | **Downloading** | A release of the book is at a download client. Axis follows it, and tries the next best release if it fails. |
-| **To import** | The release has downloaded. This version doesn't file books: the file waits at its download client, and Axis doesn't move, file or delete it. |
-| **Needs attention** | Axis searched for the book 20 times without finding a release its profile accepts. It now searches once a week. |
+| **To import** | The release has downloaded. Its import checks the file and files it in the book's library folder. |
+| **In library** | The book's file is in its library folder. The reason gives the folder and the file's name. Axis doesn't search for the book again, even when the file isn't of the first format of its profile. |
+| **Needs attention** | The import of the book's download is blocked and needs you: its file says it's another book, can't be read, or its name is taken. Or Axis searched for the book 20 times without finding a release its profile accepts, and now searches once a week. |
 | **Not out yet** | The book is first published on a day in the future. The reason gives the day, the month or the year, as precisely as Open Library knows it. Nothing is searched for it before then. |
 | **Not monitored** | An administrator stopped it. Axis doesn't look for it. A download already sent goes on. |
 
@@ -219,12 +228,17 @@ Each book has one state, worked out from what Axis knows of it:
 for, each with its reason: those that are **Wanted**, **Searching** and
 **Needs attention**. The dashboard counts the books in each state.
 
+A book whose import is blocked is also listed in **Needs attention** with a
+link to the book's page. See
+[See what needs your attention](19-see-what-needs-your-attention.md).
+
 ## Search for a book and download it
 
 Axis searches for wanted books by itself. Every 15 minutes, the scheduler
 takes at most five books, those never searched first and then those
 searched least recently. It leaves out a book that is not monitored, not
-out yet, has no library folder, or has a download in flight.
+out yet, has no library folder, has a download in flight, or has a file in
+the library.
 
 Each search of one book that grabs nothing doubles the wait before the
 next, from 6 hours up to 7 days. After 20 searches in a row without a
@@ -342,29 +356,146 @@ release. For example, a search that finds
 first** grabs the EPUB: its format comes first, so being retail doesn't
 lift the MOBI above it.
 
-## When a book has downloaded
+## How Axis checks and files a book
 
 When the download client says that the release has arrived, the book reads
-**To import** and its page has a **Download** line, such as "Ann Example -
-The Saltmere Ledger (2021) (epub), downloaded: it waits at its download
-client, as this version of Axis does not file books", with a link to
-**Downloads**. The history says when it arrived.
+**To import**, and Axis opens an import of the download. The import is
+listed under **Activity**, then **Imports**, like a movie's, and runs within
+a minute.
 
-This version of Axis doesn't file books. Until a later version does, the
-download stays where the client put it:
+### Which file is the book
 
-- Axis doesn't move, rename or delete it, and doesn't search for the book
-  again.
-- The **Downloads** page lists it as completed, and **Leftovers** doesn't
-  list it.
-- If the download client no longer has the download, for example because
-  you removed it there, the book still reads **To import**, and its reason
-  says that the client no longer has it. Axis doesn't search for the book
-  again by itself. To have it searched for again, remove the book and add
-  it again.
+Axis takes one file of the download: of the formats that the book's format
+profile takes, the first one that the download holds. Under **Ebook, EPUB
+first**, an EPUB is taken before an AZW3, and an AZW3 before a MOBI. Axis
+recognizes a file by its name: `.epub`, `.kepub.epub`, `.kepub`, `.azw3`,
+`.azw`, `.mobi` and `.pdf`. Covers, `.opf` files and the other formats
+aren't imported.
 
-You can copy the file from the download client's folder yourself. Axis
-doesn't know of that copy.
+The import is blocked when the download holds no file of a format the
+profile takes, or holds several files of the chosen format, such as a pack
+of several books. For a pack, open the import and choose the book's file.
+
+### What Axis reads in the file
+
+Axis reads the file from inside, without opening it in any program and
+within fixed bounds of size and count, so a broken or hostile file can't
+make Axis read without end:
+
+- **EPUB and KEPUB**: the ZIP's list of files, its `mimetype`, its
+  `META-INF/container.xml` and the package document that it names. Axis
+  takes the title, the authors, the language and the ISBNs. It doesn't
+  read a file whose ZIP has a name that leads out of the archive, or an
+  entry that inflates past its bound, or XML that declares an entity.
+- **MOBI, AZW and AZW3**: the header of the file and its EXTH records: the
+  title, the authors, the language and the ISBN.
+- **PDF**: the header, the end of the file and whether it's encrypted. Axis
+  doesn't read a PDF's title or authors, so nothing in a PDF can
+  contradict the book.
+
+The import's page shows what the file says, such as "The file says "The
+Saltmere Ledger" by Ann Example, in en, ISBN 9780000000026."
+
+### When the file says it's another book
+
+Axis compares what the file says with the book, by the same rule as a
+release's name:
+
+- An ISBN of an edition of the book settles it: the file is the book.
+- An ISBN of an edition of another book that Axis knows makes it that
+  book.
+- Otherwise, the title must be the book's title, with or without its
+  subtitle, or the title of one of its editions, and one of the authors
+  must have the family name of one of the book's authors.
+- A language the file gives must be one that the format profile takes.
+
+What the file doesn't say isn't held against it. When something
+contradicts the book, the import is blocked, and its page says what the file
+says and what the book is. For example: "The file says it is "Copper
+Lanterns" by Bo Sample, ..., and the book is "The Saltmere Ledger" by Ann
+Example: its title is not the book's and its author is not one of the
+book's."
+
+To decide:
+
+1. Open the book's page. The **Import** line says why the import is
+   blocked. Select **Open the import**.
+2. Do one of the following:
+   - If the file is the book, in **Ways to resolve this import**, tick **I
+     checked: it is this book**, and select **Import anyway**.
+   - If it isn't, select **Dismiss this import**. The download stays at
+     its download client. Remove it there, and block the release on the
+     book's page if you don't want it again.
+
+### When the file is locked by DRM
+
+A file is locked by DRM when an EPUB holds `META-INF/rights.xml` or
+`META-INF/license.lcpl`, or encrypts more than its fonts, when a MOBI's
+encryption field isn't 0, when it's a KFX file, or when a PDF names an
+`/Encrypt` dictionary. Axis doesn't import a locked file, and there's no
+**Import anyway** for it. Instead:
+
+- The import is blocked, and says that the file is locked.
+- The release goes on the book's blocklist, so no search takes it again.
+- Axis searches for the book again at once.
+- The download stays at its download client. Axis doesn't remove or
+  delete it.
+
+Remove the download at its client, then select **Dismiss this import** on
+the import's page. A book has one import at a time, so the import of the next release
+waits until you dismiss the blocked one.
+
+### When the file can't be read
+
+A file that isn't what its name says, such as a `.epub` that isn't a ZIP,
+or one that Axis can't read within its bounds, blocks the import. Nothing
+of it is written to the library, and there's no **Import anyway**. Dismiss
+the import, block the release on the book's page, and search again.
+
+### Where the file goes
+
+Axis files the book in its library folder as
+`<Author>/<Title>/<Title> - <Author>.<ext>`:
+
+- The author is the first author as the details provider gives the name.
+- The title is the book's title without its subtitle.
+- Characters that a file name can't hold are replaced, as for a movie.
+- When two books that Axis manages have the same first author and the same
+  title, both names get the first year after the title, such as `The
+  Saltmere Ledger (2019)`.
+- A KEPUB keeps its `.kepub.epub` ending.
+
+For example, the EPUB of "The Saltmere Ledger: A Novel" by Ann Example, in
+the library folder `/books`, is filed at
+`/books/Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub`.
+
+Axis takes the file as it takes a movie's file. By default it moves it: a
+rename when the download is on the same disk, otherwise a copy that is
+verified before the download's file is deleted. It hardlinks the file
+instead when torrents are left seeding, or when **Files taken from a
+download** (**Settings**, **Imports** card) is **Always hardlink**. After
+the import, the download is removed from its client as a movie's is, with
+the files of it that Axis didn't import. See
+[Imports, leftovers and cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md).
+
+The book then reads **In library**, its page has a **File** line with the
+folder and the name, and **History** says that it was imported. Axis keeps
+what the file said, its size and its SHA-256.
+
+### When the name is taken
+
+Axis never puts a file over another. When a file is already at the book's
+name, the import is blocked with the path, and nothing is written. Move
+that file away, then select **Retry this import** on the import's page. Or
+dismiss the import.
+
+### A book that has a file
+
+A book that has a file in its library folder isn't searched for again, by
+the scheduler or by **Search now**, and a second download of it isn't
+filed: Axis never replaces a book's file by itself. A **Manual search**
+still lists releases, and you can grab one by hand, but its import is
+blocked and the download stays at its client.
 
 ## Change or remove a book
 
@@ -385,8 +516,8 @@ its name. A download of the book already sent stays at its download client,
 and Axis no longer follows it.
 
 **History** lists every book added, changed and removed, every search,
-grab and download that arrived, the latest first, with the account that did
-it.
+grab, download that arrived and import, the latest first, with the account
+that did it.
 
 ## See where the details come from
 
@@ -431,7 +562,12 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. |
 | Every release is refused | The profile takes none of them, or none is certainly the book. | Read each release's verdict under **Releases**. Try **Ebook, any format**, or grab one from a **Manual search**. |
 | **Needs attention**: "Searched 20 times without an acceptable release" | An ebook is often posted once or not at all. | Run a **Manual search**, or change the format profile, which starts the count over. |
-| A book stays **To import** | This version doesn't file books. | Copy the file from the download client yourself, or wait for a version that files books. |
+| A book stays **To import** | Its import waits: for example, **Read-only storage** is on, the disk is offline, or an earlier import of the book is blocked. | Open **Imports**, which says why it waits. Dismiss an earlier blocked import of the book. |
+| **Needs attention**: "The import of ... is blocked: The file says it is ..." | The file says it's another book. | Open the import from the book's page. Select **Import anyway** if it's the book, otherwise **Dismiss this import**. |
+| "The file is locked by DRM" | The release is a locked ebook. Axis put it on the book's blocklist and searches again. | Remove the download at its client, and dismiss the import. |
+| "Axis cannot read the file within its bounds" or "The file is not what its name says" | The file is broken, cut short, or not an ebook. | Dismiss the import, block the release, and search again. |
+| "A file is already at the book's name" | Another file holds the path where Axis would file the book. | Move that file away, then select **Retry this import** on the import's page. |
+| "The download holds 2 EPUB files" | The release is a pack, or holds the book twice. | Open the import and choose the book's file. |
 
 ## Verified
 
@@ -448,17 +584,30 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   `tests/test-meta-openlibrary.c`).
 - A book's search, its ranking (EPUB before a retail MOBI), the refusal of
   a format the profile doesn't take, of a pack, of another book of the same
-  author and of another author, the grab, the download that arrives and
-  waits as **To import**, the scheduler's five a run, and the twentieth
-  search are covered by the test suite, with a stand-in Newznab indexer
-  that offers a book search and a stand-in download client
-  (`tests/test-books.c`). The reading of release names is covered by
-  `tests/test-release.c` and its fuzz target, and the indexers' book
-  searches by `tests/test-indexer-newznab.c`, `tests/test-indexer-sites.c`
-  and `tests/test-indexer-cardigann.c`.
-- Not run against a real indexer or a real download client. The
-  **Releases** card, the **Blocklist** card and the manual search of a
-  book are not covered by a test of the pages.
+  author and of another author, the grab, the download that arrives, the
+  scheduler's five a run, and the twentieth search are covered by the test
+  suite, with a stand-in Newznab indexer that offers a book search and a
+  stand-in download client (`tests/test-books.c`). The reading of release
+  names is covered by `tests/test-release.c` and its fuzz target, and the
+  indexers' book searches by `tests/test-indexer-newznab.c`,
+  `tests/test-indexer-sites.c` and `tests/test-indexer-cardigann.c`.
+- The import of a book is covered by the test suite on 2026-12-16, with
+  made-up EPUB and MOBI files, a real database and a real disk
+  (`tests/test-books.c`): the right book filed at
+  `Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub`
+  and **In library**, a file that says it's another book blocked and then
+  imported anyway, a file locked by DRM blocked with its release on the
+  blocklist and a search queued, a ZIP that inflates past its bound and an
+  entity blocked as unreadable, a name that is taken left as it was, and a
+  MOBI file that the scheduler doesn't search past. The notice of a blocked
+  import, its link to the book's page and the book's **Import** line are
+  covered by `tests/test-web-books.c`. The readers of EPUB, MOBI and PDF
+  are covered by `tests/test-book-file.c` and three fuzz targets, run for
+  60 seconds each.
+- Not run against a real indexer or a real download client, and not run
+  with a real ebook. The **Releases** card, the **Blocklist** card, the
+  manual search of a book and the import's page of a book are not covered
+  by a test of the pages.
 - A search by a made-up author's name with 25 books, over two pages, at
   Open Library and at Hardcover, and a cover from Hardcover's image host,
   are covered by the test suite with stand-ins
