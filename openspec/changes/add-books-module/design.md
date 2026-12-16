@@ -520,6 +520,20 @@ Each stage stands alone, ends in something the owner can use on their own system
 
 The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2, and stage 6b, which the owner added the same day, right after stage 6. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with stage 7. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 6b needs stage 6's built-in client and Book sources page; stage 3 needs stage 2 for its part on the library application. "Send when it arrives" comes for a book in stage 2b, and for a followed series or author in stages 4 and 5, which bring the follows.
 
+### Stage 1b as built
+
+Where stage 1b differs from the sections above, or settles what they leave open:
+
+- **A book needs a library folder before it is searched.** Stage 1a lets a book be added without one, so a wanted book with no folder is not searched, by the scheduler or by hand, and its reason says so and links to its settings. A newly added book is not searched at once: the scheduler takes the books never searched first, within 15 minutes, and Search now is on its page.
+- **To import, before stage 1c.** A download that has arrived leaves its grab open and marked completed, and the book reads To import with the words that this version does not file books. Nothing moves or deletes the download: the follow-up treats it as arrived, Leftovers does not list a download Axis follows, and import by hand does not offer a book's download. A download that the client no longer has leaves the book To import, with a reason that says so; stage 1c decides what happens then.
+- **Needs attention** is, in stage 1b, only the twentieth search in a row without an acceptable release. It is written to the book's history once; the notice is stage 1c's (task 3.4).
+- **Wanted** lists Searching beside Wanted and Needs attention, so that a book does not leave the page while its search runs.
+- **The ranking** keeps the films' rule that a torrent its indexer says no one seeds comes after every other release. Its keys are the format's place, retail when the profile prefers it, the preferred kind of source, the seeders of a torrent, and the newest. A plugin's judge may reorder releases of one format only.
+- **`book_categories`** is read only when an indexer's capabilities cannot be read, and no form changes it yet.
+- **A blocklist card** on the book's page, with one entry taken off at a time, and **a manual search** on the shared manual-search page, whose words name the format profile.
+- **Readiness** asks for a books provider only in a daemon that has one. Open Library needs no key, so the item is met whenever the module is on; it fails only in a build without Open Library while Hardcover is not signed in.
+- **The count of fruitless searches** is a column of the book (`searches_unfound`), reset by a grab and by another format profile, so that "twenty searches in a row" survives a restart without reading the history.
+
 ## What Readarr teaches
 
 Readarr was a book manager of the same family as Sonarr and Radarr. Its model, read in its source (`src/NzbDrone.Core/Books/Model`): an Author with a folder, a metadata profile, a Monitored flag and "monitor new items" (all, none or new); a Book, the work, belonging to one author, with Monitored and "any edition OK"; an Edition with a Monitored flag of its own, a language, a format, an ISBN and an ASIN; and a Series whose positions are in a link table and which has no Monitored flag. One installation handled one format, ebooks or audiobooks. Its details came from one server that the project ran, a closed proxy over Goodreads' data, after Goodreads retired its API in December 2020.
