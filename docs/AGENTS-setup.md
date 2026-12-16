@@ -5,6 +5,10 @@ person's server. It says what order to work in, what to check, and what is the
 person's decision and not yours. It does not repeat the guide: it points to the
 page that has each step.
 
+If you run Claude Code in a copy of this repository, the `axis-setup` skill
+(`.claude/skills/axis-setup/SKILL.md`) walks through this page a step at a
+time, with the questions to ask and what to check before each next step.
+
 If you change the code or the documents of Axis, read
 [Work in this repository](AGENTS-contributing.md) instead.
 
