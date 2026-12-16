@@ -87,6 +87,10 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, AXIS_SETTING_STRING, "Hardcover client id",
 	  "Leave empty to use the Axis project's own client at Hardcover. Set it only to sign in through a client "
 	  "of your own. The sign-in itself is on the Book details page.", 0, "", 0, 200, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_HANDOVER_WAIT, AXIS_SETTING_DURATION, "Notice when a book handed over is not taken after",
+	  "A book handed to an ingest folder is looked for there once a minute, and once an hour after its first hour. "
+	  "When its file is still there after this long, the book needs attention, and its page offers to take the file "
+	  "back.", 0, "1h", 600, 30 * 86400, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -136,10 +140,12 @@ axis_books_contact_set(AxisBooks *self)
 /* ── States ─────────────────────────────────────────────────────── */
 
 static const gchar *const state_names[AXIS_BOOK_N_STATES] = {
-	"not_out_yet", "wanted", "searching", "downloading", "to_import", "in_library", "attention", "not_monitored"
+	"not_out_yet", "wanted", "searching", "downloading", "to_import", "in_library", "handed_over", "attention",
+	"not_monitored"
 };
 static const gchar *const state_labels[AXIS_BOOK_N_STATES] = {
-	"Not out yet", "Wanted", "Searching", "Downloading", "To import", "In library", "Needs attention", "Not monitored"
+	"Not out yet", "Wanted", "Searching", "Downloading", "To import", "In library", "Handed over", "Needs attention",
+	"Not monitored"
 };
 
 const gchar *
@@ -196,6 +202,17 @@ axis_book_date_text(
 	}
 }
 
+gchar *
+axis_book_time_text(gint64 us)
+{
+	g_autoptr(GDateTime) when = NULL;
+
+	if (us <= 0)
+		return g_strdup("an unknown date");
+	when = g_date_time_new_from_unix_utc(us / G_USEC_PER_SEC);
+	return when != NULL ? g_date_time_format(when, "%Y-%m-%d %H:%M UTC") : g_strdup("an unknown date");
+}
+
 AxisBookState
 axis_book_derive(
 	const AxisBookFacts  *facts,
@@ -210,6 +227,24 @@ axis_book_derive(
 				facts->file_root != NULL ? facts->file_root : "its library folder", facts->file_path != NULL ?
 				facts->file_path : "?");
 		return AXIS_BOOK_IN_LIBRARY;
+	}
+	/* Its file in an ingest folder, waiting to be taken (stage 2). */
+	if (facts->handover_id != 0 && g_strcmp0(facts->handover_state, "taken") != 0) {
+		g_autofree gchar *at = axis_book_time_text(facts->handover_us);
+
+		if (g_strcmp0(facts->handover_state, "not_taken") == 0) {
+			if (reason != NULL)
+				*reason = g_strdup_printf("Its file was handed to the ingest folder %s as %s on %s, and the library "
+					"application has not taken it. Check that the application watches that folder and may delete "
+					"files in it, or take the file back.", facts->handover_folder != NULL ? facts->handover_folder :
+					"?", facts->handover_name != NULL ? facts->handover_name : "?", at);
+			return AXIS_BOOK_ATTENTION;
+		}
+		if (reason != NULL)
+			*reason = g_strdup_printf("Its file was handed to the ingest folder %s as %s on %s. Axis looks for the "
+				"library application to take it.", facts->handover_folder != NULL ? facts->handover_folder : "?",
+				facts->handover_name != NULL ? facts->handover_name : "?", at);
+		return AXIS_BOOK_TO_IMPORT;
 	}
 	/* What is in flight first: a download goes on whatever else changed. */
 	if (facts->grab_id != 0 && facts->grab_completed) {
@@ -239,6 +274,19 @@ axis_book_derive(
 				"the next best release if it fails.", facts->grab_release != NULL ? facts->grab_release :
 				"Its release");
 		return AXIS_BOOK_DOWNLOADING;
+	}
+	/* Handed over and taken: the library application has it. */
+	if (facts->handover_id != 0) {
+		if (reason != NULL) {
+			g_autofree gchar *at = axis_book_time_text(facts->handover_us);
+			g_autofree gchar *taken = axis_book_time_text(facts->handover_taken_us);
+
+			*reason = g_strdup_printf("Its file was handed to the ingest folder %s as %s on %s, and the library "
+				"application took it on %s: the book is read there. Axis does not search for it again.",
+				facts->handover_folder != NULL ? facts->handover_folder : "?", facts->handover_name != NULL ?
+				facts->handover_name : "?", at, taken);
+		}
+		return AXIS_BOOK_HANDED_OVER;
 	}
 	if (!facts->monitored) {
 		if (reason != NULL)
@@ -298,6 +346,9 @@ axis_book_facts_free(AxisBookFacts *facts)
 	g_free(facts->file_root);
 	g_free(facts->file_path);
 	g_free(facts->import_reason);
+	g_free(facts->handover_state);
+	g_free(facts->handover_folder);
+	g_free(facts->handover_name);
 	g_free(facts);
 }
 
@@ -576,6 +627,23 @@ schedule_handler(
 	return TRUE;
 }
 
+static gboolean
+handover_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksHandoverReport report;
+
+	(void)context;
+	if (!axis_books_watch_handovers(user_data, &report, error))
+		return FALSE;
+	if (report.taken > 0 || report.not_taken > 0)
+		g_info("books: of %u hand-overs looked at, %u were taken and %u are not taken yet", report.looked, report.taken,
+			report.not_taken);
+	return TRUE;
+}
+
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the downloads queue, beside the films' and the series'. */
 	{ AXIS_BOOKS_SEARCH_KIND, AXIS_ACQUIRE_SEARCH_QUEUE, 2, search_handler,
@@ -584,12 +652,15 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Following the books' downloads", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_BOOKS_SCHEDULE_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, schedule_handler,
 	  "Choosing books to search for", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_BOOKS_HANDOVER_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, handover_handler,
+	  "Looking whether the books handed over were taken", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
 static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_BOOKS_FOLLOW_SCHEDULE, AXIS_BOOKS_FOLLOW_KIND, NULL, AXIS_BOOKS_FOLLOW_INTERVAL_S },
 	{ AXIS_BOOKS_SCHEDULE_SCHEDULE, AXIS_BOOKS_SCHEDULE_KIND, NULL, AXIS_BOOKS_SCHEDULE_INTERVAL_S },
+	{ AXIS_BOOKS_HANDOVER_SCHEDULE, AXIS_BOOKS_HANDOVER_KIND, NULL, AXIS_BOOKS_HANDOVER_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -626,7 +697,8 @@ axis_books_get_module(void)
 			"details and covers from Hardcover once Axis is signed in to it and from Open Library otherwise, and "
 			"Axis searches the indexers for it, takes the best release its format profile accepts, hands it to a "
 			"download client, follows it until it has arrived, checks the book's file from inside and files it in "
-			"the book's library folder as Author/Title.";
+			"the book's library folder as Author/Title, or hands it to the ingest folder of a library application "
+			"such as Calibre-Web-Automated in one step and watches until that application takes it.";
 		info.settings = axis_books_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
@@ -649,7 +721,10 @@ axis_books_get_module(void)
 	" ls.outcome_text, coalesce(floor(extract(epoch FROM ls.finished_at))::bigint, 0)," \
 	" g.id IS NOT NULL AND coalesce(gd.state IN ('gone', 'removed'), true)," \
 	" bf.file_id IS NOT NULL, bf.root, bf.rel_path, coalesce(bi.id, 0), bi.reason_text," \
-	" coalesce(bi.download_id = g.download_id, false)" \
+	" coalesce(bi.download_id = g.download_id, false)," \
+	" coalesce(ho.id, 0), ho.state, ho.folder_name, ho.name," \
+	" coalesce(floor(extract(epoch FROM ho.handed_at))::bigint, 0)," \
+	" coalesce(floor(extract(epoch FROM ho.taken_at))::bigint, 0), coalesce(r.mode = 'handover', false)" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id" \
 	" LEFT JOIN library_root r ON r.id = b.root_id" \
 	" LEFT JOIN book_grab g ON g.book_id = b.id AND g.closed_at IS NULL" \
@@ -662,7 +737,10 @@ axis_books_get_module(void)
 	"  ORDER BY i.id DESC LIMIT 1) bi ON true" \
 	" LEFT JOIN LATERAL (SELECT s.outcome, s.outcome_text, s.finished_at FROM book_search s" \
 	"  WHERE s.book_id = b.id AND s.cause <> 'list' AND s.finished_at IS NOT NULL ORDER BY s.id DESC LIMIT 1) ls" \
-	"  ON true"
+	"  ON true" \
+	" LEFT JOIN LATERAL (SELECT h.id, h.state, h.folder_name, h.name, h.handed_at, h.taken_at FROM book_handover h" \
+	"  WHERE h.book_id = b.id AND h.state IN ('handed', 'not_taken', 'taken')" \
+	"  ORDER BY h.state = 'taken', h.id DESC LIMIT 1) ho ON true"
 
 static gchar *
 text_at(
@@ -724,6 +802,16 @@ facts_from_row(
 	axis_db_result_get_int64(result, row, 33, &facts->import_id);
 	facts->import_reason = text_at(result, row, 34);
 	axis_db_result_get_boolean(result, row, 35, &facts->import_of_grab);
+	axis_db_result_get_int64(result, row, 36, &facts->handover_id);
+	facts->handover_state = text_at(result, row, 37);
+	facts->handover_folder = text_at(result, row, 38);
+	if (!axis_db_result_is_null(result, row, 39))
+		facts->handover_name = axis_library_name_display(axis_db_result_get_text(result, row, 39));
+	if (axis_db_result_get_int64(result, row, 40, &number))
+		facts->handover_us = number * G_USEC_PER_SEC;
+	if (axis_db_result_get_int64(result, row, 41, &number))
+		facts->handover_taken_us = number * G_USEC_PER_SEC;
+	axis_db_result_get_boolean(result, row, 42, &facts->root_ingest);
 	return facts;
 }
 

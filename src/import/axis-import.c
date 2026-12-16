@@ -157,6 +157,7 @@ axis_import_target_free(AxisImportTarget *target)
 	g_free(target->book_author);
 	g_free(target->book_title);
 	g_free(target->book_stem);
+	g_free(target->book_handed);
 	if (target->owner_free != NULL && target->owner_data != NULL)
 		target->owner_free(target->owner_data);
 	g_free(target);

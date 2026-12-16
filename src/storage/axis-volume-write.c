@@ -61,6 +61,17 @@
  *                work-area name where there is no RENAME_NOREPLACE); a
  *                trial's output to its kept name (axis_volume_write_rename_work())
  *   unlinkat     a file of the work area (axis_volume_write_unlink_work())
+ *
+ * And for a book handed to an ingest folder (add-books-module, stage 2):
+ * its verified copy is written under a temporary name in the work area of
+ * the folder's volume (axis_volume_write_copy_temp(), with the work area as
+ * its directory, and removed again by axis_volume_write_unlink_temp()), and
+ *
+ *   fchmod, fsync  that copy, to make it readable by the program that takes
+ *                it (axis_volume_write_hand_over())
+ *   renameat2(RENAME_NOREPLACE)  that copy out of the work area into the
+ *                ingest folder under its final name (a link and the removal
+ *                of the work-area name where there is no RENAME_NOREPLACE)
  */
 
 #ifndef _GNU_SOURCE
@@ -2172,6 +2183,55 @@ axis_volume_write_adopt(
 	sync_dir(dir);
 	sync_dir(work);
 	return TRUE;
+}
+
+gboolean
+axis_volume_write_hand_over(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *temp_name,
+	guint64           ino,
+	guint64           size,
+	gint              dir,
+	const gchar      *final_name,
+	guint             mode,
+	GError          **error
+){
+	struct stat st;
+	gint fd;
+
+	if (!may_write(guard, work, error) || !is_work_area(guard, work, error) || !on_guard_fs(guard, dir, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name) || !library_name_valid(final_name) || final_name[0] == '.')
+		return invalid(error, "A name to hand a file over under is not allowed.");
+	/* The very copy, whole: one name, its inode and its size. */
+	fd = openat(work, temp_name, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0)
+		return system_error(error, errno, "Cannot open the copy in the work area");
+	if (fstat(fd, &st) != 0) {
+		gint err = errno;
+
+		close(fd);
+		return system_error(error, err, "Cannot look at the copy in the work area");
+	}
+	if (!S_ISREG(st.st_mode) || (guint64)st.st_ino != ino || st.st_nlink != 1 || (guint64)st.st_size != size) {
+		close(fd);
+		return not_contained(error, "The copy in the work area is not the one that was verified.");
+	}
+	if (!axis_volume_guard_writable(guard, error)) {
+		close(fd);
+		return FALSE;
+	}
+	/* Readable by the program that takes it, whatever the umask, and on the
+	 * disk before it has a name the program sees. */
+	if (fchmod(fd, mode & 0777) != 0 || fsync(fd) != 0) {
+		gint err = errno;
+
+		close(fd);
+		return system_error(error, err, "Cannot make the copy readable and flush it to the disk");
+	}
+	close(fd);
+	return rename_checked(guard, work, temp_name, ino, dir, final_name, error);
 }
 
 gboolean

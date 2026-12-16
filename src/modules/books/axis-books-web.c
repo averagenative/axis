@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "acquire/axis-acquire-ready.h"
+#include "library/axis-library-name.h"
 #include "quality/axis-quality.h"
 #include "web/axis-web-manual.h"
 #include "web/axis-web-auth-private.h"
@@ -190,6 +191,7 @@ state_badge(AxisBookState state)
 		css = "badge-running";
 		break;
 	case AXIS_BOOK_IN_LIBRARY:
+	case AXIS_BOOK_HANDED_OVER:
 		css = "badge-succeeded";
 		break;
 	case AXIS_BOOK_ATTENTION:
@@ -269,6 +271,27 @@ words_with_link(
 	if (after != NULL)
 		ADD(node, text_node(HTMX_NODE(htmx_span_new()), NULL, after));
 	return node;
+}
+
+/* The guide to handing books to a library application (docs/), in the
+ * project's public repository. */
+
+/* "... see the guide Hand books to Calibre-Web-Automated." with the guide a
+ * link that opens in a tab of its own. */
+static HtmxNode *
+guide_line(const gchar *before)
+{
+	HtmxP *line = htmx_p_new();
+	HtmxA *link = htmx_a_new_with_href(AXIS_WEB_HANDOVER_GUIDE_URL);
+
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	ADD(line, text_node(HTMX_NODE(htmx_span_new()), NULL, before));
+	htmx_node_set_text_content(HTMX_NODE(link), AXIS_WEB_HANDOVER_GUIDE_NAME);
+	htmx_a_set_target(link, "_blank");
+	htmx_a_set_rel(link, "noreferrer noopener");
+	ADD(line, link);
+	ADD(line, text_node(HTMX_NODE(htmx_span_new()), NULL, "."));
+	return HTMX_NODE(line);
 }
 
 /* What to do when no library folder for Books exists, with Storage a link
@@ -385,6 +408,11 @@ done_notice(HtmxRequest *request)
 		text = "Nothing new was asked for: a search for it ended a moment ago, and what it found is under Releases.";
 	else if (g_strcmp0(done, "unblocked") == 0)
 		text = "Taken off the blocklist: a search may take that release again.";
+	else if (g_strcmp0(done, "taken-back") == 0)
+		text = "Taken back: the file is in the recycle folder of its disk, and the book is wanted again.";
+	else if (g_strcmp0(done, "taken-already") == 0)
+		text = "The file was no longer in the ingest folder: the library application took it, and the book is Handed "
+			"over.";
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
 }
 
@@ -1067,6 +1095,56 @@ settings_card(
 	return card;
 }
 
+/* (Stage 2.)  The book's file handed to an ingest folder: where, when,
+ * whether it was taken, and for an administrator "Take it back" while it
+ * waits.  Axis keeps no copy of a book handed over, so the page offers no
+ * file of it. */
+static HtmxNode *
+handover_card(
+	HtmxRequest *request,
+	BookWork    *work
+){
+	const AxisBookFacts *facts = work->facts;
+	HtmxNode *card = card_new("Handed over");
+	HtmxNode *lines = axis_web_browser_facts_new();
+	g_autofree gchar *at = axis_book_time_text(facts->handover_us);
+	gboolean taken = g_strcmp0(facts->handover_state, "taken") == 0;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "handover");
+	axis_web_browser_fact(lines, "Ingest folder", facts->handover_folder != NULL ? facts->handover_folder : "?");
+	axis_web_browser_fact(lines, "File name", facts->handover_name != NULL ? facts->handover_name : "?");
+	axis_web_browser_fact(lines, "Handed over", at);
+	if (taken) {
+		g_autofree gchar *when = axis_book_time_text(facts->handover_taken_us);
+
+		axis_web_browser_fact(lines, "Taken", when);
+	} else {
+		axis_web_browser_fact(lines, "Taken", g_strcmp0(facts->handover_state, "not_taken") == 0 ?
+			"Not yet, and it has waited longer than Axis waits before it says so" : "Not yet: Axis looks every minute "
+			"for the first hour, then every hour");
+	}
+	ADD(card, lines);
+	ADD(card, axis_web_storage_text("help", taken ?
+		"The library application took the file: the book is read there, and Axis keeps no copy of it. \"Taken\" says "
+		"only that the application processed the file; whether it added the book, converted it or set it aside as "
+		"failed is for the application to say." :
+		"Axis keeps no copy of a book it hands over: once the library application takes the file, the book is read "
+		"there."));
+	ADD(card, guide_line("How the hand-over works, and what the library application needs to take files from the "
+		"folder, is in the guide "));
+	if (work->admin && !taken) {
+		g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/take-back", work->id);
+		HtmxForm *form = post_form(request, action);
+
+		ADD(card, axis_web_storage_text("help", "Take it back moves Axis's file, while it is still the one handed over, "
+			"from the ingest folder into the recycle folder of its disk, where it is deleted after the retention time; "
+			"the book is wanted again. If the application has taken it meanwhile, nothing is moved."));
+		ADD(form, submit_button("Take it back", NULL));
+		ADD(card, form);
+	}
+	return card;
+}
+
 static HtmxNode *
 remove_card(
 	HtmxRequest *request,
@@ -1197,7 +1275,12 @@ book_done(
 	published = axis_book_date_text(work->facts->published, work->facts->precision);
 	axis_web_browser_fact(facts, "First published", published != NULL ? published : "Not known");
 	axis_web_browser_fact(facts, "Format profile", work->facts->profile);
-	if (work->facts->root != NULL) {
+	if (work->facts->root != NULL && work->facts->root_ingest) {
+		g_autofree gchar *text = g_strdup_printf("%s, an ingest folder: Axis hands the book's file to the library "
+			"application that watches it, and keeps no copy", work->facts->root);
+
+		axis_web_browser_fact(facts, "Library folder", text);
+	} else if (work->facts->root != NULL) {
 		axis_web_browser_fact(facts, "Library folder", work->facts->root);
 	} else if (!work->admin) {
 		axis_web_browser_fact(facts, "Library folder", "None yet: a book can wait without one, and needs one before "
@@ -1270,8 +1353,15 @@ book_done(
 		HtmxNode *card = card_new("About this book");
 
 		ADD(card, facts);
+		/* An ingest folder needs the library application set up: where it
+		 * says how. */
+		if (work->facts->root_ingest && work->facts->handover_id == 0)
+			ADD(card, guide_line("How the hand-over works, and what the library application needs to take files from "
+				"the folder, is in the guide "));
 		ADD(content, card);
 	}
+	if (work->facts->handover_id != 0)
+		ADD(content, handover_card(request, work));
 	ADD(content, releases_card(request, work));
 	ADD(content, editions_card(title != NULL ? title->book : NULL));
 	if (work->admin) {
@@ -1694,7 +1784,8 @@ typedef enum
 	ACT_EDIT,
 	ACT_REMOVE,
 	ACT_SEARCH,
-	ACT_UNBLOCK
+	ACT_UNBLOCK,
+	ACT_TAKE_BACK
 } Act;
 
 typedef struct
@@ -1707,6 +1798,7 @@ typedef struct
 	gint64         book_id;		/* out: the book added, or the one managed already */
 	gint64         entry_id;	/* unblock: the blocklist's entry */
 	AxisBooksAsked asked;		/* out: search */
+	gboolean       taken_already;	/* out: take back: the file was gone, taken */
 	GError        *error;
 } ActWork;
 
@@ -1751,6 +1843,14 @@ act_run(
 	case ACT_UNBLOCK:
 		(void)axis_books_unblock(self, work->id, work->entry_id, work->user, &work->error);
 		break;
+	case ACT_TAKE_BACK:
+		{
+			g_autofree gchar *said = NULL;
+
+			if (axis_books_take_back(self, work->id, work->user, &said, &work->error))
+				work->taken_already = said != NULL && g_str_has_prefix(said, "The file was no longer");
+		}
+		break;
 	default:
 		(void)axis_books_remove(self, work->id, work->user, &work->error);
 		break;
@@ -1765,7 +1865,8 @@ act_done(
 ){
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
-	const gchar *headings[] = { "Not added", "Not saved", "Not removed", "Not searched", "Not taken off" };
+	const gchar *headings[] = { "Not added", "Not saved", "Not removed", "Not searched", "Not taken off",
+		"Not taken back" };
 
 	if (work->error != NULL) {
 		g_autofree gchar *message = NULL;
@@ -1815,6 +1916,11 @@ act_done(
 			work->id, work->entry_id);
 		location = book_href(work->id);
 		return axis_web_place_redirect(request, location, "unblocked", "blocklist");
+	case ACT_TAKE_BACK:
+		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " handed-over file taken back", work->id);
+		location = book_href(work->id);
+		return axis_web_place_redirect(request, location, work->taken_already ? "taken-already" : "taken-back",
+			"handover");
 	default:
 		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " removed", work->id);
 		return axis_web_place_redirect(request, "/books", "removed", NULL);
@@ -1858,6 +1964,13 @@ start_act(
 		}
 		break;
 	case ACT_SEARCH:
+		work->id = param_id(params);
+		if (work->id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 404, "Not found", "There is no such book.");
+		}
+		break;
+	case ACT_TAKE_BACK:
 		work->id = param_id(params);
 		if (work->id <= 0) {
 			act_work_free(work);
@@ -1912,6 +2025,12 @@ static HtmxResponse *
 handle_unblock(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return start_act(request, params, user_data, ACT_UNBLOCK);
+}
+
+static HtmxResponse *
+handle_take_back(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_TAKE_BACK);
 }
 
 /* ── A manual search (web/axis-web-manual.c) ────────────────────── */
@@ -2574,6 +2693,61 @@ handle_signin_out(HtmxRequest *request, GHashTable *params, gpointer user_data)
 #define ATTENTION_BOOKS 100
 
 /*
+ * (Stage 2.)  A book whose file waits in an ingest folder past
+ * books.handover_wait, not taken: one notice for each, "Waiting for you",
+ * naming the book and linking to its page, where "Take it back" is.
+ * "newest" is the hand-over's id, so that another hand-over of the book not
+ * taken is a new occurrence.
+ */
+static gboolean
+handover_source(
+	AxisBooks                   *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	guint i;
+
+	if (!axis_db_pool_query_bounded(self->pool,
+	        "SELECT b.id, t.title, (SELECT a.name FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id"
+	        "  WHERE c.title_id = t.id AND c.role = 'author' ORDER BY c.position LIMIT 1),"
+	        " h.id, h.folder_name, h.name, (extract(epoch FROM h.handed_at) * 1000000)::bigint"
+	        " FROM book_handover h JOIN book b ON b.id = h.book_id JOIN meta_title t ON t.id = b.title_id"
+	        " WHERE h.state = 'not_taken' ORDER BY h.id LIMIT " G_STRINGIFY(ATTENTION_BOOKS), reading->deadline_ms,
+	        &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *title = axis_db_result_get_text(result, i, 1);
+		const gchar *author = axis_db_result_get_text(result, i, 2);
+		g_autofree gchar *name = author != NULL ? g_strdup_printf("%s by %s", title, author) : g_strdup(title);
+		g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(result, i, 5));
+		g_autofree gchar *subject = NULL;
+		g_autofree gchar *href = NULL;
+		g_autofree gchar *tail = NULL;
+		AxisAttentionItem *item;
+		gint64 book = 0;
+		gint64 handover = 0;
+		gint64 since = 0;
+
+		axis_db_result_get_int64(result, i, 0, &book);
+		axis_db_result_get_int64(result, i, 3, &handover);
+		axis_db_result_get_int64(result, i, 6, &since);
+		subject = g_strdup_printf("%" G_GINT64_FORMAT, book);
+		href = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+		tail = g_strdup_printf(" was handed to the ingest folder %s as %s, and the library application has not taken "
+			"it. Check that it watches that folder and may delete files in it, or take the file back.",
+			axis_db_result_get_text(result, i, 4), shown);
+		item = axis_attention_item_new("books.handover", subject, AXIS_ATTENTION_WAITING, 1, handover);
+		axis_attention_item_say(item, "The file of ", name, tail);
+		axis_attention_item_link(item, href, "Open the book");
+		item->since_us = since;
+		g_ptr_array_add(items, item);
+	}
+	return TRUE;
+}
+
+/*
  * The books that need a person, for "Needs attention" (stage 1c, task 3.4):
  * a book whose import is blocked (what its file says is another book, a file
  * locked by DRM or that Axis cannot read, a name that is taken, a pack), and
@@ -2610,8 +2784,12 @@ books_source(
 	        " WHERE i.id IS NOT NULL OR (b.attention IS NOT NULL AND b.monitored"
 	        "  AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.book_id = b.id AND g.closed_at IS NULL)"
 	        "  AND NOT EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
-	        "   WHERE f.book_id = b.id AND lf.state = 'present'))"
+	        "   WHERE f.book_id = b.id AND lf.state = 'present')"
+	        "  AND NOT EXISTS (SELECT 1 FROM book_handover h WHERE h.book_id = b.id"
+	        "   AND h.state IN ('handed', 'not_taken', 'taken')))"
 	        " ORDER BY b.id LIMIT " G_STRINGIFY(ATTENTION_BOOKS), reading->deadline_ms, &result, error))
+		return FALSE;
+	if (!handover_source(self, reading, items, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *title = axis_db_result_get_text(result, i, 1);
@@ -2885,6 +3063,7 @@ axis_books_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/edit", AXIS_WEB_ROUTE_ADMIN, handle_edit, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/search", AXIS_WEB_ROUTE_ADMIN, handle_search, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/take-back", AXIS_WEB_ROUTE_ADMIN, handle_take_back, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/blocklist/:entry/remove", AXIS_WEB_ROUTE_ADMIN,
 		handle_unblock, self);
 	/* The manual search, its grab by hand and by force (/books/:id/manual/...). */

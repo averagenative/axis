@@ -8,7 +8,9 @@
  * (details and cover from Open Library; details from Hardcover and the
  * cover from Open Library, with a stand-in Hardcover on loopback too);
  * (web-shell) Three media types; A checklist item; (books) A blocked
- * import.  And the module's pages
+ * import; (books, stage 2) The volume's top, the two kinds of a Books
+ * library folder on its form and its page, and a hand-over not taken on
+ * "Needs attention" and the book's page, taken back.  And the module's pages
  * as an administrator uses them: found by ISBN, added, added again,
  * changed and removed, each in the history with its user, and every page
  * free of scripts and inline styles.
@@ -22,9 +24,11 @@
 #endif
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <htmx-glib.h>
 #include <libsoup/soup.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "axis-test-books.h"
 #include "axis-test-case.h"
@@ -36,21 +40,26 @@
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
+#include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
+#include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-downloads.h"
+#include "web/axis-web-hub.h"
 #include "web/axis-web-indexers.h"
+#include "web/axis-web-library.h"
 #include "web/axis-web-meta.h"
 #include "web/axis-web-quality.h"
 #include "web/axis-web-ready.h"
 #include "web/axis-web-settings.h"
+#include "web/axis-web-storage.h"
 
 typedef struct
 {
@@ -74,6 +83,11 @@ typedef struct
 	AxisTv              *tv;
 	AxisBooks           *books;
 	AxisWebReady        *ready_ui;
+	AxisProbe           *probe;
+	AxisImport          *import;
+	AxisWebHub          *hub;
+	AxisWebStorage      *storage_ui;
+	AxisWebLibrary      *library_ui;
 	AxisModuleRegistry  *registry;
 	HtmxServer          *server;
 	AxisWebAuth         *auth;
@@ -134,6 +148,16 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		fx->quality);
 	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, NULL, NULL, fx->t->storage);
 	fx->ready_ui = axis_web_ready_new(fx->meta, fx->indexers, fx->downloads, fx->t->storage);
+	/* The imports (a book's file taken back from an ingest folder), writing
+	 * allowed; and the storage pages (a library folder's kind). */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	fx->probe = axis_probe_new(fx->t->pool, fx->t->storage, NULL);
+	fx->import = axis_import_new(fx->t->pool, fx->settings, fx->t->storage, fx->downloads, fx->probe);
+	axis_books_set_import(fx->books, fx->import);
+	fx->hub = axis_web_hub_new(NULL);
+	fx->storage_ui = axis_web_storage_new(fx->t->storage, fx->hub);
+	fx->library_ui = axis_web_library_new(fx->t->library, fx->t->storage);
 
 	fx->registry = axis_module_registry_new();
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
@@ -148,7 +172,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), fx->tv, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), fx->books, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_ready_get_module(), fx->ready_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(), fx->storage_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_web_library_get_module(), fx->library_ui, &error));
 	g_assert_no_error(error);
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IMPORT_MODULE_ID, axis_import_get_setting_table(),
+		&error));
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
 	g_assert_true(axis_module_state_load(fx->registry, fx->t->pool, &error));
@@ -160,6 +188,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->auth = axis_web_auth_new(NULL, "", AXIS_SECURE_COOKIES_AUTO, &error);
 	g_assert_no_error(error);
 	fx->web = axis_web_new(fx->server, fx->registry, fx->auth);
+	axis_web_hub_install(fx->hub, fx->web, fx->auth);
 	g_assert_true(htmx_server_start(fx->server, &error));
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
 	g_assert_no_error(error);
@@ -179,6 +208,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_object_unref(fx->session);
 	htmx_server_stop(fx->server);
 	axis_web_stop(fx->web);
+	axis_web_library_stop(fx->library_ui);
+	axis_web_storage_stop(fx->storage_ui);
 	axis_books_stop(fx->books);
 	axis_tv_stop(fx->tv);
 	axis_movies_stop(fx->movies);
@@ -194,11 +225,16 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	while (g_main_context_iteration(NULL, FALSE))
 		;
 	axis_web_free(fx->web);
+	axis_web_hub_free(fx->hub);
+	axis_web_library_free(fx->library_ui);
+	axis_web_storage_free(fx->storage_ui);
 	axis_web_auth_free(fx->auth);
 	g_object_unref(fx->server);
 	axis_module_registry_free(fx->registry);
 	axis_web_ready_free(fx->ready_ui);
 	axis_books_unref(fx->books);
+	axis_import_unref(fx->import);
+	axis_probe_unref(fx->probe);
 	axis_tv_unref(fx->tv);
 	axis_movies_unref(fx->movies);
 	axis_web_quality_free(fx->quality_ui);
@@ -452,7 +488,7 @@ test_viewer(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "<code>9780000000019</code>");
 	/* No library folder: said, with no link a viewer cannot use. */
 	assert_contains(reply.body, "<dd>None yet: a book can wait without one, and needs one before Axis searches for it</dd>");
-	assert_lacks(reply.body, "href=\"/storage\"");
+	assert_lacks(reply.body, "</span><a href=\"/storage\">");
 	assert_lacks(reply.body, "Add a library folder for Books");
 	assert_lacks(reply.body, "/edit\"");
 	assert_lacks(reply.body, "/remove\"");
@@ -945,6 +981,312 @@ test_notice_blocked_import(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* ── The hand-over to an ingest folder (stage 2) ────────────────── */
+
+/* The guide's address, without its extension: a page a test names counts as
+ * read by the tests (tests/check-documents-only.sh), and this one is only
+ * linked to. */
+#define HANDOVER_GUIDE "https://github.com/averagenative/axis/blob/main/docs/30-hand-books-to-calibre-web-automated"
+
+/*
+ * Spec (books): The volume's top; and the form of a Books library folder
+ * (task 4.6).  The form that adds a library folder says plainly which of two
+ * kinds a Books folder is and what follows from each, with the guide; the
+ * top of a disk is refused as an ingest folder, when it is added and when
+ * its kind is changed on its page; a folder's kind is shown on its page,
+ * where an administrator changes it, and an ingest folder is not scanned.
+ */
+static void
+test_handover_volume_top(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *inbox = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *top_action = NULL;
+	g_autofree gchar *films_action = NULL;
+	g_autofree gchar *disk2 = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	gint64 root;
+	gint64 films;
+	gint64 volume2;
+	gint64 top = 0;
+
+	/* Both kinds, and what follows from each. */
+	reply = get_as(fx, fx->admin, "/storage/roots");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<legend>Kind of folder (Books only)</legend>");
+	assert_contains(reply.body, "A library folder for Books is one of two kinds. A folder that holds anything else is "
+		"always one Axis keeps.");
+	assert_contains(reply.body, "<input id=\"roots-mode-keep\" checked=\"checked\" type=\"radio\" name=\"mode\" "
+		"value=\"keep\" />");
+	assert_contains(reply.body, "<label for=\"roots-mode-keep\">A folder Axis keeps itself</label>");
+	assert_contains(reply.body, "Axis files each book in it as Author/Title/Title - Author.ext and keeps the file "
+		"there. A book&#39;s page shows where its file is.");
+	assert_contains(reply.body, "<label for=\"roots-mode-handover\">An ingest folder that a library application watches "
+		"(such as Calibre-Web-Automated)</label>");
+	assert_contains(reply.body, "Axis puts each checked book at the top of it in one step, and the library application "
+		"takes it and removes it from there. Axis keeps no copy, so the book is read through that application, not "
+		"through Axis: a book&#39;s page says Handed over. The folder must be a folder inside the disk, not the "
+		"disk&#39;s top; Axis does not scan it, and the application&#39;s user must be able to delete files in it.");
+	assert_contains(reply.body, "href=\"" HANDOVER_GUIDE);
+	assert_contains(reply.body, ">Hand books to Calibre-Web-Automated</a>");
+	assert_csp_clean(reply.body);
+	save_page("roots-add.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The disk's top as an ingest folder: refused. */
+	form = g_strdup_printf("volume=%" G_GINT64_FORMAT "&path=&type=books&mode=handover&name=Inbox", fx->volume_id);
+	reply = post_as(fx, fx->admin, "/storage/roots", "/storage/roots", form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "The ingest folder must be a folder inside the disk, not the top of the disk");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE media_type = 'books'"), ==, 0);
+
+	/* A folder inside the disk: added as an ingest folder. */
+	inbox = g_build_filename(fx->disk, "inbox", NULL);
+	g_assert_cmpint(g_mkdir(inbox, 0755), ==, 0);
+	g_free(form);
+	form = g_strdup_printf("volume=%" G_GINT64_FORMAT "&path=inbox&type=books&mode=handover&name=Reader+inbox",
+		fx->volume_id);
+	reply = post_as(fx, fx->admin, "/storage/roots", "/storage/roots", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	root = query_int(fx, "SELECT id FROM library_root WHERE media_type = 'books' AND mode = 'handover'"
+		" AND rel_path = 'inbox' AND name = 'Reader inbox'");
+	g_assert_cmpint(root, >, 0);
+	/* (The kind of a folder of films is always one Axis keeps.) */
+	g_free(form);
+	form = g_strdup_printf("volume=%" G_GINT64_FORMAT "&path=shorts&type=movies&mode=handover", fx->volume_id);
+	{
+		g_autofree gchar *shorts = g_build_filename(fx->disk, "shorts", NULL);
+
+		g_assert_cmpint(g_mkdir(shorts, 0755), ==, 0);
+	}
+	reply = post_as(fx, fx->admin, "/storage/roots", "/storage/roots", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE rel_path = 'shorts' AND mode = 'keep'"), ==,
+		1);
+
+	reply = get_as(fx, fx->admin, "/storage/roots");
+	assert_contains(reply.body, "data-label=\"Holds\">Books, an ingest folder</td>");
+	axis_test_reply_clear(&reply);
+
+	/* Its page: the kind, the form that changes it, and no scan. */
+	page = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT, root);
+	action = g_strdup_printf("%s/kind", page);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<dt>Kind</dt><dd>An ingest folder that a library application watches</dd>");
+	assert_contains(reply.body, "<dt>Scanned</dt><dd>Never: another program takes what is in an ingest folder</dd>");
+	assert_contains(reply.body, "This is an ingest folder: Axis hands each book it imports to the library application "
+		"that watches it, and keeps no copy. Axis does not scan it.");
+	assert_contains(reply.body, "<input id=\"root-mode-handover\" checked=\"checked\" type=\"radio\" name=\"mode\" "
+		"value=\"handover\" />");
+	assert_contains(reply.body, "href=\"" HANDOVER_GUIDE);
+	assert_contains(reply.body, "Save the kind of folder");
+	assert_lacks(reply.body, "Scan this library folder now");
+	assert_lacks(reply.body, "Recent scans");
+	assert_csp_clean(reply.body);
+	save_page("root-ingest.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* A scan asked for anyway: refused. */
+	{
+		g_autofree gchar *scan = g_strdup_printf("%s/scan", page);
+
+		reply = post_as(fx, fx->admin, page, scan, NULL);
+		g_assert_cmpuint(reply.status, ==, 409);
+		assert_contains(reply.body, "is an ingest folder, which Axis does not scan");
+		axis_test_reply_clear(&reply);
+	}
+
+	/* Someone who is not an administrator sees the kind, not the form. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<dt>Kind</dt><dd>An ingest folder that a library application watches</dd>");
+	assert_lacks(reply.body, "Save the kind of folder");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, page, action, "mode=keep");
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	/* Back to a folder Axis keeps, on its page. */
+	reply = post_as(fx, fx->admin, page, action, "mode=keep");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=kind-saved");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "<dt>Kind</dt><dd>A folder Axis keeps itself</dd>");
+	assert_contains(reply.body, "Scan this library folder now");
+	axis_test_reply_clear(&reply);
+
+	/* A folder of films has no kind to choose; it cannot be made one. */
+	films = query_int(fx, "SELECT id FROM library_root WHERE rel_path = 'films'");
+	films_action = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT "/kind", films);
+	g_free(page);
+	page = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT, films);
+	reply = get_as(fx, fx->admin, page);
+	assert_lacks(reply.body, "<dt>Kind</dt>");
+	assert_lacks(reply.body, "Save the kind of folder");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, page, films_action, "mode=handover");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Only a library folder for Books can be an ingest folder.");
+	axis_test_reply_clear(&reply);
+
+	/* The top of another disk, a Books folder Axis keeps: its kind cannot be
+	 * changed to an ingest folder. */
+	disk2 = axis_test_library_disk(fx->t, "disk2");
+	volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+	g_assert_true(axis_storage_add_root(fx->t->storage, volume2, "", AXIS_MEDIA_BOOKS, "All books", &top, &error));
+	g_assert_no_error(error);
+	g_free(page);
+	page = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT, top);
+	top_action = g_strdup_printf("%s/kind", page);
+	reply = post_as(fx, fx->admin, page, top_action, "mode=handover");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "The ingest folder must be a folder inside the disk, not the top of the disk");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE mode = 'handover'"), ==, 0);
+}
+
+/*
+ * Spec (books): Not taken, on the pages.  A book's file waits in an ingest
+ * folder past books.handover_wait: "Needs attention" has a notice that names
+ * the book and links to its page; the page says where the file is, links to
+ * the guide, and offers an administrator "Take it back", which moves the
+ * file into the recycle folder of its disk and ends the notice.
+ */
+static void
+test_handover_not_taken_pages(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *location = NULL;
+	struct stat st;
+	AxisTestReply reply;
+	gint64 root = 0;
+	gint64 book;
+
+	switch_books(fx, TRUE);
+	{
+		g_autofree gchar *inbox = g_build_filename(fx->disk, "inbox", NULL);
+
+		g_assert_cmpint(g_mkdir(inbox, 0755), ==, 0);
+	}
+	g_assert_true(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, "inbox", AXIS_MEDIA_BOOKS, "Reader inbox",
+		AXIS_ROOT_MODE_HANDOVER, &root, &error));
+	g_assert_no_error(error);
+	book = add_as_admin(fx, find_paperback(fx));
+	href = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+	action = g_strdup_printf("%s/take-back", href);
+	sql = g_strdup_printf("UPDATE book SET root_id = %" G_GINT64_FORMAT " WHERE id = %" G_GINT64_FORMAT, root, book);
+	axis_test_db_exec(fx->t->db, sql);
+	g_clear_pointer(&sql, g_free);
+
+	/* Before anything is handed over: the folder is an ingest folder, and
+	 * the guide says what it needs. */
+	reply = get_as(fx, fx->admin, href);
+	assert_contains(reply.body, "Reader inbox, an ingest folder: Axis hands the book&#39;s file to the library application "
+		"that watches it, and keeps no copy");
+	assert_contains(reply.body, "href=\"" HANDOVER_GUIDE);
+	axis_test_reply_clear(&reply);
+
+	/* Its file waits in the folder, two hours after it was handed over. */
+	file = g_build_filename(fx->disk, "inbox", "The Saltmere Ledger - Ann Example.epub", NULL);
+	g_assert_true(g_file_set_contents(file, "PK a made-up book", -1, &error));
+	g_assert_cmpint(g_lstat(file, &st), ==, 0);
+	sql = g_strdup_printf("INSERT INTO book_handover (book_id, root_id, volume_id, folder, folder_name, name, format,"
+		" size_bytes, inode, sha256, release_name, state, handed_at) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+		", %" G_GINT64_FORMAT ", 'inbox', 'Reader inbox', 'The Saltmere Ledger - Ann Example.epub', 'epub', %"
+		G_GINT64_FORMAT ", %" G_GUINT64_FORMAT ", repeat('a', 64), 'Ann Example - The Saltmere Ledger (2021) (epub)',"
+		" 'not_taken', now() - interval '2 hours')", book, root, fx->volume_id, (gint64)st.st_size, (guint64)st.st_ino);
+	axis_test_db_exec(fx->t->db, sql);
+
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The file of </span><bdi>The Saltmere Ledger by Ann Example</bdi><span> was handed to "
+		"the ingest folder Reader inbox as The Saltmere Ledger - Ann Example.epub, and the library application has not "
+		"taken it. Check that it watches that folder and may delete files in it, or take the file back.");
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\"", href);
+
+		assert_contains(reply.body, link);
+	}
+	assert_contains(reply.body, "Open the book");
+	/* One notice of the book: not also the book's own "needs attention". */
+	assert_lacks(reply.body, "<bdi>The Saltmere Ledger by Ann Example</bdi><span> needs attention");
+	assert_csp_clean(reply.body);
+	save_page("notice-handover.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The book's page: where its file is, the guide, Take it back. */
+	reply = get_as(fx, fx->admin, href);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Needs attention");
+	assert_contains(reply.body, "<dt>Ingest folder</dt><dd>Reader inbox</dd>");
+	assert_contains(reply.body, "<dt>File name</dt><dd>The Saltmere Ledger - Ann Example.epub</dd>");
+	assert_contains(reply.body, "<dt>Taken</dt><dd>Not yet, and it has waited longer than Axis waits before it says "
+		"so</dd>");
+	assert_contains(reply.body, "href=\"" HANDOVER_GUIDE);
+	{
+		g_autofree gchar *form = g_strdup_printf("action=\"%s\"", action);
+
+		assert_contains(reply.body, form);
+	}
+	assert_contains(reply.body, "Take it back");
+	assert_csp_clean(reply.body);
+	save_page("book-handover.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, href);
+	assert_contains(reply.body, "<dt>Ingest folder</dt><dd>Reader inbox</dd>");
+	assert_lacks(reply.body, "take-back");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, href, action, NULL);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(file, G_FILE_TEST_IS_REGULAR));
+
+	/* Taken back: into the recycle folder of its disk; the notice ends. */
+	reply = post_as(fx, fx->admin, href, action, NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=taken-back");
+	location = g_strdup(axis_test_reply_header(&reply, "Location"));
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(file, G_FILE_TEST_EXISTS));
+	recycled = axis_test_db_query(fx->t->db, "SELECT recycle_path FROM import_recycle WHERE state = 'kept'");
+	g_assert_nonnull(recycled);
+	{
+		g_autofree gchar *path = g_build_filename(fx->disk, recycled, NULL);
+		g_autofree gchar *bytes = NULL;
+
+		g_assert_true(g_str_has_suffix(recycled, "/inbox/The Saltmere Ledger - Ann Example.epub"));
+		g_assert_true(g_file_get_contents(path, &bytes, NULL, &error));
+		g_assert_cmpstr(bytes, ==, "PK a made-up book");
+	}
+	reply = get_as(fx, fx->admin, location);
+	assert_contains(reply.body, "Taken back: the file is in the recycle folder of its disk, and the book is wanted "
+		"again.");
+	assert_lacks(reply.body, "<dt>Ingest folder</dt>");
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "<bdi>The Saltmere Ledger by Ann Example</bdi>");
+	axis_test_reply_clear(&reply);
+	/* Nothing waits now. */
+	reply = post_as(fx, fx->admin, href, action, NULL);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "The book has no file waiting in an ingest folder to take back.");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -955,5 +1297,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/three-media-types", Fixture, NULL, test_three_media_types);
 	AXIS_TEST_ADD_DB_CASE("/web/books/checklist-item", Fixture, NULL, test_checklist_item);
 	AXIS_TEST_ADD_DB_CASE("/web/books/notice-blocked-import", Fixture, NULL, test_notice_blocked_import);
+	AXIS_TEST_ADD_DB_CASE("/web/books/handover-volume-top", Fixture, NULL, test_handover_volume_top);
+	AXIS_TEST_ADD_DB_CASE("/web/books/handover-not-taken", Fixture, NULL, test_handover_not_taken_pages);
 	return g_test_run();
 }

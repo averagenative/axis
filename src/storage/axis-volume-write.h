@@ -949,6 +949,44 @@ axis_volume_write_adopt(
 );
 
 /**
+ * axis_volume_write_hand_over:
+ * @work: the work area
+ * @temp_name: a temporary name (axis_volume_write_temp_name_valid()) in
+ *   it: a verified copy that axis_volume_write_copy_temp() wrote there
+ * @ino: the inode it must lead to (a regular file with one link)
+ * @size: the size it must have
+ * @dir: an ingest folder (add-books-module, stage 2), on the guard's
+ *   filesystem
+ * @final_name: the name it gets there: one component, none of Axis's own,
+ *   not beginning with a dot
+ * @mode: the permission bits to give it (masked with 0777)
+ *
+ * Hands a verified copy to the program that watches @dir: the file gets
+ * @mode and is flushed to the disk, then leaves the work area for @dir under
+ * @final_name by one rename that never replaces a name (or, where the
+ * filesystem has no RENAME_NOREPLACE, a link and the removal of the
+ * work-area name).  The folder never holds the file under another name,
+ * nor a part of it: the program sees one whole file appear.  A name that is
+ * taken fails with %G_IO_ERROR_EXISTS, changing nothing; a temporary name
+ * that does not lead to @ino, or is not of @size, with
+ * %AXIS_STORAGE_ERROR_NOT_CONTAINED.  Both directories are fsynced after.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_volume_write_hand_over(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *temp_name,
+	guint64           ino,
+	guint64           size,
+	gint              dir,
+	const gchar      *final_name,
+	guint             mode,
+	GError          **error
+);
+
+/**
  * axis_volume_write_rename_work:
  * @from: a name in the work area, leading to @ino
  * @to: the name it gets there, never replacing one (%G_IO_ERROR_EXISTS)

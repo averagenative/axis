@@ -341,6 +341,34 @@ resolve(
 		existing->release_name = g_strdup(axis_db_result_get_text(files, i, 7));
 		g_ptr_array_add(target->existing, existing);
 	}
+	/* Its hand-over to an ingest folder that waits to be taken, or the
+	 * latest that was taken (stage 2): a book handed over once is not
+	 * handed over or filed again by itself. */
+	{
+		g_autoptr(AxisDbResult) handed = NULL;
+
+		params[0] = book_text;
+		if (!axis_db_conn_exec(conn, "SELECT h.state, h.folder_name, h.name,"
+		        " to_char(h.handed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'),"
+		        " to_char(h.taken_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')"
+		        " FROM book_handover h WHERE h.book_id = $1::bigint AND h.state IN ('handed', 'not_taken', 'taken')"
+		        " ORDER BY h.state = 'taken', h.id DESC LIMIT 1", 1, params, &handed, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(handed) > 0) {
+			const gchar *state = axis_db_result_get_text(handed, 0, 0);
+			g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(handed, 0, 2));
+
+			target->book_handed_taken = g_strcmp0(state, "taken") == 0;
+			target->book_handed = target->book_handed_taken ?
+				g_strdup_printf("The file of %s was handed to the ingest folder %s as %s on %s UTC, and the library "
+					"application took it on %s UTC.", target->label, axis_db_result_get_text(handed, 0, 1), shown,
+					axis_db_result_get_text(handed, 0, 3), axis_db_result_get_text(handed, 0, 4)) :
+				g_strdup_printf("The file of %s was handed to the ingest folder %s as %s on %s UTC, and %s.",
+					target->label, axis_db_result_get_text(handed, 0, 1), shown, axis_db_result_get_text(handed, 0, 3),
+					g_strcmp0(state, "not_taken") == 0 ? "the library application has not taken it" :
+					"it waits there for the library application to take it");
+		}
+	}
 	*target_out = g_steal_pointer(&target);
 	return TRUE;
 }
@@ -529,6 +557,88 @@ one_file(
 	return TRUE;
 }
 
+/* And of "a book is handed over once" (stage 2): a hand-over of it by
+ * another import that waits to be taken refuses a file or another
+ * hand-over (a taken one was judged by the run: a person may import
+ * anyway). */
+static gboolean
+no_open_handover(
+	AxisDbConn             *conn,
+	const AxisImportTarget *target,
+	const gchar            *book,
+	const gchar            *import,
+	GError                **error
+){
+	g_autoptr(AxisDbResult) open = NULL;
+	const gchar *params[2];
+
+	params[0] = book;
+	params[1] = import;
+	if (!axis_db_conn_exec(conn, "SELECT folder_name FROM book_handover WHERE book_id = $1::bigint"
+	        " AND state IN ('handed', 'not_taken') AND import_id IS DISTINCT FROM $2::bigint LIMIT 1", 2, params, &open,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(open) > 0) {
+		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "%s was handed to the ingest folder %s, and "
+			"that file waits to be taken; Axis gives a book one file", target->label != NULL ? target->label :
+			"The book", axis_db_result_get_text(open, 0, 0));
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* A book handed to an ingest folder (stage 2): its book_handover, watched
+ * from now on (axis-books-handover.c), and the grab done with. */
+static gboolean
+link_handover(
+	AxisDbConn             *conn,
+	const AxisImportTarget *target,
+	const AxisImportLinked *linked,
+	const gchar            *book,
+	const gchar            *import,
+	const gchar            *release,
+	const gchar            *grab,
+	GError                **error
+){
+	g_autoptr(GString) stored = g_string_new(NULL);
+	g_autofree gchar *root = linked->handed_root_id > 0 ? int_text(linked->handed_root_id) : NULL;
+	g_autofree gchar *volume = int_text(linked->handed_volume_id);
+	g_autofree gchar *size = int_text((gint64)linked->handed_size);
+	g_autofree gchar *inode = int_text((gint64)linked->handed_inode);
+	g_autofree gchar *folder_name = axis_acquire_text_cut(linked->handed_folder_name != NULL ?
+		linked->handed_folder_name : "Ingest folder", 64);
+	const gchar *format = axis_book_format_name(linked->book_format);
+	const gchar *params[12];
+
+	if (!no_open_handover(conn, target, book, import, error))
+		return FALSE;
+	axis_library_name_encode(stored, linked->handed_name, strlen(linked->handed_name));
+	params[0] = book;
+	params[1] = import;
+	params[2] = root;
+	params[3] = volume;
+	params[4] = linked->handed_folder;
+	params[5] = folder_name;
+	params[6] = stored->str;
+	params[7] = format[0] != '\0' ? format : "epub";
+	params[8] = size;
+	params[9] = inode;
+	params[10] = linked->book_sha256;
+	params[11] = release;
+	/* (An earlier run of this import that recorded it and died: the same.) */
+	if (!axis_db_conn_exec(conn, "INSERT INTO book_handover (book_id, import_id, root_id, volume_id, folder,"
+	        " folder_name, name, format, size_bytes, inode, sha256, release_name) VALUES ($1::bigint, $2::bigint,"
+	        " $3::bigint, $4::bigint, $5, $6, $7, $8, $9::bigint, $10::bigint, $11, $12)"
+	        " ON CONFLICT (import_id) DO NOTHING", 12, params, NULL, error))
+		return FALSE;
+	if (grab == NULL)
+		return TRUE;
+	params[0] = grab;
+	return axis_db_conn_exec(conn, "UPDATE book_grab SET closed_at = now(), close_reason = 'imported',"
+		" close_text = 'Handed to an ingest folder.', completed_at = coalesce(completed_at, now())"
+		" WHERE id = $1::bigint AND closed_at IS NULL", 1, params, NULL, error);
+}
+
 /* In the link's upsert, SAME: the row is this import's own, linked by an
  * earlier run of it that died after (the same file linked again).  Its
  * SHA-256 stays when this run has none; and with KEEP (this run could not
@@ -559,7 +669,11 @@ link_file(
 	const gchar *params[12];
 	gboolean ok;
 
-	if (!one_file(conn, target, book, file, error))
+	if (!one_file(conn, target, book, linked->handed_name != NULL ? "0" : file, error))
+		return FALSE;
+	if (linked->handed_name != NULL)
+		return link_handover(conn, target, linked, book, import, release, grab, error);
+	if (!no_open_handover(conn, target, book, import, error))
 		return FALSE;
 	axis_book_file_stored(linked->book, &said);
 	language = language_of(said.language);

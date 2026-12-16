@@ -97,6 +97,14 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_SETTING_GIVE_UP        "books.give_up_after"
 #define AXIS_BOOKS_SETTING_PROTOCOL       "books.protocol"
 #define AXIS_BOOKS_SETTING_RETENTION      "books.usenet_retention"
+/* (Stage 2.)  The watch of the books handed to an ingest folder, every
+ * minute, and how long a file may wait there before its book needs
+ * attention. */
+#define AXIS_BOOKS_HANDOVER_KIND          "books.handover"
+#define AXIS_BOOKS_HANDOVER_SCHEDULE      "books.handover"
+#define AXIS_BOOKS_HANDOVER_INTERVAL_S    60
+#define AXIS_BOOKS_SETTING_HANDOVER_WAIT  "books.handover_wait"
+#define AXIS_BOOKS_HANDOVER_WAIT_DEFAULT_S 3600
 /* Not declared: a book's languages are its format profile's. */
 #define AXIS_BOOKS_SETTING_LANGUAGES      "books.languages"
 
@@ -146,14 +154,18 @@ axis_books_error_quark(void);
  * @AXIS_BOOK_DOWNLOADING: a grab of it is in flight at a download client
  * @AXIS_BOOK_TO_IMPORT: its download has arrived, and its import checks
  *   the file and files it
- * @AXIS_BOOK_IN_LIBRARY: a file of it is in a Books folder (stage 1c); it is
- *   not searched for again by itself
+ * @AXIS_BOOK_IN_LIBRARY: a file of it is in a Books folder that Axis keeps
+ *   (stage 1c); it is not searched for again by itself
+ * @AXIS_BOOK_HANDED_OVER: (stage 2) its file was handed to an ingest folder
+ *   and the library application took it; it is not searched for again by
+ *   itself
  * @AXIS_BOOK_ATTENTION: searched %AXIS_BOOKS_SEARCHES_BEFORE_ATTENTION
- *   times without an acceptable release, or the import of its download is
- *   blocked
+ *   times without an acceptable release, the import of its download is
+ *   blocked, or its hand-over was not taken in time
  * @AXIS_BOOK_NOT_MONITORED: a person stopped it
  *
- * The states of stages 1a to 1c.  Handed over comes with stage 2.
+ * The states of stages 1a to 2.  A book whose file waits in an ingest
+ * folder to be taken is To import.
  */
 typedef enum
 {
@@ -163,14 +175,16 @@ typedef enum
 	AXIS_BOOK_DOWNLOADING,
 	AXIS_BOOK_TO_IMPORT,
 	AXIS_BOOK_IN_LIBRARY,
+	AXIS_BOOK_HANDED_OVER,
 	AXIS_BOOK_ATTENTION,
 	AXIS_BOOK_NOT_MONITORED
 } AxisBookState;
 
-#define AXIS_BOOK_N_STATES 8
+#define AXIS_BOOK_N_STATES 9
 
 /* "not_out_yet", "wanted", "searching", "downloading", "to_import",
- * "in_library", "attention", "not_monitored": stable (addresses, classes). */
+ * "in_library", "handed_over", "attention", "not_monitored": stable
+ * (addresses, classes). */
 const gchar *
 axis_book_state_name(AxisBookState state);
 
@@ -181,7 +195,7 @@ axis_book_state_from_name(
 );
 
 /* "Not out yet", "Wanted", "Searching", "Downloading", "To import", "In
- * library", "Needs attention", "Not monitored". */
+ * library", "Handed over", "Needs attention", "Not monitored". */
 const gchar *
 axis_book_state_label(AxisBookState state);
 
@@ -263,6 +277,19 @@ typedef struct
 	gint64                 import_id;
 	gchar                 *import_reason;
 	gboolean               import_of_grab;
+	/* (Stage 2.)  Its hand-over to an ingest folder that waits to be taken,
+	 * or else the latest that was taken (0: none): its state ("handed",
+	 * "not_taken", "taken"), the folder's name, the name the file was given
+	 * there (for a page), and when it was handed over and seen taken (real
+	 * time; 0: not yet). */
+	gint64                 handover_id;
+	gchar                 *handover_state;
+	gchar                 *handover_folder;
+	gchar                 *handover_name;
+	gint64                 handover_us;
+	gint64                 handover_taken_us;
+	/* Its library folder is an ingest folder (stage 2). */
+	gboolean               root_ingest;
 } AxisBookFacts;
 
 void
@@ -284,6 +311,11 @@ axis_book_derive(
 	const AxisBookFacts  *facts,
 	gchar               **reason
 );
+
+/* A moment (real time, microseconds) as "2027-03-03 14:05 UTC"; "an unknown
+ * date" for none. */
+gchar *
+axis_book_time_text(gint64 us);
 
 /* A date at its precision, in words: "March 3, 2027", "March 2027",
  * "2027"; %NULL for none. */
@@ -322,6 +354,51 @@ void
 axis_books_unref(AxisBooks *self);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBooks, axis_books_unref)
+
+/* ── Hand-overs (stage 2, axis-books-handover.c) ────────────────── */
+
+/**
+ * AxisBooksHandoverReport:
+ * @looked: hand-overs looked at
+ * @taken: found taken (no file at the name, or another file)
+ * @not_taken: found still there past books.handover_wait (now "not taken")
+ * @unknown: not looked at: the disk or the folder could not be read
+ */
+typedef struct
+{
+	guint looked;
+	guint taken;
+	guint not_taken;
+	guint unknown;
+} AxisBooksHandoverReport;
+
+/* The watch's turn (books.handover): see axis-books-handover.c. */
+gboolean
+axis_books_watch_handovers(
+	AxisBooks                 *self,
+	AxisBooksHandoverReport   *report,
+	GError                   **error
+);
+
+/**
+ * axis_books_take_back:
+ * @said: (out) (optional) (transfer full): what was done, for the page
+ *
+ * "Take it back": the book's file that waits in an ingest folder, when it is
+ * still the one handed over, into the recycle folder of its disk; the book
+ * is wanted again.  A file that is gone was taken, and the book is Handed
+ * over.  Fails with %AXIS_BOOKS_ERROR_NOT_FOUND when no file of the book
+ * waits, and with %AXIS_BOOKS_ERROR_UNUSABLE (saying why) when it cannot be
+ * moved now.
+ */
+gboolean
+axis_books_take_back(
+	AxisBooks    *self,
+	gint64        book_id,
+	const gchar  *user,
+	gchar       **said,
+	GError      **error
+);
 
 /* Waits for the pages' work in flight (main loop). */
 void

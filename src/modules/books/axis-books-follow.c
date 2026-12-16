@@ -71,6 +71,9 @@ axis_books_run_schedule(
 		" AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.book_id = b.id AND g.closed_at IS NULL)"
 		" AND NOT EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
 		"  WHERE bf.book_id = b.id AND lf.state = 'present')"
+		/* (Nor one handed to an ingest folder, waiting or taken: stage 2.) */
+		" AND NOT EXISTS (SELECT 1 FROM book_handover h WHERE h.book_id = b.id"
+		"  AND h.state IN ('handed', 'not_taken', 'taken'))"
 		" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_BOOKS_SEARCH_KEY_PREFIX "' || b.id::text"
 		"  AND j.state IN ('queued', 'running'))"
 		" ORDER BY b.last_search_at ASC NULLS FIRST, b.added_at, b.id", 0, NULL, &rows, error);
