@@ -364,7 +364,7 @@ Tests, `requests`:
 
 ## 12. The adversarial check of the whole module (hard, before the release that carries Books, and again after stages 6, 6b and 7)
 
-The owner asked for this on 2026-12-16. A stage's review reads that stage's change. This check attacks the module as it stands, across its stages, as someone who wants it to do harm would. It is done by someone who wrote none of the code under attack, on a copy of the code and a test installation with made-up books, never on a person's library. A finding counts when an input or a sequence of events that produces it is written down, and it is closed by a test that fails before its fix.
+The owner asked for this on 2026-12-16, as one part of the review of the whole repository (`openspec/changes/adversarial-review-of-axis`), whose rules hold here too. A stage's review reads that stage's change. This check attacks the module as it stands, across its stages, as someone who wants it to do harm would. It is done by someone who wrote none of the code under attack, on a copy of the code and a test installation with made-up books, never on a person's library. A finding counts when an input or a sequence of events that produces it is written down, and it is closed by a test that fails before its fix.
 
 What is attacked:
 
