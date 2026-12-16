@@ -1,0 +1,7 @@
+# fuzz-book-pdf.dict - words of a PDF's header and trailer
+"%PDF-1.7"
+"%%EOF"
+"trailer"
+"startxref"
+"/Encrypt"
+"/Root"
