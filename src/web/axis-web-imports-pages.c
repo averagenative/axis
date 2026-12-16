@@ -476,12 +476,26 @@ list_done(
 		return axis_web_internal_error(request, work->error);
 	content = htmx_div_new();
 	ADD(content, heading(1, "Imports"));
-	ADD(content, axis_web_storage_text(NULL, "A completed download is taken into the library for the movie or series "
-		"it was grabbed for, under a name Plex and Jellyfin both read. Its files are moved there: renamed when the "
-		"download is on the library's disk, else copied, verified, and the download's files deleted afterwards (a "
-		"torrent's only once its download client has let go of it). They are hardlinked instead when torrents are "
-		"left seeding or when \"Files taken from a download\" (Settings, Imports) is set to hardlink. An import that cannot go on by itself waits, saying why; one that needs a "
-		"person is blocked, with its reasons and what resolves them."));
+	{
+		/* (A book's too, when the Books module is on: add-books-module.) */
+		AxisWeb *web = axis_web_from_request(request);
+		AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+		gboolean books = registry != NULL && axis_module_registry_is_enabled(registry, "books");
+
+		ADD(content, axis_web_storage_text(NULL, books ? "A completed download is taken into the library for the "
+			"movie, series or book it was grabbed for, under a name Plex and Jellyfin both read (a book's file is "
+			"checked from inside first, and filed as Author/Title). Its files are moved there: renamed when the "
+			"download is on the library's disk, else copied, verified, and the download's files deleted afterwards (a "
+			"torrent's only once its download client has let go of it). They are hardlinked instead when torrents are "
+			"left seeding or when \"Files taken from a download\" (Settings, Imports) is set to hardlink. An import "
+			"that cannot go on by itself waits, saying why; one that needs a person is blocked, with its reasons and "
+			"what resolves them." : "A completed download is taken into the library for the movie or series "
+			"it was grabbed for, under a name Plex and Jellyfin both read. Its files are moved there: renamed when the "
+			"download is on the library's disk, else copied, verified, and the download's files deleted afterwards (a "
+			"torrent's only once its download client has let go of it). They are hardlinked instead when torrents are "
+			"left seeding or when \"Files taken from a download\" (Settings, Imports) is set to hardlink. An import that cannot go on by itself waits, saying why; one that needs a "
+			"person is blocked, with its reasons and what resolves them."));
+	}
 	notice = read_only_notice(self);
 	if (notice != NULL)
 		ADD(content, notice);
@@ -677,9 +691,12 @@ static const gchar *
 role_label(const AxisImportFileInfo *file)
 {
 	if (!file->accepted)
-		return file->role != NULL && g_strcmp0(file->role, "film") == 0 ? "The movie, not imported yet" : "Not imported";
+		return file->role != NULL && g_strcmp0(file->role, "film") == 0 ? "The movie, not imported yet" :
+			g_strcmp0(file->role, "book") == 0 ? "The book, not imported yet" : "Not imported";
 	if (g_strcmp0(file->role, "film") == 0)
 		return "The movie";
+	if (g_strcmp0(file->role, "book") == 0)
+		return "The book";
 	if (g_strcmp0(file->role, "subtitle") == 0)
 		return "Subtitle";
 	if (g_strcmp0(file->role, "extra") == 0)
@@ -729,11 +746,12 @@ files_card(
 		g_autofree gchar *size = file->size >= 0 && g_strcmp0(file->kind, "special") != 0 ?
 			axis_size_format((guint64)file->size) : g_strdup("");
 		g_autofree gchar *runs = minutes_text(file->duration_ms);
-		const gchar *css = file->accepted ? "badge-succeeded" : g_strcmp0(file->role, "film") == 0 ? "badge-failed" :
-			"badge-note";
+		/* (A book's file, add-books-module, as a film's.) */
+		gboolean main = g_strcmp0(file->role, "film") == 0 || g_strcmp0(file->role, "book") == 0;
+		const gchar *css = file->accepted ? "badge-succeeded" : main ? "badge-failed" : "badge-note";
 		guint k;
 
-		if (g_strcmp0(file->role, "film") == 0)
+		if (main)
 			htmx_element_add_class(HTMX_ELEMENT(row), "release-accepted");
 		if (file->path[0] != '\0')
 			ADD(name, axis_web_browser_name_node(file->path));
@@ -1447,21 +1465,31 @@ actions_card(
 		HtmxNode *form = axis_web_auth_post_form(request, href);
 
 		htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
-		ADD(card, axis_web_storage_text("help", "Import anyway: the name, the runtime or the quality check said no (or "
-			"the file could not be read). If you know it is the right movie (or the right episodes), import it: what "
-			"you override is recorded with your name. A disk that is away or read-only, a copy that does not verify, "
-			"or a path outside a known disk is never overridden."));
+		/* (A book's import, add-books-module: only what the file says of
+		 * itself is ever overridden.) */
+		if (g_strcmp0(info->module, "books") == 0)
+			ADD(card, axis_web_storage_text("help", "Import anyway: what the file says of itself is not the book (its "
+				"title and authors, its language or its ISBN). If you know it is the right book, import it: what you "
+				"override is recorded with your name. A file locked by DRM, one Axis cannot read, a disk that is away "
+				"or read-only, or a path outside a known disk is never overridden."));
+		else
+			ADD(card, axis_web_storage_text("help", "Import anyway: the name, the runtime or the quality check said no "
+				"(or the file could not be read). If you know it is the right movie (or the right episodes), import it: "
+				"what you override is recorded with your name. A disk that is away or read-only, a copy that does not "
+				"verify, or a path outside a known disk is never overridden."));
 		ADD(form, axis_web_auth_hidden("action", "import_anyway"));
 		ADD(form, axis_web_storage_checkbox("import-anyway-confirm", g_strcmp0(info->module, "tv") == 0 ?
-			"I checked: these are its episodes" : "I checked: it is this movie", "confirm", TRUE));
+			"I checked: these are its episodes" : g_strcmp0(info->module, "books") == 0 ? "I checked: it is this book" :
+			"I checked: it is this movie", "confirm", TRUE));
 		ADD(form, axis_web_auth_button("Import anyway", "button-primary"));
 		ADD(card, form);
 	}
 	for (i = 0; info->files != NULL && i < info->files->len; i++) {
 		const AxisImportFileInfo *file = g_ptr_array_index(info->files, i);
 
-		/* (A disc's VOB is never offered as the film: its titles are.) */
-		if (g_strcmp0(file->kind, "video") == 0 && !file_is_disc(file))
+		/* (A disc's VOB is never offered as the film: its titles are.  A
+		 * book's import offers its book files.) */
+		if ((g_strcmp0(file->kind, "video") == 0 || g_strcmp0(file->kind, "book") == 0) && !file_is_disc(file))
 			videos++;
 	}
 	if (blocked && videos > 0) {
@@ -1481,7 +1509,7 @@ actions_card(
 			g_autofree gchar *shown = NULL;
 			HtmxOption *option;
 
-			if (g_strcmp0(file->kind, "video") != 0 || file_is_disc(file))
+			if ((g_strcmp0(file->kind, "video") != 0 && g_strcmp0(file->kind, "book") != 0) || file_is_disc(file))
 				continue;
 			value = g_strdup_printf("%d", file->position);
 			shown = axis_library_name_display(file->path[0] != '\0' ? file->path : info->source_path);

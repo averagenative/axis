@@ -2607,7 +2607,8 @@ static const AxisImportOwnerInfo owner_info = {
 	file_link,
 	file_title,
 	search_now,
-	own_folder
+	own_folder,
+	NULL	/* book_judge: not books */
 };
 
 void
