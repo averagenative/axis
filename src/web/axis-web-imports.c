@@ -156,6 +156,9 @@ axis_web_imports_volume_warnings(const GPtrArray *warnings)
  * ("3 imports are blocked"), which names no title and no file; "newest" is
  * the highest id among them, so a new one is a new occurrence.
  *
+ * A book's import is not counted: the Books module's notice names the book
+ * and links to its page (axis-books-web.c, books_source()).
+ *
  * Slice N2: the imports that wait because Read-only storage is on
  * ("import.read_only"), a second statement (waiting_source() below) run only
  * while the setting is on.
@@ -177,7 +180,8 @@ attention_source(
 
 	if (!axis_db_pool_query_bounded(axis_import_get_pool(self->import),
 	        "SELECT count(*) FILTER (WHERE state = 'blocked'), count(*) FILTER (WHERE state = 'partial'),"
-	        " coalesce(max(id), 0) FROM import WHERE state IN ('blocked', 'partial')", reading->deadline_ms, &result,
+	        " coalesce(max(id), 0) FROM import WHERE state IN ('blocked', 'partial') AND module <> 'books'",
+	        reading->deadline_ms, &result,
 	        error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, &blocked);

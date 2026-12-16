@@ -59,6 +59,17 @@
  * ("radarr", "sonarr"). */
 #define PROBE_CONNECTION "SELECT nullif(name, ''), app FROM arr_source WHERE id = $1::bigint"
 
+/* A book of the Books module, by its id: its title and first author, and
+ * "filed" when it has a file in the library, "blocked" when an import of it
+ * is blocked, "attention" when searches stopped finding it, else "other". */
+#define PROBE_BOOK "SELECT t.title || coalesce(' by ' || (SELECT a.name FROM meta_book_credit c" \
+	" JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND c.role = 'author'" \
+	" ORDER BY c.position LIMIT 1), ''), CASE WHEN EXISTS (SELECT 1 FROM book_file f JOIN library_file lf" \
+	" ON lf.id = f.file_id WHERE f.book_id = b.id AND lf.state = 'present') THEN 'filed'" \
+	" WHEN EXISTS (SELECT 1 FROM import i WHERE i.module = 'books' AND i.owner_id = b.id AND i.state = 'blocked')" \
+	" THEN 'blocked' WHEN b.attention IS NOT NULL THEN 'attention' ELSE 'other' END" \
+	" FROM book b JOIN meta_title t ON t.id = b.title_id WHERE b.id = $1::bigint"
+
 /* A worker, by its name, and $2 the second the notice was told: "refused"
  * and "paused" when it has that notice now, "heard" when it was heard from
  * in the last two minutes, "back" when it was heard from after the notice
@@ -284,6 +295,22 @@ volume_marker(
 	if (end->probed && end->gone)
 		return say("%s was removed from Axis.", disk);
 	return say("Axis no longer reports a problem with its marker file on %s.", disk);
+}
+
+/* A book (stage 1c of the Books module): filed, no longer blocked, or no
+ * longer out of reach of the searches. */
+static gchar *
+books_attention(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *book = thing(end, "book", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", book);
+	if (state_is(end, "filed"))
+		return say("%s is in the library now.", book);
+	return say("%s no longer needs attention.", book);
 }
 
 /* A download client, and an indexer: "ok" is the state of one whose last
@@ -776,6 +803,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer counts the series from forgotten connections that wait for you", NULL, NULL },
 	{ { "arr.waiting", "the migrations", PROBE_CONNECTION, NAMED }, arr_waiting, NULL,
 	  "Axis no longer counts the titles migrated through %s that wait for you", "connection", NULL },
+	{ { "books.attention", "the books", PROBE_BOOK, NAMED }, books_attention, NULL,
+	  "Axis no longer checks whether %s needs attention", "book", NULL },
 	{ { "books.signin", "the books provider's sign-in", NULL, ALONE }, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.",
 	  "Axis no longer checks its sign-in to Hardcover", NULL, NULL },

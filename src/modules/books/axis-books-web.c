@@ -189,6 +189,9 @@ state_badge(AxisBookState state)
 	case AXIS_BOOK_DOWNLOADING:
 		css = "badge-running";
 		break;
+	case AXIS_BOOK_IN_LIBRARY:
+		css = "badge-succeeded";
+		break;
 	case AXIS_BOOK_ATTENTION:
 		css = "badge-failed";
 		break;
@@ -499,9 +502,9 @@ list_done(
 	ADD(content, heading(1, work->wanted ? "Wanted books" : "Books"));
 	ADD(content, axis_web_page_intro(work->wanted ? "The books Axis looks for, each with why. Axis searches the "
 		"indexers for a few of them every 15 minutes, those never searched first; Search now on a book's page asks "
-		"at once." : "The ebooks Axis looks after for you, each with its state. Axis searches for the wanted ones "
-		"and downloads them. This version does not file them yet: a book that has downloaded waits at its download "
-		"client, shown as To import."));
+		"at once." : "The ebooks Axis looks after for you, each with its state. Axis searches for the wanted ones, "
+		"downloads them, checks each file from inside and files it in the book's library folder, shown as In "
+		"library."));
 	{
 		HtmxNode *notice = done_notice(request);
 
@@ -1211,13 +1214,29 @@ book_done(
 			": open a disk under Storage and add a library folder whose \"What it holds\" is Books."));
 	}
 	axis_web_browser_fact(facts, "Monitored", work->facts->monitored ? "Yes" : "No");
+	if (work->facts->has_file) {
+		g_autofree gchar *text = g_strdup_printf("%s, in %s", work->facts->file_path != NULL ?
+			work->facts->file_path : "?", work->facts->file_root != NULL ? work->facts->file_root : "its library folder");
+
+		axis_web_browser_fact(facts, "File", text);
+	}
 	if (work->facts->grab_id != 0) {
 		g_autofree gchar *text = g_strdup_printf("%s, %s", work->facts->grab_release != NULL ?
-			work->facts->grab_release : "a release", work->facts->grab_completed ? "downloaded: it waits at its "
-			"download client, as this version of Axis does not file books" : "at its download client");
+			work->facts->grab_release : "a release", work->facts->grab_completed ? "downloaded: its import checks the "
+			"file and files it" : "at its download client");
 
 		axis_web_browser_fact_node(facts, "Download", words_with_link(HTMX_NODE(htmx_span_new()), text, "/downloads",
 			" (Downloads)", NULL));
+	}
+	/* The import that is blocked: what it says, and the way to it (where
+	 * what the file says of itself is shown, and where it is resolved). */
+	if (work->facts->import_id != 0) {
+		g_autofree gchar *href = g_strdup_printf("/imports/%" G_GINT64_FORMAT, work->facts->import_id);
+		g_autofree gchar *text = g_strdup_printf("Blocked: %s ", work->facts->import_reason != NULL ?
+			work->facts->import_reason : "a person must decide.");
+
+		axis_web_browser_fact_node(facts, "Import", words_with_link(HTMX_NODE(htmx_span_new()), text, href,
+			"Open the import", "."));
 	}
 	if (work->facts->searches_unfound > 0) {
 		g_autofree gchar *text = g_strdup_printf("%d in a row without an acceptable release",
@@ -2551,6 +2570,83 @@ handle_signin_out(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 /* ── Notices ────────────────────────────────────────────────────── */
 
+/* The books that need attention, at most. */
+#define ATTENTION_BOOKS 100
+
+/*
+ * The books that need a person, for "Needs attention" (stage 1c, task 3.4):
+ * a book whose import is blocked (what its file says is another book, a file
+ * locked by DRM or that Axis cannot read, a name that is taken, a pack), and
+ * a monitored book with no file and nothing in flight that searches stopped
+ * finding anything for (book.attention).  One notice for each book, "Waiting
+ * for you", naming it and linking to its page, where the import's link and
+ * the reason are (never to the Books list).  "newest" is the blocked
+ * import's id, so that another blocked import of the book is a new
+ * occurrence.  One statement over the books, each book's blocked import
+ * found through the index import_open_owner.
+ */
+static gboolean
+books_source(
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	gpointer                     user_data,
+	GError                     **error
+){
+	AxisBooks *self = user_data;
+	g_autoptr(AxisDbResult) result = NULL;
+	guint i;
+
+	if (self->pool == NULL)
+		return TRUE;
+	if (!axis_db_pool_query_bounded(self->pool,
+	        "SELECT b.id, t.title, (SELECT a.name FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id"
+	        "  WHERE c.title_id = t.id AND c.role = 'author' ORDER BY c.position LIMIT 1),"
+	        " coalesce(i.id, 0), i.release_name, i.reason_text, b.attention,"
+	        " (extract(epoch FROM coalesce(i.updated_at, b.updated_at)) * 1000000)::bigint"
+	        " FROM book b JOIN meta_title t ON t.id = b.title_id"
+	        " LEFT JOIN LATERAL (SELECT x.id, x.release_name, x.reason_text, x.updated_at FROM import x"
+	        "  WHERE x.module = '" AXIS_BOOKS_MODULE_ID "' AND x.owner_id = b.id AND x.state = 'blocked'"
+	        "  ORDER BY x.id DESC LIMIT 1) i ON true"
+	        " WHERE i.id IS NOT NULL OR (b.attention IS NOT NULL AND b.monitored"
+	        "  AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.book_id = b.id AND g.closed_at IS NULL)"
+	        "  AND NOT EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+	        "   WHERE f.book_id = b.id AND lf.state = 'present'))"
+	        " ORDER BY b.id LIMIT " G_STRINGIFY(ATTENTION_BOOKS), reading->deadline_ms, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *title = axis_db_result_get_text(result, i, 1);
+		const gchar *author = axis_db_result_get_text(result, i, 2);
+		const gchar *release = axis_db_result_get_text(result, i, 4);
+		const gchar *why = axis_db_result_get_text(result, i, 5);
+		const gchar *attention = axis_db_result_get_text(result, i, 6);
+		g_autofree gchar *subject = NULL;
+		g_autofree gchar *href = NULL;
+		g_autofree gchar *name = author != NULL ? g_strdup_printf("%s by %s", title, author) : g_strdup(title);
+		g_autofree gchar *tail = NULL;
+		AxisAttentionItem *item;
+		gint64 book = 0;
+		gint64 import = 0;
+		gint64 since = 0;
+
+		axis_db_result_get_int64(result, i, 0, &book);
+		axis_db_result_get_int64(result, i, 3, &import);
+		axis_db_result_get_int64(result, i, 7, &since);
+		subject = g_strdup_printf("%" G_GINT64_FORMAT, book);
+		href = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+		if (import != 0)
+			tail = g_strdup_printf(": the import of %s is blocked. %s", release != NULL ? release : "its download",
+				why != NULL ? why : "A person must decide what to do with its file.");
+		else
+			tail = g_strdup_printf(" needs attention: %s", attention);
+		item = axis_attention_item_new("books.attention", subject, AXIS_ATTENTION_WAITING, 1, import);
+		axis_attention_item_say(item, "The book ", name, tail);
+		axis_attention_item_link(item, href, "Open the book");
+		item->since_us = since;
+		g_ptr_array_add(items, item);
+	}
+	return TRUE;
+}
+
 /*
  * The sign-in to Hardcover, for "Needs attention", while the Books module is
  * on: refused or lost (only a person signs in again: "Waiting for you"), and
@@ -2767,6 +2863,7 @@ axis_books_web_register(
 ){
 	axis_web_add_title_actions(web, actions_collect, actions_render, actions_free, self);
 	axis_web_add_attention_source(web, "the books provider's sign-in", signin_source, self);
+	axis_web_add_attention_source(web, "the books", books_source, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
 	/* The fixed addresses before the one with a parameter in its place. */
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);

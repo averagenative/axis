@@ -26,6 +26,7 @@ struct _AxisBooks
 	AxisMeta     *meta;
 	AxisStorage  *storage;
 	AxisAcquire  *acquire;		/* owned, nullable: no indexers or download clients to search with */
+	AxisImport   *import;		/* nullable: borrowed, set by axis_books_set_import() */
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
 };
@@ -83,6 +84,50 @@ axis_books_store_enqueue_search(
 	gboolean     *created,
 	GError      **error
 );
+
+/* ── The matching rule (axis-books-search.c), which the import's check
+ * of a file uses too (axis-books-import.c) ── */
+
+/* Adds @text's title key to @keys (gchar *), once. */
+void
+axis_books_add_key(
+	GPtrArray   *keys,
+	const gchar *text
+);
+
+/* A title's keys: as it is, and without what follows a colon (its own
+ * subtitle). */
+void
+axis_books_add_title_keys(
+	GPtrArray   *keys,
+	const gchar *title
+);
+
+gboolean
+axis_books_has_key(
+	const GPtrArray *keys,
+	const gchar     *key
+);
+
+/* Adds the family name of the person @name, folded ("Ann Example" ->
+ * "example"), to @families, once; nothing for a name that has none. */
+void
+axis_books_add_family(
+	GPtrArray   *families,
+	const gchar *name
+);
+
+/* Whether one of @families is a word of @text (folded). */
+gboolean
+axis_books_names_family(
+	const GPtrArray *families,
+	const gchar     *text
+);
+
+/* A language code (ISO 639, two or three letters) as two letters when it
+ * has them. */
+const gchar *
+axis_books_language_two(const gchar *code);
 
 /* The format profile's words and order, for the manual search's page. */
 const AxisAcquireOwnJudge *

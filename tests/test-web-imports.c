@@ -977,6 +977,27 @@ test_pages(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, " blocked: each needs a person to decide what to do with its files.");
 	save_page("dashboard.html", reply.body);
 	axis_test_reply_clear(&reply);
+
+	/* A book's blocked import is not counted here: the Books module's own
+	 * notice names the book and links to its page (add-books-module). */
+	{
+		g_autofree gchar *blocked = q(fx, "SELECT count(*) FROM import WHERE state = 'blocked'");
+		g_autofree gchar *partial = q(fx, "SELECT count(*) FROM import WHERE state = 'partial'");
+		g_autofree gchar *want = NULL;
+		gint64 n = g_ascii_strtoll(blocked, NULL, 10);
+
+		g_assert_cmpstr(partial, ==, "0");
+		g_assert_cmpint(n, >=, 2);
+		g_free(q(fx, "UPDATE import SET module = 'books' WHERE id = (SELECT min(id) FROM import WHERE state = 'blocked')"
+			" RETURNING id"));
+		want = n - 1 == 1 ? g_strdup("1 import is blocked: it needs a person") :
+			g_strdup_printf("%" G_GINT64_FORMAT " imports are blocked: each needs a person", n - 1);
+		axis_test_web_read_attention(fx->web);
+		reply = get_as(fx, fx->admin, "/attention");
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, want);
+		axis_test_reply_clear(&reply);
+	}
 }
 
 /* ── Acting through the pages ───────────────────────────────────── */
