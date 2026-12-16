@@ -26,9 +26,10 @@
  * 104 (ISBN) and 524 (language), the full name when there is no 503.  A
  * KFX file is not one of these (a DRMION container is locked).
  *
- * PDF: the header ("%PDF-" in the first 1024 bytes) and the last 64 KiB,
- * which must hold "%%EOF"; an /Encrypt there is locked.  Nothing else of a
- * PDF is read: it says nothing of its title here.
+ * PDF: the header ("%PDF-" in the first 1024 bytes), the first 64 KiB
+ * (where a linearized PDF has its first-page trailer) and the last 64 KiB,
+ * which must hold "%%EOF"; an /Encrypt in either is locked.  Nothing else
+ * of a PDF is read: it says nothing of its title here.
  *
  * GLib and GIO only, no file of its own opened: the caller hands the bytes
  * through a reader (axis_book_file_read()), so the fuzz targets read memory
@@ -52,6 +53,7 @@ G_BEGIN_DECLS
 #define AXIS_BOOK_FILE_MAX_PACKED    (16 * 1024 * 1024)	/* one XML entry, as stored */
 #define AXIS_BOOK_FILE_MAX_RECORD0   (1024 * 1024)	/* a MOBI's first record */
 #define AXIS_BOOK_FILE_MAX_EXTH      1024	/* EXTH records read */
+#define AXIS_BOOK_FILE_PDF_HEAD      (64 * 1024)	/* a PDF's start read for /Encrypt */
 #define AXIS_BOOK_FILE_PDF_TAIL      (64 * 1024)
 #define AXIS_BOOK_FILE_MAX_TEXT      1000	/* bytes of a title, an author, a language */
 #define AXIS_BOOK_FILE_MAX_AUTHORS   20
@@ -154,9 +156,56 @@ gchar *
 axis_book_file_describe(const AxisBookFile *file);
 
 /* The ISBN-13 of @text ("urn:isbn:978-0-00-000002-6", "0000000019"), or
- * %NULL when it is no ISBN with a right check digit. */
+ * %NULL when it is no ISBN with a right check digit: thirteen ASCII digits
+ * beginning 978 or 979, or ten whose last may be an X. */
 gchar *
 axis_book_file_isbn(const gchar *text);
+
+/* The longest of what a file says that is kept with a book's file, in
+ * characters (book_file's checks, migration 20261216154032_books_import). */
+#define AXIS_BOOK_FILE_STORED_TITLE    1000	/* said_title */
+#define AXIS_BOOK_FILE_STORED_AUTHORS  1000	/* said_authors (the column takes 2000) */
+#define AXIS_BOOK_FILE_STORED_LANGUAGE 35	/* said_language (the column takes 1000) */
+
+/**
+ * AxisBookFileStored:
+ * @title: (nullable): its title, 1 to %AXIS_BOOK_FILE_STORED_TITLE
+ *   characters
+ * @authors: (nullable): its authors, ", " between them, 1 to
+ *   %AXIS_BOOK_FILE_STORED_AUTHORS characters
+ * @language: (nullable): its language as it writes it, 1 to
+ *   %AXIS_BOOK_FILE_STORED_LANGUAGE characters
+ * @isbn: (nullable): its first ISBN, thirteen ASCII digits beginning 978 or
+ *   979
+ *
+ * What of a file's word is kept with the book's file: each valid UTF-8 of
+ * one line, without a control character or a space at either end, and
+ * within its column's bounds, or %NULL (dropped).  Made before the file is
+ * linked, from whatever @file holds, so that what the file says can never
+ * be refused by the table.
+ */
+typedef struct
+{
+	gchar *title;
+	gchar *authors;
+	gchar *language;
+	gchar *isbn;
+} AxisBookFileStored;
+
+/* @file (nullable: nothing) as it is kept; clear @stored after. */
+void
+axis_book_file_stored(
+	const AxisBookFile *file,
+	AxisBookFileStored *stored
+);
+
+void
+axis_book_file_stored_clear(AxisBookFileStored *stored);
+
+/* Whether @isbn is as a book file keeps it: thirteen ASCII digits beginning
+ * 978 or 979 with a right check digit. */
+gboolean
+axis_book_file_isbn13_valid(const gchar *isbn);
 
 G_END_DECLS
 

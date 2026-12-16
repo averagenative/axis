@@ -8,12 +8,16 @@
  * long, and holds to what fuzz-book-epub.c checks: one of the four states,
  * with a problem exactly when it is not read and nothing kept then; texts of
  * valid UTF-8 without a control character, at most AXIS_BOOK_FILE_MAX_TEXT
- * bytes; bounded authors and ISBN-13s; the same reading twice.
+ * bytes; bounded authors and ISBN-13s of thirteen ASCII digits beginning
+ * 978 or 979; what is kept of it with a book's file fits book_file's
+ * checks; the same reading twice.
  *
  * Seeds (tests/fuzz/corpus/fuzz-book-mobi): a MOBI and a KF8 book that are
  * read, one whose encryption field is 2, one whose record list points
- * outside the file, a PalmDOC text that is no MOBI, and the heads of two
- * KFX files (one locked).  test-book-file reads each of them.
+ * outside the file, a PalmDOC text that is no MOBI, the heads of two KFX
+ * files (one locked), and one whose EXTH ISBN has an X inside thirteen
+ * characters (ok-isbn-x: read, with no ISBN).  test-book-file reads each
+ * of them.
  */
 
 #include <glib.h>
@@ -51,6 +55,54 @@ check_text(const gchar *text)
 	}
 }
 
+/* An ISBN as the reader gives it and a book file keeps it: thirteen ASCII
+ * digits beginning 978 or 979, which the ISBN reader reads as itself. */
+static void
+check_isbn(const gchar *isbn)
+{
+	g_autofree gchar *again = NULL;
+	guint i;
+
+	if (isbn == NULL)
+		return;
+	if (strlen(isbn) != 13 || (strncmp(isbn, "978", 3) != 0 && strncmp(isbn, "979", 3) != 0))
+		FAIL("an ISBN that is not an ISBN-13");
+	for (i = 0; i < 13; i++) {
+		if (isbn[i] < '0' || isbn[i] > '9')
+			FAIL("an ISBN-13 that is not thirteen ASCII digits");
+	}
+	again = axis_book_file_isbn(isbn);
+	if (g_strcmp0(again, isbn) != 0 || !axis_book_file_isbn13_valid(isbn))
+		FAIL("an ISBN the ISBN reader does not read as itself");
+}
+
+static void
+check_kept(
+	const gchar *text,
+	glong        max
+){
+	check_text(text);
+	if (text != NULL && g_utf8_strlen(text, -1) > max)
+		FAIL("a text kept with a book's file that is longer than its column takes");
+}
+
+/* What is kept of it with a book's file fits book_file's checks. */
+static void
+check_stored(const AxisBookFile *file)
+{
+	AxisBookFileStored stored;
+
+	axis_book_file_stored(file, &stored);
+	check_kept(stored.title, AXIS_BOOK_FILE_STORED_TITLE);
+	check_kept(stored.authors, AXIS_BOOK_FILE_STORED_AUTHORS);
+	check_kept(stored.language, AXIS_BOOK_FILE_STORED_LANGUAGE);
+	check_isbn(stored.isbn);
+	if (file->state != AXIS_BOOK_FILE_OK && (stored.title != NULL || stored.authors != NULL || stored.language != NULL ||
+	        stored.isbn != NULL))
+		FAIL("something kept of a file that was not read");
+	axis_book_file_stored_clear(&stored);
+}
+
 static void
 check(const AxisBookFile *file)
 {
@@ -68,16 +120,12 @@ check(const AxisBookFile *file)
 		FAIL("too many authors or ISBNs");
 	for (i = 0; i < file->authors->len; i++)
 		check_text(g_ptr_array_index(file->authors, i));
-	for (i = 0; i < file->isbns->len; i++) {
-		const gchar *isbn = g_ptr_array_index(file->isbns, i);
-		g_autofree gchar *again = axis_book_file_isbn(isbn);
-
-		if (strlen(isbn) != 13 || g_strcmp0(again, isbn) != 0)
-			FAIL("an ISBN that is not an ISBN-13");
-	}
+	for (i = 0; i < file->isbns->len; i++)
+		check_isbn(g_ptr_array_index(file->isbns, i));
 	said = axis_book_file_describe(file);
 	if (!g_utf8_validate(said, -1, NULL))
 		FAIL("a description that is not UTF-8");
+	check_stored(file);
 }
 
 static gboolean

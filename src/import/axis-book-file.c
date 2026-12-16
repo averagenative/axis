@@ -187,6 +187,7 @@ axis_book_file_isbn(const gchar *text)
 	gchar digits[14];
 	const gchar *p;
 	guint n = 0;
+	gboolean x = FALSE;
 
 	if (text == NULL)
 		return NULL;
@@ -200,16 +201,22 @@ axis_book_file_isbn(const gchar *text)
 	for (; *p != '\0'; p++) {
 		if (*p == '-' || *p == ' ')
 			continue;
-		if (n >= 13)
+		/* (Nothing after an X: it is the check digit of an ISBN-10.) */
+		if (n >= 13 || x)
 			return NULL;
-		if (g_ascii_isdigit(*p))
+		if (g_ascii_isdigit(*p)) {
 			digits[n++] = *p;
-		else if ((*p == 'X' || *p == 'x') && n == 9)
+		} else if ((*p == 'X' || *p == 'x') && n == 9) {
 			digits[n++] = 'X';
-		else
+			x = TRUE;
+		} else {
 			return NULL;
+		}
 	}
 	digits[n] = '\0';
+	/* An X only as the last of ten characters; an ISBN-13 is thirteen digits. */
+	if (x && n != 10)
+		return NULL;
 	if (n == 10 && isbn10_valid(digits)) {
 		gchar thirteen[14];
 		guint sum = 0;
@@ -223,8 +230,7 @@ axis_book_file_isbn(const gchar *text)
 		thirteen[13] = '\0';
 		return g_strdup(thirteen);
 	}
-	if (n == 13 && digits[12] != 'X' && (strncmp(digits, "978", 3) == 0 || strncmp(digits, "979", 3) == 0) &&
-	    isbn13_valid(digits))
+	if (n == 13 && (strncmp(digits, "978", 3) == 0 || strncmp(digits, "979", 3) == 0) && isbn13_valid(digits))
 		return g_strdup(digits);
 	return NULL;
 }
@@ -1047,17 +1053,21 @@ read_mobi(
 
 /* ── PDF ────────────────────────────────────────────────────────── */
 
+/* The header in the first 1024 bytes, the end in the last
+ * AXIS_BOOK_FILE_PDF_TAIL, and an /Encrypt in either the end's trailer or
+ * the first AXIS_BOOK_FILE_PDF_HEAD bytes: a linearized PDF may name it only
+ * in its first-page trailer, which comes right after its first object. */
 static void
 read_pdf(
 	const Source *src,
 	AxisBookFile *file
 ){
-	gsize head_len = (gsize)MIN(src->size, (guint64)1024);
+	gsize head_len = (gsize)MIN(src->size, (guint64)AXIS_BOOK_FILE_PDF_HEAD);
 	gsize tail_len = (gsize)MIN(src->size, (guint64)AXIS_BOOK_FILE_PDF_TAIL);
 	g_autofree guint8 *head = g_malloc(MAX(head_len, 1));
 	g_autofree guint8 *tail = g_malloc(MAX(tail_len, 1));
 
-	if (src->size < 8 || !read_exact(src, 0, head, head_len) || find(head, head_len, "%PDF-") < 0) {
+	if (src->size < 8 || !read_exact(src, 0, head, head_len) || find(head, MIN(head_len, (gsize)1024), "%PDF-") < 0) {
 		refuse(file, AXIS_BOOK_FILE_NOT_FORMAT, "it does not begin as a PDF does");
 		return;
 	}
@@ -1067,6 +1077,9 @@ read_pdf(
 	}
 	if (find(tail, tail_len, "/Encrypt") >= 0)
 		refuse(file, AXIS_BOOK_FILE_LOCKED, "its trailer names an /Encrypt dictionary: it is locked");
+	else if (find(head, head_len, "/Encrypt") >= 0)
+		refuse(file, AXIS_BOOK_FILE_LOCKED, "its start names an /Encrypt dictionary (the first-page trailer of a "
+			"linearized PDF): it is locked");
 }
 
 /* ── Reading ────────────────────────────────────────────────────── */
@@ -1211,4 +1224,85 @@ axis_book_file_describe(const AxisBookFile *file)
 	for (i = 0; i < file->isbns->len; i++)
 		g_string_append_printf(out, "%s%s", i == 0 ? ", ISBN " : ", ", (const gchar *)g_ptr_array_index(file->isbns, i));
 	return g_string_free(out, FALSE);
+}
+
+/* ── What is kept ───────────────────────────────────────────────── */
+
+gboolean
+axis_book_file_isbn13_valid(const gchar *isbn)
+{
+	guint i;
+
+	if (isbn == NULL || strlen(isbn) != 13 || (strncmp(isbn, "978", 3) != 0 && strncmp(isbn, "979", 3) != 0))
+		return FALSE;
+	for (i = 0; i < 13; i++) {
+		if (isbn[i] < '0' || isbn[i] > '9')
+			return FALSE;
+	}
+	return isbn13_valid(isbn);
+}
+
+/* @text as one line (text_of()), of at most @max characters, or %NULL. */
+static gchar *
+fit(
+	const gchar *text,
+	glong        max
+){
+	g_autofree gchar *line = NULL;
+	gchar *cut;
+
+	if (text == NULL)
+		return NULL;
+	line = text_of(text, strlen(text));
+	if (line == NULL)
+		return NULL;
+	if (g_utf8_strlen(line, -1) <= max)
+		return g_steal_pointer(&line);
+	cut = g_utf8_substring(line, 0, max);
+	g_strchomp(cut);
+	if (cut[0] == '\0') {
+		g_free(cut);
+		return NULL;
+	}
+	return cut;
+}
+
+void
+axis_book_file_stored(
+	const AxisBookFile *file,
+	AxisBookFileStored *stored
+){
+	guint i;
+
+	memset(stored, 0, sizeof(*stored));
+	if (file == NULL || file->state != AXIS_BOOK_FILE_OK)
+		return;
+	stored->title = fit(file->title, AXIS_BOOK_FILE_STORED_TITLE);
+	stored->language = fit(file->language, AXIS_BOOK_FILE_STORED_LANGUAGE);
+	if (file->authors != NULL && file->authors->len > 0) {
+		g_autoptr(GString) joined = g_string_new(NULL);
+
+		for (i = 0; i < file->authors->len; i++) {
+			g_autofree gchar *name = fit(g_ptr_array_index(file->authors, i), AXIS_BOOK_FILE_STORED_AUTHORS);
+
+			if (name != NULL)
+				g_string_append_printf(joined, "%s%s", joined->len > 0 ? ", " : "", name);
+		}
+		stored->authors = fit(joined->str, AXIS_BOOK_FILE_STORED_AUTHORS);
+	}
+	for (i = 0; file->isbns != NULL && i < file->isbns->len && stored->isbn == NULL; i++) {
+		const gchar *isbn = g_ptr_array_index(file->isbns, i);
+
+		if (axis_book_file_isbn13_valid(isbn))
+			stored->isbn = g_strdup(isbn);
+	}
+}
+
+void
+axis_book_file_stored_clear(AxisBookFileStored *stored)
+{
+	g_clear_pointer(&stored->title, g_free);
+	g_clear_pointer(&stored->authors, g_free);
+	g_clear_pointer(&stored->language, g_free);
+	g_clear_pointer(&stored->isbn, g_free);
 }
