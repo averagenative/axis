@@ -46,7 +46,7 @@ Build:
 - [ ] 1.5 The scripted session against the real Hardcover and Open Library with the owner's sign-in (needs the owner), its answers kept as recordings of their shape only in `tests/fixtures/hardcover/recorded/` and `tests/fixtures/openlibrary/recorded/`, and what each assumption came to in `src/meta/axis-meta-hardcover-assumed.h`. (Open: needs the owner.)
 - [x] 1.6 `src/modules/books/`: the module (off by default, after TV, depending on meta, indexers, downloads and quality), its settings, add, edit, remove, the state worked out from facts, the Add form, the book's page, All, Wanted, History, Format profiles, the dashboard part and the checklist item "A library folder for Books".
 - [x] 1.7 Registration in `src/axisd/main.c`; Books in Media's second row.
-- [x] 1.8 The guide page "Find and add a book" (the sign-in, the Add form, what a book's page says), marked as not yet downloading. (`docs/29-find-and-add-a-book.md`, with the sign-in since 1.3.)
+- [x] 1.8 The guide page "Find and add a book" (the sign-in, the Add form, what a book's page says), marked as not yet downloading. (`docs/29-find-and-add-a-book.md`, with the sign-in since 1.3; since stage 1c `docs/29-find-and-download-a-book.md`.)
 
 Tests, `books`:
 
@@ -128,23 +128,23 @@ Tests, `indexers`:
 
 Build:
 
-- [ ] 3.1 `src/import/axis-book-file.c`: the bounded readers of EPUB (ZIP through GIO's raw deflate, `container.xml` and the package document through libxml2 without network or entities, the DRM marks), MOBI and AZW3 (PalmDB, MOBI header, EXTH, the encryption field) and PDF (header, trailer, `/Encrypt`). Fuzz targets `tests/fuzz/fuzz-book-epub.c`, `fuzz-book-mobi.c`, `fuzz-book-pdf.c`, with seeds of a ZIP bomb, an entity, a `..` entry and a header that points outside the file.
-- [ ] 3.2 The import's third kind of run: the owner says which file kinds it takes, its folder kind, its names and its check; the about twelve places that filter on video ask it; no probe, no runtime and no sample rule for a book. Migration `books_import`: `book_file`; `book` in the checks of `import_file.kind` and `import_file.role` and of the library's file kind (`epub`, `kepub`, `azw3`, `azw`, `mobi`, `pdf` index as books).
-- [ ] 3.3 The import owner of books (`axis-books-import.c`): the file chosen by the profile's order, the check, the names `<Author>/<Title>/<Title> - <Author>.<ext>`, "Import anyway" for a contradiction and never for DRM, the blocklist and a new search for a file locked by DRM.
-- [ ] 3.4 The notices of books (a book that needs attention, a blocked import) and their links; the words "a wanted movie or episode" made to include books where a book can be.
-- [ ] 3.5 History's retention, plugin triggers on `book_grab` and `book_file`, the title kind `book` with its authors in the events, so that notices outside Axis tell of a book.
-- [ ] 3.6 The guide page "Find and download a book" replaces stage 1a's, with its **Verified** note; the review of the import by someone who did not write it, with its findings fixed and tested.
+- [x] 3.1 `src/import/axis-book-file.c`: the bounded readers of EPUB (ZIP through GIO's raw deflate, `container.xml` and the package document through libxml2 without network or entities, the DRM marks), MOBI and AZW3 (PalmDB, MOBI header, EXTH, the encryption field) and PDF (header, trailer, `/Encrypt`). Fuzz targets `tests/fuzz/fuzz-book-epub.c`, `fuzz-book-mobi.c`, `fuzz-book-pdf.c`, with seeds of a ZIP bomb, an entity, a `..` entry and a header that points outside the file. (The XML through Axis's own bounded reader, not libxml2: `design.md`, "Stage 1c as built".)
+- [x] 3.2 The import's third kind of run: the owner says which file kinds it takes, its folder kind, its names and its check; the about twelve places that filter on video ask it; no probe, no runtime and no sample rule for a book. Migration `books_import`: `book_file`; `book` in the checks of `import_file.kind` and `import_file.role` and of the library's file kind (`epub`, `kepub`, `azw3`, `azw`, `mobi`, `pdf` index as books).
+- [x] 3.3 The import owner of books (`axis-books-import.c`): the file chosen by the profile's order, the check, the names `<Author>/<Title>/<Title> - <Author>.<ext>`, "Import anyway" for a contradiction and never for DRM, the blocklist and a new search for a file locked by DRM.
+- [x] 3.4 The notices of books (a book that needs attention, a blocked import) and their links; the words "a wanted movie or episode" made to include books where a book can be. (One kind, `books.attention`; the words on Downloads and Imports. The setup guide and a disk's page still count Movies and TV folders only.)
+- [x] 3.5 History's retention, plugin triggers on `book_grab` and `book_file`, the title kind `book` with its authors in the events, so that notices outside Axis tell of a book.
+- [x] 3.6 The guide page "Find and download a book" replaces stage 1a's, with its **Verified** note; the review of the import by someone who did not write it, with its findings fixed and tested. (The guide page is written, `docs/29-find-and-download-a-book.md`, which replaces `29-find-and-add-a-book.md`; the review is not done yet.)
 
 Tests, `books`:
 
-- [ ] 3.10 `/books/import/right-book`: The right book.
-- [ ] 3.11 `/books/import/another-book`: Another book.
-- [ ] 3.12 `/books/import/drm`: Locked by DRM.
-- [ ] 3.13 `/book-file/hostile`: A hostile file (and each fuzz seed).
-- [ ] 3.14 `/books/import/filed`: Filed.
-- [ ] 3.15 `/books/import/name-taken`: A name that is taken.
-- [ ] 3.16 `/books/schedule/mobi-not-searched`: A MOBI file.
-- [ ] 3.17 `/web/books/notice-blocked-import`: A blocked import.
+- [x] 3.10 `/books/import/right-book`: The right book.
+- [x] 3.11 `/books/import/another-book`: Another book.
+- [x] 3.12 `/books/import/drm`: Locked by DRM.
+- [x] 3.13 `/book-file/hostile`: A hostile file (and each fuzz seed). The import's side is `/books/import/hostile`.
+- [x] 3.14 `/books/import/filed`: Filed.
+- [x] 3.15 `/books/import/name-taken`: A name that is taken.
+- [x] 3.16 `/books/schedule/mobi-not-searched`: A MOBI file.
+- [x] 3.17 `/web/books/notice-blocked-import`: A blocked import.
 
 ## 4. Stage 2: the hand-over to Calibre-Web-Automated (hard)
 

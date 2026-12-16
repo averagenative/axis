@@ -48,6 +48,8 @@ axis_import_found_free(AxisImportFound *found)
 	g_clear_pointer(&found->reasons, g_ptr_array_unref);
 	g_free(found->dest_subdir);
 	g_free(found->dest_name);
+	g_clear_pointer(&found->book, axis_book_file_free);
+	g_free(found->book_sha256);
 	g_free(found);
 }
 

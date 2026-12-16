@@ -36,9 +36,10 @@ does not repeat them.
 | Add a movie or a series from my phone, and check on it later | [Use Axis from a phone](15-use-axis-from-a-phone.md) |
 | Migrate my movies from Radarr and my series from Sonarr, with their profiles, folders and files | [Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md) |
 | Download one video from YouTube into a library folder of its own | [Download a video from YouTube](17-download-from-youtube.md) |
-| Keep a list of the ebooks I want, found by title, author or ISBN, and have Axis download them | [Find and add a book](29-find-and-add-a-book.md) |
-| Read why Axis chose a release of a book | [Read why Axis chose a release](29-find-and-add-a-book.md#read-why-axis-chose-a-release) |
-| See the series of my books and their order, from Hardcover | [Sign Axis in to Hardcover](29-find-and-add-a-book.md#sign-axis-in-to-hardcover) |
+| Keep a list of the ebooks I want, found by title, author or ISBN, and have Axis download them and file them | [Find and download a book](29-find-and-download-a-book.md) |
+| Find out why a downloaded book was not filed | [How Axis checks and files a book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book) |
+| Read why Axis chose a release of a book | [Read why Axis chose a release](29-find-and-download-a-book.md#read-why-axis-chose-a-release) |
+| See the series of my books and their order, from Hardcover | [Sign Axis in to Hardcover](29-find-and-download-a-book.md#sign-axis-in-to-hardcover) |
 | Fetch the definitions of other torrent sites from Jackett's repository, update them, and put an earlier version back | [Fetch site definitions from Jackett](18-fetch-site-definitions-from-jackett.md) |
 
 ## Save space

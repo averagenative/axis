@@ -240,9 +240,24 @@ typedef struct
 	gchar           *elsewhere_from;
 	gchar           *elsewhere_shown;
 	gchar           *place_note;
+	/* The run of a book (an owner with book_judge(), axis-import-book.c):
+	 * one file, placed in two folders of the target's names, never over
+	 * anything, with no probe.  Taken up after the file was given its name,
+	 * what that file says, read again (@book_reread, and its SHA-256). */
+	gboolean         book;
+	AxisBookFile    *book_reread;
+	gchar           *book_reread_sha;
 } Run;
 
 static gboolean ask_again(Run *run, GError **error);
+
+/* The role of a run's one main file: a film's, or a book's (the run of a
+ * book, add-books-module).  A film's run never gives "book". */
+static gboolean
+main_role(const gchar *role)
+{
+	return g_strcmp0(role, "film") == 0 || g_strcmp0(role, "book") == 0;
+}
 static AxisPluginGuard ask_replace(Run *run, const AxisImportExisting *e, gchar **scope, gchar **who, gchar **reason);
 
 /* The block of a run stranded (Run.stranded). */
@@ -330,6 +345,8 @@ run_clear(Run *run)
 	g_free(run->elsewhere_from);
 	g_free(run->elsewhere_shown);
 	g_free(run->place_note);
+	g_clear_pointer(&run->book_reread, axis_book_file_free);
+	g_free(run->book_reread_sha);
 	axis_import_settings_clear(&run->settings);
 }
 
@@ -586,7 +603,7 @@ nothing_accepted(Run *run)
 		if (!f->accepted)
 			continue;
 		f->accepted = FALSE;
-		if (g_strcmp0(f->role, "film") != 0)
+		if (!main_role(f->role))
 			f->role = NULL;
 		/* (What it would have been imported as is not said: it was not.) */
 		for (k = f->reasons != NULL ? f->reasons->len : 0; k > 0; k--) {
@@ -689,11 +706,14 @@ block_with(
 		history(run, "import_blocked", text);
 		/* No file in the download it can take, and nothing a person can
 		 * import anyway: an owner's grab by hand lets go of what it claimed.
-		 * What a person can put right (a volume, a root, a name) keeps it. */
+		 * What a person can put right (a volume, a root, a name) keeps it.
+		 * A book's file locked by DRM: its owner puts the release on the
+		 * book's blocklist and searches again. */
 		for (i = 0; blockers != NULL && i < blockers->len; i++)
 			anyway = anyway || ((const AxisImportReason *)g_ptr_array_index(blockers, i))->overridable;
 		if (!anyway && (g_strcmp0(code, "nothing_wanted") == 0 || g_strcmp0(code, "no_video") == 0 ||
-		        g_strcmp0(code, "archive") == 0) &&
+		        g_strcmp0(code, "archive") == 0 || g_strcmp0(code, "no_book") == 0 ||
+		        g_strcmp0(code, "book_locked") == 0) &&
 		    run->owner != NULL && run->target != NULL && run->owner->info->stuck != NULL) {
 			g_autoptr(GError) local = NULL;
 			AxisDbConn *conn = axis_db_pool_acquire(run->self->pool, &local);
@@ -748,6 +768,8 @@ kind_name(const AxisImportFound *f)
 		return "subtitle";
 	case AXIS_IMPORT_FILE_ARCHIVE:
 		return "archive";
+	case AXIS_IMPORT_FILE_BOOK:
+		return "book";
 	default:
 		return "other";
 	}
@@ -955,7 +977,7 @@ load_placed(
 	if (!axis_db_pool_exec(run->self->pool, "SELECT id, role, path, dest_dir, dest_name, temp_name, temp_inode, step,"
 	        " mode, dest_inode, replaced_inode, inode, library_file_id, dest_dir_inode, checksum IS NOT NULL,"
 	        " array_to_string(replaces, ',')"
-	        " FROM import_file WHERE import_id = $1::bigint AND role IS NOT NULL ORDER BY role <> 'film', position", 1,
+	        " FROM import_file WHERE import_id = $1::bigint AND role IS NOT NULL ORDER BY role NOT IN ('film', 'book'), position", 1,
 	        params, &rows, error))
 		return NULL;
 	placed = g_ptr_array_new_with_free_func(placed_free);
@@ -1503,7 +1525,7 @@ recover(
 		gboolean moved = g_strcmp0(p->mode, "move") == 0;
 		gboolean copies = mode_copies(p->mode);
 		gboolean at_temp = g_strcmp0(p->step, "temp") == 0;
-		gboolean film = g_strcmp0(p->role, "film") == 0;
+		gboolean film = main_role(p->role);
 		gboolean flushed = TRUE;
 		gboolean other_folder = FALSE;
 		g_autofree gchar *found = NULL;
@@ -1745,7 +1767,7 @@ recover(
 		for (i = 0; i < placed->len; i++) {
 			Placed *p = g_ptr_array_index(placed, i);
 
-			if (g_strcmp0(p->role, "film") == 0 && (g_strcmp0(p->step, "published") == 0 ||
+			if (main_role(p->role) && (g_strcmp0(p->step, "published") == 0 ||
 			    g_strcmp0(p->step, "swapped") == 0))
 				*film_published = TRUE;
 		}
@@ -2739,10 +2761,35 @@ place_film(
 	if (run->root_fd < 0)
 		return FALSE;
 	run->folder = g_strdup(name->folder);
-	run->dest_dir = stored_of(name->folder);
 	run->stem = g_strdup(name->stem);
 	run->film_name = g_strdup(name->file);
-	run->film_fd = folder(run, run->root_fd, name->folder, &local);
+	if (run->book) {
+		/* A book's: two folders, the author's and the title's in it; and a
+		 * name that is taken is seen before anything is made or written
+		 * (the publish that never replaces stays the guard). */
+		g_autofree gchar *author_stored = stored_of(name->folder);
+		g_autofree gchar *title_stored = stored_of(name->season_folder);
+		g_autofree gchar *path = g_build_filename(name->folder, name->season_folder, name->file, NULL);
+		struct stat st;
+		gint author_fd;
+
+		run->dest_dir = g_strconcat(author_stored, "/", title_stored, NULL);
+		if (fstatat(run->root_fd, path, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+			g_autofree gchar *shown = axis_library_name_display(run->dest_dir);
+
+			local = g_error_new(G_IO_ERROR, G_IO_ERROR_EXISTS, "A file is already at the book's name in the "
+				"library folder %s: %s/%s.", run->root->name, shown, name->file);
+			goto fail;
+		}
+		author_fd = folder(run, run->root_fd, name->folder, &local);
+		if (author_fd < 0)
+			goto fail;
+		run->film_fd = folder(run, author_fd, name->season_folder, &local);
+		close(author_fd);
+	} else {
+		run->dest_dir = stored_of(name->folder);
+		run->film_fd = folder(run, run->root_fd, name->folder, &local);
+	}
 	if (run->film_fd < 0)
 		goto fail;
 	if (!step(run, "folder", run->film_row, &local))
@@ -2753,6 +2800,12 @@ place_film(
 		rel = g_strconcat(run->dest_dir, "/", file_stored, NULL);
 	}
 	same = same_name_existing(run, rel);
+	/* A book's file never takes another's place (the decision blocks a book
+	 * that has a file; this holds whatever it said). */
+	if (same != NULL && run->book) {
+		local = g_error_new(G_IO_ERROR, G_IO_ERROR_EXISTS, "The book's file in the library is at that name.");
+		goto fail;
+	}
 	if (same != NULL) {
 		/* An upgrade to the same name: the old file gets its name in the
 		 * recycle folder first, so that it is never without one. */
@@ -2935,6 +2988,14 @@ link_film(
 		l.linked.hand_how = "assigned";
 		l.linked.hand_by = run->assigned_by;
 	}
+	/* A book's: what its file said when it was read. */
+	if (run->book) {
+		const AxisImportFound *book = run->verdict.film;
+
+		l.linked.book = book != NULL ? book->book : run->book_reread;
+		l.linked.book_sha256 = book != NULL ? book->book_sha256 : run->book_reread_sha;
+		l.linked.book_format = axis_book_file_format_of_name(run->film_name, strlen(run->film_name));
+	}
 	params[0] = id;
 	params[1] = run->mode;
 	params[2] = run->mode_text;
@@ -2952,8 +3013,8 @@ link_film(
 		return FALSE;
 	run->film_library_id = l.library_id;
 	/* Its probe, now (the probe takes it once the root has had a complete
-	 * scan). */
-	{
+	 * scan).  A book's file has none. */
+	if (!run->book) {
 		g_autoptr(GError) local = NULL;
 
 		if (!axis_probe_request_file(run->self->probe, run->film_library_id, NULL, &local))
@@ -3004,7 +3065,7 @@ place_sidecars(
 		GError *local = NULL;
 		guint k;
 
-		if (f == run->verdict.film || f->role == NULL || !f->accepted || g_strcmp0(f->role, "film") == 0)
+		if (f == run->verdict.film || f->role == NULL || !f->accepted || main_role(f->role))
 			continue;
 		row = f->row_id;
 		for (k = 0; k < placed->len; k++) {
@@ -5469,6 +5530,76 @@ name_film(
 	return TRUE;
 }
 
+/* A book's names (the run of a book): "<book_author>/<book_title>/
+ * <book_stem>.<ext>", the extension that of its format, in lower case (a
+ * KEPUB keeps ".kepub.epub" when its name had it).  A plugin may name the
+ * file as for a film. */
+static gboolean
+name_book(
+	Run             *run,
+	AxisImportName  *name,
+	GError         **error
+){
+	const AxisImportFound *book = run->verdict.film;
+	const AxisImportTarget *target = run->target;
+	const gchar *ext = axis_book_format_name(book->book_format);
+	gsize length = strlen(book->name);
+	AxisImportName shown;
+
+	if (book->book_format == AXIS_BOOK_FORMAT_KEPUB && length > 11 &&
+	    g_ascii_strcasecmp(book->name + length - 11, ".kepub.epub") == 0)
+		ext = "kepub.epub";
+	if (target->book_author == NULL || target->book_title == NULL || target->book_stem == NULL ||
+	    !axis_import_name_valid(target->book_author) || !axis_import_name_valid(target->book_title) ||
+	    !axis_import_name_valid(target->book_stem) || *ext == '\0') {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The file cannot be named: the "
+			"book's author or title gives no name a file may have.");
+		return FALSE;
+	}
+	name->folder = g_strdup(target->book_author);
+	name->season_folder = g_strdup(target->book_title);
+	name->stem = g_strdup(target->book_stem);
+	name->file = g_strconcat(target->book_stem, ".", ext, NULL);
+	/* The plugins are told the two folders as one. */
+	shown = *name;
+	shown.folder = g_strconcat(name->folder, "/", name->season_folder, NULL);
+	name_by_plugin(run, &shown, ext);
+	g_free(shown.folder);
+	name->stem = shown.stem;
+	name->file = shown.file;
+	if (!axis_import_name_valid(name->file)) {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The file cannot be named: the "
+			"book's name is too long for a file.");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* A run of a book taken up after its file was given its name: what that
+ * file says, read again where it is now (for its record). */
+static void
+reread_book(Run *run)
+{
+	AxisBookFormat format;
+	struct stat st;
+	gint fd;
+
+	if (run->film_name == NULL || run->film_fd < 0)
+		return;
+	format = axis_book_file_format_of_name(run->film_name, strlen(run->film_name));
+	fd = openat(run->film_fd, run->film_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0)
+		return;
+	if (format != AXIS_BOOK_FORMAT_NONE && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+		run->book_reread = axis_book_file_read_fd(format, fd, (guint64)st.st_size);
+		if (run->book_reread->state != AXIS_BOOK_FILE_OK)
+			g_clear_pointer(&run->book_reread, axis_book_file_free);
+		else
+			run->book_reread_sha = axis_import_book_checksum(fd, (guint64)st.st_size);
+	}
+	close(fd);
+}
+
 /* After a run that published the film and died: what it decided, again. */
 static gboolean
 reload_film(
@@ -5485,13 +5616,14 @@ reload_film(
 	if (!axis_db_pool_exec(run->self->pool, "SELECT f.id, f.dest_dir, f.dest_name, f.dest_inode, f.mode, i.mode_text,"
 	        " i.quality, i.quality_text, i.upgrade, array_to_string(f.replaces, ',')"
 	        " FROM import_file f JOIN import i ON i.id = f.import_id"
-	        " WHERE f.import_id = $1::bigint AND f.role = 'film' AND f.step IN ('published', 'swapped') LIMIT 1", 1,
+	        " WHERE f.import_id = $1::bigint AND f.role IN ('film', 'book') AND f.step IN ('published', 'swapped')"
+	        " LIMIT 1", 1,
 	        params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0 ||
 	    !axis_library_name_decode(axis_db_result_get_text(row, 0, 2), &name)) {
-		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The movie's placed file is not "
-			"recorded as it should be.");
+		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The %s's placed file is not recorded as it "
+			"should be.", run->book ? "book" : "movie");
 		return FALSE;
 	}
 	axis_db_result_get_int64(row, 0, 0, &run->film_row);
@@ -5533,7 +5665,11 @@ placing_failed(
 	g_autofree gchar *text = NULL;
 	gboolean ok;
 
-	if (g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
+	if (g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_EXISTS) && run->book) {
+		text = g_strdup_printf("%s Axis does not replace it, and nothing was written. Move that file away, then retry "
+			"the import; or dismiss it.", failure->message);
+		ok = block_one(run, "name_taken", FALSE, text, error);
+	} else if (g_error_matches(failure, G_IO_ERROR, G_IO_ERROR_EXISTS)) {
 		text = g_strdup_printf("A file named as the movie's would be is already in its folder, and it is not the "
 			"movie's file Axis knows: Axis does not replace it. Move it away, or import by hand. (%s)", failure->message);
 		ok = block_one(run, "name_taken", FALSE, text, error);
@@ -5557,6 +5693,82 @@ placing_failed(
 	}
 	g_error_free(failure);
 	return ok;
+}
+
+/*
+ * A book's file is in the library and could not be linked to its book (the
+ * run of a book): it is never left running, nor tried for good.  What may
+ * pass (a disk or a database that does not answer now, a lock not had) is
+ * tried again a few times; anything else (a check of the table, a book no
+ * longer managed, a book that has a file already) blocks the import for a
+ * person at once, naming the book and where its file is.  Nothing is
+ * deleted or moved back: a retry links the file where it is.
+ */
+static gboolean
+link_failed(
+	Run          *run,
+	const GError *failure,
+	GError      **error
+){
+	g_autofree gchar *file_stored = stored_of(run->film_name);
+	g_autofree gchar *rel = g_strconcat(run->dest_dir, "/", file_stored, NULL);
+	g_autofree gchar *shown = axis_library_name_display(rel);
+	g_autofree gchar *text = NULL;
+	gboolean passing = error_transient(failure) || storage_gone(failure) || axis_db_error_is_retryable(failure) ||
+		axis_db_error_is_unknown_outcome(failure) || g_error_matches(failure, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECT);
+
+	text = g_strdup_printf("The file of %s is in the library folder %s at %s, and Axis could not record it as the "
+		"book's file: %s. Nothing was deleted, and the file stays where it is.", run->target->label != NULL ?
+		run->target->label : "the book", run->root->name, shown, failure->message);
+	if (passing && run->attempts + 1 < AXIS_IMPORT_PLACE_ATTEMPTS) {
+		g_autofree gchar *more = g_strdup_printf("%s Axis tries again in a minute (%d of %d tries).", text,
+			run->attempts + 1, AXIS_IMPORT_PLACE_ATTEMPTS);
+
+		return wait_for(run, "link_failed", more, PLACE_RETRY_S, TRUE, error);
+	}
+	{
+		g_autofree gchar *blocked = g_strdup_printf("%s Put right what stops it, then retry the import, which records "
+			"the file where it is; or dismiss the import, and the file stays in the library.", text);
+
+		return block_one(run, "link_failed", FALSE, blocked, error);
+	}
+}
+
+/*
+ * The run of a book, once it holds the book (set_owner()): what the book
+ * has in the library is read again (its owner's resolve()), since the run
+ * read it before another import of the book could have filed one, so that
+ * the decision that a book that has a file takes no other is made on what
+ * is so now.  A book no longer managed blocks the import.  *@go: carry on.
+ */
+static gboolean
+existing_again(
+	Run       *run,
+	gboolean  *go,
+	GError   **error
+){
+	g_autoptr(AxisImportTarget) again = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisDbConn *conn;
+	GPtrArray *swap;
+	gboolean ok;
+
+	*go = FALSE;
+	conn = axis_db_pool_acquire(run->self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = run->owner->info->resolve(run->owner->data, conn, run->download_id, run->owner_id, &again, &problem, error);
+	axis_db_pool_release(run->self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (again == NULL)
+		return block_one(run, "no_title", FALSE, problem != NULL ? problem : "The title this download was for is not "
+			"managed any more.", error);
+	swap = run->target->existing;
+	run->target->existing = again->existing;
+	again->existing = swap;
+	*go = TRUE;
+	return TRUE;
 }
 
 /* ── Imports file by file ───────────────────────────────────────── */
@@ -7578,6 +7790,12 @@ read_source(
 				return FALSE;
 		}
 	}
+	/* A book's: no disc folder, and nothing probed (axis-import-book.c reads
+	 * the one file it takes). */
+	if (run->book) {
+		*go = TRUE;
+		return TRUE;
+	}
 	/* Disc folders first: their files are the disc's, and no VOB is probed
 	 * as a film of its own. */
 	run->discs = axis_import_discs_find(run->source, run->source_path, run->found);
@@ -7736,7 +7954,10 @@ decide(
 	expect.assigned = run->assigned;
 	expect.discs = run->discs;
 	expect.disc_rows = run->disc_rows;
-	axis_import_decide(&expect, run->found, run->attempts, &run->verdict);
+	if (run->book)
+		axis_import_book_decide(&expect, run->source, run->source_path, run->found, run->attempts, &run->verdict);
+	else
+		axis_import_decide(&expect, run->found, run->attempts, &run->verdict);
 	if (waits_for_assignment(run))
 		nothing_accepted(run);
 	if (!store_found(run, error))
@@ -7814,6 +8035,7 @@ axis_import_run(
 			"for.", error);
 		goto out;
 	}
+	run.book = run.owner->info->book_judge != NULL;
 	{
 		AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 
@@ -7895,6 +8117,17 @@ axis_import_run(
 	/* (The run holds the title from here on.) */
 	if (!step(&run, "running", 0, error))
 		goto out;
+	/* A book's: whether it has a file is read again now that the run holds
+	 * it, before anything is placed (its owner's link refuses a second file
+	 * as a last line).  Films and series go on as before. */
+	if (run.book) {
+		if (!existing_again(&run, &go, error))
+			goto out;
+		if (!go) {
+			ok = TRUE;
+			goto out;
+		}
+	}
 	/* Where a title's files go: the folder its import placed files in
 	 * already, its own folder on disk, or the folder Axis names
 	 * (series-existing-folder, movies-existing-folder), chosen now that no
@@ -7993,9 +8226,10 @@ axis_import_run(
 			{
 				g_autofree gchar *shown = axis_library_name_display(run.dest_dir);
 
-				text = g_strdup_printf("The movie's file was given its name by an earlier run of this import, in %s's "
+				text = g_strdup_printf("The %s's file was given its name by an earlier run of this import, in %s's "
 					"folder %s, and that folder cannot be opened now (%s). Put it back if it was moved, then retry the "
-					"import; or dismiss it (what is in the library stays).", run.root->name, shown, reload->message);
+					"import; or dismiss it (what is in the library stays).", run.book ? "book" : "movie", run.root->name,
+					shown, reload->message);
 			}
 			/* One that cannot be read now (an I/O error, access refused):
 			 * looked at again a few times first. */
@@ -8011,6 +8245,14 @@ axis_import_run(
 			ok = block_one(&run, "film_folder_gone", FALSE, text, error);
 			goto out;
 		}
+		/* A book's: nothing else of the download is placed; what its file
+		 * says is read again from the library, for its record. */
+		if (run.book) {
+			run.found = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_found_free);
+			if (run.verdict.replace == NULL)
+				run.verdict.replace = g_ptr_array_new();
+			reread_book(&run);
+		} else
 		/* What it decided about the rest, again (the walk is read only).
 		 * After a move the download no longer holds what was moved: those
 		 * files are taken from their rows, and the decisions recorded
@@ -8118,7 +8360,7 @@ axis_import_run(
 			goto out;
 		}
 		memset(&name, 0, sizeof(name));
-		if (!name_film(&run, &name, &local)) {
+		if (!(run.book ? name_book(&run, &name, &local) : name_film(&run, &name, &local))) {
 			ok = block_one(&run, "bad_name", FALSE, local->message, error);
 			g_error_free(local);
 			goto out;
@@ -8164,8 +8406,21 @@ axis_import_run(
 	if (cancelled(&run, error))
 		goto out;
 	/* The film's file is in place: the rest only adds to the library. */
-	if (!link_film(&run, error))
-		goto out;
+	{
+		GError *linking = NULL;
+
+		if (!link_film(&run, &linking)) {
+			/* A book's file not linked: waits or blocked for a person, never
+			 * left running (link_failed()).  A film's goes as before. */
+			if (run.book && !run.crashed && !stopped_by_job(&run, linking)) {
+				ok = link_failed(&run, linking, error);
+				g_error_free(linking);
+				goto out;
+			}
+			g_propagate_error(error, linking);
+			goto out;
+		}
+	}
 	/* An upgrade retires what it replaces (with their subtitles), then the
 	 * new file's subtitles and extras are placed. */
 	if (run.verdict.upgrade && !retire_old(&run, error))

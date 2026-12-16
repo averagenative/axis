@@ -28,10 +28,12 @@ typedef enum
 	AXIS_FILE_KIND_IMAGE,
 	AXIS_FILE_KIND_TEXT,
 	AXIS_FILE_KIND_OTHER,
-	AXIS_FILE_KIND_SYMLINK
+	AXIS_FILE_KIND_SYMLINK,
+	/* (Last, so that the others keep their numbers.) */
+	AXIS_FILE_KIND_BOOK
 } AxisFileKind;
 
-#define AXIS_FILE_KIND_COUNT 7
+#define AXIS_FILE_KIND_COUNT 8
 
 /* "video", "audio", "subtitle", "image", "text", "other", "symlink" (as
  * stored) */

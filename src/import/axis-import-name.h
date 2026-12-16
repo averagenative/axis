@@ -275,6 +275,9 @@ axis_import_folder_kind(
  * @AXIS_IMPORT_FILE_SUBTITLE: .srt .ass .ssa .sub .idx .sup .vtt
  * @AXIS_IMPORT_FILE_ARCHIVE: .rar .r00 .zip .7z and the like (not unpacked)
  * @AXIS_IMPORT_FILE_OTHER: anything else (.nfo, images, text): not imported
+ * @AXIS_IMPORT_FILE_BOOK: a book's file (.epub, .kepub, .azw3, .azw, .mobi,
+ *   .pdf), in the run of a book's import only: axis_import_file_kind() never
+ *   gives it, and the run of a film or a series sees these as OTHER
  */
 typedef enum
 {
@@ -282,7 +285,8 @@ typedef enum
 	AXIS_IMPORT_FILE_VIDEO,
 	AXIS_IMPORT_FILE_SUBTITLE,
 	AXIS_IMPORT_FILE_ARCHIVE,
-	AXIS_IMPORT_FILE_OTHER
+	AXIS_IMPORT_FILE_OTHER,
+	AXIS_IMPORT_FILE_BOOK
 } AxisImportFileKind;
 
 AxisImportFileKind

@@ -1631,10 +1631,11 @@ serve(
 	if (!axis_module_registry_register(registry, axis_tv_get_module(), tv, error))
 		return 1;
 	/* Books: the third media module, off until an administrator switches it
-	 * on, on the same acquisition layer as the films.  This version finds
-	 * books, searches for them and downloads them; it does not file them yet
-	 * (a download that has arrived waits at its client). */
+	 * on, on the same acquisition layer as the films.  It finds books,
+	 * searches for them, downloads them, and its imports check each file from
+	 * inside and file it in the book's library folder. */
 	books = axis_books_new(pool, settings, meta, indexers, downloads, storage);
+	axis_books_set_import(books, import);
 	if (!axis_module_registry_register(registry, axis_books_get_module(), books, error))
 		return 1;
 	/* The Library's folders of a films or series root show the title each

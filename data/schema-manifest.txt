@@ -214,6 +214,22 @@ column	book_event.search_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_event.text	type=text	null=no	default=	identity=	generated=
 column	book_event.title_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_event.title_label	type=text	null=no	default=	identity=	generated=
+column	book_file.book_id	type=bigint	null=no	default=	identity=	generated=
+column	book_file.came	type=text	null=no	default='import'::text	identity=	generated=
+column	book_file.edition_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_file.file_id	type=bigint	null=no	default=	identity=	generated=
+column	book_file.format	type=text	null=no	default=	identity=	generated=
+column	book_file.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_file.import_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_file.language	type=text	null=yes	default=	identity=	generated=
+column	book_file.linked_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_file.release_name	type=text	null=yes	default=	identity=	generated=
+column	book_file.said_authors	type=text	null=yes	default=	identity=	generated=
+column	book_file.said_isbn	type=text	null=yes	default=	identity=	generated=
+column	book_file.said_language	type=text	null=yes	default=	identity=	generated=
+column	book_file.said_title	type=text	null=yes	default=	identity=	generated=
+column	book_file.sha256	type=text	null=yes	default=	identity=	generated=
+column	book_file.size_bytes	type=bigint	null=no	default=	identity=	generated=
 column	book_grab.book_id	type=bigint	null=no	default=	identity=	generated=
 column	book_grab.bound	type=boolean	null=no	default=false	identity=	generated=
 column	book_grab.candidate_id	type=bigint	null=yes	default=	identity=	generated=
@@ -2112,10 +2128,17 @@ constraint	book_candidate.book_candidate_position	type=unique	columns=search_id,
 constraint	book_candidate.book_candidate_quality	type=check	definition=CHECK quality = ANY ARRAY['none'::text, 'epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text]	deferrable=no	valid=yes
 constraint	book_candidate.book_candidate_search_id_fkey	type=foreign key	columns=search_id	references=book_search (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_event.book_event_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text]	deferrable=no	valid=yes
+constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'upgraded'::text, 'hand_link'::text]	deferrable=no	valid=yes
 constraint	book_event.book_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_event.book_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	book_event.book_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_file.book_file_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_file.book_file_edition_id_fkey	type=foreign key	columns=edition_id	references=meta_book_edition (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_file.book_file_file_id_fkey	type=foreign key	columns=file_id	references=library_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_file.book_file_form	type=check	definition=CHECK format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND came = ANY ARRAY['import'::text, 'identification'::text, 'hand'::text] AND size_bytes >= 0 AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND language IS NULL OR char_lengthlanguage >= 1 AND char_lengthlanguage <= 40 AND said_title IS NULL OR char_lengthsaid_title >= 1 AND char_lengthsaid_title <= 1000 AND said_authors IS NULL OR char_lengthsaid_authors >= 1 AND char_lengthsaid_authors <= 2000 AND said_language IS NULL OR char_lengthsaid_language >= 1 AND char_lengthsaid_language <= 1000 AND said_isbn IS NULL OR said_isbn ~ '^97[89][0-9]{10}$'::text AND release_name IS NULL OR char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300	deferrable=no	valid=yes
+constraint	book_file.book_file_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_file.book_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_file.book_file_unique	type=unique	columns=file_id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_grab.book_grab_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_candidate_id_fkey	type=foreign key	columns=candidate_id	references=book_candidate (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_close	type=check	definition=CHECK closed_at IS NULL = close_reason IS NULL	deferrable=no	valid=yes
@@ -2434,13 +2457,13 @@ constraint	import_disc_title.import_disc_title_volume_id_fkey	type=foreign key	c
 constraint	import_disc_title.import_disc_title_where	type=check	definition=CHECK where_run IS NULL OR where_run = ANY ARRAY['worker'::text, 'server'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_form	type=check	definition=CHECK char_lengthpath <= 4096 AND path !~ '^/|/$|//'::text AND jsonb_typeofreasons = 'array'::text AND temp_name IS NULL OR temp_name ~ '^\.axis-partial-[0-9]{1,20}$'::text AND dest_name IS NULL OR dest_name <> ''::text AND dest_name !~ '/'::text AND checksum IS NULL OR checksum ~ '^[0-9a-f]{64}$'::text AND probe_text IS NULL OR char_lengthprobe_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND size IS NULL OR size >= 0	deferrable=no	valid=yes
 constraint	import_file.import_file_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	import_file.import_file_kind	type=check	definition=CHECK kind = ANY ARRAY['video'::text, 'subtitle'::text, 'archive'::text, 'other'::text, 'link'::text, 'special'::text]	deferrable=no	valid=yes
+constraint	import_file.import_file_kind	type=check	definition=CHECK kind = ANY ARRAY['video'::text, 'subtitle'::text, 'archive'::text, 'other'::text, 'link'::text, 'special'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_library_file_id_fkey	type=foreign key	columns=library_file_id	references=library_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	import_file.import_file_mode	type=check	definition=CHECK mode IS NULL OR mode = ANY ARRAY['hardlink'::text, 'copy'::text, 'move'::text, 'move_copy'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	import_file.import_file_position	type=unique	columns=import_id, position	nulls=distinct	deferrable=no	valid=yes
 constraint	import_file.import_file_replaces	type=check	definition=CHECK replaces IS NULL OR cardinalityreplaces <= 1000	deferrable=no	valid=yes
-constraint	import_file.import_file_role	type=check	definition=CHECK role IS NULL OR role = ANY ARRAY['film'::text, 'subtitle'::text, 'extra'::text, 'episode'::text]	deferrable=no	valid=yes
+constraint	import_file.import_file_role	type=check	definition=CHECK role IS NULL OR role = ANY ARRAY['film'::text, 'subtitle'::text, 'extra'::text, 'episode'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_source_state	type=check	definition=CHECK source_state IS NULL OR source_state = ANY ARRAY['moved'::text, 'pending'::text, 'deleted'::text, 'gone'::text, 'kept'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_step	type=check	definition=CHECK step IS NULL OR step = ANY ARRAY['temp'::text, 'published'::text, 'swapped'::text]	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_by_hand	type=check	definition=CHECK label IS NULL OR char_lengthlabel >= 1 AND char_lengthlabel <= 500 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
@@ -2513,7 +2536,7 @@ constraint	library_dir.library_dir_root_id_fkey	type=foreign key	columns=root_id
 constraint	library_dir.library_dir_top	type=check	definition=CHECK path = ''::text = name = ''::text	deferrable=no	valid=yes
 constraint	library_file.library_file_equal_dts	type=check	definition=CHECK equal_dts IS NULL OR equal_dts > 0	deferrable=no	valid=yes
 constraint	library_file.library_file_generations	type=check	definition=CHECK first_seen_generation >= 1 AND first_seen_generation <= last_seen_generation AND changed_generation >= first_seen_generation AND changed_generation <= last_seen_generation	deferrable=no	valid=yes
-constraint	library_file.library_file_kind_known	type=check	definition=CHECK kind = ANY ARRAY['video'::text, 'audio'::text, 'subtitle'::text, 'image'::text, 'text'::text, 'other'::text, 'symlink'::text]	deferrable=no	valid=yes
+constraint	library_file.library_file_kind_known	type=check	definition=CHECK kind = ANY ARRAY['video'::text, 'audio'::text, 'subtitle'::text, 'image'::text, 'text'::text, 'other'::text, 'symlink'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	library_file.library_file_path_form	type=check	definition=CHECK rel_path <> ''::text AND rel_path !~ '^/|/$|//'::text AND rel_path !~ '^|/\.\.?/|$'::text	deferrable=no	valid=yes
 constraint	library_file.library_file_pinned_reasons	type=check	definition=CHECK pinned = pinned_links OR pinned_downloads	deferrable=no	valid=yes
 constraint	library_file.library_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -3005,14 +3028,15 @@ function	meta_default_source()	returns=trigger	language=plpgsql	volatility=volat
 function	movie_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=f65ee25b76c9428b680aeabb3316692a68174f278a5890dddf796996ddca2657
 function	plugin_emit(p_event text, p_entity text, p_title bigint, p_fields jsonb)	returns=void	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=a5e706c7fa49a586545858e0c2c7c5180edc321e5a600357346fbfbc28d3abfa
 function	plugin_emit_rows(p_rows jsonb)	returns=void	language=sql	volatility=volatile	strict=no	security=invoker	body=80f6a1c2ddbc5e84c0fc52eba371569b6209932177cf38e65129bd3a1eb77da5
-function	plugin_grab_facts(p_module text, p_grab bigint, p_at timestamp with time zone, p_failed boolean)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=a45e96f3123780c7e62ea7857bc1c29adc8c187f96d46a69c55e4a2ecb8e390e
-function	plugin_import_facts(p_event text, p_import bigint, p_at timestamp with time zone)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=b142bcf4da01802d26f5659d2115abe48947e869f5d5f9d9b0ee7972d1ee1502
+function	plugin_grab_facts(p_module text, p_grab bigint, p_at timestamp with time zone, p_failed boolean)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=febd7728269c6e8d5661292f9587940d15a5cb6574d5b502e339a3f4312d44b9
+function	plugin_import_facts(p_event text, p_import bigint, p_at timestamp with time zone)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=90dc7f621a0c912cc2aef2299f714dfb6952fc5363a279cdcb1b6e535fd728d8
+function	plugin_on_book_file()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=b89051d2693124efdcff06b9fda42f6574ba1b191f5213586e183f18e4d2c9ce
 function	plugin_on_conversion()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e89d113316b536f68cc55cb332a5e06352e4f32e37e75845acd476d88537e00f
 function	plugin_on_conversion_run()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=ed6f88b537f5988508ad04b555d1f98432f8dcf90cdd866ed3cfe909f9694cfa
-function	plugin_on_download()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=4912ad33811911d50e2ad2268e553fe7e4dc2d0f83649670aaf6ca2fb20206b6
+function	plugin_on_download()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=379a8e6cd6ec57f205033e6254719ca0e55f6879696a0e50c52c8d62d77d6180
 function	plugin_on_episodes_added()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=cd22104eafcd54db74fcfe7d30de1c6a54cc4b121f3b1906cb96bb4b352c7281
 function	plugin_on_episodes_changed()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=bdd2e98df88c08a4f7cf9348ba23c9ab8d4c97daf632baa5369fc35c01bc7be4
-function	plugin_on_grab()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=fba48e53deef3fcdccafbf7743cf7697f7acd5379a8eed7702a35b356aeff05b
+function	plugin_on_grab()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=94827aed3c147314e08d3c4b765de895ab4c49f7dc824434f3529ee10b994f43
 function	plugin_on_identity()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=b8810e69630b86a737f3ee6271260f2bf864d1a34e5c88312262a1b735e4b82e
 function	plugin_on_import()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=75f201d415a55d8afd474ed0f0cb4e2bface9bcffc5d81351c3820732477215d
 function	plugin_on_import_file()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=84671a490840e177c23974247862226493bb0f8de7689dd9c874577592500bfb
@@ -3034,8 +3058,8 @@ function	plugin_on_youtube()	returns=trigger	language=plpgsql	volatility=volatil
 function	plugin_path(p_volume bigint, p_rel text)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=c5fd06b4e6196798f4c80c6934760afd21bd806c7278357710c5ed436db36de1
 function	plugin_root_path(p_root bigint, p_rel text)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=58f3ba02c6c0f6e73084e3dbbbf54b628a9d519fbdab9414daf72fe5122ee31f
 function	plugin_series_missing(p_series bigint)	returns=bigint	language=sql	volatility=stable	strict=no	security=invoker	body=82bcb49a0b5946af5dfbacb5556f7027709792eedecf8a7334578b181935dc99
-function	plugin_title_fields(p_title bigint)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=ab8a040e0325bec7d3463ad6883b395eb76e90d2fb17fbdc71e3551912e16619
-function	plugin_title_of_file(p_file bigint)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=14fbf337bc10db5de09cc614104a328b643308d343d8f583d3f82624914b2706
+function	plugin_title_fields(p_title bigint)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=d02698f24e57ed0aadf559d7cbea28bcf3fe904139ed8db17270a8c2f25f25e2
+function	plugin_title_of_file(p_file bigint)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=307dd2206ca2531c5ba4e31f8db220300aa36470d30c677ebdd126ed2d5f51e6
 function	plugin_title_of_import(p_import bigint)	returns=text	language=sql	volatility=stable	strict=no	security=invoker	body=dd126bbcf861cdca4975534c465cefd3454ab1a5f0293b3acf50b4a2c5a27a31
 function	plugin_wants(p_events text[])	returns=boolean	language=sql	volatility=stable	strict=no	security=invoker	body=3504941642e81eb19b27d50762e7fc48468625f6775ef5fe2b8ec4ed2efa7956
 function	quality_profile_guard()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=6c3e7bdf4cab9f1560ddedae61e7440832f4fb3b8e622be73867bf5cebca2f76
@@ -3062,9 +3086,14 @@ index	arr_plan_item.arr_plan_item_title	unique=no	definition=USING btree (title_
 index	book.book_profile_ref	unique=no	definition=USING btree (profile_id)	valid=yes
 index	book.book_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	book_blocklist.book_blocklist_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
+index	book_event.book_event_age	unique=no	definition=USING btree (created_at, id) WHERE ((kind <> ALL (ARRAY['added'::text, 'removed'::text])) AND (by_user IS NULL))	valid=yes
 index	book_event.book_event_book	unique=no	definition=USING btree (book_id, id DESC)	valid=yes
 index	book_event.book_event_created	unique=no	definition=USING btree (created_at DESC)	valid=yes
+index	book_event.book_event_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
 index	book_event.book_event_title	unique=no	definition=USING btree (title_id)	valid=yes
+index	book_file.book_file_book	unique=no	definition=USING btree (book_id)	valid=yes
+index	book_file.book_file_edition	unique=no	definition=USING btree (edition_id) WHERE (edition_id IS NOT NULL)	valid=yes
+index	book_file.book_file_import	unique=no	definition=USING btree (import_id) WHERE (import_id IS NOT NULL)	valid=yes
 index	book_grab.book_grab_age	unique=no	definition=USING btree (closed_at, id) WHERE (closed_at IS NOT NULL)	valid=yes
 index	book_grab.book_grab_book	unique=no	definition=USING btree (book_id, id DESC)	valid=yes
 index	book_grab.book_grab_candidate	unique=no	definition=USING btree (candidate_id) WHERE (candidate_id IS NOT NULL)	valid=yes
@@ -3319,6 +3348,7 @@ sequence	book.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	c
 sequence	book_blocklist.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_candidate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3397,6 +3427,7 @@ table	book
 table	book_blocklist
 table	book_candidate
 table	book_event
+table	book_file
 table	book_grab
 table	book_profile
 table	book_search
@@ -3531,6 +3562,8 @@ table	worker
 table	worker_volume
 table	youtube_state
 table	youtube_video
+trigger	book_file.plugin_book_file	timing=after	events=insert	columns=	level=row	function=plugin_on_book_file	arguments=	when=(new.came <> 'import'::text)	enabled=yes
+trigger	book_grab.plugin_book_grab	timing=after	events=insert, update	columns=sent_at, close_reason	level=row	function=plugin_on_grab	arguments=	when=	enabled=yes
 trigger	conversion.plugin_conversion_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
 trigger	conversion.plugin_conversion_update	timing=after	events=update	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
 trigger	conversion_profile.conversion_profile_guarded	timing=before	events=update, delete	columns=	level=row	function=conversion_profile_guard	arguments=	when=	enabled=yes

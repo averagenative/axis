@@ -154,6 +154,9 @@ axis_import_target_free(AxisImportTarget *target)
 	g_clear_pointer(&target->grab_ticked, g_array_unref);
 	g_strfreev(target->languages);
 	g_clear_pointer(&target->existing, g_ptr_array_unref);
+	g_free(target->book_author);
+	g_free(target->book_title);
+	g_free(target->book_stem);
 	if (target->owner_free != NULL && target->owner_data != NULL)
 		target->owner_free(target->owner_data);
 	g_free(target);
@@ -1124,8 +1127,10 @@ axis_import_act(
 		g_autofree gchar *pos = axis_import_int_text(position);
 
 		params[1] = pos;
+		/* (A book's file, of a book's import: add-books-module; the run of a
+		 * film records none.) */
 		ok = axis_db_conn_exec(conn, "SELECT path FROM import_file WHERE import_id = $1::bigint"
-			" AND position = $2::integer AND kind = 'video'", 2, params, &file, error);
+			" AND position = $2::integer AND kind IN ('video', 'book')", 2, params, &file, error);
 		if (!ok)
 			goto out;
 		if (axis_db_result_get_n_rows(file) == 0) {
@@ -1708,7 +1713,8 @@ static const gchar import_select[] =
 	"SELECT i.id, i.module, i.owner_id, i.grab_id, i.title_id, i.title_label, i.download_id, i.source_volume_id,"
 	" sv.name, i.source_path, i.release_name, i.protocol, i.kind, i.state, i.reason, i.reason_text, i.root_id,"
 	" r.name, i.dest_volume_id, dv.name, i.dest_dir,"
-	" (SELECT f.dest_name FROM import_file f WHERE f.import_id = i.id AND f.role = 'film' ORDER BY f.position LIMIT 1),"
+	" (SELECT f.dest_name FROM import_file f WHERE f.import_id = i.id AND f.role IN ('film', 'book')"
+	"  ORDER BY f.position LIMIT 1),"
 	" i.mode, i.mode_text, i.quality, i.quality_text, i.upgrade, i.chosen_position, i.override_codes::text,"
 	" i.override_by, i.client_removal, i.client_removal_text, i.attempts, " US("i.retry_after") ", i.requested_by, "
 	US("i.created_at") ", " US("i.updated_at") ", " US("i.finished_at") ","

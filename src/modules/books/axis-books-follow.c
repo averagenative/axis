@@ -5,14 +5,14 @@
  *
  * The follow-up is the acquisition layer's (axis_acquire_run_follow():
  * failures, stalls and downloads that are gone, completions, claims that
- * were never handed over).  The books add nothing after it in this
- * version: a completed download is marked so on its grab, which stays open
- * (To import), and waits at its client for the import of books (stage 1c).
+ * were never handed over), and after it the books' follow_more(): an import
+ * for each completed download (axis-books-import.c), which checks the file
+ * and files it.
  *
- * The scheduler picks the monitored books that are out, have a format
- * profile that takes a format, a library folder on a volume that is usable,
- * nothing in flight and no search in hand, and whose next search time has
- * come; never searched first, then the least recently searched, then the
+ * The scheduler picks the monitored books that are out, have no file in the
+ * library, have a format profile that takes a format, a library folder on a
+ * volume that is usable, nothing in flight and no search in hand, and whose
+ * next search time has come; never searched first, then the least recently searched, then the
  * earliest added; at most books.searches_per_run.  The floor itself
  * (doubling while searches find nothing) is the acquisition layer's pacing;
  * the week between searches of a book that needs attention is
@@ -69,6 +69,8 @@ axis_books_run_schedule(
 		" WHERE b.monitored AND NOT coalesce(t.release_date > current_date, false) AND cardinality(p.formats) > 0"
 		" AND (b.next_search_at IS NULL OR b.next_search_at <= now())"
 		" AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.book_id = b.id AND g.closed_at IS NULL)"
+		" AND NOT EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
+		"  WHERE bf.book_id = b.id AND lf.state = 'present')"
 		" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_BOOKS_SEARCH_KEY_PREFIX "' || b.id::text"
 		"  AND j.state IN ('queued', 'running'))"
 		" ORDER BY b.last_search_at ASC NULLS FIRST, b.added_at, b.id", 0, NULL, &rows, error);

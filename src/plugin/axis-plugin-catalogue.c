@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-#define TITLE "title title_id title_kind year tmdb_id tvdb_id imdb_id "
+#define TITLE "title title_id title_kind year tmdb_id tvdb_id imdb_id authors "
 /* What a notice of it names and links to, and whether a person asked for it
  * (notice-grouping: data/migrations/20261213194955_notice_grouping.sql). */
 #define NOTICE " episodes episode_count link by_hand"

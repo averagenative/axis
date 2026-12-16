@@ -36,9 +36,10 @@
  *    newest.
  *  - claim_check(): the book still there, and no grab of it open (the
  *    unique index book_grab_one_open refuses a second besides).
- *  - No follow_more(): a completed download waits at its client, its grab
- *    open and marked completed, until the import of books (stage 1c) files
- *    it.  Nothing here moves or deletes it.
+ *  - follow_more(): an import for each completed download
+ *    (axis-books-import.c), which checks its file and files it.
+ *  - A book with a file in the library is not searched for by itself, and
+ *    a person's grab of it is blocked at its import (no replacement yet).
  */
 
 #include "modules/books/axis-books-private.h"
@@ -152,8 +153,8 @@ array_words(const gchar *array)
 }
 
 /* Adds @text's title key to @keys, once. */
-static void
-add_key(
+void
+axis_books_add_key(
 	GPtrArray   *keys,
 	const gchar *text
 ){
@@ -171,8 +172,8 @@ add_key(
 
 /* A title's keys: as it is, and without what follows a colon (its own
  * subtitle). */
-static void
-add_title_keys(
+void
+axis_books_add_title_keys(
 	GPtrArray   *keys,
 	const gchar *title
 ){
@@ -180,17 +181,17 @@ add_title_keys(
 
 	if (title == NULL)
 		return;
-	add_key(keys, title);
+	axis_books_add_key(keys, title);
 	colon = strchr(title, ':');
 	if (colon != NULL && colon > title) {
 		g_autofree gchar *head = g_strndup(title, (gsize)(colon - title));
 
-		add_key(keys, head);
+		axis_books_add_key(keys, head);
 	}
 }
 
-static gboolean
-has_key(
+gboolean
+axis_books_has_key(
 	const GPtrArray *keys,
 	const gchar     *key
 ){
@@ -224,8 +225,8 @@ family_of(const gchar *name)
 	return g_strdup(parts[n - 1]);
 }
 
-static void
-add_family(
+void
+axis_books_add_family(
 	GPtrArray   *families,
 	const gchar *name
 ){
@@ -242,8 +243,8 @@ add_family(
 }
 
 /* Whether one of @families is a word of @text (folded). */
-static gboolean
-names_family(
+gboolean
+axis_books_names_family(
 	const GPtrArray *families,
 	const gchar     *text
 ){
@@ -265,8 +266,8 @@ names_family(
 
 /* An edition's language (ISO 639, two or three letters) as two letters, for
  * the profile's languages. */
-static const gchar *
-language_two(const gchar *code)
+const gchar *
+axis_books_language_two(const gchar *code)
 {
 	static const struct
 	{
@@ -297,7 +298,7 @@ language_taken(
 	const Book  *book,
 	const gchar *code
 ){
-	const gchar *two = language_two(code);
+	const gchar *two = axis_books_language_two(code);
 
 	if (book->languages == NULL || book->languages[0] == NULL || code == NULL)
 		return TRUE;
@@ -355,6 +356,7 @@ load(
 	gboolean monitored = FALSE;
 	gboolean future = FALSE;
 	gboolean open = FALSE;
+	gboolean has_file = FALSE;
 	Book *book;
 	guint i;
 
@@ -367,7 +369,9 @@ load(
 	        " coalesce(r.volume_id, 0), v.name,"
 	        " EXISTS (SELECT 1 FROM book_grab g WHERE g.book_id = b.id AND g.closed_at IS NULL),"
 	        " (SELECT a.name FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id"
-	        "  WHERE c.title_id = t.id AND c.role = 'author' ORDER BY c.position LIMIT 1)"
+	        "  WHERE c.title_id = t.id AND c.role = 'author' ORDER BY c.position LIMIT 1),"
+	        " EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
+	        "  WHERE bf.book_id = b.id AND lf.state = 'present')"
 	        " FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id"
 	        " LEFT JOIN library_root r ON r.id = b.root_id LEFT JOIN volume v ON v.id = r.volume_id"
 	        " WHERE b.id = $1::bigint", 1, params, &row, error))
@@ -397,6 +401,7 @@ load(
 	book->refused_words = array_words(axis_db_result_get_text(row, 0, 12));
 	axis_db_result_get_boolean(row, 0, 17, &open);
 	book->author = g_strdup(axis_db_result_get_text(row, 0, 18));
+	axis_db_result_get_boolean(row, 0, 19, &has_file);
 
 	want = axis_acquire_want_new();
 	want->owner_id = book->book_id;
@@ -423,6 +428,9 @@ load(
 	 * grab by hand is still refused while one is in flight). */
 	else if (!target->by_hand && open)
 		*skip = "a grab of it is in flight";
+	/* Once it has a file, never by itself (whatever its format). */
+	else if (!target->by_hand && has_file)
+		*skip = "it has a file in the library";
 	else if (!target->by_hand && !monitored)
 		*skip = "it is not monitored";
 	else if (!target->by_hand && future)
@@ -466,18 +474,18 @@ read_other_works(
 		other->title = g_strdup(axis_db_result_get_text(rows, i, 0));
 		other->keys = g_ptr_array_new_with_free_func(g_free);
 		other->families = g_ptr_array_new_with_free_func(g_free);
-		add_title_keys(other->keys, other->title);
+		axis_books_add_title_keys(other->keys, other->title);
 		if (subtitle != NULL) {
 			g_autofree gchar *whole = g_strdup_printf("%s: %s", other->title, subtitle);
 
-			add_key(other->keys, whole);
+			axis_books_add_key(other->keys, whole);
 		}
 		for (j = 0; names[j] != NULL; j++) {
 			if (names[j][0] == '\0')
 				continue;
 			if (other->author == NULL)
 				other->author = g_strdup(names[j]);
-			add_family(other->families, names[j]);
+			axis_books_add_family(other->families, names[j]);
 		}
 		g_ptr_array_add(book->others, other);
 	}
@@ -496,7 +504,7 @@ add_answer(
 	other->title = g_strdup(title->title);
 	other->keys = g_ptr_array_new_with_free_func(g_free);
 	other->families = g_ptr_array_new_with_free_func(g_free);
-	add_title_keys(other->keys, title->title);
+	axis_books_add_title_keys(other->keys, title->title);
 	for (i = 0; title->book != NULL && title->book->credits != NULL && i < title->book->credits->len; i++) {
 		const AxisMetaBookCredit *credit = g_ptr_array_index(title->book->credits, i);
 
@@ -504,7 +512,7 @@ add_answer(
 			continue;
 		if (other->author == NULL)
 			other->author = g_strdup(credit->name);
-		add_family(other->families, credit->name);
+		axis_books_add_family(other->families, credit->name);
 	}
 	g_ptr_array_add(book->others, other);
 }
@@ -545,11 +553,11 @@ prepare(
 
 	/* Its title, without its subtitle and with it, and its editions' titles
 	 * in a language of the profile. */
-	add_title_keys(book->keys, record->title);
+	axis_books_add_title_keys(book->keys, record->title);
 	if (record->book != NULL && record->book->subtitle != NULL) {
 		g_autofree gchar *whole = g_strdup_printf("%s: %s", record->title, record->book->subtitle);
 
-		add_key(book->keys, whole);
+		axis_books_add_key(book->keys, whole);
 	}
 	for (i = 0; record->book != NULL && record->book->editions != NULL && i < record->book->editions->len; i++) {
 		const AxisMetaBookEdition *edition = g_ptr_array_index(record->book->editions, i);
@@ -557,13 +565,13 @@ prepare(
 		if (edition->isbn13 != NULL)
 			g_hash_table_add(book->isbns, g_strdup(edition->isbn13));
 		if (edition->title != NULL && language_taken(book, edition->language))
-			add_title_keys(book->keys, edition->title);
+			axis_books_add_title_keys(book->keys, edition->title);
 	}
 	for (i = 0; record->book != NULL && record->book->credits != NULL && i < record->book->credits->len; i++) {
 		const AxisMetaBookCredit *credit = g_ptr_array_index(record->book->credits, i);
 
 		if (g_strcmp0(credit->role, "author") == 0)
-			add_family(book->families, credit->name);
+			axis_books_add_family(book->families, credit->name);
 	}
 	if (book->author == NULL) {
 		for (i = 0; record->book != NULL && record->book->credits != NULL && i < record->book->credits->len; i++) {
@@ -664,8 +672,8 @@ fit_of(
 	g_autofree gchar *key = axis_release_title_key(title);
 	Fit fit;
 
-	fit.title = has_key(keys, key);
-	fit.author = families->len > 0 && names_family(families, author != NULL ? author : whole);
+	fit.title = axis_books_has_key(keys, key);
+	fit.author = families->len > 0 && axis_books_names_family(families, author != NULL ? author : whole);
 	return fit;
 }
 
@@ -759,7 +767,7 @@ own_read(
 		for (i = 0; i < book->others->len; i++) {
 			const OtherWork *work = g_ptr_array_index(book->others, i);
 
-			if (has_key(work->keys, key) && work->families->len > 0 && names_family(work->families,
+			if (axis_books_has_key(work->keys, key) && work->families->len > 0 && axis_books_names_family(work->families,
 			        author != NULL ? author : release->name)) {
 				c->match = AXIS_RELEASE_MATCH_AMBIGUOUS;
 				c->match_text = g_strdup_printf("it fits %s%s%s as well, another work of that title and author",
@@ -779,7 +787,7 @@ own_read(
 		for (i = 0; i < book->others->len; i++) {
 			const OtherWork *work = g_ptr_array_index(book->others, i);
 
-			if (has_key(work->keys, key)) {
+			if (axis_books_has_key(work->keys, key)) {
 				c->match_text = g_strdup_printf("another of %s's works: it is %s", book->author != NULL ? book->author :
 					"the author", work->title);
 				return;
@@ -1160,8 +1168,8 @@ monitored(
 	return TRUE;
 }
 
-/* A grab by hand fills the book and replaces nothing: no book has a file
- * yet (the import of books comes with stage 1c). */
+/* A grab by hand fills the book and replaces nothing: a book that has a
+ * file is not given another (its import is blocked). */
 static gboolean
 hand_preview(
 	gpointer                    data,
@@ -1171,12 +1179,35 @@ hand_preview(
 	AxisAcquireHandPreview     *preview,
 	GError                    **error
 ){
-	g_ptr_array_add(preview->fills, g_strdup("the book"));
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, want->owner_id);
+	const gchar *params[1];
+	gboolean has_file = FALSE;
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
+	        " WHERE bf.book_id = $1::bigint AND lf.state = 'present')", 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0)
+		axis_db_result_get_boolean(row, 0, 0, &has_file);
+	if (!has_file)
+		g_ptr_array_add(preview->fills, g_strdup("the book"));
 	g_free(preview->import_text);
-	preview->import_text = g_strdup("This version of Axis does not file books yet: once it has downloaded, the "
-		"release waits at its download client, shown as To import on the book's page, and nothing moves, files or "
-		"deletes it. The format profile is set aside.");
+	preview->import_text = g_strdup(has_file ? "The book has a file in the library already, and this version of "
+		"Axis does not replace a book's file: once it has downloaded, its import is blocked, and the download is "
+		"left with its client. The format profile is set aside." : "Once it has downloaded, Axis checks the file "
+		"from inside and files it in the book's library folder. The format profile is set aside.");
 	return TRUE;
+}
+
+/* The follow-up's part: an import for each completed download. */
+static gboolean
+follow_more(
+	gpointer                  data,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
+){
+	return axis_books_request_imports(data, report, error);
 }
 
 static const AxisAcquireOwnerInfo acquire_info = {
@@ -1200,7 +1231,7 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	AXIS_BOOKS_SETTING_LANGUAGES,
 	FALSE,
 	load,
-	NULL,	/* read_disk: no book has a file before stage 1c, and a book with one is not searched */
+	NULL,	/* read_disk: a book with a file is not searched for by itself (load()) */
 	prepare,
 	NULL,	/* judge: the format profile decides (own) */
 	NULL,
@@ -1209,7 +1240,7 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	NULL,
 	event,
 	retry,
-	NULL,	/* follow_more: a completed download waits for the import of books (stage 1c) */
+	follow_more,
 	monitored,
 	hand_preview,
 	TRUE,	/* force: Grab it by force is offered (a pack, a name that does not fit) */

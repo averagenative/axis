@@ -288,6 +288,13 @@ typedef struct
 	gboolean             assembled;
 	gint64               disc_row;
 	gboolean             assembled_other;
+
+	/* The run of a book (axis-import-book.c): the format its name states,
+	 * and for the file read, what it said of itself and the SHA-256 of what
+	 * was read (hex; %NULL when it could not be read to its end). */
+	AxisBookFormat       book_format;
+	AxisBookFile        *book;
+	gchar               *book_sha256;
 } AxisImportFound;
 
 void
@@ -726,6 +733,34 @@ typedef struct
 
 void
 axis_import_verdict_clear(AxisImportVerdict *verdict);
+
+/**
+ * axis_import_book_decide:
+ * @source: the download's volume, through its guard
+ * @source_path: the download's place on it
+ *
+ * The run of a book (an owner with book_judge()): which file of @found is
+ * the book's, read from inside, and whether it may be placed.  Not pure: it
+ * opens the file chosen, through the guard, and reads it within the bounds
+ * of import/axis-book-file.h.  Never anything of the library.
+ */
+void
+axis_import_book_decide(
+	const AxisImportExpect *expect,
+	AxisVolumeGuard        *source,
+	const gchar            *source_path,
+	GPtrArray              *found,
+	gint                    attempts,
+	AxisImportVerdict      *verdict
+);
+
+/* The SHA-256 of what @fd holds, read to @size with pread() (its offset
+ * untouched); %NULL when it could not be read to its end. */
+gchar *
+axis_import_book_checksum(
+	gint    fd,
+	guint64 size
+);
 
 /* Every file's decision, and the import's.  Pure. */
 void

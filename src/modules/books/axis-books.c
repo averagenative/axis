@@ -17,6 +17,7 @@
 #include "jobs/axis-job-context.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
+#include "library/axis-library-name.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
 #include "quality/axis-quality-store.h"
@@ -135,10 +136,10 @@ axis_books_contact_set(AxisBooks *self)
 /* ── States ─────────────────────────────────────────────────────── */
 
 static const gchar *const state_names[AXIS_BOOK_N_STATES] = {
-	"not_out_yet", "wanted", "searching", "downloading", "to_import", "attention", "not_monitored"
+	"not_out_yet", "wanted", "searching", "downloading", "to_import", "in_library", "attention", "not_monitored"
 };
 static const gchar *const state_labels[AXIS_BOOK_N_STATES] = {
-	"Not out yet", "Wanted", "Searching", "Downloading", "To import", "Needs attention", "Not monitored"
+	"Not out yet", "Wanted", "Searching", "Downloading", "To import", "In library", "Needs attention", "Not monitored"
 };
 
 const gchar *
@@ -202,17 +203,34 @@ axis_book_derive(
 ){
 	g_autofree gchar *when = NULL;
 
+	/* A file of it in the library: that is what it is, whatever else. */
+	if (facts->has_file) {
+		if (reason != NULL)
+			*reason = g_strdup_printf("Its file is in %s: %s. Axis does not search for it again.",
+				facts->file_root != NULL ? facts->file_root : "its library folder", facts->file_path != NULL ?
+				facts->file_path : "?");
+		return AXIS_BOOK_IN_LIBRARY;
+	}
 	/* What is in flight first: a download goes on whatever else changed. */
 	if (facts->grab_id != 0 && facts->grab_completed) {
-		if (reason != NULL && facts->grab_gone)
-			*reason = g_strdup_printf("%s has downloaded, and its download client no longer has it. This version of "
-				"Axis does not file books yet and does not search for the book again by itself: to have it searched "
-				"for again, remove the book and add it again.", facts->grab_release != NULL ? facts->grab_release :
-				"Its release");
-		else if (reason != NULL)
-			*reason = g_strdup_printf("%s has downloaded. This version of Axis does not file books yet: the file "
-				"waits at its download client, and nothing moves, files or deletes it.", facts->grab_release != NULL ?
+		if (facts->import_id != 0 && facts->import_of_grab) {
+			if (reason != NULL)
+				*reason = g_strdup_printf("The import of %s is blocked: %s", facts->grab_release != NULL ?
+					facts->grab_release : "its release", facts->import_reason != NULL ? facts->import_reason :
+					"see the import.");
+			return AXIS_BOOK_ATTENTION;
+		}
+		if (reason != NULL && facts->import_id != 0)
+			*reason = g_strdup_printf("%s has downloaded. Its import waits: an earlier import of the book is blocked, "
+				"and a book has one import at a time. Dismiss that one, and this one goes on.",
+				facts->grab_release != NULL ? facts->grab_release : "Its release");
+		else if (reason != NULL && facts->grab_gone)
+			*reason = g_strdup_printf("%s has downloaded, and its download client no longer has it: its import "
+				"finds what is left of it, and the book is wanted again when nothing is.", facts->grab_release != NULL ?
 				facts->grab_release : "Its release");
+		else if (reason != NULL)
+			*reason = g_strdup_printf("%s has downloaded. Its import checks the file from inside and files it in the "
+				"book's library folder.", facts->grab_release != NULL ? facts->grab_release : "Its release");
 		return AXIS_BOOK_TO_IMPORT;
 	}
 	if (facts->grab_id != 0) {
@@ -277,6 +295,9 @@ axis_book_facts_free(AxisBookFacts *facts)
 	g_free(facts->attention);
 	g_free(facts->last_outcome);
 	g_free(facts->last_outcome_text);
+	g_free(facts->file_root);
+	g_free(facts->file_path);
+	g_free(facts->import_reason);
 	g_free(facts);
 }
 
@@ -604,8 +625,8 @@ axis_books_get_module(void)
 		info.description = "The ebooks Axis looks after: find a book by its title, its author or an ISBN, with "
 			"details and covers from Hardcover once Axis is signed in to it and from Open Library otherwise, and "
 			"Axis searches the indexers for it, takes the best release its format profile accepts, hands it to a "
-			"download client and follows it until it has arrived. This version does not file books yet: a book "
-			"that has downloaded waits at its download client.";
+			"download client, follows it until it has arrived, checks the book's file from inside and files it in "
+			"the book's library folder as Author/Title.";
 		info.settings = axis_books_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
@@ -626,11 +647,19 @@ axis_books_get_module(void)
 	"  AND j.state IN ('queued', 'running'))," \
 	" coalesce(g.id, 0), g.release_name, g.completed_at IS NOT NULL, b.attention, b.searches_unfound, ls.outcome," \
 	" ls.outcome_text, coalesce(floor(extract(epoch FROM ls.finished_at))::bigint, 0)," \
-	" g.id IS NOT NULL AND coalesce(gd.state IN ('gone', 'removed'), true)" \
+	" g.id IS NOT NULL AND coalesce(gd.state IN ('gone', 'removed'), true)," \
+	" bf.file_id IS NOT NULL, bf.root, bf.rel_path, coalesce(bi.id, 0), bi.reason_text," \
+	" coalesce(bi.download_id = g.download_id, false)" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id" \
 	" LEFT JOIN library_root r ON r.id = b.root_id" \
 	" LEFT JOIN book_grab g ON g.book_id = b.id AND g.closed_at IS NULL" \
 	" LEFT JOIN download gd ON gd.id = g.download_id" \
+	" LEFT JOIN LATERAL (SELECT f.file_id, fr.name AS root, lf.rel_path FROM book_file f" \
+	"  JOIN library_file lf ON lf.id = f.file_id JOIN library_root fr ON fr.id = lf.root_id" \
+	"  WHERE f.book_id = b.id AND lf.state = 'present' ORDER BY f.id LIMIT 1) bf ON true" \
+	" LEFT JOIN LATERAL (SELECT i.id, i.reason_text, i.download_id FROM import i" \
+	"  WHERE i.module = '" AXIS_BOOKS_MODULE_ID "' AND i.owner_id = b.id AND i.state = 'blocked'" \
+	"  ORDER BY i.id DESC LIMIT 1) bi ON true" \
 	" LEFT JOIN LATERAL (SELECT s.outcome, s.outcome_text, s.finished_at FROM book_search s" \
 	"  WHERE s.book_id = b.id AND s.cause <> 'list' AND s.finished_at IS NOT NULL ORDER BY s.id DESC LIMIT 1) ls" \
 	"  ON true"
@@ -688,6 +717,13 @@ facts_from_row(
 	if (axis_db_result_get_int64(result, row, 28, &number))
 		facts->last_search_us = number * G_USEC_PER_SEC;
 	axis_db_result_get_boolean(result, row, 29, &facts->grab_gone);
+	axis_db_result_get_boolean(result, row, 30, &facts->has_file);
+	facts->file_root = text_at(result, row, 31);
+	if (!axis_db_result_is_null(result, row, 32))
+		facts->file_path = axis_library_name_display(axis_db_result_get_text(result, row, 32));
+	axis_db_result_get_int64(result, row, 33, &facts->import_id);
+	facts->import_reason = text_at(result, row, 34);
+	axis_db_result_get_boolean(result, row, 35, &facts->import_of_grab);
 	return facts;
 }
 

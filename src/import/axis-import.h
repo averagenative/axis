@@ -71,6 +71,7 @@
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
 #include "download/axis-download.h"
+#include "import/axis-book-file.h"
 #include "import/axis-import-name.h"
 #include "jobs/axis-job-context.h"
 #include "probe/axis-probe.h"
@@ -426,6 +427,16 @@ typedef struct
 	GPtrArray          *existing;
 	gpointer            owner_data;
 	GDestroyNotify      owner_free;
+	/* A book's (an owner with book_judge(); add-books-module): the formats
+	 * its profile takes, best first, ended by %AXIS_BOOK_FORMAT_NONE; the two
+	 * folders it is filed in, each one name made safe (@book_author, then
+	 * @book_title in it); its file's name without the extension
+	 * (@book_stem).  The run of a book takes one file of these formats and
+	 * places it at "<book_author>/<book_title>/<book_stem>.<ext>". */
+	AxisBookFormat      book_formats[AXIS_BOOK_N_FORMATS + 1];
+	gchar              *book_author;
+	gchar              *book_title;
+	gchar              *book_stem;
 } AxisImportTarget;
 
 AxisImportTarget *
@@ -534,6 +545,13 @@ typedef struct
 	 * ("brought" for a link brought over; %NULL otherwise). */
 	const gchar          *hand_at;
 	const gchar          *kept_how;
+	/* A book's file (add-books-module): (nullable) what it said of itself
+	 * when its run read it (%NULL for a run taken up after the file was
+	 * given its name), its format, and (nullable) the SHA-256 of the file
+	 * that was read, in hex. */
+	const AxisBookFile   *book;
+	AxisBookFormat        book_format;
+	const gchar          *book_sha256;
 } AxisImportLinked;
 
 /* One title a person can choose, for a manual import or "assign to another". */
@@ -771,6 +789,25 @@ typedef struct
 	 * hold a season are given.  An owner without it imports into the folder
 	 * Axis names, as before.  Reads only. */
 	gboolean   (*own_folder)(gpointer data, AxisDbConn *conn, AxisImportTarget *target, GError **error);
+	/* (nullable; the last member, so that an owner that does not name it has
+	 * none; add-books-module) An owner whose titles are books: its imports
+	 * are runs of a book (axis-import-book.c).  Each takes one file of the
+	 * download, of the first format of the target's @book_formats that it
+	 * holds, reads it from inside (import/axis-book-file.h) and places it at
+	 * the target's names, never over another file and never when the book
+	 * has a file already (its @existing, which resolve() gives again once
+	 * the run holds the book; the owner's link() refuses a second file as a
+	 * last line); no probe, runtime or sample rule.  A placed file that its
+	 * link() refuses is never left running: the import waits a few times for
+	 * what may pass, then is blocked for a person with where the file is,
+	 * nothing deleted.  This says whether what the file says of itself
+	 * (@said, read) is the book: %TRUE
+	 * when it may be; %FALSE with *@contradiction, what the file says and
+	 * what the book is, in sentences, when it is another book (a person may
+	 * import it anyway).  Reads the store only (whose an ISBN is), on a
+	 * connection of its own. */
+	gboolean   (*book_judge)(gpointer data, const AxisImportTarget *target, const AxisBookFile *said,
+	                         gchar **contradiction);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */

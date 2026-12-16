@@ -138,6 +138,13 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisReleaseBook, axis_release_book_free)
 gchar *
 axis_release_book_describe(const AxisReleaseBook *book);
 
+/* The ISO 639-1 code of a language as a book's release names it, in any
+ * case: its name ("English", "deutsch"), its three-letter code ("eng") or
+ * its two-letter code ("en"); static, %NULL for one the reader does not
+ * know. */
+const gchar *
+axis_release_book_language(const gchar *word);
+
 G_END_DECLS
 
 #endif /* AXIS_RELEASE_BOOK_H */

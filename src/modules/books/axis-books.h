@@ -30,9 +30,10 @@
  *    least recently searched first; a book searched
  *    %AXIS_BOOKS_SEARCHES_BEFORE_ATTENTION times without an acceptable
  *    release needs attention and is searched once a week.
- *  - A download that has arrived waits at its client, its grab open and
- *    marked completed (To import), until the import of books (stage 1c)
- *    files it: nothing in this module moves, files or deletes it.
+ *  - A download that has arrived is imported (axis-books-import.c): its
+ *    file is checked from inside and filed in the book's library folder as
+ *    Author/Title, never over another file; a book with a file is In
+ *    library and is not searched for again by itself.
  *  - Every action is recorded in the book's history with the user
  *    (book_event).
  *
@@ -51,6 +52,7 @@
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
 #include "download/axis-download.h"
+#include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-book.h"
@@ -142,14 +144,16 @@ axis_books_error_quark(void);
  * @AXIS_BOOK_WANTED: monitored, out, and no file, no grab in flight
  * @AXIS_BOOK_SEARCHING: a search of it is queued or running
  * @AXIS_BOOK_DOWNLOADING: a grab of it is in flight at a download client
- * @AXIS_BOOK_TO_IMPORT: its download has arrived and waits at its client
- *   for the import of books (stage 1c); nothing moves or deletes it
+ * @AXIS_BOOK_TO_IMPORT: its download has arrived, and its import checks
+ *   the file and files it
+ * @AXIS_BOOK_IN_LIBRARY: a file of it is in a Books folder (stage 1c); it is
+ *   not searched for again by itself
  * @AXIS_BOOK_ATTENTION: searched %AXIS_BOOKS_SEARCHES_BEFORE_ATTENTION
- *   times without an acceptable release
+ *   times without an acceptable release, or the import of its download is
+ *   blocked
  * @AXIS_BOOK_NOT_MONITORED: a person stopped it
  *
- * The states of stages 1a and 1b.  In library and Handed over come with
- * the stages that file books (1c and 2).
+ * The states of stages 1a to 1c.  Handed over comes with stage 2.
  */
 typedef enum
 {
@@ -158,14 +162,15 @@ typedef enum
 	AXIS_BOOK_SEARCHING,
 	AXIS_BOOK_DOWNLOADING,
 	AXIS_BOOK_TO_IMPORT,
+	AXIS_BOOK_IN_LIBRARY,
 	AXIS_BOOK_ATTENTION,
 	AXIS_BOOK_NOT_MONITORED
 } AxisBookState;
 
-#define AXIS_BOOK_N_STATES 7
+#define AXIS_BOOK_N_STATES 8
 
 /* "not_out_yet", "wanted", "searching", "downloading", "to_import",
- * "attention", "not_monitored": stable (addresses, classes). */
+ * "in_library", "attention", "not_monitored": stable (addresses, classes). */
 const gchar *
 axis_book_state_name(AxisBookState state);
 
@@ -175,8 +180,8 @@ axis_book_state_from_name(
 	AxisBookState *state
 );
 
-/* "Not out yet", "Wanted", "Searching", "Downloading", "To import", "Needs
- * attention", "Not monitored". */
+/* "Not out yet", "Wanted", "Searching", "Downloading", "To import", "In
+ * library", "Needs attention", "Not monitored". */
 const gchar *
 axis_book_state_label(AxisBookState state);
 
@@ -248,6 +253,16 @@ typedef struct
 	gchar                 *last_outcome;
 	gchar                 *last_outcome_text;
 	gint64                 last_search_us;
+	/* (Stage 1c.)  Its file in the library, if any: the library folder's
+	 * name and the file's path in it (stored form). */
+	gboolean               has_file;
+	gchar                 *file_root;
+	gchar                 *file_path;
+	/* Its latest import that is blocked and not dismissed (0: none), with
+	 * why, and whether it is the import of the grab in flight. */
+	gint64                 import_id;
+	gchar                 *import_reason;
+	gboolean               import_of_grab;
 } AxisBookFacts;
 
 void
@@ -676,8 +691,8 @@ axis_books_block_candidate(
 	GError      **error
 );
 
-/* The follow-up (books.follow): the acquisition layer's, and nothing of the
- * books' own: a completed download waits for stage 1c. */
+/* The follow-up (books.follow): the acquisition layer's, then an import
+ * for each completed download (axis_books_request_imports()). */
 gboolean
 axis_books_run_follow(
 	AxisBooks                *self,
@@ -724,6 +739,31 @@ axis_books_unblock(
 	gint64        entry_id,
 	const gchar  *user,
 	GError      **error
+);
+
+/* ── Filing (axis-books-import.c, stage 1c) ─────────────────────── */
+
+/**
+ * axis_books_set_import:
+ * @import: (nullable): the import layer (borrowed; outlives the module)
+ *
+ * The books' owner of imports: a finished book's download is checked from
+ * inside and filed into the book's library folder.  Without it a book that
+ * has downloaded stays To import.
+ */
+void
+axis_books_set_import(
+	AxisBooks  *self,
+	AxisImport *import
+);
+
+/* The follow-up's part (follow_more): an import for every completed grab,
+ * and another look at the imports that wait. */
+gboolean
+axis_books_request_imports(
+	AxisBooks                *self,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
 );
 
 /* The acquisition layer of the module (nullable), for tests. */

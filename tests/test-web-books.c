@@ -7,7 +7,8 @@
  * Spec scenarios: (books) Viewer; (metadata) A book's page, both halves
  * (details and cover from Open Library; details from Hardcover and the
  * cover from Open Library, with a stand-in Hardcover on loopback too);
- * (web-shell) Three media types; A checklist item.  And the module's pages
+ * (web-shell) Three media types; A checklist item; (books) A blocked
+ * import.  And the module's pages
  * as an administrator uses them: found by ISBN, added, added again,
  * changed and removed, each in the history with its user, and every page
  * free of scripts and inline styles.
@@ -849,6 +850,101 @@ test_checklist_item(Fixture *fx, gconstpointer data)
 	}
 }
 
+/*
+ * Spec (books): A blocked import.  "Needs attention" has a notice that
+ * names the book and links to the book's page, not to the Books list; the
+ * book's page says why and links to the import.  Dismissed, the notice
+ * ends.
+ */
+static void
+test_notice_blocked_import(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *import = NULL;
+	g_autofree gchar *import_href = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	gint64 book;
+
+	switch_books(fx, TRUE);
+	book = add_as_admin(fx, find_paperback(fx));
+	href = g_strdup_printf("/books/%" G_GINT64_FORMAT, book);
+	/* Nothing blocked: no notice of the book. */
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+
+	sql = g_strdup_printf("INSERT INTO import (module, owner_id, title_id, title_label, source_path, state, reason,"
+		" reason_text, release_name) SELECT 'books', b.id, b.title_id, 'The Saltmere Ledger', 'downloads/made-up',"
+		" 'blocked', 'book_other', 'The file says it is \"Copper Lanterns\" by Bo Sample, and the book is \"The"
+		" Saltmere Ledger\" by Ann Example.', 'Ann Example - The Saltmere Ledger (2021) (epub)'"
+		" FROM book b WHERE b.id = %" G_GINT64_FORMAT " RETURNING id", book);
+	import = axis_test_db_query(fx->t->db, sql);
+	g_assert_nonnull(import);
+	import_href = g_strdup_printf("/imports/%s", import);
+
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The book </span><bdi>The Saltmere Ledger by Ann Example</bdi><span>: the import of Ann "
+		"Example - The Saltmere Ledger (2021) (epub) is blocked. The file says it is &quot;Copper Lanterns&quot; by Bo "
+		"Sample");
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\"", href);
+
+		assert_contains(reply.body, link);
+	}
+	assert_contains(reply.body, "Open the book");
+	assert_lacks(reply.body, "href=\"/books\">Open");
+	assert_lacks(reply.body, "href=\"/imports\">Open");
+	assert_csp_clean(reply.body);
+	save_page("notice-blocked-import.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The book's page: why, and the import's link. */
+	reply = get_as(fx, fx->admin, href);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<dt>Import</dt><dd><span><span>Blocked: The file says it is &quot;Copper "
+		"Lanterns&quot; by Bo Sample");
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\"", import_href);
+
+		assert_contains(reply.body, link);
+	}
+	assert_contains(reply.body, "Open the import");
+	assert_csp_clean(reply.body);
+	save_page("book-blocked-import.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Dismissed: the notice ends. */
+	g_clear_pointer(&sql, g_free);
+	sql = g_strdup_printf("UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %s", import);
+	axis_test_db_exec(fx->t->db, sql);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "<bdi>The Saltmere Ledger by Ann Example</bdi>");
+	axis_test_reply_clear(&reply);
+
+	/* Twenty searches without an acceptable release: the same notice of the
+	 * book, with the reason. */
+	g_clear_pointer(&sql, g_free);
+	sql = g_strdup_printf("UPDATE book SET attention = 'Searched 20 times without an acceptable release.' WHERE id = %"
+		G_GINT64_FORMAT, book);
+	axis_test_db_exec(fx->t->db, sql);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "The book </span><bdi>The Saltmere Ledger by Ann Example</bdi><span> needs attention: "
+		"Searched 20 times without an acceptable release.");
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\"", href);
+
+		assert_contains(reply.body, link);
+	}
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -858,5 +954,6 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/attribution", Fixture, NULL, test_attribution);
 	AXIS_TEST_ADD_DB_CASE("/web/books/three-media-types", Fixture, NULL, test_three_media_types);
 	AXIS_TEST_ADD_DB_CASE("/web/books/checklist-item", Fixture, NULL, test_checklist_item);
+	AXIS_TEST_ADD_DB_CASE("/web/books/notice-blocked-import", Fixture, NULL, test_notice_blocked_import);
 	return g_test_run();
 }

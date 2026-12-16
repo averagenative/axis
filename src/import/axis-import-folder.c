@@ -687,8 +687,8 @@ still_imported_from(
 	params[0] = id;
 	params[1] = limit;
 	if (!axis_db_pool_exec(self->pool, "SELECT path, inode, reasons @> '[{\"c\": \"disc\"}]' FROM import_file"
-	        " WHERE import_id = $1::bigint AND inode IS NOT NULL AND ((kind = 'video' AND accepted"
-	        " AND role IN ('film', 'episode')) OR (NOT accepted AND reasons @> '[{\"c\": \"disc\"}]'))"
+	        " WHERE import_id = $1::bigint AND inode IS NOT NULL AND ((kind IN ('video', 'book') AND accepted"
+	        " AND role IN ('film', 'episode', 'book')) OR (NOT accepted AND reasons @> '[{\"c\": \"disc\"}]'))"
 	        " ORDER BY reasons @> '[{\"c\": \"disc\"}]', position LIMIT $2::integer", 2, params, &rows, error))
 		return -2;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
@@ -1176,8 +1176,11 @@ moved_identity(
 			g_hash_table_insert(accounted, g_strdup_printf("%s\n%" G_GUINT64_FORMAT, path, (guint64)inode),
 				GINT_TO_POINTER(class));
 		}
-		if (g_strcmp0(axis_db_result_get_text(rows, i, 4), "video") != 0 || g_strcmp0(axis_db_result_get_text(rows, i,
-		        3), "t") != 0 || (g_strcmp0(role, "film") != 0 && g_strcmp0(role, "episode") != 0) ||
+		/* (A book's file, add-books-module, as a film's.) */
+		if ((g_strcmp0(axis_db_result_get_text(rows, i, 4), "video") != 0 &&
+		     g_strcmp0(axis_db_result_get_text(rows, i, 4), "book") != 0) ||
+		    g_strcmp0(axis_db_result_get_text(rows, i, 3), "t") != 0 ||
+		    (g_strcmp0(role, "film") != 0 && g_strcmp0(role, "episode") != 0 && g_strcmp0(role, "book") != 0) ||
 		    (g_strcmp0(state, "moved") != 0 && g_strcmp0(state, "deleted") != 0 && g_strcmp0(state, "gone") != 0))
 			continue;
 		/* In the library, as the import put it. */

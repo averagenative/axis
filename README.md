@@ -113,12 +113,14 @@ Each item links to its page in the [user guide](docs/README.md).
   [run scripts](docs/25-run-scripts-on-events.md),
   [write one](docs/28-write-a-plugin.md))
 
-- **Keep a list of books.** The Books module, off until you switch it on,
-  finds an ebook by its title, its author or an ISBN in Open Library and
-  keeps it as wanted. It does not search for books or download them yet.
-  ([Find and add a book](docs/29-find-and-add-a-book.md))
+- **Download books.** The Books module, off until you switch it on, finds
+  an ebook by its title, its author or an ISBN in Open Library or
+  Hardcover, searches your indexers for it, downloads it, checks the file
+  from inside, and files it in a library folder as Author/Title. A file
+  locked by DRM is refused.
+  ([Find and download a book](docs/29-find-and-download-a-book.md))
 
-Planned and not built: music, downloading books, audiobooks, games, a request
+Planned and not built: music, the rest of books, audiobooks, games, a request
 portal, moving files between disks, audio conversion and subtitles. The roadmap is in
 [`openspec/project.md`](openspec/project.md).
 

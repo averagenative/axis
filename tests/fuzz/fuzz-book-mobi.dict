@@ -1,0 +1,13 @@
+# fuzz-book-mobi.dict - words of a Palm database and a MOBI header
+"BOOKMOBI"
+"TEXtREAd"
+"MOBI"
+"EXTH"
+"CONT"
+"\xeaDRMION\xee"
+"\x00\x00\x00\x64"
+"\x00\x00\x01\xf7"
+"\x00\x00\x00\x68"
+"\x00\x00\x02\x0c"
+"\x00\x00\xfd\xe9"
+"\x00\x00\x04\xe4"

@@ -713,6 +713,12 @@ axis_release_book_parse(const gchar *name)
 	return book;
 }
 
+const gchar *
+axis_release_book_language(const gchar *word)
+{
+	return word != NULL ? axis_release_book_language_word(word, strlen(word), TRUE) : NULL;
+}
+
 gchar *
 axis_release_book_describe(const AxisReleaseBook *book)
 {

@@ -151,6 +151,9 @@ NAMED_HOSTS = (
     # Standards and schemas.
     "newznab.com", "newznab.readthedocs.io", "torznab.com", "torznab.github.io", "newzbin.com", "w3.org",
     "purl.org", "htmx.org", "gnu.org", "fsf.org", "openssh.com",
+    # Not hosts: the EPUB namespaces and the two font obfuscations an EPUB's
+    # encryption.xml may name without being locked (src/import/axis-book-file.c).
+    "idpf.org", "ns.adobe.com",
     # Where images, examples and the dependency come from.
     "github.com", "githubusercontent.com", "ghcr.io", "docker.io", "lscr.io", "linuxserver.io",
     "kubernetes.io", "k8s.io", "intel.com", "nvidia.com", "traefik.io", "containo.us",

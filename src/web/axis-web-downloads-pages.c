@@ -546,10 +546,22 @@ list_box(
 	return card;
 }
 
+/* Whether the Books module is on: the words of an empty list name books
+ * too (add-books-module).  Main loop. */
+static gboolean
+books_on(HtmxRequest *request)
+{
+	AxisWeb *web = axis_web_from_request(request);
+	AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
+
+	return registry != NULL && axis_module_registry_is_enabled(registry, "books");
+}
+
 static HtmxNode *
 active_list(
 	GPtrArray *rows,
-	gboolean   admin
+	gboolean   admin,
+	gboolean   books
 ){
 	HtmxNode *card = list_box("downloads-active", "active", "In progress");
 	HtmxNode *table;
@@ -563,14 +575,22 @@ active_list(
 		HtmxSpan *joint = htmx_span_new();
 
 		htmx_element_add_class(HTMX_ELEMENT(line), "help");
-		htmx_node_set_text_content(HTMX_NODE(words), "Nothing is downloading. Axis starts a download when it finds a "
-			"release for a wanted movie or episode. See ");
-		htmx_node_set_text_content(HTMX_NODE(joint), " and ");
+		htmx_node_set_text_content(HTMX_NODE(words), books ? "Nothing is downloading. Axis starts a download when it "
+			"finds a release for a wanted movie, episode or book. See " : "Nothing is downloading. Axis starts a "
+			"download when it finds a release for a wanted movie or episode. See ");
+		htmx_node_set_text_content(HTMX_NODE(joint), books ? ", " : " and ");
 		htmx_node_set_text_content(HTMX_NODE(tail), ".");
 		ADD(line, words);
 		ADD(line, axis_web_browser_link("/films/wanted", "Wanted movies"));
 		ADD(line, joint);
 		ADD(line, axis_web_browser_link("/series/wanted", "Wanted episodes"));
+		if (books) {
+			HtmxSpan *and = htmx_span_new();
+
+			htmx_node_set_text_content(HTMX_NODE(and), " and ");
+			ADD(line, and);
+			ADD(line, axis_web_browser_link("/books/wanted", "Wanted books"));
+		}
 		ADD(line, tail);
 		ADD(card, line);
 		return card;
@@ -842,7 +862,8 @@ page_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	if (work->part != NULL) {
-		g_autoptr(HtmxNode) node = strcmp(work->part, "active") == 0 ? active_list(work->active, work->admin) :
+		g_autoptr(HtmxNode) node = strcmp(work->part, "active") == 0 ? active_list(work->active, work->admin,
+			books_on(request)) :
 			recent_list(work->recent, work->admin, work->imports);
 
 		return fragment_response(node);
@@ -871,7 +892,7 @@ page_done(
 	partial_notices(HTMX_NODE(content), work->clients);
 	if (work->admin)
 		leftovers_notice(HTMX_NODE(content), work->clients);
-	ADD(content, active_list(work->active, work->admin));
+	ADD(content, active_list(work->active, work->admin, books_on(request)));
 	ADD(content, recent_list(work->recent, work->admin, work->imports));
 	axis_web_page_add_topic(request, work->admin ? AXIS_DOWNLOADS_TOPIC_ADMIN : AXIS_DOWNLOADS_TOPIC);
 	return axis_web_page_respond(request, "Downloads", HTMX_NODE(content));
