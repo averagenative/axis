@@ -509,6 +509,13 @@ axis_library_scan_root(
 		}
 		return FALSE;
 	}
+	/* An ingest folder (add-books-module, stage 2) is not the library's:
+	 * another program takes what is in it, and Axis reads nothing there. */
+	if (root->mode == AXIS_ROOT_MODE_HANDOVER) {
+		g_set_error(error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_INVALID, "%s is an ingest folder, which Axis does "
+			"not scan: another program takes the files in it.", root->name);
+		return FALSE;
+	}
 	volume = axis_storage_get_volume(self->storage, root->volume_id);
 
 	conn = axis_db_pool_acquire(self->pool, error);

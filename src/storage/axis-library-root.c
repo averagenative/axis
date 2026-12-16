@@ -25,7 +25,53 @@
 
 #define ROOT_COLUMNS \
 	"id, volume_id, rel_path, media_type, name, " \
-	"(extract(epoch FROM created_at) * 1000000)::bigint"
+	"(extract(epoch FROM created_at) * 1000000)::bigint, mode"
+
+static const gchar *const mode_names[] = { "keep", "handover" };
+
+const gchar *
+axis_root_mode_to_string(AxisRootMode mode)
+{
+	return (guint)mode < G_N_ELEMENTS(mode_names) ? mode_names[mode] : "keep";
+}
+
+gboolean
+axis_root_mode_from_string(
+	const gchar  *text,
+	AxisRootMode *mode
+){
+	guint i;
+
+	for (i = 0; text != NULL && i < G_N_ELEMENTS(mode_names); i++) {
+		if (strcmp(text, mode_names[i]) == 0) {
+			*mode = (AxisRootMode)i;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+const gchar *
+axis_storage_root_mode_refusal(
+	AxisMediaType  media_type,
+	const gchar   *rel_path,
+	AxisRootMode   mode
+){
+	if (mode == AXIS_ROOT_MODE_KEEP)
+		return NULL;
+	if (mode != AXIS_ROOT_MODE_HANDOVER)
+		return "That is not a kind of library folder Axis knows.";
+	if (media_type != AXIS_MEDIA_BOOKS)
+		return "Only a library folder for Books can be an ingest folder.";
+	/* (library_root_ingest: the volume's marker, recycle folder and work area
+	 * are at its top, and must never be inside the folder another program
+	 * empties.) */
+	if (rel_path == NULL || rel_path[0] == '\0')
+		return "The ingest folder must be a folder inside the disk, not the top of the disk: the disk's top holds "
+			"Axis's own files (its marker, its recycle folder and its work area), which the program that empties the "
+			"ingest folder must never see. Make a folder on the disk for it, and choose that.";
+	return NULL;
+}
 
 static AxisRootInfo *
 root_from_row(
@@ -41,6 +87,8 @@ root_from_row(
 		root->media_type = AXIS_MEDIA_OTHER;
 	root->name = g_strdup(axis_db_result_get_text(result, row, 4));
 	axis_db_result_get_int64(result, row, 5, &root->created_us);
+	if (!axis_root_mode_from_string(axis_db_result_get_text(result, row, 6), &root->mode))
+		root->mode = AXIS_ROOT_MODE_KEEP;
 
 	if (root->rel_path == NULL)
 		root->rel_path = g_strdup("");
@@ -199,6 +247,20 @@ axis_storage_add_root(
 	gint64         *id,
 	GError        **error
 ){
+	return axis_storage_add_root_mode(self, volume_id, path, media_type, name, AXIS_ROOT_MODE_KEEP, id, error);
+}
+
+gboolean
+axis_storage_add_root_mode(
+	AxisStorage    *self,
+	gint64          volume_id,
+	const gchar    *path,
+	AxisMediaType   media_type,
+	const gchar    *name,
+	AxisRootMode    mode,
+	gint64         *id,
+	GError        **error
+){
 	g_autoptr(AxisVolumeInfo) volume = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *relative = NULL;
@@ -206,7 +268,7 @@ axis_storage_add_root(
 	g_autofree gchar *default_name = NULL;
 	g_autofree gchar *volume_text = g_strdup_printf("%" G_GINT64_FORMAT, volume_id);
 	const gchar *problem = NULL;
-	const gchar *params[4];
+	const gchar *params[5];
 	AxisDbConn *conn;
 	gint64 new_id = 0;
 	guint i;
@@ -230,6 +292,11 @@ axis_storage_add_root(
 
 	if (!relative_path(path, volume->path, &relative, error))
 		return FALSE;
+	problem = axis_storage_root_mode_refusal(media_type, relative, mode);
+	if (problem != NULL) {
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, problem);
+		return FALSE;
+	}
 
 	default_name = relative[0] != '\0' ? axis_storage_path_last_segment(relative) :
 		g_strdup(volume->name);
@@ -295,17 +362,18 @@ axis_storage_add_root(
 	params[1] = relative;
 	params[2] = axis_media_type_to_string(media_type);
 	params[3] = label;
-	if (!axis_db_conn_exec(conn, "INSERT INTO library_root (volume_id, rel_path, media_type, name)"
-	                       " VALUES ($1::bigint, $2, $3, $4) RETURNING id", 4, params, &result, error) ||
+	params[4] = axis_root_mode_to_string(mode);
+	if (!axis_db_conn_exec(conn, "INSERT INTO library_root (volume_id, rel_path, media_type, name, mode)"
+	                       " VALUES ($1::bigint, $2, $3, $4, $5) RETURNING id", 5, params, &result, error) ||
 	    !axis_db_result_get_int64(result, 0, 0, &new_id) ||
 	    !axis_db_conn_commit(conn, error))
 		goto fail;
 	axis_db_pool_release(self->pool, conn);
 
 	axis_storage_count_roots(self, volume_id, 1);
-	g_message("root '%s' (%s) added on volume '%s' at %s%s%s", label,
-		axis_media_type_to_string(media_type), volume->name, volume->path,
-		relative[0] != '\0' ? "/" : "", relative);
+	g_message("root '%s' (%s%s) added on volume '%s' at %s%s%s", label,
+		axis_media_type_to_string(media_type), mode == AXIS_ROOT_MODE_HANDOVER ? ", an ingest folder" : "",
+		volume->name, volume->path, relative[0] != '\0' ? "/" : "", relative);
 	axis_storage_notify(self, NULL, FALSE);
 	if (id != NULL)
 		*id = new_id;
@@ -315,6 +383,100 @@ fail:
 	if (error != NULL && *error == NULL)
 		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_FAILED,
 			"The library folder could not be saved.");
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return FALSE;
+}
+
+gboolean
+axis_storage_set_root_mode(
+	AxisStorage   *self,
+	gint64         id,
+	AxisRootMode   mode,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id_text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+	const gchar *params[2];
+	const gchar *problem;
+	AxisRootMode was = AXIS_ROOT_MODE_KEEP;
+	AxisMediaType media_type = AXIS_MEDIA_OTHER;
+	AxisDbConn *conn;
+	gint64 present = 0;
+	gint64 placing = 0;
+
+	g_return_val_if_fail(self != NULL, FALSE);
+
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = id_text;
+	/* The folder's row held while it is looked at and changed, and the
+	 * files the index has as present in it counted under that hold (a scan
+	 * that runs now finds the folder of its kind when it reads it). */
+	if (!axis_db_conn_begin(conn, error) ||
+	    !axis_db_conn_exec(conn, "SELECT rel_path, media_type, mode, (SELECT count(*) FROM library_file f"
+	                       " WHERE f.root_id = r.id AND f.state = 'present'),"
+	                       " (SELECT count(*) FROM import i WHERE i.state IN ('waiting', 'running', 'blocked')"
+	                       "  AND ((i.root_id = r.id AND EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id"
+	                       "   AND f.step IS NOT NULL AND f.library_file_id IS NULL))"
+	                       "  OR EXISTS (SELECT 1 FROM import_handover h WHERE h.import_id = i.id AND h.root_id = r.id"
+	                       "   AND h.step <> 'recorded')))"
+	                       " FROM library_root r WHERE r.id = $1::bigint FOR UPDATE", 1, params, &result, error))
+		goto fail;
+	if (axis_db_result_get_n_rows(result) != 1) {
+		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND,
+			"there is no root %" G_GINT64_FORMAT, id);
+		goto fail;
+	}
+	if (!axis_media_type_from_string(axis_db_result_get_text(result, 0, 1), &media_type))
+		media_type = AXIS_MEDIA_OTHER;
+	if (!axis_root_mode_from_string(axis_db_result_get_text(result, 0, 2), &was))
+		was = AXIS_ROOT_MODE_KEEP;
+	axis_db_result_get_int64(result, 0, 3, &present);
+	axis_db_result_get_int64(result, 0, 4, &placing);
+	if (was == mode) {
+		axis_db_conn_rollback(conn, NULL);
+		axis_db_pool_release(self->pool, conn);
+		return TRUE;
+	}
+	problem = axis_storage_root_mode_refusal(media_type, axis_db_result_get_text(result, 0, 0), mode);
+	if (problem != NULL) {
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, problem);
+		goto fail;
+	}
+	/* A folder whose files Axis knows is a folder of the library: the
+	 * program that empties an ingest folder would take every one of them. */
+	if (mode == AXIS_ROOT_MODE_HANDOVER && present > 0) {
+		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "The folder holds %" G_GINT64_FORMAT
+			" file%s that Axis keeps in its library, and the program that watches an ingest folder takes every file in "
+			"it, those in its folders too. Move them to another library folder first, or choose another folder for "
+			"the ingest folder.", present, present == 1 ? "" : "s");
+		goto fail;
+	}
+	/* An import that has begun to place or hand over a file into the folder
+	 * finishes as it began (axis-import-run.c): its kind changes once none
+	 * does. */
+	if (placing > 0) {
+		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " import%s began to "
+			"put a file into this folder and %s not finished. Let %s finish, or dismiss %s under Imports, and change "
+			"the kind of folder then.", placing, placing == 1 ? "" : "s", placing == 1 ? "has" : "have",
+			placing == 1 ? "it" : "them", placing == 1 ? "it" : "them");
+		goto fail;
+	}
+	g_clear_pointer(&result, axis_db_result_free);
+	params[1] = axis_root_mode_to_string(mode);
+	if (!axis_db_conn_exec(conn, "UPDATE library_root SET mode = $2 WHERE id = $1::bigint", 2, params, NULL,
+	                       error) ||
+	    !axis_db_conn_commit(conn, error))
+		goto fail;
+	axis_db_pool_release(self->pool, conn);
+	g_message("root %" G_GINT64_FORMAT " is %s now", id, mode == AXIS_ROOT_MODE_HANDOVER ?
+		"an ingest folder" : "a folder Axis keeps");
+	axis_storage_notify(self, NULL, FALSE);
+	return TRUE;
+
+fail:
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
 	return FALSE;

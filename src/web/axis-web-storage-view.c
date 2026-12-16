@@ -464,6 +464,89 @@ axis_web_storage_media_select(
 	return HTMX_NODE(field);
 }
 
+/* The words of the two kinds, the same on the form that adds a folder and
+ * on a folder's page. */
+#define KIND_KEEP_TEXT "Axis files each book in it as Author/Title/Title - Author.ext and keeps the file there. A " \
+	"book's page shows where its file is. Another program should not move or rename what is in it."
+#define KIND_HANDOVER_TEXT "Axis puts each checked book at the top of it in one step, and the library application " \
+	"takes it and removes it from there. Axis keeps no copy, so the book is read through that application, not " \
+	"through Axis: a book's page says Handed over. The folder must be a folder inside the disk, not the disk's top; " \
+	"Axis does not scan it, and the application's user must be able to delete files in it."
+
+const gchar *
+axis_web_storage_root_kind_label(AxisRootMode mode)
+{
+	return mode == AXIS_ROOT_MODE_HANDOVER ? "An ingest folder that a library application watches" :
+		"A folder Axis keeps itself";
+}
+
+static HtmxNode *
+kind_option(
+	const gchar  *prefix,
+	AxisRootMode  mode,
+	const gchar  *help,
+	gboolean      checked
+){
+	HtmxDiv *div = htmx_div_new();
+	HtmxInput *input = htmx_input_new(HTMX_INPUT_RADIO);
+	g_autofree gchar *id = g_strdup_printf("%s-%s", prefix, axis_root_mode_to_string(mode));
+	HtmxLabel *label = htmx_label_new_for(id);
+	HtmxP *words = htmx_p_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(div), "field-check");
+	htmx_input_set_name(input, "mode");
+	htmx_input_set_value(input, axis_root_mode_to_string(mode));
+	htmx_element_set_id(HTMX_ELEMENT(input), id);
+	if (checked)
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "checked", "checked");
+	htmx_node_set_text_content(HTMX_NODE(label), mode == AXIS_ROOT_MODE_HANDOVER ? "An ingest folder that a "
+		"library application watches (such as Calibre-Web-Automated)" : "A folder Axis keeps itself");
+	htmx_element_add_class(HTMX_ELEMENT(words), "help");
+	htmx_node_set_text_content(HTMX_NODE(words), help);
+	ADD(div, input);
+	ADD(div, label);
+	ADD(div, words);
+	if (mode == AXIS_ROOT_MODE_HANDOVER) {
+		HtmxP *line = htmx_p_new();
+		HtmxSpan *before = htmx_span_new();
+		HtmxSpan *after = htmx_span_new();
+		HtmxA *link = htmx_a_new_with_href(AXIS_WEB_HANDOVER_GUIDE_URL);
+
+		/* Where the folder and the application are set up: the guide. */
+		htmx_element_add_class(HTMX_ELEMENT(line), "help");
+		htmx_node_set_text_content(HTMX_NODE(before), "How to share the folder with the library application, and "
+			"which owner and mode it needs, is in the guide ");
+		htmx_node_set_text_content(HTMX_NODE(link), AXIS_WEB_HANDOVER_GUIDE_NAME);
+		htmx_a_set_target(link, "_blank");
+		htmx_a_set_rel(link, "noreferrer noopener");
+		htmx_node_set_text_content(HTMX_NODE(after), ".");
+		ADD(line, before);
+		ADD(line, link);
+		ADD(line, after);
+		ADD(div, line);
+	}
+	return HTMX_NODE(div);
+}
+
+HtmxNode *
+axis_web_storage_root_kind_field(
+	const gchar  *prefix,
+	AxisRootMode  mode
+){
+	HtmxFieldset *set = htmx_fieldset_new();
+	HtmxP *note = htmx_p_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(set), "field");
+	ADD(set, htmx_legend_new_with_text("Kind of folder (Books only)"));
+	htmx_element_add_class(HTMX_ELEMENT(note), "help");
+	htmx_node_set_text_content(HTMX_NODE(note), "A library folder for Books is one of two kinds. A folder that holds "
+		"anything else is always one Axis keeps.");
+	ADD(set, note);
+	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_KEEP, KIND_KEEP_TEXT, mode != AXIS_ROOT_MODE_HANDOVER));
+	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_HANDOVER, KIND_HANDOVER_TEXT, mode == AXIS_ROOT_MODE_HANDOVER));
+	return HTMX_NODE(set);
+}
+
 /* ── Requests ───────────────────────────────────────────────────── */
 
 const gchar *

@@ -126,6 +126,7 @@ axis_web_storage_add_root_form(
 		"Relative to the top of the disk, or the full path of a folder inside it. Empty means "
 		"the whole disk."));
 	ADD(form, axis_web_storage_media_select("roots-type", "type"));
+	ADD(form, axis_web_storage_root_kind_field("roots-mode", AXIS_ROOT_MODE_KEEP));
 	ADD(form, axis_web_storage_text_field("roots-name", "Name", "name", NULL, NULL,
 		"Optional. The directory's own name is used when this is empty."));
 	if (back != NULL)
@@ -218,7 +219,8 @@ list_work_done(
 			htmx_node_set_text_content(HTMX_NODE(root_link), root->name);
 			ADD(name_cell, root_link);
 			ADD(row, name_cell);
-			ADD(row, htmx_td_new_with_text(axis_media_type_label(root->media_type)));
+			ADD(row, htmx_td_new_with_text(root->mode == AXIS_ROOT_MODE_HANDOVER ? "Books, an ingest folder" :
+				axis_media_type_label(root->media_type)));
 			ADD(row, volume_cell);
 			ADD(row, where);
 			if (admin) {
@@ -282,6 +284,7 @@ typedef struct
 	gchar         *path;
 	gchar         *name;
 	AxisMediaType  type;
+	AxisRootMode   mode;
 	gboolean       back_to_volume;
 	const gchar   *back;	/* the setup guide's address (static), or NULL */
 	AxisRootInfo  *root;
@@ -307,7 +310,7 @@ add_run(
 ){
 	RootWork *work = data;
 
-	axis_storage_add_root(self->storage, work->volume_id, work->path, work->type, work->name,
+	axis_storage_add_root_mode(self->storage, work->volume_id, work->path, work->type, work->name, work->mode,
 		&work->id, &work->error);
 }
 
@@ -371,7 +374,18 @@ handle_add(
 		return axis_web_error_respond(request, 400, "The library folder was not added",
 			"Choose what the library folder holds.");
 
-	work = g_new0(RootWork, 1);
+	{
+		const gchar *mode = htmx_request_get_form_value(request, "mode");
+		AxisRootMode parsed = AXIS_ROOT_MODE_KEEP;
+
+		/* (No kind given: a folder Axis keeps, as every folder was.  A folder
+		 * that holds anything but Books is one whatever the form said.) */
+		if (mode != NULL && mode[0] != '\0' && !axis_root_mode_from_string(mode, &parsed))
+			return axis_web_error_respond(request, 400, "The library folder was not added",
+				"Choose which kind of folder it is.");
+		work = g_new0(RootWork, 1);
+		work->mode = type == AXIS_MEDIA_BOOKS ? parsed : AXIS_ROOT_MODE_KEEP;
+	}
 	work->volume_id = (gint64)volume_id;
 	work->path = g_strdup(htmx_request_get_form_value(request, "path"));
 	work->name = g_strdup(htmx_request_get_form_value(request, "name"));

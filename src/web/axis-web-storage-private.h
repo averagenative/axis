@@ -159,6 +159,25 @@ axis_web_storage_text_field(
 	const gchar *help
 );
 
+/* The guide page that says how to set up an ingest folder and the library
+ * application that takes books from it (add-books-module, stage 2). */
+#define AXIS_WEB_HANDOVER_GUIDE_URL \
+	"https://github.com/averagenative/axis/blob/main/docs/30-hand-books-to-calibre-web-automated.md"
+#define AXIS_WEB_HANDOVER_GUIDE_NAME "Hand books to Calibre-Web-Automated"
+
+/* The kind of a library folder for Books (add-books-module, stage 2), as two
+ * radio buttons named "mode" ("keep", "handover"), each with the words that
+ * say what follows from it; @mode is chosen.  @prefix makes the ids. */
+HtmxNode *
+axis_web_storage_root_kind_field(
+	const gchar  *prefix,
+	AxisRootMode  mode
+);
+
+/* "A folder Axis keeps", "An ingest folder": a root's kind, for its page. */
+const gchar *
+axis_web_storage_root_kind_label(AxisRootMode mode);
+
 /* A labelled checkbox, value "yes"; @required makes the browser insist. */
 HtmxNode *
 axis_web_storage_checkbox(

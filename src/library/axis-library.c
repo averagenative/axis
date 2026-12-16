@@ -291,6 +291,11 @@ axis_library_request_scan(
 		}
 		return FALSE;
 	}
+	if (root->mode == AXIS_ROOT_MODE_HANDOVER) {
+		g_set_error(error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_INVALID, "%s is an ingest folder, which Axis does "
+			"not scan: another program takes the files in it.", root->name);
+		return FALSE;
+	}
 
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
@@ -338,7 +343,7 @@ axis_library_enqueue_due(
 	                       " FROM library_root r"
 	                       " LEFT JOIN library_root_state s ON s.root_id = r.id"
 	                       " LEFT JOIN library_scan l ON l.id = s.last_scan_id"
-	                       " WHERE s.scan_requested_at IS NOT NULL OR " DUE_SQL
+	                       " WHERE r.mode = 'keep' AND (s.scan_requested_at IS NOT NULL OR " DUE_SQL ")"
 	                       " GROUP BY r.volume_id ORDER BY r.volume_id",
 	                       0, NULL, &result, error))
 		goto fail;
@@ -408,7 +413,7 @@ next_root(
 	                       " FROM library_root r"
 	                       " LEFT JOIN library_root_state s ON s.root_id = r.id"
 	                       " LEFT JOIN library_scan l ON l.id = s.last_scan_id"
-	                       " WHERE r.volume_id = $1::bigint AND NOT (r.id = ANY ($2::bigint[]))"
+	                       " WHERE r.volume_id = $1::bigint AND r.mode = 'keep' AND NOT (r.id = ANY ($2::bigint[]))"
 	                       "   AND (s.scan_requested_at IS NOT NULL OR ($3::boolean AND " DUE_SQL "))"
 	                       " ORDER BY (s.scan_requested_at IS NOT NULL) DESC, l.started_at NULLS FIRST, r.id"
 	                       " LIMIT 1",
@@ -517,7 +522,9 @@ axis_library_run_scan_job(
 
 		options.trigger = requested ? "request" : "schedule";
 		if (!axis_library_scan_root(self, root_id, &options, &result, &local)) {
-			if (g_error_matches(local, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_NOT_FOUND)) {
+			/* (Gone, or made an ingest folder since it was chosen.) */
+			if (g_error_matches(local, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_NOT_FOUND) ||
+			    g_error_matches(local, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_INVALID)) {
 				g_error_free(local);
 				continue;
 			}
