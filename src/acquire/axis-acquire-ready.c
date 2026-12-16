@@ -108,26 +108,41 @@ check_metadata(
 	const gchar *label = NULL;
 	gboolean films = (kinds & AXIS_READY_FILMS) == 0;
 	gboolean series = (kinds & AXIS_READY_SERIES) == 0;
+	gboolean books = (kinds & AXIS_READY_BOOKS) == 0;
+	gboolean any_books = FALSE;
 	guint i;
 
 	for (i = 0; meta != NULL && i < axis_meta_n_providers(meta); i++) {
 		AxisMetaProviderStatus status;
 
 		axis_meta_provider_status(meta, i, &status);
+		if (!status.info->secondary && (status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK)) != 0)
+			any_books = TRUE;
 		/* A secondary provider (TheTVDB) searches and adds nothing itself. */
 		if (!status.info->secondary && axis_meta_provider_ready(&status)) {
 			if ((status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_FILM)) != 0)
 				films = TRUE;
 			if ((status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_SERIES)) != 0)
 				series = TRUE;
+			/* Open Library needs no key; Hardcover answers once signed in. */
+			if ((status.info->kinds & AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK)) != 0)
+				books = TRUE;
 			if (label == NULL)
 				label = status.info->label;
 		}
 		axis_meta_provider_status_clear(&status);
 	}
-	if (films && series && label != NULL)
+	/* A daemon made without a books provider (one without the Books module)
+	 * has no books to look up. */
+	if (!any_books)
+		books = TRUE;
+	if (films && series && books && label != NULL)
 		set_check(ready, AXIS_READY_METADATA, TRUE, g_strdup_printf("%s has its key: Axis can look titles up.", label),
 			NULL);
+	else if (films && series && label != NULL)
+		set_check(ready, AXIS_READY_METADATA, FALSE, g_strdup("No books provider is available, so Axis cannot look "
+			"books up. Open Library needs no key: it is used unless the Books module is off."),
+			g_strdup("no books provider is available"));
 	else
 		set_check(ready, AXIS_READY_METADATA, FALSE, g_strdup("No TMDb token is stored, so Axis cannot look "
 			"movies and series up. TMDb gives one free of charge on its own site."), g_strdup("no TMDb token is stored"));

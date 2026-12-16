@@ -1483,7 +1483,8 @@ static const AxisWebManualInfo manual_info = {
 	manual_force_preview,
 	manual_force_grab,
 	manual_block,
-	AXIS_MOVIES_MODULE_ID
+	AXIS_MOVIES_MODULE_ID,
+	NULL	/* own: the quality profile judges */
 };
 
 /* ── Block and search again (web/axis-web-block.c) ──────────────── */

@@ -999,6 +999,34 @@ typedef struct
 	gint64           wait_until_us;
 } AxisQualityVerdict;
 
+/**
+ * axis_quality_verdict_new:
+ *
+ * An accepted verdict of unknown quality with no reason, no score and its
+ * keys zero: for a module that decides its own releases by rules of its
+ * own (add-books-module), which adds its reasons with
+ * axis_quality_verdict_add_reason() and sets the keys it ranks by.  Free it
+ * with axis_quality_verdict_free().
+ */
+AxisQualityVerdict *
+axis_quality_verdict_new(void);
+
+/**
+ * axis_quality_verdict_add_reason:
+ * @code: (static): the reason's code
+ * @text: the sentence (copied)
+ *
+ * One more reason @verdict is rejected: it is no longer accepted or
+ * acceptable, and a SAFETY reason makes it @safety.
+ */
+void
+axis_quality_verdict_add_reason(
+	AxisQualityVerdict    *verdict,
+	AxisQualityReasonKind  kind,
+	const gchar           *code,
+	const gchar           *text
+);
+
 void
 axis_quality_verdict_free(AxisQualityVerdict *verdict);
 

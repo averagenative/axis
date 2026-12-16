@@ -500,7 +500,8 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	TRUE,	/* force: Grab it by force is offered */
 	NULL,	/* unmatched: a film's name is read by itself alone */
 	NULL,	/* standing: a film has no parts; its own open grab stands in the way */
-	NULL	/* search_kept_sql: a film's state reads its latest search, which the owner's latest keep */
+	NULL,	/* search_kept_sql: a film's state reads its latest search, which the owner's latest keep */
+	NULL	/* own: a film's name is read, and its releases decided, by the shared code and the quality layer */
 };
 
 const AxisAcquireOwnerInfo *

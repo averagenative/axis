@@ -365,9 +365,11 @@ axis_acquire_grab_by_hand(
  * code: the ones that say "Axis cannot tell that this is the title".  Every
  * other fixed rule (a sample, password-protected, an archive's or a
  * program's extension, one part of a post, and any rule added later) stays
- * for everyone, so a new rule is kept until it is listed here.
+ * for everyone, so a new rule is kept until it is listed here.  A book's
+ * pack is one of them (add-books-module, design.md section 3): a person may
+ * take a pack by force for one book, and assign its file by hand.
  */
-static const gchar *const force_codes[] = { "ambiguous", "no_match", "no_title", NULL };
+static const gchar *const force_codes[] = { "ambiguous", "no_match", "no_title", "book_pack", NULL };
 
 gboolean
 axis_acquire_force_allowed(

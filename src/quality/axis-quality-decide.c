@@ -107,6 +107,35 @@ verdict_new(void)
 	return v;
 }
 
+AxisQualityVerdict *
+axis_quality_verdict_new(void)
+{
+	AxisQualityVerdict *v = verdict_new();
+
+	v->accepted = TRUE;
+	v->acceptable = TRUE;
+	return v;
+}
+
+void
+axis_quality_verdict_add_reason(
+	AxisQualityVerdict    *verdict,
+	AxisQualityReasonKind  kind,
+	const gchar           *code,
+	const gchar           *text
+){
+	AxisQualityReason *r = g_new0(AxisQualityReason, 1);
+
+	r->kind = kind;
+	r->code = code;
+	r->text = g_strdup(text);
+	g_ptr_array_add(verdict->reasons, r);
+	verdict->accepted = FALSE;
+	verdict->acceptable = FALSE;
+	if (kind == AXIS_QUALITY_REASON_SAFETY)
+		verdict->safety = TRUE;
+}
+
 static void reason(AxisQualityVerdict *v, AxisQualityReasonKind kind, const gchar *code, const gchar *format, ...)
 	G_GNUC_PRINTF(4, 5);
 
