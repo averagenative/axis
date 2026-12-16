@@ -369,7 +369,18 @@ native_search(
 			learn_problem(conn, problem);
 		native = axis_indexer_conn_get_native(conn);
 	}
-	if (n_categories == 0) {
+	if (n_categories == 0 && request->kind == AXIS_INDEXER_QUERY_BOOK) {
+		/* A book: the book categories its capabilities list, else the
+		 * source's own; an indexer that lists categories and none of books
+		 * has none, and is not asked. */
+		n_categories = axis_indexer_caps_book_categories(native->caps, native->book_categories,
+			native->n_book_categories, with_anime);
+		categories = with_anime;
+		if (n_categories == 0) {
+			axis_indexer_outcome_nothing_here(outcome, request);
+			return TRUE;
+		}
+	} else if (n_categories == 0) {
 		if (request->kind == AXIS_INDEXER_QUERY_FILM) {
 			categories = native->movie_categories;
 			n_categories = native->n_movie_categories;
@@ -396,6 +407,21 @@ native_search(
 	if (!search_pages(conn, path, axis_newznab_page_limit(native->caps), outcome, error)) {
 		axis_indexer_outcome_clear(outcome);
 		return FALSE;
+	}
+	/* A book asked by the words "author title" that found nothing: "title
+	 * author" (an indexer without a book search, design section 4). */
+	if (outcome->items->len == 0) {
+		g_autofree gchar *second = axis_newznab_book_title_first_path(request, native->caps, categories,
+			n_categories);
+
+		if (second != NULL) {
+			axis_indexer_outcome_clear(outcome);
+			axis_indexer_outcome_init(outcome);
+			if (!search_pages(conn, second, axis_newznab_page_limit(native->caps), outcome, error)) {
+				axis_indexer_outcome_clear(outcome);
+				return FALSE;
+			}
+		}
 	}
 	outcome->mode = n > 0 ? modes[0] : AXIS_INDEXER_BY_TEXT;
 	/* The origin of files a search saw is not offered: only a test's. */

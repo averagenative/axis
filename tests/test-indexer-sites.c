@@ -1273,6 +1273,92 @@ test_tpb_by_words(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_sites_n_bad(fx->tpb), ==, 0);
 }
 
+static void
+assert_no_book_category(const AxisIndexerRelease *release)
+{
+	guint i;
+
+	for (i = 0; i < release->n_categories; i++)
+		g_assert_false(axis_indexer_category_is_book(release->categories[i]));
+}
+
+/* add-books-module, task 2.31 (Books in a film's search): a film's search and
+ * an episode's at The Pirate Bay leave out a release in a book's category,
+ * as they leave out music and software */
+static void
+test_books_out_of_a_film_search(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *mixed = axis_test_sites_fixture("tpb-categories.json");
+	g_autoptr(AxisIndexerSearchResult) film = NULL;
+	g_autoptr(AxisIndexerSearchResult) episode = NULL;
+	AxisIndexerRequest request;
+	gint64 id = add_site(fx, AXIS_INDEXER_PIRATEBAY_NAME, "The Pirate Bay", fx->tpb, 0);
+	guint i;
+
+	axis_test_sites_set_body(fx->tpb, NULL, 0, mixed);
+	request_for(&request, AXIS_INDEXER_QUERY_FILM);
+	request.imdb_id = NULL;
+	film = search_ok(fx, id, &request);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_EPISODE);
+	request.title = "Made Up Show";
+	request.season = 2;
+	request.episode = 3;
+	episode = search_ok(fx, id, &request);
+	g_assert_cmpuint(film->releases->len, ==, 4);
+	g_assert_cmpuint(episode->releases->len, ==, 4);
+	for (i = 0; i < film->releases->len; i++)
+		assert_no_book_category(g_ptr_array_index(film->releases, i));
+	for (i = 0; i < episode->releases->len; i++)
+		assert_no_book_category(g_ptr_array_index(episode->releases, i));
+	g_assert_null(release_named(film, "Made Up Film The Novel EPUB"));
+	g_assert_null(release_named(episode, "Made Up Film The Novel EPUB"));
+}
+
+/* add-books-module, task 2.32 (A book's search): The Pirate Bay is asked for
+ * "author title" in its e-book category and only a release in a book's
+ * category is kept, not a film's, music or comics; YTS and EZTV, which have
+ * no books, are not asked */
+static void
+test_a_book_search_keeps_books(Fixture *fx, gconstpointer data)
+{
+	static const gchar comics[] = "[{\"id\":\"80000011\",\"name\":\"Made Up Comic 01 CBZ\",\"info_hash\":"
+		"\"7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A\",\"leechers\":\"0\",\"seeders\":\"3\",\"num_files\":\"1\","
+		"\"size\":\"60000000\",\"username\":\"maker9\",\"added\":\"1600000800\",\"status\":\"member\","
+		"\"category\":\"602\",\"imdb\":\"\"}]";
+	g_autofree gchar *mixed = axis_test_sites_fixture("tpb-categories.json");
+	g_autoptr(AxisIndexerSearchResult) book = NULL;
+	g_autoptr(AxisIndexerSearchResult) comic = NULL;
+	g_autofree gchar *query = NULL;
+	const AxisIndexerRelease *release;
+	AxisIndexerRequest request;
+
+	add_site(fx, AXIS_INDEXER_YTS_NAME, "YTS", fx->yts, 10);
+	add_site(fx, AXIS_INDEXER_EZTV_NAME, "EZTV", fx->eztv, 20);
+	add_site(fx, AXIS_INDEXER_PIRATEBAY_NAME, "The Pirate Bay", fx->tpb, 30);
+	axis_test_sites_set_body(fx->tpb, NULL, 0, mixed);
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_BOOK);
+	request.title = "The Novel";
+	request.author = "Made Up Film";
+	book = search_ok(fx, 0, &request);
+	query = axis_test_sites_query(fx->tpb, 0);
+	g_assert_cmpstr(query, ==, "q=Made%20Up%20Film%20The%20Novel&cat=601");
+	g_assert_cmpuint(book->releases->len, ==, 1);
+	release = release_named(book, "Made Up Film The Novel EPUB");
+	g_assert_nonnull(release);
+	g_assert_cmpint(release->categories[0], ==, 7020);
+	g_assert_cmpuint(axis_test_sites_n_requests(fx->yts), ==, 0);
+	g_assert_cmpuint(axis_test_sites_n_requests(fx->eztv), ==, 0);
+	g_assert_false(part_named(book, "YTS")->asked);
+	g_assert_cmpstr(part_named(book, "YTS")->not_asked, ==, "it has no books");
+	g_assert_cmpstr(part_named(book, "EZTV")->not_asked, ==, "it has no books");
+
+	/* Comics are not books here. */
+	axis_test_sites_set_body(fx->tpb, NULL, 0, comics);
+	request.title = "Made Up Comic";
+	comic = search_ok(fx, 0, &request);
+	g_assert_cmpuint(comic->releases->len, ==, 0);
+}
+
 /* Spec: Site moved; task 2.4: a site that has gone from its address, answers
  * with an error or with another business's page is shown as failing and
  * named so, and says what to do; the others are asked as before */
@@ -1881,5 +1967,8 @@ main(int argc, char **argv)
 	ADD("no-key-kinds", test_only_a_site_may_have_no_key);
 	ADD("log", test_nothing_of_a_request_is_logged);
 #undef ADD
+	/* Books (add-books-module, tasks 2.31 and 2.32). */
+	AXIS_TEST_ADD_DB_CASE("/indexer/sites/books-out-of-film-search", Fixture, NULL, test_books_out_of_a_film_search);
+	AXIS_TEST_ADD_DB_CASE("/indexer/sites/book-search-keeps-books", Fixture, NULL, test_a_book_search_keeps_books);
 	return g_test_run();
 }

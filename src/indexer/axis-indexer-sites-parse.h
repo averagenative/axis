@@ -129,14 +129,16 @@ axis_sites_eztv_path(
 #define AXIS_SITES_TPB_MOVIE_CATEGORIES "201,202,207,209,211"
 #define AXIS_SITES_TPB_TV_CATEGORIES    "205,208,212"
 #define AXIS_SITES_TPB_VIDEO_CATEGORY   "200"
+/* And for a book (add-books-module, 1b): E-books. */
+#define AXIS_SITES_TPB_BOOK_CATEGORY    "601"
 
 /**
  * axis_sites_tpb_path:
  *
  * "/q.php?q=Hearth%201995&cat=201,202,207,209,211": the words as a person would
  * type them ("Hearth 1995", "The Show S01E02", "The Show S01") with the
- * categories of what is looked for (all of Video for words as typed).  %NULL
- * when the request has no title.
+ * categories of what is looked for (all of Video for words as typed; for a
+ * book, "author title" in E-books).  %NULL when the request has no title.
  */
 gchar *
 axis_sites_tpb_path(const AxisIndexerRequest *request);
@@ -243,6 +245,20 @@ axis_sites_parse_eztv(
  * category is not video is left out (counted in @read). */
 gboolean
 axis_sites_parse_tpb(
+	const gchar         *data,
+	gsize                length,
+	gint64               now_us,
+	GHashTable          *seen,
+	AxisIndexerOutcome  *outcome,
+	AxisSitesRead       *read,
+	gchar              **problem
+);
+
+/* The same for a book's search: only what is in a book's category
+ * (axis_indexer_category_is_book()) is kept, everything else left out
+ * (counted in @read's n_not_video). */
+gboolean
+axis_sites_parse_tpb_books(
 	const gchar         *data,
 	gsize                length,
 	gint64               now_us,

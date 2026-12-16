@@ -516,7 +516,8 @@ axis_indexer_search_all(
 			g_auto(AxisPluginDecision) decision = { 0 };
 
 			axis_plugin_ask("search.sources", &decision, "indexer", part->source->name, "title_kind",
-				request->kind == AXIS_INDEXER_QUERY_FILM ? "movie" : "series", "query", request->title, NULL);
+				request->kind == AXIS_INDEXER_QUERY_FILM ? "movie" : request->kind == AXIS_INDEXER_QUERY_BOOK ? "book" :
+				"series", "query", request->title, NULL);
 			if (decision.verdict == AXIS_PLUGIN_DENY)
 				part->passed = g_strdup_printf("the plugin %s leaves it out: %s", decision.name, decision.reason);
 		}

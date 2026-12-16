@@ -399,6 +399,30 @@ read_params(
 	}
 }
 
+/* The fields of a book search's supportedParams: words, author, title. */
+static guint
+book_fields(const gchar *list)
+{
+	g_auto(GStrv) words = NULL;
+	guint fields = 0;
+	guint i;
+
+	if (list == NULL || strlen(list) > 1024)
+		return AXIS_INDEXER_BOOK_Q;
+	words = g_strsplit(list, ",", 64);
+	for (i = 0; words[i] != NULL; i++) {
+		g_autofree gchar *word = g_ascii_strdown(g_strstrip(words[i]), -1);
+
+		if (strcmp(word, "q") == 0)
+			fields |= AXIS_INDEXER_BOOK_Q;
+		else if (strcmp(word, "author") == 0)
+			fields |= AXIS_INDEXER_BOOK_AUTHOR;
+		else if (strcmp(word, "title") == 0)
+			fields |= AXIS_INDEXER_BOOK_TITLE;
+	}
+	return fields;
+}
+
 AxisNewznabRead
 axis_newznab_parse_caps(
 	const gchar          *data,
@@ -499,6 +523,9 @@ axis_newznab_parse_caps(
 			} else if (strcmp(local, "movie-search") == 0) {
 				read.modes |= AXIS_INDEXER_CAN_MOVIE;
 				read_params(params, "q,imdbid", &read.movie_ids, &read.movie_text, NULL, NULL);
+			} else if (strcmp(local, "book-search") == 0) {
+				/* Torznab 1.3's, as Prowlarr writes it: "q,title,author". */
+				read.modes |= AXIS_INDEXER_CAN_BOOK | book_fields(params);
 			}
 		} else if (in_categories && (depth == 3 || depth == 4) &&
 		           (strcmp(local, "category") == 0 || strcmp(local, "subcat") == 0)) {
@@ -826,6 +853,8 @@ item_found(
 	release->tvdb_id = attr_int(item, "tvdbid", 1, G_MAXINT32, 0);
 	if (release->tvdb_id == 0)
 		release->tvdb_id = attr_int(item, "tvdb", 1, G_MAXINT32, 0);
+	/* A book's ISBN, where an indexer states one. */
+	release->isbn = axis_indexer_isbn13_of(item_attr(item, "isbn"));
 
 	flags = g_ptr_array_new_with_free_func(g_free);
 	if (torrent) {
@@ -1204,6 +1233,7 @@ axis_newznab_search_path(
 	guint                     n_categories
 ){
 	g_autofree gchar *title = axis_indexer_text_clean(request->title, AXIS_INDEXER_TITLE_MAX_CHARS);
+	g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
 	gboolean known = caps_known(caps);
 	gboolean tv = request->kind == AXIS_INDEXER_QUERY_EPISODE || request->kind == AXIS_INDEXER_QUERY_SEASON;
 	GString *path = g_string_new("/api");
@@ -1213,7 +1243,16 @@ axis_newznab_search_path(
 			g_string_free(path, TRUE);
 			return NULL;
 		}
-		if (request->kind == AXIS_INDEXER_QUERY_FILM && known && (caps->modes & AXIS_INDEXER_CAN_MOVIE) != 0 &&
+		if (request->kind == AXIS_INDEXER_QUERY_BOOK && author != NULL && axis_newznab_book_search(caps)) {
+			append_param(path, "t", "book");
+			append_param(path, "author", author);
+			append_param(path, "title", title);
+		} else if (request->kind == AXIS_INDEXER_QUERY_BOOK) {
+			g_autofree gchar *query = author != NULL ? g_strdup_printf("%s %s", author, title) : g_strdup(title);
+
+			append_param(path, "t", "search");
+			append_param(path, "q", query);
+		} else if (request->kind == AXIS_INDEXER_QUERY_FILM && known && (caps->modes & AXIS_INDEXER_CAN_MOVIE) != 0 &&
 		    caps->movie_text) {
 			g_autofree gchar *query = request->year > 0 ? g_strdup_printf("%s %d", title, request->year) :
 				g_strdup(title);
@@ -1275,6 +1314,36 @@ axis_newznab_search_path(
 		g_string_free(path, TRUE);
 		return NULL;
 	}
+	append_tail(path, caps, categories, n_categories);
+	return g_string_free(path, FALSE);
+}
+
+gboolean
+axis_newznab_book_search(const AxisIndexerCaps *caps)
+{
+	guint both = AXIS_INDEXER_CAN_BOOK | AXIS_INDEXER_BOOK_AUTHOR | AXIS_INDEXER_BOOK_TITLE;
+
+	return caps_known(caps) && (caps->modes & both) == both;
+}
+
+gchar *
+axis_newznab_book_title_first_path(
+	const AxisIndexerRequest *request,
+	const AxisIndexerCaps    *caps,
+	const gint               *categories,
+	guint                     n_categories
+){
+	g_autofree gchar *title = axis_indexer_text_clean(request->title, AXIS_INDEXER_TITLE_MAX_CHARS);
+	g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
+	g_autofree gchar *query = NULL;
+	GString *path;
+
+	if (request->kind != AXIS_INDEXER_QUERY_BOOK || title == NULL || author == NULL || axis_newznab_book_search(caps))
+		return NULL;
+	query = g_strdup_printf("%s %s", title, author);
+	path = g_string_new("/api");
+	append_param(path, "t", "search");
+	append_param(path, "q", query);
 	append_tail(path, caps, categories, n_categories);
 	return g_string_free(path, FALSE);
 }

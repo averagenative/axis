@@ -117,7 +117,8 @@ static const gchar *const source_sql =
 	" CASE WHEN s.limits_at < now() - interval '1 day' THEN 0 ELSE s.grab_used END, s.grab_max,"
 	" " US("s.limits_at") ", " US("s.held_until") ", " US("s.grabs_held_until") ", s.hold_message,"
 	" s.definition_id, (SELECT d.name FROM indexer_definition d WHERE d.id = s.definition_id),"
-	" " US("s.not_working_since") ", (SELECT d.def_id FROM indexer_definition d WHERE d.id = s.definition_id)"
+	" " US("s.not_working_since") ", (SELECT d.def_id FROM indexer_definition d WHERE d.id = s.definition_id),"
+	" array_to_string(s.book_categories, ',')"
 	" FROM indexer_source s LEFT JOIN indexer_source_secret k ON k.source_id = s.id"
 	" WHERE ($1::bigint = 0 OR s.id = $1::bigint)"
 	" ORDER BY lower(s.name), s.id";
@@ -172,11 +173,12 @@ read_native(
 	source->native = protocol != NULL && axis_download_protocol_from_string(protocol, &source->protocol);
 	source->n_movie_categories = read_int_list(axis_db_result_get_text(result, row, 20), source->movie_categories);
 	source->n_tv_categories = read_int_list(axis_db_result_get_text(result, row, 21), source->tv_categories);
+	source->n_book_categories = read_int_list(axis_db_result_get_text(result, row, 47), source->book_categories);
 	source->files_origin = text_at(result, row, 22);
 	source->files_origin_seen = text_at(result, row, 23);
 	source->caps.read_us = int_at(result, row, 24, 0);
 	source->caps.problem = text_at(result, row, 25);
-	source->caps.modes = (guint)int_at(result, row, 26, 0) & 7;
+	source->caps.modes = (guint)int_at(result, row, 26, 0) & AXIS_INDEXER_MODES_ALL;
 	source->caps.movie_ids = (guint)int_at(result, row, 27, 0) & 7;
 	source->caps.tv_ids = (guint)int_at(result, row, 28, 0) & 7;
 	source->caps.movie_text = bool_at(result, row, 29);
@@ -502,7 +504,7 @@ axis_indexer_store_learned(
 ){
 	g_autofree gchar *id_text = axis_indexer_int_text(id);
 	g_autofree gchar *problem = axis_indexer_text_clean(learned->caps.problem, 300);
-	g_autofree gchar *modes = g_strdup_printf("%u", learned->caps.modes & 7);
+	g_autofree gchar *modes = g_strdup_printf("%u", learned->caps.modes & AXIS_INDEXER_MODES_ALL);
 	g_autofree gchar *movie_ids = g_strdup_printf("%u", learned->caps.movie_ids & 7);
 	g_autofree gchar *tv_ids = g_strdup_printf("%u", learned->caps.tv_ids & 7);
 	g_autofree gchar *limit_max = learned->caps.limit_max > 0 ? g_strdup_printf("%d", learned->caps.limit_max) : NULL;
@@ -673,7 +675,7 @@ static const gchar *const release_columns =
 	" coalesce(r.grabs, -1), array_to_string(r.categories, ','), array_to_string(r.flags, chr(31)),"
 	" r.imdb_id, coalesce(r.tmdb_id, 0), coalesce(r.tvdb_id, 0), r.info_hash,"
 	" EXISTS (SELECT 1 FROM indexer_release_secret k WHERE k.release_id = r.id AND k.magnet IS NOT NULL),"
-	" (SELECT x.source_id FROM indexer_search x WHERE x.id = r.search_id)"
+	" (SELECT x.source_id FROM indexer_search x WHERE x.id = r.search_id), r.isbn"
 	" FROM indexer_release r";
 
 static AxisIndexerRelease *
@@ -710,6 +712,7 @@ read_release(
 	release->info_hash = text_at(result, row, 15);
 	release->has_magnet = bool_at(result, row, 16);
 	release->source_id = int_at(result, row, 17, 0);
+	release->isbn = text_at(result, row, 18);
 	return release;
 }
 
@@ -879,7 +882,7 @@ put_release(
 	g_autofree gchar *tmdb = r->tmdb_id > 0 ? axis_indexer_int_text(r->tmdb_id) : NULL;
 	g_autofree gchar *tvdb = r->tvdb_id > 0 ? axis_indexer_int_text(r->tvdb_id) : NULL;
 	g_autofree gchar *group = axis_indexer_release_group_key(r);
-	const gchar *params[18];
+	const gchar *params[19];
 	GError *local = NULL;
 
 	params[0] = search_text;
@@ -900,14 +903,15 @@ put_release(
 	params[15] = tvdb;
 	params[16] = r->info_hash;
 	params[17] = group;
+	params[18] = r->isbn;
 	if (!axis_db_conn_exec(conn,
 	        "INSERT INTO indexer_release (search_id, position, name, size_bytes, protocol, indexer_id, indexer_name,"
 	        " published_at, seeders, leechers, grabs, categories, flags, imdb_id, tmdb_id, tvdb_id, info_hash,"
-	        " group_key)"
+	        " group_key, isbn)"
 	        " VALUES ($1::bigint, $2::integer, $3::text, $4::bigint, $5::text, $6::bigint, $7::text,"
 	        " CASE WHEN $8::bigint > 0 THEN to_timestamp($8::bigint / 1000000.0) END, $9::integer, $10::integer,"
-	        " $11::integer, $12::integer[], $13::text[], $14::text, $15::bigint, $16::bigint, $17::text, $18::text)"
-	        " RETURNING id", 18, params, &result, error))
+	        " $11::integer, $12::integer[], $13::text[], $14::text, $15::bigint, $16::bigint, $17::text, $18::text,"
+	        " $19::text) RETURNING id", 19, params, &result, error))
 		return FALSE;
 	*release_id = int_at(result, 0, 0, 0);
 	if (found->fetch_path != NULL || found->magnet != NULL) {

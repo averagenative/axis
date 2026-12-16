@@ -42,6 +42,7 @@ struct _AxisDefSearch
 	GHashTable         *selectors;	/* text -> AxisSelector * */
 	GHashTable         *templates;	/* text -> AxisTemplate * */
 	AxisDefTrace       *trace;	/* nullable, borrowed */
+	gboolean            books;	/* a book's search: only a book's category is kept */
 };
 
 static void
@@ -331,6 +332,11 @@ words_of(const AxisIndexerRequest *request)
 	if (title == NULL)
 		return g_strdup("");
 	switch (request->kind) {
+	case AXIS_INDEXER_QUERY_BOOK: {
+		g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
+
+		return author != NULL ? g_strdup_printf("%s %s", author, title) : g_strdup(title);
+	}
 	case AXIS_INDEXER_QUERY_FILM:
 		return request->year > 0 ? g_strdup_printf("%s %d", title, request->year) : g_strdup(title);
 	case AXIS_INDEXER_QUERY_EPISODE:
@@ -361,6 +367,8 @@ site_categories(
 			wanted[n_wanted++] = request->categories[i];
 	} else if (request->kind == AXIS_INDEXER_QUERY_FILM) {
 		wanted[n_wanted++] = 2000;
+	} else if (request->kind == AXIS_INDEXER_QUERY_BOOK) {
+		wanted[n_wanted++] = AXIS_INDEXER_CATEGORY_BOOKS;
 	} else if (request->kind == AXIS_INDEXER_QUERY_EPISODE || request->kind == AXIS_INDEXER_QUERY_SEASON ||
 	           request->anime) {
 		/* (5000 counts TV/Anime, 5070, in it: words asked for an anime series
@@ -374,7 +382,9 @@ site_categories(
 
 		for (k = 0; k < n_wanted && !match; k++)
 			match = category->newznab == wanted[k] || (wanted[k] % 1000 == 0 && category->newznab / 1000 == wanted[k] / 1000);
-		if (!match)
+		/* A book is not asked in magazines or comics. */
+		if (!match || (request->kind == AXIS_INDEXER_QUERY_BOOK && request->n_categories == 0 &&
+		    !axis_indexer_category_is_book(category->newznab)))
 			continue;
 		for (j = 0; j < ids->len; j++) {
 			if (strcmp(g_ptr_array_index(ids, j), category->site_id) == 0)
@@ -468,12 +478,16 @@ setup_vars(
 		search->keywords = g_strstrip(next);
 	}
 	type = request->kind == AXIS_INDEXER_QUERY_FILM ? "movie" : request->kind == AXIS_INDEXER_QUERY_TEXT ? "search" :
-		"tvsearch";
+		request->kind == AXIS_INDEXER_QUERY_BOOK ? "book" : "tvsearch";
+	search->books = request->kind == AXIS_INDEXER_QUERY_BOOK;
 	set_var(search, "Keywords", search->keywords);
 	set_var(search, "Query.Keywords", search->keywords);
 	set_var(search, "Query.Q", search->keywords);
 	set_var(search, "Query.Type", type);
-	set_var(search, "Query.Series", request->kind == AXIS_INDEXER_QUERY_FILM ? "" : request->title);
+	set_var(search, "Query.Series", request->kind == AXIS_INDEXER_QUERY_FILM ||
+		request->kind == AXIS_INDEXER_QUERY_BOOK ? "" : request->title);
+	set_var(search, "Query.Author", request->kind == AXIS_INDEXER_QUERY_BOOK ? request->author : "");
+	set_var(search, "Query.Title", request->kind == AXIS_INDEXER_QUERY_BOOK ? request->title : "");
 	set_var(search, "Query.Movie", request->kind == AXIS_INDEXER_QUERY_FILM ? request->title : "");
 	set_number(search, "Query.Year", request->year, request->year > 0);
 	set_number(search, "Query.Season", request->season, request->season >= 0 &&
@@ -1497,12 +1511,12 @@ keep_row(
 	release->tvdb_id = number > 0 && number <= COUNT_MAX ? number : 0;
 	row_categories(def, result(search, "category"), result(search, "categorydesc"), release);
 	/* Software, music, books and games are no release of a film or an
-	 * episode. */
-	if (not_video(release)) {
+	 * episode; for a book's search only a book's category is kept. */
+	if (search->books ? !axis_indexer_release_is_book(release) : not_video(release)) {
 		sink->left_out++;
 		sink->not_video++;
 		if (why != NULL)
-			*why = category_words(release->categories[0]);
+			*why = search->books ? "Not a book" : category_words(release->categories[0]);
 		return FATE_NOT_VIDEO;
 	}
 	key = g_strdup_printf("def|%s", release->info_hash != NULL ? release->info_hash : fetch != NULL ? fetch : magnet);

@@ -104,13 +104,16 @@ axis_indexer_source_state_label(AxisIndexerSourceState state);
  * @AXIS_INDEXER_QUERY_EPISODE: one episode of a series
  * @AXIS_INDEXER_QUERY_SEASON: a whole season (releases of it, and packs)
  * @AXIS_INDEXER_QUERY_TEXT: words, as typed
+ * @AXIS_INDEXER_QUERY_BOOK: a book (add-books-module, stage 1b): its title
+ *   and its author, in the book categories only
  */
 typedef enum
 {
 	AXIS_INDEXER_QUERY_FILM,
 	AXIS_INDEXER_QUERY_EPISODE,
 	AXIS_INDEXER_QUERY_SEASON,
-	AXIS_INDEXER_QUERY_TEXT
+	AXIS_INDEXER_QUERY_TEXT,
+	AXIS_INDEXER_QUERY_BOOK
 } AxisIndexerQueryKind;
 
 const gchar *
@@ -125,8 +128,8 @@ axis_indexer_query_kind_from_string(
 /**
  * AxisIndexerRequest:
  * @kind: what is looked for
- * @title: (nullable): the title (a film's, a series'), or the words of a
- *   text search; borrowed
+ * @title: (nullable): the title (a film's, a series', a book's), or the
+ *   words of a text search; borrowed
  * @year: a film's year, 0 for none
  * @imdb_id: (nullable): "tt" and 7 to 10 digits; borrowed
  * @tmdb_id: the TMDb identifier, 0 for none
@@ -147,6 +150,9 @@ axis_indexer_query_kind_from_string(
  *   asked in the TV categories and in TV/Anime (%AXIS_INDEXER_CATEGORY_ANIME)
  *   as well.  %FALSE: the request is exactly what it is without this field,
  *   and has the key it has without it
+ * @author: (nullable): a book's author, as its record names the first one;
+ *   borrowed.  Only a book's search has one, and only then is it part of the
+ *   request's key
  *
  * What to find, as the modules know it.  A source uses the identifiers where
  * its indexers accept them and the words otherwise; the result says which.
@@ -168,7 +174,29 @@ typedef struct
 	gint64                indexers[AXIS_INDEXER_MAX_INDEXER_IDS];
 	gboolean              automatic;
 	gboolean              anime;
+	const gchar          *author;
 } AxisIndexerRequest;
+
+typedef struct _AxisIndexerRelease AxisIndexerRelease;
+
+/* The Newznab category of books, and the two of its children a book's search
+ * leaves out: magazines and comics (add-books-module, stage 1b).  Without
+ * the indexer's capabilities a book is asked in 7000 and 7020 (ebooks). */
+#define AXIS_INDEXER_CATEGORY_BOOKS     7000
+#define AXIS_INDEXER_CATEGORY_MAGAZINES 7010
+#define AXIS_INDEXER_CATEGORY_EBOOKS    7020
+#define AXIS_INDEXER_CATEGORY_COMICS    7030
+#define AXIS_INDEXER_CATEGORY_AUDIOBOOK 3030
+
+/* Whether @category is one a book is searched in and kept from: 7000 or a
+ * child of it, but not magazines (7010) or comics (7030). */
+gboolean
+axis_indexer_category_is_book(gint category);
+
+/* Whether a release found for a book is kept: it has no category, or one of
+ * them is a book's (axis_indexer_category_is_book()). */
+gboolean
+axis_indexer_release_is_book(const AxisIndexerRelease *release);
 
 /* Newznab's and Torznab's category for anime, a subcategory of TV (5000). */
 #define AXIS_INDEXER_CATEGORY_ANIME 5070
@@ -284,11 +312,14 @@ axis_indexer_mode_label(AxisIndexerMode mode);
  *   same search (by info-hash for a torrent, by exact name and size for
  *   Usenet); a fetch that fails here is tried there before it fails
  * @also_at: (nullable): those indexers' names, a %NULL-ended vector
+ * @isbn: (nullable): an ISBN the indexer states for a book's release, as 13
+ *   digits (an ISBN-10 is written as its ISBN-13); %NULL when it states
+ *   none or one that is not valid (axis_indexer_isbn13_of())
  *
  * A release as a search returns it.  It holds no fetch reference and no
  * magnet link: those are secrets, read only by axis_indexers_fetch().
  */
-typedef struct
+struct _AxisIndexerRelease
 {
 	gint64                id;
 	gchar                *name;
@@ -311,10 +342,17 @@ typedef struct
 	gint64                source_id;
 	guint                 n_alternatives;
 	gchar               **also_at;
-} AxisIndexerRelease;
+	gchar                *isbn;
+};
 
 AxisIndexerRelease *
 axis_indexer_release_new(void);
+
+/* An ISBN as an indexer states it ("978-0-00-000001-9", "0000000019"): the
+ * 13 digits of a valid ISBN-13, or of the ISBN-13 of a valid ISBN-10; %NULL
+ * for anything else. */
+gchar *
+axis_indexer_isbn13_of(const gchar *text);
 
 void
 axis_indexer_release_free(AxisIndexerRelease *release);
@@ -513,6 +551,13 @@ axis_indexer_site_name(const gchar *host);
 #define AXIS_INDEXER_CAN_SEARCH 1
 #define AXIS_INDEXER_CAN_MOVIE  2
 #define AXIS_INDEXER_CAN_TV     4
+#define AXIS_INDEXER_CAN_BOOK   8
+/* The fields its book search takes, kept with the modes: words (q), an
+ * author and a title. */
+#define AXIS_INDEXER_BOOK_Q      16
+#define AXIS_INDEXER_BOOK_AUTHOR 32
+#define AXIS_INDEXER_BOOK_TITLE  64
+#define AXIS_INDEXER_MODES_ALL   127
 
 /* The most categories of an indexer's capabilities kept. */
 #define AXIS_INDEXER_MAX_CAPS_CATEGORIES 100
@@ -521,7 +566,8 @@ axis_indexer_site_name(const gchar *host);
  * AxisIndexerCaps:
  * @read_us: when they were last read (0: never)
  * @problem: (nullable): why the last reading failed (fixed text)
- * @modes: the searches it has, %AXIS_INDEXER_CAN_SEARCH and so on
+ * @modes: the searches it has, %AXIS_INDEXER_CAN_SEARCH and so on, and the
+ *   fields of its book search (%AXIS_INDEXER_BOOK_AUTHOR and so on)
  * @movie_ids, @tv_ids: the identifiers its movie and its TV search take
  * @movie_text, @tv_text: whether those take words (q)
  * @tv_numbers: whether its TV search takes a season and an episode
@@ -549,6 +595,29 @@ typedef struct
 
 void
 axis_indexer_caps_clear(AxisIndexerCaps *caps);
+
+/**
+ * axis_indexer_caps_book_categories:
+ * @caps: (nullable): an indexer's capabilities
+ * @own: (array length=n_own) (nullable): the source's book categories
+ *   (indexer_source.book_categories), for when the capabilities cannot be
+ *   read; none means 7000 and 7020
+ * @out: (out caller-allocates): %AXIS_INDEXER_MAX_CATEGORIES numbers
+ *
+ * The categories a book is asked in at an indexer: those its capabilities
+ * list under 7000, without 7010 and 7030, or 7000 itself when it lists
+ * nothing under it; @own when they cannot be read or list no category.
+ * Returns how many: 0 when the capabilities list categories and none of
+ * books, magazines and comics only among them (the indexer has no books, and
+ * is not asked).
+ */
+guint
+axis_indexer_caps_book_categories(
+	const AxisIndexerCaps *caps,
+	const gint            *own,
+	guint                  n_own,
+	gint                  *out
+);
 
 void
 axis_indexer_caps_copy(

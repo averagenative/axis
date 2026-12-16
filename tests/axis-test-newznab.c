@@ -257,7 +257,8 @@ serve_api(
 		serve_file(self, id, answer);
 		return;
 	}
-	if (g_strcmp0(t, "search") == 0 || g_strcmp0(t, "movie") == 0 || g_strcmp0(t, "tvsearch") == 0) {
+	if (g_strcmp0(t, "search") == 0 || g_strcmp0(t, "movie") == 0 || g_strcmp0(t, "tvsearch") == 0 ||
+	    g_strcmp0(t, "book") == 0) {
 		const gchar *chosen;
 		g_autofree gchar *raw = NULL;
 
