@@ -10,11 +10,11 @@
 #include <string.h>
 
 static const gchar *const kind_names[] = {
-	"video", "audio", "subtitle", "image", "text", "other", "symlink"
+	"video", "audio", "subtitle", "image", "text", "other", "symlink", "book"
 };
 
 static const gchar *const kind_labels[] = {
-	"Video", "Audio", "Subtitles", "Images", "Text and metadata", "Other", "Symbolic links"
+	"Video", "Audio", "Subtitles", "Images", "Text and metadata", "Other", "Symbolic links", "Books"
 };
 
 G_STATIC_ASSERT(G_N_ELEMENTS(kind_names) == AXIS_FILE_KIND_COUNT);
@@ -50,7 +50,7 @@ axis_file_kind_label(AxisFileKind kind)
 }
 
 static const gchar *const kind_labels_one[] = {
-	"Video", "Audio", "Subtitle", "Image", "Text or info file", "Other", "Symbolic link"
+	"Video", "Audio", "Subtitle", "Image", "Text or info file", "Other", "Symbolic link", "Book"
 };
 
 G_STATIC_ASSERT(G_N_ELEMENTS(kind_labels_one) == AXIS_FILE_KIND_COUNT);
@@ -128,6 +128,13 @@ static const struct
 	{ "tif",  AXIS_FILE_KIND_IMAGE },
 	{ "tiff", AXIS_FILE_KIND_IMAGE },
 	{ "webp", AXIS_FILE_KIND_IMAGE },
+
+	{ "azw",  AXIS_FILE_KIND_BOOK },
+	{ "azw3", AXIS_FILE_KIND_BOOK },
+	{ "epub", AXIS_FILE_KIND_BOOK },
+	{ "kepub", AXIS_FILE_KIND_BOOK },
+	{ "mobi", AXIS_FILE_KIND_BOOK },
+	{ "pdf",  AXIS_FILE_KIND_BOOK },
 
 	{ "cue",  AXIS_FILE_KIND_TEXT },
 	{ "json", AXIS_FILE_KIND_TEXT },

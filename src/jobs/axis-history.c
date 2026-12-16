@@ -1,6 +1,6 @@
 /*
- * axis-history.c - the history module: how long what happened to movies and
- * series, their grabs, the downloads and the imports are kept
+ * axis-history.c - the history module: how long what happened to movies,
+ * series and books, their grabs, the downloads and the imports are kept
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Each table has one statement, which a run sends again and again: it takes
@@ -97,14 +97,28 @@ static const gchar movie_events_sql[] =
 	" RETURNING 1)"
 	RESULT;
 
+/* The events of a book, by the same rules: its page shows the latest of
+ * them, and a book that was removed keeps the latest of its title. */
+static const gchar book_events_sql[] =
+	"WITH c AS MATERIALIZED (SELECT e.id, e.created_at AS at FROM book_event e"
+	" WHERE e.kind NOT IN ('added', 'removed') AND e.by_user IS NULL"
+	OLD_AND_AFTER("e.created_at", "e.id")
+	" ORDER BY e.created_at, e.id LIMIT $4::integer),"
+	" d AS (DELETE FROM book_event e WHERE e.id = ANY (ARRAY(SELECT c.id FROM c))"
+	" AND (e.book_id IS NULL OR " NOT_LATEST("book_event", "book_id", "e") ")"
+	" AND (e.book_id IS NOT NULL OR e.title_id IS NULL OR (SELECT count(*) FROM (SELECT 1 FROM book_event k"
+	"  WHERE k.title_id = e.title_id AND k.book_id IS NULL AND k.id > e.id LIMIT $5::integer) n) >= $5::integer)"
+	" RETURNING 1)"
+	RESULT;
+
 /*
  * Imports that ended: imported or dismissed.  Waiting, running, blocked and
  * partly imported ones are open (a person retries a partial one), and never
  * looked at.  Kept whatever their age:
- *  - one that a file of the library came by (series_file, movie_file
- *    import_id): that it came by an import is itself a fact the pages and
- *    the TV episodes' "settled" read (axis-tv-store.c), which a NULL would
- *    change;
+ *  - one that a file of the library came by (series_file, movie_file,
+ *    book_file import_id): that it came by an import is itself a fact the
+ *    pages and the TV episodes' "settled" read (axis-tv-store.c), which a
+ *    NULL would change;
  *  - one with a file retired to the recycle folder (import_recycle), whose
  *    page says where that file is;
  *  - one whose download is still to be removed from its client, or failed
@@ -136,6 +150,7 @@ static const gchar imports_sql[] =
 	" AND (i.folder_removal IS NULL OR i.folder_removal NOT IN ('pending', 'waiting'))"
 	" AND NOT EXISTS (SELECT 1 FROM series_file sf WHERE sf.import_id = i.id)"
 	" AND NOT EXISTS (SELECT 1 FROM movie_file mf WHERE mf.import_id = i.id)"
+	" AND NOT EXISTS (SELECT 1 FROM book_file bf WHERE bf.import_id = i.id)"
 	" AND NOT EXISTS (SELECT 1 FROM import_recycle r WHERE r.import_id = i.id)"
 	" AND NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id AND f.temp_name IS NOT NULL"
 	"  AND f.step IN ('temp', 'swapped'))"
@@ -201,6 +216,24 @@ static const gchar movie_grabs_sql[] =
 	" RETURNING 1)"
 	RESULT;
 
+/* A book's grabs, by the films' rules. */
+static const gchar book_grabs_sql[] =
+	"WITH c AS MATERIALIZED (SELECT g.id, g.closed_at AS at FROM book_grab g"
+	" WHERE g.closed_at IS NOT NULL"
+	OLD_AND_AFTER("g.closed_at", "g.id")
+	" ORDER BY g.closed_at, g.id LIMIT $4::integer),"
+	" d AS (DELETE FROM book_grab g WHERE g.id = ANY (ARRAY(SELECT c.id FROM c))"
+	" AND g.closed_at IS NOT NULL"
+	" AND (g.removal IS NULL OR g.removal NOT IN ('pending', 'failed'))"
+	" AND NOT EXISTS (SELECT 1 FROM book_blocklist b WHERE b.grab_id = g.id)"
+	" AND NOT EXISTS (SELECT 1 FROM book_event e WHERE e.grab_id = g.id)"
+	" AND NOT EXISTS (SELECT 1 FROM import i WHERE i.module = 'books' AND i.grab_id = g.id)"
+	" AND (g.download_id IS NULL OR (NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = g.download_id)"
+	"  AND NOT EXISTS (SELECT 1 FROM download dl WHERE dl.id = g.download_id AND " DOWNLOAD_HELD ")))"
+	" AND " NOT_LATEST("book_grab", "book_id", "g")
+	" RETURNING 1)"
+	RESULT;
+
 /*
  * Downloads that ended: failed, gone, removed or imported (one still at its
  * client is never looked at).  Kept whatever their age:
@@ -219,6 +252,7 @@ static const gchar downloads_sql[] =
 	" AND (dl.folder_removal IS NULL OR dl.folder_removal NOT IN ('pending', 'waiting'))"
 	" AND NOT EXISTS (SELECT 1 FROM series_grab g WHERE g.download_id = dl.id)"
 	" AND NOT EXISTS (SELECT 1 FROM movie_grab g WHERE g.download_id = dl.id)"
+	" AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.download_id = dl.id)"
 	" AND NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = dl.id)"
 	" RETURNING 1)"
 	RESULT;
@@ -234,9 +268,11 @@ typedef struct
 static const Part parts[AXIS_HISTORY_N_PARTS] = {
 	{ "series_event", series_events_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_EVENTS_KEPT },
 	{ "movie_event", movie_events_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_EVENTS_KEPT },
+	{ "book_event", book_events_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_EVENTS_KEPT },
 	{ "import", imports_sql, AXIS_HISTORY_IMPORT_BATCH_ROWS, 0 },
 	{ "series_grab", series_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "movie_grab", movie_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
+	{ "book_grab", book_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "download", downloads_sql, AXIS_HISTORY_BATCH_ROWS, 0 }
 };
 
@@ -324,11 +360,13 @@ keep_of(
 	switch (part) {
 	case AXIS_HISTORY_SERIES_EVENTS:
 	case AXIS_HISTORY_MOVIE_EVENTS:
+	case AXIS_HISTORY_BOOK_EVENTS:
 		return keep->events_s;
 	case AXIS_HISTORY_IMPORTS:
 		return keep->imports_s;
 	case AXIS_HISTORY_SERIES_GRABS:
 	case AXIS_HISTORY_MOVIE_GRABS:
+	case AXIS_HISTORY_BOOK_GRABS:
 		return keep->grabs_s;
 	case AXIS_HISTORY_DOWNLOADS:
 		return keep->downloads_s;
@@ -501,8 +539,10 @@ prune_handler(
 
 	for (i = 0; i < AXIS_HISTORY_N_PARTS; i++)
 		more = more || report.more[i];
-	events = report.deleted[AXIS_HISTORY_SERIES_EVENTS] + report.deleted[AXIS_HISTORY_MOVIE_EVENTS];
-	grabs = report.deleted[AXIS_HISTORY_SERIES_GRABS] + report.deleted[AXIS_HISTORY_MOVIE_GRABS];
+	events = report.deleted[AXIS_HISTORY_SERIES_EVENTS] + report.deleted[AXIS_HISTORY_MOVIE_EVENTS] +
+		report.deleted[AXIS_HISTORY_BOOK_EVENTS];
+	grabs = report.deleted[AXIS_HISTORY_SERIES_GRABS] + report.deleted[AXIS_HISTORY_MOVIE_GRABS] +
+		report.deleted[AXIS_HISTORY_BOOK_GRABS];
 	if (events + grabs + report.deleted[AXIS_HISTORY_IMPORTS] + report.deleted[AXIS_HISTORY_DOWNLOADS] > 0 || more)
 		g_info("deleted old history: %" G_GUINT64_FORMAT " event(s), %" G_GUINT64_FORMAT " import(s), %"
 			G_GUINT64_FORMAT " grab(s), %" G_GUINT64_FORMAT " download(s); the longest statement took %.0f ms%s",

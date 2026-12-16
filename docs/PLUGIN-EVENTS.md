@@ -101,11 +101,12 @@ always set; one that does not apply is empty.
 | `AXIS_FREE_BYTES` | bytes free |
 | `AXIS_TITLE` | the title's name |
 | `AXIS_TITLE_ID` | its id in Axis |
-| `AXIS_TITLE_KIND` | `movie` or `series` |
+| `AXIS_TITLE_KIND` | `movie`, `series` or `book` |
 | `AXIS_YEAR` | its year |
 | `AXIS_TMDB_ID` | its TMDb id |
 | `AXIS_TVDB_ID` | its TheTVDB id |
 | `AXIS_IMDB_ID` | its IMDb id (`tt...`) |
+| `AXIS_AUTHORS` | a book's authors, in one line, such as `Ann Example, Bo Sample` |
 | `AXIS_DOWNLOAD_ID` | the download's id |
 | `AXIS_RELEASE` | the release's name |
 | `AXIS_CLIENT_REF` | what the client calls the download |
@@ -256,8 +257,12 @@ The events of grabs, of downloads (but `download.progress`), of imports and
 - `link`: the page in Axis where a person acts on it. For a grab or a
   download of a series, the releases of its episode or its season. For an
   import of a series, the series at that season. For a movie, the movie. For
-  `import.needs-review` and `import.waiting`, the import.
+  a book, the book. For `import.needs-review` and `import.waiting`, the
+  import.
 - `by_hand`: `true` when a person asked for it.
+- `authors`: the authors of a book, in one line, such as `Ann Example, Bo
+  Sample`. A book only: its `title_kind` is `book`, and it has no `tmdb_id`,
+  `tvdb_id` or `imdb_id`.
 
 `download.failed` and `download.gone` also carry what Axis does next:
 `blocklist` is `true` when Axis puts the release on the blocklist, and
@@ -311,25 +316,25 @@ kind:
 
 A release was chosen. It was not sent yet.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `grab.failed`
 
 A grab failed.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `grab.replaced`
 
 A grab was replaced by another.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `grab.sent`
 
 A release was sent to a download client.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `grab_id`, `release`, `quality`, `size_bytes`, `indexer`, `protocol`, `download_id`, `season`, `reason`, `error`, `user`, `manual`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ## Downloads
 
@@ -337,43 +342,43 @@ Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_i
 
 A download failed.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `download.finished`
 
 A download finished. The client has it whole. It is not in the library yet: `import.finished` says that.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `download.gone`
 
 A download is gone from its client.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `download.progress`
 
 A download passed another tenth. At each tenth of it. Only for a plugin that names it: `*` does not include it.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `download.removed`
 
 A download was removed.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `download.stalled`
 
 A download stalled.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `download.started`
 
 A download started.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `download_id`, `release`, `client`, `client_ref`, `protocol`, `size_bytes`, `done_bytes`, `percent`, `download_path`, `state`, `old_state`, `error`, `failure`, `season`, `blocklist`, `retry`, `missing`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ## Imports
 
@@ -381,25 +386,25 @@ Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_i
 
 An import was dismissed.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `import.finished`
 
 An import finished.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `import.needs-review`
 
 An import needs a person.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `import.partial`
 
 An import took some of the files.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `import.started`
 
@@ -407,19 +412,19 @@ An import started.
 
 For a series or a movie, `library` is the title's library folder at the start, even when the file then goes into the title's own folder in another library folder.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `import.upgraded`
 
 An import replaced a file with a better one.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `import.waiting`
 
 An import waits.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `protocol`, `library`, `download_path`, `file_path`, `mode`, `state`, `old_state`, `reason`, `error`, `user`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ## Files
 
@@ -427,7 +432,7 @@ Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_i
 
 A file was taken into the library.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `import_id`, `download_id`, `release`, `quality`, `size_bytes`, `library`, `file_id`, `file_path`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `import_id`, `download_id`, `release`, `quality`, `size_bytes`, `library`, `file_id`, `file_path`, `season`, `episodes`, `episode_count`, `link`, `by_hand`
 
 ### `file.purged`
 
@@ -521,31 +526,31 @@ Fields: `conversion_id`, `run_id`, `file_id`, `file_path`, `old_path`, `library`
 
 A movie or series was added.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `library`, `monitored`, `user`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `item_id`, `library`, `monitored`, `user`
 
 ### `title.edited`
 
 A movie or series was changed.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `library`, `monitored`, `user`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `item_id`, `library`, `monitored`, `user`
 
 ### `title.episodes`
 
 Episodes were added to a series.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `season`, `episodes`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `item_id`, `season`, `episodes`
 
 ### `title.monitored`
 
 A season or episodes were set to monitored or not.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `season`, `episodes`, `monitored`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `item_id`, `season`, `episodes`, `monitored`
 
 ### `title.removed`
 
 A movie or series was removed from Axis.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `item_id`, `library`, `monitored`, `user`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `item_id`, `library`, `monitored`, `user`
 
 ## Requests
 
@@ -553,37 +558,37 @@ Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_i
 
 A request was approved.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
 
 ### `request.declined`
 
 A request was declined.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
 
 ### `request.made`
 
 A person asked for a title.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
 
 ### `request.placed`
 
 A requested title was added.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
 
 ### `request.removed`
 
 A requested title was removed again.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
 
 ### `request.withdrawn`
 
 A request was withdrawn.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `request_id`, `user`, `decided_by`, `state`, `reason`, `error`
 
 ## Libraries
 
@@ -591,13 +596,13 @@ Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_i
 
 A file or folder was matched to a title.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `library`, `file_path`, `state`, `reason`, `user`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `library`, `file_path`, `state`, `reason`, `user`
 
 ### `library.needs-review`
 
 A match needs a person.
 
-Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `library`, `file_path`, `state`, `reason`, `user`
+Fields: `title`, `title_id`, `title_kind`, `year`, `tmdb_id`, `tvdb_id`, `imdb_id`, `authors`, `library`, `file_path`, `state`, `reason`, `user`
 
 ### `library.scan-finished`
 
