@@ -5695,6 +5695,82 @@ placing_failed(
 	return ok;
 }
 
+/*
+ * A book's file is in the library and could not be linked to its book (the
+ * run of a book): it is never left running, nor tried for good.  What may
+ * pass (a disk or a database that does not answer now, a lock not had) is
+ * tried again a few times; anything else (a check of the table, a book no
+ * longer managed, a book that has a file already) blocks the import for a
+ * person at once, naming the book and where its file is.  Nothing is
+ * deleted or moved back: a retry links the file where it is.
+ */
+static gboolean
+link_failed(
+	Run          *run,
+	const GError *failure,
+	GError      **error
+){
+	g_autofree gchar *file_stored = stored_of(run->film_name);
+	g_autofree gchar *rel = g_strconcat(run->dest_dir, "/", file_stored, NULL);
+	g_autofree gchar *shown = axis_library_name_display(rel);
+	g_autofree gchar *text = NULL;
+	gboolean passing = error_transient(failure) || storage_gone(failure) || axis_db_error_is_retryable(failure) ||
+		axis_db_error_is_unknown_outcome(failure) || g_error_matches(failure, AXIS_DB_ERROR, AXIS_DB_ERROR_CONNECT);
+
+	text = g_strdup_printf("The file of %s is in the library folder %s at %s, and Axis could not record it as the "
+		"book's file: %s. Nothing was deleted, and the file stays where it is.", run->target->label != NULL ?
+		run->target->label : "the book", run->root->name, shown, failure->message);
+	if (passing && run->attempts + 1 < AXIS_IMPORT_PLACE_ATTEMPTS) {
+		g_autofree gchar *more = g_strdup_printf("%s Axis tries again in a minute (%d of %d tries).", text,
+			run->attempts + 1, AXIS_IMPORT_PLACE_ATTEMPTS);
+
+		return wait_for(run, "link_failed", more, PLACE_RETRY_S, TRUE, error);
+	}
+	{
+		g_autofree gchar *blocked = g_strdup_printf("%s Put right what stops it, then retry the import, which records "
+			"the file where it is; or dismiss the import, and the file stays in the library.", text);
+
+		return block_one(run, "link_failed", FALSE, blocked, error);
+	}
+}
+
+/*
+ * The run of a book, once it holds the book (set_owner()): what the book
+ * has in the library is read again (its owner's resolve()), since the run
+ * read it before another import of the book could have filed one, so that
+ * the decision that a book that has a file takes no other is made on what
+ * is so now.  A book no longer managed blocks the import.  *@go: carry on.
+ */
+static gboolean
+existing_again(
+	Run       *run,
+	gboolean  *go,
+	GError   **error
+){
+	g_autoptr(AxisImportTarget) again = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisDbConn *conn;
+	GPtrArray *swap;
+	gboolean ok;
+
+	*go = FALSE;
+	conn = axis_db_pool_acquire(run->self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = run->owner->info->resolve(run->owner->data, conn, run->download_id, run->owner_id, &again, &problem, error);
+	axis_db_pool_release(run->self->pool, conn);
+	if (!ok)
+		return FALSE;
+	if (again == NULL)
+		return block_one(run, "no_title", FALSE, problem != NULL ? problem : "The title this download was for is not "
+			"managed any more.", error);
+	swap = run->target->existing;
+	run->target->existing = again->existing;
+	again->existing = swap;
+	*go = TRUE;
+	return TRUE;
+}
+
 /* ── Imports file by file ───────────────────────────────────────── */
 
 /*
@@ -8041,6 +8117,17 @@ axis_import_run(
 	/* (The run holds the title from here on.) */
 	if (!step(&run, "running", 0, error))
 		goto out;
+	/* A book's: whether it has a file is read again now that the run holds
+	 * it, before anything is placed (its owner's link refuses a second file
+	 * as a last line).  Films and series go on as before. */
+	if (run.book) {
+		if (!existing_again(&run, &go, error))
+			goto out;
+		if (!go) {
+			ok = TRUE;
+			goto out;
+		}
+	}
 	/* Where a title's files go: the folder its import placed files in
 	 * already, its own folder on disk, or the folder Axis names
 	 * (series-existing-folder, movies-existing-folder), chosen now that no
@@ -8319,8 +8406,21 @@ axis_import_run(
 	if (cancelled(&run, error))
 		goto out;
 	/* The film's file is in place: the rest only adds to the library. */
-	if (!link_film(&run, error))
-		goto out;
+	{
+		GError *linking = NULL;
+
+		if (!link_film(&run, &linking)) {
+			/* A book's file not linked: waits or blocked for a person, never
+			 * left running (link_failed()).  A film's goes as before. */
+			if (run.book && !run.crashed && !stopped_by_job(&run, linking)) {
+				ok = link_failed(&run, linking, error);
+				g_error_free(linking);
+				goto out;
+			}
+			g_propagate_error(error, linking);
+			goto out;
+		}
+	}
 	/* An upgrade retires what it replaces (with their subtitles), then the
 	 * new file's subtitles and extras are placed. */
 	if (run.verdict.upgrade && !retire_old(&run, error))

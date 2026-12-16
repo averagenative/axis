@@ -795,8 +795,13 @@ typedef struct
 	 * download, of the first format of the target's @book_formats that it
 	 * holds, reads it from inside (import/axis-book-file.h) and places it at
 	 * the target's names, never over another file and never when the book
-	 * has a file already; no probe, runtime or sample rule.  This says
-	 * whether what the file says of itself (@said, read) is the book: %TRUE
+	 * has a file already (its @existing, which resolve() gives again once
+	 * the run holds the book; the owner's link() refuses a second file as a
+	 * last line); no probe, runtime or sample rule.  A placed file that its
+	 * link() refuses is never left running: the import waits a few times for
+	 * what may pass, then is blocked for a person with where the file is,
+	 * nothing deleted.  This says whether what the file says of itself
+	 * (@said, read) is the book: %TRUE
 	 * when it may be; %FALSE with *@contradiction, what the file says and
 	 * what the book is, in sentences, when it is another book (a person may
 	 * import it anyway).  Reads the store only (whose an ISBN is), on a

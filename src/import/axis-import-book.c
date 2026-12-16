@@ -16,8 +16,9 @@
  *
  * What blocks, and whether a person may import it anyway:
  *
- *  - has_file: the book has a file in the library already.  Axis never
- *    replaces a file by itself (no upgrades), so no.
+ *  - has_file: the book has a file in the library already (as read once
+ *    the run holds the book: existing_again() in axis-import-run.c).  Axis
+ *    never replaces a file by itself (no upgrades), so no.
  *  - no_book, format_not_taken, archive: no file of a format the profile
  *    takes.  No.
  *  - pack: several files of the format chosen (a pack of several books, or

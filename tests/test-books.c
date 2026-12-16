@@ -10,16 +10,24 @@
  * does not take; A pack; Another book of the same author; Another author;
  * Pacing; Twenty searches; Nothing acceptable; and of stage 1c, the import
  * of a book: The right book; Another book; Locked by DRM; A hostile file;
- * Filed; A name that is taken; A MOBI file.  Open Library is a stand-in on
- * loopback (tests/axis-test-books.h), the indexer a Newznab stand-in that
- * offers a book search (tests/axis-test-newznab.h), the download client a
- * fake (tests/axis-test-download.h), and the downloaded book files are
- * seeds of the fuzz corpus (tests/fuzz/corpus/fuzz-book-*), made-up books.
+ * Filed; A name that is taken; A MOBI file; and of the review of stage 1c,
+ * an ISBN with an X inside thirteen characters, a placed file whose link
+ * fails, a file linked to the book while its import runs, a language Axis
+ * does not know, and a run taken up after a crash that cannot read its file
+ * again (/books/import/isbn-x, link-fails, one-file, language and
+ * relink-keeps).  Open Library is a stand-in on loopback
+ * (tests/axis-test-books.h), the indexer a Newznab stand-in that offers a
+ * book search (tests/axis-test-newznab.h), the download client a fake
+ * (tests/axis-test-download.h), and the downloaded book files are seeds of
+ * the fuzz corpus (tests/fuzz/corpus/fuzz-book-*) or EPUBs the test makes
+ * (epub_saying()), made-up books.
  */
 
+#include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "axis-test-books.h"
 #include "axis-test-case.h"
@@ -1112,15 +1120,15 @@ test_nothing_acceptable(Fixture *fx, gconstpointer data)
 #define FILED_DIR "books/Ann Example/The Saltmere Ledger"
 #define FILED_EPUB FILED_DIR "/The Saltmere Ledger - Ann Example.epub"
 
-/* The book's open grab arrives at the client: its folder holds the seed
- * @seed of fuzz target @target as @file, the client says it is complete,
- * and the follow-up opens its import.  Returns the import's id. */
+/* The book's open grab arrives at the client: its folder holds @bytes as
+ * @file, the client says it is complete, and the follow-up opens its
+ * import.  Returns the import's id. */
 static gint64
-arrive(
+arrive_bytes(
 	Fixture     *fx,
 	gint64       book,
-	const gchar *target,
-	const gchar *seed,
+	const gchar *bytes,
+	gsize        length,
 	const gchar *file
 ){
 	g_autoptr(GError) error = NULL;
@@ -1128,22 +1136,17 @@ arrive(
 		" AND closed_at IS NULL", book);
 	g_autofree gchar *ref = q(fx, "SELECT d.client_ref FROM book_grab g JOIN download d ON d.id = g.download_id"
 		" WHERE g.book_id = %" G_GINT64_FORMAT " AND g.closed_at IS NULL", book);
-	g_autofree gchar *from = g_build_filename(CORPUS, target, seed, NULL);
 	g_autofree gchar *place = NULL;
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *client_path = NULL;
-	g_autofree gchar *bytes = NULL;
 	g_autofree gchar *id = NULL;
 	AxisAcquireFollowReport follow;
 	AxisDownloadPollReport poll;
-	gsize length = 0;
 
 	g_assert_nonnull(release);
 	g_assert_nonnull(ref);
 	place = g_build_filename(fx->disk, "downloads", "complete", release, NULL);
 	path = g_build_filename(place, file, NULL);
-	g_assert_true(g_file_get_contents(from, &bytes, &length, &error));
-	g_assert_no_error(error);
 	g_assert_cmpint(g_mkdir_with_parents(place, 0755), ==, 0);
 	g_assert_true(g_file_set_contents(path, bytes, (gssize)length, &error));
 	g_assert_no_error(error);
@@ -1163,6 +1166,161 @@ arrive(
 		G_GINT64_FORMAT " AND i.module = 'books' ORDER BY i.id DESC LIMIT 1", book);
 	g_assert_nonnull(id);
 	return g_ascii_strtoll(id, NULL, 10);
+}
+
+/* The same, the file being the seed @seed of fuzz target @target. */
+static gint64
+arrive(
+	Fixture     *fx,
+	gint64       book,
+	const gchar *target,
+	const gchar *seed,
+	const gchar *file
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *from = g_build_filename(CORPUS, target, seed, NULL);
+	g_autofree gchar *bytes = NULL;
+	gsize length = 0;
+
+	g_assert_true(g_file_get_contents(from, &bytes, &length, &error));
+	g_assert_no_error(error);
+	return arrive_bytes(fx, book, bytes, length, file);
+}
+
+/* ── An EPUB made in the test ──────────────────────────────────── */
+
+static guint32
+crc32_of(
+	const guint8 *p,
+	gsize         n
+){
+	guint32 crc = 0xffffffff;
+	gsize i;
+	guint k;
+
+	for (i = 0; i < n; i++) {
+		crc ^= p[i];
+		for (k = 0; k < 8; k++)
+			crc = (crc >> 1) ^ (0xedb88320 & (0 - (crc & 1)));
+	}
+	return ~crc;
+}
+
+static void
+put16(
+	GByteArray *out,
+	guint       v
+){
+	guint8 b[2] = { (guint8)(v & 0xff), (guint8)((v >> 8) & 0xff) };
+
+	g_byte_array_append(out, b, 2);
+}
+
+static void
+put32(
+	GByteArray *out,
+	guint32     v
+){
+	guint8 b[4] = { (guint8)(v & 0xff), (guint8)((v >> 8) & 0xff), (guint8)((v >> 16) & 0xff), (guint8)(v >> 24) };
+
+	g_byte_array_append(out, b, 4);
+}
+
+/* An EPUB (a ZIP of stored entries, "mimetype" first) of "The Saltmere
+ * Ledger" by Ann Example whose package document gives @language and, when
+ * not %NULL, the identifier @identifier.  Transfer full. */
+static GByteArray *
+epub_saying(
+	const gchar *language,
+	const gchar *identifier
+){
+	g_autofree gchar *opf = g_strdup_printf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package "
+		"xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\"><metadata "
+		"xmlns:dc=\"http://purl.org/dc/elements/1.1/\">%s%s%s<dc:title>The Saltmere Ledger</dc:title>"
+		"<dc:creator>Ann Example</dc:creator><dc:language>%s</dc:language></metadata><manifest/><spine/></package>\n",
+		identifier != NULL ? "<dc:identifier id=\"id\">" : "", identifier != NULL ? identifier : "",
+		identifier != NULL ? "</dc:identifier>" : "", language);
+	const gchar *names[] = { "mimetype", "META-INF/container.xml", "OEBPS/content.opf" };
+	const gchar *datas[] = { "application/epub+zip", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container "
+		"version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile "
+		"full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>\n",
+		opf };
+	GByteArray *out = g_byte_array_new();
+	g_autoptr(GByteArray) dir = g_byte_array_new();
+	guint32 offsets[3];
+	guint i;
+
+	for (i = 0; i < 3; i++) {
+		gsize n = strlen(datas[i]);
+		guint32 crc = crc32_of((const guint8 *)datas[i], n);
+
+		offsets[i] = out->len;
+		put32(out, 0x04034b50);
+		put16(out, 20);
+		put16(out, 0);
+		put16(out, 0);
+		put32(out, 0);
+		put32(out, crc);
+		put32(out, (guint32)n);
+		put32(out, (guint32)n);
+		put16(out, (guint)strlen(names[i]));
+		put16(out, 0);
+		g_byte_array_append(out, (const guint8 *)names[i], strlen(names[i]));
+		g_byte_array_append(out, (const guint8 *)datas[i], n);
+		put32(dir, 0x02014b50);
+		put16(dir, 20);
+		put16(dir, 20);
+		put16(dir, 0);
+		put16(dir, 0);
+		put32(dir, 0);
+		put32(dir, crc);
+		put32(dir, (guint32)n);
+		put32(dir, (guint32)n);
+		put16(dir, (guint)strlen(names[i]));
+		put16(dir, 0);
+		put16(dir, 0);
+		put16(dir, 0);
+		put16(dir, 0);
+		put32(dir, 0);
+		put32(dir, offsets[i]);
+		g_byte_array_append(dir, (const guint8 *)names[i], strlen(names[i]));
+	}
+	{
+		guint32 at = out->len;
+
+		g_byte_array_append(out, dir->data, dir->len);
+		put32(out, 0x06054b50);
+		put16(out, 0);
+		put16(out, 0);
+		put16(out, 3);
+		put16(out, 3);
+		put32(out, dir->len);
+		put32(out, at);
+		put16(out, 0);
+	}
+	return out;
+}
+
+/* A new grab of the book, after an import of the one before ended: what
+ * the earlier ones left is cleared (the book's file, its grabs, the jobs,
+ * the downloads), and a search grabs the EPUB again. */
+static void
+grab_again(
+	Fixture *fx,
+	gint64   book
+){
+	g_autofree gchar *filed = g_build_filename(fx->disk, "books", "Ann Example", "The Saltmere Ledger",
+		"The Saltmere Ledger - Ann Example.epub", NULL);
+
+	(void)g_unlink(filed);
+	axis_test_db_exec(fx->t->db, "DELETE FROM book_file");
+	axis_test_db_exec(fx->t->db, "UPDATE import SET state = 'dismissed', finished_at = now()"
+		" WHERE state IN ('waiting', 'running', 'blocked')");
+	axis_test_db_exec(fx->t->db, "DELETE FROM book_grab");
+	axis_test_db_exec(fx->t->db, "DELETE FROM job");
+	g_assert_cmpstr(search(fx, book, "manual").outcome, ==, "grabbed");
+	axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'removed' WHERE id NOT IN"
+		" (SELECT download_id FROM book_grab WHERE closed_at IS NULL)");
 }
 
 /* One run of the import's job; its state after. */
@@ -1592,6 +1750,299 @@ test_mobi_not_searched(Fixture *fx, gconstpointer data)
 		" AND state = 'queued'"), ==, 0);
 }
 
+/* ── What a review of stage 1c found ────────────────────────────── */
+
+/* The import's state, its reason and its text, as one line. */
+static gchar *
+import_said(
+	Fixture *fx,
+	gint64   import_id
+){
+	return q(fx, "SELECT state || ' ' || coalesce(reason, '-') || ': ' || coalesce(reason_text, '') FROM import"
+		" WHERE id = %" G_GINT64_FORMAT, import_id);
+}
+
+/*
+ * An EPUB of the right book whose ISBN is "978000000X002" (an X inside
+ * thirteen characters, whose sum would pass an ISBN-13's check): it was
+ * kept as an ISBN-13, and the table refused it after the file was placed,
+ * at every run.  Now the ISBN is no ISBN, and the book is filed with none.
+ */
+static void
+test_import_isbn_x(Fixture *fx, gconstpointer data)
+{
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = arrive(fx, book, "fuzz-book-epub", "ok-isbn-x", "The Saltmere Ledger.epub");
+	g_autofree gchar *said = NULL;
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	said = q(fx, "SELECT said_title || '|' || coalesce(said_isbn, '-') || '|' || coalesce(edition_id::text, '-')"
+		" FROM book_file WHERE book_id = %" G_GINT64_FORMAT, book);
+	g_assert_cmpstr(said, ==, "The Saltmere Ledger|-|-");
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_IN_LIBRARY);
+}
+
+/*
+ * Linking a placed file fails (the table refuses it: a trigger of the test
+ * stands for any cause).  The import does not stay running: it is blocked
+ * for a person at once, its reason names the book and where its file is,
+ * nothing is deleted, and another run leaves it so.  Once the cause is put
+ * right, a retry links the file where it is.
+ */
+static void
+test_import_link_fails(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *filed = NULL;
+	g_autofree gchar *again = NULL;
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_refuse_book_file() RETURNS trigger LANGUAGE plpgsql AS"
+		" $$ BEGIN RAISE EXCEPTION 'the test refuses every book file'; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER test_refuse_book_file BEFORE INSERT OR UPDATE ON book_file"
+		" FOR EACH ROW EXECUTE FUNCTION test_refuse_book_file()");
+
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	text = import_said(fx, import);
+	g_assert_nonnull(strstr(text, "blocked link_failed: The file of The Saltmere Ledger by Ann Example is in the "
+		"library folder "));
+	g_assert_nonnull(strstr(text, " at Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub, and "
+		"Axis could not record it as the book's file: "));
+	g_assert_nonnull(strstr(text, "the test refuses every book file"));
+	g_assert_nonnull(strstr(text, "Nothing was deleted, and the file stays where it is."));
+	filed = on_disk(fx, FILED_EPUB);
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_ATTENTION);
+	/* Its job, run again, finds it blocked: no loop. */
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+
+	/* Put right, and retried: the file is linked where it is. */
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER test_refuse_book_file ON book_file");
+	g_assert_true(axis_import_act(fx->import, import, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	again = q(fx, "SELECT said_title || '|' || length(sha256) FROM book_file WHERE book_id = %" G_GINT64_FORMAT, book);
+	g_assert_cmpstr(again, ==, "The Saltmere Ledger|64");
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_IN_LIBRARY);
+}
+
+/* A hook of the import that, at @at, links a file of the library to the
+ * book as another way of filing would. */
+typedef struct
+{
+	Fixture     *fx;
+	gint64       book;
+	const gchar *at;
+	gboolean     done;
+} Elsewhere;
+
+static AxisImportHookVerdict
+filed_elsewhere(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	Elsewhere *e = data;
+	g_autofree gchar *file = NULL;
+
+	if (e->done || g_strcmp0(step, e->at) != 0)
+		return AXIS_IMPORT_HOOK_GO;
+	e->done = TRUE;
+	file = q(e->fx, "INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec,"
+		" ctime_sec, ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, first_seen_generation,"
+		" last_seen_generation, changed_generation) SELECT b.root_id, r.volume_id, 'Ann Example/Elsewhere.mobi',"
+		" 'book', 1000, 1, 0, 1, 0, 7001, 1, false, false, false, 1, 1, 1 FROM book b JOIN library_root r"
+		" ON r.id = b.root_id WHERE b.id = %" G_GINT64_FORMAT " RETURNING id", e->book);
+	g_assert_nonnull(file);
+	g_free(q(e->fx, "INSERT INTO book_file (book_id, file_id, format, size_bytes, came) VALUES (%" G_GINT64_FORMAT
+		", %s, 'mobi', 1000, 'hand') RETURNING id", e->book, file));
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * Whether the book has a file is judged under the book's hold, before
+ * anything is placed: a file linked to the book after the run first read
+ * the book (another import, a person) blocks it as a book that has a file,
+ * and nothing is written.  And the link refuses a second file as a last
+ * line: one linked while the file was placed blocks the import, the placed
+ * file left where it is and not linked.  A book has one file.
+ */
+static void
+test_import_one_file(Fixture *fx, gconstpointer data)
+{
+	Elsewhere e;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *filed = NULL;
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+
+	memset(&e, 0, sizeof(e));
+	e.fx = fx;
+	e.book = book;
+	e.at = "running";
+	axis_import_set_hook(fx->import, filed_elsewhere, &e);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	g_assert_true(e.done);
+	text = import_said(fx, import);
+	g_assert_nonnull(strstr(text, "blocked has_file: The book has a file in the library already (Ann "
+		"Example/Elsewhere.mobi)"));
+	g_assert_cmpuint(entries(fx, "books"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 1);
+
+	/* The last line: linked while the file was placed. */
+	axis_import_set_hook(fx->import, NULL, NULL);
+	grab_again(fx, book);
+	import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	axis_test_db_exec(fx->t->db, "DELETE FROM library_file WHERE rel_path = 'Ann Example/Elsewhere.mobi'");
+	memset(&e, 0, sizeof(e));
+	e.fx = fx;
+	e.book = book;
+	e.at = "published";
+	axis_import_set_hook(fx->import, filed_elsewhere, &e);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_true(e.done);
+	g_free(text);
+	text = import_said(fx, import);
+	g_assert_nonnull(strstr(text, "blocked link_failed: The file of The Saltmere Ledger by Ann Example is in the "
+		"library folder "));
+	g_assert_nonnull(strstr(text, "The Saltmere Ledger by Ann Example has a file in the library already ("));
+	g_assert_nonnull(strstr(text, "Ann Example/Elsewhere.mobi), and Axis gives a book one file"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.rel_path = 'Ann Example/Elsewhere.mobi'"), ==, 1);
+	filed = on_disk(fx, FILED_EPUB);
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+}
+
+/* One import of an EPUB of the book that gives @language and @identifier;
+ * its state after. */
+static const gchar *
+import_saying(
+	Fixture     *fx,
+	gint64       book,
+	const gchar *language,
+	const gchar *identifier,
+	gint64      *import_out
+){
+	g_autoptr(GByteArray) epub = epub_saying(language, identifier);
+	gint64 import;
+
+	grab_again(fx, book);
+	import = arrive_bytes(fx, book, (const gchar *)epub->data, epub->len, "The Saltmere Ledger.epub");
+	if (import_out != NULL)
+		*import_out = import;
+	return run_import(fx, import);
+}
+
+/*
+ * The language a file gives, under a profile that takes English only: one
+ * Axis does not know ("und", an empty or odd tag) is not stated, a name it
+ * knows ("English") is its code, and an ISBN of an edition of the work
+ * outweighs a language the profile does not take.  A language the profile
+ * does not take still blocks a file that gives nothing that outweighs it.
+ */
+static void
+test_import_language(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *language;
+		const gchar *identifier;
+		const gchar *state;
+		const gchar *code;	/* the language kept, "-" none */
+	} cases[] = {
+		{ "und", NULL, "imported", "-" },
+		{ "English", NULL, "imported", "en" },
+		{ "en-GB", NULL, "imported", "en" },
+		{ "eng", NULL, "imported", "en" },
+		{ "English (US)", NULL, "imported", "-" },
+		{ " ", NULL, "imported", "-" },
+		{ "zz", NULL, "imported", "-" },
+		{ "fr", "urn:isbn:9780000000026", "imported", "fr" },
+		{ "fr", NULL, "blocked", NULL },
+		{ "Deutsch", NULL, "blocked", NULL }
+	};
+	gint64 book = saltmere_grabbed(fx);
+	guint i;
+
+	axis_test_db_exec(fx->t->db, "UPDATE book_profile SET languages = '{en}'");
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		gint64 import = 0;
+		const gchar *state = import_saying(fx, book, cases[i].language, cases[i].identifier, &import);
+
+		if (g_strcmp0(state, cases[i].state) != 0)
+			g_error("language \"%s\": %s, not %s", cases[i].language, state, cases[i].state);
+		if (cases[i].code != NULL) {
+			g_autofree gchar *code = q(fx, "SELECT coalesce(language, '-') FROM book_file WHERE book_id = %"
+				G_GINT64_FORMAT, book);
+
+			g_assert_cmpstr(code, ==, cases[i].code);
+		} else {
+			g_autofree gchar *text = import_said(fx, import);
+
+			g_assert_nonnull(strstr(text, "blocked book_other: "));
+			g_assert_nonnull(strstr(text, "is not one its format profile takes (en)"));
+		}
+	}
+}
+
+/* A hook: the run dies right after its file was linked. */
+static AxisImportHookVerdict
+crash_at_linked(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	return g_strcmp0(step, "linked") == 0 ? AXIS_IMPORT_HOOK_CRASH : AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * A run that dies after its file was linked, taken up again when the file
+ * can no longer be read (here its bytes are not an EPUB now): the link is
+ * written again, and keeps the SHA-256 and what the file said from the
+ * first read, not none.
+ */
+static void
+test_import_relink_keeps(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *filed = NULL;
+	AxisImportReport report;
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	gint fd;
+
+	axis_import_set_hook(fx->import, crash_at_linked, NULL);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_import_run(fx->import, import, NULL, &report, &error));
+	g_clear_error(&error);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	first = q(fx, "SELECT sha256 || '|' || said_title || '|' || said_isbn FROM book_file WHERE book_id = %"
+		G_GINT64_FORMAT, book);
+	g_assert_nonnull(first);
+	g_assert_cmpuint(strlen(first), ==, 64 + strlen("|The Saltmere Ledger|9780000000026"));
+
+	/* Its bytes are not an EPUB now (the same file, written over). */
+	filed = on_disk(fx, FILED_EPUB);
+	fd = g_open(filed, O_WRONLY | O_TRUNC, 0);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(write(fd, "not a book", 10), ==, 10);
+	g_assert_cmpint(close(fd), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	after = q(fx, "SELECT sha256 || '|' || said_title || '|' || said_isbn FROM book_file WHERE book_id = %"
+		G_GINT64_FORMAT, book);
+	g_assert_cmpstr(after, ==, first);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1619,5 +2070,10 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/filed", Fixture, NULL, test_import_filed);
 	AXIS_TEST_ADD_DB_CASE("/books/import/name-taken", Fixture, NULL, test_import_name_taken);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/mobi-not-searched", Fixture, NULL, test_mobi_not_searched);
+	AXIS_TEST_ADD_DB_CASE("/books/import/isbn-x", Fixture, NULL, test_import_isbn_x);
+	AXIS_TEST_ADD_DB_CASE("/books/import/link-fails", Fixture, NULL, test_import_link_fails);
+	AXIS_TEST_ADD_DB_CASE("/books/import/one-file", Fixture, NULL, test_import_one_file);
+	AXIS_TEST_ADD_DB_CASE("/books/import/language", Fixture, NULL, test_import_language);
+	AXIS_TEST_ADD_DB_CASE("/books/import/relink-keeps", Fixture, NULL, test_import_relink_keeps);
 	return g_test_run();
 }

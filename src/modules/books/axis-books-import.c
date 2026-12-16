@@ -23,11 +23,15 @@
  *    subtitle, or to an edition's), one of the authors it gives must have
  *    the family name of one of the work's, its language must be one of the
  *    profile's, and an ISBN it gives must not be an edition of another work
- *    the store knows.  An ISBN of an edition of the work settles title and
- *    authors.  What the file does not give is not held against it (a PDF
- *    gives nothing).
- *  - link_file(): the book_file row, with what the file said of itself and
- *    its SHA-256; the grab closed as imported.
+ *    the store knows.  An ISBN of an edition of the work settles title,
+ *    authors and language.  What the file does not give is not held against
+ *    it (a PDF gives nothing), nor a language Axis does not know ("und",
+ *    "English (US)"): that is not stated.
+ *  - link_file(): the book_file row, with what the file said of itself (each
+ *    made to fit its column or dropped: axis_book_file_stored()) and its
+ *    SHA-256; the grab closed as imported.  The book is held while it links,
+ *    and a book that has a present file already refuses a second
+ *    (one_file()).
  *  - stuck(): a file locked by DRM puts the release on the book's blocklist,
  *    closes the grab and queues a search; the download is left where it is.
  */
@@ -36,8 +40,10 @@
 
 #include <string.h>
 
+#include "disc/axis-disc.h"
 #include "import/axis-import.h"
 #include "library/axis-library-hand.h"
+#include "library/axis-library-name.h"
 #include "release/axis-release.h"
 #include "release/axis-release-book.h"
 
@@ -339,17 +345,46 @@ resolve(
 	return TRUE;
 }
 
-/* The language a file gives ("en", "en-US", "eng") as two letters, lower
- * case. */
+/* The language a file gives ("en", "en-US", "eng", "English") as its ISO
+ * 639-1 code, or %NULL when Axis does not know it: "und" (undetermined),
+ * "mul", an empty or odd tag ("English (US)", "x-1"), a code or a name of
+ * none of its tables.  Such a language is taken as not stated. */
 static gchar *
 language_of(const gchar *said)
 {
-	g_autofree gchar *lower = g_ascii_strdown(said, -1);
-	gchar *cut = strpbrk(lower, "-_");
+	g_autofree gchar *lower = NULL;
+	const gchar *code;
+	gchar *cut;
+	gsize n;
+	gsize i;
 
+	if (said == NULL)
+		return NULL;
+	lower = g_ascii_strdown(said, -1);
+	g_strstrip(lower);
+	/* "en-GB", "pt_BR": the language before its region. */
+	cut = strpbrk(lower, "-_");
 	if (cut != NULL)
 		*cut = '\0';
-	return g_strdup(axis_books_language_two(lower));
+	n = strlen(lower);
+	for (i = 0; i < n; i++) {
+		if (!g_ascii_isalpha(lower[i]))
+			return NULL;
+	}
+	/* Two letters: a code of ISO 639-1 (the table of the languages discs
+	 * name, which has all of them). */
+	if (n == 2)
+		return axis_disc_language_code(lower) != NULL ? g_strdup(lower) : NULL;
+	/* Three: the codes of an edition's language. */
+	if (n == 3) {
+		code = axis_books_language_two(lower);
+		if (code != NULL && strlen(code) == 2)
+			return g_strdup(code);
+	}
+	/* A language's name, or a three-letter code, as a release's name gives
+	 * it ("english", "deutsch", "ger"). */
+	code = axis_release_book_language(lower);
+	return code != NULL ? g_strdup(code) : NULL;
 }
 
 static gboolean
@@ -411,10 +446,12 @@ book_judge(
 			g_ptr_array_add(wrong, g_strdup(said->authors->len == 1 ? "its author is not one of the book's" :
 				"none of its authors is one of the book's"));
 	}
-	if (said->language != NULL && check->languages[0] != NULL) {
+	/* Its language: one Axis does not know is not stated, and an ISBN of an
+	 * edition of the work outweighs it. */
+	if (!ours && said->language != NULL && check->languages[0] != NULL) {
 		g_autofree gchar *two = language_of(said->language);
 
-		if (!g_strv_contains((const gchar *const *)check->languages, two)) {
+		if (two != NULL && !g_strv_contains((const gchar *const *)check->languages, two)) {
 			g_autofree gchar *taken = g_strjoinv(", ", check->languages);
 
 			g_ptr_array_add(wrong, g_strdup_printf("its language (%s) is not one its format profile takes (%s)",
@@ -451,6 +488,56 @@ note_event(
 		target->grab_id, error);
 }
 
+/* The last line of "a book has one file", inside the link's transaction:
+ * the book is held until it ends, and a present file of it other than
+ * @file_id refuses the link (the run judged that before it placed
+ * anything; another way of filing may have linked one since). */
+static gboolean
+one_file(
+	AxisDbConn             *conn,
+	const AxisImportTarget *target,
+	const gchar            *book,
+	const gchar            *file_id,
+	GError                **error
+){
+	g_autoptr(AxisDbResult) held = NULL;
+	g_autoptr(AxisDbResult) other = NULL;
+	const gchar *params[2];
+
+	params[0] = book;
+	params[1] = file_id;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM book WHERE id = $1::bigint FOR NO KEY UPDATE", 1, params, &held,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(held) == 0) {
+		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "%s is not a book Axis manages any more",
+			target->label != NULL ? target->label : "The book");
+		return FALSE;
+	}
+	if (!axis_db_conn_exec(conn, "SELECT r.name, lf.rel_path FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+	        " JOIN library_root r ON r.id = lf.root_id WHERE f.book_id = $1::bigint AND f.file_id <> $2::bigint"
+	        " AND lf.state = 'present' ORDER BY lf.id LIMIT 1", 2, params, &other, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(other) > 0) {
+		g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(other, 0, 1));
+
+		g_set_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED, "%s has a file in the library already (%s: "
+			"%s), and Axis gives a book one file", target->label != NULL ? target->label : "The book",
+			axis_db_result_get_text(other, 0, 0), shown);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* In the link's upsert, SAME: the row is this import's own, linked by an
+ * earlier run of it that died after (the same file linked again).  Its
+ * SHA-256 stays when this run has none; and with KEEP (this run could not
+ * read the file again, $12) so does what that run stored of what the file
+ * said.  A row of another import (a file at a path that was another's) is
+ * written afresh. */
+#define SAME "book_file.import_id = EXCLUDED.import_id"
+#define KEEP "$12::boolean AND " SAME
+
 static gboolean
 link_file(
 	gpointer                data,
@@ -459,53 +546,59 @@ link_file(
 	const AxisImportLinked *linked,
 	GError                **error
 ){
-	const AxisBookFile *said = linked->book;
 	g_autofree gchar *file = int_text(linked->library_file_id);
 	g_autofree gchar *book = int_text(target->owner_id);
 	g_autofree gchar *import = linked->import_id > 0 ? int_text(linked->import_id) : NULL;
 	g_autofree gchar *release = linked->release_name != NULL ? axis_acquire_text_cut(linked->release_name, 300) : NULL;
-	g_autofree gchar *authors = NULL;
 	g_autofree gchar *language = NULL;
 	g_autofree gchar *grab = target->grab_id > 0 ? int_text(target->grab_id) : NULL;
 	const gchar *format = axis_book_format_name(linked->book_format);
-	const gchar *params[11];
+	/* What the file said, each made to fit its column or dropped
+	 * (axis_book_file_stored()), and its language as a code Axis knows. */
+	AxisBookFileStored said;
+	const gchar *params[12];
+	gboolean ok;
 
-	if (said != NULL && said->authors->len > 0) {
-		GString *joined = g_string_new(NULL);
-		guint i;
-
-		for (i = 0; i < said->authors->len; i++)
-			g_string_append_printf(joined, "%s%s", i == 0 ? "" : ", ", (const gchar *)g_ptr_array_index(said->authors,
-				i));
-		authors = axis_acquire_text_cut(joined->str, 1000);
-		g_string_free(joined, TRUE);
-	}
-	if (said != NULL && said->language != NULL)
-		language = language_of(said->language);
+	if (!one_file(conn, target, book, file, error))
+		return FALSE;
+	axis_book_file_stored(linked->book, &said);
+	language = language_of(said.language);
 	params[0] = book;
 	params[1] = file;
 	params[2] = format[0] != '\0' ? format : NULL;
-	params[3] = language != NULL && strlen(language) >= 2 && strlen(language) <= 3 ? language : NULL;
-	params[4] = linked->book_sha256;
-	params[5] = said != NULL ? said->title : NULL;
-	params[6] = authors;
-	params[7] = said != NULL ? said->language : NULL;
-	params[8] = said != NULL && said->isbns->len > 0 ? g_ptr_array_index(said->isbns, 0) : NULL;
+	params[3] = language;
+	params[4] = linked->book_sha256 != NULL && strlen(linked->book_sha256) == 64 ? linked->book_sha256 : NULL;
+	params[5] = said.title;
+	params[6] = said.authors;
+	params[7] = said.language;
+	params[8] = said.isbn;
 	params[9] = import;
 	params[10] = release;
+	/* Not read again (a run taken up after the file was given its name,
+	 * whose second read failed): what the first read of this import stored
+	 * stays. */
+	params[11] = linked->book == NULL ? "true" : "false";
 	/* The edition: the one whose ISBN the file gives, of this work. */
-	if (!axis_db_conn_exec(conn, "INSERT INTO book_file (book_id, file_id, edition_id, format, language, size_bytes,"
+	ok = axis_db_conn_exec(conn, "INSERT INTO book_file (book_id, file_id, edition_id, format, language, size_bytes,"
 	        " sha256, said_title, said_authors, said_language, said_isbn, came, import_id, release_name)"
 	        " SELECT $1::bigint, $2::bigint, (SELECT e.id FROM meta_book_edition e JOIN book b ON b.title_id = e.title_id"
 	        "  WHERE b.id = $1::bigint AND e.isbn13 = $9 LIMIT 1),"
-	        " coalesce($3, 'epub'), $4, lf.size, $5, left($6, 1000), $7, left($8, 35), $9, 'import', $10::bigint, $11"
+	        " coalesce($3, 'epub'), $4, lf.size, $5, $6, $7, $8, $9, 'import', $10::bigint, $11"
 	        " FROM library_file lf WHERE lf.id = $2::bigint"
-	        " ON CONFLICT (file_id) DO UPDATE SET book_id = EXCLUDED.book_id, edition_id = EXCLUDED.edition_id,"
-	        " format = EXCLUDED.format, language = EXCLUDED.language, size_bytes = EXCLUDED.size_bytes,"
-	        " sha256 = EXCLUDED.sha256, said_title = EXCLUDED.said_title, said_authors = EXCLUDED.said_authors,"
-	        " said_language = EXCLUDED.said_language, said_isbn = EXCLUDED.said_isbn, came = 'import',"
-	        " import_id = EXCLUDED.import_id, release_name = EXCLUDED.release_name, linked_at = now()", 11, params,
-	        NULL, error) ||
+	        " ON CONFLICT (file_id) DO UPDATE SET book_id = EXCLUDED.book_id,"
+	        " edition_id = CASE WHEN " KEEP " THEN book_file.edition_id ELSE EXCLUDED.edition_id END,"
+	        " format = EXCLUDED.format,"
+	        " language = CASE WHEN " KEEP " THEN book_file.language ELSE EXCLUDED.language END,"
+	        " size_bytes = EXCLUDED.size_bytes,"
+	        " sha256 = CASE WHEN EXCLUDED.sha256 IS NULL AND " SAME " THEN book_file.sha256 ELSE EXCLUDED.sha256 END,"
+	        " said_title = CASE WHEN " KEEP " THEN book_file.said_title ELSE EXCLUDED.said_title END,"
+	        " said_authors = CASE WHEN " KEEP " THEN book_file.said_authors ELSE EXCLUDED.said_authors END,"
+	        " said_language = CASE WHEN " KEEP " THEN book_file.said_language ELSE EXCLUDED.said_language END,"
+	        " said_isbn = CASE WHEN " KEEP " THEN book_file.said_isbn ELSE EXCLUDED.said_isbn END,"
+	        " came = 'import', import_id = EXCLUDED.import_id, release_name = EXCLUDED.release_name, linked_at = now()",
+	        12, params, NULL, error);
+	axis_book_file_stored_clear(&said);
+	if (!ok ||
 	    /* An import by Axis of a file at a path a person unlinked by hand is
 	     * a new file: that decision does not hold for it. */
 	    !axis_library_hand_unlink_clear(conn, linked->library_file_id, error))
