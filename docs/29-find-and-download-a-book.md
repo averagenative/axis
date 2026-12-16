@@ -14,8 +14,9 @@ the book's format profile accepts, and sends it to a download client. When
 the download has arrived, Axis reads the book's file from inside, checks
 that it's the book and that it isn't locked by DRM, and files it in the
 book's library folder as `Ann Example/The Saltmere Ledger/The Saltmere
-Ledger - Ann Example.epub`. Axis doesn't hand books to a library
-application such as Calibre-Web-Automated yet.
+Ledger - Ann Example.epub`. To have Axis hand each book to
+Calibre-Web-Automated instead, see
+[Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
 
 ## Before you begin
 
@@ -37,9 +38,10 @@ To search for books and download them, you also need:
   Axis asks for books only the indexers whose capabilities list book
   categories (7000, Books, and its children except magazines and comics).
 - A library folder for books. A book can wait without one, but Axis
-  searches for a book only once it has one. Axis files each book in it, so
-  it must be a folder that Axis keeps, not the folder that a library
-  application watches for new books. See
+  searches for a book only once it has one. Axis files each book in a
+  folder of the kind **A folder Axis keeps itself**. The folder that a
+  library application watches for new books is the other kind, an ingest
+  folder, and this page doesn't cover it. See
   [Add disks and library folders](02-add-disks-and-library-folders.md).
 - **Read-only storage** switched off in **Settings**, so that Axis can
   write to your disks. See

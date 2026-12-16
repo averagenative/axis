@@ -150,20 +150,20 @@ Tests, `books`:
 
 Build:
 
-- [ ] 4.1 Migration `books_handover`: `book_handover`, `book_root`.
-- [ ] 4.2 A Books folder's mode on its page, refused at the volume's top; the scanner leaves an ingest folder out.
-- [ ] 4.3 The hand-over: the work area, the copy across volumes with verification, the rename into the folder's top under a name not taken, mode 0644, the record; a run taken up after a crash finishes it or removes the work file.
-- [ ] 4.4 The watch: a job that looks for each open hand-over by name, size and inode, once a minute for an hour, hourly after; Handed over; the notice after `books.handover_wait`; "Take it back" into the recycle folder, under the folder's guard, giving up when the file is gone.
-- [ ] 4.5 The guide page "Hand books to Calibre-Web-Automated": the folder shared by both containers, its owner and mode, the poll mode on a network share, and what "Handed over" does and does not say. The review by someone who did not write it.
-- [ ] 4.6 The form of a Books library folder (added under Storage, changed on the folder's page) says plainly which of two kinds the folder is, a folder Axis keeps itself (Author/Title) or an ingest folder that a library application watches, and under each what follows from it (`design.md`, section 6, step 0). Its test checks both texts and that a folder's kind is shown on its page.
+- [x] 4.1 Migration `books_handover`: `book_handover`, `book_root`. (`book_handover`, `import_handover`, and the folder's kind as `library_root.mode` instead of `book_root`: `design.md`, "Stage 2 as built".)
+- [x] 4.2 A Books folder's mode on its page, refused at the volume's top; the scanner leaves an ingest folder out.
+- [x] 4.3 The hand-over: the work area, the copy across volumes with verification, the rename into the folder's top under a name not taken, mode 0644, the record; a run taken up after a crash finishes it or removes the work file.
+- [x] 4.4 The watch: a job that looks for each open hand-over by name, size and inode, once a minute for an hour, hourly after; Handed over; the notice after `books.handover_wait`; "Take it back" into the recycle folder, under the folder's guard, giving up when the file is gone.
+- [ ] 4.5 The guide page "Hand books to Calibre-Web-Automated": the folder shared by both containers, its owner and mode, the poll mode on a network share, and what "Handed over" does and does not say. The review by someone who did not write it. (The guide page is written, `docs/30-hand-books-to-calibre-web-automated.md`; the review is not done yet.)
+- [x] 4.6 The form of a Books library folder (added under Storage, changed on the folder's page) says plainly which of two kinds the folder is, a folder Axis keeps itself (Author/Title) or an ingest folder that a library application watches, and under each what follows from it (`design.md`, section 6, step 0). Its test checks both texts and that a folder's kind is shown on its page.
 
 Tests, `books`:
 
-- [ ] 4.10 `/books/handover/handed-over`: Handed over (the folder never holds the file under another name, read by a watcher in the test).
-- [ ] 4.11 `/books/handover/crash-before-rename`: A crash before the rename.
-- [ ] 4.12 `/web/books/handover-volume-top`: The volume's top.
-- [ ] 4.13 `/books/handover/taken`: Taken.
-- [ ] 4.14 `/books/handover/not-taken`: Not taken.
+- [x] 4.10 `/books/handover/handed-over`: Handed over (the folder never holds the file under another name, read by a watcher in the test).
+- [x] 4.11 `/books/handover/crash-before-rename`: A crash before the rename.
+- [x] 4.12 `/web/books/handover-volume-top`: The volume's top.
+- [x] 4.13 `/books/handover/taken`: Taken.
+- [x] 4.14 `/books/handover/not-taken`: Not taken. (The notice and "Take it back" on the pages: `/web/books/handover-not-taken`. And `/books/handover/crash-after-rename`, `folder-problems`, `second` and `other-filesystem`.)
 
 ## 10. Stage 2b: a book in a person's hands (hard, after stage 1c)
 
