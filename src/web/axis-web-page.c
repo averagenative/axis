@@ -917,6 +917,18 @@ axis_web_error_respond(
 	const gchar *heading,
 	const gchar *message
 ){
+	return axis_web_error_respond_link(request, status, heading, message, NULL, NULL);
+}
+
+HtmxResponse *
+axis_web_error_respond_link(
+	HtmxRequest *request,
+	guint        status,
+	const gchar *heading,
+	const gchar *message,
+	const gchar *href,
+	const gchar *label
+){
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	g_autoptr(HtmxHeading) title = htmx_h1_new();
 	g_autoptr(HtmxP) text = htmx_p_new();
@@ -933,6 +945,15 @@ axis_web_error_respond(
 	htmx_node_add_child(HTMX_NODE(back_line), HTMX_NODE(back));
 	htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(title));
 	htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(text));
+	/* One link to where it can be acted on, a path of Axis's own only. */
+	if (href != NULL && label != NULL && href[0] == '/' && href[1] != '/' && href[1] != '\\') {
+		g_autoptr(HtmxP) line = htmx_p_new();
+		g_autoptr(HtmxA) link = htmx_a_new_with_href(href);
+
+		htmx_node_set_text_content(HTMX_NODE(link), label);
+		htmx_node_add_child(HTMX_NODE(line), HTMX_NODE(link));
+		htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(line));
+	}
 	htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(back_line));
 
 	response = axis_web_page_respond(request, heading, HTMX_NODE(content));

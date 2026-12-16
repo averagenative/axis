@@ -33,6 +33,7 @@ typedef struct
 	HtmxRouteCallback  callback;
 	gpointer           user_data;
 	AxisModuleSwitch  *module_switch;	/* the module that added it, or %NULL */
+	gchar             *module_name;	/* that module's name ("Books"), or %NULL */
 } RouteRecord;
 
 struct _AxisWeb
@@ -146,6 +147,7 @@ route_record_free(RouteRecord *record)
 {
 	g_regex_unref(record->regex);
 	axis_module_switch_unref(record->module_switch);
+	g_free(record->module_name);
 	g_free(record->pattern);
 	g_free(record);
 }
@@ -546,10 +548,23 @@ route_trampoline(
 	HtmxResponse *refusal;
 
 	/* A module that is switched off has no pages, whoever asks.  The
-	 * flag is read on every request, so switching takes effect at once. */
-	if (!route_is_live(record))
+	 * flag is read on every request, so switching takes effect at once.
+	 * An administrator who opens one of its pages is told why, and where
+	 * it is switched on; anyone else gets the page of any unknown address,
+	 * word for word, and learns nothing of which modules exist. */
+	if (!route_is_live(record)) {
+		if (record->module_name != NULL && htmx_request_get_method(request) == HTMX_METHOD_GET &&
+		    !(record->flags & (AXIS_WEB_ROUTE_PUBLIC | AXIS_WEB_ROUTE_WORKER)) &&
+		    axis_web_request_is_admin(request)) {
+			g_autofree gchar *text = g_strdup_printf("The %s module is switched off. Switch it on under Modules "
+				"to use this page.", record->module_name);
+
+			return axis_web_error_respond_link(request, 404, "Module switched off", text, "/admin/modules",
+				"Open Modules");
+		}
 		return axis_web_error_respond(request, 404, "Not found",
 			"There is no page at this address. The link may be old, or what it showed was removed.");
+	}
 
 	refusal = axis_web_auth_authorize(request, record->flags);
 	if (refusal != NULL)
@@ -606,11 +621,19 @@ axis_web_route_full(
 	record->flags = flags;
 	record->callback = callback;
 	record->user_data = user_data;
-	if (self->current_module != NULL)
+	if (self->current_module != NULL) {
+		gint index = axis_module_registry_find(self->registry, self->current_module);
+
 		record->module_switch = axis_module_registry_ref_switch(self->registry,
 			self->current_module);
+		if (index >= 0)
+			record->module_name = g_strdup(axis_module_registry_get_name(self->registry, (guint)index));
+	}
 	if (record->regex == NULL) {
 		g_warning("route pattern '%s' is not valid", pattern);
+		axis_module_switch_unref(record->module_switch);
+		g_free(record->module_name);
+		g_free(record->pattern);
 		g_free(record);
 		return;
 	}

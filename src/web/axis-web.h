@@ -259,6 +259,31 @@ axis_web_error_respond(
 );
 
 /**
+ * axis_web_error_respond_link:
+ * @request: the request being answered
+ * @status: the HTTP status
+ * @heading: the page title and heading (plain text)
+ * @message: one sentence for the page (plain text)
+ * @href: (nullable): where the one link goes, a path of Axis's own ("/...")
+ * @label: (nullable): the link's words
+ *
+ * As axis_web_error_respond(), with one link under @message: the place
+ * where what the page says can be acted on.  Without @href or @label, or
+ * with an @href that is not a path of Axis's own, it is the plain page.
+ *
+ * Returns: (transfer full): the response
+ */
+HtmxResponse *
+axis_web_error_respond_link(
+	HtmxRequest *request,
+	guint        status,
+	const gchar *heading,
+	const gchar *message,
+	const gchar *href,
+	const gchar *label
+);
+
+/**
  * axis_web_internal_error:
  * @request: the request being answered
  * @error: (nullable): what went wrong

@@ -1041,6 +1041,99 @@ test_nav_absent_module(Fixture *fx, gconstpointer data)
 	reply_clear(&home);
 }
 
+/* The error page's own part of @body: from its <div class="error-page"> to
+ * that div's end (it holds no other div). */
+static gchar *
+error_part(const gchar *body)
+{
+	const gchar *start = strstr(body, "class=\"error-page\"");
+	const gchar *end;
+
+	g_assert_nonnull(start);
+	end = strstr(start, "</div>");
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start));
+}
+
+/* Spec (add-books-module, web-shell): A page of a module that is switched
+ * off.  An administrator who opens it is told which module is off, with a
+ * link to Modules; everyone else gets the page of an unknown address, word
+ * for word. */
+static void
+test_module_off_page(Fixture *fx, gconstpointer data)
+{
+	Reply unknown = get(fx, "/no/such/page");
+	g_autofree gchar *generic = NULL;
+	GError *error = NULL;
+	Reply reply;
+
+	g_assert_cmpuint(unknown.status, ==, 404);
+	generic = error_part(unknown.body);
+	reply_clear(&unknown);
+
+	/* On: the page itself. */
+	reply = get(fx, "/movies");
+	g_assert_cmpuint(reply.status, ==, 200);
+	reply_clear(&reply);
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "movies", FALSE, &error));
+	g_assert_no_error(error);
+
+	/* An administrator, a GET of a page: still 404, and why. */
+	reply = get(fx, "/movies");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "The Movie library module is switched off.");
+	assert_contains(reply.body, "href=\"/admin/modules\"");
+	assert_contains(reply.body, ">Open Modules</a>");
+	reply_clear(&reply);
+	/* Its page for administrators too. */
+	reply = get(fx, "/movies/settings");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "The Movie library module is switched off.");
+	reply_clear(&reply);
+
+	/* A user who is not an administrator: the unknown address's page. */
+	reply = request_with(fx, "GET", "/movies", fx->other_cookie, NULL);
+	g_assert_cmpuint(reply.status, ==, 404);
+	{
+		g_autofree gchar *part = error_part(reply.body);
+
+		g_assert_cmpstr(part, ==, generic);
+	}
+	assert_lacks(reply.body, "switched off");
+	assert_lacks(reply.body, "Movie library");
+	assert_lacks(reply.body, "/admin/modules");
+	reply_clear(&reply);
+
+	/* Nobody logged in: what any unknown address answers (the login). */
+	unknown = get_anonymous(fx, "/no/such/page");
+	reply = get_anonymous(fx, "/movies");
+	g_assert_cmpuint(reply.status, ==, unknown.status);
+	g_assert_nonnull(header(&unknown, "Location"));
+	g_assert_nonnull(header(&reply, "Location"));
+	g_assert_true(g_str_has_prefix(header(&reply, "Location"), "/login"));
+	g_assert_true(g_str_has_prefix(header(&unknown, "Location"), "/login"));
+	assert_lacks(reply.body, "switched off");
+	assert_lacks(reply.body, "Movie library");
+	reply_clear(&reply);
+	reply_clear(&unknown);
+
+	/* An administrator's POST is no page: the unknown address's answer. */
+	reply = request(fx, "POST", "/movies/poke", NULL);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_lacks(reply.body, "switched off");
+	assert_lacks(reply.body, "Movie library");
+	reply_clear(&reply);
+	g_assert_cmpuint(pokes, ==, 0);
+
+	/* On again: the page is back. */
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "movies", TRUE, &error));
+	g_assert_no_error(error);
+	reply = get(fx, "/movies");
+	g_assert_cmpuint(reply.status, ==, 200);
+	reply_clear(&reply);
+}
+
 /* Within a tab: by order, then by label. */
 static void
 test_nav_order(Fixture *fx, gconstpointer data)
@@ -2989,6 +3082,7 @@ main(int argc, char **argv)
 
 	ADD("/web/nav/entry-present", test_nav_entry_present, WITH_MOVIES);
 	ADD("/web/nav/absent-module", test_nav_absent_module, WITH_SERIES);
+	ADD("/web/errors/module-off", test_module_off_page, WITH_MOVIES);
 	ADD("/web/nav/order", test_nav_order, WITH_MOVIES | WITH_SERIES);
 	ADD("/web/nav/current-page", test_nav_current_page, WITH_MOVIES | WITH_SERIES);
 	ADD("/web/nav/tab-order", test_nav_tab_order, WITH_MOVIES | WITH_SERIES | WITH_ALL);
