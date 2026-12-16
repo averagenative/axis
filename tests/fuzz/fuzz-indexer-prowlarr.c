@@ -324,8 +324,8 @@ check_request(
 		if (path != NULL && strstr(path, "&categories=5070") != NULL)
 			abort();
 		/* The same request for an anime series (add-anime-support, A3): a
-		 * path as safe, in TV and Anime for everything but a film, which is
-		 * asked for as it was; and a key of its own. */
+		 * path as safe, in TV and Anime for everything but a film or a book,
+		 * which is asked for as it was; and a key of its own. */
 		{
 			AxisIndexerRequest anime = request;
 			gchar *plain_key = axis_indexer_request_key(&request);
@@ -346,7 +346,8 @@ check_request(
 
 				if (!axis_indexer_path_ok(anime_path, "") || !g_str_has_prefix(anime_path, "/api/v1/search?query="))
 					abort();
-				if (request.kind == AXIS_INDEXER_QUERY_FILM ? strcmp(anime_path, path) != 0 : !both)
+				if (request.kind == AXIS_INDEXER_QUERY_FILM || request.kind == AXIS_INDEXER_QUERY_BOOK ?
+				    strcmp(anime_path, path) != 0 : !both)
 					abort();
 			}
 			for (i = 0; i < n; i++) {
