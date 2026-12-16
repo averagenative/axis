@@ -131,7 +131,7 @@ Build:
 - [x] 3.3 The import owner of books (`axis-books-import.c`): the file chosen by the profile's order, the check, the names `<Author>/<Title>/<Title> - <Author>.<ext>`, "Import anyway" for a contradiction and never for DRM, the blocklist and a new search for a file locked by DRM.
 - [x] 3.4 The notices of books (a book that needs attention, a blocked import) and their links; the words "a wanted movie or episode" made to include books where a book can be. (One kind, `books.attention`; the words on Downloads and Imports. The setup guide and a disk's page still count Movies and TV folders only.)
 - [x] 3.5 History's retention, plugin triggers on `book_grab` and `book_file`, the title kind `book` with its authors in the events, so that notices outside Axis tell of a book.
-- [ ] 3.6 The guide page "Find and download a book" replaces stage 1a's, with its **Verified** note; the review of the import by someone who did not write it, with its findings fixed and tested. (The guide page is written, `docs/29-find-and-download-a-book.md`, which replaces `29-find-and-add-a-book.md`; the review is not done yet.)
+- [x] 3.6 The guide page "Find and download a book" replaces stage 1a's, with its **Verified** note; the review of the import by someone who did not write it, with its findings fixed and tested. (The guide page is written, `docs/29-find-and-download-a-book.md`, which replaces `29-find-and-add-a-book.md`; the review is not done yet.)
 
 Tests, `books`:
 
