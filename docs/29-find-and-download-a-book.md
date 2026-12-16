@@ -389,9 +389,15 @@ make Axis read without end:
   entry that inflates past its bound, or XML that declares an entity.
 - **MOBI, AZW and AZW3**: the header of the file and its EXTH records: the
   title, the authors, the language and the ISBN.
-- **PDF**: the header, the end of the file and whether it's encrypted. Axis
-  doesn't read a PDF's title or authors, so nothing in a PDF can
-  contradict the book.
+- **PDF**: the header, the first and the last 64 KiB of the file, and
+  whether it's encrypted. Axis doesn't read a PDF's title or authors, so
+  nothing in a PDF can contradict the book.
+
+An ISBN counts only when its check digit is right: 13 digits that begin
+with 978 or 979, or 10 digits whose last one can be an X. Axis keeps what
+the file says with the book's file, each part cut to its length or left
+out, so nothing that a file says can stop the import after the file is
+placed.
 
 The import's page shows what the file says, such as "The file says "The
 Saltmere Ledger" by Ann Example, in en, ISBN 9780000000026."
@@ -408,10 +414,15 @@ release's name:
   subtitle, or the title of one of its editions, and one of the authors
   must have the family name of one of the book's authors.
 - A language the file gives must be one that the format profile takes.
+  An ISBN of an edition of the book outweighs the language.
 
-What the file doesn't say isn't held against it. When something
-contradicts the book, the import is blocked, and its page says what the file
-says and what the book is. For example: "The file says it is "Copper
+What the file doesn't say isn't held against it, and neither is a language
+that Axis doesn't know, such as `und` (undetermined) or `English (US)`:
+Axis takes that as not stated. Axis knows a language by its two-letter or
+three-letter code, such as `en`, `en-GB` or `eng`, or by a common name,
+such as `English` or `Deutsch`. When something contradicts the book, the
+import is blocked, and its page says what the file says and what the book
+is. For example: "The file says it is "Copper
 Lanterns" by Bo Sample, ..., and the book is "The Saltmere Ledger" by Ann
 Example: its title is not the book's and its author is not one of the
 book's."
@@ -432,8 +443,9 @@ To decide:
 A file is locked by DRM when an EPUB holds `META-INF/rights.xml` or
 `META-INF/license.lcpl`, or encrypts more than its fonts, when a MOBI's
 encryption field isn't 0, when it's a KFX file, or when a PDF names an
-`/Encrypt` dictionary. Axis doesn't import a locked file, and there's no
-**Import anyway** for it. Instead:
+`/Encrypt` dictionary in its last trailer or, for a linearized PDF, in the
+first-page trailer near its start. Axis doesn't import a locked file, and
+there's no **Import anyway** for it. Instead:
 
 - The import is blocked, and says that the file is locked.
 - The release goes on the book's blocklist, so no search takes it again.
@@ -482,6 +494,23 @@ The book then reads **In library**, its page has a **File** line with the
 folder and the name, and **History** says that it was imported. Axis keeps
 what the file said, its size and its SHA-256.
 
+### When the file is placed but not recorded
+
+Rarely, Axis places the file in the library and then can't record it as
+the book's file, for example when the database refuses the record, or when
+another file was linked to the book meanwhile. The import is then blocked,
+and its reason names the book, the library folder and the path of the
+file, such as "The file of The Saltmere Ledger by Ann Example is in the
+library folder Books at Ann Example/The Saltmere Ledger/The Saltmere
+Ledger - Ann Example.epub, and Axis could not record it as the book's file:
+...". Nothing is deleted, and the file stays where it is. When the cause
+can pass, such as a disk or the database that doesn't answer, Axis tries
+again a few times first.
+
+Put right what the reason names, then select **Retry this import**: Axis
+records the file where it is. Or dismiss the import: the file stays in the
+library, and no book owns it.
+
 ### When the name is taken
 
 Axis never puts a file over another. When a file is already at the book's
@@ -493,9 +522,11 @@ dismiss the import.
 
 A book that has a file in its library folder isn't searched for again, by
 the scheduler or by **Search now**, and a second download of it isn't
-filed: Axis never replaces a book's file by itself. A **Manual search**
-still lists releases, and you can grab one by hand, but its import is
-blocked and the download stays at its client.
+filed: Axis never replaces a book's file by itself. The import checks this
+again when it starts to file the book, before it places anything, so two
+imports of one book never file two files. A **Manual search** still lists
+releases, and you can grab one by hand, but its import is blocked and the
+download stays at its client.
 
 ## Change or remove a book
 
@@ -567,6 +598,7 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "The file is locked by DRM" | The release is a locked ebook. Axis put it on the book's blocklist and searches again. | Remove the download at its client, and dismiss the import. |
 | "Axis cannot read the file within its bounds" or "The file is not what its name says" | The file is broken, cut short, or not an ebook. | Dismiss the import, block the release, and search again. |
 | "A file is already at the book's name" | Another file holds the path where Axis would file the book. | Move that file away, then select **Retry this import** on the import's page. |
+| "... is in the library folder ... and Axis could not record it as the book's file" | The file was placed, and recording it failed. The reason says why. | Put right what the reason names, then select **Retry this import**. Or dismiss the import, and the file stays in the library. |
 | "The download holds 2 EPUB files" | The release is a pack, or holds the book twice. | Open the import and choose the book's file. |
 
 ## Verified
@@ -598,10 +630,15 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   and **In library**, a file that says it's another book blocked and then
   imported anyway, a file locked by DRM blocked with its release on the
   blocklist and a search queued, a ZIP that inflates past its bound and an
-  entity blocked as unreadable, a name that is taken left as it was, and a
-  MOBI file that the scheduler doesn't search past. The notice of a blocked
-  import, its link to the book's page and the book's **Import** line are
-  covered by `tests/test-web-books.c`. The readers of EPUB, MOBI and PDF
+  entity blocked as unreadable, a name that is taken left as it was, a
+  MOBI file that the scheduler doesn't search past, an ISBN with an X
+  inside 13 characters left out, a placed file whose record is refused
+  blocked with its path and then recorded by a retry, a file linked to the
+  book while the import ran blocking it, languages that Axis doesn't know
+  taken as not stated, and a run taken up after a crash keeping the stored
+  SHA-256 (on 2026-12-16). The notice of a blocked import, its link to the
+  book's page and the book's **Import** line are covered by
+  `tests/test-web-books.c`. The readers of EPUB, MOBI and PDF
   are covered by `tests/test-book-file.c` and three fuzz targets, run for
   60 seconds each.
 - Not run against a real indexer or a real download client, and not run
