@@ -402,17 +402,25 @@ axis_meta_openlibrary_parse_search(
 	const gchar  *data,
 	gsize         length,
 	GPtrArray   **titles,
+	gint64       *found,
 	GError      **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, data, length, error);
 	g_autoptr(GPtrArray) out = NULL;
 	const AxisJsonNode *docs;
+	const AxisJsonNode *count;
+	gint64 number = 0;
 	guint i;
 	guint j;
 
 	*titles = NULL;
+	*found = -1;
 	if (doc == NULL || (docs = docs_of(doc, error)) == NULL)
 		return FALSE;
+	count = axis_json_member(axis_json_doc_get_root(doc), "numFound");
+	if (axis_json_type(count) == AXIS_JSON_NUMBER && axis_json_get_integer(count, 0, G_GINT64_CONSTANT(1000000000),
+	        &number))
+		*found = number;
 	out = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
 	for (i = 0; i < axis_json_length(docs) && i < MAX_ENTRIES && out->len < AXIS_META_OPENLIBRARY_RESULTS; i++) {
 		const AxisJsonNode *entry = axis_json_element(docs, i);

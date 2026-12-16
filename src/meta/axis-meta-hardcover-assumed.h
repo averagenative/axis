@@ -84,9 +84,24 @@
  * with "errors" is a question Hardcover does not take.  ASSUMED. */
 
 /* 9. search(query:, query_type: "Book", per_page:, page:) answers
- * {"ids": [...]} with the books' ids in order of relevance, as integers or
- * as strings of digits (both are read).  ASSUMED: the documentation shows
- * ids only inside results, Typesense's own JSON, which Axis does not read. */
+ * {"ids": [...], "results": {...}} with the books' ids in order, as
+ * integers or as strings of digits (both are read), and results, Typesense's
+ * own answer, whose "found" is how many books the whole search has.  Read in
+ * the documentation's Searching guide (2026-12-15): ids "in order", results
+ * "returned from Typesense", the options fields, weights, typos and sort,
+ * and the defaults of a search of books (fields title, isbns, series_names,
+ * author_names, alternative_titles weighted 5, 5, 3, 1, 1; sort
+ * _text_match:desc, users_count:desc), which is why a search by an author's
+ * name ranks books by the words of their titles first.  Read in Hardcover's
+ * SDK (hardcoverapp/hardcover-sdk, 2026-12-03): results.found and
+ * results.hits[].document.  ASSUMED: that "found" is a whole number at the
+ * top of results; without it the count is not shown and the page after is
+ * offered while a page came back full.  ASSUMED: that a search with fields
+ * "author_names", weights "1", typos "0" and sort "users_count:desc" answers
+ * the books whose authors' names have the words, most read first (the
+ * documentation's "Getting an author's books" orders by users_count for
+ * "most read").  Axis asks it beside the plain search, and a page of both
+ * is three questions with the briefs (axis-meta-hardcover.c). */
 #define AXIS_META_HARDCOVER_SEARCH_PAGE 20
 
 /* 10. A book: id, title, subtitle, release_date ("YYYY-MM-DD"),
@@ -94,7 +109,7 @@
  * duplicate merged into another: a search leaves such a duplicate out, an
  * ISBN's book is followed to it once, and a book asked for by its id is
  * kept as it is, so that a stored work is never answered by another),
- * description,
+ * image {url} (12), description,
  * contributions {contribution, author {id, name}} (contribution null or
  * "Author" for an author; "Editor", "Translator", "Illustrator" read as
  * such; anything else a contributor), book_series {position, details,
@@ -112,12 +127,27 @@
 #define AXIS_META_HARDCOVER_FORMAT_BOTH  3
 #define AXIS_META_HARDCOVER_FORMAT_EBOOK 4
 
-/* 12. Covers.  Hardcover's image{url} addresses are on a host its
- * documentation does not name, and Hardcover asks for a takedown policy for
- * public images: Axis reads no Hardcover image.  A work's cover comes from
- * Open Library, by the cover id of the work Open Library finds for one of
- * the ISBNs Hardcover gave.  The image origin below is declared only
- * because every provider has one; nothing is fetched from it. */
-#define AXIS_META_HARDCOVER_IMAGE_ORIGIN "https://hardcover.app"
+/* 12. Covers.  A book's image {url} (the images table: url, width, height
+ * and more) is its cover, the cover of its default edition.  The
+ * documentation names no host for the images (2026-12-15: no example answer
+ * in its repository, now or in its history, has an image's url); Hardcover's
+ * own SDK shows them on https://assets.hardcover.app, as
+ * /editions/<id>/<file>.jpg (its tests' fixtures, 2026-12-03).  ASSUMED:
+ * every cover is https on that host, at a path Axis can keep as a
+ * reference; a url on any other host, of another form (a port, a query, a
+ * fragment, a user), at a path of other characters, or at a path with "."
+ * or ".." in it is not read, and the work has no cover of Hardcover's.  The image is fetched as any provider's: without
+ * the Authorization header and without a token, at most
+ * AXIS_META_ART_MAX_BYTES, JPEG, PNG or WebP only, no redirect followed (no
+ * image_hosts), and only while Axis is signed in to Hardcover.  ASSUMED that
+ * the image is served whole at that address (Axis asks for no smaller size)
+ * and within the size limit; a larger one is refused and the work shows no
+ * cover.  Hardcover's Getting Started page asks those who show its
+ * user-uploaded images in public to keep a takedown policy: Axis shows them
+ * only on its own pages, to people signed in to it.  Open Library's cover,
+ * by one of the ISBNs Hardcover gave, stays for a work Hardcover gives no
+ * cover of, and a cover Open Library gave a book is kept. */
+#define AXIS_META_HARDCOVER_IMAGE_HOST   "assets.hardcover.app"
+#define AXIS_META_HARDCOVER_IMAGE_ORIGIN "https://assets.hardcover.app"
 
 #endif /* AXIS_META_HARDCOVER_ASSUMED_H */

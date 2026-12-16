@@ -7,6 +7,7 @@
 
 #include <string.h>
 
+#include "axis-test-meta-fixture.h"
 #include "meta/axis-meta-hardcover.h"
 
 #define DIR "tests/fixtures/hardcover/"
@@ -274,10 +275,18 @@ handle_query(
 			name = g_strdup("work-missing.json");
 	} else if (strstr(body, "search(") != NULL) {
 		g_autofree gchar *q = variable(body, "q");
+		g_autofree gchar *page = variable(body, "page");
+		gboolean authors = strstr(body, "author_names") != NULL;
+		gboolean gus = q != NULL && strstr(q, "gus") != NULL;
 
-		name = g_strdup(q != NULL && strstr(q, "nothing") != NULL ? "search-empty.json" : "search.json");
+		if (gus && (g_strcmp0(page, "1") == 0 || g_strcmp0(page, "2") == 0))
+			name = g_strdup_printf("%s-gus-%s.json", authors ? "author" : "search", page);
+		else if (authors || gus || (q != NULL && strstr(q, "nothing") != NULL))
+			name = g_strdup("search-empty.json");
+		else
+			name = g_strdup("search.json");
 	} else if (strstr(body, "books(where") != NULL) {
-		name = g_strdup("books.json");
+		name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" : "books.json");
 	} else if (strstr(body, "editions(where") != NULL) {
 		g_autofree gchar *isbn = variable(body, "isbn13");
 
@@ -303,6 +312,18 @@ handle(
 	AxisTestHardcover *self = user_data;
 	g_autoptr(GHashTable) form = NULL;
 
+	/* A cover, as the image host would give it. */
+	if (strcmp(request->method, "GET") == 0 && g_str_has_prefix(request->path, "/editions/")) {
+		g_mutex_lock(&self->lock);
+		self->images++;
+		if (axis_test_plex_request_header(request, "Authorization") != NULL)
+			self->images_with_auth++;
+		g_mutex_unlock(&self->lock);
+		answer->status = 200;
+		answer->content_type = g_strdup("image/png");
+		answer->body = axis_test_meta_png();
+		return;
+	}
 	if (strcmp(request->method, "POST") != 0) {
 		answer->status = 405;
 		return;

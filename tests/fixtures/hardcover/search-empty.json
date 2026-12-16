@@ -1,7 +1,14 @@
 {
  "data": {
   "search": {
-   "ids": []
+   "ids": [],
+   "results": {
+    "found": 0,
+    "out_of": 100000,
+    "page": 1,
+    "search_time_ms": 3,
+    "hits": []
+   }
   }
  }
 }

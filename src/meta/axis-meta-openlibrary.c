@@ -29,6 +29,9 @@ get(
 	return TRUE;
 }
 
+/* What a search asks of each work. */
+#define SEARCH_FIELDS "key,title,subtitle,author_name,author_key,first_publish_year,cover_i"
+
 static gboolean
 not_books(
 	AxisMetaKind   kind,
@@ -69,19 +72,42 @@ ol_search(
 	g_autofree gchar *query = NULL;
 	g_autofree gchar *path = NULL;
 	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GBytes) authored = NULL;
+	GPtrArray *by_title = NULL;
+	GPtrArray *by_author = NULL;
+	gint64 title_found = -1;
+	gint64 author_found = -1;
 	const gchar *data = NULL;
 	gsize length = 0;
 
+	*results = NULL;
 	if (not_books(kind, error))
 		return FALSE;
+	page = MAX(page, 1);
 	query = query_of(text);
-	/* One box for a title or an author: Open Library's q matches both. */
-	path = g_strdup_printf("/search.json?q=%s&fields=key,title,subtitle,author_name,author_key,first_publish_year,"
-		"cover_i&limit=%d&page=%u", query, AXIS_META_OPENLIBRARY_RESULTS, page);
-	if (!get(fetch, path, &body, &data, &length, error))
+	/* One box for a title or an author: Open Library's q matches both ... */
+	path = g_strdup_printf("/search.json?q=%s&fields=" SEARCH_FIELDS "&limit=%d&page=%u", query,
+		AXIS_META_OPENLIBRARY_RESULTS, page);
+	if (!get(fetch, path, &body, &data, &length, error) ||
+	    !axis_meta_openlibrary_parse_search(data, length, &by_title, &title_found, error))
 		return FALSE;
-	if (!axis_meta_openlibrary_parse_search(data, length, results, error))
-		return FALSE;
+	/* ... and its author alone, most read first, puts an author's works
+	 * ahead of the books with a word of the name in their titles. */
+	if (year == 0) {
+		g_free(path);
+		path = g_strdup_printf("/search.json?author=%s&sort=readinglog&fields=" SEARCH_FIELDS "&limit=%d&page=%u",
+			query, AXIS_META_OPENLIBRARY_RESULTS, page);
+		if (!get(fetch, path, &authored, &data, &length, error) ||
+		    !axis_meta_openlibrary_parse_search(data, length, &by_author, &author_found, error)) {
+			g_ptr_array_unref(by_title);
+			return FALSE;
+		}
+	}
+	axis_meta_fetch_set_found(fetch, MAX(title_found, author_found),
+		title_found > (gint64)page * AXIS_META_OPENLIBRARY_RESULTS ||
+		author_found > (gint64)page * AXIS_META_OPENLIBRARY_RESULTS ||
+		(title_found < 0 && by_title->len >= AXIS_META_OPENLIBRARY_RESULTS));
+	*results = axis_meta_book_merge_search(text, by_title, by_author);
 	/* A year narrows the results to works first published then. */
 	if (year != 0) {
 		guint i;

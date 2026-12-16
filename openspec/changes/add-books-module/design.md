@@ -121,12 +121,27 @@ What the recommendation costs:
 
 - **The sign-in is on the Book details page** (`/books/details`), not on the Metadata page: the code, Hardcover's address and the address with the code in it, followed by a part of the page that htmx asks for every 3 seconds (no script of the page's own), with Cancel, and when signed in, since when, the day's questions used, and Sign out (the refresh token revoked at Hardcover, then forgotten). It does not say which account Axis is signed in with: Hardcover's `me` needs the scope `read:me`, and Axis asks for `read:catalog` only.
 - **The refresh token is an internal secret setting** (`metadata.hardcover_refresh_token`, with the new flag `AXIS_SETTING_INTERNAL`): never on the Settings page, never taken from the environment, never formatted. The access token is in memory only. The sign-in's state without any token (since when, a renewal under way, how it ended) is the new table `meta_signin`. A renewal marks itself there and takes the token out of the store before it sends it, so that a daemon stopped in the middle knows at its next start whether the token it holds is good; a token whose renewal's answer was lost is never sent again, and the sign-in is lost (Hardcover revokes a chain whose token is used twice).
-- **No image of Hardcover's is fetched.** Hardcover asks for a takedown policy for public images, and its image host is not documented. A work whose record is Hardcover's takes Open Library's cover: after an add, Axis looks up one of the work's ISBN-13s at Open Library, whose work joins the same title (found twice) and lends it its cover. The new column `meta_title.poster_provider` says whose image the poster is, and the page names both providers.
+- **No image of Hardcover's was fetched in task 1.3.** Hardcover asks for a takedown policy for public images, and its image host is not documented. A work whose record is Hardcover's took Open Library's cover: after an add, Axis looks up one of the work's ISBN-13s at Open Library, whose work joins the same title (found twice) and lends it its cover. The new column `meta_title.poster_provider` says whose image the poster is, and the page names both providers. Changed after the owner first used stage 1a: see "Covers from Hardcover" below.
 - **An ISBN is asked of Hardcover first while Axis is signed in**, and of Open Library otherwise; Open Library is also asked by ISBN for covers. The design said Open Library answers ISBN lookups; asking Hardcover keeps the work's record, with its series, Hardcover's.
 - **The series tables came in stage 1a**, with the migration `books_hardcover`, not in stage 4: a work's places in series are stored from the first answer that has them. A series' keys are rows of `meta_book_series_key` (scheme, value), as an author's are.
-- **A search is two questions** of the day's budget: `search` gives the ids in order, then one `books` query gives them. A duplicate merged into another (`canonical_id`) is left out of a search; an ISBN's book is followed to the one it was merged into, once; a book asked for by its own id is kept as it is, so that a stored work is never answered by another.
+- **A search was two questions** of the day's budget in task 1.3: `search` gives the ids in order, then one `books` query gives them. It is three since the owner first used stage 1a: see "A search by an author's name, page by page" below. A duplicate merged into another (`canonical_id`) is left out of a search; an ISBN's book is followed to the one it was merged into, once; a book asked for by its own id is kept as it is, so that a stored work is never answered by another.
 - **Notices**: the sign-in refused or lost ("Waiting for you") and Hardcover's answers not readable ("Worth a look"), both linking to the Book details page. Hardcover not signed in while books need it, and the day's budget spent, are not notices: Open Library answers then, and the Book details page says so. The page that shows results says when Open Library answered because Hardcover did not.
 - **The budget's share for follows** (`books.provider_budget`) waits for stage 2, which has follows. Without RateLimit headers, Axis counts its own questions since midnight UTC.
+
+**Changed after the owner first used stage 1a (2026-12-15).** The owner switched Books on, signed in to Hardcover, and found that the search results had no covers, that a search by an author's name listed books whose titles hold the name's words before the author's own, and that a search showed one page of 20 results with no way to see more. These decisions were made in one pull request, with the owner's direction.
+
+- **Covers from Hardcover.** Axis reads a book's `image { url }` in a search's briefs and in a work's record, and keeps it only when it is `https` on the one allowed host, `assets.hardcover.app`, with no user, port, query or fragment, and with a path that Axis keeps as an image reference as written (letters, digits, `.`, `_` and `-` in each segment, no `.` or `..` segment, at most 200 bytes). Any other address is ignored, and the work's cover is Open Library's, as before.
+  - What was read and what is assumed: Hardcover's documentation has the images table (url, width, height and more) and a book's `image`, and names no host in any page or in its history. Hardcover's own SDK shows covers at `https://assets.hardcover.app/editions/<id>/<file>.jpg`. That every cover is there is assumed (item 12 of `axis-meta-hardcover-assumed.h`); task 1.5 checks it against the real Hardcover.
+  - The fetch is the artwork cache's, as for any provider: server-side, without the Authorization header or any token, at most 4 MiB, JPEG, PNG or WebP only, and no redirect followed. A cover is fetched only while Axis is signed in to Hardcover, so that the promise "without a sign-in nothing is sent to Hardcover" holds for covers too.
+  - Axis shows the image only from its own copy (`/art/<hash>`), on its own pages, to people signed in to Axis. Hardcover asks those who show its users' images in public to keep a takedown policy; Axis's pages are not public.
+  - A cover of Open Library's already stored for a work is never replaced: when Hardcover's record of the work is fetched again, the poster is replaced only while the title has no `poster_provider`.
+- **A search by an author's name, page by page.** A search by words asks two searches of each provider and merges them:
+  - Hardcover: the plain search (`fields` and `weights` left to Hardcover's defaults), and a search of `author_names` alone with `weights: "1"`, `typos: "0"` and `sort: "users_count:desc"`, 20 a page each; then one `books` query for both pages' ids. A page is three questions of the day's budget, or two with a year (the search of the authors' names is not asked then).
+  - Open Library: `search.json?q=` and `search.json?author=...&sort=readinglog`, 20 a page each, with the fields Axis reads named. A page is two requests, or one with a year.
+  - The merge (`axis_meta_book_merge_search`) puts first a book whose title is the words searched for (folded: case, accents and punctuation do not count), then the works of an author whose name has every word, in the order of the search of the authors' names (most read first), then the other books of the plain search, in its order. A book is on a page once, and a work of the matched author is taken from the search of the authors' names only, so the author's works are complete across the pages and in one order.
+  - This departs from "title matches first" read loosely: only a book whose title is the words comes before the author's works. Books whose titles merely hold some of the words come after them, because those are what pushed the author's works off the first page in the owner's report.
+  - Pages: the Add page shows "Next page" while either search has more (its count is above what the pages so far held, or, without a count, a page came back full), "Previous page" after the first, "First page" from the third, and says how many books the provider found when it says: the larger of the two searches' counts. A page is asked up to the hundredth. A page after the first goes to the provider that answered the first, so that a search Open Library answered because Hardcover did not stays with Open Library.
+  - Each page's answer is stored in `meta_search` as the lookup `search` (page 1) or `searchN`, with the count and whether there is more. The migration `books_search_pages` adds those columns, widens the lookup check, and drops the book searches stored before, which have no count.
 
 ## 1. The data model
 
@@ -283,12 +298,47 @@ A finished book's download goes through the shared import, with the module's dec
 
 The hand-over follows from that:
 
+0. **Which kind of folder, said plainly.** The form of a Books library folder (added under Storage, changed on the folder's page) asks which of two kinds the folder is, and says under each what follows from it, so that nobody points Axis at a library application's ingest folder as if Axis kept it, or the other way round:
+   - **A folder Axis keeps itself.** Axis files each book in it as `Author/Title/Title - Author.ext` and keeps the file there. A book's page offers its file (Download, Send to Kindle and Read, from stage 2b). Stage 3 recognizes books already in it, and Duplicates lists a second file of a work. Another program should not move or rename what is in it.
+   - **An ingest folder that a library application watches** (Calibre-Web-Automated first). Axis puts each checked book at the top of it in one step, and the application takes it and removes it from there. Axis keeps no copy, so the book is read through the library application, not through Axis: a book's page says "Handed over" and offers no Download, Send to Kindle or Read. The folder must not be the volume's top, the scanner leaves it out, and the application's user must be able to delete files in it.
 1. **Where.** The ingest folder is a Books library folder whose mode is "Hand it to Calibre-Web-Automated". It must be on a known volume and must not be the volume's top, so that the volume's marker and work area are never inside the watched folder. The scanner does not index it.
 2. **In one step.** The import writes the checked file into the work area of the ingest folder's volume (`.axis-work`), copying it there from another volume when it must, flushes and verifies it, and renames it into the ingest folder, at its top and never in a subfolder, as `<Title> - <Author>.<ext>`, never over a name. Calibre-Web-Automated sees one move into the folder and a whole file.
 3. **Readable by the application.** The file is written readable by others (mode 0644), and the guide says that the application's user must be able to delete files in the folder.
 4. **Recorded.** The hand-over is recorded with the name, the size, the inode and the SHA-256, and the download's own file is retired as after any import that moved a file. Axis keeps no second copy.
 5. **Watched.** Axis looks for its file by name, size and inode at most once a minute for the first hour and hourly after that. Gone means taken: the book is Handed over. "Taken" means only that the application processed the file; whether it imported it, converted it or set it aside as failed, the ingest folder does not say (stage 3 can). Still there after `books.handover_wait` (one hour) is a notice on the book's page, which offers "Take it back": Axis moves its own file, still the same by inode and size, into the recycle folder of its volume.
 6. **Duplicates.** Because the application's default makes a new record for a duplicate, Axis hands over a book only when it has no record of a hand-over taken for the same work, and, with stage 3, only when the application's library does not hold the work.
+
+## 6b. A book in a person's hands (stage 2b)
+
+Added by the owner on 2026-12-15, after first using stage 1a, as a stage of its own right after the hand-over. It is numbered 2b so that the stages after it keep their numbers. It covers a book whose file Axis keeps in a folder of its own: a book handed over to a library application is read there, and its page says so.
+
+This stage brings **Axis's first mail client and its first reader**. Each gets its own design pass, written before any code, as a section of this document or a change of its own, and each design is reviewed by someone who did not write it before code is written. The code is reviewed again before it is merged. What follows is the plan that the design passes start from, not the design.
+
+**Download.** A **Download** button on a book's page, for a file Axis keeps, for administrators, and in stage 7 for the household members who may make requests. Axis sends the file as an attachment under its filed name, read through the volume layer, with the content type of its format. A book with no file, or one handed over, has no button.
+
+**Send to Kindle.**
+
+- **Device addresses for each person.** On their own account page, each person keeps the addresses of their devices, each with a name ("Kitchen tablet"). A person sends only to their own addresses; an administrator does not see another person's.
+- **Both ways of sending from the start**, chosen by an administrator under Books settings:
+  - **An SMTP server**: server, port, user, and a password kept as a secret setting (never on a page, in a log line or in a job). TLS is required (implicit TLS or STARTTLS) and its certificate checked; a server that offers no TLS is refused.
+  - **A Gmail sign-in**: Google's OAuth for sending mail, with the refresh token a secret setting, the access token in memory only, and the client set up as the Hardcover one was: the project registers one client with Google and ships its id, and a setting overrides it.
+- **What was read about Gmail on 2026-12-15**, for the design pass. Google's device authorization grant, the one the Hardcover sign-in uses, allows only the sign-in, Drive and YouTube scopes, not Gmail's. So the Gmail sign-in needs another grant, and the design pass chooses it. The scope `gmail.send` is "sensitive", and Google gives a client in "Testing" publishing status refresh tokens that expire after 7 days, so the project's client needs Google's verification before administrators can rely on it. Gmail's scope for full access to the mailbox, which SMTP with OAuth would need, is "restricted", so the plan is to send through the Gmail API with `gmail.send`, not through Gmail's SMTP. Google keeps at most 100 refresh tokens for each account and client, and drops the oldest without a warning.
+- **Limits.** Before a send, Axis checks the file against the smaller of the two limits: the mail service's and Amazon's for a personal document. A file over it is not sent, and the page says why. Axis converts nothing: a book only in a format that Amazon does not take by mail is not offered for sending. Amazon's limits and formats are believed and not confirmed, and the design pass confirms them.
+- **The approved sender.** Amazon delivers mail only from an address on the person's "Approved Personal Document E-mail List". The page where a person adds a device address shows the address Axis sends from, and says to add it at Amazon first.
+- **Recorded.** Each send is an event of the book: who sent it, when, to which named device (not the address), and the result. Sends are limited for each person and day.
+
+**Reading in the browser.**
+
+- **Plain chapter pages**, made on the server from an EPUB that Axis keeps, through the bounded EPUB reader of stage 1c: its spine gives the chapters, and a long chapter is split into pages of a bounded size.
+- **Sanitized to a strict allowlist.** Each chapter's XHTML is read with libxml2, without network access or entity expansion, and rebuilt from an allowlist of elements (paragraphs, headings, emphasis, lists, quotations, simple tables, line breaks, images and links within the book) and of attributes (a link's target and an image's source, both rewritten, and an image's alternative text). Everything else goes, its text kept where it has some: script, style, the book's own CSS, forms, frames, objects, SVG, event attributes, and links out of the book. The page is styled by Axis's own stylesheet and themes.
+- **Images through Axis.** An image of the book is served by Axis from the EPUB, at an address under the book's page, for signed-in people only, after a check of its type (JPEG, PNG, GIF or WebP) and its size. Nothing of the book is served as it is.
+- **The place kept for each person.** Axis keeps the last page each person opened, and the book's page offers "Continue reading".
+- **No script and the content security policy unchanged.** Links between pages do the work, and htmx attributes of the library already shipped are allowed. The policy is not loosened for the reader.
+- EPUB only. A MOBI, AZW3 or PDF file is offered for Download and not read in the browser.
+
+**Out of scope for now: OPDS.** An OPDS catalogue served by Axis, for reading applications to browse and download from, was offered with this stage and not chosen. (Stage 3 reads Calibre-Web's OPDS catalogue; that is a different thing.)
+
+**Why the design passes and the reviews.** The mail client holds a person's mail credentials, or a Google sign-in with a sensitive scope, and sends traffic that is not HTTP, which must keep to the outbound binding as HTTP does. The reader puts a book's own content, which can be hostile, inside Axis's pages under Axis's own origin: its allowlist is a security boundary. The review of the mail client follows the password and the refresh token through every request and log line, and tries a server that offers no TLS or a wrong certificate. The review of the reader tries a book with script, event attributes, `javascript:` and data addresses, CSS, SVG, external images, entities, a path with `..` in it, and a chapter that is too large.
 
 ## 7. Books already on disk (stage 3)
 
@@ -318,7 +368,9 @@ Named plainly, under Media, Books:
 | Format profiles | `/books/profiles` | The format profiles, for administrators. |
 | Book sources | `/books/sources` | Stage 6: the installed direct sources, with their terms, limits, use and switch, for administrators. |
 
-Library folders of the kind Books get the hand-over choice on their page, under Library.
+Library folders of the kind Books get the hand-over choice on their page, under Library, with what each kind means (section 6, step 0).
+
+Stage 2b adds a book's chapter pages (`/books/<id>/read`, with the page in the address), its file (`/books/<id>/file`), and each person's device addresses on their account page.
 
 ## 9. Notices
 
@@ -344,9 +396,11 @@ One migration for each stage that needs one, each only adding tables, columns an
 |---|---|---|
 | 1a | `books_catalogue` | The kind `book` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_book_author`, `meta_book_credit`, `meta_book_edition`; `book`, `book_profile` with the two built-in profiles, `book_event`. |
 | 1a | `books_hardcover` | `meta_title.poster_provider`; `meta_book_series`, `meta_book_series_key`, `meta_book_series_member` (moved from stage 4); `meta_signin`. |
+| 1a | `books_search_pages` | Added after the owner first used stage 1a: `meta_search.total` and `meta_search.more`, and the lookups `search2` to `search100` in its check. |
 | 1b | `books_search` | `book_search`, `book_candidate`, `book_grab`, `book_blocklist`, of the shape of the movies' (`0023_movies.sql`); `book_categories` on each indexer source, defaulting to 7000 and 7020. |
 | 1c | `books_import` | `book_file`; `book` and `book_file` in the checks of `import_file.kind` and `import_file.role`; the file kind `book` in the library's check (`0006_library.sql`); the plugin triggers on `book_grab` and `book_file`. |
 | 2 | `books_handover` | `book_handover`; `book_root` (a Books folder's mode, keyed by the folder). |
+| 2b | `books_in_hand` | Expected: each person's device addresses, the sends, and each person's place in a book. Its design pass decides. |
 | 3 | `books_identify` | The kind `book` where identification's tables check a kind; the connection to the library application's catalogue for question 5. |
 | 4 | `books_series` | `book_follow` (the series tables came in 1a). |
 | 5 | None expected | The author mode is a column `book_follow` has from stage 4. |
@@ -362,14 +416,15 @@ Each stage stands alone, ends in something the owner can use on their own system
 | Stage | What the owner can do at its end | Pull requests | Review |
 |---|---|---|---|
 | 1 | Add a book by search, have it found on Usenet or a torrent indexer, downloaded, checked and filed as Author/Title. | Three. 1a: the module, the kind `book`, the two providers and the Hardcover sign-in, the Add form, the book's page, the list and Wanted (nothing searched yet: a list of wanted books). 1b: the name reader, the book search at the indexers, the format profiles, the search, the grab and the follow-up. 1c: the file readers, the import, the notices, the events for plugins, the guide page. | 1a keeps a provider's token and 1c writes into a library: each is reviewed by someone who did not write it. |
-| 2 | Have the book handed to Calibre-Web-Automated instead. | One. | Writes into an ingest folder: reviewed. |
+| 2 | Have the book handed to Calibre-Web-Automated instead, with the folder's form saying which kind of folder it is. | One. | Writes into an ingest folder: reviewed. |
+| 2b | Download a book, send it to a Kindle by SMTP or Gmail, and read it in the browser. | Three: the design passes first (the mail client, the reader), then one for Download and Send to Kindle, and one for the reader. | Axis's first mail client and first reader: each design reviewed before code, and each pull request reviewed, by someone who did not write it. |
 | 3 | See the books already in a Books folder or in Calibre-Web-Automated's library, and not download them again. | One or two. | Reads only, but holds an account of another application: reviewed with question 5's answer. |
 | 4 | Follow a series. | One. | |
 | 5 | Follow an author. | One. | |
 | 6 | Search and fetch from the direct sources the owner chose. | Two: the definition format, its engine and the built-in client with made-up sources; then the Book sources page and the definitions of question 3. | Fetches from the internet and writes files: reviewed. |
 | 7 | Let others ask for a book, in Axis and in the portal. | One or two. | Touches the portal API: reviewed. |
 
-The order is the recommendation of "Decisions for the owner", question 4. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 3 needs stage 2 for its part on the library application.
+The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with stage 7. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 3 needs stage 2 for its part on the library application.
 
 ## What Readarr teaches
 
@@ -417,6 +472,8 @@ Found by reading the code and the outside documents:
 - That Hardcover's device authorization grant works for an application with no address of its own to return to, and that its tokens can be refreshed by a daemon for six months, rotating on every use, as its documentation says.
 - That Hardcover's terms allow a private installation to keep what it read for as long as it is used (they say nothing of caching), and that showing a book's details in the request portal to the people of a household is not a "public site".
 - That Open Library gives covers by cover id without a limit, and keeps to its published rate for a User-Agent with a contact.
+- That every cover Hardcover gives is on `assets.hardcover.app`, served whole and within 4 MiB (item 12 of `axis-meta-hardcover-assumed.h`), and that a search of `author_names` sorted by `users_count` lists an author's works most read first (item 9).
+- For stage 2b: Amazon's limits for a personal document sent by mail, which formats it takes by mail (EPUB is believed to be taken, and MOBI no longer), and that its approved-sender list is the only check on the sender. Amazon's help page could not be read on 2026-12-15; the design pass reads it.
 - That indexers state `book-search` in their capabilities as Torznab 1.3 and Prowlarr write it; Newznab's own documentation does not list it.
 - That Calibre-Web's OPDS feed is served by Calibre-Web-Automated with identifiers in its entries (stage 3).
 - That Calibre-Web-Automated never takes a file whose name it has not seen moved in or closed after a write, so that a rename from the work area is seen as one whole file; its watcher reacts to `moved_to`, and its README warns only against downloading into the folder.
@@ -429,7 +486,7 @@ Every address read for this design is listed in the description of the pull requ
 
 ## Independent review
 
-Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit and a source that answers with a challenge.
+Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials and shows a book's content in Axis's pages, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stage 2b's two designs are also reviewed before their code is written (section 6b). The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit and a source that answers with a challenge.
 
 ## Open questions
 

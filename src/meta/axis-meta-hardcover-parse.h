@@ -57,16 +57,28 @@ axis_meta_hardcover_parse_work(
 	GError        **error
 );
 
-/* The answer {"data": {"search": {"ids": [...]}}}: the books' ids in order
- * (each once, at most %AXIS_META_MAX_RESULTS), integers or strings of
- * digits. */
+/* The answer {"data": {"search": {"ids": [...], "results": {"found": n,
+ * ...}}}}: the books' ids in order (each once, at most
+ * %AXIS_META_MAX_RESULTS), integers or strings of digits; and *@found, how
+ * many books the whole search has (results.found; -1 when results is null
+ * or has no whole number "found": the count is not needed to read the
+ * page). */
 gboolean
 axis_meta_hardcover_parse_search(
 	const gchar  *text,
 	gsize         length,
 	GArray      **ids,
+	gint64       *found,
 	GError      **error
 );
+
+/* A cover's address in an answer (image.url) as the image reference Axis
+ * keeps: its path, when it is https on the image host of assumption 12, with
+ * no user, port, query or fragment, and a path that
+ * axis_meta_image_ref_valid() takes; else %NULL (the work has no cover of
+ * Hardcover's). */
+gchar *
+axis_meta_hardcover_image_ref(const gchar *url);
 
 /* The answer {"data": {"books": [...]}} to the brief records of @ids: the
  * works in the order of @ids (one not answered left out, a merged duplicate

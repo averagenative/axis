@@ -56,15 +56,17 @@ check_search(
 ){
 	GPtrArray *titles = NULL;
 	GError *error = NULL;
+	gint64 found = -2;
 	guint i;
 
-	if (!axis_meta_openlibrary_parse_search(text, length, &titles, &error)) {
+	if (!axis_meta_openlibrary_parse_search(text, length, &titles, &found, &error)) {
 		if (titles != NULL)
 			abort();
 		check_failure(error);
 		return;
 	}
-	if (error != NULL || titles == NULL || titles->len > AXIS_META_OPENLIBRARY_RESULTS)
+	if (error != NULL || titles == NULL || titles->len > AXIS_META_OPENLIBRARY_RESULTS || found < -1 ||
+	    found > 1000000000)
 		abort();
 	for (i = 0; i < titles->len; i++)
 		check_title(g_ptr_array_index(titles, i), FALSE);

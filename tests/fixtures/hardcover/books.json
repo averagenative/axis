@@ -10,6 +10,9 @@
     "compilation": false,
     "is_partial_book": false,
     "canonical_id": 9100003,
+    "image": {
+     "url": "http://assets.hardcover.app/editions/6100099/duplicate.jpg"
+    },
     "contributions": [
      {
       "contribution": null,
@@ -29,6 +32,9 @@
     "compilation": true,
     "is_partial_book": false,
     "canonical_id": null,
+    "image": {
+     "url": "https://images.example/editions/6100008/omnibus.jpg"
+    },
     "contributions": [
      {
       "contribution": null,
@@ -48,6 +54,7 @@
     "compilation": false,
     "is_partial_book": false,
     "canonical_id": null,
+    "image": null,
     "contributions": [
      {
       "contribution": null,
@@ -67,6 +74,9 @@
     "compilation": false,
     "is_partial_book": false,
     "canonical_id": null,
+    "image": {
+     "url": "https://assets.hardcover.app/editions/6100003/made-up-copperfen-cover.jpg"
+    },
     "contributions": [
      {
       "contribution": null,

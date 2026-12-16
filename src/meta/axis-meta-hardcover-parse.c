@@ -187,6 +187,11 @@ static const Field work_fields[] = {
 	{ "is_partial_book", T_BOOL, TRUE },
 	{ "canonical_id", T_ID, TRUE },
 	{ "contributions", T_LIST, FALSE },
+	{ "image", T_OBJECT, TRUE },
+};
+
+static const Field image_fields[] = {
+	{ "url", T_STRING, TRUE },
 };
 
 static const Field detail_fields[] = {
@@ -273,9 +278,13 @@ work_shaped(
 	gboolean            detail
 ){
 	const AxisJsonNode *list = NULL;
+	const AxisJsonNode *image = NULL;
 	guint i;
 
 	if (!shaped(book, work_fields, G_N_ELEMENTS(work_fields)))
+		return FALSE;
+	member(book, "image", T_OBJECT, TRUE, &image);
+	if (image != NULL && !shaped(image, image_fields, G_N_ELEMENTS(image_fields)))
 		return FALSE;
 	member(book, "contributions", T_LIST, FALSE, &list);
 	if (!all_shaped(list, contribution_fields, G_N_ELEMENTS(contribution_fields), "author", author_fields,
@@ -545,6 +554,32 @@ add_editions(
 	}
 }
 
+/* Assumption 12. */
+gchar *
+axis_meta_hardcover_image_ref(const gchar *url)
+{
+	g_autoptr(GUri) uri = NULL;
+	const gchar *host;
+	const gchar *path;
+	const gchar *raw;
+
+	if (url == NULL || strlen(url) > 300 || g_ascii_strncasecmp(url, "https://", 8) != 0)
+		return NULL;
+	/* The path as written: the parser takes out "." and ".." segments,
+	 * and a path that is not the one written is not read. */
+	raw = strchr(url + 8, '/');
+	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "https") != 0 || g_uri_get_userinfo(uri) != NULL ||
+	    g_uri_get_port(uri) != -1 || g_uri_get_query(uri) != NULL || g_uri_get_fragment(uri) != NULL)
+		return NULL;
+	host = g_uri_get_host(uri);
+	path = g_uri_get_path(uri);
+	if (host == NULL || g_ascii_strcasecmp(host, AXIS_META_HARDCOVER_IMAGE_HOST) != 0 || raw == NULL ||
+	    g_strcmp0(raw, path) != 0 || !axis_meta_image_ref_valid(path))
+		return NULL;
+	return g_strdup(path);
+}
+
 /* A work as a title: in full (@detail), or brief. */
 static AxisMetaTitle *
 work_of(
@@ -567,6 +602,8 @@ work_of(
 	axis_json_get_boolean(axis_json_member(book, "is_partial_book"), &partial);
 	title->book->partial = partial;
 	set_date(title, book);
+	title->poster_ref = axis_meta_hardcover_image_ref(axis_json_string(axis_json_member(axis_json_member(book,
+		"image"), "url")));
 	add_credits(title, axis_json_member(book, "contributions"));
 	if (detail) {
 		title->overview = axis_meta_json_text(book, "description", AXIS_META_OVERVIEW_MAX_CHARS);
@@ -635,6 +672,7 @@ axis_meta_hardcover_parse_search(
 	const gchar  *text,
 	gsize         length,
 	GArray      **ids_out,
+	gint64       *found,
 	GError      **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
@@ -642,10 +680,13 @@ axis_meta_hardcover_parse_search(
 	const AxisJsonNode *data;
 	const AxisJsonNode *search;
 	const AxisJsonNode *list;
+	const AxisJsonNode *results;
+	gint64 count = 0;
 	guint i;
 	guint j;
 
 	*ids_out = NULL;
+	*found = -1;
 	if (doc == NULL || (data = data_of(doc, error)) == NULL)
 		return FALSE;
 	search = axis_json_member(data, "search");
@@ -654,6 +695,12 @@ axis_meta_hardcover_parse_search(
 	list = axis_json_member(search, "ids");
 	if (axis_json_type(list) != AXIS_JSON_ARRAY)
 		return unreadable(error, "its search has no list of ids");
+	/* Assumption 9: Typesense's own answer, of which only the count is read. */
+	results = axis_json_member(search, "results");
+	if (axis_json_type(results) == AXIS_JSON_OBJECT &&
+	    axis_json_type(axis_json_member(results, "found")) == AXIS_JSON_NUMBER &&
+	    axis_json_get_integer(axis_json_member(results, "found"), 0, G_GINT64_CONSTANT(1000000000), &count))
+		*found = count;
 	ids = g_array_new(FALSE, FALSE, sizeof(gint64));
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES && ids->len < AXIS_META_MAX_RESULTS; i++) {
 		const AxisJsonNode *node = axis_json_element(list, i);

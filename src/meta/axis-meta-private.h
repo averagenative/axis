@@ -148,6 +148,10 @@ struct _AxisMetaFetch
 	const gchar           *login_key;	/* SECRET, borrowed */
 	const gchar           *login_pin;	/* SECRET, borrowed, nullable */
 	gboolean               login_refused;	/* the login was answered 401 or 403 */
+	/* During a search: what the provider said of the whole answer
+	 * (axis_meta_fetch_set_found()); -1 and %FALSE when it said nothing. */
+	gint64                 found_total;
+	gboolean               found_more;
 };
 
 /* Wipes and frees a provider's token state (axis-meta.c's entry_free()). */
@@ -279,6 +283,14 @@ axis_meta_signin_stop(AxisMetaProviderEntry *provider);
 void
 axis_meta_signin_free(struct _AxisMetaSignin *signin);
 
+/* Whether Axis holds a sign-in to @provider now (a client id and a token);
+ * its images are fetched only then. */
+gboolean
+axis_meta_signin_held(
+	AxisMeta              *self,
+	AxisMetaProviderEntry *provider
+);
+
 /* The sign-in's part of @status. */
 void
 axis_meta_signin_fill_status(
@@ -362,7 +374,9 @@ axis_meta_store_find_id(
 	GError      **error
 );
 
-/* A saved lookup: *@found, its result ids and when it was fetched. */
+/* A saved lookup: *@found, its result ids and when it was fetched; and,
+ * for a page of a search, *@total (nullable: -1 when the provider did not
+ * say) and *@more (nullable). */
 gboolean
 axis_meta_store_get_lookup(
 	AxisDbConn   *conn,
@@ -374,9 +388,12 @@ axis_meta_store_get_lookup(
 	gboolean     *found,
 	GArray      **ids,
 	gint64       *fetched_us,
+	gint64       *total,
+	gboolean     *more,
 	GError      **error
 );
 
+/* Saves a lookup; @total is -1 when the provider did not say. */
 gboolean
 axis_meta_store_put_lookup(
 	AxisDbConn   *conn,
@@ -386,8 +403,15 @@ axis_meta_store_put_lookup(
 	const gchar  *query,
 	gint          year,
 	GArray       *ids,
+	gint64        total,
+	gboolean      more,
 	GError      **error
 );
+
+/* The lookup that keeps page @page of a search: "search", "search2", ...
+ * (transfer full). */
+gchar *
+axis_meta_search_lookup_name(guint page);
 
 /* Stores a season of @source with its episodes (replacing the episodes
  * stored for that source). */

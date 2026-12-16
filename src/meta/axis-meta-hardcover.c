@@ -17,6 +17,7 @@
 
 #define BRIEF_FIELDS \
 	"    id title subtitle release_date release_year compilation is_partial_book canonical_id\n" \
+	"    image { url }\n" \
 	"    contributions { contribution author { id name } }\n"
 
 static const gchar work_query[] =
@@ -30,9 +31,18 @@ static const gchar work_query[] =
 	"  }\n"
 	"}";
 
+/* Assumption 9: every field Hardcover searches by default (a book's titles,
+ * ISBNs, series and authors' names, its titles weighing most) ... */
 static const gchar search_query[] =
 	"query Search($q: String!, $page: Int!) {\n"
-	"  search(query: $q, query_type: \"Book\", per_page: 20, page: $page) { ids }\n"
+	"  search(query: $q, query_type: \"Book\", per_page: 20, page: $page) { ids results }\n"
+	"}";
+
+/* ... and the authors' names alone, most read first. */
+static const gchar author_query[] =
+	"query ByAuthor($q: String!, $page: Int!) {\n"
+	"  search(query: $q, query_type: \"Book\", fields: \"author_names\", weights: \"1\", typos: \"0\",\n"
+	"    sort: \"users_count:desc\", per_page: 20, page: $page) { ids results }\n"
 	"}";
 
 static const gchar books_query[] =
@@ -80,32 +90,14 @@ ask(
 
 /* ── A search ───────────────────────────────────────────────────── */
 
-static gboolean
-hc_search(
-	const AxisMetaProviderInfo  *info,
-	AxisMetaFetch               *fetch,
-	AxisMetaKind                 kind,
-	const gchar                 *text,
-	gint                         year,
-	guint                        page,
-	GPtrArray                  **results,
-	GError                     **error
-){
-	g_autofree gchar *page_text = NULL;
-	g_autofree gchar *query = NULL;
-	g_autoptr(GBytes) found = NULL;
-	g_autoptr(GBytes) brief = NULL;
-	g_autoptr(GArray) ids = NULL;
-	AxisHttpGraphqlVariable variables[2];
-	GString *list;
-	const gchar *data = NULL;
-	gsize length = 0;
+/* The words as Hardcover is sent them: valid UTF-8, no control characters,
+ * within a variable's size. */
+static gchar *
+query_of(const gchar *text)
+{
+	gchar *query = g_utf8_make_valid(text, -1);
 	guint i;
 
-	*results = NULL;
-	if (not_books(kind, error))
-		return FALSE;
-	query = g_utf8_make_valid(text, -1);
 	if (strlen(query) > AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES) {
 		gchar *end = query + AXIS_HTTP_GRAPHQL_MAX_STRING_BYTES;
 
@@ -118,32 +110,123 @@ hc_search(
 		if ((guchar)query[i] < 0x20 || query[i] == 0x7f)
 			query[i] = ' ';
 	}
-	page_text = g_strdup_printf("%u", MAX(page, 1));
+	return query;
+}
+
+/* One page of one of the two searches: the ids, and how many books it
+ * has (-1: not said). */
+static gboolean
+search_ids(
+	AxisMetaFetch  *fetch,
+	const gchar    *document,
+	const gchar    *query,
+	guint           page,
+	GArray        **ids,
+	gint64         *found,
+	GError        **error
+){
+	g_autofree gchar *page_text = g_strdup_printf("%u", page);
+	g_autoptr(GBytes) body = NULL;
+	AxisHttpGraphqlVariable variables[2];
+	const gchar *data = NULL;
+	gsize length = 0;
+
 	variables[0].name = "q";
 	variables[0].type = AXIS_HTTP_GRAPHQL_STRING;
 	variables[0].value = query;
 	variables[1].name = "page";
 	variables[1].type = AXIS_HTTP_GRAPHQL_INT;
 	variables[1].value = page_text;
-	if (!ask(fetch, search_query, variables, 2, &found, &data, &length, error) ||
-	    !axis_meta_hardcover_parse_search(data, length, &ids, error))
+	return ask(fetch, document, variables, 2, &body, &data, &length, error) &&
+	       axis_meta_hardcover_parse_search(data, length, ids, found, error);
+}
+
+/*
+ * A page of a search, three questions: the books of the words in every
+ * field, the books whose authors' names have the words (most read first),
+ * and the brief records of both.  The page leads with the work of that
+ * title, then the author's works, then the rest (axis-meta-book.c).  A
+ * year (the identify flow's, never the Add page's) asks the plain search
+ * alone, two questions, and narrows it to works first published then.
+ */
+static gboolean
+hc_search(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	AxisMetaKind                 kind,
+	const gchar                 *text,
+	gint                         year,
+	guint                        page,
+	GPtrArray                  **results,
+	GError                     **error
+){
+	g_autofree gchar *query = NULL;
+	g_autoptr(GBytes) brief = NULL;
+	g_autoptr(GArray) by_title = NULL;
+	g_autoptr(GArray) by_author = NULL;
+	g_autoptr(GArray) all = NULL;
+	GPtrArray *title_works = NULL;
+	GPtrArray *author_works = NULL;
+	gint64 title_found = -1;
+	gint64 author_found = -1;
+	gint64 total;
+	GString *list;
+	const gchar *data = NULL;
+	gsize length = 0;
+	AxisHttpGraphqlVariable variable;
+	guint i;
+	guint j;
+
+	*results = NULL;
+	if (not_books(kind, error))
 		return FALSE;
-	if (ids->len == 0) {
+	page = MAX(page, 1);
+	query = query_of(text);
+	if (!search_ids(fetch, search_query, query, page, &by_title, &title_found, error))
+		return FALSE;
+	if (year == 0 && !search_ids(fetch, author_query, query, page, &by_author, &author_found, error))
+		return FALSE;
+	all = g_array_new(FALSE, FALSE, sizeof(gint64));
+	for (i = 0; i < 2; i++) {
+		GArray *ids = i == 0 ? by_author : by_title;
+
+		for (j = 0; ids != NULL && j < ids->len && all->len < AXIS_HTTP_GRAPHQL_MAX_LIST_ITEMS; j++) {
+			gint64 id = g_array_index(ids, gint64, j);
+			gboolean twice = FALSE;
+			guint k;
+
+			for (k = 0; k < all->len && !twice; k++)
+				twice = g_array_index(all, gint64, k) == id;
+			if (!twice)
+				g_array_append_val(all, id);
+		}
+	}
+	/* A page after this one: either search has more than the pages up to
+	 * here; the count shown is the larger. */
+	total = MAX(title_found, author_found);
+	axis_meta_fetch_set_found(fetch, total, (title_found > (gint64)page * AXIS_META_HARDCOVER_SEARCH_PAGE) ||
+		(author_found > (gint64)page * AXIS_META_HARDCOVER_SEARCH_PAGE) ||
+		(title_found < 0 && by_title->len >= AXIS_META_HARDCOVER_SEARCH_PAGE));
+	if (all->len == 0) {
 		*results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
 		return TRUE;
 	}
 	list = g_string_new(NULL);
-	for (i = 0; i < ids->len && i < AXIS_HTTP_GRAPHQL_MAX_LIST_ITEMS; i++)
-		g_string_append_printf(list, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(ids, gint64, i));
-	variables[0].name = "ids";
-	variables[0].type = AXIS_HTTP_GRAPHQL_INT_LIST;
-	variables[0].value = list->str;
-	if (!ask(fetch, books_query, variables, 1, &brief, &data, &length, error) ||
-	    !axis_meta_hardcover_parse_books(data, length, ids, results, error)) {
+	for (i = 0; i < all->len; i++)
+		g_string_append_printf(list, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(all, gint64, i));
+	variable.name = "ids";
+	variable.type = AXIS_HTTP_GRAPHQL_INT_LIST;
+	variable.value = list->str;
+	/* One answer, read for each search in its order. */
+	if (!ask(fetch, books_query, &variable, 1, &brief, &data, &length, error) ||
+	    !axis_meta_hardcover_parse_books(data, length, by_title, &title_works, error) ||
+	    (by_author != NULL && !axis_meta_hardcover_parse_books(data, length, by_author, &author_works, error))) {
 		g_string_free(list, TRUE);
+		g_clear_pointer(&title_works, g_ptr_array_unref);
 		return FALSE;
 	}
 	g_string_free(list, TRUE);
+	*results = axis_meta_book_merge_search(text, title_works, author_works);
 	/* A year narrows the results to works first published then. */
 	if (year != 0) {
 		for (i = (*results)->len; i > 0; i--) {
@@ -282,14 +365,15 @@ hc_find(
 	return TRUE;
 }
 
-/* Assumption 12: no image of Hardcover's is fetched. */
+/* Assumption 12: the reference is the cover's path on the image host,
+ * the same for every size (Axis makes its own smaller copies). */
 static gchar *
 hc_image_path(
 	const AxisMetaProviderInfo *info,
 	const gchar                *ref,
 	AxisMetaArtSize             size
 ){
-	return NULL;
+	return axis_meta_image_ref_valid(ref) ? g_strdup(ref) : NULL;
 }
 
 /* ── The provider ───────────────────────────────────────────────── */

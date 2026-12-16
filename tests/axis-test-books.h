@@ -7,7 +7,9 @@
  * tests/fixtures/openlibrary: "The Saltmere Ledger" (OL9000001W) by Ann
  * Example, with its paperback (ISBN 9780000000019, OL9000101M), its ebook
  * (9780000000026, OL9000102M) and an audio edition; any search answers the
- * search fixture.
+ * search fixture, but a search of the authors' names alone (author=), which
+ * finds nothing, and a search with "gus" in it, which finds the works of
+ * the made-up Gus Mockname over two pages of 20 (see axis-test-books.c).
  */
 
 #ifndef AXIS_TEST_BOOKS_H
@@ -24,6 +26,7 @@ G_BEGIN_DECLS
 #define AXIS_TEST_BOOKS_PAPERBACK "9780000000019"
 #define AXIS_TEST_BOOKS_EBOOK     "9780000000026"
 #define AXIS_TEST_BOOKS_WORK      "OL9000001W"
+#define AXIS_TEST_BOOKS_GUS_WORKS 25
 
 typedef struct
 {

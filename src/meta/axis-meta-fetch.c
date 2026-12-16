@@ -829,7 +829,29 @@ axis_meta_fetch_image(
 	gchar         **content_type,
 	GError        **error
 ){
+	/* A provider Axis signs in to is sent nothing, not even a request for an
+	 * image, while Axis is not signed in to it. */
+	if (fetch->provider->signin != NULL && !axis_meta_signin_held(fetch->meta, fetch->provider)) {
+		*body = NULL;
+		if (content_type != NULL)
+			*content_type = NULL;
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE, "%s's images are fetched only while Axis "
+			"is signed in to it", fetch->provider->info->label);
+		return FALSE;
+	}
 	return request(fetch, TRUE, path, body, content_type, error);
+}
+
+void
+axis_meta_fetch_set_found(
+	AxisMetaFetch *fetch,
+	gint64         total,
+	gboolean       more
+){
+	g_return_if_fail(fetch != NULL);
+
+	fetch->found_total = total >= 0 ? total : -1;
+	fetch->found_more = more;
 }
 
 /* ── Questions ──────────────────────────────────────────────────── */
@@ -903,6 +925,8 @@ store_results(
 	const gchar           *query,
 	gint                   year,
 	GPtrArray             *titles,
+	gint64                 total,
+	gboolean               more,
 	GError               **error
 ){
 	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
@@ -931,7 +955,7 @@ store_results(
 		if (id != 0)
 			g_array_append_val(ids, id);
 	}
-	if (!axis_meta_store_put_lookup(conn, provider->info->name, kind, lookup, query, year, ids, &local)) {
+	if (!axis_meta_store_put_lookup(conn, provider->info->name, kind, lookup, query, year, ids, total, more, &local)) {
 		axis_db_pool_release(self->pool, conn);
 		axis_meta_set_failed(error, local);
 		return FALSE;
@@ -1012,7 +1036,8 @@ run_title(
 		g_array_append_val(ids, id);
 	/* A negative answer is remembered as an empty lookup, and a positive
 	 * one replaces it.  Failing to note it is not worth failing for. */
-	(void)axis_meta_store_put_lookup(conn, info->name, pending->kind, "title", pending->text, 0, ids, NULL);
+	(void)axis_meta_store_put_lookup(conn, info->name, pending->kind, "title", pending->text, 0, ids, -1, FALSE,
+		NULL);
 	axis_db_pool_release(self->pool, conn);
 	if (!ok) {
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s has no such title", info->label);
@@ -1252,9 +1277,12 @@ run_ask(
 	fetch.provider = pending->provider;
 	fetch.cancellable = cancellable;
 	fetch.deadline_us = g_get_monotonic_time() + (gint64)budget_ms * 1000;
+	fetch.found_total = -1;
 
 	switch (pending->ask) {
-	case AXIS_META_ASK_SEARCH:
+	case AXIS_META_ASK_SEARCH: {
+		g_autofree gchar *lookup = axis_meta_search_lookup_name(MAX(pending->page, 1));
+
 		if (!info->search(info, &fetch, pending->kind, pending->text, pending->number, MAX(pending->page, 1), &titles,
 		        error))
 			return FALSE;
@@ -1262,9 +1290,10 @@ run_ask(
 			titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
 		if (!check_titles(titles, info->name, FALSE, error))
 			return FALSE;
-		ok = store_results(self, pending->provider, pending->kind, pending->page > 1 ? "search2" : "search",
-			pending->query, pending->number, titles, error);
+		ok = store_results(self, pending->provider, pending->kind, lookup, pending->query, pending->number, titles,
+			fetch.found_total, fetch.found_more, error);
 		break;
+	}
 	case AXIS_META_ASK_FIND: {
 		g_autofree gchar *query = g_strdup_printf("%s:%s", pending->text, pending->query);
 
@@ -1274,7 +1303,7 @@ run_ask(
 			titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
 		if (!check_titles(titles, info->name, FALSE, error))
 			return FALSE;
-		ok = store_results(self, pending->provider, pending->kind, "find", query, 0, titles, error);
+		ok = store_results(self, pending->provider, pending->kind, "find", query, 0, titles, -1, FALSE, error);
 		break;
 	}
 	case AXIS_META_ASK_TITLE:

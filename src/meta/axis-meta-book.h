@@ -23,6 +23,8 @@
 
 #include <glib.h>
 
+#include "meta/axis-meta-model.h"
+
 G_BEGIN_DECLS
 
 /* Limits on one answer's books part. */
@@ -273,6 +275,62 @@ axis_meta_isbn13_of(const gchar *text);
 /* The ISBN-10 of an ISBN-13 that starts 978, or %NULL. */
 gchar *
 axis_meta_isbn10_of(const gchar *isbn13);
+
+/* ── A search by words ──────────────────────────────────────────── */
+
+/**
+ * axis_meta_book_words:
+ * @text: (nullable): a title, a name, or what was typed
+ *
+ * @text folded for comparing: lower case, accents taken off, every run of
+ * characters that are neither letters nor digits one space, no space at
+ * either end.  At most 1024 bytes of @text are looked at.
+ *
+ * Returns: (transfer full) (nullable): the words, or %NULL when there are
+ *   none
+ */
+gchar *
+axis_meta_book_words(const gchar *text);
+
+/**
+ * axis_meta_book_by_author:
+ * @title: a book
+ * @words: what was searched for, folded (axis_meta_book_words())
+ *
+ * Whether one of @title's authors (credits of the role "author") has a name
+ * with every word of @words in it: "example" and "ann example" are words of
+ * Ann Example's name, "ann other" are not.
+ */
+gboolean
+axis_meta_book_by_author(
+	const AxisMetaTitle *title,
+	const gchar         *words
+);
+
+/**
+ * axis_meta_book_merge_search:
+ * @text: what was searched for
+ * @by_title: (transfer full): one page of the provider's search by every
+ *   field (titles, authors, series), in its order
+ * @by_author: (transfer full) (nullable): the same page of its search of
+ *   the authors' names alone, most read first
+ *
+ * One page of a search of books, as Axis shows it: the works whose title is
+ * @text, then the works of an author whose name has every word of @text
+ * (from @by_author, most read first), then the rest of @by_title, leaving
+ * out the works of such an author (they are on a page of @by_author: so a
+ * work is on one page only, and an author's works are all there, most read
+ * first, across the pages).  A work is once on the page.  At most
+ * %AXIS_META_MAX_RESULTS titles.
+ *
+ * Returns: (transfer full) (element-type AxisMetaTitle): the page
+ */
+GPtrArray *
+axis_meta_book_merge_search(
+	const gchar *text,
+	GPtrArray   *by_title,
+	GPtrArray   *by_author
+);
 
 G_END_DECLS
 
