@@ -131,7 +131,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		fx->quality);
 	fx->tv = axis_tv_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage,
 		fx->quality);
-	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, fx->t->storage);
+	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, NULL, NULL, fx->t->storage);
 	fx->ready_ui = axis_web_ready_new(fx->meta, fx->indexers, fx->downloads, fx->t->storage);
 
 	fx->registry = axis_module_registry_new();
@@ -362,7 +362,7 @@ find_paperback(Fixture *fx)
 	 * checklist item links. */
 	if (query_int(fx, "SELECT count(*) FROM library_root WHERE media_type = 'books'") == 0) {
 		assert_contains(reply.body, "There is no library folder for Books yet. A book can wait without one. Before "
-			"Axis files books, open </span><a href=\"/storage\">Storage</a><span>, open a disk");
+			"Axis searches for books, open </span><a href=\"/storage\">Storage</a><span>, open a disk");
 		assert_contains(reply.body, "open a disk, and add a library folder whose &quot;What it holds&quot; is Books.");
 	}
 	assert_csp_clean(reply.body);
@@ -442,11 +442,15 @@ test_viewer(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "<h1><bdi>The Saltmere Ledger</bdi></h1>");
 	assert_contains(reply.body, "by Ann Example");
-	assert_contains(reply.body, "This version of Axis keeps the list of books and does not search for them or "
-		"download them yet.");
+	assert_contains(reply.body, "Axis has no file of it, and it has no library folder: nothing is searched for it "
+		"until it has one.");
+	/* This daemon has no indexers or download clients for books: no
+	 * search, and no button for one. */
+	assert_contains(reply.body, "This Axis does not search for books.");
+	assert_lacks(reply.body, "Search now");
 	assert_contains(reply.body, "<code>9780000000019</code>");
 	/* No library folder: said, with no link a viewer cannot use. */
-	assert_contains(reply.body, "<dd>None yet: a book can wait without one, and needs one before Axis files it</dd>");
+	assert_contains(reply.body, "<dd>None yet: a book can wait without one, and needs one before Axis searches for it</dd>");
 	assert_lacks(reply.body, "href=\"/storage\"");
 	assert_lacks(reply.body, "Add a library folder for Books");
 	assert_lacks(reply.body, "/edit\"");
@@ -563,9 +567,9 @@ test_attribution(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "None yet: a book can wait without one");
 	/* No library folder for Books: the fact and the Settings card's help
 	 * line link where one is added, as the dashboard's checklist item does. */
-	assert_contains(reply.body, "<dd><span><span>None yet: a book can wait without one, and needs one before Axis files "
-		"it. </span><a href=\"/storage\">Add a library folder for Books</a><span>: open a disk under Storage");
-	assert_contains(reply.body, "Before Axis files books, open </span><a href=\"/storage\">Storage</a>");
+	assert_contains(reply.body, "<dd><span><span>None yet: a book can wait without one, and needs one before Axis "
+		"searches for it. </span><a href=\"/storage\">Add a library folder for Books</a><span>: open a disk under Storage");
+	assert_contains(reply.body, "Before Axis searches for books, open </span><a href=\"/storage\">Storage</a>");
 	/* The editions, the audio one among them; the paperback by its ISBN. */
 	assert_contains(reply.body, "Le Registre de Saltmere");
 	assert_contains(reply.body, "<code>9780000000019</code>");
@@ -837,7 +841,7 @@ test_checklist_item(Fixture *fx, gconstpointer data)
 
 		board = get_as(fx, fx->admin, page);
 		g_assert_cmpuint(board.status, ==, 200);
-		assert_contains(board.body, "needs one before Axis files it. </span><a href=\"#settings\">Choose one under "
+		assert_contains(board.body, "needs one before Axis searches for it. </span><a href=\"#settings\">Choose one under "
 			"Settings</a>");
 		assert_lacks(board.body, "There is no library folder for Books yet.");
 		assert_lacks(board.body, ">Add a library folder for Books</a>");

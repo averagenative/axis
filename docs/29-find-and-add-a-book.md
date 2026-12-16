@@ -1,15 +1,18 @@
 # Find and add a book
 
 This page shows you how to switch the Books module on, find an ebook by its
-title, its author or an ISBN, and add it to the list of books that Axis
-looks after. It also shows you how to sign Axis in to Hardcover, which
-knows the series a book belongs to and its place in them. The example
+title, its author or an ISBN, add it to the list of books that Axis looks
+after, and have Axis search for it and download it. It also shows you how
+to sign Axis in to Hardcover, which knows the series a book belongs to and
+its place in them, and how to read why Axis chose a release. The example
 books are "The Saltmere Ledger" and "The Copperfen Gate" by Ann Example.
-Allow about 10 minutes, and 5 more for Hardcover.
+Allow about 15 minutes, and 5 more for Hardcover.
 
-This version of Axis keeps the list of books you want. It does not search
-for books or download them yet: a book you add reads **Wanted** and waits.
-Searching, downloading and filing books come in later versions.
+Axis searches your indexers for a wanted book, takes the best release that
+the book's format profile accepts, and sends it to a download client. This
+version doesn't file books yet: once a book has downloaded, it waits at its
+download client, its state reads **To import**, and Axis neither moves nor
+deletes it. Filing books in a library folder comes in a later version.
 
 ## Before you begin
 
@@ -23,13 +26,21 @@ You need:
   from the Internet Archive (`archive.org`). Open Library needs no account
   and no key.
 
+To search for books and download them, you also need:
+
+- An indexer that offers books, and a download client of the same kind:
+  Usenet or torrent. See
+  [Connect indexers and download clients](03-connect-indexers-and-download-clients.md).
+  Axis asks for books only the indexers whose capabilities list book
+  categories (7000, Books, and its children except magazines and comics).
+- A library folder for books. A book can wait without one, but Axis
+  searches for a book only once it has one. See
+  [Add disks and library folders](02-add-disks-and-library-folders.md).
+
 Optional: a Hardcover account, to sign Axis in to Hardcover. Axis then
 also reaches `api.hardcover.app`, and `assets.hardcover.app` for covers.
 Without a sign-in, Open Library gives everything, and nothing is sent to
 Hardcover.
-
-A library folder for books is optional for now. A book can wait without
-one, and Axis needs one before it files books in a later version.
 
 ## Switch the Books module on
 
@@ -173,8 +184,10 @@ attention** lists the line "sign in to Hardcover again" with a link to
 4. On the card of "The Saltmere Ledger", select **Add**.
 
 The book's page opens and says "Added to Books." Its state reads
-**Wanted**, with the reason: Axis has no file of it, and this version keeps
-the list of books and does not search for them or download them yet.
+**Wanted**, with the reason: Axis has no file of it, and it is searched for
+automatically, the books never searched first. Axis doesn't search at the
+moment you add a book: the scheduler takes it within 15 minutes, or select
+**Search now** on its page.
 
 A book is the work, not one edition. Its page lists the **Editions** that
 the details provider knows, with their ISBNs. Axis keeps them to recognize
@@ -194,12 +207,164 @@ Each book has one state, worked out from what Axis knows of it:
 
 | State | What it means |
 | --- | --- |
-| **Wanted** | Axis has no file of the book. This version does not search for it yet. |
+| **Wanted** | Axis has no file of the book and looks for it. The reason says what its last search found, or that the book has no library folder yet. |
+| **Searching** | A search for the book is queued or running. |
+| **Downloading** | A release of the book is at a download client. Axis follows it, and tries the next best release if it fails. |
+| **To import** | The release has downloaded. This version doesn't file books: the file waits at its download client, and Axis doesn't move, file or delete it. |
+| **Needs attention** | Axis searched for the book 20 times without finding a release its profile accepts. It now searches once a week. |
 | **Not out yet** | The book is first published on a day in the future. The reason gives the day, the month or the year, as precisely as Open Library knows it. Nothing is searched for it before then. |
-| **Not monitored** | An administrator stopped it. Axis does not look for it. |
+| **Not monitored** | An administrator stopped it. Axis doesn't look for it. A download already sent goes on. |
 
-**All** has a tab for each state. **Wanted** lists the wanted books, each
-with its reason. The dashboard counts the books in each state.
+**All** has a tab for each state. **Wanted** lists the books Axis looks
+for, each with its reason: those that are **Wanted**, **Searching** and
+**Needs attention**. The dashboard counts the books in each state.
+
+## Search for a book and download it
+
+Axis searches for wanted books by itself. Every 15 minutes, the scheduler
+takes at most five books, those never searched first and then those
+searched least recently. It leaves out a book that is not monitored, not
+out yet, has no library folder, or has a download in flight.
+
+Each search of one book that grabs nothing doubles the wait before the
+next, from 6 hours up to 7 days. After 20 searches in a row without a
+release that its profile accepts, the book reads **Needs attention** and is
+searched once a week. A grab, or a change of its format profile, starts
+the count over.
+
+Axis asks only the indexers that offer books, and only in their book
+categories. An indexer whose capabilities offer a book search with an
+author and a title is asked for both. Any other is asked for the words
+"author title", then "title author" when that finds nothing. A search for a
+movie or a series never takes a book.
+
+On a book's page, the **Releases** card has two buttons for an
+administrator:
+
+- **Search now** queues a search of the book ahead of the scheduler's, and
+  grabs the best release the profile accepts, as the scheduler would.
+- **Manual search** lists every release the indexers answer, grouped by
+  what the format profile and the fixed rules make of each. It grabs
+  nothing by itself. From its list, **Grab this one** sends a release with
+  the format profile set aside, and **Grab it by force** sends a release
+  that a rule about its name rules out, such as a pack of several books,
+  once you confirm that it's the book. **Block this release** puts a
+  release on the book's blocklist.
+
+The **Blocklist** card on the book's page lists the releases that no search
+takes again: one that failed to download, one you blocked, or one you
+gave up on. Select **Take it off the blocklist** to let a search take it
+again.
+
+These settings are in the **Books** card under **System**, then
+**General**, then **Settings**:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Book searches per 15-minute run** | 5 | How many books one run of the scheduler searches for. |
+| **Shortest time between two searches of a book** | 6 hours | Where the doubling starts. |
+| **Longest time between two searches of a book** | 7 days | Where the doubling stops. |
+| **Give up on a stalled book download after** | 6 hours | A download that hasn't grown for this long is put on the blocklist, removed, and the next best release is sought. |
+| **Prefer book releases from** | Either | Between two releases the profile ranks equal, the one from this kind of indexer goes first. |
+| **Usenet retention for book searches, in days** | 0 | How long your Usenet provider keeps articles. An older Usenet release is refused. 0 means not known. |
+
+## Read why Axis chose a release
+
+The **Releases** card on a book's page lists what the book's last search
+found. A line above the table says when it ran, who asked for it, and what
+came of it. Each row is one release with its **Format**, its **Size**, the
+indexer it came **From** with the number of seeders of a torrent, and its
+**Verdict**: **Accepted, ranked first.**, **Accepted.**, or each reason it
+was refused.
+
+### How Axis knows that a release is the book
+
+Axis reads a book's release name with a reader of its own, not the one for
+movies. It finds the author part, the title, a series and its number, a
+year, the formats the name states, a language, and the words that mark a
+retail release, a pack, a summary, a study guide or an audio release.
+
+A release is the book when all of these hold:
+
+- Its title is the book's title, with or without the subtitle, or the
+  title of one of its editions in a language of the profile. Case,
+  punctuation and accents don't count.
+- It names one of the book's authors, by the family name, in its author
+  part. A name with no author part must name the author anywhere.
+- No other book of the same author, and no other book with that title that
+  Open Library or Hardcover knows, fits as well.
+
+When the indexer gives an ISBN with the release, the ISBN settles it: an
+edition of the book is the book, and an edition of another book is not.
+
+### What is never taken
+
+These rules hold whatever the format profile says:
+
+| Verdict | Why |
+| --- | --- |
+| "it is not this book (another of Ann Example's works: ...)" | The name gives another title of the same author. |
+| "it is not this book (no author of this book is named ...)" | The title fits, but the name gives no author of the book. |
+| "it could be more than one book" | Another book fits the name as well. |
+| "it is a pack of several books" | The name says "Books 1-4", "Collected Works", "Box Set", "Omnibus" or the like. You can grab it by force from a manual search. |
+| "it is a summary of the book" or "it is a study guide or a workbook" | The name says so. |
+| "it is an audio release, not an ebook" | The name or the indexer's category says it's an audiobook. |
+| "its indexer does not file it under ebooks or books" | The indexer gave it another category. |
+
+### What the format profile decides
+
+A format profile refuses a release when:
+
+- Its name states a format that the profile doesn't take, such as PDF under
+  **Ebook, EPUB first**. A name that states several formats is taken in the
+  best of them that the profile takes.
+- Its name states no format, and the profile wants one. **Ebook, any
+  format** takes a release that names no format, after every format it
+  names.
+- Its name states a language that the profile doesn't take.
+- It's larger than the profile's largest size, or smaller than 10 KiB.
+- It's a Usenet release older than your provider's retention.
+- Its name has a word the profile refuses.
+
+The profile ranks the releases it accepts:
+
+1. By the place of their format in the profile. Under **Ebook, EPUB
+   first**, an EPUB comes before an AZW3, and an AZW3 before a MOBI.
+2. A retail release first, when the profile prefers one.
+3. The kind of source set in **Prefer book releases from**.
+4. The most seeders, for a torrent, or the youngest post, for Usenet.
+5. The newest.
+
+A torrent whose indexer says that no one seeds it comes after every other
+release. For example, a search that finds
+`Ann Example - The Saltmere Ledger (2021) (retail) (mobi)` and
+`Ann Example - The Saltmere Ledger (2021) (epub)` under **Ebook, EPUB
+first** grabs the EPUB: its format comes first, so being retail doesn't
+lift the MOBI above it.
+
+## When a book has downloaded
+
+When the download client says that the release has arrived, the book reads
+**To import** and its page has a **Download** line, such as "Ann Example -
+The Saltmere Ledger (2021) (epub), downloaded: it waits at its download
+client, as this version of Axis does not file books", with a link to
+**Downloads**. The history says when it arrived.
+
+This version of Axis doesn't file books. Until a later version does, the
+download stays where the client put it:
+
+- Axis doesn't move, rename or delete it, and doesn't search for the book
+  again.
+- The **Downloads** page lists it as completed, and **Leftovers** doesn't
+  list it.
+- If the download client no longer has the download, for example because
+  you removed it there, the book still reads **To import**, and its reason
+  says that the client no longer has it. Axis doesn't search for the book
+  again by itself. To have it searched for again, remove the book and add
+  it again.
+
+You can copy the file from the download client's folder yourself. Axis
+doesn't know of that copy.
 
 ## Change or remove a book
 
@@ -211,12 +376,17 @@ A book with no library folder says **None yet** in **Library folder**. For
 an administrator, the line links to **Settings** on the same page when a
 library folder for books exists, and to **Storage** when none exists yet.
 
+Changing the **Format profile** starts the count of searches over, and
+the book is due for a search at once.
+
 To stop managing a book, tick **Yes, remove it from Books** in **Remove**,
 and select **Remove**. Axis keeps the book's details, and **History** keeps
-its name.
+its name. A download of the book already sent stays at its download client,
+and Axis no longer follows it.
 
-**History** lists every book added, changed and removed, the latest first,
-with the account that did it.
+**History** lists every book added, changed and removed, every search,
+grab and download that arrived, the latest first, with the account that did
+it.
 
 ## See where the details come from
 
@@ -256,6 +426,12 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | A cover is missing | Neither provider has a cover for the book, Hardcover gave its cover at an address Axis does not take, or Axis could not fetch it yet. | Open the page again later. |
 | An author's books are not all on the first page | A page holds one page of each of the provider's two searches. | Select **Next page**. |
 | "There are no more results." | You opened a page after the last one. | Select **First page**. |
+| A book reads **Wanted** with "it has no library folder" | Axis searches for a book only once it has a library folder. | Choose one in the book's **Settings**, or add one under **Storage**. |
+| "Not searched yet." under **Releases** | The scheduler hasn't reached the book yet. | Wait up to 15 minutes, or select **Search now**. |
+| Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. |
+| Every release is refused | The profile takes none of them, or none is certainly the book. | Read each release's verdict under **Releases**. Try **Ebook, any format**, or grab one from a **Manual search**. |
+| **Needs attention**: "Searched 20 times without an acceptable release" | An ebook is often posted once or not at all. | Run a **Manual search**, or change the format profile, which starts the count over. |
+| A book stays **To import** | This version doesn't file books. | Copy the file from the download client yourself, or wait for a version that files books. |
 
 ## Verified
 
@@ -270,6 +446,19 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   checklist item are covered by the test suite, with a real database and a
   stand-in Open Library (`tests/test-books.c`, `tests/test-web-books.c`,
   `tests/test-meta-openlibrary.c`).
+- A book's search, its ranking (EPUB before a retail MOBI), the refusal of
+  a format the profile doesn't take, of a pack, of another book of the same
+  author and of another author, the grab, the download that arrives and
+  waits as **To import**, the scheduler's five a run, and the twentieth
+  search are covered by the test suite, with a stand-in Newznab indexer
+  that offers a book search and a stand-in download client
+  (`tests/test-books.c`). The reading of release names is covered by
+  `tests/test-release.c` and its fuzz target, and the indexers' book
+  searches by `tests/test-indexer-newznab.c`, `tests/test-indexer-sites.c`
+  and `tests/test-indexer-cardigann.c`.
+- Not run against a real indexer or a real download client. The
+  **Releases** card, the **Blocklist** card and the manual search of a
+  book are not covered by a test of the pages.
 - A search by a made-up author's name with 25 books, over two pages, at
   Open Library and at Hardcover, and a cover from Hardcover's image host,
   are covered by the test suite with stand-ins

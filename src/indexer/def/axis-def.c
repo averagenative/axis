@@ -10,6 +10,7 @@
  */
 
 #include "indexer/def/axis-def.h"
+#include "indexer/axis-indexer-model.h"
 
 #include <string.h>
 
@@ -615,6 +616,8 @@ read_caps(
 			def->covers_movies = TRUE;
 		if (category->newznab >= 5000 && category->newznab < 6000)
 			def->covers_tv = TRUE;
+		if (axis_indexer_category_is_book(category->newznab))
+			def->covers_books = TRUE;
 		if (category->newznab < 8000)
 			other_only = FALSE;
 	}
@@ -651,10 +654,14 @@ read_caps(
 		} else if (strcmp(mode, "movie-search") == 0) {
 			def->modes |= AXIS_DEF_MODE_MOVIE;
 			def->movie_params = bits;
+		} else if (strcmp(mode, "book-search") == 0) {
+			def->modes |= AXIS_DEF_MODE_BOOK;
 		}
 	}
-	if (!def->covers_movies && !def->covers_tv && !def->general)
-		add_need(def, TRUE, "it has no movie, TV or general category, so there is nothing Axis would search it for");
+	/* A site of books only is searched for books only (add-books-module). */
+	if (!def->covers_movies && !def->covers_tv && !def->covers_books && !def->general)
+		add_need(def, TRUE, "it has no movie, TV, book or general category, so there is nothing Axis would search it "
+			"for");
 }
 
 /* A name that means a key or a password. */

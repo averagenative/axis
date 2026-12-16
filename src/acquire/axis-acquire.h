@@ -1013,6 +1013,60 @@ axis_acquire_hand_preview_free(AxisAcquireHandPreview *preview);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquireHandPreview, axis_acquire_hand_preview_free)
 
 /**
+ * AxisAcquireOwnContext:
+ * @protocol: the module's preferred kind of source
+ * @retention_days: the module's Usenet retention, 0 for none
+ * @now_us: the time of the decision (the database's clock)
+ *
+ * What a module's own decision of a release shares with the others.
+ */
+typedef struct
+{
+	AxisQualityProtocolPreference protocol;
+	gint                          retention_days;
+	gint64                        now_us;
+} AxisAcquireOwnContext;
+
+/**
+ * AxisAcquireOwnJudge:
+ * @profile_noun: what the module's profile is called in sentences ("format
+ *   profile")
+ * @read: in place of the film reader, the matcher and the identifiers an
+ *   indexer states (axis_release_parse(), axis_release_match(),
+ *   axis_acquire_stated()): reads @considered's name against @titles (as
+ *   prepare() gave them) and sets @match, @matched (0 for the first title,
+ *   -1 for none), @match_text and @data; @parsed stays %NULL
+ * @decide: in place of the quality layer's decision: the verdict of the
+ *   module's own profile for @considered, the @index-th release, with its
+ *   reasons and its ranking keys (axis_quality_verdict_new())
+ * @quality: the word a release's quality is stored as (static, at most 40
+ *   bytes): the candidate's and the grab's quality column
+ * @label: a stored @quality in words, for a sentence (static)
+ * @versus: why @best is ranked above @next, a clause to follow "above the
+ *   next for"
+ * @order: (nullable): a stored @quality's place for sorting a list of
+ *   releases, the best first (-1: none)
+ *
+ * A module whose releases are not films or episodes (add-books-module): its
+ * names are read and its releases decided by its own rules, the quality
+ * layer and its profiles are not asked, and load() reads the module's own
+ * profile (want->profile_usable, want->profile_name).  Every other step of
+ * a search, a grab and the follow-up is the shared code's.
+ */
+typedef struct
+{
+	const gchar *profile_noun;
+	void         (*read)(gpointer data, AxisAcquireWant *want, const GPtrArray *titles,
+	                     AxisAcquireConsidered *considered);
+	AxisQualityVerdict *(*decide)(gpointer data, AxisAcquireWant *want, const AxisAcquireConsidered *considered,
+	                              guint index, const AxisAcquireOwnContext *context);
+	const gchar *(*quality)(gpointer data, const AxisAcquireConsidered *considered);
+	const gchar *(*label)(const gchar *quality);
+	gchar       *(*versus)(gpointer data, const AxisAcquireConsidered *best, const AxisAcquireConsidered *next);
+	gint         (*order)(const gchar *quality);
+} AxisAcquireOwnJudge;
+
+/**
  * AxisAcquireOwnerInfo:
  *
  * A module's side.  The table and column names are fixed strings of the
@@ -1152,8 +1206,13 @@ typedef struct
 	 * under which the prune of old searches keeps it whatever its age,
 	 * besides the rules of every module (axis_acquire_prune_searches()):
 	 * what the module's pages read of old searches that those rules would
-	 * let go.  The last member. */
+	 * let go. */
 	const gchar *search_kept_sql;
+	/* (nullable) The module's own reading and decision of its releases (see
+	 * AxisAcquireOwnJudge); %NULL for films and series, whose names the
+	 * shared code reads and whose releases the quality layer decides.  The
+	 * last member. */
+	const AxisAcquireOwnJudge *own;
 } AxisAcquireOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */

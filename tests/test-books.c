@@ -1,13 +1,17 @@
 /*
  * test-books.c - the Books module with a real database: off until switched
- * on, adding a book by ISBN and twice, a book that is not out yet, and the
- * books kept while the module is off
+ * on, adding a book by ISBN and twice, a book that is not out yet, the
+ * books kept while the module is off, and a book's search, its grab and
+ * the scheduler
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Spec scenarios (books): A fresh installation; Switched off with books;
- * Added by ISBN; Twice; Not out yet.  Open Library is a stand-in on
- * loopback (tests/axis-test-books.h); nothing is downloaded, and no
- * indexer exists to be asked.
+ * Added by ISBN; Twice; Not out yet; EPUB before MOBI; A format the profile
+ * does not take; A pack; Another book of the same author; Another author;
+ * Pacing; Twenty searches; Nothing acceptable.  Open Library is a stand-in
+ * on loopback (tests/axis-test-books.h), the indexer a Newznab stand-in
+ * that offers a book search (tests/axis-test-newznab.h) and the download
+ * client a fake (tests/axis-test-download.h).
  */
 
 #include <glib.h>
@@ -16,13 +20,20 @@
 #include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-download.h"
+#include "axis-test-jobs.h"
 #include "axis-test-library.h"
+#include "axis-test-newznab.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
+#include "download/axis-download.h"
+#include "indexer/axis-indexer.h"
+#include "indexer/axis-indexer-newznab.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
 
 #define WAIT 5000
+#define NZB_KEY "fixture-key-books-7d21"
 
 typedef struct
 {
@@ -35,6 +46,11 @@ typedef struct
 	AxisTestOpenLibrary *ol;
 	AxisBooks           *books;
 	AxisModuleRegistry  *registry;
+	AxisIndexers        *indexers;
+	AxisDownloads       *downloads;
+	AxisTestNewznab     *nzb;
+	AxisTestDownloadFake *fake;
+	gint64               client_id;
 } Fixture;
 
 static AxisModuleInfo meta_stand_in;
@@ -66,7 +82,26 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	tuning.request_timeout_ms = 3000;
 	tuning.background_ms = 8000;
 	axis_meta_set_tuning(fx->meta, &tuning);
-	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, fx->t->storage);
+	fx->indexers = axis_indexers_new(fx->t->pool, fx->settings);
+	g_assert_true(axis_indexers_add_kind(fx->indexers, axis_indexer_newznab_kind(), &error));
+	{
+		AxisIndexerTuning indexer_tuning;
+
+		memset(&indexer_tuning, 0, sizeof(indexer_tuning));
+		indexer_tuning.request_timeout_ms = 3000;
+		indexer_tuning.wait_ms = 5000;
+		axis_indexers_set_tuning(fx->indexers, &indexer_tuning);
+	}
+	fx->downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	g_assert_true(axis_downloads_add_kind(fx->downloads, axis_test_download_kind(AXIS_DOWNLOAD_USENET), &error));
+	{
+		AxisDownloadTuning download_tuning;
+
+		memset(&download_tuning, 0, sizeof(download_tuning));
+		download_tuning.request_timeout_ms = 1500;
+		axis_downloads_set_tuning(fx->downloads, &download_tuning);
+	}
+	fx->books = axis_books_new(fx->t->pool, fx->settings, fx->meta, fx->indexers, fx->downloads, fx->t->storage);
 
 	fx->registry = axis_module_registry_new();
 	meta_stand_in.id = AXIS_META_MODULE_ID;
@@ -75,6 +110,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_test_books_register_dependencies(fx->registry);
 	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), fx->books, &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_META_MODULE_ID, axis_meta_get_setting_table(fx->meta),
+		&error));
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_INDEXER_MODULE_ID, axis_indexers_get_setting_table(),
+		&error));
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_DOWNLOAD_MODULE_ID, axis_downloads_get_setting_table(),
 		&error));
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
@@ -92,11 +131,17 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	}
 	axis_books_stop(fx->books);
 	axis_module_registry_stop_all(fx->registry);
+	axis_downloads_stop(fx->downloads);
+	axis_indexers_stop(fx->indexers);
 	axis_meta_stop(fx->meta);
 	while (g_main_context_iteration(NULL, FALSE))
 		;
 	axis_module_registry_free(fx->registry);
 	axis_books_unref(fx->books);
+	axis_downloads_unref(fx->downloads);
+	axis_indexers_unref(fx->indexers);
+	axis_test_newznab_free(fx->nzb);
+	axis_test_download_fake_free(fx->fake);
 	axis_meta_unref(fx->meta);
 	axis_test_openlibrary_free(fx->ol);
 	axis_settings_unref(fx->settings);
@@ -419,8 +464,617 @@ test_dates_in_words(void)
 	g_assert_null(none);
 	g_assert_true(axis_book_state_from_name("not_out_yet", &state));
 	g_assert_cmpint(state, ==, AXIS_BOOK_NOT_OUT_YET);
-	g_assert_false(axis_book_state_from_name("downloading", &state));
+	g_assert_true(axis_book_state_from_name("downloading", &state));
+	g_assert_cmpint(state, ==, AXIS_BOOK_DOWNLOADING);
+	g_assert_false(axis_book_state_from_name("in_library", &state));
 	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_NOT_MONITORED), ==, "Not monitored");
+	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_TO_IMPORT), ==, "To import");
+	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_ATTENTION), ==, "Needs attention");
+}
+
+/* ── Searching ──────────────────────────────────────────────────── */
+
+static gchar *
+q(
+	Fixture     *fx,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static gchar *
+q(
+	Fixture     *fx,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *sql = NULL;
+	va_list args;
+
+	va_start(args, format);
+	sql = g_strdup_vprintf(format, args);
+	va_end(args);
+	return axis_test_db_query(fx->t->db, sql);
+}
+
+/* Newznab's capabilities with a book search by author and title, and the
+ * book categories. */
+static const gchar book_caps[] =
+	"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<caps><limits max=\"100\" default=\"50\"/>"
+	"<searching><search available=\"yes\" supportedParams=\"q\"/>"
+	"<movie-search available=\"yes\" supportedParams=\"q,imdbid\"/>"
+	"<book-search available=\"yes\" supportedParams=\"q,author,title\"/></searching>"
+	"<categories><category id=\"2000\" name=\"Movies\"><subcat id=\"2040\" name=\"HD\"/></category>"
+	"<category id=\"7000\" name=\"Books\"><subcat id=\"7010\" name=\"Mags\"/>"
+	"<subcat id=\"7020\" name=\"Ebook\"/><subcat id=\"7030\" name=\"Comics\"/></category>"
+	"</categories></caps>\n";
+
+/* One ebook's <item>, @hours old. */
+static gchar *
+book_item(
+	const gchar *title,
+	const gchar *guid,
+	gint         hours
+){
+	g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+	g_autoptr(GDateTime) then = g_date_time_add_hours(now, -hours);
+	g_autofree gchar *date = g_date_time_format(then, "%a, %d %b %Y %H:%M:%S +0000");
+
+	return g_strdup_printf("<item><title>%s</title><guid isPermaLink=\"true\">@ORIGIN@/details/%s</guid>"
+		"<link>@FILES@@BASE@/api?t=get&amp;id=%s&amp;apikey=@KEY@</link><pubDate>%s</pubDate>"
+		"<enclosure url=\"@FILES@@BASE@/api?t=get&amp;id=%s&amp;apikey=@KEY@\" length=\"2000000\""
+		" type=\"application/x-nzb\"/><newznab:attr name=\"category\" value=\"7020\"/>"
+		"<newznab:attr name=\"size\" value=\"2000000\"/></item>", title, guid, guid, date, guid);
+}
+
+/* An indexer that offers books, answering every search with @names (each
+ * an hour older than the one before), and a Usenet client. */
+static void
+searchable(
+	Fixture            *fx,
+	const gchar *const *names
+){
+	g_autoptr(GString) items = g_string_new(NULL);
+	g_autofree gchar *feed = NULL;
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *client = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisIndexerSourceSpec spec;
+	AxisDownloadClientSpec client_spec;
+	gint64 source_id = 0;
+	guint i;
+
+	fx->nzb = axis_test_newznab_new(NZB_KEY, FALSE, "");
+	axis_test_newznab_set_caps(fx->nzb, book_caps);
+	for (i = 0; names[i] != NULL; i++) {
+		g_autofree gchar *guid = g_strdup_printf("b%u", i + 1);
+		g_autofree gchar *item = book_item(names[i], guid, (gint)i + 1);
+
+		g_string_append(items, item);
+	}
+	feed = axis_test_newznab_feed(items->str, 0, 0, 0, 0);
+	axis_test_newznab_set_search(fx->nzb, NULL, feed);
+	base = axis_test_newznab_base(fx->nzb);
+	memset(&spec, 0, sizeof(spec));
+	spec.name = "NewsOwl";
+	spec.kind = AXIS_INDEXER_NEWZNAB_NAME;
+	spec.address = base;
+	spec.enabled = TRUE;
+	spec.secret = NZB_KEY;
+	g_assert_true(axis_indexers_save_source(fx->indexers, 0, &spec, &source_id, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_indexers_test_source(fx->indexers, source_id, NULL, &error));
+	g_assert_no_error(error);
+
+	fx->fake = axis_test_download_fake_new(AXIS_TEST_DOWNLOAD_PASSWORD);
+	client = axis_test_download_fake_base(fx->fake);
+	memset(&client_spec, 0, sizeof(client_spec));
+	client_spec.name = "Usenet";
+	client_spec.kind = "fixturenzb";
+	client_spec.address = client;
+	client_spec.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
+	client_spec.enabled = TRUE;
+	client_spec.secret = AXIS_TEST_DOWNLOAD_PASSWORD;
+	g_assert_true(axis_downloads_save_client(fx->downloads, 0, &client_spec, &fx->client_id, &error));
+	g_assert_no_error(error);
+}
+
+/* A Books folder, and @title_id added with it, monitored. */
+static gint64
+add_with_folder(
+	Fixture *fx,
+	gint64   title_id
+){
+	gint64 root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "books", AXIS_MEDIA_BOOKS);
+	AxisBooksAdd spec;
+	g_autoptr(GError) error = NULL;
+	gint64 book = 0;
+
+	memset(&spec, 0, sizeof(spec));
+	spec.title_id = title_id;
+	spec.root_id = root;
+	spec.monitored = TRUE;
+	axis_books_add(fx->books, &spec, "root", &book, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(book, >, 0);
+	return book;
+}
+
+/* "The Saltmere Ledger" by Ann Example, with a folder, on an indexer that
+ * answers with @names. */
+static gint64
+saltmere(
+	Fixture            *fx,
+	const gchar *const *names
+){
+	switch_on(fx);
+	searchable(fx, names);
+	return add_with_folder(fx, find_isbn(fx, AXIS_TEST_BOOKS_PAPERBACK));
+}
+
+static AxisAcquireSearchReport
+search(
+	Fixture     *fx,
+	gint64       book,
+	const gchar *cause
+){
+	AxisAcquireSearchReport report;
+	g_autoptr(GError) error = NULL;
+
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_books_run_search(fx->books, book, cause, NULL, NULL, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+/* The releases of the book's last automatic search. */
+static GPtrArray *
+releases(
+	Fixture *fx,
+	gint64   book
+){
+	AxisAcquireSearchInfo *info = NULL;
+	g_autoptr(GError) error = NULL;
+	GPtrArray *candidates = NULL;
+
+	g_assert_true(axis_books_get_search(fx->books, book, FALSE, &info, &candidates, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(info);
+	axis_acquire_search_info_free(info);
+	return candidates;
+}
+
+static const AxisAcquireCandidate *
+release_named(
+	GPtrArray   *candidates,
+	const gchar *name
+){
+	guint i;
+
+	for (i = 0; i < candidates->len; i++) {
+		const AxisAcquireCandidate *c = g_ptr_array_index(candidates, i);
+
+		if (strcmp(c->name, name) == 0)
+			return c;
+	}
+	g_error("no release %s", name);
+	return NULL;
+}
+
+/* Whether @c has a reason of @code whose text holds @words. */
+static gboolean
+has_reason(
+	const AxisAcquireCandidate *c,
+	const gchar                *code,
+	const gchar                *words
+){
+	guint i;
+
+	for (i = 0; c->reasons != NULL && i < c->reasons->len; i++) {
+		const AxisAcquireReason *r = g_ptr_array_index(c->reasons, i);
+
+		if (g_strcmp0(r->code, code) == 0 && (words == NULL || (r->text != NULL && strstr(r->text, words) != NULL)))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static AxisBookState
+state_of(
+	Fixture  *fx,
+	gint64    book,
+	gchar   **reason
+){
+	g_autoptr(AxisBookFacts) facts = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_books_get(fx->books, book, &facts, &error));
+	g_assert_nonnull(facts);
+	return axis_book_derive(facts, reason);
+}
+
+#define EPUB "Ann Example - The Saltmere Ledger (2021) (epub)"
+#define MOBI "Ann Example - The Saltmere Ledger (2021) (retail) (mobi)"
+#define PDF "Ann Example - The Saltmere Ledger (2021) (pdf)"
+#define PACK "Ann Example - Saltmere Cycle Books 1-4 (epub)"
+#define OTHER_AUTHOR "Bo Sample - The Saltmere Ledger (2020) (epub)"
+
+/* Spec (books): EPUB before MOBI.  Under "Ebook, EPUB first" the EPUB is
+ * ranked first and grabbed, the retail MOBI second; the download is
+ * followed, and once it has arrived the book is To import, with the
+ * download left where it is: nothing files, moves or deletes it before the
+ * import of books (stage 1c). */
+static void
+test_epub_before_mobi(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { MOBI, EPUB, NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autofree gchar *grabbed = NULL;
+	g_autofree gchar *kinds = NULL;
+	g_autofree gchar *query = NULL;
+	g_autofree gchar *place = NULL;
+	g_autofree gchar *file = NULL;
+	AxisAcquireSearchReport report;
+	AxisAcquireFollowReport follow;
+	AxisDownloadPollReport poll;
+	const AxisAcquireCandidate *epub;
+	const AxisAcquireCandidate *mobi;
+	gint64 book;
+
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	/* Asked as a book, by author and title, in the ebook category. */
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_nonnull(strstr(query, "t=book&author=Ann%20Example&title=The%20Saltmere%20Ledger&cat=7020"));
+	found = releases(fx, book);
+	g_assert_cmpuint(found->len, ==, 2);
+	epub = release_named(found, EPUB);
+	mobi = release_named(found, MOBI);
+	g_assert_true(epub->accepted);
+	g_assert_true(mobi->accepted);
+	g_assert_cmpuint(epub->rank, ==, 1);
+	g_assert_cmpuint(mobi->rank, ==, 2);
+	g_assert_cmpstr(epub->quality, ==, "epub");
+	g_assert_cmpstr(mobi->quality, ==, "mobi");
+	grabbed = q(fx, "SELECT release_name || '|' || quality FROM book_grab WHERE book_id = %" G_GINT64_FORMAT
+		" AND closed_at IS NULL", book);
+	g_assert_cmpstr(grabbed, ==, EPUB "|epub");
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_DOWNLOADING);
+	/* A search again while it is in flight is skipped (an automatic one says
+	 * nothing in the history). */
+	{
+		AxisAcquireSearchReport again = search(fx, book, "scheduled");
+
+		g_assert_nonnull(again.skipped);
+	}
+
+	/* It arrives: To import, the grab open and marked completed, and the
+	 * download where it is. */
+	ref = q(fx, "SELECT d.client_ref FROM book_grab g JOIN download d ON d.id = g.download_id"
+		" WHERE g.book_id = %" G_GINT64_FORMAT, book);
+	g_assert_nonnull(ref);
+	place = g_build_filename(fx->disk, "downloads", "complete", EPUB, NULL);
+	file = g_build_filename(place, "The Saltmere Ledger.epub", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(place, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(file, "an ebook", -1, &error));
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, fx->client_id, "/data/downloads", fx->volume_id,
+		"downloads", &error));
+	g_assert_no_error(error);
+	axis_test_download_fake_set(fx->fake, ref, "completed", 2000000, "/data/downloads/complete/" EPUB, NULL);
+	g_assert_true(axis_downloads_poll_client(fx->downloads, fx->client_id, NULL, &poll, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_books_run_follow(fx->books, &follow, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(state_of(fx, book, &reason), ==, AXIS_BOOK_TO_IMPORT);
+	g_assert_nonnull(strstr(reason, "does not file books yet"));
+	g_assert_nonnull(strstr(reason, "nothing moves, files or deletes it"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab WHERE closed_at IS NULL AND completed_at IS NOT NULL"),
+		==, 1);
+	/* Followed again: still there, nothing removed. */
+	g_assert_true(axis_books_run_follow(fx->books, &follow, &error));
+	g_assert_true(axis_test_download_fake_has(fx->fake, ref));
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, 0);
+	g_assert_true(g_file_test(file, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_TO_IMPORT);
+	/* The scheduler leaves it alone. */
+	{
+		AxisBooksScheduleReport schedule;
+
+		axis_test_db_exec(fx->t->db, "UPDATE book SET next_search_at = NULL");
+		g_assert_true(axis_books_run_schedule(fx->books, &schedule, &error));
+		g_assert_cmpuint(schedule.queued, ==, 0);
+	}
+	kinds = q(fx, "SELECT string_agg(kind, ',' ORDER BY id) FROM book_event WHERE book_id = %" G_GINT64_FORMAT, book);
+	g_assert_cmpstr(kinds, ==, "added,searched,grabbed,completed");
+	/* The download is the module's, which import by hand leaves out. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM download WHERE module = 'books' AND state = 'completed'"), ==,
+		1);
+	/* The client no longer has it: still To import, and the reason says so;
+	 * nothing is searched by itself. */
+	axis_test_db_exec(fx->t->db, "UPDATE download SET state = 'gone' WHERE module = 'books'");
+	g_free(reason);
+	g_assert_cmpint(state_of(fx, book, &reason), ==, AXIS_BOOK_TO_IMPORT);
+	g_assert_nonnull(strstr(reason, "its download client no longer has it"));
+	{
+		AxisBooksScheduleReport schedule;
+
+		g_assert_true(axis_books_run_schedule(fx->books, &schedule, &error));
+		g_assert_cmpuint(schedule.queued, ==, 0);
+	}
+}
+
+/* Spec (books): A format the profile does not take.  A PDF under "Ebook,
+ * EPUB first" is refused with the reason, and nothing is grabbed. */
+static void
+test_format_not_taken(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { PDF, NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *pdf;
+	gint64 book;
+
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	found = releases(fx, book);
+	pdf = release_named(found, PDF);
+	g_assert_false(pdf->accepted);
+	g_assert_false(pdf->safety);
+	g_assert_cmpstr(pdf->quality, ==, "pdf");
+	g_assert_true(has_reason(pdf, "book_format", "it is PDF, a format the profile does not take (it takes EPUB, AZW3 "
+		"and MOBI)"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+	/* Another profile takes it: "Ebook, any format". */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AxisBookFacts) facts = NULL;
+		gint64 any = query_int(fx, "SELECT id FROM book_profile WHERE name = 'Ebook, any format'");
+
+		g_assert_true(axis_books_get(fx->books, book, &facts, &error));
+		g_assert_true(axis_books_edit(fx->books, book, any, facts->root_id, TRUE, "root", &error));
+		g_assert_no_error(error);
+		report = search(fx, book, "manual");
+		g_assert_cmpstr(report.outcome, ==, "grabbed");
+	}
+}
+
+/* Spec (books): A pack.  A pack of several books is refused by a fixed rule
+ * that a person may set aside by force. */
+static void
+test_pack(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { PACK, NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *pack;
+	gint64 book;
+
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	found = releases(fx, book);
+	pack = release_named(found, PACK);
+	g_assert_false(pack->accepted);
+	g_assert_true(pack->safety);
+	g_assert_true(has_reason(pack, "book_pack", "a pack of several books"));
+	g_assert_true(axis_acquire_force_allowed(pack, NULL));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+}
+
+/* "The Lanternwright" by Ann Example, stored as Open Library's, fresh. */
+static gint64
+lanternwright(Fixture *fx)
+{
+	axis_test_db_exec(fx->t->db, "WITH t AS (INSERT INTO meta_title (kind, title, provider, provider_id, year,"
+		" fetched_at, detail_fetched_at) VALUES ('book', 'The Lanternwright', 'openlibrary', 'OL9000077W', 2018, now(),"
+		" now()) RETURNING id), a AS (INSERT INTO meta_book_author (name) VALUES ('Ann Example') RETURNING id)"
+		" INSERT INTO meta_book_credit (title_id, position, author_id, role) SELECT t.id, 0, a.id, 'author' FROM t, a");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_external_id (kind, scheme, value, title_id) SELECT 'book',"
+		" 'openlibrary', 'OL9000077W', id FROM meta_title WHERE provider_id = 'OL9000077W'");
+	return query_int(fx, "SELECT id FROM meta_title WHERE provider_id = 'OL9000077W'");
+}
+
+/* Spec (books): Another book of the same author.  A search for "The
+ * Lanternwright" by Ann Example refuses "The Lanternwright's Daughter" as
+ * another of her works. */
+static void
+test_same_author_other_book(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "Ann Example - The Lanternwright's Daughter (2019) (epub)", NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *other;
+	gint64 book;
+
+	switch_on(fx);
+	searchable(fx, names);
+	book = add_with_folder(fx, lanternwright(fx));
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	found = releases(fx, book);
+	other = release_named(found, names[0]);
+	g_assert_false(other->accepted);
+	g_assert_true(other->safety);
+	g_assert_cmpint(other->match, ==, AXIS_RELEASE_MATCH_NONE);
+	g_assert_nonnull(strstr(other->match_text, "another of Ann Example's works"));
+	g_assert_true(has_reason(other, "no_match", "another of Ann Example's works"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+}
+
+/* Spec (books): Another author.  The title alone is not enough. */
+static void
+test_other_author(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { OTHER_AUTHOR, NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *other;
+	gint64 book;
+
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	found = releases(fx, book);
+	other = release_named(found, OTHER_AUTHOR);
+	g_assert_false(other->accepted);
+	g_assert_cmpint(other->match, ==, AXIS_RELEASE_MATCH_NONE);
+	g_assert_true(has_reason(other, "no_match", "no author of this book is named"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+}
+
+/* Spec (books): Pacing.  Of 40 wanted books, one run queues 5, those
+ * searched least recently whose time has come; the next run the next 5. */
+static void
+test_pacing(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *queued = NULL;
+	AxisBooksScheduleReport report;
+	gint64 root;
+
+	switch_on(fx);
+	root = axis_test_library_add_root(fx->t, fx->volume_id, fx->disk, "books", AXIS_MEDIA_BOOKS);
+	/* Book n was searched n hours ago; the one searched longest ago (40) is
+	 * not due yet. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_title (kind, title, provider, provider_id, fetched_at)"
+		" SELECT 'book', 'A Made-up Book ' || n, 'openlibrary', 'OL95' || lpad(n::text, 4, '0') || 'W', now()"
+		" FROM generate_series(1, 40) n");
+	{
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO book (title_id, profile_id, root_id, monitored,"
+			" last_search_at, next_search_at) SELECT t.id, (SELECT id FROM book_profile WHERE built_in ORDER BY id"
+			" LIMIT 1), %" G_GINT64_FORMAT ", true, now() - substr(t.title, 16)::integer * interval '1 hour',"
+			" CASE WHEN t.title = 'A Made-up Book 40' THEN now() + interval '1 hour' END FROM meta_title t"
+			" WHERE t.title LIKE 'A Made-up Book %%'", root);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 40);
+	g_assert_true(axis_books_run_schedule(fx->books, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.due, ==, 39);
+	g_assert_cmpuint(report.queued, ==, 5);
+	queued = q(fx, "SELECT string_agg(substr(t.title, 16), ',' ORDER BY j.id) FROM job j JOIN book b"
+		" ON j.dedupe_key = 'books.search:' || b.id::text JOIN meta_title t ON t.id = b.title_id"
+		" WHERE j.kind = 'books.search' AND j.state = 'queued'");
+	g_assert_cmpstr(queued, ==, "39,38,37,36,35");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = 'books.search' AND priority = 0"), ==, 5);
+	/* Those in hand are not queued twice: the next run takes the next five. */
+	g_assert_true(axis_books_run_schedule(fx->books, &report, &error));
+	g_assert_cmpuint(report.due, ==, 34);
+	g_assert_cmpuint(report.queued, ==, 5);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = 'books.search'"), ==, 10);
+}
+
+/* Spec (books): Twenty searches.  The twentieth automatic search with
+ * nothing acceptable makes the book need attention, with the reason, and
+ * its next search a week later; a manual search does not count; another
+ * format profile starts over. */
+static void
+test_twenty_searches(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { PDF, NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *reason = NULL;
+	AxisAcquireSearchReport report;
+	gint64 book;
+
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpint(query_int(fx, "SELECT searches_unfound FROM book"), ==, 1);
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_WANTED);
+	axis_test_db_exec(fx->t->db, "UPDATE book SET searches_unfound = 19");
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpint(query_int(fx, "SELECT searches_unfound FROM book"), ==, 20);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE next_search_at > now() + interval '6 days 23 hours'"),
+		==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'attention'"), ==, 1);
+	g_assert_cmpint(state_of(fx, book, &reason), ==, AXIS_BOOK_ATTENTION);
+	g_assert_nonnull(strstr(reason, "Searched 20 times without an acceptable release"));
+	g_assert_nonnull(strstr(reason, "once a week"));
+	/* Not due before then. */
+	{
+		AxisBooksScheduleReport schedule;
+
+		g_assert_true(axis_books_run_schedule(fx->books, &schedule, &error));
+		g_assert_cmpuint(schedule.due, ==, 0);
+	}
+	/* A manual search is a person's look: it counts for nothing. */
+	report = search(fx, book, "list");
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	g_assert_cmpint(query_int(fx, "SELECT searches_unfound FROM book"), ==, 20);
+	/* The twenty-first: still once, the attention said once. */
+	report = search(fx, book, "scheduled");
+	g_assert_cmpint(query_int(fx, "SELECT searches_unfound FROM book"), ==, 21);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'attention'"), ==, 1);
+	/* Another format profile: counted again from nothing, due at once. */
+	{
+		g_autoptr(AxisBookFacts) facts = NULL;
+		gint64 any = query_int(fx, "SELECT id FROM book_profile WHERE name = 'Ebook, any format'");
+
+		g_assert_true(axis_books_get(fx->books, book, &facts, &error));
+		g_assert_true(axis_books_edit(fx->books, book, any, facts->root_id, TRUE, "root", &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(query_int(fx, "SELECT searches_unfound FROM book"), ==, 0);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE attention IS NULL AND next_search_at IS NULL"),
+			==, 1);
+		g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_WANTED);
+	}
+}
+
+/* Spec (books): Nothing acceptable.  The book stays Wanted, with its last
+ * search in words, and each release is listed with why it was refused. */
+static void
+test_nothing_acceptable(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { PDF, PACK, OTHER_AUTHOR, NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	g_autofree gchar *reason = NULL;
+	AxisAcquireSearchReport report;
+	gint64 book;
+	guint i;
+
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpint(state_of(fx, book, &reason), ==, AXIS_BOOK_WANTED);
+	g_assert_nonnull(strstr(reason, "Its last search:"));
+	found = releases(fx, book);
+	g_assert_cmpuint(found->len, ==, 3);
+	for (i = 0; i < found->len; i++) {
+		const AxisAcquireCandidate *c = g_ptr_array_index(found, i);
+		const AxisAcquireReason *first;
+
+		g_assert_false(c->accepted);
+		g_assert_nonnull(c->reasons);
+		g_assert_cmpuint(c->reasons->len, >, 0);
+		first = g_ptr_array_index(c->reasons, 0);
+		g_assert_nonnull(first->text);
+		g_assert_cmpuint(strlen(first->text), >, 10);
+	}
+	g_assert_true(has_reason(release_named(found, PDF), "book_format", NULL));
+	g_assert_true(has_reason(release_named(found, PACK), "book_pack", NULL));
+	g_assert_true(has_reason(release_named(found, OTHER_AUTHOR), "no_match", NULL));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+	/* Search now asks again only after a moment. */
+	{
+		g_autoptr(GError) error = NULL;
+		AxisBooksAsked asked;
+
+		g_assert_true(axis_books_ask_search(fx->books, book, FALSE, "root", &asked, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(asked, ==, AXIS_BOOKS_ASKED_RECENT);
+		g_assert_true(axis_books_ask_search(fx->books, book, TRUE, "root", &asked, &error));
+		g_assert_cmpint(asked, ==, AXIS_BOOKS_ASKED_QUEUED);
+		g_assert_true(axis_books_ask_search(fx->books, book, TRUE, "root", &asked, &error));
+		g_assert_cmpint(asked, ==, AXIS_BOOKS_ASKED_IN_HAND);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE dedupe_key LIKE 'books.search:%:list'"), ==, 1);
+	}
 }
 
 int
@@ -435,5 +1089,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/add/by-isbn", Fixture, NULL, test_by_isbn);
 	AXIS_TEST_ADD_DB_CASE("/books/add/twice", Fixture, NULL, test_twice);
 	AXIS_TEST_ADD_DB_CASE("/books/state/not-out-yet", Fixture, NULL, test_not_out_yet);
+	AXIS_TEST_ADD_DB_CASE("/books/profile/epub-before-mobi", Fixture, NULL, test_epub_before_mobi);
+	AXIS_TEST_ADD_DB_CASE("/books/profile/format-not-taken", Fixture, NULL, test_format_not_taken);
+	AXIS_TEST_ADD_DB_CASE("/books/profile/pack", Fixture, NULL, test_pack);
+	AXIS_TEST_ADD_DB_CASE("/books/match/same-author-other-book", Fixture, NULL, test_same_author_other_book);
+	AXIS_TEST_ADD_DB_CASE("/books/match/other-author", Fixture, NULL, test_other_author);
+	AXIS_TEST_ADD_DB_CASE("/books/schedule/pacing", Fixture, NULL, test_pacing);
+	AXIS_TEST_ADD_DB_CASE("/books/schedule/twenty-searches", Fixture, NULL, test_twenty_searches);
+	AXIS_TEST_ADD_DB_CASE("/books/state/nothing-acceptable", Fixture, NULL, test_nothing_acceptable);
 	return g_test_run();
 }

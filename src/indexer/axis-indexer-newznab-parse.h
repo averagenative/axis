@@ -103,7 +103,7 @@ axis_newznab_error_kind(gint code);
  *
  * Reads t=caps.  A search that is "available" without "supportedParams" is
  * taken to accept what the specification gives by default (search: q;
- * tv-search: q, season, ep; movie-search: q, imdbid).
+ * tv-search: q, season, ep; movie-search: q, imdbid; book-search: q).
  */
 AxisNewznabRead
 axis_newznab_parse_caps(
@@ -201,7 +201,9 @@ axis_newznab_identifiers(
  * An IMDb identifier is its digits without "tt".  By words: t=movie or
  * t=tvsearch with q (and season and ep) where the capabilities say those
  * take words, else t=search with q as a person would type it ("Hearth 1995",
- * "The Show S01E02").  Everything in the query is percent-encoded.
+ * "The Show S01E02").  A book: t=book with author and title where the
+ * capabilities list a book search that takes both, else t=search with the
+ * words "author title".  Everything in the query is percent-encoded.
  *
  * Returns: (nullable): the path, or %NULL when @request cannot be asked in
  *   @mode
@@ -220,6 +222,25 @@ axis_newznab_search_path(
  * %AXIS_NEWZNAB_DEFAULT_LIMIT. */
 guint
 axis_newznab_page_limit(const AxisIndexerCaps *caps);
+
+/* Whether a book is asked with t=book: the capabilities were read and list a
+ * book search that takes an author and a title (add-books-module, 1b). */
+gboolean
+axis_newznab_book_search(const AxisIndexerCaps *caps);
+
+/*
+ * A book's second request at an indexer without that book search, made when
+ * the first ("author title") found nothing: t=search with the words "title
+ * author", in @categories.  %NULL when there is none to make (not a book's
+ * request, no author, or the indexer has the book search).
+ */
+gchar *
+axis_newznab_book_title_first_path(
+	const AxisIndexerRequest *request,
+	const AxisIndexerCaps    *caps,
+	const gint               *categories,
+	guint                     n_categories
+);
 
 /* @path (from axis_newznab_search_path()) asking for the page that starts at
  * result @offset, or %NULL when @path does not end in "&offset=0". */

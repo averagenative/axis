@@ -127,8 +127,11 @@ axis_import_list_sources(
 	if (!axis_db_pool_exec(self->pool, "SELECT d.id, d.rel_path, coalesce(d.title_label, d.release_name), v.name, "
 	        US("coalesce(d.completed_at, d.updated_at)") " FROM download d JOIN volume v ON v.id = d.volume_id"
 	        /* Never a YouTube download: its file is in the library already,
-	         * put there by its own kind, and is nothing to import. */
+	         * put there by its own kind, and is nothing to import.  Nor a
+	         * book's: a film's or an episode's import would file it wrongly,
+	         * and books are filed by their own import (add-books-module). */
 	        " WHERE d.state = 'completed' AND d.rel_path IS NOT NULL AND d.protocol <> 'youtube'"
+	        " AND d.module IS DISTINCT FROM 'books'"
 	        " AND NOT EXISTS (SELECT 1 FROM import i WHERE i.download_id = d.id AND i.state IN ('waiting', 'running',"
 	        "  'blocked', 'imported')) ORDER BY d.completed_at DESC NULLS LAST LIMIT 200", 0, NULL, &rows, error))
 		return FALSE;

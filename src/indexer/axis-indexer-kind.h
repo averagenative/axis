@@ -308,6 +308,8 @@ axis_indexer_conn_get_definition(AxisIndexerConn *conn);
  * @movie_categories, @n_movie_categories: the categories searched for a
  *   movie (the administrator's)
  * @tv_categories, @n_tv_categories: and for TV
+ * @book_categories, @n_book_categories: and for a book, when its
+ *   capabilities cannot be read (axis_indexer_caps_book_categories())
  * @files_origin: (nullable): the other origin accepted for its files
  * @priority: its priority (lower first)
  *
@@ -323,6 +325,8 @@ typedef struct
 	guint                  n_tv_categories;
 	const AxisHttpOrigin  *files_origin;
 	gint                   priority;
+	const gint            *book_categories;
+	guint                  n_book_categories;
 } AxisIndexerNative;
 
 /* For a native indexer's kind: what is known of it; %NULL for a source. */

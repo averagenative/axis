@@ -2458,7 +2458,8 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	 * search that grabbed is explained by the grab from then on. */
 	"s.episode_id IS NOT NULL AND s.cause <> 'list' AND s.outcome IS DISTINCT FROM 'grabbed'"
 	" AND NOT EXISTS (SELECT 1 FROM series_search n WHERE n.episode_id = s.episode_id AND n.cause <> 'list'"
-	" AND n.finished_at IS NOT NULL AND n.id > s.id)"
+	" AND n.finished_at IS NOT NULL AND n.id > s.id)",
+	NULL	/* own: an episode's name is read, and its releases decided, by the shared code and the quality layer */
 };
 
 const AxisAcquireOwnerInfo *

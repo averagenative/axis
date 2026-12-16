@@ -584,6 +584,75 @@ axis_release_extension(
 	return FALSE;
 }
 
+/* ── A book's words (axis-release-book.c) ───────────────────────── */
+
+/* The formats of an ebook, in the order of AxisBookFormat (from 1). */
+static const gchar *const book_formats[] = {
+	"epub", "kepub", "azw3", "azw", "mobi", "pdf",
+	NULL
+};
+
+gint
+axis_release_book_format_word(
+	const gchar *word,
+	gsize        length
+){
+	guint i;
+
+	for (i = 0; book_formats[i] != NULL; i++) {
+		if (strlen(book_formats[i]) == length && g_ascii_strncasecmp(book_formats[i], word, length) == 0)
+			return (gint)i + 1;
+	}
+	return 0;
+}
+
+/* The languages a book's name states, by name and by three-letter code;
+ * the two-letter codes only where a caller allows them (inside brackets). */
+static const struct
+{
+	const gchar *word;
+	const gchar *code;
+	gboolean     short_code;
+} book_languages[] = {
+	{ "english", "en", FALSE }, { "eng", "en", FALSE }, { "en", "en", TRUE },
+	{ "german", "de", FALSE }, { "deutsch", "de", FALSE }, { "ger", "de", FALSE }, { "deu", "de", FALSE },
+	{ "de", "de", TRUE },
+	{ "french", "fr", FALSE }, { "francais", "fr", FALSE }, { "fre", "fr", FALSE }, { "fra", "fr", FALSE },
+	{ "fr", "fr", TRUE },
+	{ "spanish", "es", FALSE }, { "espanol", "es", FALSE }, { "spa", "es", FALSE }, { "es", "es", TRUE },
+	{ "italian", "it", FALSE }, { "italiano", "it", FALSE }, { "ita", "it", FALSE }, { "it", "it", TRUE },
+	{ "dutch", "nl", FALSE }, { "nederlands", "nl", FALSE }, { "dut", "nl", FALSE }, { "nld", "nl", FALSE },
+	{ "nl", "nl", TRUE },
+	{ "portuguese", "pt", FALSE }, { "por", "pt", FALSE }, { "pt", "pt", TRUE },
+	{ "russian", "ru", FALSE }, { "rus", "ru", FALSE }, { "ru", "ru", TRUE },
+	{ "polish", "pl", FALSE }, { "pol", "pl", FALSE }, { "pl", "pl", TRUE },
+	{ "swedish", "sv", FALSE }, { "swe", "sv", FALSE }, { "sv", "sv", TRUE },
+	{ "danish", "da", FALSE }, { "dan", "da", FALSE }, { "da", "da", TRUE },
+	{ "norwegian", "no", FALSE }, { "nor", "no", FALSE },
+	{ "finnish", "fi", FALSE }, { "fin", "fi", FALSE }, { "fi", "fi", TRUE },
+	{ "japanese", "ja", FALSE }, { "jpn", "ja", FALSE }, { "ja", "ja", TRUE },
+	{ "chinese", "zh", FALSE }, { "chi", "zh", FALSE }, { "zho", "zh", FALSE }, { "zh", "zh", TRUE },
+	{ NULL, NULL, FALSE }
+};
+
+const gchar *
+axis_release_book_language_word(
+	const gchar *word,
+	gsize        length,
+	gboolean     short_ok
+){
+	guint i;
+
+	for (i = 0; book_languages[i].word != NULL; i++) {
+		if (book_languages[i].short_code && !short_ok)
+			continue;
+		if (strlen(book_languages[i].word) == length &&
+		    g_ascii_strncasecmp(book_languages[i].word, word, length) == 0)
+			return book_languages[i].code;
+	}
+	return NULL;
+}
+
 static const gchar *const tlds[] = {
 	"com", "net", "org", "info", "biz", "to", "tv", "me", "cc", "io", "co", "xyz", "ws", "se", "nu",
 	"ch", "li", "eu", "ru", "la", "ag", "am", "mx", "lol", "club", "site", "online", "top", "cx",

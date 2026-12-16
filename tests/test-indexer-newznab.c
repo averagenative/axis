@@ -1093,6 +1093,205 @@ test_without_capabilities_words_only(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(source->caps.problem, "cannot be read"));
 }
 
+/* ── Books (add-books-module, stage 1b) ─────────────────────────── */
+
+/* The capabilities of an indexer with books: a book search by author and
+ * title when @book_search, and the book categories with magazines and
+ * comics among them. */
+static gchar *
+book_caps(gboolean book_search)
+{
+	return g_strdup_printf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<caps><limits max=\"100\" default=\"50\"/>"
+		"<searching><search available=\"yes\" supportedParams=\"q\"/>"
+		"<tv-search available=\"yes\" supportedParams=\"q,tvdbid,season,ep\"/>"
+		"<movie-search available=\"yes\" supportedParams=\"q,imdbid\"/>"
+		"<book-search available=\"%s\" supportedParams=\"q,author,title\"/></searching>"
+		"<categories><category id=\"2000\" name=\"Movies\"><subcat id=\"2040\" name=\"HD\"/></category>"
+		"<category id=\"5000\" name=\"TV\"><subcat id=\"5040\" name=\"HD\"/></category>"
+		"<category id=\"7000\" name=\"Books\"><subcat id=\"7010\" name=\"Mags\"/>"
+		"<subcat id=\"7020\" name=\"Ebook\"/><subcat id=\"7030\" name=\"Comics\"/></category>"
+		"</categories></caps>\n", book_search ? "yes" : "no");
+}
+
+/* One book's <item> in @category, with an ISBN when @isbn is not %NULL. */
+static gchar *
+book_item(
+	const gchar *title,
+	const gchar *guid,
+	gint         category,
+	const gchar *isbn
+){
+	g_autofree gchar *isbn_attr = isbn != NULL ? g_strdup_printf("<newznab:attr name=\"isbn\" value=\"%s\"/>", isbn) :
+		g_strdup("");
+
+	return g_strdup_printf("<item><title>%s</title><guid isPermaLink=\"true\">@ORIGIN@/details/%s</guid>"
+		"<link>@FILES@@BASE@/api?t=get&amp;id=%s&amp;apikey=@KEY@</link>"
+		"<pubDate>Sat, 02 Mar 2024 10:11:12 +0000</pubDate>"
+		"<enclosure url=\"@FILES@@BASE@/api?t=get&amp;id=%s&amp;apikey=@KEY@\" length=\"2000000\""
+		" type=\"application/x-nzb\"/><newznab:attr name=\"category\" value=\"%d\"/>"
+		"<newznab:attr name=\"size\" value=\"2000000\"/>%s</item>", title, guid, guid, guid, category, isbn_attr);
+}
+
+static void
+book_request(AxisIndexerRequest *request)
+{
+	axis_indexer_request_init(request, AXIS_INDEXER_QUERY_BOOK);
+	request->title = "The Saltmere Ledger";
+	request->author = "Ann Example";
+}
+
+/* An indexer with the book caps of @book_search, tested so they are read. */
+static void
+add_book_indexer(
+	Fixture  *fx,
+	gboolean  book_search
+){
+	g_autofree gchar *caps = book_caps(book_search);
+	g_autoptr(GError) error = NULL;
+
+	axis_test_newznab_set_caps(fx->nzb, caps);
+	fx->nzb_id = add_nzb(fx, fx->nzb, "NewsOwl", 0);
+	g_assert_true(axis_indexers_test_source(fx->indexers, fx->nzb_id, NULL, &error));
+	g_assert_no_error(error);
+}
+
+/* Task 2.33: an indexer that offers a book search by author and title is
+ * asked t=book with both, in its book categories without magazines and
+ * comics; the ISBN it states is kept; a film search there still asks the
+ * films' categories only */
+static void
+test_book_search_offered(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *items = NULL;
+	g_autofree gchar *first = book_item("Ann Example - The Saltmere Ledger (2019) [epub]", "b1", 7020,
+		"0-306-40615-2");
+	g_autofree gchar *second = book_item("Ann Example - The Saltmere Ledger (2019) [mobi]", "b2", 7020, "not an isbn");
+	g_autofree gchar *feed = NULL;
+	g_autofree gchar *query = NULL;
+	g_autoptr(AxisIndexerSearchResult) result = NULL;
+	g_autoptr(AxisIndexerSearchResult) film = NULL;
+	const AxisIndexerRelease *release;
+	AxisIndexerRequest request;
+	guint searches;
+
+	add_book_indexer(fx, TRUE);
+	searches = axis_test_newznab_n_searches(fx->nzb);
+	items = g_strconcat(first, second, NULL);
+	feed = axis_test_newznab_feed(items, 0, 0, 0, 0);
+	axis_test_newznab_set_search(fx->nzb, "book", feed);
+	book_request(&request);
+	result = search_ok(fx, 0, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_cmpstr(query, ==, "t=book&author=Ann%20Example&title=The%20Saltmere%20Ledger&cat=7020&extended=1"
+		"&limit=100&offset=0&apikey=" KEY);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches + 1);
+	g_assert_cmpuint(result->releases->len, ==, 2);
+	release = release_named(result, "Ann Example - The Saltmere Ledger (2019) [epub]");
+	g_assert_nonnull(release);
+	/* An ISBN-10 is kept as its ISBN-13; a word that is none is not kept. */
+	g_assert_cmpstr(release->isbn, ==, "9780306406157");
+	g_assert_cmpint(release->categories[0], ==, 7020);
+	release = release_named(result, "Ann Example - The Saltmere Ledger (2019) [mobi]");
+	g_assert_nonnull(release);
+	g_assert_null(release->isbn);
+	assert_q(fx, "9780306406157|", "SELECT string_agg(coalesce(isbn, ''), '|' ORDER BY name) FROM indexer_release");
+
+	/* A film's search at the same indexer: its categories, never a book's. */
+	g_clear_pointer(&query, g_free);
+	film_request(&request);
+	film = search_ok(fx, 0, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_nonnull(g_str_has_prefix(query, "t=movie&imdbid=0600001&cat=2000&") ? query : NULL);
+	g_assert_null(strstr(query, "70"));
+}
+
+/* Task 2.34: an indexer with no book search is asked t=search for "author
+ * title" in its book categories, and for "title author" when that finds
+ * nothing; a first ask that finds something is the only one */
+static void
+test_no_book_search(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *item = book_item("The Saltmere Ledger - Ann Example [epub]", "b1", 7020, NULL);
+	g_autofree gchar *feed = axis_test_newznab_feed(item, 0, 0, 0, 0);
+	g_autofree gchar *empty = axis_test_newznab_feed(NULL, 0, 0, 0, 0);
+	g_autofree gchar *query = NULL;
+	g_autoptr(AxisIndexerSearchResult) result = NULL;
+	g_autoptr(AxisIndexerSearchResult) again = NULL;
+	AxisIndexerRequest request;
+	guint searches;
+	guint requests;
+
+	add_book_indexer(fx, FALSE);
+	searches = axis_test_newznab_n_searches(fx->nzb);
+	requests = axis_test_newznab_n_requests(fx->nzb);
+	axis_test_newznab_set_search_page(fx->nzb, searches, empty);
+	axis_test_newznab_set_search_page(fx->nzb, searches + 1, feed);
+	book_request(&request);
+	result = search_ok(fx, 0, &request);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches + 2);
+	query = axis_test_newznab_query(fx->nzb, requests);
+	g_assert_cmpstr(query, ==, "t=search&q=Ann%20Example%20The%20Saltmere%20Ledger&cat=7020&extended=1&limit=100"
+		"&offset=0&apikey=" KEY);
+	g_clear_pointer(&query, g_free);
+	query = axis_test_newznab_query(fx->nzb, requests + 1);
+	g_assert_cmpstr(query, ==, "t=search&q=The%20Saltmere%20Ledger%20Ann%20Example&cat=7020&extended=1&limit=100"
+		"&offset=0&apikey=" KEY);
+	g_assert_cmpint(result->mode, ==, AXIS_INDEXER_BY_TEXT);
+	g_assert_cmpuint(result->releases->len, ==, 1);
+	g_assert_nonnull(release_named(result, "The Saltmere Ledger - Ann Example [epub]"));
+
+	/* The first ask finds it: no second.  (Another book: the one before is
+	 * answered from what was kept.) */
+	axis_test_newznab_set_search_page(fx->nzb, searches + 2, feed);
+	request.title = "The Copperfen Gate";
+	again = search_ok(fx, 0, &request);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches + 3);
+	g_assert_cmpuint(again->releases->len, ==, 1);
+	g_clear_pointer(&query, g_free);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_true(g_str_has_prefix(query, "t=search&q=Ann%20Example%20The%20Copperfen%20Gate&"));
+}
+
+/* Task 2.35: an indexer whose capabilities cannot be read is asked for a
+ * book in 7000 and 7020 (its source's book categories); one whose
+ * capabilities list categories and none of books is not asked */
+static void
+test_book_categories_unread(Fixture *fx, gconstpointer data)
+{
+	static const gchar no_books[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<caps><limits max=\"100\""
+		" default=\"50\"/><searching><search available=\"yes\" supportedParams=\"q\"/></searching><categories>"
+		"<category id=\"2000\" name=\"Movies\"/><category id=\"7000\" name=\"Books\"><subcat id=\"7010\""
+		" name=\"Mags\"/><subcat id=\"7030\" name=\"Comics\"/></category></categories></caps>\n";
+	g_autoptr(AxisIndexerSearchResult) result = NULL;
+	g_autoptr(AxisIndexerSearchResult) none = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *query = NULL;
+	AxisIndexerRequest request;
+	guint searches;
+
+	fx->nzb_id = add_nzb(fx, fx->nzb, "Old one", 0);
+	assert_q(fx, "{7000,7020}", "SELECT book_categories FROM indexer_source");
+	axis_test_newznab_set_mode(fx->nzb, AXIS_TEST_NEWZNAB_NO_CAPS);
+	g_assert_true(axis_indexers_test_source(fx->indexers, fx->nzb_id, NULL, &error));
+	g_assert_no_error(error);
+	axis_test_newznab_set_mode(fx->nzb, AXIS_TEST_NEWZNAB_NORMAL);
+	book_request(&request);
+	result = search_ok(fx, fx->nzb_id, &request);
+	query = axis_test_newznab_last_search(fx->nzb);
+	g_assert_cmpstr(query, ==, "t=search&q=Ann%20Example%20The%20Saltmere%20Ledger&cat=7000%2C7020&extended=1"
+		"&limit=100&offset=0&apikey=" KEY);
+
+	/* Categories read, none of them a book's but magazines and comics. */
+	axis_test_newznab_set_caps(fx->nzb, no_books);
+	g_assert_true(axis_indexers_test_source(fx->indexers, fx->nzb_id, NULL, &error));
+	g_assert_no_error(error);
+	searches = axis_test_newznab_n_searches(fx->nzb);
+	request.title = "The Copperfen Gate";
+	none = search_ok(fx, fx->nzb_id, &request);
+	g_assert_cmpuint(axis_test_newznab_n_searches(fx->nzb), ==, searches);
+	g_assert_cmpuint(none->releases->len, ==, 0);
+}
+
 /* Spec: Failure message; task 4.3 (a refused key says so, without it) */
 static void
 test_a_wrong_key_is_refused_without_naming_it(Fixture *fx, gconstpointer data)
@@ -2402,5 +2601,9 @@ main(int argc, char **argv)
 	ADD("save", test_saving_an_indexer);
 	ADD("save/api-address", test_saving_an_api_address);
 #undef ADD
+	/* Books (add-books-module, tasks 2.33 to 2.35). */
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/book-search-offered", Fixture, NULL, test_book_search_offered);
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/no-book-search", Fixture, NULL, test_no_book_search);
+	AXIS_TEST_ADD_DB_CASE("/indexer/newznab/book-categories-unread", Fixture, NULL, test_book_categories_unread);
 	return g_test_run();
 }

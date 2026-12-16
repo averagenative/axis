@@ -86,41 +86,41 @@ Decided after stage 1a (2026-12-15), open:
 
 Build:
 
-- [ ] 2.1 `src/release/axis-release-book.c`: the book name reader (authors in either order, title, series and number, year, formats, language, retail, pack, summary, audio), sharing the title key's folding; the book extensions in `axis-release-tables.c`. Its fuzz target `tests/fuzz/fuzz-release-book.c`, with seeds of every form in `design.md`, section 4.
-- [ ] 2.2 `src/indexer/`: the query kind `book` with author and title; `book-search` and its `supportedParams` read from the capabilities; Migration `books_search` adds `book_categories` to each source (7000 and 7020 by default); Prowlarr's `book` type; the "not video" filters of the sites and the definition engine made the asking module's; a definition with only a book search usable for books.
-- [ ] 2.3 The acquire owner of books (`axis-books-search.c`, `-follow.c`, `-ask.c`): `prepare` builds the book query; `judge` decides by the format profile; the owner's reader and matcher of names in place of the film reader where acquire reads a name; an ISBN as a stated identifier; `book_search`, `book_candidate`, `book_grab`, `book_blocklist` (same migration); the scheduler and its pacing; Search now and the manual search with grab by hand and by force.
-- [ ] 2.4 Readiness: a Books folder and the books provider in `axis-acquire-ready.c`.
-- [ ] 2.5 The guide page gains "Why Axis chose a release" for books.
+- [x] 2.1 `src/release/axis-release-book.c`: the book name reader (authors in either order, title, series and number, year, formats, language, retail, pack, summary, audio), sharing the title key's folding; the book extensions in `axis-release-tables.c`. Its fuzz target `tests/fuzz/fuzz-release-book.c`, with seeds of every form in `design.md`, section 4.
+- [x] 2.2 `src/indexer/`: the query kind `book` with author and title; `book-search` and its `supportedParams` read from the capabilities; Migration `books_search` adds `book_categories` to each source (7000 and 7020 by default); Prowlarr's `book` type; the "not video" filters of the sites and the definition engine made the asking module's; a definition with only a book search usable for books.
+- [x] 2.3 The acquire owner of books (`axis-books-search.c`, `-follow.c`, `-ask.c`): `prepare` builds the book query; `judge` decides by the format profile; the owner's reader and matcher of names in place of the film reader where acquire reads a name; an ISBN as a stated identifier; `book_search`, `book_candidate`, `book_grab`, `book_blocklist` (same migration); the scheduler and its pacing; Search now and the manual search with grab by hand and by force.
+- [x] 2.4 Readiness: a Books folder and the books provider in `axis-acquire-ready.c`.
+- [x] 2.5 The guide page gains "Why Axis chose a release" for books.
 
 Tests, `books`:
 
-- [ ] 2.10 `/books/profile/epub-before-mobi`: EPUB before MOBI.
-- [ ] 2.11 `/books/profile/format-not-taken`: A format the profile does not take.
-- [ ] 2.12 `/books/profile/pack`: A pack.
-- [ ] 2.13 `/books/match/same-author-other-book`: Another book of the same author.
-- [ ] 2.14 `/books/match/other-author`: Another author.
-- [ ] 2.15 `/books/schedule/pacing`: Pacing.
-- [ ] 2.16 `/books/schedule/twenty-searches`: Twenty searches.
-- [ ] 2.17 `/books/state/nothing-acceptable`: Nothing acceptable.
+- [x] 2.10 `/books/profile/epub-before-mobi`: EPUB before MOBI.
+- [x] 2.11 `/books/profile/format-not-taken`: A format the profile does not take.
+- [x] 2.12 `/books/profile/pack`: A pack.
+- [x] 2.13 `/books/match/same-author-other-book`: Another book of the same author.
+- [x] 2.14 `/books/match/other-author`: Another author.
+- [x] 2.15 `/books/schedule/pacing`: Pacing.
+- [x] 2.16 `/books/schedule/twenty-searches`: Twenty searches.
+- [x] 2.17 `/books/state/nothing-acceptable`: Nothing acceptable.
 
 Tests, `release-parsing`:
 
-- [ ] 2.20 `/release/book/author-title-year-format`: Author, title, year and format.
-- [ ] 2.21 `/release/book/series-number`: A series and its number.
-- [ ] 2.22 `/release/book/pack`: A pack.
-- [ ] 2.23 `/release/book/no-author-part`: No author part.
-- [ ] 2.24 `/release/book/summary`: A summary.
-- [ ] 2.25 `/release/book/too-long`: Too long.
+- [x] 2.20 `/release/book/author-title-year-format`: Author, title, year and format.
+- [x] 2.21 `/release/book/series-number`: A series and its number.
+- [x] 2.22 `/release/book/pack`: A pack.
+- [x] 2.23 `/release/book/no-author-part`: No author part.
+- [x] 2.24 `/release/book/summary`: A summary.
+- [x] 2.25 `/release/book/too-long`: Too long.
 
 Tests, `indexers`:
 
-- [ ] 2.30 `/indexer/sites/music-left-out`: Music in a feed (the existing test, unchanged).
-- [ ] 2.31 `/indexer/sites/books-out-of-film-search`: Books in a film's search.
-- [ ] 2.32 `/indexer/sites/book-search-keeps-books`: A book's search.
-- [ ] 2.33 `/indexer/newznab/book-search-offered`: A book search offered.
-- [ ] 2.34 `/indexer/newznab/no-book-search`: No book search.
-- [ ] 2.35 `/indexer/newznab/book-categories-unread`: Categories that cannot be read.
-- [ ] 2.36 `/indexer/cardigann/books-only-definition`: A definition for books only.
+- [x] 2.30 `/indexer/sites/music-left-out`: Music in a feed (the existing test, unchanged). It is `/sites/parse/tpb` in `tests/test-indexer-sites.c`, whose `tpb-categories.json` has a result in The Pirate Bay's category 104 (music) that is left out and counted, and `/definitions/engine/not-video` for the definition engine; neither was renamed.
+- [x] 2.31 `/indexer/sites/books-out-of-film-search`: Books in a film's search.
+- [x] 2.32 `/indexer/sites/book-search-keeps-books`: A book's search.
+- [x] 2.33 `/indexer/newznab/book-search-offered`: A book search offered.
+- [x] 2.34 `/indexer/newznab/no-book-search`: No book search.
+- [x] 2.35 `/indexer/newznab/book-categories-unread`: Categories that cannot be read.
+- [x] 2.36 `/indexer/cardigann/books-only-definition`: A definition for books only.
 
 ## 3. Stage 1c: checking and filing a book (hard)
 

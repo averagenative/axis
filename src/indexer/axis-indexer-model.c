@@ -37,6 +37,7 @@ static const Word query_words[] = {
 	{ AXIS_INDEXER_QUERY_EPISODE, "episode", "Episode" },
 	{ AXIS_INDEXER_QUERY_SEASON, "season", "Season" },
 	{ AXIS_INDEXER_QUERY_TEXT, "text", "Words" },
+	{ AXIS_INDEXER_QUERY_BOOK, "book", "Book" },
 	{ -1, NULL, NULL }
 };
 
@@ -214,8 +215,12 @@ axis_indexer_request_check(
 		*problem = NULL;
 	if (request == NULL) {
 		why = "there is no request";
-	} else if ((guint)request->kind > AXIS_INDEXER_QUERY_TEXT) {
-		why = "the kind of search is not one of movie, episode, season or words";
+	} else if ((guint)request->kind > AXIS_INDEXER_QUERY_BOOK) {
+		why = "the kind of search is not one of movie, episode, season, words or book";
+	} else if (request->author != NULL && (strlen(request->author) > AXIS_INDEXER_TITLE_MAX_BYTES ||
+	           !g_utf8_validate(request->author, -1, NULL) ||
+	           g_utf8_strlen(request->author, -1) > AXIS_INDEXER_TITLE_MAX_CHARS)) {
+		why = "the author is longer than 200 characters or 256 bytes, or is not text";
 	} else if (request->title != NULL && (strlen(request->title) > AXIS_INDEXER_TITLE_MAX_BYTES ||
 	           !g_utf8_validate(request->title, -1, NULL) ||
 	           g_utf8_strlen(request->title, -1) > AXIS_INDEXER_TITLE_MAX_CHARS)) {
@@ -253,6 +258,10 @@ axis_indexer_request_check(
 	case AXIS_INDEXER_QUERY_TEXT:
 		if (title == NULL)
 			why = "a search by words needs words";
+		break;
+	case AXIS_INDEXER_QUERY_BOOK:
+		if (title == NULL)
+			why = "a book needs its title";
 		break;
 	case AXIS_INDEXER_QUERY_FILM:
 		if (title == NULL && !has_id)
@@ -324,6 +333,12 @@ axis_indexer_request_key(const AxisIndexerRequest *request)
 	/* Only when set: every other request keeps the key it had. */
 	if (request->anime)
 		g_string_append(text, "|anime");
+	if (request->author != NULL) {
+		g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
+		g_autofree gchar *lower = author != NULL ? g_utf8_strdown(author, -1) : NULL;
+
+		g_string_append_printf(text, "|author:%s", lower != NULL ? lower : "");
+	}
 	key = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text->str, (gssize)text->len);
 	g_string_free(text, TRUE);
 	return key;
@@ -375,6 +390,7 @@ axis_indexer_release_free(AxisIndexerRelease *release)
 	g_free(release->imdb_id);
 	g_free(release->info_hash);
 	g_strfreev(release->also_at);
+	g_free(release->isbn);
 	g_free(release);
 }
 
@@ -390,6 +406,7 @@ axis_indexer_release_copy(const AxisIndexerRelease *release)
 	copy->imdb_id = g_strdup(release->imdb_id);
 	copy->info_hash = g_strdup(release->info_hash);
 	copy->also_at = g_strdupv(release->also_at);
+	copy->isbn = g_strdup(release->isbn);
 	return copy;
 }
 
@@ -454,7 +471,8 @@ axis_indexer_outcome_nothing_here(
 	const AxisIndexerRequest *request
 ){
 	g_free(outcome->not_asked);
-	outcome->not_asked = g_strdup(request->kind == AXIS_INDEXER_QUERY_FILM ? "it has no movies" : "it has no TV");
+	outcome->not_asked = g_strdup(request->kind == AXIS_INDEXER_QUERY_FILM ? "it has no movies" :
+		request->kind == AXIS_INDEXER_QUERY_BOOK ? "it has no books" : "it has no TV");
 }
 
 AxisIndexerInfo *
@@ -890,4 +908,128 @@ axis_indexer_file_name(
 		g_string_append(out, "release");
 	g_string_append_printf(out, ".%s", extension);
 	return g_string_free(out, FALSE);
+}
+
+/* ── Books (add-books-module, stage 1b) ─────────────────────────── */
+
+gboolean
+axis_indexer_category_is_book(gint category)
+{
+	return category / 1000 == AXIS_INDEXER_CATEGORY_BOOKS / 1000 && category != AXIS_INDEXER_CATEGORY_MAGAZINES &&
+		category != AXIS_INDEXER_CATEGORY_COMICS;
+}
+
+gboolean
+axis_indexer_release_is_book(const AxisIndexerRelease *release)
+{
+	guint i;
+
+	if (release->n_categories == 0)
+		return TRUE;
+	for (i = 0; i < release->n_categories && i < AXIS_INDEXER_MAX_CATEGORIES; i++) {
+		if (axis_indexer_category_is_book(release->categories[i]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+guint
+axis_indexer_caps_book_categories(
+	const AxisIndexerCaps *caps,
+	const gint            *own,
+	guint                  n_own,
+	gint                  *out
+){
+	gboolean listed = FALSE;
+	gboolean parent = FALSE;
+	gboolean children = FALSE;
+	guint n = 0;
+	guint i;
+
+	if (caps != NULL && caps->read_us > 0 && caps->problem == NULL && caps->categories != NULL &&
+	    caps->categories[0] != NULL) {
+		listed = TRUE;
+		for (i = 0; caps->categories[i] != NULL && n < AXIS_INDEXER_MAX_CATEGORIES; i++) {
+			gint64 value = g_ascii_strtoll(caps->categories[i], NULL, 10);
+			guint k;
+			gboolean seen = FALSE;
+
+			if (value == AXIS_INDEXER_CATEGORY_BOOKS) {
+				parent = TRUE;
+				continue;
+			}
+			if (value <= 0 || value > G_MAXINT || !axis_indexer_category_is_book((gint)value)) {
+				children = children || (value > 0 && value / 1000 == AXIS_INDEXER_CATEGORY_BOOKS / 1000);
+				continue;
+			}
+			for (k = 0; k < n; k++)
+				seen = seen || out[k] == (gint)value;
+			if (!seen)
+				out[n++] = (gint)value;
+		}
+		/* 7000 alone only when nothing under it is listed: under 7000 with
+		 * only magazines and comics, it would bring them. */
+		if (n == 0 && parent && !children)
+			out[n++] = AXIS_INDEXER_CATEGORY_BOOKS;
+	}
+	if (listed)
+		return n;
+	for (i = 0; own != NULL && i < n_own && n < AXIS_INDEXER_MAX_CATEGORIES; i++)
+		out[n++] = own[i];
+	if (n == 0) {
+		out[n++] = AXIS_INDEXER_CATEGORY_BOOKS;
+		out[n++] = AXIS_INDEXER_CATEGORY_EBOOKS;
+	}
+	return n;
+}
+
+gchar *
+axis_indexer_isbn13_of(const gchar *text)
+{
+	gchar digits[14];
+	guint n = 0;
+	guint sum = 0;
+	const gchar *p;
+	guint i;
+
+	if (text == NULL || strlen(text) > 32)
+		return NULL;
+	for (p = text; *p != '\0'; p++) {
+		if (*p == '-' || *p == ' ')
+			continue;
+		if (n < 13 && (g_ascii_isdigit(*p) || (n == 9 && (*p == 'X' || *p == 'x'))))
+			digits[n++] = *p;
+		else
+			return NULL;
+	}
+	digits[n] = '\0';
+	if (n == 10) {
+		/* An ISBN-10: its own check, then 978 and its first nine digits. */
+		for (i = 0; i < 10; i++) {
+			guint value = digits[i] == 'X' || digits[i] == 'x' ? 10 : (guint)(digits[i] - '0');
+
+			if (value == 10 && i != 9)
+				return NULL;
+			sum += value * (10 - i);
+		}
+		if (sum % 11 != 0)
+			return NULL;
+		memmove(digits + 3, digits, 9);
+		memcpy(digits, "978", 3);
+		digits[12] = '0';
+		digits[13] = '\0';
+		sum = 0;
+		for (i = 0; i < 12; i++)
+			sum += (guint)(digits[i] - '0') * (i % 2 == 0 ? 1 : 3);
+		digits[12] = (gchar)('0' + (10 - sum % 10) % 10);
+		return g_strdup(digits);
+	}
+	if (n != 13 || (strncmp(digits, "978", 3) != 0 && strncmp(digits, "979", 3) != 0))
+		return NULL;
+	for (i = 0; i < 13; i++) {
+		if (!g_ascii_isdigit(digits[i]))
+			return NULL;
+		sum += (guint)(digits[i] - '0') * (i % 2 == 0 ? 1 : 3);
+	}
+	return sum % 10 == 0 ? g_strdup(digits) : NULL;
 }

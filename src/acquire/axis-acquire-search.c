@@ -145,6 +145,15 @@ possessive(const AxisAcquire *self)
 	return g_strdup_printf("%s%s", n, g_str_has_suffix(n, "s") ? "'" : "'s");
 }
 
+/* What the owner's profile is called: "quality profile", or the module's
+ * own ("format profile"). */
+static const gchar *
+profile_noun(const AxisAcquire *self)
+{
+	return self->info->own != NULL && self->info->own->profile_noun != NULL ? self->info->own->profile_noun :
+		"quality profile";
+}
+
 static gboolean
 protocol_usable(
 	const Search         *s,
@@ -396,10 +405,14 @@ done:
 
 /* After the claim: what became of it, in one transaction. */
 static const gchar *
-quality_label(const gchar *name)
-{
+quality_label(
+	const AxisAcquire *self,
+	const gchar       *name
+){
 	AxisQuality q;
 
+	if (self->info->own != NULL && self->info->own->label != NULL)
+		return self->info->own->label(name);
 	if (name != NULL && axis_quality_from_name(name, &q))
 		return axis_quality_label(q);
 	return "unknown quality";
@@ -435,7 +448,7 @@ record_outcome(
 	if (result == AXIS_ACQUIRE_GRAB_SENT) {
 		kind = "grabbed";
 		text = g_strdup_printf("%s %s (%s%s%s%s%s) and sent it to %s%s.%s%s", spec->manual && spec->forced != NULL ?
-			"Grabbed by force" : spec->manual ? "Grabbed by hand" : "Grabbed", spec->name, quality_label(spec->quality), size != NULL ? ", " : "", size != NULL ? size : "",
+			"Grabbed by force" : spec->manual ? "Grabbed by hand" : "Grabbed", spec->name, quality_label(self, spec->quality), size != NULL ? ", " : "", size != NULL ? size : "",
 			spec->indexer != NULL ? ", from " : "", spec->indexer != NULL ? spec->indexer : "",
 			info != NULL ? info->client_name : "a download client",
 			uncertain ? "; whether the client took it is not known yet, and it is not sent again" : "",
@@ -703,6 +716,12 @@ read_releases(Search *s)
 			/* A merged search's releases each say where they came from. */
 			c->source_id = release->source_id != 0 ? release->source_id : result->source_id;
 			c->matched = -1;
+			if (s->self->info->own != NULL) {
+				/* The module's own reader and matcher (books): the stated
+				 * identifiers are its to read too. */
+				s->self->info->own->read(s->self->data, s->want, s->titles, c);
+				goto matched;
+			}
 			c->parsed = axis_release_parse(release->name);
 			c->match = axis_release_match(c->parsed, titles, s->titles->len, &c->matched, &c->match_text);
 			/*
@@ -740,6 +759,7 @@ read_releases(Search *s)
 				c->match_text = g_strdup_printf("%s; %s, and that decided it", read != NULL ? read :
 					"more than one title fits", ids_text);
 			}
+matched:
 			/* A match to another title is not what was asked for. */
 			if (c->match == AXIS_RELEASE_MATCH_YES && c->matched != 0) {
 				g_autofree gchar *said = c->match_text;
@@ -749,7 +769,7 @@ read_releases(Search *s)
 					said != NULL ? said : "matches another title");
 			} else if (c->match == AXIS_RELEASE_MATCH_YES && s->self->info->judge != NULL) {
 				s->self->info->judge(s->self->data, s->want, c);
-			} else if (c->match == AXIS_RELEASE_MATCH_NONE && c->matched < 0 && stated != AXIS_ACQUIRE_STATED_OTHER &&
+			} else if (c->match == AXIS_RELEASE_MATCH_NONE && c->matched < 0 && c->stated != AXIS_ACQUIRE_STATED_OTHER &&
 			           s->self->info->unmatched != NULL) {
 				/* None of the titles by its own reading: the module's own
 				 * fixed rule, if it has one (an anime series alone), never for
@@ -887,6 +907,34 @@ decide(Search *s)
 	guint i;
 
 	around_init(s->self, s->now_us, &around);
+	if (s->self->info->own != NULL) {
+		g_autoptr(GPtrArray) accepted = g_ptr_array_new();
+		AxisAcquireOwnContext own;
+
+		/* The module's own profile decides each release (books); ranked by
+		 * the keys it sets, as any. */
+		memset(&own, 0, sizeof(own));
+		own.protocol = around.protocol;
+		own.retention_days = around.retention_days;
+		own.now_us = s->now_us;
+		for (i = 0; i < s->considered->len; i++) {
+			AxisAcquireConsidered *c = g_ptr_array_index(s->considered, i);
+
+			c->own_verdict = s->self->info->own->decide(s->self->data, s->want, c, i, &own);
+			c->own_verdict->keys.index = i;
+			c->verdict = c->own_verdict;
+			if (c->verdict->accepted)
+				s->n_accepted++;
+			c->accepted = c->verdict->accepted && !c->blocklisted && !c->rejected;
+			if (c->accepted)
+				g_ptr_array_add(accepted, c);
+		}
+		g_ptr_array_sort(accepted, compare_rank);
+		for (i = 0; i < accepted->len; i++)
+			((AxisAcquireConsidered *)g_ptr_array_index(accepted, i))->rank = i + 1;
+		around_clear(&around);
+		return;
+	}
 	for (i = 0; i < s->considered->len; i++)
 		candidate_input(g_ptr_array_index(s->considered, i), &input[i]);
 	memset(&title, 0, sizeof(title));
@@ -943,8 +991,12 @@ decide(Search *s)
 }
 
 static const gchar *
-release_quality(const AxisAcquireConsidered *c)
-{
+release_quality(
+	const AxisAcquire           *self,
+	const AxisAcquireConsidered *c
+){
+	if (self->info->own != NULL)
+		return self->info->own->quality(self->data, c);
 	return axis_quality_name(c->verdict != NULL ? c->verdict->quality : axis_quality_of_release(c->parsed));
 }
 
@@ -1110,7 +1162,7 @@ store_candidate_rows(
 		member_text(builder, "info_hash", r->info_hash != NULL && axis_download_hash_valid(r->info_hash) ?
 			r->info_hash : NULL);
 		member_text(builder, "name_key", c->name_key);
-		member_text(builder, "quality", release_quality(c));
+		member_text(builder, "quality", release_quality(s->self, c));
 		member_text(builder, "match", c->match == AXIS_RELEASE_MATCH_YES ? "match" :
 			c->match == AXIS_RELEASE_MATCH_AMBIGUOUS ? "ambiguous" : "none");
 		member_text(builder, "match_text", match_text);
@@ -1339,6 +1391,15 @@ code_phrase(
 		{ "cutoff", "not wanted over the file on disk" },
 		{ "not_better", "not better than the file on disk" },
 		{ "blocklisted", "on the blocklist" },
+		/* A book's (add-books-module). */
+		{ "book_format", "a format the profile does not take" },
+		{ "book_no_format", "no format stated" },
+		{ "book_pack", "a pack of several books" },
+		{ "book_summary", "a summary" },
+		{ "book_study", "a study guide" },
+		{ "book_audio", "an audio release" },
+		{ "book_category", "not in a book category" },
+		{ "book_refused_word", "with a word the profile refuses" },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -1471,7 +1532,8 @@ elsewhere(
 	    c->verdict->reasons->len == 0)
 		return FALSE;
 	first = g_ptr_array_index(c->verdict->reasons, 0);
-	if (g_strcmp0(first->code, "no_match") != 0)
+	/* (A name the module reads itself is never taken for something else.) */
+	if (g_strcmp0(first->code, "no_match") != 0 || c->parsed == NULL)
 		return FALSE;
 	return axis_release_match(c->parsed, (const AxisMetaTitle *const *)s->titles->pdata, 1, NULL, NULL) ==
 		AXIS_RELEASE_MATCH_NONE;
@@ -1744,7 +1806,8 @@ why_chosen(
 	if (next == NULL)
 		return g_strdup_printf("It is the one acceptable release of %u found; %s.", s->considered->len,
 			best->match_text != NULL ? best->match_text : matches);
-	versus = axis_quality_explain_rank(&s->profile, best->verdict, next->verdict);
+	versus = s->self->info->own != NULL ? s->self->info->own->versus(s->self->data, best, next) :
+		axis_quality_explain_rank(&s->profile, best->verdict, next->verdict);
 	return g_strdup_printf("Ranked %u of %u acceptable, above the next for %s; %s.", best->rank, n_accepted, versus,
 		best->match_text != NULL ? best->match_text : matches);
 }
@@ -1791,14 +1854,17 @@ plugin_holds_back(
 	return TRUE;
 }
 
-/* Whether a plugin's rank may order @x and @y: the same quality, and both
- * or neither a torrent with no seeders (the last resort stays last). */
+/* Whether a plugin's rank may order @x and @y: the same quality in the same
+ * tier of the profile (for a film one follows from the other; a book's
+ * format is its tier), and both or neither a torrent with no seeders (the
+ * last resort stays last). */
 static gboolean
 same_run(
 	const AxisAcquireConsidered *x,
 	const AxisAcquireConsidered *y
 ){
-	return x->verdict->quality == y->verdict->quality && x->verdict->keys.last_resort == y->verdict->keys.last_resort;
+	return x->verdict->quality == y->verdict->quality && x->verdict->keys.tier == y->verdict->keys.tier &&
+		x->verdict->keys.last_resort == y->verdict->keys.last_resort;
 }
 
 static gint
@@ -1845,8 +1911,8 @@ ask_plugins(Search *s)
 		seeders = c->release->seeders >= 0 ? axis_acquire_int_text(c->release->seeders) : NULL;
 		axis_plugin_ask("release.judge", &decision, "title", s->want->label, "title_kind", noun(s->self), "release",
 			c->release->name, "size_bytes", size, "age_days", age, "indexer", c->release->indexer_name, "protocol",
-			axis_download_protocol_to_string(c->release->protocol), "group", c->parsed->group, "seeders", seeders, "quality",
-			release_quality(c), NULL);
+			axis_download_protocol_to_string(c->release->protocol), "group", c->parsed != NULL ? c->parsed->group : NULL,
+			"seeders", seeders, "quality", release_quality(s->self, c), NULL);
 		if (decision.verdict == AXIS_PLUGIN_DENY) {
 			c->rejected = TRUE;
 			c->reject_code = "plugin";
@@ -1938,7 +2004,7 @@ try_grabs(
 			g.spec.protocol = c->release->protocol;
 			g.spec.size_bytes = c->release->size_bytes;
 			g.spec.indexer = c->release->indexer_name;
-			g.spec.quality = axis_quality_name(c->verdict->quality);
+			g.spec.quality = release_quality(s->self, c);
 			g.spec.user = s->user;
 			gint64 later_s = 0;
 
@@ -1971,7 +2037,7 @@ try_grabs(
 		g.spec.size_bytes = c->release->size_bytes;
 		g.spec.indexer = c->release->indexer_name;
 		g.spec.indexer_id = c->release->indexer_id;
-		g.spec.quality = axis_quality_name(c->verdict->quality);
+		g.spec.quality = release_quality(s->self, c);
 		g.spec.name_key = c->name_key;
 		g.spec.info_hash = c->release->info_hash;
 		g.spec.why = why;
@@ -2123,8 +2189,10 @@ axis_acquire_run_search(
 	if (ok && s.want != NULL)
 		ok = axis_acquire_store_block_keys(self, conn, s.want->owner_id, &s.blocklist, error) &&
 			(self->info->read_disk == NULL || self->info->read_disk(self->data, conn, s.want, error));
-	if (ok && s.want != NULL && s.want->profile_usable && !axis_quality_store_load(conn, s.want->profile_id,
-	        &s.profile, &local))
+	/* (A module that decides its releases itself read its own profile in
+	 * load().) */
+	if (ok && s.want != NULL && s.want->profile_usable && self->info->own == NULL &&
+	    !axis_quality_store_load(conn, s.want->profile_id, &s.profile, &local))
 		s.want->profile_usable = FALSE;
 	/* The decision and the steps of a wait are read on the database's clock,
 	 * the one the schedules are written by (see axis_acquire_schedule_clock()):
@@ -2154,7 +2222,7 @@ axis_acquire_run_search(
 	}
 	if (!s.want->profile_usable) {
 		outcome = "profile_unusable";
-		text = g_strdup_printf("Its quality profile, %s, cannot be used: %s", s.want->profile_name,
+		text = g_strdup_printf("Its %s, %s, cannot be used: %s", profile_noun(self), s.want->profile_name,
 			local != NULL ? local->message : "its definition does not validate.");
 		goto finish;
 	}
@@ -2839,15 +2907,16 @@ axis_acquire_grab_stored(
 
 		/* What was recorded, and nothing else. */
 		why = g_strdup_printf("Chosen by %s by force from a manual search, for %s and nothing else. Set aside: %s%s "
-			"The quality profile %s is set aside too. Its import does not judge the name again%s.",
+			"The %s %s is set aside too. Its import does not judge the name again%s.",
 			user != NULL ? user : "an administrator", preview->bound_text != NULL ? preview->bound_text : this_one,
-			rules, g_str_has_suffix(rules, ".") ? "" : ".",
+			rules, g_str_has_suffix(rules, ".") ? "" : ".", profile_noun(self),
 			want->profile_name != NULL ? want->profile_name : "", n_replaced == 0 ? "" : n_replaced == 1 ?
 			", and replaces the file ticked" : ", and replaces the files ticked");
 	} else if (how->by_hand)
 		/* What was recorded, and nothing else. */
-		why = g_strdup_printf("Chosen by %s by hand from a manual search, the quality profile %s set aside%s%s%s.",
-			user != NULL ? user : "an administrator", want->profile_name != NULL ? want->profile_name : "",
+		why = g_strdup_printf("Chosen by %s by hand from a manual search, the %s %s set aside%s%s%s.",
+			user != NULL ? user : "an administrator", profile_noun(self),
+			want->profile_name != NULL ? want->profile_name : "",
 			n_replaced > 0 ? "; replacing " : "", n_replaced == 0 ? "" : kept_ticked ?
 			"what was ticked (a file kept by hand, or one it is not better than)" : n_replaced == 1 ?
 			"a file it is not better than, as ticked" : "files it is not better than, as ticked",

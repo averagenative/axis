@@ -182,6 +182,9 @@ typedef struct
 	gboolean (*block)(gpointer data, const AxisWebManualTarget *target, gint64 candidate_id, const gchar *user,
 	                  GError **error);
 	const gchar              *module;
+	/* Nullable: a module whose releases its own profile judges (a book's
+	 * format profile): the words of its qualities and of its profile. */
+	const AxisAcquireOwnJudge *own;
 } AxisWebManualInfo;
 
 /* Registers the routes (from the module's register_routes: they carry its

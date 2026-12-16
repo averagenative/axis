@@ -214,6 +214,13 @@ axis_sites_tpb_path(const AxisIndexerRequest *request)
 		words = g_strdup_printf("%s S%02d", title, request->season);
 		categories = AXIS_SITES_TPB_TV_CATEGORIES;
 		break;
+	case AXIS_INDEXER_QUERY_BOOK: {
+		g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
+
+		words = author != NULL ? g_strdup_printf("%s %s", author, title) : g_strdup(title);
+		categories = AXIS_SITES_TPB_BOOK_CATEGORY;
+		break;
+	}
 	default:
 		words = g_strdup(title);
 		categories = AXIS_SITES_TPB_VIDEO_CATEGORY;
@@ -808,15 +815,16 @@ axis_sites_parse_eztv(
 
 /* ── The Pirate Bay ─────────────────────────────────────────────── */
 
-gboolean
-axis_sites_parse_tpb(
+static gboolean
+parse_tpb(
 	const gchar         *data,
 	gsize                length,
 	gint64               now_us,
 	GHashTable          *seen,
 	AxisIndexerOutcome  *outcome,
 	AxisSitesRead       *read,
-	gchar              **problem
+	gchar              **problem,
+	gboolean             books
 ){
 	g_autoptr(AxisJsonDoc) doc = NULL;
 	const AxisJsonNode *root;
@@ -867,8 +875,8 @@ axis_sites_parse_tpb(
 		}
 		category = axis_sites_tpb_category(axis_json_string(axis_json_member(entry, "category")));
 		/* Software, music, books and games are no release of a film or an
-		 * episode. */
-		if (axis_sites_category_not_video(category)) {
+		 * episode; for a book's search, only a book's category is kept. */
+		if (books ? !axis_indexer_category_is_book(category) : axis_sites_category_not_video(category)) {
 			sink.scanned++;
 			if (read != NULL)
 				read->n_not_video++;
@@ -896,4 +904,30 @@ axis_sites_parse_tpb(
 	}
 	sink_clear(&sink);
 	return TRUE;
+}
+
+gboolean
+axis_sites_parse_tpb(
+	const gchar         *data,
+	gsize                length,
+	gint64               now_us,
+	GHashTable          *seen,
+	AxisIndexerOutcome  *outcome,
+	AxisSitesRead       *read,
+	gchar              **problem
+){
+	return parse_tpb(data, length, now_us, seen, outcome, read, problem, FALSE);
+}
+
+gboolean
+axis_sites_parse_tpb_books(
+	const gchar         *data,
+	gsize                length,
+	gint64               now_us,
+	GHashTable          *seen,
+	AxisIndexerOutcome  *outcome,
+	AxisSitesRead       *read,
+	gchar              **problem
+){
+	return parse_tpb(data, length, now_us, seen, outcome, read, problem, TRUE);
 }

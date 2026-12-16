@@ -626,8 +626,16 @@ axis_prowlarr_search_path(
 	if (mode == AXIS_INDEXER_BY_TEXT) {
 		if (title == NULL)
 			return NULL;
-		type = "search";
+		type = request->kind == AXIS_INDEXER_QUERY_BOOK ? "book" : "search";
 		switch (request->kind) {
+		case AXIS_INDEXER_QUERY_BOOK: {
+			g_autofree gchar *author = axis_indexer_text_clean(request->author, AXIS_INDEXER_TITLE_MAX_CHARS);
+
+			/* Its book type, with the words "author title" (each of its
+			 * indexers is asked with its own book search). */
+			query = author != NULL ? g_strdup_printf("%s %s", author, title) : g_strdup(title);
+			break;
+		}
 		case AXIS_INDEXER_QUERY_FILM:
 			query = request->year > 0 ? g_strdup_printf("%s %d", title, request->year) : g_strdup(title);
 			break;
@@ -683,6 +691,10 @@ axis_prowlarr_search_path(
 		}
 	} else if (request->kind == AXIS_INDEXER_QUERY_FILM) {
 		append_param(path, "categories", "2000");
+	} else if (request->kind == AXIS_INDEXER_QUERY_BOOK) {
+		/* Books and ebooks (add-books-module, 1b). */
+		append_param(path, "categories", "7000");
+		append_param(path, "categories", "7020");
 	} else if (request->anime) {
 		/* An anime series (add-anime-support, A3): TV and TV/Anime, for an
 		 * episode, a season and words alike. */

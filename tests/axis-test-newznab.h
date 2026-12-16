@@ -104,7 +104,7 @@ axis_test_newznab_set_caps(
 
 /**
  * axis_test_newznab_set_search:
- * @t: "search", "movie" or "tvsearch", or %NULL for every one
+ * @t: "search", "movie", "tvsearch" or "book", or %NULL for every one
  * @body: the answer (copied; the substitutions are made when it is served)
  */
 void
@@ -172,7 +172,7 @@ axis_test_newznab_feed(
 guint
 axis_test_newznab_n_requests(AxisTestNewznab *self);
 
-/* Requests of /api with t=search, movie or tvsearch. */
+/* Requests of /api with t=search, movie, tvsearch or book. */
 guint
 axis_test_newznab_n_searches(AxisTestNewznab *self);
 

@@ -138,8 +138,10 @@ axis_prowlarr_identifiers(
  * "tvsearch"; for words the type is "search" and the query is the title, the
  * year or "S01E02", as a person would type it.  Categories and indexer
  * identifiers are repeated parameters; a film is searched in 2000 and
- * episodes in 5000 unless the request says.  Everything in the query is
- * percent-encoded.
+ * episodes in 5000 unless the request says.  A book is asked with the type
+ * "book", the words "author title" and the categories 7000 and 7020 (the
+ * type was not confirmed against a real Prowlarr).  Everything in the query
+ * is percent-encoded.
  *
  * This is the one function that knows these forms.  They were confirmed
  * against a real Prowlarr 3.0.1 (tests/fixtures/prowlarr/README.md).

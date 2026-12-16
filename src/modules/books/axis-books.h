@@ -11,23 +11,30 @@
  * adds the work of that edition (add-books-module, design.md "Adding and
  * following").
  *
- * What stage 1a of add-books-module keeps:
+ * What stages 1a and 1b of add-books-module keep:
  *
  *  - The module is off until an administrator switches it on.  While it is
- *    off its pages answer 404, Books is not among the media types, and no
- *    books provider is asked (axis_meta_set_kind_enabled()).  Switching it
- *    off removes nothing.
- *  - A book's state is worked out from the facts, never stored: Not out yet
- *    (its first publication is after today), Wanted, or Not monitored.  The
- *    states of a search, a download and an import come with the stages that
- *    search and download (1b and 1c); until then the page says that Axis
- *    does not look for books yet.
+ *    off its pages answer 404, Books is not among the media types, no books
+ *    provider is asked (axis_meta_set_kind_enabled()) and its jobs do not
+ *    run.  Switching it off removes nothing.
+ *  - A book's state is worked out from the facts, never stored (see
+ *    AxisBookState).
  *  - A work is managed at most once (book_title_unique): adding it again,
  *    by its title or by the ISBN of another of its editions, is refused
  *    with %AXIS_BOOKS_ERROR_EXISTS and the book's id.
- *  - Every action is an administrator's, recorded in the book's history
- *    with the user (book_event).
- *  - Nothing in this module downloads anything.
+ *  - A wanted book is searched for through the acquisition layer, as a film
+ *    is (axis-books-search.c): its releases read by the book name reader,
+ *    matched by title and author, decided and ranked by its format profile,
+ *    the best sent to a download client once and followed.  The scheduler
+ *    (books.schedule) takes at most books.searches_per_run each run, the
+ *    least recently searched first; a book searched
+ *    %AXIS_BOOKS_SEARCHES_BEFORE_ATTENTION times without an acceptable
+ *    release needs attention and is searched once a week.
+ *  - A download that has arrived waits at its client, its grab open and
+ *    marked completed (To import), until the import of books (stage 1c)
+ *    files it: nothing in this module moves, files or deletes it.
+ *  - Every action is recorded in the book's history with the user
+ *    (book_event).
  *
  * Threads: everything that touches the database or the metadata layer
  * blocks: call it from a worker thread.  Create, register and free the
@@ -39,9 +46,12 @@
 
 #include <glib.h>
 
+#include "acquire/axis-acquire.h"
 #include "core/axis-module.h"
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
+#include "download/axis-download.h"
+#include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-book.h"
 #include "meta/axis-meta-hardcover.h"
@@ -69,6 +79,29 @@ G_BEGIN_DECLS
 /* How long a page waits for the metadata provider. */
 #define AXIS_BOOKS_META_WAIT_MS           4000
 
+/* The searches (stage 1b), and the settings the acquisition layer reads
+ * through the module's keys. */
+#define AXIS_BOOKS_SEARCH_KIND            "books.search"
+#define AXIS_BOOKS_SEARCH_KEY_PREFIX      "books.search:"
+#define AXIS_BOOKS_FOLLOW_KIND            "books.follow"
+#define AXIS_BOOKS_FOLLOW_SCHEDULE        "books.follow"
+#define AXIS_BOOKS_FOLLOW_INTERVAL_S      60
+#define AXIS_BOOKS_SCHEDULE_KIND          "books.schedule"
+#define AXIS_BOOKS_SCHEDULE_SCHEDULE      "books.schedule"
+#define AXIS_BOOKS_SCHEDULE_INTERVAL_S    900
+#define AXIS_BOOKS_SETTING_PER_RUN        "books.searches_per_run"
+#define AXIS_BOOKS_SETTING_FLOOR          "books.search_floor"
+#define AXIS_BOOKS_SETTING_FLOOR_MAX      "books.search_floor_max"
+#define AXIS_BOOKS_SETTING_GIVE_UP        "books.give_up_after"
+#define AXIS_BOOKS_SETTING_PROTOCOL       "books.protocol"
+#define AXIS_BOOKS_SETTING_RETENTION      "books.usenet_retention"
+/* Not declared: a book's languages are its format profile's. */
+#define AXIS_BOOKS_SETTING_LANGUAGES      "books.languages"
+
+/* Automatic searches in a row without an acceptable release, after which a
+ * book needs attention and is searched once a week. */
+#define AXIS_BOOKS_SEARCHES_BEFORE_ATTENTION 20
+
 #define AXIS_BOOKS_ERROR (axis_books_error_quark())
 
 /**
@@ -77,12 +110,24 @@ G_BEGIN_DECLS
  * @AXIS_BOOKS_ERROR_EXISTS: the work is managed already
  * @AXIS_BOOKS_ERROR_INVALID: the request cannot be made (not a book, no
  *   such profile or folder); the message names the field
+ * @AXIS_BOOKS_ERROR_REFUSED: a grab refused by a rule, or one that needs a
+ *   tick it did not have
+ * @AXIS_BOOKS_ERROR_IN_FLIGHT: a grab of the book is in flight
+ * @AXIS_BOOKS_ERROR_UNUSABLE: no usable download client, or the book's
+ *   folder is not online
+ * @AXIS_BOOKS_ERROR_EXPIRED: the search that found the release has expired
+ * @AXIS_BOOKS_ERROR_FAILED: the indexer or the client failed
  */
 typedef enum
 {
 	AXIS_BOOKS_ERROR_NOT_FOUND,
 	AXIS_BOOKS_ERROR_EXISTS,
-	AXIS_BOOKS_ERROR_INVALID
+	AXIS_BOOKS_ERROR_INVALID,
+	AXIS_BOOKS_ERROR_REFUSED,
+	AXIS_BOOKS_ERROR_IN_FLIGHT,
+	AXIS_BOOKS_ERROR_UNUSABLE,
+	AXIS_BOOKS_ERROR_EXPIRED,
+	AXIS_BOOKS_ERROR_FAILED
 } AxisBooksError;
 
 GQuark
@@ -94,23 +139,33 @@ axis_books_error_quark(void);
  * AxisBookState:
  * @AXIS_BOOK_NOT_OUT_YET: its first publication is after today; nothing is
  *   searched for it
- * @AXIS_BOOK_WANTED: monitored, out, and no file
+ * @AXIS_BOOK_WANTED: monitored, out, and no file, no grab in flight
+ * @AXIS_BOOK_SEARCHING: a search of it is queued or running
+ * @AXIS_BOOK_DOWNLOADING: a grab of it is in flight at a download client
+ * @AXIS_BOOK_TO_IMPORT: its download has arrived and waits at its client
+ *   for the import of books (stage 1c); nothing moves or deletes it
+ * @AXIS_BOOK_ATTENTION: searched %AXIS_BOOKS_SEARCHES_BEFORE_ATTENTION
+ *   times without an acceptable release
  * @AXIS_BOOK_NOT_MONITORED: a person stopped it
  *
- * The states of stage 1a.  Searching, Downloading, To import, In library,
- * Handed over and Needs attention come with the stages that search,
- * download and file books.
+ * The states of stages 1a and 1b.  In library and Handed over come with
+ * the stages that file books (1c and 2).
  */
 typedef enum
 {
 	AXIS_BOOK_NOT_OUT_YET,
 	AXIS_BOOK_WANTED,
+	AXIS_BOOK_SEARCHING,
+	AXIS_BOOK_DOWNLOADING,
+	AXIS_BOOK_TO_IMPORT,
+	AXIS_BOOK_ATTENTION,
 	AXIS_BOOK_NOT_MONITORED
 } AxisBookState;
 
-#define AXIS_BOOK_N_STATES 3
+#define AXIS_BOOK_N_STATES 7
 
-/* "not_out_yet", "wanted", "not_monitored": stable (addresses, classes). */
+/* "not_out_yet", "wanted", "searching", "downloading", "to_import",
+ * "attention", "not_monitored": stable (addresses, classes). */
 const gchar *
 axis_book_state_name(AxisBookState state);
 
@@ -120,7 +175,8 @@ axis_book_state_from_name(
 	AxisBookState *state
 );
 
-/* "Not out yet", "Wanted", "Not monitored". */
+/* "Not out yet", "Wanted", "Searching", "Downloading", "To import", "Needs
+ * attention", "Not monitored". */
 const gchar *
 axis_book_state_label(AxisBookState state);
 
@@ -145,6 +201,18 @@ axis_book_state_label(AxisBookState state);
  * @added_how: "hand" (later stages: "series", "author", "request")
  * @added_by: (nullable): who added it
  * @added_us: when it was added (real time)
+ * @searching: a search of it is queued or running (not a manual search's)
+ * @grab_id: its grab in flight, 0 for none
+ * @grab_release: (nullable): that grab's release
+ * @grab_completed: that grab's download has arrived
+ * @grab_gone: that grab's download is no longer at its client (gone, or
+ *   removed)
+ * @attention: (nullable): why it needs attention
+ * @searches_unfound: automatic searches in a row without an acceptable
+ *   release
+ * @last_outcome, @last_outcome_text: (nullable): its last finished
+ *   automatic search's outcome (axis-acquire.h), and in words
+ * @last_search_us: when it ended, 0 for never
  *
  * What a book's state and pages are worked out from.
  */
@@ -170,6 +238,16 @@ typedef struct
 	gchar                 *added_by;
 	gint64                 added_us;
 	gchar                 *poster_provider;
+	gboolean               searching;
+	gint64                 grab_id;
+	gchar                 *grab_release;
+	gboolean               grab_completed;
+	gboolean               grab_gone;
+	gchar                 *attention;
+	gint                   searches_unfound;
+	gchar                 *last_outcome;
+	gchar                 *last_outcome_text;
+	gint64                 last_search_us;
 } AxisBookFacts;
 
 void
@@ -206,18 +284,20 @@ typedef struct _AxisBooks AxisBooks;
 
 /**
  * axis_books_new:
- * @pool, @settings, @meta, @storage: the layers it joins (references are
- *   taken)
+ * @pool, @settings, @meta, @indexers, @downloads, @storage: the layers it
+ *   joins (references are taken)
  *
  * Makes the module.  Until it is started (switched on), the books provider
  * is not asked (axis_meta_set_kind_enabled()).
  */
 AxisBooks *
 axis_books_new(
-	AxisDbPool   *pool,
-	AxisSettings *settings,
-	AxisMeta     *meta,
-	AxisStorage  *storage
+	AxisDbPool    *pool,
+	AxisSettings  *settings,
+	AxisMeta      *meta,
+	AxisIndexers  *indexers,
+	AxisDownloads *downloads,
+	AxisStorage   *storage
 );
 
 AxisBooks *
@@ -393,7 +473,7 @@ typedef struct
 	gint64  id;
 	gint64  book_id;	/* 0: the book was removed */
 	gchar  *title;
-	gchar  *kind;		/* "added", "removed", "changed" */
+	gchar  *kind;		/* "added", "removed", "changed", "searched", "grabbed", ... */
 	gchar  *text;
 	gchar  *by_user;	/* nullable */
 	gint64  created_us;
@@ -467,6 +547,188 @@ axis_books_count(
 	guint       counts[AXIS_BOOK_N_STATES],
 	GError    **error
 );
+
+/* ── Searching and grabbing (axis-books-search.c, -ask.c, -follow.c) ─ */
+
+/* The books' side of the acquisition layer. */
+const AxisAcquireOwnerInfo *
+axis_books_acquire_info(void);
+
+/**
+ * axis_books_run_search:
+ * @cause: "manual" (Search now), "scheduled", "retry" or "list" (a manual
+ *   search, which lists and grabs nothing)
+ * @report: (out) (optional): what came of it
+ *
+ * The books.search job's work (axis_acquire_run_search()); after any search
+ * but a manual one, the count of searches in a row without an acceptable
+ * release, and from the %AXIS_BOOKS_SEARCHES_BEFORE_ATTENTION th on, the
+ * book's need of attention and its next search a week later.
+ */
+gboolean
+axis_books_run_search(
+	AxisBooks                *self,
+	gint64                    book_id,
+	const gchar              *cause,
+	const gchar              *user,
+	GCancellable             *cancellable,
+	AxisAcquireSearchReport  *report,
+	GError                  **error
+);
+
+/**
+ * AxisBooksAsked:
+ * @AXIS_BOOKS_ASKED_QUEUED: a search was queued
+ * @AXIS_BOOKS_ASKED_IN_HAND: one of its kind is queued or running already
+ * @AXIS_BOOKS_ASKED_RECENT: one of its kind ended less than
+ *   %AXIS_ACQUIRE_SEARCH_AGAIN_S ago: its page shows what it found
+ */
+typedef enum
+{
+	AXIS_BOOKS_ASKED_QUEUED,
+	AXIS_BOOKS_ASKED_IN_HAND,
+	AXIS_BOOKS_ASKED_RECENT
+} AxisBooksAsked;
+
+/* A person's Search now (@list %FALSE) or manual search (@list %TRUE). */
+gboolean
+axis_books_ask_search(
+	AxisBooks       *self,
+	gint64           book_id,
+	gboolean         list,
+	const gchar     *user,
+	AxisBooksAsked  *asked,
+	GError         **error
+);
+
+/**
+ * axis_books_get_search:
+ * @list: the last manual search, else the last automatic one (or Search
+ *   now)
+ * @search: (out) (transfer full) (nullable): that search, %NULL for none
+ * @candidates: (out) (transfer full) (element-type AxisAcquireCandidate):
+ *   its releases, by position, marked as the blocklist stands now
+ * @running: (out) (optional): a search of that kind is queued or running
+ */
+gboolean
+axis_books_get_search(
+	AxisBooks              *self,
+	gint64                  book_id,
+	gboolean                list,
+	AxisAcquireSearchInfo **search,
+	GPtrArray             **candidates,
+	gboolean               *running,
+	GError                **error
+);
+
+/* What a grab by hand of a stored release would do. */
+gboolean
+axis_books_hand_preview(
+	AxisBooks                *self,
+	gint64                    book_id,
+	gint64                    candidate_id,
+	AxisAcquireHandPreview  **preview,
+	GError                  **error
+);
+
+/* Grab this one: by hand, the format profile set aside. */
+gboolean
+axis_books_grab_by_hand(
+	AxisBooks                   *self,
+	gint64                       book_id,
+	gint64                       candidate_id,
+	const AxisAcquireHandTicks  *ticks,
+	const gchar                 *user,
+	AxisAcquireHandGrabbed      *grabbed,
+	AxisAcquireGrabResult       *result,
+	GError                     **error
+);
+
+/* What a grab by force would do (a pack, a name the matcher refused). */
+gboolean
+axis_books_force_preview(
+	AxisBooks                *self,
+	gint64                    book_id,
+	gint64                    candidate_id,
+	AxisAcquireHandPreview  **preview,
+	GError                  **error
+);
+
+gboolean
+axis_books_grab_by_force(
+	AxisBooks                    *self,
+	gint64                        book_id,
+	gint64                        candidate_id,
+	const AxisAcquireForceTicks  *ticks,
+	const gchar                  *user,
+	AxisAcquireHandGrabbed       *grabbed,
+	AxisAcquireGrabResult        *result,
+	GError                      **error
+);
+
+/* Block this release: on the book's blocklist, by @user. */
+gboolean
+axis_books_block_candidate(
+	AxisBooks    *self,
+	gint64        book_id,
+	gint64        candidate_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* The follow-up (books.follow): the acquisition layer's, and nothing of the
+ * books' own: a completed download waits for stage 1c. */
+gboolean
+axis_books_run_follow(
+	AxisBooks                *self,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
+);
+
+/**
+ * AxisBooksScheduleReport:
+ * @due: wanted books whose next search time had come
+ * @queued: searches queued (at most books.searches_per_run)
+ */
+typedef struct
+{
+	guint due;
+	guint queued;
+} AxisBooksScheduleReport;
+
+/* The scheduler (books.schedule): the monitored books that are out, have a
+ * library folder on a volume that is online, nothing in flight and no search
+ * in hand, and whose next search time has come; the least recently searched
+ * first (never searched first), then the earliest added. */
+gboolean
+axis_books_run_schedule(
+	AxisBooks                *self,
+	AxisBooksScheduleReport  *report,
+	GError                  **error
+);
+
+/* The book's blocklist (AxisAcquireBlock), the latest first. */
+gboolean
+axis_books_blocklist(
+	AxisBooks    *self,
+	gint64        book_id,
+	GPtrArray   **blocks,
+	GError      **error
+);
+
+/* Takes one release off the book's blocklist, in its history under @user. */
+gboolean
+axis_books_unblock(
+	AxisBooks    *self,
+	gint64        book_id,
+	gint64        entry_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* The acquisition layer of the module (nullable), for tests. */
+AxisAcquire *
+axis_books_get_acquire(AxisBooks *self);
 
 G_END_DECLS
 

@@ -825,6 +825,8 @@ axis_indexer_with_source(
 		conn.native.n_movie_categories = target.info->n_movie_categories;
 		conn.native.tv_categories = target.info->tv_categories;
 		conn.native.n_tv_categories = target.info->n_tv_categories;
+		conn.native.book_categories = target.info->book_categories;
+		conn.native.n_book_categories = target.info->n_book_categories;
 		conn.native.priority = target.info->priority;
 		if (target.info->files_origin != NULL &&
 		    axis_http_origin_parse(target.info->files_origin, &conn.files_origin, NULL))

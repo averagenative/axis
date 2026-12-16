@@ -32,6 +32,8 @@
 #include <string.h>
 
 #include "acquire/axis-acquire-ready.h"
+#include "quality/axis-quality.h"
+#include "web/axis-web-manual.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-meta-private.h"
@@ -173,8 +175,27 @@ card_new(const gchar *title)
 static HtmxNode *
 state_badge(AxisBookState state)
 {
-	return axis_web_browser_badge(axis_book_state_label(state), state == AXIS_BOOK_WANTED ? "badge-warn" :
-		state == AXIS_BOOK_NOT_OUT_YET ? "badge-note" : NULL);
+	const gchar *css = NULL;
+
+	switch (state) {
+	case AXIS_BOOK_WANTED:
+		css = "badge-warn";
+		break;
+	case AXIS_BOOK_NOT_OUT_YET:
+	case AXIS_BOOK_TO_IMPORT:
+		css = "badge-note";
+		break;
+	case AXIS_BOOK_SEARCHING:
+	case AXIS_BOOK_DOWNLOADING:
+		css = "badge-running";
+		break;
+	case AXIS_BOOK_ATTENTION:
+		css = "badge-failed";
+		break;
+	default:
+		break;
+	}
+	return axis_web_browser_badge(axis_book_state_label(state), css);
 }
 
 static gchar *
@@ -258,7 +279,7 @@ no_folder_help(void)
 
 	htmx_element_add_class(HTMX_ELEMENT(line), "help");
 	return words_with_link(line, "There is no library folder for Books yet. A book can wait without one. Before "
-		"Axis files books, open ", axis_ready_item_href(AXIS_READY_BOOKS_ROOT), "Storage", ", open a disk, and add a "
+		"Axis searches for books, open ", axis_ready_item_href(AXIS_READY_BOOKS_ROOT), "Storage", ", open a disk, and add a "
 		"library folder whose \"What it holds\" is Books.");
 }
 
@@ -353,6 +374,14 @@ done_notice(HtmxRequest *request)
 		text = "Saved.";
 	else if (g_strcmp0(done, "removed") == 0)
 		text = "Removed: Axis does not manage that book any more. Its history keeps its name.";
+	else if (g_strcmp0(done, "search-queued") == 0)
+		text = "A search for it is queued: its state and Releases below show what it finds.";
+	else if (g_strcmp0(done, "search-in-hand") == 0)
+		text = "Nothing new was asked for: a search for it was queued or running already.";
+	else if (g_strcmp0(done, "search-recent") == 0)
+		text = "Nothing new was asked for: a search for it ended a moment ago, and what it found is under Releases.";
+	else if (g_strcmp0(done, "unblocked") == 0)
+		text = "Taken off the blocklist: a search may take that release again.";
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
 }
 
@@ -425,7 +454,11 @@ list_run(
 		AxisBookState its = axis_book_derive(facts, NULL);
 
 		work->counts[its]++;
-		if (by_state && its != state)
+		/* Wanted: every book Axis looks for, whether a search of it is under
+		 * way or it needs attention. */
+		if (work->wanted && its != AXIS_BOOK_WANTED && its != AXIS_BOOK_SEARCHING && its != AXIS_BOOK_ATTENTION)
+			continue;
+		if (!work->wanted && by_state && its != state)
 			continue;
 		if (work->matching++ < work->offset || work->facts->len >= LIST_PAGE)
 			continue;
@@ -464,9 +497,11 @@ list_done(
 	for (i = 0; i < AXIS_BOOK_N_STATES; i++)
 		total += work->counts[i];
 	ADD(content, heading(1, work->wanted ? "Wanted books" : "Books"));
-	ADD(content, axis_web_page_intro(work->wanted ? "The books Axis would look for, each with why. This version "
-		"keeps the list and does not search for books yet." : "The ebooks Axis looks after for you, each with its "
-		"state. This version keeps the list of books you want and does not search for them or download them yet."));
+	ADD(content, axis_web_page_intro(work->wanted ? "The books Axis looks for, each with why. Axis searches the "
+		"indexers for a few of them every 15 minutes, those never searched first; Search now on a book's page asks "
+		"at once." : "The ebooks Axis looks after for you, each with its state. Axis searches for the wanted ones "
+		"and downloads them. This version does not file them yet: a book that has downloaded waits at its download "
+		"client, shown as To import."));
 	{
 		HtmxNode *notice = done_notice(request);
 
@@ -716,15 +751,19 @@ handle_history(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 typedef struct
 {
-	gint64               id;
-	AxisBookFacts       *facts;
-	AxisMetaTitleAnswer  answer;
-	gchar               *poster;
-	GPtrArray           *events;
-	GPtrArray           *profiles;
-	GPtrArray           *folders;
-	gboolean             admin;
-	GError              *error;
+	gint64                 id;
+	AxisBookFacts         *facts;
+	AxisMetaTitleAnswer    answer;
+	gchar                 *poster;
+	GPtrArray             *events;
+	GPtrArray             *profiles;
+	GPtrArray             *folders;
+	AxisAcquireSearchInfo *search;		/* (nullable) its last automatic search */
+	GPtrArray             *candidates;	/* AxisAcquireCandidate: that search's releases */
+	GPtrArray             *blocks;		/* (nullable) AxisAcquireBlock: its blocklist, for an administrator */
+	gboolean               searches;	/* this Axis searches for books */
+	gboolean               admin;
+	GError                *error;
 } BookWork;
 
 static void
@@ -738,6 +777,9 @@ book_work_free(gpointer data)
 	g_clear_pointer(&work->events, g_ptr_array_unref);
 	g_clear_pointer(&work->profiles, g_ptr_array_unref);
 	g_clear_pointer(&work->folders, g_ptr_array_unref);
+	g_clear_pointer(&work->search, axis_acquire_search_info_free);
+	g_clear_pointer(&work->candidates, g_ptr_array_unref);
+	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -761,9 +803,185 @@ book_run(
 			work->answer.title->poster_ref, AXIS_META_ART_POSTER, TRUE);
 	if (!axis_books_history(self, work->id, 0, BOOK_HISTORY, &work->events, &work->error))
 		return;
-	if (work->admin && (!axis_books_profiles(self, &work->profiles, &work->error) ||
-	    !axis_books_folders(self, &work->folders, &work->error)))
+	work->searches = axis_books_get_acquire(self) != NULL;
+	if (!axis_books_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL, &work->error))
 		return;
+	if (work->admin && (!axis_books_profiles(self, &work->profiles, &work->error) ||
+	    !axis_books_folders(self, &work->folders, &work->error) ||
+	    !axis_books_blocklist(self, work->id, &work->blocks, &work->error)))
+		return;
+}
+
+/* "EPUB" for a stored format word. */
+static const gchar *
+release_format(const gchar *quality)
+{
+	return axis_books_judge()->label(quality);
+}
+
+/* What its last automatic search found, each release with its verdict:
+ * taken, acceptable, or why not. */
+static HtmxNode *
+releases_card(
+	HtmxRequest *request,
+	BookWork    *work
+){
+	static const AxisWebColumn columns[] = {
+		{ "Release", AXIS_WEB_COL_NAME },
+		{ "Format", AXIS_WEB_COL_TEXT },
+		{ "Size", AXIS_WEB_COL_NUMBER },
+		{ "From", AXIS_WEB_COL_TEXT },
+		{ "Verdict", AXIS_WEB_COL_WIDE },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = card_new("Releases");
+	const AxisAcquireSearchInfo *s = work->search;
+	HtmxNode *table;
+	HtmxTbody *body;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "releases");
+	if (work->admin && work->searches) {
+		HtmxDiv *actions = htmx_div_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(actions), "film-actions");
+		if (work->facts->root_id != 0) {
+			g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/search", work->id);
+			HtmxForm *form = post_form(request, action);
+
+			ADD(form, submit_button("Search now", "button-primary"));
+			ADD(actions, form);
+		}
+		ADD(actions, axis_web_manual_button(request, "/books", work->id, "book", 0, "Manual search"));
+		ADD(card, actions);
+		if (work->facts->root_id == 0)
+			ADD(card, words_with_link(HTMX_NODE(htmx_p_new()), "Search now needs a library folder for the book: ",
+				"#settings", "choose one under Settings", ". A manual search lists what the indexers have without "
+				"one."));
+		ADD(card, axis_web_storage_text("help", "Search now asks the indexers that offer books at once and takes the "
+			"best release the format profile accepts. A manual search lists every release they answered, with why "
+			"each is or is not taken, and grabs nothing by itself."));
+	}
+	if (!work->searches) {
+		ADD(card, axis_web_storage_text(NULL, "This Axis does not search for books."));
+		return card;
+	}
+	if (s == NULL) {
+		ADD(card, axis_web_storage_text(NULL, "Not searched yet."));
+		return card;
+	}
+	{
+		g_autofree gchar *when = axis_web_storage_format_time(s->finished_us > 0 ? s->finished_us : s->started_us,
+			"");
+		g_autofree gchar *line = g_strdup_printf("%s %s%s%s.%s%s", s->finished_us > 0 ? "Searched" :
+			"Searching since", when, s->requested_by != NULL ? " by " : "", s->requested_by != NULL ?
+			s->requested_by : "", s->how != NULL ? " " : "", s->how != NULL ? s->how : "");
+
+		ADD(card, axis_web_storage_text("film-search-line", line));
+		if (s->outcome_text != NULL)
+			ADD(card, axis_web_storage_text("film-outcome", s->outcome_text));
+	}
+	if (work->candidates == NULL || work->candidates->len == 0)
+		return card;
+	table = axis_web_table_new("book-releases", columns);
+	body = htmx_tbody_new();
+	for (i = 0; i < work->candidates->len; i++) {
+		const AxisAcquireCandidate *c = g_ptr_array_index(work->candidates, i);
+		g_autofree gchar *size = c->size_bytes >= 0 ? axis_quality_format_size(c->size_bytes) : NULL;
+		g_autofree gchar *from = NULL;
+		g_autoptr(GString) verdict = g_string_new(NULL);
+		HtmxTr *row = htmx_tr_new();
+		HtmxTd *name = htmx_td_new();
+		HtmxBdi *bdi = htmx_bdi_new();
+		guint j;
+
+		if (c->protocol == AXIS_DOWNLOAD_TORRENT && c->seeders >= 0)
+			from = g_strdup_printf("%s, %d seeder%s", c->indexer != NULL ? c->indexer : "Torrent", c->seeders,
+				c->seeders == 1 ? "" : "s");
+		else
+			from = g_strdup(c->indexer != NULL ? c->indexer : c->protocol == AXIS_DOWNLOAD_USENET ? "Usenet" :
+				"Torrent");
+		if (c->blocklisted)
+			g_string_append(verdict, "On the blocklist. ");
+		if (c->accepted)
+			g_string_append(verdict, c->rank == 1 ? "Accepted, ranked first." : "Accepted.");
+		for (j = 0; c->reasons != NULL && j < c->reasons->len; j++) {
+			const AxisAcquireReason *r = g_ptr_array_index(c->reasons, j);
+
+			if (r->text == NULL)
+				continue;
+			g_string_append_printf(verdict, "%s%c%s%s", verdict->len > 0 ? " " : "", g_ascii_toupper(r->text[0]),
+				r->text + 1, g_str_has_suffix(r->text, ".") ? "" : ".");
+		}
+		if (verdict->len == 0)
+			g_string_append(verdict, c->match_text != NULL ? c->match_text : "Not taken.");
+		htmx_node_set_text_content(HTMX_NODE(bdi), c->name);
+		ADD(name, bdi);
+		ADD(row, name);
+		ADD(row, htmx_td_new_with_text(release_format(c->quality)));
+		ADD(row, htmx_td_new_with_text(size != NULL ? size : ""));
+		ADD(row, htmx_td_new_with_text(from));
+		ADD(row, htmx_td_new_with_text(verdict->str));
+		ADD(body, row);
+	}
+	ADD(table, body);
+	ADD(card, table);
+	return card;
+}
+
+/* The releases no search takes for this book, each with a way to take it
+ * off. */
+static HtmxNode *
+blocklist_card(
+	HtmxRequest *request,
+	BookWork    *work
+){
+	static const AxisWebColumn columns[] = {
+		{ "Release", AXIS_WEB_COL_NAME },
+		{ "Why", AXIS_WEB_COL_WIDE },
+		{ "When", AXIS_WEB_COL_DATE },
+		{ "", AXIS_WEB_COL_ACTIONS },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = card_new("Blocklist");
+	HtmxNode *table;
+	HtmxTbody *body;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "blocklist");
+	if (work->blocks == NULL || work->blocks->len == 0) {
+		ADD(card, axis_web_storage_text(NULL, "No release of this book is on the blocklist."));
+		return card;
+	}
+	ADD(card, axis_web_storage_text("help", "No search takes these again, from any indexer. Taking one off lets a "
+		"search take it; nothing is downloaded by that alone."));
+	table = axis_web_table_new("book-blocklist", columns);
+	body = htmx_tbody_new();
+	for (i = 0; i < work->blocks->len; i++) {
+		const AxisAcquireBlock *block = g_ptr_array_index(work->blocks, i);
+		g_autofree gchar *when = axis_web_storage_format_time(block->created_us, "");
+		g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/blocklist/%" G_GINT64_FORMAT
+			"/remove", work->id, block->id);
+		g_autofree gchar *words = axis_acquire_block_words(block->reason, block->created_by);
+		g_autofree gchar *why = block->reason_text != NULL ? g_strdup_printf("%c%s: %s", words != NULL ?
+			g_ascii_toupper(words[0]) : 'O', words != NULL ? words + 1 : "n the blocklist", block->reason_text) :
+			g_strdup_printf("%c%s.", words != NULL ? g_ascii_toupper(words[0]) : 'O', words != NULL ? words + 1 :
+			"n the blocklist");
+		HtmxTr *row = htmx_tr_new();
+		HtmxTd *cell = htmx_td_new();
+		HtmxForm *form = post_form(request, action);
+
+		ADD(row, htmx_td_new_with_text(block->release_name));
+		ADD(row, htmx_td_new_with_text(why));
+		ADD(row, htmx_td_new_with_text(when));
+		ADD(form, submit_button("Take it off the blocklist", NULL));
+		ADD(cell, form);
+		ADD(row, cell);
+		ADD(body, row);
+	}
+	ADD(table, body);
+	ADD(card, table);
+	return card;
 }
 
 static const gchar *
@@ -857,7 +1075,8 @@ remove_card(
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "remove");
 	ADD(card, axis_web_storage_text("help", "Axis stops managing this book. Its details stay known, and its "
-		"history keeps its name."));
+		"history keeps its name. A download of it already sent stays at its download client, and Axis no longer "
+		"follows it."));
 	ADD(form, axis_web_storage_checkbox("book-remove-confirm", "Yes, remove it from Books", "confirm", TRUE));
 	ADD(form, submit_button("Remove", "button-danger"));
 	ADD(card, form);
@@ -979,19 +1198,33 @@ book_done(
 		axis_web_browser_fact(facts, "Library folder", work->facts->root);
 	} else if (!work->admin) {
 		axis_web_browser_fact(facts, "Library folder", "None yet: a book can wait without one, and needs one before "
-			"Axis files it");
+			"Axis searches for it");
 	} else if (work->folders != NULL && work->folders->len > 0) {
 		/* There is one to choose, on this page. */
 		axis_web_browser_fact_node(facts, "Library folder", words_with_link(HTMX_NODE(htmx_span_new()),
-			"None yet: a book can wait without one, and needs one before Axis files it. ", "#settings",
+			"None yet: a book can wait without one, and needs one before Axis searches for it. ", "#settings",
 			"Choose one under Settings", "."));
 	} else {
 		axis_web_browser_fact_node(facts, "Library folder", words_with_link(HTMX_NODE(htmx_span_new()),
-			"None yet: a book can wait without one, and needs one before Axis files it. ",
+			"None yet: a book can wait without one, and needs one before Axis searches for it. ",
 			axis_ready_item_href(AXIS_READY_BOOKS_ROOT), axis_ready_item_action(AXIS_READY_BOOKS_ROOT),
 			": open a disk under Storage and add a library folder whose \"What it holds\" is Books."));
 	}
 	axis_web_browser_fact(facts, "Monitored", work->facts->monitored ? "Yes" : "No");
+	if (work->facts->grab_id != 0) {
+		g_autofree gchar *text = g_strdup_printf("%s, %s", work->facts->grab_release != NULL ?
+			work->facts->grab_release : "a release", work->facts->grab_completed ? "downloaded: it waits at its "
+			"download client, as this version of Axis does not file books" : "at its download client");
+
+		axis_web_browser_fact_node(facts, "Download", words_with_link(HTMX_NODE(htmx_span_new()), text, "/downloads",
+			" (Downloads)", NULL));
+	}
+	if (work->facts->searches_unfound > 0) {
+		g_autofree gchar *text = g_strdup_printf("%d in a row without an acceptable release",
+			work->facts->searches_unfound);
+
+		axis_web_browser_fact(facts, "Searches", text);
+	}
 	added = axis_web_storage_format_time(work->facts->added_us, "");
 	if (work->facts->added_by != NULL) {
 		g_autofree gchar *text = g_strdup_printf("%s, by %s", added, work->facts->added_by);
@@ -1020,9 +1253,12 @@ book_done(
 		ADD(card, facts);
 		ADD(content, card);
 	}
+	ADD(content, releases_card(request, work));
 	ADD(content, editions_card(title != NULL ? title->book : NULL));
 	if (work->admin) {
 		ADD(content, settings_card(request, work));
+		if (work->searches)
+			ADD(content, blocklist_card(request, work));
 		ADD(content, remove_card(request, work));
 	}
 	{
@@ -1437,18 +1673,22 @@ typedef enum
 {
 	ACT_ADD,
 	ACT_EDIT,
-	ACT_REMOVE
+	ACT_REMOVE,
+	ACT_SEARCH,
+	ACT_UNBLOCK
 } Act;
 
 typedef struct
 {
-	Act          act;
-	gint64       id;		/* the book (edit, remove) */
-	AxisBooksAdd add;
-	gboolean     root_given;
-	gchar       *user;
-	gint64       book_id;		/* out: the book added, or the one managed already */
-	GError      *error;
+	Act            act;
+	gint64         id;		/* the book (edit, remove, search, unblock) */
+	AxisBooksAdd   add;
+	gboolean       root_given;
+	gchar         *user;
+	gint64         book_id;		/* out: the book added, or the one managed already */
+	gint64         entry_id;	/* unblock: the blocklist's entry */
+	AxisBooksAsked asked;		/* out: search */
+	GError        *error;
 } ActWork;
 
 static void
@@ -1486,6 +1726,12 @@ act_run(
 		(void)axis_books_edit(self, work->id, work->add.profile_id, work->add.root_id, work->add.monitored, work->user,
 			&work->error);
 		break;
+	case ACT_SEARCH:
+		(void)axis_books_ask_search(self, work->id, FALSE, work->user, &work->asked, &work->error);
+		break;
+	case ACT_UNBLOCK:
+		(void)axis_books_unblock(self, work->id, work->entry_id, work->user, &work->error);
+		break;
 	default:
 		(void)axis_books_remove(self, work->id, work->user, &work->error);
 		break;
@@ -1500,7 +1746,7 @@ act_done(
 ){
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
-	const gchar *headings[] = { "Not added", "Not saved", "Not removed" };
+	const gchar *headings[] = { "Not added", "Not saved", "Not removed", "Not searched", "Not taken off" };
 
 	if (work->error != NULL) {
 		g_autofree gchar *message = NULL;
@@ -1537,6 +1783,19 @@ act_done(
 		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " changed", work->id);
 		location = book_href(work->id);
 		return axis_web_place_redirect(request, location, "saved", "settings");
+	case ACT_SEARCH:
+		location = book_href(work->id);
+		if (work->asked == AXIS_BOOKS_ASKED_QUEUED) {
+			axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " searched for now", work->id);
+			return axis_web_place_redirect(request, location, "search-queued", "releases");
+		}
+		return axis_web_place_redirect(request, location, work->asked == AXIS_BOOKS_ASKED_RECENT ? "search-recent" :
+			"search-in-hand", "releases");
+	case ACT_UNBLOCK:
+		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " blocklist entry %" G_GINT64_FORMAT " taken off",
+			work->id, work->entry_id);
+		location = book_href(work->id);
+		return axis_web_place_redirect(request, location, "unblocked", "blocklist");
 	default:
 		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " removed", work->id);
 		return axis_web_place_redirect(request, "/books", "removed", NULL);
@@ -1579,6 +1838,21 @@ start_act(
 			return axis_web_error_respond(request, 400, "Not saved", "Choose a format profile.");
 		}
 		break;
+	case ACT_SEARCH:
+		work->id = param_id(params);
+		if (work->id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 404, "Not found", "There is no such book.");
+		}
+		break;
+	case ACT_UNBLOCK:
+		work->id = param_id(params);
+		work->entry_id = number_of(g_hash_table_lookup(params, "entry"));
+		if (work->id <= 0 || work->entry_id <= 0) {
+			act_work_free(work);
+			return axis_web_error_respond(request, 404, "Not found", "There is no such entry.");
+		}
+		break;
 	default:
 		work->id = param_id(params);
 		if (work->id <= 0 || !axis_web_storage_form_yes(request, "confirm")) {
@@ -1608,6 +1882,186 @@ handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return start_act(request, params, user_data, ACT_REMOVE);
 }
+
+static HtmxResponse *
+handle_search(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_SEARCH);
+}
+
+static HtmxResponse *
+handle_unblock(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_UNBLOCK);
+}
+
+/* ── A manual search (web/axis-web-manual.c) ────────────────────── */
+
+static const AxisWebManualLevel manual_levels[] = {
+	{ "book", FALSE },
+	{ NULL, FALSE }
+};
+
+static gboolean
+manual_hold(gpointer data)
+{
+	AxisBooks *self = data;
+
+	if (self->stopping || self->pending >= AXIS_BOOKS_MAX_PENDING || self->acquire == NULL)
+		return FALSE;
+	axis_books_ref(self);
+	self->pending++;
+	return TRUE;
+}
+
+static void
+manual_release(gpointer data)
+{
+	AxisBooks *self = data;
+
+	self->pending--;
+	axis_books_unref(self);
+}
+
+static guint
+manual_status(const GError *error)
+{
+	if (error->domain != AXIS_BOOKS_ERROR)
+		return 0;
+	switch (error->code) {
+	case AXIS_BOOKS_ERROR_NOT_FOUND:
+		return 404;
+	case AXIS_BOOKS_ERROR_INVALID:
+		return 400;
+	case AXIS_BOOKS_ERROR_FAILED:
+		return 502;
+	default:
+		return 409;
+	}
+}
+
+static gboolean
+manual_read(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	AxisWebManualRead         *read,
+	GError                   **error
+){
+	AxisBooks *self = data;
+	g_autoptr(AxisBookFacts) facts = NULL;
+
+	if (!axis_books_get(self, target->owner_id, &facts, error))
+		return FALSE;
+	if (facts == NULL) {
+		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such book");
+		return FALSE;
+	}
+	read->title = facts->authors != NULL ? g_strdup_printf("%s by %s", facts->title, facts->authors) :
+		g_strdup(facts->title);
+	read->what = g_strdup("the book");
+	read->back = book_href(facts->id);
+	read->automatic = g_strdup_printf("/books/%" G_GINT64_FORMAT "#releases", facts->id);
+	read->blocklist = g_strdup_printf("/books/%" G_GINT64_FORMAT "#blocklist", facts->id);
+	return axis_books_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates, &read->running,
+		error);
+}
+
+static gboolean
+manual_search(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	const gchar               *user,
+	gboolean                  *created,
+	GError                   **error
+){
+	AxisBooksAsked asked = AXIS_BOOKS_ASKED_IN_HAND;
+
+	/* Nothing new while one is in hand or ended a moment ago. */
+	*created = FALSE;
+	if (!axis_books_ask_search(data, target->owner_id, TRUE, user, &asked, error))
+		return FALSE;
+	*created = asked == AXIS_BOOKS_ASKED_QUEUED;
+	return TRUE;
+}
+
+static gboolean
+manual_preview(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	gint64                     candidate_id,
+	AxisAcquireHandPreview   **preview,
+	GError                   **error
+){
+	return axis_books_hand_preview(data, target->owner_id, candidate_id, preview, error);
+}
+
+static gboolean
+manual_grab(
+	gpointer                    data,
+	const AxisWebManualTarget  *target,
+	gint64                      candidate_id,
+	const AxisAcquireHandTicks *ticks,
+	const gchar                *user,
+	AxisAcquireHandGrabbed     *grabbed,
+	AxisAcquireGrabResult      *result,
+	GError                    **error
+){
+	return axis_books_grab_by_hand(data, target->owner_id, candidate_id, ticks, user, grabbed, result, error);
+}
+
+static gboolean
+manual_force_preview(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	gint64                     candidate_id,
+	AxisAcquireHandPreview   **preview,
+	GError                   **error
+){
+	return axis_books_force_preview(data, target->owner_id, candidate_id, preview, error);
+}
+
+static gboolean
+manual_force_grab(
+	gpointer                     data,
+	const AxisWebManualTarget   *target,
+	gint64                       candidate_id,
+	const AxisAcquireForceTicks *ticks,
+	const gchar                 *user,
+	AxisAcquireHandGrabbed      *grabbed,
+	AxisAcquireGrabResult       *result,
+	GError                     **error
+){
+	return axis_books_grab_by_force(data, target->owner_id, candidate_id, ticks, user, grabbed, result, error);
+}
+
+static gboolean
+manual_block(
+	gpointer                   data,
+	const AxisWebManualTarget *target,
+	gint64                     candidate_id,
+	const gchar               *user,
+	GError                   **error
+){
+	return axis_books_block_candidate(data, target->owner_id, candidate_id, user, error);
+}
+
+static AxisWebManualInfo manual_info = {
+	"/books",
+	"book",
+	manual_levels,
+	manual_hold,
+	manual_release,
+	manual_status,
+	manual_read,
+	manual_search,
+	manual_preview,
+	manual_grab,
+	manual_force_preview,
+	manual_force_grab,
+	manual_block,
+	AXIS_BOOKS_MODULE_ID,
+	NULL	/* own: the format profile's words, set at registration */
+};
 
 /* ── Format profiles ────────────────────────────────────────────── */
 
@@ -1676,9 +2130,11 @@ profiles_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	ADD(content, heading(1, "Format profiles"));
-	ADD(content, axis_web_page_intro("A format profile says which releases of a book Axis would take, and which "
-		"first. Axis uses them once it searches for books, in a later version; until then they cannot be "
-		"changed."));
+	ADD(content, axis_web_page_intro("A format profile says which releases of a book Axis takes, and which first: "
+		"the formats in their order, then a retail release when the profile prefers one, then the kind of source "
+		"preferred under Settings, the most seeders or the youngest post, and the newest. A pack of several books, "
+		"a summary, a study guide and an audio release are never taken by a search. This version cannot change "
+		"the profiles."));
 	table = axis_web_table_new("book-profiles", columns);
 	body = htmx_tbody_new();
 	for (i = 0; i < work->profiles->len; i++) {
@@ -2265,7 +2721,9 @@ dash_render(
 
 	if (figures == NULL || !figures->ok)
 		return;
-	total = figures->counts[0] + figures->counts[1] + figures->counts[2];
+	total = 0;
+	for (i = 0; i < AXIS_BOOK_N_STATES; i++)
+		total += figures->counts[i];
 	if (total == 0)
 		return;
 	piece = htmx_div_new();
@@ -2329,4 +2787,10 @@ axis_books_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books", AXIS_WEB_ROUTE_ADMIN, handle_add, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/edit", AXIS_WEB_ROUTE_ADMIN, handle_edit, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/search", AXIS_WEB_ROUTE_ADMIN, handle_search, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/blocklist/:entry/remove", AXIS_WEB_ROUTE_ADMIN,
+		handle_unblock, self);
+	/* The manual search, its grab by hand and by force (/books/:id/manual/...). */
+	manual_info.own = axis_books_judge();
+	axis_web_manual_register(web, &manual_info, self);
 }

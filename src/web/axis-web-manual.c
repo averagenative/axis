@@ -42,6 +42,42 @@ typedef struct
 	gpointer                 data;
 } Registered;
 
+/* A release's quality in words: the quality profile's, or the module's own
+ * (a book's format). */
+static const gchar *
+quality_words(
+	const Registered *reg,
+	const gchar      *quality,
+	const gchar      *unknown
+){
+	AxisQuality q;
+
+	if (reg->info->own != NULL)
+		return reg->info->own->label(quality);
+	return quality != NULL && axis_quality_from_name(quality, &q) ? axis_quality_label(q) : unknown;
+}
+
+/* Its order, for the Quality column: -1 not known. */
+static gint
+quality_order(
+	const Registered *reg,
+	const gchar      *quality
+){
+	AxisQuality q;
+
+	if (reg->info->own != NULL)
+		return reg->info->own->order != NULL ? reg->info->own->order(quality) : -1;
+	return quality != NULL && axis_quality_from_name(quality, &q) ? (gint)q : -1;
+}
+
+/* "quality profile", or the module's own ("format profile"). */
+static const gchar *
+profile_noun(const Registered *reg)
+{
+	return reg->info->own != NULL && reg->info->own->profile_noun != NULL ? reg->info->own->profile_noun :
+		"quality profile";
+}
+
 void
 axis_web_manual_read_clear(AxisWebManualRead *read)
 {
@@ -861,7 +897,6 @@ release_row(
 	g_autofree gchar *age = age_text(c->published_us);
 	g_autofree gchar *where = NULL;
 	g_autofree gchar *row_id = g_strdup_printf(ROW_PREFIX "%" G_GINT64_FORMAT, c->id);
-	AxisQuality q;
 	guint i;
 
 	htmx_element_set_id(HTMX_ELEMENT(tr), row_id);
@@ -905,8 +940,7 @@ release_row(
 	ADD(tr, name);
 	if (work->read.holds != NULL)
 		ADD(tr, cell_text(row->holds != NULL ? row->holds : ""));
-	ADD(tr, cell_text(c->quality != NULL && axis_quality_from_name(c->quality, &q) ? axis_quality_label(q) :
-		"Unknown"));
+	ADD(tr, cell_text(quality_words(work->reg, c->quality, "Unknown")));
 	ADD(tr, cell_text(size != NULL ? size : ""));
 	ADD(tr, cell_text(age));
 	if (c->protocol == AXIS_DOWNLOAD_TORRENT && c->seeders >= 0)
@@ -1000,12 +1034,11 @@ results_card(
 	for (i = 0; i < read->candidates->len; i++) {
 		const AxisAcquireCandidate *c = g_ptr_array_index(read->candidates, i);
 		Row *row = g_new0(Row, 1);
-		AxisQuality q;
 
 		row->c = c;
 		row->holds = read->holds != NULL && i < read->holds->len ? g_ptr_array_index(read->holds, i) : NULL;
 		row->group = axis_acquire_candidate_group(c);
-		row->quality = c->quality != NULL && axis_quality_from_name(c->quality, &q) ? (gint)q : -1;
+		row->quality = quality_order(work->reg, c->quality);
 		row->force = row->group == AXIS_ACQUIRE_GROUP_RULED_OUT && forceable(work, c);
 		if (!row_kept(work, row)) {
 			hidden++;
@@ -1124,11 +1157,14 @@ results_card(
 			ADD(card, section);
 		}
 	}
-	if (admin)
-		ADD(card, axis_web_storage_text("help", "Grab this one shows what it fills and what it replaces, then sends it "
-			"as a grab by hand: the quality profile and the automatic rules are set aside, and its import does not "
-			"refuse what it was grabbed for for them. A release that would replace a better file, or that numbers its "
-			"parts differently from the data, needs a second tick."));
+	if (admin) {
+		g_autofree gchar *text = g_strdup_printf("Grab this one shows what it fills and what it replaces, then sends "
+			"it as a grab by hand: the %s and the automatic rules are set aside, and its import does not refuse what "
+			"it was grabbed for for them. A release that would replace a better file, or that numbers its parts "
+			"differently from the data, needs a second tick.", profile_noun(work->reg));
+
+		ADD(card, axis_web_storage_text("help", text));
+	}
 	if (admin && work->reg->info->block != NULL)
 		ADD(card, axis_web_storage_text("help", "Block this release puts a release on the blocklist under your name: "
 			"no search takes it again, from any indexer when it has the same name, and nothing is downloaded or "
@@ -1150,6 +1186,7 @@ ended_lately(const AxisWebManualRead *read)
 
 static gchar *
 done_text(
+	const Registered        *reg,
 	const gchar             *key,
 	const AxisWebManualRead *read
 ){
@@ -1171,8 +1208,8 @@ done_text(
 		return g_strdup("A manual search of it was queued or running already: this page shows what it finds.");
 	}
 	if (g_strcmp0(key, "grabbed") == 0)
-		return g_strdup("The release was sent to a download client, grabbed by hand with the quality profile set "
-			"aside.");
+		return g_strdup_printf("The release was sent to a download client, grabbed by hand with the %s set aside.",
+			profile_noun(reg));
 	if (g_strcmp0(key, "blocked") == 0)
 		return g_strdup("Blocked: this release is on the blocklist now, and no search takes it, from any indexer. "
 			"Nothing was downloaded, removed or deleted. To undo it, take it off the blocklist.");
@@ -1214,7 +1251,7 @@ page_done(Work *work)
 	content = htmx_div_new();
 	title = g_strdup_printf("Manual search of %s", work->read.what);
 	/* Drawn in the results card when the post came back to it. */
-	axis_web_notice_begin(&notice, work->request, FALSE, done_text(htmx_request_get_query_param(work->request,
+	axis_web_notice_begin(&notice, work->request, FALSE, done_text(work->reg, htmx_request_get_query_param(work->request,
 		"done"), &work->read), HTMX_NODE(content));
 	work->notice = &notice;
 	ADD(content, heading(1, title));
@@ -1225,9 +1262,13 @@ page_done(Work *work)
 		ADD(line, axis_web_browser_link(work->read.back, work->read.title));
 		ADD(content, line);
 	}
-	ADD(content, axis_web_storage_text("help", "A manual search asks every indexer now and lists everything they "
-		"answered, grouped by what the quality profile and the automatic rules make of each release. It grabs "
-		"nothing by itself, and it does not move or replace the automatic searches."));
+	{
+		g_autofree gchar *text = g_strdup_printf("A manual search asks every indexer now and lists everything they "
+			"answered, grouped by what the %s and the automatic rules make of each release. It grabs nothing by "
+			"itself, and it does not move or replace the automatic searches.", profile_noun(work->reg));
+
+		ADD(content, axis_web_storage_text("help", text));
+	}
 	{
 		HtmxDiv *actions = htmx_div_new();
 
@@ -1350,13 +1391,14 @@ file_quality(const AxisAcquireReplaced *r)
 /* The one sentence: what it fills, what it replaces and how, and that the
  * profile is set aside. */
 static gchar *
-confirm_sentence(const AxisAcquireHandPreview *p)
-{
+confirm_sentence(
+	const Registered             *reg,
+	const AxisAcquireHandPreview *p
+){
 	const AxisAcquireCandidate *c = p->candidate;
 	g_autofree gchar *fills = joined(p->fills);
 	g_autoptr(GPtrArray) replaced = g_ptr_array_new_with_free_func(g_free);
 	g_autofree gchar *replaces = NULL;
-	AxisQuality q;
 	guint i;
 
 	for (i = 0; i < p->replaces->len; i++) {
@@ -1366,9 +1408,9 @@ confirm_sentence(const AxisAcquireHandPreview *p)
 			"an upgrade" : r->better < 0 ? "a downgrade" : "not an upgrade"));
 	}
 	replaces = joined(replaced);
-	return g_strdup_printf("Grab %s (%s) by hand for %s%s%s, with the quality profile %s set aside.", c->name,
-		c->quality != NULL && axis_quality_from_name(c->quality, &q) ? axis_quality_label(q) : "unknown quality",
-		fills, replaced->len > 0 ? ", replacing " : "", replaces, p->profile_name != NULL ? p->profile_name : "");
+	return g_strdup_printf("Grab %s (%s) by hand for %s%s%s, with the %s %s set aside.", c->name,
+		quality_words(reg, c->quality, "unknown quality"), fills, replaced->len > 0 ? ", replacing " : "", replaces,
+		profile_noun(reg), p->profile_name != NULL ? p->profile_name : "");
 }
 
 /* A second tick: unticked, @name=yes when ticked. */
@@ -1561,7 +1603,7 @@ confirm_page(
 			ADD(content, offer);
 	}
 	{
-		g_autofree gchar *sentence = confirm_sentence(p);
+		g_autofree gchar *sentence = confirm_sentence(work->reg, p);
 
 		ADD(card, axis_web_storage_text("manual-sentence", sentence));
 	}
@@ -1717,8 +1759,8 @@ grab_done(Work *work)
 			"a file" : "files");
 	axis_web_attention_titles_changed(axis_web_from_request(work->request), work->reg->info->module);
 	axis_web_storage_audit(work->request, "%s %" G_GINT64_FORMAT " release %" G_GINT64_FORMAT " grabbed by hand from "
-		"a manual search, the quality profile set aside%s%s%s", work->reg->info->noun, work->target.owner_id,
-		work->candidate, replaced != NULL ? replaced : "", work->grabbed.numbering ?
+		"a manual search, the %s set aside%s%s%s", work->reg->info->noun, work->target.owner_id,
+		work->candidate, profile_noun(work->reg), replaced != NULL ? replaced : "", work->grabbed.numbering ?
 		", numbered differently from the data as ticked" : "", swapped);
 	/* Back at the list it was taken from. */
 	return axis_web_place_redirect(work->request, work->page, "grabbed", "manual-results");
@@ -1959,7 +2001,6 @@ force_page(
 	g_autofree gchar *action = NULL;
 	HtmxNode *card;
 	HtmxNode *form;
-	AxisQuality q;
 	guint i;
 
 	ADD(content, heading(1, "Grab this release by force?"));
@@ -1996,7 +2037,7 @@ force_page(
 	{
 		g_autofree gchar *size = c->size_bytes >= 0 ? axis_quality_format_size(c->size_bytes) : NULL;
 		g_autofree gchar *what = g_strdup_printf("%s (%s%s%s%s%s)", c->name,
-			c->quality != NULL && axis_quality_from_name(c->quality, &q) ? axis_quality_label(q) : "unknown quality",
+			quality_words(work->reg, c->quality, "unknown quality"),
 			size != NULL ? ", " : "", size != NULL ? size : "", c->indexer != NULL ? ", from " : "",
 			c->indexer != NULL ? c->indexer : "");
 
@@ -2197,9 +2238,10 @@ force_done(Work *work)
 		g_autofree gchar *swapped = swap_audit(work);
 
 		axis_web_storage_audit(work->request, "%s %" G_GINT64_FORMAT " release %" G_GINT64_FORMAT " grabbed by force "
-			"from a manual search, %u fixed rule%s about its name set aside, bound to it, the quality profile set "
+			"from a manual search, %u fixed rule%s about its name set aside, bound to it, the %s set "
 			"aside, replacing %u file%s as ticked%s", work->reg->info->noun, work->target.owner_id, work->candidate,
-			work->grabbed.n_forced, work->grabbed.n_forced == 1 ? "" : "s", work->grabbed.n_replaced,
+			work->grabbed.n_forced, work->grabbed.n_forced == 1 ? "" : "s", profile_noun(work->reg),
+			work->grabbed.n_replaced,
 			work->grabbed.n_replaced == 1 ? "" : "s", swapped);
 	}
 	return axis_web_place_redirect(work->request, work->page, "grabbed", "manual-results");

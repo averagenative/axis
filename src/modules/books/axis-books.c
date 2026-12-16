@@ -1,6 +1,6 @@
 /*
- * axis-books.c - the Books module: its lifetime and settings, a book's
- * state, and adding, changing, removing and reading books
+ * axis-books.c - the Books module: its lifetime, settings and jobs, a
+ * book's state, and adding, changing, removing and reading books
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 
@@ -10,7 +10,13 @@
 
 #include <stdio.h>
 
+#include <json-glib/json-glib.h>
+
 #include "core/axis-setting.h"
+#include "jobs/axis-job-builtin.h"
+#include "jobs/axis-job-context.h"
+#include "jobs/axis-job-error.h"
+#include "jobs/axis-job-registry.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
 #include "quality/axis-quality-store.h"
@@ -48,7 +54,31 @@ client_validate(
 	return TRUE;
 }
 
+static const gchar *const protocol_choices[] = { "any", "usenet", "torrent", NULL };
+
+/* The words the Settings page shows for the values above, in the same order. */
+static const gchar *const protocol_labels[] = { "Either", "Usenet", "Torrent", NULL };
+
 static const AxisSettingInfo settings_table[] = {
+	{ AXIS_BOOKS_SETTING_PER_RUN, AXIS_SETTING_INTEGER, "Book searches per 15-minute run",
+	  "At most this many books are searched for each time the scheduler runs (every 15 minutes), the least "
+	  "recently searched first, so that the indexers are not hammered.", 0, "5", 1, 100, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_FLOOR, AXIS_SETTING_DURATION, "Shortest time between two searches of a book",
+	  "The scheduler does not search one book again sooner than this. Each search that grabs nothing doubles it, "
+	  "up to the limit below. A book searched 20 times without an acceptable release needs attention and is "
+	  "searched once a week.", 0, "6h", 3600, 7 * 86400, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_FLOOR_MAX, AXIS_SETTING_DURATION, "Longest time between two searches of a book",
+	  "Where the doubling stops.", 0, "7d", 3600, 90 * 86400, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_GIVE_UP, AXIS_SETTING_DURATION, "Give up on a stalled book download after",
+	  "A download that has not grown for this long is put on the book's blocklist, removed from its download client "
+	  "with its data, and the next best release is sought. (The download client's own stall mark comes earlier.)", 0,
+	  "6h", 600, 30 * 86400, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_PROTOCOL, AXIS_SETTING_CHOICE, "Prefer book releases from",
+	  "Between two releases the format profile ranks equal (the same format, both retail or neither), the one from "
+	  "this kind of indexer goes first.", 0, "any", 0, 0, 0, 0, protocol_choices },
+	{ AXIS_BOOKS_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for book searches, in days",
+	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
+	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_CONTACT, AXIS_SETTING_STRING, "Contact address for Open Library",
 	  "Open Library asks applications to name themselves and a contact in each request. With an e-mail address "
 	  "here, Axis sends it with each request and may ask up to three times a second; without one, Axis asks at most "
@@ -65,6 +95,13 @@ declared(
 	const gchar *key
 ){
 	return self->settings != NULL && axis_settings_lookup(self->settings, key, NULL) != NULL;
+}
+
+const AxisSettingInfo *
+axis_books_setting_table(void)
+{
+	axis_setting_set_choice_labels(AXIS_BOOKS_SETTING_PROTOCOL, protocol_labels);
+	return settings_table;
 }
 
 gchar *
@@ -97,8 +134,12 @@ axis_books_contact_set(AxisBooks *self)
 
 /* ── States ─────────────────────────────────────────────────────── */
 
-static const gchar *const state_names[AXIS_BOOK_N_STATES] = { "not_out_yet", "wanted", "not_monitored" };
-static const gchar *const state_labels[AXIS_BOOK_N_STATES] = { "Not out yet", "Wanted", "Not monitored" };
+static const gchar *const state_names[AXIS_BOOK_N_STATES] = {
+	"not_out_yet", "wanted", "searching", "downloading", "to_import", "attention", "not_monitored"
+};
+static const gchar *const state_labels[AXIS_BOOK_N_STATES] = {
+	"Not out yet", "Wanted", "Searching", "Downloading", "To import", "Needs attention", "Not monitored"
+};
 
 const gchar *
 axis_book_state_name(AxisBookState state)
@@ -161,6 +202,26 @@ axis_book_derive(
 ){
 	g_autofree gchar *when = NULL;
 
+	/* What is in flight first: a download goes on whatever else changed. */
+	if (facts->grab_id != 0 && facts->grab_completed) {
+		if (reason != NULL && facts->grab_gone)
+			*reason = g_strdup_printf("%s has downloaded, and its download client no longer has it. This version of "
+				"Axis does not file books yet and does not search for the book again by itself: to have it searched "
+				"for again, remove the book and add it again.", facts->grab_release != NULL ? facts->grab_release :
+				"Its release");
+		else if (reason != NULL)
+			*reason = g_strdup_printf("%s has downloaded. This version of Axis does not file books yet: the file "
+				"waits at its download client, and nothing moves, files or deletes it.", facts->grab_release != NULL ?
+				facts->grab_release : "Its release");
+		return AXIS_BOOK_TO_IMPORT;
+	}
+	if (facts->grab_id != 0) {
+		if (reason != NULL)
+			*reason = g_strdup_printf("%s is at a download client. Axis follows it until it has arrived, and tries "
+				"the next best release if it fails.", facts->grab_release != NULL ? facts->grab_release :
+				"Its release");
+		return AXIS_BOOK_DOWNLOADING;
+	}
 	if (!facts->monitored) {
 		if (reason != NULL)
 			*reason = g_strdup("A person stopped it: Axis does not look for it.");
@@ -173,9 +234,26 @@ axis_book_derive(
 				facts->precision == AXIS_META_DATE_DAY ? "on" : "in", when != NULL ? when : "later");
 		return AXIS_BOOK_NOT_OUT_YET;
 	}
-	if (reason != NULL)
-		*reason = g_strdup("Axis has no file of it. This version of Axis keeps the list of books and does not "
-			"search for them or download them yet.");
+	if (facts->searching) {
+		if (reason != NULL)
+			*reason = g_strdup("A search for it is queued or running.");
+		return AXIS_BOOK_SEARCHING;
+	}
+	if (facts->attention != NULL) {
+		if (reason != NULL)
+			*reason = g_strdup(facts->attention);
+		return AXIS_BOOK_ATTENTION;
+	}
+	if (reason != NULL) {
+		if (facts->root_id == 0)
+			*reason = g_strdup("Axis has no file of it, and it has no library folder: nothing is searched for it "
+				"until it has one.");
+		else if (facts->last_outcome_text != NULL)
+			*reason = g_strdup_printf("Axis has no file of it. Its last search: %s", facts->last_outcome_text);
+		else
+			*reason = g_strdup("Axis has no file of it. It is searched for automatically, the books never searched "
+				"first.");
+	}
 	return AXIS_BOOK_WANTED;
 }
 
@@ -195,6 +273,10 @@ axis_book_facts_free(AxisBookFacts *facts)
 	g_free(facts->added_how);
 	g_free(facts->added_by);
 	g_free(facts->poster_provider);
+	g_free(facts->grab_release);
+	g_free(facts->attention);
+	g_free(facts->last_outcome);
+	g_free(facts->last_outcome_text);
 	g_free(facts);
 }
 
@@ -235,10 +317,12 @@ axis_books_folder_free(AxisBooksFolder *folder)
 
 AxisBooks *
 axis_books_new(
-	AxisDbPool   *pool,
-	AxisSettings *settings,
-	AxisMeta     *meta,
-	AxisStorage  *storage
+	AxisDbPool    *pool,
+	AxisSettings  *settings,
+	AxisMeta      *meta,
+	AxisIndexers  *indexers,
+	AxisDownloads *downloads,
+	AxisStorage   *storage
 ){
 	AxisBooks *self;
 
@@ -250,6 +334,11 @@ axis_books_new(
 	self->settings = settings != NULL ? axis_settings_ref(settings) : NULL;
 	self->meta = axis_meta_ref(meta);
 	self->storage = axis_storage_ref(storage);
+	/* The searches: only with indexers and download clients to search and
+	 * send with. */
+	if (indexers != NULL && downloads != NULL)
+		self->acquire = axis_acquire_new(pool, settings, indexers, downloads, storage, axis_books_acquire_info(),
+			self);
 	/* Off until it is started: no books provider is asked. */
 	axis_meta_set_kind_enabled(meta, AXIS_META_KIND_BOOK, FALSE);
 	/* The books are kept fresh. */
@@ -272,6 +361,7 @@ axis_books_unref(AxisBooks *self)
 {
 	if (self == NULL || !g_atomic_int_dec_and_test(&self->refs))
 		return;
+	g_clear_pointer(&self->acquire, axis_acquire_free);
 	axis_meta_unref(self->meta);
 	axis_storage_unref(self->storage);
 	if (self->settings != NULL)
@@ -374,6 +464,114 @@ register_routes(
 	axis_books_web_register(user_data, web);
 }
 
+/* ── Jobs ───────────────────────────────────────────────────────── */
+
+static gint64
+payload_int(
+	JsonObject  *payload,
+	const gchar *name
+){
+	JsonNode *node = payload != NULL ? json_object_get_member(payload, name) : NULL;
+
+	if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64)
+		return 0;
+	return json_node_get_int(node);
+}
+
+static const gchar *
+payload_text(
+	JsonObject  *payload,
+	const gchar *name
+){
+	JsonNode *node = payload != NULL ? json_object_get_member(payload, name) : NULL;
+
+	if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING)
+		return NULL;
+	return json_node_get_string(node);
+}
+
+static gboolean
+search_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooks *self = user_data;
+	JsonObject *payload = axis_job_context_get_payload(context);
+	gint64 book_id = payload_int(payload, "book");
+	const gchar *cause = payload_text(payload, "cause");
+	const gchar *user = payload_text(payload, "user");
+	AxisAcquireSearchReport report;
+
+	if (book_id <= 0 || !axis_acquire_cause_valid(cause)) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "the job does not name a book and a cause");
+		return FALSE;
+	}
+	if (self->acquire == NULL) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "this Axis does not search for books");
+		return FALSE;
+	}
+	if (user != NULL && (strlen(user) > 200 || !g_utf8_validate(user, -1, NULL)))
+		user = NULL;
+	if (!axis_books_run_search(self, book_id, cause, user, axis_job_context_get_cancellable(context), &report,
+	        error))
+		return FALSE;
+	if (report.skipped != NULL)
+		axis_job_context_set_progress(context, 1.0, report.skipped);
+	else if (report.outcome != NULL)
+		axis_job_context_set_progress(context, 1.0, report.outcome);
+	return TRUE;
+}
+
+static gboolean
+follow_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisAcquireFollowReport report;
+
+	memset(&report, 0, sizeof(report));
+	if (!axis_books_run_follow(user_data, &report, error))
+		return FALSE;
+	if (report.failed + report.settled + report.completed > 0)
+		g_info("books: %u grabs dealt with after a failure, %u claims settled, %u completions recorded, %u searches "
+			"for the next best", report.failed, report.settled, report.completed, report.retries);
+	return TRUE;
+}
+
+static gboolean
+schedule_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksScheduleReport report;
+
+	if (!axis_books_run_schedule(user_data, &report, error))
+		return FALSE;
+	if (report.queued > 0)
+		g_info("books: the scheduler queued %u searches (%u books due)", report.queued, report.due);
+	return TRUE;
+}
+
+static const AxisJobHandlerInfo handlers[] = {
+	/* On the downloads queue, beside the films' and the series'. */
+	{ AXIS_BOOKS_SEARCH_KIND, AXIS_ACQUIRE_SEARCH_QUEUE, 2, search_handler,
+	  "Searching for a book", AXIS_JOB_CLASS_WORK },
+	{ AXIS_BOOKS_FOLLOW_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, follow_handler,
+	  "Following the books' downloads", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_BOOKS_SCHEDULE_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, schedule_handler,
+	  "Choosing books to search for", AXIS_JOB_CLASS_UPKEEP },
+	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
+};
+
+static const AxisJobScheduleInfo schedules[] = {
+	{ AXIS_BOOKS_FOLLOW_SCHEDULE, AXIS_BOOKS_FOLLOW_KIND, NULL, AXIS_BOOKS_FOLLOW_INTERVAL_S },
+	{ AXIS_BOOKS_SCHEDULE_SCHEDULE, AXIS_BOOKS_SCHEDULE_KIND, NULL, AXIS_BOOKS_SCHEDULE_INTERVAL_S },
+	{ NULL, NULL, NULL, 0 }
+};
+
 /* Media -> Books, after Movies and TV.  Series and Authors (stages 4 and 5)
  * come between Wanted and History, Book sources (stage 6) last. */
 static const AxisNavEntry nav_entries[] = {
@@ -400,11 +598,15 @@ axis_books_get_module(void)
 		info.start = start;
 		info.stop = stop;
 		info.register_routes = register_routes;
+		info.job_handlers = handlers;
+		info.job_schedules = schedules;
 		info.nav_entries = nav_entries;
 		info.description = "The ebooks Axis looks after: find a book by its title, its author or an ISBN, with "
 			"details and covers from Hardcover once Axis is signed in to it and from Open Library otherwise, and "
-			"keep the list of the books you want. This version does not search for books or download them yet.";
-		info.settings = settings_table;
+			"Axis searches the indexers for it, takes the best release its format profile accepts, hands it to a "
+			"download client and follows it until it has arrived. This version does not file books yet: a book "
+			"that has downloaded waits at its download client.";
+		info.settings = axis_books_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
 	}
@@ -419,9 +621,19 @@ axis_books_get_module(void)
 	"   JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND c.role = 'author')," \
 	" t.year, t.release_date::text, t.date_precision, coalesce(t.release_date > current_date, false)," \
 	" t.provider, t.poster_ref, b.monitored, b.profile_id, p.name, coalesce(b.root_id, 0), r.name, b.added_how," \
-	" b.added_by, floor(extract(epoch FROM b.added_at))::bigint, coalesce(t.poster_provider, t.provider)" \
+	" b.added_by, floor(extract(epoch FROM b.added_at))::bigint, coalesce(t.poster_provider, t.provider)," \
+	" EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_BOOKS_SEARCH_KEY_PREFIX "' || b.id::text" \
+	"  AND j.state IN ('queued', 'running'))," \
+	" coalesce(g.id, 0), g.release_name, g.completed_at IS NOT NULL, b.attention, b.searches_unfound, ls.outcome," \
+	" ls.outcome_text, coalesce(floor(extract(epoch FROM ls.finished_at))::bigint, 0)," \
+	" g.id IS NOT NULL AND coalesce(gd.state IN ('gone', 'removed'), true)" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id" \
-	" LEFT JOIN library_root r ON r.id = b.root_id"
+	" LEFT JOIN library_root r ON r.id = b.root_id" \
+	" LEFT JOIN book_grab g ON g.book_id = b.id AND g.closed_at IS NULL" \
+	" LEFT JOIN download gd ON gd.id = g.download_id" \
+	" LEFT JOIN LATERAL (SELECT s.outcome, s.outcome_text, s.finished_at FROM book_search s" \
+	"  WHERE s.book_id = b.id AND s.cause <> 'list' AND s.finished_at IS NOT NULL ORDER BY s.id DESC LIMIT 1) ls" \
+	"  ON true"
 
 static gchar *
 text_at(
@@ -464,6 +676,18 @@ facts_from_row(
 	if (axis_db_result_get_int64(result, row, 18, &number))
 		facts->added_us = number * G_USEC_PER_SEC;
 	facts->poster_provider = text_at(result, row, 19);
+	axis_db_result_get_boolean(result, row, 20, &facts->searching);
+	axis_db_result_get_int64(result, row, 21, &facts->grab_id);
+	facts->grab_release = text_at(result, row, 22);
+	axis_db_result_get_boolean(result, row, 23, &facts->grab_completed);
+	facts->attention = text_at(result, row, 24);
+	if (axis_db_result_get_int64(result, row, 25, &number))
+		facts->searches_unfound = (gint)number;
+	facts->last_outcome = text_at(result, row, 26);
+	facts->last_outcome_text = text_at(result, row, 27);
+	if (axis_db_result_get_int64(result, row, 28, &number))
+		facts->last_search_us = number * G_USEC_PER_SEC;
+	axis_db_result_get_boolean(result, row, 29, &facts->grab_gone);
 	return facts;
 }
 
@@ -726,29 +950,15 @@ axis_books_count(
 	guint       counts[AXIS_BOOK_N_STATES],
 	GError    **error
 ){
-	g_autoptr(AxisDbResult) result = NULL;
-	AxisDbConn *conn;
-	gboolean ok;
-	gint64 n = 0;
+	g_autoptr(GPtrArray) facts = NULL;
+	guint i;
 
 	memset(counts, 0, sizeof(guint) * AXIS_BOOK_N_STATES);
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
+	/* As axis_book_derive() decides, book by book. */
+	if (!axis_books_list(self, NULL, &facts, error))
 		return FALSE;
-	/* As axis_book_derive() decides, in one statement. */
-	ok = axis_db_conn_exec(conn, "SELECT count(*) FILTER (WHERE b.monitored AND t.release_date > current_date),"
-		" count(*) FILTER (WHERE b.monitored AND NOT coalesce(t.release_date > current_date, false)),"
-		" count(*) FILTER (WHERE NOT b.monitored) FROM book b JOIN meta_title t ON t.id = b.title_id", 0, NULL,
-		&result, error);
-	axis_db_pool_release(self->pool, conn);
-	if (!ok)
-		return FALSE;
-	axis_db_result_get_int64(result, 0, 0, &n);
-	counts[AXIS_BOOK_NOT_OUT_YET] = (guint)n;
-	axis_db_result_get_int64(result, 0, 1, &n);
-	counts[AXIS_BOOK_WANTED] = (guint)n;
-	axis_db_result_get_int64(result, 0, 2, &n);
-	counts[AXIS_BOOK_NOT_MONITORED] = (guint)n;
+	for (i = 0; i < facts->len; i++)
+		counts[axis_book_derive(g_ptr_array_index(facts, i), NULL)]++;
 	return TRUE;
 }
 
@@ -764,8 +974,8 @@ invalid(
 }
 
 /* "The Saltmere Ledger by Ann Example", for the history. */
-static gchar *
-label_of(
+gchar *
+axis_books_label_of(
 	AxisDbConn  *conn,
 	gint64       title_id,
 	GError     **error
@@ -788,8 +998,8 @@ label_of(
 	return by != NULL ? g_strdup_printf("%s by %s", title, by) : g_strdup(title);
 }
 
-static gboolean
-record_event(
+gboolean
+axis_books_store_event(
 	AxisDbConn   *conn,
 	gint64        book_id,
 	gint64        title_id,
@@ -797,22 +1007,31 @@ record_event(
 	const gchar  *kind,
 	const gchar  *text,
 	const gchar  *user,
+	gint64        search_id,
+	gint64        grab_id,
 	GError      **error
 ){
 	g_autofree gchar *book = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
 	g_autofree gchar *title = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	g_autofree gchar *search = g_strdup_printf("%" G_GINT64_FORMAT, search_id);
+	g_autofree gchar *grab = g_strdup_printf("%" G_GINT64_FORMAT, grab_id);
 	g_autofree gchar *who = user != NULL ? g_utf8_make_valid(user, MIN(strlen(user), 200)) : NULL;
 	g_autofree gchar *name = g_utf8_substring(label, 0, MIN(g_utf8_strlen(label, -1), 600));
-	const gchar *params[6];
+	/* The history's text is never empty. */
+	g_autofree gchar *said = axis_acquire_text_cut(text != NULL && text[0] != '\0' ? text : kind, 4000);
+	const gchar *params[8];
 
 	params[0] = book;
 	params[1] = title;
 	params[2] = name;
 	params[3] = kind;
-	params[4] = text;
+	params[4] = said;
 	params[5] = who != NULL && who[0] != '\0' ? who : NULL;
-	return axis_db_conn_exec(conn, "INSERT INTO book_event (book_id, title_id, title_label, kind, text, by_user)"
-		" VALUES (nullif($1::bigint, 0), $2::bigint, $3, $4, $5, $6)", 6, params, NULL, error);
+	params[6] = search;
+	params[7] = grab;
+	return axis_db_conn_exec(conn, "INSERT INTO book_event (book_id, title_id, title_label, kind, text, by_user,"
+		" search_id, grab_id) VALUES (nullif($1::bigint, 0), $2::bigint, $3, $4, $5, $6, nullif($7::bigint, 0),"
+		" nullif($8::bigint, 0))", 8, params, NULL, error);
 }
 
 /* The profile and the folder a book may have: *@profile_id becomes the
@@ -953,12 +1172,12 @@ axis_books_add(
 	}
 	if (ok) {
 		axis_db_result_get_int64(result, 0, 0, book_id);
-		label = label_of(conn, add->title_id, error);
+		label = axis_books_label_of(conn, add->title_id, error);
 		ok = label != NULL;
 	}
 	if (ok) {
 		text = g_strdup_printf("Added%s.", add->monitored ? "" : ", not monitored");
-		ok = record_event(conn, *book_id, add->title_id, label, "added", text, user, error) &&
+		ok = axis_books_store_event(conn, *book_id, add->title_id, label, "added", text, user, 0, 0, error) &&
 			axis_db_conn_commit(conn, error);
 	}
 	if (!ok) {
@@ -1010,6 +1229,12 @@ axis_books_edit(
 		ok = axis_db_conn_exec(conn, "UPDATE book SET profile_id = $2::bigint, root_id = nullif($3::bigint, 0),"
 			" monitored = $4::boolean, updated_at = now() WHERE id = $1::bigint", 4, params, NULL, error);
 	}
+	/* Another format profile may take what the last searches refused: the
+	 * count of searches without an acceptable release starts over, and the
+	 * book is due at once. */
+	if (ok && profile_id != before->profile_id)
+		ok = axis_db_conn_exec(conn, "UPDATE book SET searches_unfound = 0, attention = NULL, next_search_at = NULL"
+			" WHERE id = $1::bigint", 1, params, NULL, error);
 	if (ok && profile_id != before->profile_id)
 		g_string_append(text, "Format profile changed. ");
 	if (ok && root_id != before->root_id)
@@ -1018,8 +1243,9 @@ axis_books_edit(
 		g_string_append(text, monitored ? "Monitored again. " : "Not monitored any more. ");
 	if (ok && text->len > 0) {
 		g_string_truncate(text, text->len - 1);
-		label = label_of(conn, before->title_id, error);
-		ok = label != NULL && record_event(conn, book_id, before->title_id, label, "changed", text->str, user, error);
+		label = axis_books_label_of(conn, before->title_id, error);
+		ok = label != NULL && axis_books_store_event(conn, book_id, before->title_id, label, "changed", text->str, user,
+			0, 0, error);
 	}
 	ok = ok && axis_db_conn_commit(conn, error);
 	if (!ok)
@@ -1052,10 +1278,10 @@ axis_books_remove(
 	if (conn == NULL)
 		return FALSE;
 	params[0] = book;
-	label = label_of(conn, before->title_id, error);
+	label = axis_books_label_of(conn, before->title_id, error);
 	ok = label != NULL && axis_db_conn_begin(conn, error) &&
-		record_event(conn, book_id, before->title_id, label, "removed", "Removed: Axis does not manage it any more.",
-			user, error) &&
+		axis_books_store_event(conn, book_id, before->title_id, label, "removed", "Removed: Axis does not manage it "
+			"any more.", user, 0, 0, error) &&
 		axis_db_conn_exec(conn, "DELETE FROM book WHERE id = $1::bigint", 1, params, NULL, error) &&
 		axis_db_conn_commit(conn, error);
 	if (!ok)
