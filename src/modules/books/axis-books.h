@@ -363,6 +363,8 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBooks, axis_books_unref)
  * @taken: found taken (no file at the name, or another file)
  * @not_taken: found still there past books.handover_wait (now "not taken")
  * @unknown: not looked at: the disk or the folder could not be read
+ * @taken_back: found in the recycle folder, moved there by a "Take it back"
+ *   whose record was cut short (recorded now as taken back)
  */
 typedef struct
 {
@@ -370,6 +372,7 @@ typedef struct
 	guint taken;
 	guint not_taken;
 	guint unknown;
+	guint taken_back;
 } AxisBooksHandoverReport;
 
 /* The watch's turn (books.handover): see axis-books-handover.c. */
@@ -385,11 +388,15 @@ axis_books_watch_handovers(
  * @said: (out) (optional) (transfer full): what was done, for the page
  *
  * "Take it back": the book's file that waits in an ingest folder, when it is
- * still the one handed over, into the recycle folder of its disk; the book
- * is wanted again.  A file that is gone was taken, and the book is Handed
- * over.  Fails with %AXIS_BOOKS_ERROR_NOT_FOUND when no file of the book
- * waits, and with %AXIS_BOOKS_ERROR_UNUSABLE (saying why) when it cannot be
- * moved now.
+ * still the one handed over (by its inode, size and SHA-256), into the
+ * recycle folder of its disk; the book is wanted again.  A file that is gone
+ * or is not that file was taken, and the book is Handed over.  The
+ * hand-over's row is held from the look to the record, so that a second
+ * "Take it back" or the watch waits for it, or passes it by.  Fails with
+ * %AXIS_BOOKS_ERROR_NOT_FOUND when no file of the book waits, and with
+ * %AXIS_BOOKS_ERROR_UNUSABLE (saying why) when it cannot be moved now, or
+ * was moved and could not be recorded (saying where the file is; the next
+ * look of the watch records it).
  */
 gboolean
 axis_books_take_back(

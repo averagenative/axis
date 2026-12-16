@@ -42,6 +42,16 @@
 #include <string.h>
 #include <unistd.h>
 
+/* (A test's: the check's SHA-256 is not made, as for a file that could not
+ * be read whole.) */
+static gint test_no_checksum;
+
+void
+axis_import_test_book_no_checksum(gboolean on)
+{
+	g_atomic_int_set(&test_no_checksum, on ? 1 : 0);
+}
+
 gchar *
 axis_import_book_checksum(
 	gint    fd,
@@ -145,7 +155,7 @@ read_file(
 	g_clear_pointer(&file->book, axis_book_file_free);
 	g_clear_pointer(&file->book_sha256, g_free);
 	file->book = axis_book_file_read_fd(file->book_format, fd, file->size);
-	if (file->book->state == AXIS_BOOK_FILE_OK)
+	if (file->book->state == AXIS_BOOK_FILE_OK && !g_atomic_int_get(&test_no_checksum))
 		file->book_sha256 = axis_import_book_checksum(fd, file->size);
 	close(fd);
 	close(dir);

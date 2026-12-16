@@ -1198,15 +1198,21 @@ test_handover_not_taken_pages(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "href=\"" HANDOVER_GUIDE);
 	axis_test_reply_clear(&reply);
 
-	/* Its file waits in the folder, two hours after it was handed over. */
+	/* Its file waits in the folder, two hours after it was handed over (its
+	 * SHA-256 the one recorded: "Take it back" moves only that file). */
 	file = g_build_filename(fx->disk, "inbox", "The Saltmere Ledger - Ann Example.epub", NULL);
 	g_assert_true(g_file_set_contents(file, "PK a made-up book", -1, &error));
 	g_assert_cmpint(g_lstat(file, &st), ==, 0);
-	sql = g_strdup_printf("INSERT INTO book_handover (book_id, root_id, volume_id, folder, folder_name, name, format,"
-		" size_bytes, inode, sha256, release_name, state, handed_at) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
-		", %" G_GINT64_FORMAT ", 'inbox', 'Reader inbox', 'The Saltmere Ledger - Ann Example.epub', 'epub', %"
-		G_GINT64_FORMAT ", %" G_GUINT64_FORMAT ", repeat('a', 64), 'Ann Example - The Saltmere Ledger (2021) (epub)',"
-		" 'not_taken', now() - interval '2 hours')", book, root, fx->volume_id, (gint64)st.st_size, (guint64)st.st_ino);
+	{
+		g_autofree gchar *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "PK a made-up book", -1);
+
+		sql = g_strdup_printf("INSERT INTO book_handover (book_id, root_id, volume_id, folder, folder_name, name, format,"
+			" size_bytes, inode, sha256, release_name, state, handed_at) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT
+			", %" G_GINT64_FORMAT ", 'inbox', 'Reader inbox', 'The Saltmere Ledger - Ann Example.epub', 'epub', %"
+			G_GINT64_FORMAT ", %" G_GUINT64_FORMAT ", '%s', 'Ann Example - The Saltmere Ledger (2021) (epub)',"
+			" 'not_taken', now() - interval '2 hours')", book, root, fx->volume_id, (gint64)st.st_size,
+			(guint64)st.st_ino, sum);
+	}
 	axis_test_db_exec(fx->t->db, sql);
 
 	axis_test_web_read_attention(fx->web);

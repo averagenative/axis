@@ -638,9 +638,9 @@ handover_handler(
 	(void)context;
 	if (!axis_books_watch_handovers(user_data, &report, error))
 		return FALSE;
-	if (report.taken > 0 || report.not_taken > 0)
-		g_info("books: of %u hand-overs looked at, %u were taken and %u are not taken yet", report.looked, report.taken,
-			report.not_taken);
+	if (report.taken > 0 || report.not_taken > 0 || report.taken_back > 0)
+		g_info("books: of %u hand-overs looked at, %u were taken, %u are not taken yet and %u were found taken back",
+			report.looked, report.taken, report.not_taken, report.taken_back);
 	return TRUE;
 }
 

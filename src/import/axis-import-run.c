@@ -264,6 +264,13 @@ typedef struct
 	guint64          ho_dest_inode;
 	guint64          ho_size;
 	gchar           *ho_sha256;
+	/* The folder the hand-over began in is no longer a library folder
+	 * (removed before Axis refused that): the run finishes it there, by the
+	 * place recorded, and records it with no folder. */
+	gboolean         ho_root_gone;
+	/* A book's run: an earlier run of the import began to file its file
+	 * (has_begun()), and it goes on as it began. */
+	gboolean         book_begun;
 } Run;
 
 static gboolean ask_again(Run *run, GError **error);
@@ -3560,38 +3567,187 @@ axis_import_retire_duplicate(
 	return ok;
 }
 
+/*
+ * Where the file of inode @inode, retired from @original (stored, from the
+ * volume's top), is in the recycle folder of @guard's volume: under its name
+ * or one with a number, as the write layer names it (*@path, stored; %NULL
+ * when the folder and every such name were looked at and none is it).
+ * %FALSE when a place could not be looked at now: nothing is known.
+ */
+static gboolean
+recycled_at(
+	AxisVolumeGuard  *guard,
+	const gchar      *original,
+	gint64            inode,
+	gchar           **path,
+	GError          **error
+){
+	g_auto(GStrv) parts = stored_parts(original);
+	g_auto(GStrv) where = NULL;
+	GError *local = NULL;
+	guint n;
+	guint k;
+	gint dir;
+
+	*path = NULL;
+	if (parts == NULL || (n = g_strv_length(parts)) == 0) {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "A recorded path is not valid.");
+		return FALSE;
+	}
+	where = g_new0(gchar *, n + 1);
+	where[0] = g_strdup(AXIS_VOLUME_RECYCLE_DIR);
+	for (k = 0; k + 1 < n; k++)
+		where[k + 1] = g_strdup(parts[k]);
+	dir = open_below(axis_volume_guard_get_fd(guard), where, n, axis_volume_guard_get_dev(guard), &local);
+	if (dir < 0) {
+		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) {
+			g_error_free(local);
+			return TRUE;
+		}
+		g_propagate_error(error, local);
+		return FALSE;
+	}
+	for (k = 0; k < AXIS_VOLUME_RECYCLE_TRIES; k++) {
+		g_autofree gchar *candidate = axis_volume_write_recycle_candidate(parts[n - 1], k);
+		struct stat st;
+
+		if (fstatat(dir, candidate, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+			gint err = errno;
+
+			if (err == ENOENT)
+				continue;
+			close(dir);
+			g_set_error(error, G_IO_ERROR, g_io_error_from_errno(err), "The recycle folder cannot be read: %s.",
+				g_strerror(err));
+			return FALSE;
+		}
+		if (S_ISREG(st.st_mode) && (gint64)st.st_ino == inode) {
+			g_auto(GStrv) inside = g_new0(gchar *, n);
+			guint m;
+
+			for (m = 0; m + 1 < n; m++)
+				inside[m] = g_strdup(parts[m]);
+			*path = recycle_stored(inside, candidate);
+			break;
+		}
+	}
+	close(dir);
+	return TRUE;
+}
+
 gboolean
-axis_import_take_back_handed(
+axis_import_handed_recycled(
 	AxisImport   *self,
-	gint64        import_id,
+	AxisDbConn   *conn,
 	gint64        volume_id,
 	const gchar  *folder,
 	const gchar  *name,
 	gint64        inode,
-	gint64        size,
 	gchar       **recycle_path,
-	gboolean     *gone,
 	GError      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autofree gchar *original = NULL;
+	g_autofree gchar *volume = axis_import_int_text(volume_id);
+	g_autofree gchar *ino = axis_import_int_text(inode);
+	g_autofree gchar *path = NULL;
+	AxisImportSettings settings;
+	const gchar *params[4];
+	gint64 row = 0;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && conn != NULL && recycle_path != NULL, FALSE);
+
+	*recycle_path = NULL;
+	if (folder == NULL || folder[0] == '\0' || name == NULL || name[0] == '\0' || inode <= 0) {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "A recorded path is not valid.");
+		return FALSE;
+	}
+	original = original_stored(folder, name);
+	params[0] = volume;
+	params[1] = original;
+	params[2] = ino;
+	if (!axis_db_conn_exec(conn, "SELECT id FROM import_recycle WHERE volume_id = $1::bigint AND original_path = $2"
+	        " AND inode = $3::bigint AND state = 'moving' ORDER BY id DESC LIMIT 1 FOR UPDATE", 3, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0)
+		return TRUE;
+	axis_db_result_get_int64(rows, 0, 0, &row);
+	guard = axis_volume_guard_acquire(self->storage, volume_id, AXIS_VOLUME_INTENT_READ, error);
+	if (guard == NULL || !recycled_at(guard, original, inode, &path, error))
+		return FALSE;
+	{
+		g_autofree gchar *id = axis_import_int_text(row);
+		g_autofree gchar *retention = NULL;
+		const gchar *more[3];
+
+		axis_import_settings_read(self, &settings);
+		retention = axis_import_int_text(settings.retention_s);
+		axis_import_settings_clear(&settings);
+		more[0] = id;
+		more[1] = path;
+		more[2] = retention;
+		/* In the recycle folder: kept, its retention counted from now.  Not
+		 * there: the move was never made (the file is where it was, or the
+		 * application took it from there), and the row goes. */
+		if (path != NULL)
+			ok = axis_db_conn_exec(conn, "UPDATE import_recycle SET state = 'kept', recycle_path = $2,"
+				" remove_after = now() + $3::bigint * interval '1 second' WHERE id = $1::bigint AND state = 'moving'", 3,
+				more, NULL, error);
+		else
+			ok = axis_db_conn_exec(conn, "DELETE FROM import_recycle WHERE id = $1::bigint AND state = 'moving'", 1,
+				more, NULL, error);
+	}
+	if (ok && path != NULL)
+		*recycle_path = g_steal_pointer(&path);
+	return ok;
+}
+
+gboolean
+axis_import_take_back_handed(
+	AxisImport          *self,
+	AxisDbConn          *conn,
+	gint64               import_id,
+	gint64               volume_id,
+	const gchar         *folder,
+	const gchar         *name,
+	gint64               inode,
+	gint64               size,
+	const gchar         *sha256,
+	AxisImportTakenBack *outcome,
+	gchar              **recycle_path,
+	GError             **error
 ){
 	g_autoptr(GString) bytes = NULL;
 	g_autofree gchar *path = NULL;
+	g_autofree gchar *sum = NULL;
 	AxisVolumeGuard *guard;
 	struct stat st;
 	Run run;
 	gint64 row = 0;
-	gint dir;
+	gint dir = -1;
+	gint fd = -1;
 	gboolean ok = FALSE;
 
-	g_return_val_if_fail(self != NULL && gone != NULL, FALSE);
+	g_return_val_if_fail(self != NULL && conn != NULL && outcome != NULL && recycle_path != NULL, FALSE);
 
-	*gone = FALSE;
-	if (recycle_path != NULL)
-		*recycle_path = NULL;
+	*outcome = AXIS_IMPORT_TAKEN_BACK_GONE;
+	*recycle_path = NULL;
 	if (folder == NULL || folder[0] == '\0' || name == NULL || !axis_library_name_decode(name, &bytes) ||
 	    bytes->len == 0 || memchr(bytes->str, '/', bytes->len) != NULL || memchr(bytes->str, '\0', bytes->len) != NULL ||
-	    inode <= 0) {
+	    inode <= 0 || size < 0 || sha256 == NULL || strlen(sha256) != 64) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "A recorded path is not valid.");
 		return FALSE;
+	}
+	/* An earlier "Take it back" that moved the file and could not record
+	 * it: recorded now, and nothing else is done. */
+	if (!axis_import_handed_recycled(self, conn, volume_id, folder, name, inode, &path, error))
+		return FALSE;
+	if (path != NULL) {
+		*outcome = AXIS_IMPORT_TAKEN_BACK_EARLIER;
+		*recycle_path = g_steal_pointer(&path);
+		return TRUE;
 	}
 	memset(&run, 0, sizeof(run));
 	run.self = self;
@@ -3605,8 +3761,11 @@ axis_import_take_back_handed(
 	dir = axis_volume_guard_open_dir(guard, folder, error);
 	if (dir < 0)
 		goto out;
-	/* By its name and its inode only: another file at that name is the
-	 * application's, or someone's, and is left as it is. */
+	/* The file handed over, proven: at its name, the inode and the size
+	 * recorded, and the SHA-256, read on a descriptor held open until it
+	 * is moved (the inode cannot be another file's meanwhile).  Anything
+	 * else at that name is the application's, or someone's: the file
+	 * handed over was taken, and what is there is left as it is. */
 	if (fstatat(dir, bytes->str, &st, AT_SYMLINK_NOFOLLOW) != 0) {
 		gint err = errno;
 
@@ -3615,12 +3774,10 @@ axis_import_take_back_handed(
 				g_strerror(err));
 			goto out;
 		}
-		*gone = TRUE;
 		ok = TRUE;
 		goto out;
 	}
 	if (!S_ISREG(st.st_mode) || (gint64)st.st_ino != inode) {
-		*gone = TRUE;
 		ok = TRUE;
 		goto out;
 	}
@@ -3630,35 +3787,70 @@ axis_import_take_back_handed(
 			"it, so it was left alone. Look again in a while.");
 		goto out;
 	}
+	fd = openat(dir, bytes->str, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
+	if (fd < 0) {
+		gint err = errno;
+
+		/* (Gone or replaced since the look: not the file handed over.) */
+		if (err == ENOENT || err == ELOOP) {
+			ok = TRUE;
+			goto out;
+		}
+		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(err), "The file in the ingest folder cannot be read: %s.",
+			g_strerror(err));
+		goto out;
+	}
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (gint64)st.st_ino != inode) {
+		ok = TRUE;
+		goto out;
+	}
+	if ((gint64)st.st_size != size) {
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED, "The file is still in the "
+			"ingest folder, but its size changed since Axis handed it over: the library application may be working on "
+			"it, so it was left alone. Look again in a while.");
+		goto out;
+	}
+	sum = axis_import_book_checksum(fd, (guint64)size);
+	if (sum == NULL) {
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "The file in the ingest folder could not be read "
+			"whole, so Axis could not tell that it is the file it handed over; it was left alone.");
+		goto out;
+	}
+	if (g_ascii_strcasecmp(sum, sha256) != 0) {
+		ok = TRUE;
+		goto out;
+	}
+	/* (The recycle row is written, and committed, before the move: a run cut
+	 * short after the move leaves it 'moving', and the next look finds the
+	 * file in the recycle folder: axis_import_handed_recycled().) */
 	if (!retire_move(&run, guard, dir, folder, volume_id, name, bytes->str, inode, size, &row, &path, error))
 		goto out;
+	*outcome = AXIS_IMPORT_TAKEN_BACK_MOVED;
+	*recycle_path = g_strdup(path);
 	{
 		g_autofree gchar *id = axis_import_int_text(row);
 		g_autofree gchar *retention = axis_import_int_text(run.settings.retention_s);
-		g_autoptr(GError) first = NULL;
 		const gchar *params[3];
 
 		params[0] = id;
 		params[1] = path;
 		params[2] = retention;
-		/* (Tried twice; a row left 'moving' says where the file may be.) */
-		if (!axis_db_pool_exec(self->pool, "UPDATE import_recycle SET state = 'kept', recycle_path = $2,"
-		        " remove_after = now() + $3::integer * interval '1 second' WHERE id = $1::bigint", 3, params, NULL,
-		        &first) &&
-		    !axis_db_pool_exec(self->pool, "UPDATE import_recycle SET state = 'kept', recycle_path = $2,"
-		        " remove_after = now() + $3::integer * interval '1 second' WHERE id = $1::bigint", 3, params, NULL,
-		        NULL)) {
-			g_autofree gchar *shown = axis_library_name_display(path);
-
-			g_warning("books: a file handed over was taken back into the recycle folder (%s), but its record could "
-				"not be updated: %s", shown, first != NULL ? first->message : "?");
+		/* On the caller's transaction: kept with its hand-over's change, or
+		 * left 'moving' with it. */
+		if (axis_import_hook(self, "take_back_moved", import_id, row) != AXIS_IMPORT_HOOK_GO) {
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "the test's hook failed the record");
+			goto out;
 		}
+		if (!axis_db_conn_exec(conn, "UPDATE import_recycle SET state = 'kept', recycle_path = $2,"
+		        " remove_after = now() + $3::bigint * interval '1 second' WHERE id = $1::bigint AND state = 'moving'", 3,
+		        params, NULL, error))
+			goto out;
 	}
-	if (recycle_path != NULL)
-		*recycle_path = g_steal_pointer(&path);
 	ok = TRUE;
 
 out:
+	if (fd >= 0)
+		close(fd);
 	if (dir >= 0)
 		close(dir);
 	axis_volume_guard_release(guard);
@@ -8149,18 +8341,25 @@ decide(
  *
  *   copying   import_handover: the folder, the download's file (its path in
  *             the download and its inode), the work file's name and the name
- *             it gets, recorded BEFORE anything is made; then a verified copy
- *             of the download's file written to the volume's work area as
+ *             it gets, recorded BEFORE anything is made, in the transaction
+ *             that holds the folder's row and finds it an ingest folder still
+ *             (kind_held()); then a verified copy of the download's file
+ *             written to the volume's work area as
  *             ".axis-work/.axis-partial-<import id>" (its inode recorded as
  *             soon as it is made: axis_volume_write_copy_temp()).  Always a
  *             copy, whatever import.take_files says: the application may
  *             change or delete the file it takes, and the download's file is
- *             never what it gets.
- *   copied    the copy's SHA-256 that of the file the decision read
+ *             never what it gets.  A book whose check gave no SHA-256 is not
+ *             copied at all.
+ *   copied    the copy's SHA-256 that of the file the decision read, and
+ *             only then: the row's SHA-256 is always the decision's.  A copy
+ *             that is not the file that was checked is removed, never kept.
  *   handed    the copy made readable by others (0644) and flushed, then
  *             renamed into the folder's top under its name, never over a name
  *             (axis_volume_write_hand_over()): the application sees one whole
- *             file appear, by a move into its folder
+ *             file appear, by a move into its folder.  Once the kernel has
+ *             made the rename the file is handed over, whatever is at the
+ *             name a moment later.
  *   recorded  one transaction: the owner's record of the hand-over (its
  *             book_handover), the import's mode and folder
  *   finish    as any import's: the import imported, the download done with
@@ -8170,17 +8369,21 @@ decide(
  * taken up after a crash (handover_settle()) can tell what became of it: in
  * 'copying' or 'removing' it removes the work file if it is there and
  * starts again; in 'copied' it finds the file at its name in the folder (by
- * the work file's inode: handed), or the work file still there and still the
- * copy that was verified (handed now), or neither (handed, and taken by the
- * application before the run came back, as nothing else removes a work file
- * of an open import); in 'handed' it records; in 'recorded' it finishes.
+ * the work file's inode: handed; a second name of it left in the work area by
+ * a link and a removal cut short goes), or the work file still there and
+ * still the copy that was verified (handed now), or neither, both looked at
+ * and found absent (handed, and taken by the application before the run came
+ * back, as nothing else removes a work file of an open import); a lookup that
+ * fails otherwise (the work area or the folder gone or unreadable) concludes
+ * nothing, removes nothing and waits; in 'handed' it records; in 'recorded'
+ * it finishes.
  *
  * A hand-over that cannot be made writes nothing in the folder: a name
  * that is taken there, a folder that is missing, that is a link or on
  * another filesystem, or that Axis may not write to, blocks the import with
  * what to put right; no room waits.  Its work file is removed when the
  * download's file is still there, and kept (said, and handed over by a
- * retry) when it is the only copy left.
+ * retry) when it is the verified copy and the only copy left.
  */
 
 #define HANDOVER_FILE_MODE 0644
@@ -8432,60 +8635,89 @@ handover_failed(
 }
 
 /*
- * The work file was not handed over (@failure, consumed): removed when the
- * download's file is still there ('removing' recorded first, then the row
- * dropped), kept otherwise (the row stays 'copied': a retry hands it over);
- * then the import waits or is blocked (handover_failed()).
+ * The work file was not handed over (@failure, consumed).  @verified: it is
+ * the verified copy, recorded 'copied' with the SHA-256 of the file the
+ * decision read.  That copy is kept when the download's file is gone (the
+ * row stays 'copied': a retry hands it over); anything else in the work file
+ * (a copy cut short, or one that is not the file that was checked) is
+ * removed, as is the verified copy of a download whose file is still there:
+ * 'removing' recorded first, then the row dropped.  Then the import waits or
+ * is blocked (handover_failed()), saying what became of the work file.  A
+ * copy that could not be made because the download's file is gone blocks,
+ * saying so.
  */
 static gboolean
 handover_not_handed(
 	Run      *run,
 	gint      work,
 	GError   *failure,
+	gboolean  verified,
 	GError  **error
 ){
-	g_autofree gchar *kept = NULL;
+	g_autoptr(AxisVolumeInfo) volume = NULL;
+	g_autofree gchar *said = NULL;
 	GError *local = NULL;
+	gboolean source;
+	gboolean gone;
+	gboolean removed = FALSE;
 
 	if (run->ho_step == NULL)
 		return handover_failed(run, failure, NULL, error);
-	if (source_still_there(run, run->ho_source_path, run->ho_source_inode)) {
-		gboolean gone = work < 0;
-
-		if (!handover_write(run, "removing", &local)) {
-			g_error_free(failure);
-			g_propagate_error(error, local);
-			return FALSE;
-		}
-		if (work >= 0 && axis_volume_write_unlink_temp(run->dest, work, run->ho_work_name, run->ho_work_inode, TRUE,
-		        NULL, &local))
-			gone = TRUE;
-		if (gone) {
-			if (!handover_drop(run, &local)) {
-				g_error_free(failure);
-				g_propagate_error(error, local);
-				return FALSE;
-			}
-			return handover_failed(run, failure, NULL, error);
-		}
-		/* (Not removed: what is there is said, and a run taken up again
-		 * removes it.) */
-		g_debug("import %" G_GINT64_FORMAT ": the book's work file was not removed: %s", run->import_id,
-			local != NULL ? local->message : "?");
-		g_clear_error(&local);
-	} else if (!handover_write(run, "copied", &local)) {
+	volume = axis_storage_get_volume(run->self->storage, run->root->volume_id);
+	source = source_still_there(run, run->ho_source_path, run->ho_source_inode);
+	if (verified && !source) {
+		said = g_strdup_printf("The verified copy of the book is kept in the work area of disk %s, as %s/%s, because "
+			"the download's file is no longer there to copy again: a retry hands that copy over.", volume != NULL ?
+			volume->name : "?", AXIS_VOLUME_WORK_DIR, run->ho_work_name);
+		return handover_failed(run, failure, said, error);
+	}
+	/* (A 'removing' row carries no SHA-256: what it names is not kept.) */
+	g_clear_pointer(&run->ho_sha256, g_free);
+	if (!handover_write(run, "removing", &local)) {
 		g_error_free(failure);
 		g_propagate_error(error, local);
 		return FALSE;
 	}
-	{
-		g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(run->self->storage, run->root->volume_id);
-
-		kept = g_strdup_printf("The verified copy of the book is kept in the work area of disk %s, as %s/%s, because "
-			"the download's file is no longer there to copy again: a retry hands that copy over.", volume != NULL ?
-			volume->name : "?", AXIS_VOLUME_WORK_DIR, run->ho_work_name);
+	gone = work < 0 || axis_volume_write_unlink_temp(run->dest, work, run->ho_work_name, run->ho_work_inode, TRUE,
+		&removed, &local);
+	if (gone) {
+		if (!handover_drop(run, &local)) {
+			g_error_free(failure);
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+	} else {
+		/* Not removed: said, and a retry removes it (the row stays
+		 * 'removing'). */
+		said = g_strdup_printf("Axis's unfinished copy in the work area of disk %s (%s/%s) could not be removed (%s); a "
+			"retry of the import removes it.", volume != NULL ? volume->name : "?", AXIS_VOLUME_WORK_DIR,
+			run->ho_work_name, local != NULL ? local->message : "?");
+		g_clear_error(&local);
 	}
-	return handover_failed(run, failure, kept, error);
+	/* The download's file gone before it could be copied whole and checked:
+	 * nothing to hand over, and nothing a minute changes. */
+	if (!source && !g_error_matches(failure, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID) && !storage_gone(failure)) {
+		g_autofree gchar *where = handover_where(run);
+		g_autofree gchar *text = g_strdup_printf("Axis did not hand the book to %s: the download's file is no longer "
+			"there as it was checked, so no verified copy of it could be made. %s Nothing was written in the folder.%s%s "
+			"Check the download, then retry the import; or dismiss it.", where, failure->message, said != NULL ? " " : "",
+			said != NULL ? said : "");
+
+		g_error_free(failure);
+		return block_one(run, "source_problem", FALSE, text, error);
+	}
+	if (said != NULL) {
+		g_autofree gchar *more = g_strdup_printf("Nothing was written in the folder. %s", said);
+
+		return handover_failed(run, failure, more, error);
+	}
+	/* A copy that is not the file that was checked, removed: said. */
+	if (removed && g_error_matches(failure, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID))
+		return handover_failed(run, failure, source ? "Nothing was written in the folder, and Axis removed its copy from "
+			"the work area. Retry the import to read the download's file again; or dismiss it." : "Nothing was written in "
+			"the folder, and Axis removed its copy from the work area. The download's file is no longer there to read "
+			"again: dismiss the import, or retry it once the file is back.", error);
+	return handover_failed(run, failure, NULL, error);
 }
 
 /* The hand-over recorded: the owner's record, the import's mode and folder,
@@ -8540,7 +8772,8 @@ handover_link(
 ){
 	g_autoptr(AxisVolumeInfo) from = axis_storage_get_volume(run->self->storage, run->source_volume_id);
 	g_autofree gchar *id = axis_import_int_text(run->import_id);
-	g_autofree gchar *root = axis_import_int_text(run->root->id);
+	/* (A folder no longer of the library: recorded with none.) */
+	g_autofree gchar *root = run->ho_root_gone ? NULL : axis_import_int_text(run->root->id);
 	g_autofree gchar *volume = axis_import_int_text(run->ho_volume_id);
 	g_autofree gchar *mode_text = g_strdup_printf("a verified copy from %s, handed to the ingest folder %s in one "
 		"rename (the download's file was left where it was)", from != NULL ? from->name : "the download's disk",
@@ -8558,7 +8791,7 @@ handover_link(
 	h.linked.book_format = axis_book_file_format_of_name(run->ho_dest_name, strlen(run->ho_dest_name));
 	h.linked.book_sha256 = run->ho_sha256;
 	h.linked.handed_name = run->ho_dest_name;
-	h.linked.handed_root_id = run->root->id;
+	h.linked.handed_root_id = run->ho_root_gone ? 0 : run->root->id;
 	h.linked.handed_volume_id = run->ho_volume_id;
 	h.linked.handed_folder = run->ho_folder;
 	h.linked.handed_folder_name = run->root->name;
@@ -8615,17 +8848,85 @@ handover_link_failed(
 	return ok;
 }
 
-/* Whether @name in @dir is the file of inode @ino. */
+/*
+ * A run taken up again cannot tell now what became of the book's copy (@why,
+ * a sentence's end: the work area or the folder gone or unreadable): nothing
+ * is concluded and nothing removed; the import looks again a few times, then
+ * a person looks.
+ */
 static gboolean
-handover_is(
-	gint          dir,
-	const gchar  *name,
-	guint64       ino
+handover_unsure(
+	Run          *run,
+	const gchar  *why,
+	GError      **error
 ){
-	struct stat st;
+	g_autofree gchar *where = handover_where(run);
+	g_autofree gchar *text = g_strdup_printf("Axis cannot tell whether the book was handed to %s: %s. Nothing was "
+		"removed, and nothing is handed over or recorded until Axis can look.", where, why);
 
-	return dir >= 0 && ino > 0 && fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
-		(guint64)st.st_ino == ino;
+	if (run->attempts + 1 < AXIS_IMPORT_PLACE_ATTEMPTS) {
+		g_autofree gchar *more = g_strdup_printf("%s Axis looks again in a minute (%d of %d tries).", text,
+			run->attempts + 1, AXIS_IMPORT_PLACE_ATTEMPTS);
+
+		return wait_for(run, "file_unreadable", more, PLACE_RETRY_S, TRUE, error);
+	}
+	{
+		g_autofree gchar *more = g_strdup_printf("%s Put right what stops Axis from looking there, then retry the "
+			"import; or dismiss it.", text);
+
+		return block_one(run, "file_unreadable", FALSE, more, error);
+	}
+}
+
+/* Something at the work file's name that Axis did not make (another inode):
+ * left as it is, and the import blocked until a person moves it away. */
+static gboolean
+handover_not_ours(
+	Run     *run,
+	GError **error
+){
+	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(run->self->storage, run->root->volume_id);
+	g_autofree gchar *where = handover_where(run);
+	g_autofree gchar *text = g_strdup_printf("Axis did not hand the book to %s. Something Axis did not make is at %s/%s "
+		"in the work area of disk %s: it is left as it is. Nothing was written in the folder. Move it away, then retry "
+		"the import; or dismiss it.", where, AXIS_VOLUME_WORK_DIR, run->ho_work_name, volume != NULL ? volume->name :
+		"?");
+
+	return block_one(run, "copy_changed", FALSE, text, error);
+}
+
+/* Axis's own work file could not be removed (@failure, consumed): the
+ * import waits and tries again (the row stays 'removing'), then a person
+ * looks. */
+static gboolean
+handover_not_removed(
+	Run      *run,
+	GError   *failure,
+	GError  **error
+){
+	g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(run->self->storage, run->root->volume_id);
+	g_autofree gchar *where = handover_where(run);
+	g_autofree gchar *text = g_strdup_printf("Axis did not hand the book to %s yet: its unfinished copy in the work "
+		"area of disk %s (%s/%s) could not be removed (%s). Nothing was written in the folder.", where, volume != NULL ?
+		volume->name : "?", AXIS_VOLUME_WORK_DIR, run->ho_work_name, failure->message);
+	gboolean waits = storage_gone(failure) || run->attempts + 1 < AXIS_IMPORT_PLACE_ATTEMPTS;
+	gboolean ok;
+
+	if (waits) {
+		g_autofree gchar *more = storage_gone(failure) ? g_strdup_printf("%s Axis tries again once the disk is back.",
+			text) : g_strdup_printf("%s Axis tries again in a minute (%d of %d tries).", text, run->attempts + 1,
+			AXIS_IMPORT_PLACE_ATTEMPTS);
+
+		ok = wait_for(run, storage_gone(failure) ? "volume_offline" : "place_failed", more, storage_gone(failure) ? 60 :
+			PLACE_RETRY_S, !storage_gone(failure), error);
+	} else {
+		g_autofree gchar *more = g_strdup_printf("%s Put right what stops it, then retry the import; or dismiss it.",
+			text);
+
+		ok = block_one(run, "place_failed", FALSE, more, error);
+	}
+	g_error_free(failure);
+	return ok;
 }
 
 /* The verified copy, renamed into the folder (@dir); 'handed' after. */
@@ -8640,14 +8941,10 @@ handover_rename(
 	GError *local = NULL;
 
 	*go = FALSE;
+	/* (It fails only when the kernel did not give the name: not handed.) */
 	if (!axis_volume_write_hand_over(run->dest, work, run->ho_work_name, run->ho_work_inode, run->ho_size, dir,
-	        run->ho_dest_name, HANDOVER_FILE_MODE, &local)) {
-		/* (Renamed after all, its directory not flushed: handed.) */
-		if (!handover_is(dir, run->ho_dest_name, run->ho_work_inode))
-			return handover_not_handed(run, work, local, error);
-		g_debug("import %" G_GINT64_FORMAT ": the book was handed over, but: %s", run->import_id, local->message);
-		g_clear_error(&local);
-	}
+	        run->ho_dest_name, HANDOVER_FILE_MODE, &local))
+		return handover_not_handed(run, work, local, TRUE, error);
 	run->ho_dest_inode = run->ho_work_inode;
 	if (!handover_write(run, "handed", error) || !step(run, "handover-handed", 0, error))
 		return FALSE;
@@ -8689,9 +8986,12 @@ handover_settle(
 	gboolean  *go,
 	GError   **error
 ){
+	g_autoptr(AxisVolumeInfo) volume = NULL;
 	GError *local = NULL;
+	struct stat st;
 	gint work = -1;
 	gint dir = -1;
+	gint err;
 	gboolean ok;
 
 	*go = FALSE;
@@ -8699,18 +8999,25 @@ handover_settle(
 		*go = TRUE;
 		return TRUE;
 	}
+	volume = axis_storage_get_volume(run->self->storage, run->root->volume_id);
 	work = handover_work_area(run, FALSE, &local);
-	if (work < 0 && !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
-		return handover_failed(run, local, NULL, error);
-	g_clear_error(&local);
 
 	/* Begun and never handed: the work file goes (it is Axis's, and the
-	 * download's file is copied again), and the hand-over starts afresh. */
+	 * download's file is copied again), and the hand-over starts afresh.  No
+	 * work area: nothing of it to remove. */
 	if (g_strcmp0(run->ho_step, "copied") != 0) {
+		if (work < 0 && !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+			return handover_not_removed(run, local, error);
+		g_clear_error(&local);
 		if (work >= 0 && !axis_volume_write_unlink_temp(run->dest, work, run->ho_work_name, run->ho_work_inode, TRUE,
 		        NULL, &local)) {
 			close(work);
-			return handover_failed(run, local, NULL, error);
+			/* (Another inode at its name: not Axis's, left as it is.) */
+			if (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED)) {
+				g_error_free(local);
+				return handover_not_ours(run, error);
+			}
+			return handover_not_removed(run, local, error);
 		}
 		if (work >= 0)
 			close(work);
@@ -8720,77 +9027,96 @@ handover_settle(
 		return TRUE;
 	}
 
-	/* 'copied': where is the copy now? */
+	/* 'copied': where is the copy now?  Only what is looked at and found
+	 * says it: a work area or a folder that cannot be looked at now
+	 * concludes nothing and removes nothing. */
+	if (work < 0) {
+		g_autofree gchar *why = g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND) ?
+			g_strdup_printf("the work area %s of disk %s, where its verified copy was, is not there", AXIS_VOLUME_WORK_DIR,
+			volume != NULL ? volume->name : "?") : g_strdup_printf("the work area %s of disk %s cannot be opened (%s)",
+			AXIS_VOLUME_WORK_DIR, volume != NULL ? volume->name : "?", local->message);
+
+		g_error_free(local);
+		return handover_unsure(run, why, error);
+	}
 	dir = axis_volume_guard_open_dir(run->dest, run->root->rel_path, &local);
 	if (dir < 0) {
-		ok = handover_not_handed(run, work, local, error);
-		if (work >= 0)
-			close(work);
-		return ok;
+		close(work);
+		return handover_failed(run, local, "Nothing was removed: Axis looks for its copy again when the import is "
+			"retried.", error);
 	}
-	if (handover_is(dir, run->ho_dest_name, run->ho_work_inode)) {
-		/* Renamed before the run died. */
-		axis_volume_write_flush_dir(run->dest, dir);
+	if (fstatat(dir, run->ho_dest_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+		if (S_ISREG(st.st_mode) && (guint64)st.st_ino == run->ho_work_inode) {
+			/* Renamed before the run died.  A second name of it still in the
+			 * work area (a link whose removal was cut short, where there is
+			 * no RENAME_NOREPLACE) goes: it leads to the file the folder
+			 * names. */
+			if (!axis_volume_write_unlink_temp_beside(run->dest, work, run->ho_work_name, run->ho_work_inode, dir,
+			        run->ho_dest_name, NULL, &local)) {
+				g_debug("import %" G_GINT64_FORMAT ": a second name of the book handed over stays in the work area: %s",
+					run->import_id, local->message);
+				g_clear_error(&local);
+			}
+			axis_volume_write_flush_dir(run->dest, dir);
+			close(dir);
+			close(work);
+			run->ho_dest_inode = run->ho_work_inode;
+			if (!handover_write(run, "handed", error))
+				return FALSE;
+			*go = TRUE;
+			return TRUE;
+		}
+	} else if ((err = errno) != ENOENT) {
+		g_autofree gchar *why = g_strdup_printf("the folder cannot be read (%s)", g_strerror(err));
+
 		close(dir);
-		if (work >= 0)
-			close(work);
-		run->ho_dest_inode = run->ho_work_inode;
-		if (!handover_write(run, "handed", error))
-			return FALSE;
-		*go = TRUE;
-		return TRUE;
+		close(work);
+		return handover_unsure(run, why, error);
 	}
-	if (work >= 0 && handover_work_verified(run, work)) {
+	if (handover_work_verified(run, work)) {
 		ok = handover_rename(run, work, dir, go, error);
 		close(dir);
 		close(work);
 		return ok;
 	}
-	{
-		struct stat st;
+	if (fstatat(work, run->ho_work_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+		/* Something at the work file's name that is not the verified copy
+		 * (changed since): not handed over. */
+		gboolean ours = S_ISREG(st.st_mode) && (guint64)st.st_ino == run->ho_work_inode;
 
-		if (work >= 0 && fstatat(work, run->ho_work_name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
-			/* Something at the work file's name that is not the verified copy
-			 * (changed since): not handed over. */
-			g_set_error_literal(&local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The copy of the book in the work "
-				"area is not the one that was verified.");
-			gboolean ours = S_ISREG(st.st_mode) && (guint64)st.st_ino == run->ho_work_inode;
-
-			if (ours && source_still_there(run, run->ho_source_path, run->ho_source_inode)) {
-				/* Axis's own copy, gone wrong: removed, and the download's
-				 * file copied again by a retry. */
-				ok = handover_not_handed(run, work, local, error);
-			} else {
-				/* The only copy left of a file that changed, or not the copy
-				 * Axis made (which is gone: what a retry finds there is not
-				 * taken for it, 'removing'): left as it is, for a person. */
-				g_autoptr(AxisVolumeInfo) volume = axis_storage_get_volume(run->self->storage, run->root->volume_id);
-				g_autofree gchar *left = ours ? g_strdup_printf("The copy at %s/%s in the work area of disk %s is left as it "
-					"is, and the download's file is no longer there to copy again: dismiss the import.",
-					AXIS_VOLUME_WORK_DIR, run->ho_work_name, volume != NULL ? volume->name : "?") :
-					g_strdup_printf("Something Axis did not make is at %s/%s in the work area of disk %s: it is left as it "
-					"is. Move it away, then retry the import; or dismiss it.", AXIS_VOLUME_WORK_DIR, run->ho_work_name,
-					volume != NULL ? volume->name : "?");
-
-				if (!ours && !handover_write(run, "removing", error)) {
-					g_clear_error(&local);
-					ok = FALSE;
-				} else {
-					ok = handover_failed(run, local, left, error);
-				}
-			}
-			close(dir);
+		close(dir);
+		if (!ours) {
+			/* Not the copy Axis made (which is gone): left as it is, and what
+			 * a retry finds there is not taken for it ('removing'). */
 			close(work);
-			return ok;
+			g_clear_pointer(&run->ho_sha256, g_free);
+			if (!handover_write(run, "removing", error))
+				return FALSE;
+			return handover_not_ours(run, error);
 		}
-	}
-	/* Neither at its name nor in the work area: the rename was made and the
-	 * application took the file before the run came back (nothing else
-	 * removes the work file of an open import: a removal is recorded as
-	 * 'removing' first, and the work area's tidy passes it by). */
-	close(dir);
-	if (work >= 0)
+		/* Axis's own copy, gone wrong: removed, never handed over (the
+		 * download's file, when it is still there, is copied again by a
+		 * retry). */
+		g_set_error_literal(&local, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The copy of the book in the work area "
+			"is not the one that was verified.");
+		ok = handover_not_handed(run, work, local, FALSE, error);
 		close(work);
+		return ok;
+	} else if ((err = errno) != ENOENT) {
+		g_autofree gchar *why = g_strdup_printf("its verified copy in the work area %s of disk %s cannot be looked at (%s)",
+			AXIS_VOLUME_WORK_DIR, volume != NULL ? volume->name : "?", g_strerror(err));
+
+		close(dir);
+		close(work);
+		return handover_unsure(run, why, error);
+	}
+	/* Neither at its name (absent there, or another file of the
+	 * application's) nor in the work area, both looked at: the rename was
+	 * made and the application took the file before the run came back
+	 * (nothing else removes the work file of an open import: a removal is
+	 * recorded as 'removing' first, and the work area's tidy passes it by). */
+	close(dir);
+	close(work);
 	note(run, "The book's file was moved into the ingest folder before Axis was stopped, and was no longer there when "
 		"Axis came back: the library application took it.");
 	run->ho_dest_inode = run->ho_work_inode;
@@ -8798,6 +9124,78 @@ handover_settle(
 		return FALSE;
 	*go = TRUE;
 	return TRUE;
+}
+
+/*
+ * A book's run reads its folder's kind again, before it writes anything in
+ * the folder, under the share lock of the folder's row: a change of kind
+ * (axis_storage_set_root_mode()) takes that row for update and then counts
+ * the imports that have begun to put a file there, so it waits for this
+ * transaction and, once it is over, finds this import begun (its first step
+ * recorded meanwhile), or this run finds the kind it changed to.  The run
+ * acts only when the kind is still @mode.  *@conn: the transaction that holds
+ * the lock, for the caller to record its first step in, or to end once that
+ * step is recorded (kind_release()); %NULL with %TRUE when the run does not
+ * go on (recorded: it waits for its next run, which takes the folder as it
+ * is, or is blocked when the folder is no longer a library folder).
+ */
+static gboolean
+kind_held(
+	Run           *run,
+	AxisRootMode   mode,
+	AxisDbConn   **conn,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = axis_import_int_text(run->root->id);
+	const gchar *params[1];
+	AxisRootMode now = AXIS_ROOT_MODE_KEEP;
+	AxisDbConn *held;
+
+	*conn = NULL;
+	held = axis_db_pool_acquire(run->self->pool, error);
+	if (held == NULL)
+		return FALSE;
+	params[0] = id;
+	if (!axis_db_conn_begin(held, error) ||
+	    !axis_db_conn_exec(held, "SELECT mode FROM library_root WHERE id = $1::bigint FOR SHARE", 1, params, &row,
+	        error)) {
+		axis_db_conn_rollback(held, NULL);
+		axis_db_pool_release(run->self->pool, held);
+		return FALSE;
+	}
+	if (axis_db_result_get_n_rows(row) == 0 || !axis_root_mode_from_string(axis_db_result_get_text(row, 0, 0), &now) ||
+	    now != mode) {
+		gboolean gone = axis_db_result_get_n_rows(row) == 0;
+		g_autofree gchar *text = NULL;
+
+		axis_db_conn_rollback(held, NULL);
+		axis_db_pool_release(run->self->pool, held);
+		if (gone) {
+			text = g_strdup_printf("The library folder %s is no longer one of Axis's: nothing was written there. Choose "
+				"the book's folder on its page, then retry the import; or dismiss it.", run->root->name);
+			return block_one(run, "no_root", FALSE, text, error);
+		}
+		text = g_strdup_printf("The library folder %s changed its kind (%s) as this import began: nothing was written "
+			"there. Axis begins again in a minute, as the folder is now.", run->root->name, now ==
+			AXIS_ROOT_MODE_HANDOVER ? "it is now an ingest folder that a library application watches" :
+			"it is now a folder Axis keeps itself");
+		return wait_for(run, "folder_changed", text, 60, FALSE, error);
+	}
+	*conn = held;
+	return TRUE;
+}
+
+/* The lock kind_held() took, let go (nothing else was written on it). */
+static void
+kind_release(
+	Run         *run,
+	AxisDbConn  *conn
+){
+	if (conn == NULL)
+		return;
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(run->self->pool, conn);
 }
 
 /*
@@ -8835,6 +9233,13 @@ handover_fresh(
 	book = run->verdict.film;
 	if (book == NULL)
 		return block_one(run, "no_book", FALSE, "No file of the download was taken as the book.", error);
+	/* Only a copy that can be verified against the file the check read is
+	 * handed over: with no SHA-256 of it (the file could not be read whole
+	 * then), nothing is copied, and the next run reads it again. */
+	if (book->book_sha256 == NULL)
+		return handover_failed(run, g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "The check of the book's file "
+			"could not read it whole, so Axis has no SHA-256 to verify a copy against, and it hands over only a "
+			"verified copy."), NULL, error);
 
 	memset(&name, 0, sizeof(name));
 	if (!name_book(run, &name, &local)) {
@@ -8898,7 +9303,8 @@ handover_fresh(
 		return handover_failed(run, local, NULL, error);
 	}
 
-	/* Recorded before anything is made. */
+	/* Recorded before anything is made, in the transaction that finds the
+	 * folder an ingest folder still (kind_held()). */
 	{
 		g_autofree gchar *id = axis_import_int_text(run->import_id);
 		g_autofree gchar *root = axis_import_int_text(run->root->id);
@@ -8907,7 +9313,14 @@ handover_fresh(
 		g_autofree gchar *size = axis_import_int_text((gint64)book->size);
 		g_autofree gchar *stored = stored_of(run->ho_dest_name);
 		const gchar *params[9];
+		AxisDbConn *held = NULL;
 
+		if (!kind_held(run, AXIS_ROOT_MODE_HANDOVER, &held, error))
+			goto done;
+		if (held == NULL) {
+			ok = TRUE;
+			goto done;
+		}
 		params[0] = id;
 		params[1] = root;
 		params[2] = volume;
@@ -8917,10 +9330,14 @@ handover_fresh(
 		params[6] = work_name;
 		params[7] = stored;
 		params[8] = size;
-		if (!axis_db_pool_exec(run->self->pool, "INSERT INTO import_handover (import_id, root_id, volume_id, folder,"
+		if (!axis_db_conn_exec(held, "INSERT INTO import_handover (import_id, root_id, volume_id, folder,"
 		        " source_path, source_inode, work_name, dest_name, size_bytes, step) VALUES ($1::bigint, $2::bigint,"
-		        " $3::bigint, $4, $5, $6::bigint, $7, $8, $9::bigint, 'copying')", 9, params, NULL, error))
+		        " $3::bigint, $4, $5, $6::bigint, $7, $8, $9::bigint, 'copying')", 9, params, NULL, error) ||
+		    !axis_db_conn_commit(held, error)) {
+			kind_release(run, held);
 			goto done;
+		}
+		axis_db_pool_release(run->self->pool, held);
 		run->ho_step = g_strdup("copying");
 		run->ho_root_id = run->root->id;
 		run->ho_volume_id = run->root->volume_id;
@@ -8934,7 +9351,7 @@ handover_fresh(
 
 	/* The verified copy, in the work area. */
 	if (!axis_import_open_found(run->source, run->source_path, book, &src_dir, &src_fd, &local)) {
-		ok = handover_not_handed(run, work, local, error);
+		ok = handover_not_handed(run, work, local, FALSE, error);
 		goto done;
 	}
 	hc.run = run;
@@ -8945,19 +9362,22 @@ handover_fresh(
 			g_propagate_error(error, local);
 			goto done;
 		}
-		/* (The copy removed what it wrote.) */
-		ok = handover_not_handed(run, -1, local, error);
+		/* (The copy removed what it wrote; whatever is left of it, by the
+		 * inode recorded, goes too.  Before that record the work name is not
+		 * known to be the copy's, and is not touched.) */
+		ok = handover_not_handed(run, run->ho_work_inode > 0 ? work : -1, local, FALSE, error);
 		goto done;
 	}
 	run->ho_work_inode = ino;
-	run->ho_sha256 = g_steal_pointer(&checksum);
-	/* The very file the decision read and judged. */
-	if (book->book_sha256 != NULL && strcmp(book->book_sha256, run->ho_sha256) != 0) {
-		local = g_error_new_literal(AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The download's file changed after "
-			"it was checked.");
-		ok = handover_not_handed(run, work, local, error);
+	/* The very file the decision read and judged, or no copy: one that is
+	 * not goes, and 'copied' is recorded only with the decision's SHA-256. */
+	if (checksum == NULL || strcmp(book->book_sha256, checksum) != 0) {
+		local = g_error_new_literal(AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "The book's file changed after it was "
+			"checked: its copy is not the file that was checked.");
+		ok = handover_not_handed(run, work, local, FALSE, error);
 		goto done;
 	}
+	run->ho_sha256 = g_strdup(book->book_sha256);
 	if (!handover_write(run, "copied", error) || !step(run, "handover-copied", 0, error))
 		goto done;
 	if (cancelled(run, error))
@@ -9177,14 +9597,20 @@ axis_import_run(
 			g_clear_pointer(&run.root, axis_root_info_free);
 			if (!axis_storage_get_root(self->storage, run.ho_root_id, &run.root, NULL) ||
 			    run.root->volume_id != run.ho_volume_id || g_strcmp0(run.root->rel_path, run.ho_folder) != 0) {
+				/* (No longer a library folder, or another one now: the place
+				 * recorded, named by its last folder, and recorded with no
+				 * folder.) */
+				g_autofree gchar *last = g_path_get_basename(run.ho_folder);
+
 				g_clear_pointer(&run.root, axis_root_info_free);
 				run.root = g_new0(AxisRootInfo, 1);
 				run.root->id = run.ho_root_id;
 				run.root->volume_id = run.ho_volume_id;
 				run.root->rel_path = g_strdup(run.ho_folder);
 				run.root->media_type = AXIS_MEDIA_BOOKS;
-				run.root->name = g_strdup("the ingest folder it was handed to");
+				run.root->name = axis_import_text_cut(last, 64);
 				run.root->mode = AXIS_ROOT_MODE_HANDOVER;
+				run.ho_root_gone = TRUE;
 			}
 		}
 	}
@@ -9223,15 +9649,11 @@ axis_import_run(
 	/* A book whose folder is an ingest folder is handed over, unless an
 	 * earlier run began to file it while the folder was one Axis keeps (it
 	 * goes on as begun); one whose hand-over was recorded goes on with it. */
-	if (run.book && (run.ho_step != NULL || run.root->mode == AXIS_ROOT_MODE_HANDOVER)) {
-		gboolean begun = FALSE;
-
-		if (run.ho_step == NULL && !has_begun(&run, &begun, error))
-			goto out;
-		if (!begun) {
-			ok = hand_over(&run, error);
-			goto out;
-		}
+	if (run.book && run.ho_step == NULL && !has_begun(&run, &run.book_begun, error))
+		goto out;
+	if (run.book && (run.ho_step != NULL || (run.root->mode == AXIS_ROOT_MODE_HANDOVER && !run.book_begun))) {
+		ok = hand_over(&run, error);
+		goto out;
 	}
 	run.root_fd = axis_volume_guard_open_dir(run.dest, run.root->rel_path, &local);
 	if (run.root_fd < 0) {
@@ -9451,8 +9873,28 @@ axis_import_run(
 		}
 		close(run.root_fd);
 		run.root_fd = -1;
-		run.asking = run.verdict.upgrade ? run.verdict.replace : NULL;
-		go = place_film(&run, &name, &local);
+		/* A book filed into a folder Axis keeps: only while it is one, held
+		 * until its first step is recorded (kind_held()).  One that began
+		 * before goes on as it began. */
+		if (run.book && !run.book_begun) {
+			AxisDbConn *held = NULL;
+
+			if (!kind_held(&run, AXIS_ROOT_MODE_KEEP, &held, error)) {
+				axis_import_name_clear(&name);
+				goto out;
+			}
+			if (held == NULL) {
+				axis_import_name_clear(&name);
+				ok = TRUE;
+				goto out;
+			}
+			run.asking = run.verdict.upgrade ? run.verdict.replace : NULL;
+			go = place_film(&run, &name, &local);
+			kind_release(&run, held);
+		} else {
+			run.asking = run.verdict.upgrade ? run.verdict.replace : NULL;
+			go = place_film(&run, &name, &local);
+		}
 		run.asking = NULL;
 		if (!go) {
 			axis_import_name_clear(&name);
