@@ -145,7 +145,9 @@ access token. You can also type them yourself: see
 Use an account made for Axis. Its access token gives the same access as the
 account. Axis does not make the account: make it on your homeserver as you
 make any account there, by registering in your Matrix client or as the
-homeserver's administrator. The **Add a Matrix room** page lists the steps
+homeserver's administrator. If you have no homeserver, [Run your own Matrix server for
+notices](32-run-your-own-matrix-server.md) sets up a small one and its
+accounts. The **Add a Matrix room** page lists the steps
 under **If Axis has no Matrix account yet**.
 
 Axis sends plain text, so choose a room without encryption. What a
