@@ -1,0 +1,35 @@
+libmobi, in the helper programs of Axis
+=======================================
+
+The Axis image carries libmobi, a C library for handling Mobipocket and
+KF8 books, as the shared library lib/axis/helpers/libmobi.so.0, which only
+the helper program axis-book-convert links.
+
+  Copyright (c) 2014-2022 Bartek Fabiszewski
+  http://www.fabiszewski.net
+
+libmobi is free software: it is licensed under the GNU Lesser General
+Public License, either version 3 or any later version (COPYING in this
+folder).  The LGPL-3.0 adds to the GNU General Public License, version 3
+(GPL-3.0.txt in this folder).
+
+What Axis builds, and from what:
+
+- libmobi v0.12, at the commit its tag names (libmobi.pin, the lines tag
+  and commit), from https://github.com/bfabiszewski/libmobi.
+- Only these sources, each pinned by its SHA-256 in libmobi.pin: buffer.c,
+  compression.c, debug.c, index.c, memory.c, meta.c, opf.c, parse_rawml.c,
+  read.c, structure.c, util.c, write.c and xmlwriter.c, with the headers
+  they include.  Left out: encryption.c, randombytes.c and sha1.c (DRM; Axis
+  never removes DRM), miniz.c (the system's zlib is used) and libmobi's
+  tools.
+- Axis's configuration header (config.h in this folder), and Axis's
+  changes, as the patches in patches/ (each in the form of diff -u).
+- The sources as built, the pinned files with the patches applied, are in
+  source/ and patches/ together: source/ holds the pinned files as libmobi
+  gives them.
+
+To use a changed libmobi with Axis, build libmobi.so.0 from these sources
+with your changes and put it beside the helper in lib/axis/helpers/: the
+helper finds the library through its RUNPATH ($ORIGIN), and calls only
+the functions of libmobi's public header, mobi.h.

@@ -1,0 +1,43 @@
+# libmobi.pin - the one release of libmobi that Axis builds, file by file
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Checked with `sha256sum --check` (the lines of 64 hexadecimal digits,
+# paths from the repository's root) before anything of libmobi is compiled
+# (deps/libmobi-config/prepare.sh); the check needs no .git.  Every file the
+# build reads from deps/libmobi is here; the one after the line "test" is
+# libmobi's own locked sample, which the tests read and the build never
+# compiles or installs.  A move to another release changes the submodule's
+# commit and this file in one pull request (books design, section 6e).
+tag v0.12
+commit 85dcfe803fc2a21020ddcf15c3eb66b93d388add
+9d74b8a796c4c3730d70961bb93eaba81ffaa30891698e57965f1b9ad31f6bf7  deps/libmobi/src/buffer.c
+d2a73cc7d0e426799c41911bcfca6e393e748bd7feb08698737b6ea2e9d23bd0  deps/libmobi/src/compression.c
+01b63c1397d7574f406febe2d424030060faa2f43473b683237da37ba7c46692  deps/libmobi/src/debug.c
+90f21f156231d0a987aa72732faafb3af7f643f99b1502bd25fb10ce9570d98d  deps/libmobi/src/index.c
+8dae267c3d786f6b500f9cdcd7fccc2f75acfe24f3e68b9ed61120d145f70a83  deps/libmobi/src/memory.c
+95d2576d7e9d5ea196df2b52152c8ead58f0b42b10c0955c70e1c0c844526a74  deps/libmobi/src/meta.c
+e573955956afa35f41422d6e6812b893bb289ef192ca74ff090b4a01b514ee05  deps/libmobi/src/opf.c
+da7716dcf1393080fe232673c2ed2f82fdd11acd46016660dad41651962f6b46  deps/libmobi/src/parse_rawml.c
+ed7f1dafecd1167d8c4cfa1bc2c77fdd3e8e5cd0e96c6405e11506c77bc5b528  deps/libmobi/src/read.c
+89e72472d7fa6ff348aef50d01505cff7f0732c866b5a0ac5cf282be5d27905a  deps/libmobi/src/structure.c
+0ce43569b39ae62ded8d540eae96d0bf9a17f2a2e3f67416a9514c9c944e6fd3  deps/libmobi/src/util.c
+5fd642d3e9bf8af419f667cace47b83e8b37fac59d48d88cc07c6b5f1d522f09  deps/libmobi/src/write.c
+61535df2afc7d28e0e3d4cf57da516416621decf69b0e688929d2809d5d5652e  deps/libmobi/src/xmlwriter.c
+97600d096ac4083ffb2c8fbaf25af5854c882813214eb04082d7631ae36684f5  deps/libmobi/src/buffer.h
+407455334935cb06b0c593de34861a87f39ef1d2ba61774064694c34b8606763  deps/libmobi/src/compression.h
+891a2e2beded02a9dfc43a341394069f5d07b504f78470177dfdb5c5ca5a9c99  deps/libmobi/src/config.h
+28baf349484ac211504df89474393874e85faeb8f89a95e454cd4269b1e8bca7  deps/libmobi/src/debug.h
+472469f6bbb3ba56847f064b06a9115d25cc0ee777752f63906bac5b45a92f82  deps/libmobi/src/index.h
+4fc93f521e81be3a290b29cf04ec324a3afe7f302e08176d31f067169ee24a93  deps/libmobi/src/memory.h
+316327d5724dd5fad78698fc7b69368d03adc4dcfd2582969c40c6b705bf7784  deps/libmobi/src/meta.h
+dac4a80d25258949ec127640e3ee9a32ca3b853871b89766c52a698b443415b0  deps/libmobi/src/mobi.h
+34edd2598b93f6df3f1692b58fa4bc9303a772b5f3b616bcbb9847cbae0941d3  deps/libmobi/src/opf.h
+e54ca075ef36b504a270ee3d2c8b4295de74109a12c1bd65c1d774613b92bd71  deps/libmobi/src/parse_rawml.h
+2e333b7defc72845b6d720a150243f041b6836695a8d16e03c77c83eb0f8d060  deps/libmobi/src/read.h
+db3372ffa9fcac3ed7f8c20f5ece6dd0e521d8128da72b97ec96f6514fbcef8c  deps/libmobi/src/structure.h
+4c1e3d505f6553520e9b9a5127ad432799fea261581880847095ddb5120a6c94  deps/libmobi/src/util.h
+7e6c71b443db141320f3c16704aa66a6d1a91745c1dc153c4338d301f7c123e5  deps/libmobi/src/write.h
+d15339c3f349d190743099c11dc5d9d8c886168d9a77dead85437627942df46a  deps/libmobi/src/xmlwriter.h
+da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768  deps/libmobi/COPYING
+test
+631e7afe719c04a91744c22f3021a2af1cafef541f93612a27d629ab74645494  deps/libmobi/tests/samples/sample-drm-v1.mobi

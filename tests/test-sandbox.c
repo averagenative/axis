@@ -48,6 +48,7 @@
 #include <linux/seccomp.h>
 
 #include "axis-test-storage.h"
+#include "import/axis-book-helpers.h"
 #include "probe/axis-probe-run.h"
 #include "probe/axis-sandbox.h"
 
@@ -765,6 +766,106 @@ test_probe_does_not_write_its_folder(Fixture *fx, gconstpointer data)
 
 	lines = run_try(NULL, fx->work, "write", inside, NULL);
 	expect_by_layer(lines, 0, "write", AXIS_SANDBOX_LAYER_FILES, EACCES);
+}
+
+/* ── The helpers of the MOBI converter ──────────────────────────── */
+
+/* /sandbox/book-convert (add-books-module 13.30): what each helper may do,
+ * with the specification the daemon gives its run
+ * (axis_book_helper_run_init()).  The try program stands in for the helper,
+ * in a folder of its own as the helpers' folder, beside a stand-in for
+ * libmobi.so.0: it reads its folder (the loader's libmobi.so.0) and the
+ * system's files; it writes nothing by name, not even its folder; it reads
+ * no other file; it makes no socket; and the normaliser reads its
+ * descriptor 5.  (That each writes its descriptor 4, the one file it
+ * writes, the runs of tests/test-book-convert.c show.) */
+static void
+test_book_convert(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *folder = g_build_filename(fx->dir, "helpers", NULL);
+	g_autofree gchar *library = g_build_filename(folder, AXIS_BOOK_LIBMOBI_LIBRARY, NULL);
+	g_autofree gchar *written = g_build_filename(folder, "written.txt", NULL);
+	g_autofree gchar *raw = g_build_filename(fx->dir, "raw.epub", NULL);
+	g_autofree gchar *try_text = NULL;
+	gsize try_length = 0;
+	guint w;
+
+	g_assert_cmpint(g_mkdir(folder, 0755), ==, 0);
+	g_assert_true(g_file_get_contents(TRY, &try_text, &try_length, NULL));
+	g_assert_true(g_file_set_contents(library, "a stand-in for the library\n", -1, NULL));
+	for (w = 0; w < 2; w++) {
+		AxisBookHelper which = w == 0 ? AXIS_BOOK_HELPER_CONVERT : AXIS_BOOK_HELPER_NORMALISE;
+		const gchar *program_name = w == 0 ? AXIS_BOOK_CONVERT_PROGRAM : AXIS_BOOK_NORMALISE_PROGRAM;
+		g_autofree gchar *program = g_build_filename(folder, program_name, NULL);
+		g_autofree gchar *fd5 = g_strdup("/proc/self/fd/5");
+		g_autofree gchar *text = NULL;
+		g_auto(GStrv) lines = NULL;
+		AxisBookHelperRun run;
+		AxisProbeRunResult result;
+		const gchar *argv[32];
+		gint pipe_fds[2] = { -1, -1 };
+		gint out_fd;
+		guint n = 0;
+
+		g_assert_true(g_file_set_contents(program, try_text, (gssize)try_length, NULL));
+		g_assert_cmpint(g_chmod(program, 0755), ==, 0);
+		out_fd = open(raw, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+		g_assert_cmpint(out_fd, >=, 0);
+		if (which == AXIS_BOOK_HELPER_NORMALISE) {
+			g_assert_cmpint(pipe(pipe_fds), ==, 0);
+			g_assert_cmpint(write(pipe_fds[1], "words\n", 6), ==, 6);
+			close(pipe_fds[1]);
+		}
+		axis_book_helper_run_init(&run, which, folder, NULL, -1, out_fd, pipe_fds[0], 1024);
+		argv[n++] = program;
+		argv[n++] = "read";
+		argv[n++] = library;
+		argv[n++] = "--";
+		argv[n++] = "read";
+		argv[n++] = "/usr/bin/sh";
+		argv[n++] = "--";
+		argv[n++] = "write";
+		argv[n++] = written;
+		argv[n++] = "--";
+		argv[n++] = "read";
+		argv[n++] = fx->outside;
+		argv[n++] = "--";
+		argv[n++] = "socket";
+		argv[n++] = "inet";
+		argv[n++] = "--";
+		argv[n++] = "socket";
+		argv[n++] = "unix";
+		if (which == AXIS_BOOK_HELPER_NORMALISE) {
+			argv[n++] = "--";
+			argv[n++] = "read";
+			argv[n++] = fd5;
+		}
+		argv[n] = NULL;
+		/* The command the daemon gives (the program and no file of the
+		 * book); the attempts are the try program's words. */
+		run.spec.argv = argv;
+		/* The try program says what it did on standard output. */
+		run.spec.discard_output = FALSE;
+		run.spec.output_cap = 64 * 1024;
+		axis_probe_run(&run.spec, &result);
+		close(out_fd);
+		if (pipe_fds[0] >= 0)
+			close(pipe_fds[0]);
+		text = g_strndup((const gchar *)result.output->data, result.output->len);
+		g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_OK);
+		lines = g_strsplit(text, "\n", -1);
+		expect_ok(lines, 0, "read");
+		expect_ok(lines, 1, "read");
+		expect_by_layer(lines, 2, "write", AXIS_SANDBOX_LAYER_FILES, EACCES);
+		g_assert_false(g_file_test(written, G_FILE_TEST_EXISTS) && has(AXIS_SANDBOX_LAYER_FILES));
+		expect_by_layer(lines, 3, "read", AXIS_SANDBOX_LAYER_FILES, EACCES);
+		expect_by_layer(lines, 4, "socket", AXIS_SANDBOX_LAYER_SYSCALLS, EACCES);
+		expect_by_layer(lines, 5, "socket", AXIS_SANDBOX_LAYER_SYSCALLS, EACCES);
+		if (which == AXIS_BOOK_HELPER_NORMALISE)
+			expect_ok(lines, 6, "read");
+		axis_probe_run_result_clear(&result);
+		axis_book_helper_run_clear(&run);
+	}
 }
 
 /* ── The YouTube profile ────────────────────────────────────────── */
@@ -1584,6 +1685,7 @@ main(int argc, char **argv)
 	ADD("/sandbox/convert-profile", test_convert_profile);
 	ADD("/sandbox/gpu-profile", test_gpu_profile);
 	ADD("/sandbox/youtube-profile", test_youtube_profile);
+	ADD("/sandbox/book-convert", test_book_convert);
 	ADD("/sandbox/command-files", test_command_files);
 	ADD("/sandbox/file-attributes", test_file_attributes);
 	ADD("/sandbox/scheduling", test_scheduling);

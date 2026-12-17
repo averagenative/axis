@@ -50,6 +50,8 @@ $(OBJDIR)/tests/%.o: $(TESTDIR)/%.c
 		-DAXIS_WORKER_PATH=\"$(abspath $(AXIS_WORKER))\" \
 		-DAXIS_PORTAL_PATH=\"$(abspath $(AXIS_PORTAL))\" \
 		-DAXIS_SANDBOX_TRY_PATH=\"$(abspath $(OUTDIR))/tests/helpers/axis-sandbox-try\" \
+		-DAXIS_BOOK_HELPERS_DIR=\"$(abspath $(OUTDIR))/helpers\" \
+		-DAXIS_BOOK_HELPERS_SANITIZED_DIR=\"$(abspath $(OUTDIR))/helpers-sanitized\" \
 		-DAXIS_TEST_PLUGINS=\"$(abspath $(OUTDIR))/test-plugins\" \
 		-DAXIS_BUILT_PLUGINS=\"$(abspath $(OUTDIR))/plugins\" \
 		-DAXIS_EXAMPLE_PLUGINS=\"$(abspath $(OUTDIR))/example-plugins\" \

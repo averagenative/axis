@@ -60,6 +60,13 @@ ifeq ($(NEED_PKG_DEPS),yes)
         $(error Missing build dependency: $(shell pkg-config --print-errors --exists $(PKG_DEPS) 2>&1 | head -n 1))
     endif
 
+    # zlib: libmobi, in the helpers of the MOBI converter alone (the
+    # Makefile's LIBMOBI_SOURCES); nothing of the daemon links it.
+    ZLIB_OK     := $(shell pkg-config --exists zlib && echo yes)
+    ifneq ($(ZLIB_OK),yes)
+        $(error Missing build dependency: zlib (the package zlib1g-dev, or zlib-devel), for libmobi)
+    endif
+
     PKG_CFLAGS  := $(shell pkg-config --cflags $(PKG_DEPS))
     PKG_LIBS    := $(shell pkg-config --libs $(PKG_DEPS))
 

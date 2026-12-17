@@ -14,7 +14,8 @@
 # line, on:
 #
 #  - a run of 40 hexadecimal digits (an info-hash, or a commit id; not the
-#    commit a workflow step pins a public action to, "uses: owner/name@..."), or a
+#    commit a workflow step pins a public action to, "uses: owner/name@...",
+#    nor the line "commit <40 digits>" of a dependency's pin, PIN_FILES), or a
 #    magnet link's base-32 hash, that is not one of the made-up patterns
 #    made_up.made_up_hash() accepts; tests/tools/scrub-fixture.py writes
 #    those;
@@ -128,16 +129,25 @@ def code_text(text):
 # A workflow step pinned to a commit of a public action ("uses:
 # owner/action@<commit>"): the commit is public and names no title.
 ACTION_PIN = re.compile(r"^\s*(?:-\s+)?uses:\s+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@$")
+# The pin of a dependency built from a submodule (add-books-module 6e): its
+# line "commit <40 digits>", exactly, names the public commit of the
+# dependency's release tag, in these files only.  Every other line of
+# them is read as any.
+PIN_FILES = ("deps/libmobi.pin",)
+PIN_COMMIT = re.compile(r"commit [0-9a-f]{40}")
 
 
 def decoded(line):
     return PERCENT.sub(lambda m: chr(int(m.group(1), 16)), line) if "%" in line else line
 
 
-def check_line(line, bare_line, found, private=frozenset()):
+def check_line(line, bare_line, found, private=frozenset(), pin=False):
     """Adds to @found (kind, value) for each value of @line that is not
     made up; @bare_line is the text read for bare host names, @private the
-    local word list (made_up.private_words())."""
+    local word list (made_up.private_words()); @pin whether the line is of
+    a file of PIN_FILES."""
+    if pin and PIN_COMMIT.fullmatch(line):
+        return
     for text in {line, decoded(line)}:
         for m in made_up.HASH.finditer(text):
             if ACTION_PIN.search(text[:m.start()]):
@@ -224,9 +234,10 @@ def check(paths):
             failures += 1
         text = read(path)
         bare = code_text(text) if path.endswith(CODE_SUFFIXES) else text
+        pin = name in PIN_FILES
         for number, (line, bare_line) in enumerate(zip(text.split("\n"), bare.split("\n")), 1):
             found = set()
-            check_line(line, bare_line, found, private)
+            check_line(line, bare_line, found, private, pin)
             for kind, value in sorted(found):
                 print("%s:%d: %s%s" % (name, number, kind, ": " + value if value else ""))
                 failures += 1
@@ -308,6 +319,20 @@ def self_test():
     for line, expect_refused in cases:
         if bool(refused(line)) != expect_refused:
             print("self-test: %s for %r" % ("not refused" if expect_refused else "refused", line))
+            failures += 1
+    # libmobi's copyright line names its author's host; the pin's line
+    # "commit" passes in the pin alone, and only exactly.
+    commit = "commit " + "85dcfe80" + "3fc2a210" + "20ddcf15" + "c3eb66b9" + "3d388add"
+    if refused(" * http://" + dotted("www", "fabis" + "zewski", "net")):
+        print("self-test: libmobi's copyright host")
+        failures += 1
+    for line, pin, expect_refused in ((commit, True, False), (commit, False, True),
+                                      (commit + " and more", True, True), ("x" + commit, True, True)):
+        found = set()
+        check_line(line, line, found, pin=pin)
+        if bool(found) != expect_refused:
+            print("self-test: %s for %r %s the pin" % ("not refused" if expect_refused else "refused",
+                                                       line, "in" if pin else "outside"))
             failures += 1
     # A member access in C is no host name; in a string it is checked.
     if refused("st.st_mtim.tv_sec = 0;", bare=False) or not refused("\"a host " + dotted("www", "somewhere", "com") + "\""):
