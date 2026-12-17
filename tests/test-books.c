@@ -67,6 +67,7 @@
 #include "indexer/axis-indexer-newznab.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-convert.h"
 #include "library/axis-library.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
@@ -1767,6 +1768,17 @@ test_mobi_not_searched(Fixture *fx, gconstpointer data)
 	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
 	format = q(fx, "SELECT format FROM book_file WHERE book_id = %" G_GINT64_FORMAT, book);
 	g_assert_cmpstr(format, ==, "mobi");
+	/* /books/convert/after-import (13.42): its EPUB copy queued at once,
+	 * at priority 5, in the import's transaction; the file's SHA-256
+	 * recorded. */
+	{
+		g_autofree gchar *sql = g_strdup_printf("SELECT count(*) FROM book_conversion c JOIN book_file f ON"
+			" f.id = c.book_file_id JOIN job j ON j.id = c.job_id WHERE f.book_id = %" G_GINT64_FORMAT
+			" AND c.state = 'queued' AND j.dedupe_key = 'books.convert:' || c.id AND j.priority = 5"
+			" AND f.sha256 IS NOT NULL", book);
+
+		g_assert_cmpint(query_int(fx, sql), ==, 1);
+	}
 	profile = q(fx, "SELECT p.name FROM book_profile p JOIN book b ON b.profile_id = p.id");
 	g_assert_cmpstr(profile, ==, "Ebook, EPUB first");
 
@@ -1777,6 +1789,58 @@ test_mobi_not_searched(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(schedule.queued, ==, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_BOOKS_SEARCH_KIND "'"
 		" AND state = 'queued'"), ==, 0);
+}
+
+/* /books/convert/after-import (13.42), its other half: the conversion's
+ * insert made to fail, the import commits all the same, with no
+ * conversion; books.convert-check makes it later, once. */
+static void
+test_convert_after_import(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { MOBI, NULL };
+	g_autoptr(GError) error = NULL;
+	AxisBooksConvertCheckReport report;
+	gint64 book = saltmere(fx, names);
+	gint64 import;
+
+	g_assert_cmpstr(search(fx, book, "scheduled").outcome, ==, "grabbed");
+	import = arrive(fx, book, "fuzz-book-mobi", "ok-saltmere", "The Saltmere Ledger.mobi");
+	axis_test_db_exec(fx->t->db, "ALTER TABLE book_conversion ADD CONSTRAINT test_refused CHECK (false) NOT VALID");
+	axis_test_log_allow(G_LOG_LEVEL_MESSAGE, "*no conversion queued for book file*");
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_IN_LIBRARY);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file WHERE format = 'mobi'"), ==, 1);
+	axis_test_db_exec(fx->t->db, "ALTER TABLE book_conversion DROP CONSTRAINT test_refused");
+	g_assert_true(axis_books_convert_check(fx->books, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.made, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'queued'"), ==, 1);
+	/* Made: not a second, from the writer or the check. */
+	g_assert_true(axis_books_convert_check(fx->books, &report, &error));
+	g_assert_cmpuint(report.made, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion"), ==, 1);
+}
+
+/* /book-convert/helper/locked (13.21, the import's part): a MOBI whose KF8
+ * part alone is locked (EXTH 121 in two records) is blocked at import as
+ * locked by DRM, and makes no conversion. */
+static void
+test_convert_locked_import(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { MOBI, NULL };
+	g_autofree gchar *text = NULL;
+	gint64 book = saltmere(fx, names);
+	gint64 import;
+
+	g_assert_cmpstr(search(fx, book, "scheduled").outcome, ==, "grabbed");
+	import = arrive(fx, book, "fuzz-book-convert", "locked-hybrid-exth-two-records", "The Saltmere Ledger.mobi");
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	text = q(fx, "SELECT reason FROM import WHERE id = %" G_GINT64_FORMAT, import);
+	g_assert_cmpstr(text, ==, "book_locked");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_BOOKS_CONVERT_KIND "'"), ==, 0);
 }
 
 /* ── What a review of stage 1c found ────────────────────────────── */
@@ -2125,6 +2189,46 @@ handed_saltmere(
 
 	*import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
 	return book;
+}
+
+/* /books/handover/original-not-converted (13.53): a MOBI handed to an
+ * ingest folder is handed over as it arrived, and Axis makes no EPUB copy
+ * of it, at the import or from books.convert-check. */
+static void
+test_handover_mobi_not_converted(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { MOBI, NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_build_filename(fx->disk, INGEST, NULL);
+	g_autofree gchar *handed = NULL;
+	AxisBooksConvertCheckReport report;
+	AxisBooksAdd spec;
+	gint64 book = 0;
+	gint64 root = 0;
+	gint64 import;
+
+	switch_on(fx);
+	searchable(fx, names);
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+	g_assert_true(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, INGEST, AXIS_MEDIA_BOOKS, "Reader inbox",
+		AXIS_ROOT_MODE_HANDOVER, &root, &error));
+	memset(&spec, 0, sizeof(spec));
+	spec.title_id = find_isbn(fx, AXIS_TEST_BOOKS_PAPERBACK);
+	spec.root_id = root;
+	spec.monitored = TRUE;
+	g_assert_true(axis_books_add(fx->books, &spec, "root", &book, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(search(fx, book, "scheduled").outcome, ==, "grabbed");
+	import = arrive(fx, book, "fuzz-book-mobi", "ok-saltmere", "The Saltmere Ledger.mobi");
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	handed = on_disk(fx, INGEST "/The Saltmere Ledger - Ann Example.mobi");
+	g_assert_true(g_file_test(handed, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion"), ==, 0);
+	g_assert_true(axis_books_convert_check(fx->books, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.made, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion"), ==, 0);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
 }
 
 /* The import's reason, as "state code: text". */
@@ -3424,14 +3528,15 @@ test_handover_folder_removed(Fixture *fx, gconstpointer data)
 }
 
 /*
- * An ingest folder at or under Axis's work area or recycle folder, at any
- * depth, is refused, when it is added and when a folder's kind is changed.
+ * An ingest folder at or under Axis's work area or recycle folder, or any
+ * other folder whose name begins with .axis-, at any depth, is refused, when
+ * it is added; so is a folder Axis keeps there (stage 2c, review S4).
  */
 static void
 test_handover_axis_folders(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const refused[] = { ".axis-work", ".axis-work/inbox", ".axis-recycle", ".axis-recycle/inbox",
-		"books/.axis-work", "books/.axis-recycle/inbox", NULL };
+		"books/.axis-work", "books/.axis-recycle/inbox", ".axis-converted", "books/.axis-other/inbox", NULL };
 	g_autoptr(GError) error = NULL;
 	guint i;
 	gint64 root = 0;
@@ -3443,21 +3548,26 @@ test_handover_axis_folders(Fixture *fx, gconstpointer data)
 		g_assert_false(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, refused[i], AXIS_MEDIA_BOOKS, "Inbox",
 			AXIS_ROOT_MODE_HANDOVER, &root, &error));
 		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
-		g_assert_nonnull(strstr(error->message, "The ingest folder cannot be Axis's work area (.axis-work) or recycle "
-			"folder (.axis-recycle), nor a folder inside them"));
+		g_assert_nonnull(strstr(error->message, "Axis keeps its own files in folders whose names begin with .axis-, and "
+			"a library folder cannot be one of them or inside one."));
+		g_clear_error(&error);
+		/* Nor a folder Axis keeps. */
+		g_assert_false(axis_storage_add_root(fx->t->storage, fx->volume_id, refused[i], AXIS_MEDIA_BOOKS, "Inbox",
+			&root, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
 		g_clear_error(&error);
 	}
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root"), ==, 0);
 
-	/* A Books folder Axis keeps there may not become an ingest folder. */
-	g_assert_true(axis_storage_add_root(fx->t->storage, fx->volume_id, "books/.axis-recycle/inbox", AXIS_MEDIA_BOOKS,
-		"Inbox", &root, &error));
-	g_assert_no_error(error);
-	g_assert_false(axis_storage_set_root_mode(fx->t->storage, root, AXIS_ROOT_MODE_HANDOVER, &error));
-	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
-	g_assert_nonnull(strstr(error->message, "The ingest folder cannot be Axis's work area"));
-	g_clear_error(&error);
-	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE mode = 'handover'"), ==, 0);
+	/* One named axis-books is taken. */
+	{
+		g_autofree gchar *dir = on_disk(fx, "axis-books");
+
+		g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+		g_assert_true(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, "axis-books", AXIS_MEDIA_BOOKS,
+			"Inbox", AXIS_ROOT_MODE_HANDOVER, &root, &error));
+		g_assert_no_error(error);
+	}
 }
 
 /*
@@ -4017,6 +4127,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/filed", Fixture, NULL, test_import_filed);
 	AXIS_TEST_ADD_DB_CASE("/books/import/name-taken", Fixture, NULL, test_import_name_taken);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/mobi-not-searched", Fixture, NULL, test_mobi_not_searched);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/after-import", Fixture, NULL, test_convert_after_import);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/locked-at-import", Fixture, NULL, test_convert_locked_import);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/original-not-converted", Fixture, NULL, test_handover_mobi_not_converted);
 	AXIS_TEST_ADD_DB_CASE("/books/import/isbn-x", Fixture, NULL, test_import_isbn_x);
 	AXIS_TEST_ADD_DB_CASE("/books/import/link-fails", Fixture, NULL, test_import_link_fails);
 	AXIS_TEST_ADD_DB_CASE("/books/import/one-file", Fixture, NULL, test_import_one_file);

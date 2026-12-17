@@ -824,6 +824,9 @@ $(OUTDIR)/tests/test-book-convert: $(OBJDIR)/tests/test-book-convert.o $(OBJDIR)
 		$(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) $(OUTDIR)/helpers/libmobi.so.0 \
 		-Wl,-rpath,$(abspath $(OUTDIR)/helpers) $(LDFLAGS)
 $(OUTDIR)/tests/test-book-normalise: | $(BOOK_HELPERS)
+# The EPUB copies' tests run the helpers as the daemon does.
+$(OUTDIR)/tests/test-books-convert: | $(BOOK_HELPERS)
+$(OUTDIR)/tests/test-web-books-read: | $(BOOK_HELPERS)
 
 # The fuzz target of the converter: libmobi's objects of the fuzz build,
 # linked statically, and the converter's run.

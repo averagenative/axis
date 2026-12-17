@@ -111,6 +111,14 @@ ended(
 
 		tell(line);
 	}
+	if (code == AXIS_BOOK_EXIT_DONE) {
+		/* What the daemon records of the copy: its last line, when it ends
+		 * well. */
+		g_autofree gchar *line = g_strdup_printf("axis-book-normalise: mends %u parts %u images-dropped %u",
+			report->mends, report->parts, report->images_dropped);
+
+		tell(line);
+	}
 	if (report->write_errno == EFBIG)
 		raise(SIGXFSZ);
 	return code;
