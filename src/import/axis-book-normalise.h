@@ -49,7 +49,8 @@
  * The text check: the raw side is every text event of the mending mode over
  * each raw part, less the text inside style and script, and up to
  * AXIS_BOOK_NORMALISE_HEAD_TEXT characters other than white space a part
- * inside head, title and template, in both cases only when each such
+ * inside head (the root's child before body, and no other), title and template,
+ * in both cases only when each such
  * element around the text was ended by its own end tag (a title that holds
  * only text, ended by a mend at the end tag of its head, counts as ended by
  * its own); the new side is every text event of the XHTML mode over each new
@@ -207,12 +208,21 @@ axis_book_normalise_self_test_input(void);
  *
  * Normalises the made-up raw EPUB and writes its EPUB to @out_fd.
  *
- * Returns: 0 when it passed, else the exit code of what failed
+ * Returns: 0 when it passed, else 1: a failed self-test never gives a book's
+ *   exit code (20 to 24) or the I/O code
  */
 gint
 axis_book_normalise_self_test(
 	gint                     out_fd,
 	AxisBookNormaliseReport *report
+);
+
+/* The same with @options (a test's changes), for tests. */
+gint
+axis_book_normalise_self_test_with(
+	gint                            out_fd,
+	const AxisBookNormaliseOptions *options,
+	AxisBookNormaliseReport        *report
 );
 
 G_END_DECLS

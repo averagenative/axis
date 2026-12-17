@@ -200,16 +200,26 @@ def kf8(title, body, images=(), encryption=0):
     return palmdb(title.replace(" ", "_"), [r0] + texts + list(images) + [EOF_RECORD])
 
 
-def hybrid(title, body6, body8, images=(), encryption6=0, encryption8=0, boundary_shift=0):
+def hybrid(title, body6, body8, images=(), encryption6=0, encryption8=0, boundary_shift=0, form="four"):
     """A Mobipocket 6 part, its images, a BOUNDARY record, then the KF8
-    part; EXTH 121 names the KF8 record 0."""
+    part; EXTH 121 names the KF8 record 0.  FORM is how: "four" bytes (the
+    usual form), "three" bytes (libmobi reads 1 to 4 bytes, big-endian), or
+    "two" records, the first naming the KF8 record 0 and the second 0
+    (libmobi takes the first)."""
     text6 = body6.encode("utf-8")
     text8 = body8.encode("utf-8")
     t6 = text_records(text6)
     t8 = text_records(text8)
     first_image = 1 + len(t6) if images else NOTSET
     kf8_record0 = 1 + len(t6) + len(images) + 1
-    r6 = record0(text6, len(t6), 6, 65001, title, [(121, kf8_record0 + boundary_shift)], first_image,
+    named = kf8_record0 + boundary_shift
+    if form == "three":
+        records121 = [(121, struct.pack(">I", named)[1:])]
+    elif form == "two":
+        records121 = [(121, named), (121, 0)]
+    else:
+        records121 = [(121, named)]
+    r6 = record0(text6, len(t6), 6, 65001, title, records121, first_image,
                  first_non_book=1 + len(t6), encryption=encryption6)
     r8 = record0(text8, len(t8), 8, 65001, title, first_image=NOTSET, first_non_book=1 + len(t8),
                  encryption=encryption8)
@@ -266,6 +276,14 @@ def seeds():
                                                   encryption=value)
     s["locked-hybrid-kf8-part"] = hybrid("The Saltmere Ledger", old_markup("KF7-PART"),
                                          new_markup("KF8-PART", image=False), images=[GIF], encryption8=2)
+    # EXTH 121 as libmobi reads it and the usual form does not: three bytes,
+    # and two records (the first counts).  Each is locked in its KF8 part.
+    s["locked-hybrid-exth-three-bytes"] = hybrid("The Saltmere Ledger", old_markup("KF7-PART"),
+                                                 new_markup("KF8-PART", image=False), images=[GIF], encryption8=2,
+                                                 form="three")
+    s["locked-hybrid-exth-two-records"] = hybrid("The Saltmere Ledger", old_markup("KF7-PART"),
+                                                 new_markup("KF8-PART", image=False), images=[GIF], encryption8=2,
+                                                 form="two")
     s["notconvertible-kfx-locked"] = b"\xeaDRMION\xee" + bytes(range(64))
     s["notconvertible-kfx"] = b"CONT" + struct.pack(">HI", 2, 18) + bytes(range(64))
     s["notconvertible-replica"] = mobi6("The Saltmere Ledger", "%MOP" + "made-up page data " * 8)

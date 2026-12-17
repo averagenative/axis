@@ -135,7 +135,7 @@ main(int argc, char **argv)
 	}
 	if (argc != 1) {
 		tell("usage: axis-book-normalise [--version | --self-test]");
-		return AXIS_BOOK_EXIT_IO;
+		return 2;
 	}
 	code = axis_book_normalise_run(3, 4, 5, NULL, &report);
 	return ended(code, &report);

@@ -32,6 +32,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <mobi.h>
+
 #include "import/axis-book-epub.h"
 #include "import/axis-book-file.h"
 #include "import/axis-book-helpers.h"
@@ -96,6 +98,42 @@ convert(
 	return axis_book_convert_bytes(data, size, &options, raw, NULL);
 }
 
+/* The lock oracle: whether libmobi, loading the bytes on its own (no check of
+ * the converter's), or the import's reader, calls the file locked.  A file
+ * that either calls locked never gives an EPUB (the review of task 13.12,
+ * S2: the two readings of EXTH 121 were such a disagreement). */
+static gboolean
+others_say_locked(const uint8_t *data, size_t size, const gchar **who)
+{
+	MOBIData *m;
+	FILE *file;
+	gboolean locked = FALSE;
+	g_autoptr(AxisBookFile) imported = NULL;
+
+	imported = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_MOBI, data, size);
+	if (imported != NULL && imported->state == AXIS_BOOK_FILE_LOCKED) {
+		*who = "the import's reader";
+		return TRUE;
+	}
+	if (size == 0)
+		return FALSE;
+	m = mobi_init();
+	if (m == NULL)
+		return FALSE;
+	file = fmemopen((void *)data, size, "r");
+	if (file != NULL) {
+		if (mobi_load_file(m, file) == MOBI_SUCCESS || m->rh != NULL) {
+			if (mobi_is_encrypted(m) || (m->next != NULL && mobi_is_encrypted(m->next))) {
+				*who = "libmobi";
+				locked = TRUE;
+			}
+		}
+		(void)fclose(file);
+	}
+	mobi_free(m);
+	return locked;
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -116,6 +154,14 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		FAIL("an EPUB without exit 0, or exit 0 without an EPUB");
 	if (raw != NULL)
 		check_epub(raw);
+	if (code == AXIS_BOOK_EXIT_DONE) {
+		const gchar *who = NULL;
+
+		if (others_say_locked(data, size, &who)) {
+			fprintf(stderr, "fuzz-book-convert: %s calls the file locked, the converter made an EPUB\n", who);
+			abort();
+		}
+	}
 
 	code_again = convert(data, size, FALSE, &again);
 	if (code_again != code || (raw != NULL && (again == NULL || again->len != raw->len ||

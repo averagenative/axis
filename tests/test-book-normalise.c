@@ -1288,6 +1288,16 @@ test_text_check_rules(void)
 	                AXIS_BOOK_EXIT_TEXT_CHANGED);
 	g_assert_cmpint(norm_whole("<html><body><p>Words</p><noscript>Hidden words</noscript></body></html>"), ==,
 	                AXIS_BOOK_EXIT_TEXT_CHANGED);
+	/* The text of a head is left out only for the root's child before body
+	 * (S3 of the review of task 13.12): a stray head inside the body is
+	 * ignored by a reader, which shows its text, so its text counts, and the
+	 * copy that loses it is refused.  The head before the body still passes. */
+	g_assert_cmpint(norm_whole("<html><head></head><body><p>Before it.</p><head>Lantern words inside a stray head"
+	                           "</head><p>After it.</p></body></html>"), ==, AXIS_BOOK_EXIT_TEXT_CHANGED);
+	g_assert_cmpint(norm_whole("<html><body><p>Before it.</p><head>Lantern words</head><p>After it.</p></body></html>"),
+	                ==, AXIS_BOOK_EXIT_TEXT_CHANGED);
+	g_assert_cmpint(norm_whole("<html><head><title>Book</title></head><body><p>Before it.</p><p>After it.</p>"
+	                           "<template>Left out</template></body></html>"), ==, AXIS_BOOK_EXIT_DONE);
 
 	/* The notes and addresses that Axis writes are left out of the new
 	 * side. */
@@ -1299,6 +1309,61 @@ test_text_check_rules(void)
 	g_assert_nonnull(strstr(part, "<a>the map</a> <bdi class=\"book-address\" dir=\"ltr\">"
 	                        "[https://lanterns.example/map]</bdi>."));
 	g_assert_nonnull(strstr(part, "<span class=\"book-note\">Gone</span>"));
+}
+
+/* S4 of the review of task 13.12: a spine part that is not XHTML is in neither
+ * side of the text check, so it is refused, not skipped: exit 21. */
+static void
+test_spine_not_xhtml(void)
+{
+	static const struct
+	{
+		const gchar *media_type;
+		const gchar *name;
+		const gchar *data;
+	} others[] = {
+		{ "text/html", "part00001.html", "<html><body><p>Words of a second part.</p></body></html>" },
+		{ "image/svg+xml", "part00001.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Words in a picture</text></svg>" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(others); i++) {
+		g_autofree gchar *first = html("<p>The first part.</p>");
+		Item items[2];
+		g_autoptr(GByteArray) raw = NULL;
+
+		memset(items, 0, sizeof(items));
+		items[0].name = "part00000.html";
+		items[0].media_type = "application/xhtml+xml";
+		items[0].spine = TRUE;
+		items[0].data = first;
+		items[1].name = others[i].name;
+		items[1].media_type = others[i].media_type;
+		items[1].spine = TRUE;
+		items[1].data = others[i].data;
+		raw = raw_book(items, 2, NULL);
+		g_assert_cmpint(norm(raw, NULL, 0, NULL, NULL), ==, AXIS_BOOK_EXIT_PART_REFUSED);
+		/* The same book with the second part XHTML passes. */
+		items[1].media_type = "application/xhtml+xml";
+		g_clear_pointer(&raw, g_byte_array_unref);
+		raw = raw_book(items, 2, NULL);
+		if (i == 0)
+			g_assert_cmpint(norm(raw, NULL, 0, NULL, NULL), ==, AXIS_BOOK_EXIT_DONE);
+	}
+}
+
+/* N3: a failed self-test is exit 1, never a book's code. */
+static void
+test_self_test_failure(void)
+{
+	AxisBookNormaliseOptions options;
+	AxisBookNormaliseReport report;
+
+	g_assert_cmpint(axis_book_normalise_self_test(-1, &report), ==, AXIS_BOOK_EXIT_DONE);
+	memset(&options, 0, sizeof(options));
+	options.test = AXIS_BOOK_NORMALISE_TEST_DROP_RUN;
+	g_assert_cmpint(axis_book_normalise_self_test_with(-1, &options, &report), ==, 1);
+	g_assert_nonnull(report.problem);
 }
 
 static void
@@ -1650,6 +1715,8 @@ main(int argc, char **argv)
 	g_test_add_func("/book-normalise/c1-references", test_c1_references);
 	g_test_add_func("/book-normalise/unwrap-space", test_unwrap_space);
 	g_test_add_func("/book-normalise/mending-mode-only-here", test_mending_mode_only_here);
+	g_test_add_func("/book-normalise/spine-not-xhtml", test_spine_not_xhtml);
+	g_test_add_func("/book-normalise/self-test-failure", test_self_test_failure);
 	g_test_add_func("/book-normalise/text-kept", test_text_kept);
 	g_test_add_func("/book-normalise/text-check-mended-head", test_text_check_mended_head);
 	g_test_add_func("/book-normalise/text-check-rules", test_text_check_rules);

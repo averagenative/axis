@@ -42,7 +42,10 @@
 #define CORPUS AXIS_SOURCE_DIR "/tests/fuzz/corpus"
 
 static const gchar *const sanitizer_options[] = {
-	"ASAN_OPTIONS=abort_on_error=1:detect_leaks=0",
+	/* exitcode=1 for both: standalone LeakSanitizer's default, 23, is a
+	 * book's outcome (not_whole), and no build's finding may read as one. */
+	"ASAN_OPTIONS=abort_on_error=1:detect_leaks=0:exitcode=1",
+	"LSAN_OPTIONS=exitcode=1",
 	"UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_stacktrace=1",
 	NULL
 };

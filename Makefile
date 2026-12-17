@@ -889,6 +889,14 @@ check-book-convert-sanitizers: $(SANITIZED_TEST) $(BOOK_HELPERS) $(BOOK_HELPERS_
 	$(Q)$(SANITIZED_TEST)
 endif
 
+# That the jobs on GitHub reach check-book-convert and
+# check-book-convert-image (tests/check-book-convert-wired.sh).  No build
+# needed.
+.PHONY: check-book-convert-wired
+check-book-convert-wired:
+	$(ECHO) "  CHECK   the converter's checks run on GitHub"
+	$(Q)sh $(TESTDIR)/check-book-convert-wired.sh
+
 # The helpers in a built image (CONTAINER_IMAGE): their files, RUNPATH,
 # --version and --self-test under production's limits, the release check,
 # and the third-party folder (tests/check-book-convert-image.sh).
@@ -1140,7 +1148,7 @@ check-documents: $(CHECK_DOCUMENTS)
 # migrations is not a check of the documents: a change of documents alone
 # cannot touch data/, src/ or tests/ (tests/documents-only.sh).
 CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards check-time-limit \
-	check-book-markup check-libmobi-pin
+	check-book-markup check-libmobi-pin check-book-convert-wired
 
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.
@@ -1163,7 +1171,7 @@ endif
 # programs: the checks that need no build, and the fuzz targets' compile.
 .PHONY: check-without-tests
 check-without-tests: $(CHECK_FIRST)
-	$(Q)$(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 check-book-convert-sanitizers
+	$(Q)$(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 check-book-convert check-book-convert-sanitizers
 	$(Q)if command -v $(FUZZ_CC) >/dev/null 2>&1; then \
 		$(MAKE) --no-print-directory fuzz-build; \
 	else \

@@ -31,7 +31,7 @@ BUILD="binutils ca-certificates gcc glib-networking libc6-dev libglib2.0-dev
 libjson-glib-dev libpq-dev libsodium-dev libsoup-3.0-dev make patch pkg-config
 zlib1g-dev"
 # What the jobs that start containers need.
-CONTAINERS="podman dbus-user-session curl openssl make iproute2"
+CONTAINERS="podman dbus-user-session curl openssl make iproute2 binutils"
 
 # lists JOB: sets LEAN and FULL.
 lists() {

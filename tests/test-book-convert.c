@@ -408,6 +408,7 @@ test_version_and_self_test(Fixture *fx, gconstpointer data)
 	AxisBookOutcome outcome;
 	AxisBookHelperRun run;
 	const gchar *at;
+	guint w;
 
 	g_assert_true(g_file_get_contents(AXIS_SOURCE_DIR "/deps/libmobi.pin", &pin_text, NULL, NULL));
 	at = strstr(pin_text, "\ncommit ");
@@ -457,6 +458,16 @@ test_version_and_self_test(Fixture *fx, gconstpointer data)
 		        result.exit_status, (int)result.errors->len, (const gchar *)result.errors->data);
 	g_assert_cmpuint(result.output_bytes, ==, 0);
 	axis_probe_run_result_clear(&result);
+
+	/* A usage error is exit 2 for both helpers, never 14: the table reads
+	 * 14 as a wait with the volume's notice (review of task 13.12, N2). */
+	for (w = 0; w < 2; w++) {
+		run_helper(fx, w == 0 ? AXIS_BOOK_HELPER_CONVERT : AXIS_BOOK_HELPER_NORMALISE, HELPERS, "--no-such-word",
+		           "usage", NULL, NULL, NULL, &result, &outcome);
+		g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_EXITED);
+		g_assert_cmpint(result.exit_status, ==, 2);
+		axis_probe_run_result_clear(&result);
+	}
 	{
 		g_autoptr(GBytes) epub = file_bytes(fx, "normaliser-self-test.out");
 		AxisBookMemorySource src;
@@ -556,14 +567,17 @@ test_layout(Fixture *fx, gconstpointer data)
 }
 
 /* /book-convert/helper/locked (13.21): the first record 0's encryption field
- * at 1, 2, 3 and 0xFFFF, and a hybrid file's KF8 record 0 alone: exit 10,
- * nothing written; the import refuses the hybrid as locked. */
+ * at 1, 2, 3 and 0xFFFF, and a hybrid file's KF8 record 0 alone, whether its
+ * EXTH 121 is four bytes, three bytes or two records (libmobi reads the
+ * first, 1 to 4 bytes): exit 10, nothing written; the import refuses the
+ * hybrid as locked, whichever form. */
 static void
 test_locked(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const names[] = {
 		"locked-v6-encryption-1", "locked-v6-encryption-2", "locked-v6-encryption-3",
-		"locked-v6-encryption-ffff", "locked-hybrid-kf8-part"
+		"locked-v6-encryption-ffff", "locked-hybrid-kf8-part",
+		"locked-hybrid-exth-three-bytes", "locked-hybrid-exth-two-records"
 	};
 	guint i;
 

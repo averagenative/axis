@@ -236,6 +236,12 @@ def seeds():
     out["old-mobi-head-never-ended"] = raw_epub(
         [("part00000.html", b'<html><head><title>T</title><body><p>The whole book</p></body></html>')])
 
+    # A head inside the body: a reader shows its text, so the text check
+    # counts it, and the copy that loses it is refused.
+    out["old-mobi-head-stray"] = raw_epub(
+        [("part00000.html", b'<html><head></head><body><p>Before it.</p><head>Lantern words inside a stray head'
+                            b'</head><p>After it.</p></body></html>')])
+
     out["old-mobi-links-outside"] = raw_epub(
         [("part00000.html", old(
             b'<p>See <a href="https://lanterns.example/map">the map</a> and <a href="mailto:ann@lanterns.example">'

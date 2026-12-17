@@ -739,6 +739,7 @@ raw_side(
 	GArray *segments = g_array_new(FALSE, TRUE, sizeof(Segment));
 	Buffer held = { NULL, 0, 0, FALSE };
 	guint64 head_chars = 0;
+	gboolean body_seen = FALSE;
 	AxisXmlEvent event;
 	gint code = AXIS_BOOK_EXIT_DONE;
 	guint i;
@@ -757,6 +758,8 @@ raw_side(
 			memset(&f, 0, sizeof(f));
 			if (top != NULL)
 				top->child = TRUE;
+			if (frames->len == 1 && strcmp(name, "body") == 0)
+				body_seen = TRUE;
 			if (xmlns != NULL) {
 				f.own_ns = g_strdup(xmlns);
 				f.ns = f.own_ns;
@@ -766,7 +769,13 @@ raw_side(
 			if ((strcmp(name, "style") == 0 || strcmp(name, "script") == 0) &&
 			    (f.ns == NULL || f.ns[0] == '\0' || strcmp(f.ns, NS_XHTML) == 0))
 				f.kind = KIND_STYLE;
-			else if (strcmp(name, "head") == 0 || strcmp(name, "template") == 0)
+			else if (strcmp(name, "head") == 0 && frames->len == 1 && !body_seen)
+				/* The head of the document: the root's child before
+				 * body.  A head anywhere else is a stray tag that a
+				 * reader ignores and shows the text of (S3 of the
+				 * review of task 13.12): its text counts. */
+				f.kind = KIND_HEAD;
+			else if (strcmp(name, "template") == 0)
 				f.kind = KIND_HEAD;
 			else if (strcmp(name, "title") == 0)
 				f.kind = KIND_TITLE;
@@ -2198,8 +2207,10 @@ open_raw(Norm *n)
 		Raw raw;
 
 		n->spine_raw[i] = -1;
+		/* A part that is not XHTML is in neither side of the text check: it
+		 * is refused, not skipped (S4 of the review of task 13.12). */
 		if (strcmp(item->media_type, "application/xhtml+xml") != 0)
-			continue;
+			return fail(n, AXIS_BOOK_EXIT_PART_REFUSED, "a part of the spine is not XHTML");
 		if (item->entry < 0 || item->name == NULL)
 			return fail(n, AXIS_BOOK_EXIT_NOT_EPUB, "a part of the spine has no entry");
 		memset(&raw, 0, sizeof(raw));
@@ -2542,9 +2553,10 @@ axis_book_normalise_self_test_input(void)
 }
 
 gint
-axis_book_normalise_self_test(
-	gint                     out_fd,
-	AxisBookNormaliseReport *report
+axis_book_normalise_self_test_with(
+	gint                            out_fd,
+	const AxisBookNormaliseOptions *options,
+	AxisBookNormaliseReport        *report
 ){
 	AxisBookNormaliseReport own;
 	g_autoptr(GByteArray) input = axis_book_normalise_self_test_input();
@@ -2558,9 +2570,15 @@ axis_book_normalise_self_test(
 		report->problem = "the self-test's raw file cannot be made";
 		return 1;
 	}
-	code = axis_book_normalise_bytes(input->data, input->len, NULL, 0, NULL, &out, report);
-	if (code != AXIS_BOOK_EXIT_DONE)
-		return code;
+	code = axis_book_normalise_bytes(input->data, input->len, NULL, 0, options, &out, report);
+	if (code != AXIS_BOOK_EXIT_DONE) {
+		/* A failed self-test is never a book's outcome: whatever code
+		 * the run gave (22, say), the self-test says 1 (review of task
+		 * 13.12, N3). */
+		if (report->problem == NULL)
+			report->problem = "the self-test's raw file was not normalised";
+		return 1;
+	}
 	if (report->parts != 2 || report->images != 1) {
 		g_byte_array_unref(out);
 		report->problem = "the self-test's EPUB is not what it should be";
@@ -2569,8 +2587,16 @@ axis_book_normalise_self_test(
 	if (out_fd >= 0 && fcntl(out_fd, F_GETFD) != -1 && !write_all(out_fd, out->data, out->len, &report->write_errno)) {
 		g_byte_array_unref(out);
 		report->problem = "the self-test's EPUB cannot be written";
-		return AXIS_BOOK_EXIT_IO;
+		return 1;
 	}
 	g_byte_array_unref(out);
 	return AXIS_BOOK_EXIT_DONE;
+}
+
+gint
+axis_book_normalise_self_test(
+	gint                     out_fd,
+	AxisBookNormaliseReport *report
+){
+	return axis_book_normalise_self_test_with(out_fd, NULL, report);
 }

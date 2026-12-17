@@ -10,6 +10,9 @@
 #
 #   - the image has axisd, axis-worker, axis-portal, ffmpeg and ffprobe, and no compiler
 #     and no -dev package; it is configured to run as a non-root user
+#   - the book converter's helpers in the image pass make
+#     check-book-convert-image (their files, RUNPATH, version and self-test
+#     under production's limits, the release check, the third-party folder)
 #   - TLS works in the image: it has GIO's TLS backend and a system trust
 #     store, and the image's axis-worker completes a TLS handshake (with
 #     certificate verification) with a throwaway TLS listener on 127.0.0.1
@@ -322,6 +325,17 @@ echo "The image"
 	     die "make container failed"; }
 pass "make container built $image"
 echo "  info     image size: $("$runtime" image inspect --format '{{.Size}}' "$image") bytes"
+
+# The converter's helpers in the image: their files, RUNPATH, version and
+# self-test under production's limits, the release check, the third-party
+# folder (add-books-module, design.md section 6e, "Stage 2c as built").
+if helpers_log=$("$make_cmd" --no-print-directory check-book-convert-image CONTAINER_IMAGE="$image" \
+	CONTAINER_RUNTIME="$(command -v "$runtime")" 2>&1); then
+	pass "the converter's helpers in the image pass make check-book-convert-image"
+else
+	printf '%s\n' "$helpers_log" | tail -n 20 >&2
+	fail "the converter's helpers in the image pass make check-book-convert-image"
+fi
 
 image_run() {
 	"$runtime" run --rm --entrypoint "$1" "$image" "${@:2}"

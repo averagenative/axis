@@ -111,7 +111,9 @@ encryption_field(
 }
 
 /* The KF8 record 0 of a hybrid file: the value of the first record 0's
- * EXTH record 121 (the KF8 boundary); 0 when there is none. */
+ * first EXTH record 121 (the KF8 boundary), read as libmobi reads it
+ * (mobi_decode_exthvalue): up to 4 bytes of the record's data, big-endian,
+ * whatever its length; 0 when there is none. */
 static guint
 kf8_record0(
 	const guint8 *data,
@@ -148,8 +150,14 @@ kf8_record0(
 		len = be32(data + p + 4);
 		if (len < 8 || p + len > exth_end)
 			return 0;
-		if (type == 121 && len == 12)
-			return be32(data + p + 8);
+		if (type == 121) {
+			guint32 value = 0;
+			guint64 k;
+
+			for (k = 0; k < MIN((guint64)len - 8, (guint64)4); k++)
+				value = (value << 8) | data[p + 8 + k];
+			return value;
+		}
 		p += len;
 	}
 	return 0;
