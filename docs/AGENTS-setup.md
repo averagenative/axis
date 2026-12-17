@@ -9,6 +9,10 @@ If you run Claude Code in a copy of this repository, the `axis-setup` skill
 (`.claude/skills/axis-setup/SKILL.md`) walks through this page a step at a
 time, with the questions to ask and what to check before each next step.
 
+The `matrix-server-setup` skill (`.claude/skills/matrix-server-setup/SKILL.md`)
+does the same for a person who wants a Matrix server of their own for Axis's
+notices, following [Run your own Matrix server for notices](32-run-your-own-matrix-server.md).
+
 If you change the code or the documents of Axis, read
 [Work in this repository](AGENTS-contributing.md) instead.
 
@@ -85,6 +89,7 @@ After that, each of these is optional and has its own page:
 | Move from Radarr and Sonarr | [Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md) |
 | Let other people ask for titles, with or without the request portal | [Let other people ask for titles](20-let-other-people-ask-for-titles.md) |
 | Get notices in Matrix, Discord, ntfy or Gotify | [Get notices outside Axis](26-get-notices-outside-axis.md) |
+| Run a Matrix server of their own for the notices | [Run your own Matrix server for notices](32-run-your-own-matrix-server.md), with the `matrix-server-setup` skill |
 | Have Plex or Jellyfin see what Axis imports | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
 | Convert files to save space, on this server or a worker | [Convert a whole library](10-convert-a-whole-library.md), [Run conversions on a worker](11-run-conversions-on-a-worker.md) |
 | Reach Axis through a reverse proxy | [Run behind a reverse proxy](13-run-behind-a-reverse-proxy.md) |

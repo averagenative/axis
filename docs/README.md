@@ -87,6 +87,7 @@ it, but it finds and downloads nothing for them.
 | Turn plugins on, and approve, set up and stop one | [Use plugins](24-use-plugins.md) |
 | Run a script of mine when a download finishes or a conversion fails, or let it decide | [Run scripts on events](25-run-scripts-on-events.md) |
 | Be told by Discord, ntfy, Gotify, a Matrix room, or a server of mine when something needs my attention | [Get notices outside Axis](26-get-notices-outside-axis.md) |
+| Run a small Matrix server of my own, so that Axis's notices reach a Matrix app on my phone | [Run your own Matrix server for notices](32-run-your-own-matrix-server.md) |
 | Refuse or prefer releases, keep quiet hours, and keep files from being replaced or deleted | [Filter, delay and protect](27-filter-delay-and-protect.md) |
 | Find the cause of a problem from what I see | [Troubleshoot by symptom](23-troubleshoot-by-symptom.md) |
 | Report a problem, myself or through an agent that looks after Axis, with the evidence and without private data | [Report a problem](REPORTING.md) |
