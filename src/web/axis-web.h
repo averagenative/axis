@@ -164,6 +164,16 @@ axis_web_request_get_username(HtmxRequest *request);
 gboolean
 axis_web_request_is_admin(HtmxRequest *request);
 
+/**
+ * axis_web_request_may_handle_books:
+ *
+ * Whether the request's person may read books in the browser, download a
+ * book's file and send books: an administrator always, a user whose switch
+ * "May read and send books" is on, a requester never.
+ */
+gboolean
+axis_web_request_may_handle_books(HtmxRequest *request);
+
 /* The logged-in user's account id, 0 without a session. */
 gint64
 axis_web_request_get_user_id(HtmxRequest *request);

@@ -741,6 +741,7 @@ users_message(const gchar *key)
 		              "been ended." },
 		{ "portal-ended", "The account's portal sessions have been ended." },
 		{ "password", "The password has been set and the account's sessions ended." },
+		{ "books",    "The account's switch \"May read and send books\" has been changed." },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -772,7 +773,8 @@ user_actions(
 	HtmxRequest         *request,
 	const AxisAuthState *state,
 	const AxisUser      *user,
-	guint                portal_sessions
+	guint                portal_sessions,
+	gboolean             books
 ){
 	HtmxTd *cell = htmx_td_new();
 	HtmxDiv *actions = htmx_div_new();
@@ -806,6 +808,14 @@ user_actions(
 			NULL));
 	axis_web_auth_add(actions, action_form(request, toggle, NULL, NULL,
 		user->disabled ? "Enable this account" : "Disable this account", NULL));
+	/* The switch "May read and send books", while the Books module is on: a
+	 * user's only (an administrator may always, a requester never). */
+	if (books && user->role == AXIS_USER_ROLE_USER) {
+		g_autofree gchar *switch_to = g_strconcat(base, "/books", NULL);
+
+		axis_web_auth_add(actions, action_form(request, switch_to, "books_in_hand", user->books_in_hand ? "off" : "on",
+			user->books_in_hand ? "Stop reading and sending books" : "Allow reading and sending books", NULL));
+	}
 	/* What a requester logged in to through the request portal. */
 	if (portal_sessions > 0) {
 		g_autofree gchar *end = g_strconcat(base, "/portal-sessions/end", NULL);
@@ -889,6 +899,9 @@ users_page_warned(
 	HtmxOption *as_requester = htmx_option_new_with_value("requester", "Requester (the request portal only)");
 	HtmxResponse *response;
 	AxisWebNotice place;
+	/* The Books module's switch is said only while it is on (by its id:
+	 * this file knows nothing else of it). */
+	gboolean books = auth->web != NULL && axis_module_registry_is_enabled(axis_web_get_registry(auth->web), "books");
 	guint i;
 
 	htmx_node_set_text_content(HTMX_NODE(title), "User accounts");
@@ -898,6 +911,10 @@ users_page_warned(
 		"can ask for a movie or a series while the Requests module is on, but change nothing else. A requester "
 		"cannot log in here at all: the account is for the request portal only, and its password needs at least 12 "
 		"characters. A requester given another role gets a new password in the same step."));
+	if (books)
+		axis_web_auth_add(content, axis_web_page_intro("A user may read books in the browser, download them and send "
+			"them only while \"May read and send books\" is on for that user: Allow reading and sending books in the "
+			"user's row. It is off until you turn it on. Administrators always may; requesters never."));
 	if (warning != NULL && warning->words != NULL) {
 		HtmxA *fix = htmx_a_new_with_href(warning->href);
 
@@ -925,10 +942,17 @@ users_page_warned(
 		axis_web_auth_add(first, who);
 		axis_web_notice_put(&place, HTMX_NODE(first), row_id);
 		axis_web_auth_add(row, first);
-		axis_web_auth_add(row, cell_text(role_label(user->role)));
+		if (books && user->role == AXIS_USER_ROLE_USER) {
+			g_autofree gchar *role_words = g_strdup_printf("%s, %s", role_label(user->role), user->books_in_hand ?
+				"may read and send books" : "may not read or send books");
+
+			axis_web_auth_add(row, cell_text(role_words));
+		} else {
+			axis_web_auth_add(row, cell_text(role_label(user->role)));
+		}
 		axis_web_auth_add(row, cell_text(user->disabled ? "Disabled" : "Enabled"));
 		axis_web_auth_add(row, user_actions(request, state, user, axis_session_store_count_kind(auth->sessions,
-			user->id, AXIS_SESSION_PORTAL, axis_web_auth_now(auth))));
+			user->id, AXIS_SESSION_PORTAL, axis_web_auth_now(auth)), books));
 		axis_web_auth_add(body, row);
 	}
 	axis_web_auth_add(table, body);
@@ -1143,7 +1167,8 @@ typedef enum
 	USER_DISABLE,
 	USER_ENABLE,
 	USER_ROLE,
-	USER_DELETE
+	USER_DELETE,
+	USER_BOOKS
 } UserOp;
 
 typedef struct
@@ -1151,6 +1176,7 @@ typedef struct
 	UserOp        op;
 	gint64        id;
 	AxisUserRole  role;
+	gboolean      books_in_hand;	/* USER_BOOKS: the switch's new state */
 	gchar        *password;	/* a requester's change of role: the new one (secret) */
 	gboolean      with_password;	/* one was given */
 	gboolean      same_password;	/* it is the one the account has */
@@ -1224,6 +1250,9 @@ user_work(
 		break;
 	case USER_DELETE:
 		axis_user_store_delete(auth->pool, work->id, &work->error);
+		break;
+	case USER_BOOKS:
+		work->result = axis_user_store_set_books_in_hand(auth->pool, work->id, work->books_in_hand, &work->error);
 		break;
 	}
 	/* What other parts keep for an account that went follows it. */
@@ -1310,6 +1339,11 @@ user_done(
 			axis_user_role_to_string(work->role), work->with_password ? " (with a new password)" : "", state->username,
 			state->client_address);
 		break;
+	case USER_BOOKS:
+		done = "books";
+		axis_web_auth_audit("may read and send books: user=%s %s by=%s client=%s", work->name,
+			work->books_in_hand ? "on" : "off", state->username, state->client_address);
+		break;
 	case USER_DELETE:
 	default:
 		done = "deleted";
@@ -1355,6 +1389,16 @@ user_change(
 		return not_found(request);
 	if (op == USER_ROLE && !parse_role(htmx_request_get_form_value(request, "role"), &role))
 		return users_page(request, 400, TRUE, "Choose a role.");
+	if (op == USER_BOOKS) {
+		const gchar *wanted = htmx_request_get_form_value(request, "books_in_hand");
+
+		if (g_strcmp0(wanted, "on") != 0 && g_strcmp0(wanted, "off") != 0)
+			return users_page(request, 400, TRUE, "Choose whether the user may read and send books.");
+		/* A user's only, while the Books module is on. */
+		if (target->role != AXIS_USER_ROLE_USER || auth->web == NULL ||
+		    !axis_module_registry_is_enabled(axis_web_get_registry(auth->web), "books"))
+			return not_found(request);
+	}
 	/* A requester's password was typed into the request portal, which faces
 	 * the internet: it must open nothing else, so another role comes with a
 	 * new password, held to the rule of that role. */
@@ -1375,6 +1419,7 @@ user_change(
 	work->op = op;
 	work->id = id;
 	work->role = role;
+	work->books_in_hand = g_strcmp0(htmx_request_get_form_value(request, "books_in_hand"), "on") == 0;
 	work->password = g_strdup(password);
 	work->with_password = password != NULL;
 	work->name = g_strdup(target->username);
@@ -1404,6 +1449,12 @@ static HtmxResponse *
 handle_delete(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return user_change(request, params, user_data, USER_DELETE);
+}
+
+static HtmxResponse *
+handle_books(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return user_change(request, params, user_data, USER_BOOKS);
 }
 
 /* Ending an account's portal sessions: every session proof issued to it stops
@@ -1513,6 +1564,8 @@ axis_web_account_register(
 		handle_enable, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/admin/users/:id/role", AXIS_WEB_ROUTE_ADMIN,
 		handle_role, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/admin/users/:id/books", AXIS_WEB_ROUTE_ADMIN,
+		handle_books, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/admin/users/:id/delete", AXIS_WEB_ROUTE_ADMIN,
 		handle_delete, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/admin/users/:id/password", AXIS_WEB_ROUTE_ADMIN,
