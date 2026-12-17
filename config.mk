@@ -44,7 +44,7 @@ PKG_DEPS        = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-no-export-2.
 # out only when every target asked for is one of these; plain `make`, and a
 # command that names any other target too, still stops at a missing package.
 NO_HOST_BUILD_GOALS = container container-plugins container-debug container-arm64 container-multiarch \
-                      check-container check-convert-container check-examples \
+                      check-container check-convert-container check-book-convert-image check-examples \
                       check-made-up check-portal-review check-documents-only check-documents clean
 ifeq ($(MAKECMDGOALS),)
     NEED_PKG_DEPS := yes
