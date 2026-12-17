@@ -7,8 +7,12 @@ on ([Use plugins](24-use-plugins.md)), and does nothing until you set it up.
 They apply to movies, series and books: a book is searched and grabbed
 through the same steps, so **Release rules** and **Quiet hours** apply to
 its releases and its grabs. For a book, **Keep list** only holds back the
-deleting of files from the recycle folder, because Axis never replaces a
-book's file and never converts one.
+deleting of files from the recycle folder, because Axis never replaces or
+changes a book's file. For a MOBI, AZW or AZW3 book, Axis makes an EPUB
+copy in the folder `.axis-converted` at the top of the book's disk, and
+the book's own file stays as it is. **Never converted** doesn't hold back
+that copy: Axis makes it for a book on the list too. See
+[Read or download a book](31-read-or-download-a-book.md#read-a-mobi-azw-or-azw3-book).
 
 They make Axis more careful, never less. None of them can make it take a
 release that your quality profile rejects.
@@ -79,6 +83,8 @@ Then, for what is on the list:
 - A better release is not put in its place. The import waits for you, and you
   can import it anyway.
 - It is not converted, and a conversion that is done is not put in its place.
+  A book's EPUB copy is still made, because it never takes the place of
+  the book's file.
 - It is not deleted from the recycle folder when its time comes.
 
 A change that you make by hand (rename, restore, remove a duplicate) is not

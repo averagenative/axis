@@ -35,8 +35,13 @@ read-only.
    | **Plays on your devices** | Appears when a media server is connected. See step 6. |
 
    Video profiles and the music and audiobook profiles apply to different
-   files, so their savings do not add up. No profile applies to a book:
-   Axis doesn't convert books.
+   files, so their savings do not add up. No profile applies to a book,
+   and a conversion run never converts a book's file. For a MOBI, AZW or
+   AZW3 book, Axis makes an EPUB copy by itself, in the folder
+   `.axis-converted` at the top of the book's disk, and leaves the book's
+   own file as it is. The copy adds about the book's size to the disk and
+   isn't in this estimate. See
+   [Read or download a book](31-read-or-download-a-book.md#read-a-mobi-azw-or-azw3-book).
 
    The estimate counts every file, including the files that you keep by
    hand. A conversion run leaves files kept by hand out unless you choose
