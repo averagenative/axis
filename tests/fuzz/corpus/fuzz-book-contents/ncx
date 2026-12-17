@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.example/z3986/2005/ncx/" version="2005-1"><head></head><docTitle><text>Copper Lanterns</text></docTitle><navMap><navPoint id="n1" playOrder="1"><navLabel><text>The Lighthouse</text></navLabel><content src="ch1.xhtml"/><navPoint id="n2" playOrder="2"><navLabel><text>The far shore</text></navLabel><content src="ch1.xhtml#far"/></navPoint></navPoint><navPoint id="n3" playOrder="3"><navLabel><text>Copper and Salt</text></navLabel><content src="text/c3.xhtml"/></navPoint></navMap></ncx>

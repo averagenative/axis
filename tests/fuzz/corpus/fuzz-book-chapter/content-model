@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Copper Lanterns</title><link rel="stylesheet" href="s.css"/><style>p{color:red}</style></head><body><p>a<div>block in p</div>b</p><h1>h<h2>nested heading</h2></h1><a href="ch2.xhtml">outer<a href="#a">inner</a></a><li>loose li</li><dt>loose dt</dt><rt>loose rt</rt><table>text<caption>c</caption><tr><td>cell</td><th>head</th></tr><tbody><tr><td>b</td></tr></tbody><caption>second</caption></table><pre>
+line</pre><ul><li>x</li>text<ol><li>y</li></ol></ul><dl><dt>t</dt><dd>d</dd>loose</dl><ruby>base<rt>r</rt><rp>(</rp></ruby></body></html>
