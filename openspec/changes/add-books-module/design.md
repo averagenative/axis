@@ -62,6 +62,9 @@ Each decision has its reason. The alternatives that were weighed follow in the s
 | 16 | Axis never solves, automates or imitates a browser to pass a browser challenge, bundles no browser and calls no challenge solver. | A stated non-goal (owner, 2026-12-15). A later decision of the owner could add an outside solver that the owner runs; it is not taken. |
 | 17 | A copy of an EPUB is repaired for Amazon before it is mailed; the filed book never changes. | Owner, 2026-12-15. Amazon refuses some EPUB files for faults that other readers forgive (section 6b). |
 | 18 | A Calibre library is read from its folders (`metadata.opf` and the book files), read only, and its database is never opened. | Owner, 2026-12-15, question 5 revisited. The folders hold what Axis needs, and a database that another process writes is not Axis's to open. |
+| 19 | A book is mailed only to a device address that an administrator approved, of an allowed domain, and of the person who sends; an administrator decides for each person whether they may read and send books. | Design of stage 2b (section 6c, M1 and M2). Axis holds a household's mail account, and a household has children and guests. |
+| 20 | Mail leaves over TLS only, from a message whose headers Axis writes, as a job whose end of message is sent at most once by the run that recorded `ending` under its lease and never sent again by Axis, whatever the server answers or the run is told, under a traffic kind of its own that the outbound binding covers. SMTP is the one way built in 2b; the Gmail sign-in is designed and deferred (question A1, default taken). | Design of stage 2b (section 6c), revised after its review and after the second reading of its state table and data model. |
+| 21 | A chapter is rebuilt on the server from an allow-list into Axis's own elements, its text placed only as escaped text, and the pages' content security policy is unchanged. | Design of stage 2b (section 6d). A rebuild lets through only what it names. |
 
 ## Architecture
 
@@ -395,12 +398,12 @@ Added by the owner on 2026-12-15, after first using stage 1a, as a stage of its 
 
 This stage brings **Axis's first mail client and its first reader**. Each gets its own design pass, written before any code, as a section of this document or a change of its own, and each design is reviewed by someone who did not write it before code is written. The code is reviewed again before it is merged. What follows is the plan that the design passes start from, not the design.
 
-**Download.** A **Download** button on a book's page, for a file Axis keeps, for administrators, and in stage 7 for the household members who may make requests. Axis sends the file as an attachment under its filed name, read through the volume layer, with the content type of its format. A book with no file, or one handed over, has no button.
+**Download.** A **Download** button on a book's page, for a file Axis keeps, for administrators, and in stage 7 for the household members who may make requests. Axis sends the file as an attachment under its filed name, read through the volume layer, with the content type of its format. A book with no file, or one handed over, has no button. (Changed by section 6c, question A5, default taken: the switch "May read and send books" gives Download to a household member in 2b; requesters never download.)
 
 **Send to Kindle.**
 
-- **Device addresses for each person.** On their own account page, each person keeps the addresses of their devices, each with a name ("Kitchen tablet"). A person sends only to their own addresses; an administrator does not see another person's.
-- **Both ways of sending from the start**, chosen by an administrator under Books settings:
+- **Device addresses for each person.** On their own account page, each person keeps the addresses of their devices, each with a name ("Kitchen tablet"). A person sends only to their own addresses; an administrator does not see another person's. (Changed by section 6c: an administrator approves each address, and so sees the addresses on Sending books, never on the person's own page.)
+- **Both ways of sending from the start**, chosen by an administrator under Books settings. (Changed by section 6c, question A1, default taken: SMTP only in 2b; the Gmail sign-in is designed and deferred to task 10.12.)
   - **An SMTP server**: server, port, user, and a password kept as a secret setting (never on a page, in a log line or in a job). TLS is required (implicit TLS or STARTTLS) and its certificate checked; a server that offers no TLS is refused.
   - **A Gmail sign-in**: Google's OAuth for sending mail, with the refresh token a secret setting, the access token in memory only, and the client set up as the Hardcover one was: the project registers one client with Google and ships its id, and a setting overrides it.
 - **What was read about Gmail on 2026-12-15**, for the design pass. Google's device authorization grant, the one the Hardcover sign-in uses, allows only the sign-in, Drive and YouTube scopes, not Gmail's. So the Gmail sign-in needs another grant, and the design pass chooses it. The scope `gmail.send` is "sensitive", and Google gives a client in "Testing" publishing status refresh tokens that expire after 7 days, so the project's client needs Google's verification before administrators can rely on it. Gmail's scope for full access to the mailbox, which SMTP with OAuth would need, is "restricted", so the plan is to send through the Gmail API with `gmail.send`, not through Gmail's SMTP. Google keeps at most 100 refresh tokens for each account and client, and drops the oldest without a warning.
@@ -425,6 +428,1040 @@ This stage brings **Axis's first mail client and its first reader**. Each gets i
 **Out of scope for now: OPDS.** An OPDS catalogue served by Axis, for reading applications to browse and download from, was offered with this stage and not chosen; it may come later. Also out of scope: syncing a reader's place with Kobo devices or KOReader, shelves, and anything that exposes Axis to the internet beyond what it serves today.
 
 **Why the design passes and the reviews.** The mail client holds a person's mail credentials, or a Google sign-in with a sensitive scope, and sends traffic that is not HTTP, which must keep to the outbound binding as HTTP does. The reader puts a book's own content, which can be hostile, inside Axis's pages under Axis's own origin: its allowlist is a security boundary. The repair rewrites a hostile file into a new one. The review of the mail client follows the password and the refresh token through every request and log line, and tries a server that offers no TLS or a wrong certificate. The review of the reader tries a book with script, event attributes, `javascript:` and data addresses, CSS, SVG, external images, entities, a path with `..` in it, and a chapter that is too large. The review of the repair tries a ZIP bomb, an entry with `..` in its path, a document in another encoding, and checks that the filed file is the same byte for byte after a send.
+
+**The designs.** The two design passes are written: the mail client, with the device addresses, the repaired copy and "send when it arrives", is section 6c, and the reader is section 6d. Both were reviewed on 2026-12-16 by someone who did not write them (task 10.3) and revised for every finding; each section ends with where each finding is answered. The state table and the data model of section 6c were then read a second time, by someone who wrote neither (task 10.92), and section 6c was revised again for that reading's findings. Where they depart from the plan above, they say so. The departures, in short:
+
+- an administrator approves every device address and so sees the addresses that wait (the plan said an administrator does not see another person's);
+- an administrator decides for each person whether they may read and send books, and the same switch gives Download in 2b (the plan: from stage 7; question A5, default taken);
+- the Gmail sign-in is designed and not built in 2b (question A1, default taken): SMTP with an app password of an account made only for Axis's sending is the one way built;
+- a PDF is sent to a Kindle as it is;
+- Amazon's pages are written out as steps, with no link;
+- the repair reads the filed file once into a copy and works only on that copy; it also removes the fragment of every link to a body's id, not only those of the contents; and it copies as stored, never edited, a document that Axis's strict reader refuses, saying so on the page;
+- no notice is made about a person's send; one notice names the mail server (question A10, default taken);
+- chapters are read by Axis's own bounded XML reader in an XHTML mode, not by libxml2, as stage 1c already reads the package document.
+
+## 6c. The mail client: design (stage 2b, task 10.1)
+
+Written on 2026-12-16, before any code, for the review by someone who did not write it (task 10.3). Section 10 of `tasks.md` names the two design passes of stage 2b "the mail client" and "the reader", the same two that the owner's decision of 2026-12-15 expects: sending a book by mail to a Kindle address, by SMTP and by a sign-in to Gmail, and reading a book in the browser. This section is the first, and it holds what task 10.1 puts in it: the device addresses and who approves them, the two ways of sending, the limits, the message, the repaired copy, the send and its record, "send when it arrives", the outbound binding, and where to get each thing. Nothing here was checked against Amazon or Google, and nobody contacted either for it. What it says of them is marked **believed**, with what would confirm it, and is listed again under "Believed and not confirmed".
+
+**Revised after the review.** The review of 2026-12-16 (task 10.3) found six places where a builder would have had to guess (M1 to M6) and seventeen things to change (S1 to S17), with notes (N1 to N15). This section is revised for each of them, and its last part, "The review's findings, and where each is answered", says where. Where a fix differs from the one the review offered, the section says why. The state table of "The send" and the data model of "What is stored" were then read a second time, by someone who wrote neither, against the job queue's code (`src/jobs/axis-job-lifecycle.c`, `src/jobs/axis-job-queue.c`, `src/web/axis-web-jobs.c` and `src/core/axis-module.h`), before the mail client's code (task 10.92). That reading found five things to change before code (M1 to M5) and ten more to change (S1 to S10), each checked here against the code it cites. This section is revised for each, and its last part, "The second reading's findings, and where each is answered", says where and where a fix differs from the one offered; in the text, they are "second reading, M1" and so on, to keep them apart from the review's. Where the review and this design agreed on a question for the owner, the agreed answer is the default, and the question stays under "Decisions for the owner" marked "default taken".
+
+### What it does
+
+A person who may take books (below) sends a book that Axis keeps in a folder of its own to one of their own device addresses, which an administrator approved. Axis reads the filed file once into a copy in the work area of its volume, checking its SHA-256 as it reads, repairs a second copy when the book is an EPUB, builds one message with the copy as its only attachment, and hands the message to one mail server over TLS (SMTP). "Sent" means that the server took the message. Nothing else is mailed, and nothing in Axis receives mail. The Gmail sign-in is designed below and is not built in stage 2b (question A1, default taken).
+
+### Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| M1 | A book is mailed only to a device address that an administrator approved, whose domain is on a list (`books.device_domains`, by default only addresses that end in `@kindle.com`), and that belongs to the person who sends. An address that an administrator adds for themselves is approved by that act. | Owner's constraint. Axis holds a household's mail account, and must not become a way to mail anyone. |
+| M2 | An administrator decides for each person whether they may read and send books: a switch, "May read and send books", on the person's page under Users, off by default. Administrators always may; a requester never. The switch gives Download too (question A5, default taken). | A household has children and guests. Reading or sending a whole book is more than seeing that it exists, which every user may. |
+| M3 | SMTP over TLS is the one way of sending built in stage 2b, and the recommended way for a Gmail account: an app password of an account made only for Axis's sending. The Gmail sign-in is designed in full below and deferred to a task of its own (10.12, question A1, default taken). | "Gmail: what is possible", below. |
+| M4 | TLS always: implicit TLS or STARTTLS, the server's certificate checked against its name, TLS 1.2 or later. No setting turns any of it off. | Owner's constraint. The password crosses the network. |
+| M5 | Nothing taken from a book reaches a header of the message except the attachment's file name, written in a form that cannot hold a line break, a quote or a semicolon. The subject is fixed. | Header injection is ruled out by how the message is made, not by a filter. |
+| M6 | A send is a job whose payload is the send's id only. Axis writes the final line of a send's message once at most, only from a run that moved the send from `sending` to `ending` under its own lease, in a transaction that committed. Once that run has begun the final line, the send leaves `ending` only for `sent` (a 2xx), for `failed` on the server's own refusal (a 4xx or a 5xx), or for "not known" (anything else, any stop, cancel, shutdown or lost lock included), and Axis never sends it again (the state table, under "The send"; question A12). | A book mailed twice is worse than one that a person sends again by hand. |
+| M7 | The mail client runs inside the daemon. No program is started, and nothing passes through a command line. | Owner's constraint on secrets. |
+| M8 | Mail is a traffic kind of its own, bound as a metadata provider's traffic is: under the scope "internet" when its server's address is public, under "all" always. | Owner's constraint: outbound only, under the binding. |
+| M9 | Amazon's pages are written out as steps, with no link. Google's App passwords page is linked. | Believed: Amazon's addresses differ by country store; Axis cannot confirm any of them (question A3). |
+| M10 | The repair edits the bytes of the few documents it must change and could read whole, and copies every other entry of the ZIP as it is stored. A document that Axis's strict reader refuses is copied as it is stored, never edited, and the send goes on with the page saying so. | The less the copy differs from the filed book, the less the repair can break or hide. Axis never changes what it does not understand. |
+| M11 | The filed file is read once, whole, into a copy in the work area, and hashed from the same bytes. Everything after that reads only the copy. | A file replaced between a check and a later read cannot be sent unchecked. |
+| M12 | No notice is made about a person's send. One notice names the mail server when the server or its settings fail sends (question A10, default taken). | A notice links to where it can be acted on. An administrator cannot act on another person's send, and a person follows their own on the book's page. |
+
+### Who may send, and to which addresses
+
+| | Administrator | User with "May read and send books" | User without it | Requester |
+|---|---|---|---|---|
+| Keep their own device addresses | Yes, approved when added | Yes, each waits for an administrator | No | No |
+| Send a book to their own approved address | Yes | Yes | No | No |
+| "Send to <device> when it arrives" for their own device | Yes | Yes | No | No |
+| Read in the browser (section 6d) | Yes | Yes | No | No |
+| Download | Yes | Yes (question A5, default taken) | No | No |
+| Approve, refuse or revoke an address | Yes | No | No | No |
+| Set up sending | Yes | No | No | No |
+
+A requester signs in through the request portal only, which has no books before stage 7 and no reading, sending or download in this change.
+
+**Device names.** On their account page (`/account`, "Your devices"), a person who may take books keeps up to 10 addresses, each with a name of their own: 1 to 60 characters, such as "Kitchen tablet", unique for that person with case ignored. A name holds no control character, and the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are taken out as it is typed, so that a name cannot be made to read as another on Sending books (N13).
+
+**Device addresses.** One rule, `axis_book_device_address_check()`, checks an address and writes it in lower case. Anything else is refused as it is typed, with the rule:
+
+- ASCII only, at most 254 bytes in all, and exactly one `@`.
+- A local part of 1 to 64 characters, each a letter, a digit, `.`, `_`, `+` or `-`, with no dot at either end and no two dots together. Not `%`: believed, some relays send `a%b@c` on to `b` (the "percent hack"), and a Kindle's address is believed never to need it. So no quote, comment, space, comma, `<`, `>`, CR or LF can pass.
+- A domain of at least two labels joined by dots, each label 1 to 63 letters, digits and hyphens with no hyphen at either end, at most 253 bytes, with no dot at its end. An `xn--` label is taken as written and never shown decoded.
+
+The same rule checks `books.mail_from` when it is saved and when a session begins, and checks the stored address of the device when a send's job begins and in the transaction that writes `ending` (below), so that an address changed in the database by hand is refused there too. This rule is the only thing that keeps CR, LF, `<` and `>` out of `MAIL FROM`, `RCPT TO`, From and To, and it has a test of its own (`/books/devices/address-form`). The column also has a CHECK of the same form, so that the database refuses such a row.
+
+An address also:
+
+- must have a domain of `books.device_domains`, matched whole: with `kindle.example` on the list, `a@kindle.example` is taken and `a@other.kindle.example` is not. The setting is a list of domains, in lower case, written without the `@`; its default holds only Amazon's. Believed: a Kindle's address ends in `@kindle.com`, and Amazon has used other domains for some country stores; an administrator adds those. When an administrator adds a domain, Sending books warns that every address on it can then be approved, so that a general mail domain opens every address there (question A7).
+- is unique for its person. Two persons may hold the same address, such as a household's shared Kindle: Sending books then marks the row "also a device of <the other person's name>", while it waits and after, so that an administrator who approves it knows (S7).
+- is never changed. A person removes it and adds another, which waits again.
+- waits ("Waiting for an administrator") when a person who is not an administrator adds it, and is approved at once ("Approved by you") when an administrator adds it for themselves.
+
+An administrator sees every address that waits on Sending books (`/books/sending`), with the person, the device's name and when it was added, and approves or refuses it. An approved address can be revoked there. Each approval, refusal and revocation is recorded with who and when. This departs from section 6b, which said that an administrator does not see another person's addresses: an administrator must read an address to approve it. An administrator sees another person's addresses on Sending books only, never on that person's account page, and never sends to them. An administrator who sends to a child's Kindle keeps it among their own devices.
+
+**An administrator made a user.** In the transaction that makes an administrator a user, the addresses that the person approved for themselves go back to waiting, and Sending books lists them again (N10; `/books/devices/demoted`).
+
+**At send time.** When a send is asked for, when its job begins, and in the transaction that writes `ending`: the device must still exist, belong to the person who asked, be approved, and have a domain still on the list; the person must still exist, not be disabled, and be allowed to take books; the book and its file must still exist; and the way of sending must still be the one the run began with. When any of these fails, the end of the message is not sent, the send is `failed` (or `not_sent`, for a send when it arrived), and the book's page says which (S17).
+
+The transaction that writes `ending` checks what the send's own row names, and holds what it checked until it commits (second reading, S2), so that a change committed between its check and its commit cannot be missed:
+
+1. It reads the send's `user_id`, `device_id`, `book_id` and `book_file_id`.
+2. It reads, `FOR SHARE`, the person (`app_user`, by that id), the device (`book_device`, by that id and that person), the book's file (`book_file`, by that id and that book), and the rows of `books.mail_way` and `books.device_domains` in `setting`, a setting without a row being its default. A locking read under READ COMMITTED reads a row's latest committed version, so a revocation, a demotion, a switch turned off or a setting saved that committed before it is seen; and a change of a row it read waits for this transaction to end. The rows are read in the order in which a removal's cascade reaches them (the person before the device, the file before the send), so that a removal and this transaction wait for each other and never deadlock.
+3. It checks them, and changes the send from `sending` to `ending` by statement 2 of "The send", with `user_id`, `device_id` and `book_file_id` still the ones it read, under a lock timeout of 10 seconds and a statement timeout of 30 ("The session", step 7).
+
+A removal or a change that comes once this transaction has read its rows waits for its commit, and is then too late to stop the final line, which follows the commit at once.
+
+### The two ways of sending
+
+An administrator chooses the way on Sending books (`books.mail_way`: `off` or `smtp`; `off` by default; the deferred Gmail sign-in adds `gmail`). While it is off, no Send button is shown, a send when a book arrives is `not_sent` with the reason "sending books is off", and the book's page says why (`/web/books/mail-off`).
+
+#### SMTP
+
+What the person needs:
+
+| Setting | What it holds | Notes |
+|---|---|---|
+| `books.smtp_host` | The server's DNS name. | From the mail provider's help page for mail apps. Labels as for a device address's domain, at most 253 bytes. An IP address is refused, because the certificate is checked against the name (N7); a relay on the local network is set by its DNS name. |
+| `books.smtp_port` | The port, 465 by default. | 465 for implicit TLS, 587 for STARTTLS. |
+| `books.smtp_security` | `tls` or `starttls`. | Its default follows the port. There is no value without TLS. |
+| `books.smtp_user` | The user name. | Empty for a relay that takes mail without a sign-in, which is then still sent over TLS. |
+| `books.smtp_password` | The password. | A secret setting: write-only, shown as set or not set. The deployment may give it from an environment variable or from a file that one names, which keeps it out of the database and its backups; the guide recommends that. |
+| `books.mail_from` | The address Axis sends from. | The address that each person adds to Amazon's approved list; for Gmail, the account's own address. Checked by the rule of a device address, without its list of domains. |
+
+Where to get it, on Sending books: for any provider, that the server, the port and the security are on the provider's help page for mail apps; for a Gmail account, the steps of an app password, written out, with a link to the App passwords page of the Google Account. The steps: make a Gmail account only for Axis's sending, not a person's own mailbox (below); turn on 2-Step Verification (believed to be needed); open App passwords; make one named "Axis"; type its 16 letters in the password field, or give them to the deployment from a file; type the Gmail address as the user and as the address Axis sends from; take the server's name and port from Google's help page for mail apps (believed: port 465 with TLS, and 587 with STARTTLS). Believed: an account with Google's Advanced Protection, or a work or school account whose administrator does not allow it, cannot make an app password; the page says so. The steps and the link are confirmed by a person, by hand, in the build's pull request.
+
+**Why an account only for sending** (S14). Believed: an app password gives IMAP, POP and SMTP access to the whole mailbox, reading and deleting mail included. A secret setting is stored in the database as it is, by design (`src/core/axis-settings.h`: a key on the same host would protect nothing), so every backup of the database would hold full access to that mailbox. An account made only for Axis's sending holds nothing but what Axis sent, and a password given from a file is in no backup of the database. The page and the guide say both.
+
+**Read once for each try** (second reading, S10). A run reads `books.smtp_host`, `books.smtp_port`, `books.smtp_security`, `books.smtp_user`, `books.smtp_password` and `books.mail_from` once, when its try's session begins, and uses what it read for the whole session. A change saved while a session runs applies from the next try, and Check the server reads the settings as they are when it is pressed. `books.mail_way` and `books.device_domains` are read again, under their locks, in the transaction that writes `ending` ("At send time").
+
+The session (RFC 5321, RFC 3207 for STARTTLS, RFC 4954 for AUTH, RFC 1870 for SIZE, RFC 3463 for enhanced status codes):
+
+1. **Connect** through the mail traffic's binding (below), within 30 seconds.
+2. **TLS.** With `tls`, the handshake comes first. With `starttls`: read the greeting, send `EHLO`, and require `STARTTLS` among the capabilities, or leave saying "the mail server does not offer TLS, and Axis sends mail only over TLS"; send `STARTTLS` and require 220; leave when any byte follows that answer before the handshake (text injected before TLS); after the handshake, forget every capability and send `EHLO` again.
+3. **The certificate.** GIO's TLS client, with the server's name as set (never its address) as the identity. Any validation error ends the session before anything else is sent. After the handshake, a protocol below TLS 1.2 (`g_tls_connection_get_protocol_version()`, GLib 2.70 or later) ends it too. A relay with a private certificate authority is trusted by adding that authority to the container's trust store, as for any HTTPS service Axis reaches. No switch skips the check.
+4. **Greeting.** `EHLO [127.0.0.1]`: an address literal that names nothing of the installation. Believed: submission servers accept it.
+5. **Sign-in**, only inside TLS and only when a user is set: `AUTH PLAIN` when offered, else `AUTH LOGIN`, and no other mechanism. When neither is offered after TLS and a user is set, Axis leaves ("the mail server offers no sign-in that Axis uses"). A refusal (530, 534 or 535) fails the send without a retry and begins the notice of the mail server (below). Of an answer to AUTH, Axis keeps the code and its enhanced status code, such as `5.7.9`, and none of its text (N6): believed, Gmail answers `534 5.7.9` when an app password is needed, and the page says so from those codes.
+6. **The limit and the envelope.** When the server lists `SIZE` with a number above 0 among its capabilities after TLS, that number is its limit. `SIZE` with no number, or `SIZE 0`, announces no limit (RFC 1870, section 4), so `books.mail_max_bytes` applies, as it does when the server lists no `SIZE`. The size compared is the message's size as RFC 1870 counts it: the octets that Axis writes after the answer to `DATA`, CRLF pairs included, before dot-stuffing and without the final line. Axis knows it exactly before `DATA`, from the headers, the text part, and the base64 of the copy in lines of 76 characters. A message larger than the limit is not sent ("the mail server takes messages up to N MB"), and the limit is kept for the page. Then `MAIL FROM:<from>`, with ` SIZE=<that size>` when the server listed `SIZE`, and `RCPT TO:<device address>`, one recipient, always.
+7. **The message.** `DATA`, then the message (below), dot-stuffed, in lines of at most 998 bytes, written as it is encoded from the copy. **Line endings** (second reading, S3): every line ending that Axis writes before the final line is CRLF, and Axis writes no CR and no LF but in a CRLF pair, so that no server finds the end of the data before the final line, one that also takes a bare LF for a line's end included; the message builder refuses, as a fault of Axis, a CR or an LF that is not part of a pair. The message is written and flushed up to the CRLF that ends its last line. Then the run writes `ending` ("The end of the message", under "The send"): one transaction that checks again what "At send time" names, under its locks, and changes the send from `sending` to `ending` by statement 2. It runs with a lock timeout of 10 seconds and a statement timeout of 30 seconds, well inside the 5 minutes that a server should wait for more from its client (RFC 5321, section 4.5.3.2.7). The final line (`.` and CRLF) is written only after that transaction committed and changed one row, and then at once. When it changes no row, the connection is closed without the final line, and the server does not take the message (RFC 5321, section 4.1.1.4: a message is taken only at its end). When it fails, or its commit does not answer, the connection is closed without the final line too, and "The end not begun" says what the run writes.
+8. **The answer to the final line** (second reading, M1 and M3). The run waits for it up to 10 minutes (RFC 5321, section 4.5.3.2.6), with the session's own cancellable, and no stop request shortens the wait. Every answer, and every lack of one, has one outcome:
+
+   | What comes after the final line | The send |
+   |---|---|
+   | An answer whose code begins with 2 | `sent`. |
+   | An answer whose code begins with 4 | `failed`: "the mail server said it did not take it", with its code. Not tried again (question A12, default taken). |
+   | An answer whose code begins with 5 | `failed`: "the mail server refused it", with its code. |
+   | An answer whose code begins with 3, such as a second 354 | `not_known`: an answer that does not fit the end of a message. |
+   | An answer that the parser refuses: a first digit outside 2 to 5 (`1yz`, `0yz`, `6yz` to `9yz`), a second digit outside 0 to 5, no code, a line that is too long or not ended by CRLF, lines of two codes, or too many lines | `not_known`. |
+   | No answer within 10 minutes; the connection or TLS closed or lost; any other error of the session | `not_known`. |
+
+   After `failed` on such an answer, and after `not_known`, the book's page says that Send again can deliver a second copy if the server took the message.
+9. `QUIT`. Its answer decides nothing.
+
+Time limits: 30 seconds to connect, 2 minutes for each answer, 10 minutes for the answer to the end of the message, and 30 minutes for the whole session up to the final line; the wait for the answer to the final line is never cut short.
+
+Answers are read by a bounded parser (`src/mail/axis-mail-reply.c`, with the fuzz target `tests/fuzz/fuzz-mail-smtp-reply.c`): a line of at most 1,000 bytes ending in CRLF, three digits, the first from 2 to 5 and the second from 0 to 5 (RFC 5321, section 4.2), then a space or a hyphen; at most 64 lines in one answer, all with one code (second reading, M3). Anything else ends the session as "the mail server's answer could not be read": a try that may pass before the end, and `not_known` after it. So every code that Axis keeps is from 200 to 559 with a second digit from 0 to 5, which the CHECK of `book_send.server_code` allows, and no record of a code can fail. An enhanced status code is kept only when its first digit is the answer's own and is 2, 4 or 5, as the CHECK of `server_status` allows. Of an answer, a page, the history or a job's error keeps the code, the enhanced status code when there is one, and at most 200 characters of its first line with control characters taken out, after the password, the user name and the base64 of the AUTH lines are blanked from it. Of an answer to AUTH, only the two codes.
+
+**Check the server**, a button on Sending books, runs steps 1 to 5 and `QUIT`, sends no message, and says what it found: the TLS version, the name the certificate holds, the SIZE, the AUTH mechanisms, and whether the sign-in was taken. It runs at most once a minute. A check that passes ends the notice of the mail server; one that fails on the server or its settings begins it.
+
+#### Gmail: what is possible
+
+What was established on 2026-12-15 (section 6b): Google's device authorization grant does not allow Gmail's scopes; `gmail.send` is a sensitive scope; a client in "Testing" publishing status gets refresh tokens that expire after 7 days; Gmail's scope for SMTP with OAuth is restricted; Google keeps at most 100 refresh tokens for each account and client. Believed besides, and to be confirmed with a test Google account by a person before any code of the sign-in:
+
+- Google retired the out-of-band flow, in which its page shows a code to copy, in 2022 (believed).
+- A client of the type "Desktop app" may redirect to `http://127.0.0.1` at any port without registering the port (believed).
+- Google gives a Desktop app client a client secret that it does not treat as confidential, and its token endpoint asks for it (believed).
+- A client whose publishing status is "In production", with the user type External, gets refresh tokens that do not expire after 7 days even before it is verified; its consent screen warns that Google has not verified the app, and it is capped at 100 users (believed).
+- A Web application client must redirect to an address on a public domain over HTTPS (believed), which an installation with no public address does not have.
+- `gmail.send` does not allow reading the account's own address (believed), so the sign-in asks for `openid` and `email` too.
+- Changing the Google account's password revokes its tokens that have Gmail's scopes (believed).
+- Gmail takes at most 25 MB of attachments in a message, and the Gmail API's media upload at most 35 MB (both believed).
+
+So, for a program with no public address, one grant is possible: the authorization code with PKCE (RFC 7636) and a loopback redirect, finished by hand. Axis never listens for the redirect. After the administrator allows Axis, their browser fails to open `http://127.0.0.1:<port>/?state=...&code=...`, as expected, and the administrator copies that address from the address bar into a field on Sending books. Whose client:
+
+- **(a) The project's.** The project registers one Desktop client and ships its id and secret, as it did for Hardcover. Until Google verifies it for `gmail.send` (believed: a privacy policy and a home page on a domain the project proves, and a review by Google), the client is in testing: believed, at most 100 test users that the project names, and tokens that expire after 7 days. It cannot serve installations before it is verified, and after that the project answers to Google for every installation.
+- **(b) Each administrator's own.** Each administrator makes a Desktop client in a Google Cloud project of their own and sets it "In production" without verification: one household, one user, and the warning screen passed by the person who made the client. Believed: its tokens do not expire after 7 days. The cost is about ten steps in the Google Cloud console, written out on Sending books.
+- **(c) Testing status, with either client.** A sign-in again every 7 days. Not offered.
+
+**The default taken (question A1): build SMTP, and do not build the Gmail sign-in in 2b.** SMTP with an app password sends from a Gmail account with no client, no console, no verification, no warning screen and no token that expires, and it serves every other mail provider too; its secret is one password. The Gmail sign-in adds a second transport (the Gmail API), a second secret (a refresh token, and a client secret), a sign-in finished by a pasted address, and about ten steps at Google for each administrator, to reach the same Kindle. Its gain is in what its secret can do (S14): believed, an app password opens the whole mailbox, reading and deleting mail included, and is stored in the database as it is, while a `gmail.send` token can only send. The default holds because the guide recommends an account made only for Axis's sending, whose mailbox holds nothing of a person's, and a password given from a file, which is in no backup of the database; with both, an app password exposes little more than a `gmail.send` token would. The sign-in becomes worth building when app passwords stop working for the owner's account (believed: Google has retired sign-ins by password alone before), or when the owner wants no password of the account stored at all. Then it is built as (b), as task 10.12, in a pull request of its own.
+
+#### The Gmail sign-in: designed and deferred (task 10.12)
+
+Not built in stage 2b (question A1, default taken). This design is kept for task 10.12, which builds it after stage 2b and only on the owner's word, in a pull request of its own that someone who did not write it reviews, with a migration of its own (`book_mail_signin`) and its own spec requirements. Stage 2b's code, migration, pages and tests have none of it.
+
+- **Settings.** `books.gmail_client_id` (not secret); `books.gmail_client_secret` (a secret setting); `books.gmail_refresh_token` (secret and internal, as Hardcover's: never on the Settings page, never given by the deployment). The sign-in's state without its token (since when, how it ended) is a row of `book_mail_signin`, as `meta_signin` keeps Hardcover's. The access token is in memory only.
+- **Where to get it.** Sending books writes out the steps: make a project in the Google Cloud console; switch on the Gmail API; set up the OAuth consent screen with the user type External, the scope `gmail.send`, and the publishing status "In production"; make an OAuth client of the type "Desktop app"; type its id and secret here. It links to the Credentials page of the console, and says that Google's sign-in will warn that it has not verified the app, and that the administrator who made the client may go on.
+- **Starting.** "Sign in with Google" (a form) makes one attempt, held in memory only: a state of 32 random bytes, a PKCE verifier of 32 random bytes (method S256), and a port drawn from 49152 to 65535, valid for 10 minutes, one attempt at a time. The page shows a link to Google's authorization page with the client id, the redirect `http://127.0.0.1:<port>/`, the scopes `openid`, `email` and Gmail's `gmail.send`, the challenge, the state, `access_type=offline` and `prompt=consent`, and a field: "Paste the address your browser shows after you allowed Axis".
+- **Finishing.** The pasted address, at most 2,048 bytes, is taken only when it is `http://127.0.0.1:<port>/` with the attempt's port and nothing else before its query, when its query has at most 10 parameters of at most 1,024 bytes each, and when its `state` is the attempt's, compared in constant time. An `error` parameter ends the attempt with Google's reason from a fixed list of words, else "Google did not allow Axis to send". The `code` is exchanged once, by Axis, at Google's token endpoint, with the verifier and the client's secret, through the HTTP client under the mail traffic kind, with no redirect followed.
+- **The answer** must hold a refresh token, an access token, an ID token and a `scope`. The `scope` must hold `gmail.send`, and no scope but `openid`, `email`, Gmail's `gmail.send` and the long name of `email`, an address that ends in `/auth/userinfo.email`, in which Google is believed to return `email` (S13). The ID token, which came straight from Google's token endpoint over TLS (believed: OpenID Connect Core, section 3.1.3.7, lets a client rely on that TLS check instead of the token's signature), must have an `aud` that is the client id, an `iss` of Google's, and `email_verified` true, and its `email` must pass the rule of a device address before it becomes the address Axis sends from (S13). Any other answer ends the sign-in, and a refresh token that came with it is revoked at once.
+- **Renewing.** Not Hardcover's rule (S13). Believed: Google does not rotate its refresh tokens, so a refresh whose answer was lost is tried again with the same token, three times a minute apart, before Sending books says that the sign-in is failing. Only an answer `invalid_grant` loses the sign-in, and the notice of the mail server names the Gmail sign-in and links to Sending books. A new refresh token in an answer is stored before the access token is used.
+- **Sending.** The Gmail API's `messages.send`, with a media upload of the message (`message/rfc822`) and at most 25 MB of attachment. The send is written `ending` before the request, by the same transaction as for SMTP. A 2xx with a message id: `sent`. A request that was never sent (`AxisHttpResponse.sent` false): the end was not begun, and the run moves the send back to `queued` to be tried again, as "The end not begun" says for SMTP. Anything else after the request went out, a 429 or a 503 with `Retry-After` included: `not_known` (M3e), and not tried again. Believed, Google did not take a message that it answered 429 or 503 to, but at most once does not rest on a belief. (An SMTP server's 4xx to the final line is its own statement about the message, and is `failed` with the warning beside Send again, question A12; an HTTP 429 or 503 speaks of the request, so the sign-in keeps `not_known`.)
+- **Signing out.** The refresh token is revoked at Google, then forgotten.
+- **Its tests**, with task 10.12: `/books/kindle/gmail-paste`, `/books/kindle/gmail-scope`, `/books/kindle/gmail-id-token`, `/books/kindle/gmail-renew`, `/books/kindle/gmail-after-request` and `/web/books/gmail-client-where` (under "Tests", below).
+
+### Limits checked before a send
+
+| Limit | Value | Status | Confirmed by |
+|---|---|---|---|
+| Amazon: the size of an e-mail | 50 MB, taken as 50,000,000 bytes of attachment, the smaller reading of "MB". | Believed. | A person reading Amazon's help page for sending documents by e-mail, in the build's pull request. |
+| Amazon: the formats taken by e-mail | EPUB, taken and converted by Amazon; PDF, taken as it is; MOBI no longer; AZW3 not. | Believed. | The same page. |
+| Amazon: the sender | Mail from an address that is not on the person's Approved Personal Document E-mail List is dropped. | Believed. | The same page, and one send from an address that is not on the list to a test Kindle address. |
+| Amazon: a refusal | Amazon reports a document it cannot take by mail to the address it came from. | Believed. | A test send of a made-up EPUB that Amazon refuses. |
+| An SMTP server | The SIZE it announces, when above 0, compared with the message's size. | Read from the server. | |
+| An SMTP server that announces no SIZE, `SIZE` with no number, or `SIZE 0` | `books.mail_max_bytes`, 25,000,000 bytes by default, compared with the message's size. | A setting (question A6, default taken). | |
+| A person's sends | `books.sends_per_person`, 20 in any 24 hours, sends when a book arrives included. | A setting (question A6, default taken). | |
+| The installation's sends | `books.sends_per_day`, 100 in any 24 hours. Believed: a personal Gmail account sends at most about 500 messages a day. | A setting (question A6, default taken). | |
+
+**What counts** (S5). A person's limit and the installation's count the sends made in the last 24 hours, by when each was made (`created_at`), in the states `queued`, `preparing`, `sending`, `ending`, `sent` and `not_known`. Each send counts once, however many times it was tried. A send that is `failed` or `not_sent` does not count. The count is made:
+
+- when a send is asked for, in the transaction that makes it, under a transaction lock for every send of the installation (`pg_advisory_xact_lock()` with the key that `AXIS_BOOKS_SEND_LOCK` names), so that a thousand quick posts make no more sends than the limit allows; the rest are refused with the limit's words;
+- again when its job begins, over the sends made before it (lower ids), so that a limit lowered since, and sends when a book arrived (made in the import's transaction without this count), are held to it. Past the limit, a send by hand is `failed` and a send when it arrived is `not_sent`, each with the limit's words.
+
+What is sent, by format:
+
+- **EPUB:** the repaired copy (below).
+- **PDF:** a copy as it is, never repaired. The subject never says "convert" (believed: that word asks Amazon to convert a PDF), so Amazon keeps it a PDF. This adds to section 6b, which named no PDF.
+- **KEPUB, MOBI, AZW and AZW3:** not sent. The book's page says that it cannot be sent to a Kindle by e-mail as it is (decision 13).
+
+On the book's page, before a send: the format, the file's size against the smallest limit that applies (Amazon's for its attachment; the SIZE last seen, else `books.mail_max_bytes`, for the message that the filed file would make: its base64 in lines of 76 and 2 KiB of headers), the device's state, and the person's and the installation's last 24 hours. A Send button is shown only when all pass, and otherwise the page says which does not. In the job, all again, then the copy's size, and the exact size of the message against the SIZE that the server announces in that session.
+
+### The message
+
+Made by Axis (`src/mail/axis-mail-message.c`), every header written by Axis:
+
+```
+Date: <now, as RFC 5322 writes it, in +0000>
+From: <books.mail_from>
+To: <the device address>
+Subject: A book from Axis
+Message-ID: <the send's message_token@the domain of the From address>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="axis-<32 random hexadecimal digits>"
+
+--axis-<the same digits>
+Content-Type: text/plain; charset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+Sent by Axis.
+--axis-<the same digits>
+Content-Type: application/epub+zip
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="The Saltmere Ledger - Ann Example.epub";
+ filename*0*=UTF-8''The%20Saltmere%20Ledger%20-%20Ann%20Example.epub
+
+<the copy in base64, 76 characters a line>
+--axis-<the same digits>--
+```
+
+- **The file name** is the only part of a header that a book gives. It comes from the filed name (`<Title> - <Author>.<ext>`), cut to 120 characters on a character boundary, in two forms. `filename` is ASCII: letters, digits, space, `.`, `-`, `_`, `(` and `)` kept, every other character written as `_`, at most 60 characters before the extension, in quotes. `filename*` (RFC 2231, MIME's form) is the name in UTF-8 with every byte other than a letter, a digit, `.`, `-` or `_` percent-encoded, split into continuations of at most 60 bytes. Neither form can hold a quote, a backslash, a semicolon, a CR or an LF. HTTP has no continuations, so Download writes the same name in HTTP's form (section 6d, S1).
+- **The attachment's type** is fixed by the format: `application/epub+zip` or `application/pdf`.
+- **No display name** in From or To, and the device's name never appears in the message. No header names Axis's version or its host. No Reply-To, Cc or Bcc.
+- **The Message-ID** is the same for every try of one send (second reading, S5): its left part is the send's `message_token`, the 32 hexadecimal digits of a random UUID made with the send's row, and its right part the domain of the From address that the session read. Believed: some receivers drop a message whose Message-ID they have already seen; Axis does not rely on it. A change of `books.mail_from` to another domain between two tries of one send changes the right part. Send again is a new send, and a new Message-ID.
+- **The boundary** holds a hyphen, which base64 never writes, so it cannot occur in the attachment.
+- **Addresses** pass the rule of a device address when the send begins and again when `ending` is written, so nothing in `MAIL FROM`, `RCPT TO`, From or To can end a line.
+- **Built once, from the copy,** and written into the session as it is encoded, every line ended by CRLF ("The session", step 7).
+
+### The repaired copy
+
+Made in the job, before the session opens. An EPUB takes every step; a PDF takes steps 1, 2 and 5, and its copy of step 2 is the one sent.
+
+1. **Room.** The copies need, in the work area (`.axis-work`) of the book's volume and above `import.free_space_floor`, the file's size, and for an EPUB twice the file's size and 1 MiB. With too little, the try fails for a reason that may pass ("too little room on <the volume's name> to copy the book"), on the retry schedule of "The send" (S6).
+2. **Read the filed file once.** It is opened through the volume guard, read only, and its size must be `book_file.size_bytes`. It is read once, from its start to its end, into the run's `-copy` ("The copies' names"), made exclusively in the work area through the volume write layer, and its SHA-256 is taken from the same bytes as they are written; the copy is then flushed. The SHA-256 must be `book_file.sha256`. A file whose size or SHA-256 differs is not sent ("the book's file changed since Axis filed it"), and the copy is removed. From here on nothing reads the filed file: the repair, the check and the message read only the copy's descriptor (M2, M11).
+   - **No SHA-256 recorded** (`book_file.sha256` is empty: a file that stage 3 links by identification or by hand, or one whose import could not read it whole). The send goes on without the check (question A11, default taken). The send's row records it (`hash_checked` false), the book's page says "Axis had no checksum of this file to compare, and sent it as it is on disk", and the SHA-256 just taken is written to `book_file.sha256` (`... WHERE sha256 IS NULL`), so that the next send of the file is checked.
+3. **Find the faults and write the repaired copy** (EPUB). The container is read from the copy by the EPUB reader: the container code of stage 1c, split out of `axis-book-file.c` into `src/import/axis-book-epub.c` and shared with the import's reader and with the reader of section 6d. A file that is locked, not an EPUB, or not readable within the bounds is not sent. The repair reads the documents below, records each edit as a byte span and the bytes that replace it, and writes the run's `-repaired` copy as "The ZIP that the repair writes" says.
+4. **Check the repaired copy.** It is read again by the EPUB reader, and must be readable, not locked, and have the same title, authors and ISBNs as the copy of step 2. Otherwise it is not sent.
+5. **Send it, then remove the copies that the run made**, whatever came of the send and whether or not the run still holds it, by their names, which hold the run's own token, and nothing else (second reading, S4).
+
+**The copies' names** (second reading, S4). `.axis-kindle-<send id>-<run token>-copy` and `.axis-kindle-<send id>-<run token>-repaired`: the send's id, 1 to 19 digits with no leading zero, and the run's lease token, the 32 lower-case hexadecimal digits of the UUID that its claim of the job gave it, without hyphens. Every claim gives a new token, and a run makes its copies only after its take wrote that token into the send's `lease`, so no two runs ever make the same name, and a name says which run made it. A run makes each copy exclusively, never opens or removes a name that exists already, and removes only names that hold its own token: the copies it made, which no other run makes or removes. A run that lost its send removes those and nothing else, and never a copy of another token, which may belong to the run that holds the send now. A copy is never told by its inode, since an inode's number names a file only while that file exists and is given to the next one after it (the lesson of c766258). The volume write layer gains this form (`axis_volume_write_kindle_name_valid()`), which `axis_volume_write_work_name_valid()` takes and `axis_volume_write_temp_name_valid()` does not. So a copy is never taken for an import's temporary file (`.axis-partial-` and digits), whose handling on every volume, those of Movies and TV included, is unchanged. The copies of the runs before it, which hold other tokens, a run leaves to the tidy; until the tidy removes them, they count against the room of step 1.
+
+**The work area's tidy** (`src/transcode/axis-conversion-tidy.c`) accounts for a copy by its send and its token (S12; second reading, S4). It leaves a copy whose token is the `lease` of its send while that send is in `preparing`, `sending` or `ending`: it belongs to the run that holds the send. After its grace time, it removes a copy whose token is not its send's lease, a copy of a send in `queued` or in a final state, and a copy of a send that no longer exists: each was made by a run that no longer holds its send, since the lease changes only by a take and is kept in `ending` and after it. A run that still reads such a copy keeps reading it after its name is removed. The name and the send's row decide whose copy a file is; as for every leftover of the work area, the tidy removes a name only when it is still, after the grace time, the file it listed.
+
+**The four faults, and what each edit changes.** The list comes from the research of 2026-12-15, and is believed: a repair tool that the community uses before Send to Kindle repairs these four (believed), and no page of Amazon's that was read names them. A person confirms it before code, by sending a made-up EPUB with each fault to a test Kindle address, once as it is and once repaired (task 10.3).
+
+| Fault | Where Axis looks | The edit | What it never does |
+|---|---|---|---|
+| A document without its UTF-8 declaration | Each item of the manifest of the type `application/xhtml+xml`: the chapters and the navigation document. | When the document's bytes, after an optional UTF-8 byte order mark, do not begin with `<?xml`, the whole document is valid UTF-8, and the strict reader read it whole: insert `<?xml version="1.0" encoding="utf-8"?>` and a line feed at its start, after the mark. | A document that has a declaration keeps it, whatever encoding it names. A document without one that is not valid UTF-8 and not UTF-16 is not repaired, and the book is not sent ("a chapter is not in UTF-8, and Axis does not convert text"): it is the one fault of the list that Axis finds and cannot repair. |
+| A link to a body element by its id | `href` of every `a` in every XHTML document of the manifest, and `src` of every `content` in the NCX. | For each XHTML document whose `body` has an id: a link that resolves (by the rules of section 6d) to that document with that id as its fragment loses the fragment. The new value is the same address without `#` and what follows it. | Any other link, any id, the `body` itself. A link to a document that the reader refused keeps its fragment, since Axis cannot know that document's body id. Section 6b named the links of the contents only; the edit covers every link, because the same link in a chapter is believed to be refused too. |
+| A missing or malformed language tag | The package document's `metadata`. | No `dc:language`: insert `<P:language>xx</P:language>` before the end of `metadata`, with P the prefix that the document binds to the Dublin Core namespace, or with a declaration of that namespace on the element when it binds none. The first `dc:language` empty, or not shaped as a language tag (2 or 3 letters, then subtags of 1 to 8 letters or digits joined by hyphens, at most 35 characters): its text replaced. The value: the file's first well-formed `dc:language`; else the language of the book's file that Axis stored at import; else the matched edition's; else the first language of the book's profile. It is written as a language tag: the ISO 639-1 code when the language has one, else the three-letter code that Axis holds (BCP 47 takes either; N8). When Axis knows neither, the book is not sent. | A well-formed tag is left as it is, even of a language that Amazon may not take (believed: Amazon takes some languages only). Axis does not give a book a language that it does not have. |
+| An image element without a source | `img` in every XHTML document of the manifest. | An `img` with no `src`, or with one that is empty or only white space: when it has no content (`<img .../>`, or its start tag followed at once by its end tag), it is removed, from its `<` to the end of its end tag or of its `/>`. When it has content, which XML allows, only its start tag and its end tag are removed, and its content stays (S11). | Any `img` with a source; any other element; any text. |
+
+**Documents that the strict reader refuses** (M1). The repair edits a document only when the bounded XML reader, in the XHTML mode of section 6d, read it whole. A document that the reader refuses is copied as it is stored, with no edit at all, the declaration included, and the send goes on: Axis never changes what it does not understand. Such a document is one:
+
+- whose declaration names an encoding other than UTF-8 or US-ASCII, such as `windows-1252`;
+- that begins with a UTF-16 byte order mark (`FE FF` or `FF FE`), or with `<?` in UTF-16 (`00 3C 00 3F` or `3C 00 3F 00`);
+- with white space before its declaration, an internal subset, a second document type declaration, a named reference outside the table, or anything else that the reader refuses;
+- past a bound of the reader.
+
+Edits that depend on such a document are not made either: a link to it keeps its fragment. The send's row counts the documents copied unchecked, and the book's page and the send say so: "Axis could not check 2 of the book's documents (written in an encoding Axis does not read) and sent them as they are. Amazon may refuse the book." Two cases stop the send instead: the package document, which the EPUB reader must read for the book to be read at all; and a document without a declaration that is neither valid UTF-8 nor UTF-16, as the table says (`/book-file/kindle-fix/unreadable-document`, and a fuzz seed of each form).
+
+What the repair never changes: the text of any document; any element or attribute but those edits; any entry's name, order or presence; the manifest, the spine, the package's unique identifier (to which font obfuscation is keyed) and every piece of metadata but the language; anything under `META-INF/`; images, fonts and styles; a document that the reader refused; the filed file, which it reads once, read only, into the copy of step 2 (and the tests check its SHA-256 after). It adds no entry and no script, and converts nothing.
+
+**How the edits are made.** The documents are read by the bounded XML reader in the XHTML mode of section 6d, which also gives the byte span of each start tag, each attribute's value and each element's content. An edit replaces exactly such a span, and every other byte of the document is copied. A value that Axis writes has `&`, `<` and the quote of the attribute escaped.
+
+**The ZIP that the repair writes** (S11). Axis's first writer of ZIP files:
+
+- Every entry, in the order of the original's central directory, `mimetype` first.
+- An entry with no edit is copied as stored: its packed bytes, method, CRC-32, sizes, time and name unchanged.
+- An entry with edits is inflated, edited, deflated through GIO's `GZlibCompressor` (raw), and given its new sizes and CRC-32, computed by Axis with the table that ZIP uses (GLib has none).
+- `mimetype` is written stored and first, whatever the original did; when the original's was deflated, it is the one entry packed anew without being one of the four faults.
+- The general-purpose flags. Bit 11 (the name is UTF-8) is kept as the original's central directory has it, so that a name outside ASCII is still read as the manifest names it. Bit 3 (a data descriptor follows) is cleared on every entry, since the sizes and the CRC-32 are in the local header. Bits 1 and 2 (the deflate options) are cleared on an entry deflated anew and kept on one copied. Every other bit is kept. An entry with bit 0 (encrypted) set is refused by the reader before the repair begins, as today.
+- Local headers are written from the central directory's values: no data descriptor, no ZIP64 (the reader refuses ZIP64), no extra field and no comment. "Version needed to extract" is 20; "version made by" and the external attributes are the original's.
+
+**Bounds.** At most 10,000 entries (the reader's bound); each document it reads at most 8 MiB inflated and 16 MiB packed; at most 128 MiB inflated in all; at most 100,000 edits; a repaired copy no larger than the original plus 1 MiB, and within the send's limit; 2 minutes in all, looked at between entries. Past a bound, the book is not sent: "Axis could not prepare the book for a Kindle: <which bound>."
+
+**Its fuzz target**, `tests/fuzz/fuzz-book-kindle-fix.c`, asserts more than that nothing crashes: every input is either refused within the bounds, or gives a copy that the EPUB reader reads with the same title, authors and ISBNs, whose entries without edits are the original's bytes, whose documents that the reader refused are the original's bytes, whose edited documents differ from the original only inside the edits' spans, and that a second repair leaves as it is.
+
+### The send
+
+A send is a row of `book_send` and a job of the kind `books.send`, on a queue of its own, `books.mail`, with a concurrency of 1, so that sends run one at a time in the daemon. The job's payload is `{"send": <id>}` and nothing else. Its de-duplication key is `books.send:<id>`. It has 4 attempts, with the queue's back-off from 5 minutes, capped at 2 hours (`axis_job_fail()`). The send's row and its job are written in one transaction. `books.send` is not a remote kind: `axis-worker`, which claims only remote kinds and is outside the outbound binding, can never take it (N1).
+
+**The Jobs page.** The Books module registers `books.send` with a sentence of its own (`AxisModuleInfo.job_retry_elsewhere`, `src/core/axis-module.h`), so that the Jobs page refuses Retry of a send's job and says: "This job cannot be retried from the Jobs page. Open the book's page and use Send again, which says first whether the mail server may already have taken the book." A Retry there would set the job's attempts back to none (`retry_sql`, `src/jobs/axis-job-lifecycle.c`) and run a send again as itself (second reading, M1 and S8). Cancel stays, and does what "A stop request" says. `books.send-check` is retried as itself.
+
+**What a run knows of its job.** Every claim of a job gives it a new lease token (`claim_sql`, `src/jobs/axis-job-lifecycle.c`), which the job's context gives its handler (`axis_job_context_get_lease_token()`, a getter that `src/jobs/axis-job-context.h` gains with task 10.5). While a run lives, the queue renews its lease, and this daemon's sweep passes over its own busy workers, so within one daemon no second run of a send starts while one runs. A second run starts only after the first lost its job: its daemon was killed, or lost the database's lock (the lease is then not renewed, and the daemon ends itself when its handlers have not returned 25 seconds later, `AXIS_DAEMON_LOCK_STOP_GRACE_MS`), and another daemon or the next start took the job back. The job's context tells a run to stop when a person cancels its job on the Jobs page, when the daemon shuts down (with a grace of 30 seconds by default, `AXIS_JOBS_GRACE_PERIOD`) or loses its lock, and when its lease is lost.
+
+**The statements that change a send** (second reading, M5). Four, each one committed statement. A job's clause in them is read from the statement's snapshot, which can be older than the job's row; what keeps two runs of one send apart is the send's own `lease`, which PostgreSQL checks again on the row's latest version before it changes the row. Every statement that a run makes keeps `lease` as it finds it, but the take, which writes it.
+
+1. **The take**, by a run that claimed the send's job, as it begins. From `queued`, `preparing` or `sending`, never from `ending` or a final state, while the job is the run's; it writes the run's token into `lease`:
+
+   ```
+   UPDATE book_send SET state = 'preparing', lease = <the run's token>, tries = tries + 1,
+          started_at = coalesce(started_at, now())
+    WHERE id = <the send> AND state IN ('queued', 'preparing', 'sending')
+      AND EXISTS (SELECT 1 FROM job
+                   WHERE job.id = book_send.job_id AND job.state = 'running'
+                     AND job.lease_token = <the run's token>)
+   ```
+
+   When it changes no row, the run reads the send. In `ending`, it makes statement 4, which changes nothing unless the job is still the run's. In a final state, or with its job lost, it changes nothing. Either way it sends nothing, removes nothing and ends.
+
+2. **A change under the lease**: every other change that a run makes, from the state it expects, while the send's lease is the run's token and its job is the run's:
+
+   ```
+   UPDATE book_send SET state = <new>, ...
+    WHERE id = <the send> AND state = <expected> AND lease = <the run's token>
+      AND EXISTS (SELECT 1 FROM job
+                   WHERE job.id = book_send.job_id AND job.state = 'running'
+                     AND job.lease_token = <the run's token>)
+   ```
+
+   A run whose change finds no row has lost the send, or, in the transaction that writes `ending`, the send's person, device or file changed under it ("At send time"): it closes its session without the final line, sends nothing more, writes nothing more, and removes only the copies it made ("The copies' names"). When its job is still its own, it ends its try as one that may pass, and the job's next run finds why.
+
+3. **The end's record**, by the run that wrote `ending`, once it began to write the final line. With no job's clause: the take never takes a send in `ending`, and no statement changes the lease of a send in `ending` or after it, so the run whose token the row holds in `ending` is the one that wrote the final line, and it alone knows the answer, whoever holds the job by then.
+
+   ```
+   -- A 2xx answer (sent), or a 4xx or a 5xx answer (failed, with the code):
+   UPDATE book_send SET state = <sent | failed>, server_code = ..., ended_at = now(), ...
+    WHERE id = <the send> AND lease = <the run's token> AND state IN ('ending', 'not_known')
+   -- Anything else (not_known):
+   UPDATE book_send SET state = 'not_known', reason = <why>, ended_at = now()
+    WHERE id = <the send> AND lease = <the run's token> AND state = 'ending'
+   ```
+
+   So an answer that comes to that run after another writer recorded `not_known` (statement 4) still replaces it, and nothing else does.
+
+4. **Not known, by another writer**: a run that claimed the send's job and whose take found the send in `ending`, or `books.send-check` ("Left behind"). It keeps the lease it finds, so that statement 3 can still record a late answer:
+
+   ```
+   UPDATE book_send SET state = 'not_known', reason = 'interrupted', ended_at = now()
+    WHERE id = <the send> AND state = 'ending'
+      AND <the run's job is running under its token | no job of the key books.send:<id> is queued or running>
+   ```
+
+A post of a send by hand makes the row and its job; an import, or `books.send-check` after it, makes the sends of "Send when it arrives"; `books.send-check` and a post end a send left behind ("Left behind"). Nothing else changes a send.
+
+**The end of the message.** In `sending`, the run writes the message as "The session", step 7, says, up to the CRLF that ends its last line, and flushes it. Then it writes `ending` in one transaction (statement 2, with the checks of "At send time" under their locks), and, only when that transaction committed and changed one row, writes the final line at once, with nothing between the commit and the write. From the moment it begins to write the final line, the run has **begun the end**. The final line's write and the answer's read use a cancellable of the session's own, which only the 10-minute limit for that answer cancels; the job's cancellable is never passed to them, so that no stop request cuts the wait for the server's answer (second reading, M1).
+
+**The end not begun** (second reading, S1). A transaction that writes `ending` can commit and still return an error, when the database's answer to the commit is lost. A run whose transaction did not answer that it committed never writes the final line: it closes the session without it, and, once the database answers again, reads the send. In `sending` under its lease, the transaction did not commit, and the try failed for a reason that may pass (statement 2, from `sending`). In `ending` under its lease, with its job still its own, it changes the send from `ending` to `queued`, or to `failed` on the job's last attempt, with the reason "the database did not answer before the end of the message was sent" and `ending_at` made null (statement 2, from `ending`): the end was never begun, so no server can have taken the message. Anything else (its lease or its job lost): it writes nothing, and another writer records `not_known` ("What Axis cannot know"). This is the one change out of `ending` that does not record the end, and only the run that wrote `ending` makes it, because only it knows that it never began the final line.
+
+**A stop request** (second reading, M1): a Cancel on the Jobs page, a shutdown, a lost lock, or a lost lease.
+
+- **Before the end is begun** (in `preparing`, in `sending`, and in `ending` before the final line's write begins, which follows the commit at once): the run stops at its next check (between steps, and within any read or write of the session, which uses the job's cancellable until then), closes the session without the final line, and:
+  - on a Cancel, writes `failed` with the reason `cancelled` ("Cancelled on the Jobs page.") by statement 2, so that the send is final at once and frees the unique index of one open send; its job then ends as cancelled;
+  - on a shutdown or a lost lock, writes nothing: the queue hands the job back without using an attempt (`axis_job_hand_back()`), and the next run takes the send by statement 1;
+  - on a lost lease, writes nothing (its statements would find no row), and leaves the send to the run that holds it.
+
+  A Cancel of a job that no run holds (queued, or waiting on its back-off) ends the job at once and changes no send: `books.send-check`, or the person's next post of the same send, ends the send `failed` with the reason `cancelled` ("Left behind").
+- **Once the end is begun**, no stop request changes what comes of the send. The run waits for the answer, up to 10 minutes, and records it by statement 3: `sent` on a 2xx, `failed` on a 4xx or a 5xx, `not_known` on anything else ("The session", step 8). After a Cancel, the Jobs page shows the cancel as asked while the run waits; the job then ends as succeeded (`sent`) or as cancelled (anything else). A shutdown waits for the answer until its grace ends, and a lost lock until the daemon ends itself: the send stays `ending`, and the next run records `not_known` by statement 4. A lost lease does not stop the wait, and statement 3 needs no job. A send whose end was begun is never `queued`, never `not_sent`, and `failed` only on the server's own refusal of the final line.
+
+From `ending` on, a run returns to the queue as a job that must not run again: a success for `sent`, a permanent failure (`AXIS_JOB_ERROR_PERMANENT`) for anything else. A job that the queue hands back all the same (a failure at a shutdown is handed back, `src/jobs/axis-job-queue.c`) finds the send in `ending` or a final state at its next run, and ends there.
+
+| State | Written before it is entered | Every way out | A restart of the daemon in this state | What the book's page shows |
+|---|---|---|---|---|
+| `queued` | The row (the book, its file, the person, the device, the key of the device's address, their names as they were, why, the way, the Message-ID's token) and its job, in one transaction: a post, under the lock of "What counts"; or the import's savepoint, or `books.send-check`, for a send when it arrived. Or, by statement 2 from `preparing` or `sending`, after a try that failed for a reason that may pass and was not the job's last, the reason and when, as the job goes back on its back-off; or from `ending` when the end was not begun. | `preparing`, by statement 1, by the run that claimed its job. `failed` ("Left behind"), when no job of its key is queued or running. | Nothing to undo. The job is claimed as usual. | "Waiting to be sent." After a try: "Tried at 14:05: <reason>. Axis tries again in about 10 minutes." With no job of its key queued or running: "Axis stopped trying: <its job was cancelled, or it was interrupted>." |
+| `preparing` | By statement 1, from `queued`, `preparing` or `sending`: the run's token in `lease`, `tries` counted, `started_at`. Then the checks of "At send time", of the format and of the limits are made, and the copies. | By statement 2: `sending` (the copies made and checked); `queued` (a reason that may pass, not on the job's last attempt); `failed` (a reason that cannot pass, the job's last attempt, a check that failed for a send by hand, a Cancel); `not_sent` (a check, the format, a limit or the way of sending that failed for a send when it arrived). By statement 1: `preparing` again, by a run that took the job back. `failed` ("Left behind"). | The job was handed back at a graceful stop or a lost lock (no attempt used), or is taken back after a kill (its attempt used). The next run takes the send by statement 1 and makes copies of its own; the copies of the run before it are left to the tidy. No mail server was given a message. | "Preparing a copy for a Kindle." |
+| `sending` | By statement 2 from `preparing`: the copy's size, the message's size and the repairs. Then the session is opened, and the message written up to the CRLF that ends its last line. | `ending`, by statement 2 in the transaction that checks "At send time" again under its locks. Otherwise as `preparing`: `queued`, `failed` or `not_sent` by statement 2, a Cancel and a check made in that transaction included; `preparing` by statement 1; `failed` ("Left behind"). | As for `preparing`. The final line was never written, and a server takes a message only at its end (RFC 5321, section 4.1.1.4), so the next run sends the message again from its start, in a new session. | "Sending." |
+| `ending` | By statement 2 from `sending`, in the transaction that checks "At send time" again under its locks: `ending_at`. Committed before the final line is written, which follows at once. | Once the end is begun, only a record of it: `sent` on a 2xx, `failed` on a 4xx or a 5xx, by statement 3 (the run that wrote `ending`); `not_known` on anything else, any stop of that run included, by statement 3, or by statement 4 (a run that took the job later, or `books.send-check`). Before the end is begun, and only by the run that wrote `ending`: `queued`, or `failed` on the job's last attempt ("The end not begun"). | The next run's take finds no row. It writes `not_known` by statement 4, keeping the lease it finds, sends nothing for this send, and removes nothing. | "Sending.", while the run that wrote it waits for the answer; then as the state recorded. |
+| `sent` | By statement 3, from `ending` or `not_known`, on a 2xx answer to the final line: the code, `ended_at`. | None. | Final. | "Sent to Kitchen tablet at 14:02: the mail server took it. Amazon delivers it to the device when the address Axis sends from is on your approved list. If it does not arrive, Amazon may have refused it, and says so by mail to the address Axis sends from." |
+| `not_known` | From `ending`: by statement 3 (no answer to the final line within 10 minutes, the connection or TLS lost, a 3xx answer, an answer that the parser refuses, or any other error of the session); or by statement 4 (a restart in `ending`, or the end's run stopped). The reason, `ended_at`; the lease kept. | `sent`, or `failed`, by statement 3 only: an answer that came late to the run that wrote `ending`. Nothing else, and nothing tries it again; Send again makes a new send. | Final for every writer but statement 3. | "Axis cannot tell whether the mail server took it: <why>. Look on the device before you send it again: if the server took it, Send again delivers a second copy." |
+| `failed` | The reason, `ended_at`. By statement 2: from `preparing` or `sending` (a reason that cannot pass, the job's last attempt, a check that failed for a send by hand, a Cancel), or from `ending` when the end was not begun. By statement 3: from `ending` or `not_known`, on a 4xx or a 5xx answer to the final line, with its code. By `books.send-check` or a post, from `queued`, `preparing` or `sending` ("Left behind"). | None. | Final. | Before the end was begun: "Not sent: <reason>.", with Send again, and for an administrator a link to Sending books when the reason is the mail server's. On a refusal of the final line (`ending_at` set), never "Not sent": "The mail server said it did not take it (451 4.3.0)." for a 4xx, or "The mail server refused it (554 5.6.0)." for a 5xx, then "If it took it anyway, Send again delivers a second copy: look on the device first.", with Send again. |
+| `not_sent` | By statement 2, from `preparing` or `sending`: a send when it arrived whose checks of "At send time", format, limits or way of sending failed; the reason, `ended_at`. | None. | Final. | "Not sent when it arrived: <reason>." |
+
+**Sent twice, read off the table.** Axis writes the final line of one send's message at most once. Only the run that moved the send from `sending` to `ending` under its own lease writes it, once, after that transaction committed. Once that run has begun the end, the send leaves `ending` only by a record of the end (statements 3 and 4), and no record leads to a state from which a run sends: the take never takes a send in `ending` or after it. The one way from `ending` back to `queued` is made only by that run, and only when it never began the final line. Two runs of one send at once (one that lost its job and one that took the job back) cannot both write the final line: either the second took the send with its own token, and the first's change to `ending` finds no row, because PostgreSQL checks `lease` again on the row's latest version; or the first wrote `ending` first, and the second's take finds no row.
+
+So Axis never mails one send twice by itself, and no answer to the final line is tried again. A second copy can arrive only when a person presses Send again, which makes a new send with a new id and a new Message-ID, after a send whose end was begun: after `not_known`, or after `failed` on the server's 4xx or 5xx answer to the final line. Axis takes such an answer as true (question A12), but an answer can be untrue (believed: a filter or proxy in front of a provider's queue that lost the queue's 250 answers 451 although the message was queued), and the server may have taken the first copy. The page says so beside Send again after either, and Send again asks to confirm within 24 hours of the person's send of the same book to the same address. Two persons who hold one address each send on their own (question A13).
+
+**What Axis cannot know, and says so:**
+
+- whether a server took the message when it gave no answer to the final line, a 3xx answer, or an answer that the parser refuses (`not_known`);
+- whether a send whose run stopped once the end was begun was taken (`not_known`);
+- whether a server's refusal of the final line is true: a 4xx or a 5xx is taken as true, the send is `failed` and not tried again, and Send again delivers a second copy if the server took the message all the same (question A12);
+- a server's 2xx whose record could not be written. The run tries its record for 10 minutes, by statement 3, which needs no job; if the daemon stops first, the send stays `ending` and becomes `not_known` by statement 4, though the server took it. An answer that reaches the run that wrote `ending` after another writer recorded `not_known` replaces it (statement 3), and nothing else does;
+- a send whose run wrote `ending`, lost the database before it began the final line, and lost its job before the database answered again: another writer records `not_known` (statement 4), though the end was never sent ("The end not begun");
+- whether Amazon delivered a book that the server took: `sent` never means delivered.
+
+**Tries** (second reading, S8). A try fails for a reason that may pass when, before the end is begun: a connection could not be made, the outbound interface is down, an answer did not come in time, an answer could not be read, or the server answered 4xx; there is too little room for the copies (S6: on the same schedule, and it uses a try, so that a send that cannot be copied fails with its reason within the hour instead of waiting without end); or the transaction that writes `ending` did not commit, or its answer was lost ("The end not begun"). The send goes back to `queued` and its job back on the queue's back-off: tried again after about 5, 10 and 20 minutes (each delay scaled by a random factor of 0.5 to 1), then `failed` with the last reason. The last try is the job's: the run's job context gives its attempt and the job's 4 attempts (`axis_job_context_get_attempt()`, `axis_job_context_get_max_attempts()`), and a run that fails on the last writes `failed`, not `queued`. `book_send.tries` counts the runs that took the send, for the page, and decides nothing. A run that a graceful stop or a lost lock stopped before the end uses no try: the queue hands its job back and gives the attempt back (`hand_back_sql`). A run whose daemon was killed uses the try it began: the sweep and the take-back keep the attempt. Nothing sets the attempts back, since the Jobs page's Retry is refused for `books.send`. A 4xx answer to the final line is not a reason that may pass: it is the server's refusal, and the send is `failed` (question A12).
+
+**Failed at once:** a certificate that does not check, TLS below 1.2, no TLS offered, no AUTH PLAIN or LOGIN while a user is set, a sign-in refused, a 5xx answer before the final line, a 4xx or a 5xx answer to the final line, a message above the server's SIZE or `books.mail_max_bytes`, a recipient refused, a copy that cannot be repaired, a file that changed, a chapter not in UTF-8, a book whose language Axis does not know, a Cancel before the end is begun, and a device, a person, a book, a file or a way of sending that no longer passes the checks of "At send time".
+
+**Left behind.** A send whose job ended without ending the send (its attempts used by daemons that were killed, its job cancelled while no run held it, or its job removed) is ended by a job that runs when the daemon starts and every hour (`books.send-check`): `ending` becomes `not_known` (statement 4), and `queued`, `preparing` or `sending` becomes `failed`, with the reason `cancelled` ("Cancelled on the Jobs page.") when its job was cancelled and `interrupted` ("Axis stopped trying after it was interrupted.") otherwise, each only when no job of its key is queued or running. A post of a send by hand makes the same change, in its own transaction and before it makes the new send, to a send left behind of the same file to the same address by the same person, so that such a send never holds the person back for the hour. The condition on the job is read from the statement's snapshot; a send's job can only end (its key names one send, and its Retry is refused), so a stale read only leaves a send for the next check (`/books/kindle/left-behind`). `books.send-check` also makes the sends of "Send when it arrives" that an import's savepoint could not make.
+
+**On the book's page.** The sends card shows, for each of the last 10 sends: the device's name, when, by hand or because it arrived, the repairs made ("added a UTF-8 declaration to 3 chapters, set the language to en"), the documents copied unchecked, whether the file had a checksum to compare, and the state in one sentence (the table). An administrator sees every person's sends with the person's name; anyone else sees only their own (S4). While one of the shown sends is not final, the card asks for itself again every 5 seconds (`hx-get`, `hx-trigger="every 5s"`, `hx-swap="outerHTML"`, as the Hardcover sign-in's card of the Book details page does), so that a person who sent sees it end; a card with only final sends does not ask. "Send again" is offered after `failed` and `not_known`, with the sentence that it can deliver a second copy whenever the end of the first was begun. A second send of the same book to the same address by the same person within 24 hours asks to confirm first, a device removed and added again included (second reading, S7). While a send of that file to that address by that person is not final, no second one is made (a unique index, under "What is stored"); a post that meets it is answered "A send of this book to Kitchen tablet is already on its way."
+
+**The history** (`book_event`) gains four kinds: `sent_to_device`, `send_failed`, `send_not_known`, and `send_not_made` (a send when it arrives that was not made). The kind `not_sent` already exists, for a grab that never reached its download client, and is not reused. Every user may read History, so an event of a send names neither the person nor the device: its text is a fixed sentence with the reason, such as "A copy was sent to a Kindle by mail." or "A send to a Kindle failed: the mail server refused the sign-in.", and its `by_user` is empty. Who sent it and to which device are on the send's row, shown on the book's page only to that person and to administrators (S4), as section 6d keeps a reading place private. Never the address.
+
+**Notices** (question A10, default taken; S3). One kind, under "Needs attention", for administrators:
+
+- `books.mail`, "Waiting for you": names the mail server (its name as set) and links to Sending books, when the server or its settings fail sends: a certificate that does not check, no TLS or TLS below 1.2, no AUTH mechanism that Axis uses, a sign-in refused, or the sender refused (a 5xx answer to `MAIL FROM`). It is worked out from `book_mail_status` (since when, and the reason's code), which a send and Check the server keep, and it goes when a send is taken or Check the server passes.
+
+No notice is made about a person's send. An administrator cannot act on another person's send, and a person sees their own on the book's page, which follows it while it runs. A send when it arrives that is `not_sent` makes no notice either; otherwise a device that waits for approval would raise a notice for each book that arrives. The book's page says why to its person. Notices for each person are left out ("Left out"). A notice holds no address and no secret.
+
+### Send when it arrives
+
+Off by default. On a book's page, while the book has no file and is not handed over, a person who may take books ticks "Send to <device> when it arrives" for one of their own approved devices. The choice is a row of `book_send_wish` (the person, the device, the book), one for each; the page lists the person's own, each with a way to take it back. A post that names another person's device, for a wish or to remove a device, is answered as for a device that does not exist (`/web/books/device-ids-of-others`). From stages 4 and 5, the same choice on a followed series or author is a row with the follow instead of the book (tasks 6.4 and 7.3).
+
+In the transaction that records a book's file filed by an import (`book_file.came` is `import`) in a folder Axis keeps, each wish of that book, and each wish of a follow that added it made before the file arrived, becomes a `book_send` row `queued` "because it arrived", with its job, and the wish of the book ends. A file that stage 3 links by identification or by hand was already on disk; it is not an arrival and fulfils no wish (N9; `/books/kindle/arrival-only-import`).
+
+**A send never fails an import** (second reading, M4). The sends are made after a savepoint of the import's transaction, by statements that no conflict can fail:
+
+1. One `INSERT ... SELECT` makes, for each person with a wish of the book (or, from stages 4 and 5, of a follow that added it), one send for each of their devices that a wish names: `queued`, "because it arrived", for the file just recorded, with the key of the device's address, the names as they are (cut in the statement to their columns' lengths), and a Message-ID's token. One row for each person and address (`DISTINCT ON (user_id, address_key)`), so that a book's wish and a follow's wish of one person that name one device make one send. It ends with `ON CONFLICT (book_file_id, user_id, address_key) WHERE state IN ('queued', 'preparing', 'sending', 'ending') DO NOTHING`, so that an open send of that file to that address by that person makes no row and no error. (None can exist for a file that this transaction records; the statement does not rely on it.)
+2. A job for each row that the insert returned (`axis_job_enqueue()`, whose key `books.send:<id>` is new).
+3. The wishes of the book are removed. A wish that made no row adds `send_not_made` to the history ("A send when it arrived was not made: one to the same device was already on its way."), and its person sees the open send on the book's page.
+
+Before these statements, the savepoint sets the key that ties a send's device to its person (`book_send_device_owner`, which the database otherwise checks at the commit; "What is stored") to be checked at once, so that it is checked inside the savepoint and can never fail the import's commit. If a statement after the savepoint fails all the same, the import rolls back to the savepoint and commits the file's record without the sends: the wishes stay, and `books.send-check` makes their sends within the hour, by the same statements, for each wish of a book whose file an import filed after the wish was made and that has no send of that file to that device by that person. An import never fails, and its record never rolls back, because of a send.
+
+The sequence that the second reading gave: a person's send of book B to "Kitchen tablet" is `queued` after a connection that could not be made; the person removes B's file, so the send's `book_file_id` becomes null while it stays open; the person ticks "when it arrives"; a new file of B is imported before the send's next try. The insert makes a second send, for the new file, since an open send whose file was removed has a null `book_file_id` and holds no other file back; the first send fails at its next try, "the book's file was removed" (`/books/kindle/arrival-never-fails-import`).
+
+Because the rows and their jobs are written in the import's transaction (or, after a savepoint that failed, in that of `books.send-check`), a crash neither loses nor doubles them. The checks of "At send time", the format, the limits (counted over the sends made before it) and the way of sending are made when the job begins. A send that fails one is `not_sent`, with the reason on the book's page for its person: "Not sent to Kitchen tablet when it arrived: the address waits for an administrator's approval." A book handed over, or of a format that is not sent, ends the wish unsent, with `send_not_made` in the history. Past the person's limit, a send when it arrived is `not_sent` with that reason, and the person can send the book by hand later. One person's choice never sends to another person's device (`/books/kindle/arrival-not-sent`).
+
+### The outbound binding
+
+- A traffic kind of its own, `AXIS_OUTBOUND_TRAFFIC_MAIL`, among the kinds that the scope "internet" binds (`axis_outbound_traffic_is_internet()`), for the SMTP connection (and, with task 10.12, the Gmail sign-in's and the Gmail API's HTTPS requests). Under "internet", a server at a public address is bound, and a relay on the local network is reached directly, as a Prowlarr on the same network is. Under "all", every one is bound.
+- The SMTP connection is the daemon's first outbound connection that `src/core/axis-http.c` does not make. Its socket is made, the binding is asked (`axis_outbound_decide()`, with the address judged by `axis_http_address_is_public()`), the socket bound (`axis_outbound_bind_socket()`) or the connection refused, and then connected, by one helper, `axis_outbound_connect()` in `src/core/`, which stage 6b's IRC and DCC connections use too. Each of the server's addresses is tried in turn under the same rule.
+- With the interface missing, down or without an address, no connection is made, the try fails for a reason that may pass, and the book's page and Sending books say that the outbound interface is down. Nothing leaves by another route.
+- The Outbound network page lists "Mail for books" with whether it is bound. The other traffic kinds bind as before (`/outbound/kinds-unchanged`).
+- `books.send` runs in the daemon only, never in `axis-worker` (N1).
+- Believed: Google may question a sign-in to a Gmail account that comes from a VPN's address. The guide says so.
+
+Nothing listens: the SMTP client only connects out.
+
+### What is stored
+
+The migration `books_in_hand` adds the tables below (M5). Every foreign key has its index. A send keeps the names it shows as they were, so that its row outlives what it names, and the record that keeps a send at most once is never deleted under a running send.
+
+**`book_device`**: a person's device address.
+
+| Column | Type | Rule |
+|---|---|---|
+| `id` | bigint, identity | Primary key. |
+| `user_id` | bigint, not null | `app_user`, ON DELETE CASCADE. |
+| `name` | text, not null | 1 to 60 characters, no control character. |
+| `address` | text, not null | CHECK: at most 254 characters, `address = lower(address)`, and the rule of a device address as a regular expression. |
+| `state` | text, not null | CHECK: `waiting`, `approved`, `refused` or `revoked`. |
+| `added_at` | timestamptz, not null | Default now. |
+| `decided_by` | bigint | `app_user`, ON DELETE SET NULL. |
+| `decided_by_name` | text | The deciding administrator's name as it was, 1 to 200 characters. |
+| `decided_at` | timestamptz | CHECK: null exactly while `waiting`. |
+
+Unique: `(id, user_id)`, which the keys from `book_send` and `book_send_wish` that tie a device to its person name (second reading, S6); `(user_id, address)`; and `(user_id, lower(name))` as a unique index. Indexes: `decided_by`; `address` (for "also a device of"); `added_at` where `state = 'waiting'` (Sending books).
+
+**`book_send`**: a send.
+
+| Column | Type | Rule |
+|---|---|---|
+| `id` | bigint, identity | Primary key. |
+| `book_id` | bigint | `book`, ON DELETE SET NULL. |
+| `book_file_id` | bigint | `book_file`, ON DELETE SET NULL. (`book_file` cascades from `library_file` and from `book`, so removing a file or a book sets this to null and is never blocked by a send.) |
+| `user_id` | bigint | `app_user`, ON DELETE SET NULL. |
+| `device_id` | bigint | `book_device`, ON DELETE SET NULL. With `user_id`, also the key `book_send_device_owner` (below). |
+| `address_key` | bytea, not null | The SHA-256 of the device's address when the send was made (`sha256(convert_to(address, 'UTF8'))`); CHECK 32 bytes. It lets the database compare a send's address with another's after the device is removed or added again, without keeping the address on a send (second reading, S7). Never shown. |
+| `message_token` | text, not null | Default the 32 hexadecimal digits of a random UUID (`replace(gen_random_uuid()::text, '-', '')`); CHECK `^[0-9a-f]{32}$`. The left part of the Message-ID, the same for every try (second reading, S5). |
+| `job_id` | bigint | `job`, ON DELETE SET NULL. |
+| `book_label`, `user_label`, `device_label` | text, not null | The names as they were: 1 to 600, 200 and 60 characters. Never the address. |
+| `why` | text, not null | CHECK: `by_hand` or `arrived`. |
+| `way` | text, not null | CHECK: `smtp` (task 10.12 adds `gmail`). |
+| `state` | text, not null | CHECK: `queued`, `preparing`, `sending`, `ending`, `sent`, `not_known`, `failed` or `not_sent`. |
+| `lease` | uuid | The token of the run that holds it; null until a first run takes it. Only the take changes it, so it is kept in `ending` and after. CHECK: set in `preparing`, `sending` and `ending` (second reading, S9). |
+| `tries` | integer, not null | Default 0; CHECK at least 0, with no upper bound. The runs that took the send, shown on the page; the last try is the job's last attempt, not this count (second reading, S8). |
+| `reason` | text | A code from a fixed list, CHECK `^[a-z_]{1,40}$`; the sentence shown is the code's. |
+| `server_code` | smallint | CHECK from 200 to 559, with a second digit from 0 to 5 (`server_code % 100 < 60`): exactly the codes that the parser reads (second reading, M3). |
+| `server_status` | text | The enhanced status code, CHECK `^[245]\.[0-9]{1,3}\.[0-9]{1,3}$`. |
+| `server_text` | text | At most 200 characters, cleaned and blanked as "The session" says; never of an answer to AUTH. |
+| `hash_checked` | boolean | False when the file had no SHA-256 to compare. |
+| `fix_declarations`, `fix_links`, `fix_images`, `unchecked` | integer, not null | Default 0; CHECK at least 0. |
+| `fix_language` | text | The language tag set, at most 35 characters. |
+| `copy_bytes`, `message_bytes` | bigint | CHECK at least 0. |
+| `created_at` | timestamptz, not null | Default now. |
+| `started_at`, `ending_at`, `ended_at` | timestamptz | CHECK: `ended_at` is set exactly in `sent`, `not_known`, `failed` and `not_sent`, which a send never leaves for an open state. CHECK, one way only: `ending_at` is set in `ending`, `sent` and `not_known` (`state NOT IN ('ending', 'sent', 'not_known') OR ending_at IS NOT NULL`); a `failed` send keeps it after a refusal of the final line, which the page's warning reads, and "The end not begun" makes it null as it moves the send back (second reading, S9). |
+
+Unique: one open send of a file to an address for each person, `(book_file_id, user_id, address_key) WHERE state IN ('queued', 'preparing', 'sending', 'ending')` (second reading, S7 and M4). A device removed and added again has the same address, so it cannot open a second send while the first is open; a send whose file was removed has a null `book_file_id` and holds no new file of the book back; and two persons who hold one address each send on their own (question A13). Key: `book_send_device_owner`, `FOREIGN KEY (device_id, user_id) REFERENCES book_device (id, user_id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED`, a check that a send's device is its person's, made at the commit, which `device_id`'s and `user_id`'s own keys keep true when a device or a person is removed by setting their columns to null first, in whatever order PostgreSQL runs them (second reading, S6). A transaction that must not fail at its commit (an import's) sets it `IMMEDIATE` before it makes a send. Indexes: `(book_id, created_at DESC)` for the book's page; `(book_id, user_id, address_key, created_at)` for the confirmation within 24 hours; `(user_id, created_at)` and `(created_at)` for the limits; `(state) WHERE state IN ('queued', 'preparing', 'sending', 'ending')` for `books.send-check`; `book_file_id`, `device_id` and `job_id`.
+
+**`book_send_wish`**: `id` (bigint, identity, primary key); `user_id` (not null, `app_user`, ON DELETE CASCADE); `device_id` (not null); `book_id` (not null, `book`, ON DELETE CASCADE; stages 4 and 5 make it nullable beside a follow, with a CHECK that exactly one is set); `created_at`. Key: `FOREIGN KEY (device_id, user_id) REFERENCES book_device (id, user_id) ON DELETE CASCADE`, so that a wish names a device of its own person in the database too (second reading, S6); both of its actions remove the wish, so their order does not matter. Unique: `(user_id, device_id, book_id)`. Indexes: `book_id`, `(device_id, user_id)`. The page still checks that the device is the person's when the wish is made, to answer a post that names another's as one for a device that does not exist.
+
+**`book_place`** (section 6d): `user_id` (not null, `app_user`, ON DELETE CASCADE); `book_id` (not null, `book`, ON DELETE CASCADE); `book_file_id` (`book_file`, ON DELETE SET NULL, which "a place in another file" needs); `item` (integer, CHECK 1 to 5,000); `page` (integer, CHECK 1 to 200); `updated_at`. Primary key: `(user_id, book_id)`. Indexes: `book_id`, `book_file_id`.
+
+**`book_mail_status`**: one row (`id` smallint primary key, CHECK `id = 1`): `failing_since` (timestamptz), `reason` (a code, as `book_send.reason`), `checked_at` (timestamptz). The notice of the mail server is worked out from it.
+
+**`app_user.books_in_hand`**: boolean, not null, default false (question A4).
+
+**`book_event_kind`** is replaced, as each stage replaces it, with the four kinds of a send added.
+
+**Settings:** `books.mail_way`, `books.smtp_host`, `books.smtp_port`, `books.smtp_security`, `books.smtp_user`, `books.smtp_password` (secret), `books.mail_from`, `books.mail_max_bytes`, `books.device_domains`, `books.sends_per_person`, `books.sends_per_day`.
+
+**A send when what it names is removed:**
+
+| Removed | Its rows | A send in `queued`, `preparing` or `sending` | A send in `ending` | A final send |
+|---|---|---|---|---|
+| The book | `book_send.book_id`, and by `book_file`'s cascade `book_file_id`, become null; the book's wishes and places go. | Its run finds the book gone at its next check (when it begins, or in the transaction that writes `ending`): `failed`, "the book was removed"; the final line is never sent. | A removal that comes while the transaction that writes `ending` holds its rows waits for its commit. The final line is then sent or being sent, and its answer is recorded as usual. | Kept, with its names, for the installation's count and Sending books. |
+| The book's file (delete with files, an import that replaces the record) | `book_file_id` becomes null. | `failed`, "the book's file was removed". | As above. | As above. |
+| The device address | `device_id` becomes null; its wishes go. | `failed`, "the device was removed". | As above. | As above. |
+| The person | `user_id` becomes null, and `device_id` too, by their own keys, in either order; their devices, wishes and places go. | `failed`, "the person was removed". | As above. | Kept, counting for the installation. |
+
+The copies of a send that failed so are removed by its run, or by the tidy (`/books/kindle/removed-during-send`).
+
+Never stored: a message, a copy after its send, a transcript of a session, the text of an answer to AUTH, an access token, a device's address on a send (only its key). A send's row in a final state is removed by the history's retention (`src/jobs/axis-history.c`) as the book's events are, never within 24 hours of its end.
+
+**Secrets.** The SMTP password is read with the settings' getter when a session begins, held in memory that is wiped when it is dropped (`axis_secret_free()`), and put only in the AUTH line inside TLS. The AUTH line and its base64 are wiped once written. It is never in a page (a secret setting is write-only: "set", "not set", or "given by" the variable that gave it), a log line at any level, debug included (`docs/REPORTING.md` asks people to turn debug on and send their logs), a job's payload (the send's id only), a plugin's event (a send makes none), a notice, the history, an error's text (fixed sentences, and a server's text with it blanked), or a command line (no program is started; the deployment gives a secret by an environment variable or a file that one names, as for the other secrets).
+
+### Pages and addresses
+
+- **Sending books** (`/books/sending`, for administrators, in Books' third row after Format profiles): the way of sending; the SMTP settings with where to get them, and why an account only for sending; Check the server; the address Axis sends from, which each person adds at Amazon; the domains, with the warning when one is added; the limits in force and the SIZE last seen; the last 24 hours' sends of every person; and the device addresses by person, waiting first, with Approve, Refuse and Revoke, and "also a device of <name>" where two persons hold one address.
+- **Your devices** on the account page (`/account`), for a person who may take books: their addresses and states; add and remove; the address Axis sends from, or that sending is not set up yet; and where Amazon shows a Kindle's address and where its approved list is, written out: "On Amazon, open Manage Your Content and Devices, then Preferences, then Personal Document Settings. Each Kindle and Kindle app is listed there with its Send to Kindle e-mail address. Under Approved Personal Document E-mail List on the same page, add <the address Axis sends from>." Believed: the names of those pages, and that a Kindle also shows its address in its own settings.
+- **A book's page:** Send to (a choice of the person's approved devices, and Send); Send again; Send to <device> when it arrives, while the book has no file; the sends card; and, when there is no Send, why.
+
+| Method and address | What |
+|---|---|
+| `POST /books/<id>/send` | Send to one of the person's devices (its id; `again` to confirm a second send within 24 hours). |
+| `GET /books/<id>/sends` | The sends card alone, which the card asks for while a send runs. |
+| `POST /books/<id>/arrival` | A wish on or off (the device's id). |
+| `POST /account/devices`, `POST /account/devices/<n>/remove` | Add a device address; remove one. |
+| `GET /books/sending`, `POST /books/sending` | The page; its settings. |
+| `POST /books/sending/check` | Check the server. |
+| `POST /books/sending/devices/<n>/approve`, `.../refuse`, `.../revoke` | An administrator's decision. |
+
+Every form carries the session's token against forged requests, as every form of Axis does. A device id of another person, in any of these, is answered as one that does not exist.
+
+### Threats and how each is met
+
+| Threat | How it is met |
+|---|---|
+| A password in a page, a log line, a job, an event, an error or a command line. | A secret setting, write-only; the job's payload is an id; no plugin event; fixed sentences, and a server's text with the secrets and their base64 blanked; no text of an answer to AUTH kept; nothing run as a program. Tested with every path forced, at the debug log level (`/mail/secrets/nowhere`, `/mail/secrets/no-command-line`). |
+| A database backup that opens a person's mailbox. | The guide recommends an account only for Axis's sending, and the password given from a file. |
+| Credentials sent to a server that is not the one set, or in the clear. | TLS before AUTH, always; the certificate checked against the name set, which must be a DNS name; no switch to skip it. |
+| STARTTLS taken away by someone in the path, or text injected before TLS. | STARTTLS required on a STARTTLS port; bytes after the answer to STARTTLS end the session; the capabilities read again after TLS. |
+| A title or an author that adds a header or a recipient. | Headers written by Axis; a book gives only the file name, in forms that hold no quote, semicolon or line break; one recipient, from an approved device's id, never from text typed at send time. |
+| An address that adds a recipient or a command. | One rule for device addresses and the sender's address, checked when typed, when a job begins and when `ending` is written, and by the column's CHECK; no `%`, quote, comment, comma, `<`, `>`, CR or LF. |
+| Axis used to mail anyone, or to send spam through the household's account. | Addresses on an allowed domain only, approved by an administrator, the person's own; limits for each person and for the installation, counted when asked under a lock and again in the job; one recipient; no form takes a free address at send time. |
+| A person sending to another person's device. | The device's owner checked when asked, when the job begins and when `ending` is written; refused for everyone, administrators included. |
+| A device revoked, or a person's switch turned off, while a session runs. | Checked again in the transaction that writes `ending`, before the final line, on what the send's own row names, with the person, the device, the file and the two settings read `FOR SHARE`, so that a change committed before is seen and one after waits for the commit (second reading, S2). |
+| A hostile EPUB passed on to the mail, or the filed book changed. | The filed file read once into a copy, hashed from the same bytes; the repair reads only the copy; the repaired copy made within bounds and read again before it is sent; never made from a locked file; documents the reader refuses copied as stored, never edited; the copies only in the work area, under a name of their own form, and removed after. |
+| A book mailed twice. | The final line only from the run that wrote `ending` under its lease, once; never again by Axis after it, whatever the server answers or the run is told (a 4xx to the final line is not retried, question A12); a confirmation for a second send of the book to the same address by the same person within 24 hours, and a warning beside Send again after a send whose end was begun; one open send of a file to an address for each person; the job keyed by the send's id, and its Retry refused on the Jobs page. A server whose refusal is untrue, and two persons who hold one address, can still bring a second copy (questions A12 and A13). |
+| A cancel, a shutdown or a lost lock that turns a send whose end was sent into "not sent". | Once the end is begun, the final line's write and the answer's read use the session's own cancellable, and the send leaves `ending` only for `sent`, `failed` on the server's refusal, or `not_known` (second reading, M1). |
+| An import that fails because of a send. | The sends made after a savepoint, by an insert that skips a conflict, one send for each person and address, with the device's key checked inside the savepoint; a failure there leaves the file recorded, and `books.send-check` makes the sends (second reading, M4). |
+| A run that removes another run's copy. | Each run's copies hold its own token in their names, and a run removes only those; the tidy removes the rest after its grace time, never by an inode alone (second reading, S4). |
+| Mail leaving by another route while a VPN is down. | The mail traffic kind under the binding; refused while the interface is down; nothing falls back. |
+| A hostile or broken mail server. | Its answers read by a bounded, fuzzed parser; their text cut, cleaned and escaped where shown; TLS checked, so a server that is not the one set cannot pass as it. |
+| An address changed after it was approved. | Addresses cannot be changed; a new one waits again; approvals are recorded; an administrator made a user loses their own approvals. |
+| A person's devices seen by others. | Shown to their owner, and to administrators on Sending books only; the history names neither the device nor the person; the logs name the device, never its address. |
+| A device name made to read as another. | Bidirectional controls taken out of names. |
+
+### Tests
+
+Test programs: `tests/test-mail.c` (the SMTP client and the message, against a stand-in mail server with TLS from a test authority, no database), `tests/test-books-kindle.c` (the sends, the devices and the copies, with a database and the stand-in), `tests/test-book-file.c` (the repair), `tests/test-web-books.c` (the pages), `tests/test-outbound.c` (the binding), and the tests of the shared code named below. Each rule above has a test here, and each test here a rule above.
+
+Devices and who may:
+
+- `/books/devices/address-form`: With `books.device_domains` set to `kindle.example` for the test, each of these fails the rule's form, and is refused both as a device address and as `books.mail_from`: `a@kindle.example@evil.example`, `"a"@kindle.example`, `a@kindle.example.`, `a@kindle.example,b@evil.example`, `a(c)@kindle.example`, `a%b@kindle.example`, an address with CR, LF and `RCPT TO:` in it, a local part of 65 characters, and an address of 255 bytes. `A@KINDLE.EXAMPLE` is stored as `a@kindle.example`. `a@evil.kindle.example` and `a@xn--kndle-9ya.example` pass the form and are refused as device addresses by the list of domains, and the second is shown as written. A device row altered in the database to hold CR and LF is refused by the column's CHECK; with the CHECK dropped for the test, the job refuses it before any command is sent, and a `books.mail_from` altered in the database is refused when the session begins.
+- `/books/devices/name-form`: A device name with a bidirectional control is stored without it; a second name that differs only in case is refused.
+- `/books/devices/waits-for-approval`: An address that a user adds waits, no Send names it, and Sending books lists it.
+- `/books/devices/domain-refused`: An address whose domain is not in `books.device_domains` is refused when added and cannot be approved; adding a domain shows the warning.
+- `/books/devices/shared-address`: An address that another person holds is taken, and Sending books marks it "also a device of" that person.
+- `/books/devices/own-only`: A send to another person's approved device is refused, an administrator's post included.
+- `/books/devices/approved-by-admin`: An administrator's approval is recorded with who and when, and a send to the address is then queued.
+- `/books/devices/revoked`: An address revoked after a send was queued is not sent to, and the send fails with the reason.
+- `/books/devices/demoted`: When an administrator is made a user, the addresses they approved for themselves wait again.
+- `/web/books/rights`: Read, Send and Download for an administrator, a user with and without the switch, and a requester.
+- `/web/books/device-ids-of-others`: `POST /books/<id>/arrival`, `POST /books/<id>/send` and `POST /account/devices/<n>/remove` with another person's device id are answered as for a device that does not exist, and change nothing.
+- `/web/books/mail-off`: With `books.mail_way` off, no Send is shown, a posted send is refused, and a book that arrives with a wish is `not_sent` with the reason.
+
+The session (stand-in server):
+
+- `/mail/smtp/no-starttls`: A server on a STARTTLS port that offers no STARTTLS is left before AUTH or MAIL.
+- `/mail/smtp/wrong-certificate`: A certificate of another name or authority ends the session before anything else is sent.
+- `/mail/smtp/tls-version`: A server that agrees only TLS 1.1 is left before AUTH or MAIL.
+- `/mail/smtp/starttls-injection`: A byte after the answer to STARTTLS ends the session.
+- `/mail/smtp/capabilities-again`: After STARTTLS, `EHLO` is sent again, and AUTH offered only before TLS is not used.
+- `/mail/smtp/no-auth-mechanism`: A server that offers neither AUTH PLAIN nor AUTH LOGIN after TLS, while a user is set, is left, and the send fails with the reason.
+- `/mail/smtp/auth-refused`: A 535 fails the send at once, begins the notice of the mail server, and keeps no text of the answer; `534 5.7.9` keeps both codes, and the page says that an app password is needed.
+- `/mail/smtp/host-name`: An IP address as `books.smtp_host` is refused when saved.
+- `/mail/smtp/size`: A message larger than the server's SIZE is not sent, and the page names the server's limit; with `SIZE 0` and with `SIZE` alone, `books.mail_max_bytes` applies; the size compared is the encoded message's, and `MAIL FROM` carries it.
+- `/mail/smtp/accepted`: A 250 to the end of the message makes the send `sent`, with the time.
+- `/mail/smtp/final-answer`: Each answer to the final line has the outcome of step 8: a 250 makes the send `sent`; a 451 makes it `failed` with "the mail server said it did not take it" and the code, is not tried again, and the page says beside Send again that it can deliver a second copy; a 554 makes it `failed` with the same warning; a 354, an answer of each code that the parser refuses (`150`, `099`, `600`, `999`, `260`, `590`), an answer that cannot be read, no answer and a connection lost make it `not_known`; every code recorded passes the column's CHECK; in each, the stand-in received exactly one end of data, and no second session comes.
+- `/mail/smtp/lost-after-end`: The connection lost after the end of the message makes the send `not_known`, and no retry is made.
+- `/mail/smtp/temporary`: A 4xx before the end of the message, an answer that does not come within its time limit, and an answer that cannot be read before the end are tried again on the queue's back-off, at most three times, then fail.
+- `/mail/smtp/reply-codes`: The parser reads codes from 200 to 559 with a second digit from 0 to 5, and refuses a first digit outside 2 to 5 and a second outside 0 to 5 as an answer that cannot be read; the fuzz target has a seed of each (second reading, M3).
+- `/mail/smtp/settings-per-try`: A password, a host and `books.mail_from` changed while a session runs are not used in that session, and are used by the next try (second reading, S10).
+- `/web/books/check-server`: Check the server says the TLS version, the certificate's name, the SIZE, the AUTH mechanisms and whether the sign-in was taken, sends no message, and refuses a second check within a minute.
+- `/mail/message/header-injection`: A title and an author with CR, LF, quotes, a semicolon, "Bcc:" and characters outside ASCII give the headers Axis writes, one recipient, and a file name in its two safe forms.
+- `/mail/message/shape`: One recipient, the fixed subject, a text part and the attachment, base64 lines of 76 characters, no line over 998 bytes.
+- `/mail/message/line-endings`: In the bytes that the stand-in receives between the answer to `DATA` and the final line, every CR is followed by an LF and every LF follows a CR, and no line begins with an unstuffed `.`; a stand-in that also ends data at a bare LF and a `.` finds the end only at the final line (second reading, S3).
+- `/mail/secrets/nowhere`: With the SMTP password set and the log level at debug, no page, log line, job row, event, history entry, notice or error of a send (sent, refused, failed, each fault forced) holds the password or its base64.
+- `/mail/secrets/no-command-line`: A send starts no program.
+
+The send:
+
+- `/books/kindle/ending-fenced`: A run whose lease was taken by another run, and a run whose send is no longer `sending`, do not send the final line, and the stand-in sees no end of data from them; each removes only the copies it made.
+- `/books/kindle/take-and-records`: The four statements of "The send": the take moves a send from `queued`, `preparing` or `sending` only while the job is the run's, and refuses one in `ending` or a final state; a change under the lease finds no row after another run's take; a run whose take finds `ending` records `not_known` and keeps the lease; the end's record writes `sent` from `ending` and from `not_known` under the run's lease with the job no longer the run's, and `not_known` only from `ending`; a run that holds neither the lease nor the end records nothing (second reading, M5).
+- `/books/kindle/stop-while-ending`: A Cancel on the Jobs page, a shutdown and a lost lock, each while the stand-in holds back its answer to the final line: the run keeps waiting with the session's own cancellable; a 250 then makes the send `sent`, a 451 `failed`, and no answer `not_known`; after a shutdown whose grace ends first, the next run records `not_known`; the send is never `queued`, `not_sent` or `failed` without the server's answer, and the stand-in sees one end of data (second reading, M1).
+- `/books/kindle/cancel-before-ending`: A Cancel while a send is `preparing` and while it is `sending`: the final line is not sent, the send is `failed` ("cancelled") at once, and a new send of the book to the device can be made at once; a Cancel of a job that no run holds leaves the send `queued` until `books.send-check` or the person's next post ends it `failed` ("cancelled") (second reading, M1).
+- `/web/jobs/send-retry-elsewhere`: The Jobs page refuses Retry of a failed or cancelled `books.send` job with its sentence that points to Send again, and leaves the job's attempts as they were; `books.send-check` is retried as itself (second reading, M1 and S8).
+- `/books/kindle/end-not-begun`: The commit of `ending` made to return an error after it committed: the final line is not written; the run, once the database answers, moves the send back to `queued` with a try used and `ending_at` null, or to `failed` on the job's last attempt; the stand-in sees no end of data from that session (second reading, S1).
+- `/books/kindle/at-send-time-locked`: A revocation, a demotion, the switch turned off and `books.device_domains` changed, each committed after the run's last check before `ending` and before the transaction reads its rows, stop the final line; the same change made while the transaction holds its rows waits for its commit; a person removed while it holds them waits, and neither deadlocks (second reading, S2).
+- `/books/kindle/tries-from-attempts`: A run handed back at a graceful stop uses no try, a run whose daemon is killed uses one, the send is `failed` on the job's fourth attempt whatever `tries` says, `tries` past 10 is stored, and a send handed back many times is not refused by any CHECK (second reading, S8).
+- `/books/kindle/restart-in-each-state`: A daemon stopped in `queued`, `preparing` and `sending` gives, at its next start, exactly one message at the stand-in; stopped in `ending`, it gives `not_known`, no retry and no message; a 250 that reaches the run that wrote `ending` after another writer recorded `not_known` makes the send `sent` (statement 3).
+- `/books/kindle/revoked-during-session`: A device revoked, a switch turned off, a device removed and sending turned off while the message is being written: the final line is not sent, and the send fails with the reason.
+- `/books/kindle/removed-during-send`: The book, its file, the device and the person, each removed while a send is `queued` and while it is `sending`: the send fails before `ending`, its row is kept with its names, and its copies go; removed while it is `ending`: the answer is recorded.
+- `/books/kindle/left-behind`: A send left in `ending` with no job becomes `not_known`, and one left in `preparing` with no job becomes `failed` ("interrupted"), or `failed` ("cancelled") when its job was cancelled; a person's post of the same file to the same address ends such a send first and makes the new one.
+- `/books/kindle/schema`: The database refuses a second device of one person with the same address or a name that differs only in case, a second open send of a file to an address by one person, a second wish of one person, device and book, a second place of one person and book, and a state outside each CHECK; it refuses a send in `preparing`, `sending` or `ending` without a lease, one in `ending` without `ending_at`, a `server_code` of 600 or 260 and an `address_key` that is not 32 bytes, and takes a `failed` send with `ending_at` and a `queued` one after "The end not begun" (second reading, S9 and M3).
+- `/books/kindle/limits-before-send`: A book above the smallest limit has no Send, and a posted send is refused naming the limit.
+- `/books/kindle/per-person-day`: A person's send past `books.sends_per_person` in 24 hours is refused; queued, running, sent and not-known sends count, failed and not-sent ones do not, and a send tried three times counts once; 1,000 posts made at once make 20 sends; a send when it arrived past the limit is `not_sent`.
+- `/books/kindle/per-installation-day`: A send past `books.sends_per_day` in 24 hours, of any person, is refused with the limit's words.
+- `/books/kindle/again`: A second send of one book to one device within 24 hours asks to confirm.
+- `/books/kindle/same-address`: A device removed and added again with the same address while a send of the book to it is open makes no second open send, and a send to it within 24 hours asks to confirm; two persons who hold one address each send without a confirmation, and neither sees the other's send (second reading, S7; question A13).
+- `/books/kindle/message-id-kept`: Every try of one send carries the same Message-ID, a session cut off before the end included; Send again carries a new one (second reading, S5).
+- `/books/kindle/device-owner-tied`: The database refuses, at the commit, a send whose device is another person's, and at once a wish whose device is another person's; a device removed, and a person removed with their devices, leave each send with `device_id` null, whatever order the keys' actions run in (second reading, S6).
+- `/books/kindle/one-at-a-time`: Two sends queued together run one after the other, on the queue `books.mail`, and `axis-worker` cannot claim a `books.send` job.
+- `/web/books/mobi-not-sent`: A book whose only file is a MOBI offers Download and no Send, and says why.
+- `/books/kindle/no-room`: Too little room for the copies is tried again on the schedule, uses a try, and fails with the reason after the last.
+- `/books/kindle/hash-check`: The filed file is read once; a file replaced after the copy was made is never read again; a file whose size or SHA-256 differs is not sent; a file with no SHA-256 is sent, the page says so, and its SHA-256 is recorded.
+- `/books/kindle/pdf-as-it-is`: A PDF is sent as it is, with no repair, and a MOBI, an AZW3 and a KEPUB are not sent.
+- `/books/kindle/copy-tidy`: The work area's tidy leaves the copies of a send in `sending` whose token is the send's lease, and removes, after its grace time, those of a `failed` send and those of an earlier run of a send in `sending` whose token is not its lease; an `.axis-partial-` file on a Movies volume and on a TV volume is handled as before.
+- `/web/books/send-state`: The book's page says "the mail server took it", "cannot tell" or why it failed, that Amazon may still refuse it, the documents copied unchecked, and asks for the card again only while a send runs; beside Send again, after `not_known` and after `failed` on a refusal of the final line, it says that Send again can deliver a second copy, and after a failure before the end it does not; a send left behind says that Axis stopped trying.
+- `/web/books/history-private`: A send's events in History name neither the person nor the device; the sends card shows a send to its person and to administrators only, with the person's name to administrators.
+- `/web/books/notice-mail-server`: A refused sign-in makes one notice that names the mail server and links to Sending books, and a passing check ends it; a person's failed, not-known or not-sent send makes no notice.
+
+The repaired copy:
+
+- `/book-file/kindle-fix/repaired-copy`: A repaired copy has the book's language and no image element without a source, and the filed file's SHA-256 is unchanged.
+- `/book-file/kindle-fix/hostile`: A copy that cannot be repaired within the bounds is not sent, with the bound named, and each fuzz seed passes.
+- `/book-file/kindle-fix/untouched`: Each entry without an edit is copied byte for byte, `mimetype` is first and stored, and a second repair finds nothing.
+- `/book-file/kindle-fix/zip-flags`: An entry whose name is outside ASCII keeps bit 11 and is read under the manifest's name; bit 3 is clear on every entry; an `img` without a source that holds text keeps the text.
+- `/book-file/kindle-fix/never-changes`: The unique identifier, the manifest, the spine, the text of every document and every image are the same in the copy.
+- `/book-file/kindle-fix/not-utf8`: A chapter without a declaration that is not UTF-8 stops the send with the reason.
+- `/book-file/kindle-fix/unreadable-document`: A chapter that declares `windows-1252`, a UTF-16 chapter with a byte order mark, and a chapter with an internal subset are copied byte for byte, the other chapters are repaired, a link to one of them keeps its fragment, the send goes on, and the page says that 3 documents could not be checked.
+- `/book-file/kindle-fix/body-id-link`: A link to a body's id, in the NCX, the navigation document and a chapter, loses its fragment and nothing else.
+- `/book-file/kindle-fix/language`: A missing, an empty and a malformed `dc:language` are set from the file, the import, the edition or the profile in that order; a three-letter code with no two-letter form is written as it is; a well-formed tag is left; with no language known, nothing is sent.
+- `/book-file/kindle-fix/filed-unchanged`: After a send that is sent, failed or not known, the filed file's SHA-256 is the same and the work area holds nothing of the send.
+
+Send when it arrives:
+
+- `/books/kindle/send-when-it-arrives`: A wish of a book whose file an import files becomes one send, made in the import's transaction.
+- `/books/kindle/arrival-never-fails-import`: The second reading's sequence (an open send whose file was removed, a wish, a new file imported) records the file and makes one send of the new file, and the first send fails with "the book's file was removed"; two wishes of one person naming one device make one send; an open send of the same file, address and person makes no send and adds `send_not_made`; the sends' statements made to fail leave the file recorded and the wishes kept, and `books.send-check` then makes the send (second reading, M4).
+- `/books/kindle/copies-by-token`: Two runs of one send, the first having lost its lease to the second: each run's copies hold its own token; the first, when its change finds no row, removes its own copies and not the second's; the second never removes the first's (second reading, S4).
+- `/books/kindle/send-when-it-arrives-off`: Without a wish, nothing is sent when a book is filed.
+- `/books/kindle/arrival-not-sent`: A send when it arrived whose device waits, was revoked, whose person's switch is off, or that is past the limit is `not_sent` with the reason, sends nothing, and makes no notice.
+- `/books/kindle/arrival-only-import`: A file linked by identification or by hand fulfils no wish.
+
+The binding, the pages and the shared code:
+
+- `/outbound/mail/interface-down`: With the interface down, no connection to a public mail server is made, and the send waits.
+- `/outbound/mail/local-relay`: Under the scope "internet", a relay at a private address is reached directly.
+- `/outbound/kinds-unchanged`: The traffic kinds that existed before bind as before, and the Outbound network page lists "Mail for books".
+- `/web/users/books-switch-unchanged`: The Users page shows the switch only while the Books module is on, and a change of role or of the switch leaves every other column of the person as it was.
+- `/web/books/device-address-where`, `/web/books/mail-app-password-where`: The steps for Amazon written out, the steps of an app password with an account only for sending, and the link to Google's App passwords page, none carrying anything of the installation.
+
+Deferred, with task 10.12 (not in stage 2b): `/books/kindle/gmail-paste` (a pasted address with another state, port, host or path is refused; one with the attempt's state signs in and keeps the refresh token only as the internal secret), `/books/kindle/gmail-scope` (a grant without `gmail.send`, or with a scope outside the four named, is refused and its token revoked), `/books/kindle/gmail-id-token` (an ID token of another `aud`, without `email_verified`, or whose `email` fails the address rule ends the sign-in), `/books/kindle/gmail-renew` (a refresh whose answer was lost is tried again with the same token; `invalid_grant` loses the sign-in with the notice), `/books/kindle/gmail-after-request` (a 429 or a 503 after the request went out is `not_known`; a request never sent is tried again), and `/web/books/gmail-client-where` (the steps and the link for a Google client).
+
+### Left out
+
+E-mail of any other kind (notices stay out, as `openspec/project.md` says); receiving mail; sending to an address that is not an approved device, or to several at once; a second attachment; converting, and asking Amazon to convert a PDF; SMTP without TLS, and a switch that skips the certificate's check; the Gmail sign-in in stage 2b (designed above, task 10.12); sign-ins to other mail services (such as Outlook) and OAuth over SMTP (restricted for Gmail); signing mail with DKIM; learning whether Amazon delivered a book (that needs reading a mailbox); the project's own Google client; links to Amazon's pages for each store (question A3); sending a KEPUB; a plugin event for a send; and notices for each person, so that a person's own failed send is followed on the book's page only.
+
+### Decisions for the owner
+
+Each has a default, which this design and the spec deltas take. Each is marked "default taken; the owner may change it".
+
+- **A1. Build the Gmail sign-in in 2b?** The owner chose both ways from the start on 2026-12-15. Default taken: no. Build SMTP; recommend an app password of a Gmail account made only for Axis's sending, given to the deployment from a file; keep this design as a deferred section and task 10.12; build the sign-in when app passwords stop working for the owner's account, or when the owner wants no password of the account stored. The review agreed, and added what each secret can do (S14). Default taken; the owner may change it.
+- **A2. If it is built, whose Google client?** Default taken: each administrator's own Desktop client, "In production" and unverified, finished by a pasted address. A client of the project's needs Google's verification for a sensitive scope before any installation can rely on it. Default taken; the owner may change it.
+- **A3. Amazon's pages: steps only, or links?** Default taken: steps written out in 2b. Links for each Amazon store can come later, once a person has opened each store's address by hand and it is added to `NAMED_HOSTS`. Default taken; the owner may change it.
+- **A4. Who may read and send?** Default taken: a switch for each person, "May read and send books", set by an administrator, off by default for users; always for administrators; never for requesters. Default taken; the owner may change it.
+- **A5. Download for household members in 2b?** The plan gave it to them in stage 7. Default taken: the switch of A4 gives Download in 2b too. A person who may read the whole book in the browser and send it to their own Kindle holds it already, and the switch is the administrator's decision. Default taken; the owner may change it.
+- **A6. The limits by default.** Default taken: 20 sends for each person and 100 for the installation in any 24 hours, counting the sends queued, running, sent and not known, and not those that failed or were not sent; 25,000,000 bytes when an SMTP server announces no SIZE, `SIZE` alone or `SIZE 0`. Default taken; the owner may change it.
+- **A7. The domains by default.** Default taken: Amazon's domain only, the one in `@kindle.com`; an administrator adds others to `books.device_domains`, and the page warns that a general mail domain opens every address on it, once approved. Default taken; the owner may change it.
+- **A8. A private relay's certificate.** Default taken: trusted through the container's trust store only, with no setting that skips the check. Default taken; the owner may change it.
+- **A9. Mail under the scope "internet".** Default taken: bound, as metadata is, so that mail fails closed with the rest when the VPN is down; the guide notes that Google may question a sign-in from a VPN's address. Default taken; the owner may change it.
+- **A10. Notices of sends.** The first design made a notice for each book whose last send failed or was not known. The review disagreed (S3), and its side is taken: one notice, `books.mail`, names the mail server and links to Sending books when the server or its settings fail sends; no notice is made about a person's send, which the person follows on the book's page, until notices for each person exist. Default taken; the owner may change it.
+- **A11. A file with no SHA-256 recorded** (new, M2). Default taken: sent without the check, the page and the send saying so, and the SHA-256 taken then recorded, so that the next send is checked. The other way: refuse to send such a file until stage 3 or a person records one. Default taken; the owner may change it.
+- **A12. A 4xx answer to the end of the message** (new, M3; its default changed by the second reading, M2). Default taken, (b): Axis does not try the send again. The send is `failed` with the sentence that the mail server said it did not take it and its code, and the book's page offers Send again, with the sentence that pressing it can deliver a second copy if the server had in fact taken the first. A 5xx answer to the end is shown the same way. The other way, (a): the send goes back on the retry schedule, as the first revision of this design had it. Its cost: whenever a server took the message and answered 4xx all the same (believed: a filter or proxy in front of a provider's queue that lost the queue's 250 answers 451 although the message was queued; RFC 1047 describes the same lost answer one hop nearer), the book arrives twice with no person asked, and the design, the spec and the guide would have to say so; the stored Message-ID softens it only where a receiver drops a repeated Message-ID (believed). (b) keeps every second copy behind a person's Send again and the page's warning. Under either, a 4xx answer before the end of the message is tried again on the schedule, since nothing was taken. Default taken; the owner may change it.
+- **A13. Two persons who hold one address** (new, second reading, S7). A household's shared Kindle may be a device of two persons. Default taken: each person's sends are their own. The unique index of one open send and the confirmation within 24 hours count a person's own sends to an address, a device removed and added again included, so that two persons who send one book to one shared address within a day each send it, and it arrives twice. The other way: count every person's sends to an address, so that the second person is asked to confirm, or is told that the book is already on its way; its cost is that a person learns from it what another person sent to that address, which the book's page and History otherwise keep to that person and the administrators (S4). Sending books already marks such an address "also a device of" for the administrator who approves it. Default taken; the owner may change it.
+
+### The review's findings, and where each is answered
+
+| Finding | Answered in |
+|---|---|
+| M1, a document that the strict reader refuses | "The repaired copy", "Documents that the strict reader refuses": copied as stored, never edited, the send goes on, and the page says so; a document without a declaration that is neither UTF-8 nor UTF-16 still stops the send. |
+| M2, the SHA-256 check | "The repaired copy", step 2: one read into a copy, hashed from the same bytes, and the repair reads only the copy; no SHA-256 recorded is question A11; a PDF takes the same steps. |
+| M3, at most once | "The session", steps 6 to 8, and "The send": the state table; the change to `ending` under the run's lease; every answer to the final line; the restart in each state; SIZE 0 and the encoded size; the Gmail exception removed ("The Gmail sign-in: designed and deferred"). |
+| M4, mixed content in htmx-glib | Section 6d, "From the EPUB to a chapter", step 7. |
+| M5, keys and delete rules | "What is stored", with "A send when what it names is removed"; `not_sent` is a state; the replaced `book_event_kind`. |
+| M6, the address rule's test | "Device addresses" and `/books/devices/address-form`; `%` dropped. |
+| S1 | Section 6d, "Download"; "The message". |
+| S2 | Section 6d, "Images", "Download" and "The security headers". |
+| S3 | "The send", "Notices"; question A10. |
+| S4 | "The send", "On the book's page" and "The history". |
+| S5 | "Limits checked before a send", "What counts". |
+| S6 | "The repaired copy", step 1, and "The send", "Tries": the retry schedule, using a try. |
+| S7 | "Device addresses". |
+| S8, S9, S10 | Section 6d. |
+| S11 | "The four faults" (the image) and "The ZIP that the repair writes" (the flags). |
+| S12 | "The work area's tidy". |
+| S13 | "The Gmail sign-in: designed and deferred". |
+| S14 | "SMTP", "Why an account only for sending"; "Gmail: what is possible"; question A1. |
+| S15 | "Tests" (this section and section 6d). |
+| S16, S17 | Section 6d, "The security headers"; "At send time" and the transaction that writes `ending`. |
+| N1, N6, N7, N8, N9, N10, N13 | "The send" and "The outbound binding"; "The session", step 5; "SMTP"; "The four faults"; "Send when it arrives"; "An administrator made a user"; "Device names". |
+| N2 | `book_mail_signin` is task 10.12's own migration (section 11). |
+| N3, N4 | Section 6b, "The designs". |
+| N5 | "Decisions" (M9), "Gmail: what is possible", and the sentence of `sent`, whose "about ten minutes" is gone. |
+| N11, N12, N14, N15 | Section 6d. |
+
+### The second reading's findings, and where each is answered
+
+The state table of "The send" and the data model of "What is stored" were read a second time on 2026-12-16 (task 10.92), by someone who wrote neither, against `src/jobs/axis-job-lifecycle.c`, `src/jobs/axis-job-queue.c`, `src/web/axis-web-jobs.c` and `src/core/axis-module.h`. Its findings were checked against that code before each fix was taken: every claim gets a new token (`claim_sql`); the sweep passes over this daemon's busy workers; a graceful stop hands a job back and gives its attempt back (`hand_back_sql`); the take-back ignores leases; the Jobs page's Retry sets the attempts to none (`retry_sql`) unless the kind is registered with `job_retry_elsewhere`; a Cancel of a running job asks its handler to stop through its context and records it as cancelled unless the handler succeeds; a daemon that lost its lock ends itself when its handlers have not returned after `AXIS_DAEMON_LOCK_STOP_GRACE_MS`. Every finding held.
+
+| Finding | Answered in |
+|---|---|
+| M1, `ending` left to "not sent" by a stop | "The send": "The end of the message", "A stop request" and the state table: once the end is begun, the send leaves `ending` only for `sent`, `failed` on the server's 4xx or 5xx, or `not_known`, whatever stops the run; the final line's write and the answer's read use the session's own cancellable. A Cancel before the end is `failed` ("cancelled") at once, and a Cancel of a job that no run holds is ended by `books.send-check` or the next post. The Jobs page refuses Retry of `books.send`, with a sentence that points to Send again ("The Jobs page"). Decision M6; "The session", step 8. Tests `/books/kindle/stop-while-ending`, `/books/kindle/cancel-before-ending`, `/web/jobs/send-retry-elsewhere`. |
+| M2, a retry after a 4xx to the final line | Option (b) is the default of question A12: no retry, `failed` with the server's code, and Send again with the warning; option (a) and its cost are kept in A12. "Sent twice, read off the table", "What Axis cannot know", "Tries" and the threats no longer claim that a retry cannot duplicate. A 4xx before the end is still tried again. Test `/mail/smtp/final-answer`. |
+| M3, answers that fit no class | "The session", step 8: a table of every answer to the final line, with a 3xx, an answer that the parser refuses, and any other error `not_known`; the parser refuses a first digit outside 2 to 5 and a second outside 0 to 5; the CHECK of `server_code` is exactly what the parser reads. Tests `/mail/smtp/reply-codes`, `/mail/smtp/final-answer`, `/books/kindle/schema`. |
+| M4, an import failed by the open-send index | "Send when it arrives", "A send never fails an import": the sends after a savepoint, by an insert with `ON CONFLICT ... DO NOTHING` and one row for each person and address, the device's key checked inside the savepoint, `send_not_made` for a wish that makes no send, and `books.send-check` making the sends when the savepoint failed. The unique index is on the file, not the book, so the reading's sequence gives a send of the new file. Test `/books/kindle/arrival-never-fails-import`. |
+| M5, the late answer and the lease | "The send", "The statements that change a send": the take, a change under the lease, the end's record (with no job's clause, from `ending` or `not_known`) and the not-known of another writer (which keeps the lease). The late 2xx is kept, since the four statements agree. Tests `/books/kindle/take-and-records`, `/books/kindle/restart-in-each-state`. |
+| S1, a commit with an unknown outcome | "The send", "The end not begun": the run that wrote `ending` and never began the final line moves the send back to `queued` (a try used) or to `failed` on the last attempt, and `ending_at` is made null. When it lost its job first, `not_known` covers a send that was not sent, and "What Axis cannot know" says so. Test `/books/kindle/end-not-begun`. |
+| S2, "At send time" against a snapshot | "At send time": the row's own columns, the person, the device, the file and the two settings read `FOR SHARE` in the order of a removal's cascade, and the change to `ending` made with the columns read. Test `/books/kindle/at-send-time-locked`. |
+| S3, line endings | "The session", step 7: CRLF only before the final line, no bare CR or LF. Test `/mail/message/line-endings`. |
+| S4, copies removed after the send was lost | "The repaired copy", step 5, "The copies' names" and "The work area's tidy": each run's copies hold its token, a run removes only its own, and the tidy decides by the name and the send's lease. The fix differs from the one offered ("a run that lost the send removes nothing"): a run that lost the send still removes the copies that its token proves its own, and nothing else. Test `/books/kindle/copies-by-token`. |
+| S5, the Message-ID | "The message": `book_send.message_token`, the same for every try. Test `/books/kindle/message-id-kept`. |
+| S6, device and person not tied | "What is stored": `UNIQUE (id, user_id)` on `book_device`; the wish's key `(device_id, user_id)` with CASCADE; the send's `book_send_device_owner`. The send's key differs from the one offered (`ON DELETE SET NULL (device_id)`): when a person is removed, PostgreSQL may run the send's own `user_id` key first, after which a key half null matches nothing and would leave the removed device's number in `device_id`, so the send's key is a check made at the commit (`NO ACTION`, deferred), and the columns' own keys set them to null. Test `/books/kindle/device-owner-tied`. |
+| S7, rows, not addresses | "What is stored": `address_key`, and the unique index and the confirmation keyed on the person and the address. Two persons who hold one address are left to send on their own, which question A13 puts to the owner. Test `/books/kindle/same-address`. |
+| S8, the try count | "The send", "Tries": the last try is the job's last attempt; `tries` counts takes, with no upper bound; a graceful stop uses no try and a kill does; the Jobs page's Retry is refused. Test `/books/kindle/tries-from-attempts`. |
+| S9, CHECKs on `book_send` | "What is stored": `ending_at` one way, kept by a refusal of the final line and made null by "The end not begun"; `lease` set in `preparing`, `sending` and `ending`. Test `/books/kindle/schema`. |
+| S10, settings | "SMTP", "Read once for each try". Test `/mail/smtp/settings-per-try`. |
+
+## 6d. The reader: design (stage 2b, task 10.2)
+
+Written on 2026-12-16, before any code, for the review by someone who did not write it (task 10.3). It is the second design pass of section 10 of `tasks.md`, "the reader". The owner's constraints are the frame: no hand-written JavaScript, with no exception; server-rendered pages with links and forms, and htmx attributes of the shipped library only; the content security policy kept strict; and a book treated as hostile, so that nothing from inside a book may run, load from another host, or style the page outside its own content.
+
+**Revised after the review** of 2026-12-16 (task 10.3), as section 6c is: its findings on the reader (M4, S1, S2, S8 to S10, S15, S16, N11, N12, N14, N15) are answered below, and the last part of this section says where.
+
+### What it does
+
+A person who may read opens a book that Axis keeps in a folder of its own, as an EPUB or a KEPUB, and reads it in Axis's pages: a contents page, then one page of a chapter at a time, with links to the previous and the next page. Each page is made on the server for its request, from the filed file: the chapter is read by the bounded EPUB reader, rebuilt from an allow-list into elements that Axis makes, and placed in Axis's page. A book's images come through Axis after a check. Nothing of the book runs, loads from another host or styles anything, nothing of it is unpacked to a disk, and nothing of it is kept in the browser.
+
+### Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| R1 | A chapter is rebuilt, never filtered: the page holds elements that Axis makes from a fixed table, the book's text, and attribute values and addresses that Axis writes. | A filter must know every danger; a rebuild lets through only what it names. |
+| R2 | The book's CSS, fonts, scripts, forms, frames, objects, media, MathML and SVG (but one cover form) are dropped. | Owner's constraints. Reading CSS safely is a parser of its own. |
+| R3 | The pages' content security policy is unchanged. The answers that carry a book's bytes (an image, the file) add a second, narrower policy that sandboxes them, appended after the security headers so that both reach the browser. | Owner's constraint. |
+| R4 | The bounded XML reader gains an XHTML mode: one document type declaration with no internal subset, and the named references of XHTML 1.0 from a fixed table. | EPUB chapters begin with a document type declaration and may use named references; the reader of stage 1c refuses both. |
+| R5 | A chapter is cut into pages by its amount of text and its number of nodes, at the edges of its blocks, the same way every time. | A page's number is then a place; no script measures a screen. |
+| R6 | A person's place is written when a page is opened by the person's own navigation. | It needs no script and no button. |
+| R7 | EPUB and KEPUB are read. PDF and the MOBI family are offered for Download only. | Each would need a large new parser, or the browser's own viewer on Axis's origin. |
+| R8 | Who may read is the switch of section 6c (question A4), which gives Download too (question A5). | One decision for each person covers reading, sending and downloading. |
+| R9 | A book's text is placed only as text: each run of it is an htmx-glib fragment whose text is set, never markup. | htmx-glib escapes text; its raw markup calls would place a book's string as HTML. |
+| R10 | Nothing of a book is kept in the browser: reader pages and images are `no-store`, and reader pages carry `hx-history="false"`. | A household shares devices; htmx's history otherwise keeps a page's body in local storage. |
+
+### Who may read
+
+An administrator, and a user whose switch "May read and send books" is on (section 6c, question A4). Never a requester. The book must have a present file of the format EPUB or KEPUB in a Books folder that Axis keeps: a book handed over is read in the library application, and a book found only in a Calibre library waits for open question 6. Each person's place is their own.
+
+### Routes
+
+| Method and address | What it answers |
+|---|---|
+| `GET /books/<id>/read` | The contents page: the book's title and authors, Start or Continue reading, the table of contents, and a note for a book laid out page by page. |
+| `GET /books/<id>/read/<n>` | The first page of the n-th item of the spine. With `?to=<fragment>`: 303 to the page that holds that id, with `#bk-N`. |
+| `GET /books/<id>/read/<n>/<p>` | Page p of the n-th item of the spine. |
+| `GET /books/<id>/read/<n>/last` | 303 to the last page of the n-th item of the spine, worked out when the link is followed; when that item cannot be read, 303 to `/books/<id>/read/<n>`, which says why (S9). |
+| `GET /books/<id>/read/image/<f>/<m>` | The m-th item of the manifest of the book's file f, when it is an image that passes the checks. |
+| `GET /books/<id>/file` | The file, as an attachment (Download). |
+
+Every address is GET: the reader has no form. Each answer checks, in order: the module is on; the person is signed in and may read (Download: may download); the book exists; it has a present file of a readable format in a folder Axis keeps; for an image, `f` is that file. A number in an address is ASCII digits only, 1 to 9 of them, with no leading zero, and not 0. `?to=` is at most 256 bytes as written, and its value, percent-decoded, must be valid UTF-8; a longer or invalid one leads to the item's first page (N15). Anything that fails is the answer of an address that does not exist, except that a signed-in person who may not read gets 403 with one sentence (`/web/books/read-numbers`).
+
+### From the EPUB to a chapter
+
+1. **The file** is opened through the volume guard, read only, as the import opens it, and read with `pread` on that descriptor.
+2. **The container** is read by the code of the EPUB reader of stage 1c, split out of `axis-book-file.c` into `src/import/axis-book-epub.c` and shared with the import's reader and the repair of section 6c: the ZIP directory, the entries, `mimetype`, the marks of DRM, `container.xml` and the package document, within the bounds of `axis-book-file.h`. From the package document it also reads the manifest (each item's id, its address resolved to an entry's name, its media type and its properties; at most 10,000 items), the spine (each item and whether it is linear; at most 5,000), the navigation document (the item whose properties hold `nav`), the NCX (the spine's `toc`) and `rendition:layout`. A file that is locked, not an EPUB, or not readable within the bounds is not read at all. The import's reader reads what it read before, and its tests and fuzz seeds pass unchanged.
+   - **The container kept in memory** (S8e). What the reader made of a container (the directory's entries, the manifest, the spine and the contents) is kept in memory for the last 4 files read, keyed by the file's identity as `fstat` gives it on the descriptor just opened: its device, inode, size, and change and modification times to the nanosecond. A request whose file differs in any of these reads the container again, and an entry is dropped after 10 minutes unused. Each chapter and each image is still inflated from the file at each request and checked as hostile, so a file changed under the cache gives a chapter or an image that fails its checks, never one that is not checked. Without it, each image would read the directory (up to 4 MiB) and the package document (up to 1 MiB) again, up to 100 times for one page (`/book-read/container-cache`).
+3. **The chapter's entry** is inflated within a chapter's bound: 8 MiB inflated and 16 MiB packed, beside the 1 MiB of the metadata. A spine item whose media type is not `application/xhtml+xml` is not shown ("a part of the book that Axis does not show"), and Next passes it.
+4. **The XML** is read by the bounded reader of `src/indexer/axis-indexer-xml.h`, in an XHTML mode that the indexers do not use:
+   - One document type declaration, before the root, of the forms `<!DOCTYPE name>`, `<!DOCTYPE name PUBLIC "id" "address">` or `<!DOCTYPE name SYSTEM "address">`, with no internal subset, is skipped and never acted on. Nothing is fetched: the reader does no I/O. A declaration with `[`, a second one, or one after the root is refused, and so is every other `<!` declaration, as today.
+   - The five predefined entities, numeric references, and the 253 named references of XHTML 1.0 (its Latin-1, symbol and special sets) are read, from a fixed table in the code, each as one character. Any other name is refused. No document can define one.
+   - UTF-8 only, as today. A declaration that names another encoding is refused ("written in an encoding that Axis does not read"), and so is a document in UTF-16.
+   - The limits of a chapter: 8 MiB, a nesting of 64, 32 attributes on an element, 100,000 elements, and names of 128 bytes. A KEPUB wraps each sentence in a `span` of Kobo's, which brings a long chapter closer to 100,000 elements, so some KEPUB chapters are expected to be refused; the guide's known limits say so (N12).
+   - For the repair of section 6c only: the byte spans of start tags, of attribute values and of contents.
+   - Everything else as the reader does today: no DTD, no external reference, no character that XML forbids, no invalid UTF-8, no document cut short. With the mode off, the reader refuses a document type declaration and a named reference as before (`/indexer-xml/xhtml-mode-off`). Its fuzz target, `tests/fuzz/fuzz-indexer-xml.c`, gains seeds of the mode.
+5. **The rebuild.** The reader's events go through the allow-list (below) into a tree of Axis's own: a node is a tag number from Axis's table, a few attributes with values that Axis wrote, text, and children. The ids and links are collected. GLib only, in the fuzz library: `src/import/axis-book-chapter.c`, with the fuzz target `tests/fuzz/fuzz-book-chapter.c`, which asserts that every element and attribute of the output is in the allow-list, that every address is of a form that Axis makes, and that the output keeps the content model (below).
+6. **The pages** are cut (below).
+7. **The page** (M4). The nodes of page p become htmx-glib nodes:
+   - An element is made by `htmx_node_new()` with a tag name that is a constant of Axis's table, and its attributes are set from Axis's names and values. htmx-glib writes an attribute's name as it is given, so only constants are given; it escapes a value's `&` and `"`.
+   - htmx-glib has no text node, and a node's own text is written before all of its children (`htmx_node_real_render_content()` in `deps/htmx-glib/src/element/htmx-node.c`). So mixed content such as `a <em>b</em> c` is built as children in their order: each run of text is an `HtmxFragment`, which writes no tag, whose text is set with `htmx_node_set_text_content()`, which htmx-glib escapes (`&`, `<`, `>`, `"` and `'`). An element's own text is never set.
+   - The void elements of the table, `br`, `wbr`, `hr` and `img`, are marked with `htmx_node_set_void_element()`. `htmx_node_new()` leaves them not void, and a `</br>` would be read by every HTML parser as a second `br`.
+   - `htmx_node_set_html_content()`, `htmx_node_append_html_content()`, `htmx_node_html()`, `htmx_builder_raw_html()` and a template's raw substitution are never called in `src/import/axis-book-chapter.c` or in the reader's views (`src/modules/books/axis-books-read.c`). A check that builds nothing, `make check-book-markup` (`tests/tools/check-book-markup.py`, among the checks that `make check` runs first), refuses them in those files.
+   - No string of a book's is ever placed in HTML as markup (`/book-read/chapter/text-runs`).
+
+### The allow-list
+
+**Namespaces.** The reader reports names as written, so the rebuild resolves namespaces itself from the `xmlns` attributes in scope. Only an element in the XHTML namespace is kept or unwrapped. In an `epub:switch`, the content of `epub:default` is kept and every `epub:case` is dropped. An element of any other namespace is dropped with its content, except the SVG cover form below.
+
+**Elements.**
+
+| What becomes of it | Elements |
+|---|---|
+| Kept as itself | `p`, `h1` to `h6`, `blockquote`, `pre`, `hr`, `ul`, `ol`, `li`, `dl`, `dt`, `dd`, `figure`, `figcaption`, `table`, `caption`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`, `a`, `em`, `strong`, `i`, `b`, `u`, `s`, `small`, `sub`, `sup`, `cite`, `q`, `abbr`, `code`, `kbd`, `samp`, `var`, `mark`, `dfn`, `del`, `ins`, `ruby`, `rt`, `rp`, `bdi`, `bdo`, `br`, `wbr`, `img` |
+| Kept as `div` | `div`, `section`, `article`, `aside`, `header`, `footer`, `nav`, `main`, `address`, `hgroup`, `center`, `details`; `summary` as `p` |
+| Unwrapped: the element goes, its text and children stay | `span`, `font`, `big`, `tt`, `time`, `data`, `label`, `legend`, `fieldset`, `form`, `dialog`, and every XHTML element not named in this table |
+| Dropped with its content, nothing in its place | `script`, `noscript`, `template`, `style`, `head` with `title`, `meta`, `link` and `base`, `input`, `button`, `select`, `option`, `optgroup`, `textarea`, `datalist`, `epub:case`, `epub:trigger`, and any element of another namespace |
+| Dropped with its content, a placeholder in its place | `iframe`, `frame`, `frameset`, `object`, `embed`, `applet`, `param` ("Something embedded that Axis does not show"); `audio`, `video`, `source`, `track` ("Sound or video that Axis does not show"); `canvas`, `map`, `area`, `svg` but the cover form ("A drawing that Axis does not show"); `math` ("A formula that Axis does not show") |
+
+A placeholder is text that Axis writes, in brackets, in a `span` of Axis's own class.
+
+**The SVG cover form.** An `svg` whose one drawable child is a single `image` (with `xlink:href` or `href` to an image of the manifest of the four types below), as EPUB tools write a cover page, becomes one `img` of that image, with the book's title as its `alt`.
+
+**The content model** (S10). The page is a document in no-quirks mode (`<!DOCTYPE html>`), and the browser's HTML parser must build from it the tree that Axis wrote: no rule of HTML's tree construction may close, move or reopen an element of Axis's. The rebuild applies these rules from the root down, each element as it is placed:
+
+| Rule of HTML's parser ("in body" and "in table" modes) | What the rebuild does |
+|---|---|
+| A start tag of `address`, `article`, `aside`, `blockquote`, `center`, `details`, `dialog`, `dir`, `div`, `dl`, `fieldset`, `figcaption`, `figure`, `footer`, `form`, `h1` to `h6`, `header`, `hgroup`, `hr`, `li`, `dd`, `dt`, `listing`, `main`, `menu`, `nav`, `ol`, `p`, `plaintext`, `pre`, `search`, `section`, `summary`, `table`, `ul` or `xmp` closes an open `p`. Of the tags that Axis writes, these are `blockquote`, `dd`, `div`, `dl`, `dt`, `figcaption`, `figure`, `h1` to `h6`, `hr`, `li`, `ol`, `p`, `pre`, `table` and `ul`. | A `p` with one of these at any depth below it becomes a `div`. |
+| A heading's start tag pops a heading that is the current node. | A heading whose parent is a heading is unwrapped. |
+| An `a` start tag while an `a` is open closes the first. | An `a` inside an `a`, at any depth, is unwrapped. |
+| An `li` start tag closes an open `li`, looking past `div`; a `dd` or `dt` start tag closes an open `dd` or `dt` the same way. | An `li` is kept only as a child of `ul` or `ol`, and a `dd` or `dt` only as a child of `dl`; elsewhere each becomes a `div`. |
+| An `rt` or `rp` start tag inside a `ruby` closes an open `rt`, `rp` or `p`. | `rt` and `rp` are kept only as children of `ruby`; elsewhere they are unwrapped. |
+| In a `table`, `thead`, `tbody`, `tfoot` or `tr`, an element that is not a table part, and text that is not white space, are moved before the table (foster parenting). | Such an element, and such text in a `p`, are placed after the table; white space there is dropped. |
+| A `table` start tag in a `table`, `thead`, `tbody`, `tfoot` or `tr` closes the first table. | Such a table is placed after the outer table. A table in a `td`, a `th` or a `caption` stays. |
+| A `tr` directly in a `table` gets a `tbody`; a `td` or `th` directly in a table section gets a `tr`; a table part's start tag in a cell closes the cell. | A `tr` in a `table` is put in a `tbody`, and cells side by side in a table section in one `tr`. `caption` is kept only as a table's first child, `thead`, `tbody` and `tfoot` only as a table's children, `tr` only in those three, and `td` and `th` only in a `tr`; any other table part is unwrapped. |
+| A line feed right after `<pre>` is dropped. | A `pre` whose text begins with a line feed gets one more line feed first. |
+| `</br>` is read as `<br>`. | Void elements are written as void (step 7). |
+| The content of raw text elements (`script`, `style`, `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext`) is not markup, and `svg` and `math` are foreign content. | None of them is kept. |
+| Some browsers flatten nesting past a depth of a few hundred. | Elements nested deeper than 32 are unwrapped. |
+
+Every text and attribute value is escaped, so the browser's reading of the page could at worst move text, never make an element: this is a matter of a page looking as its book does, not of script. It is tested by `/book-read/chapter/content-model`, which gives each row an input and the exact HTML that Axis must write, and by the fuzz target, which checks each output against this table with a checker of its own, written from HTML's rules and not from the rebuild's code. The review asked for a test that reads the output with an HTML5 tree builder. The project links none and its test image has none, and adding one as a dependency for a check that cannot reach script is out of proportion. Instead, in the build's pull request, a person opens the pages of `/book-read/chapter/content-model` in a browser, compares the tree that its developer tools show with the tree Axis wrote, and records the result in the guide page's **Verified** note.
+
+**Attributes.** Every attribute not in this table is dropped.
+
+| On | Attribute | Kept as |
+|---|---|---|
+| Every kept element | `lang`, `xml:lang` | `lang`, when shaped as a language tag (section 6c), at most 35 characters. |
+| Every kept element | `dir` | `dir`, when `ltr`, `rtl` or `auto`. |
+| Every kept element | `id` | `id="bk-N"`, N Axis's number for it in this chapter (below). |
+| `a` | `href` | An address that Axis makes (below), or none. |
+| `img` | `src` | Axis's address of the image, or the image is not shown. |
+| `img` | `alt` | Text, at most 500 characters. |
+| `img` | `width`, `height` | Whole numbers from 1 to 10,000. |
+| `img` | `loading`, `decoding` | Not the book's: Axis writes `loading="lazy"` and `decoding="async"` on every `img` it keeps (S8d). |
+| `td`, `th` | `colspan`, `rowspan` | Whole numbers from 1 to 100. |
+| `th` | `scope` | `row`, `col`, `rowgroup` or `colgroup`. |
+| `ol` | `start`, `reversed`, `type` | A whole number within a million either side of 0; present or not; `1`, `a`, `A`, `i` or `I`. |
+| `li` | `value` | A whole number within a million either side of 0. |
+| `abbr` | `title` | Text, at most 200 characters. |
+| `bdo` | `dir` | `ltr` or `rtl`; a `bdo` without one is unwrapped. |
+
+Among those dropped: `style`, `class`, `name`, every `on...` event attribute, every `hx-...` and `data-...` attribute (so `data-hx-...` too), `sse-...` and `ws-...`, `xml:base`, `epub:type`, `role` and `aria-...`, `srcset`, `usemap`, `ismap`, `target`, `rel`, `download`, `ping`, `cite`, `longdesc`, `background`, `poster` and every `xlink:` attribute.
+
+**The container.** The content sits in `<article class="book-text" hx-disable lang="<the book's language>">`, with Axis's own Previous, Contents and Next outside it, above and below. htmx processes nothing under `hx-disable`. That is a second wall behind the allow-list, which matters because the page's `body` carries the session's token for htmx's requests (`hx-headers`): an htmx attribute of a book's, were one ever to pass, could otherwise send a request with that token. The navigation and the `article` sit in Axis's wrapper, `<div class="book-reader" hx-history="false">`, outside the `hx-disable` (below, "The security headers").
+
+**Ids.** An id is kept as `bk-N`, with N its number in the order of the chapter, from 1 to 10,000. Ids past that are dropped, and a second element with an id already seen gets none. No id that a book writes reaches the page, so a book cannot take an id that Axis's pages or htmx use, and with `name` dropped it cannot shadow a part of the page's document.
+
+**Addresses.** Every address in a page is one that Axis makes, from numbers and a percent-encoded fragment. A book's `href` or `src` is read so:
+
+1. It is split at its first `#`. A query (`?`), a scheme (letters, then `:`), or a start of `//` makes it an address outside the book. A path that starts with `/` is refused.
+2. The path is percent-decoded (valid UTF-8 only), resolved against the folder of the document that holds it (`.` dropped; `..` takes off one folder and is refused above the top; an empty segment refused), at most 1,024 bytes, and looked up among the manifest's items by exact entry name.
+3. **A link** to an item of the spine becomes `/books/<id>/read/<n>`, with `?to=` and the fragment percent-encoded when it has one of at most 256 bytes. A link to an id of the same chapter becomes `/books/<id>/read/<n>/<p>#bk-N`, or `#bk-N` on the same page. A link to an item that is not in the spine, or to nothing, is no link, and its text stays.
+4. **`?to=`:** the chapter's handler finds the page that holds that id and answers 303 there, with `#bk-N`. An id it does not find leads to the first page.
+5. **An address outside the book**, `http` or `https`, is no link: its text stays, followed by the address as plain text in brackets, at most 200 characters, with the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) taken out, so that a person can copy it and it cannot be made to read as another address (N13). Any other scheme (`javascript:`, `data:`, `vbscript:`, `file:`, `mailto:`, `blob:` and the rest) is no link, its text stays, and no address is shown.
+6. **An image** whose `src` resolves to an item of the manifest of the type `image/jpeg`, `image/png`, `image/gif` or `image/webp`, whose entry exists, becomes `/books/<id>/read/image/<f>/<m>`. Anything else (another type, SVG, an address outside the book, `data:`) is not shown, and its `alt`, else the placeholder "A picture that Axis does not show", is in its place.
+
+**Bounds.**
+
+| What | Bound | Past it |
+|---|---|---|
+| A chapter's entry | 8 MiB inflated, 16 MiB packed | The chapter is not shown. |
+| Elements read | 100,000 | The chapter is not shown. |
+| Nesting read | 64 | The chapter is not shown. |
+| Nesting kept | 32 | Deeper elements are unwrapped. |
+| Ids kept | 10,000 a chapter | Later ids are dropped. |
+| Links kept | 10,000 a chapter | Later links keep their text only. |
+| A page's text | 64 KiB, cut at the edges of blocks | The next page. |
+| A page's nodes (elements and runs of text) | 5,000, cut at the edges of blocks (S8c) | The next page. |
+| A block that cannot be opened (a table, a list) | 256 KiB of text or 20,000 nodes | Cut there; the page says that the rest is in the book's file. |
+| Pages of a chapter | 200 | The rest is not shown, and the last page says so. |
+| Images | 100 a page, and 200 million pixels in all on a page, by their headers (S8d) | Later images give their `alt` or the placeholder. |
+| An image | 10 MiB inflated, 16 MiB packed; 10,000 pixels a side and 40 million pixels in all; 1,000 frames, and width times height times frames at most 400 million | The image route answers as for an address that does not exist. |
+| Text kept from attributes | `alt` 500 characters, `title` 200 | Cut. |
+| `?to=` | 256 bytes as written | The item's first page. |
+| The contents | 2,000 entries, 6 levels, 300 characters a label | The rest is dropped; deeper entries are shown at the sixth level. |
+
+### Pages of a chapter
+
+The blocks of a chapter are the children of `body` in the rebuilt tree. While `body` holds one element only, a `div`, with no text beside it, that `div` is opened and its children are the blocks. A page ends after the block that brings its text to 64 KiB or more, or its nodes to 5,000 or more. A `div` whose own text is more than 64 KiB, or whose nodes are more than 5,000, is opened too, and its children are taken as blocks in its place. A table, a list or another block of more than 256 KiB of text or 20,000 nodes is cut there, and the page says that the rest is in the book's file. A chapter of 99,000 empty `br` elements is so cut into pages of 5,000 nodes, of which the reader shows at most 200. The cut is the same for the same file every time, so a page's number is a place. An id's page is known once the chapter is cut, which is how `?to=` and the links within a chapter find it.
+
+Next goes to the next page of the chapter, then to the first page of the next linear item of the spine. Previous goes to the page before; from the first page of an item, it links to `/books/<id>/read/<n'>/last`, n' the previous linear item, which is worked out only when it is followed, so that the previous chapter is not read to make the page, and a previous chapter that cannot be read breaks nothing (S9).
+
+### Images
+
+The image route reads item m of the manifest of the book's file f:
+
+- Its entry is at most 10 MiB inflated and 16 MiB packed.
+- Its first bytes must be those of JPEG (`FF D8 FF`), PNG (its eight-byte signature), GIF (`GIF87a` or `GIF89a`) or WebP (`RIFF`, then `WEBP` at byte 8). Anything else, SVG and HTML and a script named `.jpg` included, is the answer of an address that does not exist.
+- Its width and height, read from its header, are at most 10,000 pixels a side and 40 million pixels in all: JPEG's frame header, found by walking its segments within 1 MiB and 200 segments; PNG's IHDR; GIF's screen descriptor; WebP's VP8, VP8L or VP8X header. A header that cannot be read is refused.
+- An animated image's frames are counted (S8d): a GIF's image descriptors, by walking its blocks within the entry, and an animated WebP's `ANMF` chunks. At most 1,000 frames, and width times height times frames at most 400 million.
+- This is a small reader of its own, `src/import/axis-book-image.c`, with the fuzz target `tests/fuzz/fuzz-book-image.c`; it keeps a picture made to exhaust a browser's decoder off the person's screen. Each page's images also share a budget of 200 million pixels, and each `img` carries `loading="lazy"` and `decoding="async"`, so that a page of many large images is not decoded at once.
+- The answer has the type that its first bytes show (never the manifest's), `X-Content-Type-Options: nosniff`, `Content-Disposition: inline`, the security headers of every answer, `Cache-Control: no-store` as every page has (R10; the first design kept images for a day in the browser's cache, which would keep a book's pictures on a shared device after its person signs out), and a second policy, `default-src 'none'; sandbox`.
+- How the second policy is added (S2): the shell's `apply_headers()` (`src/web/axis-web.c`) sets the page policy with `htmx_response_add_header()`, which keeps one value for each name, so a second policy added that way would replace the first or be replaced by it. The image route adds it with `htmx_response_append_header()`, which htmx-glib writes after the others with `soup_message_headers_append()`: both reach the browser, which applies both.
+
+No image is written to a disk, converted, resized or encoded again.
+
+### Styles, fonts and embedded objects
+
+- **Styles.** `style` elements, `link` elements, and `style` and `class` attributes are dropped, and the book's CSS entries are never read or served. The page is styled by `data/web/axis.css` and the themes: the content's width, line height and spacing; images no wider than the content; a table in a box that scrolls sideways; `pre` that wraps; long words that break. Nothing of a book styles the page, and nothing of the page's style changes for a book.
+- **Fonts** are never served. `@font-face` is CSS, which is dropped, and the obfuscated fonts of `encryption.xml` stay in the file.
+- **Embedded objects** (`iframe`, `frame`, `object`, `embed`, `applet`, `audio`, `video`, `canvas`, `math`, and `svg` but the cover form) are dropped with their content, and a placeholder is in their place. Forms and their fields go, and a form's labels and text stay.
+- **Scripts** (`script`, `noscript`, `template`, and every event attribute) are dropped. EPUB 3's scripted content never runs.
+
+### The table of contents
+
+The contents page reads, in this order: the navigation document's `nav` whose `epub:type` is `toc`, with its nested `ol`, `li`, `a` and `span`; else the NCX's `navMap`, with its nested `navPoint`s, each with `navLabel/text` and `content src`; else the spine in order, each item named "Part N". Both are read by the XHTML mode of the reader, within the bounds of a chapter and of the contents. Each entry's target is resolved as a link is: an item of the spine gives `/books/<id>/read/<n>`, with `?to=` for a fragment, and anything else is shown as text with no link. A label is text only, placed as a run of text (step 7). The contents also say when the book is laid out page by page (`rendition:layout` is `pre-paginated`): "This book is laid out page by page, such as a picture book. Axis shows its text and pictures in one column, and it may read better downloaded." The fuzz target `tests/fuzz/fuzz-book-contents.c` reads both forms.
+
+### The place kept
+
+A row of `book_place` for each person and book (section 6c, "What is stored"): the person, the book, the book's file, the item of the spine (n) and the page (p), and when. Each chapter page that answers 200 writes it when it changed, so the place is kept with no script and no button. A `?to=` redirect and a `/last` redirect write nothing.
+
+The place is written by a GET, and it changes nothing but the person's own place. The session cookie is `SameSite=Lax` (`src/web/axis-web-auth.c`), which a browser sends with a link followed from another site, so another site could otherwise move a person's place with a link. A chapter page therefore writes the place only when the request's `Sec-Fetch-Site` is `same-origin` or `none` (an address typed, or a bookmark), or when a browser sends no `Sec-Fetch-Site`; a page asked for `cross-site` or `same-site` is shown and writes nothing (N14). The review's note took SameSite to stop this; with `Lax`, it does not.
+
+The book's page offers "Continue reading" at the place, or "Start reading" at the first linear item of the spine when there is none. A place in a file that is no longer the book's (`book_file_id` changed or null), or at a chapter or page that no longer exists, gives "Start reading", and the contents say that the place was in another file of the book. Only that person sees their place: no page lists another person's, administrators' included. Removing a person removes their places, and removing a book removes its places (the foreign keys cascade). It is in the migration `books_in_hand`.
+
+### What a book that cannot be shown safely gives instead
+
+- **PDF: Download only.** Showing it in a page would need either the browser's own PDF viewer, on a file served from Axis's origin, whose handling of a PDF's own scripts and forms differs from one browser to another, or a PDF renderer inside the daemon, which is a large parser of hostile input. Neither is in 2b. The book's page says: "This book is a PDF. Download it to read it."
+- **MOBI, AZW and AZW3: Download only.** Their text is compressed in formats of their own (PalmDOC, and HUFF/CDIC), and AZW3 holds KF8's parts; reading them needs a new decoder of hostile input. The page says so in the same way.
+- **An EPUB that is locked or cannot be read as a whole:** the read page says why in one sentence, and offers Download to a person who may download.
+- **A chapter that cannot be read:** "Axis cannot show this chapter: <the reason>.", with Previous, Contents, Next and Download.
+- **An element that is not shown:** its `alt` text, or its placeholder.
+- **A book laid out page by page:** shown in one column, with the note.
+
+**Download** (`GET /books/<id>/file`, for a person who may download: an administrator, or a user with the switch, question A5) goes through the file handler with byte ranges of the file preview (`src/web/axis-web-preview.c`). The file is streamed through the volume guard, with the type of its format (`application/epub+zip` for EPUB and KEPUB, `application/pdf`, and `application/x-mobipocket-ebook` for the MOBI family), `nosniff`, `Cache-Control: no-store`, the sandboxing policy, and the file's name:
+
+- **The name** (S1): `Content-Disposition: attachment; filename="<ascii>"; filename*=UTF-8''<percent-encoded>`. The two names are made as for a message (section 6c): the ASCII form with every other character written as `_`, and the UTF-8 form with every byte other than a letter, a digit, `.`, `-` or `_` percent-encoded. In HTTP's form (RFC 6266, section 4.3; RFC 8187), `filename*` is one parameter: HTTP has no continuations, which are MIME's (`filename*0*=`).
+- **The second policy** (S2): the preview handler writes a streaming answer's headers itself, with `axis_web_replace_security_headers()` (`answer()` in `src/web/axis-web-preview.c`), which replaces the policy and sets `no-store`. Download appends its `Content-Disposition` and its second policy after that call, on the same headers, with `soup_message_headers_append()`, for the 200, the 206 of a range, and the HEAD answer. A film's or an episode's preview gets neither, as before (`/web/preview/unchanged`).
+- **The limit** (N11): Download shares the preview's limit of 8 answers at once (`AXIS_WEB_PREVIEW_MAX_STREAMS`) with the previews of films and episodes; a ninth gets 503 with `Retry-After`, as a preview does.
+
+A book's file is never served inline.
+
+### The security headers
+
+Every page of the reader carries the headers of every page, with `AXIS_WEB_CSP` (`default-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`) unchanged: no inline script or style, and nothing from another host. The reader adds no exception, hash or nonce. The answers of the image route and of Download carry a second policy as well, `default-src 'none'; sandbox`, appended as "Images" and "Download" say, which only narrows the first: a browser applies both. Why: `default-src 'self'` lets a page load a script or a stylesheet from Axis's own origin, so an answer of Axis that served a book's bytes as a script, a stylesheet or a page would be a way in. No route does: a book's bytes leave Axis only as an image whose type its first bytes proved, or as the file, an attachment of a book's type; always with `nosniff`; and an answer opened by itself as a page is sandboxed.
+
+**Nothing kept in the browser** (S16). The header's search box uses `hx-push-url` (`src/web/axis-web-search.c`). With htmx 2.0.4's defaults (`historyCacheSize` 10), htmx saves the current page's body in the browser's local storage before it pushes a new address, whatever `Cache-Control: no-store` says, so a chapter left through the search box would stay on the device after its person signs out. Every reader page (the contents and each chapter page) therefore carries `hx-history="false"` on the reader's wrapper, outside the `hx-disable` container: htmx 2.0.4 saves no page that holds an element with it (`/web/books/read-no-history`). Reader pages and images are `no-store`.
+
+### Load
+
+- **Pages.** Each page is made for its request, on a thread, as the pages' deferred answers are: at most two at once in the daemon. At most 8 more wait, each up to 10 seconds; a request beyond those 8, or one that waited 10 seconds, gets 503 with `Retry-After: 5`: "Axis is busy showing other pages. Try again in a moment." (S8a).
+- **Images.** At most four are read at once; at most 16 more wait, each up to 10 seconds, then get 503 with `Retry-After: 5`, and the browser shows the image's alternative text (S8b).
+- **What is read again.** The container is kept in memory as step 2 says; a chapter is inflated and rebuilt again for each of its pages, and nothing is cached on a disk. The SHA-256 of the file is not taken for each page, which would read the whole file each time; the file is read as hostile every time instead.
+
+### Threats and how each is met
+
+| Threat | How it is met |
+|---|---|
+| Script in a chapter: `script`, an event attribute, a `javascript:` link, script in SVG, `iframe srcdoc`, `object data`, `embed`, `base`, `meta` refresh, a form's `action`. | The rebuild keeps none of these: elements from Axis's table, attributes from its list, addresses that it makes. The policy forbids inline script, besides. |
+| A book's string placed as markup. | Text only through fragments whose text is set, which htmx-glib escapes; no raw markup call in the reader's files, refused by `make check-book-markup`. |
+| An htmx attribute that sends a request with the session's token, which the page's `body` carries. | No `hx-...`, `data-...` or `sse-...` attribute is kept, and the content sits under `hx-disable`. |
+| A book's id taking an id of Axis's (which htmx swaps target), or a `name` shadowing part of the page's document. | Ids rewritten as `bk-N`; `name` dropped. |
+| A book that looks like Axis's interface, covers it, or asks for a password. | No `style` or `class`, no forms or fields, no outside links that can be clicked; the content in a framed `article` with Axis's own navigation outside it. |
+| Loading from another host: a tracking image, a font, a stylesheet. | Images rewritten to Axis's address or not shown; CSS and fonts dropped; `default-src 'self'` besides. |
+| A book's bytes served from Axis's origin as a script, a stylesheet or a page. | Only checked images and attachments of a book's type, with `nosniff` and a sandbox policy that reaches the browser beside the page's; SVG never served. |
+| A path out of the book: `..`, an absolute path, an encoded `%2e%2e`. | References resolved by Axis and refused above the top; looked up in the manifest only; ZIP names checked by the reader; the image route takes numbers, never a path. |
+| An XML attack: an internal DTD, entity expansion, an external entity. | The XHTML mode takes a declaration with no internal subset only, and named references from a fixed table; the reader does no I/O. |
+| A ZIP bomb, a huge or deep chapter, a chapter of countless elements. | The bounds of the container and of a chapter; pages cut by text and by nodes; a page made on a thread, two at once, eight waiting. |
+| An image made to exhaust the browser, or a page of many. | Its size, dimensions and frames checked from its header; a pixel budget for each page; lazy loading. |
+| The browser reading Axis's markup otherwise than Axis wrote it. | No raw-text or foreign elements kept; every text and value escaped; void elements written as void; the content model enforced by the rebuild and checked by the fuzz target. |
+| Another person's place, a book of another id, a book handed over, the module off. | Each route checks the module, the person's right, the book, its file and its folder; the place is keyed to the person. |
+| Another site moving a person's place with a link. | The place written only for `Sec-Fetch-Site` `same-origin` or `none`. |
+| A book's text or pictures kept on a shared device after sign-out. | `no-store` on pages and images; `hx-history="false"` on reader pages. |
+| An outside address made to read as another. | Bidirectional controls taken out of the address shown. |
+| Many pages asked at once. | Two renders at once, eight waiting up to 10 seconds, then 503. |
+| What a person reads leaking to another host. | Nothing loads from another host; `Referrer-Policy: same-origin`. |
+| A filed file replaced on disk by a hostile one. | Every page reads the file as hostile, with the same bounds and the same rebuild; the container kept in memory is keyed by the file's identity. |
+
+### Tests
+
+Test programs: `tests/test-book-read.c` (the container, the XHTML mode, the rebuild, the pages, the contents and the image header reader, no database), `tests/test-web-books.c` (the routes, the headers, the rights, the place), the tests of the shared code named below, and the fuzz targets named above. Each rule above has a test here, and each test here a rule above.
+
+- `/book-read/chapter/script-and-style`: `script`, `style`, `noscript`, `template`, `on...` attributes, `style` and `class` leave nothing on the page but the book's text.
+- `/book-read/chapter/attributes`: Only the attributes of the allow-list are kept, each within its range: a `colspan` of 101, a `width` of 0, `dir="sideways"`, a `lang` of 36 characters and a book's own `loading` are dropped, and every kept `img` has Axis's `loading` and `decoding`.
+- `/book-read/chapter/text-runs`: `a <em>b</em> c` is written in its order; text with `<`, `&` and quotes is escaped; `br`, `wbr`, `hr` and `img` are void; `make check-book-markup` refuses a raw markup call put in the reader's files.
+- `/book-read/chapter/addresses`: `javascript:`, `data:`, `vbscript:`, `file:`, `//` and `http` addresses make no link and no image; an outside link's address is shown as text, without its bidirectional controls.
+- `/book-read/chapter/htmx-and-ids`: `hx-...`, `data-hx-...`, `sse-...` and `name` are gone, ids are `bk-N`, and the content is under `hx-disable`.
+- `/book-read/chapter/doctype-entities`: A chapter with `<!DOCTYPE html>` or XHTML 1.1's declaration is shown, and its named references are read; one with an internal subset, or a name not in the table, is not shown and says why.
+- `/book-read/chapter/xhtml-mode`: A chapter that declares another encoding, one in UTF-16, and one with a second document type declaration are not shown, and say why.
+- `/indexer-xml/xhtml-mode-off`: With the mode off, the reader refuses a document type declaration and a named reference as before, and the indexers' tests pass unchanged.
+- `/book-read/chapter/objects`: `iframe`, `object`, `embed`, `audio`, `video`, `canvas`, `math`, a form and its fields give placeholders or their text; the SVG cover form gives its image.
+- `/book-read/chapter/content-model`: For each row of the content model, an input gives the exact HTML that Axis must write: a block in a `p`, a heading in a heading, an `a` in an `a`, a stray `li`, `dt` and `rt`, text and an element in a `tr`, a table in a table, cells without a `tr`, and a `pre` that begins with a line feed.
+- `/book-read/chapter/links-inside`: A link to another chapter, to an id on another page of this chapter, and to an id in another chapter reach the right page and place; Next passes a spine item that is not XHTML.
+- `/book-read/chapter/bounds-and-pages`: A chapter past 8 MiB, 100,000 elements or a nesting of 64 is not shown, and one at the bounds is; a chapter of 300 KiB of text, and one of 99,000 empty `br` elements, are cut into the same pages every time, the second at 5,000 nodes a page.
+- `/book-read/image/checked`: An image is served only with JPEG, PNG, GIF or WebP first bytes, within its size and dimensions, with its proved type, `nosniff`, `no-store` and both policies; an SVG, a script named `.jpg`, an item not in the manifest, and the number of another file give 404.
+- `/book-read/image/animated`: A GIF and a WebP of 1,001 frames, and one whose width times height times frames passes 400 million, give 404.
+- `/book-read/image/budget`: A page with 101 images, or with images of more than 200 million pixels in all, shows the later ones as their `alt`; every `img` has `loading="lazy"` and `decoding="async"`.
+- `/book-read/container-cache`: A second image of the same file does not read its directory again; a file replaced or changed in place is read again.
+- `/book-read/contents`: The navigation document, else the NCX, else the spine, within their bounds, with targets outside the spine as text, and the note for a book laid out page by page.
+- `/web/books/read-numbers`: Addresses with a number with a leading zero, `0`, or 10 digits answer as addresses that do not exist; a `?to=` of 257 bytes, or not UTF-8, leads to the first page.
+- `/web/books/read-previous-last`: Previous on an item's first page links to the previous item's `/last`, which answers 303 to its last page, or, when that item cannot be read, to its first address, which says why.
+- `/web/books/read-place`: The place is kept for each person, never shown to another, and starts again when the book's file changed; a `?to=` and a `/last` redirect write nothing; a page asked `cross-site` writes nothing; places go with their person and with their book.
+- `/web/books/read-rights`: An administrator, a user with and without the switch, a requester, the module off, a book handed over, and the image route with another book's file number.
+- `/web/books/read-not-epub`: A PDF, a MOBI and an AZW3 offer Download and no Read; a locked EPUB and a chapter that cannot be shown say why and offer Download.
+- `/web/books/read-csp`: Every reader page carries `AXIS_WEB_CSP` unchanged and alone; the image answers, and the file's 200, 206 and HEAD answers, carry it and the sandbox policy as two policies.
+- `/web/books/read-no-history`: Every reader page has `hx-history="false"` outside the `hx-disable` container, and `no-store`.
+- `/web/books/read-busy`: A third render at once waits, and past 10 seconds answers 503; a request beyond the eight waiting answers 503 at once; a fifth image waits, and past its sixteen answers 503.
+- `/web/books/download`: Download is an attachment with `filename` and a single `filename*=UTF-8''`, the type of its format, `nosniff` and the sandbox policy, streamed through the volume guard; a ninth stream with eight running answers 503.
+- `/web/preview/unchanged`: A film's and an episode's preview answers carry the headers they carried before, one policy and no `Content-Disposition`.
+
+### Left out
+
+The book's own CSS, even read and limited to its content; its fonts; MathML and SVG drawings; sound and video; laying out a fixed-layout book as pages; reading a PDF or a MOBI-family file in the browser; highlights, notes and bookmarks beyond the one place; searching inside a book; a choice of type size or typeface beyond the themes; reading offline; OPDS; Kobo and KOReader sync; reading in the request portal; and pages cut to the size of a screen.
+
+### Decisions for the owner
+
+Each is marked "default taken; the owner may change it". The review agreed with every default, and added what is said with B3, B4, B5 and B6.
+
+- **B1. The book's own CSS.** Default taken: dropped entirely, as designed. A later change could read a small, safe part of it (such as alignment and italics), served as a stylesheet of Axis's own; that is a CSS parser of hostile input, and is not in 2b. Default taken; the owner may change it.
+- **B2. Who may read.** Default taken: the switch of question A4. Default taken; the owner may change it.
+- **B3. The size of a page.** Default taken: 64 KiB of text, and at most 5,000 nodes (S8c). A chapter of ordinary length is then one page, read by scrolling, and only long chapters are cut. Default taken; the owner may change it.
+- **B4. Keeping the place.** Default taken: written when a page is opened by the person's own navigation, with no button; `?to=` and `/last` write nothing, and nor does a page reached from another site. The other way, a "Keep my place" button, would keep a place that a person only glanced at off the record, at the cost of a press on every page. Default taken; the owner may change it.
+- **B5. Links outside the book.** Default taken: their text, with the address shown as text to copy, without bidirectional controls, and no link. Default taken; the owner may change it.
+- **B6. Images' dimensions.** Default taken: checked from their headers, with the small reader and its fuzz target, with frames counted, a pixel budget for each page, and lazy loading. Default taken; the owner may change it.
+
+### The review's findings, and where each is answered
+
+| Finding | Answered in |
+|---|---|
+| M4 | "From the EPUB to a chapter", step 7; `make check-book-markup`. |
+| S1 | "What a book that cannot be shown safely gives instead", "Download": HTTP's form, with no continuations. |
+| S2 | "Images" and "Download": the second policy appended after the security headers, for 200, 206 and HEAD. |
+| S8 | (a) and (b) "Load"; (c) "Pages of a chapter" and the bounds; (d) "Images", the bounds and the `img` attributes; (e) "From the EPUB to a chapter", step 2: the container kept in memory, keyed by the file's identity. |
+| S9 | "Routes" and "Pages of a chapter": `/read/<n>/last`. |
+| S10 | "The content model": a table instead of a list of cases, tested by its golden pages and by the fuzz target's checker; a browser's reading checked by a person, because the project has no HTML5 tree builder. |
+| S15 (the reader's part) | "Tests": numbers in addresses, `?to=` writing no place, places removed, the XHTML mode's refusals, the images per page, and the shared code unchanged (the XML reader's mode, the preview handler). |
+| S16 | "The security headers", "Nothing kept in the browser". |
+| N11, N12, N13, N14, N15 | "Download"; "From the EPUB to a chapter", step 4; "Addresses", step 5; "The place kept"; "Routes". |
 
 ## 7. Books already on disk (stage 3)
 
@@ -457,11 +1494,12 @@ Named plainly, under Media, Books:
 | A book | `/books/<id>` | The cover, the authors, each series with the position, the state and why, the file or the hand-over, the editions that matched, the last search's releases with their verdicts, Search now, Search by hand (with IRC's releases joining as they arrive, from stage 6b), and the settings card (profile, folder, monitored). |
 | Add a book | `/books/add` | Search by title, author or ISBN, and the results; also reached from the search box in the header, whose results get a Books tab. |
 | Format profiles | `/books/profiles` | The format profiles, for administrators. |
+| Sending books | `/books/sending` | Stage 2b: the way of sending books to devices and its settings, Check the server, the device addresses that wait for approval and those decided, and the last 24 hours' sends. For administrators (section 6c). |
 | Book sources | `/books/sources` | Stage 6: the installed direct sources, with their terms, hosts, limits, use, quota and switch, and where to get a key; from stage 6b, the IRC source with its network, channel, nickname and the state of its connection. For administrators. |
 
 Library folders of the kind Books get the hand-over choice on their page, under Library, with what each kind means (section 6, step 0). Stage 3 adds the third kind, a Calibre library that Axis only reads, and the field of an ingest folder that names its Calibre library.
 
-Stage 2b adds a book's chapter pages (`/books/<id>/read`, with the page in the address), its file (`/books/<id>/file`), each person's device addresses on their account page, and "Send to <device> when it arrives" on a book's page and on a follow's.
+Stage 2b adds a book's chapter pages (`/books/<id>/read`, with the page in the address) and its images (section 6d), its file (`/books/<id>/file`), Sending books, each person's device addresses on their account page, and "Send to <device> when it arrives" on a book's page and on a follow's (section 6c).
 
 ## 9. Notices
 
@@ -473,6 +1511,7 @@ Each names its one book, folder or source and links to the page where it is acte
 - A direct source that answers with a browser challenge, refuses its key (Anna's Archive's 403), reached its daily limit or its quota, or whose host does not answer as the source does: the source's row on Book sources.
 - The IRC source's connection down for an hour: its row on Book sources.
 - A followed series or author whose refresh failed three times in a row: its page.
+- Stage 2b: the mail server, when it or its settings fail sends (its certificate, TLS, a sign-in refused, the sender refused): Sending books (section 6c, question A10, default taken). No notice is made about a person's send, which its person follows on the book's page, until notices for each person exist.
 
 A book added by a follow is history, not a notice. It is an event that notices outside Axis can carry.
 
@@ -492,7 +1531,7 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 1b | `books_search` | `book_search`, `book_candidate`, `book_grab`, `book_blocklist`, of the shape of the movies' (`0023_movies.sql`); `book_categories` on each indexer source, defaulting to 7000 and 7020. |
 | 1c | `books_import` | `book_file`; `book` and `book_file` in the checks of `import_file.kind` and `import_file.role`; the file kind `book` in the library's check (`0006_library.sql`); the plugin triggers on `book_grab` and `book_file`. |
 | 2 | `books_handover` | `book_handover`; `book_root` (a Books folder's mode, keyed by the folder). As built: `library_root.mode`, `import_handover` and `book_handover` ("Stage 2 as built"). |
-| 2b | `books_in_hand` | Expected: each person's device addresses, the sends, each person's place in a book, and each person's "send when it arrives" for a book or a follow. Its design pass decides. |
+| 2b | `books_in_hand` | As the designs decide (sections 6c and 6d): `book_device` (each person's device addresses and their approval), `book_send`, `book_send_wish` (for a book; stages 4 and 5 add a follow), `book_place`, `book_mail_status` (the notice of the mail server), `app_user.books_in_hand` (question A4), and the four new kinds of `book_event`, with the keys, unique constraints and delete rules of section 6c, "What is stored". The deferred Gmail sign-in (task 10.12) has a migration of its own, `book_mail_signin`, when it is built. |
 | 3 | `books_identify` | The kind `book` where identification's tables check a kind; the third kind of Books folder (a Calibre library that Axis only reads) in `book_root` (since stage 2, a third value of `library_root.mode`), and the Calibre library that an ingest folder names. |
 | 4 | `books_series` | `book_follow` (the series tables came in 1a). |
 | 5 | None expected | The author mode is a column `book_follow` has from stage 4. |
@@ -510,7 +1549,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 |---|---|---|---|
 | 1 | Add a book by search, have it found on Usenet or a torrent indexer, downloaded, checked and filed as Author/Title. | Three. 1a: the module, the kind `book`, the two providers and the Hardcover sign-in, the Add form, the book's page, the list and Wanted (nothing searched yet: a list of wanted books). 1b: the name reader, the book search at the indexers, the format profiles, the search, the grab and the follow-up. 1c: the file readers, the import, the notices, the events for plugins, the guide page. | 1a keeps a provider's token and 1c writes into a library: each is reviewed by someone who did not write it. |
 | 2 | Have the book handed to Calibre-Web-Automated instead, with the folder's form saying which kind of folder it is. | One. | Writes into an ingest folder: reviewed. |
-| 2b | Download a book, send it to a Kindle by SMTP or Gmail as a repaired copy, have it sent when it arrives, and read it in the browser. | Three: the design passes first (the mail client with the repair, the reader), then one for Download and Send to Kindle, and one for the reader. | Axis's first mail client and first reader: each design reviewed before code, and each pull request reviewed, by someone who did not write it. |
+| 2b | Download a book, send it to a Kindle by SMTP (a Gmail account through an app password) as a repaired copy, have it sent when it arrives, and read it in the browser. | Three: the design passes first (the mail client with the repair, the reader), then one for Download and Send to Kindle, and one for the reader. | Axis's first mail client and first reader: each design reviewed before code, and each pull request reviewed, by someone who did not write it. |
 | 3 | See the books already in a Books folder, loose or filed, or in a Calibre library, and not download them again; see two files of one work on Duplicates. | One or two. | Reads another application's library and parses its files, and removes a duplicate at a person's word: reviewed. |
 | 4 | Follow a series. | One. | |
 | 5 | Follow an author. | One. | |
@@ -518,7 +1557,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 6b | Search IRC and receive books from its bots. | Two: the design pass first, then the IRC source. | A new protocol, a standing connection and files from strangers: the design reviewed before code, and the pull request reviewed, by someone who did not write it. |
 | 7 | Let others ask for a book, in Axis and in the portal. | One or two. | Touches the portal API: reviewed. |
 
-The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2, and stage 6b, which the owner added the same day, right after stage 6. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with stage 7. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 6b needs stage 6's built-in client and Book sources page; stage 3 needs stage 2 for its part on the library application. "Send when it arrives" comes for a book in stage 2b, and for a followed series or author in stages 4 and 5, which bring the follows.
+The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2, and stage 6b, which the owner added the same day, right after stage 6. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with the switch of question A4 (section 6c, question A5, default taken), and requesters never download. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 6b needs stage 6's built-in client and Book sources page; stage 3 needs stage 2 for its part on the library application. "Send when it arrives" comes for a book in stage 2b, and for a followed series or author in stages 4 and 5, which bring the follows.
 
 ### Stage 1b as built
 
@@ -627,8 +1666,11 @@ Found by reading the code and the outside documents:
 - That Hardcover's terms allow a private installation to keep what it read for as long as it is used (they say nothing of caching), and that showing a book's details in the request portal to the people of a household is not a "public site".
 - That Open Library gives covers by cover id without a limit, and keeps to its published rate for a User-Agent with a contact.
 - That every cover Hardcover gives is on `assets.hardcover.app`, served whole and within 4 MiB (item 12 of `axis-meta-hardcover-assumed.h`), and that a search of `author_names` sorted by `users_count` lists an author's works most read first (item 9).
-- For stage 2b: Amazon's limits for a personal document sent by mail (50 MB for an e-mail), which formats it takes by mail (EPUB is believed to be taken and converted by Amazon, MOBI no longer, and AZW3 not), that its approved-sender list is the only check on the sender, and the names of its pages ("Manage Your Content and Devices", "Preferences", "Personal Document Settings"). Amazon's help page could not be read on 2026-12-15; the design pass reads it.
-- For stage 2b: that the four faults named in section 6b are the ones for which Amazon refuses an EPUB, and that a copy repaired of them is taken; and that Google offers an app password to an account with 2-Step Verification on.
+- For stage 2b: Amazon's limits for a personal document sent by mail (50 MB for an e-mail), which formats it takes by mail (EPUB is believed to be taken and converted by Amazon, PDF taken as it is, MOBI no longer, and AZW3 not), that mail from an address that is not on the approved-sender list is dropped and that the list is the only check on the sender, that a refusal is reported by mail to the address the document came from, that "convert" in a subject asks Amazon to convert a PDF, that a Kindle's address ends in `@kindle.com` (with other domains for some stores) and never needs a `%`, that Amazon's addresses differ by country store, and the names of its pages ("Manage Your Content and Devices", "Preferences", "Personal Document Settings", "Approved Personal Document E-mail List"). Amazon's help page could not be read on 2026-12-15, and the design pass of 2026-12-16 contacted no outside service. A person reads Amazon's help page in the build's pull request, and one send to a test Kindle address from an address that is not on the list settles the sender.
+- For stage 2b: that the four faults named in section 6b are the ones for which Amazon refuses an EPUB, that a link to a body's id is refused in a chapter as in the contents, and that a copy repaired of them is taken. A made-up EPUB with each fault, sent to a test Kindle address as it is and repaired, settles it before code (section 6c).
+- For stage 2b, about Google: that an app password gives IMAP, POP and SMTP access to the whole mailbox; that Gmail answers `534 5.7.9` when an app password is needed; that an app password needs 2-Step Verification on and is not offered under Advanced Protection or where a work or school administrator forbids it; the port of Gmail's SMTP server for each kind of TLS; that a consumer Gmail account sends at most about 500 messages a day and takes 25 MB of attachments, and the Gmail API's media upload 35 MB; that the out-of-band flow is retired; that a Desktop app client may redirect to `http://127.0.0.1` at any port and has a secret that Google does not treat as confidential; that a client "In production" and unverified gets refresh tokens that do not expire after 7 days, behind a warning screen and a cap of 100 users; that a client in testing is limited to 100 test users; that a Web application client needs an HTTPS redirect on a public domain; that `gmail.send` cannot read the account's address; that a password change revokes tokens with Gmail's scopes; that Google does not rotate its refresh tokens; that Google returns the `email` scope by its long name, an address that ends in `/auth/userinfo.email`; that a 429 or a 503 with `Retry-After` means the message was not taken (which at most once does not rely on); that verification of a sensitive scope needs a privacy policy, a home page on a proved domain and a review; that a sign-in from a VPN's address may be questioned; and that OpenID Connect lets a client rely on TLS for an ID token from the token endpoint. An app password made for a test Gmail account, and one send through it, settle those that SMTP needs, in the build's pull request; a sign-in with a test Google account settles those that the deferred sign-in needs, before any code of it (section 6c, task 10.12).
+- For stage 2b: that submission servers accept `EHLO [127.0.0.1]`, and that some relays send `a%b@c` on to `b`. The first is settled by the send through a test Gmail account above.
+- For stage 2b: that a filter or proxy in front of a mail provider's queue that loses the queue's answer to the end of a message can answer 4xx although the message was queued, and that some receivers drop a message whose Message-ID they have seen. Neither changes what Axis does: it never tries a send again after the end of its message (question A12), and it does not rely on a repeated Message-ID being dropped.
 - That indexers state `book-search` in their capabilities as Torznab 1.3 and Prowlarr write it; Newznab's own documentation does not list it.
 - For stage 3: that Calibre-Web-Automated's way of adding a book writes its `metadata.opf` at once, and that the identifiers in it carry the ISBN when the book has one.
 - For stage 6: the shape of Anna's Archive's answer for members, its codes, its quota and that a file downloaded recently does not spend it, as a source from 2023 gives them; and that the interface is not behind the browser challenge. One request with the owner's key settles them before any code.
@@ -646,7 +1688,7 @@ The revision of 2026-12-15 writes in the owner's decisions and the results of th
 
 ## Independent review
 
-Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials, rewrites a copy of a book and shows a book's content in Axis's pages, stage 3 reads another application's library and removes a duplicate at a person's word, stage 6b takes files from strangers over a new protocol, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stages 4 and 5 are not. The designs of stage 2b (section 6b) and of stage 6b (section 5) are also reviewed before their code is written. The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 3 tries a `metadata.opf` with an entity or of 2 MiB, a library folder that is a link, and checks that no file named `metadata.db` is opened and nothing in the library changes; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit, a source that answers with a challenge or as a parked host, and follows the member's key through every request and log line; the review of stage 6b tries an offer not asked for, from another nickname, of another size or after its window, a passive offer, an offer to a private address or a low port, a transfer longer than it said, a list that is a ZIP bomb, lines that are too long, a server that goes silent, a wrong certificate and the interface down.
+Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials, rewrites a copy of a book and shows a book's content in Axis's pages, stage 3 reads another application's library and removes a duplicate at a person's word, stage 6b takes files from strangers over a new protocol, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stages 4 and 5 are not. The designs of stage 2b (section 6b) and of stage 6b (section 5) are also reviewed before their code is written. The designs of stage 2b were reviewed on 2026-12-16 and revised for its findings (sections 6c and 6d end with where each is answered); the state table and the data model of section 6c were read again on 2026-12-16, by someone who wrote neither, against the job queue's code, before the mail client's code (task 10.92), and section 6c was revised for that reading's findings ("The second reading's findings, and where each is answered"). The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 3 tries a `metadata.opf` with an entity or of 2 MiB, a library folder that is a link, and checks that no file named `metadata.db` is opened and nothing in the library changes; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit, a source that answers with a challenge or as a parked host, and follows the member's key through every request and log line; the review of stage 6b tries an offer not asked for, from another nickname, of another size or after its window, a passive offer, an offer to a private address or a low port, a transfer longer than it said, a list that is a ZIP bomb, lines that are too long, a server that goes silent, a wrong certificate and the interface down.
 
 ## Open questions
 

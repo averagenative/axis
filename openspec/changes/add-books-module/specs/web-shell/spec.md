@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Books is a media type under Media
-When the Books module is on, Media's second row SHALL name Books after Movies and TV, and Books' third row SHALL list its pages in this order: All, Wanted, Series, Authors, History, and for administrators Format profiles and Book sources. Wherever the interface names the type (navigation, headings, the search's kind and its results' tabs, the dashboard and its checklist, form labels) it SHALL call it Books; running sentences SHALL use plain nouns such as "book", "author" and "series". The header's search SHALL give a Books tab of results while the module is on.
+When the Books module is on, Media's second row SHALL name Books after Movies and TV, and Books' third row SHALL list its pages in this order: All, Wanted, Series, Authors, History, and for administrators Format profiles, Sending books and Book sources. Wherever the interface names the type (navigation, headings, the search's kind and its results' tabs, the dashboard and its checklist, form labels) it SHALL call it Books; running sentences SHALL use plain nouns such as "book", "author" and "series". The header's search SHALL give a Books tab of results while the module is on.
 
 #### Scenario: Three media types
 - **WHEN** the movies, TV and Books modules are on and a book's page is open
@@ -33,11 +33,11 @@ Wherever a page asks a person for a key, an account, an address or an approval o
 
 #### Scenario: A Kindle's address
 - **WHEN** a person adds a device address on their account page
-- **THEN** the page says where Amazon shows a Kindle's address and where the approved senders list is, with a link to each or the steps written out, and shows the address that Axis sends from
+- **THEN** the page writes out the steps to where Amazon shows a Kindle's address and to its approved senders list, shows the address that Axis sends from to be added there, and links to no page of Amazon's
 
 #### Scenario: An app password
-- **WHEN** an administrator opens the SMTP settings for sending books
-- **THEN** the password's field says that a Gmail account takes an app password and links to Google's page where one is made
+- **WHEN** an administrator opens the SMTP settings on Sending books
+- **THEN** the password's field says that a Gmail account takes an app password, recommends a Gmail account made only for Axis's sending, writes out the steps, and links to the App passwords page of the Google Account
 
 #### Scenario: Hardcover's authorised applications
 - **WHEN** an administrator opens the Book details page while Axis is signed in to Hardcover

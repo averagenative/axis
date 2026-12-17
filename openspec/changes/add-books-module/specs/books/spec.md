@@ -143,22 +143,127 @@ Axis SHALL NOT convert a book from one format to another. A book SHALL be filed 
 - **THEN** its page offers Download, offers no Send to Kindle, and says that the book cannot be sent to a Kindle by e-mail as it is
 
 ### Requirement: A copy of a book is repaired before it is mailed to a Kindle
-Before Axis mails an EPUB to a person's device address, it SHALL copy the file into the work area of its volume and repair on the copy the faults for which Amazon is known to refuse an EPUB: a document without its UTF-8 declaration, a link of the contents that points at a body element by its id, a missing or malformed language tag in the package document, and an image element without a source. The repair SHALL be Axis's own code, bounded in size, depth and time as the EPUB reader is, and SHALL have a fuzz target. The filed book SHALL NOT change. A copy that cannot be repaired within the bounds, or a document that is not valid UTF-8, SHALL NOT be sent, and the page SHALL say why. The copy SHALL be removed after the send, whatever its result.
+Before Axis mails an EPUB to a person's device address, it SHALL read the filed file once, whole, into a copy in the work area of its volume under a name of the copy's own form, taking its SHA-256 from the same bytes, and SHALL NOT read the filed file again for that send. When a SHA-256 was recorded when the file was filed, the copy's SHA-256 and size SHALL be the recorded ones, or the book SHALL NOT be sent; when none was recorded, the send SHALL go on without the check, the book's page SHALL say so, and the SHA-256 taken SHALL be recorded. Axis SHALL repair, on a second copy made only from the first, the faults for which Amazon is believed to refuse an EPUB, as `design.md` (section 6c) says exactly: insert a UTF-8 declaration at the start of an XHTML document that has none and is valid UTF-8; remove the fragment of a link that points at a body element by its id; set a missing or malformed language tag of the package document from the book's language as Axis knows it; and remove an image element without a source, keeping any content it holds. The repair SHALL change only those bytes, SHALL copy every other entry as it is stored, SHALL write `mimetype` first and stored, SHALL keep each entry's UTF-8 name flag, and SHALL NOT change any text, the manifest, the spine, the package's unique identifier, any other metadata, or anything under `META-INF/`. A document that Axis's bounded XML reader refuses (another encoding, UTF-16, an internal subset, or past a bound) SHALL be copied as it is stored and SHALL NOT be edited, no edit that depends on it SHALL be made, the send SHALL go on, and the book's page SHALL say how many documents could not be checked. The repaired copy SHALL be read again by the EPUB reader and SHALL give the filed file's title, authors and ISBNs. The repair SHALL be Axis's own code, bounded in size, count and time as `design.md` says, and SHALL have a fuzz target. The filed book SHALL NOT change. A copy that cannot be repaired within the bounds, a package document that the reader refuses, a document without a declaration that is neither valid UTF-8 nor UTF-16, or a book whose language Axis does not know SHALL NOT be sent, and the page SHALL say why. Each run SHALL name its copies with its own token, and SHALL remove after the send, whatever its result, the copies it made and no other; the work area's tidy SHALL NOT remove the copies of the run that holds a send that is not yet ended.
 
 #### Scenario: A repaired copy
 - **WHEN** a person sends "The Saltmere Ledger" to their device "Kitchen tablet", and its EPUB's package document has no language tag and one chapter has an image element without a source
 - **THEN** the mail carries a copy whose package document has the book's language and whose chapter has no such image element, and the filed file's SHA-256 is what it was before the send
 
+#### Scenario: Entries copied as they are
+- **WHEN** the copy of "The Saltmere Ledger" is repaired in one chapter only
+- **THEN** every other entry of the copy has the original's packed bytes and CRC-32, its unique identifier, manifest and spine are the original's, and a second repair of the copy changes nothing
+
+#### Scenario: A chapter in another encoding
+- **WHEN** one chapter of "The Saltmere Ledger" declares the encoding `windows-1252`, and another lacks its UTF-8 declaration
+- **THEN** the first is in the mail byte for byte as it is in the file, the second has the declaration, the book is sent, and its page says that one document could not be checked
+
+#### Scenario: The file changed after it was filed
+- **WHEN** the file of "The Saltmere Ledger" on disk no longer has the SHA-256 recorded when it was filed
+- **THEN** nothing is sent, the page says that the book's file changed since Axis filed it, and the work area holds nothing of the send
+
 #### Scenario: A copy that cannot be repaired
 - **WHEN** a chapter of the EPUB would inflate past the bound
 - **THEN** nothing is sent, the page says that Axis could not prepare the book for a Kindle and why, and the work area holds nothing of it
 
+### Requirement: A device address is approved by an administrator before a book is mailed to it
+A person who may read and send books SHALL keep their own device addresses on their account page, each with a name of their own, unique for that person with case ignored and without bidirectional control characters. An address SHALL pass one rule, given in `design.md` (section 6c): ASCII, at most 254 bytes, one `@`, a local part of letters, digits, `.`, `_`, `+` and `-` only, and a domain of DNS labels; it SHALL be stored in lower case, and the same rule SHALL check the address Axis sends from. An address's domain SHALL be one of `books.device_domains`, matched whole, by default only Amazon's, so that only addresses that end in `@kindle.com` are taken. The rule SHALL be checked when an address is added, when a send's job begins and before the end of the message is sent. An address that a person who is not an administrator adds SHALL wait until an administrator approves it on Sending books; an address that an administrator adds for themselves SHALL be approved by that act, and SHALL wait again if that person is made a user. An address SHALL NOT be changed once added. Two persons MAY hold the same address, and Sending books SHALL show the administrator that they do. Axis SHALL mail a book only to an approved address of the person who sends it. Each approval, refusal and revocation SHALL be recorded with who and when. An administrator SHALL see another person's addresses on Sending books only, and SHALL NOT send to them.
+
+#### Scenario: An address waits
+- **WHEN** a user adds the device "Kitchen tablet" with an address that ends in `@kindle.com`
+- **THEN** it is listed as waiting for an administrator, no Send names it, and Sending books lists it for approval
+
+#### Scenario: Another domain
+- **WHEN** a person adds a device address that ends in `@mail.example`
+- **THEN** it is refused, and the page names the domains that are taken
+
+#### Scenario: An address made to add a recipient
+- **WHEN** a person types a device address that holds a second `@`, a comma, a quote, a `%`, or a line break followed by `RCPT TO:`
+- **THEN** it is refused with the rule, and nothing of it is stored
+
+#### Scenario: Another person's device
+- **WHEN** a post asks to send a book to an approved device of another person, an administrator's post included
+- **THEN** nothing is sent, and the post is refused
+
+### Requirement: An administrator decides who may read and send books
+Administrators SHALL be able to read books in the browser, send them to their own approved devices, and download them. A user SHALL be able to read, send and download books only while an administrator has switched on "May read and send books" on that user's page under Users, which SHALL be off by default. A requester SHALL NOT read, send or download a book.
+
+#### Scenario: A user without the switch
+- **WHEN** a user whose switch is off opens the page of "The Saltmere Ledger", which Axis keeps as an EPUB
+- **THEN** the page shows the book and its state, offers no Read, Send or Download, and a GET of its read pages or its file, or a post of a send, is refused
+
+### Requirement: Mail leaves only over TLS, through the server an administrator set
+Mail SHALL be sent only to the one SMTP server set on Sending books, named by a DNS name, over implicit TLS or STARTTLS, with the server's certificate checked against that name and TLS 1.2 or later, and only while the way of sending that an administrator chose is SMTP; the way SHALL be off by default. No setting SHALL turn TLS or the check off. A STARTTLS port without STARTTLS, a certificate that does not check, a protocol below TLS 1.2, or any byte that follows the server's answer to STARTTLS SHALL end the session before a sign-in or a message is sent. Axis SHALL sign in only inside TLS, with PLAIN or LOGIN, and SHALL leave a server that offers neither while a user is set. A server's `SIZE` with no number or of 0 SHALL be taken as no limit, and `books.mail_max_bytes` SHALL apply. Each message SHALL have one recipient. The mail client SHALL run inside the daemon and SHALL start no program.
+
+#### Scenario: No STARTTLS
+- **WHEN** the SMTP server set on port 587 does not offer STARTTLS
+- **THEN** Axis leaves before it signs in or sends anything, and the send fails saying that the mail server does not offer TLS
+
+#### Scenario: A wrong certificate
+- **WHEN** the server set as `mail.example.org` presents a certificate for another name
+- **THEN** the session ends before anything else is sent, and the send fails with the reason
+
+### Requirement: A message carries nothing of a book in its headers
+Axis SHALL write every header of a message itself: the address set as the sender, the approved device address as the one recipient, a fixed subject, a text part of fixed words, and the book's file as the only attachment. Nothing taken from a book SHALL be in a header except the attachment's file name, written once as ASCII with every other character replaced and once as UTF-8 percent-encoded as RFC 2231 says, so that neither can hold a quote, a semicolon or a line break. A device's name SHALL NOT be in the message.
+
+#### Scenario: A title made to add a header
+- **WHEN** a book's title holds a line break followed by `Bcc: someone@mail.example`, and quotes and a semicolon
+- **THEN** the message has the headers Axis writes and no other, one recipient, and the title only in the two forms of the file name
+
+### Requirement: A send's message is ended at most once, and "sent" means that a server took it
+Each send SHALL be a job whose payload is the send's id only, and sends SHALL run one at a time, in the daemon only. A send's states and each change between them SHALL be as the state table of `design.md` (section 6c, "The send") says, each change made by one of the statements that section names: the take, a change under the run's lease, the record of the end by the run that sent it, and the record of "not known" by another writer. Before the end of the message is sent, Axis SHALL record the send as `ending` in a transaction that checks again, on what the send's own row names and with the rows it checks locked until it commits, that the device, the person, the book and its file and the way of sending still pass, and SHALL send the end of the message only after that transaction committed and changed the send, and only once. Every line ending that Axis writes before the end of the message SHALL be CRLF. Once Axis has begun to send the end of the message, the send SHALL leave `ending` only as sent, on a 2xx answer; as failed, on a 4xx or a 5xx answer, with the server's code; or as not known, for anything else, a 3xx answer, an answer that cannot be read, no answer, a lost connection, a cancel, a shutdown and a lost lock included. Axis SHALL NOT send a send's message again after it began to send its end, whatever the answer. The book's page SHALL say, beside Send again after such a failed send and after a send not known, that Send again can deliver a second copy if the mail server took the first. Axis SHALL record a send as sent only when the mail server answered the end of the message with 2xx, and the book's page SHALL say that Amazon may still refuse it. A send SHALL be tried again after a failure that may pass before the end of the message was begun, a 4xx answer before it included, on the job's attempts, at most three times. A cancel before the end of the message was begun SHALL end the send as failed at once. The Jobs page SHALL NOT retry a send's job, and SHALL point to Send again on the book's page. A second send of a book to the same address by the same person within 24 hours SHALL ask to confirm, and no second send of a file to an address by the same person SHALL be made while one is not ended. Each send SHALL be an event of the book whose text names neither the person nor the device nor the address; who sent it and to which named device SHALL be shown on the book's page only to that person and to administrators. No notice SHALL be made about a person's send. A mail server that refuses Axis's sign-in, its certificate or its sender, or offers no TLS, SHALL be one notice that names it and links to Sending books.
+
+#### Scenario: Taken by the server
+- **WHEN** the SMTP server answers 250 to the end of the message for "The Saltmere Ledger" sent to "Kitchen tablet"
+- **THEN** the send is recorded as sent with the time, and the book's page says that the mail server took it and that Amazon may still refuse it
+
+#### Scenario: Lost after the end of the message
+- **WHEN** the connection is lost after the end of the message was sent and before the server answered
+- **THEN** the send is shown as not known on the book's page, it is not tried again, and no notice is made
+
+#### Scenario: A 4xx answer to the end of the message
+- **WHEN** the SMTP server answers `451 4.3.0` to the end of the message for "The Saltmere Ledger" sent to "Kitchen tablet"
+- **THEN** the send fails, it is not tried again, and the book's page says that the mail server said it did not take it, with the code, and, beside Send again, that sending again can deliver a second copy if the server took it anyway
+
+#### Scenario: Cancelled while the end of the message is answered
+- **WHEN** an administrator cancels the job of a send of "The Saltmere Ledger" after Axis sent the end of its message and before the server answered
+- **THEN** Axis waits for the answer and records the send as sent on a 250, as failed on a refusal, and as not known otherwise, and never as waiting to be sent again
+
+#### Scenario: A restart while the end is being sent
+- **WHEN** the daemon stops while a send of "The Saltmere Ledger" is recorded as `ending`, and starts again
+- **THEN** the send is shown as not known, and Axis sends nothing more for it
+
+#### Scenario: A device revoked during the session
+- **WHEN** an administrator revokes "Kitchen tablet" while the message for it is being written
+- **THEN** the end of the message is not sent, and the send fails saying that the device was revoked
+
+#### Scenario: A sign-in refused
+- **WHEN** the SMTP server answers 535 to Axis's sign-in
+- **THEN** the send fails without a retry, no text of the answer is kept, and "Needs attention" has one notice that names the mail server and links to Sending books
+
+### Requirement: The secrets of mail are never shown or passed on
+The SMTP password SHALL be a secret setting. Neither it nor its base64 SHALL be in a page, a log line at any level, a job's payload, a plugin's event, a notice, the history, an error's text or a command line. The text of a server's answer to a sign-in SHALL NOT be kept, and any other answer's text SHALL be kept only cut, cleaned and with the password, the user name and their base64 blanked.
+
+#### Scenario: Every path
+- **WHEN** a send with the SMTP password set and the log level at debug is sent, refused at its sign-in, refused for its size and cut off at each step
+- **THEN** no page, log line, job row, event, history entry, notice or error holds the password or its base64, and no program was started
+
+### Requirement: A send is checked against its limits before it is made
+When a send is asked for, and again when its job begins, Axis SHALL check the file's format (an EPUB, sent as its repaired copy, or a PDF, sent as it is; a KEPUB, a MOBI, an AZW or an AZW3 SHALL NOT be sent), its size against the smallest limit that applies (Amazon's for an e-mail, believed to be 50 MB; and the size that the SMTP server announces, or `books.mail_max_bytes` when it announces none, against the size of the encoded message), and the sends of the person and of the installation in the last 24 hours (`books.sends_per_person`, 20, and `books.sends_per_day`, 100). The sends counted SHALL be those queued, being prepared or sent, sent and not known, sends when a book arrives included, each once however often it was tried; failed and not-sent sends SHALL NOT count. The count when a send is asked for SHALL be made under a lock, so that sends asked for at once cannot pass the limit together. A send past a limit SHALL NOT be made, and the page SHALL name the limit.
+
+#### Scenario: Too large
+- **WHEN** the EPUB of "Copper Lanterns" is larger than the smallest limit that applies
+- **THEN** its page offers no Send and names the limit, and a posted send is refused with the same words
+
+#### Scenario: The day's sends
+- **WHEN** a person has sent 20 books in the last 24 hours and asks for another
+- **THEN** it is not sent, and the page says when the person can send again
+
 ### Requirement: A book can be sent to a person's device when it arrives
-A person SHALL be able to ask, on a book's page or on a followed series or author, that a book be sent to one of their own device addresses when it arrives. The choice SHALL be off by default and SHALL be each person's own: it SHALL send to that person's device only. When the book is filed in a folder that Axis keeps, Axis SHALL send it once, for that person, with the same repair, checks, limits and record as a send by hand. A book handed over to a library application, or one that cannot be sent as it is, SHALL NOT be sent, and the book's history SHALL say why.
+A person SHALL be able to ask, on a book's page or on a followed series or author, that a book be sent to one of their own approved device addresses when it arrives. The choice SHALL be off by default and SHALL be each person's own: it SHALL send to that person's device only. When an import files the book in a folder that Axis keeps, Axis SHALL make the send and its job in the transaction that records the file, and SHALL send it once, for that person, with the same repair, checks, limits and record as a send by hand, made when its job begins. A send SHALL NOT fail an import or roll back its record of the file: an open send of that file to that address by that person SHALL give no new send, two choices of one person that name one device SHALL give one send, both without an error, and sends that cannot be made with the file's record SHALL be made later. A file that Axis links by identification or by hand SHALL NOT fulfil the choice. A book handed over to a library application, one that cannot be sent as it is, or one whose send fails those checks SHALL NOT be sent, the book's page SHALL say why to that person, and no notice SHALL be made.
 
 #### Scenario: Sent when it arrives
 - **WHEN** a person chose "Send to Kitchen tablet when it arrives" on the page of "The Saltmere Ledger", and the book is filed
-- **THEN** one send of it to "Kitchen tablet" is recorded in the book's history, for that person, as sent because it arrived
+- **THEN** one send of it to "Kitchen tablet" is made for that person, because it arrived, and the book's page shows it to that person
 
 #### Scenario: Off by default
 - **WHEN** a book is filed and nobody chose to have it sent
@@ -167,6 +272,62 @@ A person SHALL be able to ask, on a book's page or on a followed series or autho
 #### Scenario: From a followed series
 - **WHEN** a person chose "Send to Kitchen tablet when it arrives" on the followed series "Saltmere Cycle", and the series' fourth book is filed
 - **THEN** the fourth book is sent once to "Kitchen tablet", and the books filed before the choice are not sent
+
+#### Scenario: An earlier send still open when it arrives
+- **WHEN** a send of "The Saltmere Ledger" to "Kitchen tablet" waits for its next try after its file was removed, the person chose to have the book sent when it arrives, and an import files a new file of it
+- **THEN** the import records the file, one send of the new file to "Kitchen tablet" is made, and the earlier send fails saying that the book's file was removed
+
+#### Scenario: Not sent when it arrived
+- **WHEN** a person chose "Send to Kitchen tablet when it arrives", the address of "Kitchen tablet" still waits for an administrator, and the book is filed
+- **THEN** nothing is sent, the book's page says to that person that the address waits for approval, and no notice is made
+
+### Requirement: A book is read in pages that Axis rebuilds from an allow-list
+A person who may read SHALL be able to read a book that Axis keeps in a folder of its own as an EPUB or a KEPUB, at `/books/<id>/read`: a contents page, then one page of a chapter at a time. Axis SHALL make each page on the server from the filed file, reading the chapter through the bounded EPUB reader and the XML reader's XHTML mode, which SHALL take one document type declaration without an internal subset and the named references of XHTML 1.0 only. It SHALL rebuild the chapter into elements and attributes of Axis's own allow-list (`design.md`, section 6d): no script, style, `class`, event attribute, htmx attribute, form, frame, object, embed, sound, video, MathML or SVG of the book (except an SVG that only wraps one image of the book), and no id or address that the book wrote, SHALL reach the page; every address in the page SHALL be one that Axis made; the book's text SHALL be placed only as escaped text, never as markup; the tree SHALL keep HTML's content model, so that the browser builds the tree Axis wrote; and the content SHALL sit under `hx-disable`. A page SHALL be cut by its text and by its number of nodes. Nothing of the book SHALL be loaded from another host, written to a disk, or kept in the browser: reader pages SHALL be `no-store` and SHALL carry `hx-history="false"`. Every reader page SHALL carry the content security policy of every page, unchanged. A chapter that cannot be read within the bounds SHALL say why, and SHALL offer the book's file to a person who may download it.
+
+#### Scenario: A chapter with script
+- **WHEN** a chapter of "The Saltmere Ledger" holds a `script` element, an `onload` attribute, a link to `javascript:`, a `style` element, a `class`, and an `hx-post` attribute with `hx-trigger="load"`
+- **THEN** its page shows the chapter's text with none of them, and its answer carries the same content security policy as every page
+
+#### Scenario: Text that looks like markup
+- **WHEN** a paragraph of a chapter holds `a <em>b</em> c &lt;i&gt;d&lt;/i&gt;`
+- **THEN** the page shows "a", "b" emphasized and "c" in that order, followed by `<i>d</i>` as text, never as an element
+
+#### Scenario: An image on another host
+- **WHEN** a chapter holds an image whose source is an address on `pictures.example.net`
+- **THEN** nothing is asked of that host, and the image's alternative text is shown in its place
+
+#### Scenario: A document type with an internal subset
+- **WHEN** a chapter begins with a document type declaration that defines an entity
+- **THEN** that chapter is not shown, its page says that Axis cannot show it and why, with Previous, Contents and Next, and the other chapters are shown
+
+#### Scenario: Leaving a chapter through the search box
+- **WHEN** a person reading a chapter of "The Saltmere Ledger" searches from the header's search box
+- **THEN** htmx keeps no copy of the chapter's page in the browser's storage
+
+### Requirement: A book's images are served by Axis after a check
+Axis SHALL serve an image of a book only at `/books/<id>/read/image/<file>/<item>`, for an item of the manifest of the book's present file, to a person who may read the book, and only when its first bytes are those of JPEG, PNG, GIF or WebP and its size, its dimensions and its frames, read from its header, are within the bounds of `design.md` (section 6d). A page's images SHALL share a budget of pixels, and SHALL be loaded lazily. The answer SHALL have the type its first bytes show, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and a second content security policy that sandboxes it, sent beside the policy of every page. SVG SHALL NOT be served. No image SHALL be converted, resized or written to a disk.
+
+#### Scenario: Not an image
+- **WHEN** an item of the manifest declared `image/jpeg` holds an SVG drawing, or a script
+- **THEN** its address answers as an address that does not exist, and the chapter shows the image's alternative text
+
+### Requirement: Each person's place in a book is kept
+Axis SHALL keep, for each person and book, the last page that person opened, written when the page is opened by the person's own navigation and not when the page is reached from another site, and the book's page SHALL offer "Continue reading" there. No other person SHALL see it. A place in a file that is no longer the book's, or at a page that no longer exists, SHALL lead to the start, and the contents SHALL say so. A person's places SHALL be removed with the person, and a book's with the book.
+
+#### Scenario: Continue reading
+- **WHEN** a person opened the third page of the fifth chapter of "The Saltmere Ledger" and comes back to the book's page
+- **THEN** "Continue reading" leads to that page, and another person's page of the book offers "Start reading"
+
+#### Scenario: A link from another site
+- **WHEN** a page of another site links to the seventh chapter of "The Saltmere Ledger", and a person who reads it follows the link
+- **THEN** the chapter is shown, and the person's place stays where it was
+
+### Requirement: A book that cannot be read in the browser offers its file
+A PDF, a MOBI, an AZW or an AZW3 SHALL NOT be read in the browser. Its page SHALL say so and offer Download to a person who may download. Download SHALL send the file as an attachment, never inline, named in HTTP's form (one `filename` in ASCII and one `filename*` in UTF-8, with no continuations), with the type of its format, `nosniff` and the sandboxing policy beside the policy of every page, on whole and partial answers alike, streamed through the volume guard.
+
+#### Scenario: A PDF
+- **WHEN** the only file of "Copper Lanterns" is a PDF in a folder that Axis keeps
+- **THEN** its page offers Download and no Read, and says that a PDF is read once downloaded
 
 ### Requirement: Books already on disk are known
 Identification SHALL read each book file in a Books folder that Axis keeps as the import reads it, filed as `Author/Title` or loose (at the folder's top, or in a folder of any other name), and SHALL match it to a work by its ISBN first, then by its title and authors, then, for a filed file, by its folder's names. A match by an ISBN of an edition of the work, or by title and authors that only one work fits, SHALL be sure and linked; any other SHALL wait for a person with what the file says. A managed book with a linked file SHALL be In library and SHALL NOT be searched for. Identification SHALL change nothing on disk, and SHALL NOT move a loose file.
