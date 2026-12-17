@@ -671,8 +671,11 @@ axis_volume_write_move_back(
 static gboolean
 library_name_valid(const gchar *name)
 {
+	/* (Nor any other name that begins with .axis-: .axis-converted, and any
+	 * folder of Axis's to come; add-books-module, design.md section 6e.) */
 	return component_valid(name) && !axis_volume_write_temp_name_valid(name) &&
-		strcmp(name, AXIS_VOLUME_RECYCLE_DIR) != 0 && strcmp(name, AXIS_VOLUME_WORK_DIR) != 0;
+		strcmp(name, AXIS_VOLUME_RECYCLE_DIR) != 0 && strcmp(name, AXIS_VOLUME_WORK_DIR) != 0 &&
+		!g_str_has_prefix(name, ".axis-");
 }
 
 gboolean
@@ -1962,6 +1965,34 @@ number_of(
 }
 
 gboolean
+axis_volume_write_converted_name_valid(const gchar *name)
+{
+	const gchar *p = NULL;
+
+	if (name == NULL || !number_of(name, 19, &p) || *p != '-' || !number_of(p + 1, 19, &p))
+		return FALSE;
+	return strcmp(p, ".epub") == 0;
+}
+
+gboolean
+axis_volume_write_book_convert_name_valid(const gchar *name)
+{
+	const gchar *p = NULL;
+	guint i;
+
+	if (name == NULL || !g_str_has_prefix(name, ".axis-convert-") ||
+	    !number_of(name + strlen(".axis-convert-"), 19, &p) || *p != '-')
+		return FALSE;
+	p++;
+	for (i = 0; i < 32; i++) {
+		if (!g_ascii_isdigit(p[i]) && !(p[i] >= 'a' && p[i] <= 'f'))
+			return FALSE;
+	}
+	p += 32;
+	return strcmp(p, "-source") == 0 || strcmp(p, "-raw") == 0 || strcmp(p, "-epub") == 0;
+}
+
+gboolean
 axis_volume_write_work_name_valid(const gchar *name)
 {
 	const gchar *p = NULL;
@@ -1969,6 +2000,9 @@ axis_volume_write_work_name_valid(const gchar *name)
 
 	if (name == NULL)
 		return FALSE;
+	/* A run of a book's conversion (add-books-module, stage 2c). */
+	if (axis_volume_write_book_convert_name_valid(name))
+		return TRUE;
 	if (g_str_has_prefix(name, "trial-")) {
 		if (!number_of(name + 6, 19, &p))
 			return FALSE;
@@ -2424,5 +2458,150 @@ axis_volume_write_unlink_work(
 	sync_dir(work);
 	if (removed != NULL)
 		*removed = TRUE;
+	return TRUE;
+}
+
+/* ── The EPUB copies of books (add-books-module, stage 2c) ───────── */
+
+/* @dir is the directory AXIS_VOLUME_CONVERTED_DIR at the top of the guard's
+ * volume, not some other directory. */
+static gboolean
+is_converted_dir(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	GError          **error
+){
+	struct stat entry;
+	struct stat here;
+
+	if (!on_guard_fs(guard, dir, error))
+		return FALSE;
+	if (!look(axis_volume_guard_get_fd(guard), AXIS_VOLUME_CONVERTED_DIR, &entry) || !S_ISDIR(entry.st_mode) ||
+	    fstat(dir, &here) != 0 || entry.st_ino != here.st_ino || entry.st_dev != here.st_dev)
+		return not_contained(error, "The directory is not the volume's folder of EPUB copies.");
+	return TRUE;
+}
+
+gint
+axis_volume_write_converted_dir(
+	AxisVolumeGuard  *guard,
+	gboolean         *created,
+	GError          **error
+){
+	gboolean made = FALSE;
+	gboolean synced = TRUE;
+	gint fd;
+
+	fd = axis_volume_write_mkdir_synced(guard, axis_volume_guard_get_fd(guard), AXIS_VOLUME_CONVERTED_DIR, 0755, &made,
+		NULL, &synced, error);
+	if (created != NULL)
+		*created = made;
+	if (fd < 0)
+		return -1;
+	if (!synced) {
+		close(fd);
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot flush the top of the disk after making "
+			AXIS_VOLUME_CONVERTED_DIR ": EIO.");
+		return -1;
+	}
+	return fd;
+}
+
+gboolean
+axis_volume_write_converted_clear(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *name,
+	gboolean         *removed,
+	GError          **error
+){
+	struct stat st;
+
+	if (removed != NULL)
+		*removed = FALSE;
+	if (!may_write(guard, dir, error) || !is_converted_dir(guard, dir, error))
+		return FALSE;
+	if (!axis_volume_write_converted_name_valid(name))
+		return invalid(error, "Only a name of an EPUB copy can be used there.");
+	if (!look(dir, name, &st)) {
+		if (errno == ENOENT)
+			return TRUE;
+		return system_error(error, errno, "Cannot look at the entry at the copy's name");
+	}
+	/* A regular file or a link (never followed) is a leftover; anything else
+	 * is left as it is. */
+	if (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode))
+		return not_contained(error, "The entry at the copy's name is neither a file nor a link, and Axis leaves it as "
+			"it is.");
+	if (!axis_volume_guard_writable(guard, error))
+		return FALSE;
+	if (unlinkat(dir, name, 0) != 0) {
+		if (errno == ENOENT)
+			return TRUE;
+		return system_error(error, errno, "Cannot remove the entry at the copy's name");
+	}
+	if (removed != NULL)
+		*removed = TRUE;
+	return TRUE;
+}
+
+gboolean
+axis_volume_write_converted_remove(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *name,
+	guint64           ino,
+	guint64           size,
+	gboolean         *removed,
+	GError          **error
+){
+	struct stat st;
+
+	if (removed != NULL)
+		*removed = FALSE;
+	if (!may_write(guard, dir, error) || !is_converted_dir(guard, dir, error))
+		return FALSE;
+	if (!axis_volume_write_converted_name_valid(name))
+		return invalid(error, "Only a name of an EPUB copy can be used there.");
+	if (!look(dir, name, &st)) {
+		if (errno == ENOENT)
+			return TRUE;
+		return system_error(error, errno, "Cannot look at the copy");
+	}
+	if (!S_ISREG(st.st_mode) || (guint64)st.st_ino != ino || (guint64)st.st_size != size)
+		return not_contained(error, "The copy is not the file that was listed.");
+	if (unlinkat(dir, name, 0) != 0) {
+		if (errno == ENOENT)
+			return TRUE;
+		return system_error(error, errno, "Cannot remove the copy");
+	}
+	if (removed != NULL)
+		*removed = TRUE;
+	return TRUE;
+}
+
+gboolean
+axis_volume_write_converted_place(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *work_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *final_name,
+	GError          **error
+){
+	if (!may_write_work(guard, work, work_name, error) || !is_converted_dir(guard, dir, error))
+		return FALSE;
+	if (!axis_volume_write_book_convert_name_valid(work_name) ||
+	    !axis_volume_write_converted_name_valid(final_name))
+		return invalid(error, "Only a run's EPUB can be placed, under a name of an EPUB copy.");
+	if (!rename_checked(guard, work, work_name, ino, dir, final_name, error))
+		return FALSE;
+	/* The folder flushed after the rename, and its failure said. */
+	if (!sync_published(dir)) {
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Cannot flush " AXIS_VOLUME_CONVERTED_DIR
+			" after the copy was given its name: EIO.");
+		return FALSE;
+	}
 	return TRUE;
 }

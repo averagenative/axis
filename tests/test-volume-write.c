@@ -1831,6 +1831,20 @@ test_rename_and_restore(Fixture *fx, gconstpointer data)
 		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, "../Elsewhere.mkv", &error));
 		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
 		g_clear_error(&error);
+		/* /storage/write/library-name-axis (add-books-module 13.80): no
+		 * library file is given a name of Axis's own folders, or any name that
+		 * begins with .axis-. */
+		{
+			static const gchar *const axis_names[] = { AXIS_VOLUME_CONVERTED_DIR, AXIS_VOLUME_WORK_DIR, ".axis-",
+				".axis-other.mkv", NULL };
+			guint i;
+
+			for (i = 0; axis_names[i] != NULL; i++) {
+				g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, axis_names[i], &error));
+				g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+				g_clear_error(&error);
+			}
+		}
 		/* Read-only storage: refused. */
 		set_read_only(fx, TRUE);
 		g_assert_false(axis_volume_write_rename(guard, folder, MOVIE, ino, "Movie (2001) {tmdb-1}.mkv", &error));

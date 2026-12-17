@@ -58,6 +58,21 @@ axis_storage_root_mode_refusal(
 	const gchar   *rel_path,
 	AxisRootMode   mode
 ){
+	/* (add-books-module, design.md section 6e, "Never taken for a book's
+	 * file": no library folder of any kind and of any media is one of Axis's
+	 * own folders at the top of a disk (.axis-work, .axis-recycle,
+	 * .axis-converted, and any other whose name begins with .axis-), or
+	 * inside one, at any depth.) */
+	if (rel_path != NULL) {
+		g_auto(GStrv) parts = g_strsplit(rel_path, "/", -1);
+		guint i;
+
+		for (i = 0; parts[i] != NULL; i++) {
+			if (g_str_has_prefix(parts[i], ".axis-"))
+				return "Axis keeps its own files in folders whose names begin with .axis-, and a library folder "
+					"cannot be one of them or inside one. Make a folder of its own on the disk, and choose that.";
+		}
+	}
 	if (mode == AXIS_ROOT_MODE_KEEP)
 		return NULL;
 	if (mode != AXIS_ROOT_MODE_HANDOVER)

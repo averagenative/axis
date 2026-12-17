@@ -77,6 +77,23 @@ G_BEGIN_DECLS
  * axis_volume_write_mkdir()). */
 #define AXIS_VOLUME_WORK_DIR     ".axis-work"
 
+/* The EPUB copies of books' files of the MOBI family, at the top of a
+ * volume (add-books-module, stage 2c). */
+#define AXIS_VOLUME_CONVERTED_DIR ".axis-converted"
+
+/* Whether @name is an EPUB copy's name: "<book_file id>-<conversion
+ * id>.epub", each number 1 to 19 digits without a leading zero. */
+gboolean
+axis_volume_write_converted_name_valid(const gchar *name);
+
+/* Whether @name is a work file of a run of a book's conversion:
+ * ".axis-convert-<conversion id>-<token>-source", "-raw" or "-epub", the id
+ * 1 to 19 digits without a leading zero, the token 32 lower-case
+ * hexadecimal digits.  axis_volume_write_work_name_valid() takes them, and
+ * axis_volume_write_temp_name_valid() does not. */
+gboolean
+axis_volume_write_book_convert_name_valid(const gchar *name);
+
 /* Whether @name is AXIS_VOLUME_TEMP_PREFIX followed by 1 to 20 digits. */
 gboolean
 axis_volume_write_temp_name_valid(const gchar *name);
@@ -1047,6 +1064,61 @@ axis_volume_write_unlink_work(
 	const gchar      *name,
 	guint64           ino,
 	gboolean         *removed,
+	GError          **error
+);
+
+/* ── The EPUB copies of books (add-books-module, stage 2c) ───────── */
+
+/* AXIS_VOLUME_CONVERTED_DIR at the top of the guard's volume, made when it
+ * is missing (*@created), the top flushed after it was made (a failed flush
+ * fails).  Returns the folder (the caller closes it), or -1. */
+gint
+axis_volume_write_converted_dir(
+	AxisVolumeGuard  *guard,
+	gboolean         *created,
+	GError          **error
+);
+
+/* What is at @name, an EPUB copy's name, in the folder @dir of EPUB copies
+ * before a run's rename: a regular file or a symbolic link is removed (a
+ * link is never followed); anything else is refused, left as it is, with
+ * %AXIS_STORAGE_ERROR_NOT_CONTAINED.  Nothing there: %TRUE. */
+gboolean
+axis_volume_write_converted_clear(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *name,
+	gboolean         *removed,
+	GError          **error
+);
+
+/* The tidy: removes the copy @name of @dir only while it is the regular
+ * file @ino of @size that was listed. */
+gboolean
+axis_volume_write_converted_remove(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *name,
+	guint64           ino,
+	guint64           size,
+	gboolean         *removed,
+	GError          **error
+);
+
+/* A run's flushed EPUB, @work_name (leading to @ino) in the work area @work,
+ * gets the name @final_name in the folder @dir of EPUB copies, by a rename
+ * that never replaces a name (%G_IO_ERROR_EXISTS: nothing changed), or a
+ * link and the removal of the work name where there is no
+ * RENAME_NOREPLACE; then @dir is flushed, and a failure of that flush fails
+ * (the copy has its name, which a later take-up finds). */
+gboolean
+axis_volume_write_converted_place(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *work_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *final_name,
 	GError          **error
 );
 

@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "axis-test-storage.h"
+#include "storage/axis-storage.h"
 #include "storage/axis-storage-error.h"
 #include "storage/axis-storage-fs.h"
 #include "storage/axis-storage-path.h"
@@ -1124,12 +1125,46 @@ test_probe_outlives_owner(void)
 	axis_test_gate_free(gate);
 }
 
+/* /storage/root/axis-folder-refused (add-books-module 13.79): a library
+ * folder of each kind and each mode is refused in one of Axis's own folders
+ * (.axis-converted, .axis-work, .axis-recycle, any .axis- name) or inside
+ * one, at any depth; a folder whose name only contains .axis- is not. */
+static void
+test_root_axis_folder_refused(void)
+{
+	static const AxisMediaType media[] = {
+		AXIS_MEDIA_MOVIES, AXIS_MEDIA_TV, AXIS_MEDIA_MUSIC, AXIS_MEDIA_AUDIOBOOKS, AXIS_MEDIA_BOOKS,
+		AXIS_MEDIA_DOWNLOADS, AXIS_MEDIA_OTHER
+	};
+	static const gchar *const refused[] = {
+		".axis-converted", ".axis-converted/books", ".axis-work", ".axis-recycle/Movies", ".axis-other",
+		"Media/.axis-converted", "Media/Books/.axis-x/deeper", NULL
+	};
+	guint m;
+	guint i;
+
+	for (m = 0; m < G_N_ELEMENTS(media); m++) {
+		for (i = 0; refused[i] != NULL; i++) {
+			const gchar *keep = axis_storage_root_mode_refusal(media[m], refused[i], AXIS_ROOT_MODE_KEEP);
+			const gchar *handover = axis_storage_root_mode_refusal(media[m], refused[i], AXIS_ROOT_MODE_HANDOVER);
+
+			g_assert_nonnull(keep);
+			g_assert_nonnull(strstr(keep, ".axis-"));
+			g_assert_nonnull(handover);
+		}
+		g_assert_null(axis_storage_root_mode_refusal(media[m], "Media/my.axis-files", AXIS_ROOT_MODE_KEEP));
+		g_assert_null(axis_storage_root_mode_refusal(media[m], "", AXIS_ROOT_MODE_KEEP));
+	}
+	g_assert_null(axis_storage_root_mode_refusal(AXIS_MEDIA_BOOKS, "Reader inbox", AXIS_ROOT_MODE_HANDOVER));
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
 	g_test_add_func("/storage/marker/round-trip", test_marker_round_trip);
+	g_test_add_func("/storage/root/axis-folder-refused", test_root_axis_folder_refused);
 	g_test_add_func("/storage/marker/refused", test_marker_refused);
 	g_test_add_func("/storage/marker/uuid", test_uuid_validity);
 	g_test_add_func("/storage/marker/file-write", test_marker_file_write);
