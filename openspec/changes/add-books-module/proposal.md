@@ -91,7 +91,7 @@ What stays out:
 - `requests`: a request for a single book.
 - `web-shell`: Books as a media type under Media, with the Import folder page for administrators, and a page that asks for something of an outside service says where to get it.
 - `outbound-binding`: the connections of book sources (HTTPS requests, the IRC connection and DCC transfers) bound as an indexer's traffic is.
-- `helper-sandbox`: the book converter's two helper programs of Axis's own, one that links libmobi and one that rebuilds its output, run under the probe profile, with their input and their one output given as descriptors; and their run under the sanitizers in the tests.
+- `helper-sandbox`: the book converter's two helper programs of Axis's own, one that links libmobi and one that rebuilds its output, run under the probe profile, with their input and their one output given as descriptors; their run under the sanitizers in a check of its own; and, for every helper that Axis runs, a CPU limit that ends a run with SIGXCPU and the out-of-memory killer's first choice of a helper over the daemon.
 
 ## Impact
 
