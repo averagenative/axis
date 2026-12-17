@@ -1,0 +1,2 @@
+2<!DOCTYPE html [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;&lol;">]>
+<html><body><p>&lol2;</p></body></html>
