@@ -24,7 +24,7 @@ The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 
 
 Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
 
-Test programs: `tests/test-books.c` (the module, with a database), `tests/test-books-unit.c` (state, profiles, matching, no database), `tests/test-web-books.c` (the pages), `tests/test-book-file.c` (the readers of EPUB, MOBI, AZW3 and PDF, and the repair of a copy for a Kindle), `tests/test-meta-hardcover.c` and `tests/test-meta-openlibrary.c` (the providers against stand-ins), `tests/test-books-handover.c` (stage 2), `tests/test-books-kindle.c` (stage 2b, sending against a stand-in mail server), `tests/test-identify-books.c` (stage 3), `tests/test-books-sources.c` and `tests/test-download-direct.c` (stage 6), `tests/test-books-irc.c` (stage 6b, against a stand-in IRC server and stand-in bots). Book names are tested in `tests/test-release.c`, indexers in `tests/test-indexer-newznab.c`, `tests/test-indexer-sites.c` and `tests/test-indexer-cardigann.c`, the binding in `tests/test-outbound.c`, requests in `tests/test-requests.c`, `tests/test-web-requests.c` and `tests/test-portal-api.c`.
+Test programs: `tests/test-books.c` (the module, with a database), `tests/test-books-unit.c` (state, profiles, matching, no database), `tests/test-web-books.c` (the pages), `tests/test-book-file.c` (the readers of EPUB, MOBI, AZW3 and PDF, and the repair of a copy for a Kindle), `tests/test-meta-hardcover.c` and `tests/test-meta-openlibrary.c` (the providers against stand-ins), `tests/test-books-handover.c` (stage 2), `tests/test-books-kindle.c` (stage 2b, the devices and the sends, with a database), `tests/test-mail.c` (stage 2b, the SMTP client and the message against a stand-in mail server with TLS from a test authority), `tests/test-book-read.c` (stage 2b, the reader's container, XHTML mode, rebuild, pages, contents and image headers), `tests/test-identify-books.c` (stage 3), `tests/test-books-sources.c` and `tests/test-download-direct.c` (stage 6), `tests/test-books-irc.c` (stage 6b, against a stand-in IRC server and stand-in bots). Book names are tested in `tests/test-release.c`, indexers in `tests/test-indexer-newznab.c`, `tests/test-indexer-sites.c` and `tests/test-indexer-cardigann.c`, the binding in `tests/test-outbound.c`, requests in `tests/test-requests.c`, `tests/test-web-requests.c` and `tests/test-portal-api.c`.
 
 Every stage also does these, which are not repeated below:
 
@@ -167,39 +167,104 @@ Tests, `books`:
 
 ## 10. Stage 2b: a book in a person's hands (hard, after stage 1c)
 
-Numbered 10 so that the tasks of the later stages keep their numbers. This stage brings Axis's first mail client and its first reader (`design.md`, section 6b). Nothing is built before its design pass is written and reviewed.
+Numbered 10 so that the tasks of the later stages keep their numbers. This stage brings Axis's first mail client and its first reader (`design.md`, section 6b). Nothing is built before its design pass is written and reviewed. The designs are `design.md`, sections 6c (the mail client) and 6d (the reader); the tasks below follow them, and the owner's questions A1 to A10 and B1 to B6 at their ends, with the recommendations assumed until the owner answers.
 
 Design, before any code:
 
-- [ ] 10.1 The design pass of the mail client: SMTP (TLS required, the password a secret setting) and the Gmail sign-in (Google's OAuth with `gmail.send`, sent through the Gmail API; the grant, since Google's device grant does not allow Gmail's scopes; the project's client registered with Google and its verification for a sensitive scope; the refresh token a secret setting), with SMTP and a Gmail app password recommended as the simple route and both kept by the owner's choice; the outbound binding for mail; the size limits of the mail service and of Amazon (50 MB believed), the formats Amazon takes by mail (EPUB believed, converted by Amazon) and its approved list, read on Amazon's page; the repaired copy (the four faults confirmed where Amazon names them, the ZIP writer, the bounds); "send when it arrives"; each person's device addresses; the approved-sender note; where to get each thing at Amazon and Google, and whether Amazon's links are made for a country store or written out as steps; the record and the daily limit of sends; the spec requirements and scenarios that the decisions of 2026-12-15 did not already write.
-- [ ] 10.2 The design pass of the reader: the chapter pages from the EPUB reader of stage 1c, the allowlist of elements and attributes, the rewriting of links and images, the image serving, the size of a page, each person's place, the content security policy unchanged, and the spec requirements and scenarios.
-- [ ] 10.3 Both designs reviewed by someone who did not write them, and the findings answered in the designs, before 10.4 starts.
+- [x] 10.1 The design pass of the mail client: SMTP (TLS required, the password a secret setting) and the Gmail sign-in (Google's OAuth with `gmail.send`, sent through the Gmail API; the grant, since Google's device grant does not allow Gmail's scopes; the project's client registered with Google and its verification for a sensitive scope; the refresh token a secret setting), with SMTP and a Gmail app password recommended as the simple route and both kept by the owner's choice; the outbound binding for mail; the size limits of the mail service and of Amazon (50 MB believed), the formats Amazon takes by mail (EPUB believed, converted by Amazon) and its approved list, read on Amazon's page; the repaired copy (the four faults confirmed where Amazon names them, the ZIP writer, the bounds); "send when it arrives"; each person's device addresses; the approved-sender note; where to get each thing at Amazon and Google, and whether Amazon's links are made for a country store or written out as steps; the record and the daily limit of sends; the spec requirements and scenarios that the decisions of 2026-12-15 did not already write. (Written on 2026-12-16: `design.md`, section 6c. Nobody contacted Amazon or Google for it, so what it says of them is marked believed, and Amazon's page is read by a person in the build's pull request. It decides that an administrator approves every device address and decides for each person who may read and send; that SMTP is built first, and asks the owner again whether to build the Gmail sign-in in 2b, recommending not to (question A1), and, if built, with each administrator's own client (A2); that Amazon's pages are written out as steps (A3); and that a PDF is sent as it is.)
+- [x] 10.2 The design pass of the reader: the chapter pages from the EPUB reader of stage 1c, the allowlist of elements and attributes, the rewriting of links and images, the image serving, the size of a page, each person's place, the content security policy unchanged, and the spec requirements and scenarios. (Written on 2026-12-16: `design.md`, section 6d.)
+- [ ] 10.3 Both designs reviewed by someone who did not write them, and the findings answered in the designs, before 10.4 starts. Also before code, each by a person and on the owner's word: Amazon's help page for documents sent by mail read, and a made-up EPUB with each of the four faults sent to a test Kindle address as it is and repaired (section 6c, "The four faults"); and, only if the Gmail sign-in is built, a sign-in with a test Google account to settle what the sign-in believes of Google.
 
 Build:
 
-- [ ] 10.4 Download: a book's file for administrators, and the switch for household members who may make requests, which stage 7 turns on.
-- [ ] 10.5 Send to Kindle: device addresses on each person's account page, the two ways of sending and their settings, the limits checked before a send, the approved-sender note, the record; its review by someone who did not write it.
-- [ ] 10.6 Reading in the browser: the chapter pages, the images through Axis, the place kept for each person, "Continue reading"; a fuzz target for the sanitizer with seeds of every hostile form in `design.md`, section 6b; its review by someone who did not write it.
-- [ ] 10.7 The guide page "Read a book, or send it to a Kindle", with its **Verified** note, and the stage's known limits.
-- [ ] 10.8 The repaired copy: Axis's own repair of the four faults on a copy in the work area of the book's volume (the UTF-8 declaration, a contents link to a body element's id, the language tag, an image element without a source), bounded as the EPUB reader is, with Axis's first ZIP writer (`mimetype` first and stored, the rest through GIO's `GZlibCompressor`); the copy removed after the send; the filed book unchanged. Fuzz target `tests/fuzz/fuzz-book-kindle-fix.c`, with seeds of each fault, a ZIP bomb, an entry with `..`, and a document that is not UTF-8. In the review of 10.5.
-- [ ] 10.9 No converter: a book whose only file is a MOBI or an AZW3 says on its page that it cannot be sent to a Kindle by e-mail as it is, and offers no Send to Kindle.
-- [ ] 10.10 "Send to <device> when it arrives" on a book's page, each person's own, off by default; the send after the import, with the same repair, checks, limits and record; the history's reason when a book is not sent. (For a follow: tasks 6.4 and 7.3.)
-- [ ] 10.11 Where to get it: the device address form (where Amazon shows a Kindle's address, the approved senders list, the address Axis sends from), the SMTP password (Google's page where an app password is made), and the Gmail sign-in's own client (the page of the Google Cloud console where a client is made, with the steps).
+- [ ] 10.4 Download: `GET /books/<id>/file`, an attachment streamed with byte ranges through the file preview's handler and the volume guard, with the type of its format, the two safe file names, `nosniff`, `Cache-Control: no-store` and the sandboxing policy (`design.md`, section 6d); for administrators, and for users with the switch of 10.13 when the owner answers question A5 so, else from stage 7.
+- [ ] 10.5 Send to Kindle by SMTP: `src/mail/` (the SMTP client of section 6c: TLS always, STARTTLS required and its answer checked, the certificate against the name set, TLS 1.2 or later, AUTH PLAIN or LOGIN inside TLS only, SIZE, one recipient, the time limits; the bounded parser of answers with its fuzz target `tests/fuzz/fuzz-mail-smtp-reply.c`; the message of section 6c), the job `books.send` whose payload is the send's id, one at a time, made at most once (`ending` before the end of the message), the retries, `book_send` and its states, the limits before a send, the Sending books page with Check the server, the history and the two notices; its review by someone who did not write it.
+- [ ] 10.6 Reading in the browser: the routes, the rebuild from the allow-list (`src/import/axis-book-chapter.c`), the pages of a chapter, the contents, the images through Axis with the header reader `src/import/axis-book-image.c`, the place kept for each person, "Continue reading", two renders at once; the fuzz targets `tests/fuzz/fuzz-book-chapter.c` (seeds of every hostile form in `design.md`, sections 6b and 6d), `fuzz-book-contents.c` and `fuzz-book-image.c`; the reader's rules in `data/web/axis.css`; its review by someone who did not write it.
+- [ ] 10.7 The guide page "Read a book, or send it to a Kindle", with its **Verified** note, and the stage's known limits (among them: "sent" means the mail server took it; Amazon's limits and pages are believed; the book's own CSS, PDF and the MOBI family are not shown in the browser).
+- [ ] 10.8 The repaired copy: Axis's own repair of the four faults on a copy in the work area of the book's volume, exactly as `design.md` (section 6c) says, by byte spans, with Axis's first ZIP writer (`mimetype` first and stored, the entries without an edit copied as stored, the edited ones through GIO's `GZlibCompressor` with a CRC-32 of Axis's); the copy's name of its own form, `.axis-kindle-<send id>`, known to the volume write layer and the work area's tidy; the SHA-256 of the filed file checked first; the copy read again; the copy removed after the send; the filed book unchanged. Fuzz target `tests/fuzz/fuzz-book-kindle-fix.c`, with seeds of each fault, a ZIP bomb, an entry with `..`, and a document that is not UTF-8, asserting what section 6c says. In the review of 10.5.
+- [ ] 10.9 No converter: a book whose only file is a KEPUB, a MOBI, an AZW or an AZW3 says on its page that it cannot be sent to a Kindle by e-mail as it is, and offers no Send to Kindle; a PDF is sent as it is.
+- [ ] 10.10 "Send to <device> when it arrives" on a book's page, each person's own, for their approved devices, off by default (`book_send_wish`); the send made in the transaction that records the file, with the same repair, checks, limits and record; the history's reason when a book is not sent. (For a follow: tasks 6.4 and 7.3.)
+- [ ] 10.11 Where to get it: the device address form (the steps to where Amazon shows a Kindle's address and to its approved senders list, written out, with the address Axis sends from), the SMTP password (the steps of a Gmail app password and a link to the App passwords page of the Google Account), and, if built, the Gmail sign-in's own client (the steps and a link to the Credentials page of the Google Cloud console). The links' hosts in `NAMED_HOSTS`, each opened by a person first.
+- [ ] 10.12 The Gmail sign-in, only when the owner keeps it after question A1 (needs the owner): each administrator's own Desktop app client; the authorization code with PKCE and the loopback address pasted back, never listened on; the scopes `openid`, `email` and `gmail.send`, checked; the account's address from the ID token; the refresh token an internal secret setting and `book_mail_signin`; renewal and sign-out as section 6c says; the send through the Gmail API under the mail traffic kind. Its own pull request, after 10.5, in the review of 10.5.
+- [ ] 10.13 Who may: the switch "May read and send books" on a person's page under Users (`app_user.books_in_hand`, off by default; question A4); device addresses on each person's account page, with their rules and `books.device_domains`; the approval list on Sending books with Approve, Refuse and Revoke, each recorded.
+- [ ] 10.14 The container code of the EPUB reader split out of `src/import/axis-book-file.c` into `src/import/axis-book-epub.c`, adding the manifest, the spine, the navigation document, the NCX and `rendition:layout`; the import's reader reads what it read before, and its tests and fuzz seeds pass unchanged.
+- [ ] 10.15 The XHTML mode of the bounded XML reader (`src/indexer/axis-indexer-xml.c`): one document type declaration without an internal subset, the 253 named references of XHTML 1.0 from a fixed table, the byte spans for the repair; off for the indexers, whose tests pass unchanged; seeds of the mode in `tests/fuzz/fuzz-indexer-xml.c`.
+- [ ] 10.16 The mail traffic kind in `src/core/axis-outbound.h`, of the kinds the scope "internet" binds; `axis_outbound_connect()` in `src/core/` for a connection that the HTTP client does not make, which stage 6b uses too; "Mail for books" on the Outbound network page.
+- [ ] 10.17 Migration `books_in_hand`: `book_device`, `book_send`, `book_send_wish`, `book_place`, `app_user.books_in_hand`, the new kinds of `book_event`; `book_mail_signin` only with 10.12, in its own migration then.
 
-Tests, `books`:
+Tests, `books` (the mail client, `design.md` section 6c):
 
 - [ ] 10.20 `/book-file/kindle-fix/repaired-copy`: A repaired copy.
 - [ ] 10.21 `/book-file/kindle-fix/hostile`: A copy that cannot be repaired (and each fuzz seed).
 - [ ] 10.22 `/web/books/mobi-not-sent`: A MOBI only.
 - [ ] 10.23 `/books/kindle/send-when-it-arrives`: Sent when it arrives.
 - [ ] 10.24 `/books/kindle/send-when-it-arrives-off`: Off by default.
+- [ ] 10.25 `/book-file/kindle-fix/untouched`: Entries copied as they are.
+- [ ] 10.26 `/book-file/kindle-fix/never-changes`: The unique identifier, the manifest, the spine, the text of every document and every image are the same in the copy.
+- [ ] 10.27 `/book-file/kindle-fix/not-utf8`: A chapter without a declaration that is not UTF-8 stops the send with the reason.
+- [ ] 10.28 `/book-file/kindle-fix/body-id-link`: A link to a body's id, in the NCX, the navigation document and a chapter, loses its fragment and nothing else.
+- [ ] 10.29 `/book-file/kindle-fix/language`: A missing, an empty and a malformed language tag are set in the order the design gives; a well-formed tag is left; with no language known, nothing is sent.
+- [ ] 10.40 `/book-file/kindle-fix/filed-unchanged`: After a send that is sent, failed or not known, the filed file's SHA-256 is the same and the work area holds nothing of the send.
+- [ ] 10.41 `/books/devices/waits-for-approval`: An address waits.
+- [ ] 10.42 `/books/devices/domain-refused`: Another domain.
+- [ ] 10.43 `/books/devices/own-only`: Another person's device.
+- [ ] 10.44 `/books/devices/approved-by-admin`: An administrator's approval is recorded with who and when, and a send to the address is then queued.
+- [ ] 10.45 `/books/devices/revoked`: An address revoked after a send was queued is not sent to, and the send fails with the reason.
+- [ ] 10.46 `/web/books/rights`: A user without the switch (and Read, Send and Download for an administrator, a user with the switch and a requester).
+- [ ] 10.47 `/mail/smtp/no-starttls`: No STARTTLS.
+- [ ] 10.48 `/mail/smtp/wrong-certificate`: A wrong certificate.
+- [ ] 10.49 `/mail/smtp/starttls-injection`: A byte after the answer to STARTTLS ends the session.
+- [ ] 10.50 `/mail/smtp/capabilities-again`: After STARTTLS, `EHLO` is sent again, and AUTH offered only before TLS is not used.
+- [ ] 10.51 `/mail/smtp/accepted`: Taken by the server.
+- [ ] 10.52 `/mail/smtp/lost-after-end`: Lost after the end of the message.
+- [ ] 10.53 `/mail/smtp/temporary`: A 4xx before the end of the message is tried again after 5 minutes, at most three times.
+- [ ] 10.54 `/mail/smtp/auth-refused`: A sign-in refused.
+- [ ] 10.55 `/mail/smtp/size`: A message larger than the server's SIZE is not sent, and the page names the server's limit.
+- [ ] 10.56 `/mail/message/header-injection`: A title made to add a header.
+- [ ] 10.57 `/mail/message/shape`: One recipient, the fixed subject, a text part and the attachment, base64 lines of 76 characters, no line over 998 bytes.
+- [ ] 10.58 `/mail/secrets/nowhere`: Every path (and a Gmail refresh token set beside the password).
+- [ ] 10.59 `/mail/secrets/no-command-line`: A send starts no program.
+- [ ] 10.60 `/books/kindle/limits-before-send`: Too large.
+- [ ] 10.61 `/books/kindle/per-person-day`: The day's sends.
+- [ ] 10.62 `/books/kindle/again`: A second send of one book to one device within 24 hours asks to confirm.
+- [ ] 10.63 `/books/kindle/one-at-a-time`: Two sends queued together run one after the other.
+- [ ] 10.64 `/books/kindle/pdf-as-it-is`: A PDF is sent as it is, with no repair, and a KEPUB, a MOBI and an AZW3 are not sent.
+- [ ] 10.65 `/books/kindle/gmail-paste`: A pasted address with another state, port, host or path is refused, and one with the attempt's state signs in and keeps the refresh token only as the internal secret. (With 10.12.)
+- [ ] 10.66 `/books/kindle/gmail-scope`: A grant without `gmail.send`, or with other scopes, is refused and its token revoked. (With 10.12.)
+- [ ] 10.67 `/web/books/send-state`: The book's page says "the mail server took it", "cannot tell" or why it failed, and that Amazon may still refuse it.
+- [ ] 10.68 `/web/books/notice-send`: A failed send makes one notice that names the book and links to its page; a refused sign-in makes one that names the mail server and links to Sending books.
+
+Tests, `books` (the reader, `design.md` section 6d):
+
+- [ ] 10.70 `/book-read/chapter/script-and-style`: A chapter with script.
+- [ ] 10.71 `/book-read/chapter/addresses`: An image on another host (and `javascript:`, `data:`, `vbscript:`, `file:`, `//` and `http` addresses make no link and no image; an outside link's address is shown as text).
+- [ ] 10.72 `/book-read/chapter/htmx-and-ids`: `hx-...`, `data-hx-...`, `sse-...` and `name` are gone, ids are `bk-N`, and the content is under `hx-disable`.
+- [ ] 10.73 `/book-read/chapter/doctype-entities`: A document type with an internal subset (and a chapter with `<!DOCTYPE html>` or XHTML 1.1's declaration is shown with its named references read).
+- [ ] 10.74 `/book-read/chapter/objects`: Frames, objects, sound, video, canvas, MathML, forms and their fields give placeholders or their text; the SVG cover form gives its image.
+- [ ] 10.75 `/book-read/chapter/content-rules`: A block in a `p`, an `a` in an `a`, a stray `li` and text in a `tr` give a tree that HTML reads as Axis wrote it.
+- [ ] 10.76 `/book-read/chapter/links-inside`: A link to another chapter, to an id on another page of the chapter, and to an id in another chapter reach the right page and place.
+- [ ] 10.77 `/book-read/chapter/bounds-and-pages`: A chapter past each bound is not shown, one at the bounds is, and a chapter of 300 KiB of text is cut into the same pages every time.
+- [ ] 10.78 `/book-read/image/checked`: Not an image (and only checked images are served, with their proved type, `nosniff` and the sandbox policy; an item not in the manifest and another file's number give 404).
+- [ ] 10.79 `/book-read/contents`: The navigation document, else the NCX, else the spine, within their bounds, with targets outside the spine as text.
+- [ ] 10.80 `/web/books/read-place`: Continue reading (and a place starts again when the book's file changed).
+- [ ] 10.81 `/web/books/read-rights`: An administrator, a user with and without the switch, a requester, the module off, a book handed over, and the image route with another book's file number.
+- [ ] 10.82 `/web/books/read-not-epub`: A PDF (and a MOBI and an AZW3; a chapter that cannot be shown says why and offers Download).
+- [ ] 10.83 `/web/books/read-csp`: Every reader page carries `AXIS_WEB_CSP` unchanged; the image and file answers carry the sandbox policy too.
+- [ ] 10.84 `/web/books/read-busy`: A third render at once waits, and past 10 seconds answers 503.
+- [ ] 10.85 `/web/books/download`: Download is an attachment with the safe file names, the type of its format, `nosniff` and the sandbox policy, streamed through the volume guard.
+
+Tests, `outbound-binding`:
+
+- [ ] 10.90 `/outbound/mail/interface-down`: Mail while the interface is down.
+- [ ] 10.91 `/outbound/mail/local-relay`: A relay on the local network.
 
 Tests, `web-shell`:
 
 - [ ] 10.30 `/web/books/device-address-where`: A Kindle's address.
 - [ ] 10.31 `/web/books/mail-app-password-where`: An app password.
+- [ ] 10.32 `/web/books/gmail-client-where`: A Google client. (With 10.12.)
 
-Out of scope for now: an OPDS catalogue served by Axis (offered and not chosen; it may come later), Kobo and KOReader sync, shelves, and a converter.
+Out of scope for now: an OPDS catalogue served by Axis (offered and not chosen; it may come later), Kobo and KOReader sync, shelves, a converter, and what sections 6c and 6d leave out.
 
 ## 5. Stage 3: books already there (hard)
 
