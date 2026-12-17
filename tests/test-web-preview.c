@@ -1402,6 +1402,91 @@ test_trial_card(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* Every header of @reply but those that change from answer to answer
+ * (Date, ETag, Last-Modified), as "name: value" lines in order. */
+static gchar *
+headers_of(AxisTestReply *reply)
+{
+	GString *out = g_string_new("");
+	SoupMessageHeadersIter iter;
+	const gchar *name;
+	const gchar *value;
+
+	soup_message_headers_iter_init(&iter, soup_message_get_response_headers(reply->message));
+	while (soup_message_headers_iter_next(&iter, &name, &value)) {
+		if (g_ascii_strcasecmp(name, "Date") == 0 || g_ascii_strcasecmp(name, "ETag") == 0 ||
+		    g_ascii_strcasecmp(name, "Last-Modified") == 0)
+			continue;
+		g_string_append_printf(out, "%s: %s\n", name, value);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * /web/preview/unchanged (design.md, section 6d, "Download"): a film's and
+ * an episode's preview carry the headers they carried before the books'
+ * Download shared the handler: one policy, the page's own, and no
+ * Content-Disposition; for a GET, a range and a HEAD.
+ */
+static void
+test_unchanged(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const range[] = { "Range", "bytes=0-9", NULL };
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *episode_play = NULL;
+	g_autofree gchar *film_play = film_path(fx, "/play");
+	gint64 series;
+	gint64 episode;
+	const gchar *plays[2];
+	guint i;
+
+	series = axis_test_library_add_root(&fx->view, fx->volume, fx->disk, "Series", AXIS_MEDIA_TV);
+	path = g_build_filename(fx->disk, "Series", "Brass Harbour", "Season 01", NULL);
+	axis_test_storage_mkdir(path);
+	g_free(path);
+	path = g_build_filename(fx->disk, "Series", "Brass Harbour", "Season 01", "Brass Harbour - S01E01.mkv", NULL);
+	g_assert_true(g_file_set_contents(path, fx->content, FILE_BYTES, NULL));
+	axis_scan_result_free(axis_test_library_scan_expect(&fx->view, series, AXIS_SCAN_COMPLETE, AXIS_SCAN_REASON_NONE));
+	episode = axis_test_library_n(&fx->view, "SELECT id FROM library_file WHERE rel_path LIKE '%%S01E01.mkv'");
+	episode_play = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/play", episode);
+	plays[0] = film_play;
+	plays[1] = episode_play;
+
+	for (i = 0; i < G_N_ELEMENTS(plays); i++) {
+		static const gchar whole[] = "Content-Security-Policy: " AXIS_WEB_CSP "\nX-Content-Type-Options: nosniff\n"
+			"X-Frame-Options: DENY\nReferrer-Policy: same-origin\nCache-Control: no-store\n"
+			"Content-Type: video/x-matroska\nAccept-Ranges: bytes\n";
+		AxisTestReply reply;
+		g_autofree gchar *got = NULL;
+		g_autofree gchar *expected = NULL;
+
+		reply = request(fx, "GET", plays[i], fx->admin, NULL);
+		assert_status(&reply, 200, "the whole file");
+		got = headers_of(&reply);
+		expected = g_strconcat(whole, "Content-Length: 100000\n", NULL);
+		g_assert_cmpstr(got, ==, expected);
+		axis_test_reply_clear(&reply);
+		g_clear_pointer(&got, g_free);
+		g_clear_pointer(&expected, g_free);
+
+		reply = request(fx, "GET", plays[i], fx->admin, range);
+		assert_status(&reply, 206, "a range");
+		got = headers_of(&reply);
+		expected = g_strconcat("Content-Range: bytes 0-9/100000\n", whole, "Content-Length: 10\n", NULL);
+		g_assert_cmpstr(got, ==, expected);
+		axis_test_reply_clear(&reply);
+		g_clear_pointer(&got, g_free);
+		g_clear_pointer(&expected, g_free);
+
+		reply = request(fx, "HEAD", plays[i], fx->admin, NULL);
+		assert_status(&reply, 200, "HEAD");
+		got = headers_of(&reply);
+		expected = g_strconcat(whole, "Content-Length: 100000\n", NULL);
+		g_assert_cmpstr(got, ==, expected);
+		axis_test_reply_clear(&reply);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1423,6 +1508,7 @@ main(int argc, char **argv)
 	ADD("/web/preview/link-for-nothing", NULL, test_link_for_nothing);
 	ADD("/web/preview/file-card", NULL, test_file_card);
 	ADD("/web/preview/trial-card", NULL, test_trial_card);
+	ADD("/web/preview/unchanged", NULL, test_unchanged);
 #undef ADD
 
 	return g_test_run();

@@ -18,6 +18,7 @@
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library-name.h"
+#include "modules/books/axis-books-read.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
 #include "quality/axis-quality-store.h"
@@ -406,6 +407,7 @@ axis_books_new(
 	self->settings = settings != NULL ? axis_settings_ref(settings) : NULL;
 	self->meta = axis_meta_ref(meta);
 	self->storage = axis_storage_ref(storage);
+	self->reader = axis_books_reader_new();
 	/* The searches: only with indexers and download clients to search and
 	 * send with. */
 	if (indexers != NULL && downloads != NULL)
@@ -434,6 +436,8 @@ axis_books_unref(AxisBooks *self)
 	if (self == NULL || !g_atomic_int_dec_and_test(&self->refs))
 		return;
 	g_clear_pointer(&self->acquire, axis_acquire_free);
+	g_clear_pointer(&self->preview, axis_web_preview_unref);
+	axis_books_reader_free(self->reader);
 	axis_meta_unref(self->meta);
 	axis_storage_unref(self->storage);
 	if (self->settings != NULL)
@@ -447,6 +451,7 @@ axis_books_stop(AxisBooks *self)
 	if (self == NULL)
 		return;
 	self->stopping = TRUE;
+	axis_books_read_stop(self);
 	while (self->pending > 0)
 		g_main_context_iteration(NULL, TRUE);
 }
