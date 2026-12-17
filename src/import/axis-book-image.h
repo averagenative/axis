@@ -16,6 +16,10 @@
  * chunks, and an animated PNG's acTL (which the design does not name; it is
  * counted all the same).  At most AXIS_BOOK_IMAGE_MAX_FRAMES frames, and
  * width times height times frames at most AXIS_BOOK_IMAGE_MAX_FRAME_PIXELS.
+ * A frame (a GIF's image descriptor, an animated PNG's fcTL, an animated
+ * WebP's ANMF, or the bitstream inside a WebP's extended format) that extends
+ * past the width and height counted, its offset included, is refused: the
+ * size counted is the largest a decoder would allocate.
  * Anything else, SVG and HTML and a script named .jpg included, is refused.
  *
  * Nothing is decoded: only headers and the lengths of blocks are read.
@@ -55,6 +59,12 @@ typedef struct
 	guint32           width;
 	guint32           height;
 	guint32           frames;	/* 1 for a still image */
+	/* The right and bottom edges of the largest frame seen when the whole
+	 * image was read (offset included; 0 when none is known).  An image
+	 * with a frame past its width or height is refused, so that a passed
+	 * image's are never more than width and height. */
+	guint32           frame_right;
+	guint32           frame_bottom;
 } AxisBookImageInfo;
 
 /* The type its first bytes show, or %AXIS_BOOK_IMAGE_NONE. */

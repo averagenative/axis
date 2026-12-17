@@ -143,6 +143,7 @@ read_png(
 	const gchar       **problem
 ){
 	gsize p;
+	guint32 fc = 0;
 
 	if (length < 33 || be32(b + 8) != 13 || memcmp(b + 12, "IHDR", 4) != 0) {
 		*problem = "its PNG header is not readable";
@@ -166,12 +167,33 @@ read_png(
 				*problem = "its PNG animation is not readable";
 				return FALSE;
 			}
+		} else if (memcmp(b + p + 4, "fcTL", 4) == 0) {
+			guint64 right;
+			guint64 bottom;
+
+			if (size < 26 || p + 12 + 26 > length) {
+				*problem = "its PNG animation is not readable";
+				return FALSE;
+			}
+			/* A frame's width, height and offset: it lies in the image. */
+			right = (guint64)be32(b + p + 12) + be32(b + p + 20);
+			bottom = (guint64)be32(b + p + 16) + be32(b + p + 24);
+			if (right > info->width || bottom > info->height) {
+				*problem = "a frame of its PNG extends past its size";
+				return FALSE;
+			}
+			info->frame_right = MAX(info->frame_right, (guint32)right);
+			info->frame_bottom = MAX(info->frame_bottom, (guint32)bottom);
+			info->frames = MAX(info->frames, fc + 1);
+			if (++fc > AXIS_BOOK_IMAGE_MAX_FRAMES + 1) {
+				*problem = "its PNG has more frames than Axis shows";
+				return FALSE;
+			}
+		} else if (memcmp(b + p + 4, "IEND", 4) == 0) {
 			return TRUE;
 		}
-		if (memcmp(b + p + 4, "IDAT", 4) == 0 || memcmp(b + p + 4, "IEND", 4) == 0)
-			return TRUE;
 		if ((guint64)size + 12 > length - p)
-			return TRUE;	/* cut short: no animation seen */
+			return TRUE;	/* cut short: no more seen */
 		p += (gsize)size + 12;
 	}
 	return TRUE;
@@ -240,6 +262,15 @@ read_gif(
 				*problem = "a frame of its GIF is larger than Axis shows";
 				return FALSE;
 			}
+			/* A frame is drawn on the logical screen: past its edge a
+			 * decoder allocates the frame's size, not the screen's. */
+			if ((guint32)le16(b + p + 1) + le16(b + p + 5) > info->width ||
+			    (guint32)le16(b + p + 3) + le16(b + p + 7) > info->height) {
+				*problem = "a frame of its GIF extends past its screen";
+				return FALSE;
+			}
+			info->frame_right = MAX(info->frame_right, (guint32)le16(b + p + 1) + le16(b + p + 5));
+			info->frame_bottom = MAX(info->frame_bottom, (guint32)le16(b + p + 3) + le16(b + p + 7));
 			if (++frames > AXIS_BOOK_IMAGE_MAX_FRAMES) {
 				*problem = "its GIF has more frames than Axis shows";
 				return FALSE;
@@ -261,6 +292,32 @@ read_gif(
 	}
 	info->frames = MAX(frames, 1);
 	return TRUE;
+}
+
+/* The size that a WebP bitstream chunk (VP8 or VP8L) at @c says of itself,
+ * when @n bytes of it are there: whether it was a readable one. */
+static gboolean
+webp_bitstream_size(
+	const guint8 *c,
+	gsize         n,
+	guint32      *width,
+	guint32      *height
+){
+	if (n < 8)
+		return FALSE;
+	if (memcmp(c, "VP8 ", 4) == 0 && n >= 8 + 10 && c[11] == 0x9d && c[12] == 0x01 && c[13] == 0x2a) {
+		*width = le16(c + 14) & 0x3fff;
+		*height = le16(c + 16) & 0x3fff;
+		return TRUE;
+	}
+	if (memcmp(c, "VP8L", 4) == 0 && n >= 8 + 5 && c[8] == 0x2f) {
+		guint32 bits = le32(c + 9);
+
+		*width = (bits & 0x3fff) + 1;
+		*height = ((bits >> 14) & 0x3fff) + 1;
+		return TRUE;
+	}
+	return FALSE;
 }
 
 /* WebP: VP8, VP8L or VP8X, and an animated one's ANMF chunks counted. */
@@ -313,15 +370,55 @@ read_webp(
 		}
 		info->width = le24(c + 12) + 1;
 		info->height = le24(c + 15) + 1;
-		if (!whole || !animated)
+		if (!whole)
 			return TRUE;
 		p = 12 + 8 + (gsize)size + (size & 1);
 		while (p + 8 <= length) {
 			guint32 n = le32(b + p + 4);
+			guint32 w;
+			guint32 h;
+			gsize avail = (guint64)n + 8 > length - p ? length - p : (gsize)n + 8;
 
-			if (memcmp(b + p, "ANMF", 4) == 0 && ++frames > AXIS_BOOK_IMAGE_MAX_FRAMES) {
-				*problem = "its WebP has more frames than Axis shows";
+			/* A still image in the extended format: its bitstream is the
+			 * canvas, and no larger. */
+			if (!animated && webp_bitstream_size(b + p, avail, &w, &h) && (w > info->width || h > info->height)) {
+				*problem = "a bitstream of its WebP extends past its canvas";
 				return FALSE;
+			}
+			if (animated && memcmp(b + p, "ANMF", 4) == 0) {
+				if (++frames > AXIS_BOOK_IMAGE_MAX_FRAMES) {
+					*problem = "its WebP has more frames than Axis shows";
+					return FALSE;
+				}
+				if (n >= 16 && avail >= 8 + 16) {
+					/* The offset (in twos), the size less one, a 24 bit each. */
+					guint64 right = (guint64)le24(b + p + 8) * 2 + le24(b + p + 14) + 1;
+					guint64 bottom = (guint64)le24(b + p + 11) * 2 + le24(b + p + 17) + 1;
+
+					if (right > info->width || bottom > info->height) {
+						*problem = "a frame of its WebP extends past its canvas";
+						return FALSE;
+					}
+					info->frame_right = MAX(info->frame_right, (guint32)right);
+					info->frame_bottom = MAX(info->frame_bottom, (guint32)bottom);
+					/* The frame's own bitstream, after its optional ALPH. */
+					{
+						gsize q = p + 8 + 16;
+						gsize end = p + avail;
+
+						if (q + 8 <= end && memcmp(b + q, "ALPH", 4) == 0) {
+							guint32 an = le32(b + q + 4);
+
+							if ((guint64)an + 8 + (an & 1) <= end - q)
+								q += 8 + (gsize)an + (an & 1);
+						}
+						if (q < end && webp_bitstream_size(b + q, end - q, &w, &h) &&
+						    (w > right - (guint64)le24(b + p + 8) * 2 || h > bottom - (guint64)le24(b + p + 11) * 2)) {
+							*problem = "a frame of its WebP is larger than its place";
+							return FALSE;
+						}
+					}
+				}
 			}
 			if ((guint64)n + 8 + (n & 1) > length - p)
 				break;

@@ -909,6 +909,44 @@ test_image_animated(void)
 	g_assert_false(image_ok(webp_of(2000, 2000, 101), &info, &problem));
 }
 
+/* A frame that lies past the size counted is refused, in each format, from
+ * the seeds of fuzz-book-image (offset included); one inside it passes. */
+static void
+test_image_frames_inside(void)
+{
+	static const struct
+	{
+		const gchar *seed;
+		gboolean     passes;
+	} cases[] = {
+		{ "gif-frame-past-screen", FALSE }, { "gif-frame-offset-past", FALSE }, { "gif-frame-offset-inside", TRUE },
+		{ "apng-frame-past-canvas", FALSE }, { "apng-frame-offset-past", FALSE }, { "apng-frame-inside", TRUE },
+		{ "webp-frame-past-canvas", FALSE }, { "webp-frame-offset-past", FALSE }, { "webp-frame-inside", TRUE },
+		{ "webp-still-bitstream-past", FALSE }, { "webp-still-bitstream-inside", TRUE },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *path = g_build_filename("tests/fuzz/corpus/fuzz-book-image", cases[i].seed, NULL);
+		g_autofree gchar *bytes = NULL;
+		gsize length = 0;
+		AxisBookImageInfo info;
+		const gchar *problem = NULL;
+
+		g_assert_true(g_file_get_contents(path, &bytes, &length, NULL));
+		if (axis_book_image_read((const guint8 *)bytes, length, TRUE, &info, &problem) != cases[i].passes)
+			g_error("%s: %s", cases[i].seed, cases[i].passes ? problem : "was passed");
+		if (cases[i].passes) {
+			if (strstr(cases[i].seed, "still") == NULL)
+				g_assert_cmpuint(info.frame_right, >, 0);
+			g_assert_cmpuint(info.frame_right, <=, info.width);
+			g_assert_cmpuint(info.frame_bottom, <=, info.height);
+		} else {
+			g_assert_nonnull(strstr(problem, "extends past"));
+		}
+	}
+}
+
 /* ── The container ──────────────────────────────────────────────── */
 
 static GByteArray *
@@ -1351,6 +1389,7 @@ main(int argc, char **argv)
 	g_test_add_func("/book-read/chapter/bounds-and-pages", test_bounds_and_pages);
 	g_test_add_func("/book-read/image/checked", test_image_checked);
 	g_test_add_func("/book-read/image/animated", test_image_animated);
+	g_test_add_func("/book-read/image/frames-inside", test_image_frames_inside);
 	g_test_add_func("/book-read/image/budget", test_image_budget);
 	g_test_add_func("/book-read/image/reads-bounded", test_image_reads_bounded);
 	g_test_add_func("/book-read/epub/structure", test_epub_structure);
