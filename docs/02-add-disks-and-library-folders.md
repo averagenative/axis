@@ -131,7 +131,10 @@ filesystem, whether or not that disk is online.
 4. Choose **What it holds**: **Movies**, **TV**, **Music**,
    **Audiobooks**, **Books**, **Downloads**, **Other** or **YouTube**. Axis
    uses **Movies** and **TV** library folders for finding, downloading and
-   identifying today. **YouTube** holds videos that you download from
+   identifying today, and **Books** folders for finding and downloading
+   books (it doesn't identify the books that are already on a disk yet).
+   A **Music** or **Audiobooks** folder is scanned, and nothing is found or
+   downloaded for it. **YouTube** holds videos that you download from
    YouTube, apart from your movies and series; see [Download a video from
    YouTube](17-download-from-youtube.md).
 5. For a **Books** folder, choose its **Kind of folder**: **A folder Axis
@@ -150,7 +153,8 @@ confirmation says how many books still have none.
 Library folders on one disk never contain one another.
 
 Repeat for each folder. A typical setup has one **Movies** library folder and
-one **TV** library folder on each disk that holds them.
+one **TV** library folder on each disk that holds them, and one **Books**
+library folder where you want the books, or an ingest folder.
 
 ## Act on a disk that is filling up
 
@@ -225,7 +229,8 @@ list says how many series, episodes and movies are held and left out.
 The card shows a count, not a size: Axis does not know how big a file is
 until it downloads it. When the **Movies** or **TV** module is switched
 off, its titles are not listed. When both are off, the card says that Axis
-downloads no movie or episode to this disk. The **YouTube** module can
+downloads no movie or episode to this disk. The card counts movies and
+episodes only: it doesn't count the books that are waiting for a file. The **YouTube** module can
 still save videos to a **YouTube** library folder on the disk.
 
 ### Largest files on this disk

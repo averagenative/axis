@@ -1140,7 +1140,14 @@ check-book-markup:
 # on GitHub run, of `make check`, for a change of documents alone.  No link or
 # style checker reads them (no part of `make check` has one), and openspec
 # validate runs on a developer's machine only.
-CHECK_DOCUMENTS := check-made-up check-portal-review check-documents-only
+# Every media module has a row in the guide's modules table
+# (tests/check-docs-modules.sh).  No build needed.
+.PHONY: check-docs-modules
+check-docs-modules:
+	$(ECHO) "  CHECK   every module is in the guide's modules table"
+	$(Q)sh $(TESTDIR)/check-docs-modules.sh
+
+CHECK_DOCUMENTS := check-made-up check-portal-review check-documents-only check-docs-modules
 .PHONY: check-documents
 check-documents: $(CHECK_DOCUMENTS)
 

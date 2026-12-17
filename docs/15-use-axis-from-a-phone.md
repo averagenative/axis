@@ -42,6 +42,11 @@ history, has **First**, **Previous** and **Next** only.
 
 ## Add a movie or a series
 
+To add a book, follow the same steps with the results of **Books**: see
+[Find and download a book](29-find-and-download-a-book.md). The search box
+offers **Books** only while an administrator has switched the Books module
+on.
+
 1. Tap the search box at the top and type part of the title, for example
    `lantern`. The results appear as you type. To look for one kind only,
    choose **Movies** or **TV** in the box beside it.

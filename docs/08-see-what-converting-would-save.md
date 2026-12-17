@@ -35,7 +35,8 @@ read-only.
    | **Plays on your devices** | Appears when a media server is connected. See step 6. |
 
    Video profiles and the music and audiobook profiles apply to different
-   files, so their savings do not add up.
+   files, so their savings do not add up. No profile applies to a book:
+   Axis doesn't convert books.
 
    The estimate counts every file, including the files that you keep by
    hand. A conversion run leaves files kept by hand out unless you choose

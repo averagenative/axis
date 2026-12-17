@@ -55,7 +55,15 @@ look in the same folders.
    addition, and the server's own scan finds anything a request missed.
    Plex's automatic detection does not work on most network mounts, so on a
    network mount the rescan requests matter most.
-3. For a YouTube library folder, add a library of its own, with the
+3. For a **Books** library folder that Axis keeps, add a library in the
+   server only if your server has a library for books, such as Jellyfin's.
+   Plex has no library for ebooks. Axis names a book's folder
+   `<Author>/<Title>` ([The names Axis writes](#the-names-axis-writes)) and
+   asks the server to scan that folder after an import, as it does for a
+   movie. A book that Axis hands to an ingest folder is not in a library
+   folder, and no request is sent for it. Axis's book requests were not
+   tried against a real Plex or Jellyfin.
+4. For a YouTube library folder, add a library of its own, with the
    settings that [Download a video from YouTube](17-download-from-youtube.md)
    gives. Axis does not add it for you.
 
@@ -153,13 +161,18 @@ compatibility** card. Both are on by default.
 
 ## The names Axis writes
 
-Axis names the folder and the file of every movie and every episode it
-imports. With the default settings, the names look like this:
+Axis names the folder and the file of every movie, every episode and every
+book it imports. With the default settings, the names of a movie and of an
+episode look like this:
 
 ```text
 Movies/The Lantern Keepers (2023) {tmdb-12345}/The Lantern Keepers (2023) {tmdb-12345} [WEB-DL 1080p][EAC3 5.1][x264]-DEMO.mkv
 TV/Harbour Lights (2024) {tvdb-34567}/Season 03/Harbour Lights (2024) - S03E04 - Fog Bank [WEB-DL 1080p][EAC3 5.1][x264]-DEMO.mkv
 ```
+
+A book's names don't follow these settings: its file is filed as
+`Books/Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub`
+([Where the file goes](29-find-and-download-a-book.md#where-the-file-goes)).
 
 Both Plex and Jellyfin read these names: the title and the year, and the
 identifier in braces, which tells the server which title it is. A series'

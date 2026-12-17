@@ -65,6 +65,8 @@ The number changes while the page is open. You do not need to reload.
 | Series need attention | At once | **Media**, **TV**, **Wanted** |
 | A book needs you: its import is blocked, or 20 searches found no release its format profile accepts. One notice for each book, which names it. | At once | The book's page, which links to its import. See [Find and download a book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book). |
 | A book's file waits in an ingest folder, and the library application hasn't taken it. One notice for each book, which names it. | After **Notice when a book handed over is not taken after** (1 hour) | The book's page, which offers **Take it back**. See [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md#when-calibre-web-automated-doesnt-take-a-file). |
+| Hardcover refused Axis's sign-in, or the sign-in was lost. Open Library gives the details of books meanwhile. | At once | **Book details**, the **Hardcover** card. See [Sign Axis in to Hardcover](29-find-and-download-a-book.md#sign-axis-in-to-hardcover). |
+| Hardcover's answers can't be read, so Axis shows the details it stored before. A newer version of Axis may be needed. | At once | **Book details**, the **Hardcover** card |
 | A download client refused the password or key | At once | The client's page under **System**, **Sources**, **Download clients** |
 | A download client cannot take Axis's downloads as it is set up, for example Deluge with its Label plugin off. The notice says what to change. It goes away at the client's next check after you change it. | At once | The client's page |
 | A download client does not answer, or fails | After 30 minutes | The client's page |

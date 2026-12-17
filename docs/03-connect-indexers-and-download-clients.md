@@ -103,7 +103,9 @@ What each site can search by:
 | Torrents-CSV | Title and year | Title and SxxEyy, or Sxx | No | The first 25 results, the best seeded first. |
 
 Axis leaves out every result that a site files as software, music, books or
-games.
+games. The table is about movies and TV. A search for a book asks only the
+indexers that offer books, in their book categories: see
+[Find and download a book](29-find-and-download-a-book.md).
 
 A note on RARBG: the original RARBG site closed in May 2023. TheRARBG is the
 site that took up its name, with an index of its own. The address
