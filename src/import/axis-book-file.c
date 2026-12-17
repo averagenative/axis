@@ -444,6 +444,7 @@ read_mobi(
 	gsize length;
 	guint32 header;
 	guint32 encoding;
+	guint32 kf8 = 0;
 	guint n;
 
 	if (src->size >= 8 && read_exact(src, 0, head, 8) && memcmp(head, "\352DRMION\356", 8) == 0) {
@@ -552,10 +553,30 @@ read_mobi(
 				if (file->language == NULL)
 					file->language = mobi_text(data, len - 8, encoding);
 				break;
+			case 121:
+				/* The KF8 boundary of a hybrid file: the record
+				 * number of its KF8 record 0. */
+				if (len == 12)
+					kf8 = be32(data);
+				break;
 			default:
 				break;
 			}
 			p += len;
+		}
+	}
+	/* A hybrid file's KF8 record 0 has an encryption field of its own
+	 * (add-books-module 6e, "Locked"): a file locked there alone is locked. */
+	if (kf8 > 0 && kf8 < n) {
+		guint8 entry[8];
+		guint8 kf8_head[16];
+
+		if (read_exact(src, 78 + 8 * (guint64)kf8, entry, 8) &&
+		    (guint64)be32(entry) + 16 <= src->size && read_exact(src, be32(entry), kf8_head, 16) &&
+		    be16(kf8_head + 12) != 0) {
+			refuse(file, AXIS_BOOK_FILE_LOCKED,
+			       "the encryption field of its KF8 part is not 0: it is locked by DRM");
+			return;
 		}
 	}
 	if (file->title == NULL)
