@@ -904,7 +904,7 @@ saltmere(void)
 		"href=\"text/ch2.xhtml\">Chapter Two</a></li></ol></li><li><a href=\"https://www.example.org/\">Outside</a>"
 		"</li></ol></nav></body></html>\n";
 	static const gchar ncx[] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE ncx PUBLIC \"-//NISO//DTD ncx "
-		"2005-1//EN\" \"ncx-2005-1.dtd\">\n<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">"
+		"2005-1//EN\" \"ncx-2005-1.dtd\">\n<ncx xmlns=\"http://www.daisy.example/z3986/2005/ncx/\" version=\"2005-1\">"
 		"<navMap><navPoint id=\"p1\"><navLabel><text>First</text></navLabel><content src=\"ch1.xhtml\"/><navPoint "
 		"id=\"p2\"><navLabel><text>Inner</text></navLabel><content src=\"ch1.xhtml#start\"/></navPoint></navPoint>"
 		"</navMap></ncx>\n";
