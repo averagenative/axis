@@ -8,6 +8,14 @@ The short version: an import **moves** the files it takes out of the
 download folder and into your library. So anything still in a download
 folder afterwards was not imported.
 
+A book's import runs through the same settings and the same page, with its
+own checks and names: see [Find and download a
+book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book). The
+sections below on assigning files by hand, series, discs, duplicates and
+replacing a file are about movies and episodes. A blocked book import
+offers **Import anyway**, **Retry this import** and **Dismiss this import**,
+and the **Duplicates** page doesn't list books yet.
+
 ## Before you begin
 
 You need a movie or an episode that Axis grabbed, so that a download

@@ -5,6 +5,10 @@ have to titles, how to review the matches it is not sure of, and how to have
 Axis manage a title that is already on disk. Allow about 30 minutes, plus
 the time identification takes on a large library.
 
+Identifying is for movies and series. Axis doesn't recognize the books that
+are already on your disks yet: a book you want Axis to manage is added by
+hand ([Find and download a book](29-find-and-download-a-book.md)).
+
 Matching tells Axis what you have, so it does not search for it again and
 weighs a better release against the file you own. Matching never renames,
 moves or changes a file.

@@ -4,6 +4,9 @@ This page shows you how people who are not administrators ask Axis for a
 movie or for seasons of a series, and how you, as an administrator, approve
 or decline what they ask for. Allow about 15 minutes.
 
+Requests are for movies and series. Books cannot be requested yet, in Axis
+or in the request portal.
+
 A request is a person, a title, and for a series a list of seasons. A person
 never types anything into a request, and never chooses a library folder or a
 quality profile. A request waits for an administrator, and while it waits

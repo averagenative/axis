@@ -85,7 +85,10 @@ you start the stack.
 5. Look at the dashboard. Creating the administrator logs you in, so Axis
    opens the dashboard without asking for the password again. The dashboard
    has a **Still needed before Axis can download** card, which lists what is
-   still needed before Axis can find, download and import a movie.
+   still needed before Axis can find, download and import a movie. The Books
+   module is off until you switch it on ([Axis's modules](README.md#modules)).
+   While it is on, the Setup guide's library step names a **Books** library
+   folder too.
 
 6. Confirm that storage is read-only. Open **System**, then **General**,
    then **Settings**, and find the **Disks settings** card. **Read-only
@@ -132,7 +135,8 @@ eight steps:
 **Details from TMDb**, **Disks and library folders**, **Indexers**,
 **Download clients**, **What to download**, **Media servers (Plex,
 Jellyfin)** (optional), **Letting Axis write** and **Identifying the movies
-already on disk** (optional). You do not need any of them to look at your library.
+already on disk** (optional). You do not need any of them to look at your
+library. Identifying covers movies and series, not books.
 
 ## Conversions on this server
 

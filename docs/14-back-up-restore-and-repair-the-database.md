@@ -2,7 +2,7 @@
 
 > **Note.** The backup, checksum, and restore sections are tested (see [Verified](#verified)), and so are the Database page and the database check. The sections on finding out what is wrong, repairing, and running one Axis per database come from a review of how Axis behaves when its database fails. Where a step says **Not run**, treat it as untested.
 
-Axis keeps everything that it cannot fetch again in its PostgreSQL database: accounts, settings, the passwords and keys of your indexers and download clients, your movie and series lists, the reviews and trials you confirmed, and the history of your downloads, imports, and conversions. This page shows you how to back up that database, check a backup, restore it, choose how long Axis keeps its history, start again from an empty database, find out what is wrong when the database is the problem, see how the database is doing, and check that the database and your disks agree. Allow about 15 minutes for a backup and a restore of a small library.
+Axis keeps everything that it cannot fetch again in its PostgreSQL database: accounts, settings, the passwords and keys of your indexers and download clients, your movie, series and book lists, the reviews and trials you confirmed, and the history of your downloads, imports, and conversions. This page shows you how to back up that database, check a backup, restore it, choose how long Axis keeps its history, start again from an empty database, find out what is wrong when the database is the problem, see how the database is doing, and check that the database and your disks agree. Allow about 15 minutes for a backup and a restore of a small library.
 
 The commands use the names of [the Compose example](../deploy/examples/compose/README.md): the services `postgres` and `axis`, and the database user and database `axis`. If you run PostgreSQL yourself, run the same programs (`pg_dump`, `pg_restore`, `dropdb`, `createdb`, and `psql`) against your server.
 
@@ -24,7 +24,7 @@ The following table says what you lose without a backup, and what Axis can rebui
 | --- | --- |
 | Accounts, sessions, and settings | No. You create them again. |
 | Indexers, download clients, path maps, and workers | No. You add them again, with their keys and passwords. |
-| Movies and series you added, quality profiles, and blocklists | No. |
+| Movies, series and books you added, quality profiles and format profiles, and blocklists | No. The files stay on your disks. |
 | Identification reviews, conversion profiles, and the trials that proved them | No. |
 | Which plugins are on and approved, their settings, and what they kept | No. The plugins' files and your scripts are in their own folder, and a database backup does not hold them. A backup holds the events of the last 24 hours that were delivered to plugins, with the titles, paths, names and login addresses they carry, and the last 7 days of scripts' runs with what they wrote. |
 | The history of downloads, imports, and conversions, and the files marked as not worth converting | No. |
@@ -141,6 +141,7 @@ If your disks changed after the backup, expect the following, and scan every lib
 - Axis never deletes or converts a file because of the older records: it compares each file on disk with what it recorded before it changes anything.
 - A download that waited to be imported when the backup was taken is gone, so Axis wants its title again and downloads it again. The new import then stops with a name that is taken, because the file is already in the library and the backup does not know it.
 - Files that Axis moved to `.axis-recycle` or left as `.axis-partial-` files after the backup are not removed: Axis removes only what it recorded. `axisd --check-database` lists them ([Check the database](#check-the-database)).
+- A book that Axis filed after the backup is in its folder, and Axis does not know it: a new import of that book stops with a name that is taken, as for a movie.
 - A disk that you removed from Axis after the backup is back, because its marker stays on the disk.
 - Everything you decided after the backup is gone: accounts, settings, reviews, trials, and conversion runs.
 
@@ -148,7 +149,7 @@ These come from reading the code; the review did not run them.
 
 ## Choose how long Axis keeps history
 
-Axis records what happens to each movie and series, each release it grabs, each download, and each import. By default, Axis keeps these records for a year. The job **Deleting old history of movies, series, downloads and imports** runs every hour and deletes the records that ended longer ago than the time you set. To keep a kind of record forever, set its time to `0`.
+Axis records what happens to each movie, series and book, each release it grabs, each download, and each import. By default, Axis keeps these records for a year. The job **Deleting old history of movies, series, downloads and imports** runs every hour and deletes the records that ended longer ago than the time you set. To keep a kind of record forever, set its time to `0`.
 
 To choose how long Axis keeps history:
 
@@ -160,7 +161,7 @@ The following table describes the settings:
 
 | Setting | Default | What it keeps |
 | --- | --- | --- |
-| **Keep the history of what happened to movies and series for** | `365d` (a year) | The events on a movie's or a series' page and on the **History** pages, counted from when each happened. |
+| **Keep the history of what happened to movies and series for** | `365d` (a year) | The events on a movie's, a series' or a book's page and on the **History** pages, counted from when each happened. |
 | **Keep the record of each release grabbed for** | `365d` (a year) | The record of each grab, counted from when the grab ended. |
 | **Keep finished downloads on the Downloads page for** | `365d` (a year) | The downloads that finished, failed, or were removed, counted from when each ended. |
 | **Keep finished imports on the Imports page for** | `365d` (a year) | The imports that were imported or dismissed, with their files and decisions, counted from when each ended. |
@@ -182,6 +183,8 @@ Each run deletes a limited number of records at a time, in short steps, so that 
 ### Choose how long Axis keeps searches
 
 Each search for a movie or an episode keeps every release it found and why Axis took or left each one: the list you see when you open what a search found. These records are the largest, so Axis keeps them for a week by default. The follow-up of movies and of series deletes older ones once an hour, at most 10,000 for each a time, and the log says how many went.
+
+This setting is for movies and series. Axis doesn't delete the searches of books.
 
 To change the time, set **Keep the searches of movies and series, with every release they considered, for** on the **History settings** card, then select **Save History settings**. It takes `1d` to `365d`, or `0` to keep searches forever, which a large library pays for in space. The **Keep history for** buttons don't change it.
 

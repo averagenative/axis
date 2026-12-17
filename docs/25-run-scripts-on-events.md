@@ -66,6 +66,9 @@ names one. A test event fits every rule.
 every variable. All of them are always set, and those that do not apply are
 empty, so `set -u` is safe.
 
+For a book, `AXIS_TITLE_KIND` is `book` and `AXIS_AUTHORS` holds its
+authors.
+
 `AXIS_JSON` is the name of a file with the whole event as JSON. It can be
 read once:
 

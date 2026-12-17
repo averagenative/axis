@@ -8,7 +8,10 @@ Axis has two roles. An **Administrator** can change settings and start
 searches, downloads, imports and conversions. A **User** can look, and can
 ask for a movie or a series
 ([Let other people ask for titles](20-let-other-people-ask-for-titles.md)),
-but changes nothing else.
+but changes nothing else. A user can also read and download books, when an
+administrator allows it for that user: see [Let a user read and download
+books](31-read-or-download-a-book.md#let-a-user-read-and-download-books).
+Books can't be requested yet.
 
 ## Before you begin
 
@@ -97,6 +100,9 @@ username does not stop you from changing your password.
      here. To give a requester another role, type a new password beside the
      button, and the same password again in **Password again**. See
      [The Requester role](20-let-other-people-ask-for-titles.md#the-requester-role).
+   - **Allow reading and sending books** or **Stop reading and sending
+     books**, on the row of a user, while the Books module is on. See
+     [Let a user read and download books](31-read-or-download-a-book.md#let-a-user-read-and-download-books).
    - **Disable this account** or **Enable this account**. Disabling ends the
      account's sessions.
    - **Set password**, which ends the account's sessions. Type the new

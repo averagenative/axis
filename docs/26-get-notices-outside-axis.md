@@ -418,7 +418,7 @@ The line has these parts, in this order:
 
 1. What happened, such as "Download failed".
 2. The title and its year. For a series, the episodes, such as `S05E03`, or
-   `S05` for a whole season.
+   `S05` for a whole season. For a book, its authors follow the title.
 3. For a grab or a download, the name of the release.
 4. Why, when the event has a reason.
 5. For a failed download, what Axis does about it.
@@ -440,6 +440,7 @@ The link opens the page where you can act on the event:
 | A grab or a download of a season | the releases of that season |
 | An import of a series | the series, at its season |
 | A grab, a download or an import of a movie | the movie |
+| A grab, a download or an import of a book | the book |
 | An import that needs a person, or that waits | the import |
 
 Axis says why a download failed in plain words, and leaves out the links to
@@ -554,14 +555,14 @@ These are always sent at once, each on its own:
 - What a person asked for:
   - A release that a person chose, such as with **Grab this one** or **Grab
     it anyway**, or a YouTube video that a person picked.
-  - A release of a manual search, and of **Search now** of a movie or of one
-    episode. **Search now** of a season or of a whole series is work that
+  - A release of a manual search, and of **Search now** of a movie, of one
+    episode or of a book. **Search now** of a season or of a whole series is work that
     Axis does on many episodes, so its events are grouped.
   - A release of the search that Axis makes when a person adds a movie, for
     15 minutes after the movie was added. A movie added for a request of the
     request portal counts too. This applies to movies only: the searches
-    that Axis makes when you add a series are grouped, even right after you
-    add it.
+    that Axis makes when you add a series or a book are grouped, even right
+    after you add it.
   - An import that a person asked for, allowed with **Import anyway**, or
     whose files a person assigned.
 - **Something needs your attention** and **Something no longer needs your

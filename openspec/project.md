@@ -13,7 +13,7 @@ Axis is one long-lived daemon, written in C, that looks after a media collection
 
 Finding and downloading is the primary function. Analysis, storage and conversion are administration features for looking after the collection afterwards, and the web interface puts media first and administration second.
 
-Media types are modules that an administrator switches on or off. Movies and TV are built. Music, books, audiobooks and games are planned.
+Media types are modules that an administrator switches on or off. Movies, TV and books are built. Music, audiobooks and games are planned.
 
 Axis is designed to run in a container, with Compose or Kubernetes, beside the indexers, download clients and media servers you have. It is not a seedbox: by default a torrent is removed from its client after import and the library keeps one copy of a title.
 
@@ -191,7 +191,7 @@ Between larger pieces of work, each area is also read as a whole for one class o
 
 ### Documentation
 
-The user guide is in `docs/`, organised by what a person wants to do. Deployment detail is in `deploy/README.md` and `deploy/examples/`. Documents follow the Google developer documentation style guide and are plain ASCII. A page says what has been run against a real service and what has only run in tests.
+The user guide is in `docs/`, organised by what a person wants to do. Deployment detail is in `deploy/README.md` and `deploy/examples/`. Documents follow the Google developer documentation style guide and are plain ASCII. A page says what has been run against a real service and what has only run in tests. A change that adds or extends a module has a task to update the shared guide pages that list modules or media kinds (the list is in `docs/AGENTS-contributing.md`) and to say plainly where the module is not supported; `make check-documents` checks that each module under `src/modules/` has a row in the modules table of `docs/README.md`.
 
 ### Planning with OpenSpec
 

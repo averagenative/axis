@@ -81,6 +81,7 @@ After that, each of these is optional and has its own page:
 
 | The person wants to | Page |
 | --- | --- |
+| Find and download ebooks, hand them to Calibre-Web-Automated, or read them in the browser | [Find and download a book](29-find-and-download-a-book.md), [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md), [Read or download a book](31-read-or-download-a-book.md) |
 | Move from Radarr and Sonarr | [Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md) |
 | Let other people ask for titles, with or without the request portal | [Let other people ask for titles](20-let-other-people-ask-for-titles.md) |
 | Get notices in Matrix, Discord, ntfy or Gotify | [Get notices outside Axis](26-get-notices-outside-axis.md) |
@@ -94,6 +95,10 @@ After that, each of these is optional and has its own page:
 - **Radarr and Sonarr beside Axis.** While both manage the same library, both
   download and import. Axis reads them through their own APIs and changes
   nothing in them. Do not stop or remove them unless the person asks.
+- **Books are a module that is off.** Ask the person whether they want books,
+  then switch the Books module on with them. Axis does not recognize the
+  books already on disk, read Readarr, or take requests for books yet.
+  [The modules](README.md#modules) lists what each module does not do.
 - **Requests need defaults.** A request is approved automatically only when a
   default library folder and quality profile are set for its kind. Until then
   every request waits for an administrator. Set the defaults before the first

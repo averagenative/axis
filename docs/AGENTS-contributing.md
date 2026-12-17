@@ -40,6 +40,34 @@ If you install or look after Axis for a person, read
 4. A change has tests. A finding from a review is fixed with a test.
 5. A change that the person reads has its page of the guide updated, with what
    can go wrong and the **Verified** note.
+   A change that adds or extends a module (a media kind such as Books, and
+   later Music) has a task to update every shared page that lists modules or
+   media kinds, and to say in one plain sentence where the module is not
+   supported. The pages are: the modules table in
+   [the guide's index](README.md#modules), [Install and look
+   read-only](01-install-and-look-read-only.md), [Add disks and library
+   folders](02-add-disks-and-library-folders.md), [Connect indexers and
+   download clients](03-connect-indexers-and-download-clients.md),
+   [Imports, leftovers and cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md),
+   [Recognize movies and series on disk](06-identify-movies-and-series-on-disk.md),
+   [Convert a whole library](10-convert-a-whole-library.md),
+   [Themes and accounts](12-themes-and-accounts.md),
+   [Back up, restore, and repair the database](14-back-up-restore-and-repair-the-database.md),
+   [Use Axis from a phone](15-use-axis-from-a-phone.md),
+   [Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md),
+   [See what needs your attention](19-see-what-needs-your-attention.md),
+   [Let other people ask for titles](20-let-other-people-ask-for-titles.md),
+   [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md),
+   [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md),
+   [Troubleshoot by symptom](23-troubleshoot-by-symptom.md),
+   [Use plugins](24-use-plugins.md), [Get notices outside
+   Axis](26-get-notices-outside-axis.md), [Filter, delay and
+   protect](27-filter-delay-and-protect.md),
+   [Plugin events and decisions](PLUGIN-EVENTS.md) and [Set up Axis for a
+   person](AGENTS-setup.md). Check each against the code, not from memory:
+   say what the module does there, or that it does nothing there yet.
+   `make check-documents` checks that every module under `src/modules/` has a
+   row in the modules table, and nothing more.
 6. A change of the schema is a migration made with `make new-migration`, as
    [the README](../README.md#add-a-migration) describes. Say in the commit
    message whether there is a migration.

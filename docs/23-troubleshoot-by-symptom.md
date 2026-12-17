@@ -34,7 +34,9 @@ for what to gather and how to file it, for a person or for an agent.
 
 ## Nothing is found for a title
 
-The title's page says what the last search found, under its state.
+The title's page says what the last search found, under its state. For a
+book, see [Troubleshooting](29-find-and-download-a-book.md#troubleshooting)
+on the books page: Axis asks only indexers that offer books.
 
 | What you see | Why | What to read |
 | --- | --- | --- |
@@ -53,6 +55,10 @@ The title's page says what the last search found, under its state.
 
 Open **Activity**, then **Imports**. An import that waits says why under
 **Waiting imports**. One that needs a person is under **Blocked imports**.
+A book's import is there too. Its reasons are in [How Axis checks and files a
+book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book), and a
+book that waits in an ingest folder is in [Hand books to
+Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md#when-calibre-web-automated-doesnt-take-a-file).
 
 | What you see | Why | What to read |
 | --- | --- | --- |
