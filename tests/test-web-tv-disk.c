@@ -943,7 +943,7 @@ test_scale(Fixture *fx, gconstpointer data)
 		"/series?view=table", "/series?view=overview" };
 	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_autoptr(GRegex) entry = g_regex_new("/series/on-disk/([0-9]+)\"", 0, 0, NULL);
-	g_autoptr(GRegex) next = g_regex_new("after=(-?[0-9]+)\"[^>]*>Next page<", 0, 0, NULL);
+	g_autoptr(GRegex) next = g_regex_new("page=([0-9]+)\"[^>]*>Next<", 0, 0, NULL);
 	g_autoptr(GString) page_ids = g_string_new("{");
 	g_autofree gchar *cursor = NULL;
 	guint spent[G_N_ELEMENTS(views)];
@@ -981,7 +981,7 @@ test_scale(Fixture *fx, gconstpointer data)
 
 	/* Every series once, a page of 100 at a time, by title. */
 	for (;;) {
-		g_autofree gchar *path = cursor != NULL ? g_strdup_printf("/series?view=table&sort=title&after=%s", cursor) :
+		g_autofree gchar *path = cursor != NULL ? g_strdup_printf("/series?view=table&sort=title&page=%s", cursor) :
 			g_strdup("/series?view=table&sort=title");
 		g_autoptr(GMatchInfo) match = NULL;
 		g_autoptr(GMatchInfo) more = NULL;
@@ -1000,6 +1000,14 @@ test_scale(Fixture *fx, gconstpointer data)
 				on_page++;
 			}
 			g_match_info_next(match, NULL);
+		}
+		{
+			/* Numbered pages: where this one is among all of them. */
+			g_autofree gchar *where = g_strdup_printf("Page %u of %u", pages + 1, (SCALE_SERIES + 99) / 100);
+
+			assert_contains(reply.body, where);
+			if (pages + 1 < (SCALE_SERIES + 99) / 100)
+				assert_contains(reply.body, "aria-label=\"Last page\"");
 		}
 		pages++;
 		g_clear_pointer(&cursor, g_free);

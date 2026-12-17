@@ -17,6 +17,7 @@
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-titles.h"
 
 #define ADD axis_web_storage_add
 
@@ -408,6 +409,17 @@ td_text(const gchar *text)
 	return HTMX_NODE(htmx_td_new_with_text(text != NULL ? text : ""));
 }
 
+static gchar *
+brought_page_href(
+	guint    page,
+	gpointer data
+){
+	const ListWork *work = data;
+	g_autofree gchar *rest = g_strdup_printf("/brought?page=%u%s", page - 1, work->unlinked ? "&unlinked=yes" : "");
+
+	return axis_web_arr_path(work->id, rest);
+}
+
 static HtmxResponse *
 list_done(
 	AxisWebArr  *self,
@@ -459,6 +471,7 @@ list_done(
 		HtmxNode *table = axis_web_table_new("arr-brought-list", series ? series_brought_columns : brought_columns);
 		HtmxTbody *body = htmx_tbody_new();
 		guint first = work->page * AXIS_ARR_PAGE_ROWS + 1;
+		HtmxNode *pager;
 		g_autofree gchar *from = axis_web_format_count(first);
 		g_autofree gchar *to = axis_web_format_count(first + work->rows->len - 1);
 		g_autofree gchar *of = axis_web_format_count(work->total);
@@ -504,25 +517,11 @@ list_done(
 		ADD(table, body);
 		ADD(card, table);
 		ADD(card, axis_web_storage_text("help", range));
-		if (work->page > 0 || first + work->rows->len - 1 < work->total) {
-			HtmxP *pages = htmx_p_new();
-
-			if (work->page > 0) {
-				g_autofree gchar *rest = g_strdup_printf("/brought?page=%u%s", work->page - 1,
-					work->unlinked ? "&unlinked=yes" : "");
-				g_autofree gchar *href = axis_web_arr_path(work->id, rest);
-
-				ADD(pages, axis_web_browser_link(href, "Previous page"));
-			}
-			if (first + work->rows->len - 1 < work->total) {
-				g_autofree gchar *rest = g_strdup_printf("/brought?page=%u%s", work->page + 1,
-					work->unlinked ? "&unlinked=yes" : "");
-				g_autofree gchar *href = axis_web_arr_path(work->id, rest);
-
-				ADD(pages, axis_web_browser_link(href, "Next page"));
-			}
-			ADD(card, pages);
-		}
+		/* The address counts its pages from 0 (an old link), the pager from 1. */
+		pager = axis_web_pager_new(work->page + 1, (work->total + AXIS_ARR_PAGE_ROWS - 1) / AXIS_ARR_PAGE_ROWS,
+			brought_page_href, work);
+		if (pager != NULL)
+			ADD(card, pager);
 	}
 	ADD(content, card);
 	ADD(content, axis_web_browser_link(back, back_text));

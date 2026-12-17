@@ -2219,6 +2219,7 @@ typedef struct
 	gchar              *view_asked;
 	gchar              *after;
 	gchar              *before;
+	guint               number;	/* the page asked for by its number, from 1 */
 	gchar              *done;
 	gboolean            identify_on;	/* the Identify pages are there */
 	AxisWebView         view;
@@ -2279,6 +2280,9 @@ list_run(
 	query.limit = axis_web_view_page_size(work->view);
 	query.after = work->after;
 	query.before = work->before;
+	/* A page by its number, unless the address names a cursor. */
+	if (work->after == NULL && work->before == NULL)
+		query.skip = (work->number - 1) * query.limit;
 	if (!axis_movies_list_page(self, &query, &work->page, &work->error))
 		return;
 	axis_movies_get_rules(self, &rules);
@@ -2460,6 +2464,10 @@ list_done(
 	address.view = work->view;
 	address.after = work->after;
 	address.before = work->before;
+	if (work->after == NULL && work->before == NULL) {
+		address.page = work->number;
+		address.per_page = axis_web_view_page_size(work->view);
+	}
 
 	ADD(content, heading(1, "All movies"));
 	done = axis_movies_web_done_message(work->done);
@@ -2618,6 +2626,7 @@ handle_list(
 	work->name = query_value(request, "q", 300);
 	work->after = query_value(request, "after", 2000);
 	work->before = query_value(request, "before", 2000);
+	work->number = axis_web_list_page_asked(request);
 	if (axis_movies_web_done_message(done) != NULL)
 		work->done = g_strdup(done);
 	/* The job of a removal with files, read for its notice; an administrator's
@@ -3091,10 +3100,9 @@ history_done(
 		if (work->events->len > AXIS_MOVIES_WEB_HISTORY_PAGE) {
 			const AxisMovieEvent *last = g_ptr_array_index(work->events, shown - 1);
 			g_autofree gchar *href = g_strdup_printf("/films/history?before=%" G_GINT64_FORMAT, last->id);
-			HtmxDiv *pager = htmx_div_new();
+			/* The history is paged by a cursor, over more rows than are counted. */
+			HtmxNode *pager = axis_web_pager_cursor_new(work->before > 0 ? "/films/history" : NULL, NULL, href);
 
-			htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-			ADD(pager, axis_web_browser_link(href, "Older movie events"));
 			ADD(card, pager);
 		}
 		ADD(content, card);

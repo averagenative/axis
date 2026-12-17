@@ -343,6 +343,17 @@ query_add(
 	g_string_append_printf(query, "%c%s=%s", query->len > 0 ? '&' : '?', name, escaped);
 }
 
+guint
+axis_web_list_page_asked(HtmxRequest *request)
+{
+	const gchar *text = htmx_request_get_query_param(request, "page");
+	guint64 page = 0;
+
+	if (text == NULL || !g_ascii_string_to_unsigned(text, 10, 1, AXIS_WEB_LIST_PAGE_MAX, &page, NULL))
+		return 1;
+	return (guint)page;
+}
+
 gchar *
 axis_web_list_href(const AxisWebListAddress *address)
 {
@@ -357,7 +368,201 @@ axis_web_list_href(const AxisWebListAddress *address)
 	query_add(query, "view", axis_web_view_name(address->view));
 	query_add(query, "after", address->after);
 	query_add(query, "before", address->before);
+	if (address->page > 1) {
+		g_autofree gchar *number = g_strdup_printf("%u", address->page);
+
+		query_add(query, "page", number);
+	}
 	return g_strconcat(address->path, query->str, NULL);
+}
+
+/* ── The pager ──────────────────────────────────────────────────── */
+
+/* An item of the pager that is a link, with @text shown and @label read
+ * out ("Next", "Next page"). */
+static void
+pager_link(
+	HtmxNav     *nav,
+	const gchar *address,
+	const gchar *text,
+	const gchar *label,
+	const gchar *css
+){
+	HtmxA *link = htmx_a_new_with_href(address);
+
+	htmx_element_add_class(HTMX_ELEMENT(link), "pager-item");
+	if (css != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(link), css);
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "aria-label", label);
+	htmx_node_set_text_content(HTMX_NODE(link), text);
+	add(nav, link);
+}
+
+/* An item that cannot be followed: no link, and said so. */
+static void
+pager_inert(
+	HtmxNav     *nav,
+	const gchar *text,
+	const gchar *css
+){
+	HtmxSpan *span = htmx_span_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(span), "pager-item");
+	htmx_element_add_class(HTMX_ELEMENT(span), "pager-off");
+	if (css != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(span), css);
+	htmx_element_set_attribute(HTMX_ELEMENT(span), "aria-disabled", "true");
+	htmx_node_set_text_content(HTMX_NODE(span), text);
+	add(nav, span);
+}
+
+/* A link at an end of the pager's row to page @to of the list, or its inert
+ * twin when @to is 0. */
+static void
+pager_end(
+	HtmxNav          *nav,
+	AxisWebPagerHref  href,
+	gpointer          data,
+	guint             to,
+	const gchar      *text,
+	const gchar      *label
+){
+	if (to > 0) {
+		g_autofree gchar *address = href(to, data);
+
+		pager_link(nav, address, text, label, "pager-end");
+	} else {
+		pager_inert(nav, text, "pager-end");
+	}
+}
+
+static HtmxNav *
+pager_nav_new(void)
+{
+	HtmxNav *nav = htmx_nav_new();
+
+	htmx_element_add_class(HTMX_ELEMENT(nav), "pager");
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Pages");
+	return nav;
+}
+
+/* The number of page @n: the current one is no link. */
+static void
+pager_number(
+	HtmxNav          *nav,
+	AxisWebPagerHref  href,
+	gpointer          data,
+	guint             n,
+	guint             at,
+	guint             shown
+){
+	g_autofree gchar *number = g_strdup_printf("%u", n);
+	/* The numbers beyond the neighbours go on a narrow screen. */
+	const gchar *css = n + 1 >= shown && n <= shown + 1 ? NULL : "pager-far";
+
+	if (n == at) {
+		HtmxSpan *current = htmx_span_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(current), "pager-item");
+		htmx_element_add_class(HTMX_ELEMENT(current), "pager-current");
+		htmx_element_set_attribute(HTMX_ELEMENT(current), "aria-current", "page");
+		htmx_node_set_text_content(HTMX_NODE(current), number);
+		add(nav, current);
+	} else {
+		g_autofree gchar *address = href(n, data);
+		g_autofree gchar *label = g_strdup_printf("Page %u", n);
+
+		pager_link(nav, address, number, label, css);
+	}
+}
+
+HtmxNode *
+axis_web_pager_new(
+	guint             page,
+	guint             pages,
+	AxisWebPagerHref  href,
+	gpointer          data
+){
+	HtmxNav *nav;
+	g_autofree gchar *where = NULL;
+	guint shown;
+	guint at;
+	guint low;
+	guint high;
+	guint n;
+
+	g_return_val_if_fail(href != NULL, NULL);
+	if (pages <= 1)
+		return NULL;
+	/* A page asked for past the end is no page of the list: the pager
+	 * stands at the last (none marked) and links nowhere past it. */
+	page = MAX(page, 1);
+	shown = MIN(page, pages);
+	at = page <= pages ? page : 0;
+	nav = pager_nav_new();
+	pager_end(nav, href, data, shown > 1 ? 1 : 0, "First", "First page");
+	pager_end(nav, href, data, page > 1 ? MIN(page - 1, pages) : 0, "Previous", "Previous page");
+	/* The window is two pages either side of the page, with the first and
+	 * the last; a gap stands for two pages or more, and a single page left
+	 * out is written. */
+	low = shown > 3 ? shown - 2 : 2;
+	high = MIN(shown + 2, pages - 1);
+	pager_number(nav, href, data, 1, at, shown);
+	if (low > 3) {
+		HtmxSpan *gap = htmx_span_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(gap), "pager-gap");
+		htmx_element_set_attribute(HTMX_ELEMENT(gap), "aria-hidden", "true");
+		htmx_node_set_text_content(HTMX_NODE(gap), "...");
+		add(nav, gap);
+	} else {
+		low = 2;
+	}
+	for (n = low; n <= high; n++)
+		pager_number(nav, href, data, n, at, shown);
+	if (high + 2 < pages) {
+		HtmxSpan *gap = htmx_span_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(gap), "pager-gap");
+		htmx_element_set_attribute(HTMX_ELEMENT(gap), "aria-hidden", "true");
+		htmx_node_set_text_content(HTMX_NODE(gap), "...");
+		add(nav, gap);
+	} else {
+		for (n = high + 1; n < pages; n++)
+			pager_number(nav, href, data, n, at, shown);
+	}
+	pager_number(nav, href, data, pages, at, shown);
+	pager_end(nav, href, data, at != 0 && at < pages ? at + 1 : 0, "Next", "Next page");
+	pager_end(nav, href, data, at != 0 && at < pages ? pages : 0, "Last", "Last page");
+	where = g_strdup_printf("Page %u of %u", shown, pages);
+	add(nav, text_node(htmx_span_new(), "pager-where", where));
+	return HTMX_NODE(nav);
+}
+
+HtmxNode *
+axis_web_pager_cursor_new(
+	const gchar *first_href,
+	const gchar *previous_href,
+	const gchar *next_href
+){
+	HtmxNav *nav;
+
+	if (first_href == NULL && previous_href == NULL && next_href == NULL)
+		return NULL;
+	nav = pager_nav_new();
+	if (first_href != NULL)
+		pager_link(nav, first_href, "First", "First page", "pager-end");
+	else
+		pager_inert(nav, "First", "pager-end");
+	if (previous_href != NULL)
+		pager_link(nav, previous_href, "Previous", "Previous page", "pager-end");
+	else
+		pager_inert(nav, "Previous", "pager-end");
+	if (next_href != NULL)
+		pager_link(nav, next_href, "Next", "Next page", "pager-end");
+	else
+		pager_inert(nav, "Next", "pager-end");
+	return HTMX_NODE(nav);
 }
 
 /* A link of a row of choices; the current one marked as a tab is. */
@@ -443,6 +648,7 @@ axis_web_list_bar_new(
 
 		all.name = NULL;
 		all.after = all.before = NULL;
+		all.page = 0;
 		add(form, choice_link(&all, "Clear the name filter", FALSE));
 	}
 	add(bar, form);
@@ -458,6 +664,7 @@ axis_web_list_bar_new(
 
 		sorted.sort = sorts[i];
 		sorted.after = sorted.before = NULL;
+		sorted.page = 0;
 		add(order, choice_link(&sorted, sort_labels[i], g_strcmp0(current, sorts[i]) == 0));
 	}
 	add(choices, order);
@@ -471,6 +678,7 @@ axis_web_list_bar_new(
 
 		/* The same titles, so the same page. */
 		viewed.view = (AxisWebView)i;
+		viewed.page = 0;
 		add(views, choice_link(&viewed, view_labels[i], address->view == (AxisWebView)i));
 	}
 	add(choices, views);
@@ -493,6 +701,7 @@ axis_web_list_tab_new(
 
 	tab.state = state;
 	tab.after = tab.before = NULL;
+	tab.page = 0;
 	href = axis_web_list_href(&tab);
 	link = htmx_a_new_with_href(href);
 	if (g_strcmp0(state, address->state) == 0) {
@@ -503,6 +712,22 @@ axis_web_list_tab_new(
 	add(link, text_node(htmx_span_new(), "tab-count", number));
 	add(item, link);
 	return HTMX_NODE(item);
+}
+
+typedef struct
+{
+	AxisWebListAddress address;
+} PageAddress;
+
+static gchar *
+page_address(
+	guint    page,
+	gpointer data
+){
+	PageAddress *pages = data;
+
+	pages->address.page = page;
+	return axis_web_list_href(&pages->address);
 }
 
 HtmxNode *
@@ -525,24 +750,37 @@ axis_web_list_foot_new(
 	else
 		count = g_strdup_printf("%s %s", number, matching == 1 ? noun : nouns);
 	add(foot, text_node(htmx_p_new(), "list-count", count));
-	if (next != NULL || previous != NULL) {
-		HtmxNav *pager = htmx_nav_new();
-		AxisWebListAddress page = *address;
+	if (address->page > 0 && address->per_page > 0) {
+		PageAddress pages = { *address };
+		HtmxNode *pager;
 
-		htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-		htmx_element_set_attribute(HTMX_ELEMENT(pager), "aria-label", "Pages");
+		pages.address.before = pages.address.after = NULL;
+		pager = axis_web_pager_new(address->page, (matching + address->per_page - 1) / address->per_page,
+			page_address, &pages);
+		if (pager != NULL)
+			add(foot, pager);
+	} else {
+		AxisWebListAddress page = *address;
+		g_autofree gchar *first = NULL;
+		g_autofree gchar *back = NULL;
+		g_autofree gchar *forward = NULL;
+		HtmxNode *pager;
+
 		page.after = page.before = NULL;
+		page.page = 0;
 		if (previous != NULL) {
-			add(pager, choice_link(&page, "First page", FALSE));
+			first = axis_web_list_href(&page);
 			page.before = previous;
-			add(pager, choice_link(&page, "Previous page", FALSE));
+			back = axis_web_list_href(&page);
 			page.before = NULL;
 		}
 		if (next != NULL) {
 			page.after = next;
-			add(pager, choice_link(&page, "Next page", FALSE));
+			forward = axis_web_list_href(&page);
 		}
-		add(foot, pager);
+		pager = axis_web_pager_cursor_new(first, back, forward);
+		if (pager != NULL)
+			add(foot, pager);
 	}
 	return HTMX_NODE(foot);
 }

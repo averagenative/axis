@@ -1225,7 +1225,7 @@ test_list_paging(Fixture *fx, gconstpointer data)
 
 	for (;;) {
 		g_autoptr(GRegex) links = g_regex_new("href=\"(/library/file/[0-9]+)\"", 0, 0, NULL);
-		g_autoptr(GRegex) next = g_regex_new("href=\"([^\"]*)\">Next page", 0, 0, NULL);
+		g_autoptr(GRegex) next = g_regex_new("href=\"([^\"]*)\"[^>]*>Next<", 0, 0, NULL);
 		g_autoptr(GMatchInfo) info = NULL;
 		g_autoptr(GMatchInfo) next_info = NULL;
 		g_autofree gchar *decoded = NULL;

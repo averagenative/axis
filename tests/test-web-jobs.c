@@ -994,7 +994,7 @@ test_paging(Fixture *fx, gconstpointer data)
 	for (;;) {
 		AxisTestReply page = get_as(fx, fx->viewer, path);
 		g_autoptr(GArray) ids = row_ids(page.body);
-		const gchar *older = strstr(page.body, "Older jobs");
+		const gchar *older = strstr(page.body, ">Next</a>");
 		guint i;
 
 		g_assert_cmpuint(page.status, ==, 200);
@@ -1014,7 +1014,7 @@ test_paging(Fixture *fx, gconstpointer data)
 			g_assert_nonnull(older);
 		}
 		if (pages > 1)
-			assert_contains(page.body, "Newest jobs");
+			assert_contains(page.body, ">First</a>");
 
 		if (older == NULL) {
 			axis_test_reply_clear(&page);

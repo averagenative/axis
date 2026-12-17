@@ -44,6 +44,7 @@
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
 #include "web/axis-web-titles.h"
+#include "meta/axis-meta-openlibrary-parse.h"
 
 #define ADD axis_web_storage_add
 
@@ -556,6 +557,12 @@ list_done(
 	address.name = work->name;
 	address.default_sort = "title";
 	address.view = work->view;
+	/* Numbered pages, unless an older address named an offset that is not
+	 * the start of a page. */
+	if (work->offset % LIST_PAGE == 0) {
+		address.page = work->offset / LIST_PAGE + 1;
+		address.per_page = LIST_PAGE;
+	}
 	if (!work->wanted) {
 		HtmxNav *nav = htmx_nav_new();
 		HtmxUl *tabs = htmx_ul_new();
@@ -649,7 +656,10 @@ start_list(
 		work->state = g_strdup(state);
 	if (view != NULL && strlen(view) <= 16)
 		work->view_asked = g_strdup(view);
-	work->offset = (guint)MIN(after != NULL ? number_of(after) : number_of(before), 1000000);
+	if (after != NULL || before != NULL)
+		work->offset = (guint)MIN(after != NULL ? number_of(after) : number_of(before), 1000000);
+	else
+		work->offset = (axis_web_list_page_asked(request) - 1) * LIST_PAGE;
 	work->user_id = axis_web_request_get_user_id(request);
 	return axis_books_web_dispatch(user_data, request, list_run, list_done, work, list_work_free);
 }
@@ -770,10 +780,10 @@ history_done(
 		if (work->events->len == HISTORY_PAGE) {
 			const AxisBookEvent *last = g_ptr_array_index(work->events, work->events->len - 1);
 			g_autofree gchar *href = g_strdup_printf("/books/history?before=%" G_GINT64_FORMAT, last->id);
-			HtmxP *line = htmx_p_new();
+			/* The history is paged by a cursor, over more rows than are counted. */
+			HtmxNode *pager = axis_web_pager_cursor_new(work->before > 0 ? "/books/history" : NULL, NULL, href);
 
-			ADD(line, axis_web_browser_link(href, "Older"));
-			ADD(content, line);
+			ADD(content, pager);
 		}
 	}
 	return axis_web_page_respond(request, "Book history", HTMX_NODE(content));
@@ -1562,15 +1572,12 @@ add_href(
 	return g_strdup_printf("/books/add?q=%s&page=%u&from=%s", q, page, work->provider->name);
 }
 
-static HtmxNode *
-pager_link(
-	const AddWork *work,
-	guint          page,
-	const gchar   *text
+static gchar *
+pager_href(
+	guint    page,
+	gpointer data
 ){
-	g_autofree gchar *href = add_href(work, page);
-
-	return axis_web_browser_link(href, text);
+	return add_href(data, page);
 }
 
 /* What the provider counts, for the line above the results. */
@@ -1589,29 +1596,42 @@ count_text(const AddWork *work)
 		"books");
 }
 
-/* The pages of a search: the first (from the third on) and the one before,
- * and the one after while the provider has more (to the last page Axis
- * asks for). */
+/* How many results a page of either provider holds (Open Library's
+ * limit, and Hardcover's per_page in its search statement). */
+#define SEARCH_PAGE_RESULTS AXIS_META_OPENLIBRARY_RESULTS
+
+/* The pages of a search: numbered when the provider counts its results, as
+ * far as Axis asks for them (the smaller of the provider's count and
+ * %AXIS_META_BOOK_SEARCH_MAX_PAGE); First, Previous and Next when it does
+ * not. */
 static HtmxNode *
 add_pager(const AddWork *work)
 {
 	HtmxDiv *foot = htmx_div_new();
 	gboolean next = work->isbn == NULL && work->answer.more && work->page < AXIS_META_BOOK_SEARCH_MAX_PAGE;
+	HtmxNode *pager = NULL;
 
 	htmx_element_add_class(HTMX_ELEMENT(foot), "list-foot");
-	if (work->page > 1 || next) {
-		HtmxNav *pager = htmx_nav_new();
+	if (work->isbn != NULL) {
+		/* One book by its ISBN: no pages. */
+	} else if (work->answer.total > 0 || (!work->answer.more && work->page > 1)) {
+		guint pages = work->page;
 
-		htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-		htmx_element_set_attribute(HTMX_ELEMENT(pager), "aria-label", "Pages");
-		if (work->page > 2)
-			ADD(pager, pager_link(work, 1, "First page"));
-		if (work->page > 1)
-			ADD(pager, pager_link(work, work->page - 1, "Previous page"));
-		if (next)
-			ADD(pager, pager_link(work, work->page + 1, "Next page"));
-		ADD(foot, pager);
+		if (work->answer.more) {
+			gint64 counted = (work->answer.total + SEARCH_PAGE_RESULTS - 1) / SEARCH_PAGE_RESULTS;
+
+			pages = (guint)CLAMP(counted, (gint64)work->page + 1, (gint64)AXIS_META_BOOK_SEARCH_MAX_PAGE);
+		}
+		pager = axis_web_pager_new(work->page, pages, pager_href, (gpointer)work);
+	} else if (work->page > 1 || next) {
+		g_autofree gchar *first = work->page > 1 ? add_href(work, 1) : NULL;
+		g_autofree gchar *back = work->page > 1 ? add_href(work, work->page - 1) : NULL;
+		g_autofree gchar *forward = next ? add_href(work, work->page + 1) : NULL;
+
+		pager = axis_web_pager_cursor_new(first, back, forward);
 	}
+	if (pager != NULL)
+		ADD(foot, pager);
 	return HTMX_NODE(foot);
 }
 

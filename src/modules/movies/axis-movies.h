@@ -717,6 +717,9 @@ axis_movies_sort_from_name(
  * @limit: the page's size, 1 to %AXIS_MOVIES_PAGE_MAX
  * @after: (nullable): a cursor (a page's next): the films after it
  * @before: (nullable): a cursor (a page's previous): the films before it
+ * @skip: how many entries to leave out before the page, for a page asked for
+ *   by its number; with @after or @before, it is not used.  The skipped rows
+ *   are read to be passed, so a page far into a long list costs more
  * @managed_only: the films Axis manages alone, not the movies on disk it
  *   does not manage (the dashboard's "added lately")
  */
@@ -728,6 +731,7 @@ typedef struct
 	guint           limit;
 	const gchar    *after;
 	const gchar    *before;
+	guint           skip;
 	gboolean        managed_only;
 } AxisMoviesListQuery;
 

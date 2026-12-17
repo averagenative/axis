@@ -569,7 +569,7 @@ test_filters_and_paging(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->viewer, "/discover/movies?list=top_rated&page=2");
 	assert_contains(reply.body, "Showing 21 to 25 of 25 movies.");
 	assert_contains(reply.body, "Generated Feature 25<");
-	assert_contains(reply.body, ">Previous page<");
+	assert_contains(reply.body, ">Previous<");
 	axis_test_reply_clear(&reply);
 
 	/* Beyond the end. */
@@ -709,7 +709,7 @@ test_hide_unreleased_paging_and_back(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Showing 1 to 20 of 20 movies.");
 	assert_lacks(reply.body, "Generated Feature 5<");
 	assert_contains(reply.body, "Generated Feature 25<");
-	assert_lacks(reply.body, ">Next page<");
+	assert_lacks(reply.body, ">Next<");
 	axis_test_reply_clear(&reply);
 
 	reply = get_as(fx, fx->viewer, "/discover/movies?list=top_rated");

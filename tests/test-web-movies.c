@@ -3112,6 +3112,56 @@ test_list_at_scale(Fixture *fx, gconstpointer data)
 			SCALE_FILMS, (g_get_monotonic_time() - start) / 1000);
 	}
 
+	/* A page by its number is the page the cursor's walk reaches: the same
+	 * films in the same order, in every order, with the movies on disk
+	 * merged in or not, and past the end there is nothing. */
+	for (s = AXIS_MOVIES_SORT_ADDED; s <= AXIS_MOVIES_SORT_SIZE; s++) {
+		g_autofree gchar *cursor = NULL;
+		guint number;
+
+		for (number = 1; number <= 3; number++) {
+			AxisMoviesListPage by_number;
+			guint k;
+
+			memset(&query, 0, sizeof(query));
+			query.sort = (AxisMoviesSort)s;
+			query.limit = 40;
+			query.after = cursor;
+			page_of(fx, &query, &page);
+			query.after = NULL;
+			query.skip = (number - 1) * 40;
+			page_of(fx, &query, &by_number);
+			g_assert_cmpuint(by_number.films->len, ==, page.films->len);
+			g_assert_cmpuint(by_number.matching, ==, page.matching);
+			for (k = 0; k < page.films->len; k++) {
+				const AxisMovieFacts *a = g_ptr_array_index(page.films, k);
+				const AxisMovieFacts *b = g_ptr_array_index(by_number.films, k);
+
+				g_assert_cmpint(a->id, ==, b->id);
+				g_assert_cmpint(a->title_id, ==, b->title_id);
+			}
+			g_free(cursor);
+			cursor = g_strdup(page.next);
+			axis_movies_list_page_clear(&page);
+			axis_movies_list_page_clear(&by_number);
+		}
+	}
+	memset(&query, 0, sizeof(query));
+	query.limit = 40;
+	query.skip = SCALE_FILMS * 2;
+	page_of(fx, &query, &page);
+	g_assert_cmpuint(page.films->len, ==, 0);
+	g_assert_cmpuint(page.matching, >, 0);
+	axis_movies_list_page_clear(&page);
+	/* With a state chosen, the films' side alone. */
+	memset(&query, 0, sizeof(query));
+	query.limit = 40;
+	query.states = 1u << AXIS_MOVIE_IN_LIBRARY;
+	query.skip = 40;
+	page_of(fx, &query, &page);
+	g_assert_cmpuint(page.films->len, >, 0);
+	axis_movies_list_page_clear(&page);
+
 	/* By state: the tab's count, and only films of that state. */
 	for (s = 0; s < AXIS_MOVIE_N_STATES; s++) {
 		g_autofree gchar *cursor = NULL;
@@ -3615,7 +3665,7 @@ test_list_views(Fixture *fx, gconstpointer data)
 	/* Paging by links: the second page of the table. */
 	reply = get_as(fx, fx->admin, "/films?view=table");
 	{
-		const gchar *next = strstr(reply.body, ">Next page</a>");
+		const gchar *next = strstr(reply.body, ">Next</a>");
 		const gchar *start;
 		g_autofree gchar *raw = NULL;
 		g_auto(GStrv) parts = NULL;
@@ -3630,11 +3680,42 @@ test_list_views(Fixture *fx, gconstpointer data)
 		raw = g_strjoinv("&", parts);
 		second = get_as(fx, fx->admin, raw);
 		g_assert_cmpuint(second.status, ==, 200);
-		assert_contains(second.body, ">Previous page</a>");
-		assert_contains(second.body, ">First page</a>");
+		assert_contains(second.body, ">Previous</a>");
+		assert_contains(second.body, ">First</a>");
 		assert_contains(second.body, "Generated Film 101<");
+		/* Numbered: this is page 2, and it is not a link. */
+		assert_contains(second.body, "pager-current");
+		assert_contains(second.body, "Page 2 of ");
+		g_assert_nonnull(strstr(raw, "page=2"));
 		axis_test_reply_clear(&second);
 	}
+	/* Page 1 has no way back and no page number as a link to itself. */
+	assert_contains(reply.body, "pager-current");
+	assert_contains(reply.body, "Page 1 of ");
+	assert_contains(reply.body, "aria-label=\"Last page\"");
+	assert_lacks(reply.body, "aria-label=\"Previous page\"");
+	assert_lacks(reply.body, "aria-label=\"First page\"");
+	axis_test_reply_clear(&reply);
+	/* A page by its number holds the same films as the cursor's page, and a
+	 * page past the end is empty with the pager standing at the last. */
+	reply = get_as(fx, fx->admin, "/films?view=table&page=2");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Generated Film 101<");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/films?view=table&page=999");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Generated Film 101<");
+	assert_lacks(reply.body, "aria-label=\"Next page\"");
+	assert_contains(reply.body, "aria-label=\"Previous page\"");
+	axis_test_reply_clear(&reply);
+	/* An older address with a cursor still answers, with the cursor pager
+	 * (no numbers, no Last); one that is not a cursor is the first page. */
+	reply = get_as(fx, fx->admin, "/films?view=table&after=bogus");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Generated Film 1<");
+	assert_lacks(reply.body, "pager-current");
+	assert_lacks(reply.body, "aria-label=\"Last page\"");
+	assert_contains(reply.body, ">Next</a>");
 	axis_test_reply_clear(&reply);
 }
 

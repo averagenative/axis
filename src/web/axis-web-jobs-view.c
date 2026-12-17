@@ -5,6 +5,7 @@
 
 #include "web/axis-web-jobs-view.h"
 #include "web/axis-web-table.h"
+#include "web/axis-web-titles.h"
 
 #include <string.h>
 
@@ -748,24 +749,11 @@ axis_web_jobs_list_new(
 			add(box, line);
 		}
 	} else if (filter->cursor != NULL || next != NULL) {
-		HtmxNav *pager = htmx_nav_new();
+		/* The jobs are paged by a cursor, over more rows than are counted. */
+		g_autofree gchar *first = filter->cursor != NULL ? page_url("/jobs", filter, NULL) : NULL;
+		g_autofree gchar *older = next != NULL ? page_url("/jobs", filter, next) : NULL;
+		HtmxNode *pager = axis_web_pager_cursor_new(first, NULL, older);
 
-		htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-		htmx_element_set_attribute(HTMX_ELEMENT(pager), "aria-label", "Pages of jobs");
-		if (filter->cursor != NULL) {
-			g_autofree gchar *url = page_url("/jobs", filter, NULL);
-			HtmxA *first = htmx_a_new_with_href(url);
-
-			htmx_node_set_text_content(HTMX_NODE(first), "Newest jobs");
-			add(pager, first);
-		}
-		if (next != NULL) {
-			g_autofree gchar *url = page_url("/jobs", filter, next);
-			HtmxA *older = htmx_a_new_with_href(url);
-
-			htmx_node_set_text_content(HTMX_NODE(older), "Older jobs");
-			add(pager, older);
-		}
 		add(box, pager);
 	}
 

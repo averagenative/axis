@@ -245,6 +245,7 @@ typedef struct
 	gchar       *view_asked;
 	gchar       *after;
 	gchar       *before;
+	guint        page;	/* the page asked for by its number, from 1 */
 	AxisWebView  view;
 	GArray      *sizes;	/* gint64, per summary */
 	guint        matching;
@@ -599,6 +600,12 @@ grid_run(
 	/* The page: after an entry, before one, or the first (an entry no longer
 	 * listed: the first). */
 	end = MIN(limit, listed->len);
+	/* By its number, unless the address names a cursor (a page past the end
+	 * is empty). */
+	if (after == 0 && before == 0 && work->page > 1) {
+		start = (guint)MIN((guint64)(work->page - 1) * limit, listed->len);
+		end = MIN(start + limit, listed->len);
+	}
 	for (i = 0; i < listed->len; i++) {
 		gint64 id = listed_id(&g_array_index(listed, Listed, i));
 
@@ -742,6 +749,10 @@ grid_done(
 	address.view = work->view;
 	address.after = work->after;
 	address.before = work->before;
+	if (cursor_id(work->after) == 0 && cursor_id(work->before) == 0) {
+		address.page = work->page;
+		address.per_page = axis_web_view_page_size(work->view);
+	}
 	ADD(content, heading(1, "All series"));
 	done = axis_tv_web_done_message(work->done);
 	/* A removal with files: what became of them, from the deletion's job. */
@@ -944,6 +955,7 @@ handle_grid(
 	work->name = query_value(request, "q", 300);
 	work->after = query_value(request, "after", 24);
 	work->before = query_value(request, "before", 24);
+	work->page = axis_web_list_page_asked(request);
 	{
 		AxisWeb *web = axis_web_from_request(request);
 		AxisModuleRegistry *registry = web != NULL ? axis_web_get_registry(web) : NULL;
@@ -4823,6 +4835,10 @@ wanted_run(
 	/* The page: after an episode, before one, or the first (an episode no
 	 * longer listed: the first). */
 	end = MIN(WANTED_PAGE, kept->len);
+	if (after == 0 && before == 0 && work->page > 1) {
+		start = (guint)MIN((guint64)(work->page - 1) * WANTED_PAGE, kept->len);
+		end = MIN(start + WANTED_PAGE, kept->len);
+	}
 	for (i = 0; i < kept->len; i++) {
 		gint64 id = g_array_index(kept, AxisTvMember, i).id;
 
@@ -5079,6 +5095,10 @@ wanted_done(
 	address.more = more;
 	address.after = work->after;
 	address.before = work->before;
+	if (cursor_id(work->after) == 0 && cursor_id(work->before) == 0) {
+		address.page = work->page;
+		address.per_page = WANTED_PAGE;
+	}
 	ADD(content, heading(1, "Wanted episodes"));
 	ADD(content, axis_web_storage_text(NULL, "The aired episodes Axis is looking for, and those that need a decision. "
 		"Each is searched for automatically, the ones aired in the last week first, with more time between searches "
@@ -5303,6 +5323,7 @@ handle_wanted(
 	work->admin = axis_web_request_is_admin(request);
 	work->after = query_value(request, "after", 24);
 	work->before = query_value(request, "before", 24);
+	work->page = axis_web_list_page_asked(request);
 	/* The box Series: at most its length in characters; filtering from two. */
 	work->search = query_value(request, "q", WANTED_SEARCH_MAX * 4);
 	if (work->search != NULL && g_utf8_strlen(work->search, -1) > WANTED_SEARCH_MAX)
@@ -5573,10 +5594,9 @@ history_done(
 		if (work->events->len > AXIS_TV_WEB_HISTORY_PAGE) {
 			const AxisTvEvent *last = g_ptr_array_index(work->events, shown - 1);
 			g_autofree gchar *href = g_strdup_printf("/series/history?before=%" G_GINT64_FORMAT, last->id);
-			HtmxDiv *pager = htmx_div_new();
+			/* The history is paged by a cursor, over more rows than are counted. */
+			HtmxNode *pager = axis_web_pager_cursor_new(work->before > 0 ? "/series/history" : NULL, NULL, href);
 
-			htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-			ADD(pager, axis_web_browser_link(href, "Older TV events"));
 			ADD(card, pager);
 		}
 		ADD(content, card);

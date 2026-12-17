@@ -685,7 +685,9 @@ typedef struct
 	const gchar    *c1;
 	const gchar    *c2;
 	const gchar    *last;
-	const gchar    *limit;
+	const gchar    *limit;		/* the page's size and one more */
+	const gchar    *side_limit;	/* what each side reads: the skipped rows too */
+	const gchar    *skip;		/* (nullable) the rows passed before the page */
 } PageSpec;
 
 /* An entry of a page: a film (its id), or a movie on disk (0, and its
@@ -793,8 +795,10 @@ page_statement(
 			terms.b = param(params, spec->c2, orders[spec->sort].k2_type);
 		terms.c = param(params, spec->last, "bigint");
 	}
-	terms.limit = param(params, spec->limit, "integer");
+	terms.limit = param(params, spec->library ? spec->side_limit : spec->limit, "integer");
 	side_tail(sql, &terms, orders[spec->sort].k1, k2, orders[spec->sort].last);
+	if (!spec->library && spec->skip != NULL)
+		g_string_append_printf(sql, " OFFSET %s", param(params, spec->skip, "integer"));
 	if (spec->library) {
 		/* The movies on disk, in the same keys, then the two merged. */
 		g_string_append_printf(sql, ") UNION ALL (SELECT NULL::bigint, t.id, %s, %s, %s", orders[spec->sort].lk1,
@@ -802,7 +806,9 @@ page_statement(
 		g_string_append(sql, AXIS_MOVIES_LIBRARY_FROM " WHERE true");
 		side_tail(sql, &terms, orders[spec->sort].lk1, orders[spec->sort].lk2, orders[spec->sort].llast);
 		g_string_append_printf(sql, ")) e ORDER BY e.o1 %s, e.o2 %s, e.o3 %s LIMIT %s", terms.dir, terms.dir, terms.dir,
-			terms.limit);
+			param(params, spec->limit, "integer"));
+		if (spec->skip != NULL)
+			g_string_append_printf(sql, " OFFSET %s", param(params, spec->skip, "integer"));
 	}
 	return g_string_free(sql, FALSE);
 }
@@ -847,6 +853,14 @@ page_spec(
 	}
 	spec->limit = g_strdup_printf("%u", limit + 1);
 	g_ptr_array_add(owned, (gpointer)spec->limit);
+	/* A page by its number: no cursor, and the rows before it passed.  Each
+	 * side reads them too, then the merge passes them. */
+	if (last == NULL && query->skip > 0) {
+		spec->skip = g_strdup_printf("%u", query->skip);
+		g_ptr_array_add(owned, (gpointer)spec->skip);
+	}
+	spec->side_limit = g_strdup_printf("%u", limit + 1 + (spec->skip != NULL ? query->skip : 0));
+	g_ptr_array_add(owned, (gpointer)spec->side_limit);
 }
 
 gboolean

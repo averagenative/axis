@@ -535,18 +535,45 @@ test_viewer(Fixture *fx, gconstpointer data)
 		" book_profile) FROM meta_title WHERE title LIKE 'Made-up Book %'");
 	reply = get_as(fx, fx->viewer, "/books?view=table");
 	assert_contains(reply.body, "60 of 62 books on this page");
-	assert_contains(reply.body, "after=60");
+	assert_contains(reply.body, "page=2");
+	assert_contains(reply.body, "Page 1 of 2");
+	assert_contains(reply.body, "aria-label=\"Last page\"");
+	assert_lacks(reply.body, "aria-label=\"Previous page\"");
 	assert_lacks(reply.body, "The Saltmere Ledger");
 	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?view=table&page=2");
+	assert_contains(reply.body, "2 of 62 books on this page");
+	assert_contains(reply.body, "Made-up Book 61");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, "Page 2 of 2");
+	assert_contains(reply.body, "pager-current");
+	assert_contains(reply.body, "aria-label=\"First page\"");
+	assert_lacks(reply.body, "aria-label=\"Next page\"");
+	assert_lacks(reply.body, "aria-label=\"Last page\"");
+	axis_test_reply_clear(&reply);
+	/* A page past the end is empty, and the pager does not link past it. */
+	reply = get_as(fx, fx->viewer, "/books?view=table&page=9");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Made-up Book 61");
+	assert_lacks(reply.body, "aria-label=\"Next page\"");
+	axis_test_reply_clear(&reply);
+	/* The addresses of before pages: an offset that starts a page is that
+	 * page; one that does not has the cursor pager. */
 	reply = get_as(fx, fx->viewer, "/books?view=table&after=60");
 	assert_contains(reply.body, "2 of 62 books on this page");
 	assert_contains(reply.body, "Made-up Book 61");
 	assert_contains(reply.body, "The Saltmere Ledger");
-	assert_contains(reply.body, "before=0");
+	assert_contains(reply.body, "Page 2 of 2");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->viewer, "/books?view=table&before=0");
 	assert_contains(reply.body, "Made-up Book 01");
 	assert_lacks(reply.body, "Made-up Book 61");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books?view=table&after=30");
+	assert_contains(reply.body, "Made-up Book 31");
+	assert_lacks(reply.body, "Page 1 of");
+	assert_lacks(reply.body, "aria-label=\"Last page\"");
+	assert_contains(reply.body, "aria-label=\"Previous page\"");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->viewer, "/books?q=saltmere");
 	assert_contains(reply.body, "The Saltmere Ledger");

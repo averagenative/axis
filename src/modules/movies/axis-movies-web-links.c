@@ -38,6 +38,7 @@
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-titles.h"
 
 #define ADD axis_web_storage_add
 
@@ -198,6 +199,16 @@ choice(const AxisMovieLinkFile *file)
 	return HTMX_NODE(controls);
 }
 
+static gchar *
+links_page_href(
+	guint    page,
+	gpointer data
+){
+	const AxisMovieLinks *links = data;
+
+	return g_strdup_printf("/films/%" G_GINT64_FORMAT "/links?page=%u", links->movie->id, page - 1);
+}
+
 static HtmxResponse *
 links_page(
 	HtmxRequest     *request,
@@ -350,22 +361,16 @@ links_page(
 				links->page * AXIS_MOVIES_LINK_PAGE + 1, MIN((links->page + 1) * AXIS_MOVIES_LINK_PAGE,
 				links->free_total), links->free_total, AXIS_MOVIES_LINK_PAGE);
 			HtmxDiv *pages = htmx_div_new();
+			HtmxNode *pager;
 
 			htmx_element_set_id(HTMX_ELEMENT(pages), "unlinked-pages");
 			htmx_element_add_class(HTMX_ELEMENT(pages), "film-actions");
 			ADD(pages, axis_web_storage_text("help", shown));
-			if (links->page > 0) {
-				g_autofree gchar *href = g_strdup_printf("/films/%" G_GINT64_FORMAT "/links?page=%u", links->movie->id,
-					links->page - 1);
-
-				ADD(pages, axis_web_browser_link(href, "Earlier files"));
-			}
-			if ((links->page + 1) * AXIS_MOVIES_LINK_PAGE < links->free_total) {
-				g_autofree gchar *href = g_strdup_printf("/films/%" G_GINT64_FORMAT "/links?page=%u", links->movie->id,
-					links->page + 1);
-
-				ADD(pages, axis_web_browser_link(href, "Later files"));
-			}
+			/* The address counts its pages from 0 (an old link), the pager from 1. */
+			pager = axis_web_pager_new(links->page + 1, (links->free_total + AXIS_MOVIES_LINK_PAGE - 1) / AXIS_MOVIES_LINK_PAGE, links_page_href,
+				(gpointer)links);
+			if (pager != NULL)
+				ADD(pages, pager);
 			ADD(card, pages);
 		}
 		ADD(form, card);

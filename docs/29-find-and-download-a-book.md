@@ -176,9 +176,12 @@ attention** lists the line "sign in to Hardcover again" with a link to
    listed once. Above them, the page says how many books the provider
    found, when the provider says.
 
-   The results come a page at a time. Select **Next page** to see more,
-   to the last page the provider has, and **Previous page**, or from the
-   third page **First page**, to go back. A search by an author's name lists all of the
+   The results come a page at a time. Under them, the pager shows **First**,
+   **Previous**, the page numbers, **Next** and **Last**, and "Page 3 of 12".
+   Select a number to go to that page. The last page is the smaller of what
+   the provider counts and the 100 pages Axis asks for. When the provider
+   does not say how many results it has, the pager has **First**,
+   **Previous** and **Next** only. A search by an author's name lists all of the
    author's books over its pages. Each page asks Hardcover three
    questions of the day, or Open Library two.
 
@@ -595,8 +598,8 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "... knows no book with the ISBN ..." | Open Library has no edition with that ISBN. | Check the digits, or search by the title or the author. |
 | "Axis manages that book already." | The book is in Books, perhaps found by another edition's ISBN. | Follow **Open the book**. |
 | A cover is missing | Neither provider has a cover for the book, Hardcover gave its cover at an address Axis does not take, or Axis could not fetch it yet. | Open the page again later. |
-| An author's books are not all on the first page | A page holds one page of each of the provider's two searches. | Select **Next page**. |
-| "There are no more results." | You opened a page after the last one. | Select **First page**. |
+| An author's books are not all on the first page | A page holds one page of each of the provider's two searches. | Select **Next**, or a page number. |
+| "There are no more results." | You opened a page after the last one. | Select **First**. |
 | A book reads **Wanted** with "it has no library folder" | Axis searches for a book only once it has a library folder. | Choose one in the book's **Settings**, or add one under **Storage**. |
 | "Not searched yet." under **Releases** | The scheduler hasn't reached the book yet. | Wait up to 15 minutes, or select **Search now**. |
 | Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. |

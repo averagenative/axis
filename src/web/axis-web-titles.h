@@ -157,6 +157,9 @@ axis_web_titles_new(
  * @default_sort: the order when none is given
  * @view: the view (always written: a link keeps it)
  * @after, @before: (nullable): a page's cursor
+ * @page: the page's number (1 for the first), or 0 when the address names a
+ *   cursor, which has no number; written as "page=N" from the second page on
+ * @per_page: how many titles a page holds (with @page, the pager's numbers)
  * @more: (nullable): a page's own filters, written after the state as they
  *   are ("reason=exhausted&series=12": names and values the page wrote,
  *   escaped)
@@ -172,7 +175,80 @@ typedef struct
 	const gchar *after;
 	const gchar *before;
 	const gchar *more;
+	guint        page;
+	guint        per_page;
 } AxisWebListAddress;
+
+/**
+ * AxisWebPagerHref:
+ * @page: a page's number, 1 to the number of pages
+ * @data: the caller's data
+ *
+ * Returns: (transfer full): the address of that page
+ */
+typedef gchar *(*AxisWebPagerHref)(
+	guint    page,
+	gpointer data
+);
+
+/**
+ * axis_web_pager_new:
+ * @page: the current page, from 1
+ * @pages: how many pages the list has
+ * @href: the address of a page
+ * @data: for @href
+ *
+ * The pager of a list whose pages are numbered: a <nav> of First, Previous,
+ * the numbers (the current page and two either side, the first and the last,
+ * and a gap between), Next, Last, and "Page 6 of 22".  Every item that goes
+ * somewhere is a plain link; the current page and the ends that lead
+ * nowhere are not links.  A page past @pages is asked for by hand: the
+ * pager stands at the last page and links to nothing beyond it.
+ *
+ * Returns: (transfer full) (nullable): the <nav>, or %NULL when there is one
+ *   page or none
+ */
+HtmxNode *
+axis_web_pager_new(
+	guint             page,
+	guint             pages,
+	AxisWebPagerHref  href,
+	gpointer          data
+);
+
+/**
+ * axis_web_pager_cursor_new:
+ * @first_href, @previous_href, @next_href: (nullable): the addresses, where
+ *   the list can go there
+ *
+ * The same pager for a list that pages by a cursor, or over more rows than
+ * are counted: First, Previous and Next, with no numbers and no Last.
+ *
+ * Returns: (transfer full) (nullable): the <nav>, or %NULL when there is
+ *   nowhere to go
+ */
+HtmxNode *
+axis_web_pager_cursor_new(
+	const gchar *first_href,
+	const gchar *previous_href,
+	const gchar *next_href
+);
+
+/* The most pages a list's address may ask for by number. */
+#define AXIS_WEB_LIST_PAGE_MAX 100000
+
+/**
+ * axis_web_list_page_asked:
+ * @request: the request
+ *
+ * The page a list's address asks for ("page=3"): the number, 1 to
+ * %AXIS_WEB_LIST_PAGE_MAX.  What is not a number, is 0 or is larger is the
+ * first page, as a list answers an address it does not read.
+ *
+ * Returns: the page, from 1
+ */
+guint
+axis_web_list_page_asked(HtmxRequest *request);
 
 /* The address as a link: the path and its query, escaped. */
 gchar *
@@ -220,8 +296,10 @@ axis_web_list_tab_new(
  * @noun: one title ("film"), @nouns: several ("films")
  * @next, @previous: (nullable): the cursors of the neighbouring pages
  *
- * The count ("5,000 films") and the links to the first, previous and next
- * pages.
+ * The count ("5,000 films") and the pager.  With @address's @page and
+ * @per_page set, the pages are numbered (the number of pages is @matching
+ * over @per_page); without, the pager is First, Previous and Next by the
+ * cursors @next and @previous.
  */
 HtmxNode *
 axis_web_list_foot_new(
