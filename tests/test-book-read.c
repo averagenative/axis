@@ -1167,6 +1167,7 @@ test_container_cache(void)
 	g_autoptr(GByteArray) bytes = saltmere();
 	g_autofree gchar *path = write_epub(dir, "a.epub", bytes);
 	g_autoptr(AxisBookEpubCache) cache = axis_book_epub_cache_new(NULL, NULL, NULL);
+	g_auto(GStrv) others = g_new0(gchar *, AXIS_BOOK_EPUB_CACHE_FILES + 1);
 	gint64 now = 1000;
 	gint held;
 	guint i;
@@ -1201,13 +1202,13 @@ test_container_cache(void)
 	g_assert_cmpuint(axis_book_epub_cache_get_reads(cache), ==, 3);
 	close(held);
 
-	/* Four more files: the first is no longer kept. */
+	/* Four more files: the first is no longer kept.  Each stays until the
+	 * end, so that no two of them can have the same inode. */
 	for (i = 0; i < AXIS_BOOK_EPUB_CACHE_FILES; i++) {
 		g_autofree gchar *name = g_strdup_printf("c%u.epub", i);
-		g_autofree gchar *other = write_epub(dir, name, bytes);
 
-		axis_book_epub_unref(cache_open(cache, other, now + 10 + i));
-		g_unlink(other);
+		others[i] = write_epub(dir, name, bytes);
+		axis_book_epub_unref(cache_open(cache, others[i], now + 10 + i));
 	}
 	g_assert_cmpuint(axis_book_epub_cache_get_reads(cache), ==, 3 + AXIS_BOOK_EPUB_CACHE_FILES);
 	axis_book_epub_unref(cache_open(cache, path, now + 20));
@@ -1218,6 +1219,8 @@ test_container_cache(void)
 	axis_book_epub_unref(cache_open(cache, path, now + 20 + 2 * AXIS_BOOK_EPUB_CACHE_IDLE_US));
 	g_assert_cmpuint(axis_book_epub_cache_get_reads(cache), ==, 5 + AXIS_BOOK_EPUB_CACHE_FILES);
 
+	for (i = 0; i < AXIS_BOOK_EPUB_CACHE_FILES; i++)
+		g_unlink(others[i]);
 	g_unlink(path);
 	g_rmdir(dir);
 }
