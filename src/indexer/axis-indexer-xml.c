@@ -8,9 +8,14 @@
  * document is checked to be UTF-8 without the characters XML forbids before
  * the first event, so every name, value and text the reader hands out is
  * valid text.
+ *
+ * The reader's state is in axis-indexer-xml-private.h, which only the entry
+ * of the mending mode (axis-indexer-xml-mend.c) includes besides this file:
+ * the mode's code is here, behind @mend, and nothing here turns it on.
  */
 
 #include "indexer/axis-indexer-xml.h"
+#include "indexer/axis-indexer-xml-private.h"
 
 #include <string.h>
 
@@ -21,33 +26,6 @@ typedef struct
 	gsize  from;	/* the value as written, between its quotes */
 	gsize  to;
 } Attribute;
-
-struct _AxisXmlReader
-{
-	const gchar   *data;
-	gsize          length;
-	gsize          pos;
-	AxisXmlLimits  limits;
-	gboolean       checked;	/* the bytes were looked at */
-	gboolean       finished;	/* done or failed: nothing more */
-	AxisXmlEvent   last;
-	const gchar   *error;
-	GPtrArray     *stack;	/* gchar *: the open elements */
-	gboolean       root_seen;	/* the root element began */
-	gboolean       root_closed;
-	gboolean       pending_end;	/* an empty element's end is next */
-	guint          n_elements;
-	gchar         *name;	/* the current start's or end's */
-	guint          depth;
-	GArray        *attributes;	/* Attribute */
-	GString       *text;
-	GArray        *content_from;	/* gsize: where each open element's content begins */
-	gsize          tag_from;	/* the current start's or end's tag */
-	gsize          tag_to;
-	gsize          content_start;	/* the current end's element's content */
-	gsize          content_end;
-	gboolean       doctype_seen;	/* XHTML mode: the one declaration was read */
-};
 
 /* ── Errors ─────────────────────────────────────────────────────── */
 
@@ -60,6 +38,16 @@ fail(
 	self->error = why;
 	self->last = AXIS_XML_ERROR;
 	return AXIS_XML_ERROR;
+}
+
+/* A failure past one of the bounds of size, elements or mends. */
+static AxisXmlEvent
+fail_bound(
+	AxisXmlReader *self,
+	const gchar   *why
+){
+	self->past_bound = TRUE;
+	return fail(self, why);
 }
 
 /* ── Characters ─────────────────────────────────────────────────── */
@@ -147,12 +135,15 @@ skip_space(AxisXmlReader *self)
 }
 
 /* A name at the cursor, moved past it; %NULL (cursor not moved) when there
- * is none or it is too long. */
+ * is none or it is too long.  In the mending mode, a name without a prefix
+ * is lowered to ASCII lower case as it is read, since HTML's names do not
+ * tell case apart; a prefixed name is left as it is. */
 static gchar *
 read_name(AxisXmlReader *self)
 {
 	gsize start = self->pos;
 	gsize end = start;
+	gchar *name;
 
 	if (end >= self->length || !name_start((guchar)self->data[end]))
 		return NULL;
@@ -161,7 +152,45 @@ read_name(AxisXmlReader *self)
 	if (end - start > AXIS_XML_MAX_NAME_BYTES)
 		return NULL;
 	self->pos = end;
-	return g_strndup(self->data + start, end - start);
+	name = g_strndup(self->data + start, end - start);
+	if (self->mend && strchr(name, ':') == NULL) {
+		gchar *p;
+
+		for (p = name; *p != '\0'; p++)
+			*p = g_ascii_tolower(*p);
+	}
+	return name;
+}
+
+/* The mending mode: an element with no prefix that HTML ends at once. */
+static gboolean
+void_element(const gchar *name)
+{
+	static const gchar *const names[] = { "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+		"meta", "param", "source", "track", "wbr", NULL };
+	guint i;
+
+	for (i = 0; names[i] != NULL; i++) {
+		if (strcmp(name, names[i]) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The mending mode: the character windows-1252 has at the byte @value (128
+ * to 159), as HTML reads a reference to it; U+FFFD for the five bytes it
+ * leaves undefined (129, 141, 143, 144, 157). */
+static gunichar
+windows_1252(gunichar value)
+{
+	static const gunichar table[32] = {
+		0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+		0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0xfffd, 0x017d, 0xfffd,
+		0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+		0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0xfffd, 0x017e, 0x0178
+	};
+
+	return value >= 0x80 && value <= 0x9f ? table[value - 0x80] : value;
 }
 
 /* ── The named references of XHTML 1.0 ─────────────────────────── */
@@ -259,18 +288,21 @@ axis_xml_xhtml_reference(
 /*
  * Appends @data[from, to) to @out with its references resolved.  Returns
  * %NULL, or why it is refused.  @attribute: a '<' is refused (in text the
- * caller stops at it).  @xhtml: the named references of XHTML 1.0 are read
- * too.
+ * caller stops at it).  In the XHTML mode, the named references of XHTML 1.0
+ * are read too; in the mending mode, a numeric reference to 128 to 159
+ * gives windows-1252's character.  Every numeric reference that gives a
+ * C1 control is counted.
  */
 static const gchar *
 decode(
-	const gchar *data,
-	gsize        from,
-	gsize        to,
-	gboolean     attribute,
-	gboolean     xhtml,
-	GString     *out
+	AxisXmlReader *self,
+	gsize          from,
+	gsize          to,
+	gboolean       attribute,
+	GString       *out
 ){
+	const gchar *data = self->data;
+	gboolean xhtml = self->limits.xhtml;
 	gsize i = from;
 
 	while (i < to) {
@@ -308,6 +340,10 @@ decode(
 			}
 			if (!char_allowed(value))
 				return "a character reference names a character XML does not allow";
+			if (self->mend && !self->mend_no_windows_1252)
+				value = windows_1252(value);
+			if (value >= 0x80 && value <= 0x9f)
+				self->c1_references++;
 			g_string_append_unichar(out, value);
 		} else {
 			static const struct
@@ -396,6 +432,7 @@ axis_xml_reader_free(AxisXmlReader *self)
 	g_string_free(self->text, TRUE);
 	g_array_unref(self->content_from);
 	g_free(self->name);
+	g_free(self->mend_cause);
 	g_free(self);
 }
 
@@ -526,7 +563,7 @@ read_start(AxisXmlReader *self)
 	if (self->stack->len >= self->limits.max_depth)
 		return fail(self, "the elements are nested too deeply");
 	if (++self->n_elements > self->limits.max_elements)
-		return fail(self, "the document has too many elements");
+		return fail_bound(self, "the document has too many elements");
 	clear_attributes(self);
 	while (TRUE) {
 		gsize before = self->pos;
@@ -572,7 +609,7 @@ read_start(AxisXmlReader *self)
 			GString *value = g_string_new(NULL);
 			Attribute *last = &g_array_index(self->attributes, Attribute, self->attributes->len - 1);
 
-			why = decode(self->data, self->pos, (gsize)close, TRUE, self->limits.xhtml, value);
+			why = decode(self, self->pos, (gsize)close, TRUE, value);
 			last->value = g_string_free(value, FALSE);
 			last->from = self->pos;
 			last->to = (gsize)close;
@@ -586,6 +623,10 @@ read_start(AxisXmlReader *self)
 		self->pending_end = TRUE;
 	} else {
 		self->pos++;
+		/* The mending mode: a void element of HTML ends at once, as <br/>
+		 * does; neither is a mend. */
+		if (self->mend && void_element(name))
+			self->pending_end = TRUE;
 	}
 	self->tag_from = tag_from;
 	self->tag_to = self->pos;
@@ -622,11 +663,39 @@ end_of_top(
 	return AXIS_XML_END;
 }
 
+/* The mending mode: one mend more, within the bound. */
+static gboolean
+count_mend(AxisXmlReader *self)
+{
+	return ++self->mends <= AXIS_XML_MEND_MAX_MENDS;
+}
+
+/* The mending mode, mend 3: the next end of the elements above the one an
+ * end tag names (each marked as made by the mend), then that element's own
+ * end, at its end tag. */
+static AxisXmlEvent
+mend_next_end(AxisXmlReader *self)
+{
+	AxisXmlEvent event;
+
+	if (self->mend_ends > 0) {
+		self->mend_ends--;
+		event = end_of_top(self, self->mend_tag_from, self->mend_tag_from);
+		self->end_mended = TRUE;
+		return event;
+	}
+	self->mend_final = FALSE;
+	return end_of_top(self, self->mend_tag_from, self->mend_tag_to);
+}
+
+/* The end tag at the cursor.  Returns the event, or %AXIS_XML_DONE when
+ * the mending mode skipped it (the caller reads on). */
 static AxisXmlEvent
 read_end(AxisXmlReader *self)
 {
 	g_autofree gchar *name = NULL;
 	gsize tag_from = self->pos;
+	guint k;
 
 	self->pos += 2;	/* "</" */
 	name = read_name(self);
@@ -636,9 +705,36 @@ read_end(AxisXmlReader *self)
 	if (self->pos >= self->length || self->data[self->pos] != '>')
 		return fail(self, "an end tag does not end");
 	self->pos++;
-	if (self->stack->len == 0 || strcmp(g_ptr_array_index(self->stack, self->stack->len - 1), name) != 0)
+	if (self->stack->len > 0 && strcmp(g_ptr_array_index(self->stack, self->stack->len - 1), name) == 0)
+		return end_of_top(self, tag_from, self->pos);
+	if (!self->mend)
 		return fail(self, "an end tag does not match the element it would end");
-	return end_of_top(self, tag_from, self->pos);
+	/* A void element's own end tag: it ended at its start; skipped, and not
+	 * a mend. */
+	if (void_element(name))
+		return AXIS_XML_DONE;
+	for (k = self->stack->len; k > 1; k--) {
+		if (strcmp(g_ptr_array_index(self->stack, k - 2), name) == 0)
+			break;
+	}
+	if (k <= 1) {
+		/* Mend 2: an end tag that matches no open element is skipped. */
+		if (!count_mend(self))
+			return fail_bound(self, "the document has more mends than the limit");
+		return AXIS_XML_DONE;
+	}
+	/* Mend 3: the element at k - 2 is open, below the current one: every
+	 * element above it ends, in order, then it. */
+	self->mend_ends = self->stack->len - (k - 1);
+	if (self->mends + self->mend_ends > AXIS_XML_MEND_MAX_MENDS)
+		return fail_bound(self, "the document has more mends than the limit");
+	self->mends += self->mend_ends;
+	self->mend_final = TRUE;
+	self->mend_tag_from = tag_from;
+	self->mend_tag_to = self->pos;
+	g_free(self->mend_cause);
+	self->mend_cause = g_steal_pointer(&name);
+	return mend_next_end(self);
 }
 
 /* ── Events ─────────────────────────────────────────────────────── */
@@ -650,10 +746,11 @@ axis_xml_reader_next(AxisXmlReader *self)
 
 	if (self->finished)
 		return self->last;
+	self->end_mended = FALSE;
 	if (!self->checked) {
 		self->checked = TRUE;
 		if (self->length > self->limits.max_bytes)
-			return fail(self, "the document is larger than the limit");
+			return fail_bound(self, "the document is larger than the limit");
 		if (self->limits.xhtml && self->length >= 2 &&
 		    (memcmp(self->data, "\xfe\xff", 2) == 0 || memcmp(self->data, "\xff\xfe", 2) == 0))
 			return fail(self, "the document is written in an encoding that Axis does not read (UTF-16)");
@@ -677,6 +774,8 @@ axis_xml_reader_next(AxisXmlReader *self)
 		self->pending_end = FALSE;
 		return end_of_top(self, self->tag_to, self->tag_to);
 	}
+	if (self->mend_final)
+		return mend_next_end(self);
 	while (TRUE) {
 		gsize start;
 
@@ -709,7 +808,7 @@ axis_xml_reader_next(AxisXmlReader *self)
 					return fail(self, "text holds \"]]>\" outside a CDATA section");
 			}
 			g_string_truncate(self->text, 0);
-			why = decode(self->data, start, to, FALSE, self->limits.xhtml, self->text);
+			why = decode(self, start, to, FALSE, self->text);
 			if (why != NULL)
 				return fail(self, why);
 			self->depth = self->stack->len;
@@ -724,8 +823,13 @@ axis_xml_reader_next(AxisXmlReader *self)
 			if (end < 0)
 				return fail(self, "a processing instruction does not end");
 			if (self->pos + 5 <= self->length && g_ascii_strncasecmp(self->data + self->pos + 2, "xml", 3) == 0 &&
-			    (self->pos + 5 == (gsize)end || is_space(self->data[self->pos + 5])))
-				return fail(self, "an XML declaration is not at the start");
+			    (self->pos + 5 == (gsize)end || is_space(self->data[self->pos + 5]))) {
+				if (!self->mend)
+					return fail(self, "an XML declaration is not at the start");
+				/* Mend 1: an XML declaration after the start is skipped. */
+				if (!count_mend(self))
+					return fail_bound(self, "the document has more mends than the limit");
+			}
 			self->pos = (gsize)end + 2;
 			continue;
 		}
@@ -763,8 +867,14 @@ axis_xml_reader_next(AxisXmlReader *self)
 				"not read)");
 		if (at(self, "<!"))
 			return fail(self, "the document has a declaration this reader does not read");
-		if (at(self, "</"))
-			return read_end(self);
+		if (at(self, "</")) {
+			AxisXmlEvent event = read_end(self);
+
+			/* Skipped by the mending mode. */
+			if (event == AXIS_XML_DONE)
+				continue;
+			return event;
+		}
 		return read_start(self);
 	}
 }

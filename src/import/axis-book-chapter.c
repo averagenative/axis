@@ -181,9 +181,16 @@ node_free(AxisBookNode *node)
 	for (i = 0; i < node->n_attributes; i++)
 		g_free(node->attribute_values[i]);
 	g_free(node->link_fragment);
+	g_free(node->book_id);
 	if (node->children != NULL)
 		g_ptr_array_unref(node->children);
 	g_free(node);
+}
+
+void
+axis_book_node_free(AxisBookNode *node)
+{
+	node_free(node);
 }
 
 static GPtrArray *
@@ -464,6 +471,16 @@ typedef struct
 	const gchar  *ns;	/* the default namespace in its scope */
 	gboolean      outside_link;	/* an a whose address is shown after it */
 	gchar        *shown;
+	/* The converter's rules: an unknown element unwrapped, which gets a
+	 * space at each end when it held text: where its content began (in
+	 * the text node @space_index of @space_list at @space_offset, or as a
+	 * node at @space_index), and the text seen before it. */
+	gboolean      space;
+	GPtrArray    *space_list;
+	guint         space_index;
+	gboolean      space_in_text;
+	gsize         space_offset;
+	guint64       space_text;
 } Frame;
 
 typedef struct
@@ -480,6 +497,9 @@ typedef struct
 	guint          svg_images;
 	gboolean       svg_other;
 	gchar         *svg_href;
+	/* The converter's rules (axis_book_chapter_rebuild_converted()). */
+	gboolean       converted;
+	guint64        text_seen;	/* bytes of text other than white space kept */
 } Build;
 
 static void
@@ -554,6 +574,15 @@ take_id(
 	AxisBookNode *node,
 	const gchar  *value
 ){
+	if (b->converted) {
+		/* The book's id, on its first element; the normaliser numbers the
+		 * ones that are targets. */
+		if (value[0] == '\0' || node->book_id != NULL || g_hash_table_contains(b->ids, value))
+			return;
+		g_hash_table_add(b->ids, g_strdup(value));
+		node->book_id = g_strdup(value);
+		return;
+	}
 	if (value[0] == '\0' || b->n_ids >= AXIS_BOOK_CHAPTER_MAX_IDS || g_hash_table_contains(b->ids, value))
 		return;
 	b->n_ids++;
@@ -577,7 +606,7 @@ take_link(
 
 	if (kind == ADDRESS_OUTSIDE_WEB)
 		return address_shown(value);
-	if (kind != ADDRESS_INSIDE || b->n_links >= AXIS_BOOK_CHAPTER_MAX_LINKS)
+	if (kind != ADDRESS_INSIDE || (!b->converted && b->n_links >= AXIS_BOOK_CHAPTER_MAX_LINKS))
 		return NULL;
 	if (!axis_book_epub_resolve(b->ctx->name, value, n, &name))
 		return NULL;
@@ -585,6 +614,15 @@ take_link(
 	if (spine < 0)
 		return NULL;
 	b->n_links++;
+	if (b->converted) {
+		/* Every link names the spine's item, its own included, and the
+		 * book's fragment: the normaliser resolves both. */
+		node->link = AXIS_BOOK_LINK_ITEM;
+		node->link_item = (guint)spine;
+		if (fragment != NULL && fragment[0] != '\0')
+			node->link_fragment = percent_decode_or_keep(fragment);
+		return NULL;
+	}
 	if ((guint)spine == b->ctx->spine && fragment != NULL && fragment[0] != '\0') {
 		node->link = AXIS_BOOK_LINK_HERE;
 		node->link_fragment = percent_decode_or_keep(fragment);
@@ -772,6 +810,74 @@ svg_done(Build *b)
 	b->svg_depth = 0;
 }
 
+/* The converter's rules: the id of an element that is unwrapped or
+ * dropped, kept on an empty a where the element began. */
+static void
+converted_target(
+	Build         *b,
+	AxisXmlReader *reader
+){
+	const gchar *id = NULL;
+	guint i;
+	AxisBookNode *a;
+
+	if (!b->converted)
+		return;
+	for (i = 0; i < axis_xml_reader_n_attributes(reader); i++) {
+		if (strcmp(axis_xml_reader_attribute_name(reader, i), "id") == 0)
+			id = axis_xml_reader_attribute_value(reader, i);
+	}
+	if (id == NULL || id[0] == '\0' || g_hash_table_contains(b->ids, id))
+		return;
+	a = node_new(AXIS_BOOK_TAG_A);
+	take_id(b, a, id);
+	g_ptr_array_add(current_list(b), a);
+}
+
+/* The elements the rebuild unwraps by name: inline, so no space is added
+ * around them. */
+static gboolean
+named_unwrap(const gchar *local)
+{
+	static const gchar *const names[] = { "span", "font", "big", "tt", "time", "data", "label", "legend",
+		"fieldset", "form", "dialog", "html", "body", "bdo", NULL };
+	guint i;
+
+	for (i = 0; names[i] != NULL; i++) {
+		if (strcmp(local, names[i]) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The converter's rules: @top, an element the rebuild does not name, is
+ * unwrapped; where its content begins is noted, for a space at each end
+ * when it holds text (on_end()). */
+static void
+unwrap_space(
+	Build *b,
+	Frame *top
+){
+	GPtrArray *list;
+	AxisBookNode *last;
+
+	top->kind = FRAME_UNWRAP;
+	if (!b->converted)
+		return;
+	list = current_list(b);
+	last = list->len > 0 ? g_ptr_array_index(list, list->len - 1) : NULL;
+	top->space = TRUE;
+	top->space_list = list;
+	top->space_text = b->text_seen;
+	if (last != NULL && last->tag == AXIS_BOOK_TAG_TEXT) {
+		top->space_in_text = TRUE;
+		top->space_index = list->len - 1;
+		top->space_offset = strlen(last->text);
+	} else {
+		top->space_index = list->len;
+	}
+}
+
 static void
 on_start(
 	Build         *b,
@@ -828,7 +934,42 @@ on_start(
 		}
 		return;
 	}
+	if (b->converted) {
+		/* The converter's rules: no namespace means XHTML; a page break is
+		 * a mark of the split; an undeclared prefix or a namespace of no
+		 * use is unwrapped, svg: and math: given their placeholders. */
+		if (colon == NULL && ns == NULL)
+			ns = NS_XHTML;
+		if (strcmp(name, "mbp:pagebreak") == 0) {
+			AxisBookNode *mark = note_new("");
+
+			converted_target(b, reader);
+			mark->pagebreak = TRUE;
+			g_ptr_array_add(current_list(b), mark);
+			top->kind = FRAME_UNWRAP;
+			return;
+		}
+		if (colon != NULL && ns == NULL) {
+			gsize prefix = (gsize)(colon - name);
+
+			converted_target(b, reader);
+			if ((prefix == 3 && memcmp(name, "svg", 3) == 0) || (prefix == 4 && memcmp(name, "math", 4) == 0)) {
+				top->kind = FRAME_DROP;
+				g_ptr_array_add(current_list(b), note_new(prefix == 3 ? NOTE_DRAWING : NOTE_FORMULA));
+				return;
+			}
+			unwrap_space(b, top);
+			return;
+		}
+		if (ns != NULL && strcmp(ns, NS_XHTML) != 0 && strcmp(ns, NS_SVG) != 0 && strcmp(ns, NS_MATHML) != 0 &&
+		    strcmp(ns, NS_OPS) != 0) {
+			converted_target(b, reader);
+			unwrap_space(b, top);
+			return;
+		}
+	}
 	if (g_strcmp0(ns, NS_SVG) == 0 && strcmp(local, "svg") == 0) {
+		converted_target(b, reader);
 		top->kind = FRAME_SVG;
 		b->svg_depth = axis_xml_reader_depth(reader);
 		b->svg_images = 0;
@@ -837,16 +978,19 @@ on_start(
 		return;
 	}
 	if (g_strcmp0(ns, NS_MATHML) == 0 && strcmp(local, "math") == 0) {
+		converted_target(b, reader);
 		top->kind = FRAME_DROP;
 		g_ptr_array_add(current_list(b), note_new(NOTE_FORMULA));
 		return;
 	}
 	if (g_strcmp0(ns, NS_OPS) == 0) {
 		/* epub:switch: its epub:default kept, every epub:case dropped. */
+		converted_target(b, reader);
 		top->kind = strcmp(local, "switch") == 0 || strcmp(local, "default") == 0 ? FRAME_UNWRAP : FRAME_DROP;
 		return;
 	}
 	if (g_strcmp0(ns, NS_XHTML) != 0) {
+		converted_target(b, reader);
 		top->kind = FRAME_DROP;
 		return;
 	}
@@ -860,14 +1004,20 @@ on_start(
 	}
 	switch (become) {
 	case BECOME_DROP:
+		converted_target(b, reader);
 		top->kind = FRAME_DROP;
 		break;
 	case BECOME_NOTE:
+		converted_target(b, reader);
 		top->kind = FRAME_DROP;
 		g_ptr_array_add(current_list(b), note_new(note));
 		break;
 	case BECOME_UNWRAP:
-		top->kind = FRAME_UNWRAP;
+		converted_target(b, reader);
+		if (named_unwrap(local))
+			top->kind = FRAME_UNWRAP;
+		else
+			unwrap_space(b, top);
 		break;
 	case BECOME_KEEP: {
 		AxisBookNode *node = node_new(tag);
@@ -882,10 +1032,22 @@ on_start(
 			if (item < 0) {
 				const gchar *alt = axis_book_node_attribute(node, "alt");
 
-				if (alt != NULL && alt[0] != '\0')
+				if (b->converted) {
+					/* The converter's rules: its id on an empty a, its
+					 * alt as a note (text that the raw side does not
+					 * have would otherwise be added). */
+					if (node->book_id != NULL) {
+						AxisBookNode *a = node_new(AXIS_BOOK_TAG_A);
+
+						a->book_id = g_steal_pointer(&node->book_id);
+						g_ptr_array_add(list, a);
+					}
+					g_ptr_array_add(list, note_new(alt != NULL && alt[0] != '\0' ? alt : NOTE_PICTURE));
+				} else if (alt != NULL && alt[0] != '\0') {
 					append_text(list, alt, strlen(alt));
-				else
+				} else {
 					g_ptr_array_add(list, note_new(NOTE_PICTURE));
+				}
 				node_free(node);
 				g_free(shown);
 				top->kind = FRAME_DROP;
@@ -909,6 +1071,30 @@ on_end(Build *b)
 	Frame frame = g_array_index(b->frames, Frame, b->frames->len - 1);
 
 	g_array_set_size(b->frames, b->frames->len - 1);
+	if (frame.space && b->text_seen > frame.space_text) {
+		/* The converter's rules: an unknown element unwrapped that held
+		 * text, with a space before its content and after it, so that two
+		 * words it separated do not run together. */
+		GPtrArray *list = frame.space_list;
+
+		if (frame.space_in_text) {
+			AxisBookNode *text = g_ptr_array_index(list, frame.space_index);
+			gsize n = strlen(text->text);
+			gchar *spaced = g_malloc(n + 2);
+
+			memcpy(spaced, text->text, frame.space_offset);
+			spaced[frame.space_offset] = ' ';
+			memcpy(spaced + frame.space_offset + 1, text->text + frame.space_offset, n - frame.space_offset + 1);
+			g_free(text->text);
+			text->text = spaced;
+		} else {
+			AxisBookNode *space = node_new(AXIS_BOOK_TAG_TEXT);
+
+			space->text = g_strdup(" ");
+			g_ptr_array_insert(list, (gint)frame.space_index, space);
+		}
+		append_text(list, " ", 1);
+	}
 	if (frame.kind == FRAME_SVG && b->svg_depth > 0 && !in_svg(b))
 		svg_done(b);
 	if (frame.kind == FRAME_KEEP && frame.outside_link && frame.shown != NULL && frame.shown[0] != '\0') {
@@ -943,6 +1129,14 @@ on_text(
 		}
 		return;
 	}
+	if (b->converted) {
+		gsize i;
+
+		for (i = 0; i < n; i++) {
+			if (text[i] != ' ' && text[i] != '\t' && text[i] != '\n' && text[i] != '\r')
+				b->text_seen++;
+		}
+	}
 	append_text(current_list(b), text, n);
 }
 
@@ -955,14 +1149,15 @@ typedef enum
 	IN_ROW
 } TablePlace;
 
-static void place(AxisBookNode *node, AxisBookTag parent, guint depth, gboolean in_a, GPtrArray *out);
+static void place(AxisBookNode *node, AxisBookTag parent, guint depth, gboolean in_a, GPtrArray *out, gboolean conv);
 
 /* @node's children placed as children of @node at @depth + 1. */
 static void
 place_children(
 	AxisBookNode *node,
 	guint         depth,
-	gboolean      in_a
+	gboolean      in_a,
+	gboolean      conv
 ){
 	GPtrArray *old = node->children;
 	guint i;
@@ -974,7 +1169,7 @@ place_children(
 		AxisBookNode *child = g_ptr_array_index(old, i);
 
 		g_ptr_array_index(old, i) = NULL;
-		place(child, node->tag, depth + 1, in_a || node->tag == AXIS_BOOK_TAG_A, node->children);
+		place(child, node->tag, depth + 1, in_a || node->tag == AXIS_BOOK_TAG_A, node->children, conv);
 	}
 	g_ptr_array_unref(old);
 }
@@ -1016,16 +1211,17 @@ made(AxisBookTag tag)
 }
 
 static void place_table_part(GPtrArray *children, TablePlace where, AxisBookNode *table, AxisBookNode **section,
-	AxisBookNode **row, guint depth, gboolean in_a, GPtrArray *after);
+	AxisBookNode **row, guint depth, gboolean in_a, GPtrArray *after, gboolean conv);
 
 /* A cell at @depth, its content placed as a flow. */
 static AxisBookNode *
 place_cell(
 	AxisBookNode *cell,
 	guint         depth,
-	gboolean      in_a
+	gboolean      in_a,
+	gboolean      conv
 ){
-	place_children(cell, depth, in_a);
+	place_children(cell, depth, in_a, conv);
 	return cell;
 }
 
@@ -1040,20 +1236,50 @@ place_table_part(
 	AxisBookNode **row,
 	guint          depth,	/* the table's depth */
 	gboolean       in_a,
-	GPtrArray     *after
+	GPtrArray     *after,
+	gboolean       conv
 ){
+	AxisBookNode *loose = NULL;	/* the converter's cell of loose content */
 	guint i;
 
 	for (i = 0; children != NULL && i < children->len; i++) {
 		AxisBookNode *c = g_ptr_array_index(children, i);
 
 		g_ptr_array_index(children, i) = NULL;
+		if (conv && !is_table_part(c->tag) && c->tag != AXIS_BOOK_TAG_CAPTION) {
+			/* The converter's rules: content outside the cells stays where
+			 * it stands, in a cell of Axis's, so that no text moves. */
+			if (c->tag == AXIS_BOOK_TAG_TEXT && all_space(c->text)) {
+				node_free(c);
+				continue;
+			}
+			if (loose == NULL) {
+				loose = made(AXIS_BOOK_TAG_TD);
+				if (where != IN_ROW) {
+					if (*section == NULL) {
+						*section = made(AXIS_BOOK_TAG_TBODY);
+						g_ptr_array_add(table->children, *section);
+					}
+					if (*row == NULL) {
+						*row = made(AXIS_BOOK_TAG_TR);
+						g_ptr_array_add((*section)->children, *row);
+					}
+				}
+				g_ptr_array_add((*row)->children, loose);
+			}
+			g_ptr_array_add(loose->children, c);
+			continue;
+		}
+		if (loose != NULL) {
+			place_cell(loose, depth + 3, in_a, conv);
+			loose = NULL;
+		}
 		switch (c->tag) {
 		case AXIS_BOOK_TAG_CAPTION:
 			if (where == IN_TABLE && table->children->len == 0) {
-				g_ptr_array_add(table->children, place_cell(c, depth + 1, in_a));
+				g_ptr_array_add(table->children, place_cell(c, depth + 1, in_a, conv));
 			} else {
-				place_table_part(c->children, where, table, section, row, depth, in_a, after);
+				place_table_part(c->children, where, table, section, row, depth, in_a, after, conv);
 				node_free(c);
 			}
 			break;
@@ -1070,17 +1296,17 @@ place_table_part(
 				g_ptr_array_add(table->children, c);
 				*section = NULL;
 				*row = NULL;
-				place_table_part(grand, IN_SECTION, table, &own, &own_row, depth, in_a, after);
+				place_table_part(grand, IN_SECTION, table, &own, &own_row, depth, in_a, after, conv);
 				if (grand != NULL)
 					g_ptr_array_unref(grand);
 			} else {
-				place_table_part(c->children, where, table, section, row, depth, in_a, after);
+				place_table_part(c->children, where, table, section, row, depth, in_a, after, conv);
 				node_free(c);
 			}
 			break;
 		case AXIS_BOOK_TAG_TR:
 			if (where == IN_ROW) {
-				place_table_part(c->children, where, table, section, row, depth, in_a, after);
+				place_table_part(c->children, where, table, section, row, depth, in_a, after, conv);
 				node_free(c);
 				break;
 			}
@@ -1095,7 +1321,7 @@ place_table_part(
 				c->children = children_new();
 				g_ptr_array_add((*section)->children, c);
 				*row = NULL;
-				place_table_part(grand, IN_ROW, table, section, &own_row, depth, in_a, after);
+				place_table_part(grand, IN_ROW, table, section, &own_row, depth, in_a, after, conv);
 				if (grand != NULL)
 					g_ptr_array_unref(grand);
 			}
@@ -1112,13 +1338,15 @@ place_table_part(
 					g_ptr_array_add((*section)->children, *row);
 				}
 			}
-			g_ptr_array_add((*row)->children, place_cell(c, depth + 3, in_a));
+			g_ptr_array_add((*row)->children, place_cell(c, depth + 3, in_a, conv));
 			break;
 		default:
 			after_table(after, c);
 			break;
 		}
 	}
+	if (loose != NULL)
+		place_cell(loose, depth + 3, in_a, conv);
 	if (children != NULL && children != table->children)
 		g_ptr_array_set_size(children, 0);
 }
@@ -1129,7 +1357,8 @@ place(
 	AxisBookTag   parent,
 	guint         depth,
 	gboolean      in_a,
-	GPtrArray    *out
+	GPtrArray    *out,
+	gboolean      conv
 ){
 	gboolean unwrap = FALSE;
 	guint i;
@@ -1167,12 +1396,20 @@ place(
 	if (unwrap) {
 		GPtrArray *children = node->children;
 
+		/* The converter's rules: its id stays where it began, on an empty
+		 * a (which the normaliser gives to the a around it, if any). */
+		if (conv && node->book_id != NULL) {
+			AxisBookNode *a = node_new(AXIS_BOOK_TAG_A);
+
+			a->book_id = g_steal_pointer(&node->book_id);
+			g_ptr_array_add(out, a);
+		}
 		node->children = NULL;
 		for (i = 0; children != NULL && i < children->len; i++) {
 			AxisBookNode *child = g_ptr_array_index(children, i);
 
 			g_ptr_array_index(children, i) = NULL;
-			place(child, parent, depth, in_a, out);
+			place(child, parent, depth, in_a, out, conv);
 		}
 		if (children != NULL)
 			g_ptr_array_unref(children);
@@ -1186,7 +1423,7 @@ place(
 		AxisBookNode *row = NULL;
 
 		node->children = children_new();
-		place_table_part(children, IN_TABLE, node, &section, &row, depth, in_a, after);
+		place_table_part(children, IN_TABLE, node, &section, &row, depth, in_a, after, conv);
 		if (children != NULL)
 			g_ptr_array_unref(children);
 		g_ptr_array_add(out, node);
@@ -1196,11 +1433,11 @@ place(
 
 			if (moved->tag == AXIS_BOOK_TAG_P && moved->text_bytes == 1)
 				moved->text_bytes = 0;
-			place(moved, parent, depth, in_a, out);
+			place(moved, parent, depth, in_a, out, conv);
 		}
 		return;
 	}
-	place_children(node, depth, in_a);
+	place_children(node, depth, in_a, conv);
 	/* HTML drops a line feed right after <pre>. */
 	if (node->tag == AXIS_BOOK_TAG_PRE && node->children != NULL && node->children->len > 0) {
 		AxisBookNode *first = g_ptr_array_index(node->children, 0);
@@ -1603,7 +1840,7 @@ axis_book_chapter_read(
 		AxisBookNode *child = g_ptr_array_index(children, i);
 
 		g_ptr_array_index(children, i) = NULL;
-		place(child, AXIS_BOOK_TAG_DIV, 1, FALSE, placed);
+		place(child, AXIS_BOOK_TAG_DIV, 1, FALSE, placed, FALSE);
 	}
 	g_ptr_array_unref(children);
 	b.root->children = placed;
@@ -1621,6 +1858,62 @@ axis_book_chapter_read(
 	self->spine = ctx->spine;
 	cut_pages(self);
 	return self;
+}
+
+AxisBookNode *
+axis_book_chapter_rebuild_converted(
+	AxisXmlReader                *reader,
+	const AxisBookChapterContext *ctx,
+	const gchar                 **problem
+){
+	Build b;
+	AxisXmlEvent event;
+	GPtrArray *placed;
+	GPtrArray *children;
+	guint i;
+
+	*problem = NULL;
+	memset(&b, 0, sizeof(b));
+	b.ctx = ctx;
+	b.converted = TRUE;
+	b.root = node_new(AXIS_BOOK_TAG_DIV);
+	b.root->children = children_new();
+	b.frames = g_array_new(FALSE, TRUE, sizeof(Frame));
+	b.ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	b.here_links = g_ptr_array_new();
+	while ((event = axis_xml_reader_next(reader)) != AXIS_XML_DONE && event != AXIS_XML_ERROR) {
+		if (event == AXIS_XML_START)
+			on_start(&b, reader);
+		else if (event == AXIS_XML_END)
+			on_end(&b);
+		else
+			on_text(&b, reader);
+	}
+	for (i = 0; i < b.frames->len; i++)
+		frame_clear(&g_array_index(b.frames, Frame, i));
+	g_array_unref(b.frames);
+	g_free(b.svg_href);
+	g_hash_table_unref(b.ids);
+	g_ptr_array_unref(b.here_links);
+	if (event == AXIS_XML_ERROR) {
+		*problem = axis_xml_reader_error(reader);
+		node_free(b.root);
+		return NULL;
+	}
+	children = b.root->children;
+	placed = children_new();
+	for (i = 0; i < children->len; i++) {
+		AxisBookNode *child = g_ptr_array_index(children, i);
+
+		g_ptr_array_index(children, i) = NULL;
+		place(child, AXIS_BOOK_TAG_DIV, 1, FALSE, placed, TRUE);
+	}
+	g_ptr_array_unref(children);
+	b.root->children = placed;
+	for (i = 0; i < placed->len; i++)
+		fix_p(g_ptr_array_index(placed, i));
+	count(b.root);
+	return b.root;
 }
 
 guint

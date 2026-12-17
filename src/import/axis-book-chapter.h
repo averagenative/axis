@@ -156,6 +156,19 @@ struct _AxisBookNode
 	/* Counted once the tree is made: in this node and below. */
 	guint64           text_bytes;
 	guint             nodes;
+	/* The converter's rules only (axis_book_chapter_rebuild_converted()):
+	 * the id as the book wrote it, on the first element that has it (no
+	 * bk-N is written: the normaliser numbers the targets); and a note
+	 * with no text that is a page break (mbp:pagebreak), a mark of the
+	 * split that is never written. */
+	gchar            *book_id;
+	gboolean          pagebreak;
+	/* The normaliser's own counts, in this node and below: its targets,
+	 * its marks of the split, and its text other than white space and
+	 * images. */
+	guint             n_targets;
+	guint             n_marks;
+	guint64           n_ink;
 };
 
 /* How a chapter's addresses are resolved. */
@@ -234,6 +247,55 @@ axis_book_chapter_id_of(
 /* The rebuilt tree: its root's children (for tests). */
 AxisBookNode *
 axis_book_chapter_get_root(AxisBookChapter *self);
+
+/* ── The converter's rules ──────────────────────────────────────── */
+
+/**
+ * axis_book_chapter_rebuild_converted:
+ * @reader: the part's reader, made by the normaliser in the mending mode
+ *   (indexer/axis-indexer-xml-mend.h) with the normaliser's bounds
+ * @ctx: how its addresses are resolved
+ * @problem: (out): why not, the reader's sentence fragment
+ *
+ * The rebuild of section 6d with the converter's rules of section 6e, for
+ * the normaliser of the MOBI converter alone (import/axis-book-normalise.c):
+ *
+ *  - an element with no namespace in scope is read as XHTML;
+ *  - an element whose prefix no xmlns declares, or whose namespace is
+ *    neither XHTML's, SVG's, MathML's nor that of EPUB's own, is unwrapped;
+ *    mbp:pagebreak becomes a page break (AxisBookNode.pagebreak) and its
+ *    content stays; an undeclared svg: or math: prefix gets the placeholder
+ *    of a drawing or a formula;
+ *  - an element that is unwrapped and that the rebuild does not name (span,
+ *    font, big, tt, time, data, label, legend, fieldset, form, dialog,
+ *    html, body and bdo are named), and that held text, gets a U+0020
+ *    before its content and after it;
+ *  - the alt of an img whose src names no image that passes is a note;
+ *  - content in a table outside its cells is put, where it stands, into a
+ *    td of its own, placed as a loose cell is, so that the content model
+ *    moves nothing;
+ *  - no id is written: an element's id as the book wrote it is kept in
+ *    AxisBookNode.book_id on its first element, and an element that is
+ *    unwrapped or dropped leaves its id on an empty a where it began;
+ *  - every link inside the book is AXIS_BOOK_LINK_ITEM, its own chapter's
+ *    included, with its fragment as the book wrote it, and no bound of
+ *    links.
+ *
+ * The content model is applied; the tree is not cut into pages.
+ *
+ * Returns: (transfer full) (nullable): the tree's root (a div standing for
+ *   body), free with axis_book_node_free(); %NULL when the reader refused
+ *   the part
+ */
+AxisBookNode *
+axis_book_chapter_rebuild_converted(
+	AxisXmlReader                *reader,
+	const AxisBookChapterContext *ctx,
+	const gchar                 **problem
+);
+
+void
+axis_book_node_free(AxisBookNode *node);
 
 /* ── A page ─────────────────────────────────────────────────────── */
 
