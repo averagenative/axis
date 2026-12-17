@@ -52,6 +52,8 @@ typedef struct
 {
 	guint64 memory_limit;
 	guint   cpu_seconds;
+	guint   cpu_grace;
+	gboolean oom_first;
 	guint64 file_size_limit;
 	pid_t   parent;
 	const AxisSandboxRun *sandbox;	/* NULL: none (off) */
@@ -70,6 +72,34 @@ set_limit(
 	limit.rlim_cur = (rlim_t)value;
 	limit.rlim_max = (rlim_t)value;
 	(void)setrlimit(resource, &limit);
+}
+
+/* The CPU limit: SIGXCPU at @seconds and SIGKILL @grace seconds later; with
+ * no grace, both at once, which the kernel makes SIGKILL. */
+static void
+set_cpu_limit(
+	guint seconds,
+	guint grace
+){
+	struct rlimit limit;
+
+	limit.rlim_cur = (rlim_t)seconds;
+	limit.rlim_max = (rlim_t)seconds + (rlim_t)grace;
+	(void)setrlimit(RLIMIT_CPU, &limit);
+}
+
+/* The out-of-memory killer's score, at its most: this tool first.  Raising
+ * it needs no privilege; a failure (no /proc) is ignored.  Safe between fork
+ * and exec: open, write and close only. */
+static void
+oom_score_first(void)
+{
+	int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return;
+	(void)!write(fd, "1000", 4);
+	(void)close(fd);
 }
 
 /* ── The supervisor ─────────────────────────────────────────────── */
@@ -253,7 +283,9 @@ child_setup(gpointer data)
 	set_limit(RLIMIT_NOFILE, 64);
 	if (limits->memory_limit > 0)
 		set_limit(RLIMIT_AS, limits->memory_limit);
-	set_limit(RLIMIT_CPU, limits->cpu_seconds);
+	set_cpu_limit(limits->cpu_seconds, limits->cpu_grace);
+	if (limits->oom_first)
+		oom_score_first();
 	/* The supervisor first, outside the sandbox: it must fork, signal and
 	 * reap what the program leaves behind (axis-plugin-host.c). */
 	if (limits->supervised)
@@ -455,6 +487,8 @@ axis_probe_run(
 
 	limits.memory_limit = spec->memory_limit;
 	limits.cpu_seconds = spec->cpu_seconds > 0 ? spec->cpu_seconds : spec->timeout_ms / 1000 + 10;
+	limits.cpu_grace = spec->cpu_grace;
+	limits.oom_first = spec->oom_first;
 	limits.file_size_limit = spec->file_size_limit;
 	limits.parent = getpid();
 	limits.supervised = spec->supervised;

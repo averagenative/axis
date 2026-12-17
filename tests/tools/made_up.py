@@ -154,10 +154,18 @@ NAMED_HOSTS = (
     # Not hosts: the EPUB namespaces and the two font obfuscations an EPUB's
     # encryption.xml may name without being locked (src/import/axis-book-file.c).
     "idpf.org", "ns.adobe.com",
+    # Not a host: the NCX's namespace of EPUB 2, which the MOBI converter's
+    # normaliser writes in the EPUB copy it makes (src/import/axis-book-normalise.c,
+    # add-books-module 6e).
+    "daisy.org",
     # Where images, examples and the dependency come from.
     "github.com", "githubusercontent.com", "ghcr.io", "docker.io", "lscr.io", "linuxserver.io",
     "kubernetes.io", "k8s.io", "intel.com", "nvidia.com", "traefik.io", "containo.us",
     "git.podbielniak.com",
+    # The host that libmobi's copyright notice names (deps/libmobi,
+    # add-books-module 6e): deps/libmobi-config/NOTICE and Helper programs
+    # carry that line as libmobi's sources give it.
+    "fabiszewski.net",
     # Not hosts: the annotations by which two Kubernetes network plugins give
     # pods an address pool (deploy/examples/kubernetes/portal.yaml).
     "projectcalico.org", "cilium.io",

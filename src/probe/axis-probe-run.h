@@ -122,6 +122,17 @@ typedef enum
  *   to exit with 0
  * @keep_start: what is written beyond @output_cap is dropped, and does not
  *   end the child
+ * @cpu_grace: the seconds between the CPU limit's soft value and its hard
+ *   one: at the soft value the kernel sends SIGXCPU, and at the hard one
+ *   SIGKILL.  0 (what a zeroed spec holds, and every caller but the helpers
+ *   of the MOBI converter) sets both to @cpu_seconds, as before, so that the
+ *   limit ends the tool with SIGKILL
+ * @oom_first: the child writes 1000 to /proc/self/oom_score_adj before the
+ *   sandbox, so that the kernel's out-of-memory killer takes it first; a
+ *   failed write is ignored.  %FALSE (zeroed) leaves the score as it is.
+ *   Only the helpers of the MOBI converter set this and @cpu_grace
+ *   (add-books-module, design.md section 6e; whether every helper should is
+ *   the owner's question C11)
  */
 typedef struct
 {
@@ -145,6 +156,8 @@ typedef struct
 	AxisSandboxSpec     sandbox;
 	gboolean            supervised;
 	gboolean            keep_start;
+	guint               cpu_grace;
+	gboolean            oom_first;
 } AxisProbeRunSpec;
 
 /* The most descriptors a run passes beyond 3 and 4, and the first of them
@@ -203,7 +216,8 @@ axis_probe_run_status_describe(AxisProbeRunStatus status);
  * Whether the tool crashed: it died of a signal nobody here sent it, other
  * than the two its own limits send (SIGXFSZ when it would write past the
  * file size limit, which for an encoder means an output larger than its
- * source: the input's doing; SIGXCPU at the CPU limit, a timeout).  A
+ * source: the input's doing; SIGXCPU at the CPU limit, a timeout, which a
+ * run with a @cpu_grace gets and one without gets as SIGKILL).  A
  * timeout, a cancellation and an output cap breach are kills of ours, and
  * an exit with a status, however bad, is the tool's own verdict on its
  * input: none of those is a crash.

@@ -17,5 +17,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 src/plugin/axis-fault-guard.c follows the fault guard of gowl, by Zach
 Podbielniak, which is under the AGPL-3.0-or-later.
 
+The MOBI converter's helper, axis-book-convert, links libmobi, by Bartek
+Fabiszewski, which is under the LGPL-3.0-or-later.  It is the submodule
+deps/libmobi, built by Axis's own make rules without its code for DRM, with
+the patches of deps/patches/libmobi; deps/libmobi-config/NOTICE says what is
+built and how.  An installation keeps its licence, notice and sources in
+share/doc/axis/third-party/libmobi.
+
 Files that come from other projects keep their own notices: see deps/ and
 data/web/vendor/README.md.

@@ -338,7 +338,9 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/quality/axis-quality-wait.c \
                     $(SRCDIR)/import/axis-import-name.c $(SRCDIR)/import/axis-book-file.c \
                     $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-chapter.c \
-                    $(SRCDIR)/import/axis-book-image.c \
+                    $(SRCDIR)/import/axis-book-image.c $(SRCDIR)/import/axis-book-zip-write.c \
+                    $(SRCDIR)/import/axis-book-normalise.c $(SRCDIR)/import/axis-book-shown-whole.c \
+                    $(SRCDIR)/indexer/axis-indexer-xml-mend.c \
                     $(SRCDIR)/identify/axis-identify-ids.c $(SRCDIR)/identify/axis-identify-rules.c \
                     $(SRCDIR)/arr/axis-arr-parse.c \
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \
@@ -370,7 +372,7 @@ GENERATED    := $(CRISPY_H) $(OUTDIR)/axis-version.h $(MIGRATION_H) $(WEB_H) $(W
 include rules.mk
 
 .PHONY: all
-all: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS)
+all: $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS) $(BOOK_HELPERS)
 
 # Plugins: Axis's own (plugins/*.c), the examples, and those the tests load.
 # Each is one file that links nothing of Axis.
@@ -546,7 +548,7 @@ release:
 	$(Q)$(MAKE) --no-print-directory RELEASE=1 release-files
 
 release-files: $(PLUGIN_BINS) $(AXISD_STRIPPED) $(AXISD_DEBUG) $(AXIS_WORKER_STRIPPED) $(AXIS_WORKER_DEBUG) \
-	$(AXIS_PORTAL_STRIPPED) $(AXIS_PORTAL_DEBUG)
+	$(AXIS_PORTAL_STRIPPED) $(AXIS_PORTAL_DEBUG) $(BOOK_HELPERS)
 
 .PHONY: install install-files
 install:
@@ -565,6 +567,11 @@ install-files: release-files
 	install -d -m 0755 $(DESTDIR)$(PREFIX)/lib/axis/plugins $(DESTDIR)$(PREFIX)/include/axis
 	install -m 0644 $(PLUGIN_BINS) $(DESTDIR)$(PREFIX)/lib/axis/plugins/
 	install -m 0644 $(SRCDIR)/plugin/include/axis-plugin.h $(DESTDIR)$(PREFIX)/include/axis/axis-plugin.h
+	install -d -m 0755 $(DESTDIR)$(PREFIX)/lib/axis/helpers
+	install -m 0755 $(OUTDIR)/helpers/axis-book-convert $(OUTDIR)/helpers/axis-book-normalise \
+		$(DESTDIR)$(PREFIX)/lib/axis/helpers/
+	install -m 0644 $(OUTDIR)/helpers/libmobi.so.0 $(DESTDIR)$(PREFIX)/lib/axis/helpers/
+	$(Q)sh $(LIBMOBI_CONFIG)/install-notice.sh $(DESTDIR)$(PREFIX)/share/doc/axis/third-party/libmobi
 
 # The container image.  The build context is this directory minus
 # .containerignore, so the submodule must be checked out; the commit is
@@ -585,6 +592,8 @@ container:
 		echo "make container: neither podman nor docker is installed"; exit 1; }
 	@test -f $(HTMX_DIR)/Makefile || { \
 		echo "deps/htmx-glib is empty: run 'git submodule update --init'"; exit 1; }
+	@test -f deps/libmobi/src/mobi.h || { \
+		echo "deps/libmobi is empty: run 'git submodule update --init'"; exit 1; }
 	$(CONTAINER_RUNTIME) build -f deploy/Containerfile \
 		--build-arg GIT_SHA=$(GIT_SHA) --build-arg AXIS_VERSION=$(VERSION) \
 		--build-arg SOURCE_URL=$(SOURCE_URL) \
@@ -673,9 +682,233 @@ $(SANDBOX_TRY): $(TESTDIR)/helpers/axis-sandbox-try.c
 
 $(OUTDIR)/tests/test-sandbox: | $(SANDBOX_TRY)
 
+# ── libmobi and the two helpers of the MOBI converter ───────────────────
+# (add-books-module, design.md section 6e, "libmobi in the build and the
+# image").  libmobi is compiled by these rules from a fixed list of its
+# sources, never by its own autotools, from a copy of its pinned files in
+# the build's own folder ($(OUTDIR)/libmobi/src), which
+# deps/libmobi-config/prepare.sh checks against deps/libmobi.pin, copies and
+# patches (deps/patches/libmobi) first.  Left out: encryption.c,
+# randombytes.c and sha1.c (DRM; Axis never removes DRM), miniz.c (the
+# system's zlib) and libmobi's tools.  libmobi is C99: its flags are its own,
+# never $(CSTD) or $(WARNINGS), and -std=gnu99 comes last.  Only
+# axis-book-convert links it; axisd, axis-worker and axis-portal never do
+# (make check-book-convert).
+#
+# Three builds from the one list:
+#   $(OUTDIR)/helpers/            both helpers and libmobi.so.0, plain: never
+#                                 with a sanitizer (a sanitized helper cannot
+#                                 start under a run's address-space limit),
+#                                 hardened in a release build; from
+#                                 $(OUTDIR)/helpers-obj/.  What the tests run.
+#   $(OUTDIR)/helpers-sanitized/  the same with the build's sanitizers, only
+#                                 when ASAN=1 or UBSAN=1, for
+#                                 make check-book-convert-sanitizers alone.
+#   the fuzz build                libmobi's objects for the fuzz target
+#                                 (LIBMOBI_FUZZ_CFLAGS), in $(FUZZ_OBJDIR).
+# The helpers find libmobi.so.0 beside them through their RUNPATH, $ORIGIN.
+LIBMOBI_COMMA    := ,
+LIBMOBI_DIR      := deps/libmobi
+LIBMOBI_CONFIG   := deps/libmobi-config
+LIBMOBI_PIN      := deps/libmobi.pin
+LIBMOBI_PATCHES  := $(sort $(wildcard deps/patches/libmobi/*.patch))
+LIBMOBI_SOURCES  := buffer.c compression.c debug.c index.c memory.c meta.c opf.c parse_rawml.c read.c \
+                    structure.c util.c write.c xmlwriter.c
+LIBMOBI_HEADERS  := buffer.h compression.h config.h debug.h index.h memory.h meta.h mobi.h opf.h \
+                    parse_rawml.h read.h structure.h util.h write.h xmlwriter.h
+# What the prepared copy is made from.  The submodule's files through
+# $(wildcard): when it is empty, prepare.sh says so plainly.
+LIBMOBI_INPUTS   := $(LIBMOBI_PIN) $(LIBMOBI_PATCHES) $(LIBMOBI_CONFIG)/prepare.sh \
+                    $(wildcard $(addprefix $(LIBMOBI_DIR)/src/,$(LIBMOBI_SOURCES) $(LIBMOBI_HEADERS)))
+LIBMOBI_OBJECT_NAMES := $(LIBMOBI_SOURCES:.c=.o) no-drm.o
+LIBMOBI_FLAGS    := -fPIC -fvisibility=hidden -include $(LIBMOBI_CONFIG)/config.h
+LIBMOBI_LINK     := -shared -Wl,-soname,libmobi.so.0 -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -Wl,-z,defs
+LIBMOBI_COMMIT   := $(shell sed -n 's/^commit \([0-9a-f]*\)$$/\1/p' $(LIBMOBI_PIN))
+LIBMOBI_EMPTY    :=
+LIBMOBI_PATCH_NAMES := $(subst $(LIBMOBI_EMPTY) $(LIBMOBI_EMPTY),$(LIBMOBI_COMMA),$(strip $(notdir $(LIBMOBI_PATCHES))))
+LIBMOBI_FUZZ_CFLAGS = -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined \
+                      -fno-sanitize-recover=undefined -include $(LIBMOBI_CONFIG)/config.h \
+                      -I$(FUZZ_OUTDIR)/libmobi/src -std=gnu99
+# The helpers: Axis's own C, with GLib and GIO alone.  -fPIE comes from the
+# release build's hardening; libmobi takes -fPIC in its place.
+HELPER_PKG       := glib-2.0 gio-2.0
+HELPER_HARDEN     = $(filter-out -fPIE,$(CFLAGS_HARDEN))
+HELPER_RUNPATH   := -Wl,-rpath,'$$ORIGIN' -Wl,--enable-new-dtags
+CONVERT_DIR      := clients/book-convert
+CONVERT_SOURCES   = $(sort $(wildcard $(CONVERT_DIR)/*.c)) $(SRCDIR)/import/axis-book-zip-write.c
+NORMALISE_DIR    := clients/book-normalise
+# The normaliser's Axis sources, compiled again for the helper (the
+# readers of section 6d, unchanged, and the mending mode's entry).
+NORMALISE_SOURCES = $(sort $(wildcard $(NORMALISE_DIR)/*.c)) $(SRCDIR)/import/axis-book-normalise.c \
+                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-chapter.c \
+                    $(SRCDIR)/import/axis-book-image.c $(SRCDIR)/import/axis-book-file.c \
+                    $(SRCDIR)/indexer/axis-indexer-xml.c $(SRCDIR)/indexer/axis-indexer-xml-mend.c \
+                    $(SRCDIR)/import/axis-book-zip-write.c $(SRCDIR)/import/axis-book-shown-whole.c
+BOOK_HELPER_NAMES := axis-book-convert axis-book-normalise libmobi.so.0
+BOOK_HELPERS      := $(addprefix $(OUTDIR)/helpers/,$(BOOK_HELPER_NAMES))
+BOOK_HELPERS_SANITIZED := $(addprefix $(OUTDIR)/helpers-sanitized/,$(BOOK_HELPER_NAMES))
+
+$(OUTDIR)/libmobi/prepared: $(LIBMOBI_INPUTS)
+	$(ECHO) "  PIN     libmobi ($(LIBMOBI_PIN))"
+	$(Q)sh $(LIBMOBI_CONFIG)/prepare.sh $(OUTDIR)/libmobi $(LIBMOBI_SOURCES)
+
+$(FUZZ_OUTDIR)/libmobi/prepared: $(LIBMOBI_INPUTS)
+	$(ECHO) "  PIN     libmobi ($(LIBMOBI_PIN), fuzz build)"
+	$(Q)sh $(LIBMOBI_CONFIG)/prepare.sh $(FUZZ_OUTDIR)/libmobi $(LIBMOBI_SOURCES)
+
+# $(call BOOK_HELPER_RULES,FOLDER,OBJECT FOLDER,COMPILE FLAGS,LINK FLAGS,WHICH)
+define BOOK_HELPER_RULES
+$(2)/libmobi/%.o: $(OUTDIR)/libmobi/prepared $(LIBMOBI_CONFIG)/config.h
+	@mkdir -p $$(@D)
+	$$(ECHO) "  CC      libmobi/src/$$*.c ($(5))"
+	$$(Q)$$(CC) $$(CFLAGS_OPT) $$(HELPER_HARDEN) $(3) $$(LIBMOBI_FLAGS) -I$(OUTDIR)/libmobi/src -std=gnu99 \
+		-c -o $$@ $(OUTDIR)/libmobi/src/$$*.c
+
+$(2)/libmobi/no-drm.o: $(LIBMOBI_CONFIG)/no-drm.c $(OUTDIR)/libmobi/prepared $(LIBMOBI_CONFIG)/config.h
+	@mkdir -p $$(@D)
+	$$(ECHO) "  CC      $$< ($(5))"
+	$$(Q)$$(CC) $$(CFLAGS_OPT) $$(HELPER_HARDEN) $(3) $$(LIBMOBI_FLAGS) -I$(OUTDIR)/libmobi/src -std=gnu99 \
+		-c -o $$@ $$<
+
+# The link's own list of its input files (ld --trace) is kept beside the
+# library, for make check-book-convert.
+$(1)/libmobi.so.0: $(addprefix $(2)/libmobi/,$(LIBMOBI_OBJECT_NAMES))
+	@mkdir -p $$(@D)
+	$$(ECHO) "  LD      $$@"
+	$$(Q)$$(CC) $(4) $$(LIBMOBI_LINK) -o $$@ $$^ -lz -Wl,--trace > $$@.inputs
+
+$(2)/%.o: %.c $(OUTDIR)/libmobi/prepared $(OUTDIR)/axis-version.h
+	@mkdir -p $$(@D)
+	$$(ECHO) "  CC      $$< ($(5))"
+	$$(Q)$$(CC) $$(CSTD) $$(WARNINGS) $$(CFLAGS_OPT) $$(CFLAGS_HARDEN) $(3) \
+		$$(shell pkg-config --cflags $$(HELPER_PKG)) -DG_LOG_DOMAIN=\"axis-helper\" \
+		-DAXIS_LIBMOBI_COMMIT=\"$$(LIBMOBI_COMMIT)\" -DAXIS_LIBMOBI_PATCHES=\"$$(LIBMOBI_PATCH_NAMES)\" \
+		-I$$(SRCDIR) -I$$(OUTDIR) -I$(OUTDIR)/libmobi/src -MMD -MP -c -o $$@ $$<
+
+$(1)/axis-book-convert: $$(patsubst %.c,$(2)/%.o,$$(CONVERT_SOURCES)) $(1)/libmobi.so.0
+	@mkdir -p $$(@D)
+	$$(ECHO) "  LD      $$@"
+	$$(Q)$$(CC) $(4) $$(LDFLAGS_HARDEN) -o $$@ $$(filter %.o,$$^) $(1)/libmobi.so.0 $$(HELPER_RUNPATH) \
+		$$(shell pkg-config --libs $$(HELPER_PKG))
+
+$(1)/axis-book-normalise: $$(patsubst %.c,$(2)/%.o,$$(NORMALISE_SOURCES))
+	@mkdir -p $$(@D)
+	$$(ECHO) "  LD      $$@"
+	$$(Q)$$(CC) $(4) $$(LDFLAGS_HARDEN) -o $$@ $$^ $$(HELPER_RUNPATH) $$(shell pkg-config --libs $$(HELPER_PKG)) -lm
+endef
+
+$(eval $(call BOOK_HELPER_RULES,$(OUTDIR)/helpers,$(OUTDIR)/helpers-obj,,,plain))
+ifneq ($(strip $(CFLAGS_SAN)),)
+$(eval $(call BOOK_HELPER_RULES,$(OUTDIR)/helpers-sanitized,$(OUTDIR)/helpers-sanitized-obj,$(CFLAGS_SAN),$(LDFLAGS_SAN),sanitized))
+endif
+-include $(wildcard $(OUTDIR)/helpers-obj/*/*/*.d $(OUTDIR)/helpers-sanitized-obj/*/*/*.d)
+
+.PHONY: book-helpers
+book-helpers: $(BOOK_HELPERS)
+
+# The converter's run, in the tests that call it with its test hook (the
+# test program links the plain libmobi.so.0 of $(OUTDIR)/helpers): compiled
+# with the tests' flags and libmobi's header.
+$(OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.o: $(CONVERT_DIR)/axis-book-convert-run.c $(OUTDIR)/libmobi/prepared $(GENERATED)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  CC      $<"
+	$(Q)$(CC) $(CORE_CFLAGS) -I$(OUTDIR)/libmobi/src -MMD -MP -c -o $@ $<
+-include $(OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.d
+
+$(OUTDIR)/tests/test-book-convert: $(OBJDIR)/tests/test-book-convert.o $(OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.o \
+		$(OUTDIR)/helpers/libmobi.so.0 $(TEST_SUPPORT_OBJECTS) \
+		$(PORTAL_STATIC) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) | $(BOOK_HELPERS)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  LD      $@"
+	$(Q)$(CC) -o $@ $< $(OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.o $(TEST_SUPPORT_OBJECTS) $(PORTAL_STATIC) \
+		$(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) $(OUTDIR)/helpers/libmobi.so.0 \
+		-Wl,-rpath,$(abspath $(OUTDIR)/helpers) $(LDFLAGS)
+$(OUTDIR)/tests/test-book-normalise: | $(BOOK_HELPERS)
+
+# The fuzz target of the converter: libmobi's objects of the fuzz build,
+# linked statically, and the converter's run.
+FUZZ_LIBMOBI_OBJECTS := $(addprefix $(FUZZ_OBJDIR)/libmobi/,$(LIBMOBI_SOURCES:.c=.o))
+$(FUZZ_LIBMOBI_OBJECTS): $(FUZZ_OBJDIR)/libmobi/%.o: $(FUZZ_OUTDIR)/libmobi/prepared $(LIBMOBI_CONFIG)/config.h
+	@mkdir -p $(dir $@)
+	$(ECHO) "  FUZZCC  libmobi/src/$*.c"
+	$(Q)$(FUZZ_CC) $(LIBMOBI_FUZZ_CFLAGS) -c -o $@ $(FUZZ_OUTDIR)/libmobi/src/$*.c
+$(FUZZ_OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.o: $(CONVERT_DIR)/axis-book-convert-run.c \
+		$(FUZZ_OUTDIR)/libmobi/prepared $(FUZZ_HEADERS)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  FUZZCC  $<"
+	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(FUZZ_OUTDIR)/libmobi/src -c -o $@ $<
+$(FUZZ_OUTDIR)/fuzz-book-convert: $(TESTDIR)/fuzz/fuzz-book-convert.c $(FUZZ_OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.o \
+		$(FUZZ_LIBMOBI_OBJECTS) $(FUZZ_LIB_OBJECTS) $(FUZZ_HEADERS)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  FUZZLD  $@"
+	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -I$(FUZZ_OUTDIR)/libmobi/src -o $@ $< \
+		$(FUZZ_OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.o $(FUZZ_LIBMOBI_OBJECTS) $(FUZZ_LIB_OBJECTS) $(FUZZ_LIBS) -lz
+ifneq ($(FUZZ_AFTER),)
+$(FUZZ_LIBMOBI_OBJECTS) $(FUZZ_OBJDIR)/$(CONVERT_DIR)/axis-book-convert-run.o: | $(FUZZ_AFTER)
+endif
+
+# The library's objects are the list's, no function of libmobi's for DRM is
+# in the library or named by the converter, a build with encryption stops,
+# and libmobi, the normaliser and the mending mode are in no program of the
+# daemon's (tests/check-book-convert.sh).
+.PHONY: check-book-convert
+check-book-convert: $(BOOK_HELPERS) $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL)
+	$(ECHO) "  CHECK   libmobi and the helpers of the converter"
+	$(Q)CC="$(CC)" LIBMOBI_FLAGS="$(LIBMOBI_FLAGS) -I$(OUTDIR)/libmobi/src -std=gnu99" \
+		sh $(TESTDIR)/check-book-convert.sh $(OUTDIR) $(LIBMOBI_OBJECT_NAMES)
+
+# The pin's check on copies of the pinned files: a changed or missing file
+# (the test file too), no .git, an empty submodule, and a patch that does
+# not apply each stop the build (tests/check-libmobi-pin.sh).  No build
+# needed.
+.PHONY: check-libmobi-pin
+check-libmobi-pin:
+	$(ECHO) "  CHECK   libmobi's pin"
+	$(Q)sh $(TESTDIR)/check-libmobi-pin.sh $(LIBMOBI_SOURCES)
+
+# Both helpers under AddressSanitizer and UndefinedBehaviorSanitizer, under
+# the sandbox, over their self-tests and every seed of their fuzz targets
+# (tests/sanitized/test-book-convert-sanitizers.c).  Run by make check and
+# make check-without-tests, never by make test; only with ASAN=1 or UBSAN=1.
+SANITIZED_TEST := $(OUTDIR)/tests/sanitized/test-book-convert-sanitizers
+$(OBJDIR)/tests/sanitized/test-book-convert-sanitizers.o: $(GENERATED) | $(HTMX_LIB)
+$(SANITIZED_TEST): $(OBJDIR)/tests/sanitized/test-book-convert-sanitizers.o $(TEST_SUPPORT_OBJECTS) \
+		$(PORTAL_STATIC) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  LD      $@"
+	$(Q)$(CC) -o $@ $< $(TEST_SUPPORT_OBJECTS) $(PORTAL_STATIC) $(LIB_STATIC) $(CORE_STATIC) $(HTMX_LIB) $(LDFLAGS)
+-include $(OBJDIR)/tests/sanitized/test-book-convert-sanitizers.d
+
+.PHONY: check-book-convert-sanitizers
+ifeq ($(strip $(CFLAGS_SAN)),)
+check-book-convert-sanitizers:
+	@echo "make check-book-convert-sanitizers: needs ASAN=1 or UBSAN=1 (make check gives both)"; exit 1
+else
+check-book-convert-sanitizers: $(SANITIZED_TEST) $(BOOK_HELPERS) $(BOOK_HELPERS_SANITIZED)
+	$(ECHO) "  TEST    $(SANITIZED_TEST)"
+	$(Q)$(SANITIZED_TEST)
+endif
+
+# That the jobs on GitHub reach check-book-convert and
+# check-book-convert-image (tests/check-book-convert-wired.sh).  No build
+# needed.
+.PHONY: check-book-convert-wired
+check-book-convert-wired:
+	$(ECHO) "  CHECK   the converter's checks run on GitHub"
+	$(Q)sh $(TESTDIR)/check-book-convert-wired.sh
+
+# The helpers in a built image (CONTAINER_IMAGE): their files, RUNPATH,
+# --version and --self-test under production's limits, the release check,
+# and the third-party folder (tests/check-book-convert-image.sh).
+.PHONY: check-book-convert-image
+check-book-convert-image:
+	$(Q)AXIS_CONTAINER_RUNTIME="$(CONTAINER_RUNTIME)" AXIS_CONTAINER_IMAGE="$(CONTAINER_IMAGE)" \
+		sh $(TESTDIR)/check-book-convert-image.sh
+
 # Everything `make test` runs, built and not run.  $(call TEST_BUILT,PROGRAMS)
 # is the same with those test programs only.
-TEST_BUILT = $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS) $(EXAMPLE_PLUGINS) $(TEST_PLUGINS) $(1) $(TOOL_BINS) $(SANDBOX_TRY)
+TEST_BUILT = $(AXISD) $(AXIS_WORKER) $(AXIS_PORTAL) $(PLUGIN_BINS) $(EXAMPLE_PLUGINS) $(TEST_PLUGINS) $(1) $(TOOL_BINS) $(SANDBOX_TRY) \
+	$(BOOK_HELPERS)
 .PHONY: test-build
 test-build: $(call TEST_BUILT,$(TEST_BINS))
 
@@ -825,6 +1058,8 @@ check-made-up:
 	$(Q)python3 -I $(TESTDIR)/tools/scrub-fixture.py --self-test
 	$(Q)python3 -I $(TESTDIR)/tools/make-tvdb-recordings.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/make-hardcover-fixtures.py --check
+	$(Q)python3 -I $(TESTDIR)/tools/make-mobi-seeds.py --check
+	$(Q)python3 -I $(TESTDIR)/tools/make-raw-epub-seeds.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py
 
 # The documents and the program agree on whether the request portal has been
@@ -913,7 +1148,7 @@ check-documents: $(CHECK_DOCUMENTS)
 # migrations is not a check of the documents: a change of documents alone
 # cannot touch data/, src/ or tests/ (tests/documents-only.sh).
 CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards check-time-limit \
-	check-book-markup
+	check-book-markup check-libmobi-pin check-book-convert-wired
 
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.
@@ -924,6 +1159,7 @@ CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix ch
 check: $(if $(TEST_SHARD),,$(CHECK_FIRST))
 	$(Q)AXIS_REQUIRE_COMPILER=1 $(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 test
 ifeq ($(TEST_SHARD),)
+	$(Q)$(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 check-book-convert check-book-convert-sanitizers
 	$(Q)if command -v $(FUZZ_CC) >/dev/null 2>&1; then \
 		$(MAKE) --no-print-directory fuzz-build; \
 	else \
@@ -935,6 +1171,7 @@ endif
 # programs: the checks that need no build, and the fuzz targets' compile.
 .PHONY: check-without-tests
 check-without-tests: $(CHECK_FIRST)
+	$(Q)$(MAKE) --no-print-directory DEBUG=1 ASAN=1 UBSAN=1 check-book-convert check-book-convert-sanitizers
 	$(Q)if command -v $(FUZZ_CC) >/dev/null 2>&1; then \
 		$(MAKE) --no-print-directory fuzz-build; \
 	else \

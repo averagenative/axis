@@ -3,9 +3,11 @@
 #
 # The image is built from source inside the container, so build output from
 # this machine (compiled for it, not for the image) and anything that could
-# hold a secret stay out.  The submodule's source (deps/htmx-glib) is
-# needed and is therefore NOT listed; its own build output is.  The image
-# build's own copy of the commit comes in as the GIT_SHA build argument.
+# hold a secret stay out.  The submodules' sources (deps/htmx-glib, and
+# deps/libmobi, whose pinned files the build checks by their SHA-256 with no
+# .git) are needed and are therefore NOT listed; their own build output is.
+# The image build's own copy of the commit comes in as the GIT_SHA build
+# argument.
 
 # Version control
 .git

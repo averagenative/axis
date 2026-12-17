@@ -67,7 +67,10 @@ ENV DEBIAN_FRONTEND=noninteractive
 # ca-certificates and glib-networking: the TLS tests need GIO's TLS backend
 # (glib-networking, which libsoup depends on anyway) and a system trust store
 # for it to load; with none, the backend warns ("System trust contains zero
-# trusted certificates") and a test fails on the warning.
+# trusted certificates") and a test fails on the warning.  patch and
+# zlib1g-dev: libmobi, which the Makefile builds from deps/libmobi for the
+# MOBI converter's helper alone (add-books-module, design.md section 6e): its
+# pinned files are patched in the build's folder, and it inflates with zlib.
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
 		binutils \
@@ -81,7 +84,9 @@ RUN apt-get update \
 		libsodium-dev \
 		libsoup-3.0-dev \
 		make \
+		patch \
 		pkg-config \
+		zlib1g-dev \
 	&& rm -rf /var/lib/apt/lists/*
 
 # .git is not in the build context (see .containerignore), so the commit
@@ -234,6 +239,22 @@ COPY --from=build /stage/usr/lib/axis/plugins /usr/lib/axis/plugins
 # mode a volume mounted there starts with, is where the examples put them.
 COPY --from=build /stage/usr/bin/axis-portal /usr/bin/axis-portal
 COPY --from=build /stage/usr/share/axis/axis-portal.conf.example /usr/share/axis/axis-portal.conf.example
+# The MOBI converter's two helpers and libmobi.so.0, which only
+# axis-book-convert links and finds beside it (RUNPATH $ORIGIN), and
+# libmobi's licence, notice and source (add-books-module, design.md section
+# 6e).  zlib's runtime library is a required package of Debian.  Both
+# helpers must load, say their version and pass their self-test, under the
+# address-space limits of a conversion, or no image is made.  The
+# normaliser's self-test writes its EPUB to descriptor 4.
+COPY --from=build /stage/usr/lib/axis/helpers /usr/lib/axis/helpers
+COPY --from=build /stage/usr/share/doc/axis/third-party /usr/share/doc/axis/third-party
+RUN set -e; \
+	cd /usr/lib/axis/helpers; \
+	./axis-book-convert --version; \
+	./axis-book-normalise --version; \
+	prlimit --as=536870912 --cpu=60:65 -- ./axis-book-convert --self-test; \
+	prlimit --as=1073741824 --cpu=120:125 -- ./axis-book-normalise --self-test 4>/dev/null; \
+	test ! -e /usr/share/doc/axis/third-party/libmobi/source/tests
 # yt-dlp, on the PATH Axis gives its tools, and the version the build took
 # (src/youtube/axis-youtube.h: AXIS_YOUTUBE_VERSION_FILE).  Owned by root and
 # not writable by the daemon: Axis never updates it.

@@ -44,7 +44,7 @@ PKG_DEPS        = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-no-export-2.
 # out only when every target asked for is one of these; plain `make`, and a
 # command that names any other target too, still stops at a missing package.
 NO_HOST_BUILD_GOALS = container container-plugins container-debug container-arm64 container-multiarch \
-                      check-container check-convert-container check-examples \
+                      check-container check-convert-container check-book-convert-image check-examples \
                       check-made-up check-portal-review check-documents-only check-documents clean
 ifeq ($(MAKECMDGOALS),)
     NEED_PKG_DEPS := yes
@@ -58,6 +58,13 @@ ifeq ($(NEED_PKG_DEPS),yes)
     PKG_OK      := $(shell pkg-config --exists $(PKG_DEPS) && echo yes)
     ifneq ($(PKG_OK),yes)
         $(error Missing build dependency: $(shell pkg-config --print-errors --exists $(PKG_DEPS) 2>&1 | head -n 1))
+    endif
+
+    # zlib: libmobi, in the helpers of the MOBI converter alone (the
+    # Makefile's LIBMOBI_SOURCES); nothing of the daemon links it.
+    ZLIB_OK     := $(shell pkg-config --exists zlib && echo yes)
+    ifneq ($(ZLIB_OK),yes)
+        $(error Missing build dependency: zlib (the package zlib1g-dev, or zlib-devel), for libmobi)
     endif
 
     PKG_CFLAGS  := $(shell pkg-config --cflags $(PKG_DEPS))

@@ -89,6 +89,39 @@ run_tool(
 	axis_probe_run(&spec, result);
 }
 
+/* Runs the fake tool in @mode, with the CPU limit and the score of the
+ * out-of-memory killer given (the fields of the MOBI converter's helpers). */
+static void
+run_tool_limited(
+	AxisProbeRunResult *result,
+	const gchar        *mode,
+	guint               cpu_seconds,
+	guint               cpu_grace,
+	gboolean            oom_first
+){
+	const gchar *argv[4];
+	AxisProbeRunSpec spec;
+	g_autofree gchar *tool = g_canonicalize_filename(TOOL, NULL);
+
+	argv[0] = "/bin/sh";
+	argv[1] = tool;
+	argv[2] = mode;
+	argv[3] = NULL;
+	memset(&spec, 0, sizeof(spec));
+	spec.argv = argv;
+	spec.fd = -1;
+	/* The wall clock far past the CPU limit: the CPU limit ends the run. */
+	spec.timeout_ms = 120000;
+	spec.output_cap = 65536;
+	spec.error_cap = 4096;
+	spec.memory_limit = G_GUINT64_CONSTANT(1073741824);
+	spec.cpu_seconds = cpu_seconds;
+	spec.cpu_grace = cpu_grace;
+	spec.oom_first = oom_first;
+	spec.sandbox.command = argv;
+	axis_probe_run(&spec, result);
+}
+
 static gchar *
 output_text(const AxisProbeRunResult *result)
 {
@@ -1044,6 +1077,90 @@ test_supervised_orphan(void)
 	(void)g_rmdir(dir);
 }
 
+/* /probe-run/cpu-limit-signal (add-books-module 13.92, for the helpers of
+ * the MOBI converter, the only callers that set cpu_grace): the CPU limit
+ * with a grace ends a busy tool with SIGXCPU, and one that ignores SIGXCPU
+ * with SIGKILL at the hard limit; without a grace (every other caller) the
+ * limit is what it was, soft and hard alike, and ends it with SIGKILL.
+ * Neither SIGXCPU nor SIGXFSZ is a crash.  CPU time, not the wall clock,
+ * ends each run. */
+static void
+test_cpu_limit_signal(void)
+{
+	AxisProbeRunResult result;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *value = NULL;
+
+	run_tool_limited(&result, "limits", 7, 5, FALSE);
+	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_OK);
+	out = output_text(&result);
+	value = limit_of(out, "Max cpu time");
+	g_assert_cmpstr(value, ==, "7 12");
+	axis_probe_run_result_clear(&result);
+	g_clear_pointer(&out, g_free);
+	g_clear_pointer(&value, g_free);
+
+	run_tool_limited(&result, "limits", 7, 0, FALSE);
+	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_OK);
+	out = output_text(&result);
+	value = limit_of(out, "Max cpu time");
+	g_assert_cmpstr(value, ==, "7 7");
+	axis_probe_run_result_clear(&result);
+
+	run_tool_limited(&result, "busy", 1, 5, FALSE);
+	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_SIGNALLED);
+	g_assert_cmpint(result.exit_status, ==, SIGXCPU);
+	g_assert_false(axis_probe_run_crashed(&result));
+	axis_probe_run_result_clear(&result);
+
+	run_tool_limited(&result, "busy-ignoring-xcpu", 1, 5, FALSE);
+	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_SIGNALLED);
+	g_assert_cmpint(result.exit_status, ==, SIGKILL);
+	axis_probe_run_result_clear(&result);
+
+	/* Without a grace: SIGKILL at the limit, as before. */
+	run_tool_limited(&result, "busy", 1, 0, FALSE);
+	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_SIGNALLED);
+	g_assert_cmpint(result.exit_status, ==, SIGKILL);
+	axis_probe_run_result_clear(&result);
+
+	/* The two signals of a tool's own limits are no crash. */
+	run_tool_limited(&result, "xcpu", 7, 5, FALSE);
+	g_assert_cmpint(result.exit_status, ==, SIGXCPU);
+	g_assert_false(axis_probe_run_crashed(&result));
+	axis_probe_run_result_clear(&result);
+	run_tool_limited(&result, "xfsz", 7, 5, FALSE);
+	g_assert_cmpint(result.exit_status, ==, SIGXFSZ);
+	g_assert_false(axis_probe_run_crashed(&result));
+	axis_probe_run_result_clear(&result);
+}
+
+/* /probe-run/oom-score (add-books-module 13.93, for the helpers of the MOBI
+ * converter, the only callers that set oom_first): such a tool has
+ * oom_score_adj 1000; one run without it keeps the score it inherits. */
+static void
+test_oom_score(void)
+{
+	AxisProbeRunResult result;
+	g_autofree gchar *mine = NULL;
+	g_autofree gchar *out = NULL;
+
+	run_tool_limited(&result, "oom", 7, 5, TRUE);
+	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_OK);
+	out = output_text(&result);
+	g_assert_cmpstr(g_strstrip(out), ==, "1000");
+	axis_probe_run_result_clear(&result);
+	g_clear_pointer(&out, g_free);
+
+	g_assert_true(g_file_get_contents("/proc/self/oom_score_adj", &mine, NULL, NULL));
+	g_strstrip(mine);
+	run_tool_limited(&result, "oom", 7, 0, FALSE);
+	g_assert_cmpint(result.status, ==, AXIS_PROBE_RUN_OK);
+	out = output_text(&result);
+	g_assert_cmpstr(g_strstrip(out), ==, mine);
+	axis_probe_run_result_clear(&result);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1070,6 +1187,8 @@ main(int argc, char **argv)
 	ADD("/probe/run/concurrent-runs", test_concurrent_runs);
 #undef ADD
 
+	g_test_add_func("/probe-run/cpu-limit-signal", test_cpu_limit_signal);
+	g_test_add_func("/probe-run/oom-score", test_oom_score);
 	g_test_add_func("/probe/run/supervised", test_supervised);
 	g_test_add_func("/probe/run/supervised-orphan", test_supervised_orphan);
 	g_test_add_func("/probe/run/supervised-stopped-from-outside", test_supervised_stopped_from_outside);

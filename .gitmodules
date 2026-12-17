@@ -4,3 +4,6 @@
 [submodule "deps/crispy"]
 	path = deps/crispy
 	url = https://git.podbielniak.com/zachpodbielniak/crispy.git
+[submodule "deps/libmobi"]
+	path = deps/libmobi
+	url = https://github.com/bfabiszewski/libmobi.git
