@@ -48,7 +48,7 @@ You need:
 
    | Scope | What is tied |
    | --- | --- |
-   | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, and TMDb. |
+   | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, TMDb, and the book details providers (Open Library and Hardcover). |
    | `all` | Every connection except to this machine: also the download clients, the media servers, and Radarr and Sonarr when you migrate. |
 
    What a plugin sends through Axis, such as a notification, is tied as a
@@ -102,8 +102,8 @@ While the interface is down:
 
 | What | What happens |
 | --- | --- |
-| Searches for movies and episodes | They fail. The title page says "The indexers could not be searched:" and the reason. Axis searches again on its schedule. |
-| Details, posters and Discover's lists from TMDb | They are not fetched. Pages show what Axis already has. |
+| Searches for movies, episodes and books | They fail. The title page says "The indexers could not be searched:" and the reason. Axis searches again on its schedule. |
+| Details, posters and Discover's lists from TMDb, and the details and covers of books from Open Library and Hardcover | They are not fetched. Pages show what Axis already has. |
 | Download clients and media servers | With the scope `internet`, they are reached as usual. With `all`, they are refused too. |
 | Imports, scans, conversions and the pages | They go on. They need no connection that is tied. |
 | YouTube | Axis does not run yt-dlp while Axis is bound to an interface, unless you set **Proxy for YouTube** or switch on **All of Axis's network goes through the VPN** ([Download a video from YouTube](17-download-from-youtube.md)). |
