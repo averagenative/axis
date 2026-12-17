@@ -82,6 +82,11 @@
 /* A TMDb key in the shape TMDb's short API Key has (32 hex digits). */
 #define SHORT_TMDB_KEY "0123456789abcdef0123456789abcdef"
 
+/* Modules of the kinds the fixture does not run, so that a test can switch
+ * them on and off: the guide reads whether they are on, nothing more. */
+static const AxisModuleInfo stub_tv = { .id = "tv", .name = "TV (stub)" };
+static const AxisModuleInfo stub_books = { .id = "books", .name = "Books (stub)" };
+
 typedef struct
 {
 	AxisTestDb           *db;
@@ -241,6 +246,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_ready_get_module(), fx->ready_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_setup_get_module(), fx->setup_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_arr_get_module(), fx->arr_ui, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, &stub_tv, NULL, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, &stub_books, NULL, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
@@ -256,6 +263,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->web = axis_web_new(fx->server, fx->registry, fx->auth);
 	g_assert_true(htmx_server_start(fx->server, &error));
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "tv", FALSE, &error));
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "books", FALSE, &error));
 	g_assert_no_error(error);
 	fx->admin = axis_web_auth_open_test_session(fx->auth, "root", AXIS_USER_ROLE_ADMIN);
 	fx->admin2 = axis_web_auth_open_test_session(fx->auth, "root", AXIS_USER_ROLE_ADMIN);
@@ -1244,6 +1254,104 @@ test_migrate_link(Fixture *fx, gconstpointer data)
 	assert_lacks(page, "Migrate from Radarr or Sonarr");
 }
 
+/* Switches a module of the stubs on or off. */
+static void
+switch_module(
+	Fixture     *fx,
+	const gchar *id,
+	gboolean     on
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, id, on, &error));
+	g_assert_no_error(error);
+}
+
+/* The library step names exactly the kinds that are on, and a Books folder
+ * is not needed for the step to be done while Movies or TV is on. */
+static void
+test_library_kinds(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *books_dir = g_build_filename(fx->disk, "books", NULL);
+	g_autofree gchar *volume = NULL;
+	g_autofree gchar *form = NULL;
+
+	/* Books off: the sentences are the ones there always were. */
+	add_disk_through_guide(fx);
+	page = step_page(fx, "library", NULL);
+	assert_contains(page, "2. Add a library folder</h2>");
+	assert_contains(page, "A library folder is a folder on a disk that holds one kind of media. Point it at the folder "
+		"your titles are in, or an empty one for a new library. Adding a library folder writes nothing.");
+	assert_contains(page, "the folders on them that hold your movies. Axis scans these folders");
+	assert_lacks(page, "Books has no library folder");
+	assert_lacks(page, "your books");
+	assert_lacks(page, "one for Books");
+	g_clear_pointer(&page, g_free);
+	switch_module(fx, "tv", TRUE);
+	page = step_page(fx, "library", NULL);
+	assert_contains(page, "2. Add a library folder for Movies and one for TV</h2>");
+	assert_contains(page, "Movies or TV. Point one at the folder your movies are in (or an empty one for a new "
+		"library), and one at your series.");
+	assert_contains(page, "hold your movies and series. Axis scans");
+	assert_lacks(page, "Books has no library folder");
+	assert_lacks(page, "your books");
+	assert_lacks(page, "one for Books");
+	g_clear_pointer(&page, g_free);
+	switch_module(fx, "tv", FALSE);
+
+	/* Movies and Books. */
+	switch_module(fx, "books", TRUE);
+	page = step_page(fx, "library", NULL);
+	assert_contains(page, "2. Add a library folder for Movies and one for Books</h2>");
+	assert_contains(page, "holds one kind of media: Movies or Books. Point one at the folder your movies are in (or an "
+		"empty one for a new library) and one at your books.");
+	assert_contains(page, "Books can wait: a book is not searched for until it has a library folder, and Movies do "
+		"not wait for it.");
+	assert_contains(page, "hold your movies and books. Axis scans");
+	assert_contains(page, "Books has no library folder yet, so a book is not searched for until it has one.");
+	g_clear_pointer(&page, g_free);
+
+	/* A Movies folder is enough: the missing Books folder does not hold the step open. */
+	volume = q(fx, "SELECT id FROM volume");
+	form = form_of("volume", volume, "path", "films", "type", "movies", "name", "", "return", "/setup-guide/library",
+		NULL);
+	post_expect(fx, "/storage/roots", form, "/setup-guide/library?done=root-added");
+	assert_state(fx, "library", "done", NULL);
+	page = step_page(fx, "library", NULL);
+	assert_contains(page, "Books has no library folder yet, so a book is not searched for until it has one.");
+	g_clear_pointer(&page, g_free);
+
+	/* All three. */
+	switch_module(fx, "tv", TRUE);
+	page = step_page(fx, "library", NULL);
+	assert_contains(page, "2. Add a library folder for Movies, one for TV and one for Books</h2>");
+	assert_contains(page, "hold your movies, series and books. Axis scans");
+	assert_contains(page, "Point one at the folder your movies are in (or an empty one for a new library), one at "
+		"your series and one at your books.");
+	g_clear_pointer(&page, g_free);
+	switch_module(fx, "tv", FALSE);
+
+	/* Books alone: its folder is what the step waits for. */
+	switch_module(fx, AXIS_MOVIES_MODULE_ID, FALSE);
+	page = step_page(fx, "library", NULL);
+	assert_contains(page, "2. Add a library folder for Books</h2>");
+	assert_contains(page, "holds one kind of media: here, Books. Point one at the folder your books are in");
+	assert_contains(page, "hold your books. Axis scans");
+	assert_lacks(page, "your movies");
+	assert_lacks(page, "one for Movies");
+	assert_page_state(page, "needed");
+	g_clear_pointer(&page, g_free);
+	g_assert_cmpint(g_mkdir_with_parents(books_dir, 0755), ==, 0);
+	g_free(form);
+	form = form_of("volume", volume, "path", "books", "type", "books", "name", "", "return", "/setup-guide/library",
+		NULL);
+	post_expect(fx, "/storage/roots", form, "/setup-guide/library?done=root-added");
+	assert_state(fx, "library", "done", NULL);
+	page = step_page(fx, "library", NULL);
+	assert_contains(page, "books, on Disk one, takes new books.");
+}
+
 static void
 test_admin_only(Fixture *fx, gconstpointer data)
 {
@@ -1438,6 +1546,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/setup/links", Fixture, NULL, test_links);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/admin-only", Fixture, NULL, test_admin_only);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/migrate-link", Fixture, NULL, test_migrate_link);
+	AXIS_TEST_ADD_DB_CASE("/web/setup/library-kinds", Fixture, NULL, test_library_kinds);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/tmdb", Fixture, "tmdb", test_tmdb);
 	return g_test_run();
 }

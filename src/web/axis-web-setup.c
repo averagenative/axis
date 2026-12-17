@@ -27,6 +27,7 @@
 #include <string.h>
 
 #include "import/axis-import.h"
+#include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
 #include "web/axis-web-auth-private.h"
@@ -549,10 +550,51 @@ state_titles(AxisSetupFigures *f)
 			"token to be sure.", label);
 }
 
+/* The library folders for Books: how many there are and the sentence about
+ * the online ones ("Books, on Disk one, takes new books."), or %NULL when
+ * none is online. */
+static gchar *
+books_folders(
+	const AxisSetupFigures *f,
+	guint                  *found
+){
+	g_autofree gchar *first = NULL;
+	guint online = 0;
+	guint i;
+
+	*found = 0;
+	for (i = 0; f->roots != NULL && i < f->roots->len; i++) {
+		const AxisRootInfo *root = g_ptr_array_index(f->roots, i);
+		const AxisVolumeInfo *volume = NULL;
+		guint j;
+
+		if (root->media_type != AXIS_MEDIA_BOOKS)
+			continue;
+		(*found)++;
+		for (j = 0; f->volumes != NULL && j < f->volumes->len; j++) {
+			const AxisVolumeInfo *candidate = g_ptr_array_index(f->volumes, j);
+
+			if (candidate->id == root->volume_id)
+				volume = candidate;
+		}
+		if (volume == NULL || volume->state != AXIS_VOLUME_ONLINE)
+			continue;
+		if (online++ == 0)
+			first = g_strdup_printf("%s, on %s,", root->name, volume->name);
+	}
+	if (online == 0)
+		return NULL;
+	if (online == 1)
+		return g_strdup_printf("%s takes new books.", first);
+	return g_strdup_printf("%s and %u more take new books.", first, online - 1);
+}
+
 static void
 state_library(AxisSetupFigures *f)
 {
 	AxisSetupState *s = &f->states[AXIS_SETUP_LIBRARY];
+	g_autofree gchar *books_text = NULL;
+	guint books_found = 0;
 	GString *text;
 
 	if (!f->storage_on) {
@@ -560,7 +602,7 @@ state_library(AxisSetupFigures *f)
 		s->summary = g_strdup("Storage is switched off on the Modules page.");
 		return;
 	}
-	if (!f->films && !f->series) {
+	if (!f->films && !f->series && !f->books) {
 		s->off = TRUE;
 		s->summary = g_strdup("Movies and TV are both switched off on the Modules page, so there is no library to "
 			"keep yet.");
@@ -573,9 +615,20 @@ state_library(AxisSetupFigures *f)
 		g_string_append(text, f->ready.checks[AXIS_READY_FILMS_ROOT].text);
 	if (f->series)
 		g_string_append_printf(text, "%s%s", f->films ? " " : "", f->ready.checks[AXIS_READY_SERIES_ROOT].text);
+	if (f->books) {
+		books_text = books_folders(f, &books_found);
+		g_string_append_printf(text, "%s%s", f->films || f->series ? " " : "", books_text != NULL ? books_text :
+			books_found == 0 ? "Books has no library folder yet, so a book is not searched for until it has one." :
+			"The library folder for Books is not on an online disk, so a book is not searched for until it is.");
+	}
 	s->summary = g_string_free(text, FALSE);
-	s->done = (!f->films || f->ready.checks[AXIS_READY_FILMS_ROOT].done) &&
-		(!f->series || f->ready.checks[AXIS_READY_SERIES_ROOT].done);
+	/* A book can wait without a folder: Books holds the step open only when
+	 * it is the one kind that is on. */
+	if (f->films || f->series)
+		s->done = (!f->films || f->ready.checks[AXIS_READY_FILMS_ROOT].done) &&
+			(!f->series || f->ready.checks[AXIS_READY_SERIES_ROOT].done);
+	else
+		s->done = books_text != NULL;
 }
 
 static void
@@ -907,6 +960,7 @@ collect(
 
 	f->films = module_on(registry, AXIS_MOVIES_MODULE_ID);
 	f->series = module_on(registry, AXIS_TV_MODULE_ID);
+	f->books = module_on(registry, AXIS_BOOKS_MODULE_ID);
 	f->meta_on = self->meta != NULL && module_on(registry, AXIS_META_MODULE_ID);
 	f->indexers_on = module_on(registry, AXIS_INDEXER_MODULE_ID);
 	f->downloads_on = module_on(registry, AXIS_DOWNLOAD_MODULE_ID);
@@ -1169,7 +1223,8 @@ done_of(HtmxRequest *request)
 {
 	const gchar *done = htmx_request_get_query_param(request, "done");
 
-	return done != NULL && g_strv_contains(done_words, done) ? g_strdup(done) : NULL;
+	return done != NULL && (g_strv_contains(done_words, done) || axis_web_storage_done_message(done) != NULL) ?
+		g_strdup(done) : NULL;
 }
 
 static Work *

@@ -204,9 +204,20 @@ axis_web_storage_media_select(
 	const gchar *name
 );
 
-/* A message from a fixed key in a redirect ("added", ...), or %NULL. */
+/* A message from a fixed key in a redirect ("added", ...), or %NULL.  The
+ * keys "root-added-took-N" and "root-added-waiting-N" carry the count of
+ * books that took the new library folder, or that still have none; the text
+ * is then in a buffer that holds until the next call (main loop only). */
 const gchar *
 axis_web_storage_done_message(const gchar *key);
+
+/* The key of the confirmation after a library folder is added: "root-added"
+ * with the counts, in a string to free. */
+gchar *
+axis_web_storage_root_added_key(
+	guint taken,
+	guint waiting
+);
 
 /* The :id route parameter, or 0. */
 gint64

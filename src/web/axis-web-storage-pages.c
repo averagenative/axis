@@ -693,8 +693,9 @@ add_root_form(
 ){
 	HtmxNode *form = axis_web_auth_post_form(request, "/storage/roots");
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, volume->id);
-	g_autofree gchar *help = g_strdup_printf("Relative to the top of the disk, %s, such as Movies. "
-		"Empty means the whole disk.", volume->path);
+	g_autofree gchar *help = g_strdup_printf("The simplest is the folder's name relative to the top of "
+		"the disk, such as Movies. A full path is the path as Axis sees it, which for this disk starts with %s "
+		"(inside a container, the container's path, not the host's). Empty means the whole disk.", volume->path);
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	axis_web_auth_add(form, axis_web_auth_hidden("volume", id));

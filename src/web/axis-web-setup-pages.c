@@ -11,6 +11,7 @@
  */
 
 #include "web/axis-web-setup-private.h"
+#include "web/axis-web-storage-private.h"
 
 #include <string.h>
 
@@ -304,6 +305,8 @@ done_text(
 		return "The path mapping has been removed.";
 	if (strcmp(done, "root-added") == 0)
 		return "The library folder has been added.";
+	if (strncmp(done, "root-added-", 11) == 0 && axis_web_storage_done_message(done) != NULL)
+		return axis_web_storage_done_message(done);
 	if (strcmp(done, "run") == 0)
 		return "Identification has been queued. It runs in the background; this page shows what it found once it "
 			"has.";
@@ -546,6 +549,97 @@ step_titles(
 	ADD(body, card);
 }
 
+/* The kinds that are on, joined as "a, b and c".  @words are the three
+ * words, for Movies, TV and Books. */
+static gchar *
+kinds_joined(
+	const AxisSetupFigures *f,
+	const gchar            *film,
+	const gchar            *series,
+	const gchar            *book,
+	const gchar            *middle,
+	const gchar            *last
+){
+	g_autoptr(GString) out = g_string_new(NULL);
+	const gchar *words[3];
+	guint n = 0;
+	guint i;
+
+	if (f->films)
+		words[n++] = film;
+	if (f->series)
+		words[n++] = series;
+	if (f->books)
+		words[n++] = book;
+	for (i = 0; i < n; i++) {
+		if (i > 0)
+			g_string_append(out, i + 1 == n ? last : middle);
+		g_string_append(out, words[i]);
+	}
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
+/* The library step's heading and its first text, for the kinds that are
+ * on.  With Books off they are the sentences that were always there. */
+static gchar *
+library_heading(const AxisSetupFigures *f)
+{
+	g_autofree gchar *list = NULL;
+
+	if (!f->books)
+		return g_strdup(f->films && f->series ? "2. Add a library folder for Movies and one for TV" :
+			"2. Add a library folder");
+	if (!f->films && !f->series)
+		return g_strdup("2. Add a library folder for Books");
+	list = kinds_joined(f, "Movies", "TV", "Books", ", one for ", " and one for ");
+	return g_strdup_printf("2. Add a library folder for %s", list);
+}
+
+static gchar *
+library_text(const AxisSetupFigures *f)
+{
+	g_autofree gchar *kinds = NULL;
+	g_autofree gchar *where = NULL;
+
+	if (!f->books)
+		return g_strdup(f->films && f->series ? "A library folder is a folder on a disk that holds one "
+			"kind of media: Movies or TV. Point one at the folder your movies are in (or an empty one for a new "
+			"library), and one at your series. Adding a library folder writes nothing." : "A library folder is a "
+			"folder on a disk that holds one kind of media. Point it at the folder your titles are in, or an empty "
+			"one for a new library. Adding a library folder writes nothing.");
+	if (!f->films && !f->series)
+		return g_strdup("A library folder is a folder on a disk that holds one kind of media: here, Books. Point "
+			"one at the folder your books are in (or an empty one for a new library). Adding a library folder "
+			"writes nothing. A book is not searched for until it has a library folder.");
+	kinds = kinds_joined(f, "Movies", "TV", "Books", ", ", " or ");
+	where = kinds_joined(f, "the folder your movies are in (or an empty one for a new library)", "your series",
+		"your books", ", one at ", " and one at ");
+	return g_strdup_printf("A library folder is a folder on a disk that holds one kind of media: %s. Point one at "
+		"%s. Adding a library folder writes nothing. Books can wait: a book is not searched for until it has a "
+		"library folder, and %s do not wait for it.", kinds, where, f->films && f->series ? "Movies and TV" :
+		f->films ? "Movies" : "TV");
+}
+
+/* The library step's introduction with Books on. */
+static gchar *
+library_intro(const AxisSetupFigures *f)
+{
+	g_autofree gchar *nouns = kinds_joined(f, "movies", "series", "books", ", ", " and ");
+
+	return g_strdup_printf("The disks Axis may use, and the folders on them that hold your %s. Axis scans these "
+		"folders to know what you have, and imports what it downloads into them.", nouns);
+}
+
+/* The kinds of a title, for a sentence about what Axis can find: "a movie or
+ * a series", and with Books on only, "a movie, a series or a book". */
+static gchar *
+one_title(const AxisSetupFigures *f)
+{
+	if (!f->books)
+		return g_strdup("a movie or a series");
+	return kinds_joined(f, "a movie", "a series", "a book", ", ", " or ");
+}
+
 /* ── Step 2: where the library is ───────────────────────────────── */
 
 static const AxisVolumeInfo *
@@ -640,13 +734,13 @@ step_library(
 	ADD(card, axis_web_storage_add_volume_form(request, NULL, NULL, back));
 	ADD(body, card);
 
-	card = card_new(f->films && f->series ? "2. Add a library folder for Movies and one for TV" :
-		"2. Add a library folder");
-	ADD(card, axis_web_setup_text(NULL, f->films && f->series ? "A library folder is a folder on a disk that holds one "
-		"kind of media: Movies or TV. Point one at the folder your movies are in (or an empty one for a new library), "
-		"and one at your series. Adding a library folder writes nothing." : "A library folder is a folder on a disk "
-		"that holds one kind of media. Point it at the folder your titles are in, or an empty one for a new library. "
-		"Adding a library folder writes nothing."));
+	{
+		g_autofree gchar *heading = library_heading(f);
+		g_autofree gchar *text = library_text(f);
+
+		card = card_new(heading);
+		ADD(card, axis_web_setup_text(NULL, text));
+	}
 	if (f->volumes == NULL || f->volumes->len == 0)
 		ADD(card, axis_web_setup_text("help", "Add a disk first: a library folder is a folder on one."));
 	else
@@ -786,7 +880,9 @@ disk_verdict(
 		GString *into;
 
 		if ((root->media_type == AXIS_MEDIA_MOVIES && !f->films) || (root->media_type == AXIS_MEDIA_TV && !f->series) ||
-		    (root->media_type != AXIS_MEDIA_MOVIES && root->media_type != AXIS_MEDIA_TV))
+		    (root->media_type == AXIS_MEDIA_BOOKS && !f->books) ||
+		    (root->media_type != AXIS_MEDIA_MOVIES && root->media_type != AXIS_MEDIA_TV &&
+		     root->media_type != AXIS_MEDIA_BOOKS))
 			continue;
 		into = root->volume_id == volume_id ? same : other;
 		if (into->len > 0)
@@ -1325,7 +1421,11 @@ axis_web_setup_step_page(
 	ADD(body, axis_web_setup_text("guide-kicker", kicker));
 	htmx_node_set_text_content(HTMX_NODE(title), axis_setup_step_label(step));
 	ADD(body, title);
-	ADD(body, axis_web_page_intro(step_intro(f, step)));
+	{
+		g_autofree gchar *library = step == AXIS_SETUP_LIBRARY && f->books ? library_intro(f) : NULL;
+
+		ADD(body, axis_web_page_intro(library != NULL ? library : step_intro(f, step)));
+	}
 	axis_web_notice_begin(&notice, request, FALSE, g_strdup(message), HTMX_NODE(body));
 	switch (step) {
 	case AXIS_SETUP_TITLES:
@@ -1381,10 +1481,15 @@ axis_web_setup_overview_page(
 
 	htmx_node_set_text_content(HTMX_NODE(title), "Setup guide");
 	ADD(body, title);
-	ADD(body, axis_web_page_intro("Everything Axis needs before it can find, download and import a movie or a series, "
-		"one step at a time: what each thing is, where its key or address is found, and a test that says whether it "
-		"works. You do not have to use this guide: every setting is also on its own page, and you can leave at any "
-		"step and come back."));
+	{
+		g_autofree gchar *one = one_title(f);
+		g_autofree gchar *intro = g_strdup_printf("Everything Axis needs before it can find, download and import %s, "
+			"one step at a time: what each thing is, where its key or address is found, and a test that says whether "
+			"it works. You do not have to use this guide: every setting is also on its own page, and you can leave "
+			"at any step and come back.", one);
+
+		ADD(body, axis_web_page_intro(intro));
+	}
 	if (message != NULL)
 		ADD(body, axis_web_auth_notice(FALSE, message));
 
@@ -1403,8 +1508,9 @@ axis_web_setup_overview_page(
 		g_autofree gchar *rest = optional_done == 0 ? g_strdup_printf("The other %u steps are optional.", optional) :
 			g_strdup_printf("Of the %u optional steps, %u %s done.", optional, optional_done, optional_done == 1 ?
 			"is" : "are");
-		g_autofree gchar *text = needed_done == needed ? g_strdup_printf("Everything Axis needs is set up: a movie or a "
-			"series can be found, downloaded and imported. %s", rest) : g_strdup_printf("%u of the %u steps Axis "
+		g_autofree gchar *one = one_title(f);
+		g_autofree gchar *text = needed_done == needed ? g_strdup_printf("Everything Axis needs is set up: %s can "
+			"be found, downloaded and imported. %s", one, rest) : g_strdup_printf("%u of the %u steps Axis "
 			"needs %s done. %s", needed_done, needed, needed_done == 1 ? "is" : "are", rest);
 
 		ADD(card, axis_web_setup_text("guide-summary-text", text));

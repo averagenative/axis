@@ -1994,6 +1994,25 @@ li > .conversion-progress {
 	margin: 0;
 }
 
+/* One choice of a set, with help under it: the radio and its label on one
+ * line, the help at the full width of the set, indented to the label. */
+.kind-option {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	align-items: center;
+	column-gap: 0.5rem;
+	margin: 0 0 0.5rem;
+}
+
+.kind-option > input {
+	margin: 0;
+}
+
+.kind-option > .help {
+	grid-column: 2;
+	margin: 0.25rem 0 0;
+}
+
 .link-danger {
 	color: var(--danger);
 	align-self: center;
@@ -5814,6 +5833,11 @@ a.folder-mark:hover {
 
 	.field-check {
 		min-height: 2.75rem;
+	}
+
+	.kind-option > input[type="radio"] {
+		width: 2.75rem;
+		height: 2.75rem;
 	}
 
 	/* A disclosure's summary is a tap's height too. */

@@ -121,9 +121,13 @@ filesystem, whether or not that disk is online.
    disks**.
 2. In the **Add a library folder** card, choose the **Disk**. A disk that is
    not online is disabled in the list.
-3. Enter the **Directory**: a path relative to the top of the disk, such as
-   `Movies`, or the full path of a folder inside it. Empty means the whole
-   disk.
+3. Enter the **Directory**. The simplest is the folder's name relative to
+   the top of the disk, such as `Books`. A full path is the path as Axis
+   sees it: inside a container, the container's path, as shown beside the
+   disk's name in the **Disk** list, not the path on the host. A trailing
+   slash or a doubled slash makes no difference. Empty means the whole disk.
+   If a full path is not inside the chosen disk, Axis says so, names the
+   disk's path, and suggests the relative form.
 4. Choose **What it holds**: **Movies**, **TV**, **Music**,
    **Audiobooks**, **Books**, **Downloads**, **Other** or **YouTube**. Axis
    uses **Movies** and **TV** library folders for finding, downloading and
@@ -134,10 +138,15 @@ filesystem, whether or not that disk is online.
    keeps itself**, or **An ingest folder that a library application
    watches**. See
    [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
-   A folder that holds anything else is always one that Axis keeps.
+   A folder that holds anything else is always one that Axis keeps, and
+   Axis refuses an ingest folder for another kind of media.
 6. Enter a **Name** if you want one. Select **Add the library folder**.
 
-Axis shows "The library folder has been added." and starts to scan it.
+Axis shows "The library folder has been added." and starts to scan it. When
+the folder is the only library folder for **Books**, every book that has no
+library folder takes it, and the confirmation says how many did. When another
+library folder for **Books** exists, no book is given one, and the
+confirmation says how many books still have none.
 Library folders on one disk never contain one another.
 
 Repeat for each folder. A typical setup has one **Movies** library folder and

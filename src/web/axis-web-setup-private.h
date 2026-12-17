@@ -93,6 +93,7 @@ typedef struct
 {
 	gboolean            films;		/* the Movies module is on */
 	gboolean            series;		/* the TV module is on */
+	gboolean            books;		/* the Books module is on */
 	gboolean            meta_on;
 	gboolean            indexers_on;
 	gboolean            downloads_on;

@@ -493,7 +493,7 @@ kind_option(
 	HtmxLabel *label = htmx_label_new_for(id);
 	HtmxP *words = htmx_p_new();
 
-	htmx_element_add_class(HTMX_ELEMENT(div), "field-check");
+	htmx_element_add_class(HTMX_ELEMENT(div), "kind-option");
 	htmx_input_set_name(input, "mode");
 	htmx_input_set_value(input, axis_root_mode_to_string(mode));
 	htmx_element_set_id(HTMX_ELEMENT(input), id);
@@ -549,9 +549,61 @@ axis_web_storage_root_kind_field(
 
 /* ── Requests ───────────────────────────────────────────────────── */
 
+gchar *
+axis_web_storage_root_added_key(
+	guint taken,
+	guint waiting
+){
+	if (taken > 0)
+		return g_strdup_printf("root-added-took-%u", MIN(taken, 9999999u));
+	if (waiting > 0)
+		return g_strdup_printf("root-added-waiting-%u", MIN(waiting, 9999999u));
+	return g_strdup("root-added");
+}
+
+/* "root-added-took-3" and "root-added-waiting-3" as sentences, or %NULL. */
+static const gchar *
+root_added_message(const gchar *key)
+{
+	static gchar text[400];
+	const gchar *digits;
+	gboolean took;
+	guint64 n = 0;
+	guint i;
+
+	if (key == NULL || strncmp(key, "root-added-", 11) != 0)
+		return NULL;
+	took = strncmp(key + 11, "took-", 5) == 0;
+	if (!took && strncmp(key + 11, "waiting-", 8) != 0)
+		return NULL;
+	digits = key + 11 + (took ? 5 : 8);
+	if (digits[0] == '\0' || strlen(digits) > 7)
+		return NULL;
+	for (i = 0; digits[i] != '\0'; i++) {
+		if (!g_ascii_isdigit(digits[i]))
+			return NULL;
+		n = n * 10 + (guint64)(digits[i] - '0');
+	}
+	if (n == 0)
+		return NULL;
+	if (took)
+		g_snprintf(text, sizeof text, "The library folder has been added. %" G_GUINT64_FORMAT " %s that had no "
+			"library folder took it, because it is the only library folder for Books. Axis searches for %s as it "
+			"does for any book.", n, n == 1 ? "book" : "books", n == 1 ? "it" : "them");
+	else
+		g_snprintf(text, sizeof text, "The library folder has been added. %" G_GUINT64_FORMAT " %s still no "
+			"library folder, because there is another library folder for Books: a book is not searched for until it "
+			"has one. Choose one under Settings on the book's page.", n, n == 1 ? "book has" : "books have");
+	return text;
+}
+
 const gchar *
 axis_web_storage_done_message(const gchar *key)
 {
+	const gchar *adopted = root_added_message(key);
+
+	if (adopted != NULL)
+		return adopted;
 	static const struct
 	{
 		const gchar *key;

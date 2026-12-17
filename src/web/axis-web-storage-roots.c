@@ -123,8 +123,9 @@ axis_web_storage_add_root_form(
 	ADD(field, select);
 	ADD(form, field);
 	ADD(form, axis_web_storage_text_field("roots-path", "Directory", "path", NULL, "Movies",
-		"Relative to the top of the disk, or the full path of a folder inside it. Empty means "
-		"the whole disk."));
+		"The simplest is the folder's name relative to the top of the disk, such as Books. A full path "
+		"is the path as Axis sees it: inside a container, the container's path, as shown beside the disk's name "
+		"in the list above, not the path on the host. Empty means the whole disk."));
 	ADD(form, axis_web_storage_media_select("roots-type", "type"));
 	ADD(form, axis_web_storage_root_kind_field("roots-mode", AXIS_ROOT_MODE_KEEP));
 	ADD(form, axis_web_storage_text_field("roots-name", "Name", "name", NULL, NULL,
@@ -280,6 +281,8 @@ handle_roots(
 typedef struct
 {
 	gint64         id;		/* the root (removal) or the new root */
+	guint          took;		/* books that took the new folder */
+	guint          waiting;	/* books that still have none */
 	gint64         volume_id;
 	gchar         *path;
 	gchar         *name;
@@ -310,8 +313,8 @@ add_run(
 ){
 	RootWork *work = data;
 
-	axis_storage_add_root_mode(self->storage, work->volume_id, work->path, work->type, work->name, work->mode,
-		&work->id, &work->error);
+	axis_storage_add_root_adopting(self->storage, work->volume_id, work->path, work->type, work->name, work->mode,
+		&work->id, &work->took, &work->waiting, &work->error);
 }
 
 static HtmxResponse *
@@ -348,12 +351,16 @@ add_done(
 
 	axis_web_storage_audit(request, "root added: id=%" G_GINT64_FORMAT " volume=%" G_GINT64_FORMAT
 		" type=%s", work->id, work->volume_id, axis_media_type_to_string(work->type));
-	if (work->back != NULL) {
-		g_autofree gchar *location = axis_web_setup_return_location(work->back, "root-added");
+	{
+		g_autofree gchar *key = axis_web_storage_root_added_key(work->took, work->waiting);
 
-		return axis_web_auth_redirect(request, location);
+		if (work->back != NULL) {
+			g_autofree gchar *location = axis_web_setup_return_location(work->back, key);
+
+			return axis_web_auth_redirect(request, location);
+		}
+		return done_redirect(request, work->back_to_volume, work->volume_id, key, "roots-add");
 	}
-	return done_redirect(request, work->back_to_volume, work->volume_id, "root-added", "roots-add");
 }
 
 static HtmxResponse *
@@ -378,11 +385,17 @@ handle_add(
 		const gchar *mode = htmx_request_get_form_value(request, "mode");
 		AxisRootMode parsed = AXIS_ROOT_MODE_KEEP;
 
-		/* (No kind given: a folder Axis keeps, as every folder was.  A folder
-		 * that holds anything but Books is one whatever the form said.) */
+		/* (No kind given: a folder Axis keeps, as every folder was.) */
 		if (mode != NULL && mode[0] != '\0' && !axis_root_mode_from_string(mode, &parsed))
 			return axis_web_error_respond(request, 400, "The library folder was not added",
 				"Choose which kind of folder it is.");
+		/* The kind of folder is for Books: it is not ignored for another
+		 * kind, or a folder of Movies would be made one Axis keeps behind
+		 * a choice that said otherwise. */
+		if (type != AXIS_MEDIA_BOOKS && parsed == AXIS_ROOT_MODE_HANDOVER)
+			return axis_web_error_respond(request, 400, "The library folder was not added",
+				"Only a library folder for Books can be an ingest folder. Choose Books in What it holds, or "
+				"choose A folder Axis keeps itself.");
 		work = g_new0(RootWork, 1);
 		work->mode = type == AXIS_MEDIA_BOOKS ? parsed : AXIS_ROOT_MODE_KEEP;
 	}
