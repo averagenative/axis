@@ -61,6 +61,7 @@ struct _AxisWeb
 	AxisWebLimits      *limits;	/* the server's, a reference */
 	GPtrArray          *kept;	/* (nullable) of Kept*: routes' own data */
 	GPtrArray          *words;	/* (nullable) of Words*: the Activity page's */
+	GPtrArray          *helper_cards;	/* (nullable) of HelperCard*: Helper programs' */
 	AxisWebAttention   *attention;	/* what needs a person: the board and the bell */
 };
 
@@ -101,6 +102,60 @@ axis_web_add_activity_words(
 	words->module_switch = self->current_module != NULL ?
 		axis_module_registry_ref_switch(self->registry, self->current_module) : NULL;
 	g_ptr_array_add(self->words, words);
+}
+
+/* A module's card on Helper programs. */
+typedef struct
+{
+	AxisWebHelperCardFunc  func;
+	gpointer               data;
+	AxisModuleSwitch      *module_switch;
+} HelperCard;
+
+static void
+helper_card_free(HelperCard *card)
+{
+	axis_module_switch_unref(card->module_switch);
+	g_free(card);
+}
+
+void
+axis_web_add_helper_card(
+	AxisWeb               *self,
+	AxisWebHelperCardFunc  func,
+	gpointer               user_data
+){
+	HelperCard *card;
+
+	g_return_if_fail(self != NULL && func != NULL);
+
+	if (self->helper_cards == NULL)
+		self->helper_cards = g_ptr_array_new_with_free_func((GDestroyNotify)helper_card_free);
+	card = g_new0(HelperCard, 1);
+	card->func = func;
+	card->data = user_data;
+	card->module_switch = self->current_module != NULL ?
+		axis_module_registry_ref_switch(self->registry, self->current_module) : NULL;
+	g_ptr_array_add(self->helper_cards, card);
+}
+
+GPtrArray *
+axis_web_helper_cards(AxisWeb *self)
+{
+	GPtrArray *cards = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	for (i = 0; self != NULL && self->helper_cards != NULL && i < self->helper_cards->len; i++) {
+		const HelperCard *card = g_ptr_array_index(self->helper_cards, i);
+		HtmxNode *node;
+
+		if (card->module_switch != NULL && !axis_module_switch_is_on(card->module_switch))
+			continue;
+		node = card->func(card->data);
+		if (node != NULL)
+			g_ptr_array_add(cards, node);
+	}
+	return cards;
 }
 
 void
@@ -1069,6 +1124,7 @@ axis_web_free(AxisWeb *self)
 	g_ptr_array_free(self->routes, TRUE);
 	g_clear_pointer(&self->kept, g_ptr_array_unref);
 	g_clear_pointer(&self->words, g_ptr_array_unref);
+	g_clear_pointer(&self->helper_cards, g_ptr_array_unref);
 	axis_module_switch_unref(self->header_widget_switch);
 	axis_module_switch_unref(self->footer_notices_switch);
 	axis_module_switch_unref(self->search_box_switch);

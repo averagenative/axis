@@ -28,6 +28,7 @@
  */
 
 #include "modules/books/axis-books-private.h"
+#include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-read.h"
 
 #include <string.h>
@@ -412,6 +413,8 @@ done_notice(HtmxRequest *request)
 		text = "Taken off the blocklist: a search may take that release again.";
 	else if (g_strcmp0(done, "taken-back") == 0)
 		text = "Taken back: the file is in the recycle folder of its disk, and the book is wanted again.";
+	else if (g_strcmp0(done, "convert-queued") == 0)
+		text = "Axis is making an EPUB copy of this book. Read below says where it stands.";
 	else if (g_strcmp0(done, "taken-already") == 0)
 		text = "The file was no longer in the ingest folder: the library application took it, and the book is Handed "
 			"over.";
@@ -1391,8 +1394,19 @@ book_done(
 	}
 	if (work->facts->handover_id != 0)
 		ADD(content, handover_card(request, work));
-	if (work->may_read && work->offer.has_file)
-		ADD(content, axis_books_read_offer_card(work->id, &work->offer));
+	if (work->may_read && work->offer.has_file) {
+		HtmxNode *actions = NULL;
+
+		/* An administrator's Try again, or Make an EPUB copy (stage 2c). */
+		if (work->admin && work->offer.family && (work->offer.may_try_again || work->offer.may_make)) {
+			g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/convert", work->id);
+			HtmxForm *form = post_form(request, action);
+
+			ADD(form, submit_button(work->offer.may_try_again ? "Try again" : "Make an EPUB copy", NULL));
+			actions = HTMX_NODE(form);
+		}
+		ADD(content, axis_books_read_offer_card(work->id, &work->offer, actions));
+	}
 	ADD(content, releases_card(request, work));
 	ADD(content, editions_card(title != NULL ? title->book : NULL));
 	if (work->admin) {
@@ -1828,7 +1842,8 @@ typedef enum
 	ACT_REMOVE,
 	ACT_SEARCH,
 	ACT_UNBLOCK,
-	ACT_TAKE_BACK
+	ACT_TAKE_BACK,
+	ACT_CONVERT
 } Act;
 
 typedef struct
@@ -1894,6 +1909,13 @@ act_run(
 				work->taken_already = said != NULL && g_str_has_prefix(said, "The file was no longer");
 		}
 		break;
+	case ACT_CONVERT:
+		{
+			gint64 conversion = 0;
+
+			(void)axis_books_convert_ask_book(self, work->id, &conversion, &work->error);
+		}
+		break;
 	default:
 		(void)axis_books_remove(self, work->id, work->user, &work->error);
 		break;
@@ -1909,7 +1931,7 @@ act_done(
 	ActWork *work = data;
 	g_autofree gchar *location = NULL;
 	const gchar *headings[] = { "Not added", "Not saved", "Not removed", "Not searched", "Not taken off",
-		"Not taken back" };
+		"Not taken back", "Not converted" };
 
 	if (work->error != NULL) {
 		g_autofree gchar *message = NULL;
@@ -1964,6 +1986,10 @@ act_done(
 		location = book_href(work->id);
 		return axis_web_place_redirect(request, location, work->taken_already ? "taken-already" : "taken-back",
 			"handover");
+	case ACT_CONVERT:
+		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " EPUB copy asked for", work->id);
+		location = book_href(work->id);
+		return axis_web_place_redirect(request, location, "convert-queued", "read");
 	default:
 		axis_web_storage_audit(request, "book %" G_GINT64_FORMAT " removed", work->id);
 		return axis_web_place_redirect(request, "/books", "removed", NULL);
@@ -2014,6 +2040,7 @@ start_act(
 		}
 		break;
 	case ACT_TAKE_BACK:
+	case ACT_CONVERT:
 		work->id = param_id(params);
 		if (work->id <= 0) {
 			act_work_free(work);
@@ -2074,6 +2101,12 @@ static HtmxResponse *
 handle_take_back(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	return start_act(request, params, user_data, ACT_TAKE_BACK);
+}
+
+static HtmxResponse *
+handle_convert(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_act(request, params, user_data, ACT_CONVERT);
 }
 
 /* ── A manual search (web/axis-web-manual.c) ────────────────────── */
@@ -2832,7 +2865,9 @@ books_source(
 	        "   AND h.state IN ('handed', 'not_taken', 'taken')))"
 	        " ORDER BY b.id LIMIT " G_STRINGIFY(ATTENTION_BOOKS), reading->deadline_ms, &result, error))
 		return FALSE;
-	if (!handover_source(self, reading, items, error))
+	if (!handover_source(self, reading, items, error) ||
+	    /* The EPUB copies: a book's third strike, and the converter's faults. */
+	    !axis_books_convert_attention(self, reading, items, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *title = axis_db_result_get_text(result, i, 1);
@@ -2866,6 +2901,13 @@ books_source(
 		g_ptr_array_add(items, item);
 	}
 	return TRUE;
+}
+
+/* The book converter's card on Helper programs. */
+static HtmxNode *
+books_helpers_card(gpointer user_data)
+{
+	return axis_books_convert_helpers_card(user_data);
 }
 
 /*
@@ -3085,6 +3127,7 @@ axis_books_web_register(
 	axis_web_add_title_actions(web, actions_collect, actions_render, actions_free, self);
 	axis_web_add_attention_source(web, "the books provider's sign-in", signin_source, self);
 	axis_web_add_attention_source(web, "the books", books_source, self);
+	axis_web_add_helper_card(web, books_helpers_card, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
 	/* The fixed addresses before the one with a parameter in its place. */
 	axis_books_read_register(self, web);
@@ -3108,6 +3151,7 @@ axis_books_web_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/search", AXIS_WEB_ROUTE_ADMIN, handle_search, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/take-back", AXIS_WEB_ROUTE_ADMIN, handle_take_back, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/convert", AXIS_WEB_ROUTE_ADMIN, handle_convert, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/blocklist/:entry/remove", AXIS_WEB_ROUTE_ADMIN,
 		handle_unblock, self);
 	/* The manual search, its grab by hand and by force (/books/:id/manual/...). */

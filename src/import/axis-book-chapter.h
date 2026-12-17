@@ -325,6 +325,7 @@ typedef struct
 {
 	gint64       book_id;
 	gint64       file_id;
+	gint64       copy_id;	/* the EPUB copy read (a conversion's id), 0: the book's own file */
 	guint        spine;	/* the chapter's index in the spine, 0-based */
 	guint        page;	/* 1-based */
 	/* The pixels of the manifest's item @item by its header, or 0 when it

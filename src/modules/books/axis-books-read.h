@@ -82,6 +82,13 @@ typedef struct
 	gchar    *problem;	/* why an EPUB cannot be read, or NULL */
 	gchar    *read_href;	/* Continue or Start reading */
 	gboolean  continues;	/* the place kept, in this file */
+	/* A file of the MOBI family (stage 2c): read through its EPUB copy. */
+	gboolean  family;
+	gint64    book_file_id;
+	gboolean  copy;	/* the copy is used now: Read, and both downloads */
+	gchar    *copy_text;	/* the copy's one sentence */
+	gboolean  may_try_again;	/* its latest conversion failed */
+	gboolean  may_make;	/* none, and books.convert is off */
 } AxisBooksReadOffer;
 
 void
@@ -97,11 +104,13 @@ axis_books_read_offer(
 	GError             **error
 );
 
-/* The card of the book's page: Read and Download, or why not. */
+/* The card of the book's page: Read and Download, or why not; @actions
+ * (nullable, taken), an administrator's form for the EPUB copy, last. */
 HtmxNode *
 axis_books_read_offer_card(
 	gint64                    book_id,
-	const AxisBooksReadOffer *offer
+	const AxisBooksReadOffer *offer,
+	HtmxNode                 *actions
 );
 
 /* ── For tests ────────────────────────────────────────────────── */

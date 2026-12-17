@@ -64,6 +64,7 @@
 #define AXIS_WEB_PREVIEW_H
 
 #include <glib.h>
+#include <sys/stat.h>
 #include <htmx-glib.h>
 
 #include "import/axis-import.h"
@@ -242,6 +243,10 @@ axis_web_preview_trial_card(
  * @status: when @file_id is 0, the refusal's status
  * @heading: (nullable): the refusal's heading (static)
  * @message: (nullable): the refusal's one sentence (static)
+ * @fd: a file the resolver opened itself, read only, which the preview
+ *   then owns and sends instead of @file_id (an EPUB copy that Axis made,
+ *   opened beneath its volume's .axis-converted); -1 or 0 when not set
+ * @st: @fd's fstat(), when @fd is set
  *
  * What an attachment's resolver decided, on the preview's thread.
  */
@@ -253,6 +258,8 @@ typedef struct
 	guint        status;
 	const gchar *heading;
 	const gchar *message;
+	gint         fd;
+	struct stat  st;
 } AxisWebPreviewAttachment;
 
 /* Runs on the preview's thread before the file is opened: which file, or
