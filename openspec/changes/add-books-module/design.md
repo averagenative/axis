@@ -22,7 +22,7 @@ Goals:
 - Nothing in the data model makes audiobooks hard later.
 - Axis becomes the one place for a household's media: the Books module covers what the owner uses of Calibre-Web-Automated and of Shelfmark, so that both can be retired (owner, 2026-12-15; see "The one place for a household's books" below).
 
-Non-goals: audiobooks, comics and magazines, and sources of audiobooks; a converter in this change; editing a file's metadata (the repaired copy of stage 2b is not the filed book); writing to a Calibre library except through its ingest folder, and opening its database at all; Z-Library, Soulseek, debrid services and sites behind a browser challenge; passing a browser challenge in any way; an OPDS catalogue served by Axis; exposing anything new to the internet; Kobo and KOReader sync; shelves; Discover lists for books; requests for a series or an author.
+Non-goals: audiobooks, comics and magazines, and sources of audiobooks; any conversion but the MOBI family's to EPUB (stage 2c), and removing DRM in any way; editing a file's metadata (the repaired copy of stage 2b is not the filed book); writing to a Calibre library except through its ingest folder, and opening its database at all; Z-Library, Soulseek, debrid services and sites behind a browser challenge; passing a browser challenge in any way; an OPDS catalogue served by Axis; exposing anything new to the internet; Kobo and KOReader sync; shelves; Discover lists for books; requests for a series or an author.
 
 ## The one place for a household's books
 
@@ -33,10 +33,20 @@ What the revision decided, and where each is:
 - **Where to get it** (every stage, decision 14): a page that asks for something of an outside service says where to get it.
 - **Direct sources made concrete** (section 5): Library Genesis and Anna's Archive's download for members first, with hosts that are settings with no default; no browser challenge is ever passed; and IRC as stage 6b, with a design pass of its own.
 - **A book in a person's hands** (section 6b): a repaired copy for a Kindle, "send when it arrives", and SMTP with an app password recommended as the simple route.
-- **No converter in this change** (decision 13, section 6b).
+- **No converter in this change** (decision 13, section 6b). Reversed by the owner on 2026-12-17 (below).
 - **A Calibre library read from its folders** (section 7), and duplicates of books on the Duplicates page.
 - **What stays out** (the non-goals above, and `proposal.md`).
-- **The order of the work**: 1b, 1c, 2, 2b, 3, 4, 5, 6, 6b, 7 (see "Stages").
+- **The order of the work**: 1b, 1c, 2, 2b, 3, 4, 5, 6, 6b, 7 (see "Stages"). Since 2026-12-17: 1b, 1c, 2, 2b, 2c, the EPUB check, 3, 4, 5, 6, 6b, 7.
+
+## The revision of 2026-12-17
+
+A trial ran the library libmobi on a person's own MOBI, AZW3 and PRC files, and Axis's reader on their EPUB files (section 6e, "The trial"). The files are the person's own: this document gives only counts and the kinds of construct found, never a title, an author or a file name. After it, the owner decided, and this revision writes in:
+
+- **A converter from the MOBI family to EPUB** (owner, 2026-12-17: "yes to build it"). It reverses decision 13 and "no converter" wherever this change said it. Axis converts a book of the MOBI family (Mobipocket, AZW, AZW3 or KF8, and PRC) to EPUB, as a derived copy beside the book's own file, which never changes. Axis still converts nothing else: no PDF, nothing between other formats, nothing to MOBI or AZW3; and it never removes DRM: a locked file is refused as today. This is stage 2c, placed after stage 2b (decisions 22 to 25, section 6e).
+- **The EPUB check relaxed for two strictnesses** that the trial found real collections fail: a `mimetype` entry that is not first, and a package document that declares another encoding. A task of its own, not a part of the converter (decision 26, section 6f).
+- **An import folder** (owner, 2026-12-17: "an 'import' directory that we can dump folders/files into that will just process them and bring them into axis"), and its scope (owner, 2026-12-17: "do books first then the rest afterwards"): an import folder for books in stage 3, and one for Movies and TV afterwards, in a change of its own (decision 27, section 7).
+- **The order of the work**: stage 2c and the task on the EPUB check come after stage 2b and before stage 3 ("Stages").
+- **Questions for the owner**: C1 to C8 (section 6e), D1 and D2 (section 6f) and E1 to E6 (section 7), each with the default that this design takes.
 
 ## Decisions
 
@@ -56,7 +66,7 @@ Each decision has its reason. The alternatives that were weighed follow in the s
 | 10 | A direct source over HTTPS is a definition read as data, with its terms, its limits, the hosts it may reach and whether it permits automated clients; IRC, which no definition can describe, is a source built into Axis (stage 6b). Each is off until an administrator switches it on, and Axis fetches through a built-in client like the YouTube kind. | Owner's decision 2b, the precedent of site definitions and of the YouTube downloader, and the terms of the sites (see "Direct sources"). |
 | 11 | Following a series adds its main books (whole-number positions) by default; following an author with "all books" shows a list to review before anything is added. | Readarr took a whole bibliography when one book or one author was added, and monitored again what a person had stopped (see "What Readarr teaches"). Owner's question 6. |
 | 12 | One file of a book is the norm. A second format is kept only by a person's choice, and the Duplicates page lists it. | The project's rule of one copy. |
-| 13 | No converter in this change. Format profiles prefer EPUB; a book that exists only as MOBI or AZW3 is filed as it is, and its page says that it cannot be sent to a Kindle by e-mail as it is. A converter run as a separate program in the helpers' sandbox, on a copy, is a possible later change that needs the owner's decision. | The project's rule of safe-only conversions. Amazon takes EPUB by e-mail and converts it itself, so an EPUB-first library needs no converter for a Kindle, and Calibre-Web-Automated converts after the hand-over when it is set to. |
+| 13 | Format profiles prefer EPUB, and a book is filed in the format in which it came. The first answer was "no converter in this change". **Reversed by the owner on 2026-12-17** ("yes to build it"): a book of the MOBI family gets an EPUB copy that Axis makes (stage 2c, decisions 22 to 25); nothing else is converted, nothing is converted to MOBI or AZW3, and DRM is never removed. | The project's rule of safe-only conversions holds: the book's own file never changes, and the copy is derived and can be made again. Amazon takes EPUB by e-mail and converts it itself (believed), and no longer MOBI, so the MOBI family could not reach a Kindle by mail or the reader without a converter. Calibre-Web-Automated still converts after the hand-over when it is set to. |
 | 14 | Wherever Axis asks for a key, an account, an address or an approval of an outside service, the page names where a person gets it and links straight to that page of the service, or writes out the steps when the service has no stable address for it. A link is an address in Axis's code (its host added to `NAMED_HOSTS` with the code) or is made from the host an administrator set for a source, and carries nothing of the installation. | Owner, 2026-12-15. A person who sets Axis up should not have to search another site's help for what Axis asks of them. |
 | 15 | The hosts of Library Genesis and Anna's Archive are settings with no default. An answer that is not of the shape a source's definition reads is reported as a host that may be parked or seized, never as "nothing found". | Owner, 2026-12-15. Their domains move and are seized; the project names none of their addresses and does not keep one current (question 3). |
 | 16 | Axis never solves, automates or imitates a browser to pass a browser challenge, bundles no browser and calls no challenge solver. | A stated non-goal (owner, 2026-12-15). A later decision of the owner could add an outside solver that the owner runs; it is not taken. |
@@ -65,6 +75,12 @@ Each decision has its reason. The alternatives that were weighed follow in the s
 | 19 | A book is mailed only to a device address that an administrator approved, of an allowed domain, and of the person who sends; an administrator decides for each person whether they may read and send books. | Design of stage 2b (section 6c, M1 and M2). Axis holds a household's mail account, and a household has children and guests. |
 | 20 | Mail leaves over TLS only, from a message whose headers Axis writes, as a job whose end of message is sent at most once by the run that recorded `ending` under its lease and never sent again by Axis, whatever the server answers or the run is told, under a traffic kind of its own that the outbound binding covers. SMTP is the one way built in 2b; the Gmail sign-in is designed and deferred (question A1, default taken). | Design of stage 2b (section 6c), revised after its review and after the second reading of its state table and data model. |
 | 21 | A chapter is rebuilt on the server from an allow-list into Axis's own elements, its text placed only as escaped text, and the pages' content security policy is unchanged. | Design of stage 2b (section 6d). A rebuild lets through only what it names. |
+| 22 | A file of the MOBI family is converted to EPUB by libmobi in a helper program of Axis's own, `axis-book-convert`, run only through the helpers' sandbox under the probe profile: the file given as a descriptor to read, one descriptor to write, no name opened for writing, no network, and limits of time, memory and size. libmobi is never linked into `axisd` or `axis-worker`, and is built without its code for DRM. | Owner, 2026-12-17. libmobi is about 21,000 lines of C that parse hostile files, and Axis had not fuzzed it (section 6e). |
+| 23 | Nothing that the helper writes is trusted. The daemon reads it with the bounded EPUB reader and rebuilds a clean EPUB from the allow-list of section 6d, mending tags that end in the wrong order by a bounded rule that never moves, adds or drops text, and splitting a book that comes as one part. The reader is not loosened. | Section 6e. The trial found libmobi's output for old Mobipocket files unreadable as written, and a clean copy also serves a Kindle and other readers. |
+| 24 | The EPUB is a derived copy: one for each file, in a folder of Axis's own at the top of the file's volume (`.axis-converted`), never a file of the book, and made again whenever it is gone or stale. The book's own file stays as it arrived. | Section 6e, "What is kept". The project's rule of one copy of a title, and a library folder that holds only the person's files. |
+| 25 | A conversion is a job of its own after the file is recorded; an import never fails or waits because of it. The copy serves the reader, Send to Kindle and a second Download; a hand-over gives the file as it arrived. | Section 6e. |
+| 26 | The check of an EPUB accepts a `mimetype` entry that is not first, stored or deflated, when its content is exactly `application/epub+zip`, and a `container.xml` or package document that declares ISO-8859-1 or windows-1252, which it decodes by a fixed table. Everything that makes the check safe stays. | Owner's decisions of 2026-12-17 and the trial's baseline: 2 of 144 real EPUB files were refused for these alone (section 6f). |
+| 27 | An import folder is a fourth kind of Books folder. A file in it that has stopped changing is checked as a download is, identified from inside, added when Books does not have its book, and moved into a folder Axis keeps. Nothing that is not matched, a duplicate, a locked or broken file and folders are never moved or deleted. Books first; Movies and TV afterwards in a change of their own. | Owner, 2026-12-17 (section 7, "The import folder"). |
 
 ## Architecture
 
@@ -360,7 +376,7 @@ A finished book's download goes through the shared import, with the module's dec
 
 1. **Find the book's file.** Files of a book format are the candidates; images, `.opf`, `.nfo` and text files are left. Several files of one work in different formats: the first in the profile's order is taken, the rest are left with the download. Files of more than one work: the import is blocked as a pack, and a person assigns a file by hand.
 2. **Read it from inside.** The reader is bounded in size, depth and time, never follows a link inside the file, and has a fuzz target for each format.
-   - EPUB: a ZIP whose first entry is `mimetype` with `application/epub+zip`. Its `META-INF/container.xml` names the package document, whose `dc:title`, `dc:creator`, `dc:language` and `dc:identifier` are read. An EPUB is locked by DRM when `META-INF/encryption.xml` names an algorithm other than the two font obfuscations, or `META-INF/rights.xml` or `META-INF/license.lcpl` is present. The ZIP is read through GIO's raw deflate (`GZlibDecompressor`), so no new library is needed. XML is read by libxml2 without network access and without entity expansion.
+   - EPUB: a ZIP whose first entry is `mimetype` with `application/epub+zip` (since section 6f, a `mimetype` entry anywhere in the ZIP, stored or deflated, with exactly that content). Its `META-INF/container.xml` names the package document, whose `dc:title`, `dc:creator`, `dc:language` and `dc:identifier` are read. An EPUB is locked by DRM when `META-INF/encryption.xml` names an algorithm other than the two font obfuscations, or `META-INF/rights.xml` or `META-INF/license.lcpl` is present. The ZIP is read through GIO's raw deflate (`GZlibDecompressor`), so no new library is needed. XML is read by libxml2 without network access and without entity expansion.
    - MOBI and AZW3: the PalmDB header, the MOBI header and its EXTH records (100 author, 503 title, 104 ISBN, 524 language). A file is locked when the PalmDOC header's encryption field is not 0. KFX is refused as a format Axis does not file.
    - PDF: the header and the trailer only. A file with an `/Encrypt` dictionary is locked. A PDF's own title and author are often empty, so a PDF is matched by its release and its size alone, and its page says so.
 3. **Judge it.** The file's format must be one its name states (`.epub` is an EPUB). Its title and authors, where it gives them, must fit the work by the matching rule above, and its language a language of the profile; an ISBN it gives must be an edition of the work or unknown to the provider. A contradiction blocks the import with what the file says and what the book is, and "Import anyway" is the person's (the existing "import-all-anyway" rule).
@@ -409,7 +425,7 @@ This stage brings **Axis's first mail client and its first reader**. Each gets i
 - **What was read about Gmail on 2026-12-15**, for the design pass. Google's device authorization grant, the one the Hardcover sign-in uses, allows only the sign-in, Drive and YouTube scopes, not Gmail's. So the Gmail sign-in needs another grant, and the design pass chooses it. The scope `gmail.send` is "sensitive", and Google gives a client in "Testing" publishing status refresh tokens that expire after 7 days, so the project's client needs Google's verification before administrators can rely on it. Gmail's scope for full access to the mailbox, which SMTP with OAuth would need, is "restricted", so the plan is to send through the Gmail API with `gmail.send`, not through Gmail's SMTP. Google keeps at most 100 refresh tokens for each account and client, and drops the oldest without a warning.
 - **Which way to send, recommended.** With those facts, SMTP with an app password is the simple route for a Gmail account: Google offers an app password to an account with 2-Step Verification on (believed; the design pass reads Google's help page), and the administrator types it into the SMTP settings. Nothing is registered with Google or verified by it, and no token expires after 7 days or is dropped as the 101st. The Gmail sign-in stays in the plan by the owner's choice (2026-12-15), and the design pass designs both.
 - **Limits.** Before a send, Axis checks the file against the smaller of the two limits: the mail service's and Amazon's for a personal document. A file over it is not sent, and the page says why. Believed until read from Amazon's page: 50 MB for an e-mail, that Amazon takes EPUB by e-mail and converts it itself (MOBI no longer, and AZW3 not), and that the sender must be on the approved list (below). The design pass reads Amazon's page and confirms them.
-- **No converter.** Because Amazon converts an EPUB itself, an EPUB-first library needs no converter, and this change has none (decision 13). A book whose only file is a MOBI or an AZW3 is filed as it is; its page says that it cannot be sent to a Kindle by e-mail as it is, offers no Send to Kindle, and offers Download. A converter, run as a separate program in the helpers' sandbox on a copy, is a possible later change that needs the owner's decision. This plan makes no claim about the licence of any converter.
+- **No converter.** Because Amazon converts an EPUB itself, an EPUB-first library needs no converter, and this change has none (decision 13). A book whose only file is a MOBI or an AZW3 is filed as it is; its page says that it cannot be sent to a Kindle by e-mail as it is, offers no Send to Kindle, and offers Download. A converter, run as a separate program in the helpers' sandbox on a copy, is a possible later change that needs the owner's decision. This plan makes no claim about the licence of any converter. (Changed by the owner on 2026-12-17, decision 13: a book of the MOBI family is sent as the EPUB copy that stage 2c makes, section 6e, which also reads libmobi's licence. Until its copy is ready, the page says so and offers no Send.)
 - **A repaired copy.** Amazon refuses some EPUB files for faults that other readers forgive. The ones known: a document without its UTF-8 declaration, a link of the contents that points at a body element by its id, a missing or malformed language tag in the package document, and an image element without a source. Before Axis mails an EPUB, it copies the file into the work area of its volume and repairs those faults on the copy: it adds the declaration to a document that is valid UTF-8 without one (a document that is not valid UTF-8 is not repaired, and the book is not sent), points such a link at its document without the fragment, sets the language tag from the book's language as Axis knows it (the file's own when it is well formed, else the matched edition's, else the profile's first), and removes an image element without a source. The filed book never changes, and the copy is removed after the send. The repair is Axis's own code, bounded as the EPUB reader of stage 1c is, with a fuzz target. It is Axis's first writer of ZIP files: `mimetype` first and stored, the other entries deflated through GIO's `GZlibCompressor`. A copy that cannot be repaired within bounds is not sent, and the page says why. The list of faults comes from the research for the revision of 2026-12-15 and is believed; the design pass confirms it with Amazon's own words where Amazon gives them.
 - **Send when it arrives.** Off by default. On a book's page, or on a followed series or author, a person may choose "Send to <device> when it arrives", for one of their own device addresses. When the book is filed in a folder that Axis keeps, Axis sends it once, for that person, with the same checks, limits and record as a send by hand. A book handed over, or one that cannot be sent as it is, is not sent, and the book's history says why. One person's choice never sends to another person's device.
 - **The approved sender.** Amazon delivers mail only from an address on the person's "Approved Personal Document E-mail List". The page where a person adds a device address shows the address Axis sends from, and says to add it at Amazon first.
@@ -423,7 +439,7 @@ This stage brings **Axis's first mail client and its first reader**. Each gets i
 - **Images through Axis.** An image of the book is served by Axis from the EPUB, at an address under the book's page, for signed-in people only, after a check of its type (JPEG, PNG, GIF or WebP) and its size. Nothing of the book is served as it is.
 - **The place kept for each person.** Axis keeps the last page each person opened, and the book's page offers "Continue reading".
 - **No script and the content security policy unchanged.** Links between pages do the work, and htmx attributes of the library already shipped are allowed. The policy is not loosened for the reader.
-- EPUB only. A MOBI, AZW3 or PDF file is offered for Download and not read in the browser.
+- EPUB only. A MOBI, AZW3 or PDF file is offered for Download and not read in the browser. (Changed on 2026-12-17: a file of the MOBI family is read through its EPUB copy, section 6e. A PDF is still Download only.)
 
 **Out of scope for now: OPDS.** An OPDS catalogue served by Axis, for reading applications to browse and download from, was offered with this stage and not chosen; it may come later. Also out of scope: syncing a reader's place with Kobo devices or KOReader, shelves, and anything that exposes Axis to the internet beyond what it serves today.
 
@@ -621,7 +637,8 @@ What is sent, by format:
 
 - **EPUB:** the repaired copy (below).
 - **PDF:** a copy as it is, never repaired. The subject never says "convert" (believed: that word asks Amazon to convert a PDF), so Amazon keeps it a PDF. This adds to section 6b, which named no PDF.
-- **KEPUB, MOBI, AZW and AZW3:** not sent. The book's page says that it cannot be sent to a Kindle by e-mail as it is (decision 13).
+- **KEPUB:** not sent. The book's page says that it cannot be sent to a Kindle by e-mail as it is.
+- **MOBI, AZW, AZW3 and PRC:** never sent as they are (believed: Amazon no longer takes MOBI by mail, and does not take AZW3). Since 2026-12-17 (decision 13, section 6e), the EPUB copy that stage 2c made is sent in their place, through the steps of "The repaired copy" like any EPUB, with its SHA-256 checked against the copy's record. Until the copy is ready, or when it could not be made, the book's page says so and offers no Send.
 
 On the book's page, before a send: the format, the file's size against the smallest limit that applies (Amazon's for its attachment; the SIZE last seen, else `books.mail_max_bytes`, for the message that the filed file would make: its base64 in lines of 76 and 2 KiB of headers), the device's state, and the person's and the installation's last 24 hours. A Send button is shown only when all pass, and otherwise the page says which does not. In the job, all again, then the copy's size, and the exact size of the message against the SIZE that the server announces in that session.
 
@@ -1040,10 +1057,10 @@ The send:
 - `/books/kindle/message-id-kept`: Every try of one send carries the same Message-ID, a session cut off before the end included; Send again carries a new one (second reading, S5).
 - `/books/kindle/device-owner-tied`: The database refuses, at the commit, a send whose device is another person's, and at once a wish whose device is another person's; a device removed, and a person removed with their devices, leave each send with `device_id` null, whatever order the keys' actions run in (second reading, S6).
 - `/books/kindle/one-at-a-time`: Two sends queued together run one after the other, on the queue `books.mail`, and `axis-worker` cannot claim a `books.send` job.
-- `/web/books/mobi-not-sent`: A book whose only file is a MOBI offers Download and no Send, and says why.
+- `/web/books/mobi-not-sent`: A book whose only file is a MOBI, and whose EPUB copy is not ready or could not be made, offers Download and no Send, and says why. (With a ready copy, `/books/kindle/converted-sent`, section 6e.)
 - `/books/kindle/no-room`: Too little room for the copies is tried again on the schedule, uses a try, and fails with the reason after the last.
 - `/books/kindle/hash-check`: The filed file is read once; a file replaced after the copy was made is never read again; a file whose size or SHA-256 differs is not sent; a file with no SHA-256 is sent, the page says so, and its SHA-256 is recorded.
-- `/books/kindle/pdf-as-it-is`: A PDF is sent as it is, with no repair, and a MOBI, an AZW3 and a KEPUB are not sent.
+- `/books/kindle/pdf-as-it-is`: A PDF is sent as it is, with no repair; a KEPUB is not sent; and a MOBI and an AZW3 are never sent as they are, only as their EPUB copy (section 6e).
 - `/books/kindle/copy-tidy`: The work area's tidy leaves the copies of a send in `sending` whose token is the send's lease, and removes, after its grace time, those of a `failed` send and those of an earlier run of a send in `sending` whose token is not its lease; an `.axis-partial-` file on a Movies volume and on a TV volume is handled as before.
 - `/web/books/send-state`: The book's page says "the mail server took it", "cannot tell" or why it failed, that Amazon may still refuse it, the documents copied unchecked, and asks for the card again only while a send runs; beside Send again, after `not_known` and after `failed` on a refusal of the final line, it says that Send again can deliver a second copy, and after a failure before the end it does not; a send left behind says that Axis stopped trying.
 - `/web/books/history-private`: A send's events in History name neither the person nor the device; the sends card shows a send to its person and to administrators only, with the person's name to administrators.
@@ -1083,7 +1100,7 @@ Deferred, with task 10.12 (not in stage 2b): `/books/kindle/gmail-paste` (a past
 
 ### Left out
 
-E-mail of any other kind (notices stay out, as `openspec/project.md` says); receiving mail; sending to an address that is not an approved device, or to several at once; a second attachment; converting, and asking Amazon to convert a PDF; SMTP without TLS, and a switch that skips the certificate's check; the Gmail sign-in in stage 2b (designed above, task 10.12); sign-ins to other mail services (such as Outlook) and OAuth over SMTP (restricted for Gmail); signing mail with DKIM; learning whether Amazon delivered a book (that needs reading a mailbox); the project's own Google client; links to Amazon's pages for each store (question A3); sending a KEPUB; a plugin event for a send; and notices for each person, so that a person's own failed send is followed on the book's page only.
+E-mail of any other kind (notices stay out, as `openspec/project.md` says); receiving mail; sending to an address that is not an approved device, or to several at once; a second attachment; converting (but for the EPUB copy of a MOBI-family file that stage 2c makes, which is sent in the file's place), and asking Amazon to convert a PDF; SMTP without TLS, and a switch that skips the certificate's check; the Gmail sign-in in stage 2b (designed above, task 10.12); sign-ins to other mail services (such as Outlook) and OAuth over SMTP (restricted for Gmail); signing mail with DKIM; learning whether Amazon delivered a book (that needs reading a mailbox); the project's own Google client; links to Amazon's pages for each store (question A3); sending a KEPUB; a plugin event for a send; and notices for each person, so that a person's own failed send is followed on the book's page only.
 
 ### Decisions for the owner
 
@@ -1175,14 +1192,14 @@ A person who may read opens a book that Axis keeps in a folder of its own, as an
 | R4 | The bounded XML reader gains an XHTML mode: one document type declaration with no internal subset, and the named references of XHTML 1.0 from a fixed table. | EPUB chapters begin with a document type declaration and may use named references; the reader of stage 1c refuses both. |
 | R5 | A chapter is cut into pages by its amount of text and its number of nodes, at the edges of its blocks, the same way every time. | A page's number is then a place; no script measures a screen. |
 | R6 | A person's place is written when a page is opened by the person's own navigation. | It needs no script and no button. |
-| R7 | EPUB and KEPUB are read. PDF and the MOBI family are offered for Download only. | Each would need a large new parser, or the browser's own viewer on Axis's origin. |
+| R7 | EPUB and KEPUB are read. PDF and the MOBI family are offered for Download only. (Changed on 2026-12-17: the MOBI family is read through the EPUB copy of section 6e, by this reader, unchanged. PDF stays Download only.) | Each would need a large new parser, or the browser's own viewer on Axis's origin. The converter of section 6e runs libmobi in the helpers' sandbox, not in this reader. |
 | R8 | Who may read is the switch of section 6c (question A4), which gives Download too (question A5). | One decision for each person covers reading, sending and downloading. |
 | R9 | A book's text is placed only as text: each run of it is an htmx-glib fragment whose text is set, never markup. | htmx-glib escapes text; its raw markup calls would place a book's string as HTML. |
 | R10 | Nothing of a book is kept in the browser: reader pages and images are `no-store`, and reader pages carry `hx-history="false"`. | A household shares devices; htmx's history otherwise keeps a page's body in local storage. |
 
 ### Who may read
 
-An administrator, and a user whose switch "May read and send books" is on (section 6c, question A4). Never a requester. The book must have a present file of the format EPUB or KEPUB in a Books folder that Axis keeps: a book handed over is read in the library application, and a book found only in a Calibre library waits for open question 6. Each person's place is their own.
+An administrator, and a user whose switch "May read and send books" is on (section 6c, question A4). Never a requester. The book must have a present file of the format EPUB or KEPUB in a Books folder that Axis keeps, or, since stage 2c, a present file of the MOBI family there whose EPUB copy is ready (section 6e), which is read in its place: a book handed over is read in the library application, and a book found only in a Calibre library waits for open question 6. Each person's place is their own.
 
 ### Routes
 
@@ -1352,7 +1369,7 @@ The book's page offers "Continue reading" at the place, or "Start reading" at th
 ### What a book that cannot be shown safely gives instead
 
 - **PDF: Download only.** Showing it in a page would need either the browser's own PDF viewer, on a file served from Axis's origin, whose handling of a PDF's own scripts and forms differs from one browser to another, or a PDF renderer inside the daemon, which is a large parser of hostile input. Neither is in 2b. The book's page says: "This book is a PDF. Download it to read it."
-- **MOBI, AZW and AZW3: Download only.** Their text is compressed in formats of their own (PalmDOC, and HUFF/CDIC), and AZW3 holds KF8's parts; reading them needs a new decoder of hostile input. The page says so in the same way.
+- **MOBI, AZW and AZW3: Download only.** Their text is compressed in formats of their own (PalmDOC, and HUFF/CDIC), and AZW3 holds KF8's parts; reading them needs a new decoder of hostile input. The page says so in the same way. (Changed on 2026-12-17: that decoder is libmobi, run in the helpers' sandbox by stage 2c, and the reader shows the EPUB copy it leads to, section 6e. While the copy is not ready, or when it could not be made, the page says so and offers Download.)
 - **An EPUB that is locked or cannot be read as a whole:** the read page says why in one sentence, and offers Download to a person who may download.
 - **A chapter that cannot be read:** "Axis cannot show this chapter: <the reason>.", with Previous, Contents, Next and Download.
 - **An element that is not shown:** its `alt` text, or its placeholder.
@@ -1431,7 +1448,7 @@ Test programs: `tests/test-book-read.c` (the container, the XHTML mode, the rebu
 - `/web/books/read-previous-last`: Previous on an item's first page links to the previous item's `/last`, which answers 303 to its last page, or, when that item cannot be read, to its first address, which says why.
 - `/web/books/read-place`: The place is kept for each person, never shown to another, and starts again when the book's file changed; a `?to=` and a `/last` redirect write nothing; a page asked `cross-site` writes nothing; places go with their person and with their book.
 - `/web/books/read-rights`: An administrator, a user with and without the switch, a requester, the module off, a book handed over, and the image route with another book's file number.
-- `/web/books/read-not-epub`: A PDF, a MOBI and an AZW3 offer Download and no Read; a locked EPUB and a chapter that cannot be shown say why and offer Download.
+- `/web/books/read-not-epub`: A PDF, a MOBI and an AZW3 offer Download and no Read; a locked EPUB and a chapter that cannot be shown say why and offer Download. (Since stage 2c, a MOBI and an AZW3 offer Read once their EPUB copy is ready; the test keeps the case of a copy not ready, and `/web/books/converted-read` covers the rest, section 6e.)
 - `/web/books/read-csp`: Every reader page carries `AXIS_WEB_CSP` unchanged and alone; the image answers, and the file's 200, 206 and HEAD answers, carry it and the sandbox policy as two policies.
 - `/web/books/read-no-history`: Every reader page has `hx-history="false"` outside the `hx-disable` container, and `no-store`.
 - `/web/books/read-busy`: A third render at once waits, and past 10 seconds answers 503; a request beyond the eight waiting answers 503 at once; a fifth image waits, and past its sixteen answers 503.
@@ -1440,7 +1457,7 @@ Test programs: `tests/test-book-read.c` (the container, the XHTML mode, the rebu
 
 ### Left out
 
-The book's own CSS, even read and limited to its content; its fonts; MathML and SVG drawings; sound and video; laying out a fixed-layout book as pages; reading a PDF or a MOBI-family file in the browser; highlights, notes and bookmarks beyond the one place; searching inside a book; a choice of type size or typeface beyond the themes; reading offline; OPDS; Kobo and KOReader sync; reading in the request portal; and pages cut to the size of a screen.
+The book's own CSS, even read and limited to its content; its fonts; MathML and SVG drawings; sound and video; laying out a fixed-layout book as pages; reading a PDF in the browser, and a MOBI-family file other than through its EPUB copy (section 6e); highlights, notes and bookmarks beyond the one place; searching inside a book; a choice of type size or typeface beyond the themes; reading offline; OPDS; Kobo and KOReader sync; reading in the request portal; and pages cut to the size of a screen.
 
 ### Decisions for the owner
 
@@ -1467,6 +1484,366 @@ Each is marked "default taken; the owner may change it". The review agreed with 
 | S16 | "The security headers", "Nothing kept in the browser". |
 | N11, N12, N13, N14, N15 | "Download"; "From the EPUB to a chapter", step 4; "Addresses", step 5; "The place kept"; "Routes". |
 
+## 6e. The MOBI converter: design (stage 2c)
+
+Decided by the owner on 2026-12-17 ("yes to build it"), after the trial below. It reverses decision 13's first answer and every place of this change that said "no converter" (section 6b, section 6c's formats, section 6d's R7, and the spec requirement that this revision rewrites). Written on 2026-12-17, before any code, for the review by someone who did not write it (task 13.2). Nobody contacted an outside service for it.
+
+### What it does, and what it never does
+
+A book whose file is of the MOBI family (Mobipocket, AZW, AZW3 or KF8, and PRC) and that Axis keeps in a folder of its own gets an EPUB copy, which Axis makes in the background after the file is recorded. The reader shows the copy, Send to Kindle sends it, and Download offers it beside the file.
+
+Axis never:
+
+- changes, converts or replaces the book's own file, which stays as it arrived: one file for each book, as before;
+- converts anything else: no PDF, no EPUB, KEPUB or PDF into another format, and nothing into MOBI or AZW3;
+- removes DRM, in any way. A locked file is refused at import as today (section 6, step 2), never reaches the converter, and the converter is built without libmobi's code for DRM;
+- runs libmobi inside `axisd` or `axis-worker`;
+- trusts what the converter writes.
+
+### The trial
+
+Run on 2026-12-17 on a person's own files, with nothing committed: libmobi v0.12 on 361 files of the MOBI family, and Axis's reader on 144 EPUB files of the same person as a baseline. Only counts and kinds of construct are written here.
+
+- **The files.** 357 named `.mobi`, 3 `.azw3`, 1 `.prc`. By their headers: 354 Mobipocket version 6, 3 KF8 (the three AZW3), 2 version 4, 1 version 7 (the PRC), 1 unreadable. None was encrypted; 3 carried the records of a DRM scheme's identity without being encrypted, and converted. No hybrid file (KF7 and KF8 in one) was among them.
+- **The run.** libmobi's own tool, in a sandbox (no network, the system and the input read only, a folder of its own to write, 60 seconds, 1 GiB). 360 of 361 converted. The one that failed begins with zero bytes, an unfinished download, which Axis's check refuses too. No crash and no hang. Time: median 0.12 seconds, worst 0.69. Memory: median 6 MB, worst 25 MB. libmobi was not built with sanitizers; the program of the trial that read its output was (AddressSanitizer and UndefinedBehaviorSanitizer), with no finding over 505 files.
+- **What libmobi wrote.** Every output a ZIP with `mimetype` first and stored, `container.xml`, a manifest, and a spine whose items exist.
+- **Axis's reader on that output as written.** The check of section 6 accepted all 360, with title, author and language read for 360 and an ISBN for 305. KF8, 3 of 3: 183 chapters rebuilt with text, 53 images, contents from the NCX. Old Mobipocket, 357: one spine item each, which the rebuild of section 6d left empty in 352, because libmobi writes `<html>` with no XHTML namespace and the rebuild keeps only XHTML elements; and refused in 5: 4 for an end tag that does not match the element it would end (`<font><div>...</font></div>`, in files of 880 KB to 1.6 MB), and 1 for an XML declaration in the middle of its body. So 3 of 360 books were readable as libmobi wrote them.
+- **The constructs.** `<html>` without a namespace; `<guide>` with `<reference>` inside `<head>`; `<mbp:pagebreak/>` with a prefix that nothing declares; attributes of old HTML (`height`, `width` and `align` on `p`); `<img ...></img>` and `<br></br>`; elements that end in the wrong order; a stray XML declaration.
+- **After a plain clean-up by hand** (the namespace added; `guide`, `mbp:` elements and the stray declaration removed; nothing mended): 356 of 360 books fully readable, 536 of 540 chapters rebuilt with text, none empty. The rebuilt text was 1.00 to 1.07 of the text with its tags stripped (median 1.02: nothing lost; the excess is placeholders and alternative text). Pages of the reader for each book: median 10, most 118, none cut at the bound of 200. The 4 with elements in the wrong order still failed: they need a mend.
+- **Against an EPUB of the same book** (44 pairs): text 0.99 to 1.03 of the EPUB's; images equal or one more in all but one, which had fewer in its MOBI edition; contents in 34 of the 44 MOBI files against 39 of the EPUB files. An old Mobipocket book comes as one spine item that holds the whole book, with its contents as anchors in it.
+- **Not determined**: whether a Kindle or Amazon's mail takes the output; files with DRM; hybrid files; files made to be malformed; and the PRC and the unreadable file are single cases.
+- **The baseline, 144 EPUB files**: 142 accepted, 2 refused (section 6f). Of the 142: 5,964 spine items, every one rebuilt, 5 without text (pictures only); 982 images, none refused; contents in 134. No crash and no sanitizer finding.
+
+### Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| V1 | Only the MOBI family is converted, and only to EPUB. A file that is locked never reaches the converter, and libmobi is built without its code for DRM (its build's `--disable-encryption`). | Owner, 2026-12-17. |
+| V2 | libmobi runs in `axis-book-convert`, a helper program of Axis's own, started only through `axis_probe_run()` under the helper sandbox's probe profile: the input as descriptor 3, the one output as descriptor 4. No network, no name opened for writing, limits of time, memory and size. | A large parser of hostile files that Axis had not fuzzed. One descriptor to write is narrower than a folder to write. |
+| V3 | libmobi comes from a submodule, `deps/libmobi`, pinned to the commit of its release v0.12, built by Axis's own build for the image, the tests and the fuzz targets, and linked as a shared library. Not the distribution's package. | One source tested, fuzzed and shipped; built without DRM code; replaceable, as its licence asks (question C5). |
+| V4 | The helper writes a raw EPUB, what libmobi makes of the file. The daemon trusts none of it: it reads it with the bounded EPUB reader and writes a new EPUB. | The daemon's readers stay strict. |
+| V5 | The new EPUB is rebuilt from the allow-list of section 6d, written as XHTML of Axis's own, EPUB 3 with an NCX. The reader of section 6d is not loosened. | A copy that the reader, a Kindle and other readers take. |
+| V6 | Elements that end in the wrong order are mended by a bounded rule that only moves where an element ends: text is never moved, added or dropped. Past the bound, the book cannot be converted. | 4 of 360 in the trial (question C4). |
+| V7 | A book that comes as one part is split into chapters: at the contents' targets, else at page breaks, else at headings, then by size. | Chapters for the contents, the reader's bounds, and readers that handle long documents poorly (question C3). |
+| V8 | The copy is derived: one file in `.axis-converted` at the top of the volume that holds the book's file, never a file of the book, made again whenever it is gone or stale. | Question C1. |
+| V9 | A conversion is a job of its own, after the file is recorded. An import never fails or waits because of it. | |
+| V10 | The copy serves the reader, Send to Kindle, and a second Download. A hand-over gives the file as it arrived. | Below, "What the copy is used for". |
+| V11 | A crash, a hang or an output too large is never tried again for the same file and versions by Axis itself, and is one notice "Worth a look". | It is the file's doing, or a fault of the converter worth reporting (question C6). |
+
+### The helper program
+
+`axis-book-convert`, in `clients/book-convert/`: its `main()` is a few lines, and the conversion is a function of its own (`axis_book_convert_run()`, in `axis-book-convert-run.c`) that the fuzz target calls. It links libmobi, GLib, and the ZIP writer that the repair of section 6c needs (`src/import/axis-book-zip-write.c`, built by whichever of task 10.8 and stage 2c comes first). It is installed beside `axisd` and found by the path the build gives it, which the setting `books.converter_path` overrides, as `probe.ffprobe_path` does for ffprobe; it is never looked for in `PATH`.
+
+1. It reads the file from descriptor 3 (`fdopen()` and libmobi's `mobi_load_file()`), and takes no argument from the book: its command is the program and fixed numbers only.
+2. When libmobi says the file is encrypted (`mobi_is_encrypted()`), it writes nothing and exits with the code for "locked". It never calls a function of libmobi's for DRM, and with libmobi built without that code there is none to call. A print replica (`mobi_is_replica()`, a PDF inside a MOBI) exits with "a kind this converter does not convert". A hybrid file is read through its KF8 part, which is libmobi's default (believed; the trial had none).
+3. It parses the file (`mobi_parse_rawml_opt()`, with the contents read and the links rebuilt) and writes to descriptor 4 a ZIP, deflated, in the form that libmobi's own tool writes with its option `-e`: `mimetype`, `META-INF/container.xml`, the package document and NCX that libmobi builds, its markup parts, its flow parts and its resources. At most 10,000 entries.
+4. Its exit codes: 0, done; 10, locked; 11, a kind it does not convert; 12, libmobi could not read the file; 13, past one of its own bounds. Its standard output is discarded, and at most 4 KiB of its standard error is kept, written to the log at the debug level only, with control characters taken out, and never shown on a page.
+
+**How it is run** (`axis_probe_run()`, section "helper-sandbox" of the specifications):
+
+- the profile `AXIS_SANDBOX_PROBE`: it reads the descriptors it is given and the system's own files, opens nothing by name to write, and makes no socket; with the sandbox enforced and a required layer missing, it is not run, as any helper;
+- descriptor 3: the run's copy of the book's file (below, "The run"), opened read only; descriptor 4: the run's raw file in the work area, made by the daemon (`O_CREAT | O_EXCL`), the only file it can write;
+- a wall-clock limit of 60 seconds and a CPU limit of 60 seconds; an address space of 512 MiB; a file size limit (`RLIMIT_FSIZE`) of 4 times the input and 16 MiB, at most 1 GiB; the minimal environment of every helper; its own process group; the lowest priority;
+- in the daemon only, never on a worker: the job's kind is not a remote kind;
+- one at a time, on the queue `books.convert` with a concurrency of 1.
+
+**When it fails.** Nothing that the helper wrote is used unless the daemon's own reading of it passes (below). Each failure is recorded on the conversion with its reason, the run's work files are removed, and the book's page says why and offers Download:
+
+| What happens | Reason recorded | Tried again by Axis | The book's page |
+|---|---|---|---|
+| Exit 10 | `locked` | No | "This file is locked by DRM, and Axis does not convert it." (The import refuses a locked file, so this means that libmobi saw what the import did not.) |
+| Exit 11 | `not_convertible` | No | "Axis does not convert this kind of MOBI file (such as a print replica)." |
+| Exit 12, or another exit code | `unreadable` | No | "The converter could not read this file." |
+| Exit 13 | `too_large` | No | "This book is past what the converter takes." |
+| Dies of a signal that Axis did not send (`axis_probe_run_crashed()`) | `crashed`, with the signal's name | No | "The converter stopped on this file." The notice below. |
+| Killed at its time or CPU limit, or survives the kill (`AXIS_PROBE_RUN_UNKILLABLE`, whose child a thread then waits for) | `too_slow` | No | "The converter took too long on this file." The notice below. |
+| Past its file size limit (the write fails, or `SIGXFSZ`) | `too_large` | No | As exit 13. The notice below. |
+| Not started: the sandbox refused the run, or the program is missing | `not_started` | Yes, on the queue's back-off, without counting against the file | "Axis could not start its converter: <the sandbox's reason>." The sandbox's own notice says what to change. |
+| Exit 0, and the output is not an EPUB that the daemon reads within its bounds, or the normaliser refuses it | `not_epub` or `cannot_normalise`, with the rule | No | "The converter's output was not a book Axis could use: <the rule>." |
+| Too little room in the work area | `no_room` | Yes, on the back-off | "There is not enough room on <the disk> to convert the book." |
+
+"No" means that Axis does not try the same file with the same versions again by itself. An administrator's **Try again** makes a new conversion. A newer converter or normaliser (below, "When the converter is upgraded") tries failed conversions once more, except `locked` and `not_convertible`.
+
+**Fuzzed and run under sanitizers.** The trial found no crash in 361 real files, but libmobi was not built with sanitizers and real files are not files made to break it. So:
+
+- `tests/fuzz/fuzz-book-convert.c` calls `axis_book_convert_run()` on its input, linked with libmobi built from the submodule with the fuzz build's sanitizers, and asserts that the run ends within its bounds and that its output is either nothing or a ZIP that the EPUB reader reads or refuses within its bounds. Its seeds: the MOBI seeds of stage 1c, made-up files of each header version (4, 6, 7, KF8 and a hybrid) that a script writes (`tests/tools/make-mobi-seeds.py`: the PalmDB, the MOBI header, EXTH records and PalmDOC text, all made up), and hostile ones (a record past the end of the file, a count of records past the bound, an index that points at itself, a HUFF/CDIC table too large, an EXTH record longer than its file).
+- `make check` builds the helper with AddressSanitizer and UndefinedBehaviorSanitizer and runs it under the sandbox over every seed (`/book-convert/seeds-under-sanitizers`).
+- A finding in libmobi is fixed by a patch kept in the repository (`deps/patches/libmobi/`, applied by the build, and offered to libmobi's project), with the seed that found it.
+
+### libmobi in the image
+
+- **Where it comes from.** The submodule `deps/libmobi`, pinned to the commit tagged v0.12. A file of the repository, `deps/libmobi.pin`, records the tag, its commit id and the SHA-256 of the release archive of that tag; the build fails when the submodule is at another commit, and the stage's first pull request checks that the archive's files are the submodule's. The image's build stage builds it from that source, as it builds Axis from the repository, with libmobi's own build (autotools; a C99 compiler and zlib, which the image has): `--disable-encryption` (no code for DRM), `--with-zlib` (the system's zlib, not its bundled miniz), and its XML writer on (`--enable-xmlwriter`), which libmobi needs to write a package document and an NCX. The build checks that libmobi's configuration says encryption is off, and fails otherwise. libmobi can write XML with libxml2's writer, which the trial used, or with its own (`--with-libxml2=no`), which adds no library to the image. Default: its own. The first build of the stage compares the output of both on the seeds; when they differ, libxml2's writer is used (libxml2 is believed to be in the image already, as a library of ffmpeg's, and the build checks it), and the pull request says what it found.
+- **Why not the distribution's package.** It would be built with the code for DRM, at a version the tests and fuzz targets did not run, and without sanitizers. Whether Debian's stable release carries libmobi was not checked (question C5).
+- **The licence.** libmobi is under the LGPL-3.0-or-later (its `COPYING`); Axis is under the AGPL-3.0-or-later, and `axis-book-convert` is Axis's code that uses libmobi as a library, which the LGPL allows. What the image does, as the project reads the two licences (the owner confirms this reading before the first image with libmobi is published, task 13.13):
+  - libmobi is a shared library (`libmobi.so`), and the helper is linked to it dynamically, never statically, so that a person can replace it with another build of the library (LGPL-3.0, section 4).
+  - The image holds libmobi's licence (the text of the LGPL-3.0 and of the GPL-3.0 that it adds to) and a notice, in `/usr/share/doc/axis/third-party/libmobi/`: its name, its version and commit, that it is under the LGPL-3.0-or-later, that Axis's book converter uses it, and that its source is in Axis's repository at `deps/libmobi` at the same commit as the image's Axis, with any patch in `deps/patches/libmobi/`.
+  - The source of each image is Axis's source at its commit, submodules included; the release notes of a release that carries libmobi say so.
+  - `COPYRIGHT` names libmobi as a part with its own licence, as it names the parts under `deps/`.
+- **Its version** (the helper's own version and libmobi's) is printed by `axis-book-convert --version`, read once at start, shown on Helper programs beside ffmpeg's, and recorded on each conversion.
+
+### What is kept, and where
+
+**The book's own file stays as it arrived.** It is opened only read only, through the volume guard, and only to copy it (below). The rule "a book has one file" becomes: a book has one file of its own (`book_file`, which `has_file` reads), the one Axis filed or found, and only that file makes a book In library, is counted by the scanner, the library, identification and Duplicates, and is handed over. A file of the MOBI family may in addition have one EPUB copy that Axis made from it. The copy is not a file of the book: it has no row of `library_file` or `book_file`, it is a row of `book_conversion` that names the `book_file` it was made from, and it can be removed at any time and made again.
+
+**Where the copy lives: `.axis-converted/` at the top of the volume that holds the book's file**, beside `.axis-work` and `.axis-recycle`, named `<book_file id>-<conversion id>.epub` (`axis_volume_write_converted_name_valid()`). The volume write layer makes the folder when it is first needed, and writes in it only through its guard.
+
+Why not beside the book's file, as a second file in its folder (question C1):
+
+- A library folder holds the person's files, which other programs browse: a reading application, a backup, another library application. A second file would show there as a second book or a second format of it, and the project keeps one copy of a title.
+- The scanner, identification and Duplicates would have to tell Axis's copy from a file that a person put there, by its name alone.
+- The copy can be made again, so a backup of the library has no need of it.
+
+Why not in Axis's own data folder: it is small in most deployments and is not where the books are; the book's volume has the room, the write layer, the work area and the tidy, and a copy made on the same volume is placed with a rename.
+
+The cost: a person who browses the library on disk sees the file as it arrived and not the EPUB; the book's page offers the EPUB. A volume that Axis cannot write (a disk added read-only) gets no copy, and the page says so.
+
+**Never taken for a book's file.** The scanner leaves `.axis-converted` out at every volume's top, as it leaves `.axis-work` and `.axis-recycle` out, so no copy is ever in the library's index, identification, Duplicates, Leftovers, the import or the import folder of stage 3 (which refuses a folder in or above it). The disk's page under Storage counts the folder apart, as "EPUB copies made by Axis". A copy that a person copies by hand into a library folder or an import folder is a new file there, and is treated as any file.
+
+**When the book's file is removed** (by Delete with files, by a person, or found gone by a scan): its `book_conversion` rows go with its `book_file` row (ON DELETE CASCADE), and a copy whose row is gone is removed by the tidy (below). A copy is Axis's own and can be made again, so it is removed, never put into the recycle folder, which holds a person's files.
+
+**When the book's file is replaced by hand.** Each conversion records the source's identity when it was copied (device, inode, size, and the change and modification times to the nanosecond) and its SHA-256. Each use of the copy (a page of the reader, a send, a download of the EPUB) compares the file's identity, as `fstat` gives it on a descriptor just opened, with the record:
+
+- the same: the copy is used;
+- not the same: Axis reads the file's SHA-256 again (on the books module's worker thread; the page meanwhile says "Axis is checking the book's file"). The same SHA-256 (a file copied back by a backup tool): the record takes the new identity and the copy is used. Another SHA-256: the copy is not used again; its row becomes `superseded` (reason `source_changed`) and the tidy removes it. A new copy is made only when the file is again the one Axis recorded (`book_file.sha256`), or when its record is replaced (identification in stage 3, or a person linking it again); until then the page says "the book's file changed since Axis filed it", as section 6c says for a send. An identity is never taken as proof that a file is the same: only the SHA-256 is.
+
+**When the converter is upgraded.** Each conversion records the helper's version, libmobi's version and the normaliser's version (a number in the code, raised whenever the normaliser's output for the same input changes). A copy made by older versions is still used. When Axis starts with a newer normaliser, `books.convert-check` queues a new conversion for each copy of an older normaliser, at most `books.convert_remakes_per_hour` (20) an hour, one at a time; the old copy is used until the new one is ready, then its row becomes `superseded` and its file is removed. A newer libmobi alone remakes nothing, but tries failed conversions once more (question C7). A reading place in the old copy starts again, as a place in another file does (section 6d, "The place kept"); `book_place` gains `conversion_id` for this.
+
+**The tidy** (`src/transcode/axis-conversion-tidy.c`, which already accounts for the work area): in `.axis-converted`, it removes, after a grace time of an hour, a file whose name is of the form above when no `book_conversion` row in `placing` or `ready` names it, and when it is still, at the removal, the file it listed. A name of any other form is never removed, and is listed as a leftover on the disk's page. In the work area, the run's files (below) are accounted for by their names and the conversion's lease, as section 6c's copies are. Nothing is ever told by its inode alone.
+
+### The run
+
+A conversion is a row of `book_conversion` and a job of the kind `books.convert`, whose payload is the conversion's id and nothing else, keyed `books.convert:<id>`, with 3 attempts on the queue's back-off for the reasons that may pass. Every run takes the conversion with its own lease token, as a send does (section 6c, "The statements that change a send"), and names its work files with it.
+
+1. **Room.** In the work area of the volume that holds the book's file, above `import.free_space_floor`: 6 times the file's size and 32 MiB (the copy, the raw output at its limit, the new EPUB). With less, the run waits (`no_room`).
+2. **Read the book's file once.** Opened read only through the volume guard; read once, whole, into `.axis-convert-<conversion id>-<run token>-source`, made exclusively in the work area, its SHA-256 taken from the same bytes. The SHA-256 must be `book_file.sha256`, or nothing is converted ("the book's file changed since Axis filed it"). A file with no SHA-256 recorded (one linked in stage 3) is converted, and its SHA-256 recorded, as question A11's default does for a send. The identity of the file, read on the same descriptor, is recorded.
+3. **Run the helper** on the copy, into `.axis-convert-<conversion id>-<run token>-raw`.
+4. **Normalise** the raw file into `.axis-convert-<conversion id>-<run token>-epub` (below), and check it.
+5. **Place.** Record the new file's SHA-256, size and final name, and the state `placing`, in one transaction under the lease; then rename it into `.axis-converted/` under its final name, without replacing a name (`renameat2(RENAME_NOREPLACE)`, or the volume write layer's fallback); then record `ready`.
+6. **Remove the run's own work files**, by their names, which hold its token, whatever came of the run.
+
+| State | Written before it is entered | Ways out | A restart of the daemon in this state | The book's page |
+|---|---|---|---|---|
+| `queued` | The row and its job, in the transaction that records the book's file (after a savepoint, below), or by `books.convert-check`, or by a person's Try again | `running`, by the take | The job is claimed as usual | "Axis is making an EPUB copy of this book, for reading and sending. The book's own file stays as it is." |
+| `running` | The take: the run's token in `lease` | `placing`; `failed`; `queued` (a reason that may pass, not the job's last attempt) | The next run takes it with its own token; the files of the run before it, which hold another token, are left to the tidy | As `queued` |
+| `placing` | The new file's SHA-256, size and final name, under the lease | `ready` | At the final name, a regular file of the recorded size whose SHA-256 is the recorded one: `ready`. Else, the run's `-epub` work file with that SHA-256: renamed now, then `ready`. Else: `queued` again, for a new run. Nothing is told by its inode | As `queued` |
+| `ready` | The rename made | `superseded` (the file changed, or a newer copy is ready) | Final until then | Read, Send, and Download of both files; "An EPUB copy that Axis made on <date> from the MOBI file", with the tags mended and the parts made |
+| `failed` | The reason | None. Try again, or a newer converter, makes a new row | Final | The reason, from the table of "When it fails", and Download |
+| `superseded` | The reason (`source_changed`, `newer`) | None | Final; its file goes to the tidy | Not shown |
+
+At most one conversion of a `book_file` is open (`queued`, `running` or `placing`), and at most one is `ready` (two unique indexes).
+
+**An import never fails or waits because of a conversion.** The conversion's row and its job are made in the transaction that records a `book_file` of the MOBI family in a folder that Axis keeps (an import, the import folder, and in stage 3 a link by identification or by hand), after a savepoint, by an insert that skips a conflict (`ON CONFLICT DO NOTHING` on the open conversion's index). When it fails all the same, the transaction goes back to the savepoint and commits the file's record without it, and `books.convert-check` (at start and hourly) makes the conversion. The import's own work never waits for a conversion: the conversion is a job of its own, on its own queue.
+
+**When.** By default, when a file is recorded (`books.convert`, on; question C2). With `books.convert` off, a file is converted when a person who may read first opens Read or asks for Send, or when an administrator presses "Make an EPUB copy" on the book's page; the page says that the copy is being made. A book handed over to an ingest folder is never converted: Axis keeps no file of it.
+
+### The normaliser
+
+In the daemon, `src/import/axis-book-normalise.c`, GLib only, in the fuzz library. Its input, the raw file, is hostile: it may be anything a compromised helper chose to write.
+
+1. **The container** is read by the bounded EPUB reader (section 6d, step 2), with its bounds and with section 6f's, except two that the normaliser widens for itself: one markup part may hold up to 64 MiB inflated (an old Mobipocket book is one part), and the whole raw file up to 256 MiB inflated.
+2. **Each XHTML item of the spine** is read by the bounded XML reader in its **mending mode** (below), and rebuilt into Axis's tree by the rebuild of section 6d (`src/import/axis-book-chapter.c`), with the allow-list, the content model and the bounds of section 6d, except: up to 1,000,000 elements in a part (the nesting stays 64 read and 32 kept), and with the converter's rules (below).
+3. **Split** the parts (below).
+4. **Images.** An image of the raw manifest that a kept `img` names, or that the raw package names as its cover, is checked by the header reader of section 6d (`src/import/axis-book-image.c`) and copied byte for byte when it is a JPEG, a PNG, a GIF or a WebP within its bounds. Anything else (a BMP, an SVG) is dropped, and its `alt`, else the placeholder "A picture that Axis does not show", is in its place. Fonts, stylesheets and scripts are never copied.
+5. **The contents** are read as section 6d reads them (the navigation document, else the NCX, within 2,000 entries and 6 levels), each target resolved to its new part and id. A book with no contents gets one entry for each part, named by its first `h1` to `h3` when it has one, else "Part N".
+6. **Write the new EPUB** with the ZIP writer: `mimetype` first and stored; `META-INF/container.xml` of fixed text; `OEBPS/package.opf`, `OEBPS/nav.xhtml`, `OEBPS/toc.ncx`, `OEBPS/text/part0001.xhtml` and on, and `OEBPS/images/image0001.<ext>` and on, deflated, each entry's time fixed. The same input and versions give the same bytes.
+7. **Check the result** (below, "The checks of the result"). Any failure: `cannot_normalise`, with the rule.
+
+**The converter's rules,** besides those of section 6d:
+
+- **No namespace means XHTML.** In a part of the raw file, an element with no namespace in scope is read as XHTML, since libmobi writes old HTML without one. The reader of section 6d keeps its rule.
+- **Unknown prefixes.** An element whose prefix no `xmlns` declares is dropped with its content, except `mbp:pagebreak`, which becomes a split mark and nothing else. `guide` goes with `head`, which the allow-list drops whole.
+- **Ids for the whole book.** An id becomes `bk-N`, N its number in the whole book, at most 100,000, since parts are cut from one document. A link becomes a relative address in the new EPUB (`part0007.xhtml#bk-212`), made by Axis from the target's part and id; any other address is handled as section 6d says (no link, its text kept, an address outside the book shown as text).
+- **The XHTML that Axis writes.** `<?xml version="1.0" encoding="utf-8"?>`, `<!DOCTYPE html>`, an `html` element in the XHTML namespace with `lang` and `xml:lang`, a `head` with `<meta charset="utf-8"/>` and the book's title as text, and a `body` with the part's tree; every text and attribute value escaped; void elements written as `<br/>`. No stylesheet: formatting that the book carried only in CSS (italics by a class, centred text) is lost, as in the reader (section 6d, question B1).
+
+**The mending mode** of the bounded XML reader (`src/indexer/axis-indexer-xml.c`), a third mode beside the indexers' and the XHTML mode. Only the normaliser uses it: the reader of section 6d, the repair of section 6c and the indexers never do, and their tests pass unchanged. It is the XHTML mode with exactly three mends:
+
+1. An XML declaration or a processing instruction after the start of the document is skipped.
+2. An end tag that matches no open element is skipped.
+3. An end tag that matches an open element that is not the current one ends every element above that element, in order, and then that element.
+
+Everything else is refused as in the XHTML mode: a DTD, an internal subset, an entity outside the table, invalid UTF-8, a document cut short, and the bounds. At most 10,000 mends in a part: past it, the book cannot be converted (`cannot_normalise`). A mend never moves, adds or drops text: it only changes where an element ends, so that text after a mended end tag belongs to an element further out. `<font><div>T</font></div>` becomes `<font><div>T</div></font>`, and `font` is then unwrapped by the allow-list. Some text may lose its emphasis; none is lost. The page says how many tags were mended. (Question C4: the other way is that such a book cannot be converted.)
+
+**Splitting.** A part is split when the raw spine has one XHTML item (old Mobipocket), and when a part has more than 256 KiB of text or 20,000 nodes. A KF8 book's parts are kept as libmobi gives them unless they pass that size.
+
+1. Split points are the edges between blocks at the top level of the rebuilt `body`, after a lone wrapper `div` is opened, as section 6d's pages open it.
+2. The marks come from one source, the first of these that gives two parts or more: the contents' targets (a part begins at the top-level block that holds a target's id); else the page breaks (a `mbp:pagebreak` at the top level, or first in a top-level block); else the headings `h1` and `h2` at the top level.
+3. Then a part with more than 256 KiB of text or 20,000 nodes is cut at block edges by size, as section 6d cuts pages, and a part with no text and no image is joined to the next.
+4. At most 5,000 parts, the spine's bound of section 6d: a book that would need more cannot be converted.
+5. The cut is the same for the same input every time, and the parts' text joined is the text before the cut (`/book-normalise/split-*`).
+
+Why not one long item that the reader pages (question C3): a whole book in one item passes the reader's bounds of a chapter (8 MiB and 100,000 elements) for long books; its contents become anchors in one chapter; and readers other than Axis's handle one long document poorly (believed: older devices limit a document to about 300 KB).
+
+**The package document** that Axis writes, EPUB 3:
+
+- `dc:identifier`, the unique identifier: `urn:uuid:` and a UUID made from the first 16 bytes of the book's file's SHA-256 (RFC 9562, version 8), so the same file gives the same identifier; and an ISBN that the file gives, as `urn:isbn:`;
+- `dc:title` and `dc:creator`: what the file said of itself, as the import stored it (`book_file`), else the title and first author of the book's filed name;
+- `dc:language`: the file's own, else section 6c's order (the edition's, then the profile's first);
+- `dcterms:modified`: when the book's file was recorded, to the second, in UTC;
+- the cover image marked `cover-image`, when it passed its checks;
+- the manifest and the spine of the parts, all linear, the navigation document and the NCX. Nothing of a provider's record is written into the copy beyond the filed name's title and author.
+
+**The checks of the result.** Each conversion, not only the tests:
+
+- **The text is kept.** The characters that are not white space, in order, of the raw parts' bodies (outside the elements that the allow-list drops with their content) are the same as those of the new parts (outside the placeholders and alternative text that Axis writes). The normaliser takes both from its own trees as it builds them, and refuses its output when they differ.
+- **A fixed point.** The new EPUB is read by the EPUB reader with its usual bounds, and each part, rebuilt by section 6d's rebuild in its XHTML mode, gives the tree that the normaliser wrote: every part is one that the reader shows whole.
+- **Clean for a Kindle.** The repair of section 6c ("The repaired copy", step 3) finds none of its four faults in it.
+
+### What the copy is used for
+
+| Use | What is used | Why |
+|---|---|---|
+| Reading in the browser (section 6d) | The copy, read as any EPUB, through the same routes; the image route's file number is the book's file's | The reader stays as it is. |
+| Send to Kindle (section 6c) | The copy, through the steps of "The repaired copy", read once into the send's own copy and its SHA-256 checked against the conversion's; `book_send.conversion_id` records it. The attachment is named `<Title> - <Author>.epub`. A send when the book arrives (section 6c) waits for the copy: its job is put back while the conversion is open, for at most an hour after the file's record, and is not sent, with the reason, when the conversion failed or the hour passed | Believed: Amazon takes EPUB by mail and converts it, and takes MOBI no longer and AZW3 not. Until the copy is ready, no Send. |
+| Download | Both: "Download the file" (as it arrived) and "Download as EPUB (made by Axis)" (`GET /books/<id>/file/epub`), with Download's headers, named `<Title> - <Author>.epub` | A Kindle by cable takes the original, and an AZW3 keeps what the copy drops; other readers take the EPUB (question C8). |
+| A hand-over to an ingest folder | The file as it arrived, as today | The hand-over happens at import, before any copy exists, and Axis keeps nothing of a book after it; the application converts by its own settings (Calibre-Web-Automated converts to EPUB by default), and a copy of a copy would lose what the original keeps (styles, fonts, KF8's layout). |
+| A library browsed on disk | The file as it arrived | The copy is in Axis's own folder (above). |
+
+### Pages, notices and settings
+
+- **The book's page**, for a book of the MOBI family: the copy's state in one sentence (the state table), Read and Send once it is ready, the two Download buttons, the tags mended and the parts made, and for administrators Try again after a failure, or "Make an EPUB copy" when `books.convert` is off.
+- **Helper programs** (System) lists the book converter with its version, libmobi's version, and what its profile lets it do.
+- **The disk's page** counts `.axis-converted` apart.
+- **The notice** `books.convert`, "Worth a look", for administrators: one for each book whose conversion `crashed`, was `too_slow` or `too_large`, naming the book and linking to its page; it ends when a later conversion of the file is ready, or the file goes. Other failures are said on the book's page only (question C6).
+- **Settings**: `books.convert` (on), `books.converter_path`, `books.convert_remakes_per_hour` (20).
+- **The guide**: the page "Read or download a book" (`docs/31-read-or-download-a-book.md`), which today says that Axis converts nothing, says what the copy is, where it lives and what it drops, in the same pull request.
+
+### What is stored
+
+The migration `books_convert`:
+
+- **`book_conversion`**: `id`; `book_file_id` (not null, `book_file`, ON DELETE CASCADE); `state` (CHECK: `queued`, `running`, `placing`, `ready`, `failed`, `superseded`); `lease` (uuid; CHECK: set in `running` and `placing`); `job_id` (`job`, ON DELETE SET NULL); `reason` (a code, CHECK `^[a-z_]{1,40}$`); `signal_name` (text, at most 16 characters); `source_sha256` (bytea, 32 bytes), `source_device`, `source_inode`, `source_size`, `source_ctime_ns`, `source_mtime_ns`; `sha256` (bytea, 32 bytes), `size_bytes`, `file_name` (CHECK of the name's form) and the volume, set from `placing` on; `converter_version`, `libmobi_version` (text, at most 40 characters each); `normaliser_version` (integer); `mends`, `parts`, `images_dropped` (integer, at least 0); `created_at`, `started_at`, `ended_at`. Unique: one open (`queued`, `running`, `placing`) and one `ready` for each `book_file_id`. Indexes: `book_file_id`, `job_id`, `(state)` for the check job.
+- **`book_place.conversion_id`** (`book_conversion`, ON DELETE SET NULL).
+- **`book_send.conversion_id`**, in the mail client's own migration (section 6c), when the mail client and stage 2c are both built.
+- `book_event_kind` replaced with `converted` and `convert_failed`, whose text names neither a person nor a device.
+
+### Threats and how each is met
+
+| Threat | How it is met |
+|---|---|
+| A MOBI made to exploit libmobi | libmobi only in the helper, under the probe profile: no network, no socket, no name opened to write, its one output a descriptor, limits of time, memory and size, the minimal environment; fuzzed with sanitizers, and run under them over the seeds in `make check`. |
+| A helper made to write a hostile EPUB: a ZIP bomb, a name with `..`, an entity, a part of countless elements | Nothing of it is trusted: the bounded EPUB reader, the normaliser's bounds, the mending mode's refusals, the allow-list. |
+| Script, styles or addresses outside the book carried into the copy, and from it into a Kindle or another reader | The allow-list of section 6d; only addresses that Axis makes inside the copy; images checked; no stylesheet, font or script copied. |
+| Text lost, added or moved by the mend, the rebuild or the split | The check of the text on every conversion, and the fixed point. |
+| The book's own file changed | Opened read only, read once into a copy; the helper reads only that copy; its SHA-256 recorded and compared. |
+| DRM removed | Locked files never reach the converter; the helper refuses an encrypted file; libmobi built without its code for DRM, which the build checks. |
+| A copy taken for a book's file, or a person's file removed as a copy | A folder of Axis's own that the scanner leaves out; a name form; rows; the tidy removes only its own form without a row, never by an inode alone; a name of another form is never removed. |
+| A stale copy served after the file was replaced | The identity compared at each use, and the SHA-256 read again when it differs. |
+| A disk filled | The room checked first; the helper's file size limit. |
+| A converter that hangs | Its time limits; one conversion at a time; the import never waits for one. |
+| A secret reaching the helper | The helper gets the minimal environment and the descriptors of the book only. |
+| The image breaking libmobi's licence | A shared library, its licence and notice in the image, its source in the repository at the image's commit; the owner confirms the reading. |
+
+### Tests
+
+Test programs: `tests/test-book-convert.c` (the helper and its run, against seeds and stand-in programs, no database), `tests/test-book-normalise.c` (the normaliser and the mending mode, no database), `tests/test-books-convert.c` (the job, the states, the folder and the uses, with a database), `tests/test-web-books.c` (the pages), and the fuzz targets `tests/fuzz/fuzz-book-convert.c` and `tests/fuzz/fuzz-book-normalise.c`. The normaliser's target asserts that every output it accepts passes the three checks of the result and contains only elements and attributes of the allow-list and addresses that Axis made.
+
+- `/book-convert/helper/run-spec`: The helper is run with the probe profile, the copy as descriptor 3, the raw file as descriptor 4, no working directory to write, the limits above, and not on a worker; the helper-sandbox tests cover what the profile refuses.
+- `/book-convert/helper/locked`: A made-up MOBI whose encryption field is set exits "locked" and writes nothing; a locked file at import never makes a conversion.
+- `/book-convert/helper/no-drm-code`: The built libmobi's configuration says encryption is off, and the helper names no function of libmobi's for DRM (`make check-book-convert`).
+- `/book-convert/helper/not-convertible`: A made-up print replica and a KFX container exit as a kind the converter does not convert.
+- `/book-convert/helper/crashed`, `/book-convert/helper/too-slow`, `/book-convert/helper/too-large`, `/book-convert/helper/not-epub`: A stand-in program in the converter's place that kills itself with SIGSEGV, that sleeps past the limit, that writes past its file size limit, and that writes a ZIP bomb, a name with `..` and a part with an entity: each is `failed` with its reason, nothing is placed, the work files are gone, and the first three make the notice.
+- `/book-convert/helper/no-sandbox`: With the sandbox set to enforce and a layer of the probe profile missing, the helper is not started, the conversion waits with the sandbox's reason, and libmobi reads nothing in the daemon.
+- `/sandbox/book-convert`: Under the sandbox, the helper reads descriptor 3 and writes descriptor 4 within its limit, and opening a file of the book's folder by name, writing a file by name, making a socket and writing past its limit are refused or end the run.
+- `/book-convert/not-in-daemon`: `axisd` and `axis-worker` do not link libmobi, and the helper is the only program that does (`make check-book-convert`).
+- `/book-convert/seeds-under-sanitizers`: The helper built with AddressSanitizer and UndefinedBehaviorSanitizer converts or refuses every seed under the sandbox with no finding.
+- `/book-normalise/no-namespace`: A raw part with `<html>` without a namespace, `guide` in `head`, `mbp:pagebreak`, the attributes of old HTML, `<img></img>` and `<br></br>` gives XHTML in the XHTML namespace with the text in order.
+- `/book-normalise/mend`: `<font><div>T</font></div>`, an end tag that matches nothing and an XML declaration after the start are mended and counted, with the text in order; 10,001 mends in a part make the book `cannot_normalise`; a document cut short is refused.
+- `/book-normalise/mending-mode-only-here`: With the mending mode off, the XML reader refuses each of those as before; the reader of section 6d, the repair of section 6c and the indexers' tests pass unchanged.
+- `/book-normalise/text-kept`: Over every seed, the characters that are not white space are the same before and after; a normaliser made to drop one run, through a test hook, refuses its own output.
+- `/book-normalise/split-contents`, `/book-normalise/split-pagebreaks`, `/book-normalise/split-headings`, `/book-normalise/split-size`: A one-part book is split at its contents' targets, else at its page breaks, else at its headings, then by size; the same every time; the parts' text joined is the text before; the contents point at the right part and id; 5,001 parts are refused.
+- `/book-normalise/kf8-parts-kept`: A made-up KF8 book keeps its parts, and a part past the size is cut.
+- `/book-normalise/images`: A JPEG and a GIF are copied byte for byte, a BMP and an SVG are dropped with their `alt`, and the cover is marked.
+- `/book-normalise/output`: The output is read by the EPUB reader, every part is a fixed point of the rebuild, the repair of section 6c finds none of its four faults, `mimetype` is first and stored, and two conversions of one input give the same bytes.
+- `/book-normalise/package`: The title, the authors, the language and the ISBN are the file's own; the identifier is the same for the same file.
+- `/books/convert/after-import`: A MOBI filed by an import makes one conversion in the import's transaction; the import does not wait for it; with the conversion's insert made to fail, the file is recorded and `books.convert-check` makes it.
+- `/books/convert/restart-in-each-state`: A daemon stopped in `queued`, `running` and `placing` gives, at its next start, one ready copy, and the work files of the run before are removed by the tidy.
+- `/books/convert/never-a-book-file`: The scanner leaves `.axis-converted` out; Duplicates, identification, Leftovers and the import folder never list a copy; the book's `has_file` and state are as before; the disk's page counts the folder apart.
+- `/books/convert/original-unchanged`: The book's file has the same SHA-256, size and times after a conversion that succeeded and after each failure.
+- `/books/convert/original-removed`: The copy of a removed file is removed by the tidy after its grace time; a file of another name form in the folder is left and listed.
+- `/books/convert/original-replaced`: A file with a new identity and the same SHA-256 keeps its copy; one with another SHA-256 makes the copy `superseded`, not served, and the page says why.
+- `/books/convert/upgraded`: A newer normaliser remakes copies in the background within the hourly pace, the old copy is served until the new is ready, and a reading place in it starts again.
+- `/books/convert/no-room`: Too little room waits on the back-off and says why.
+- `/books/convert/only-mobi-family`: An EPUB, a KEPUB and a PDF are never converted; a handed-over book never is.
+- `/web/books/converted-read`: A MOBI with a ready copy offers Read, and the reader shows its parts and images.
+- `/web/books/converted-download-both`: Both Download buttons, with the file as it arrived and the EPUB, each with Download's headers and its own name.
+- `/books/kindle/converted-sent`: A send of a MOBI sends its copy, checked against the conversion's SHA-256, named `.epub`, and records the conversion; with no ready copy, no Send. Built with the mail client, after stage 2c.
+- `/books/kindle/converted-when-it-arrives`: A send when a MOBI arrives waits for its copy, is sent once the copy is ready, and is not sent, with the reason, when the copy fails or an hour passes.
+- `/books/convert/notice`: A crash makes one notice that names the book and links to its page; a later ready copy ends it; a refusal as `not_epub` makes none.
+- `/books/handover/original-not-converted`: A MOBI handed to an ingest folder is handed over as it arrived, and no conversion is made.
+- `/web/books/convert-state`: The page says each state of the table, offers Download after each failure and Try again to administrators only; `books.convert` off shows "Make an EPUB copy".
+
+### Review
+
+The design is reviewed by someone who did not write it before any code (task 13.2), and the code before it is merged (task 13.12). The review of the code tries a MOBI that makes libmobi crash or hang under the sanitizers; a stand-in helper that writes a ZIP bomb, a name with `..`, a part with script, an entity and a part of 64 MiB; a book's file replaced during a run; a crash at each step of "The run"; it checks the book's file's SHA-256 before and after, that no copy reaches the library, Duplicates or Leftovers, that no function for DRM is linked, and the image's notices.
+
+### Left out
+
+Converting a PDF, a KEPUB or an EPUB; converting to MOBI, AZW3 or KFX; KFX at all; removing DRM; a print replica's PDF; the book's own CSS, fonts and layout in the copy; converting a book that Axis does not keep (handed over, or found only in a Calibre library, open question 6); a copy beside the book's file; and running the converter on a worker.
+
+### Decisions for the owner
+
+Each is marked "default taken; the owner may change it".
+
+- **C1. Where the copy lives.** Default taken: `.axis-converted` at the top of the book's volume, never a file of the book, made again when it is gone. The other way: beside the book's file, as a second file in its folder, which the scanner, Duplicates and identification must then tell from a person's file by name. Default taken; the owner may change it.
+- **C2. When a file is converted.** Default taken: in the background, as soon as the file is recorded (`books.convert` on), so that Read and Send work at once. The other way: only when a person first reads or sends it, or at a button, which keeps the disk's room for books that are used. Default taken; the owner may change it.
+- **C3. A book that comes as one part.** Default taken: split at the contents' targets, else at page breaks, else at headings, then by size. The other way: one long item that the reader pages, which a long book's size can push past the reader's bounds. Default taken; the owner may change it.
+- **C4. Elements that end in the wrong order.** Default taken: mended by the three rules, at most 10,000 in a part, never changing the text. The other way: such a book cannot be converted, its page says so, and Download is offered (4 of 360 in the trial). Default taken; the owner may change it.
+- **C5. Where libmobi comes from.** Default taken: the submodule pinned to v0.12, built without DRM code. The other way: the distribution's package, where one exists, which is built with that code and at a version the tests did not run. Default taken; the owner may change it.
+- **C6. A notice when the converter crashes, hangs or writes too much.** Default taken: one "Worth a look" notice for each such book, linking to its page. The other way: the book's page only. Default taken; the owner may change it.
+- **C7. Copies made by an older normaliser.** Default taken: remade in the background, 20 an hour, the old copy served meanwhile, and a reading place in it starting again. The other way: remade only when a person presses Try again. Default taken; the owner may change it.
+- **C8. Download of a converted book.** Default taken: both the file as it arrived and the EPUB. The other way: the file only, with the EPUB used only by the reader and Send. Default taken; the owner may change it.
+
+## 6f. The EPUB check: two strictnesses relaxed (task 14)
+
+Decided on 2026-12-17 from the trial's baseline (section 6e): Axis's check of section 6 accepted 142 of 144 real EPUB files, whose 5,964 spine items its reader rebuilt with none refused. It refused two, both common in real collections:
+
+- one whose package document declares `encoding="iso-8859-1"` while every byte of it is ASCII; with that one word changed to `utf-8`, it passed;
+- one whose `mimetype` entry is not the first entry of its ZIP. It is not strictly an EPUB, and every reader the person used opened it.
+
+A task of its own (task 14), not a part of the converter, and reviewed by someone who did not write it.
+
+### What makes the check safe, and stays
+
+- The ZIP is read through its central directory within the bounds of `src/import/axis-book-file.h` (10,000 entries, a directory of 4 MiB, the sizes of each entry), with no ZIP64, no encrypted entry, and no name with `..` or starting with `/`.
+- Every entry is inflated to exactly its stated size, no more, within its bound.
+- The marks of DRM.
+- The XML reader: no DTD (one document type declaration without an internal subset in the XHTML mode), no entity outside its fixed table, no external reference, no I/O, well-formed UTF-8 as it reads.
+- A `mimetype` entry whose content is exactly `application/epub+zip`: a ZIP without one is not an EPUB.
+- The format that the file's name states.
+- Chapters in UTF-8 only (section 6d).
+
+### What real collections fail, and is relaxed
+
+1. **`mimetype` first and stored.** The EPUB container asks for it so that a program can tell an EPUB from its first bytes. Axis never tells a format that way: it reads the central directory. So the check takes the `mimetype` entry at any place in the directory, stored or deflated, when it is the only entry of that name and its content, inflated, is exactly `application/epub+zip` (at most 64 bytes inflated; a longer, different or second `mimetype` is refused). The first-bytes check of a download (stage 6) takes `PK` and the bytes 3 and 4 of a ZIP's local header for an EPUB, never `mimetype` at byte 30. Every ZIP that Axis writes, the repaired copy of section 6c and the copy of section 6e, has `mimetype` first and stored, whatever the original did. Download serves a file as it is.
+2. **A declared encoding other than UTF-8.** For `META-INF/container.xml` and the package document only, the two documents that the check reads (each at most 1 MiB), a declaration of ISO-8859-1 (`iso-8859-1`, `iso_8859-1`, `latin1` or `l1`, case ignored) or windows-1252 (`windows-1252` or `cp1252`) is taken. The bytes are decoded by a fixed table into UTF-8 before the reader reads them, and the reader is told that the declaration's encoding is handled. ISO-8859-1: each byte is the character of its value. windows-1252: the same, except that the bytes 0x80 to 0x9F are the characters of its table, and 0x81, 0x8D, 0x8F, 0x90 and 0x9D, which have none, make the document refused. The result is valid UTF-8 by construction, at most twice the document's size. A document whose every byte is below 0x80 is the same in UTF-8 and is read as it is. Any other declared encoding (UTF-16, Shift_JIS and the rest) is refused, as today, with the encoding named.
+
+### What follows elsewhere
+
+- **The repair of section 6c** edits a document by byte spans of what the reader read. A package document that the check decoded (a byte at or above 0x80 with a declaration of section 6f) is copied as it is stored, never edited; when it needs the language edit, the book is not sent ("the book's package document is written in ISO-8859-1 or windows-1252, and Axis does not edit it"). An ASCII one is edited as any.
+- **Chapters are unchanged:** a chapter that declares another encoding is still not shown, and says why (section 6d), and the repair still copies it as stored (question D1).
+- **What the file says of itself** is decoded, so a title written in ISO-8859-1 is stored and matched as the same title in UTF-8.
+
+### Tests
+
+In `tests/test-book-file.c`, with fuzz seeds of each form in `tests/fuzz/fuzz-book-epub.c`:
+
+- `/book-file/epub/mimetype-not-first`: An EPUB whose `mimetype` is the third entry is accepted, and its title is read.
+- `/book-file/epub/mimetype-deflated`: A deflated `mimetype` with the right content is accepted.
+- `/book-file/epub/mimetype-content`: A `mimetype` of `application/zip`, one with a line feed after the type, one of 65 bytes inflated, and two `mimetype` entries are refused with the reason.
+- `/book-file/epub/no-mimetype`: A ZIP without `mimetype` is refused as not an EPUB.
+- `/book-file/epub/package-latin1`: A package document declared ISO-8859-1 that is all ASCII is accepted with its bytes as they are; one with the byte 0xE9 in its title gives the title with U+00E9 (a small e with an acute accent) in UTF-8.
+- `/book-file/epub/package-windows-1252`: The byte 0x93 is read as a left double quotation mark; the byte 0x81 refuses the document.
+- `/book-file/epub/package-other-encoding`: A package document declared Shift_JIS, and one in UTF-16, are refused, naming the encoding.
+- `/book-file/epub/strict-unchanged`: Every hostile seed of stage 1c is refused as before (an entity, a ZIP bomb, a `..` entry, an encrypted entry, ZIP64).
+- `/book-read/chapter/xhtml-mode`: Unchanged; a chapter declared ISO-8859-1 is still not shown.
+- `/book-file/kindle-fix/latin1-package`: A decoded package document is copied as stored, and a missing language then stops the send with the reason.
+- `/book-file/download-first-bytes`: A direct download of an EPUB whose `mimetype` is not first passes the first-bytes check (with stage 6).
+
+### Decisions for the owner
+
+- **D1. Other encodings in chapters.** Default taken: chapters stay UTF-8 only; ISO-8859-1 and windows-1252 are decoded in `container.xml` and the package document only, where the trial met them. The other way: decode chapters the same way, which makes the repair of section 6c copy every such chapter as stored. The trial's 5,964 chapters had none. Default taken; the owner may change it.
+- **D2. A deflated `mimetype`.** Default taken: taken, stored or deflated, when its content is exact. The other way: only a stored one. Default taken; the owner may change it.
+
 ## 7. Books already on disk (stage 3)
 
 Identification learns books. In a Books folder that Axis keeps, each book file is read from inside as the import reads it, and matched to a work by its ISBN first (an edition the provider knows), then by its title and authors, then by its folder's names (`Author/Title`). A loose file, one that is not under `Author/Title` (a file at the folder's top, or in a folder of any other name), is identified the same way, without the folder's names. A match by ISBN, or by title and authors that only one work fits, is sure and linked; the rest wait for a person on the Identify page, with what the file says. Nothing on disk is changed, and a loose file is not moved.
@@ -1484,6 +1861,128 @@ The other two ways that question 5 weighed: Calibre-Web's OPDS catalogue, behind
 
 **Duplicates.** Files of books join the Duplicates page. Two files are listed as one work's when they give an ISBN of the same work, or, when either gives none, when their titles (folded as the title key is folded, without a subtitle) and their first authors are the same. Each file is listed with its format, size, folder and what it says of itself, and no probe is needed. Nothing is removed, moved or replaced without a person's word on that page, and a file in a Calibre library is listed and never offered for removal.
 
+### The import folder
+
+Decided by the owner on 2026-12-17: "an 'import' directory that we can dump folders/files into that will just process them and bring them into axis", and its scope, "do books first then the rest afterwards". So this stage builds an import folder for books, and Movies and TV get one afterwards, in a change of their own (below, "Movies and TV, afterwards"). Written on 2026-12-17, before any code; the stage's review reads it (task 5.9).
+
+**What it is.** A fourth kind of Books library folder, beside "A folder Axis keeps itself", "An ingest folder that a library application watches" and "A Calibre library that Axis only reads": **"An import folder: Axis takes the books put here and files them"**, the value `import` of `library_root.mode`. A kind of library folder, not a thing of its own under Storage, because the three kinds before it are, and because a library folder already brings what it needs: a disk that Axis knows, the volume guard, the write layer, the work area, the scanner's rules for what it reads and the form on the folder's page. Its settings, on that form:
+
+- **Where its books are filed** (required): a Books folder of the first kind, "A folder Axis keeps itself". An import folder is never filed into an ingest folder or a Calibre library: a person who wants that files the book into a folder Axis keeps and lets the hand-over do the rest by its own rules.
+- **The format profile** of the books it adds (by default the built-in "Ebook, any format").
+- **Add books that Books does not have yet** (on). Off: a file of an unknown book waits for a person like one that cannot be matched.
+
+What the form says under the kind: "Put book files here, or folders of them. Axis takes each file once it stops changing, checks it, finds its book, and moves it into <the folder>. A file that it cannot match, a second file of a book, and a locked or broken file stay here, and Axis lists them on the Import folder page. Axis never deletes anything here, and never removes a folder." When the destination is on another disk: "The folder's disk is not the destination's, so Axis copies each file, checks the copy, and then removes the file here."
+
+The kind is refused at a volume's top, at or under `.axis-work`, `.axis-recycle` or `.axis-converted`, for a folder above or below another library folder, and for a folder whose files Axis keeps in its library, as stage 2 refuses an ingest folder (`axis_storage_set_root_mode()`). The scanner never reads an import folder as a library: its files are not in the library's index, Leftovers or Duplicates, and are not books until they are moved.
+
+**Where the code lives.** The watch, the state table and the move are the shared import layer's (`src/import/axis-import-folder.c`), which knows nothing of books, as the hand-over's steps are (`import_handover`); a module gives hooks: which names and sizes it takes, the checks of a file, the identification, the name it is filed under, and the record. Books gives them in this stage; the change for Movies and TV gives its own.
+
+**When a file has stopped changing.** A person copying a folder in over a network may take an hour, and a time stamp alone says little: a copy keeps the source's modification time, and a clock may be wrong. So a file is taken only when all of these hold:
+
+1. **Seen still twice.** The watch (`books.import-folder`, every minute, and sooner on an inotify event, which is only ever a hint: a lost event, a folder on a network or an overflow of the queue changes nothing) lists the folder and records each regular file's device, inode, size, modification time and change time, to the nanosecond. A file is settled once two looks at least `books.import_settle` (2 minutes) apart, and the last one at least that long after its change time by the system's clock, see the same five values. Any change starts the wait again.
+2. **Not being written, where the kernel can say.** When Axis's user owns the file on a local file system, Axis asks for a read lease (`fcntl(F_SETLEASE, F_RDLCK)`), which the kernel refuses while any process has the file open for writing; a refusal for that reason starts the wait again. Where a lease cannot be asked for (another owner, a network file system), the two looks alone decide, and the folder's page says so.
+3. **Not a name that a program writes to first.** A name that begins with a dot or ends in `~`, `.part`, `.partial`, `.crdownload`, `.download`, `.tmp` or `.temp` is passed by and not listed.
+4. **The same after it is read.** The file is read through one descriptor, and its five values are taken again on that descriptor after the read: any difference starts the wait again, and nothing is recorded of the read.
+5. **Whole.** A file that the checks below refuse as cut short (a ZIP whose directory is missing, a MOBI whose records pass its end, a PDF without its end) is looked at again after `books.import_settle`: when its five values changed meanwhile, it was still being written, and it settles again; when they did not, it is refused as broken.
+
+**The checks.** Each settled file gets the checks that a downloaded book gets (section 6, step 2), on the bytes that Axis read: a size between 10 KiB and the profile's limit; a format by its extension and by its contents, which must agree; the format among the profile's; the marks of DRM; the bounds of the readers; and, for an EPUB, section 6f's check. A file that fails is **refused**, with its reason, and left where it is. A locked file is refused as locked, never converted, and its row says so.
+
+**Identification, from inside the file.** What the file says of itself (stored by `axis_book_file_stored()`) is matched as stage 3 matches a loose file:
+
+1. **An ISBN** that the file gives, looked up at the provider: an edition of one work settles it.
+2. **The title and the authors** that the file gives, searched at the provider (Hardcover when it is signed in, else Open Library, decision 2): a work that only one candidate fits, by the rules of "Hold and ask" (a clean candidate only, never a guess).
+3. **The folder's names**, when the file is in a folder of the import folder named like `Author/Title` or `Author - Title`, are used as stage 3 uses them, after the file's own words.
+4. When the work is a book of Books, the file is that book's. When it is not, and "Add books that Books does not have yet" is on, Axis adds it, as Add a book does, into the destination with the folder's profile, monitored, and the book's history says that the import folder added it. When it is off, the file waits.
+
+A provider that cannot be reached, or the day's budget spent, is not a failure: the file stays in `identifying` and is tried again on the provider's back-off, never matched by a guess. A file with no ISBN, no title and no folder's names waits at once.
+
+**The move.** Putting a file into an import folder is the person's permission for Axis to move it out: that is what the folder is for, and the form says so. Axis moves a file only when it is checked, identified, and the book has no file of its own:
+
+1. **Claim it.** Record the state `placing` with the run's token, the file's SHA-256 and its five values; then rename the file, on its own disk, into the work area: `.axis-work/.axis-import-<item id>-<run token>`, without replacing a name (`renameat2(RENAME_NOREPLACE)`). The person's folder no longer shows it, and no other program takes it half-moved.
+2. **Check that it is the same file.** Open the claimed name, compare its device, inode and size with the record, and read its SHA-256 again from the same descriptor. Any difference: rename it back under its first name (without replacing one; if the name was taken meanwhile, it stays in the work area and the row says where), and the file waits with the reason "the file changed while Axis moved it".
+3. **Place it** under the destination as `<Author>/<Title>/<Title> - <Author>.<ext>`, as an import places a book, by the film's placing (`place_film()`) and its refusal of a name that is taken (`name_taken`). On the same disk, a rename. On another disk, a copy into the destination's work area (`.axis-partial-<import id>`), flushed, its SHA-256 compared with the record, renamed into place, and only then the claimed file removed by its work name, which holds the run's token, after a last comparison of its device, inode, size and SHA-256 with the record.
+4. **Record it** in one transaction: the `book_file` with `came = 'import_folder'`, the import's record (`import_file`), the item's state `done`, and, for the MOBI family, the conversion of section 6e (which never holds this up).
+
+**What is never moved or deleted:**
+
+- a file that cannot be matched, or that waits for a person: it stays where the person put it;
+- a second file of a book that already has one (below);
+- a refused file: locked, broken, of a format the profile does not take, too large or too small;
+- a file that changed while Axis read it;
+- folders: an import folder's folders are never removed, even when Axis has moved every file out of them, and an empty folder is left as it is (question E6);
+- anything outside the import folder, and anything that is not a regular file (a link, a device, a socket): a symbolic link is passed by and listed as passed by, never followed.
+
+**Duplicates.** A file whose book already has a file of its own is never filed, and never replaces that file, whatever its format or size (no upgrades, ever). It stays where it is, its row says "This book already has a file" with a link to the book, and it is listed on Duplicates beside the book's file. A person may then remove it by hand, or dismiss it on the Import folder page. Two files in the folder of one book are taken in order of their names, the first filed and the second a duplicate.
+
+**What waits for a person: the Import folder page** (`/books/import-folder`, for administrators, under Books). One row for each file that needs a person, with its name and its folder within the import folder, its size and format, what it says of itself, and the reason:
+
+| Reason | What the person can do |
+|---|---|
+| No book found (no ISBN, no clean match, or "add books" off) | **Choose the book**: search by title, author or ISBN as Add a book does, and pick a book of Books or a work to add; the file, already checked, is then moved as above. **Dismiss**: Axis forgets it and leaves it where it is, and does not look at that file again while its five values stay the same. |
+| More than one book fits | The candidates, each with why, to choose from; or Choose the book; or Dismiss. |
+| This book already has a file | A link to the book, and Duplicates; Dismiss. |
+| Refused: locked by DRM, broken, not a format the profile takes, too large or too small | Dismiss. The reason says what the file is, and that Axis does not remove DRM. |
+| The file changed while Axis moved it, or a claimed file could not be named back | Where it is now; Try again; Dismiss. |
+| An archive | "Unpack it here, and Axis takes the books in it." Dismiss. |
+
+The page also lists, for an hour after each, the files that Axis moved, with a link to each book, and its header says how many files are being watched and settling. A row leaves the page when its file is moved or gone, or when it is dismissed.
+
+**Formats, archives and the rest.**
+
+- **Formats**: the profile's. A file of the MOBI family is filed as it is and then converted (section 6e); an EPUB, a KEPUB and a PDF are filed as they are.
+- **Archives**: none. A `.zip`, `.rar`, `.7z` or `.tar` file is listed as an archive and left, with "Unpack it here" (question E1). An EPUB is a ZIP, and is told apart by its extension and its `mimetype`, never unpacked.
+- **Cover images, `metadata.opf` and other files** beside a book (`.jpg`, `.png`, `.opf`, `.nfo`, `.txt`, `.html` and any name of no book format) are left as they are, not listed one by one, and counted on the page as "other files left here". Axis takes the cover from the provider, and what the book says of itself from the book.
+- **Nested folders**: read to four levels below the import folder's top; deeper ones are listed once as "too deep".
+- **Bounds**: 10,000 entries a look (the rest on the next), 1,000 rows waiting for a person (past it, new files are listed as waiting without being read, and the page says so), one file checked at a time, and a file read once whole into memory only within the profile's size limit, else from its descriptor in parts as the import reads.
+
+**Notices.** One notice, `books.import_folder`, "Waiting for you", for each file that needs a person (any reason of the table but the archive, which the page alone says), naming the file and linking to its row on the Import folder page (`/books/import-folder#item-<id>`). It ends when the row leaves the page. A file that waits on the provider makes no notice until it has waited a day.
+
+**The state table.** One row of `book_import_item` (stage 3's migration) for each file seen, keyed by the folder and the file's path within it, with its five values and, once read, its SHA-256. The lesson of stage 2: nothing is told by its inode alone, since a file system gives a freed inode to the next file made, so every decision on a file at a name compares its device, inode and size and, before anything is moved or removed, its SHA-256 read through an open descriptor.
+
+| State | Written before it is entered | Ways out | A restart of the daemon in this state |
+|---|---|---|---|
+| `settling` | The file's five values, at a look | `checking` (settled); gone | Nothing on disk changed: the wait starts again at the next look. |
+| `checking` | Settled | `identifying`; `refused`; `settling` (it changed) | Nothing on disk changed: checked again. |
+| `identifying` | The checks passed, with the SHA-256 | `placing`; `waiting`; `duplicate`; `settling` (it changed) | Nothing on disk changed: identified again; a book that this item added is found by the item's id on the book's history, never added twice. |
+| `waiting` | The reason | `placing` (a person chose the book); `dismissed`; `settling` (it changed) | Final until a person acts. |
+| `duplicate` | The book with a file | `dismissed`; `placing` (the book's file is gone, and a person asks) | Final until a person acts. |
+| `refused` | The reason | `dismissed`; `settling` (it changed) | Final until a person acts. |
+| `placing` | The run's token, the SHA-256, the five values, the destination's name | `done`; `waiting` (it changed, or a name is taken) | Decided by names and the SHA-256: a file at the destination's name whose SHA-256 is the record's, with no `book_file`: recorded, and on another disk the claimed name, still the record's by its values and SHA-256, removed. Else the claimed name in the work area whose values and SHA-256 are the record's: placing resumed. Else the file at its first name with the record's values and SHA-256 (the claim was not made): placing resumed. Else nothing found: `waiting`, "Axis cannot find the file it was moving", with the names it looked at. A claimed name with another SHA-256 is never removed or moved: it is listed with the work area's leftovers, and the row says where. |
+| `done` | The `book_file` and the import's record | None | Final. |
+| `dismissed` | A person's word | `settling`, when the file's five values change | Final while the file stays as it was. |
+| `gone` | The file not at its name at a look that could read the folder | None | Final. A folder that cannot be read concludes nothing. |
+
+A file that is the record's by its values is the same item; a new file at a name whose item is final, with other values, is a new item. A row that is `done`, `gone` or `dismissed` is removed after `import.recycle_retention`.
+
+**Restart in each state** is in the table. The claim's name holds the item's id and the run's token, so a run never takes another's claimed file, and the work area's tidy leaves a claimed name whose item is `placing` and lists, never removes, any other: it is a person's file.
+
+**Tests** are tasks 5.20 to 5.42. **The review** of the stage tries a file written slowly over two minutes, a file replaced during each step, a crash at each step of the move, a second file of a book, a file named like Axis's work names, a symbolic link to a file outside, a folder of 100,000 files, an archive, and a locked file, and checks that no file but a moved one leaves the folder and that no folder is removed.
+
+#### Decisions for the owner
+
+The scope, books first and Movies and TV afterwards, is the owner's decision of 2026-12-17, not a question. Each of these is marked "default taken; the owner may change it".
+
+- **E1. Archives.** Default taken: none; an archive is listed and left, with "Unpack it here". The other way: ZIP only, unpacked into the work area within bounds (entries, sizes, names, depth), its books taken as files of the folder and the archive left. Default taken; the owner may change it.
+- **E2. How long a file must stay unchanged.** Default taken: two looks at least 2 minutes apart, and 2 minutes after its change time, with a read lease where the kernel gives one. The other way: longer (10 minutes) for folders on a network. Default taken; the owner may change it.
+- **E3. The profile of the books it adds.** Default taken: "Ebook, any format", so that what a person puts in is taken in its format. The other way: the folder's destination's own default profile. Default taken; the owner may change it.
+- **E4. Books that Books does not have.** Default taken: added, monitored, into the destination. The other way: such a file waits for a person, who adds the book. Default taken; the owner may change it.
+- **E5. A destination on another disk.** Default taken: allowed, as a verified copy and then the removal of the file in the import folder, which the form says. The other way: the destination must be on the import folder's disk, so a move is only ever a rename. Default taken; the owner may change it.
+- **E6. Folders emptied by the moves.** Default taken: left as they are; Axis never removes a folder. The other way: an empty folder that Axis emptied, holding nothing else, is removed after a day. Default taken; the owner may change it.
+
+#### Movies and TV, afterwards
+
+The owner decided on 2026-12-17 that books come first and the rest afterwards. An import folder for Movies and TV is a change of its own, on the same shared layer (its state table, its settledness and its move), with its own design pass. Its open questions, for that change and not this one:
+
+- **What says what a file is.** A film's file says almost nothing of itself: its name and its folder's name are the evidence, read by the release-name parser, with the probe; no ISBN.
+- **What a release is.** A folder of one film with extras, samples, subtitles and a `.nfo`; a season pack; a disc's folder (`VIDEO_TS`, `BDMV`); which files go together, and which are left.
+- **Settling large files.** A file of 60 GB copied over a network for an hour; whether two looks two minutes apart are enough.
+- **Files that another program still uses**, such as a torrent client that seeds them: the folder must not take a file that a client seeds, and the project keeps nothing for seeding.
+- **Its overlap with Import by hand**, which already moves a download's files into the library at a person's word.
+- **No upgrades, and one copy of a title**: a second file of a film is a duplicate, never a replacement, as here.
+- **TV's structure**: a series, its seasons and episodes, and an episode found without its series.
+- **Which library folder** a file goes to, when there are several of a kind.
+- **The conversions** of the media layer, which a film may then get.
+
 ## 8. Pages
 
 Named plainly, under Media, Books:
@@ -1500,8 +1999,11 @@ Named plainly, under Media, Books:
 | Format profiles | `/books/profiles` | The format profiles, for administrators. |
 | Sending books | `/books/sending` | Stage 2b: the way of sending books to devices and its settings, Check the server, the device addresses that wait for approval and those decided, and the last 24 hours' sends. For administrators (section 6c). |
 | Book sources | `/books/sources` | Stage 6: the installed direct sources, with their terms, hosts, limits, use, quota and switch, and where to get a key; from stage 6b, the IRC source with its network, channel, nickname and the state of its connection. For administrators. |
+| Import folder | `/books/import-folder` | Stage 3: for each import folder, the files that wait for a person with the reason and what can be done, the files moved in the last hour, and how many are settling. For administrators, in Books' row while an import folder exists (section 7, "The import folder"). |
 
-Library folders of the kind Books get the hand-over choice on their page, under Library, with what each kind means (section 6, step 0). Stage 3 adds the third kind, a Calibre library that Axis only reads, and the field of an ingest folder that names its Calibre library.
+Library folders of the kind Books get the hand-over choice on their page, under Library, with what each kind means (section 6, step 0). Stage 3 adds the third kind, a Calibre library that Axis only reads, the field of an ingest folder that names its Calibre library, and the fourth kind, an import folder, with its destination, its profile and whether it adds books.
+
+Stage 2c adds, on a book's page, the state of its EPUB copy, the second Download (`/books/<id>/file/epub`), and for administrators Try again and "Make an EPUB copy"; and the book converter on Helper programs (section 6e).
 
 Stage 2b adds a book's chapter pages (`/books/<id>/read`, with the page in the address) and its images (section 6d), its file (`/books/<id>/file`), Sending books, each person's device addresses on their account page, and "Send to <device> when it arrives" on a book's page and on a follow's (section 6c).
 
@@ -1515,6 +2017,8 @@ Each names its one book, folder or source and links to the page where it is acte
 - A direct source that answers with a browser challenge, refuses its key (Anna's Archive's 403), reached its daily limit or its quota, or whose host does not answer as the source does: the source's row on Book sources.
 - The IRC source's connection down for an hour: its row on Book sources.
 - A followed series or author whose refresh failed three times in a row: its page.
+- Stage 2c: a conversion that crashed, took too long or wrote too much, "Worth a look", for administrators: the book's page (section 6e, question C6).
+- Stage 3: a file in an import folder that needs a person, "Waiting for you": its row on the Import folder page (section 7).
 - Stage 2b: the mail server, when it or its settings fail sends (its certificate, TLS, a sign-in refused, the sender refused): Sending books (section 6c, question A10, default taken). No notice is made about a person's send, which its person follows on the book's page, until notices for each person exist.
 
 A book added by a follow is history, not a notice. It is an event that notices outside Axis can carry.
@@ -1536,7 +2040,8 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 1c | `books_import` | `book_file`; `book` and `book_file` in the checks of `import_file.kind` and `import_file.role`; the file kind `book` in the library's check (`0006_library.sql`); the plugin triggers on `book_grab` and `book_file`. |
 | 2 | `books_handover` | `book_handover`; `book_root` (a Books folder's mode, keyed by the folder). As built: `library_root.mode`, `import_handover` and `book_handover` ("Stage 2 as built"). |
 | 2b | `books_in_hand` | As built ("Stage 2b as built"): `app_user.books_in_hand` and `book_place` only, the mail client's tables in a migration of their own. As the designs decide (sections 6c and 6d): `book_device` (each person's device addresses and their approval), `book_send`, `book_send_wish` (for a book; stages 4 and 5 add a follow), `book_place`, `book_mail_status` (the notice of the mail server), `app_user.books_in_hand` (question A4), and the four new kinds of `book_event`, with the keys, unique constraints and delete rules of section 6c, "What is stored". The deferred Gmail sign-in (task 10.12) has a migration of its own, `book_mail_signin`, when it is built. |
-| 3 | `books_identify` | The kind `book` where identification's tables check a kind; the third kind of Books folder (a Calibre library that Axis only reads) in `book_root` (since stage 2, a third value of `library_root.mode`), and the Calibre library that an ingest folder names. |
+| 2c | `books_convert` | `book_conversion`, `book_place.conversion_id`, and the kinds `converted` and `convert_failed` of `book_event` (section 6e, "What is stored"). `book_send.conversion_id` is the mail client's migration's. |
+| 3 | `books_identify` | The kind `book` where identification's tables check a kind; the third kind of Books folder (a Calibre library that Axis only reads) in `book_root` (since stage 2, a third value of `library_root.mode`), and the Calibre library that an ingest folder names. The import folder: the value `import` of `library_root.mode`, its settings (the destination, the profile, whether it adds books), `book_import_item` (section 7, "The state table"), and `import_folder` in the check of `book_file.came`. |
 | 4 | `books_series` | `book_follow` (the series tables came in 1a). |
 | 5 | None expected | The author mode is a column `book_follow` has from stage 4. |
 | 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`. |
@@ -1547,21 +2052,23 @@ Each is made with `make new-migration`, and each new foreign key gets its index.
 
 ## Stages
 
-Each stage stands alone, ends in something the owner can use on their own system, and adds its guide page and its known limits. The rows are in the order of the work that the owner accepted on 2026-12-15: 1b, 1c, 2, 2b, 3, 4, 5, 6 (Library Genesis and the download for members first), 6b (IRC, with its own design pass), 7. Stage 1a is built. The "Review" column says which stages someone who did not write them reviews before they are merged: 1a, 1c, 2, 2b (design and code), 3, 6, 6b (design and code) and 7.
+Each stage stands alone, ends in something the owner can use on their own system, and adds its guide page and its known limits. The rows are in the order of the work that the owner accepted on 2026-12-15, with stage 2c and the task on the EPUB check placed on 2026-12-17: 1b, 1c, 2, 2b, 2c (the MOBI converter), the EPUB check (task 14), 3, 4, 5, 6 (Library Genesis and the download for members first), 6b (IRC, with its own design pass), 7. Stage 1a is built. The "Review" column says which stages someone who did not write them reviews before they are merged: 1a, 1c, 2, 2b (design and code), 2c (design and code), the EPUB check, 3, 6, 6b (design and code) and 7.
 
 | Stage | What the owner can do at its end | Pull requests | Review |
 |---|---|---|---|
 | 1 | Add a book by search, have it found on Usenet or a torrent indexer, downloaded, checked and filed as Author/Title. | Three. 1a: the module, the kind `book`, the two providers and the Hardcover sign-in, the Add form, the book's page, the list and Wanted (nothing searched yet: a list of wanted books). 1b: the name reader, the book search at the indexers, the format profiles, the search, the grab and the follow-up. 1c: the file readers, the import, the notices, the events for plugins, the guide page. | 1a keeps a provider's token and 1c writes into a library: each is reviewed by someone who did not write it. |
 | 2 | Have the book handed to Calibre-Web-Automated instead, with the folder's form saying which kind of folder it is. | One. | Writes into an ingest folder: reviewed. |
 | 2b | Download a book, send it to a Kindle by SMTP (a Gmail account through an app password) as a repaired copy, have it sent when it arrives, and read it in the browser. | Three: the design passes first (the mail client with the repair, the reader), then one for Download and Send to Kindle, and one for the reader. | Axis's first mail client and first reader: each design reviewed before code, and each pull request reviewed, by someone who did not write it. |
-| 3 | See the books already in a Books folder, loose or filed, or in a Calibre library, and not download them again; see two files of one work on Duplicates. | One or two. | Reads another application's library and parses its files, and removes a duplicate at a person's word: reviewed. |
+| 2c | Read a MOBI or an AZW3 in the browser, send it to a Kindle, and download it as an EPUB, through a copy that Axis makes; the book's own file unchanged. | Two: the design's review first, then the converter (the helper, libmobi in the image, the normaliser and the copy). | A library of another project that parses hostile files, and a new file written beside a person's books: the design reviewed before code, and the pull request reviewed, by someone who did not write it. |
+| The EPUB check | File an EPUB whose `mimetype` is not first, or whose package document is in ISO-8859-1 or windows-1252. | One (task 14). | Widens what a check of hostile files accepts: reviewed. |
+| 3 | See the books already in a Books folder, loose or filed, or in a Calibre library, and not download them again; see two files of one work on Duplicates; put books into an import folder and have them filed. | Two or three: identification and the Calibre library, then the import folder. | Reads another application's library and parses its files, removes a duplicate at a person's word, and moves the files that a person put into the import folder: reviewed. |
 | 4 | Follow a series. | One. | |
 | 5 | Follow an author. | One. | |
 | 6 | Search and fetch from Library Genesis and through Anna's Archive's download for members, then from Project Gutenberg and Standard Ebooks. | Three: the definition format, its engine and the built-in client with made-up sources; then the Book sources page with Library Genesis and the download for members, after the one request with the owner's key; then Project Gutenberg and Standard Ebooks. | Fetches from the internet, holds a member's key and writes files: reviewed. |
 | 6b | Search IRC and receive books from its bots. | Two: the design pass first, then the IRC source. | A new protocol, a standing connection and files from strangers: the design reviewed before code, and the pull request reviewed, by someone who did not write it. |
 | 7 | Let others ask for a book, in Axis and in the portal. | One or two. | Touches the portal API: reviewed. |
 
-The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2, and stage 6b, which the owner added the same day, right after stage 6. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with the switch of question A4 (section 6c, question A5, default taken), and requesters never download. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 6b needs stage 6's built-in client and Book sources page; stage 3 needs stage 2 for its part on the library application. "Send when it arrives" comes for a book in stage 2b, and for a followed series or author in stages 4 and 5, which bring the follows.
+The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2, and stage 6b, which the owner added the same day, right after stage 6. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with the switch of question A4 (section 6c, question A5, default taken), and requesters never download. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 6b needs stage 6's built-in client and Book sources page; stage 3 needs stage 2 for its part on the library application. Stage 2c needs stage 1c (the MOBI reader and the import) and the reader and Download of stage 2b, which are built; it does not need the mail client, which waits on checks that only the owner can make (task 10.3), so it can be built first, and brings the ZIP writer that the mail client then uses. Send to Kindle takes the copy when both are built (`/books/kindle/converted-sent`). The task on the EPUB check needs nothing new, and comes before stage 3, whose identification and import folder read real collections. The import folder needs stage 3's identification, and converts through stage 2c when it is built (before it, a MOBI is filed as it is, and converted by `books.convert-check` once stage 2c is built). "Send when it arrives" comes for a book in stage 2b, and for a followed series or author in stages 4 and 5, which bring the follows.
 
 ### Stage 1b as built
 
@@ -1680,7 +2187,7 @@ Found by reading the code and the outside documents:
 
 - **The metadata kind runs through everything.** `AxisMetaKind` gains `book`, and with it four check constraints, the provider's validation (a books provider has no `season`; its `find_by_external` is by ISBN; its artwork is a cover), the header's search, and the branches on "film or series" in `axis-meta-model.c`, `axis-meta-fetch.c`, `axis-meta.c` and `axis-meta-store.c`. Each branch must keep its two answers and gain a third, and the TMDb and TheTVDB tests must pass unchanged.
 - **The import is shaped around a video file.** A third kind of run beside "film" and "series" (today told apart by whether the import owner gives `match`) means asking that owner which file kinds it takes, which folder kind it places into, what its names are and how it checks a file, at about twelve places that filter on video. That is a change to the code that writes into libraries, so it is in the review of stage 1, and the films' and the series' import tests are the guard.
-- **Parsing hostile files in the daemon.** The book readers run inside `axisd`, as the DVD information reader does, not in a sandboxed helper as ffprobe does. A ZIP bomb, an entity in XML, a ZIP entry with `..` in its path, and a MOBI header that points outside the file must each fail within bounds. Each format has a fuzz target, and the review of stage 1 tries them. If the review finds the bounds not enough, the readers move into a helper run in the sandbox.
+- **Parsing hostile files in the daemon.** The book readers run inside `axisd`, as the DVD information reader does, not in a sandboxed helper as ffprobe does. A ZIP bomb, an entity in XML, a ZIP entry with `..` in its path, and a MOBI header that points outside the file must each fail within bounds. Each format has a fuzz target, and the review of stage 1 tries them. If the review finds the bounds not enough, the readers move into a helper run in the sandbox. The converter of stage 2c does not change this: libmobi, a parser of another project, runs only in a helper in the sandbox (section 6e), and the daemon reads its output with its own bounded readers.
 - **Two "series".** "Series" means a TV series in the code, the addresses, the plugins' subjects and the requests. Every name for a book series says "book" (`meta_book_series`, `/books/series`, `book-series:` as a plugin subject).
 - **Shared SQL that names two modules.** History's retention, the plugin triggers and the facts that notices read name the movies' and the series' tables. A third branch is the cheap road now; a registry of each module's tables would be the cheaper one for music after books, and is not in this change.
 - **The definition engine's filter.** `not_video()` and `axis_sites_category_not_video()` must keep dropping books for films and series and keep them for books: the filter becomes the asking module's, with the films' and the series' tests unchanged.
@@ -1692,6 +2199,9 @@ Found by reading the code and the outside documents:
 - **Anna's Archive's interface for members is known from 2023.** Its answer's shape, its codes, and whether it sits behind the browser challenge are settled by one request with the owner's key before any code. If it is behind the challenge, the download for members is dropped.
 - **IRC is a protocol of strangers.** A channel's lines come from anyone on the network, a bot's list is a file that anyone could send, and a DCC offer names an address and a port that Axis is asked to connect to. Every one of them is untrusted input with a fuzz target, the offers are taken only as Axis asked for them, and the connection is to a public address only, bound as other outbound traffic is. The standing connection is also the first long-lived connection that Axis keeps to the internet: its reconnection, its state on a page and its notice must not make noise while a network has a bad hour.
 - **The repair writes a ZIP.** Axis has read ZIP files since stage 1c and writes its first in stage 2b. The repaired copy must be an EPUB that Amazon reads (`mimetype` first and stored), and a hostile file must fail within bounds without touching the filed book.
+- **The converter brings a library of another project into the image.** libmobi is about 21,000 lines of C that parse hostile files, under the LGPL-3.0-or-later. It is kept out of the daemon by the sandbox, and its licence is met by a shared library, its notice and its source in the repository (section 6e); its fuzzing is Axis's, and a finding needs a patch kept in the repository until its project takes it.
+- **A rebuild that must not lose text.** The normaliser mends tags that end in the wrong order and splits a book that comes as one part. Each is bounded, and each conversion checks that the text that comes out is the text that went in (section 6e, "The checks of the result"); the mending mode is the XML reader's third mode, which no other reader may use, and the tests of the other two pass unchanged.
+- **The import folder moves a person's files.** It is the first place where Axis moves a file that a person, not a download, put somewhere. It must tell a file still being written from one that is done without trusting time stamps alone, never move a file that changed between its check and its move, and recover from a crash at each step of the move by names and SHA-256, not by inodes (section 7, "The state table").
 
 ## Believed and not confirmed
 
@@ -1705,7 +2215,11 @@ Found by reading the code and the outside documents:
 - For stage 2b: that submission servers accept `EHLO [127.0.0.1]`, and that some relays send `a%b@c` on to `b`. The first is settled by the send through a test Gmail account above.
 - For stage 2b: that a filter or proxy in front of a mail provider's queue that loses the queue's answer to the end of a message can answer 4xx although the message was queued, and that some receivers drop a message whose Message-ID they have seen. Neither changes what Axis does: it never tries a send again after the end of its message (question A12), and it does not rely on a repeated Message-ID being dropped.
 - That indexers state `book-search` in their capabilities as Torznab 1.3 and Prowlarr write it; Newznab's own documentation does not list it.
+- For stage 2c: that a Kindle and Amazon's mail take the EPUB that the normaliser writes (the trial did not send one); that libmobi reads a hybrid file through its KF8 part; that libmobi's own XML writer gives the same output as libxml2's, which the trial used; that libmobi's build without encryption still reads every file that is not locked; that a reader other than Axis's handles a long document poorly (the reason for the split); and that Debian's stable release does or does not carry libmobi, which was not checked. The trial's counts are of one person's collection: 357 of its 361 files are of one kind (Mobipocket version 6), and a PRC, a version 7 file and an unreadable file are single cases.
+- For stage 2c: that the image's way of meeting the LGPL-3.0 (a shared library, its licence and notice in the image, its source in Axis's repository at the image's commit) is enough. It is the project's reading, which the owner confirms before an image with libmobi is published (task 13.13).
+- For the EPUB check: that a package document declared ISO-8859-1 or windows-1252 is in fact in one of them. A document that declares one and is in another is read wrongly, never unsafely: the table makes valid UTF-8 of any byte it maps.
 - For stage 3: that Calibre-Web-Automated's way of adding a book writes its `metadata.opf` at once, and that the identifiers in it carry the ISBN when the book has one.
+- For stage 3, the import folder: that a read lease is refused while another process has a file open for writing on the file systems that Axis's disks use (local ones; not on a network file system, where the two looks alone decide); and that a person's copy into the folder changes a file's size, modification time or change time at least once in every two minutes while it is written.
 - For stage 6: the shape of Anna's Archive's answer for members, its codes, its quota and that a file downloaded recently does not spend it, as a source from 2023 gives them; and that the interface is not behind the browser challenge. One request with the owner's key settles them before any code.
 - For stage 6: that Library Genesis's search answers plain requests and lists each file's MD5, format, size, language, title, authors and often an ISBN, as the research of 2026-12-15 found, and that its download pages answer plain requests too.
 - For stage 6b: that the search bot of `#ebooks` answers with a ZIP that holds a text file of lines as section 5 describes; that the bots offer DCC SEND to which the receiver connects, not passive DCC only; whether they answer DCC RESUME; IRCHighway's TLS port; and the channel's rules on pace. Nobody connected to an IRC network for this plan.
@@ -1721,7 +2235,7 @@ The revision of 2026-12-15 writes in the owner's decisions and the results of th
 
 ## Independent review
 
-Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials, rewrites a copy of a book and shows a book's content in Axis's pages, stage 3 reads another application's library and removes a duplicate at a person's word, stage 6b takes files from strangers over a new protocol, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stages 4 and 5 are not. The designs of stage 2b (section 6b) and of stage 6b (section 5) are also reviewed before their code is written. The designs of stage 2b were reviewed on 2026-12-16 and revised for its findings (sections 6c and 6d end with where each is answered); the state table and the data model of section 6c were read again on 2026-12-16, by someone who wrote neither, against the job queue's code, before the mail client's code (task 10.92), and section 6c was revised for that reading's findings ("The second reading's findings, and where each is answered"). The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 3 tries a `metadata.opf` with an entity or of 2 MiB, a library folder that is a link, and checks that no file named `metadata.db` is opened and nothing in the library changes; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit, a source that answers with a challenge or as a parked host, and follows the member's key through every request and log line; the review of stage 6b tries an offer not asked for, from another nickname, of another size or after its window, a passive offer, an offer to a private address or a low port, a transfer longer than it said, a list that is a ZIP bomb, lines that are too long, a server that goes silent, a wrong certificate and the interface down.
+Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials, rewrites a copy of a book and shows a book's content in Axis's pages, stage 2c runs another project's parser of hostile files and writes a new file beside a person's books, the task on the EPUB check widens what a check of hostile files accepts, stage 3 reads another application's library, removes a duplicate at a person's word and moves the files that a person put into an import folder, stage 6b takes files from strangers over a new protocol, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stages 4 and 5 are not. The designs of stage 2b (section 6b), of stage 2c (section 6e) and of stage 6b (section 5) are also reviewed before their code is written. The designs of stage 2b were reviewed on 2026-12-16 and revised for its findings (sections 6c and 6d end with where each is answered); the state table and the data model of section 6c were read again on 2026-12-16, by someone who wrote neither, against the job queue's code, before the mail client's code (task 10.92), and section 6c was revised for that reading's findings ("The second reading's findings, and where each is answered"). The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 3 tries a `metadata.opf` with an entity or of 2 MiB, a library folder that is a link, and checks that no file named `metadata.db` is opened and nothing in the library changes, and the import folder as section 7 says; the review of stage 2c is in section 6e, "Review"; the review of the EPUB check tries each relaxed form with a hostile twin (a `mimetype` of 65 bytes, two `mimetype` entries, a package document declared windows-1252 with an undefined byte, one declared ISO-8859-1 with an entity) and the seeds of stage 1c; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit, a source that answers with a challenge or as a parked host, and follows the member's key through every request and log line; the review of stage 6b tries an offer not asked for, from another nickname, of another size or after its window, a passive offer, an offer to a private address or a low port, a transfer longer than it said, a list that is a ZIP bomb, lines that are too long, a server that goes silent, a wrong certificate and the interface down.
 
 ## Open questions
 
@@ -1736,6 +2250,8 @@ The questions that change the design are "Decisions for the owner" below. Smalle
 7. **When the scheduler asks IRC.** Assumed: only for a wanted book whose last search of the other sources found nothing acceptable; a search by hand asks it at once (section 5, IRC). The design pass of stage 6b may change it.
 8. **Library Genesis and the download for members together.** Assumed: a Library Genesis result is fetched through the download for members while the member's quota has downloads left, and from Library Genesis's own download pages otherwise.
 9. **The default nickname on IRC.** Assumed: a plain word and four digits drawn again at each connection, so that it names no person and is not the same installation's mark from one connection to the next.
+
+The revision of 2026-12-17 adds its questions where they are decided, each with the default taken: C1 to C8 for the converter (section 6e), D1 and D2 for the EPUB check (section 6f), and E1 to E6 for the import folder (section 7). The import folder's scope, books first and Movies and TV afterwards, is not a question: the owner decided it on 2026-12-17.
 
 ## Decisions for the owner
 
@@ -1760,3 +2276,8 @@ Revisited by the owner on 2026-12-15, after first using stage 1a: question 3 (wh
 4. **Which stage comes second?** Recommended: the hand-over to Calibre-Web-Automated (stage 2), the first connector the owner chose, because a person who runs it reads books there and not in a folder; then books already there (3), series (4), authors (5), direct sources (6) and requests (7). The other choice is direct sources second, since other book downloaders lead with them. Cost: direct sources wait for four smaller stages; in exchange, Axis knows what the library holds before it fetches from a site with a daily limit, and the duplicates that the application's default would make are avoided from the start. **Answer (2026-12-15):** the stage order as recommended.
 5. **How does Axis learn what Calibre-Web-Automated already holds?** Its default for a duplicate is a new record, so a hand-over of a book it has makes a second copy. Recommended: read Calibre-Web's OPDS catalogue with an account made for Axis that can only read. The other choices: read the library's `metadata.opf` files from a read-only mount, or nothing (Axis knows only what it handed over). Cost: an account in Calibre-Web-Automated and a read of the whole catalogue once a day; that the feed carries ISBNs is not confirmed until stage 3 is built. **Answer (2026-12-15):** Calibre-Web's OPDS catalogue with an account that can only read, as recommended. **Revisited (2026-12-15):** the library's folders, read only: each book folder's `metadata.opf` (or its book file), matched by its identifiers and then by title and author; Calibre's database, `metadata.db`, is never opened, and no account in Calibre-Web-Automated is needed (section 7).
 6. **What does "follow an author, all books" do?** Recommended: show the author's works first, with compilations, other languages, books already there and summaries unticked and the reason beside each, and add what the person leaves ticked. The other choice is to add them all at once, as Readarr did. Cost: one more step for the person; in exchange, no bibliography of hundreds of works arrives unasked. **Answer (2026-12-15):** show the works first as a ticked list, as recommended.
+
+Decided by the owner on 2026-12-17, after the trial of section 6e, and written into this revision (section "The revision of 2026-12-17"):
+
+7. **A converter from the MOBI family to EPUB.** **Answer (2026-12-17):** "yes to build it". Stage 2c, a derived copy, the book's own file unchanged; nothing else converted, nothing converted to MOBI or AZW3, and DRM never removed (decision 13, revised, and decisions 22 to 25). Its own questions are C1 to C8 (section 6e).
+8. **An import folder, and its scope.** **Answer (2026-12-17):** "an 'import' directory that we can dump folders/files into that will just process them and bring them into axis", and "do books first then the rest afterwards": an import folder for books in stage 3, and one for Movies and TV afterwards in a change of its own (decision 27). Its own questions are E1 to E6 (section 7).

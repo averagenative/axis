@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Books is a media type under Media
-When the Books module is on, Media's second row SHALL name Books after Movies and TV, and Books' third row SHALL list its pages in this order: All, Wanted, Series, Authors, History, and for administrators Format profiles, Sending books and Book sources. Wherever the interface names the type (navigation, headings, the search's kind and its results' tabs, the dashboard and its checklist, form labels) it SHALL call it Books; running sentences SHALL use plain nouns such as "book", "author" and "series". The header's search SHALL give a Books tab of results while the module is on.
+When the Books module is on, Media's second row SHALL name Books after Movies and TV, and Books' third row SHALL list its pages in this order: All, Wanted, Series, Authors, History, and for administrators Format profiles, Sending books, Book sources and Import folder (while an import folder exists). Wherever the interface names the type (navigation, headings, the search's kind and its results' tabs, the dashboard and its checklist, form labels) it SHALL call it Books; running sentences SHALL use plain nouns such as "book", "author" and "series". The header's search SHALL give a Books tab of results while the module is on.
 
 #### Scenario: Three media types
 - **WHEN** the movies, TV and Books modules are on and a book's page is open

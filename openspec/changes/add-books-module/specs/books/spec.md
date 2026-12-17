@@ -98,6 +98,21 @@ The import of a book SHALL open its file, bounded in size, depth and time, and r
 - **WHEN** a downloaded EPUB is a ZIP whose entry would inflate past the bound, or whose package document declares an entity
 - **THEN** the import is blocked as a file Axis cannot read, and nothing is written to the library
 
+### Requirement: The check of an EPUB takes two forms that real collections use
+The check of an EPUB SHALL take its `mimetype` entry at any place in the ZIP's directory, stored or deflated, when it is the only entry of that name and its content, at most 64 bytes inflated, is exactly `application/epub+zip`; a ZIP with no such entry SHALL NOT be an EPUB. Its `META-INF/container.xml` and its package document SHALL be read as UTF-8, or, when either declares ISO-8859-1 or windows-1252, decoded into UTF-8 by a fixed table before the XML reader reads it; a byte that windows-1252 does not define, and any other declared encoding, SHALL make the file one that Axis cannot read. Every other bound and refusal of the check SHALL stay: the directory's and the entries' bounds, no ZIP64, no encrypted entry, no name with `..` or a leading `/`, the marks of DRM, no document type declaration and no entity, and chapters in UTF-8 only. Every EPUB that Axis writes SHALL have `mimetype` first and stored.
+
+#### Scenario: `mimetype` not first
+- **WHEN** a downloaded EPUB of "The Saltmere Ledger" has its `mimetype` entry third, deflated, with the content `application/epub+zip`
+- **THEN** the check reads its package document and passes
+
+#### Scenario: A package document in ISO-8859-1
+- **WHEN** the package document of an EPUB declares `encoding="iso-8859-1"` and holds the byte 0xE9 in its title
+- **THEN** the check reads the title with that letter in UTF-8, and the file is not refused for its encoding
+
+#### Scenario: Still refused
+- **WHEN** an EPUB has two `mimetype` entries, or a `mimetype` of `application/zip`, or a package document declared Shift_JIS, or a package document declared windows-1252 that holds the byte 0x81
+- **THEN** the import is blocked as a file Axis cannot read, with the reason
+
 ### Requirement: A book kept by Axis is filed as Author/Title
 In a Books folder whose hand-over is "Keep the book here", a book's file SHALL be placed through the volume write layer at `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name, the title without its subtitle, each made safe for a file name. Two managed works of one author with the same title SHALL each have their first year after the title. A file SHALL never be placed over another file.
 
@@ -135,12 +150,87 @@ After a hand-over, Axis SHALL look at the ingest folder for the file it wrote, b
 - **WHEN** the file is still in the ingest folder after an hour
 - **THEN** "Needs attention" has a notice that names the book and links to its page, where "Take it back" is offered
 
-### Requirement: Axis converts no book
-Axis SHALL NOT convert a book from one format to another. A book SHALL be filed in the format in which it came, and the built-in format profiles SHALL put EPUB first. A book whose only file is a MOBI or an AZW3 SHALL be filed as it is, its page SHALL say that it cannot be sent to a Kindle by e-mail as it is, and it SHALL NOT be offered for Send to Kindle.
+### Requirement: Axis converts only the MOBI family, and only to an EPUB copy
+Axis SHALL convert a book's file only when it is of the MOBI family (Mobipocket, AZW, AZW3 or KF8, and PRC), only to EPUB, and only into a derived copy beside the book's own file, which the conversion SHALL NOT change. Axis SHALL NOT convert a PDF, SHALL NOT convert an EPUB, a KEPUB or a PDF into another format, SHALL NOT convert anything into MOBI, AZW3 or KFX, and SHALL NOT remove DRM in any way: a file locked by DRM SHALL be blocked at import as before and SHALL NOT be converted. A book SHALL be filed in the format in which it came, and the built-in format profiles SHALL put EPUB first. A book handed over to an ingest folder SHALL NOT be converted. A KEPUB SHALL NOT be offered for Send to Kindle, and its page SHALL say that it cannot be sent to a Kindle by e-mail as it is.
 
 #### Scenario: A MOBI only
 - **WHEN** the only file of "Copper Lanterns" by Bo Sample is a MOBI, filed in a folder that Axis keeps
-- **THEN** its page offers Download, offers no Send to Kindle, and says that the book cannot be sent to a Kindle by e-mail as it is
+- **THEN** an EPUB copy of it is made in the background, the MOBI stays as it was filed, and once the copy is ready the book's page offers Read, Send to Kindle and Download of both files
+
+#### Scenario: Nothing else is converted
+- **WHEN** the only file of a book is a PDF, an EPUB or a KEPUB
+- **THEN** no conversion is made, and no "Make an EPUB copy" is offered
+
+#### Scenario: Locked
+- **WHEN** a downloaded AZW3 of "Copper Lanterns" has its encryption field set
+- **THEN** the import is blocked as locked by DRM, and no conversion is made
+
+### Requirement: The converter runs only in the helpers' sandbox
+A conversion SHALL be made by the helper program `axis-book-convert`, which links libmobi, started only through the helpers' sandbox under the probe profile: a copy of the book's file given as a descriptor opened read only, one descriptor to write the output, no file opened by name to write, no socket, the minimal environment, and limits of wall-clock time, CPU time, memory and the size of what it writes. libmobi SHALL NOT be linked into `axisd` or `axis-worker`, and SHALL be built without its code for DRM. A conversion SHALL run in the daemon, one at a time. A helper that dies of a signal, that passes a limit, or whose output the daemon does not accept SHALL fail the conversion with its reason; nothing of the run SHALL be placed, its work files SHALL be removed, the book's file SHALL be unchanged, and its page SHALL say why and offer Download. A conversion that crashed, took too long or wrote too much SHALL NOT be tried again by Axis for the same file and versions, and SHALL make one notice for administrators that names the book and links to its page.
+
+#### Scenario: The converter crashes
+- **WHEN** the helper dies of SIGSEGV while it converts "Copper Lanterns"
+- **THEN** the conversion fails as crashed, nothing is placed, the MOBI's SHA-256 is unchanged, the book's page offers Download and says that the converter stopped on this file, and "Worth a look" has one notice that names the book and links to its page
+
+#### Scenario: The converter hangs
+- **WHEN** the helper runs past its time limit
+- **THEN** it is killed, and the conversion fails as too slow with the same notice
+
+#### Scenario: Not a sandbox to be had
+- **WHEN** the sandbox is set to enforce and a layer that the probe profile needs is missing
+- **THEN** the helper is not started, the conversion waits with the sandbox's reason, and nothing of the book is read by libmobi in the daemon
+
+### Requirement: The converted copy is rebuilt by Axis and keeps the text
+The daemon SHALL NOT use the helper's output as it is. It SHALL read it with the bounded EPUB and XML readers and write a new EPUB of its own: each part rebuilt into the allow-list of the reader (`design.md`, section 6d) and written as XHTML; images kept only when they pass the reader's checks of an image; no stylesheet, font or script; a package document, a navigation document and an NCX that Axis writes; `mimetype` first and stored; the same bytes for the same input and versions. Elements that end in the wrong order SHALL be mended only by ending, in order, the elements that are open above the element an end tag names, skipping an end tag that matches no open element and an XML declaration or processing instruction after the start, at most 10,000 times in a part; the mends SHALL NOT be available to the reader, the repair of a send or the indexers. A book that comes as one part SHALL be split into parts at its contents' targets, else at its page breaks, else at its headings, then by size, into at most 5,000 parts. The characters other than white space of the new parts, outside what Axis writes in place of what it drops, SHALL be those of the helper's parts in the same order, and each conversion SHALL check it; past a bound, or when the check fails, the book SHALL NOT be converted, and its page SHALL say why.
+
+#### Scenario: Tags in the wrong order
+- **WHEN** the helper's output for "Copper Lanterns" holds `<font><div>The ferry left at dawn.</font></div>` in a part without a namespace
+- **THEN** the copy holds the sentence in a block of Axis's allow-list, its text unchanged, and the book's page says how many tags were mended
+
+#### Scenario: One long part
+- **WHEN** the helper's output is one part whose contents name twelve targets
+- **THEN** the copy has a part for each target's block onward, the contents lead to each, and the text of the parts joined is the text of the one part
+
+#### Scenario: Text that would be lost
+- **WHEN** the rebuild of a part would drop a run of text that the allow-list keeps
+- **THEN** the conversion fails as one that cannot be made, and nothing is placed
+
+### Requirement: The converted copy is kept apart and is never a file of the book
+The EPUB copy SHALL be kept in `.axis-converted` at the top of the volume that holds the book's file, under a name that holds the file's and the conversion's numbers, written through the volume write layer and renamed into place without replacing a name. It SHALL NOT be a file of the book: the scanner, the library, identification, Duplicates, Leftovers, the import and the import folder SHALL leave it out, and the book's state and file SHALL be what they were without it. A book's file SHALL have at most one copy ready. The copy SHALL be removed when the book's file is removed. Each use of the copy SHALL compare the file's identity with the one recorded when it was converted, and when it differs, read the file's SHA-256 again: a file whose SHA-256 changed SHALL NOT be served through the old copy. A newer normaliser SHALL remake older copies in the background, the old copy served until the new one is ready. A conversion stopped by a restart SHALL be finished or begun again by its names and the SHA-256 recorded, never by an inode alone, and the tidy SHALL remove only names of the copy's form that no conversion names.
+
+#### Scenario: Never a book's file
+- **WHEN** "Copper Lanterns" has a MOBI and a ready EPUB copy, and the scanner, identification and Duplicates run
+- **THEN** none of them lists the copy, the book has one file, and Duplicates lists nothing for it
+
+#### Scenario: The file replaced by hand
+- **WHEN** a person replaces the MOBI of "Copper Lanterns" with another file of the same name
+- **THEN** the old copy is no longer read, sent or downloaded, and the book's page says that the book's file changed since Axis filed it
+
+#### Scenario: A restart while placing
+- **WHEN** the daemon stops after the copy was recorded as placing and before it was renamed into place
+- **THEN** at its next start the copy is found by its work name and SHA-256 and placed, or made again, and one copy is ready
+
+### Requirement: A conversion never holds up an import
+A conversion SHALL be a job of its own, queued in the transaction that records a file of the MOBI family in a folder that Axis keeps, without failing that record when it cannot be queued, and made later when it was not. An import SHALL NOT wait for a conversion or fail because of one. While a copy is being made, the book's page SHALL say so, offer Download, and offer no Read or Send.
+
+#### Scenario: Imported at once
+- **WHEN** a MOBI of "Copper Lanterns" is imported
+- **THEN** the book is In library as soon as the file is filed, and its page says that Axis is making an EPUB copy for reading and sending
+
+### Requirement: The converted copy serves the reader, Send to Kindle and Download
+A book of the MOBI family whose copy is ready SHALL be read in the browser through the copy, SHALL be sent to a Kindle as the copy, through the steps of the repaired copy and checked against the copy's SHA-256, and SHALL offer two downloads: the file as it was filed, and the EPUB that Axis made. A file of the MOBI family SHALL NOT be sent as it is. A hand-over to an ingest folder SHALL give the file as it arrived.
+
+#### Scenario: Sent as an EPUB
+- **WHEN** a person sends "Copper Lanterns", whose only file is an AZW3 with a ready copy, to "Kitchen tablet"
+- **THEN** the attachment is the copy, named `Copper Lanterns - Bo Sample.epub`, and the send records the conversion
+
+#### Scenario: Two downloads
+- **WHEN** a person who may download opens the page of "Copper Lanterns"
+- **THEN** it offers "Download the file", which gives the AZW3, and "Download as EPUB (made by Axis)", which gives the copy
+
+#### Scenario: Handed over as it arrived
+- **WHEN** a MOBI of "Copper Lanterns" is imported into an ingest folder
+- **THEN** the MOBI is handed over as it arrived, and no conversion is made
 
 ### Requirement: A copy of a book is repaired before it is mailed to a Kindle
 Before Axis mails an EPUB to a person's device address, it SHALL read the filed file once, whole, into a copy in the work area of its volume under a name of the copy's own form, taking its SHA-256 from the same bytes, and SHALL NOT read the filed file again for that send. When a SHA-256 was recorded when the file was filed, the copy's SHA-256 and size SHALL be the recorded ones, or the book SHALL NOT be sent; when none was recorded, the send SHALL go on without the check, the book's page SHALL say so, and the SHA-256 taken SHALL be recorded. Axis SHALL repair, on a second copy made only from the first, the faults for which Amazon is believed to refuse an EPUB, as `design.md` (section 6c) says exactly: insert a UTF-8 declaration at the start of an XHTML document that has none and is valid UTF-8; remove the fragment of a link that points at a body element by its id; set a missing or malformed language tag of the package document from the book's language as Axis knows it; and remove an image element without a source, keeping any content it holds. The repair SHALL change only those bytes, SHALL copy every other entry as it is stored, SHALL write `mimetype` first and stored, SHALL keep each entry's UTF-8 name flag, and SHALL NOT change any text, the manifest, the spine, the package's unique identifier, any other metadata, or anything under `META-INF/`. A document that Axis's bounded XML reader refuses (another encoding, UTF-16, an internal subset, or past a bound) SHALL be copied as it is stored and SHALL NOT be edited, no edit that depends on it SHALL be made, the send SHALL go on, and the book's page SHALL say how many documents could not be checked. The repaired copy SHALL be read again by the EPUB reader and SHALL give the filed file's title, authors and ISBNs. The repair SHALL be Axis's own code, bounded in size, count and time as `design.md` says, and SHALL have a fuzz target. The filed book SHALL NOT change. A copy that cannot be repaired within the bounds, a package document that the reader refuses, a document without a declaration that is neither valid UTF-8 nor UTF-16, or a book whose language Axis does not know SHALL NOT be sent, and the page SHALL say why. Each run SHALL name its copies with its own token, and SHALL remove after the send, whatever its result, the copies it made and no other; the work area's tidy SHALL NOT remove the copies of the run that holds a send that is not yet ended.
@@ -248,7 +338,7 @@ The SMTP password SHALL be a secret setting. Neither it nor its base64 SHALL be 
 - **THEN** no page, log line, job row, event, history entry, notice or error holds the password or its base64, and no program was started
 
 ### Requirement: A send is checked against its limits before it is made
-When a send is asked for, and again when its job begins, Axis SHALL check the file's format (an EPUB, sent as its repaired copy, or a PDF, sent as it is; a KEPUB, a MOBI, an AZW or an AZW3 SHALL NOT be sent), its size against the smallest limit that applies (Amazon's for an e-mail, believed to be 50 MB; and the size that the SMTP server announces, or `books.mail_max_bytes` when it announces none, against the size of the encoded message), and the sends of the person and of the installation in the last 24 hours (`books.sends_per_person`, 20, and `books.sends_per_day`, 100). The sends counted SHALL be those queued, being prepared or sent, sent and not known, sends when a book arrives included, each once however often it was tried; failed and not-sent sends SHALL NOT count. The count when a send is asked for SHALL be made under a lock, so that sends asked for at once cannot pass the limit together. A send past a limit SHALL NOT be made, and the page SHALL name the limit.
+When a send is asked for, and again when its job begins, Axis SHALL check the file's format (an EPUB, sent as its repaired copy; a file of the MOBI family, sent only as the repaired copy of its ready EPUB copy and never as it is; or a PDF, sent as it is; a KEPUB SHALL NOT be sent), its size against the smallest limit that applies (Amazon's for an e-mail, believed to be 50 MB; and the size that the SMTP server announces, or `books.mail_max_bytes` when it announces none, against the size of the encoded message), and the sends of the person and of the installation in the last 24 hours (`books.sends_per_person`, 20, and `books.sends_per_day`, 100). The sends counted SHALL be those queued, being prepared or sent, sent and not known, sends when a book arrives included, each once however often it was tried; failed and not-sent sends SHALL NOT count. The count when a send is asked for SHALL be made under a lock, so that sends asked for at once cannot pass the limit together. A send past a limit SHALL NOT be made, and the page SHALL name the limit.
 
 #### Scenario: Too large
 - **WHEN** the EPUB of "Copper Lanterns" is larger than the smallest limit that applies
@@ -259,7 +349,7 @@ When a send is asked for, and again when its job begins, Axis SHALL check the fi
 - **THEN** it is not sent, and the page says when the person can send again
 
 ### Requirement: A book can be sent to a person's device when it arrives
-A person SHALL be able to ask, on a book's page or on a followed series or author, that a book be sent to one of their own approved device addresses when it arrives. The choice SHALL be off by default and SHALL be each person's own: it SHALL send to that person's device only. When an import files the book in a folder that Axis keeps, Axis SHALL make the send and its job in the transaction that records the file, and SHALL send it once, for that person, with the same repair, checks, limits and record as a send by hand, made when its job begins. A send SHALL NOT fail an import or roll back its record of the file: an open send of that file to that address by that person SHALL give no new send, two choices of one person that name one device SHALL give one send, both without an error, and sends that cannot be made with the file's record SHALL be made later. A file that Axis links by identification or by hand SHALL NOT fulfil the choice. A book handed over to a library application, one that cannot be sent as it is, or one whose send fails those checks SHALL NOT be sent, the book's page SHALL say why to that person, and no notice SHALL be made.
+A person SHALL be able to ask, on a book's page or on a followed series or author, that a book be sent to one of their own approved device addresses when it arrives. The choice SHALL be off by default and SHALL be each person's own: it SHALL send to that person's device only. When an import files the book in a folder that Axis keeps, Axis SHALL make the send and its job in the transaction that records the file, and SHALL send it once, for that person, with the same repair, checks, limits and record as a send by hand, made when its job begins. A send SHALL NOT fail an import or roll back its record of the file: an open send of that file to that address by that person SHALL give no new send, two choices of one person that name one device SHALL give one send, both without an error, and sends that cannot be made with the file's record SHALL be made later. A file that Axis links by identification or by hand SHALL NOT fulfil the choice. A file of the MOBI family SHALL be sent once its EPUB copy is ready: the send's job SHALL wait for the copy for at most an hour after the file's record, and SHALL NOT be sent when the copy failed or was not ready in that time. A book handed over to a library application, one that cannot be sent as it is, or one whose send fails those checks SHALL NOT be sent, the book's page SHALL say why to that person, and no notice SHALL be made.
 
 #### Scenario: Sent when it arrives
 - **WHEN** a person chose "Send to Kitchen tablet when it arrives" on the page of "The Saltmere Ledger", and the book is filed
@@ -323,11 +413,15 @@ Axis SHALL keep, for each person and book, the last page that person opened, wri
 - **THEN** the chapter is shown, and the person's place stays where it was
 
 ### Requirement: A book that cannot be read in the browser offers its file
-A PDF, a MOBI, an AZW or an AZW3 SHALL NOT be read in the browser. Its page SHALL say so and offer Download to a person who may download. Download SHALL send the file as an attachment, never inline, named in HTTP's form (one `filename` in ASCII and one `filename*` in UTF-8, with no continuations), with the type of its format, `nosniff` and the sandboxing policy beside the policy of every page, on whole and partial answers alike, streamed through the volume guard.
+A PDF SHALL NOT be read in the browser, and a file of the MOBI family SHALL be read only through its ready EPUB copy, never as it is. A page of a book that cannot be read, a book of the MOBI family whose copy is not ready or could not be made included, SHALL say so and offer Download to a person who may download. Download SHALL send the file as an attachment, never inline, named in HTTP's form (one `filename` in ASCII and one `filename*` in UTF-8, with no continuations), with the type of its format, `nosniff` and the sandboxing policy beside the policy of every page, on whole and partial answers alike, streamed through the volume guard.
 
 #### Scenario: A PDF
 - **WHEN** the only file of "Copper Lanterns" is a PDF in a folder that Axis keeps
 - **THEN** its page offers Download and no Read, and says that a PDF is read once downloaded
+
+#### Scenario: A MOBI whose copy could not be made
+- **WHEN** the only file of "Copper Lanterns" is a MOBI whose conversion failed
+- **THEN** its page offers Download of the MOBI and no Read, and says why the copy could not be made
 
 ### Requirement: Books already on disk are known
 Identification SHALL read each book file in a Books folder that Axis keeps as the import reads it, filed as `Author/Title` or loose (at the folder's top, or in a folder of any other name), and SHALL match it to a work by its ISBN first, then by its title and authors, then, for a filed file, by its folder's names. A match by an ISBN of an edition of the work, or by title and authors that only one work fits, SHALL be sure and linked; any other SHALL wait for a person with what the file says. A managed book with a linked file SHALL be In library and SHALL NOT be searched for. Identification SHALL change nothing on disk, and SHALL NOT move a loose file.
@@ -369,6 +463,58 @@ Files of books SHALL be listed on the Duplicates page. Two files SHALL be listed
 #### Scenario: By title and first author
 - **WHEN** two files give no ISBN, one says "The Saltmere Ledger" by Ann Example and the other "the saltmere ledger: a novel" by Ann Example and Bo Sample
 - **THEN** Duplicates lists them as files of one work, and nothing is removed until a person chooses
+
+### Requirement: An import folder files the books put into it
+An administrator SHALL be able to make a Books library folder of the kind "An import folder", with a destination that is a Books folder Axis keeps itself, a format profile, and whether it adds books that Books does not have (on by default). The scanner SHALL NOT read an import folder as a library. Axis SHALL take a regular file in it, to four levels of folders below its top, only once the file has stopped changing: two looks at least `books.import_settle` (two minutes) apart that find the same device, inode, size, modification time and change time, the last at least that long after its change time; no write open on it where the kernel can say so by a read lease; a name that is not one of a file being written (a leading dot, or an ending of `~`, `.part`, `.partial`, `.crdownload`, `.download`, `.tmp` or `.temp`); and the same five values on its descriptor after it was read. Each file SHALL get the checks that a downloaded book gets. Its book SHALL be found from inside the file: an ISBN first, then its title and authors at the provider, then its folder's names, with a match only when one work fits; a work that Books does not have SHALL be added when the folder adds books. A file that is checked and matched to a book with no file SHALL be moved into the destination as `<Author>/<Title>/<Title> - <Author>.<ext>` and recorded as the book's file. Putting a file into an import folder SHALL be the person's permission to move it, and the folder's form SHALL say so.
+
+#### Scenario: Filed from the import folder
+- **WHEN** a person copies `saltmere.epub`, whose package document gives the ISBN of an edition of "The Saltmere Ledger" by Ann Example, into the import folder, and the book is not in Books
+- **THEN** once the file has been unchanged for two looks two minutes apart, the book is added, the file is moved to `Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub` under the destination, and the import folder no longer holds it
+
+#### Scenario: Still being copied
+- **WHEN** a file in the import folder grows between two looks
+- **THEN** it is not read, checked or moved until two later looks find it unchanged
+
+#### Scenario: A MOBI
+- **WHEN** a MOBI of "Copper Lanterns" is filed from the import folder
+- **THEN** it is filed as it is, and its EPUB copy is made afterwards without holding the move up
+
+### Requirement: An import folder moves nothing but what it filed
+Axis SHALL NOT move, rename, change or delete in an import folder a file that cannot be matched, a file of a book that already has a file, a file that its checks refuse (a file locked by DRM, broken, too large or too small, or of a format the profile does not take), a file that changed while Axis read or moved it, an archive, anything that is not a regular file, or a folder, even one that Axis emptied. A file of a book that already has a file SHALL NOT replace that file, and SHALL be listed on Duplicates beside it. A symbolic link SHALL NOT be followed. A move SHALL first rename the file into its volume's work area under a name that holds the item and the run, compare its device, inode, size and SHA-256 with what was checked, and give it back under its first name when they differ; a move to another disk SHALL be a copy whose SHA-256 is checked before the file in the import folder is removed.
+
+#### Scenario: A second file of a book
+- **WHEN** a person puts an AZW3 of "The Saltmere Ledger" into the import folder, and the book already has an EPUB
+- **THEN** the AZW3 stays where it is, the EPUB is unchanged, the Import folder page says that the book already has a file, and Duplicates lists both
+
+#### Scenario: Locked or broken
+- **WHEN** the import folder holds an EPUB with `META-INF/rights.xml`, and a ZIP named `.epub` that is cut short
+- **THEN** both stay where they are, and the Import folder page lists each with its reason
+
+#### Scenario: Folders stay
+- **WHEN** Axis has moved every book out of the folder `Ann Example/` in the import folder
+- **THEN** the folder `Ann Example/` is still there, with any other file it held
+
+#### Scenario: Replaced during the move
+- **WHEN** a file is replaced by another of the same name after its check and before its move
+- **THEN** the replacement is not moved, and the Import folder page says that the file changed while Axis moved it
+
+### Requirement: What an import folder cannot file waits for a person
+The Import folder page (`/books/import-folder`, for administrators) SHALL list each file in an import folder that needs a person, with its name, its folder, its format, its size, what it says of itself and the reason. For a file that cannot be matched, a person SHALL be able to choose its book by search, after which it SHALL be moved as a matched file, or to dismiss it, after which Axis SHALL leave it where it is and not look at it again while it stays unchanged. A provider that cannot be reached SHALL make a file wait and be tried again, never matched by a guess. Each file that needs a person, except an archive, SHALL be one notice that names the file and links to its row on that page.
+
+#### Scenario: No book found
+- **WHEN** the import folder holds `notes-17.epub`, whose package document gives no ISBN and the title "Untitled"
+- **THEN** the Import folder page lists it as "No book found", offers to choose the book or to dismiss it, and "Waiting for you" has one notice that names `notes-17.epub` and links to its row
+
+#### Scenario: Chosen by hand
+- **WHEN** a person chooses "The Saltmere Ledger" for `notes-17.epub`
+- **THEN** the file is moved into the destination as that book's file, and its row and notice end
+
+### Requirement: An import folder finishes or starts again after a restart
+Each file that an import folder sees SHALL have a row with its state (settling, checking, identifying, waiting, duplicate, refused, placing, done, dismissed, gone), its five values and, once read, its SHA-256. A state before placing SHALL be taken again from its start, with nothing changed on disk. A restart in placing SHALL be decided by the file's names (its first name, its work name and its name in the destination) and its SHA-256, never by an inode alone: a file at the destination with the SHA-256 recorded SHALL be recorded as the book's file, a file at the work name or the first name with the recorded values and SHA-256 SHALL be placed, and anything else SHALL be left where it is, said, and listed. A book that the import folder added SHALL NOT be added twice.
+
+#### Scenario: A restart after the claim
+- **WHEN** the daemon stops after a file was renamed into the work area and before it was placed
+- **THEN** at its next start the file is found by its work name, its SHA-256 is compared with the recorded one, and it is placed and recorded once
 
 ### Requirement: A followed series adds its books, now and later
 A person SHALL be able to follow a series with a format profile and a library folder. Following SHALL add each main book of the series (a whole-number position, not a compilation) that is not managed, and a refresh of followed series (`books.refresh_follows`, daily) SHALL add a main book that the provider lists later. With "Only main books" switched off, every member SHALL be added. A book that the provider no longer lists in the series SHALL stay managed, and its page SHALL say so. Removing a follow SHALL remove no book unless the person ticks "Also remove the books it added that have no file".
@@ -509,7 +655,7 @@ Axis SHALL take a DCC offer only for a file that it asked for: from the nickname
 - **THEN** the EPUB is taken out within bounds and checked as any book, and the RAR is refused as an archive that Axis does not open
 
 ### Requirement: Book notices name one thing and link to it
-Each notice of the Books module SHALL name its one book, folder or source and link to the page where it is acted on: a book that needs attention to the book's page, a hand-over not taken to the book's page, a direct source that refuses, whose key is refused, whose quota or daily limit is spent or whose host does not answer as the source does to its row on Book sources, the IRC source down for an hour to its row on Book sources, and a followed series or author whose refresh failed three times in a row to its page. A book added by a follow SHALL NOT be a notice.
+Each notice of the Books module SHALL name its one book, folder or source and link to the page where it is acted on: a book that needs attention to the book's page, a hand-over not taken to the book's page, a direct source that refuses, whose key is refused, whose quota or daily limit is spent or whose host does not answer as the source does to its row on Book sources, the IRC source down for an hour to its row on Book sources, a followed series or author whose refresh failed three times in a row to its page, a conversion that crashed, took too long or wrote too much to the book's page, and a file in an import folder that needs a person to its row on the Import folder page. A book added by a follow SHALL NOT be a notice.
 
 #### Scenario: A blocked import
 - **WHEN** a book's import is blocked
