@@ -35,13 +35,9 @@ Wherever a page asks a person for a key, an account, an address or an approval o
 - **WHEN** a person adds a device address on their account page
 - **THEN** the page writes out the steps to where Amazon shows a Kindle's address and to its approved senders list, shows the address that Axis sends from to be added there, and links to no page of Amazon's
 
-#### Scenario: A Google client
-- **WHEN** an administrator opens the Gmail sign-in on Sending books
-- **THEN** the page writes out the steps to make a Desktop app client in a Google Cloud project of their own, links to the Credentials page of the Google Cloud console, and says that Google's sign-in will warn that it has not verified the app
-
 #### Scenario: An app password
 - **WHEN** an administrator opens the SMTP settings on Sending books
-- **THEN** the password's field says that a Gmail account takes an app password, writes out the steps, and links to the App passwords page of the Google Account
+- **THEN** the password's field says that a Gmail account takes an app password, recommends a Gmail account made only for Axis's sending, writes out the steps, and links to the App passwords page of the Google Account
 
 #### Scenario: Hardcover's authorised applications
 - **WHEN** an administrator opens the Book details page while Axis is signed in to Hardcover
