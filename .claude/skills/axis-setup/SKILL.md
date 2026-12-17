@@ -33,6 +33,9 @@ wrong most often:
   then follow "When something goes wrong" in the page above.
 - Keep a short record as you go of what you checked and what you did not. Give
   it to the person at the end.
+- Notes about the person's install that you keep for a later sitting go in
+  `CLAUDE.md` at the top of the checkout, which git ignores, or outside the
+  checkout; never in a tracked file, and never with a secret in them.
 - A setup can take more than one sitting. When you come back to a server where
   Axis already runs, find the first step below whose check does not pass and
   continue from there.

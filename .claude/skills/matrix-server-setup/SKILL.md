@@ -44,6 +44,9 @@ hold for this whole skill. These matter most here:
 - When a check fails, stop at that step and use "What can go wrong" in the page.
 - Keep a short record of what you checked and what you did not, and give it to
   the person at the end.
+- Notes about the person's install that you keep for a later sitting go in
+  `CLAUDE.md` at the top of the checkout, which git ignores, or outside the
+  checkout; never in a tracked file, and never with a secret in them.
 
 ## Step 1: Choose the server and how the phone will reach it
 
