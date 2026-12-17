@@ -644,6 +644,19 @@ note_node(const gchar *text)
 	return span;
 }
 
+/* The address of an outside link, in an element of Axis's that isolates it
+ * from the text around it. */
+static HtmxNode *
+address_node(const gchar *text)
+{
+	HtmxNode *bdi = htmx_node_new("bdi");
+
+	htmx_element_add_class(HTMX_ELEMENT(bdi), AXIS_BOOK_ADDRESS_CLASS);
+	htmx_element_set_attribute(HTMX_ELEMENT(bdi), "dir", "ltr");
+	add(bdi, text_run(text));
+	return bdi;
+}
+
 typedef struct
 {
 	AxisBookChapter           *chapter;
@@ -698,7 +711,7 @@ build_node(
 		return;
 	}
 	if (node->tag == AXIS_BOOK_TAG_NOTE) {
-		add(parent, note_node(node->text));
+		add(parent, node->address ? address_node(node->text) : note_node(node->text));
 		return;
 	}
 	if (node->tag == AXIS_BOOK_TAG_IMG && g_hash_table_contains(v->as_alt, node)) {

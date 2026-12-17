@@ -253,6 +253,29 @@ test_text_runs(void)
 		"decoding=\"async\" />");
 }
 
+/* The address shown after an outside link is in an element of Axis's that
+ * isolates it from the text around it (a bdi with dir="ltr"), so that a
+ * bidirectional control in the text, before or inside the link, cannot read it
+ * backward; the controls are still not in the address. */
+static void
+test_address_isolated(void)
+{
+	g_autofree gchar *html = first_page("<p><a href=\"https://www.example.org/login\">Bank&#x202E;</a> after</p>"
+		"<p>&#x202E;<a href=\"https://moc.elgoog-ni-ngis.example.org/\">pay</a></p>");
+	const gchar *p;
+	guint n = 0;
+
+	for (p = html; (p = strstr(p, "[http")) != NULL; p++) {
+		g_assert_true(p - html >= 36 && strncmp(p - 36, "<bdi class=\"book-address\" dir=\"ltr\">", 36) == 0);
+		g_assert_true(g_str_has_prefix(strchr(p, ']'), "]</bdi>"));
+		n++;
+	}
+	g_assert_cmpuint(n, ==, 2);
+	/* The controls of the book's text stay in its text; none is in an address. */
+	assert_contains(html, "Bank\xe2\x80\xae</a> <bdi");
+	assert_lacks(html, "\xe2\x80\xae</bdi>");
+}
+
 /* An image on another host, and addresses that are no link. */
 static void
 test_addresses(void)
@@ -264,7 +287,8 @@ test_addresses(void)
 		"<p><a>j</a> <a>J</a> <a>d</a> <a>v</a> <a>f</a> <a>s</a> <a>m</a> <a>t</a> <a>a</a> <a>o</a></p>");
 	assert_page("<p><a href=\"https://www.example.org/a&#x202E;b&#x2066;c\">site</a> and <a "
 		"href=\"http://lanterns.example/?q=1\">more</a></p>",
-		"<p><a>site</a> [https://www.example.org/abc] and <a>more</a> [http://lanterns.example/?q=1]</p>");
+		"<p><a>site</a> <bdi class=\"book-address\" dir=\"ltr\">[https://www.example.org/abc]</bdi> and <a>more</a> "
+		"<bdi class=\"book-address\" dir=\"ltr\">[http://lanterns.example/?q=1]</bdi></p>");
 	assert_page("<p><img src=\"https://images.example/x.jpg\" alt=\"A map\"/><img src=\"data:image/png;base64,AAAA\"/>"
 		"<img src=\"img/missing.png\"/><img src=\"img/a.jpg?x=1\"/><img src=\"//images.example/y.png\"/></p>",
 		"<p>A map<span class=\"book-note\">[A picture that Axis does not show]</span><span class=\"book-note\">[A "
@@ -278,7 +302,7 @@ test_addresses(void)
 		g_autofree gchar *shown = g_strndup("https://www.example.org/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 			"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 			"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", 200);
-		g_autofree gchar *expected = g_strdup_printf("<p><a>l</a> [%s]</p>", shown);
+		g_autofree gchar *expected = g_strdup_printf("<p><a>l</a> <bdi class=\"book-address\" dir=\"ltr\">[%s]</bdi></p>", shown);
 
 		g_assert_cmpstr(html, ==, expected);
 	}
@@ -1387,6 +1411,7 @@ main(int argc, char **argv)
 	g_test_add_func("/book-read/chapter/content-model", test_content_model);
 	g_test_add_func("/book-read/chapter/links-inside", test_links_inside);
 	g_test_add_func("/book-read/chapter/bounds-and-pages", test_bounds_and_pages);
+	g_test_add_func("/book-read/chapter/address-isolated", test_address_isolated);
 	g_test_add_func("/book-read/image/checked", test_image_checked);
 	g_test_add_func("/book-read/image/animated", test_image_animated);
 	g_test_add_func("/book-read/image/frames-inside", test_image_frames_inside);

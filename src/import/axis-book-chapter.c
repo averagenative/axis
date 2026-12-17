@@ -912,9 +912,14 @@ on_end(Build *b)
 	if (frame.kind == FRAME_SVG && b->svg_depth > 0 && !in_svg(b))
 		svg_done(b);
 	if (frame.kind == FRAME_KEEP && frame.outside_link && frame.shown != NULL && frame.shown[0] != '\0') {
-		g_autofree gchar *text = g_strdup_printf(" [%s]", frame.shown);
+		g_autofree gchar *text = g_strdup_printf("[%s]", frame.shown);
+		AxisBookNode *address = note_new(text);
 
-		append_text(current_list(b), text, strlen(text));
+		/* In an element of its own that isolates it from the text around
+		 * it, so that no control in that text reads it backward. */
+		address->address = TRUE;
+		append_text(current_list(b), " ", 1);
+		g_ptr_array_add(current_list(b), address);
 	}
 	frame_clear(&frame);
 }
@@ -1807,6 +1812,16 @@ write_attribute(
 }
 
 static void
+write_address(
+	GString     *out,
+	const gchar *text
+){
+	g_string_append(out, "<bdi class=\"" AXIS_BOOK_ADDRESS_CLASS "\" dir=\"ltr\">");
+	escape_text(out, text);
+	g_string_append(out, "</bdi>");
+}
+
+static void
 write_note(
 	GString     *out,
 	const gchar *text
@@ -1865,7 +1880,10 @@ write_node(
 		return;
 	}
 	if (node->tag == AXIS_BOOK_TAG_NOTE) {
-		write_note(w->out, node->text);
+		if (node->address)
+			write_address(w->out, node->text);
+		else
+			write_note(w->out, node->text);
 		return;
 	}
 	if (node->tag == AXIS_BOOK_TAG_IMG && g_hash_table_contains(w->as_alt, node)) {

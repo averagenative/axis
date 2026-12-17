@@ -1014,7 +1014,9 @@ test_read_no_history(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, src);
 		assert_contains(reply.body, "loading=\"lazy\"");
 		assert_contains(reply.body, "decoding=\"async\"");
-		assert_contains(reply.body, "<a>elsewhere</a> [https://www.example.org/ledger]");
+		assert_contains(reply.body, "<a>elsewhere</a> <bdi ");
+		assert_contains(reply.body, "dir=\"ltr\"");
+		assert_contains(reply.body, ">[https://www.example.org/ledger]</bdi>");
 		assert_lacks(reply.body, "href=\"https://www.example.org/ledger\"");
 		axis_test_reply_clear(&reply);
 	}

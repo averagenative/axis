@@ -244,6 +244,8 @@ attribute_ok(
 ){
 	if (strcmp(tag, "span") == 0)
 		return strcmp(a, "class") == 0 && strcmp(v, AXIS_BOOK_NOTE_CLASS) == 0;
+	if (strcmp(a, "class") == 0)
+		return strcmp(tag, "bdi") == 0 && strcmp(v, AXIS_BOOK_ADDRESS_CLASS) == 0;
 	if (strcmp(a, "lang") == 0)
 		return language_tag(v);
 	if (strcmp(a, "dir") == 0)
@@ -495,6 +497,10 @@ check_page(const gchar *html)
 				FAIL("an img without its src, loading or decoding");
 			if (strcmp(name, "span") == 0 && !g_hash_table_contains(attrs, "class"))
 				FAIL("a span that is not Axis's note");
+			/* The address of an outside link isolates itself: left to right. */
+			if (g_hash_table_contains(attrs, "class") && strcmp(name, "span") != 0 &&
+			        g_strcmp0(g_hash_table_lookup(attrs, "dir"), "ltr") != 0)
+				FAIL("an address that is not isolated left to right");
 			check_child(open, name);
 			if (parent != NULL) {
 				parent->children++;

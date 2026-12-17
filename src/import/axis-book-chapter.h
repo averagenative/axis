@@ -115,6 +115,10 @@ axis_book_tag_is_void(AxisBookTag tag);
 /* The class Axis gives a note's span. */
 #define AXIS_BOOK_NOTE_CLASS "book-note"
 
+/* The class Axis gives the element that holds the address of an outside link
+ * (a bdi with dir="ltr"). */
+#define AXIS_BOOK_ADDRESS_CLASS "book-address"
+
 /* What a link of a chapter leads to. */
 typedef enum
 {
@@ -133,6 +137,10 @@ struct _AxisBookNode
 {
 	AxisBookTag       tag;
 	gchar            *text;	/* a run of text: its text; a note: its text */
+	/* A note that is the address of an outside link, shown after its text:
+	 * written as <bdi class="book-address" dir="ltr">, which isolates it
+	 * from the text around it. */
+	gboolean          address;
 	/* The attributes Axis wrote: constant names, values of Axis's making. */
 	guint             n_attributes;
 	const gchar      *attribute_names[AXIS_BOOK_NODE_MAX_ATTRIBUTES];
