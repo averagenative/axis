@@ -99,7 +99,7 @@ The import of a book SHALL open its file, bounded in size, depth and time, and r
 - **THEN** the import is blocked as a file Axis cannot read, and nothing is written to the library
 
 ### Requirement: The check of an EPUB takes two forms that real collections use
-The check of an EPUB SHALL take its `mimetype` entry at any place in the ZIP's directory, stored or deflated, when it is the only entry of that name and its content, at most 64 bytes inflated, is exactly `application/epub+zip`; a ZIP with no such entry SHALL NOT be an EPUB. Its `META-INF/container.xml` and its package document SHALL be read as UTF-8, or, when either declares ISO-8859-1 or windows-1252, decoded into UTF-8 by a fixed table before the XML reader reads it; a byte that windows-1252 does not define, and any other declared encoding, SHALL make the file one that Axis cannot read. Every other bound and refusal of the check SHALL stay: the directory's and the entries' bounds, no ZIP64, no encrypted entry, no name with `..` or a leading `/`, the marks of DRM, no document type declaration and no entity, and chapters in UTF-8 only. Every EPUB that Axis writes SHALL have `mimetype` first and stored.
+The check of an EPUB SHALL take its `mimetype` entry at any place in the ZIP's directory, stored or deflated, when it is the only entry of that name and its content, at most 64 bytes inflated, is exactly `application/epub+zip` once the white space at its end is taken off; a ZIP with no such entry SHALL NOT be an EPUB. The archive SHALL begin with a local file header at byte 0, and its directory SHALL name an entry that begins there. Its `META-INF/container.xml` and its package document SHALL be read as UTF-8, or, when either declares ISO-8859-1 or windows-1252, decoded into UTF-8 by a fixed table before the XML reader reads it, its bound applied before it is decoded; a byte that windows-1252 does not define, a UTF-8 byte order mark with such a declaration, and any other declared encoding, SHALL make the file one that Axis cannot read. Every other bound and refusal of the check SHALL stay: the directory's and the entries' bounds, no ZIP64, no encrypted entry, no name with `..` or a leading `/`, the marks of DRM, no document type declaration and no entity, and chapters in UTF-8 only. Every EPUB that Axis writes SHALL have `mimetype` first and stored.
 
 #### Scenario: `mimetype` not first
 - **WHEN** a downloaded EPUB of "The Saltmere Ledger" has its `mimetype` entry third, deflated, with the content `application/epub+zip`
@@ -110,7 +110,7 @@ The check of an EPUB SHALL take its `mimetype` entry at any place in the ZIP's d
 - **THEN** the check reads the title with that letter in UTF-8, and the file is not refused for its encoding
 
 #### Scenario: Still refused
-- **WHEN** an EPUB has two `mimetype` entries, or a `mimetype` of `application/zip`, or a package document declared Shift_JIS, or a package document declared windows-1252 that holds the byte 0x81
+- **WHEN** an EPUB has two `mimetype` entries, or a `mimetype` of `application/zip`, or other bytes before its first entry, or a package document declared Shift_JIS, or a package document declared windows-1252 that holds the byte 0x81
 - **THEN** the import is blocked as a file Axis cannot read, with the reason
 
 ### Requirement: A book kept by Axis is filed as Author/Title
@@ -151,7 +151,7 @@ After a hand-over, Axis SHALL look at the ingest folder for the file it wrote, b
 - **THEN** "Needs attention" has a notice that names the book and links to its page, where "Take it back" is offered
 
 ### Requirement: Axis converts only the MOBI family, and only to an EPUB copy
-Axis SHALL convert a book's file only when it is of the MOBI family (Mobipocket, AZW, AZW3 or KF8, and PRC), only to EPUB, and only into a derived copy beside the book's own file, which the conversion SHALL NOT change. Axis SHALL NOT convert a PDF, SHALL NOT convert an EPUB, a KEPUB or a PDF into another format, SHALL NOT convert anything into MOBI, AZW3 or KFX, and SHALL NOT remove DRM in any way: a file locked by DRM SHALL be blocked at import as before and SHALL NOT be converted. A book SHALL be filed in the format in which it came, and the built-in format profiles SHALL put EPUB first. A book handed over to an ingest folder SHALL NOT be converted. A KEPUB SHALL NOT be offered for Send to Kindle, and its page SHALL say that it cannot be sent to a Kindle by e-mail as it is.
+Axis SHALL convert a book's file only when it is of the MOBI family (Mobipocket, AZW, and AZW3 or KF8), only to EPUB, and only into a derived copy in Axis's own folder `.axis-converted` on the book's volume; the conversion SHALL NOT change the book's own file. A file named `.prc` SHALL NOT be taken as a book's file, and SHALL NOT be converted. Axis SHALL NOT convert a PDF, SHALL NOT convert an EPUB, a KEPUB or a PDF into another format, SHALL NOT convert anything into MOBI, AZW3 or KFX, and SHALL NOT remove DRM in any way: a file locked by DRM SHALL be blocked at import as before and SHALL NOT be converted; the import and the converter SHALL read the encryption field of every record 0 that they find (the first, and a hybrid file's KF8 part's), and a file with any value there but 0 SHALL be refused at import and SHALL NOT be converted; and libmobi SHALL be compiled without its sources for DRM, which the build SHALL check. A book whose file the converter finds locked after its import SHALL stay In library with its file, and its page SHALL say that the file is locked by DRM and that Axis does not convert it, and SHALL offer Download of the file and no Read or Send. A book SHALL be filed in the format in which it came, and the built-in format profiles SHALL put EPUB first. A book handed over to an ingest folder SHALL NOT be converted. A KEPUB SHALL NOT be offered for Send to Kindle, and its page SHALL say that it cannot be sent to a Kindle by e-mail as it is.
 
 #### Scenario: A MOBI only
 - **WHEN** the only file of "Copper Lanterns" by Bo Sample is a MOBI, filed in a folder that Axis keeps
@@ -165,38 +165,66 @@ Axis SHALL convert a book's file only when it is of the MOBI family (Mobipocket,
 - **WHEN** a downloaded AZW3 of "Copper Lanterns" has its encryption field set
 - **THEN** the import is blocked as locked by DRM, and no conversion is made
 
+#### Scenario: Locked, found after the import
+- **WHEN** the converter finds the encryption field set in the KF8 part of a hybrid file of "Copper Lanterns", filed before the import read that part
+- **THEN** no copy is made, the book stays In library, and its page says that the file is locked by DRM and that Axis does not convert it, and offers Download of the file and no Read or Send
+
+#### Scenario: A PRC file
+- **WHEN** a download of "Copper Lanterns" holds only a file named `copper-lanterns.prc`
+- **THEN** it gives no book's file, and nothing is converted
+
 ### Requirement: The converter runs only in the helpers' sandbox
-A conversion SHALL be made by the helper program `axis-book-convert`, which links libmobi, started only through the helpers' sandbox under the probe profile: a copy of the book's file given as a descriptor opened read only, one descriptor to write the output, no file opened by name to write, no socket, the minimal environment, and limits of wall-clock time, CPU time, memory and the size of what it writes. libmobi SHALL NOT be linked into `axisd` or `axis-worker`, and SHALL be built without its code for DRM. A conversion SHALL run in the daemon, one at a time. A helper that dies of a signal, that passes a limit, or whose output the daemon does not accept SHALL fail the conversion with its reason; nothing of the run SHALL be placed, its work files SHALL be removed, the book's file SHALL be unchanged, and its page SHALL say why and offer Download. A conversion that crashed, took too long or wrote too much SHALL NOT be tried again by Axis for the same file and versions, and SHALL make one notice for administrators that names the book and links to its page.
+A conversion SHALL be made by two helper programs of Axis's own, each started only through the helpers' sandbox under the probe profile: `axis-book-convert`, which links libmobi, and `axis-book-normalise`, which rebuilds what the first wrote and never links libmobi. Each SHALL be given its input as a descriptor opened read only and one descriptor to write, and SHALL open no file by name to write, make no socket, have the minimal environment, and have limits of wall-clock time, CPU time, memory and the size of what it writes. libmobi and the normaliser SHALL NOT be linked into `axisd` or `axis-worker`. A conversion SHALL run in the daemon, one at a time. A result SHALL be the book's only when the helper ended by its own exit with a status that it chose for the book (a file that is locked, of a kind not converted, unreadable, past a bound, or not rebuilt with its text kept), after a passing self-test of that helper of the same build of Axis as the daemon, or when the daemon's own check refuses the finished file; such a result SHALL fail the conversion with its reason, final for that file and the versions that its stage depends on. Every error of input or output, a helper's or the daemon's, on a read or a write, a full or read-only disk, a permission refused, memory refused or an error of the database, and every other fault of the install (another exit code, a helper that cannot be started or loaded, a helper of another build), SHALL make the conversion wait and be tried again later, SHALL NOT be counted against the file, and SHALL NOT make it failed. A run ended by a signal that Axis did not send, at its CPU, wall-clock, file size or output limit, or by a stop of the daemon SHALL be a strike, counted only when a self-test run after it passes; the third strike SHALL fail the conversion with the reason of the third, and the first two SHALL make it be tried again later. Every failed conversion SHALL record the stage it failed in and the versions of Axis, the converter, libmobi and the normaliser, and Axis SHALL convert the file again by itself only when the reason is one that is retried and a version that its stage depends on differs; a file found locked SHALL NOT be converted again because a version changed. The new copy SHALL be flushed before it is renamed into place and its folder after, and an entry at the copy's final name SHALL never stop a later run. After any result, nothing of the run SHALL be placed unless it is ready, its work files SHALL be removed, the book's file SHALL be unchanged, and its page SHALL say why and offer Download. A conversion that fails at its third strike SHALL make one notice for administrators that names the book and links to its page; a converter that cannot run, or that meets errors of input or output, SHALL make one notice for the converter, linking to Helper programs, and none for each book.
 
 #### Scenario: The converter crashes
-- **WHEN** the helper dies of SIGSEGV while it converts "Copper Lanterns"
-- **THEN** the conversion fails as crashed, nothing is placed, the MOBI's SHA-256 is unchanged, the book's page offers Download and says that the converter stopped on this file, and "Worth a look" has one notice that names the book and links to its page
+- **WHEN** the converter dies of SIGSEGV on each of three runs on "Copper Lanterns", and its self-test passes after each
+- **THEN** after the first two the conversion is tried again later, and after the third it fails as crashed, nothing is placed, the MOBI's SHA-256 is unchanged, the book's page offers Download and says that the converter stopped on this file, and "Worth a look" has one notice that names the book and links to its page
 
 #### Scenario: The converter hangs
-- **WHEN** the helper runs past its time limit
-- **THEN** it is killed, and the conversion fails as too slow with the same notice
+- **WHEN** the converter spends its CPU limit on three runs on the same book, with a passing self-test after each
+- **THEN** each run ends by its CPU limit's signal, and the third makes the conversion fail as too slow with the same notice
+
+#### Scenario: Killed by the system once
+- **WHEN** the system's memory limit ends the converter once while it converts "Copper Lanterns", and the next run succeeds
+- **THEN** the book gets its copy, and nothing of the kill is said on its page once the copy is ready
+
+#### Scenario: A disk error
+- **WHEN** the book's volume gives an input or output error while the converter reads its input, and again while the daemon reads the finished copy
+- **THEN** the conversion waits each time and is tried again later, is never failed, and "Worth a look" has one notice for the converter
+
+#### Scenario: Locked, and a new converter
+- **WHEN** a conversion of "Copper Lanterns" failed as locked, and Axis starts with a newer libmobi and a newer normaliser
+- **THEN** Axis does not convert the file again
+
+#### Scenario: The converter cannot be loaded
+- **WHEN** the converter exits 127 on every book because its library cannot be loaded
+- **THEN** no book is marked as one that cannot be converted, every conversion waits and is tried again later, and "Worth a look" has one notice for the converter that links to Helper programs
 
 #### Scenario: Not a sandbox to be had
 - **WHEN** the sandbox is set to enforce and a layer that the probe profile needs is missing
-- **THEN** the helper is not started, the conversion waits with the sandbox's reason, and nothing of the book is read by libmobi in the daemon
+- **THEN** neither helper is started, the conversion waits with the sandbox's reason, and nothing of the book is read by libmobi in the daemon
 
 ### Requirement: The converted copy is rebuilt by Axis and keeps the text
-The daemon SHALL NOT use the helper's output as it is. It SHALL read it with the bounded EPUB and XML readers and write a new EPUB of its own: each part rebuilt into the allow-list of the reader (`design.md`, section 6d) and written as XHTML; images kept only when they pass the reader's checks of an image; no stylesheet, font or script; a package document, a navigation document and an NCX that Axis writes; `mimetype` first and stored; the same bytes for the same input and versions. Elements that end in the wrong order SHALL be mended only by ending, in order, the elements that are open above the element an end tag names, skipping an end tag that matches no open element and an XML declaration or processing instruction after the start, at most 10,000 times in a part; the mends SHALL NOT be available to the reader, the repair of a send or the indexers. A book that comes as one part SHALL be split into parts at its contents' targets, else at its page breaks, else at its headings, then by size, into at most 5,000 parts. The characters other than white space of the new parts, outside what Axis writes in place of what it drops, SHALL be those of the helper's parts in the same order, and each conversion SHALL check it; past a bound, or when the check fails, the book SHALL NOT be converted, and its page SHALL say why.
+The normaliser SHALL NOT use the converter's output as it is. It SHALL read it with the bounded EPUB and XML readers and write a new EPUB of its own: each part rebuilt into the allow-list of the reader (`design.md`, section 6d) and written as XHTML; images kept only when they pass the reader's checks of an image; no stylesheet, font or script; a package document, a navigation document and an NCX that Axis writes; `mimetype` first and stored; the same bytes for the same input and versions. Elements that end in the wrong order SHALL be mended only by ending, in order, the elements that are open above the element an end tag names, skipping an end tag that matches no open element, and skipping an XML declaration after the start, at most 10,000 times in a part. The converter's output SHALL be read as HTML in three ways more: the names of elements and attributes without a prefix without regard to case, a void element of HTML ended at its start tag, and a numeric reference to 128 to 159 as the character of windows-1252 at that byte. The mends and these readings SHALL NOT be available to the reader, the repair of a send or the indexers. Content in a table outside its cells SHALL stay where it stands, in a cell of its own. A book that comes as one part SHALL be split at its contents' targets, else at its page breaks, else at its headings, then by size, opening its wrappers as far down as the marks are, into at most 5,000 parts, and a block that cannot be opened SHALL never be cut. Each conversion SHALL check that the text is kept: the characters other than XML's four white-space characters of the converter's parts, read as written, outside `style` and `script` and at most 256 such characters a part of `head`, `title` and `template` that each ended by its own end tag, SHALL be, in the same order, those of the new parts, read as the reader reads them, outside what Axis writes in place of what it drops; and no numeric reference SHALL give a control character of 128 to 159. The daemon SHALL read only the finished EPUB, with the reader as it is, and SHALL accept it only when the reader shows each part whole, with its text. Past a bound, or when a check fails, the book SHALL NOT be converted, and its page SHALL say why.
 
 #### Scenario: Tags in the wrong order
-- **WHEN** the helper's output for "Copper Lanterns" holds `<font><div>The ferry left at dawn.</font></div>` in a part without a namespace
+- **WHEN** the converter's output for "Copper Lanterns" holds `<font><div>The ferry left at dawn.</font></div>` in a part without a namespace
 - **THEN** the copy holds the sentence in a block of Axis's allow-list, its text unchanged, and the book's page says how many tags were mended
 
 #### Scenario: One long part
-- **WHEN** the helper's output is one part whose contents name twelve targets
-- **THEN** the copy has a part for each target's block onward, the contents lead to each, and the text of the parts joined is the text of the one part
+- **WHEN** the converter's output is one part, wrapped in a `div` that holds the twelve targets that the contents name
+- **THEN** the copy has a part for each target's block onward, each in a copy of the wrapper, the contents lead to each, and the text of the parts joined is the text of the one part
 
-#### Scenario: Text that would be lost
-- **WHEN** the rebuild of a part would drop a run of text that the allow-list keeps
-- **THEN** the conversion fails as one that cannot be made, and nothing is placed
+#### Scenario: Apostrophes written as references
+- **WHEN** the converter's output for "Copper Lanterns" writes its apostrophes as `&#146;`
+- **THEN** the copy shows a right single quotation mark in each place
+
+#### Scenario: Text that a mend would lose
+- **WHEN** a part of the converter's output leaves its `head` open, so that a mend would put the book's text inside it
+- **THEN** the conversion fails as one that cannot be made, its page says why, and nothing is placed
 
 ### Requirement: The converted copy is kept apart and is never a file of the book
-The EPUB copy SHALL be kept in `.axis-converted` at the top of the volume that holds the book's file, under a name that holds the file's and the conversion's numbers, written through the volume write layer and renamed into place without replacing a name. It SHALL NOT be a file of the book: the scanner, the library, identification, Duplicates, Leftovers, the import and the import folder SHALL leave it out, and the book's state and file SHALL be what they were without it. A book's file SHALL have at most one copy ready. The copy SHALL be removed when the book's file is removed. Each use of the copy SHALL compare the file's identity with the one recorded when it was converted, and when it differs, read the file's SHA-256 again: a file whose SHA-256 changed SHALL NOT be served through the old copy. A newer normaliser SHALL remake older copies in the background, the old copy served until the new one is ready. A conversion stopped by a restart SHALL be finished or begun again by its names and the SHA-256 recorded, never by an inode alone, and the tidy SHALL remove only names of the copy's form that no conversion names.
+The EPUB copy SHALL be kept in `.axis-converted` at the top of the volume that holds the book's file, under a name that holds the file's and the conversion's numbers, written through the volume write layer and renamed into place without replacing a name. It SHALL NOT be a file of the book: the scanner, the library, identification, Duplicates, Leftovers, the import and the import folder SHALL leave it out, and the book's state and file SHALL be what they were without it. No library folder of any kind SHALL be chosen at a path inside a folder whose name begins with `.axis-`, and no library file SHALL be given such a name. A book's file SHALL have at most one copy ready. The copy SHALL be opened only beneath its volume's `.axis-converted`, as a regular file of its recorded size, not through a link, and SHALL be used only while the book's file is present and opens, while the file's recorded SHA-256 is the one the copy was made from, and while the file's identity is the one recorded or, when it is not, its SHA-256 read again is. A change of the file's recorded SHA-256, of its book or of its format SHALL set its copy aside. A copy that is gone SHALL be made again. The copy SHALL be removed when the book's file is removed. A newer normaliser SHALL remake older copies in the background, the old copy served until the new one is ready. A conversion stopped by a restart SHALL be finished or begun again by its names and the SHA-256 recorded, never by an inode alone, and the tidy SHALL remove only names of the copy's form that no conversion names, on a volume proven online.
 
 #### Scenario: Never a book's file
 - **WHEN** "Copper Lanterns" has a MOBI and a ready EPUB copy, and the scanner, identification and Duplicates run
@@ -206,19 +234,27 @@ The EPUB copy SHALL be kept in `.axis-converted` at the top of the volume that h
 - **WHEN** a person replaces the MOBI of "Copper Lanterns" with another file of the same name
 - **THEN** the old copy is no longer read, sent or downloaded, and the book's page says that the book's file changed since Axis filed it
 
+#### Scenario: A library folder in Axis's own folder
+- **WHEN** an administrator chooses `/srv/books/.axis-converted/incoming` as an ingest folder, or as a folder Axis keeps
+- **THEN** it is refused, saying that Axis keeps its own files in folders whose names begin with `.axis-`
+
 #### Scenario: A restart while placing
 - **WHEN** the daemon stops after the copy was recorded as placing and before it was renamed into place
-- **THEN** at its next start the copy is found by its work name and SHA-256 and placed, or made again, and one copy is ready
+- **THEN** at its next start, with the volume online, the copy is found by its work name and SHA-256 and placed, or made again, and one copy is ready
+
+#### Scenario: A half-written copy at the final name
+- **WHEN** a power loss leaves a file of the wrong content at the copy's final name of "Copper Lanterns" while it was placing
+- **THEN** at the next start that file is removed, never taken as the copy, and the copy is placed from its work file or made again
 
 ### Requirement: A conversion never holds up an import
-A conversion SHALL be a job of its own, queued in the transaction that records a file of the MOBI family in a folder that Axis keeps, without failing that record when it cannot be queued, and made later when it was not. An import SHALL NOT wait for a conversion or fail because of one. While a copy is being made, the book's page SHALL say so, offer Download, and offer no Read or Send.
+A conversion SHALL be a job of its own, queued in the transaction that records a file of the MOBI family in a folder that Axis keeps, without failing that record when it cannot be queued, and made later when it was not. An import SHALL NOT wait for a conversion or fail because of one. A conversion that a person or a send waits on SHALL run before those in the background, and a send when the book arrives SHALL queue its conversion. While a copy is being made, the book's page SHALL say so, offer Download, and offer no Read or Send.
 
 #### Scenario: Imported at once
 - **WHEN** a MOBI of "Copper Lanterns" is imported
 - **THEN** the book is In library as soon as the file is filed, and its page says that Axis is making an EPUB copy for reading and sending
 
 ### Requirement: The converted copy serves the reader, Send to Kindle and Download
-A book of the MOBI family whose copy is ready SHALL be read in the browser through the copy, SHALL be sent to a Kindle as the copy, through the steps of the repaired copy and checked against the copy's SHA-256, and SHALL offer two downloads: the file as it was filed, and the EPUB that Axis made. A file of the MOBI family SHALL NOT be sent as it is. A hand-over to an ingest folder SHALL give the file as it arrived.
+A book of the MOBI family whose copy is ready SHALL be read in the browser through the copy, SHALL be sent to a Kindle as the copy, through the steps of the repaired copy and checked against the copy's SHA-256, and SHALL offer two downloads: the file as it was filed, and the EPUB that Axis made. Every address that the reader writes for a copy SHALL name that copy, and an address that names a copy that is no longer the book's ready copy SHALL NOT be answered from another copy. A file of the MOBI family SHALL NOT be sent as it is. A hand-over to an ingest folder SHALL give the file as it arrived.
 
 #### Scenario: Sent as an EPUB
 - **WHEN** a person sends "Copper Lanterns", whose only file is an AZW3 with a ready copy, to "Kitchen tablet"
@@ -227,6 +263,10 @@ A book of the MOBI family whose copy is ready SHALL be read in the browser throu
 #### Scenario: Two downloads
 - **WHEN** a person who may download opens the page of "Copper Lanterns"
 - **THEN** it offers "Download the file", which gives the AZW3, and "Download as EPUB (made by Axis)", which gives the copy
+
+#### Scenario: A copy made again while a page is open
+- **WHEN** a person reads a page of the copy of "Copper Lanterns", and the copy is made again before they follow Next
+- **THEN** Next leads to the contents, which say that the copy was made again, and the page's images are not answered from the new copy
 
 #### Scenario: Handed over as it arrived
 - **WHEN** a MOBI of "Copper Lanterns" is imported into an ingest folder
@@ -395,7 +435,7 @@ A person who may read SHALL be able to read a book that Axis keeps in a folder o
 - **THEN** htmx keeps no copy of the chapter's page in the browser's storage
 
 ### Requirement: A book's images are served by Axis after a check
-Axis SHALL serve an image of a book only at `/books/<id>/read/image/<file>/<item>`, for an item of the manifest of the book's present file, to a person who may read the book, and only when its first bytes are those of JPEG, PNG, GIF or WebP and its size, its dimensions and its frames, read from its header, are within the bounds of `design.md` (section 6d). A page's images SHALL share a budget of pixels, and SHALL be loaded lazily. The answer SHALL have the type its first bytes show, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and a second content security policy that sandboxes it, sent beside the policy of every page. SVG SHALL NOT be served. No image SHALL be converted, resized or written to a disk.
+Axis SHALL serve an image of a book only at `/books/<id>/read/image/<file>/<item>`, where `<file>` is the book's present file, or `c<conversion id>` for a book read through its ready EPUB copy, for an item of the manifest of that file or copy, to a person who may read the book, and only when its first bytes are those of JPEG, PNG, GIF or WebP and its size, its dimensions and its frames, read from its header, are within the bounds of `design.md` (section 6d). A page's images SHALL share a budget of pixels, and SHALL be loaded lazily. The answer SHALL have the type its first bytes show, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and a second content security policy that sandboxes it, sent beside the policy of every page. SVG SHALL NOT be served. No image SHALL be converted, resized or written to a disk.
 
 #### Scenario: Not an image
 - **WHEN** an item of the manifest declared `image/jpeg` holds an SVG drawing, or a script
