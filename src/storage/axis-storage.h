@@ -1011,6 +1011,36 @@ axis_storage_add_root_mode(
 );
 
 /**
+ * axis_storage_add_root_adopting:
+ * @taken: (out) (optional): how many books took the folder
+ * @waiting: (out) (optional): how many books still have no library folder
+ *
+ * axis_storage_add_root_mode().  When the folder holds Books and is then the
+ * only library folder for Books (an ingest folder counts as one), every book
+ * that has no library folder takes it, in the same transaction, with a line
+ * in each book's history ("Library folder set to NAME: it is the only one
+ * for Books.").  When there is another, no book is given one.  @taken is the
+ * first case's count and @waiting the second's: how many books have none.
+ * Both are 0 for a folder of another kind.  Starts no search: the scheduler
+ * finds the books as it finds any.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_storage_add_root_adopting(
+	AxisStorage    *self,
+	gint64          volume_id,
+	const gchar    *path,
+	AxisMediaType   media_type,
+	const gchar    *name,
+	AxisRootMode    mode,
+	gint64         *id,
+	guint          *taken,
+	guint          *waiting,
+	GError        **error
+);
+
+/**
  * axis_storage_set_root_mode:
  * @id: the root
  * @mode: the kind of folder it is to be

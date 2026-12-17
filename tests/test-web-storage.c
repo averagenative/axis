@@ -798,6 +798,37 @@ test_roots_pages(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, ". or .. segment");
 	axis_test_reply_clear(&reply);
 
+	/* A full path that is not under the disk: said as Axis sees it, with the
+	 * disk's own path and the relative form (a path of the host, typed in a
+	 * container, is this case). */
+	g_clear_pointer(&form, g_free);
+	form = form_of("volume", "1", "path", "/host-only/disk7/Books/", "type", "books", NULL);
+	reply = post_as(fx, fx->admin, "/storage/roots", csrf, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "That path is not inside the chosen disk as Axis sees it: the disk is at ");
+	assert_contains(reply.body, disk);
+	assert_contains(reply.body, "inside a container, the container&#39;s path, not the path on the host). Type the "
+		"folder&#39;s name relative to the disk instead, such as Books");
+	axis_test_reply_clear(&reply);
+
+	/* The form says what a full path is, and each kind of folder reads as a
+	 * radio with its label on one line and its help under it. */
+	reply = get_as(fx, fx->admin, "/storage/roots");
+	assert_contains(reply.body, "The simplest is the folder&#39;s name relative to the top of the disk, such as Books. "
+		"A full path is the path as Axis sees it: inside a container, the container&#39;s path, as shown beside "
+		"the disk&#39;s name in the list above, not the path on the host.");
+	assert_contains(reply.body, "<div class=\"kind-option\"><input id=\"roots-mode-keep\"");
+	assert_lacks(reply.body, "field-check\"><input id=\"roots-mode");
+	axis_test_reply_clear(&reply);
+
+	/* An ingest folder is for Books only: not made quietly of another kind. */
+	g_clear_pointer(&form, g_free);
+	form = form_of("volume", "1", "path", "Shows", "type", "tv", "mode", "handover", NULL);
+	reply = post_as(fx, fx->admin, "/storage/roots", csrf, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Only a library folder for Books can be an ingest folder.");
+	axis_test_reply_clear(&reply);
+
 	reply = get_as(fx, fx->viewer, "/storage/roots");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "Movies");

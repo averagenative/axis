@@ -500,8 +500,11 @@ list_run(
 	for (i = 0; i < work->facts->len; i++) {
 		const AxisBookFacts *facts = g_ptr_array_index(work->facts, i);
 
+		/* The larger size: for Open Library the small one is its "S" image, a
+		 * few dozen pixels wide, which a poster shows blurred.  The copy is
+		 * fetched once, by the same server-side fetch, and kept. */
 		g_ptr_array_add(work->posters, axis_meta_artwork_find(self->meta, facts->poster_provider, facts->poster_ref,
-			AXIS_META_ART_POSTER_SMALL, TRUE));
+			AXIS_META_ART_POSTER, TRUE));
 	}
 	work->provider = axis_books_provider(self);
 }
@@ -557,12 +560,18 @@ list_done(
 		HtmxNav *nav = htmx_nav_new();
 		HtmxUl *tabs = htmx_ul_new();
 
-		htmx_element_add_class(HTMX_ELEMENT(nav), "state-tabs");
+		/* The class and the markup of the Movies and TV lists. */
+		htmx_element_add_class(HTMX_ELEMENT(nav), "kind-tabs");
 		htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Books by state");
 		ADD(tabs, axis_web_list_tab_new(&address, NULL, "All", total));
-		for (i = 0; i < AXIS_BOOK_N_STATES; i++)
+		for (i = 0; i < AXIS_BOOK_N_STATES; i++) {
+			/* As on the lists of Movies and TV: a state with no book is not
+			 * a tab, unless it is the one shown. */
+			if (work->counts[i] == 0 && g_strcmp0(work->state, axis_book_state_name(i)) != 0)
+				continue;
 			ADD(tabs, axis_web_list_tab_new(&address, axis_book_state_name(i), axis_book_state_label(i),
 				work->counts[i]));
+		}
 		ADD(nav, tabs);
 		ADD(content, nav);
 	}

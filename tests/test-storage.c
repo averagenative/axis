@@ -1205,6 +1205,49 @@ assert_root_refused(
 	g_assert_error(error, AXIS_STORAGE_ERROR, code);
 }
 
+/* One folder, however its slashes are typed: a trailing or doubled slash is
+ * dropped before anything is stored or compared, so the spellings name one
+ * folder and the stored path has none. */
+static void
+test_roots_slashes(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *disk = make_disk(fx, "disk");
+	g_autofree gchar *books = g_build_filename(disk, "Books", NULL);
+	g_autofree gchar *sloppy = g_strdup_printf("/%s//Books//", disk);
+	g_autofree gchar *top = g_strdup_printf("%s/", disk);
+	g_autofree gchar *top_sloppy = g_strdup_printf("/%s//", disk);
+	g_autoptr(GPtrArray) roots = NULL;
+	g_autoptr(GError) error = NULL;
+	const AxisRootInfo *root;
+	gint64 id;
+	gint64 root_id = 0;
+
+	SKIP_WITHOUT_DB(fx);
+	axis_test_storage_mkdir(books);
+	id = add_volume(fx, disk, "Disk");
+
+	g_assert_true(axis_storage_add_root(fx->storage, id, "Books//", AXIS_MEDIA_BOOKS, NULL, &root_id, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_storage_list_roots(fx->storage, id, &roots, &error));
+	g_assert_cmpuint(roots->len, ==, 1);
+	root = g_ptr_array_index(roots, 0);
+	g_assert_cmpstr(root->rel_path, ==, "Books");
+	g_assert_cmpstr(root->name, ==, "Books");
+
+	/* The same folder under every other spelling is refused as the same. */
+	assert_root_refused(fx, id, "Books/", AXIS_STORAGE_ERROR_REFUSED);
+	assert_root_refused(fx, id, "Books", AXIS_STORAGE_ERROR_REFUSED);
+	assert_root_refused(fx, id, books, AXIS_STORAGE_ERROR_REFUSED);
+	assert_root_refused(fx, id, sloppy, AXIS_STORAGE_ERROR_REFUSED);
+	/* The disk's own top, with a slash or two, is the whole disk: it holds the
+	 * folder, so it is refused for that and not stored as "/". */
+	assert_root_refused(fx, id, top, AXIS_STORAGE_ERROR_REFUSED);
+	assert_root_refused(fx, id, top_sloppy, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_pointer(&roots, g_ptr_array_unref);
+	g_assert_true(axis_storage_list_roots(fx->storage, id, &roots, &error));
+	g_assert_cmpuint(roots->len, ==, 1);
+}
+
 /* Spec: Add a root; Nested root refused; Path escaping the volume refused */
 static void
 test_roots(Fixture *fx, gconstpointer data)
@@ -1773,6 +1816,7 @@ main(int argc, char **argv)
 	ADD_TEST("/storage/guard/open-dir", test_guard_open_dir);
 	ADD_TEST("/storage/guard/read-only-mode", test_guard_read_only_mode);
 	ADD_TEST("/storage/roots/add-nested-escape", test_roots);
+	ADD_TEST("/storage/roots/slashes-name-one-folder", test_roots_slashes);
 	ADD_TEST("/storage/remove/leaves-files", test_removal_leaves_files);
 	ADD_TEST("/storage/remove/unavailable-needs-confirmation", test_remove_unavailable_needs_confirmation);
 	ADD_TEST("/storage/space/recorded", test_free_space);

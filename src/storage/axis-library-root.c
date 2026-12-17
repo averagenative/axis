@@ -207,7 +207,9 @@ relative_path(
 	}
 	if (!axis_storage_path_contains(volume_path, absolute)) {
 		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED,
-			"That directory is not inside the disk, which is at %s.", volume_path);
+			"That path is not inside the chosen disk as Axis sees it: the disk is at %s here (inside a container, "
+			"the container's path, not the path on the host). Type the folder's name relative to the disk "
+			"instead, such as Books, or a full path that starts with %s.", volume_path, volume_path);
 		return FALSE;
 	}
 
@@ -277,6 +279,69 @@ axis_storage_add_root_mode(
 	gint64         *id,
 	GError        **error
 ){
+	return axis_storage_add_root_adopting(self, volume_id, path, media_type, name, mode, id, NULL, NULL, error);
+}
+
+/* The books without a library folder take the new one when it is the only
+ * one for Books; otherwise they are counted.  In @conn's transaction. */
+static gboolean
+adopt_books(
+	AxisDbConn  *conn,
+	gint64       root_id,
+	const gchar *label,
+	guint       *taken,
+	guint       *waiting,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *root = g_strdup_printf("%" G_GINT64_FORMAT, root_id);
+	g_autofree gchar *text = g_strdup_printf("Library folder set to %s: it is the only one for Books.", label);
+	const gchar *params[2];
+	gint64 others = 0;
+	gint64 count = 0;
+
+	params[0] = root;
+	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM library_root WHERE media_type = 'books' AND id <> $1::bigint",
+	        1, params, &result, error) ||
+	    !axis_db_result_get_int64(result, 0, 0, &others))
+		return FALSE;
+	g_clear_pointer(&result, axis_db_result_free);
+	if (others > 0) {
+		if (!axis_db_conn_exec(conn, "SELECT count(*) FROM book WHERE root_id IS NULL", 0, NULL, &result, error) ||
+		    !axis_db_result_get_int64(result, 0, 0, &count))
+			return FALSE;
+		if (waiting != NULL)
+			*waiting = (guint)count;
+		return TRUE;
+	}
+	params[1] = text;
+	if (!axis_db_conn_exec(conn, "WITH took AS (UPDATE book SET root_id = $1::bigint, updated_at = now()"
+	        " WHERE root_id IS NULL RETURNING id, title_id),"
+	        " said AS (INSERT INTO book_event (book_id, title_id, title_label, kind, text)"
+	        " SELECT k.id, k.title_id, left(t.title || coalesce(' by ' || (SELECT a.name FROM meta_book_credit c"
+	        " JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id ORDER BY c.position LIMIT 1),"
+	        " ''), 600), 'changed', $2 FROM took k JOIN meta_title t ON t.id = k.title_id RETURNING 1)"
+	        " SELECT (SELECT count(*) FROM took)", 2, params, &result, error) ||
+	    !axis_db_result_get_int64(result, 0, 0, &count))
+		return FALSE;
+	if (taken != NULL)
+		*taken = (guint)count;
+	return TRUE;
+}
+
+gboolean
+axis_storage_add_root_adopting(
+	AxisStorage    *self,
+	gint64          volume_id,
+	const gchar    *path,
+	AxisMediaType   media_type,
+	const gchar    *name,
+	AxisRootMode    mode,
+	gint64         *id,
+	guint          *taken,
+	guint          *waiting,
+	GError        **error
+){
 	g_autoptr(AxisVolumeInfo) volume = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *relative = NULL;
@@ -293,6 +358,10 @@ axis_storage_add_root_mode(
 
 	if (id != NULL)
 		*id = 0;
+	if (taken != NULL)
+		*taken = 0;
+	if (waiting != NULL)
+		*waiting = 0;
 	if ((guint)media_type >= AXIS_MEDIA_TYPE_COUNT) {
 		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID,
 			"The media type is not one Axis knows.");
@@ -382,6 +451,7 @@ axis_storage_add_root_mode(
 	if (!axis_db_conn_exec(conn, "INSERT INTO library_root (volume_id, rel_path, media_type, name, mode)"
 	                       " VALUES ($1::bigint, $2, $3, $4, $5) RETURNING id", 5, params, &result, error) ||
 	    !axis_db_result_get_int64(result, 0, 0, &new_id) ||
+	    (media_type == AXIS_MEDIA_BOOKS && !adopt_books(conn, new_id, label, taken, waiting, error)) ||
 	    !axis_db_conn_commit(conn, error))
 		goto fail;
 	axis_db_pool_release(self->pool, conn);
