@@ -60,6 +60,17 @@ fdopen)
 limits)
 	cat /proc/$$/limits
 	;;
+oom)
+	cat /proc/$$/oom_score_adj
+	;;
+busy)
+	# Spends CPU time until a limit ends it.
+	while :; do :; done
+	;;
+busy-ignoring-xcpu)
+	trap '' XCPU
+	while :; do :; done
+	;;
 stat)
 	cat /proc/$$/stat
 	echo "pid=$$"
