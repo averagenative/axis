@@ -23,3 +23,5 @@ vgcore.*
 /axis.conf
 .mcp.json
 .claude/settings.local.json
+# Local notes for Claude Code about one install (never shared)
+/CLAUDE.md
