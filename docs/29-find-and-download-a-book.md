@@ -38,7 +38,11 @@ To search for books and download them, you also need:
   Axis asks for books only the indexers whose capabilities list book
   categories (7000, Books, and its children except magazines and comics).
 - A library folder for books. A book can wait without one, but Axis
-  searches for a book only once it has one. Axis files each book in a
+  searches for a book only once it has one. When you add the first
+  library folder for Books, every book that has no folder takes it, and
+  the confirmation says how many did. When another folder for Books
+  exists, no book is given one: the confirmation says how many books
+  still have none, and you choose a folder in each book's **Settings**. Axis files each book in a
   folder of the kind **A folder Axis keeps itself**. The folder that a
   library application watches for new books is the other kind, an ingest
   folder, and this page doesn't cover it. See
@@ -536,7 +540,10 @@ download stays at its client.
 2. In **Settings**, change the **Format profile**, the **Library folder**,
    or **Monitored**, and select **Save**.
 
-A book with no library folder says **None yet** in **Library folder**. For
+A book with no library folder says **None yet** in **Library folder**. A
+book that is added before any library folder for Books exists takes the
+first one that you add, and its **History** says "Library folder set to
+NAME: it is the only one for Books." For
 an administrator, the line links to **Settings** on the same page when a
 library folder for books exists, and to **Storage** when none exists yet.
 

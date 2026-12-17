@@ -870,8 +870,10 @@ test_checklist_item(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(card);
 	assert_contains(card, "takes new books.");
 
-	/* A folder now exists and the book has none: its page says where to
-	 * choose it, and sends nobody to Storage. */
+	/* A folder now exists and the book has none (it took the only folder
+	 * when it was added; the person took it away again): its page says
+	 * where to choose it, and sends nobody to Storage. */
+	axis_test_db_exec(fx->t->db, "UPDATE book SET root_id = NULL");
 	{
 		g_autofree gchar *id = axis_test_db_query(fx->t->db, "SELECT max(id) FROM book");
 		g_autofree gchar *page = g_strdup_printf("/books/%s", id);
@@ -1065,6 +1067,15 @@ test_handover_volume_top(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(g_mkdir(shorts, 0755), ==, 0);
 	}
 	reply = post_as(fx, fx->admin, "/storage/roots", "/storage/roots", form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Only a library folder for Books can be an ingest folder. Choose Books in What it "
+		"holds, or choose A folder Axis keeps itself.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE rel_path = 'shorts'"), ==, 0);
+	/* With the kind left as it is, the same folder is added as every one was. */
+	g_free(form);
+	form = g_strdup_printf("volume=%" G_GINT64_FORMAT "&path=shorts&type=movies&mode=keep", fx->volume_id);
+	reply = post_as(fx, fx->admin, "/storage/roots", "/storage/roots", form);
 	g_assert_cmpuint(reply.status, ==, 303);
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE rel_path = 'shorts' AND mode = 'keep'"), ==,
@@ -1150,6 +1161,122 @@ test_handover_volume_top(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "The ingest folder must be a folder inside the disk, not the top of the disk");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE mode = 'handover'"), ==, 0);
+}
+
+/* A made-up book with no library folder. */
+static void
+add_folderless_books(
+	Fixture *fx,
+	guint    n
+){
+	g_autofree gchar *sql = g_strdup_printf("INSERT INTO meta_title (kind, title, provider, provider_id) SELECT 'book',"
+		" 'Folderless Book ' || g, 'openlibrary', 'OL' || (9300000 + g + (SELECT count(*) FROM book) * 100) || 'W'"
+		" FROM generate_series(1, %u) g", n);
+
+	axis_test_db_exec(fx->t->db, sql);
+	axis_test_db_exec(fx->t->db, "INSERT INTO book (title_id, profile_id) SELECT id, (SELECT min(id) FROM"
+		" book_profile) FROM meta_title WHERE title LIKE 'Folderless Book %' AND id NOT IN"
+		" (SELECT title_id FROM book)");
+}
+
+/* Adds a library folder of @type (and @mode) at a new directory @name of the
+ * disk; the Location of the answer. */
+static gchar *
+add_folder(
+	Fixture     *fx,
+	const gchar *name,
+	const gchar *type,
+	const gchar *mode
+){
+	g_autofree gchar *dir = g_build_filename(fx->disk, name, NULL);
+	g_autofree gchar *form = g_strdup_printf("volume=%" G_GINT64_FORMAT "&path=%s&type=%s&mode=%s", fx->volume_id,
+		name, type, mode);
+	AxisTestReply reply;
+	gchar *location;
+
+	g_assert_cmpint(g_mkdir(dir, 0755), ==, 0);
+	reply = post_as(fx, fx->admin, "/storage/roots", "/storage/roots", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = g_strdup(axis_test_reply_header(&reply, "Location"));
+	axis_test_reply_clear(&reply);
+	return location;
+}
+
+/*
+ * Spec (books): A library folder added later.  The books that have no folder
+ * take the first library folder for Books, with a line of history each, and
+ * the confirmation says how many.
+ */
+static void
+test_folder_added_is_taken(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *location = NULL;
+	AxisTestReply reply;
+
+	add_folderless_books(fx, 2);
+	location = add_folder(fx, "shelf", "books", "keep");
+	assert_contains(location, "done=root-added-took-2");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE root_id = (SELECT id FROM library_root WHERE"
+		" rel_path = 'shelf')"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'changed' AND text = 'Library folder"
+		" set to shelf: it is the only one for Books.'"), ==, 2);
+	reply = get_as(fx, fx->admin, location);
+	assert_contains(reply.body, "The library folder has been added. 2 books that had no library folder took it, "
+		"because it is the only library folder for Books. Axis searches for them as it does for any book.");
+	axis_test_reply_clear(&reply);
+	/* Nothing started a search: the scheduler finds them. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind LIKE 'books.%'"), ==, 0);
+
+	/* A second folder, an ingest folder, takes nothing; the books of no folder are counted. */
+	add_folderless_books(fx, 1);
+	g_free(location);
+	location = add_folder(fx, "inbox", "books", "handover");
+	assert_contains(location, "done=root-added-waiting-1");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE root_id IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'changed'"), ==, 2);
+	reply = get_as(fx, fx->admin, location);
+	assert_contains(reply.body, "1 book has still no library folder, because there is another library folder for "
+		"Books");
+	axis_test_reply_clear(&reply);
+}
+
+/* An ingest folder that is the only one for Books takes the books too; a
+ * folder that no book waits for, and the folders of Movies and TV, add no
+ * sentence and give no book a folder. */
+static void
+test_folder_added_plain(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *location = NULL;
+
+	add_folderless_books(fx, 1);
+	location = add_folder(fx, "extra-films", "movies", "keep");
+	g_assert_cmpstr(location, ==, "/storage/roots?done=root-added&at=roots-add#roots-add");
+	g_free(location);
+	location = add_folder(fx, "extra-tv", "tv", "keep");
+	g_assert_cmpstr(location, ==, "/storage/roots?done=root-added&at=roots-add#roots-add");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE root_id IS NULL"), ==, 1);
+	g_free(location);
+	location = add_folder(fx, "inbox", "books", "handover");
+	assert_contains(location, "done=root-added-took-1");
+	g_free(location);
+	/* No book waits: the confirmation is the one it always was. */
+	location = add_folder(fx, "second-shelf", "books", "keep");
+	g_assert_cmpstr(location, ==, "/storage/roots?done=root-added&at=roots-add#roots-add");
+}
+
+/* The Books list has the state tabs of the Movies list: the same class. */
+static void
+test_list_tabs_like_movies(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	switch_books(fx, TRUE);
+	add_folderless_books(fx, 1);
+	reply = get_as(fx, fx->admin, "/books");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<nav class=\"kind-tabs\" aria-label=\"Books by state\">");
+	assert_lacks(reply.body, "state-tabs");
+	axis_test_reply_clear(&reply);
 }
 
 /*
@@ -1305,5 +1432,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/notice-blocked-import", Fixture, NULL, test_notice_blocked_import);
 	AXIS_TEST_ADD_DB_CASE("/web/books/handover-volume-top", Fixture, NULL, test_handover_volume_top);
 	AXIS_TEST_ADD_DB_CASE("/web/books/handover-not-taken", Fixture, NULL, test_handover_not_taken_pages);
+	AXIS_TEST_ADD_DB_CASE("/web/books/folder-added-is-taken", Fixture, NULL, test_folder_added_is_taken);
+	AXIS_TEST_ADD_DB_CASE("/web/books/folder-added-plain", Fixture, NULL, test_folder_added_plain);
+	AXIS_TEST_ADD_DB_CASE("/web/books/list-tabs-like-movies", Fixture, NULL, test_list_tabs_like_movies);
 	return g_test_run();
 }
