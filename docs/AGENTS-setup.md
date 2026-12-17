@@ -32,6 +32,11 @@ If you change the code or the documents of Axis, read
   an API key, and do not put one in a command line or a compose file. Write it
   to a file that only its user can read, from standard input. When the person
   must choose a password, give them the command to run themselves.
+- **Keep notes about the person's install out of the repository.** If you
+  keep notes for later sittings, such as host names, paths and which services
+  run, write them to `CLAUDE.md` at the top of the checkout, which git
+  ignores, or outside the checkout. Never write them to a tracked file, and
+  never put a secret in them.
 - **Report what you checked and what you did not.** Each page of the guide ends
   with a **Verified** note that says what ran on a real server. Read it before
   you rely on the page, and tell the person when you follow a step that the note
