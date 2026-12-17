@@ -1721,9 +1721,17 @@ budget_walk(
 	guint i;
 
 	if (node->tag == AXIS_BOOK_TAG_IMG) {
-		guint64 p = ctx->image_pixels != NULL ? ctx->image_pixels(node->image_item, ctx->data) : 1;
+		guint64 p;
 
-		if (++(*n) > AXIS_BOOK_CHAPTER_PAGE_IMAGES || p == 0 || *pixels + p > AXIS_BOOK_CHAPTER_PAGE_PIXELS)
+		/* Nothing is read of an image that is past a limit: the count and
+		 * the spent pixel budget are checked before its header is read, so
+		 * a page reads at most AXIS_BOOK_CHAPTER_PAGE_IMAGES headers. */
+		if (++(*n) > AXIS_BOOK_CHAPTER_PAGE_IMAGES || *pixels >= AXIS_BOOK_CHAPTER_PAGE_PIXELS) {
+			g_hash_table_add(as_alt, node);
+			return;
+		}
+		p = ctx->image_pixels != NULL ? ctx->image_pixels(node->image_item, ctx->data) : 1;
+		if (p == 0 || *pixels + p > AXIS_BOOK_CHAPTER_PAGE_PIXELS)
 			g_hash_table_add(as_alt, node);
 		else
 			*pixels += p;

@@ -142,6 +142,10 @@ axis_books_read_get_test_counts(
 	guint     *images_waiting
 );
 
+/* How many image headers were read (inflated) to count pixels, in all. */
+guint
+axis_books_read_get_head_reads(AxisBooks *self);
+
 /* How many containers were read from a file, not from memory. */
 guint
 axis_books_read_get_container_reads(AxisBooks *self);

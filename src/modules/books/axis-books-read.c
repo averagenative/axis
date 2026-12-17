@@ -72,6 +72,7 @@ struct _AxisBooksReader
 	GMutex             hold_lock;
 	GCond              hold_cond;
 	gboolean           hold;
+	gint               head_reads;	/* image headers read, for tests */
 };
 
 static gpointer prepare_container(AxisBookEpub *epub, const AxisBookSource *src, AxisBookFileState *state,
@@ -296,6 +297,12 @@ axis_books_read_get_test_counts(
 	*renders_waiting = g_queue_get_length(&self->reader->renders.waiting);
 	*images = self->reader->images.running;
 	*images_waiting = g_queue_get_length(&self->reader->images.waiting);
+}
+
+guint
+axis_books_read_get_head_reads(AxisBooks *self)
+{
+	return (guint)g_atomic_int_get(&self->reader->head_reads);
 }
 
 guint
@@ -1262,6 +1269,7 @@ typedef struct
 {
 	Opened     *o;
 	GHashTable *pixels;
+	gint       *reads;
 } Pixels;
 
 /* An image's pixels by its header, read from the first bytes of its entry
@@ -1281,6 +1289,7 @@ image_pixels(
 
 	if (g_hash_table_lookup_extended(px->pixels, GUINT_TO_POINTER(item), NULL, &known))
 		return (guint64)GPOINTER_TO_SIZE(known);
+	g_atomic_int_inc(px->reads);
 	if (axis_book_epub_get_item_size(px->o->epub, item) <= AXIS_BOOK_IMAGE_MAX_BYTES &&
 	    axis_book_epub_read_item_head(px->o->epub, &px->o->src, item, AXIS_BOOK_IMAGE_HEAD_BYTES, &head, &length,
 	    &why) == AXIS_BOOK_FILE_OK && axis_book_image_read(head, length, FALSE, &info, &why))
@@ -1452,6 +1461,7 @@ page_run(
 		work->pixels = g_hash_table_new(g_direct_hash, g_direct_equal);
 		px.o = o;
 		px.pixels = work->pixels;
+		px.reads = &self->reader->head_reads;
 		pctx.image_pixels = image_pixels;
 		pctx.data = &px;
 		add(article, axis_books_read_page_content(chapter, &pctx));

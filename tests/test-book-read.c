@@ -61,11 +61,14 @@ image_of(
 	return -1;
 }
 
+static guint image_reads;
+
 static guint64
 image_pixels(
 	guint    item,
 	gpointer data
 ){
+	image_reads++;
 	return item == 5 ? 30000000 : 1000;
 }
 
@@ -701,6 +704,23 @@ test_image_budget(void)
 	assert_contains(html, "<p>large</p><p><span class=\"book-note\">[A picture that Axis does not show]</span></p>");
 }
 
+/* A page of thousands of images reads the header of 100 of them and no more
+ * (counted, not timed). */
+static void
+test_image_reads_bounded(void)
+{
+	g_autoptr(GString) body = g_string_new(NULL);
+	g_autofree gchar *html = NULL;
+	guint i;
+
+	for (i = 0; i < 9980; i++)
+		g_string_append(body, "<img src=\"img/b.png\" alt=\"\"/>");
+	image_reads = 0;
+	html = first_page(body->str);
+	g_assert_cmpuint(image_reads, ==, AXIS_BOOK_CHAPTER_PAGE_IMAGES);
+	g_assert_cmpuint(image_reads, >, 0);
+}
+
 /* ── Images ─────────────────────────────────────────────────────── */
 
 static GByteArray *
@@ -1332,6 +1352,7 @@ main(int argc, char **argv)
 	g_test_add_func("/book-read/image/checked", test_image_checked);
 	g_test_add_func("/book-read/image/animated", test_image_animated);
 	g_test_add_func("/book-read/image/budget", test_image_budget);
+	g_test_add_func("/book-read/image/reads-bounded", test_image_reads_bounded);
 	g_test_add_func("/book-read/epub/structure", test_epub_structure);
 	g_test_add_func("/book-read/contents", test_contents);
 	g_test_add_func("/book-read/container-cache", test_container_cache);

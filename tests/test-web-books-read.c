@@ -79,6 +79,7 @@ typedef struct
 	gint64               handed;	/* an EPUB in an ingest folder */
 	gint64               other;	/* another EPUB, for another file's number */
 	gint64               other_file;
+	gint64               plates;	/* an EPUB of one chapter of 300 pictures */
 } Fixture;
 
 /* ── The made-up books ──────────────────────────────────────────── */
@@ -166,6 +167,33 @@ ledger_bytes(const gchar *title)
 
 		return axis_test_epub_build(title, NULL, parts, G_N_ELEMENTS(parts), NULL);
 	}
+}
+
+#define PLATES 300
+
+/* The Plate Atlas: one chapter of PLATES pictures, each its own item. */
+static GByteArray *
+plates_bytes(void)
+{
+	g_autoptr(GString) body = g_string_new("<h1>Plates</h1>");
+	g_autofree gchar *chapter = NULL;
+	g_autoptr(GByteArray) png = png_bytes();
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	g_autofree AxisTestEpubPart *parts = g_new0(AxisTestEpubPart, PLATES + 1);
+	guint i;
+
+	for (i = 0; i < PLATES; i++)
+		g_string_append_printf(body, "<img src=\"img/p%u.png\" alt=\"\"/>", i);
+	chapter = axis_test_epub_chapter(body->str);
+	parts[0] = (AxisTestEpubPart){ "OEBPS/ch1.xhtml", "application/xhtml+xml", NULL, TRUE, FALSE, chapter, 0 };
+	for (i = 0; i < PLATES; i++) {
+		gchar *name = g_strdup_printf("OEBPS/img/p%u.png", i);
+
+		g_ptr_array_add(names, name);
+		parts[i + 1] = (AxisTestEpubPart){ name, "image/png", NULL, FALSE, FALSE, (const gchar *)png->data,
+			png->len };
+	}
+	return axis_test_epub_build("The Plate Atlas", NULL, parts, PLATES + 1, NULL);
 }
 
 /* The items of the manifest (1-based), as the image route numbers them. */
@@ -292,6 +320,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		write_bytes(books_dir, "Ann Example/The Gull Road/The Gull Road.azw3", (const guint8 *)"BOOKMOBI made up", 16);
 		write_bytes(books_dir, "Ann Example/The Locked Harbour/The Locked Harbour.epub", locked->data, locked->len);
 		write_bytes(ingest_dir, "The Saltmere Ledger.epub", ledger->data, ledger->len);
+		{
+			g_autoptr(GByteArray) plates = plates_bytes();
+
+			write_bytes(books_dir, "Ann Example/The Plate Atlas/The Plate Atlas.epub", plates->data, plates->len);
+		}
 		g_free(pdf);
 	}
 	axis_scan_result_free(axis_test_library_scan(fx->t, fx->books_root));
@@ -304,6 +337,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->other = add_book(fx, "Copper Lanterns at Sea", fx->books_root);
 	fx->other_file = add_file(fx, fx->other, fx->books_root,
 		"Ann Example/Copper Lanterns at Sea/Copper Lanterns at Sea.epub", "kepub");
+	fx->plates = add_book(fx, "The Plate Atlas", fx->books_root);
+	add_file(fx, fx->plates, fx->books_root, "Ann Example/The Plate Atlas/The Plate Atlas.epub", "epub");
 	fx->lanterns = add_book(fx, "Copper Lanterns", fx->books_root);
 	add_file(fx, fx->lanterns, fx->books_root, "Ann Example/Copper Lanterns/Copper Lanterns \xc3\x89" "dition \"1\".pdf",
 		"pdf");
@@ -1086,6 +1121,22 @@ test_read_busy(Fixture *fx, gconstpointer data)
 		g_assert_cmpuint(axis_test_stream_get_status(g_ptr_array_index(streams, i)), ==, 200);
 }
 
+/*
+ * /web/books/read-image-reads: a page of 300 pictures reads the header of 100
+ * of them and no more, for each view (counted through a hook, not timed).
+ */
+static void
+test_read_image_reads(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = path_of(fx->plates, "/read/1");
+
+	g_assert_cmpuint(axis_books_read_get_head_reads(fx->books), ==, 0);
+	g_assert_cmpuint(status_of(fx, fx->admin, page), ==, 200);
+	g_assert_cmpuint(axis_books_read_get_head_reads(fx->books), ==, 100);
+	g_assert_cmpuint(status_of(fx, fx->admin, page), ==, 200);
+	g_assert_cmpuint(axis_books_read_get_head_reads(fx->books), ==, 200);
+}
+
 static gboolean
 busy_is(gpointer data)
 {
@@ -1254,6 +1305,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-csp", Fixture, NULL, test_read_csp);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-no-history", Fixture, NULL, test_read_no_history);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-busy", Fixture, NULL, test_read_busy);
+	AXIS_TEST_ADD_DB_CASE("/web/books/read-image-reads", Fixture, NULL, test_read_image_reads);
 	AXIS_TEST_ADD_DB_CASE("/web/books/download", Fixture, NULL, test_download);
 	return g_test_run();
 }
