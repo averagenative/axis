@@ -32,6 +32,7 @@
 
 #include "import/axis-book-chapter.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-read-page.h"
 #include "web/axis-web.h"
 #include "web/axis-web-preview.h"
 
@@ -71,23 +72,6 @@ axis_books_read_register(
 /* Refuses what waits (503) and lets go of a test's hold. */
 void
 axis_books_read_stop(AxisBooks *self);
-
-/**
- * axis_books_read_page_content:
- *
- * Page @ctx->page of @chapter as the reader's views write it: an
- * #HtmxFragment holding the page's blocks, each element made with a tag
- * name of Axis's table and the attributes Axis wrote, each run of the
- * book's text a fragment with its text set.  Its HTML is that of
- * axis_book_chapter_page_html(), the order of attributes aside.
- *
- * Returns: (transfer full): the fragment
- */
-HtmxNode *
-axis_books_read_page_content(
-	AxisBookChapter           *chapter,
-	const AxisBookPageContext *ctx
-);
 
 /* What the book's page offers a person who may read and download. */
 typedef struct

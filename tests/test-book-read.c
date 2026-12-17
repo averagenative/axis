@@ -1396,6 +1396,51 @@ test_views_write_the_same(void)
 	}
 }
 
+/* The same, for every chapter of the fuzz targets' seeds (hostile ones
+ * among them) and every page of each: the writer that is served writes what
+ * the string writer does. */
+static void
+test_views_write_the_same_on_seeds(void)
+{
+	g_autoptr(GDir) dir = g_dir_open("tests/fuzz/corpus/fuzz-book-chapter", 0, NULL);
+	const gchar *name;
+	guint compared = 0;
+
+	g_assert_nonnull(dir);
+	while ((name = g_dir_read_name(dir)) != NULL) {
+		g_autofree gchar *path = g_build_filename("tests/fuzz/corpus/fuzz-book-chapter", name, NULL);
+		g_autofree gchar *bytes = NULL;
+		gsize length = 0;
+		const gchar *problem = NULL;
+		g_autoptr(AxisBookChapter) chapter = NULL;
+		guint n;
+
+		g_assert_true(g_file_get_contents(path, &bytes, &length, NULL));
+		chapter = read_bytes(bytes, length, &problem);
+		if (chapter == NULL)
+			continue;
+		for (n = 1; n <= axis_book_chapter_get_n_pages(chapter); n++) {
+			AxisBookPageContext page;
+			g_autoptr(HtmxNode) node = NULL;
+			g_autofree gchar *mine = NULL;
+			g_autofree gchar *views = NULL;
+			g_autofree gchar *a = NULL;
+			g_autofree gchar *b = NULL;
+
+			page_context(&page, n);
+			mine = axis_book_chapter_page_html(chapter, &page);
+			node = axis_books_read_page_content(chapter, &page);
+			views = htmx_element_render(HTMX_ELEMENT(node));
+			a = sorted_attributes(mine);
+			b = sorted_attributes(views);
+			if (strcmp(a, b) != 0)
+				g_error("%s page %u: the views write\n %s\nnot\n %s", name, n, views, mine);
+			compared++;
+		}
+	}
+	g_assert_cmpuint(compared, >, 20);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1421,5 +1466,6 @@ main(int argc, char **argv)
 	g_test_add_func("/book-read/contents", test_contents);
 	g_test_add_func("/book-read/container-cache", test_container_cache);
 	g_test_add_func("/book-read/views-write-the-same", test_views_write_the_same);
+	g_test_add_func("/book-read/views-write-the-same-on-seeds", test_views_write_the_same_on_seeds);
 	return g_test_run();
 }

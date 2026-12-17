@@ -14,7 +14,8 @@
 # the files that build a book's pages, whatever the string, so that no
 # string of a book's is ever placed as markup.  The files are the rebuild
 # (src/import/axis-book-chapter.c and .h) and the reader's views
-# (src/modules/books/axis-books-read.c and .h).
+# (src/modules/books/axis-books-read.c and .h, and axis-books-read-page.c and
+# .h, where the page's nodes are made).
 #
 # Three more ways in are refused (found in the review of the reader):
 #
@@ -44,6 +45,8 @@ FILES = (
     "src/import/axis-book-chapter.h",
     "src/modules/books/axis-books-read.c",
     "src/modules/books/axis-books-read.h",
+    "src/modules/books/axis-books-read-page.c",
+    "src/modules/books/axis-books-read-page.h",
 )
 
 # Every call that places a string as markup, and a template's raw
@@ -68,6 +71,8 @@ RESPONSE_CONTENT = re.compile(r"\bhtmx_response_set_content\b")
 READER_FILES = (
     "src/modules/books/axis-books-read.c",
     "src/modules/books/axis-books-read.h",
+    "src/modules/books/axis-books-read-page.c",
+    "src/modules/books/axis-books-read-page.h",
 )
 
 # The calls that set an attribute whose name is a variable, each one the
@@ -76,7 +81,7 @@ READER_FILES = (
 # with a literal name): the expression of the name, and the file.
 ATTRIBUTE_CALLS = re.compile(r"\bhtmx_(?:element|node)_(?:set|add)_attribute\w*\s*\(")
 ATTRIBUTE_NAME_CALLS = (
-    ("src/modules/books/axis-books-read.c", "node->attribute_names[i]"),
+    ("src/modules/books/axis-books-read-page.c", "node->attribute_names[i]"),
 )
 
 
