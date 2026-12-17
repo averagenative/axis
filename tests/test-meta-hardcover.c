@@ -1725,7 +1725,7 @@ test_author_pages(Fixture *fx, gconstpointer data)
 		g_assert_cmpuint(count_of(reply.body, "aria-label=\"Add "), ==, 23);
 		assert_contains(reply.body, "<nav class=\"pager\" aria-label=\"Pages\">");
 		assert_contains(reply.body, next);
-		assert_contains(reply.body, ">Next page</a>");
+		assert_contains(reply.body, ">Next</a>");
 		assert_lacks(reply.body, "Previous page");
 		if (pass == 1)
 			assert_contains(reply.body, "provider=hardcover&amp;ref=%2Feditions%2F6100304%2Fmade-up-tale.jpg");
@@ -1755,8 +1755,8 @@ test_author_pages(Fixture *fx, gconstpointer data)
 		g_assert_cmpuint(count_of(reply.body, "aria-label=\"Add "), ==, 5);
 		/* The page before is the first. */
 		assert_contains(reply.body, first);
-		assert_contains(reply.body, ">Previous page</a>");
-		assert_lacks(reply.body, "First page");
+		assert_contains(reply.body, ">Previous</a>");
+		assert_contains(reply.body, ">First</a>");
 		assert_lacks(reply.body, "Next page");
 		assert_csp_clean(reply.body);
 		save_page(pass == 0 ? "author-openlibrary-2.html" : "author-hardcover-2.html", reply.body);
@@ -1773,7 +1773,7 @@ test_author_pages(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpuint(reply.status, ==, 200);
 		assert_contains(reply.body, "There are no more results.");
-		assert_contains(reply.body, ">First page</a>");
+		assert_contains(reply.body, ">First</a>");
 		axis_test_reply_clear(&reply);
 	}
 	/* A page that is not one: the first. */

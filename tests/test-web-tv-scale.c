@@ -800,9 +800,14 @@ test_wanted_pages(Fixture *fx, gconstpointer data)
 		}
 		g_assert_cmpuint(rows, <=, 100);
 		g_assert_cmpuint(rows, >, 0);
+		{
+			g_autofree gchar *where = g_strdup_printf("Page %u of ", pages + 1);
+
+			assert_contains(reply.body, where);
+		}
 		pages++;
 		g_clear_pointer(&path, g_free);
-		next = strstr(reply.body, ">Next page</a>");
+		next = strstr(reply.body, ">Next</a>");
 		if (next != NULL) {
 			const gchar *href = g_strrstr_len(reply.body, next - reply.body, "href=\"");
 			const gchar *close = strchr(href + 6, '"');

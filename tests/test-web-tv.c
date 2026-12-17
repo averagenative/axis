@@ -6064,14 +6064,18 @@ test_links_scope(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Bulk 100.mkv");
 	assert_lacks(reply.body, "Bulk 101.mkv");
 	assert_contains(reply.body, "Files 1 to 100 of 105.");
-	assert_contains(reply.body, "Later files");
+	assert_contains(reply.body, "Page 1 of 2");
+	assert_contains(reply.body, "aria-label=\"Next page\"");
+	assert_contains(reply.body, "/links?page=1");
 	axis_test_reply_clear(&reply);
 	g_free(path);
 	path = g_strdup_printf("%s?page=1", links_path);
 	reply = get_as(fx, fx->admin, path);
 	assert_contains(reply.body, "Bulk 105.mkv");
 	assert_lacks(reply.body, "Bulk 100.mkv");
-	assert_contains(reply.body, "Earlier files");
+	assert_contains(reply.body, "Page 2 of 2");
+	assert_contains(reply.body, "aria-label=\"Previous page\"");
+	assert_lacks(reply.body, "aria-label=\"Next page\"");
 	axis_test_reply_clear(&reply);
 
 	/* A mark made for another series: it is listed here and can be cleared. */

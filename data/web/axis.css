@@ -1949,10 +1949,81 @@ li > .conversion-progress {
 	margin-bottom: 0.75rem;
 }
 
+/*
+ * The pager under a list: First, Previous, the page numbers, Next, Last, and
+ * where the reader is.  Every item is a box at least 2.75rem each way, so
+ * that a thumb finds it; the current page and the ends that lead nowhere are
+ * boxes without a link.  A list that pages by a cursor has the same row
+ * without the numbers and Last.
+ */
 .pager {
 	display: flex;
-	gap: 1rem;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.25rem;
 	margin-top: 0.75rem;
+	font-size: 0.875rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.pager-item {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 2.75rem;
+	min-height: 2.75rem;
+	padding: 0 0.625rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--surface);
+	color: var(--link);
+	text-decoration: none;
+	line-height: 1.2;
+}
+
+a.pager-item:hover {
+	background: var(--surface-alt);
+	color: var(--text);
+}
+
+.pager-current {
+	border-color: var(--link);
+	background: var(--surface-alt);
+	color: var(--text);
+	font-weight: 600;
+}
+
+.pager-off {
+	background: transparent;
+	color: var(--text-muted);
+	opacity: 0.6;
+}
+
+.pager-gap {
+	display: inline-flex;
+	align-items: center;
+	min-height: 2.75rem;
+	padding: 0 0.25rem;
+	color: var(--text-muted);
+}
+
+.pager-where {
+	margin-left: 0.5rem;
+	color: var(--text-muted);
+}
+
+/* A phone: the numbers that stand beside the current page, and the ends; the
+ * numbers farther off and the gaps go, and "Page N of M" takes its own line. */
+@media (max-width: 40rem) {
+	.pager-far,
+	.pager-gap {
+		display: none;
+	}
+
+	.pager-where {
+		flex-basis: 100%;
+		margin-left: 0;
+	}
 }
 
 /* ── Storage ────────────────────────────────────────────────── */
@@ -6325,7 +6396,7 @@ a.folder-mark:hover {
 	 * that are boxes already keep to a width as well as a height.
 	 */
 	.content :where(p, li, dd, td, h2, h3, span, section, nav, div:not(.list-links, .film-sort)) >
-	a:where(:not(.button, .mark-link, .quick-add-options)) {
+	a:where(:not(.button, .mark-link, .quick-add-options, .pager-item)) {
 		padding: 0.875rem 1.125rem;
 		margin: 0 -1.125rem;
 	}

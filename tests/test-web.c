@@ -2031,7 +2031,7 @@ test_phone_tap_target_rules(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(phones);
 	/* A box beside its label, a link in a sentence or a cell, a bar chart's thin rows. */
 	assert_contains(phones, ".field-check > input[type=\"checkbox\"]");
-	assert_contains(phones, "a:where(:not(.button, .mark-link, .quick-add-options))");
+	assert_contains(phones, "a:where(:not(.button, .mark-link, .quick-add-options, .pager-item))");
 	assert_contains(phones, ".chart:not(.chart-growth)");
 	reply_clear(&asset);
 }

@@ -10,6 +10,7 @@
  * or the one-step add) and, for an administrator, Not interested.
  */
 
+#include "web/axis-web-titles.h"
 #include "web/axis-web-discover.h"
 
 #include <json-glib/json-glib.h>
@@ -847,12 +848,23 @@ card_new(
 	return card;
 }
 
+static gchar *
+list_page_href(
+	guint    page,
+	gpointer data
+){
+	const Wanted *want = data;
+
+	return list_url(want, want->list, page, TRUE);
+}
+
 static HtmxNode *
 pager_new(
 	const Wanted *want,
 	guint         total
 ){
 	HtmxDiv *foot = htmx_div_new();
+	HtmxNode *pager;
 	guint first = (want->page - 1) * PAGE_SIZE + 1;
 	guint last = MIN(total, want->page * PAGE_SIZE);
 	const gchar *noun = want->kind == AXIS_META_KIND_FILM ? (total == 1 ? "movie" : "movies") : "series";
@@ -860,23 +872,11 @@ pager_new(
 
 	htmx_element_add_class(HTMX_ELEMENT(foot), "list-foot");
 	ADD(foot, axis_web_storage_text("list-count", count));
-	if (want->page > 1 || last < total) {
-		HtmxNav *pager = htmx_nav_new();
-
-		htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-		htmx_element_set_attribute(HTMX_ELEMENT(pager), "aria-label", "Pages");
-		if (want->page > 1) {
-			g_autofree gchar *href = list_url(want, want->list, want->page - 1, TRUE);
-
-			ADD(pager, axis_web_browser_link(href, "Previous page"));
-		}
-		if (last < total) {
-			g_autofree gchar *href = list_url(want, want->list, want->page + 1, TRUE);
-
-			ADD(pager, axis_web_browser_link(href, "Next page"));
-		}
+	/* The list's own count is the number of what is kept (the provider's
+	 * pages, as far as Axis keeps them), so the last page is known. */
+	pager = axis_web_pager_new(want->page, (total + PAGE_SIZE - 1) / PAGE_SIZE, list_page_href, (gpointer)want);
+	if (pager != NULL)
 		ADD(foot, pager);
-	}
 	return HTMX_NODE(foot);
 }
 
@@ -1189,6 +1189,14 @@ dismissed_run(
 	}
 }
 
+static gchar *
+dismissed_page_href(
+	guint    page,
+	gpointer data
+){
+	return g_strdup_printf(NOT_INTERESTED_PATH "?page=%u", page);
+}
+
 static HtmxResponse *
 dismissed_done(
 	AxisWebDiscover *self,
@@ -1246,6 +1254,7 @@ dismissed_done(
 		guint last = first + work->items->len - 1;
 		g_autofree gchar *count = g_strdup_printf("Showing %u to %u of %u titles.", first, last, work->total);
 		HtmxDiv *foot = htmx_div_new();
+		HtmxNode *pager;
 
 		htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
 		for (i = 0; i < work->items->len; i++) {
@@ -1286,23 +1295,9 @@ dismissed_done(
 		ADD(content, cards);
 		htmx_element_add_class(HTMX_ELEMENT(foot), "list-foot");
 		ADD(foot, axis_web_storage_text("list-count", count));
-		if (work->page > 1 || last < work->total) {
-			HtmxNav *pager = htmx_nav_new();
-
-			htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-			htmx_element_set_attribute(HTMX_ELEMENT(pager), "aria-label", "Pages");
-			if (work->page > 1) {
-				g_autofree gchar *href = g_strdup_printf(NOT_INTERESTED_PATH "?page=%u", work->page - 1);
-
-				ADD(pager, axis_web_browser_link(href, "Previous page"));
-			}
-			if (last < work->total) {
-				g_autofree gchar *href = g_strdup_printf(NOT_INTERESTED_PATH "?page=%u", work->page + 1);
-
-				ADD(pager, axis_web_browser_link(href, "Next page"));
-			}
+		pager = axis_web_pager_new(work->page, (work->total + PAGE_SIZE - 1) / PAGE_SIZE, dismissed_page_href, NULL);
+		if (pager != NULL)
 			ADD(foot, pager);
-		}
 		ADD(content, foot);
 	}
 	axis_web_notice_end(&notice);

@@ -32,6 +32,14 @@ You need:
 - A table on a phone shows each row as a block: the name and its state
   first, the progress next, then each value after its column's heading.
 
+## Move between pages of a long list
+
+A long list, such as **Movies**, **TV** or **Books**, ends in a row of
+**First**, **Previous**, page numbers, **Next** and **Last**, with "Page 6 of
+22". On a narrow screen the row shows the page you are on and its neighbours.
+A list that Axis cannot count cheaply, such as the library's folders or a
+history, has **First**, **Previous** and **Next** only.
+
 ## Add a movie or a series
 
 1. Tap the search box at the top and type part of the title, for example

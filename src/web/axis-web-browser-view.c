@@ -18,6 +18,7 @@
 #include "library/axis-library-name.h"
 #include "probe/axis-probe-model.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-titles.h"
 #include "web/axis-web-unmonitor.h"
 
 HtmxNode *
@@ -321,12 +322,14 @@ axis_web_browser_pager(
 	const gchar *first_href,
 	const gchar *next_href
 ){
-	HtmxDiv *pager = htmx_div_new();
+	/* These lists page by a cursor, over more rows than are counted. */
+	HtmxNode *pager = axis_web_pager_cursor_new(first_href, NULL, next_href);
 
-	htmx_element_add_class(HTMX_ELEMENT(pager), "pager");
-	if (first_href != NULL)
-		BROWSER_ADD(pager, axis_web_browser_link(first_href, "First page"));
-	if (next_href != NULL)
-		BROWSER_ADD(pager, axis_web_browser_link(next_href, "Next page"));
-	return HTMX_NODE(pager);
+	if (pager == NULL) {
+		HtmxDiv *none = htmx_div_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(none), "pager");
+		pager = HTMX_NODE(none);
+	}
+	return pager;
 }
