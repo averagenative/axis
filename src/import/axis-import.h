@@ -437,6 +437,14 @@ typedef struct
 	gchar              *book_author;
 	gchar              *book_title;
 	gchar              *book_stem;
+	/* (nullable) A book's (stage 2): a hand-over of it to an ingest folder
+	 * by another import, that waits to be taken or was taken, in a sentence
+	 * that says where and when; @book_handed_taken: it was taken.  The run
+	 * of a book places nothing while one waits, nor, unless a person imports
+	 * anyway, once one was taken (the library application's default makes a
+	 * second record of a book handed over twice). */
+	gchar              *book_handed;
+	gboolean            book_handed_taken;
 } AxisImportTarget;
 
 AxisImportTarget *
@@ -552,6 +560,20 @@ typedef struct
 	const AxisBookFile   *book;
 	AxisBookFormat        book_format;
 	const gchar          *book_sha256;
+	/* A book handed to an ingest folder (add-books-module, stage 2; then
+	 * @library_file_id is 0, and @book is %NULL): (nullable) the name it was
+	 * given at the top of the library folder @handed_root_id (bytes), its
+	 * inode and size, the folder's volume and its place there and name as
+	 * they are now (@handed_volume_id, @handed_folder, @handed_folder_name),
+	 * and @book_sha256 that of the copy handed over.  %NULL for a file filed
+	 * in a folder Axis keeps. */
+	const gchar          *handed_name;
+	gint64                handed_root_id;
+	gint64                handed_volume_id;
+	const gchar          *handed_folder;
+	const gchar          *handed_folder_name;
+	guint64               handed_inode;
+	guint64               handed_size;
 } AxisImportLinked;
 
 /* One title a person can choose, for a manual import or "assign to another". */
@@ -797,7 +819,13 @@ typedef struct
 	 * the target's names, never over another file and never when the book
 	 * has a file already (its @existing, which resolve() gives again once
 	 * the run holds the book; the owner's link() refuses a second file as a
-	 * last line); no probe, runtime or sample rule.  A placed file that its
+	 * last line); no probe, runtime or sample rule.  Into an ingest folder
+	 * (a root of %AXIS_ROOT_MODE_HANDOVER, stage 2) it is handed over
+	 * instead: a verified copy in the work area of the folder's volume,
+	 * renamed into the folder's top in one step, linked with the
+	 * AxisImportLinked's @handed_name, never while the target's
+	 * @book_handed is set (unless a person imported anyway a book whose
+	 * hand-over was taken).  A placed file that its
 	 * link() refuses is never left running: the import waits a few times for
 	 * what may pass, then is blocked for a person with where the file is,
 	 * nothing deleted.  This says whether what the file says of itself
@@ -2819,6 +2847,99 @@ axis_import_file_search(
 	GError              **error
 );
 
+/* What "Take it back" found (axis_import_take_back_handed()). */
+typedef enum
+{
+	/* Nothing at the name is the file handed over: the library application
+	 * took it (another file at that name, if any, was left as it is). */
+	AXIS_IMPORT_TAKEN_BACK_GONE,
+	/* Moved into the recycle folder now. */
+	AXIS_IMPORT_TAKEN_BACK_MOVED,
+	/* Moved into the recycle folder by an earlier "Take it back" whose
+	 * record was cut short: recorded now. */
+	AXIS_IMPORT_TAKEN_BACK_EARLIER
+} AxisImportTakenBack;
+
+/**
+ * axis_import_handed_recycled:
+ * @conn: the caller's transaction, which holds the hand-over's own row
+ * @volume_id, @folder, @name, @inode: the file handed over, as
+ *   axis_import_take_back_handed() takes them
+ * @recycle_path: (out) (transfer full) (nullable): where the file is in the
+ *   recycle folder (stored form), when an earlier "Take it back" moved it
+ *   there and its record was cut short
+ *
+ * Settles the recycle row such a "Take it back" left 'moving' (the file is
+ * then no longer at its name, and must not be taken for taken by the
+ * application): found in the recycle folder, the row is marked kept on
+ * @conn, its retention counted from now; proven not there, the row goes.
+ * With no such row, nothing is done.  %FALSE when the recycle folder could
+ * not be looked at now: nothing is known, and nothing is changed.
+ *
+ * Returns: %TRUE when settled, or nothing was to settle
+ */
+gboolean
+axis_import_handed_recycled(
+	AxisImport   *self,
+	AxisDbConn   *conn,
+	gint64        volume_id,
+	const gchar  *folder,
+	const gchar  *name,
+	gint64        inode,
+	gchar       **recycle_path,
+	GError      **error
+);
+
+/**
+ * axis_import_take_back_handed:
+ * @conn: the caller's transaction, which holds the hand-over's own row
+ *   (SELECT ... FOR UPDATE) from before this call until its change of state
+ *   is committed: the recycle row is marked kept on it
+ * @import_id: the import that handed the book over (its recycle row's)
+ * @volume_id: the ingest folder's volume
+ * @folder: the folder's place on it, as it was when the book was handed over
+ * @name: the name the file was given at the folder's top (stored form)
+ * @inode, @size, @sha256: the file handed over
+ * @outcome: (out): what was found and done
+ * @recycle_path: (out) (transfer full) (nullable): where the file is in the
+ *   recycle folder (stored form) once it was moved there, set even when this
+ *   fails after the move
+ *
+ * "Take it back" for a book handed to an ingest folder (add-books-module,
+ * stage 2).  An earlier one whose record was cut short is settled first
+ * (axis_import_handed_recycled()).  Then the file, when it is still at @name
+ * with @inode, @size and @sha256 (read on a descriptor held open until it is
+ * moved), is moved into the recycle folder of its volume by the import's own
+ * step for a replaced file (a recycle row first, committed on its own, then
+ * a rename that never replaces a name and never leaves the volume, through a
+ * write guard; then the row marked kept on @conn, with its retention counted
+ * from now).  Nothing at @name, another inode, or the same inode with other
+ * content is %AXIS_IMPORT_TAKEN_BACK_GONE, and is not touched.  A file at
+ * @name with @inode whose size changed is refused (the application may be
+ * reading it), changing nothing; nothing else in the folder is looked at.
+ * Refused too by the guard (read-only storage, a volume offline or
+ * read-only), and when the folder cannot be opened.  When the move was made
+ * and its record on @conn failed, *@recycle_path says where the file is; its
+ * recycle row stays 'moving', and the next look settles it.
+ *
+ * Returns: %TRUE when the file was moved (now or before), or is not there
+ */
+gboolean
+axis_import_take_back_handed(
+	AxisImport          *self,
+	AxisDbConn          *conn,
+	gint64               import_id,
+	gint64               volume_id,
+	const gchar         *folder,
+	const gchar         *name,
+	gint64               inode,
+	gint64               size,
+	const gchar         *sha256,
+	AxisImportTakenBack *outcome,
+	gchar              **recycle_path,
+	GError             **error
+);
+
 /**
  * axis_import_retire_duplicate:
  * @file: a file of the library (its id, volume, root, paths, inode, size)
@@ -3293,6 +3414,13 @@ typedef enum
  * (axis_import_leftover_delete_full()): "leftover_checked" once every rule
  * let it go and right before its removal (@file_id: its inode); the verdict
  * is ignored (a test changes the disk there, as another program might).
+ *
+ * And by "Take it back" of a book handed over
+ * (axis_import_take_back_handed()), with the import that handed it over:
+ * "take_back_moved" once the file is in the recycle folder and before that
+ * is recorded on the caller's transaction (@file_id: its import_recycle
+ * row); anything but GO leaves the record unmade, as a lost database or a
+ * daemon that stopped there would.  The hand-over's row is held meanwhile.
  */
 typedef AxisImportHookVerdict (*AxisImportHook)(
 	const gchar *step,
@@ -3307,6 +3435,11 @@ axis_import_set_hook(
 	AxisImportHook  hook,
 	gpointer        data
 );
+
+/* For tests only: when @on, the check of a book's file makes no SHA-256 of
+ * it, as when the file could not be read whole. */
+void
+axis_import_test_book_no_checksum(gboolean on);
 
 /**
  * AxisImportImported:

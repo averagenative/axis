@@ -19,6 +19,11 @@
  *  - has_file: the book has a file in the library already (as read once
  *    the run holds the book: existing_again() in axis-import-run.c).  Axis
  *    never replaces a file by itself (no upgrades), so no.
+ *  - handover_open: (stage 2) the book's file was handed to an ingest
+ *    folder by another import and waits to be taken.  No: it is taken back
+ *    first.
+ *  - handed_over: (stage 2) a hand-over of the book was taken by the
+ *    library application.  Yes: a person may want the file again.
  *  - no_book, format_not_taken, archive: no file of a format the profile
  *    takes.  No.
  *  - pack: several files of the format chosen (a pack of several books, or
@@ -36,6 +41,16 @@
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+
+/* (A test's: the check's SHA-256 is not made, as for a file that could not
+ * be read whole.) */
+static gint test_no_checksum;
+
+void
+axis_import_test_book_no_checksum(gboolean on)
+{
+	g_atomic_int_set(&test_no_checksum, on ? 1 : 0);
+}
 
 gchar *
 axis_import_book_checksum(
@@ -71,6 +86,19 @@ block(
 	if (file != NULL)
 		axis_import_found_reason(file, code, overridable, "%s", text);
 	g_ptr_array_add(verdict->blockers, axis_import_reason_new(code, text, overridable));
+}
+
+/* Whether something blocks the import that a person cannot set aside. */
+static gboolean
+blocked_for_good(const AxisImportVerdict *verdict)
+{
+	guint i;
+
+	for (i = 0; i < verdict->blockers->len; i++) {
+		if (!((const AxisImportReason *)g_ptr_array_index(verdict->blockers, i))->overridable)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* The place of @format in the profile's order, or -1 when it does not take
@@ -127,7 +155,7 @@ read_file(
 	g_clear_pointer(&file->book, axis_book_file_free);
 	g_clear_pointer(&file->book_sha256, g_free);
 	file->book = axis_book_file_read_fd(file->book_format, fd, file->size);
-	if (file->book->state == AXIS_BOOK_FILE_OK)
+	if (file->book->state == AXIS_BOOK_FILE_OK && !g_atomic_int_get(&test_no_checksum))
 		file->book_sha256 = axis_import_book_checksum(fd, file->size);
 	close(fd);
 	close(dir);
@@ -196,6 +224,13 @@ axis_import_book_decide(
 			"download stays with its client.", e->rel_path != NULL ? e->rel_path : "its file");
 
 		block(verdict, NULL, "has_file", FALSE, text);
+		book = NULL;
+	} else if (target->book_handed != NULL && !target->book_handed_taken) {
+		g_autofree gchar *text = g_strdup_printf("%s Axis hands a book over once, so nothing of this download is "
+			"placed while that file waits to be taken. Take it back on the book's page if it is not taken, then retry "
+			"this import; or dismiss it, and the download stays with its client.", target->book_handed);
+
+		block(verdict, NULL, "handover_open", FALSE, text);
 		book = NULL;
 	} else if (book == NULL) {
 		g_autofree gchar *text = NULL;
@@ -278,6 +313,18 @@ axis_import_book_decide(
 				break;
 			}
 		}
+	}
+
+	/* A hand-over of the book that was taken: the library application has
+	 * the book, and its default makes a second record of a book handed over
+	 * again, so only a person's word places another file.  (After the file's
+	 * own checks, so that what a person is asked about is a file that may be
+	 * placed.) */
+	if (book != NULL && target->book_handed != NULL && target->book_handed_taken && !blocked_for_good(verdict)) {
+		g_autofree gchar *text = g_strdup_printf("%s The library application has the book, and Axis does not hand "
+			"it over or file it again by itself. If you want this file too, import it anyway.", target->book_handed);
+
+		block(verdict, book, "handed_over", TRUE, text);
 	}
 
 	/* Every other file stays where it is. */

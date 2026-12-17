@@ -70,6 +70,15 @@
 	" THEN 'blocked' WHEN b.attention IS NOT NULL THEN 'attention' ELSE 'other' END" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id WHERE b.id = $1::bigint"
 
+/* A book of the Books module, by its id, and what became of its latest
+ * hand-over to an ingest folder (stage 2): "taken", "taken_back", "handed",
+ * "not_taken", or "other" for none. */
+#define PROBE_HANDOVER "SELECT t.title || coalesce(' by ' || (SELECT a.name FROM meta_book_credit c" \
+	" JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND c.role = 'author'" \
+	" ORDER BY c.position LIMIT 1), ''), coalesce((SELECT h.state FROM book_handover h WHERE h.book_id = b.id" \
+	" ORDER BY h.id DESC LIMIT 1), 'other')" \
+	" FROM book b JOIN meta_title t ON t.id = b.title_id WHERE b.id = $1::bigint"
+
 /* A worker, by its name, and $2 the second the notice was told: "refused"
  * and "paused" when it has that notice now, "heard" when it was heard from
  * in the last two minutes, "back" when it was heard from after the notice
@@ -311,6 +320,24 @@ books_attention(
 	if (state_is(end, "filed"))
 		return say("%s is in the library now.", book);
 	return say("%s no longer needs attention.", book);
+}
+
+/* A book's file handed to an ingest folder and not taken (stage 2): taken
+ * now, or taken back. */
+static gchar *
+books_handover(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *book = thing(end, "book", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", book);
+	if (state_is(end, "taken"))
+		return say("The library application took the file of %s.", book);
+	if (state_is(end, "taken_back"))
+		return say("The file of %s was taken back into the recycle folder.", book);
+	return say("The file of %s no longer waits in an ingest folder.", book);
 }
 
 /* A download client, and an indexer: "ok" is the state of one whose last
@@ -805,6 +832,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer counts the titles migrated through %s that wait for you", "connection", NULL },
 	{ { "books.attention", "the books", PROBE_BOOK, NAMED }, books_attention, NULL,
 	  "Axis no longer checks whether %s needs attention", "book", NULL },
+	{ { "books.handover", "the books", PROBE_HANDOVER, NAMED }, books_handover, NULL,
+	  "Axis no longer checks whether the file it handed over for %s was taken", "book", NULL },
 	{ { "books.signin", "the books provider's sign-in", NULL, ALONE }, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.",
 	  "Axis no longer checks its sign-in to Hardcover", NULL, NULL },

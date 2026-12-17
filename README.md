@@ -116,9 +116,11 @@ Each item links to its page in the [user guide](docs/README.md).
 - **Download books.** The Books module, off until you switch it on, finds
   an ebook by its title, its author or an ISBN in Open Library or
   Hardcover, searches your indexers for it, downloads it, checks the file
-  from inside, and files it in a library folder as Author/Title. A file
-  locked by DRM is refused.
-  ([Find and download a book](docs/29-find-and-download-a-book.md))
+  from inside, and files it in a library folder as Author/Title, or hands
+  it to the ingest folder of Calibre-Web-Automated. A file locked by DRM is
+  refused.
+  ([Find and download a book](docs/29-find-and-download-a-book.md),
+  [hand books to Calibre-Web-Automated](docs/30-hand-books-to-calibre-web-automated.md))
 
 Planned and not built: music, the rest of books, audiobooks, games, a request
 portal, moving files between disks, audio conversion and subtitles. The roadmap is in

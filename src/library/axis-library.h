@@ -111,7 +111,8 @@ G_BEGIN_DECLS
  * @AXIS_LIBRARY_ERROR_BUSY: another scan of the volume is running
  * @AXIS_LIBRARY_ERROR_NOT_FOUND: no such root
  * @AXIS_LIBRARY_ERROR_INVALID: a setting is malformed (the message says
- *   how)
+ *   how), or the root is an ingest folder, which is never scanned
+ *   (%AXIS_ROOT_MODE_HANDOVER)
  * @AXIS_LIBRARY_ERROR_FAILED: something else
  */
 typedef enum

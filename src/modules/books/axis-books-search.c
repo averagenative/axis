@@ -357,6 +357,7 @@ load(
 	gboolean future = FALSE;
 	gboolean open = FALSE;
 	gboolean has_file = FALSE;
+	const gchar *handed = NULL;
 	Book *book;
 	guint i;
 
@@ -371,7 +372,9 @@ load(
 	        " (SELECT a.name FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id"
 	        "  WHERE c.title_id = t.id AND c.role = 'author' ORDER BY c.position LIMIT 1),"
 	        " EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
-	        "  WHERE bf.book_id = b.id AND lf.state = 'present')"
+	        "  WHERE bf.book_id = b.id AND lf.state = 'present'),"
+	        " (SELECT h.state FROM book_handover h WHERE h.book_id = b.id AND h.state IN ('handed', 'not_taken', 'taken')"
+	        "  ORDER BY h.state = 'taken', h.id DESC LIMIT 1)"
 	        " FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id"
 	        " LEFT JOIN library_root r ON r.id = b.root_id LEFT JOIN volume v ON v.id = r.volume_id"
 	        " WHERE b.id = $1::bigint", 1, params, &row, error))
@@ -402,6 +405,7 @@ load(
 	axis_db_result_get_boolean(row, 0, 17, &open);
 	book->author = g_strdup(axis_db_result_get_text(row, 0, 18));
 	axis_db_result_get_boolean(row, 0, 19, &has_file);
+	handed = axis_db_result_get_text(row, 0, 20);
 
 	want = axis_acquire_want_new();
 	want->owner_id = book->book_id;
@@ -431,6 +435,12 @@ load(
 	/* Once it has a file, never by itself (whatever its format). */
 	else if (!target->by_hand && has_file)
 		*skip = "it has a file in the library";
+	/* Nor once it was handed to an ingest folder (stage 2): taken, or
+	 * waiting to be. */
+	else if (!target->by_hand && g_strcmp0(handed, "taken") == 0)
+		*skip = "it was handed to the library application, which took it";
+	else if (!target->by_hand && handed != NULL)
+		*skip = "its file waits in an ingest folder for the library application to take it";
 	else if (!target->by_hand && !monitored)
 		*skip = "it is not monitored";
 	else if (!target->by_hand && future)
@@ -1182,21 +1192,44 @@ hand_preview(
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, want->owner_id);
 	const gchar *params[1];
+	const gchar *handed = NULL;
 	gboolean has_file = FALSE;
+	gboolean ingest = FALSE;
 
 	params[0] = id;
 	if (!axis_db_conn_exec(conn, "SELECT EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
-	        " WHERE bf.book_id = $1::bigint AND lf.state = 'present')", 1, params, &row, error))
+	        " WHERE bf.book_id = $1::bigint AND lf.state = 'present'),"
+	        " (SELECT h.state FROM book_handover h WHERE h.book_id = $1::bigint"
+	        "  AND h.state IN ('handed', 'not_taken', 'taken') ORDER BY h.state = 'taken', h.id DESC LIMIT 1),"
+	        " coalesce((SELECT r.mode = 'handover' FROM book b JOIN library_root r ON r.id = b.root_id"
+	        "  WHERE b.id = $1::bigint), false)", 1, params, &row, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(row) > 0)
+	if (axis_db_result_get_n_rows(row) > 0) {
 		axis_db_result_get_boolean(row, 0, 0, &has_file);
-	if (!has_file)
+		handed = axis_db_result_get_text(row, 0, 1);
+		axis_db_result_get_boolean(row, 0, 2, &ingest);
+	}
+	if (!has_file && handed == NULL)
 		g_ptr_array_add(preview->fills, g_strdup("the book"));
 	g_free(preview->import_text);
-	preview->import_text = g_strdup(has_file ? "The book has a file in the library already, and this version of "
-		"Axis does not replace a book's file: once it has downloaded, its import is blocked, and the download is "
-		"left with its client. The format profile is set aside." : "Once it has downloaded, Axis checks the file "
-		"from inside and files it in the book's library folder. The format profile is set aside.");
+	if (has_file)
+		preview->import_text = g_strdup("The book has a file in the library already, and this version of Axis does "
+			"not replace a book's file: once it has downloaded, its import is blocked, and the download is left with "
+			"its client. The format profile is set aside.");
+	else if (handed != NULL && strcmp(handed, "taken") != 0)
+		preview->import_text = g_strdup("The book's file waits in an ingest folder for the library application to "
+			"take it: once this has downloaded, its import is blocked until that file is taken back. The format "
+			"profile is set aside.");
+	else if (handed != NULL)
+		preview->import_text = g_strdup("The book was handed to the library application already, which took it: "
+			"once this has downloaded, its import waits for you to import it anyway, since the application makes a "
+			"second record of a book it is given twice. The format profile is set aside.");
+	else if (ingest)
+		preview->import_text = g_strdup("Once it has downloaded, Axis checks the file from inside and hands it to "
+			"the ingest folder that is the book's library folder. The format profile is set aside.");
+	else
+		preview->import_text = g_strdup("Once it has downloaded, Axis checks the file from inside and files it in "
+			"the book's library folder. The format profile is set aside.");
 	return TRUE;
 }
 

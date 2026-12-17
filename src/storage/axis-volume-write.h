@@ -448,6 +448,21 @@ axis_volume_write_test_fail_folder_sync(gboolean fail);
 void
 axis_volume_write_test_refuse_owner(gboolean refuse);
 
+/* Tests: while @on, axis_volume_write_hand_over() acts as on a filesystem
+ * that has no RENAME_NOREPLACE. */
+void
+axis_volume_write_test_hand_over_no_noreplace(gboolean on);
+
+/* Tests: called by axis_volume_write_hand_over() the moment the kernel has
+ * given the copy @name in the folder @dir, before anything else is done. */
+typedef void (*AxisVolumeWriteHandedHook)(gint dir, const gchar *name, gpointer data);
+
+void
+axis_volume_write_test_hand_over_hook(
+	AxisVolumeWriteHandedHook hook,
+	gpointer                  data
+);
+
 /* Flushes the directory @dir (on the guard's filesystem) to the disk, as a
  * publish does after it: for a run taken up again that finds a file given its
  * name by an earlier one.  Changes nothing.  %FALSE when it could not be
@@ -945,6 +960,49 @@ axis_volume_write_adopt(
 	guint64           ino,
 	gint              dir,
 	const gchar      *temp_name,
+	GError          **error
+);
+
+/**
+ * axis_volume_write_hand_over:
+ * @work: the work area
+ * @temp_name: a temporary name (axis_volume_write_temp_name_valid()) in
+ *   it: a verified copy that axis_volume_write_copy_temp() wrote there
+ * @ino: the inode it must lead to (a regular file with one link)
+ * @size: the size it must have
+ * @dir: an ingest folder (add-books-module, stage 2), on the guard's
+ *   filesystem
+ * @final_name: the name it gets there: one component, none of Axis's own,
+ *   not beginning with a dot
+ * @mode: the permission bits to give it (masked with 0777)
+ *
+ * Hands a verified copy to the program that watches @dir: the file gets
+ * @mode and is flushed to the disk, then leaves the work area for @dir under
+ * @final_name by one rename that never replaces a name (or, where the
+ * filesystem has no RENAME_NOREPLACE, a link and the removal of the
+ * work-area name).  The folder never holds the file under another name,
+ * nor a part of it: the program sees one whole file appear.  A name that is
+ * taken fails with %G_IO_ERROR_EXISTS, changing nothing; a temporary name
+ * that does not lead to @ino, or is not of @size, with
+ * %AXIS_STORAGE_ERROR_NOT_CONTAINED.  Once the kernel has given the file its
+ * name in @dir this succeeds: nothing at @final_name is looked at, moved or
+ * removed after (the program may have taken the file at once, and another
+ * file may be there).  Where the work-area name could not be removed after
+ * a link it stays, a second name of the file handed over (said in the log).
+ * Both directories are fsynced after.
+ *
+ * Returns: %TRUE when the file was handed over
+ */
+gboolean
+axis_volume_write_hand_over(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *temp_name,
+	guint64           ino,
+	guint64           size,
+	gint              dir,
+	const gchar      *final_name,
+	guint             mode,
 	GError          **error
 );
 

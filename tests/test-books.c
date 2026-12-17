@@ -15,7 +15,19 @@
  * fails, a file linked to the book while its import runs, a language Axis
  * does not know, and a run taken up after a crash that cannot read its file
  * again (/books/import/isbn-x, link-fails, one-file, language and
- * relink-keeps).  Open Library is a stand-in on loopback
+ * relink-keeps); and of stage 2, the hand-over to an ingest folder: Handed
+ * over; A crash before the rename (and after it); Taken; Not taken (and
+ * "Take it back"); the folder missing, not writable, a link, a name taken
+ * there, no room; a second hand-over of the same book; and the ingest
+ * folder on another filesystem than the download (a tmpfs in a namespace
+ * of the test's own); and of the review of stage 2, "Take it back" twice
+ * at once, during the watch, cut short after its move, and of a file with
+ * other content; a copy that is not the checked file; the download's file
+ * gone; an ingest folder removed; an ingest folder in Axis's own folders; a
+ * check with no SHA-256; the file taken the moment it has its name; a run
+ * that cannot look at its work area; the folder's kind changed as an
+ * import began; and what is found in the work area (/books/handover/
+ * take-back-twice to work-area).  Open Library is a stand-in on loopback
  * (tests/axis-test-books.h), the indexer a Newznab stand-in that offers a
  * book search (tests/axis-test-newznab.h), the download client a fake
  * (tests/axis-test-download.h), and the downloaded book files are seeds of
@@ -23,10 +35,21 @@
  * (epub_saying()), made-up books.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+#include <errno.h>
 #include <fcntl.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <sched.h>
 #include <string.h>
+#include <sys/inotify.h>
+#include <sys/mount.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "axis-test-books.h"
@@ -44,8 +67,11 @@
 #include "indexer/axis-indexer-newznab.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
+#include "library/axis-library.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
+#include "storage/axis-storage-error.h"
+#include "storage/axis-volume-write.h"
 
 #define WAIT 5000
 #define NZB_KEY "fixture-key-books-7d21"
@@ -500,7 +526,10 @@ test_dates_in_words(void)
 	g_assert_true(axis_book_state_from_name("in_library", &state));
 	g_assert_cmpint(state, ==, AXIS_BOOK_IN_LIBRARY);
 	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_IN_LIBRARY), ==, "In library");
-	g_assert_false(axis_book_state_from_name("handed_over", &state));
+	g_assert_true(axis_book_state_from_name("handed_over", &state));
+	g_assert_cmpint(state, ==, AXIS_BOOK_HANDED_OVER);
+	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_HANDED_OVER), ==, "Handed over");
+	g_assert_false(axis_book_state_from_name("handed", &state));
 	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_NOT_MONITORED), ==, "Not monitored");
 	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_TO_IMPORT), ==, "To import");
 	g_assert_cmpstr(axis_book_state_label(AXIS_BOOK_ATTENTION), ==, "Needs attention");
@@ -2043,6 +2072,1924 @@ test_import_relink_keeps(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(after, ==, first);
 }
 
+/* ── Handing a book over (stage 2) ──────────────────────────────── */
+
+/* The ingest folder of these tests, on the disk's top, and the name the
+ * book's file gets there. */
+#define INGEST "ingest"
+#define HANDED_NAME "The Saltmere Ledger - Ann Example.epub"
+#define HANDED INGEST "/" HANDED_NAME
+#define HANDED_TITLE "The Saltmere Ledger by Ann Example"
+#define DOWNLOADED "downloads/complete/" EPUB "/The Saltmere Ledger.epub"
+
+/* "The Saltmere Ledger" in an ingest folder ("Reader inbox", the folder
+ * INGEST of @disk, volume @volume), grabbed as the EPUB release.  *@root:
+ * the folder's id. */
+static gint64
+saltmere_ingest(
+	Fixture     *fx,
+	gint64       volume,
+	const gchar *disk,
+	gint64      *root
+){
+	static const gchar *const names[] = { EPUB, NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_build_filename(disk, INGEST, NULL);
+	AxisBooksAdd spec;
+	gint64 book = 0;
+
+	switch_on(fx);
+	searchable(fx, names);
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+	g_assert_true(axis_storage_add_root_mode(fx->t->storage, volume, INGEST, AXIS_MEDIA_BOOKS, "Reader inbox",
+		AXIS_ROOT_MODE_HANDOVER, root, &error));
+	g_assert_no_error(error);
+	memset(&spec, 0, sizeof(spec));
+	spec.title_id = find_isbn(fx, AXIS_TEST_BOOKS_PAPERBACK);
+	spec.root_id = *root;
+	spec.monitored = TRUE;
+	g_assert_true(axis_books_add(fx->books, &spec, "root", &book, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(search(fx, book, "scheduled").outcome, ==, "grabbed");
+	return book;
+}
+
+/* The same, on the test's disk, the EPUB arrived.  *@import: its import. */
+static gint64
+handed_saltmere(
+	Fixture *fx,
+	gint64  *root,
+	gint64  *import
+){
+	gint64 book = saltmere_ingest(fx, fx->volume_id, fx->disk, root);
+
+	*import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	return book;
+}
+
+/* The import's reason, as "state code: text". */
+static gchar *
+import_state(
+	Fixture *fx,
+	gint64   import
+){
+	return q(fx, "SELECT state || ' ' || coalesce(reason, '-') || ': ' || coalesce(reason_text, '') FROM import"
+		" WHERE id = %" G_GINT64_FORMAT, import);
+}
+
+/* The work file of @import's hand-over, relative to the disk. */
+static gchar *
+work_file(gint64 import)
+{
+	return g_strdup_printf(".axis-work/.axis-partial-%" G_GINT64_FORMAT, import);
+}
+
+/* Whether the file at @rel holds the seed's bytes. */
+static gboolean
+holds_the_book(
+	Fixture     *fx,
+	const gchar *rel
+){
+	g_autofree gchar *path = on_disk(fx, rel);
+	g_autofree gchar *original = NULL;
+	g_autofree gchar *placed = NULL;
+	gsize original_length = 0;
+	gsize placed_length = 0;
+
+	if (!g_file_get_contents(CORPUS "fuzz-book-epub/ok-saltmere", &original, &original_length, NULL) ||
+	    !g_file_get_contents(path, &placed, &placed_length, NULL))
+		return FALSE;
+	return original_length == placed_length && memcmp(original, placed, original_length) == 0;
+}
+
+/* The book's next hand-over: what the earlier one left is cleared (its file
+ * in the folder, its record), and the EPUB is grabbed again and arrives. */
+static gint64
+hand_again(
+	Fixture *fx,
+	gint64   book
+){
+	g_autofree gchar *handed = on_disk(fx, HANDED);
+
+	(void)g_unlink(handed);
+	axis_test_db_exec(fx->t->db, "DELETE FROM book_handover");
+	grab_again(fx, book);
+	return arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+}
+
+/* A hook: the run dies at the step @at, once. */
+typedef struct
+{
+	const gchar *at;
+	guint        seen;
+} CrashAt;
+
+static AxisImportHookVerdict
+crash_at(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	CrashAt *c = data;
+
+	if (g_strcmp0(step, c->at) != 0 || c->seen > 0)
+		return AXIS_IMPORT_HOOK_GO;
+	c->seen++;
+	return AXIS_IMPORT_HOOK_CRASH;
+}
+
+/* One run of the import that dies at @at, as the daemon stopped there. */
+static void
+crash_run(
+	Fixture     *fx,
+	gint64       import,
+	const gchar *at
+){
+	g_autoptr(GError) error = NULL;
+	AxisImportReport report;
+	CrashAt c;
+
+	c.at = at;
+	c.seen = 0;
+	axis_import_set_hook(fx->import, crash_at, &c);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_import_run(fx->import, import, NULL, &report, &error));
+	g_assert_nonnull(error);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpuint(c.seen, ==, 1);
+}
+
+static void
+retry(
+	Fixture *fx,
+	gint64   import
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_import_act(fx->import, import, AXIS_IMPORT_ACT_RETRY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+}
+
+/* The names of what the inotify watch @fd saw, as "<event> <name>;" for
+ * each event of a name in the folder (the folder's own opening and closing
+ * are left out). */
+static gchar *
+seen_names(gint fd)
+{
+	GString *out = g_string_new(NULL);
+	gchar buffer[8192] __attribute__((aligned(__alignof__(struct inotify_event))));
+	gssize n;
+
+	while ((n = read(fd, buffer, sizeof(buffer))) > 0) {
+		gchar *p;
+
+		for (p = buffer; p < buffer + n; p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) {
+			const struct inotify_event *e = (const struct inotify_event *)p;
+
+			if (e->len == 0)
+				continue;
+			if (e->mask & IN_CREATE)
+				g_string_append_printf(out, "create %s;", e->name);
+			if (e->mask & IN_MOVED_TO)
+				g_string_append_printf(out, "moved_to %s;", e->name);
+			if (e->mask & IN_MODIFY)
+				g_string_append_printf(out, "modify %s;", e->name);
+			if (e->mask & IN_CLOSE_WRITE)
+				g_string_append_printf(out, "close_write %s;", e->name);
+			if (e->mask & IN_ATTRIB)
+				g_string_append_printf(out, "attrib %s;", e->name);
+			if (e->mask & (IN_DELETE | IN_MOVED_FROM))
+				g_string_append_printf(out, "gone %s;", e->name);
+			if (e->mask & (IN_OPEN | IN_ACCESS))
+				g_string_append_printf(out, "read %s;", e->name);
+		}
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * Spec (books): Handed over.  A checked EPUB of "The Saltmere Ledger" whose
+ * folder is an ingest folder appears there under its final name in one
+ * rename (a watch on the folder sees one move into it, and no other name,
+ * no write and no read), readable by others, the very bytes; the hand-over
+ * is recorded with the name, the size, the inode and the SHA-256; the
+ * download's file is copied, never moved; nothing else is made in the
+ * folder, the work area is left empty, and the folder is not scanned.
+ */
+static void
+test_handover_handed_over(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *handed = NULL;
+	g_autofree gchar *seen = NULL;
+	g_autofree gchar *record = NULL;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *kinds = NULL;
+	g_autofree gchar *how = NULL;
+	struct stat st;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+	gint watch;
+
+	folder = on_disk(fx, INGEST);
+	watch = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	g_assert_cmpint(watch, >=, 0);
+	g_assert_cmpint(inotify_add_watch(watch, folder, IN_ALL_EVENTS), >=, 0);
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	seen = seen_names(watch);
+	close(watch);
+	g_assert_cmpstr(seen, ==, "moved_to " HANDED_NAME ";");
+
+	handed = on_disk(fx, HANDED);
+	g_assert_cmpint(g_lstat(handed, &st), ==, 0);
+	g_assert_true(S_ISREG(st.st_mode));
+	g_assert_cmpint(st.st_mode & 0777, ==, 0644);
+	g_assert_cmpint(st.st_nlink, ==, 1);
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	/* Copied, whatever import.take_files says (its default is move). */
+	g_assert_true(holds_the_book(fx, DOWNLOADED));
+	how = q(fx, "SELECT mode || '|' || coalesce(client_removal, '-') || '|' || root_id FROM import WHERE id = %"
+		G_GINT64_FORMAT, import);
+	expected = g_strdup_printf("copy|done|%" G_GINT64_FORMAT, root);
+	g_assert_cmpstr(how, ==, expected);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, 1);
+
+	/* The record: the name, the size, the inode, the SHA-256. */
+	record = q(fx, "SELECT name || '|' || size_bytes || '|' || inode || '|' || length(sha256) || '|' || format || '|' ||"
+		" folder || '|' || folder_name || '|' || state || '|' || release_name || '|' || (root_id = %" G_GINT64_FORMAT ")"
+		" FROM book_handover WHERE book_id = %" G_GINT64_FORMAT, root, book);
+	g_free(expected);
+	expected = g_strdup_printf(HANDED_NAME "|%" G_GINT64_FORMAT "|%" G_GUINT64_FORMAT "|64|epub|" INGEST "|Reader inbox|"
+		"handed|" EPUB "|true", (gint64)st.st_size, (guint64)st.st_ino);
+	g_assert_cmpstr(record, ==, expected);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_file"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover WHERE step = 'recorded'"), ==, 1);
+
+	/* The book waits for the application to take it; nothing else is
+	 * searched for or grabbed. */
+	g_assert_cmpint(state_of(fx, book, &reason), ==, AXIS_BOOK_TO_IMPORT);
+	g_assert_nonnull(strstr(reason, "Its file was handed to the ingest folder Reader inbox as " HANDED_NAME " on "));
+	kinds = q(fx, "SELECT string_agg(kind, ',' ORDER BY id) FROM book_event WHERE book_id = %" G_GINT64_FORMAT, book);
+	g_assert_cmpstr(kinds, ==, "added,searched,grabbed,completed,handed_over");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab WHERE close_reason = 'imported'"), ==, 1);
+	{
+		AxisBooksScheduleReport schedule;
+		AxisAcquireSearchReport again;
+
+		axis_test_db_exec(fx->t->db, "UPDATE book SET next_search_at = NULL");
+		g_assert_true(axis_books_run_schedule(fx->books, &schedule, &error));
+		g_assert_cmpuint(schedule.queued, ==, 0);
+		again = search(fx, book, "scheduled");
+		g_assert_nonnull(again.skipped);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 1);
+	}
+
+	/* The scanner leaves an ingest folder out. */
+	g_assert_false(axis_library_request_scan(fx->t->library, root, NULL, &error));
+	g_assert_error(error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "is an ingest folder, which Axis does not scan"));
+	g_clear_error(&error);
+	/* Its kind changes back once nothing is being put there. */
+	g_assert_true(axis_storage_set_root_mode(fx->t->storage, root, AXIS_ROOT_MODE_KEEP, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * Spec (books): A crash before the rename.  A run that stops with the file
+ * written to the work area leaves nothing of it in the ingest folder, and
+ * the next run finishes the hand-over; one that stops in the copy (its file
+ * left partly written) has that file removed and copies again.  A file at
+ * the work file's name that is not the verified copy (the copy changed in
+ * place, or another file there, whatever its inode) is left as it is, not
+ * handed over, and blocks the import until a person removes it.
+ * The kind of the folder is not changed while the hand-over is under way.
+ */
+static void
+test_handover_crash_before_rename(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *work = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	/* Stopped after the copy was verified, before the rename. */
+	crash_run(fx, import, "handover-copied");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	work = work_file(import);
+	g_assert_true(holds_the_book(fx, work));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover WHERE step = 'copied'"), ==, 1);
+	g_assert_false(axis_storage_set_root_mode(fx->t->storage, root, AXIS_ROOT_MODE_KEEP, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "1 import began to put a file into this folder and has not finished."));
+	g_clear_error(&error);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'handed'"), ==, 1);
+
+	/* Stopped in the copy, its work file partly written (made here as the
+	 * copy's own file: the copy removes what it wrote when it fails). */
+	import = hand_again(fx, book);
+	crash_run(fx, import, "handover-copying");
+	g_free(work);
+	work = work_file(import);
+	{
+		g_autofree gchar *path = on_disk(fx, work);
+		g_autofree gchar *sql = NULL;
+		struct stat st;
+
+		g_assert_true(g_file_set_contents(path, "PK\003\004 a part", -1, &error));
+		g_assert_cmpint(g_lstat(path, &st), ==, 0);
+		sql = g_strdup_printf("UPDATE import_handover SET work_inode = %" G_GUINT64_FORMAT " WHERE import_id = %"
+			G_GINT64_FORMAT " AND step = 'copying'", (guint64)st.st_ino, import);
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+
+	/* A file at the work file's name that is not the verified copy, while the
+	 * run was away: never removed, whatever its inode is (an inode number
+	 * proves nothing: a file system may give a freed one to the next file
+	 * made).  It is left as it is, nothing is handed over, and the import
+	 * blocks with one sentence, again at a retry while the file is there.
+	 * Three ways to come by it: the copy written over in place; the copy's
+	 * file removed and another made (on a file system that reuses inode
+	 * numbers it gets the old one); another made first and moved over the
+	 * copy (it never gets the old one). */
+	{
+		static const gchar *const ways[] = { "in place", "removed and made", "moved over" };
+		guint way;
+
+		for (way = 0; way < G_N_ELEMENTS(ways); way++) {
+			g_autofree gchar *path = NULL;
+			g_autofree gchar *after = NULL;
+			g_autofree gchar *sentence = NULL;
+			const gchar *content = way == 0 ? "XX" : "not Axis's";
+
+			g_test_message("the file at the work name: %s", ways[way]);
+			import = hand_again(fx, book);
+			crash_run(fx, import, "handover-copied");
+			g_free(work);
+			work = work_file(import);
+			path = on_disk(fx, work);
+			if (way == 0) {
+				gint fd = g_open(path, O_WRONLY, 0);
+
+				g_assert_cmpint(fd, >=, 0);
+				g_assert_cmpint(write(fd, "XX", 2), ==, 2);
+				g_assert_cmpint(close(fd), ==, 0);
+			} else if (way == 1) {
+				g_assert_cmpint(g_unlink(path), ==, 0);
+				g_assert_true(g_file_set_contents(path, content, -1, &error));
+			} else {
+				g_autofree gchar *other = g_strconcat(path, ".other", NULL);
+
+				g_assert_true(g_file_set_contents(other, content, -1, &error));
+				g_assert_cmpint(g_rename(other, path), ==, 0);
+			}
+			sentence = g_strdup_printf("blocked copy_changed: Axis did not hand %s to the ingest folder Reader inbox "
+				"(folder " INGEST " on disk Disk one): the file at %s in the work area of disk Disk one is not "
+				"the copy Axis verified. Axis left it as it is and wrote nothing in the ingest folder. Remove or move "
+				"that file, then retry the import", HANDED_TITLE, work);
+			g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+			g_free(text);
+			text = import_state(fx, import);
+			g_assert_nonnull(strstr(text, sentence));
+			g_assert_nonnull(strstr(text, "starts afresh from the download's file"));
+			g_assert_null(strstr(text, "removed its copy"));
+			g_assert_true(g_file_get_contents(path, &after, NULL, &error));
+			if (way == 0)
+				g_assert_cmpmem(after, 2, "XX", 2);
+			else
+				g_assert_cmpstr(after, ==, content);
+			g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+
+			/* A retry while the file is there blocks again, the same way. */
+			retry(fx, import);
+			g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+			g_free(text);
+			text = import_state(fx, import);
+			g_assert_nonnull(strstr(text, sentence));
+			g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+			g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+
+			/* Removed by the person, a retry starts afresh. */
+			g_assert_cmpint(g_unlink(path), ==, 0);
+			retry(fx, import);
+			g_assert_cmpstr(run_import(fx, import), ==, "imported");
+			g_assert_true(holds_the_book(fx, HANDED));
+			g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+			g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+		}
+	}
+	g_assert_true(axis_storage_set_root_mode(fx->t->storage, root, AXIS_ROOT_MODE_KEEP, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * The daemon stopped between the rename and the record: the next run
+ * records the hand-over once, of the file in the folder; stopped after the
+ * record, it finishes without a second.  And a run that stopped with the
+ * rename made but not yet written down finds the file by its inode, or
+ * finds it taken by the application meanwhile.
+ */
+static void
+test_handover_crash_after_rename(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *handed = NULL;
+	struct stat st;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+	guint64 ino;
+
+	crash_run(fx, import, "handover-handed");
+	handed = on_disk(fx, HANDED);
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpint(g_lstat(handed, &st), ==, 0);
+	ino = (guint64)st.st_ino;
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_cmpint(g_lstat(handed, &st), ==, 0);
+	g_assert_cmpuint((guint64)st.st_ino, ==, ino);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT inode FROM book_handover"), ==, (gint64)ino);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+
+	/* Stopped after the record. */
+	import = hand_again(fx, book);
+	crash_run(fx, import, "handover-recorded");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 1);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 1);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+
+	/* Renamed, and stopped before that was written down: found by inode. */
+	import = hand_again(fx, book);
+	crash_run(fx, import, "handover-handed");
+	axis_test_db_exec(fx->t->db, "UPDATE import_handover SET step = 'copied', dest_inode = NULL"
+		" WHERE step = 'handed'");
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 1);
+
+	/* The same, and the application took the file before the run came back:
+	 * handed over, and said so. */
+	import = hand_again(fx, book);
+	crash_run(fx, import, "handover-handed");
+	axis_test_db_exec(fx->t->db, "UPDATE import_handover SET step = 'copied', dest_inode = NULL"
+		" WHERE step = 'handed'");
+	g_assert_cmpint(g_unlink(handed), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	text = q(fx, "SELECT reason_text FROM import WHERE id = %" G_GINT64_FORMAT, import);
+	g_assert_nonnull(strstr(text, "the library application took it."));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 1);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+}
+
+/* The watch's turn now, the hand-overs due. */
+static AxisBooksHandoverReport
+watch_now(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisBooksHandoverReport report;
+
+	axis_test_db_exec(fx->t->db, "UPDATE book_handover SET next_look_at = now() - interval '1 second'");
+	g_assert_true(axis_books_watch_handovers(fx->books, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+/*
+ * Spec (books): Taken.  The library application takes the file within ten
+ * minutes: the book is Handed over, and its history says when.  A file at
+ * the name that is not the one Axis wrote (another inode, or the same file
+ * grown) counts as taken and is not touched; a hand-over not yet due is not
+ * looked at, and one still there in its first hour is looked at again in a
+ * minute.
+ */
+static void
+test_handover_taken(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *handed = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *after = NULL;
+	AxisBooksHandoverReport report;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	handed = on_disk(fx, HANDED);
+
+	/* Not due: not looked at.  Due and still there: looked at again in a
+	 * minute, nothing changed. */
+	g_assert_true(axis_books_watch_handovers(fx->books, &report, &error));
+	g_assert_cmpuint(report.looked, ==, 0);
+	report = watch_now(fx);
+	g_assert_cmpuint(report.looked, ==, 1);
+	g_assert_cmpuint(report.taken + report.not_taken + report.unknown, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'handed'"
+		" AND next_look_at BETWEEN now() + interval '50 seconds' AND now() + interval '70 seconds'"), ==, 1);
+
+	/* Taken. */
+	g_assert_cmpint(g_unlink(handed), ==, 0);
+	report = watch_now(fx);
+	g_assert_cmpuint(report.taken, ==, 1);
+	g_assert_cmpint(state_of(fx, book, &reason), ==, AXIS_BOOK_HANDED_OVER);
+	g_assert_nonnull(strstr(reason, "and the library application took it on "));
+	said = q(fx, "SELECT kind || ': ' || text FROM book_event WHERE book_id = %" G_GINT64_FORMAT
+		" ORDER BY id DESC LIMIT 1", book);
+	g_assert_cmpstr(said, ==, "handover_taken: The library application took the file handed to the ingest folder "
+		"Reader inbox as " HANDED_NAME ": it is no longer there as Axis wrote it. That says only that the application "
+		"processed it; whether it added the book, converted it or set it aside as failed is for the application to say.");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'taken' AND taken_at IS NOT NULL"),
+		==, 1);
+	/* Not searched for again. */
+	g_assert_nonnull(search(fx, book, "scheduled").skipped);
+
+	/* Another file at the name: taken, and not touched. */
+	import = hand_again(fx, book);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_cmpint(g_unlink(handed), ==, 0);
+	g_assert_true(g_file_set_contents(handed, "another program's file", -1, &error));
+	report = watch_now(fx);
+	g_assert_cmpuint(report.taken, ==, 1);
+	g_assert_true(g_file_get_contents(handed, &after, NULL, &error));
+	g_assert_cmpstr(after, ==, "another program's file");
+
+	/* The same file grown: taken, and not touched. */
+	g_assert_cmpint(g_unlink(handed), ==, 0);
+	import = hand_again(fx, book);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	{
+		gint fd = g_open(handed, O_WRONLY | O_APPEND, 0);
+
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(write(fd, "more", 4), ==, 4);
+		g_assert_cmpint(close(fd), ==, 0);
+	}
+	report = watch_now(fx);
+	g_assert_cmpuint(report.taken, ==, 1);
+	g_assert_true(g_file_test(handed, G_FILE_TEST_IS_REGULAR));
+}
+
+/*
+ * Spec (books): Not taken.  The file is still in the ingest folder after an
+ * hour: the book needs attention (its notice, on "Needs attention", is
+ * test-web-books's), and "Take it back" moves the file into the recycle
+ * folder of its disk, under the folder's guard; the book is wanted again.
+ * A file that is gone when it is taken back was taken; one that changed is
+ * left where it is.
+ */
+static void
+test_handover_not_taken(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *handed = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *kinds = NULL;
+	AxisBooksHandoverReport report;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	handed = on_disk(fx, HANDED);
+	axis_test_db_exec(fx->t->db, "UPDATE book_handover SET handed_at = now() - interval '2 hours'");
+	report = watch_now(fx);
+	g_assert_cmpuint(report.not_taken, ==, 1);
+	g_assert_cmpint(state_of(fx, book, &reason), ==, AXIS_BOOK_ATTENTION);
+	g_assert_nonnull(strstr(reason, "and the library application has not taken it."));
+	/* Looked at hourly after its first hour; still there, still not taken. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'not_taken'"
+		" AND next_look_at > now() + interval '50 minutes'"), ==, 1);
+	report = watch_now(fx);
+	g_assert_cmpuint(report.looked, ==, 1);
+	g_assert_cmpuint(report.not_taken, ==, 0);
+	g_assert_true(g_file_test(handed, G_FILE_TEST_IS_REGULAR));
+
+	/* Taken back: into the recycle folder of its disk. */
+	g_assert_true(axis_books_take_back(fx->books, book, "root", &said, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(said, ==, "Taken back: the file is in the recycle folder of its disk, and the book is wanted "
+		"again.");
+	g_assert_false(g_file_test(handed, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	recycled = q(fx, "SELECT recycle_path || '|' || state || '|' || (remove_after > now()) FROM import_recycle");
+	g_assert_nonnull(recycled);
+	g_assert_true(g_str_has_suffix(recycled, "/" INGEST "/" HANDED_NAME "|kept|true"));
+	g_assert_true(g_str_has_prefix(recycled, ".axis-recycle/"));
+	{
+		g_autofree gchar *rel = g_strndup(recycled, strchr(recycled, '|') - recycled);
+
+		g_assert_true(holds_the_book(fx, rel));
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'taken_back' AND back_by = 'root'"
+		" AND back_at IS NOT NULL"), ==, 1);
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_WANTED);
+	kinds = q(fx, "SELECT string_agg(kind, ',' ORDER BY id) FROM book_event WHERE book_id = %" G_GINT64_FORMAT, book);
+	g_assert_true(g_str_has_suffix(kinds, ",handed_over,handover_not_taken,taken_back"));
+	/* Nothing waits now. */
+	g_assert_false(axis_books_take_back(fx->books, book, "root", NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	/* Gone when taken back: taken. */
+	axis_test_db_exec(fx->t->db, "DELETE FROM import_recycle");
+	import = hand_again(fx, book);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_cmpint(g_unlink(handed), ==, 0);
+	g_free(said);
+	g_assert_true(axis_books_take_back(fx->books, book, "root", &said, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(said, "The file was no longer in the ingest folder"));
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_HANDED_OVER);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+
+	/* Changed (grown) when taken back: left where it is. */
+	import = hand_again(fx, book);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	{
+		gint fd = g_open(handed, O_WRONLY | O_APPEND, 0);
+
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(write(fd, "more", 4), ==, 4);
+		g_assert_cmpint(close(fd), ==, 0);
+	}
+	g_assert_false(axis_books_take_back(fx->books, book, "root", NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_UNUSABLE);
+	g_assert_nonnull(strstr(error->message, "the file was not taken back: "));
+	g_clear_error(&error);
+	g_assert_true(g_file_test(handed, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'handed'"), ==, 1);
+}
+
+/*
+ * The ingest folder as it is: missing (Axis does not make it), not
+ * writable, a link, a name taken there, or no room on its disk: the import
+ * is blocked (or waits for room) saying what to put right, nothing is
+ * written in the folder or left in the work area, the download's file and
+ * what is in the folder are as they were; put right, a retry hands it over.
+ */
+static void
+test_handover_folder_problems(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *handed = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *elsewhere = NULL;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	folder = on_disk(fx, INGEST);
+	handed = on_disk(fx, HANDED);
+
+	/* Missing. */
+	g_assert_cmpint(g_rmdir(folder), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	text = import_state(fx, import);
+	g_assert_nonnull(strstr(text, "blocked ingest_missing: The ingest folder Reader inbox (folder " INGEST " on disk "
+		"Disk one) is not there: "));
+	g_assert_nonnull(strstr(text, "Axis never makes an ingest folder itself"));
+	g_assert_nonnull(strstr(text, "Nothing was written in the folder."));
+	g_assert_false(g_file_test(folder, G_FILE_TEST_EXISTS));
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_true(holds_the_book(fx, DOWNLOADED));
+	g_assert_cmpint(g_mkdir(folder, 0755), ==, 0);
+	retry(fx, import);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+
+	/* A name taken there. */
+	import = hand_again(fx, book);
+	g_assert_true(g_file_set_contents(handed, "a person's own file", -1, &error));
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	g_free(text);
+	text = import_state(fx, import);
+	g_assert_nonnull(strstr(text, "blocked name_taken: A file named " HANDED_NAME " is in the ingest folder Reader "
+		"inbox (folder " INGEST " on disk Disk one) already, and Axis does not hand a book over under a name that is "
+		"taken, nor replace what is there. Nothing was written in the folder."));
+	g_assert_true(g_file_get_contents(handed, &after, NULL, &error));
+	g_assert_cmpstr(after, ==, "a person's own file");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 0);
+	g_assert_cmpint(g_unlink(handed), ==, 0);
+	retry(fx, import);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+
+	/* Not writable (root may write anywhere: not tried as root). */
+	if (geteuid() != 0) {
+		import = hand_again(fx, book);
+		g_assert_cmpint(g_chmod(folder, 0555), ==, 0);
+		g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+		g_assert_cmpint(g_chmod(folder, 0755), ==, 0);
+		g_free(text);
+		text = import_state(fx, import);
+		g_assert_nonnull(strstr(text, "blocked ingest_not_writable: Axis may not write in the ingest folder Reader "
+			"inbox (folder " INGEST " on disk Disk one): "));
+		g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+		g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+		retry(fx, import);
+		g_assert_cmpstr(run_import(fx, import), ==, "imported");
+		g_assert_true(holds_the_book(fx, HANDED));
+	}
+
+	/* No room (less than the copy and the floor): waits, nothing written. */
+	import = hand_again(fx, book);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "8000000GiB", &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run_import(fx, import), ==, "waiting");
+	g_free(text);
+	text = import_state(fx, import);
+	g_assert_nonnull(strstr(text, "waiting no_space: Disk one, where the ingest folder Reader inbox is, has "));
+	g_assert_nonnull(strstr(text, "Nothing was written."));
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "1MiB", &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+
+	/* A link where the folder is: refused, nothing written where it leads. */
+	import = hand_again(fx, book);
+	elsewhere = on_disk(fx, "elsewhere");
+	g_assert_cmpint(g_mkdir(elsewhere, 0755), ==, 0);
+	g_assert_cmpint(g_rmdir(folder), ==, 0);
+	g_assert_cmpint(symlink("elsewhere", folder), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	g_free(text);
+	text = import_state(fx, import);
+	g_assert_nonnull(strstr(text, "blocked ingest_refused: Axis does not hand a book to the ingest folder Reader inbox"));
+	g_assert_cmpuint(entries(fx, "elsewhere"), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_true(holds_the_book(fx, DOWNLOADED));
+}
+
+/*
+ * A second hand-over of the same book: while the first waits in the folder,
+ * a new import of the book is blocked (it cannot be overridden: take the
+ * file back first); once the first was taken, a new import is blocked as a
+ * book the library application has, and "import anyway" hands it over
+ * again.  Nothing is written while it is blocked.
+ */
+static void
+test_handover_second(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *handed = NULL;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+	gint64 second;
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	handed = on_disk(fx, HANDED);
+
+	/* The first waits in the folder (a search skips the book now: the
+	 * second grab is made as if it had been made before). */
+	axis_test_db_exec(fx->t->db, "UPDATE book_handover SET state = 'taken_back', back_at = now()");
+	grab_again(fx, book);
+	axis_test_db_exec(fx->t->db, "UPDATE book_handover SET state = 'handed', back_at = NULL");
+	second = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	g_assert_cmpstr(run_import(fx, second), ==, "blocked");
+	text = import_state(fx, second);
+	g_assert_nonnull(strstr(text, "blocked handover_open: "));
+	g_assert_false(axis_import_act(fx->import, second, AXIS_IMPORT_ACT_ANYWAY, -1, 0, "root", NULL, &error));
+	g_assert_error(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 1);
+
+	/* The first taken: blocked as a book the application has; anyway. */
+	g_assert_cmpint(g_unlink(handed), ==, 0);
+	g_assert_cmpuint(watch_now(fx).taken, ==, 1);
+	g_assert_cmpstr(run_import(fx, second), ==, "blocked");
+	g_free(text);
+	text = import_state(fx, second);
+	g_assert_nonnull(strstr(text, "blocked handover_open: "));
+	retry(fx, second);
+	g_assert_cmpstr(run_import(fx, second), ==, "blocked");
+	g_free(text);
+	text = import_state(fx, second);
+	g_assert_nonnull(strstr(text, "blocked handed_over: "));
+	g_assert_nonnull(strstr(text, "If you want this file too, import it anyway."));
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_true(axis_import_act(fx->import, second, AXIS_IMPORT_ACT_ANYWAY, -1, 0, "root", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(run_import(fx, second), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'handed'"), ==, 1);
+}
+
+/* ── The review of stage 2 ─────────────────────────────────────── */
+
+/* What the query @format says, a number (-1 when nothing). */
+static gint64
+count_of(
+	Fixture     *fx,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static gint64
+count_of(
+	Fixture     *fx,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *sql = NULL;
+	va_list args;
+
+	va_start(args, format);
+	sql = g_strdup_vprintf(format, args);
+	va_end(args);
+	return query_int(fx, sql);
+}
+
+/* The hand-over's record, its folder and its state, as
+ * "state|root|folder|folder_name". */
+static gchar *
+handover_record(Fixture *fx)
+{
+	return q(fx, "SELECT state || '|' || coalesce(root_id::text, 'none') || '|' || folder || '|' || folder_name"
+		" FROM book_handover ORDER BY id DESC LIMIT 1");
+}
+
+/* The recycle folder's file of the hand-over taken back, relative to the
+ * disk ("" when there is none). */
+static gchar *
+taken_back_file(Fixture *fx)
+{
+	g_autofree gchar *path = q(fx, "SELECT coalesce(recycle_path, '') FROM import_recycle WHERE state = 'kept'"
+		" ORDER BY id DESC LIMIT 1");
+
+	return path != NULL ? g_steal_pointer(&path) : g_strdup("");
+}
+
+/* A hook: a second "Take it back" of the same book, on a thread of its own,
+ * begins while the first has moved the file and not yet recorded it; the
+ * first goes on once the second waits for it (or is over). */
+typedef struct
+{
+	Fixture  *fx;
+	gint64    book;
+	GThread  *thread;
+	gboolean  ok;
+	GError   *error;
+	gchar    *said;
+	gint      done;
+	guint     seen;
+} SecondClick;
+
+static gpointer
+second_click_run(gpointer data)
+{
+	SecondClick *s = data;
+
+	s->ok = axis_books_take_back(s->fx->books, s->book, "root", &s->said, &s->error);
+	g_atomic_int_set(&s->done, 1);
+	return NULL;
+}
+
+static AxisImportHookVerdict
+second_click(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	SecondClick *s = data;
+	gint64 until;
+
+	if (g_strcmp0(step, "take_back_moved") != 0 || s->seen++ > 0)
+		return AXIS_IMPORT_HOOK_GO;
+	s->thread = g_thread_new("second-click", second_click_run, s);
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (!g_atomic_int_get(&s->done) && g_get_monotonic_time() < until &&
+	       query_int(s->fx, "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+	           " AND wait_event_type = 'Lock'") == 0)
+		g_usleep(20000);
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * "Take it back" twice at once (two clicks, or two people): the second waits
+ * for the first, which moves the file and records it, and then finds nothing
+ * left to take back.  The file is in the recycle folder, and the book is
+ * wanted again; nothing says the application took it.
+ */
+static void
+test_handover_take_back_twice(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *kinds = NULL;
+	SecondClick s;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	memset(&s, 0, sizeof(s));
+	s.fx = fx;
+	s.book = book;
+	axis_import_set_hook(fx->import, second_click, &s);
+	g_assert_true(axis_books_take_back(fx->books, book, "root", &said, &error));
+	g_assert_no_error(error);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_nonnull(s.thread);
+	g_thread_join(s.thread);
+	g_assert_cmpstr(said, ==, "Taken back: the file is in the recycle folder of its disk, and the book is wanted "
+		"again.");
+	/* The second: nothing to take back. */
+	g_assert_false(s.ok);
+	g_assert_error(s.error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+	g_clear_error(&s.error);
+	g_free(s.said);
+
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'taken_back'"), ==, 1);
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_WANTED);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	recycled = taken_back_file(fx);
+	g_assert_true(g_str_has_suffix(recycled, "/" INGEST "/" HANDED_NAME));
+	g_assert_true(holds_the_book(fx, recycled));
+	kinds = q(fx, "SELECT string_agg(kind, ',' ORDER BY id) FROM book_event WHERE book_id = %" G_GINT64_FORMAT, book);
+	g_assert_true(g_str_has_suffix(kinds, ",handed_over,taken_back"));
+}
+
+/* A hook: the watch's turn comes while "Take it back" has moved the file
+ * and not yet recorded it. */
+typedef struct
+{
+	Fixture                  *fx;
+	AxisBooksHandoverReport   report;
+	guint                     seen;
+} WatchMeanwhile;
+
+static AxisImportHookVerdict
+watch_meanwhile(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	WatchMeanwhile *w = data;
+	g_autoptr(GError) error = NULL;
+
+	if (g_strcmp0(step, "take_back_moved") != 0 || w->seen++ > 0)
+		return AXIS_IMPORT_HOOK_GO;
+	g_assert_true(axis_books_watch_handovers(w->fx->books, &w->report, &error));
+	g_assert_no_error(error);
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * The watch looks while "Take it back" is under way: it passes the
+ * hand-over by (its file is gone from the folder only because it is being
+ * taken back), and the book is taken back, not taken.
+ */
+static void
+test_handover_take_back_watched(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	WatchMeanwhile w;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	axis_test_db_exec(fx->t->db, "UPDATE book_handover SET next_look_at = now() - interval '1 second'");
+	memset(&w, 0, sizeof(w));
+	w.fx = fx;
+	axis_import_set_hook(fx->import, watch_meanwhile, &w);
+	g_assert_true(axis_books_take_back(fx->books, book, "root", &said, &error));
+	g_assert_no_error(error);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpuint(w.seen, ==, 1);
+	g_assert_cmpuint(w.report.looked, ==, 0);
+	g_assert_cmpuint(w.report.taken, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'taken_back'"), ==, 1);
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_WANTED);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'handover_taken'"), ==, 0);
+}
+
+/* A hook: the record of "Take it back" fails once the file is moved. */
+static AxisImportHookVerdict
+record_fails(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	guint *seen = data;
+
+	if (g_strcmp0(step, "take_back_moved") != 0 || (*seen)++ > 0)
+		return AXIS_IMPORT_HOOK_GO;
+	return AXIS_IMPORT_HOOK_FAIL;
+}
+
+/*
+ * "Take it back" moves the file and cannot record it (the database lost,
+ * Axis stopped): it says so and where the file is, the book is not said to
+ * be taken back yet, and the recycle folder's row says where the file may
+ * be.  The next "Take it back", or the watch's next look, finds the file in
+ * the recycle folder and records it as taken back, its retention counted
+ * from then; nothing says the application took it.
+ */
+static void
+test_handover_take_back_cut_short(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *text = NULL;
+	AxisBooksHandoverReport report;
+	guint seen = 0;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	axis_import_set_hook(fx->import, record_fails, &seen);
+	g_assert_false(axis_books_take_back(fx->books, book, "root", NULL, &error));
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_UNUSABLE);
+	g_assert_nonnull(strstr(error->message, "the file was moved into the recycle folder of its disk (.axis-recycle/"));
+	g_assert_nonnull(strstr(error->message, "/" INGEST "/" HANDED_NAME "), and Axis could not record that: "));
+	g_assert_nonnull(strstr(error->message, "records it as taken back then"));
+	g_clear_error(&error);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'handed'"), ==, 1);
+	g_assert_cmpint(count_of(fx, "SELECT count(*) FROM import_recycle WHERE state = 'moving' AND import_id = %"
+		G_GINT64_FORMAT, import), ==, 1);
+
+	/* The next "Take it back": recorded. */
+	g_assert_true(axis_books_take_back(fx->books, book, "root", &said, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(said, ==, "Taken back: the file is in the recycle folder of its disk, and the book is wanted "
+		"again.");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'taken_back'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"
+		" AND remove_after > now()"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'moving'"), ==, 0);
+	recycled = taken_back_file(fx);
+	g_assert_true(holds_the_book(fx, recycled));
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_WANTED);
+	text = q(fx, "SELECT text FROM book_event WHERE book_id = %" G_GINT64_FORMAT " ORDER BY id DESC LIMIT 1", book);
+	g_assert_nonnull(strstr(text, "Its record was cut short when it was moved, and is made now."));
+
+	/* Again, and the watch's next look: recorded. */
+	import = hand_again(fx, book);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	seen = 0;
+	axis_import_set_hook(fx->import, record_fails, &seen);
+	g_assert_false(axis_books_take_back(fx->books, book, "root", NULL, &error));
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_UNUSABLE);
+	g_clear_error(&error);
+	report = watch_now(fx);
+	g_assert_cmpuint(report.looked, ==, 1);
+	g_assert_cmpuint(report.taken_back, ==, 1);
+	g_assert_cmpuint(report.taken, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'taken_back'"), ==, 1);
+	g_assert_cmpint(count_of(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept' AND import_id = %"
+		G_GINT64_FORMAT " AND remove_after > now()", import), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'moving'"), ==, 0);
+	g_free(recycled);
+	recycled = taken_back_file(fx);
+	g_assert_true(holds_the_book(fx, recycled));
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_WANTED);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'handover_taken'"), ==, 0);
+}
+
+/*
+ * "Take it back" finds the file at its name with the inode and the size
+ * Axis handed over, and other content (the application, or a person, wrote
+ * it over in place): not the file handed over, so the application took it,
+ * and nothing is moved.
+ */
+static void
+test_handover_take_back_other_content(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *handed = NULL;
+	struct stat before;
+	struct stat after;
+	guchar last = 0;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+	gint fd;
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	handed = on_disk(fx, HANDED);
+	g_assert_cmpint(g_lstat(handed, &before), ==, 0);
+	fd = g_open(handed, O_RDWR, 0);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(pread(fd, &last, 1, before.st_size - 1), ==, 1);
+	last ^= 0xff;
+	g_assert_cmpint(pwrite(fd, &last, 1, before.st_size - 1), ==, 1);
+	g_assert_cmpint(close(fd), ==, 0);
+	g_assert_cmpint(g_lstat(handed, &after), ==, 0);
+	g_assert_cmpuint((guint64)after.st_ino, ==, (guint64)before.st_ino);
+	g_assert_cmpint(after.st_size, ==, before.st_size);
+
+	g_assert_true(axis_books_take_back(fx->books, book, "root", &said, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(said, ==, "The file was no longer in the ingest folder as Axis wrote it: the library application "
+		"took it, and the book is Handed over.");
+	g_assert_true(g_file_test(handed, G_FILE_TEST_IS_REGULAR));
+	g_assert_false(holds_the_book(fx, HANDED));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'taken'"), ==, 1);
+	g_assert_cmpint(state_of(fx, book, NULL), ==, AXIS_BOOK_HANDED_OVER);
+}
+
+/* A hook: the download's file is written over (one byte) once the hand-over
+ * began, and its name removed once the copy has the file open; and whether
+ * the run reached "handover-copied". */
+typedef struct
+{
+	Fixture *fx;
+	guint    changed;
+	guint    gone;
+	guint    copied;
+} ChangedThenGone;
+
+static AxisImportHookVerdict
+changed_then_gone(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	ChangedThenGone *c = data;
+	g_autofree gchar *path = on_disk(c->fx, DOWNLOADED);
+
+	if (g_strcmp0(step, "handover-temp") == 0 && c->changed == 0) {
+		gint fd = g_open(path, O_WRONLY, 0);
+
+		c->changed++;
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(pwrite(fd, "X", 1, 100), ==, 1);
+		g_assert_cmpint(close(fd), ==, 0);
+	}
+	if (g_strcmp0(step, "handover-copying") == 0 && c->gone == 0) {
+		c->gone++;
+		g_assert_cmpint(g_unlink(path), ==, 0);
+	}
+	if (g_strcmp0(step, "handover-copied") == 0)
+		c->copied++;
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * The download's file changed after it was checked, and its name is gone
+ * by the time the copy is verified: the copy, not the file that was
+ * checked, is removed from the work area and never recorded as copied;
+ * nothing is handed over, then or after a retry.
+ */
+static void
+test_handover_changed_copy(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	AxisImportReport report;
+	ChangedThenGone c;
+	gint64 root = 0;
+	gint64 import = 0;
+
+	(void)handed_saltmere(fx, &root, &import);
+	memset(&c, 0, sizeof(c));
+	c.fx = fx;
+	axis_import_set_hook(fx->import, changed_then_gone, &c);
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run(fx->import, import, NULL, &report, &error));
+	g_assert_no_error(error);
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpuint(c.changed, ==, 1);
+	g_assert_cmpuint(c.gone, ==, 1);
+	g_assert_cmpuint(c.copied, ==, 0);
+	g_assert_cmpstr(report.state, ==, "blocked");
+	text = import_state(fx, import);
+	g_assert_cmpstr(text, ==, "blocked copy_changed: Axis did not hand the book to the ingest folder Reader inbox "
+		"(folder " INGEST " on disk Disk one): The book's file changed after it was checked: its copy is not the file "
+		"that was checked. Nothing was written in the folder, and Axis removed its copy from the work area. The "
+		"download's file is no longer there to read again: dismiss the import, or retry it once the file is back.");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover"), ==, 0);
+
+	retry(fx, import);
+	g_assert_cmpstr(run_import(fx, import), !=, "imported");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 0);
+}
+
+/* A hook: the download's file removed at @at, once. */
+typedef struct
+{
+	Fixture     *fx;
+	const gchar *at;
+	guint        seen;
+} GoneAt;
+
+static AxisImportHookVerdict
+source_gone_at(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	GoneAt *g = data;
+
+	if (g_strcmp0(step, g->at) == 0 && g->seen == 0) {
+		g_autofree gchar *path = on_disk(g->fx, DOWNLOADED);
+
+		g->seen++;
+		g_assert_cmpint(g_unlink(path), ==, 0);
+	}
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * The download's file is gone once the hand-over began, before it was
+ * copied: the import is blocked saying so, nothing is written in the folder
+ * and nothing is left in the work area or recorded.
+ */
+static void
+test_handover_source_gone(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = NULL;
+	GoneAt g;
+	gint64 root = 0;
+	gint64 import = 0;
+
+	(void)handed_saltmere(fx, &root, &import);
+	g.fx = fx;
+	g.at = "handover-temp";
+	g.seen = 0;
+	axis_import_set_hook(fx->import, source_gone_at, &g);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpuint(g.seen, ==, 1);
+	text = import_state(fx, import);
+	g_assert_cmpstr(text, ==, "blocked source_problem: Axis did not hand the book to the ingest folder Reader inbox "
+		"(folder " INGEST " on disk Disk one): the download's file is no longer there as it was checked, so no verified "
+		"copy of it could be made. The download's file is no longer the one that was found (it was changed, moved or "
+		"replaced). Nothing was written in the folder. Check the download, then retry the import; or dismiss it.");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 0);
+}
+
+/*
+ * An ingest folder is not removed from Axis while a book is being handed
+ * into it (the import says which book); one gone all the same (removed by
+ * hand, or by an older Axis) does not block the hand-over for good: it is
+ * finished and recorded with no folder.
+ */
+static void
+test_handover_folder_removed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *kept = on_disk(fx, "books-kept");
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *record = NULL;
+	gint64 root = 0;
+	gint64 other = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	crash_run(fx, import, "handover-handed");
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_false(axis_storage_remove_root(fx->t->storage, root, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_assert_cmpstr(error->message, ==, "Axis is handing The Saltmere Ledger by Ann Example to this ingest folder, and "
+		"records the hand-over in it. Let its import finish, or dismiss it under Imports, then remove the folder.");
+	g_clear_error(&error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE mode = 'handover'"), ==, 1);
+
+	/* Gone all the same; the book's folder now another. */
+	sql = g_strdup_printf("DELETE FROM library_root WHERE id = %" G_GINT64_FORMAT, root);
+	axis_test_db_exec(fx->t->db, sql);
+	g_assert_cmpint(g_mkdir_with_parents(kept, 0755), ==, 0);
+	g_assert_true(axis_storage_add_root(fx->t->storage, fx->volume_id, "books-kept", AXIS_MEDIA_BOOKS, "Kept", &other,
+		&error));
+	g_assert_no_error(error);
+	g_free(sql);
+	sql = g_strdup_printf("UPDATE book SET root_id = %" G_GINT64_FORMAT " WHERE id = %" G_GINT64_FORMAT, other, book);
+	axis_test_db_exec(fx->t->db, sql);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	record = handover_record(fx);
+	g_assert_cmpstr(record, ==, "handed|none|" INGEST "|" INGEST);
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpuint(entries(fx, "books-kept"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover WHERE step = 'recorded'"), ==, 1);
+}
+
+/*
+ * An ingest folder at or under Axis's work area or recycle folder, at any
+ * depth, is refused, when it is added and when a folder's kind is changed.
+ */
+static void
+test_handover_axis_folders(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const refused[] = { ".axis-work", ".axis-work/inbox", ".axis-recycle", ".axis-recycle/inbox",
+		"books/.axis-work", "books/.axis-recycle/inbox", NULL };
+	g_autoptr(GError) error = NULL;
+	guint i;
+	gint64 root = 0;
+
+	for (i = 0; refused[i] != NULL; i++) {
+		g_autofree gchar *dir = on_disk(fx, refused[i]);
+
+		g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+		g_assert_false(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, refused[i], AXIS_MEDIA_BOOKS, "Inbox",
+			AXIS_ROOT_MODE_HANDOVER, &root, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+		g_assert_nonnull(strstr(error->message, "The ingest folder cannot be Axis's work area (.axis-work) or recycle "
+			"folder (.axis-recycle), nor a folder inside them"));
+		g_clear_error(&error);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root"), ==, 0);
+
+	/* A Books folder Axis keeps there may not become an ingest folder. */
+	g_assert_true(axis_storage_add_root(fx->t->storage, fx->volume_id, "books/.axis-recycle/inbox", AXIS_MEDIA_BOOKS,
+		"Inbox", &root, &error));
+	g_assert_no_error(error);
+	g_assert_false(axis_storage_set_root_mode(fx->t->storage, root, AXIS_ROOT_MODE_HANDOVER, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "The ingest folder cannot be Axis's work area"));
+	g_clear_error(&error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE mode = 'handover'"), ==, 0);
+}
+
+/*
+ * The check of the book's file made no SHA-256 of it (it could not be read
+ * whole): nothing is copied or handed over, the import tries again, and
+ * hands it over once the file is read whole.
+ */
+static void
+test_handover_no_checksum(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = NULL;
+	const gchar *state;
+	gint64 root = 0;
+	gint64 import = 0;
+
+	(void)handed_saltmere(fx, &root, &import);
+	axis_import_test_book_no_checksum(TRUE);
+	state = run_import(fx, import);
+	axis_import_test_book_no_checksum(FALSE);
+	g_assert_cmpstr(state, ==, "waiting");
+	text = import_state(fx, import);
+	g_assert_cmpstr(text, ==, "waiting place_failed: Handing the book to the ingest folder Reader inbox (folder " INGEST
+		" on disk Disk one) failed: The check of the book's file could not read it whole, so Axis has no SHA-256 to "
+		"verify a copy against, and it hands over only a verified copy. Nothing was written in the folder. Axis tries "
+		"again in a minute (1 of 3 tries).");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover"), ==, 0);
+
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpint(query_int(fx, "SELECT length(sha256) FROM book_handover"), ==, 64);
+}
+
+/* A hook of the hand-over's rename: the library application takes the file
+ * at once; another program then puts @put at its name, when not %NULL. */
+typedef struct
+{
+	const gchar *put;
+	guint        seen;
+} TakenAtOnce;
+
+static void
+taken_at_once(
+	gint         dir,
+	const gchar *name,
+	gpointer     data
+){
+	TakenAtOnce *t = data;
+
+	t->seen++;
+	g_assert_cmpint(unlinkat(dir, name, 0), ==, 0);
+	if (t->put != NULL) {
+		gint fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(write(fd, t->put, strlen(t->put)), ==, (gssize)strlen(t->put));
+		g_assert_cmpint(close(fd), ==, 0);
+	}
+}
+
+/*
+ * The application takes the file the moment it has its name, and another
+ * file may be at that name by the time Axis could look: the rename the
+ * kernel made is the hand-over, recorded as made; nothing at the name is
+ * looked at, moved or removed, with RENAME_NOREPLACE and where the
+ * filesystem has none (a link, then the work area's name removed).  And a
+ * run cut short between that link and that removal: the next run removes
+ * the second name in the work area.
+ */
+static void
+test_handover_taken_at_once(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *handed = NULL;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+	guint round;
+
+	handed = on_disk(fx, HANDED);
+	for (round = 0; round < 4; round++) {
+		const gchar *put = round % 2 == 1 ? "another program's file" : NULL;
+		const gchar *state;
+		TakenAtOnce t;
+
+		if (round > 0)
+			import = hand_again(fx, book);
+		t.put = put;
+		t.seen = 0;
+		axis_volume_write_test_hand_over_no_noreplace(round >= 2);
+		axis_volume_write_test_hand_over_hook(taken_at_once, &t);
+		state = run_import(fx, import);
+		axis_volume_write_test_hand_over_hook(NULL, NULL);
+		axis_volume_write_test_hand_over_no_noreplace(FALSE);
+		g_assert_cmpuint(t.seen, ==, 1);
+		g_assert_cmpstr(state, ==, "imported");
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover WHERE state = 'handed'"), ==, 1);
+		g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+		g_assert_true(holds_the_book(fx, DOWNLOADED));
+		if (put != NULL) {
+			g_autofree gchar *after = NULL;
+
+			g_assert_true(g_file_get_contents(handed, &after, NULL, &error));
+			g_assert_cmpstr(after, ==, put);
+		} else {
+			g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+		}
+		g_assert_cmpuint(watch_now(fx).taken, ==, 1);
+	}
+
+	/* The link made, its removal of the work area's name cut short. */
+	import = hand_again(fx, book);
+	crash_run(fx, import, "handover-copied");
+	{
+		g_autofree gchar *work = work_file(import);
+		g_autofree gchar *path = on_disk(fx, work);
+		struct stat st;
+
+		g_assert_cmpint(link(path, handed), ==, 0);
+		g_assert_cmpstr(run_import(fx, import), ==, "imported");
+		g_assert_cmpint(g_lstat(handed, &st), ==, 0);
+		g_assert_cmpint(st.st_nlink, ==, 1);
+		g_assert_true(holds_the_book(fx, HANDED));
+		g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+		g_assert_cmpint(query_int(fx, "SELECT inode FROM book_handover"), ==, (gint64)st.st_ino);
+	}
+}
+
+/*
+ * A run taken up again after the copy was verified cannot look where the
+ * copy is (the work area unreadable, or gone): nothing is concluded, the
+ * hand-over is not recorded and the download's file is not removed; the
+ * import looks again.
+ */
+static void
+test_handover_cannot_look(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *work_dir = NULL;
+	g_autofree gchar *work = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+	guint removals;
+
+	work_dir = on_disk(fx, ".axis-work");
+
+	/* Not searchable (root may look anywhere: not tried as root). */
+	if (geteuid() != 0) {
+		crash_run(fx, import, "handover-copied");
+		g_assert_cmpint(g_chmod(work_dir, 0600), ==, 0);
+		g_assert_cmpstr(run_import(fx, import), ==, "waiting");
+		g_assert_cmpint(g_chmod(work_dir, 0700), ==, 0);
+		text = import_state(fx, import);
+		g_assert_nonnull(strstr(text, "waiting file_unreadable: Axis cannot tell whether the book was handed to the "
+			"ingest folder Reader inbox (folder " INGEST " on disk Disk one): its verified copy in the work area "
+			".axis-work of disk Disk one cannot be looked at ("));
+		g_assert_nonnull(strstr(text, "). Nothing was removed, and nothing is handed over or recorded until Axis can "
+			"look. Axis looks again in a minute (1 of 3 tries)."));
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 0);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover WHERE step = 'copied'"), ==, 1);
+		g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, 0);
+		g_assert_cmpstr(run_import(fx, import), ==, "imported");
+		g_assert_true(holds_the_book(fx, HANDED));
+		import = hand_again(fx, book);
+	}
+
+	/* Gone, with the copy in it. */
+	removals = axis_test_download_fake_count(fx->fake, "remove", NULL);
+	crash_run(fx, import, "handover-copied");
+	work = work_file(import);
+	{
+		g_autofree gchar *path = on_disk(fx, work);
+
+		g_assert_cmpint(g_unlink(path), ==, 0);
+		g_assert_cmpint(g_rmdir(work_dir), ==, 0);
+	}
+	g_assert_cmpstr(run_import(fx, import), ==, "waiting");
+	g_free(text);
+	text = import_state(fx, import);
+	g_assert_cmpstr(text, ==, "waiting file_unreadable: Axis cannot tell whether the book was handed to the ingest "
+		"folder Reader inbox (folder " INGEST " on disk Disk one): the work area .axis-work of disk Disk one, where its "
+		"verified copy was, is not there. Nothing was removed, and nothing is handed over or recorded until Axis can "
+		"look. Axis looks again in a minute (1 of 3 tries).");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_handover WHERE step = 'copied'"), ==, 1);
+	g_assert_true(holds_the_book(fx, DOWNLOADED));
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, removals);
+}
+
+/* A hook: the book's folder made the kind @to at @at, once (a person
+ * changes it on the folder's page). */
+typedef struct
+{
+	Fixture      *fx;
+	gint64        root;
+	AxisRootMode  to;
+	guint         seen;
+} ChangeKind;
+
+static AxisImportHookVerdict
+change_kind(
+	const gchar *step,
+	gint64       import_id,
+	gint64       file_id,
+	gpointer     data
+){
+	ChangeKind *c = data;
+	g_autoptr(GError) error = NULL;
+
+	if (g_strcmp0(step, "decided") != 0 || c->seen++ > 0)
+		return AXIS_IMPORT_HOOK_GO;
+	g_assert_true(axis_storage_set_root_mode(c->fx->t->storage, c->root, c->to, &error));
+	g_assert_no_error(error);
+	return AXIS_IMPORT_HOOK_GO;
+}
+
+/*
+ * The kind of the book's folder changed after its import read it and
+ * before it wrote anything: nothing is written (a book is never filed
+ * Author/Title in an ingest folder, nor handed to a folder Axis keeps), and
+ * the next run takes the folder as it is now.
+ */
+static void
+test_handover_kind_changed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	ChangeKind c;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = saltmere_ingest(fx, fx->volume_id, fx->disk, &root);
+
+	/* A folder Axis keeps, made an ingest folder. */
+	g_assert_true(axis_storage_set_root_mode(fx->t->storage, root, AXIS_ROOT_MODE_KEEP, &error));
+	g_assert_no_error(error);
+	import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	c.fx = fx;
+	c.root = root;
+	c.to = AXIS_ROOT_MODE_HANDOVER;
+	c.seen = 0;
+	axis_import_set_hook(fx->import, change_kind, &c);
+	g_assert_cmpstr(run_import(fx, import), ==, "waiting");
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_assert_cmpuint(c.seen, >=, 1);
+	text = import_state(fx, import);
+	g_assert_cmpstr(text, ==, "waiting folder_changed: The library folder Reader inbox changed its kind (it is now an "
+		"ingest folder that a library application watches) as this import began: nothing was written there. Axis "
+		"begins again in a minute, as the folder is now.");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 0);
+
+	/* An ingest folder, made one Axis keeps. */
+	import = hand_again(fx, book);
+	c.to = AXIS_ROOT_MODE_KEEP;
+	c.seen = 0;
+	axis_import_set_hook(fx->import, change_kind, &c);
+	g_assert_cmpstr(run_import(fx, import), ==, "waiting");
+	axis_import_set_hook(fx->import, NULL, NULL);
+	g_free(text);
+	text = import_state(fx, import);
+	g_assert_cmpstr(text, ==, "waiting folder_changed: The library folder Reader inbox changed its kind (it is now a "
+		"folder Axis keeps itself) as this import began: nothing was written there. Axis begins again in a minute, as "
+		"the folder is now.");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(count_of(fx, "SELECT count(*) FROM import_handover WHERE import_id = %" G_GINT64_FORMAT, import),
+		==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_handover"), ==, 0);
+	g_assert_cmpuint(entries(fx, INGEST), ==, 1);
+	g_assert_false(holds_the_book(fx, HANDED));
+}
+
+/*
+ * The work area after a run was cut short: a file at the work file's name
+ * that is not the verified copy is left as it is, whatever its inode is, and
+ * a retry says so again (not that the folder is reached through a link), in
+ * a work area where Axis could remove it or one where it could not.
+ */
+static void
+test_handover_work_area(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *work = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *after = NULL;
+	g_autofree gchar *expected = NULL;
+	gint64 root = 0;
+	gint64 import = 0;
+	gint64 book = handed_saltmere(fx, &root, &import);
+
+	/* Another file, and retried before it is moved away. */
+	crash_run(fx, import, "handover-copied");
+	work = work_file(import);
+	path = on_disk(fx, work);
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	g_assert_true(g_file_set_contents(path, "not Axis's", -1, &error));
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	retry(fx, import);
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	text = import_state(fx, import);
+	expected = g_strdup_printf("blocked copy_changed: Axis did not hand " HANDED_TITLE " to the ingest folder Reader "
+		"inbox (folder " INGEST " on disk Disk one): the file at .axis-work/.axis-partial-%" G_GINT64_FORMAT " in the "
+		"work area of disk Disk one is not the copy Axis verified. Axis left it as it is and wrote nothing in the "
+		"ingest folder. Remove or move that file, then retry the import (it starts afresh from the download's file, if "
+		"that is still there); or dismiss it.", import);
+	g_assert_cmpstr(text, ==, expected);
+	g_assert_true(g_file_get_contents(path, &after, NULL, &error));
+	g_assert_cmpstr(after, ==, "not Axis's");
+	g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	retry(fx, import);
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_true(holds_the_book(fx, HANDED));
+
+	/* The copy written over in place, in a work area where nothing can be
+	 * removed (root may remove anywhere: not tried as root): the same, and
+	 * nothing is tried that could fail. */
+	if (geteuid() != 0) {
+		g_autofree gchar *work_dir = on_disk(fx, ".axis-work");
+		gint fd;
+
+		import = hand_again(fx, book);
+		crash_run(fx, import, "handover-copied");
+		g_free(work);
+		g_free(path);
+		work = work_file(import);
+		path = on_disk(fx, work);
+		fd = g_open(path, O_WRONLY, 0);
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(write(fd, "XX", 2), ==, 2);
+		g_assert_cmpint(close(fd), ==, 0);
+		g_assert_cmpint(g_chmod(work_dir, 0500), ==, 0);
+		g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+		g_assert_cmpint(g_chmod(work_dir, 0700), ==, 0);
+		g_free(text);
+		text = import_state(fx, import);
+		g_free(expected);
+		expected = g_strdup_printf("blocked copy_changed: Axis did not hand " HANDED_TITLE " to the ingest folder Reader "
+			"inbox (folder " INGEST " on disk Disk one): the file at .axis-work/.axis-partial-%" G_GINT64_FORMAT " in "
+			"the work area of disk Disk one is not the copy Axis verified.", import);
+		g_assert_true(g_str_has_prefix(text, expected));
+		g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+		g_assert_true(holds_the_book(fx, DOWNLOADED));
+		g_assert_cmpuint(entries(fx, INGEST), ==, 0);
+		g_assert_cmpint(g_unlink(path), ==, 0);
+		retry(fx, import);
+		g_assert_cmpstr(run_import(fx, import), ==, "imported");
+		g_assert_true(holds_the_book(fx, HANDED));
+		g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	}
+}
+
+/* ── On another filesystem (a namespace of the test's own) ─────── */
+
+static gboolean
+namespaces_available(void)
+{
+	pid_t pid = fork();
+	gint status = 0;
+
+	if (pid == 0)
+		_exit(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0 ? 0 : 1);
+	if (pid < 0 || waitpid(pid, &status, 0) != pid)
+		return FALSE;
+	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void
+write_proc(
+	const gchar *path,
+	const gchar *text
+){
+	gint fd = open(path, O_WRONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		g_error("open %s: %s", path, g_strerror(errno));
+	if (write(fd, text, strlen(text)) != (gssize)strlen(text))
+		g_error("write %s: %s", path, g_strerror(errno));
+	close(fd);
+}
+
+/* The child's own user and mount namespaces (as test-import-mounts.c's):
+ * nothing is mounted on the host. */
+static void
+enter_namespace(void)
+{
+	g_autofree gchar *uid_map = g_strdup_printf("0 %u 1\n", (guint)getuid());
+	g_autofree gchar *gid_map = g_strdup_printf("0 %u 1\n", (guint)getgid());
+
+	if (prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) != 0)
+		g_error("prctl: %s", g_strerror(errno));
+	if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+		g_error("unshare: %s", g_strerror(errno));
+	write_proc("/proc/self/setgroups", "deny");
+	write_proc("/proc/self/uid_map", uid_map);
+	write_proc("/proc/self/gid_map", gid_map);
+	g_assert_cmpint(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL), ==, 0);
+}
+
+/*
+ * The download on one filesystem and the ingest folder on another (a small
+ * tmpfs): the book's copy is written in the work area of the ingest
+ * folder's disk, verified there and renamed into the folder, the download's
+ * file left as it was.  The ingest folder's disk full (a real full tmpfs):
+ * the import waits, and nothing is written.
+ */
+static void
+other_filesystem_body(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *tmp = g_dir_make_tmp("axis-books-handover-XXXXXX", &error);
+	g_autofree gchar *disk = NULL;
+	g_autofree gchar *filler = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *handed = NULL;
+	g_autofree gchar *work = NULL;
+	Fixture fixture;
+	Fixture *fx = &fixture;
+	struct stat st;
+	gint64 volume;
+	gint64 root = 0;
+	gint64 book;
+	gint64 import;
+	gint fd;
+
+	g_assert_no_error(error);
+	disk = g_build_filename(tmp, "disk2", NULL);
+	g_assert_cmpint(g_mkdir(disk, 0755), ==, 0);
+	if (mount("axis-test", disk, "tmpfs", 0, "size=1m,mode=0755") != 0)
+		g_error("mount tmpfs on %s: %s", disk, g_strerror(errno));
+	{
+		g_autofree gchar *readme = g_build_filename(disk, "readme.txt", NULL);
+
+		g_assert_true(g_file_set_contents(readme, "this disk holds books\n", -1, &error));
+	}
+	fixture_setup(fx, NULL);
+	if (fx->t == NULL) {
+		fixture_teardown(fx, NULL);
+		return;
+	}
+	volume = axis_test_library_add_volume(fx->t, disk, "Disk two");
+	book = saltmere_ingest(fx, volume, disk, &root);
+	import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_FREE_FLOOR, "0", &error));
+	g_assert_no_error(error);
+
+	/* Full: a file of the owner's fills the disk. */
+	filler = g_build_filename(disk, "filler.bin", NULL);
+	fd = g_open(filler, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	g_assert_cmpint(fd, >=, 0);
+	{
+		gchar block[4096];
+
+		memset(block, 'f', sizeof(block));
+		while (write(fd, block, sizeof(block)) > 0)
+			;
+	}
+	g_assert_cmpint(close(fd), ==, 0);
+	g_assert_cmpstr(run_import(fx, import), ==, "waiting");
+	text = import_state(fx, import);
+	g_assert_nonnull(strstr(text, "waiting no_space: Disk two, where the ingest folder Reader inbox is, has "));
+	handed = g_build_filename(disk, HANDED, NULL);
+	g_assert_false(g_file_test(handed, G_FILE_TEST_EXISTS));
+	{
+		g_autofree gchar *folder = g_build_filename(disk, INGEST, NULL);
+		g_autoptr(GDir) dir = g_dir_open(folder, 0, NULL);
+
+		g_assert_nonnull(dir);
+		g_assert_null(g_dir_read_name(dir));
+	}
+	g_assert_cmpint(g_unlink(filler), ==, 0);
+
+	/* Room again: copied across, verified, renamed in. */
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	g_assert_cmpint(g_lstat(handed, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0644);
+	{
+		g_autofree gchar *original = NULL;
+		g_autofree gchar *placed = NULL;
+		gsize original_length = 0;
+		gsize placed_length = 0;
+
+		g_assert_true(g_file_get_contents(CORPUS "fuzz-book-epub/ok-saltmere", &original, &original_length, &error));
+		g_assert_true(g_file_get_contents(handed, &placed, &placed_length, &error));
+		g_assert_cmpuint(placed_length, ==, original_length);
+		g_assert_cmpint(memcmp(original, placed, original_length), ==, 0);
+	}
+	g_assert_true(holds_the_book(fx, DOWNLOADED));
+	work = g_build_filename(disk, ".axis-work", NULL);
+	{
+		g_autoptr(GDir) dir = g_dir_open(work, 0, NULL);
+
+		g_assert_nonnull(dir);
+		g_assert_null(g_dir_read_name(dir));
+	}
+	g_assert_cmpuint(entries(fx, ".axis-work"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT inode FROM book_handover"), ==, (gint64)st.st_ino);
+	fixture_teardown(fx, NULL);
+	(void)umount2(disk, MNT_DETACH);
+	(void)g_rmdir(disk);
+	(void)g_rmdir(tmp);
+}
+
+static void
+test_handover_other_filesystem(void)
+{
+	if (g_test_subprocess()) {
+		enter_namespace();
+		other_filesystem_body();
+		return;
+	}
+	if (!namespaces_available()) {
+		g_test_skip("unprivileged user and mount namespaces are not available here");
+		return;
+	}
+	if (g_getenv("AXIS_TEST_DATABASE_URL") == NULL && g_strcmp0(g_getenv("AXIS_SKIP_DB_TESTS"), "1") == 0) {
+		g_test_skip("AXIS_SKIP_DB_TESTS=1");
+		return;
+	}
+	g_test_trap_subprocess(NULL, 120 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_INHERIT_STDERR);
+	g_test_trap_assert_passed();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2075,5 +4022,27 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/one-file", Fixture, NULL, test_import_one_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import/language", Fixture, NULL, test_import_language);
 	AXIS_TEST_ADD_DB_CASE("/books/import/relink-keeps", Fixture, NULL, test_import_relink_keeps);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/handed-over", Fixture, NULL, test_handover_handed_over);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/crash-before-rename", Fixture, NULL, test_handover_crash_before_rename);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/crash-after-rename", Fixture, NULL, test_handover_crash_after_rename);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/taken", Fixture, NULL, test_handover_taken);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/not-taken", Fixture, NULL, test_handover_not_taken);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/folder-problems", Fixture, NULL, test_handover_folder_problems);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/second", Fixture, NULL, test_handover_second);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/take-back-twice", Fixture, NULL, test_handover_take_back_twice);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/take-back-watched", Fixture, NULL, test_handover_take_back_watched);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/take-back-cut-short", Fixture, NULL, test_handover_take_back_cut_short);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/take-back-other-content", Fixture, NULL,
+		test_handover_take_back_other_content);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/changed-copy", Fixture, NULL, test_handover_changed_copy);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/source-gone", Fixture, NULL, test_handover_source_gone);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/folder-removed", Fixture, NULL, test_handover_folder_removed);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/axis-folders", Fixture, NULL, test_handover_axis_folders);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/no-checksum", Fixture, NULL, test_handover_no_checksum);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/taken-at-once", Fixture, NULL, test_handover_taken_at_once);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/cannot-look", Fixture, NULL, test_handover_cannot_look);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/kind-changed", Fixture, NULL, test_handover_kind_changed);
+	AXIS_TEST_ADD_DB_CASE("/books/handover/work-area", Fixture, NULL, test_handover_work_area);
+	g_test_add_func("/books/handover/other-filesystem", test_handover_other_filesystem);
 	return g_test_run();
 }

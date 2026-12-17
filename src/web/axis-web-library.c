@@ -697,7 +697,37 @@ done_message(const gchar *key)
 			"shows it once it has.";
 	if (g_strcmp0(key, "settings-saved") == 0)
 		return "The scan settings have been saved. They apply from the next scan.";
+	if (g_strcmp0(key, "kind-saved") == 0)
+		return "The kind of folder has been saved. It applies to the next book imported into it.";
 	return NULL;
+}
+
+/* (add-books-module, stage 2.)  The kind of a library folder for Books, and
+ * for an administrator the form that changes it. */
+static HtmxNode *
+kind_card(
+	HtmxRequest        *request,
+	const AxisRootInfo *root,
+	AxisWebNotice      *placed
+){
+	HtmxNode *card = axis_web_storage_card("Kind of folder");
+	g_autofree gchar *action = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT "/kind", root->id);
+	HtmxNode *form;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "root-kind");
+	axis_web_notice_put(placed, card, "root-kind");
+	ADD(card, axis_web_storage_text("help", root->mode == AXIS_ROOT_MODE_HANDOVER ?
+		"This is an ingest folder: Axis hands each book it imports to the library application that watches it, and "
+		"keeps no copy. Axis does not scan it." :
+		"Axis keeps the books it imports in this folder."));
+	if (!axis_web_request_is_admin(request))
+		return card;
+	form = axis_web_auth_post_form(request, action);
+	htmx_element_add_class(HTMX_ELEMENT(form), "form");
+	ADD(form, axis_web_storage_root_kind_field("root-mode", root->mode));
+	axis_web_auth_add(form, axis_web_auth_button("Save the kind of folder", NULL));
+	ADD(card, form);
+	return card;
 }
 
 static HtmxResponse *
@@ -749,6 +779,8 @@ root_page(
 	card = axis_web_storage_card("Location and scan schedule");
 	facts = facts_new();
 	fact(facts, "Holds", axis_media_type_label(root->media_type));
+	if (root->media_type == AXIS_MEDIA_BOOKS)
+		fact(facts, "Kind", axis_web_storage_root_kind_label(root->mode));
 	if (volume != NULL) {
 		g_autofree gchar *state = g_strdup_printf("%s (%s)", volume->name,
 			axis_volume_state_label(volume->state));
@@ -760,7 +792,8 @@ root_page(
 		view->interval_seconds % 3600 == 0 ?
 		g_strdup_printf("Every %u hours", view->interval_seconds / 3600) :
 		g_strdup_printf("Every %u minutes", view->interval_seconds / 60);
-	fact(facts, "Scanned", every);
+	fact(facts, "Scanned", root->mode == AXIS_ROOT_MODE_HANDOVER ? "Never: another program takes what is in an "
+		"ingest folder" : every);
 	if (view->patterns[0] != NULL) {
 		g_autofree gchar *joined = g_strjoinv("  ", view->patterns);
 
@@ -777,13 +810,17 @@ root_page(
 	ADD(card, facts);
 	ADD(content, card);
 
-	ADD(content, last_scan_card(view->last, view->findings));
-	ADD(content, index_card(view->last_complete));
-	if (view->n_invalid_names > 0)
-		ADD(content, names_card(view));
-	ADD(content, recent_card(view->recent));
-	if (axis_web_request_is_admin(request)) {
-		ADD(content, actions_card(request, root, view, &placed));
+	if (root->media_type == AXIS_MEDIA_BOOKS)
+		ADD(content, kind_card(request, root, &placed));
+	/* An ingest folder is never scanned: no scan to show or ask for. */
+	if (root->mode != AXIS_ROOT_MODE_HANDOVER) {
+		ADD(content, last_scan_card(view->last, view->findings));
+		ADD(content, index_card(view->last_complete));
+		if (view->n_invalid_names > 0)
+			ADD(content, names_card(view));
+		ADD(content, recent_card(view->recent));
+		if (axis_web_request_is_admin(request))
+			ADD(content, actions_card(request, root, view, &placed));
 	}
 
 	axis_web_notice_end(&placed);
@@ -799,6 +836,7 @@ typedef struct
 	gint64            id;
 	guint             interval;
 	gchar           **patterns;
+	AxisRootMode      mode;
 	AxisRootInfo     *root;
 	AxisRootScanView *view;
 	gint64            job_id;
@@ -885,6 +923,8 @@ scan_done(
 
 	if (g_error_matches(work->error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_NOT_FOUND))
 		return not_found(request);
+	if (g_error_matches(work->error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_INVALID))
+		return axis_web_error_respond(request, 409, "No scan was requested", work->error->message);
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 
@@ -994,6 +1034,61 @@ handle_settings(
 	return dispatch(user_data, request, settings_run, settings_done, work, root_work_free);
 }
 
+/* ── The kind of folder (add-books-module, stage 2) ─────────────── */
+
+static void
+kind_run(
+	AxisWebLibrary *self,
+	gpointer        data
+){
+	RootWork *work = data;
+
+	axis_storage_set_root_mode(self->storage, work->id, work->mode, &work->error);
+}
+
+static HtmxResponse *
+kind_done(
+	AxisWebLibrary *self,
+	HtmxRequest    *request,
+	gpointer        data
+){
+	RootWork *work = data;
+	g_autofree gchar *location = NULL;
+
+	if (g_error_matches(work->error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND))
+		return not_found(request);
+	if (g_error_matches(work->error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID))
+		return axis_web_error_respond(request, 400, "The kind of folder was not changed", work->error->message);
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+
+	axis_web_storage_audit(request, "root kind changed: id=%" G_GINT64_FORMAT " mode=%s", work->id,
+		axis_root_mode_to_string(work->mode));
+	location = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT, work->id);
+	return axis_web_place_redirect(request, location, "kind-saved", "root-kind");
+}
+
+static HtmxResponse *
+handle_kind(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	gint64 id = axis_web_storage_param_id(params);
+	AxisRootMode mode = AXIS_ROOT_MODE_KEEP;
+	RootWork *work;
+
+	if (id == 0)
+		return not_found(request);
+	if (!axis_root_mode_from_string(htmx_request_get_form_value(request, "mode"), &mode))
+		return axis_web_error_respond(request, 400, "The kind of folder was not changed",
+			"Choose which kind of folder it is.");
+	work = g_new0(RootWork, 1);
+	work->id = id;
+	work->mode = mode;
+	return dispatch(user_data, request, kind_run, kind_done, work, root_work_free);
+}
+
 /* ── Lifetime ───────────────────────────────────────────────────── */
 
 AxisWebLibrary *
@@ -1066,6 +1161,8 @@ register_routes(
 	axis_web_get(web, "/storage/roots/:id", handle_root, user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/storage/roots/:id/scan", AXIS_WEB_ROUTE_ADMIN,
 		handle_scan, user_data);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/storage/roots/:id/kind", AXIS_WEB_ROUTE_ADMIN, handle_kind,
+		user_data);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/storage/roots/:id/settings", AXIS_WEB_ROUTE_ADMIN,
 		handle_settings, user_data);
 }

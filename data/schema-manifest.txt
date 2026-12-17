@@ -261,6 +261,26 @@ column	book_grab.set_aside	type=text	null=yes	default=	identity=	generated=
 column	book_grab.size_bytes	type=bigint	null=yes	default=	identity=	generated=
 column	book_grab.source_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_grab.why	type=text	null=yes	default=	identity=	generated=
+column	book_handover.back_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_handover.back_by	type=text	null=yes	default=	identity=	generated=
+column	book_handover.book_id	type=bigint	null=no	default=	identity=	generated=
+column	book_handover.folder	type=text	null=no	default=	identity=	generated=	collation=C
+column	book_handover.folder_name	type=text	null=no	default=	identity=	generated=
+column	book_handover.format	type=text	null=no	default=	identity=	generated=
+column	book_handover.handed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_handover.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_handover.import_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_handover.inode	type=bigint	null=no	default=	identity=	generated=
+column	book_handover.looked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_handover.name	type=text	null=no	default=	identity=	generated=	collation=C
+column	book_handover.next_look_at	type=timestamp with time zone	null=no	default=(now() + '00:01:00'::interval)	identity=	generated=
+column	book_handover.release_name	type=text	null=yes	default=	identity=	generated=
+column	book_handover.root_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_handover.sha256	type=text	null=no	default=	identity=	generated=
+column	book_handover.size_bytes	type=bigint	null=no	default=	identity=	generated=
+column	book_handover.state	type=text	null=no	default='handed'::text	identity=	generated=
+column	book_handover.taken_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_handover.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	book_profile.built_in	type=boolean	null=no	default=false	identity=	generated=
 column	book_profile.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_profile.formats	type=text[]	null=no	default=	identity=	generated=
@@ -912,6 +932,20 @@ column	import_file.temp_inode	type=bigint	null=yes	default=	identity=	generated=
 column	import_file.temp_name	type=text	null=yes	default=	identity=	generated=
 column	import_file.video_codec	type=text	null=yes	default=	identity=	generated=
 column	import_file.width	type=integer	null=yes	default=	identity=	generated=
+column	import_handover.dest_inode	type=bigint	null=yes	default=	identity=	generated=
+column	import_handover.dest_name	type=text	null=no	default=	identity=	generated=	collation=C
+column	import_handover.folder	type=text	null=no	default=	identity=	generated=	collation=C
+column	import_handover.import_id	type=bigint	null=no	default=	identity=	generated=
+column	import_handover.root_id	type=bigint	null=no	default=	identity=	generated=
+column	import_handover.sha256	type=text	null=yes	default=	identity=	generated=
+column	import_handover.size_bytes	type=bigint	null=no	default=	identity=	generated=
+column	import_handover.source_inode	type=bigint	null=no	default=	identity=	generated=
+column	import_handover.source_path	type=text	null=no	default=	identity=	generated=	collation=C
+column	import_handover.step	type=text	null=no	default=	identity=	generated=
+column	import_handover.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	import_handover.volume_id	type=bigint	null=no	default=	identity=	generated=
+column	import_handover.work_inode	type=bigint	null=yes	default=	identity=	generated=
+column	import_handover.work_name	type=text	null=no	default=	identity=	generated=	collation=C
 column	import_recycle.by_user	type=text	null=yes	default=	identity=	generated=
 column	import_recycle.how	type=text	null=no	default=	identity=	generated=
 column	import_recycle.id	type=bigint	null=no	default=	identity=always	generated=
@@ -1220,6 +1254,7 @@ column	library_rename.to_name	type=text	null=no	default=	identity=	generated=	co
 column	library_root.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	library_root.id	type=bigint	null=no	default=	identity=always	generated=
 column	library_root.media_type	type=text	null=no	default=	identity=	generated=
+column	library_root.mode	type=text	null=no	default='keep'::text	identity=	generated=
 column	library_root.name	type=text	null=no	default=	identity=	generated=
 column	library_root.rel_path	type=text	null=no	default=	identity=	generated=
 column	library_root.volume_id	type=bigint	null=no	default=	identity=	generated=
@@ -2128,7 +2163,7 @@ constraint	book_candidate.book_candidate_position	type=unique	columns=search_id,
 constraint	book_candidate.book_candidate_quality	type=check	definition=CHECK quality = ANY ARRAY['none'::text, 'epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text]	deferrable=no	valid=yes
 constraint	book_candidate.book_candidate_search_id_fkey	type=foreign key	columns=search_id	references=book_search (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_event.book_event_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'upgraded'::text, 'hand_link'::text]	deferrable=no	valid=yes
+constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'upgraded'::text, 'hand_link'::text, 'handed_over'::text, 'handover_taken'::text, 'handover_not_taken'::text, 'taken_back'::text]	deferrable=no	valid=yes
 constraint	book_event.book_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_event.book_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	book_event.book_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2150,6 +2185,12 @@ constraint	book_grab.book_grab_pkey	type=primary key	columns=id	nulls=distinct	d
 constraint	book_grab.book_grab_removal	type=check	definition=CHECK removal IS NULL OR removal = ANY ARRAY['pending'::text, 'done'::text, 'failed'::text, 'kept'::text]	deferrable=no	valid=yes
 constraint	book_grab.book_grab_search_id_fkey	type=foreign key	columns=search_id	references=book_search (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_set_aside	type=check	definition=CHECK set_aside IS NULL OR set_aside = ANY ARRAY['anyway'::text, 'hand'::text] AND jsonb_typeofreplaces_files = 'array'::text	deferrable=no	valid=yes
+constraint	book_handover.book_handover_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_handover.book_handover_form	type=check	definition=CHECK state = ANY ARRAY['handed'::text, 'not_taken'::text, 'taken'::text, 'taken_back'::text] AND format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND folder <> ''::text AND octet_lengthfolder <= 1024 AND char_lengthfolder_name >= 1 AND char_lengthfolder_name <= 64 AND char_lengthname >= 1 AND char_lengthname <= 1024 AND size_bytes >= 0 AND sha256 ~ '^[0-9a-f]{64}$'::text AND release_name IS NULL OR char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND state = 'taken'::text = taken_at IS NOT NULL AND state = 'taken_back'::text = back_at IS NOT NULL AND back_by IS NULL OR char_lengthback_by >= 1 AND char_lengthback_by <= 200	deferrable=no	valid=yes
+constraint	book_handover.book_handover_import	type=unique	columns=import_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_handover.book_handover_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_handover.book_handover_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_handover.book_handover_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_profile.book_profile_formats	type=check	definition=CHECK cardinalityformats >= 1 AND cardinalityformats <= 8 AND formats <@ ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text]	deferrable=no	valid=yes
 constraint	book_profile.book_profile_languages	type=check	definition=CHECK cardinalitylanguages <= 20	deferrable=no	valid=yes
 constraint	book_profile.book_profile_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 100	deferrable=no	valid=yes
@@ -2466,6 +2507,9 @@ constraint	import_file.import_file_replaces	type=check	definition=CHECK replaces
 constraint	import_file.import_file_role	type=check	definition=CHECK role IS NULL OR role = ANY ARRAY['film'::text, 'subtitle'::text, 'extra'::text, 'episode'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_source_state	type=check	definition=CHECK source_state IS NULL OR source_state = ANY ARRAY['moved'::text, 'pending'::text, 'deleted'::text, 'gone'::text, 'kept'::text]	deferrable=no	valid=yes
 constraint	import_file.import_file_step	type=check	definition=CHECK step IS NULL OR step = ANY ARRAY['temp'::text, 'published'::text, 'swapped'::text]	deferrable=no	valid=yes
+constraint	import_handover.import_handover_form	type=check	definition=CHECK step = ANY ARRAY['copying'::text, 'copied'::text, 'removing'::text, 'handed'::text, 'recorded'::text] AND work_name ~ '^\.axis-partial-[0-9]{1,20}$'::text AND folder <> ''::text AND octet_lengthfolder <= 1024 AND octet_lengthsource_path <= 4096 AND char_lengthdest_name >= 1 AND char_lengthdest_name <= 1024 AND size_bytes >= 0 AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND step = ANY ARRAY['copying'::text, 'removing'::text] OR work_inode IS NOT NULL AND sha256 IS NOT NULL AND step <> ALL ARRAY['handed'::text, 'recorded'::text] OR dest_inode IS NOT NULL	deferrable=no	valid=yes
+constraint	import_handover.import_handover_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	import_handover.import_handover_pkey	type=primary key	columns=import_id	nulls=distinct	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_by_hand	type=check	definition=CHECK label IS NULL OR char_lengthlabel >= 1 AND char_lengthlabel <= 500 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_form	type=check	definition=CHECK original_path <> ''::text AND original_path !~ '^/|/$|//'::text AND original_path !~ '^\.axis-recycle/|$'::text AND recycle_path IS NULL OR recycle_path ~~ '.axis-recycle/%'::text AND recycle_path !~ '/|^\.\.?/|$'::text AND recycle_path !~ '/$|//'::text AND size >= 0 AND note IS NULL OR char_lengthnote <= 1000	deferrable=no	valid=yes
 constraint	import_recycle.import_recycle_how	type=check	definition=CHECK how = ANY ARRAY['moved'::text, 'linked'::text]	deferrable=no	valid=yes
@@ -2588,7 +2632,9 @@ constraint	library_rename.library_rename_file_id_fkey	type=foreign key	columns=f
 constraint	library_rename.library_rename_form	type=check	definition=CHECK dir_path !~ '^/|/$|//'::text AND char_lengthdir_path <= 4096 AND from_name <> ''::text AND from_name !~ '/'::text AND from_name <> ALL ARRAY['.'::text, '..'::text] AND char_lengthfrom_name <= 1024 AND to_name <> ''::text AND to_name !~ '/'::text AND to_name <> ALL ARRAY['.'::text, '..'::text] AND char_lengthto_name <= 1024 AND from_name <> to_name AND inode > 0 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	library_rename.library_rename_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	library_rename.library_rename_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	library_root.library_root_ingest	type=check	definition=CHECK mode = 'keep'::text OR media_type = 'books'::text AND rel_path <> ''::text	deferrable=no	valid=yes
 constraint	library_root.library_root_media_type_known	type=check	definition=CHECK media_type = ANY ARRAY['movies'::text, 'tv'::text, 'music'::text, 'audiobooks'::text, 'books'::text, 'downloads'::text, 'other'::text, 'youtube'::text]	deferrable=no	valid=yes
+constraint	library_root.library_root_mode	type=check	definition=CHECK mode = ANY ARRAY['keep'::text, 'handover'::text]	deferrable=no	valid=yes
 constraint	library_root.library_root_name_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 64 AND name !~ '[\x01-\x1f\x7f\u0080-\u009f]'::text	deferrable=no	valid=yes
 constraint	library_root.library_root_path_form	type=check	definition=CHECK rel_path = ''::text OR rel_path ~ '^[^/]+/[^/]+*$'::text AND rel_path !~ '^|/\.\.?/|$'::text AND octet_lengthrel_path <= 1024 AND rel_path !~ '[\x01-\x1f\x7f\u0080-\u009f]'::text	deferrable=no	valid=yes
 constraint	library_root.library_root_path_unique	type=unique	columns=volume_id, rel_path	nulls=distinct	deferrable=no	valid=yes
@@ -3101,6 +3147,10 @@ index	book_grab.book_grab_download	unique=no	definition=USING btree (download_id
 index	book_grab.book_grab_hand_failed	unique=no	definition=USING btree (book_id, id) WHERE ((set_aside = 'hand'::text) AND (close_reason = ANY (ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text])))	valid=yes
 index	book_grab.book_grab_one_open	unique=yes	definition=USING btree (book_id) WHERE (closed_at IS NULL)	valid=yes
 index	book_grab.book_grab_search	unique=no	definition=USING btree (search_id) WHERE (search_id IS NOT NULL)	valid=yes
+index	book_handover.book_handover_book	unique=no	definition=USING btree (book_id)	valid=yes
+index	book_handover.book_handover_due	unique=no	definition=USING btree (next_look_at) WHERE (state = ANY (ARRAY['handed'::text, 'not_taken'::text]))	valid=yes
+index	book_handover.book_handover_one_open	unique=yes	definition=USING btree (book_id) WHERE (state = ANY (ARRAY['handed'::text, 'not_taken'::text]))	valid=yes
+index	book_handover.book_handover_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
 index	book_search.book_search_book	unique=no	definition=USING btree (book_id, id DESC)	valid=yes
 index	book_search.book_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	compat_device.compat_device_plex_idx	unique=no	definition=USING btree (plex_id) WHERE (plex_id IS NOT NULL)	valid=yes
@@ -3350,6 +3400,7 @@ sequence	book_candidate.id	type=bigint	increment=1	minimum=1	maximum=92233720368
 sequence	book_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_handover.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_notify.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3429,6 +3480,7 @@ table	book_candidate
 table	book_event
 table	book_file
 table	book_grab
+table	book_handover
 table	book_profile
 table	book_search
 table	compat_device
@@ -3475,6 +3527,7 @@ table	import_action
 table	import_assignment
 table	import_disc_title
 table	import_file
+table	import_handover
 table	import_recycle
 table	indexer_definition
 table	indexer_release

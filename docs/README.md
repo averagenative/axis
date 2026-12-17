@@ -40,6 +40,8 @@ does not repeat them.
 | Find out why a downloaded book was not filed | [How Axis checks and files a book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book) |
 | Read why Axis chose a release of a book | [Read why Axis chose a release](29-find-and-download-a-book.md#read-why-axis-chose-a-release) |
 | See the series of my books and their order, from Hardcover | [Sign Axis in to Hardcover](29-find-and-download-a-book.md#sign-axis-in-to-hardcover) |
+| Have Axis hand each book it downloads to Calibre-Web-Automated instead of keeping it | [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md) |
+| Find out whether Calibre-Web-Automated took a book, or take its file back | [What "Handed over" does and doesn't say](30-hand-books-to-calibre-web-automated.md#what-handed-over-does-and-doesnt-say) |
 | Fetch the definitions of other torrent sites from Jackett's repository, update them, and put an earlier version back | [Fetch site definitions from Jackett](18-fetch-site-definitions-from-jackett.md) |
 
 ## Save space

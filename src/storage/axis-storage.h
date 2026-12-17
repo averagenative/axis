@@ -341,7 +341,25 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisVolumeInfo, axis_volume_info_free)
  * @media_type: what it holds
  * @name: its name
  * @created_us: when it was added
+ * @mode: which kind of folder it is (#AxisRootMode)
  */
+/**
+ * AxisRootMode:
+ * @AXIS_ROOT_MODE_KEEP: a folder Axis keeps: it files what it imports
+ *   there and keeps it (every folder but the one below)
+ * @AXIS_ROOT_MODE_HANDOVER: an ingest folder that another program (a
+ *   library application such as Calibre-Web-Automated) watches, takes files
+ *   from and empties: a Books folder below its volume's top only
+ *   (add-books-module, stage 2).  The scanner leaves it out, and an import
+ *   puts a book's file at its top in one rename from the volume's work area
+ *   and keeps no copy.
+ */
+typedef enum
+{
+	AXIS_ROOT_MODE_KEEP,
+	AXIS_ROOT_MODE_HANDOVER
+} AxisRootMode;
+
 typedef struct
 {
 	gint64         id;
@@ -350,7 +368,18 @@ typedef struct
 	AxisMediaType  media_type;
 	gchar         *name;
 	gint64         created_us;
+	AxisRootMode   mode;
 } AxisRootInfo;
+
+/* "keep", "handover" (library_root.mode). */
+const gchar *
+axis_root_mode_to_string(AxisRootMode mode);
+
+gboolean
+axis_root_mode_from_string(
+	const gchar  *text,
+	AxisRootMode *mode
+);
 
 void
 axis_root_info_free(AxisRootInfo *info);
@@ -955,6 +984,64 @@ axis_storage_add_root(
 	const gchar    *name,
 	gint64         *id,
 	GError        **error
+);
+
+/**
+ * axis_storage_add_root_mode:
+ * @mode: which kind of folder it is
+ *
+ * axis_storage_add_root(), the folder being of the kind @mode from the
+ * start (one statement: it is never a folder of the other kind for a
+ * moment).  An ingest folder (%AXIS_ROOT_MODE_HANDOVER) must hold Books and
+ * be below the volume's top: refused with %AXIS_STORAGE_ERROR_INVALID and
+ * a sentence that says so otherwise.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_storage_add_root_mode(
+	AxisStorage    *self,
+	gint64          volume_id,
+	const gchar    *path,
+	AxisMediaType   media_type,
+	const gchar    *name,
+	AxisRootMode    mode,
+	gint64         *id,
+	GError        **error
+);
+
+/**
+ * axis_storage_set_root_mode:
+ * @id: the root
+ * @mode: the kind of folder it is to be
+ *
+ * Changes which kind of folder a root is (add-books-module, stage 2: a
+ * Books folder Axis keeps, or an ingest folder).  Touches no file.  Refused
+ * with %AXIS_STORAGE_ERROR_INVALID, saying why in a sentence, for an ingest
+ * folder that would not hold Books, that would be the volume's top ("the
+ * ingest folder must be a folder inside the disk"), or that holds files the
+ * library's index has as present (the program that empties an ingest
+ * folder would take them); %AXIS_STORAGE_ERROR_NOT_FOUND for no such root.
+ * The same mode again changes nothing.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_storage_set_root_mode(
+	AxisStorage   *self,
+	gint64         id,
+	AxisRootMode   mode,
+	GError       **error
+);
+
+/* Why a root of @media_type at @rel_path cannot be of the kind @mode, in a
+ * sentence; %NULL when it can.  What axis_storage_add_root_mode() and
+ * axis_storage_set_root_mode() refuse for its place and kind. */
+const gchar *
+axis_storage_root_mode_refusal(
+	AxisMediaType  media_type,
+	const gchar   *rel_path,
+	AxisRootMode   mode
 );
 
 /**

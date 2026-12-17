@@ -130,7 +130,12 @@ filesystem, whether or not that disk is online.
    identifying today. **YouTube** holds videos that you download from
    YouTube, apart from your movies and series; see [Download a video from
    YouTube](17-download-from-youtube.md).
-5. Enter a **Name** if you want one. Select **Add the library folder**.
+5. For a **Books** folder, choose its **Kind of folder**: **A folder Axis
+   keeps itself**, or **An ingest folder that a library application
+   watches**. See
+   [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
+   A folder that holds anything else is always one that Axis keeps.
+6. Enter a **Name** if you want one. Select **Add the library folder**.
 
 Axis shows "The library folder has been added." and starts to scan it.
 Library folders on one disk never contain one another.
