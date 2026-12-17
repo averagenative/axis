@@ -118,9 +118,12 @@ Each item links to its page in the [user guide](docs/README.md).
   Hardcover, searches your indexers for it, downloads it, checks the file
   from inside, and files it in a library folder as Author/Title, or hands
   it to the ingest folder of Calibre-Web-Automated. A file locked by DRM is
-  refused.
+  refused. A book can be read in the browser, an EPUB or a KEPUB rebuilt
+  from a fixed list of elements, and downloaded as it is, by an
+  administrator or a user allowed to.
   ([Find and download a book](docs/29-find-and-download-a-book.md),
-  [hand books to Calibre-Web-Automated](docs/30-hand-books-to-calibre-web-automated.md))
+  [hand books to Calibre-Web-Automated](docs/30-hand-books-to-calibre-web-automated.md),
+  [read or download a book](docs/31-read-or-download-a-book.md))
 
 Planned and not built: music, the rest of books, audiobooks, games, a request
 portal, moving files between disks, audio conversion and subtitles. The roadmap is in

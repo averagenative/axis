@@ -269,5 +269,17 @@ $(FUZZ_OUTDIR)/%: $(TESTDIR)/fuzz/%.c $(FUZZ_LIB_OBJECTS) $(FUZZ_HEADERS)
 	$(ECHO) "  FUZZLD  $@"
 	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -o $@ $< $(FUZZ_LIB_OBJECTS) $(FUZZ_LIBS)
 
+# The target for the writer that the reader serves links htmx-glib and the
+# file that writes with it (src/modules/books/axis-books-read-page.c), which
+# the other targets do not: its own rule, found before the one above.
+FUZZ_SERVED      := $(FUZZ_OUTDIR)/fuzz-book-chapter-served
+$(FUZZ_SERVED): $(TESTDIR)/fuzz/fuzz-book-chapter-served.c $(SRCDIR)/modules/books/axis-books-read-page.c \
+                $(TESTDIR)/fuzz/fuzz-book-chapter-check.h $(FUZZ_LIB_OBJECTS) $(FUZZ_HEADERS) | $(HTMX_LIB)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  FUZZLD  $@"
+	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -std=gnu11 $(HTMX_CFLAGS) $(shell pkg-config --cflags libsoup-3.0) -I$(TESTDIR)/fuzz -o $@ \
+		$(TESTDIR)/fuzz/fuzz-book-chapter-served.c $(SRCDIR)/modules/books/axis-books-read-page.c \
+		$(FUZZ_LIB_OBJECTS) $(HTMX_LIB) $(FUZZ_LIBS) $(shell pkg-config --libs libsoup-3.0)
+
 .PHONY: FORCE
 FORCE:

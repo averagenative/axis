@@ -280,6 +280,77 @@ test_xml_refuses(void)
 
 /* The search answer's mapping refuses a hostile answer as a whole: nothing
  * of it is taken. */
+/* Spec (books): the XHTML mode of the bounded reader is the chapters' own.
+ * With it off, as every indexer reads, a document type declaration and a
+ * named reference beyond the five are refused as before; with it on, the
+ * same documents are read, and the spans of a tag, a value and a content
+ * are where they are written. */
+static void
+test_xhtml_mode_off(void)
+{
+	static const gchar *const doctype = "<!DOCTYPE html>\n<r>Ann&nbsp;Example</r>";
+	static const gchar *const named = "<r>&eacute;t&eacute;</r>";
+	static const gchar *const internal = "<!DOCTYPE r [<!ENTITY a \"b\">]><r>&a;</r>";
+	AxisXmlLimits xhtml;
+	const gchar *problem = NULL;
+
+	g_assert_false(axis_xml_check(doctype, strlen(doctype), NULL, &problem));
+	g_assert_nonnull(strstr(problem, "document type declaration"));
+	g_assert_false(axis_xml_check(named, strlen(named), NULL, &problem));
+	g_assert_nonnull(strstr(problem, "one of the five XML defines"));
+	g_assert_false(axis_xml_check("<r>&nbsp;</r>", 13, NULL, &problem));
+	g_assert_nonnull(strstr(problem, "one of the five XML defines"));
+	g_assert_false(axis_xml_check(internal, strlen(internal), NULL, &problem));
+	g_assert_nonnull(strstr(problem, "document type declaration"));
+	/* White space before the declaration is forgiven with the mode off. */
+	g_assert_true(axis_xml_check("\n<?xml version=\"1.0\"?><r/>", 26, NULL, NULL));
+
+	memset(&xhtml, 0, sizeof(xhtml));
+	xhtml.xhtml = TRUE;
+	g_assert_true(axis_xml_check(doctype, strlen(doctype), &xhtml, NULL));
+	g_assert_true(axis_xml_check(named, strlen(named), &xhtml, NULL));
+	g_assert_false(axis_xml_check(internal, strlen(internal), &xhtml, &problem));
+	g_assert_nonnull(strstr(problem, "internal subset"));
+	g_assert_false(axis_xml_check("\n<?xml version=\"1.0\"?><r/>", 26, &xhtml, &problem));
+	g_assert_nonnull(strstr(problem, "not at the start"));
+	g_assert_cmpuint(axis_xml_xhtml_reference("nbsp", 4), ==, 0xa0);
+	g_assert_cmpuint(axis_xml_xhtml_reference("thetasym", 8), ==, 977);
+	g_assert_cmpuint(axis_xml_xhtml_reference("apos", 4), ==, '\'');
+	g_assert_cmpuint(axis_xml_xhtml_reference("lol", 3), ==, 0);
+
+	/* The spans. */
+	{
+		static const gchar *const doc = "<r a=\"1&amp;2\"><e/>x</r>";
+		g_autoptr(AxisXmlReader) reader = axis_xml_reader_new(doc, strlen(doc), &xhtml);
+		gsize from = 0;
+		gsize to = 0;
+
+		g_assert_cmpint(axis_xml_reader_next(reader), ==, AXIS_XML_START);
+		g_assert_true(axis_xml_reader_tag_span(reader, &from, &to));
+		g_assert_cmpuint(from, ==, 0);
+		g_assert_cmpuint(to, ==, 15);
+		g_assert_true(axis_xml_reader_attribute_span(reader, 0, &from, &to));
+		g_assert_cmpuint(from, ==, 6);
+		g_assert_cmpuint(to, ==, 13);
+		g_assert_cmpstr(axis_xml_reader_attribute_value(reader, 0), ==, "1&2");
+		g_assert_false(axis_xml_reader_content_span(reader, &from, &to));
+		g_assert_cmpint(axis_xml_reader_next(reader), ==, AXIS_XML_START);	/* e */
+		g_assert_cmpint(axis_xml_reader_next(reader), ==, AXIS_XML_END);
+		g_assert_true(axis_xml_reader_content_span(reader, &from, &to));
+		g_assert_cmpuint(from, ==, 19);
+		g_assert_cmpuint(to, ==, 19);
+		g_assert_cmpint(axis_xml_reader_next(reader), ==, AXIS_XML_TEXT);
+		g_assert_cmpint(axis_xml_reader_next(reader), ==, AXIS_XML_END);	/* r */
+		g_assert_true(axis_xml_reader_tag_span(reader, &from, &to));
+		g_assert_cmpuint(from, ==, 20);
+		g_assert_cmpuint(to, ==, 24);
+		g_assert_true(axis_xml_reader_content_span(reader, &from, &to));
+		g_assert_cmpuint(from, ==, 15);
+		g_assert_cmpuint(to, ==, 20);
+		g_assert_cmpint(axis_xml_reader_next(reader), ==, AXIS_XML_DONE);
+	}
+}
+
 static void
 test_xml_nothing_of_a_refused_answer(void)
 {
@@ -2566,6 +2637,7 @@ main(int argc, char **argv)
 	g_test_add_func("/newznab/xml/reads", test_xml_reads);
 	g_test_add_func("/newznab/xml/refuses", test_xml_refuses);
 	g_test_add_func("/newznab/xml/nothing-of-a-refused-answer", test_xml_nothing_of_a_refused_answer);
+	g_test_add_func("/indexer-xml/xhtml-mode-off", test_xhtml_mode_off);
 	g_test_add_func("/newznab/parse/caps", test_parse_caps);
 	g_test_add_func("/newznab/parse/search", test_parse_search);
 	g_test_add_func("/newznab/parse/torznab", test_parse_torznab);

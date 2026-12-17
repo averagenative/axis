@@ -807,6 +807,7 @@ build_state(
 	state->user_id = user->id;
 	state->username = g_strdup(user->username);
 	state->role = user->role;
+	state->books_in_hand = user->books_in_hand;
 	state->theme = g_strdup(user->theme);
 	state->add_defaults = g_strdup(user->add_defaults);
 	state->token = token;
@@ -824,6 +825,7 @@ forget_session(AxisAuthState *state)
 {
 	state->user_id = 0;
 	state->role = AXIS_USER_ROLE_USER;
+	state->books_in_hand = FALSE;
 	g_clear_pointer(&state->username, g_free);
 	g_clear_pointer(&state->theme, g_free);
 	g_clear_pointer(&state->add_defaults, g_free);
@@ -1593,6 +1595,26 @@ axis_web_auth_set_test_theme(
 	updated = axis_user_copy(existing);
 	g_free(updated->theme);
 	updated->theme = g_strdup(theme);
+	axis_session_store_put_user(self->sessions, updated);
+}
+
+void
+axis_web_auth_set_test_books_in_hand(
+	AxisWebAuth *self,
+	const gchar *username,
+	gboolean     on
+){
+	const AxisUser *existing;
+	g_autoptr(AxisUser) updated = NULL;
+
+	g_return_if_fail(self != NULL);
+	g_return_if_fail(self->pool == NULL);
+
+	existing = axis_session_store_find_user(self->sessions, username);
+	g_return_if_fail(existing != NULL);
+
+	updated = axis_user_copy(existing);
+	updated->books_in_hand = on;
 	axis_session_store_put_user(self->sessions, updated);
 }
 

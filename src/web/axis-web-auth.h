@@ -225,6 +225,17 @@ axis_web_auth_set_test_theme(
 	const gchar *theme
 );
 
+/*
+ * Only for an auth without a pool: sets the switch "May read and send
+ * books" of the account called @username (which must exist).
+ */
+void
+axis_web_auth_set_test_books_in_hand(
+	AxisWebAuth *self,
+	const gchar *username,
+	gboolean     on
+);
+
 /* How many sessions of the account @user_id are held in memory, of either
  * kind, usable or not (one that is not is ended when it is presented). */
 guint

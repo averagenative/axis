@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Copper Lanterns</title><link rel="stylesheet" href="s.css"/><style>p{color:red}</style></head><body><p><a href="javascript:alert(1)">j</a> <a href="data:text/html,x">d</a> <a href="vbscript:x">v</a> <a href="file:///etc/passwd">f</a> <a href="//www.example.org/x">s</a> <a href="https://www.example.org/ledger">out</a> <a href="ch2.xhtml#far">in</a> <a href="#a">here</a> <a href="../OEBPS/text/c3.xhtml">up</a></p><p><img src="https://www.example.org/i.png" alt="outside"/><img src="img/a.jpg" alt="inside"/><img src="img/b.png"/><img src="data:image/png;base64,AAAA" alt="data"/></p></body></html>

@@ -19,6 +19,8 @@
 #   make check-migration-order  only the check that the migrations reach main
 #                        in the order of their names (python3, no network)
 #   make new-migration NAME=name  a new migration, named by the UTC time
+#   make check-book-markup  only the check that a book's pages place no raw
+#                        markup (python3; tests/tools/check-book-markup.py)
 #   make check-documents
 #                        only the checks that read the documents and build
 #                        nothing (all that the checks on GitHub run of make
@@ -335,6 +337,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/quality/axis-quality-profile.c $(SRCDIR)/quality/axis-quality-builtin.c \
                     $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/quality/axis-quality-wait.c \
                     $(SRCDIR)/import/axis-import-name.c $(SRCDIR)/import/axis-book-file.c \
+                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-chapter.c \
+                    $(SRCDIR)/import/axis-book-image.c \
                     $(SRCDIR)/identify/axis-identify-ids.c $(SRCDIR)/identify/axis-identify-rules.c \
                     $(SRCDIR)/arr/axis-arr-parse.c \
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \
@@ -887,6 +891,16 @@ check-documents-only:
 	$(ECHO) "  CHECK   which changes count as documents only"
 	$(Q)sh $(TESTDIR)/check-documents-only.sh
 
+# No raw markup call in the files that build a book's pages (the rebuild of
+# a chapter and the reader's views): a book's text is placed only as text
+# (tests/tools/check-book-markup.py; design.md of add-books-module, section
+# 6d).  The checker's own test first.  No build needed.
+.PHONY: check-book-markup
+check-book-markup:
+	$(ECHO) "  CHECK   no raw markup in a book's pages"
+	$(Q)python3 -I $(TESTDIR)/tools/check-book-markup.py --self-test
+	$(Q)python3 -I $(TESTDIR)/tools/check-book-markup.py
+
 # The checks that read the documents and build nothing: all that the checks
 # on GitHub run, of `make check`, for a change of documents alone.  No link or
 # style checker reads them (no part of `make check` has one), and openspec
@@ -898,7 +912,8 @@ check-documents: $(CHECK_DOCUMENTS)
 # What `make check` runs before the test programs.  The order of the
 # migrations is not a check of the documents: a change of documents alone
 # cannot touch data/, src/ or tests/ (tests/documents-only.sh).
-CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards check-time-limit
+CHECK_FIRST := $(CHECK_DOCUMENTS) check-migration-order check-examples-prefix check-shards check-time-limit \
+	check-book-markup
 
 # The gate: everything, under both sanitizers.  The fuzz targets are only
 # compiled here; `make fuzz` runs them.

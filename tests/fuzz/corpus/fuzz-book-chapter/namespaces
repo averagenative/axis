@@ -1,0 +1,2 @@
+<?xml version="1.0"?>
+<h:html xmlns:h="http://www.w3.org/1999/xhtml"><h:body><h:p>prefixed</h:p><p xmlns="urn:example:other">other namespace</p></h:body></h:html>

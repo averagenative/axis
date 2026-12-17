@@ -62,6 +62,7 @@
 #include "meta/axis-meta-tvdb.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-read.h"
 #include "modules/tv/axis-tv.h"
 #include "plugin/axis-fault-guard.h"
 #include "plugin/axis-plugin-manager.h"
@@ -1636,6 +1637,9 @@ serve(
 	 * inside and file it in the book's library folder. */
 	books = axis_books_new(pool, settings, meta, indexers, downloads, storage);
 	axis_books_set_import(books, import);
+	/* A book's Download is sent by the file preview's handler, under its
+	 * cap, through the volume guard. */
+	axis_books_set_preview(books, preview);
 	if (!axis_module_registry_register(registry, axis_books_get_module(), books, error))
 		return 1;
 	/* The Library's folders of a films or series root show the title each

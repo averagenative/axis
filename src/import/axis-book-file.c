@@ -11,14 +11,10 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "import/axis-book-epub.h"
 #include "indexer/axis-indexer-xml.h"
 
-typedef struct
-{
-	guint64             size;
-	AxisBookFileReadAt  read_at;
-	gpointer            data;
-} Source;
+typedef AxisBookSource Source;
 
 /* @length bytes at @offset, all of them inside the file. */
 static gboolean
@@ -42,17 +38,6 @@ read_exact(
 	return TRUE;
 }
 
-static guint16
-le16(const guint8 *p)
-{
-	return (guint16)(p[0] | (p[1] << 8));
-}
-
-static guint32
-le32(const guint8 *p)
-{
-	return (guint32)p[0] | ((guint32)p[1] << 8) | ((guint32)p[2] << 16) | ((guint32)p[3] << 24);
-}
 
 static guint16
 be16(const guint8 *p)
@@ -278,407 +263,9 @@ add_author(
 		g_free(name);
 }
 
-/* ── ZIP ────────────────────────────────────────────────────────── */
+/* ── EPUB: the package document's metadata; the container is read by
+ * axis-book-epub.c ─────────────────────────────────────────────── */
 
-typedef struct
-{
-	gchar   *name;
-	guint16  flags;
-	guint16  method;
-	guint32  packed;
-	guint32  size;
-	guint32  offset;
-} ZipEntry;
-
-typedef struct
-{
-	const Source *src;
-	GPtrArray    *entries;	/* ZipEntry */
-	GHashTable   *by_name;	/* (borrowed) */
-} Zip;
-
-static void
-zip_entry_free(ZipEntry *entry)
-{
-	g_free(entry->name);
-	g_free(entry);
-}
-
-static void
-zip_clear(Zip *zip)
-{
-	g_clear_pointer(&zip->by_name, g_hash_table_unref);
-	g_clear_pointer(&zip->entries, g_ptr_array_unref);
-}
-
-/* Whether an entry's name stays inside the archive: not absolute, no drive,
- * no ".." component (with '/' or '\' between components). */
-static gboolean
-name_inside(
-	const gchar *name,
-	gsize        length
-){
-	gsize start = 0;
-	gsize i;
-
-	if (length == 0 || name[0] == '/' || name[0] == '\\' || (length >= 2 && name[1] == ':'))
-		return FALSE;
-	for (i = 0; i <= length; i++) {
-		if (i == length || name[i] == '/' || name[i] == '\\') {
-			if (i - start == 2 && name[start] == '.' && name[start + 1] == '.')
-				return FALSE;
-			start = i + 1;
-		}
-	}
-	return TRUE;
-}
-
-/* The directory of the ZIP @src: %AXIS_BOOK_FILE_OK, or why not with
- * *@problem. */
-static AxisBookFileState
-zip_open(
-	const Source  *src,
-	Zip           *zip,
-	const gchar  **problem
-){
-	guint8 head[4];
-	g_autofree guint8 *tail = NULL;
-	g_autofree guint8 *dir = NULL;
-	gsize tail_len;
-	guint64 tail_at;
-	gssize eocd = -1;
-	guint32 total;
-	guint32 dir_size;
-	guint32 dir_at;
-	gsize p;
-	guint i;
-
-	memset(zip, 0, sizeof(*zip));
-	zip->src = src;
-	if (src->size < 22 || !read_exact(src, 0, head, 4) || memcmp(head, "PK\003\004", 4) != 0) {
-		*problem = "it is not a ZIP archive, which an EPUB is";
-		return AXIS_BOOK_FILE_NOT_FORMAT;
-	}
-	tail_len = (gsize)MIN(src->size, (guint64)(22 + 65535));
-	tail_at = src->size - tail_len;
-	tail = g_malloc(tail_len);
-	if (!read_exact(src, tail_at, tail, tail_len)) {
-		*problem = "it could not be read to its end";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	for (p = tail_len - 22 + 1; p > 0; p--) {
-		if (le32(tail + p - 1) == 0x06054b50 && p - 1 + 22 + le16(tail + p - 1 + 20) <= tail_len) {
-			eocd = (gssize)(p - 1);
-			break;
-		}
-	}
-	if (eocd < 0) {
-		*problem = "its ZIP directory is missing: it may be cut short";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	total = le16(tail + eocd + 10);
-	dir_size = le32(tail + eocd + 12);
-	dir_at = le32(tail + eocd + 16);
-	if (le16(tail + eocd + 4) != 0 || le16(tail + eocd + 6) != 0 || le16(tail + eocd + 8) != total) {
-		*problem = "it is a ZIP archive in several parts, which Axis does not read";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	if (total == 0xffff || dir_size == 0xffffffff || dir_at == 0xffffffff) {
-		*problem = "it is a ZIP64 archive, which Axis does not read for a book";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	if (total == 0 || total > AXIS_BOOK_FILE_MAX_ENTRIES || dir_size > AXIS_BOOK_FILE_MAX_DIRECTORY ||
-	    (guint64)dir_at + dir_size > tail_at + (guint64)eocd) {
-		*problem = "its ZIP directory is out of bounds";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	dir = g_malloc(MAX(dir_size, 1));
-	if (!read_exact(src, dir_at, dir, dir_size)) {
-		*problem = "its ZIP directory could not be read";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	zip->entries = g_ptr_array_new_with_free_func((GDestroyNotify)zip_entry_free);
-	zip->by_name = g_hash_table_new(g_str_hash, g_str_equal);
-	p = 0;
-	for (i = 0; i < total; i++) {
-		ZipEntry *entry;
-		guint16 n;
-		guint16 extra;
-		guint16 comment;
-
-		if (p + 46 > dir_size || le32(dir + p) != 0x02014b50) {
-			*problem = "its ZIP directory is broken";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		n = le16(dir + p + 28);
-		extra = le16(dir + p + 30);
-		comment = le16(dir + p + 32);
-		if (p + 46 + (gsize)n + extra + comment > dir_size || n == 0 || memchr(dir + p + 46, '\0', n) != NULL) {
-			*problem = "its ZIP directory is broken";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		if (!name_inside((const gchar *)dir + p + 46, n)) {
-			*problem = "an entry's name leads out of the archive (an absolute name or \"..\")";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		entry = g_new0(ZipEntry, 1);
-		entry->name = g_strndup((const gchar *)dir + p + 46, n);
-		entry->flags = le16(dir + p + 8);
-		entry->method = le16(dir + p + 10);
-		entry->packed = le32(dir + p + 20);
-		entry->size = le32(dir + p + 24);
-		entry->offset = le32(dir + p + 42);
-		g_ptr_array_add(zip->entries, entry);
-		if (g_hash_table_contains(zip->by_name, entry->name)) {
-			*problem = "two of its entries have one name";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		g_hash_table_insert(zip->by_name, entry->name, entry);
-		if ((guint64)entry->offset + 30 > src->size || (guint64)entry->packed > src->size) {
-			*problem = "an entry of its ZIP directory points outside the file";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		p += 46 + (gsize)n + extra + comment;
-	}
-	return AXIS_BOOK_FILE_OK;
-}
-
-/* The entry named @name in any case, or %NULL. */
-static const ZipEntry *
-zip_find_any_case(
-	const Zip   *zip,
-	const gchar *name
-){
-	guint i;
-
-	for (i = 0; i < zip->entries->len; i++) {
-		const ZipEntry *entry = g_ptr_array_index(zip->entries, i);
-
-		if (g_ascii_strcasecmp(entry->name, name) == 0)
-			return entry;
-	}
-	return NULL;
-}
-
-/* Inflates @packed (raw deflate) into exactly @size bytes. */
-static AxisBookFileState
-inflate_raw(
-	const guint8  *packed,
-	gsize          packed_len,
-	gsize          size,
-	guint8       **out,
-	const gchar  **problem
-){
-	g_autoptr(GConverter) conv = G_CONVERTER(g_zlib_decompressor_new(G_ZLIB_COMPRESSOR_FORMAT_RAW));
-	/* One byte more than it may be: a stream that would go past it is
-	 * stopped there. */
-	gsize cap = size + 1;
-	g_autofree guint8 *buffer = g_malloc(cap);
-	gsize in_done = 0;
-	gsize out_len = 0;
-
-	for (;;) {
-		g_autoptr(GError) local = NULL;
-		gsize read = 0;
-		gsize written = 0;
-		GConverterResult r;
-
-		if (out_len >= cap) {
-			*problem = "an entry would inflate past the bound";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		r = g_converter_convert(conv, packed + in_done, packed_len - in_done, buffer + out_len, cap - out_len,
-			G_CONVERTER_INPUT_AT_END, &read, &written, &local);
-		if (r == G_CONVERTER_ERROR) {
-			if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NO_SPACE)) {
-				*problem = "an entry would inflate past the bound";
-				return AXIS_BOOK_FILE_UNREADABLE;
-			}
-			*problem = "an entry's packed data is broken or cut short";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		in_done += read;
-		out_len += written;
-		if (out_len > size) {
-			*problem = "an entry would inflate past the bound";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		if (r == G_CONVERTER_FINISHED)
-			break;
-		if (read == 0 && written == 0) {
-			*problem = "an entry's packed data is broken or cut short";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-	}
-	if (out_len != size) {
-		*problem = "an entry is shorter than its ZIP directory says";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	*out = g_steal_pointer(&buffer);
-	return AXIS_BOOK_FILE_OK;
-}
-
-/* The bytes of @entry, at most @max of them inflated, NUL-ended. */
-static AxisBookFileState
-zip_read(
-	const Zip       *zip,
-	const ZipEntry  *entry,
-	gsize            max,
-	gchar          **bytes,
-	gsize           *length,
-	const gchar    **problem
-){
-	guint8 local[30];
-	g_autofree guint8 *packed = NULL;
-	guint8 *out = NULL;
-	guint64 data_at;
-	guint16 n;
-	AxisBookFileState state;
-
-	*bytes = NULL;
-	*length = 0;
-	if ((entry->flags & 1) != 0) {
-		*problem = "an entry is encrypted by the ZIP archive itself";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	if (entry->size > max || entry->packed > AXIS_BOOK_FILE_MAX_PACKED) {
-		*problem = "an entry would inflate past the bound";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	if (!read_exact(zip->src, entry->offset, local, sizeof(local)) || le32(local) != 0x04034b50) {
-		*problem = "an entry of its ZIP directory points at nothing";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	n = le16(local + 26);
-	data_at = (guint64)entry->offset + 30 + n + le16(local + 28);
-	if (n != strlen(entry->name) || data_at > zip->src->size || (guint64)entry->packed > zip->src->size - data_at) {
-		*problem = "its ZIP directory and its entries disagree";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	{
-		g_autofree guint8 *name = g_malloc(MAX(n, 1));
-
-		if (!read_exact(zip->src, (guint64)entry->offset + 30, name, n) || memcmp(name, entry->name, n) != 0) {
-			*problem = "its ZIP directory and its entries disagree";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-	}
-	packed = g_malloc((gsize)entry->packed + 1);
-	if (!read_exact(zip->src, data_at, packed, entry->packed)) {
-		*problem = "an entry could not be read";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	if (entry->method == 0) {
-		if (entry->packed != entry->size) {
-			*problem = "its ZIP directory and its entries disagree";
-			return AXIS_BOOK_FILE_UNREADABLE;
-		}
-		out = g_steal_pointer(&packed);
-	} else if (entry->method == 8) {
-		state = inflate_raw(packed, entry->packed, entry->size, &out, problem);
-		if (state != AXIS_BOOK_FILE_OK)
-			return state;
-	} else {
-		*problem = "an entry is packed in a way Axis does not read";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	*bytes = g_realloc(out, (gsize)entry->size + 1);
-	(*bytes)[entry->size] = '\0';
-	*length = entry->size;
-	return AXIS_BOOK_FILE_OK;
-}
-
-/* ── EPUB ───────────────────────────────────────────────────────── */
-
-static AxisXmlLimits
-xml_limits(gsize length)
-{
-	AxisXmlLimits limits;
-
-	memset(&limits, 0, sizeof(limits));
-	limits.max_bytes = MAX(length, 1);
-	limits.max_depth = 32;
-	limits.max_attributes = 32;
-	limits.max_elements = 50000;
-	return limits;
-}
-
-/* Whether META-INF/encryption.xml encrypts more than fonts. */
-static AxisBookFileState
-read_encryption(
-	const gchar  *xml,
-	gsize         length,
-	const gchar **problem
-){
-	AxisXmlLimits limits = xml_limits(length);
-	g_autoptr(AxisXmlReader) reader = axis_xml_reader_new(xml, length, &limits);
-	AxisXmlEvent event;
-	gboolean other = FALSE;
-
-	while ((event = axis_xml_reader_next(reader)) != AXIS_XML_DONE && event != AXIS_XML_ERROR) {
-		const gchar *algorithm;
-
-		if (event != AXIS_XML_START || strcmp(axis_xml_local_name(axis_xml_reader_name(reader)), "EncryptionMethod") != 0)
-			continue;
-		algorithm = axis_xml_reader_attribute(reader, "Algorithm");
-		if (g_strcmp0(algorithm, "http://www.idpf.org/2008/embedding") != 0 &&
-		    g_strcmp0(algorithm, "http://ns.adobe.com/pdf/enc#RC") != 0)
-			other = TRUE;
-	}
-	if (event == AXIS_XML_ERROR) {
-		*problem = "its META-INF/encryption.xml is not XML Axis reads: a document type declaration or an entity, "
-			"which Axis never reads, or broken XML";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	if (other) {
-		*problem = "its META-INF/encryption.xml encrypts its content, not only its fonts: it is locked by DRM";
-		return AXIS_BOOK_FILE_LOCKED;
-	}
-	return AXIS_BOOK_FILE_OK;
-}
-
-/* The package document's name in META-INF/container.xml (%NULL: none). */
-static AxisBookFileState
-read_container(
-	const gchar   *xml,
-	gsize          length,
-	gchar        **path,
-	const gchar  **problem
-){
-	AxisXmlLimits limits = xml_limits(length);
-	g_autoptr(AxisXmlReader) reader = axis_xml_reader_new(xml, length, &limits);
-	g_autofree gchar *first = NULL;
-	g_autofree gchar *package = NULL;
-	AxisXmlEvent event;
-
-	*path = NULL;
-	while ((event = axis_xml_reader_next(reader)) != AXIS_XML_DONE && event != AXIS_XML_ERROR) {
-		const gchar *full;
-		const gchar *type;
-
-		if (event != AXIS_XML_START || strcmp(axis_xml_local_name(axis_xml_reader_name(reader)), "rootfile") != 0)
-			continue;
-		full = axis_xml_reader_attribute(reader, "full-path");
-		type = axis_xml_reader_attribute(reader, "media-type");
-		if (full == NULL || full[0] == '\0')
-			continue;
-		if (first == NULL)
-			first = g_strdup(full);
-		if (package == NULL && g_strcmp0(type, "application/oebps-package+xml") == 0)
-			package = g_strdup(full);
-	}
-	if (event == AXIS_XML_ERROR) {
-		*problem = "its META-INF/container.xml is not XML Axis reads: a document type declaration or an entity, "
-			"which Axis never reads, or broken XML";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	*path = package != NULL ? g_steal_pointer(&package) : g_steal_pointer(&first);
-	if (*path == NULL) {
-		*problem = "its META-INF/container.xml names no package document";
-		return AXIS_BOOK_FILE_UNREADABLE;
-	}
-	return AXIS_BOOK_FILE_OK;
-}
 
 typedef struct
 {
@@ -704,7 +291,7 @@ read_package(
 	AxisBookFile  *file,
 	const gchar  **problem
 ){
-	AxisXmlLimits limits = xml_limits(length);
+	AxisXmlLimits limits = axis_book_epub_xml_limits(length);
 	g_autoptr(AxisXmlReader) reader = axis_xml_reader_new(xml, length, &limits);
 	g_autoptr(GPtrArray) creators = g_ptr_array_new_with_free_func((GDestroyNotify)creator_free);
 	g_autoptr(GHashTable) roles = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
@@ -807,95 +394,19 @@ read_epub(
 	const Source *src,
 	AxisBookFile *file
 ){
-	static const gchar *const marks[] = { "META-INF/rights.xml", "META-INF/license.lcpl", "META-INF/sinf.xml", NULL };
-	static const gchar *const mark_problems[] = {
-		"it holds META-INF/rights.xml, the mark of Adobe's DRM: it is locked",
-		"it holds META-INF/license.lcpl, the mark of Readium LCP: it is locked",
-		"it holds META-INF/sinf.xml, the mark of Apple's DRM: it is locked"
-	};
-	Zip zip;
-	const ZipEntry *entry;
+	g_autoptr(AxisBookEpub) epub = NULL;
 	const gchar *problem = NULL;
-	g_autofree gchar *bytes = NULL;
-	g_autofree gchar *package = NULL;
+	const gchar *package;
 	gsize length = 0;
 	AxisBookFileState state;
-	guint i;
 
-	state = zip_open(src, &zip, &problem);
-	if (state != AXIS_BOOK_FILE_OK) {
-		refuse(file, state, problem);
-		zip_clear(&zip);
-		return;
+	state = axis_book_epub_open(src, &epub, &problem);
+	if (state == AXIS_BOOK_FILE_OK) {
+		package = axis_book_epub_get_package(epub, &length);
+		state = read_package(package, length, file, &problem);
 	}
-	/* Its first entry says what it is. */
-	entry = g_hash_table_lookup(zip.by_name, "mimetype");
-	if (entry == NULL || entry->offset != 0) {
-		refuse(file, AXIS_BOOK_FILE_NOT_FORMAT, "its first entry is not \"mimetype\": it is a ZIP archive, not an EPUB");
-		zip_clear(&zip);
-		return;
-	}
-	state = zip_read(&zip, entry, 64, &bytes, &length, &problem);
-	if (state != AXIS_BOOK_FILE_OK) {
-		refuse(file, state, problem);
-		zip_clear(&zip);
-		return;
-	}
-	while (length > 0 && g_ascii_isspace(bytes[length - 1]))
-		length--;
-	if (length != strlen("application/epub+zip") || memcmp(bytes, "application/epub+zip", length) != 0) {
-		refuse(file, AXIS_BOOK_FILE_NOT_FORMAT, "its \"mimetype\" does not say application/epub+zip: it is not an "
-			"EPUB");
-		zip_clear(&zip);
-		return;
-	}
-	g_clear_pointer(&bytes, g_free);
-	/* The marks of DRM. */
-	for (i = 0; marks[i] != NULL; i++) {
-		if (zip_find_any_case(&zip, marks[i]) != NULL) {
-			refuse(file, AXIS_BOOK_FILE_LOCKED, mark_problems[i]);
-			zip_clear(&zip);
-			return;
-		}
-	}
-	entry = zip_find_any_case(&zip, "META-INF/encryption.xml");
-	if (entry != NULL) {
-		state = zip_read(&zip, entry, AXIS_BOOK_FILE_MAX_XML, &bytes, &length, &problem);
-		if (state == AXIS_BOOK_FILE_OK)
-			state = read_encryption(bytes, length, &problem);
-		g_clear_pointer(&bytes, g_free);
-		if (state != AXIS_BOOK_FILE_OK) {
-			refuse(file, state, problem);
-			zip_clear(&zip);
-			return;
-		}
-	}
-	/* What it says of itself. */
-	entry = g_hash_table_lookup(zip.by_name, "META-INF/container.xml");
-	if (entry == NULL) {
-		refuse(file, AXIS_BOOK_FILE_UNREADABLE, "it has no META-INF/container.xml, which names its package document");
-		zip_clear(&zip);
-		return;
-	}
-	state = zip_read(&zip, entry, AXIS_BOOK_FILE_MAX_XML, &bytes, &length, &problem);
-	if (state == AXIS_BOOK_FILE_OK)
-		state = read_container(bytes, length, &package, &problem);
-	g_clear_pointer(&bytes, g_free);
-	if (state == AXIS_BOOK_FILE_OK && !name_inside(package, strlen(package))) {
-		state = AXIS_BOOK_FILE_UNREADABLE;
-		problem = "its package document's name leads out of the archive";
-	}
-	if (state == AXIS_BOOK_FILE_OK && (entry = g_hash_table_lookup(zip.by_name, package)) == NULL) {
-		state = AXIS_BOOK_FILE_UNREADABLE;
-		problem = "the package document its META-INF/container.xml names is not in it";
-	}
-	if (state == AXIS_BOOK_FILE_OK)
-		state = zip_read(&zip, entry, AXIS_BOOK_FILE_MAX_XML, &bytes, &length, &problem);
-	if (state == AXIS_BOOK_FILE_OK)
-		state = read_package(bytes, length, file, &problem);
 	if (state != AXIS_BOOK_FILE_OK)
 		refuse(file, state, problem);
-	zip_clear(&zip);
 }
 
 /* ── MOBI, AZW, AZW3 ────────────────────────────────────────────── */

@@ -12,7 +12,7 @@ G_DEFINE_QUARK(axis-user-error-quark, axis_user_error)
 /* The columns every query returning accounts selects, in this order. */
 #define USER_COLUMNS \
 	"id, username, role, disabled, auth_epoch, " \
-	"(extract(epoch FROM created_at) * 1000000)::bigint, theme, add_defaults::text"
+	"(extract(epoch FROM created_at) * 1000000)::bigint, theme, add_defaults::text, books_in_hand"
 
 const gchar *
 axis_user_role_to_string(AxisUserRole role)
@@ -113,6 +113,7 @@ user_from_row(
 		user->theme = g_strdup(axis_db_result_get_text(result, row, 6));
 	if (!axis_db_result_is_null(result, row, 7))
 		user->add_defaults = g_strdup(axis_db_result_get_text(result, row, 7));
+	axis_db_result_get_boolean(result, row, 8, &user->books_in_hand);
 
 	return user;
 }
@@ -163,7 +164,7 @@ find_by(
 
 	*user = user_from_row(result, 0);
 	if (password_hash != NULL)
-		*password_hash = g_strdup(axis_db_result_get_text(result, 0, 8));
+		*password_hash = g_strdup(axis_db_result_get_text(result, 0, 9));
 
 	return TRUE;
 }
@@ -638,6 +639,34 @@ axis_user_store_set_role(
 ){
 	return user_change(pool, id, role == AXIS_USER_ROLE_ADMIN ? CHANGE_MAKE_ADMIN :
 		role == AXIS_USER_ROLE_REQUESTER ? CHANGE_MAKE_REQUESTER : CHANGE_MAKE_USER, password_hash, error);
+}
+
+AxisUser *
+axis_user_store_set_books_in_hand(
+	AxisDbPool   *pool,
+	gint64        id,
+	gboolean      on,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	gchar id_text[32];
+	const gchar *params[2];
+
+	g_snprintf(id_text, sizeof(id_text), "%" G_GINT64_FORMAT, id);
+	params[0] = id_text;
+	params[1] = on ? "true" : "false";
+	/* Only a user's: an administrator may always, a requester never. */
+	if (!axis_db_pool_exec(pool,
+	                       "UPDATE app_user SET books_in_hand = $2::boolean, updated_at = now() "
+	                       "WHERE id = $1 AND role = 'user' RETURNING " USER_COLUMNS,
+	                       2, params, &result, error))
+		return NULL;
+	if (axis_db_result_get_n_rows(result) == 0) {
+		g_set_error_literal(error, AXIS_USER_ERROR, AXIS_USER_ERROR_NOT_FOUND,
+			"the account no longer exists, or is not a user's");
+		return NULL;
+	}
+	return user_from_row(result, 0);
 }
 
 gboolean

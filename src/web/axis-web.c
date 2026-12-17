@@ -951,6 +951,16 @@ axis_web_request_is_admin(HtmxRequest *request)
 	return state != NULL && state->user_id != 0 && state->role == AXIS_USER_ROLE_ADMIN;
 }
 
+gboolean
+axis_web_request_may_handle_books(HtmxRequest *request)
+{
+	const AxisAuthState *state = axis_web_auth_state(request);
+
+	if (state == NULL || state->user_id == 0)
+		return FALSE;
+	return state->role == AXIS_USER_ROLE_ADMIN || (state->role == AXIS_USER_ROLE_USER && state->books_in_hand);
+}
+
 gint64
 axis_web_request_get_user_id(HtmxRequest *request)
 {

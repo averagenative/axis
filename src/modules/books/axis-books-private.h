@@ -27,6 +27,8 @@ struct _AxisBooks
 	AxisStorage  *storage;
 	AxisAcquire  *acquire;		/* owned, nullable: no indexers or download clients to search with */
 	AxisImport   *import;		/* nullable: borrowed, set by axis_books_set_import() */
+	struct _AxisWebPreview *preview;	/* nullable, owned: Download's handler (axis-books-read.c) */
+	struct _AxisBooksReader *reader;	/* owned: the reader's cache and load (axis-books-read.c) */
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
 };

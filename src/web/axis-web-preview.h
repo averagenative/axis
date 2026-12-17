@@ -227,6 +227,83 @@ axis_web_preview_trial_card(
 	const AxisWebPreviewTrial *trial
 );
 
+/* ── Attachments (a book's Download) ──────────────────────────── */
+
+/* The second policy of an answer that carries a file's bytes: appended
+ * after the security headers, so that both reach the browser. */
+#define AXIS_WEB_PREVIEW_SANDBOX_CSP "default-src 'none'; sandbox"
+
+/**
+ * AxisWebPreviewAttachment:
+ * @file_id: the library file to send
+ * @name: (nullable): the name the browser saves it under (any text: it is
+ *   written in HTTP's form by axis_web_preview_disposition())
+ * @content_type: (nullable): its type (static)
+ * @status: when @file_id is 0, the refusal's status
+ * @heading: (nullable): the refusal's heading (static)
+ * @message: (nullable): the refusal's one sentence (static)
+ *
+ * What an attachment's resolver decided, on the preview's thread.
+ */
+typedef struct
+{
+	gint64       file_id;
+	gchar       *name;
+	const gchar *content_type;
+	guint        status;
+	const gchar *heading;
+	const gchar *message;
+} AxisWebPreviewAttachment;
+
+/* Runs on the preview's thread before the file is opened: which file, or
+ * the refusal; %FALSE with @error for an unexpected failure. */
+typedef gboolean (*AxisWebPreviewResolveFunc) (gpointer                  data,
+                                               AxisWebPreviewAttachment *attachment,
+                                               GError                  **error);
+
+/**
+ * axis_web_preview_serve_attachment:
+ * @resolve: decides the file on the preview's thread
+ * @data: (transfer full): for @resolve, freed with @free_data
+ *
+ * A file as an attachment: opened as a library file is (its library
+ * folder, then the path beneath its volume's proven top), with byte
+ * ranges, under the preview's cap of %AXIS_WEB_PREVIEW_MAX_STREAMS, and
+ * with `Content-Disposition: attachment` and the second policy
+ * %AXIS_WEB_PREVIEW_SANDBOX_CSP appended after the security headers on the
+ * 200, the 206 and the HEAD answer.  Any kind of file: the caller decided.
+ *
+ * Returns: (transfer full): the answer, deferred
+ */
+HtmxResponse *
+axis_web_preview_serve_attachment(
+	AxisWebPreview            *self,
+	HtmxRequest               *request,
+	AxisWebPreviewResolveFunc  resolve,
+	gpointer                   data,
+	GDestroyNotify             free_data
+);
+
+/**
+ * axis_web_preview_disposition:
+ * @name: (nullable): any text
+ *
+ * `attachment; filename="<ascii>"; filename*=UTF-8''<percent-encoded>`:
+ * HTTP's form (RFC 6266, section 4.3; RFC 8187), one `filename` and one
+ * `filename*`, no continuations.  The two names are made as for a message
+ * (books' design.md, section 6c, "The message"): the name cut to 120
+ * characters on a character boundary, its extension kept; the ASCII name
+ * with letters, digits, space, `.`, `-`, `_`, `(` and `)` kept and every
+ * other character written as `_`, at most 60 characters before the
+ * extension; the UTF-8 name with every byte but a letter, a digit, `.`, `-`
+ * and `_` percent-encoded.  A name that is not valid UTF-8, or empty, is
+ * "book".
+ *
+ * Returns: (transfer full): the header's value
+ */
+gchar *
+axis_web_preview_disposition(const gchar *name);
+
 /* ── For tests ────────────────────────────────────────────────── */
 
 /* The answers being opened or sent now (what the cap counts). */

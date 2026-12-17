@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Copper Lanterns</title><link rel="stylesheet" href="s.css"/><style>p{color:red}</style></head><body><p><a href="ch2.xhtml">chapter two</a> <a href="text/c3.xhtml#x">three</a> <a href="ch1.xhtml#a">self</a> <a href="nowhere.xhtml">missing</a> <a href="ch2.xhtml?q=1#y">query</a> <a href="%63h2.xhtml">encoded</a></p></body></html>

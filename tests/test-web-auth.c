@@ -2474,6 +2474,194 @@ test_csrf_htmx(Fixture *fx, gconstpointer data)
 
 /* ── Roles ──────────────────────────────────────────────────────── */
 
+/* The stand-in Books module: one page that says whether its person may
+ * read and download books, as the reader's routes ask. */
+static HtmxResponse *
+page_books_probe(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	g_autoptr(HtmxP) text = htmx_p_new();
+
+	htmx_node_set_text_content(HTMX_NODE(text), axis_web_request_may_handle_books(request) ? "books: may" :
+		"books: may not");
+	return axis_web_page_respond(request, "Books", HTMX_NODE(text));
+}
+
+static void
+books_routes(AxisWeb *web, gpointer user_data)
+{
+	axis_web_get(web, "/books/probe", page_books_probe, NULL);
+}
+
+/* Every column of @username but @except and updated_at (which each change
+ * of the person sets, as every other), as JSON. */
+static gchar *
+user_row(
+	Fixture     *fx,
+	const gchar *username,
+	const gchar *except
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT (to_jsonb(u) - '%s' - 'updated_at')::text FROM app_user u "
+		"WHERE username = '%s'", except, username);
+
+	return query(fx, sql);
+}
+
+/*
+ * /web/users/books-switch-unchanged (design.md, section 6c, "Who may
+ * read, send and download"): the switch "May read and send books" shows
+ * only while Books is on, and only for a user; a change of role or of the
+ * switch leaves every other column of the person as it was; the person's
+ * next request sees the switch.
+ */
+static void
+test_users_books_switch(Fixture *fx, gconstpointer data)
+{
+	static AxisModuleInfo books;
+	g_autoptr(Client) admin = client_new(NULL);
+	g_autoptr(Client) user = client_new(NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *switch_bob = NULL;
+	g_autofree gchar *switch_alice = NULL;
+	g_autofree gchar *switch_carol = NULL;
+	g_autofree gchar *role_bob = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	const gchar *on[] = { "books_in_hand", "on", NULL };
+	const gchar *off[] = { "books_in_hand", "off", NULL };
+	const gchar *odd[] = { "books_in_hand", "yes", NULL };
+	Reply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	seed(fx, "alice", ALICE_PASSWORD, AXIS_USER_ROLE_ADMIN, FALSE);
+	seed(fx, "bob", BOB_PASSWORD, AXIS_USER_ROLE_USER, FALSE);
+	seed(fx, "carol", BOB_PASSWORD, AXIS_USER_ROLE_REQUESTER, FALSE);
+	memset(&books, 0, sizeof(books));
+	books.id = "books";
+	books.name = "Books";
+	books.register_routes = books_routes;
+	g_assert_true(axis_module_registry_register(fx->registry, &books, NULL, &error));
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "books", FALSE, &error));
+	g_assert_no_error(error);
+	start(fx);
+	login_ok(fx, admin, "alice", ALICE_PASSWORD);
+	login_ok(fx, user, "bob", BOB_PASSWORD);
+	switch_bob = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/books", user_id(fx, "bob"));
+	switch_alice = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/books", user_id(fx, "alice"));
+	switch_carol = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/books", user_id(fx, "carol"));
+	role_bob = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT "/role", user_id(fx, "bob"));
+	before = user_row(fx, "bob", "books_in_hand");
+
+	/* Books off: no switch, and a post changes nothing. */
+	reply = get(fx, admin, "/admin/users");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "books");
+	assert_lacks(reply.body, switch_bob);
+	reply_clear(&reply);
+	reply = post_as(fx, admin, switch_bob, on);
+	g_assert_cmpuint(reply.status, ==, 404);
+	reply_clear(&reply);
+	assert_query(fx, "SELECT string_agg(username || ':' || books_in_hand, ',' ORDER BY username) FROM app_user",
+		"alice:false,bob:false,carol:false");
+
+	/* Books on: the switch for the user only. */
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, "books", TRUE, &error));
+	g_assert_no_error(error);
+	reply = get(fx, user, "/books/probe");
+	assert_contains(reply.body, "books: may not");
+	reply_clear(&reply);
+	reply = get(fx, admin, "/books/probe");
+	assert_contains(reply.body, "books: may<");
+	reply_clear(&reply);
+	reply = get(fx, admin, "/admin/users");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, switch_bob);
+	assert_contains(reply.body, "Allow reading and sending books");
+	assert_contains(reply.body, "User, may not read or send books");
+	assert_lacks(reply.body, switch_alice);
+	assert_lacks(reply.body, switch_carol);
+	reply_clear(&reply);
+	reply = post_as(fx, admin, switch_alice, on);
+	g_assert_cmpuint(reply.status, ==, 404);
+	reply_clear(&reply);
+	reply = post_as(fx, admin, switch_carol, on);
+	g_assert_cmpuint(reply.status, ==, 404);
+	reply_clear(&reply);
+	reply = post_as(fx, admin, switch_bob, odd);
+	g_assert_cmpuint(reply.status, ==, 400);
+	reply_clear(&reply);
+	/* A user may not switch it for themselves. */
+	reply = post_as(fx, user, switch_bob, on);
+	g_assert_cmpuint(reply.status, ==, 403);
+	reply_clear(&reply);
+	assert_query(fx, "SELECT string_agg(username || ':' || books_in_hand, ',' ORDER BY username) FROM app_user",
+		"alice:false,bob:false,carol:false");
+
+	/* On: only the switch changes, and bob's next request sees it. */
+	reply = post_as(fx, admin, switch_bob, on);
+	g_assert_cmpuint(reply.status, ==, 303);
+	reply_clear(&reply);
+	assert_query(fx, "SELECT books_in_hand::text FROM app_user WHERE username = 'bob'", "true");
+	after = user_row(fx, "bob", "books_in_hand");
+	g_assert_cmpstr(after, ==, before);
+	reply = get(fx, user, "/books/probe");
+	assert_contains(reply.body, "books: may<");
+	reply_clear(&reply);
+	reply = get(fx, admin, "/admin/users");
+	assert_contains(reply.body, "Stop reading and sending books");
+	assert_contains(reply.body, "User, may read and send books");
+	reply_clear(&reply);
+
+	/* A change of role and back keeps the switch and every other column. */
+	g_free(before);
+	before = user_row(fx, "bob", "role");
+	{
+		const gchar *requester[] = { "role", "requester", NULL };
+		const gchar *back[] = { "role", "user", "password", "bob-new-secret-2", "password_confirm", "bob-new-secret-2",
+			NULL };
+
+		reply = post_as(fx, admin, role_bob, requester);
+		g_assert_cmpuint(reply.status, ==, 303);
+		reply_clear(&reply);
+		assert_query(fx, "SELECT role || ':' || books_in_hand FROM app_user WHERE username = 'bob'",
+			"requester:true");
+		/* A requester has no switch, and is no one here. */
+		reply = post_as(fx, admin, switch_bob, off);
+		g_assert_cmpuint(reply.status, ==, 404);
+		reply_clear(&reply);
+		reply = post_as(fx, admin, role_bob, back);
+		g_assert_cmpuint(reply.status, ==, 303);
+		reply_clear(&reply);
+	}
+	g_free(after);
+	after = user_row(fx, "bob", "role");
+	/* (The new password of a requester made a user again is a new hash, and
+	 * a change of role ends the person's sessions by auth_epoch, as
+	 * before.) */
+	{
+		g_autofree gchar *sql_before = NULL;
+
+		assert_query(fx, "SELECT role || ':' || books_in_hand FROM app_user WHERE username = 'bob'", "user:true");
+		sql_before = g_strdup_printf("SELECT ('%s'::jsonb - 'password_hash' - 'auth_epoch')::text", before);
+		g_free(before);
+		before = query(fx, sql_before);
+		g_free(after);
+		after = query(fx, "SELECT (to_jsonb(u) - 'role' - 'updated_at' - 'password_hash' - 'auth_epoch')::text "
+			"FROM app_user u WHERE username = 'bob'");
+		g_assert_cmpstr(after, ==, before);
+	}
+
+	/* Off again. */
+	g_free(before);
+	before = user_row(fx, "bob", "books_in_hand");
+	reply = post_as(fx, admin, switch_bob, off);
+	g_assert_cmpuint(reply.status, ==, 303);
+	reply_clear(&reply);
+	assert_query(fx, "SELECT books_in_hand::text FROM app_user WHERE username = 'bob'", "false");
+	g_free(after);
+	after = user_row(fx, "bob", "books_in_hand");
+	g_assert_cmpstr(after, ==, before);
+}
+
 /* Spec: Non-admin refused */
 static void
 test_roles_non_admin(Fixture *fx, gconstpointer data)
@@ -3579,6 +3767,7 @@ main(int argc, char **argv)
 	ADD("/web-auth/csrf/htmx-carries-token", test_csrf_htmx);
 
 	ADD("/web-auth/roles/non-admin-refused", test_roles_non_admin);
+	ADD("/web/users/books-switch-unchanged", test_users_books_switch);
 	ADD("/web-auth/roles/last-admin-protected", test_roles_last_admin);
 	ADD("/web-auth/roles/last-admin-race", test_roles_last_admin_race);
 	ADD("/web-auth/roles/disable-ends-sessions", test_roles_disable_ends_sessions);

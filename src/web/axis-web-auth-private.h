@@ -217,6 +217,7 @@ typedef struct
 	gint64        user_id;
 	gchar        *username;
 	AxisUserRole  role;
+	gboolean      books_in_hand;	/* the account's switch "May read and send books" */
 	gchar        *theme;		/* the account's chosen theme id, or NULL */
 	gchar        *add_defaults;	/* the account's choices for Add from a list (JSON), or NULL */
 	gchar        *token;		/* the cookie's token; wiped when freed */

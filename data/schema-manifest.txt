@@ -26,6 +26,7 @@ column	analysis_snapshot.volumes_total	type=bigint	null=yes	default=	identity=	g
 column	analysis_snapshot.volumes_used	type=bigint	null=yes	default=	identity=	generated=
 column	app_user.add_defaults	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
 column	app_user.auth_epoch	type=integer	null=no	default=0	identity=	generated=
+column	app_user.books_in_hand	type=boolean	null=no	default=false	identity=	generated=
 column	app_user.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	app_user.disabled	type=boolean	null=no	default=false	identity=	generated=
 column	app_user.id	type=bigint	null=no	default=	identity=always	generated=
@@ -281,6 +282,12 @@ column	book_handover.size_bytes	type=bigint	null=no	default=	identity=	generated
 column	book_handover.state	type=text	null=no	default='handed'::text	identity=	generated=
 column	book_handover.taken_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_handover.volume_id	type=bigint	null=no	default=	identity=	generated=
+column	book_place.book_file_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_place.book_id	type=bigint	null=no	default=	identity=	generated=
+column	book_place.item	type=integer	null=no	default=	identity=	generated=
+column	book_place.page	type=integer	null=no	default=	identity=	generated=
+column	book_place.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_place.user_id	type=bigint	null=no	default=	identity=	generated=
 column	book_profile.built_in	type=boolean	null=no	default=false	identity=	generated=
 column	book_profile.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_profile.formats	type=text[]	null=no	default=	identity=	generated=
@@ -2191,6 +2198,12 @@ constraint	book_handover.book_handover_import	type=unique	columns=import_id	null
 constraint	book_handover.book_handover_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_handover.book_handover_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_handover.book_handover_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_place.book_place_book_file_id_fkey	type=foreign key	columns=book_file_id	references=book_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_place.book_place_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_place.book_place_item	type=check	definition=CHECK item >= 1 AND item <= 5000	deferrable=no	valid=yes
+constraint	book_place.book_place_page	type=check	definition=CHECK page >= 1 AND page <= 200	deferrable=no	valid=yes
+constraint	book_place.book_place_pkey	type=primary key	columns=user_id, book_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_place.book_place_user_id_fkey	type=foreign key	columns=user_id	references=app_user (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_profile.book_profile_formats	type=check	definition=CHECK cardinalityformats >= 1 AND cardinalityformats <= 8 AND formats <@ ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text]	deferrable=no	valid=yes
 constraint	book_profile.book_profile_languages	type=check	definition=CHECK cardinalitylanguages <= 20	deferrable=no	valid=yes
 constraint	book_profile.book_profile_name	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 100	deferrable=no	valid=yes
@@ -3151,6 +3164,8 @@ index	book_handover.book_handover_book	unique=no	definition=USING btree (book_id
 index	book_handover.book_handover_due	unique=no	definition=USING btree (next_look_at) WHERE (state = ANY (ARRAY['handed'::text, 'not_taken'::text]))	valid=yes
 index	book_handover.book_handover_one_open	unique=yes	definition=USING btree (book_id) WHERE (state = ANY (ARRAY['handed'::text, 'not_taken'::text]))	valid=yes
 index	book_handover.book_handover_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
+index	book_place.book_place_book_idx	unique=no	definition=USING btree (book_id)	valid=yes
+index	book_place.book_place_file_idx	unique=no	definition=USING btree (book_file_id)	valid=yes
 index	book_search.book_search_book	unique=no	definition=USING btree (book_id, id DESC)	valid=yes
 index	book_search.book_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	compat_device.compat_device_plex_idx	unique=no	definition=USING btree (plex_id) WHERE (plex_id IS NOT NULL)	valid=yes
@@ -3481,6 +3496,7 @@ table	book_event
 table	book_file
 table	book_grab
 table	book_handover
+table	book_place
 table	book_profile
 table	book_search
 table	compat_device

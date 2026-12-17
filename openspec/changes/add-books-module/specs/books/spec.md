@@ -185,7 +185,7 @@ A person who may read and send books SHALL keep their own device addresses on th
 - **THEN** nothing is sent, and the post is refused
 
 ### Requirement: An administrator decides who may read and send books
-Administrators SHALL be able to read books in the browser, send them to their own approved devices, and download them. A user SHALL be able to read, send and download books only while an administrator has switched on "May read and send books" on that user's page under Users, which SHALL be off by default. A requester SHALL NOT read, send or download a book.
+Administrators SHALL be able to read books in the browser, send them to their own approved devices, and download them. A user SHALL be able to read, send and download books only while an administrator has switched on "May read and send books" for that user under Users, which SHALL be off by default and SHALL show only while the Books module is on. A requester SHALL NOT read, send or download a book.
 
 #### Scenario: A user without the switch
 - **WHEN** a user whose switch is off opens the page of "The Saltmere Ledger", which Axis keeps as an EPUB

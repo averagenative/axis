@@ -106,6 +106,8 @@ axis_user_check_requester_password(
  * @theme: (nullable): the id of the theme the account chose, %NULL for
  *   none (the default theme is used); the id may name a theme this
  *   version no longer has
+ * @books_in_hand: the switch "May read and send books" (a user's; an
+ *   administrator may always and a requester never, whatever it says)
  *
  * An account as the rest of the daemon sees it: never the password hash.
  */
@@ -119,6 +121,7 @@ typedef struct
 	gint64        created_us;
 	gchar        *theme;
 	gchar        *add_defaults;	/* a JSON object: where Adds from a list go, per kind */
+	gboolean      books_in_hand;
 } AxisUser;
 
 AxisUser *
@@ -291,6 +294,23 @@ axis_user_store_set_role(
 	gint64        id,
 	AxisUserRole  role,
 	const gchar  *password_hash,
+	GError      **error
+);
+
+/**
+ * axis_user_store_set_books_in_hand:
+ * @on: the switch "May read and send books"
+ *
+ * Sets a user's switch; an administrator's and a requester's account is
+ * not changed (%AXIS_USER_ERROR_NOT_FOUND).  A change of role keeps it.
+ *
+ * Returns: (transfer full) (nullable): the account as it now is
+ */
+AxisUser *
+axis_user_store_set_books_in_hand(
+	AxisDbPool   *pool,
+	gint64        id,
+	gboolean      on,
 	GError      **error
 );
 

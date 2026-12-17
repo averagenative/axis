@@ -134,3 +134,4 @@
 20261216032715_books_search.sql
 20261216154032_books_import.sql
 20261216194913_books_handover.sql
+20261217025830_books_in_hand.sql

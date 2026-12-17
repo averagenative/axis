@@ -38,6 +38,31 @@
  * discards everything otherwise).  Error messages are fixed text and never
  * hold anything of the document.
  *
+ * The XHTML mode (AxisXmlLimits.xhtml), for the chapters of a book's EPUB
+ * (books, design.md section 6d) and never for an indexer, reads two things
+ * more and refuses two more:
+ *
+ *  - one document type declaration, before the root, of the forms
+ *    <!DOCTYPE name>, <!DOCTYPE name PUBLIC "id" "address"> and
+ *    <!DOCTYPE name SYSTEM "address">, skipped and never acted on (nothing
+ *    is fetched; the reader does no I/O); one with an internal subset ('['),
+ *    a second one, or one after the root is refused;
+ *  - the 253 named references of XHTML 1.0 (its Latin-1, symbol and special
+ *    sets, the five of XML among them), from a fixed table, each one
+ *    character; any other name is refused, and no document can define one;
+ *  - a document that begins with a byte order mark of UTF-16, or whose
+ *    declaration names another encoding, is refused as written in an
+ *    encoding that Axis does not read;
+ *  - an XML declaration that is not at the very start, white space before
+ *    it included (the mode does not forgive it as the default does).
+ *
+ * With the mode off, the reader is as it was: a document type declaration
+ * and a named reference beyond the five are refused.
+ *
+ * Both modes give the byte spans of a start tag, of each attribute's value
+ * and of an element's content (axis_xml_reader_tag_span() and the like),
+ * which the repair of a book's copy edits (design.md section 6c).
+ *
  * GLib only, no I/O: in the fuzz library, read by
  * tests/fuzz/fuzz-indexer-xml.c.
  */
@@ -62,14 +87,19 @@ G_BEGIN_DECLS
  * @max_depth: the deepest nesting of elements (0: %AXIS_XML_MAX_DEPTH)
  * @max_attributes: the most attributes of one element (0: %AXIS_XML_MAX_ATTRIBUTES)
  * @max_elements: the most elements in the document (0: %AXIS_XML_MAX_ELEMENTS)
+ * @xhtml: the XHTML mode (above); %FALSE for every indexer
  */
 typedef struct
 {
-	gsize max_bytes;
-	guint max_depth;
-	guint max_attributes;
-	guint max_elements;
+	gsize    max_bytes;
+	guint    max_depth;
+	guint    max_attributes;
+	guint    max_elements;
+	gboolean xhtml;
 } AxisXmlLimits;
+
+/* How many named references the XHTML mode reads. */
+#define AXIS_XML_XHTML_NAMED_REFERENCES  253
 
 /**
  * AxisXmlEvent:
@@ -162,6 +192,44 @@ axis_xml_reader_text(
 /* After %AXIS_XML_ERROR: why, a fixed sentence fragment. */
 const gchar *
 axis_xml_reader_error(AxisXmlReader *self);
+
+/* The byte spans of an event in the document given to the reader, each
+ * [*@from, *@to).  For a start: its tag, from its '<' to after its '>' (or
+ * "/>").  For an end: its end tag, or for an empty element (<a/>) the empty
+ * span after its start tag.  FALSE, and nothing set, for any other event. */
+gboolean
+axis_xml_reader_tag_span(
+	AxisXmlReader *self,
+	gsize         *from,
+	gsize         *to
+);
+
+/* For a start: the value of attribute @index as written between its quotes,
+ * references not resolved. */
+gboolean
+axis_xml_reader_attribute_span(
+	AxisXmlReader *self,
+	guint          index,
+	gsize         *from,
+	gsize         *to
+);
+
+/* For an end: the element's content as written, from after its start tag to
+ * its end tag (empty for <a/>). */
+gboolean
+axis_xml_reader_content_span(
+	AxisXmlReader *self,
+	gsize         *from,
+	gsize         *to
+);
+
+/* The character the XHTML mode reads for &@name; (without '&' and ';',
+ * @length bytes), or 0 when the table has no such name. */
+gunichar
+axis_xml_xhtml_reference(
+	const gchar *name,
+	gsize        length
+);
 
 /* "attr" for "newznab:attr" and for "attr". */
 const gchar *

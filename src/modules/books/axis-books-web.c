@@ -28,6 +28,7 @@
  */
 
 #include "modules/books/axis-books-private.h"
+#include "modules/books/axis-books-read.h"
 
 #include <string.h>
 
@@ -794,6 +795,9 @@ typedef struct
 	GPtrArray             *blocks;		/* (nullable) AxisAcquireBlock: its blocklist, for an administrator */
 	gboolean               searches;	/* this Axis searches for books */
 	gboolean               admin;
+	gboolean               may_read;	/* reads, downloads and sends books (axis-books-read.c) */
+	gint64                 user_id;
+	AxisBooksReadOffer     offer;
 	GError                *error;
 } BookWork;
 
@@ -811,6 +815,7 @@ book_work_free(gpointer data)
 	g_clear_pointer(&work->search, axis_acquire_search_info_free);
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
+	axis_books_read_offer_clear(&work->offer);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -840,6 +845,11 @@ book_run(
 	if (work->admin && (!axis_books_profiles(self, &work->profiles, &work->error) ||
 	    !axis_books_folders(self, &work->folders, &work->error) ||
 	    !axis_books_blocklist(self, work->id, &work->blocks, &work->error)))
+		return;
+	/* Read and Download, for a person who may, when it has a file Axis
+	 * keeps. */
+	if (work->may_read && work->facts->has_file &&
+	    !axis_books_read_offer(self, work->id, work->user_id, &work->offer, &work->error))
 		return;
 }
 
@@ -1362,6 +1372,8 @@ book_done(
 	}
 	if (work->facts->handover_id != 0)
 		ADD(content, handover_card(request, work));
+	if (work->may_read && work->offer.has_file)
+		ADD(content, axis_books_read_offer_card(work->id, &work->offer));
 	ADD(content, releases_card(request, work));
 	ADD(content, editions_card(title != NULL ? title->book : NULL));
 	if (work->admin) {
@@ -1408,6 +1420,8 @@ handle_book(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work = g_new0(BookWork, 1);
 	work->id = id;
 	work->admin = axis_web_request_is_admin(request);
+	work->may_read = axis_web_request_may_handle_books(request);
+	work->user_id = axis_web_request_get_user_id(request);
 	return axis_books_web_dispatch(user_data, request, book_run, book_done, work, book_work_free);
 }
 
@@ -3044,6 +3058,7 @@ axis_books_web_register(
 	axis_web_add_attention_source(web, "the books", books_source, self);
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
 	/* The fixed addresses before the one with a parameter in its place. */
+	axis_books_read_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);

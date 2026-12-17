@@ -6387,3 +6387,77 @@ a.folder-mark:hover {
 audio.preview-player {
 	max-width: 32rem;
 }
+
+/* ── Reading a book (the reader's pages) ──────────────────────────── */
+
+/* The page of a book: a column of text that a person reads, the book's own
+ * markup rebuilt from Axis's list of elements (no class or style of the
+ * book's reaches it), with Axis's navigation above and below. */
+.book-reader {
+	max-width: 44rem;
+}
+
+.book-reader-head h1 {
+	margin-bottom: 0.25rem;
+}
+
+.book-reader-by,
+.book-reader-where,
+.book-reader-note {
+	color: var(--text-muted);
+}
+
+.book-reader-nav,
+.book-reader-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.5rem;
+	margin: var(--space) 0;
+}
+
+.book-contents ol {
+	padding-left: 1.5rem;
+}
+
+.book-text {
+	font-size: 1.0625rem;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.book-text img {
+	max-width: 100%;
+	height: auto;
+}
+
+/* A wide table scrolls inside the column rather than widening the page. */
+.book-text table {
+	display: block;
+	max-width: 100%;
+	overflow-x: auto;
+	border-collapse: collapse;
+}
+
+.book-text td,
+.book-text th {
+	border: 1px solid var(--border);
+	padding: 0.25rem 0.5rem;
+}
+
+.book-text pre {
+	white-space: pre-wrap;
+}
+
+.book-text blockquote {
+	margin-left: 1rem;
+	padding-left: 1rem;
+	border-left: 3px solid var(--border);
+}
+
+/* What Axis says in place of a part of the book it does not show: a frame,
+ * a sound, a form, an image past the page's budget, an address. */
+.book-note {
+	color: var(--text-muted);
+	font-style: italic;
+}

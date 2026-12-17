@@ -18,6 +18,8 @@ typedef struct
 {
 	gchar *name;
 	gchar *value;
+	gsize  from;	/* the value as written, between its quotes */
+	gsize  to;
 } Attribute;
 
 struct _AxisXmlReader
@@ -39,6 +41,12 @@ struct _AxisXmlReader
 	guint          depth;
 	GArray        *attributes;	/* Attribute */
 	GString       *text;
+	GArray        *content_from;	/* gsize: where each open element's content begins */
+	gsize          tag_from;	/* the current start's or end's tag */
+	gsize          tag_to;
+	gsize          content_start;	/* the current end's element's content */
+	gsize          content_end;
+	gboolean       doctype_seen;	/* XHTML mode: the one declaration was read */
 };
 
 /* ── Errors ─────────────────────────────────────────────────────── */
@@ -156,10 +164,103 @@ read_name(AxisXmlReader *self)
 	return g_strndup(self->data + start, end - start);
 }
 
+/* ── The named references of XHTML 1.0 ─────────────────────────── */
+
+/* Its Latin-1 set: U+00A0 to U+00FF, in order. */
+static const gchar *const latin1[96] = {
+	"nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf", "laquo", "not",
+	"shy", "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro", "para", "middot", "cedil", "sup1",
+	"ordm", "raquo", "frac14", "frac12", "frac34", "iquest", "Agrave", "Aacute", "Acirc", "Atilde", "Auml",
+	"Aring", "AElig", "Ccedil", "Egrave", "Eacute", "Ecirc", "Euml", "Igrave", "Iacute", "Icirc", "Iuml", "ETH",
+	"Ntilde", "Ograve", "Oacute", "Ocirc", "Otilde", "Ouml", "times", "Oslash", "Ugrave", "Uacute", "Ucirc",
+	"Uuml", "Yacute", "THORN", "szlig", "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil",
+	"egrave", "eacute", "ecirc", "euml", "igrave", "iacute", "icirc", "iuml", "eth", "ntilde", "ograve", "oacute",
+	"ocirc", "otilde", "ouml", "divide", "oslash", "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml"
+};
+
+/* Its symbol set (124) and its special set (33, with &apos; and the four of
+ * HTML 4 that XML also defines). */
+static const struct
+{
+	const gchar *name;
+	gunichar     value;
+} named[] = {
+	/* Symbols. */
+	{ "fnof", 402 },
+	{ "Alpha", 913 }, { "Beta", 914 }, { "Gamma", 915 }, { "Delta", 916 }, { "Epsilon", 917 }, { "Zeta", 918 },
+	{ "Eta", 919 }, { "Theta", 920 }, { "Iota", 921 }, { "Kappa", 922 }, { "Lambda", 923 }, { "Mu", 924 },
+	{ "Nu", 925 }, { "Xi", 926 }, { "Omicron", 927 }, { "Pi", 928 }, { "Rho", 929 }, { "Sigma", 931 },
+	{ "Tau", 932 }, { "Upsilon", 933 }, { "Phi", 934 }, { "Chi", 935 }, { "Psi", 936 }, { "Omega", 937 },
+	{ "alpha", 945 }, { "beta", 946 }, { "gamma", 947 }, { "delta", 948 }, { "epsilon", 949 }, { "zeta", 950 },
+	{ "eta", 951 }, { "theta", 952 }, { "iota", 953 }, { "kappa", 954 }, { "lambda", 955 }, { "mu", 956 },
+	{ "nu", 957 }, { "xi", 958 }, { "omicron", 959 }, { "pi", 960 }, { "rho", 961 }, { "sigmaf", 962 },
+	{ "sigma", 963 }, { "tau", 964 }, { "upsilon", 965 }, { "phi", 966 }, { "chi", 967 }, { "psi", 968 },
+	{ "omega", 969 }, { "thetasym", 977 }, { "upsih", 978 }, { "piv", 982 },
+	{ "bull", 8226 }, { "hellip", 8230 }, { "prime", 8242 }, { "Prime", 8243 }, { "oline", 8254 },
+	{ "frasl", 8260 },
+	{ "weierp", 8472 }, { "image", 8465 }, { "real", 8476 }, { "trade", 8482 }, { "alefsym", 8501 },
+	{ "larr", 8592 }, { "uarr", 8593 }, { "rarr", 8594 }, { "darr", 8595 }, { "harr", 8596 }, { "crarr", 8629 },
+	{ "lArr", 8656 }, { "uArr", 8657 }, { "rArr", 8658 }, { "dArr", 8659 }, { "hArr", 8660 },
+	{ "forall", 8704 }, { "part", 8706 }, { "exist", 8707 }, { "empty", 8709 }, { "nabla", 8711 },
+	{ "isin", 8712 }, { "notin", 8713 }, { "ni", 8715 }, { "prod", 8719 }, { "sum", 8721 }, { "minus", 8722 },
+	{ "lowast", 8727 }, { "radic", 8730 }, { "prop", 8733 }, { "infin", 8734 }, { "ang", 8736 }, { "and", 8743 },
+	{ "or", 8744 }, { "cap", 8745 }, { "cup", 8746 }, { "int", 8747 }, { "there4", 8756 }, { "sim", 8764 },
+	{ "cong", 8773 }, { "asymp", 8776 }, { "ne", 8800 }, { "equiv", 8801 }, { "le", 8804 }, { "ge", 8805 },
+	{ "sub", 8834 }, { "sup", 8835 }, { "nsub", 8836 }, { "sube", 8838 }, { "supe", 8839 }, { "oplus", 8853 },
+	{ "otimes", 8855 }, { "perp", 8869 }, { "sdot", 8901 },
+	{ "lceil", 8968 }, { "rceil", 8969 }, { "lfloor", 8970 }, { "rfloor", 8971 }, { "lang", 9001 },
+	{ "rang", 9002 }, { "loz", 9674 }, { "spades", 9824 }, { "clubs", 9827 }, { "hearts", 9829 },
+	{ "diams", 9830 },
+	/* Special. */
+	{ "quot", 34 }, { "amp", 38 }, { "lt", 60 }, { "gt", 62 }, { "apos", 39 },
+	{ "OElig", 338 }, { "oelig", 339 }, { "Scaron", 352 }, { "scaron", 353 }, { "Yuml", 376 }, { "circ", 710 },
+	{ "tilde", 732 }, { "ensp", 8194 }, { "emsp", 8195 }, { "thinsp", 8201 }, { "zwnj", 8204 }, { "zwj", 8205 },
+	{ "lrm", 8206 }, { "rlm", 8207 }, { "ndash", 8211 }, { "mdash", 8212 }, { "lsquo", 8216 },
+	{ "rsquo", 8217 }, { "sbquo", 8218 }, { "ldquo", 8220 }, { "rdquo", 8221 }, { "bdquo", 8222 },
+	{ "dagger", 8224 }, { "Dagger", 8225 }, { "permil", 8240 }, { "lsaquo", 8249 }, { "rsaquo", 8250 },
+	{ "euro", 8364 }
+};
+
+G_STATIC_ASSERT(G_N_ELEMENTS(latin1) + G_N_ELEMENTS(named) == AXIS_XML_XHTML_NAMED_REFERENCES);
+
+/* The table as a hash of name to character, made once and kept. */
+static GHashTable *
+reference_table(void)
+{
+	static GHashTable *table;
+
+	if (g_once_init_enter(&table)) {
+		GHashTable *made = g_hash_table_new(g_str_hash, g_str_equal);
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(latin1); i++)
+			g_hash_table_insert(made, (gpointer)latin1[i], GUINT_TO_POINTER(0xa0 + i));
+		for (i = 0; i < G_N_ELEMENTS(named); i++)
+			g_hash_table_insert(made, (gpointer)named[i].name, GUINT_TO_POINTER(named[i].value));
+		g_once_init_leave(&table, made);
+	}
+	return table;
+}
+
+gunichar
+axis_xml_xhtml_reference(
+	const gchar *name,
+	gsize        length
+){
+	gchar key[16];
+
+	if (name == NULL || length == 0 || length >= sizeof(key))
+		return 0;
+	memcpy(key, name, length);
+	key[length] = '\0';
+	return GPOINTER_TO_UINT(g_hash_table_lookup(reference_table(), key));
+}
+
 /*
  * Appends @data[from, to) to @out with its references resolved.  Returns
  * %NULL, or why it is refused.  @attribute: a '<' is refused (in text the
- * caller stops at it).
+ * caller stops at it).  @xhtml: the named references of XHTML 1.0 are read
+ * too.
  */
 static const gchar *
 decode(
@@ -167,6 +268,7 @@ decode(
 	gsize        from,
 	gsize        to,
 	gboolean     attribute,
+	gboolean     xhtml,
 	GString     *out
 ){
 	gsize i = from;
@@ -223,6 +325,15 @@ decode(
 					known = TRUE;
 				}
 			}
+			if (!known && xhtml) {
+				gunichar value = axis_xml_xhtml_reference(data + i + 1, n);
+
+				if (value == 0)
+					return "a named reference is not one of the XHTML 1.0 names this reader knows (entities are "
+						"not read)";
+				g_string_append_unichar(out, value);
+				known = TRUE;
+			}
 			if (!known)
 				return "an entity reference is not one of the five XML defines (entities are not read)";
 		}
@@ -270,6 +381,7 @@ axis_xml_reader_new(
 	self->stack = g_ptr_array_new_with_free_func(g_free);
 	self->attributes = g_array_new(FALSE, TRUE, sizeof(Attribute));
 	self->text = g_string_new(NULL);
+	self->content_from = g_array_new(FALSE, FALSE, sizeof(gsize));
 	return self;
 }
 
@@ -282,6 +394,7 @@ axis_xml_reader_free(AxisXmlReader *self)
 	g_array_unref(self->attributes);
 	g_ptr_array_unref(self->stack);
 	g_string_free(self->text, TRUE);
+	g_array_unref(self->content_from);
 	g_free(self->name);
 	g_free(self);
 }
@@ -320,8 +433,78 @@ read_declaration(AxisXmlReader *self)
 		value = g_strndup(p, (gsize)(close - p));
 		if (g_ascii_strcasecmp(value, "utf-8") != 0 && g_ascii_strcasecmp(value, "utf8") != 0 &&
 		    g_ascii_strcasecmp(value, "us-ascii") != 0 && g_ascii_strcasecmp(value, "ascii") != 0)
-			return "the document is in an encoding other than UTF-8";
+			return self->limits.xhtml ? "the document is written in an encoding that Axis does not read" :
+				"the document is in an encoding other than UTF-8";
 	}
+	return NULL;
+}
+
+/* A quoted literal of a document type declaration, at the cursor after
+ * white space; moved past it.  FALSE when there is none. */
+static gboolean
+read_literal(AxisXmlReader *self)
+{
+	gchar quote;
+	gsize i;
+
+	if (self->pos >= self->length || (self->data[self->pos] != '"' && self->data[self->pos] != '\''))
+		return FALSE;
+	quote = self->data[self->pos];
+	for (i = self->pos + 1; i < self->length && i - self->pos <= 1024; i++) {
+		if (self->data[i] == quote) {
+			self->pos = i + 1;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* XHTML mode: the one document type declaration, at "<!DOCTYPE", before the
+ * root: <!DOCTYPE name>, <!DOCTYPE name PUBLIC "id" "address"> or
+ * <!DOCTYPE name SYSTEM "address">, skipped.  Returns %NULL, or why not. */
+static const gchar *
+read_doctype(AxisXmlReader *self)
+{
+	g_autofree gchar *name = NULL;
+	gsize before;
+
+	if (self->root_seen)
+		return "a document type declaration comes after the root element";
+	if (self->doctype_seen)
+		return "the document has a second document type declaration";
+	self->doctype_seen = TRUE;
+	self->pos += strlen("<!DOCTYPE");
+	before = self->pos;
+	skip_space(self);
+	if (self->pos == before || (name = read_name(self)) == NULL)
+		return "the document type declaration is not readable";
+	before = self->pos;
+	skip_space(self);
+	if (self->pos > before && at(self, "PUBLIC")) {
+		self->pos += strlen("PUBLIC");
+		before = self->pos;
+		skip_space(self);
+		if (self->pos == before || !read_literal(self))
+			return "the document type declaration is not readable";
+		before = self->pos;
+		skip_space(self);
+		if (self->pos == before || !read_literal(self))
+			return "the document type declaration is not readable";
+		skip_space(self);
+	} else if (self->pos > before && at(self, "SYSTEM")) {
+		self->pos += strlen("SYSTEM");
+		before = self->pos;
+		skip_space(self);
+		if (self->pos == before || !read_literal(self))
+			return "the document type declaration is not readable";
+		skip_space(self);
+	}
+	if (self->pos < self->length && self->data[self->pos] == '[')
+		return "the document type declaration has an internal subset (entities and external references are not "
+			"read)";
+	if (self->pos >= self->length || self->data[self->pos] != '>')
+		return "the document type declaration is not readable";
+	self->pos++;
 	return NULL;
 }
 
@@ -332,6 +515,7 @@ read_start(AxisXmlReader *self)
 {
 	g_autofree gchar *name = NULL;
 	const gchar *why;
+	gsize tag_from = self->pos;
 
 	self->pos++;	/* '<' */
 	name = read_name(self);
@@ -386,10 +570,12 @@ read_start(AxisXmlReader *self)
 			return fail(self, "the document ends inside an attribute value");
 		{
 			GString *value = g_string_new(NULL);
+			Attribute *last = &g_array_index(self->attributes, Attribute, self->attributes->len - 1);
 
-			why = decode(self->data, self->pos, (gsize)close, TRUE, value);
-			g_array_index(self->attributes, Attribute, self->attributes->len - 1).value = g_string_free(value,
-				FALSE);
+			why = decode(self->data, self->pos, (gsize)close, TRUE, self->limits.xhtml, value);
+			last->value = g_string_free(value, FALSE);
+			last->from = self->pos;
+			last->to = (gsize)close;
 			if (why != NULL)
 				return fail(self, why);
 		}
@@ -401,6 +587,9 @@ read_start(AxisXmlReader *self)
 	} else {
 		self->pos++;
 	}
+	self->tag_from = tag_from;
+	self->tag_to = self->pos;
+	g_array_append_val(self->content_from, self->pos);
 	g_free(self->name);
 	self->name = g_steal_pointer(&name);
 	g_ptr_array_add(self->stack, g_strdup(self->name));
@@ -410,9 +599,19 @@ read_start(AxisXmlReader *self)
 	return AXIS_XML_START;
 }
 
+/* The end of the open element on top: its end tag is [@tag_from,
+ * @tag_to), its content ends at @tag_from. */
 static AxisXmlEvent
-end_of_top(AxisXmlReader *self)
-{
+end_of_top(
+	AxisXmlReader *self,
+	gsize          tag_from,
+	gsize          tag_to
+){
+	self->content_start = g_array_index(self->content_from, gsize, self->content_from->len - 1);
+	self->content_end = tag_from;
+	g_array_set_size(self->content_from, self->content_from->len - 1);
+	self->tag_from = tag_from;
+	self->tag_to = tag_to;
 	g_free(self->name);
 	self->name = g_ptr_array_steal_index(self->stack, self->stack->len - 1);
 	self->depth = self->stack->len + 1;
@@ -427,6 +626,7 @@ static AxisXmlEvent
 read_end(AxisXmlReader *self)
 {
 	g_autofree gchar *name = NULL;
+	gsize tag_from = self->pos;
 
 	self->pos += 2;	/* "</" */
 	name = read_name(self);
@@ -438,7 +638,7 @@ read_end(AxisXmlReader *self)
 	self->pos++;
 	if (self->stack->len == 0 || strcmp(g_ptr_array_index(self->stack, self->stack->len - 1), name) != 0)
 		return fail(self, "an end tag does not match the element it would end");
-	return end_of_top(self);
+	return end_of_top(self, tag_from, self->pos);
 }
 
 /* ── Events ─────────────────────────────────────────────────────── */
@@ -454,13 +654,18 @@ axis_xml_reader_next(AxisXmlReader *self)
 		self->checked = TRUE;
 		if (self->length > self->limits.max_bytes)
 			return fail(self, "the document is larger than the limit");
+		if (self->limits.xhtml && self->length >= 2 &&
+		    (memcmp(self->data, "\xfe\xff", 2) == 0 || memcmp(self->data, "\xff\xfe", 2) == 0))
+			return fail(self, "the document is written in an encoding that Axis does not read (UTF-16)");
 		if (!bytes_ok(self->data, self->length))
 			return fail(self, "the document is not UTF-8 text, or holds a character XML does not allow");
 		if (self->length >= 3 && memcmp(self->data, "\xef\xbb\xbf", 3) == 0)
 			self->pos = 3;
 		/* Strictly the declaration comes first; a script that printed a line
-		 * break before it is forgiven. */
-		skip_space(self);
+		 * break before it is forgiven, but not in the XHTML mode, whose
+		 * documents the repair of a copy may edit. */
+		if (!self->limits.xhtml)
+			skip_space(self);
 		if (at(self, "<?xml") && self->pos + 5 < self->length && is_space(self->data[self->pos + 5])) {
 			const gchar *why = read_declaration(self);
 
@@ -470,7 +675,7 @@ axis_xml_reader_next(AxisXmlReader *self)
 	}
 	if (self->pending_end) {
 		self->pending_end = FALSE;
-		return end_of_top(self);
+		return end_of_top(self, self->tag_to, self->tag_to);
 	}
 	while (TRUE) {
 		gsize start;
@@ -504,7 +709,7 @@ axis_xml_reader_next(AxisXmlReader *self)
 					return fail(self, "text holds \"]]>\" outside a CDATA section");
 			}
 			g_string_truncate(self->text, 0);
-			why = decode(self->data, start, to, FALSE, self->text);
+			why = decode(self->data, start, to, FALSE, self->limits.xhtml, self->text);
 			if (why != NULL)
 				return fail(self, why);
 			self->depth = self->stack->len;
@@ -545,6 +750,13 @@ axis_xml_reader_next(AxisXmlReader *self)
 			self->depth = self->stack->len;
 			self->last = AXIS_XML_TEXT;
 			return AXIS_XML_TEXT;
+		}
+		if (self->limits.xhtml && at(self, "<!DOCTYPE")) {
+			const gchar *why = read_doctype(self);
+
+			if (why != NULL)
+				return fail(self, why);
+			continue;
 		}
 		if (at(self, "<!DOCTYPE") || at(self, "<!doctype"))
 			return fail(self, "the document has a document type declaration (entities and external references are "
@@ -634,6 +846,46 @@ const gchar *
 axis_xml_reader_error(AxisXmlReader *self)
 {
 	return self->error;
+}
+
+gboolean
+axis_xml_reader_tag_span(
+	AxisXmlReader *self,
+	gsize         *from,
+	gsize         *to
+){
+	if (self->last != AXIS_XML_START && self->last != AXIS_XML_END)
+		return FALSE;
+	*from = self->tag_from;
+	*to = self->tag_to;
+	return TRUE;
+}
+
+gboolean
+axis_xml_reader_attribute_span(
+	AxisXmlReader *self,
+	guint          index,
+	gsize         *from,
+	gsize         *to
+){
+	if (self->last != AXIS_XML_START || index >= self->attributes->len)
+		return FALSE;
+	*from = g_array_index(self->attributes, Attribute, index).from;
+	*to = g_array_index(self->attributes, Attribute, index).to;
+	return TRUE;
+}
+
+gboolean
+axis_xml_reader_content_span(
+	AxisXmlReader *self,
+	gsize         *from,
+	gsize         *to
+){
+	if (self->last != AXIS_XML_END)
+		return FALSE;
+	*from = self->content_start;
+	*to = self->content_end;
+	return TRUE;
 }
 
 const gchar *

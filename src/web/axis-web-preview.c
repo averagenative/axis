@@ -500,6 +500,12 @@ typedef struct
 	gint64          id;
 	gint            position;	/* >= 0: the file at this position of the import @id */
 	gint64          until;		/* a link's end; 0 when asked for by an administrator */
+	/* An attachment: its resolver, on the thread, and what it decided. */
+	AxisWebPreviewResolveFunc resolve;
+	gpointer        resolve_data;
+	GDestroyNotify  resolve_free;
+	gchar          *disposition;	/* set when the file was found */
+	const gchar    *attachment_type;
 	/* What the thread found. */
 	gint            fd;
 	struct stat     st;
@@ -519,6 +525,9 @@ open_free(Open *open)
 		close(open->fd);
 	g_clear_error(&open->error);
 	g_free(open->message_owned);
+	if (open->resolve_free != NULL)
+		open->resolve_free(open->resolve_data);
+	g_free(open->disposition);
 	g_object_unref(open->deferred);
 	g_object_unref(open->request);
 	axis_web_preview_unref(open->owner);
@@ -586,7 +595,8 @@ open_file(Open *open)
 			open->error = g_steal_pointer(&error);
 		return;
 	}
-	if (g_strcmp0(view->kind, "video") != 0 && g_strcmp0(view->kind, "audio") != 0) {
+	/* An attachment's file is any kind: its resolver decided. */
+	if (open->resolve == NULL && g_strcmp0(view->kind, "video") != 0 && g_strcmp0(view->kind, "audio") != 0) {
 		refuse(open, 404, "Not found", "Axis plays video and audio files only.");
 		return;
 	}
@@ -625,8 +635,102 @@ open_file(Open *open)
 			" could not be opened to be played: %s", open->id, g_strerror(saved));
 		return;
 	}
-	open->content_type = axis_preview_content_type(view->info != NULL ? view->info->container : NULL,
-		view->rel_path, view->info != NULL ? view->info->video_streams > 0 : g_strcmp0(view->kind, "video") == 0);
+	if (open->resolve != NULL)
+		open->content_type = open->attachment_type;
+	else
+		open->content_type = axis_preview_content_type(view->info != NULL ? view->info->container : NULL,
+			view->rel_path, view->info != NULL ? view->info->video_streams > 0 : g_strcmp0(view->kind, "video") == 0);
+}
+
+/* An attachment: its resolver decides the file, then it is opened as a
+ * library file is. */
+static void
+open_attachment(Open *open)
+{
+	AxisWebPreviewAttachment attachment;
+	g_autoptr(GError) error = NULL;
+
+	memset(&attachment, 0, sizeof(attachment));
+	if (!open->resolve(open->resolve_data, &attachment, &error)) {
+		open->error = g_steal_pointer(&error);
+		g_free(attachment.name);
+		return;
+	}
+	if (attachment.file_id <= 0) {
+		refuse(open, attachment.status != 0 ? attachment.status : 404, attachment.heading != NULL ?
+			attachment.heading : "Not found", attachment.message != NULL ? attachment.message :
+			"There is nothing at this address.");
+		g_free(attachment.name);
+		return;
+	}
+	open->id = attachment.file_id;
+	open->attachment_type = attachment.content_type != NULL ? attachment.content_type : "application/octet-stream";
+	open->disposition = axis_web_preview_disposition(attachment.name);
+	g_free(attachment.name);
+	open_file(open);
+}
+
+/* A character the ASCII name keeps (section 6c of books' design). */
+static gboolean
+disposition_ascii(gunichar u)
+{
+	return (u < 0x80 && g_ascii_isalnum((gchar)u)) || u == ' ' || u == '.' || u == '-' || u == '_' || u == '(' ||
+		u == ')';
+}
+
+#define DISPOSITION_MAX_CHARS 120	/* the name, its extension included */
+#define DISPOSITION_MAX_ASCII 60	/* the ASCII name before its extension */
+#define DISPOSITION_MAX_EXT   10	/* bytes of an extension, its dot included */
+
+gchar *
+axis_web_preview_disposition(const gchar *name)
+{
+	GString *out = g_string_new("attachment; filename=\"");
+	const gchar *text = name != NULL && name[0] != '\0' && g_utf8_validate(name, -1, NULL) ? name : "book";
+	const gchar *dot = strrchr(text, '.');
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *cut = NULL;
+	const gchar *ext = "";
+	const guchar *p;
+	const gchar *c;
+	glong room;
+	guint n;
+
+	/* The extension: a dot and 1 to 9 letters or digits at the end, never
+	 * the whole name. */
+	if (dot != NULL && dot != text && strlen(dot) >= 2 && strlen(dot) <= DISPOSITION_MAX_EXT) {
+		for (c = dot + 1; *c != '\0' && g_ascii_isalnum(*c); c++)
+			;
+		if (*c == '\0')
+			ext = dot;
+	}
+	base = g_strndup(text, (gsize)(ext[0] != '\0' ? ext - text : (gssize)strlen(text)));
+	/* At most 120 characters in all, cut on a character boundary. */
+	room = DISPOSITION_MAX_CHARS - (glong)strlen(ext);
+	if (g_utf8_strlen(base, -1) > room) {
+		gchar *shorter = g_utf8_substring(base, 0, room);
+
+		g_free(base);
+		base = shorter;
+	}
+	cut = g_strconcat(base, ext, NULL);
+
+	/* The ASCII name: a character at a time, at most 60 before the
+	 * extension. */
+	for (c = base, n = 0; *c != '\0' && n < DISPOSITION_MAX_ASCII; c = g_utf8_next_char(c), n++) {
+		gunichar u = g_utf8_get_char(c);
+
+		g_string_append_c(out, disposition_ascii(u) ? (gchar)u : '_');
+	}
+	g_string_append(out, ext);
+	g_string_append(out, "\"; filename*=UTF-8''");
+	for (p = (const guchar *)cut; *p != '\0'; p++) {
+		if (g_ascii_isalnum(*p) || *p == '.' || *p == '-' || *p == '_')
+			g_string_append_c(out, (gchar)*p);
+		else
+			g_string_append_printf(out, "%%%02X", *p);
+	}
+	return g_string_free(out, FALSE);
 }
 
 /* A kept trial: its record, then its name in the volume's work area. */
@@ -742,7 +846,9 @@ open_thread(
 ){
 	Open *open = task_data;
 
-	if (open->position >= 0)
+	if (open->resolve != NULL)
+		open_attachment(open);
+	else if (open->position >= 0)
 		open_import_file(open);
 	else if (open->trial)
 		open_trial(open);
@@ -800,6 +906,12 @@ answer(Open *open)
 
 	soup_server_message_set_status(message, status, NULL);
 	axis_web_replace_security_headers(out);
+	/* An attachment's two headers after the security headers, which replace
+	 * theirs: appended, so that both policies reach the browser. */
+	if (open->disposition != NULL) {
+		soup_message_headers_append(out, "Content-Disposition", open->disposition);
+		soup_message_headers_append(out, "Content-Security-Policy", AXIS_WEB_PREVIEW_SANDBOX_CSP);
+	}
 	soup_message_headers_set_content_type(out, open->content_type, NULL);
 	soup_message_headers_replace(out, "Accept-Ranges", "bytes");
 	soup_message_headers_replace(out, "ETag", etag);
@@ -860,8 +972,8 @@ open_done(
 			"Axis could not complete the request. Try again; if it fails again, the reason is in the Axis log.");
 
 		give_back(self, open->until != 0);
-		g_warning("preview: %s %" G_GINT64_FORMAT " could not be played: %s", open->position >= 0 ? "import" :
-			open->trial ? "trial" : "file", open->id, open->error->message);
+		g_warning("preview: %s %" G_GINT64_FORMAT " could not be played: %s", open->resolve != NULL ? "attachment" :
+			open->position >= 0 ? "import" : open->trial ? "trial" : "file", open->id, open->error->message);
 		htmx_response_complete(open->deferred, failed);
 	} else if (open->fd < 0) {
 		g_autoptr(HtmxResponse) refused = refusal(open->request, open->status, open->heading, open->message,
@@ -925,6 +1037,49 @@ serve_at(
 	self->busy++;
 	if (until != 0)
 		self->link_busy++;
+	self->opening++;
+
+	task = g_task_new(NULL, NULL, open_done, open);
+	g_task_set_task_data(task, open, NULL);
+	g_task_run_in_thread(task, open_thread);
+	return g_object_ref(open->deferred);
+}
+
+HtmxResponse *
+axis_web_preview_serve_attachment(
+	AxisWebPreview            *self,
+	HtmxRequest               *request,
+	AxisWebPreviewResolveFunc  resolve,
+	gpointer                   data,
+	GDestroyNotify             free_data
+){
+	g_autoptr(GTask) task = NULL;
+	Open *open;
+
+	g_return_val_if_fail(resolve != NULL, NULL);
+
+	if (self->stopping || htmx_request_get_message(request) == NULL ||
+	    self->busy >= self->max_streams) {
+		if (free_data != NULL)
+			free_data(data);
+		if (self->stopping)
+			return stopping(request);
+		if (htmx_request_get_message(request) == NULL)
+			return not_found(request);
+		return refusal(request, 503, "Too many files being sent", "Axis is already sending as many files as it "
+			"allows at once. Wait a few seconds and try again.", TRUE);
+	}
+
+	open = g_new0(Open, 1);
+	open->owner = axis_web_preview_ref(self);
+	open->request = g_object_ref(request);
+	open->deferred = htmx_response_new_deferred();
+	open->position = -1;
+	open->fd = -1;
+	open->resolve = resolve;
+	open->resolve_data = data;
+	open->resolve_free = free_data;
+	self->busy++;
 	self->opening++;
 
 	task = g_task_new(NULL, NULL, open_done, open);
