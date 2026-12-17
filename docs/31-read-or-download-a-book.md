@@ -93,12 +93,14 @@ The reader leaves out, or shows in their place a short note in italics:
 - Pictures past the page's limit: after 100 pictures, or 200 million
   pixels, on one page, a picture is shown as its description.
 - An animated picture of more than 1,000 frames, or one that is too large,
-  is shown as its description.
+  is shown as its description. So is a picture with a frame that is larger
+  than the picture says it is.
 
 A link to a page outside the book is not a link in the reader. Its text
 stays, followed by the address in brackets, for example
 `[https://www.example.org/ledger]`, so that you can copy the address and
-decide whether to open it.
+decide whether to open it. The address always reads from left to right, and
+nothing in the book's text can turn it around.
 
 A book laid out page by page, such as a picture book, shows its text and
 pictures in one column, and the **Contents** page says that it may read
