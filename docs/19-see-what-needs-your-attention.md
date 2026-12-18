@@ -217,7 +217,13 @@ right by itself, so Axis tells you at once.
 Axis does not tell you about things that end by themselves, such as an
 indexer that asked Axis to wait, a daily allowance that is used up, a
 download that is stalled, YouTube work that is paused after YouTube refused
-the server, or a library scan that ended because Axis was stopping. It also
+the server, a library scan that ended because Axis was stopping, or a fake
+release whose download held a program, which Axis blocks and searches past
+by itself ([Fake
+releases](05-imports-leftovers-and-cleanup-jobs.md#fake-releases)). A fake
+release that you chose by hand from a manual search is counted with the
+releases chosen by hand whose download failed, because no search follows
+it. It also
 does not count a movie or a series whose only problem is the consequence of
 another notice. For example, when no indexer works, the indexer has a
 notice and the movies that could not be searched for do not. In the same

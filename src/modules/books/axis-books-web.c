@@ -1026,7 +1026,9 @@ blocklist_card(
 		g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/blocklist/%" G_GINT64_FORMAT
 			"/remove", work->id, block->id);
 		g_autofree gchar *words = axis_acquire_block_words(block->reason, block->created_by);
-		g_autofree gchar *why = block->reason_text != NULL ? g_strdup_printf("%c%s: %s", words != NULL ?
+		/* A fake release's text says so itself (block-fake-releases). */
+		g_autofree gchar *why = block->reason_text != NULL && g_strcmp0(block->reason, AXIS_ACQUIRE_BLOCK_FAKE) == 0 ?
+			g_strdup(block->reason_text) : block->reason_text != NULL ? g_strdup_printf("%c%s: %s", words != NULL ?
 			g_ascii_toupper(words[0]) : 'O', words != NULL ? words + 1 : "n the blocklist", block->reason_text) :
 			g_strdup_printf("%c%s.", words != NULL ? g_ascii_toupper(words[0]) : 'O', words != NULL ? words + 1 :
 			"n the blocklist");

@@ -119,7 +119,8 @@ ended_words(const gchar *close_reason)
 		{ "deleted", "Its download was deleted from its import's page." },
 		{ "replaced", "Its download was replaced with another release from a manual search." },
 		{ "not_imported", "Its import took no file of the download." },
-		{ "files_gone", "Its files were gone before their import." }
+		{ "files_gone", "Its files were gone before their import." },
+		{ "fake", "Its download held a program, so Axis took it for a fake release and imported nothing from it." }
 	};
 	guint i;
 

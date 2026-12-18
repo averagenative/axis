@@ -1333,6 +1333,55 @@ test_a_move_on_the_page(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* Spec (block-fake-releases): an import that found a program in its download
+ * says "Fake release" on its page and in the list of imports, with what Axis
+ * did; the download's line under "Finished lately" says it too, for every
+ * reader, in place of where the download was. */
+static void
+test_fake_release_on_the_pages(Fixture *fx, gconstpointer data)
+{
+	static const gchar words[] = "Fake release: the download held a program (Codec/Install.Player.exe). Axis "
+		"imported nothing from it, puts the release on the blocklist, asks the download client to remove it with its "
+		"files, and searches again as after a failed download.";
+	g_autofree gchar *path = NULL;
+	AxisTestReply reply;
+	gint64 id;
+
+	id = imported_with(fx, "usenet", "done", NULL, NULL, NULL);
+	g_free(q(fx, "UPDATE import SET state = 'dismissed', reason = 'fake_release', reason_text = '%s',"
+		" client_removal = NULL, client_removal_text = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", words, id));
+	g_free(q(fx, "UPDATE download SET state = 'removed', finished_at = now() WHERE id = (SELECT download_id FROM import"
+		" WHERE id = %" G_GINT64_FORMAT ") RETURNING id", id));
+	path = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Fake release<");
+	assert_contains(reply.body, "Fake release: the download held a program (Codec/Install.Player.exe). Axis imported "
+		"nothing from it");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/imports");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Fake release<");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/downloads");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Fake release: the download held a program (Codec/Install.Player.exe).");
+	assert_lacks(reply.body, "Removed from the client by Axis.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/downloads");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Fake release: the download held a program (Codec/Install.Player.exe).");
+	axis_test_reply_clear(&reply);
+	/* Another import of the download, later: its words are the latest's. */
+	g_free(q(fx, "UPDATE import SET reason = 'files_gone' WHERE id = %" G_GINT64_FORMAT " RETURNING id", id));
+	reply = get_as(fx, fx->viewer, "/downloads");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "Fake release: the download held a program");
+	assert_contains(reply.body, "Removed from the client by Axis.");
+	axis_test_reply_clear(&reply);
+}
+
 /* Spec (import): Downloads, Leftovers lists what is in a client's folder for
  * Axis that no download and no import accounts for (administrators only), and
  * deletes one entry on a confirmed, CSRF-checked post through the strict
@@ -7967,6 +8016,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/folder", test_the_folder_on_the_page);
 	ADD("/web/imports/torrent-gone", test_a_torrent_gone_on_the_page);
 	ADD("/web/imports/move", test_a_move_on_the_page);
+	ADD("/web/imports/fake-release", test_fake_release_on_the_pages);
 	ADD("/web/imports/leftovers", test_leftovers_page);
 	ADD("/web/imports/leftovers-live", test_leftovers_live);
 	ADD("/web/imports/leftovers-unknown", test_leftovers_unknown);

@@ -497,6 +497,58 @@ test_found_names(void)
 	g_assert_false(axis_import_part_marked("Dunmore.Part.Two.2024.mkv", 25, &part));
 }
 
+#define IS_PROGRAM(name) axis_import_is_program((name), strlen(name))
+
+/* What a fake release's program is (block-fake-releases): by the last
+ * extension, any case, after the dots and spaces Windows drops; never a file
+ * a real release of a movie, an episode or a book carries. */
+static void
+test_program_names(void)
+{
+	static const gchar *const programs[] = {
+		"Harbour.Lights.S04E10.1080p.WEB.h264-GRP.exe", "setup.EXE", "codec.Scr", "a.com", "a.pif", "a.cpl",
+		"a.msi", "a.msp", "a.msix", "a.msixbundle", "a.appx", "a.appxbundle", "a.bat", "a.cmd", "a.vbs", "a.vbe",
+		"a.js", "a.jse", "a.wsf", "a.wsh", "a.hta", "a.ps1", "a.psm1", "a.lnk", "a.scf", "a.reg", "a.jar", "a.apk",
+		"a.dmg", "a.pkg", "Player.AppImage",
+		/* A double extension: the last one is what runs. */
+		"Harbour.Lights.S04E10.mkv.exe", "The Saltmere Ledger.epub.lnk", "Hearth.1995.avi.scr",
+		/* Dots and spaces at the end, which Windows drops. */
+		"play.exe.", "play.exe ", "play.exe . ."
+	};
+	static const gchar *const legitimate[] = {
+		/* A video, its subtitles, its extras and notes. */
+		"Harbour.Lights.S04E10.1080p.WEB.h264-GRP.mkv", "Hearth.1995.mp4", "a.avi", "a.m2ts", "a.ts", "a.wmv",
+		"a.srt", "a.ass", "a.ssa", "a.sub", "a.idx", "a.sup", "a.vtt", "a.nfo", "a.txt", "a.sfv", "a.md5", "a.jpg",
+		"a.jpeg", "a.png", "a.url", "a.rar", "a.r00", "a.zip", "a.7z", "a.iso", "a.img", "a.bin", "a.par2",
+		"Harbour.Lights.S04E10-sample.mkv",
+		/* A book's formats. */
+		"The Saltmere Ledger.epub", "a.kepub", "a.kepub.epub", "a.mobi", "a.azw", "a.azw3", "a.pdf", "a.cbz",
+		"a.cbr", "a.fb2", "a.djvu", "a.lit",
+		/* A program's extension inside a name is not its extension. */
+		"Harbour.Lights.exe.S04E10.mkv", "setup.exe.nfo", "exe", ".exe.txt", "Hearth.JS.1995.mkv",
+		/* Close to a program's, and not one. */
+		"a.exe1", "a.exex", "a.jsx", "a.json", "a.command1", "a.commentary", "a.bat2", "a.regx",
+		"noextension", ""
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(programs); i++) {
+		if (!IS_PROGRAM(programs[i]))
+			g_error("\"%s\" is not taken for a program", programs[i]);
+		g_assert_nonnull(axis_import_program_kind(programs[i], strlen(programs[i])));
+	}
+	for (i = 0; i < G_N_ELEMENTS(legitimate); i++) {
+		if (IS_PROGRAM(legitimate[i]))
+			g_error("\"%s\" is taken for a program", legitimate[i]);
+	}
+	g_assert_cmpstr(axis_import_program_kind("x.EXE", 5), ==, "a Windows program");
+	g_assert_cmpstr(axis_import_program_kind("x.lnk", 5), ==, "a Windows shortcut, which can run any command");
+	/* Only the bytes given count, and a NUL among them is no name. */
+	g_assert_false(axis_import_is_program("a.exe", 4));
+	g_assert_false(axis_import_is_program("a.exe\0.mkv", 10));
+	g_assert_false(axis_import_is_program(NULL, 0));
+}
+
 static void
 test_subtitles(void)
 {
@@ -1672,6 +1724,7 @@ main(int argc, char **argv)
 	g_test_add_func("/import/name/format", test_format);
 	g_test_add_func("/import/name/preview", test_preview);
 	g_test_add_func("/import/name/found-names", test_found_names);
+	g_test_add_func("/import/name/programs", test_program_names);
 	g_test_add_func("/import/name/subtitles", test_subtitles);
 	g_test_add_func("/import/decide/film-and-sample", test_decide_film_and_sample);
 	g_test_add_func("/import/decide/blocks", test_decide_blocks);

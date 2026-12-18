@@ -303,6 +303,31 @@ axis_import_extension(
 	gsize        length
 );
 
+/**
+ * axis_import_program_kind:
+ * @name: a file's name (bytes), without its folder
+ *
+ * What kind of program, script or shortcut a file called @name is, by its
+ * last extension (the one list of them, in axis-import-name.c), without
+ * regard to case and after any dots and spaces at its end: "a Windows
+ * program".  A download that holds one is taken for a fake release
+ * (block-fake-releases).  Pure.
+ *
+ * Returns: (transfer none) (nullable): the kind, or %NULL when it is none
+ */
+const gchar *
+axis_import_program_kind(
+	const gchar *name,
+	gsize        length
+);
+
+/* Whether axis_import_program_kind() names a kind for @name. */
+gboolean
+axis_import_is_program(
+	const gchar *name,
+	gsize        length
+);
+
 /* Whether a video called @name is an extra by its suffix ("-trailer",
  * "-featurette", ...), and @type the suffix's word ("trailer"). */
 gboolean

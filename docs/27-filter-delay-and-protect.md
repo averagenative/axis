@@ -40,6 +40,12 @@ release that your quality profile rejects.
 A title's page then shows "The plugin Release rules refuses it" with the
 reason, beside the reasons of the quality profile.
 
+You don't need a rule against fake releases that carry a program. Axis takes
+any download that holds a program, a script or a shortcut for a fake, imports
+nothing from it, puts the release on the blocklist and searches again, with
+or without this plugin. "Fake releases" in *Imports, leftovers and your own
+cleanup jobs* lists the extensions.
+
 ## Hold back grabs and conversions at certain hours
 
 1. Switch **Quiet hours** on.

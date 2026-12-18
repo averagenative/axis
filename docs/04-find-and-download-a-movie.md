@@ -190,7 +190,7 @@ considered:
    | **Accepted, rank 1** | The profile accepts it. The number is its rank. The lowest rank is the best. |
    | **Rejected** | The profile does not accept it. The reasons are listed under the release name. |
    | **Ruled out** | A safety rule excludes it, whatever the profile says. |
-   | **Blocklisted** | A download of it failed earlier, or a person blocked it, so Axis does not try it again. |
+   | **Blocklisted** | A download of it failed earlier, a person blocked it, or its download held a program, so Axis does not try it again. |
 
    The profile ranks accepted releases by its order of qualities first.
    The exception is a torrent whose indexer reports 0 seeders: it ranks
@@ -226,8 +226,11 @@ Use these controls on the same page:
   **Remove** on the **Downloads** page, and to a torrent that Axis removes
   from its client after its import.
 - The **Blocklist of this movie** card lists what Axis does not try again,
-  and how each release got there. Select **Unblock** for one entry, or
-  **Clear the blocklist**. To add a release yourself, see
+  and how each release got there. **Fake release** marks a release whose
+  download held a program: Axis blocked it by itself (see [Fake
+  releases](05-imports-leftovers-and-cleanup-jobs.md#fake-releases)).
+  Select **Unblock** for one entry, or **Clear the blocklist**. To add a
+  release yourself, see
   [Block a release you do not want](#block-a-release-you-do-not-want).
 - The **Settings for this movie** card holds the **Quality profile**,
   **Destination**, **Search from** and **Monitored**. Select **Save** to keep
@@ -449,9 +452,11 @@ yourself. Only an administrator can block.
 
 A release you block is blocked by its name from every indexer, and by its
 hash when it is a torrent. A release that failed is blocked only from the
-indexer it came from. The **Blocklist of this movie** card says how each
-entry got there: **Failed**, **Blocked by** a person, or **Download given up
-on by** a person. To undo a block, select **Unblock** on its entry.
+indexer it came from. A fake release, whose download held a program, is
+blocked like a release you block. The **Blocklist of this movie** card says
+how each entry got there: **Failed**, **Blocked by** a person, **Download
+given up on by** a person, or **Fake release**. To undo a block, select
+**Unblock** on its entry.
 
 ### How Axis tells two movies of the same name apart
 

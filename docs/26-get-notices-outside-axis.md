@@ -434,6 +434,14 @@ What Axis does about a failed download depends on who chose the release:
 | A person chose it | "Axis puts the release on the blocklist. It was chosen by hand, so Axis does not look for another: choose one in a manual search." |
 | A YouTube video that Axis chose | "Axis looks for another release." |
 
+A fake release, whose download held a program, is not a failed download:
+Axis blocks it and searches again by itself, as "Fake releases" in
+*Imports, leftovers and your own cleanup jobs* describes. It raises no
+notice under **Needs attention**. A destination hears of it only
+if you choose the event `grab.failed`, whose reason is `fake` and whose line
+names the program, or `import.dismissed`, whose reason is `fake_release`.
+Both link to the title's page.
+
 The link opens the page where you can act on the event:
 
 | Event | The link opens |

@@ -202,14 +202,14 @@ load_movie_facts(
 	}
 	/* The last grab of each managed movie: one that failed, with nothing in
 	 * flight and no file, is a download that failed (the engine looks again
-	 * by itself). */
+	 * by itself); a fake release's (its download held a program) too. */
 	if (movie_ids->len > 0) {
 		g_autofree gchar *array = axis_requests_array_text(movie_ids);
 		g_autoptr(AxisDbResult) result = NULL;
 		const gchar *params[] = { array };
 
 		if (!axis_db_pool_exec(self->pool, "SELECT DISTINCT ON (g.movie_id) g.movie_id,"
-		        " coalesce(g.close_reason IN ('failed', 'stalled', 'gone'), false)"
+		        " coalesce(g.close_reason IN ('failed', 'stalled', 'gone', 'fake'), false)"
 		        " FROM movie_grab g WHERE g.movie_id = ANY ($1::bigint[]) ORDER BY g.movie_id, g.id DESC", 1, params,
 		        &result, error))
 			return FALSE;
@@ -247,7 +247,7 @@ static const gchar series_facts_sql[] =
 	"    og.grab_id IS NOT NULL AS grab,"
 	"    coalesce((SELECT i.state = 'blocked' FROM import i WHERE i.download_id = gg.download_id"
 	"     ORDER BY i.id DESC LIMIT 1), false) AS blocked,"
-	"    coalesce((SELECT cg.close_reason IN ('failed', 'stalled', 'gone') FROM series_grab_episode ce"
+	"    coalesce((SELECT cg.close_reason IN ('failed', 'stalled', 'gone', 'fake') FROM series_grab_episode ce"
 	"     JOIN series_grab cg ON cg.id = ce.grab_id WHERE ce.episode_id = ep.id ORDER BY cg.id DESC LIMIT 1),"
 	"     false) AS failed"
 	"   FROM series_episode ep"

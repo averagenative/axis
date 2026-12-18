@@ -73,6 +73,64 @@ administrator's link on that page) shows what names Axis gives the files.
 
 ![The Imports page with two blocked imports and their reasons, one waiting import, and three recent imports that were moved](images/05-imports.png)
 
+## Fake releases
+
+No release of a movie, an episode or a book holds a program. A download that
+holds one is a fake, and often carries a video that tells you to install a
+"codec" first. Axis recognizes such a download by itself, for movies, series
+and books, and you don't need to do anything about it.
+
+When an import finds a program, a script or a shortcut among a download's
+files, Axis does what **Block and search again** does, by itself:
+
+1. It imports nothing from the download, whatever else the download holds.
+   The import ends as **Fake release**, and its page names the program. The
+   import doesn't wait for you, and **Needs attention** doesn't list it.
+2. It puts the release on the title's blocklist by its name and, for a
+   torrent, by its hash. The blocklist names the program. A release blocked
+   as a fake is refused from every indexer, because a fake is often posted
+   under one name to many indexers.
+3. It asks the download client to remove the download with its files. If the
+   client doesn't answer, Axis asks again later, as for a failed download.
+4. It searches for the next best release after the removal, as after a failed
+   download. If you chose the release by hand from a manual search, no search
+   follows: choose the next release by hand, as after a failed download that
+   you chose by hand.
+
+The title's history shows **Blocklisted** with the program's name. The
+download's line under **Finished lately** on the **Downloads** page says
+"Fake release" too.
+
+Axis counts a file as a program by its last extension, without regard to
+case. So `Show.S01E01.mkv.exe` is a program, and `Show.S01E01.exe.mkv` is
+not. A file in a folder of the download counts. These are the extensions:
+
+| Kind | Extensions |
+| --- | --- |
+| Windows programs | `.exe`, `.com`, `.scr`, `.pif`, `.cpl` |
+| Installers | `.msi`, `.msp`, `.msix`, `.msixbundle`, `.appx`, `.appxbundle` |
+| Scripts | `.bat`, `.cmd`, `.vbs`, `.vbe`, `.js`, `.jse`, `.wsf`, `.wsh`, `.hta`, `.ps1`, `.psm1` |
+| Shortcuts and changes to the system | `.lnk`, `.scf`, `.reg` |
+| Programs for other systems | `.jar`, `.apk`, `.dmg`, `.pkg`, `.appimage` |
+
+What real releases carry is never on the list: an `.nfo`, a text file,
+subtitles, an `.sfv`, pictures, a `.url` link to a site, the book formats
+(EPUB, Kobo EPUB, MOBI, AZW, AZW3, PDF, CBZ, CBR) and disc images.
+
+Axis doesn't look for programs in these places:
+
+- An archive that nobody unpacked. Axis doesn't unpack archives. SABnzbd
+  unpacks a Usenet download before it's complete, so Axis checks what
+  SABnzbd unpacked.
+- The folders that the import leaves out, such as `Sample`, `Proof` and
+  `Screens`, and hidden files. A program there is never imported.
+- A download that isn't complete. Axis doesn't read a torrent's list of files
+  from its client.
+
+A folder that you import by hand, or a download that no search of Axis's
+grabbed, has no release that Axis can block. Its import is blocked instead,
+and names the program. Delete the download, or dismiss the import.
+
 ## Watch a download's file before you decide
 
 When an import is blocked, you can often settle it by watching the file. For
@@ -1064,6 +1122,8 @@ Here is what happens in each case:
 | After **Import the selected anyway**, the page says that some imports were "left as they are" | "Import anyway" cannot override what blocks them, they were not ticked (you left them out, or they were blocked after you opened the page), or Axis refused them when it looked again. Each is still under **Blocked imports**. Open it to see what blocks it. |
 | Every import is a copy and space doubles for a while | The download folder and the library are on different disks, or on one disk mounted twice. See the layout rule above. |
 | **Files gone** on an import you did not expect | A cleanup job deleted the download first. Make its age longer than your slowest import. |
+| An import is **Fake release** | The download held a program, a script or a shortcut. Axis blocked the release, asked the client to remove it with its files, and searches again by itself. You don't need to do anything. See [Fake releases](#fake-releases). |
+| An import is blocked and says the download or folder "holds a program" | Axis didn't grab it, so there is no release to block. Delete the download, or dismiss the import. See [Fake releases](#fake-releases). |
 | A leftover does not say **Yes** | Read its reason. Delete it by hand on the disk if you are sure. |
 | After you confirm many leftovers, the page says "this review is not current" | The review was confirmed already, it is more than 30 minutes old, or Axis restarted since. Nothing was deleted. Select **Review it again**. |
 | The result page says "Axis stopped after about 30 seconds" | The folder holds more than Axis deletes in one run. Select **Review it again** to go on with the rest. |

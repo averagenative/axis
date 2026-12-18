@@ -275,9 +275,9 @@ administrator:
   release on the book's blocklist.
 
 The **Blocklist** card on the book's page lists the releases that no search
-takes again: one that failed to download, one you blocked, or one you
-gave up on. Select **Take it off the blocklist** to let a search take it
-again.
+takes again: one that failed to download, one you blocked, one you gave up
+on, or a fake release whose download held a program. Select **Take it off
+the blocklist** to let a search take it again.
 
 These settings are in the **Books** card under **System**, then
 **General**, then **Settings**:
@@ -466,6 +466,25 @@ Remove the download at its client, then select **Dismiss this import** on
 the import's page. A book has one import at a time, so the import of the next release
 waits until you dismiss the blocked one.
 
+### When the download holds a program
+
+No release of a book holds a program. When the download holds a program, a
+script or a shortcut, such as `The Saltmere Ledger.pdf.exe` beside the
+book's EPUB, Axis takes the release for a fake and needs nothing from you:
+
+- Nothing is imported, not even the EPUB. The import ends as **Fake
+  release**, and names the program.
+- The release goes on the book's blocklist, so no search takes it again,
+  from any indexer.
+- Axis asks the download client to remove the download with its files.
+- Axis searches for the book again after the removal, as after a failed
+  download.
+
+The book formats are never taken for programs: EPUB, Kobo EPUB, MOBI, AZW,
+AZW3, PDF, CBZ and CBR, and the cover, the `.opf` file and the notes that
+come with a book are not either. The list of extensions is under [Fake
+releases](05-imports-leftovers-and-cleanup-jobs.md#fake-releases).
+
 ### When the file can't be read
 
 A file that isn't what its name says, such as a `.epub` that isn't a ZIP,
@@ -608,6 +627,7 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | A book stays **To import** | Its import waits: for example, **Read-only storage** is on, the disk is offline, or an earlier import of the book is blocked. | Open **Imports**, which says why it waits. Dismiss an earlier blocked import of the book. |
 | **Needs attention**: "The import of ... is blocked: The file says it is ..." | The file says it's another book. | Open the import from the book's page. Select **Import anyway** if it's the book, otherwise **Dismiss this import**. |
 | "The file is locked by DRM" | The release is a locked ebook. Axis put it on the book's blocklist and searches again. | Remove the download at its client, and dismiss the import. |
+| An import is **Fake release** | The download held a program, a script or a shortcut. Axis put the release on the book's blocklist, asked the client to remove it with its files, and searches again. | Nothing. See [When the download holds a program](#when-the-download-holds-a-program). |
 | "Axis cannot read the file within its bounds" or "The file is not what its name says" | The file is broken, cut short, or not an ebook. | Dismiss the import, block the release, and search again. |
 | "A file is already at the book's name" | Another file holds the path where Axis would file the book. | Move that file away, then select **Retry this import** on the import's page. |
 | "... is in the library folder ... and Axis could not record it as the book's file" | The file was placed, and recording it failed. The reason says why. | Put right what the reason names, then select **Retry this import**. Or dismiss the import, and the file stays in the library. |

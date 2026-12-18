@@ -8058,8 +8058,132 @@ add_work_titles(
 	return TRUE;
 }
 
+/* ── A fake release (block-fake-releases) ───────────────────────── */
+
+/* The first file of the download, in the walk's order, whose name is a
+ * program's, a script's or a shortcut's (axis_import_program_kind()); %NULL
+ * when none is.  A file anywhere the walk looks counts, in a folder of the
+ * download too; a folder the walk leaves out (samples, proofs, screens) is
+ * not looked into here either. */
+static AxisImportFound *
+program_found(GPtrArray *found)
+{
+	guint i;
+
+	for (i = 0; found != NULL && i < found->len; i++) {
+		AxisImportFound *f = g_ptr_array_index(found, i);
+
+		if ((f->type == AXIS_IMPORT_FOUND_FILE || f->type == AXIS_IMPORT_FOUND_LINK) && f->name != NULL &&
+		    axis_import_is_program(f->name, strlen(f->name)))
+			return f;
+	}
+	return NULL;
+}
+
+/* Where @f is in the download, as a person reads it: its path below the
+ * download's folder, or its name when the download is that one file. */
+static gchar *
+found_shown(const AxisImportFound *f)
+{
+	g_autoptr(GString) stored = NULL;
+	g_autofree gchar *shown = NULL;
+
+	if (f->path != NULL && f->path[0] != '\0') {
+		shown = axis_library_name_display(f->path);
+	} else {
+		stored = g_string_new(NULL);
+		axis_library_name_encode(stored, f->name, strlen(f->name));
+		shown = axis_library_name_display(stored->str);
+	}
+	return axis_import_text_cut(shown, 300);
+}
+
+/*
+ * The download holds a program, a script or a shortcut: no release of a
+ * movie, an episode or a book does, so it is a fake (the "install this
+ * codec" lure), and nothing of it is imported, whatever else it holds.
+ * Every file is recorded with why, and the import ends dismissed with the
+ * reason fake_release, in the one statement that ends it (as files_gone:
+ * running and held by this run, nothing of it placed or moved).  Nothing
+ * waits for a person: the follow-up of the title's module does what Block
+ * and search again does, as Axis (axis-acquire-follow.c, handle_fakes()):
+ * the release on the title's blocklist by its name and its hash, the grab
+ * closed, the download removed from its client with its files, and the next
+ * best looked for as after a failed download.  An import with no download
+ * (a folder a person chose), or one an earlier run placed files of, has no
+ * release to give up on, and is blocked instead, saying why.
+ */
+static gboolean
+fake_release(
+	Run              *run,
+	AxisImportFound  *program,
+	GError          **error
+){
+	g_autoptr(AxisDbResult) ended = NULL;
+	g_autofree gchar *id = axis_import_int_text(run->import_id);
+	g_autofree gchar *shown = found_shown(program);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *cut = NULL;
+	const gchar *kind = axis_import_program_kind(program->name, strlen(program->name));
+	const gchar *params[2];
+	gint placed;
+	guint i;
+
+	placed = axis_import_placed_count(run->self, run->import_id, error);
+	if (placed < 0)
+		return FALSE;
+	g_message("import %" G_GINT64_FORMAT ": the download holds a program (%s): a fake release, nothing of it is "
+		"imported", run->import_id, shown);
+	/* Nothing to give up on by Axis: a folder a person chose, a download no
+	 * grab of Axis's sent (assigned by hand), or one an earlier run placed
+	 * files of.  Blocked, for a person, saying why. */
+	if (run->download_id <= 0 || placed > 0 || run->target == NULL || run->target->grab_id <= 0) {
+		text = g_strdup_printf("The %s holds a program: %s (%s). No release of a movie, an episode or a book holds "
+			"one, so Axis imports nothing %sfrom it.%s Delete it, or dismiss this import.", run->download_id > 0 ?
+			"download" : "folder", shown, kind, placed > 0 ? "more " : "", run->download_id > 0 && placed == 0 ?
+			" No search of Axis's grabbed it, so there is no release to put on a blocklist." : "");
+		return block_one(run, "program", FALSE, text, error);
+	}
+	for (i = 0; i < run->found->len; i++) {
+		AxisImportFound *f = g_ptr_array_index(run->found, i);
+		const gchar *its = f->name != NULL && f->type != AXIS_IMPORT_FOUND_FOLDER ?
+			axis_import_program_kind(f->name, strlen(f->name)) : NULL;
+
+		f->accepted = FALSE;
+		f->role = NULL;
+		if (its != NULL)
+			axis_import_found_reason(f, "program", FALSE, "A program, script or shortcut (%s): no release of a movie, "
+				"an episode or a book holds one. The download is a fake release.", its);
+		else
+			axis_import_found_reason(f, "fake_release", FALSE, "Not imported: the download holds a program, so it is "
+				"a fake release, and Axis imports nothing from it.");
+	}
+	if (!store_found(run, error) || !step(run, "fake_release", 0, error))
+		return FALSE;
+	text = g_strdup_printf("Fake release: the download held a program (%s). Axis imported nothing from it, puts the "
+		"release on the blocklist, asks the download client to remove it with its files, and searches again as after "
+		"a failed download.", shown);
+	cut = axis_import_text_cut(text, 2000);
+	params[0] = id;
+	params[1] = cut;
+	if (!axis_db_pool_exec(run->self->pool, "UPDATE import i SET state = 'dismissed', reason = 'fake_release',"
+	        " reason_text = $2, blockers = '[]', retry_after = NULL, finished_at = now(), updated_at = now()"
+	        " WHERE i.id = $1::bigint AND i.state = 'running'"
+	        " AND NOT EXISTS (SELECT 1 FROM import_file f WHERE f.import_id = i.id AND (f.step IS NOT NULL"
+	        "  OR f.library_file_id IS NOT NULL OR f.source_state IS NOT NULL))"
+	        " RETURNING i.id", 2, params, &ended, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(ended) == 0)
+		return block_one(run, "program", FALSE, text, error);
+	if (run->report != NULL) {
+		run->report->state = "dismissed";
+		run->report->reason = "fake_release";
+	}
+	return TRUE;
+}
+
 /* The walk and the probe of the source; %TRUE with *@go %FALSE when the
- * import waits or is blocked (recorded). */
+ * import waits, is blocked or ended as a fake release (recorded). */
 static gboolean
 read_source(
 	Run       *run,
@@ -8068,6 +8192,7 @@ read_source(
 	GError   **error
 ){
 	g_autofree gchar *problem = NULL;
+	AxisImportFound *program;
 	gboolean is_file = FALSE;
 	GError *local = NULL;
 
@@ -8131,6 +8256,12 @@ read_source(
 				return FALSE;
 		}
 	}
+	/* A program, a script or a shortcut in it: a fake release, of which
+	 * nothing is imported (block-fake-releases).  Before anything is probed
+	 * or decided, for every module. */
+	program = program_found(run->found);
+	if (program != NULL)
+		return fake_release(run, program, error);
 	/* A book's: no disc folder, and nothing probed (axis-import-book.c reads
 	 * the one file it takes). */
 	if (run->book) {

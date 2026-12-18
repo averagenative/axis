@@ -3389,7 +3389,8 @@ typedef enum
 /**
  * AxisImportHook:
  * @step: "decided", "folder", "temp", "copying", "copied", "published",
- *   "linked", "retired", "recorded"
+ *   "linked", "retired", "recorded"; "fake_release" once the files of a
+ *   download that holds a program are recorded, before the import ends
  * @import_id: the import
  * @file_id: the import_file being placed, 0 for none
  *
