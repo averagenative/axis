@@ -1356,7 +1356,8 @@ test_outcome_io_errors(Fixture *fx, gconstpointer data)
  * the versions of the file's latest failed row: a version that the stage
  * depends on differs (a rollback too) and a new conversion is made; locked
  * and not_convertible never; a row of the running versions always stops
- * it; source_changed and a file changed since never stop it. */
+ * it; a file changed since never stops it; source_changed stops it until
+ * the file's record is no longer the one that the failed run saw. */
 static void
 test_outcome_versions(Fixture *fx, gconstpointer data)
 {
@@ -1386,7 +1387,10 @@ test_outcome_versions(Fixture *fx, gconstpointer data)
 		{ "locked", NULL, "convert", "converter_version", FALSE },
 		{ "locked", NULL, "convert", "libmobi_version", FALSE },
 		{ "not_convertible", NULL, "convert", "converter_version", FALSE },
-		{ "source_changed", NULL, "copy", NULL, TRUE },
+		/* Not a result of the book, and not retried while the record is the
+		 * one that the failed run saw (the row's record_sha256 below). */
+		{ "source_changed", NULL, "copy", NULL, FALSE },
+		{ "source_changed", NULL, "copy", "converter_version", FALSE },
 	};
 	g_autofree gchar *axis = NULL;
 	g_autofree gchar *libmobi = NULL;
@@ -1415,13 +1419,14 @@ test_outcome_versions(Fixture *fx, gconstpointer data)
 			" libmobi_version, normaliser_version, ended_at) VALUES (%" G_GINT64_FORMAT ", 'failed', 'source_changed',"
 			" 'copy', 'old', 0, 'old', 0, now())", file);
 		x(fx, "INSERT INTO book_conversion (book_file_id, state, reason, rule, stage, axis_version, converter_version,"
-			" libmobi_version, normaliser_version, ended_at) VALUES (%" G_GINT64_FORMAT ", 'failed', '%s', %s, '%s',"
-			" '%s', %" G_GINT64_FORMAT ", '%s', %" G_GINT64_FORMAT ", now())", file, cases[i].reason, rule,
+			" libmobi_version, normaliser_version, ended_at, record_sha256) VALUES (%" G_GINT64_FORMAT ", 'failed',"
+			" '%s', %s, '%s', '%s', %" G_GINT64_FORMAT ", '%s', %" G_GINT64_FORMAT ", now(),"
+			" (SELECT sha256 FROM book_file WHERE id = %" G_GINT64_FORMAT "))", file, cases[i].reason, rule,
 			cases[i].stage, strcmp(d, "axis_version") == 0 ? "0.0.1 (0000000)" : axis,
 			strcmp(d, "converter_version") == 0 ? converter + 1 : converter,
 			strcmp(d, "libmobi_version") == 0 ? "0.11 (0000000) patches none" : libmobi,
 			/* A rollback: an older normaliser than the one running. */
-			strcmp(d, "normaliser_version") == 0 ? normaliser - 1 : normaliser);
+			strcmp(d, "normaliser_version") == 0 ? normaliser - 1 : normaliser, file);
 		made = ask(fx, file, FALSE);
 		if ((made > 0) != cases[i].allowed)
 			g_error("%s at %s with %s differing: %s", cases[i].reason, cases[i].stage, d[0] != '\0' ? d : "nothing",
@@ -1430,6 +1435,14 @@ test_outcome_versions(Fixture *fx, gconstpointer data)
 		if (made == 0)
 			g_assert_cmpint(ask(fx, file, TRUE), >, 0);
 	}
+	/* source_changed, and the record changed since the failed run saw it: a
+	 * new one; the same record, not. */
+	x(fx, "DELETE FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT, file);
+	x(fx, "INSERT INTO book_conversion (book_file_id, state, reason, stage, axis_version, converter_version,"
+		" libmobi_version, normaliser_version, ended_at, source_sha256, record_sha256) VALUES (%" G_GINT64_FORMAT
+		", 'failed', 'source_changed', 'copy', '%s', %" G_GINT64_FORMAT ", '%s', %" G_GINT64_FORMAT ", now(),"
+		" '" ZEROS "', '" ZEROS "')", file, axis, converter, libmobi, normaliser);
+	g_assert_cmpint(ask(fx, file, FALSE), >, 0);
 	/* A file changed since its failed row: a new one, whatever the row. */
 	x(fx, "DELETE FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT, file);
 	x(fx, "INSERT INTO book_conversion (book_file_id, state, reason, stage, axis_version, converter_version,"
@@ -2137,6 +2150,318 @@ test_helpers_card(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(html, "Passed"));
 }
 
+/* ── Review of the second half of stage 2c (task 13.12) ─────────── */
+
+/* /books/convert/remake-refused-once: a ready copy whose remake by the
+ * running normaliser was refused is not remade again (rule 4, as for a
+ * failed row), and the hour's pace is not spent on it again: the next
+ * book's remake is made at the next hour. */
+static void
+test_remake_refused_once(Fixture *fx, gconstpointer data)
+{
+	AxisBooksConvertCheckReport report;
+	gint64 files[2];
+	gint64 id;
+	guint i;
+
+	files[0] = add_book(fx, "The Marsh Remake", BOOK_SEED, "mobi", NULL);
+	files[1] = add_book(fx, "The Fen Remake", BOOK_SEED, "mobi", NULL);
+	for (i = 0; i < 2; i++)
+		run_expect(fx, ask(fx, files[i], FALSE), "ready");
+	/* A newer normaliser is running than the one that made the copies, and
+	 * it refuses them (exit 20, after a passing self-test). */
+	x(fx, "UPDATE book_conversion SET normaliser_version = normaliser_version - 1 WHERE state = 'ready'");
+	g_free(standins(fx, NULL, "exit 20", NULL, NULL));
+	set(fx, AXIS_BOOKS_SETTING_REMAKES, "1");
+	for (i = 0; i < 4; i++) {
+		/* The last hour's remakes are over. */
+		x(fx, "UPDATE book_conversion SET created_at = now() - interval '2 hours'");
+		check(fx, &report);
+		g_assert_cmpuint(report.remakes, ==, i < 2 ? 1 : 0);
+		id = n(fx, "SELECT coalesce(max(id), 0) FROM book_conversion WHERE state = 'queued'");
+		if (id > 0)
+			run_expect(fx, id, "failed: not_epub");
+	}
+	for (i = 0; i < 2; i++) {
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT
+			" AND state = 'failed'", files[i]), ==, 1);
+		/* The old copy is still the one that is used. */
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT
+			" AND state = 'ready'", files[i]), ==, 1);
+	}
+	/* A newer normaliser again: a remake once more. */
+	x(fx, "UPDATE book_conversion SET normaliser_version = normaliser_version - 1 WHERE state = 'failed'");
+	g_free(standins(fx, NULL, NULL, NULL, NULL));
+	x(fx, "UPDATE book_conversion SET created_at = now() - interval '2 hours'");
+	check(fx, &report);
+	g_assert_cmpuint(report.remakes, ==, 1);
+}
+
+/* /books/convert/source-changed-once: a file that is not the one recorded
+ * fails once as source_changed, with the SHA-256 that the run read; no check
+ * makes another while the record is the same; a change of the record makes
+ * one, and the file, now the one recorded, is converted. */
+static void
+test_source_changed_once(Fixture *fx, gconstpointer data)
+{
+	AxisBooksConvertCheckReport report;
+	g_autofree gchar *real = NULL;
+	gint64 file = add_book(fx, "The Dune Loop", BOOK_SEED, "mobi", NULL);
+	gint64 id;
+	guint i;
+
+	{
+		g_autofree gchar *path = book_path(fx, file);
+
+		real = sha256_of(path);
+	}
+	x(fx, "UPDATE book_file SET sha256 = '" ZEROS "' WHERE id = %" G_GINT64_FORMAT, file);
+	id = ask(fx, file, FALSE);
+	run_expect(fx, id, "failed: source_changed");
+	for (i = 0; i < 4; i++) {
+		check(fx, &report);
+		g_assert_cmpuint(report.remakes, ==, 0);
+		g_assert_cmpuint(report.made, ==, 0);
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT, file), ==, 1);
+	/* A waited-on ask does not make another either. */
+	g_assert_cmpint(ask(fx, file, FALSE), ==, 0);
+	/* What the run read, and the record it compared with. */
+	assert_col(fx, id, "source_sha256", real);
+	assert_col(fx, id, "record_sha256", ZEROS);
+	/* The record changes: one new conversion, and the file is converted. */
+	x(fx, "UPDATE book_file SET sha256 = '%s' WHERE id = %" G_GINT64_FORMAT, real, file);
+	check(fx, &report);
+	g_assert_cmpuint(report.remakes, ==, 1);
+	id = n(fx, "SELECT max(id) FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT, file);
+	run_expect(fx, id, "ready");
+}
+
+/* /book-convert/outcome/unrecorded-then-database (13.95): a wait that the
+ * database did not take, then a take that it refuses: the run's token is
+ * still the daemon's own, so no strike is counted in this daemon's life. */
+static void
+test_unrecorded_then_take(Fixture *fx, gconstpointer data)
+{
+	AxisBooksConvertReport report;
+	g_autoptr(GError) error = NULL;
+	gint64 file = add_book(fx, "The Kelp Take", BOOK_SEED, "mobi", NULL);
+	gint64 id = ask(fx, file, FALSE);
+
+	axis_books_convert_test_fail(fx->books, "read", EIO);
+	axis_books_convert_test_fail(fx->books, "db-wait", 0);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_books_convert_run(fx->books, id, 0, TRUE, NULL, &report, &error));
+	axis_books_convert_report_clear(&report);
+	g_clear_error(&error);
+	assert_state(fx, id, "running");
+	/* The job's retry: the database refuses the take. */
+	axis_books_convert_test_fail(fx->books, "db-take", 0);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_books_convert_run(fx->books, id, 0, TRUE, NULL, &report, &error));
+	axis_books_convert_report_clear(&report);
+	g_clear_error(&error);
+	assert_state(fx, id, "running");
+	assert_col(fx, id, "strikes", "0");
+	run_expect(fx, id, "ready");
+	assert_col(fx, id, "strikes", "0");
+	assert_col(fx, id, "signal_name", "");
+}
+
+/* The same through the versions' wait (not_started) that the database
+ * refuses to write. */
+static void
+test_unrecorded_then_versions(Fixture *fx, gconstpointer data)
+{
+	AxisBooksConvertReport report;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *empty = g_build_filename(fx->t->dir, "no-helpers", NULL);
+	gint64 file = add_book(fx, "The Kelp Versions", BOOK_SEED, "mobi", NULL);
+	gint64 id = ask(fx, file, FALSE);
+
+	axis_books_convert_test_fail(fx->books, "read", EIO);
+	axis_books_convert_test_fail(fx->books, "db-wait", 0);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_books_convert_run(fx->books, id, 0, TRUE, NULL, &report, &error));
+	axis_books_convert_report_clear(&report);
+	g_clear_error(&error);
+	assert_state(fx, id, "running");
+	/* The helpers' folder gone for a moment, and the wait not written. */
+	g_assert_cmpint(g_mkdir_with_parents(empty, 0755), ==, 0);
+	set(fx, AXIS_BOOKS_SETTING_CONVERTER_DIR, empty);
+	axis_books_convert_test_fail(fx->books, "db-wait", 0);
+	memset(&report, 0, sizeof(report));
+	g_assert_false(axis_books_convert_run(fx->books, id, 0, TRUE, NULL, &report, &error));
+	axis_books_convert_report_clear(&report);
+	g_clear_error(&error);
+	assert_state(fx, id, "running");
+	set(fx, AXIS_BOOKS_SETTING_CONVERTER_DIR, HELPERS);
+	run_expect(fx, id, "ready");
+	assert_col(fx, id, "strikes", "0");
+	assert_col(fx, id, "signal_name", "");
+}
+
+/* /books/convert/notice-steady: while the normaliser fails its self-test, a
+ * book's result in the converter's stage neither clears the waits nor ends
+ * the converter's notice; both helpers passing does. */
+static void
+test_notice_steady(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GPtrArray) items = NULL;
+	gint64 file = add_book(fx, "The Shoal Flap", BOOK_SEED, "mobi", NULL);
+	gint64 locked = add_book(fx, "The Shoal Shut", "locked-v6-encryption-2", "mobi", NULL);
+	gint64 later = add_book(fx, "The Shoal Shut Too", "locked-v6-encryption-2", "mobi", NULL);
+	gint64 id;
+	guint i;
+
+	/* The normaliser's self-test fails, and its run gives a book's code. */
+	g_free(standins(fx, NULL, "exit 20", NULL, "exit 1"));
+	id = ask(fx, file, FALSE);
+	g_free(run(fx, id));
+	assert_state(fx, id, "queued converter_fault");
+	items = notices(fx);
+	g_assert_cmpuint(count_kind(items, "books.converter"), ==, 1);
+	g_clear_pointer(&items, g_ptr_array_unref);
+	/* A locked book: the converter's result, after its own passing
+	 * self-test, again and again. */
+	for (i = 0; i < 2; i++) {
+		gint64 shut = i == 0 ? locked : later;
+
+		run_expect(fx, ask(fx, shut, FALSE), "failed: locked");
+		items = notices(fx);
+		g_assert_cmpuint(count_kind(items, "books.converter"), ==, 1);
+		g_clear_pointer(&items, g_ptr_array_unref);
+		assert_state(fx, id, "queued converter_fault");
+		g_assert_cmpint(n(fx, "SELECT CASE WHEN retry_at > now() THEN 1 ELSE 0 END FROM book_conversion WHERE id = %"
+			G_GINT64_FORMAT, id), ==, 1);
+		x(fx, "DELETE FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT, shut);
+	}
+	/* Both pass: the wait is due, and the notice ends. */
+	set(fx, AXIS_BOOKS_SETTING_CONVERTER_DIR, HELPERS);
+	run_expect(fx, ask(fx, locked, FALSE), "failed: locked");
+	items = notices(fx);
+	g_assert_cmpuint(count_kind(items, "books.converter"), ==, 0);
+	assert_col(fx, id, "wait_reason", "");
+}
+
+/* /books/convert/link-not-the-copy: a copy that another name holds too (a
+ * hard link made to another file of its size) is not served; it is made
+ * again. */
+static void
+test_hard_link_not_served(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *copy = NULL;
+	g_autofree gchar *other = NULL;
+	g_autofree gchar *contents = NULL;
+	AxisBooksCopyStatus status;
+	gboolean unavailable = FALSE;
+	struct stat st;
+	gsize length = 0;
+	gint64 got = 0;
+	gint64 file = add_book(fx, "The Reed Link", BOOK_SEED, "mobi", NULL);
+	gint64 id = ask(fx, file, FALSE);
+	gint fd;
+
+	run_expect(fx, id, "ready");
+	copy = copy_path(fx, id);
+	other = on_disk(fx, "some-other-file.bin");
+	g_assert_true(g_file_get_contents(copy, &contents, &length, NULL));
+	memset(contents, 'Z', length);
+	write_file(other, (const guint8 *)contents, length);
+	g_assert_cmpint(g_unlink(copy), ==, 0);
+	g_assert_cmpint(link(other, copy), ==, 0);
+	fd = axis_books_convert_open_copy(fx->books, file, &got, &st, &status, &unavailable, NULL);
+	g_assert_cmpint(fd, <, 0);
+	g_assert_cmpint(status, ==, AXIS_BOOKS_COPY_GONE);
+	assert_state(fx, id, "superseded gone");
+	/* Made again, at once, as one that someone waits on. */
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT
+		" AND state = 'queued'", file), ==, 1);
+	/* The same link at the name of a copy that is placed: not placed. */
+	{
+		gint64 next = n(fx, "SELECT id FROM book_conversion WHERE book_file_id = %" G_GINT64_FORMAT
+			" AND state = 'queued'", file);
+		Hook h;
+
+		memset(&h, 0, sizeof(h));
+		h.fx = fx;
+		h.stop = "placing";
+		axis_books_convert_test_hook(fx->books, hook, &h);
+		g_free(run(fx, next));
+		assert_state(fx, next, "placing");
+		{
+			g_autofree gchar *epub = work_file(fx, "-epub");
+			g_autofree gchar *twin = on_disk(fx, "twin-of-the-epub.bin");
+
+			g_assert_nonnull(epub);
+			g_assert_cmpint(link(epub, twin), ==, 0);
+		}
+		h.stop = NULL;
+		axis_books_convert_test_restart(fx->books);
+		g_free(run(fx, next));
+		/* Its work file has two names: not placed, and made again. */
+		assert_state(fx, next, "queued");
+		assert_col(fx, next, "strikes", "0");
+		g_assert_false(g_file_test(copy, G_FILE_TEST_EXISTS) && FALSE);
+		axis_books_convert_test_hook(fx->books, NULL, NULL);
+	}
+}
+
+/* A work file that a FIFO took the place of does not hold the run (which
+ * holds the daemon's one run lock): it is refused before any read. */
+static gboolean
+fifo_hook(
+	const gchar *point,
+	gpointer     data
+){
+	Fixture *fx = data;
+
+	if (g_strcmp0(point, "copied") == 0) {
+		g_autofree gchar *source = work_file(fx, "-source");
+
+		g_assert_nonnull(source);
+		g_assert_cmpint(g_unlink(source), ==, 0);
+		g_assert_cmpint(mkfifo(source, 0600), ==, 0);
+	}
+	return TRUE;
+}
+
+static void
+test_fifo_not_waited_for(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *left = NULL;
+	gint64 file = add_book(fx, "The Sedge Pipe", BOOK_SEED, "mobi", NULL);
+	gint64 id = ask(fx, file, FALSE);
+
+	axis_books_convert_test_hook(fx->books, fifo_hook, fx);
+	/* A hang is a failure, not a wait of the test. */
+	alarm(60);
+	g_free(run(fx, id));
+	alarm(0);
+	axis_books_convert_test_hook(fx->books, NULL, NULL);
+	assert_q(fx, "queued", "SELECT state FROM book_conversion WHERE id = %" G_GINT64_FORMAT, id);
+	left = work_file(fx, "-source");
+	if (left != NULL)
+		g_assert_cmpint(g_unlink(left), ==, 0);
+}
+
+/* The normaliser's counts are not trusted: past what an integer column
+ * holds, they are clamped, and the copy is made. */
+static void
+test_counts_clamped(Fixture *fx, gconstpointer data)
+{
+	gint64 file = add_book(fx, "The Rush Counts", BOOK_SEED, "mobi", NULL);
+	gint64 id = ask(fx, file, FALSE);
+
+	g_free(standins(fx, NULL, "cat \"${0%/*}/self-test.epub\" >&4\n"
+		"echo 'axis-book-normalise: mends 4294967295 parts 7 images-dropped 4294967295' >&2", NULL, NULL));
+	run_expect(fx, id, "ready");
+	assert_col(fx, id, "mends", "2147483647");
+	assert_col(fx, id, "parts", "7");
+	assert_col(fx, id, "images_dropped", "2147483647");
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -2160,5 +2485,14 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/convert/read-only", Fixture, NULL, test_read_only);
 	AXIS_TEST_ADD_DB_CASE("/books/convert/notice", Fixture, NULL, test_notices);
 	AXIS_TEST_ADD_DB_CASE("/books/convert/helpers-card", Fixture, NULL, test_helpers_card);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/remake-refused-once", Fixture, NULL, test_remake_refused_once);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/source-changed-once", Fixture, NULL, test_source_changed_once);
+	AXIS_TEST_ADD_DB_CASE("/book-convert/outcome/unrecorded-then-take", Fixture, NULL, test_unrecorded_then_take);
+	AXIS_TEST_ADD_DB_CASE("/book-convert/outcome/unrecorded-then-versions", Fixture, NULL,
+		test_unrecorded_then_versions);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/notice-steady", Fixture, NULL, test_notice_steady);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/link-not-the-copy", Fixture, NULL, test_hard_link_not_served);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/fifo-not-waited-for", Fixture, NULL, test_fifo_not_waited_for);
+	AXIS_TEST_ADD_DB_CASE("/books/convert/counts-clamped", Fixture, NULL, test_counts_clamped);
 	return g_test_run();
 }

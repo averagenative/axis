@@ -19,7 +19,12 @@
 --    run").  A wait (wait_reason, retry_at, waits) is never final and never
 --    a strike; strikes count to 3, the third final.  The SHA-256 sums are
 --    text of 64 lower-case hexadecimal digits, the form of book_file.sha256,
---    so the two are compared as they are.
+--    so the two are compared as they are.  A row failed as source_changed
+--    keeps in source_sha256 the SHA-256 that its run read from the file and
+--    in record_sha256 the one that book_file recorded then, so that a new
+--    conversion is made only when the record has changed since.  volume_id
+--    is the copy's volume: a placing or ready row needs it, so the row goes
+--    with the volume (ON DELETE CASCADE).
 --  - The trigger book_file_conversion_source: an update of a book_file row
 --    that changes its book, its format or a SHA-256 that was set makes the
 --    file's open and ready conversions superseded (source_changed).  Its one
@@ -57,6 +62,7 @@ CREATE TABLE book_conversion (
 	takes              integer     NOT NULL DEFAULT 0,
 	strikes            integer     NOT NULL DEFAULT 0,
 	source_sha256      text,
+	record_sha256      text,
 	source_device      bigint,
 	source_inode       bigint,
 	source_size        bigint,
@@ -65,7 +71,7 @@ CREATE TABLE book_conversion (
 	sha256             text,
 	size_bytes         bigint,
 	file_name          text,
-	volume_id          bigint      REFERENCES volume (id) ON DELETE SET NULL,
+	volume_id          bigint      REFERENCES volume (id) ON DELETE CASCADE,
 	axis_version       text,
 	converter_version  integer,
 	libmobi_version    text,
@@ -108,6 +114,7 @@ CREATE TABLE book_conversion (
 		AND (images_dropped IS NULL OR images_dropped >= 0)),
 	CONSTRAINT book_conversion_source CHECK (
 		(source_sha256 IS NULL OR source_sha256 ~ '^[0-9a-f]{64}$')
+		AND (record_sha256 IS NULL OR record_sha256 ~ '^[0-9a-f]{64}$')
 		AND (source_size IS NULL OR source_size >= 0)),
 	-- The copy: its SHA-256, size, name and volume from placing on.
 	CONSTRAINT book_conversion_copy CHECK (

@@ -2595,6 +2595,16 @@ axis_volume_write_converted_place(
 	if (!axis_volume_write_book_convert_name_valid(work_name) ||
 	    !axis_volume_write_converted_name_valid(final_name))
 		return invalid(error, "Only a run's EPUB can be placed, under a name of an EPUB copy.");
+	{
+		struct stat st;
+
+		/* A copy has one name: an EPUB that another name holds too is not
+		 * placed. */
+		if (!look(work, work_name, &st))
+			return system_error(error, errno, "Cannot look at the file to move");
+		if (st.st_nlink != 1)
+			return not_contained(error, "The file to move has another name.");
+	}
 	if (!rename_checked(guard, work, work_name, ino, dir, final_name, error))
 		return FALSE;
 	/* The folder flushed after the rename, and its failure said. */

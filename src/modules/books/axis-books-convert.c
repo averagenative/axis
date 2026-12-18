@@ -37,6 +37,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <json-glib/json-glib.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -740,20 +741,23 @@ enqueue(
 	return TRUE;
 }
 
-/* What rule 4 says of the file's latest failed row, against @running (NULL:
- * not known, which stops a retry by a version): %TRUE when it does not stop
- * a new conversion. */
+/* What rule 4 says of the file's latest failed row (one made after the
+ * conversion @after_id, 0: any), against @running (NULL: not known, which
+ * stops a retry by a version): %TRUE when it does not stop a new
+ * conversion. */
 static gboolean
 retry_allowed(
 	AxisDbConn      *conn,
 	gint64           book_file_id,
+	gint64           after_id,
 	const Versions  *running,
 	gboolean        *allowed,
 	GError         **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *file = int_text(book_file_id);
-	const gchar *params[1];
+	g_autofree gchar *after = int_text(after_id);
+	const gchar *params[2];
 	const gchar *reason;
 	const gchar *stage;
 	const gchar *axis;
@@ -761,15 +765,19 @@ retry_allowed(
 	gint64 converter = -1;
 	gint64 normaliser = -1;
 	gboolean source_differs = FALSE;
+	gboolean record_changed = FALSE;
 	gboolean differs;
 
 	*allowed = TRUE;
 	params[0] = file;
+	params[1] = after;
 	if (!axis_db_conn_exec(conn, "SELECT c.reason, c.stage, c.axis_version, c.converter_version, c.libmobi_version,"
-	        " c.normaliser_version, (c.source_sha256 IS NOT NULL AND bf.sha256 IS NOT NULL"
-	        "  AND c.source_sha256 <> bf.sha256)"
+	        " c.normaliser_version, (c.reason <> 'source_changed' AND c.source_sha256 IS NOT NULL"
+	        "  AND bf.sha256 IS NOT NULL AND c.source_sha256 <> bf.sha256),"
+	        " (c.reason = 'source_changed' AND c.record_sha256 IS DISTINCT FROM bf.sha256)"
 	        " FROM book_conversion c JOIN book_file bf ON bf.id = c.book_file_id"
-	        " WHERE c.book_file_id = $1::bigint AND c.state = 'failed' ORDER BY c.id DESC LIMIT 1", 1, params, &result,
+	        " WHERE c.book_file_id = $1::bigint AND c.state = 'failed' AND c.id > $2::bigint"
+	        " ORDER BY c.id DESC LIMIT 1", 2, params, &result,
 	        error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
@@ -783,8 +791,15 @@ retry_allowed(
 	if (!axis_db_result_is_null(result, 0, 5))
 		axis_db_result_get_int64(result, 0, 5, &normaliser);
 	axis_db_result_get_boolean(result, 0, 6, &source_differs);
-	/* Not a result of the book, or a file that changed since: a new one. */
-	if (g_strcmp0(reason, "source_changed") == 0 || source_differs)
+	axis_db_result_get_boolean(result, 0, 7, &record_changed);
+	/* source_changed is not a result of the book: a new conversion only when
+	 * the file's record is no longer the one that the failed run saw. */
+	if (g_strcmp0(reason, "source_changed") == 0) {
+		*allowed = record_changed;
+		return TRUE;
+	}
+	/* A file that changed since: a new one. */
+	if (source_differs)
 		return TRUE;
 	*allowed = FALSE;
 	if (g_strcmp0(reason, "locked") == 0 || g_strcmp0(reason, "not_convertible") == 0 || running == NULL)
@@ -885,7 +900,7 @@ axis_books_convert_queue_in(
 	params[0] = file;
 	if (!axis_db_conn_exec(conn, "SELECT format FROM book_file WHERE id = $1::bigint", 1, params, &result, &error) ||
 	    axis_db_result_get_n_rows(result) == 0 || !axis_books_convert_format(axis_db_result_get_text(result, 0, 0)) ||
-	    !retry_allowed(conn, book_file_id, have ? &v : NULL, &allowed, &error) || !allowed ||
+	    !retry_allowed(conn, book_file_id, 0, have ? &v : NULL, &allowed, &error) || !allowed ||
 	    !make_conversion(conn, book_file_id, waited_on, waited_on ? AXIS_BOOKS_CONVERT_PRIORITY_NOW :
 	        AXIS_BOOKS_CONVERT_PRIORITY_FILED, &id, &error)) {
 		g_autoptr(GError) back = NULL;
@@ -941,7 +956,7 @@ axis_books_convert_ask(
 		if (!enqueue(conn, id, TRUE, AXIS_BOOKS_CONVERT_PRIORITY_NOW, error))
 			goto fail;
 	} else {
-		if (!try_again && !retry_allowed(conn, book_file_id, have ? &v : NULL, &allowed, error))
+		if (!try_again && !retry_allowed(conn, book_file_id, 0, have ? &v : NULL, &allowed, error))
 			goto fail;
 		if ((try_again || allowed) && !make_conversion(conn, book_file_id, TRUE, AXIS_BOOKS_CONVERT_PRIORITY_NOW, &id,
 		        error))
@@ -983,6 +998,7 @@ typedef struct
 	gchar                   *stage;	/* the stage being run */
 	gchar                   *final_name;
 	gchar                   *sha256;	/* the new EPUB's */
+	gchar                   *seen_sha256;	/* the SHA-256 that the run read from the book's file */
 	guint64                  size;
 	gint64                   mends;
 	gint64                   parts;
@@ -1009,6 +1025,7 @@ run_clear(Run *run)
 	g_free(run->stage);
 	g_free(run->final_name);
 	g_free(run->sha256);
+	g_free(run->seen_sha256);
 }
 
 static void
@@ -1097,6 +1114,18 @@ remember_unrecorded(Run *run)
 	g_mutex_unlock(&run->c->lock);
 }
 
+/* The run's end was recorded: the token that it found at its start is no
+ * longer one of an unrecorded end. */
+static void
+forget_unrecorded(Run *run)
+{
+	if (run->row.lease == NULL)
+		return;
+	g_mutex_lock(&run->c->lock);
+	g_hash_table_remove(run->c->unrecorded, run->row.lease);
+	g_mutex_unlock(&run->c->lock);
+}
+
 /* One statement on the conversion in its own transaction; *@hit whether it
  * changed a row.  A test's failure of the database at @point is an error. */
 static gboolean
@@ -1164,6 +1193,7 @@ record_wait(
 		remember_unrecorded(run);
 		return FALSE;
 	}
+	forget_unrecorded(run);
 	if (hit)
 		say(run, "waits: %s%s%s", reason, cut != NULL ? " (" : "", cut != NULL ? cut : "");
 	else
@@ -1281,14 +1311,29 @@ note_event(
 		" WHERE b.id = $1::bigint", 3, params, NULL, error);
 }
 
-/* A run of the converter ended with a result that is not its fault: the
- * other conversions that wait for the converter are due now, and its notice
- * ends ("Notices"). */
+/* Whether both helpers pass their self-tests (a pass of the last 10 minutes
+ * counts): only then does a book's result say that the converter works. */
+static gboolean
+helpers_pass(Run *run)
+{
+	g_autofree gchar *folder = converter_dir(run->self);
+
+	return self_test(run->self, folder, AXIS_BOOK_HELPER_CONVERT, FALSE, NULL) &&
+		self_test(run->self, folder, AXIS_BOOK_HELPER_NORMALISE, FALSE, NULL);
+}
+
+/* A run of the converter ended with a result that is not its fault and both
+ * helpers pass their self-tests (@works): the other conversions that wait
+ * for the converter are due now, and its notice ends ("Notices").  While one
+ * helper fails its self-test, they keep waiting and the notice stays. */
 static gboolean
 converter_works(
 	AxisDbConn  *conn,
+	gboolean     works,
 	GError     **error
 ){
+	if (!works)
+		return TRUE;
 	return axis_db_conn_exec(conn, "UPDATE book_conversion SET wait_reason = NULL, wait_detail = NULL, retry_at = now()"
 		" WHERE state = 'queued' AND (wait_reason = 'converter_fault'"
 		"  OR (wait_reason = 'not_started' AND wait_detail NOT LIKE 'sandbox:%'))", 0, NULL, NULL, error);
@@ -1341,10 +1386,13 @@ record_failed(
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[9];
 	AxisDbConn *conn;
+	gboolean works;
 	gboolean hit = FALSE;
 	gint err = 0;
 
 	remove_work(run, FALSE);
+	/* Outside any transaction: a self-test runs a helper. */
+	works = g_strcmp0(reason, "source_changed") != 0 && helpers_pass(run);
 	params[0] = id;
 	params[1] = run->row.state;
 	params[2] = reason;
@@ -1360,7 +1408,7 @@ record_failed(
 	if (conn != NULL) {
 		g_autofree gchar *converter = run->v.axis != NULL ? int_text(run->v.converter) : NULL;
 		g_autofree gchar *normaliser = run->v.axis != NULL ? int_text(run->v.normaliser) : NULL;
-		const gchar *all[13];
+		const gchar *all[15];
 		guint i;
 
 		for (i = 0; i < 9; i++)
@@ -1369,21 +1417,27 @@ record_failed(
 		all[10] = converter;
 		all[11] = run->v.libmobi;
 		all[12] = normaliser;
+		/* source_changed: the SHA-256 that the run read, and the record's
+		 * that it was compared with. */
+		all[13] = g_strcmp0(reason, "source_changed") == 0 ? run->seen_sha256 : NULL;
+		all[14] = g_strcmp0(reason, "source_changed") == 0 ? run->row.file_sha256 : NULL;
 		if (axis_db_conn_begin(conn, &local) &&
 		    axis_db_conn_exec(conn, "UPDATE book_conversion SET state = 'failed', reason = $3, rule = $4,"
 		        " exit_code = $5::smallint, signal_name = $6, strikes = least(3, strikes + $7::int), lease = NULL,"
 		        " wait_reason = NULL, wait_detail = NULL, retry_at = NULL, waits = 0, ended_at = now(), stage = $8,"
 		        " axis_version = coalesce(axis_version, $10), converter_version = coalesce(converter_version, $11::int),"
 		        " libmobi_version = coalesce(libmobi_version, $12),"
-		        " normaliser_version = coalesce(normaliser_version, $13::int)"
-		        " WHERE id = $1::bigint AND state = $2 AND lease IS NOT DISTINCT FROM $9::uuid RETURNING 1", 13, all,
+		        " normaliser_version = coalesce(normaliser_version, $13::int),"
+		        " source_sha256 = coalesce($14, source_sha256), record_sha256 = $15"
+		        " WHERE id = $1::bigint AND state = $2 AND lease IS NOT DISTINCT FROM $9::uuid RETURNING 1", 15, all,
 		        &result, &local)) {
 			hit = axis_db_result_get_n_rows(result) > 0;
 			if ((!hit || g_strcmp0(reason, "source_changed") == 0 ||
 			     (note_event(conn, run->row.book_id, "convert_failed", failed_text(reason, rule), &local) &&
-			      converter_works(conn, &local))) &&
+			      converter_works(conn, works, &local))) &&
 			    axis_db_conn_commit(conn, &local)) {
 				axis_db_pool_release(run->self->pool, conn);
+				forget_unrecorded(run);
 				if (hit) {
 					say(run, "failed: %s%s%s", reason, rule != NULL ? " " : "", rule != NULL ? rule : "");
 					g_message("books: conversion %" G_GINT64_FORMAT " of book %" G_GINT64_FORMAT " failed: %s%s%s",
@@ -1631,16 +1685,22 @@ open_work(
 	guint  which
 ){
 	struct stat st;
-	gint fd = openat(run->work, run->names[which], O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+	gint flags;
+	/* Not blocking: a FIFO planted at the name must not hold the run (and its
+	 * lock); it is refused below, before any read. */
+	gint fd = openat(run->work, run->names[which], O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
 
 	if (fd < 0)
 		return -1;
-	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (run->inos[which] != 0 && (guint64)st.st_ino !=
-	    run->inos[which])) {
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 1 || (run->inos[which] != 0 &&
+	    (guint64)st.st_ino != run->inos[which])) {
 		close(fd);
 		errno = ELOOP;
 		return -1;
 	}
+	flags = fcntl(fd, F_GETFL);
+	if (flags >= 0)
+		(void)fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
 	return fd;
 }
 
@@ -1719,19 +1779,27 @@ sha256_of_fd(
 }
 
 /* The words of the package document for descriptor 5, written into a pipe
- * that is closed before the run: its read end, or -1. */
+ * that is closed before the run: its read end, or -1.  The write can never
+ * wait for a reader that does not exist yet: the pipe is asked to hold all
+ * the words, the words are cut at a line's end to what it does hold (the
+ * kernel gives a one-page pipe when the user's pipe pages are used up), and
+ * the write end does not block.  *@from_database tells which of the
+ * database and the pipe it failed at. */
 static gint
 words_pipe(
-	Run     *run,
-	GError **error
+	Run       *run,
+	gboolean  *from_database,
+	GError   **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *file = int_text(run->row.book_file_id);
 	g_autoptr(GString) words = g_string_new(NULL);
 	const gchar *params[1];
 	gint fds[2];
+	gint capacity;
 	guint i;
 
+	*from_database = TRUE;
 	params[0] = file;
 	if (!axis_db_pool_exec(run->self->pool, "SELECT coalesce(bf.said_title, t.title), bf.said_authors,"
 	        " coalesce(bf.language, e.language), bf.said_isbn, bf.sha256,"
@@ -1782,11 +1850,23 @@ words_pipe(
 		last = strrchr(words->str, '\n');
 		g_string_truncate(words, last != NULL ? (gsize)(last - words->str) + 1 : 0);
 	}
+	*from_database = FALSE;
 	if (pipe2(fds, O_CLOEXEC) != 0) {
 		g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno), "no pipe for the words: %s", g_strerror(errno));
 		return -1;
 	}
-	if (!write_all(fds[1], (const guint8 *)words->str, words->len)) {
+	/* The write end alone does not block; the read end, the helper's, does. */
+	(void)fcntl(fds[0], F_SETPIPE_SZ, (gint)AXIS_BOOK_HELPER_WORDS_MAX);
+	capacity = fcntl(fds[0], F_GETPIPE_SZ);
+	if (capacity > 0 && words->len > (gsize)capacity) {
+		gchar *last;
+
+		g_string_truncate(words, (gsize)capacity);
+		last = strrchr(words->str, '\n');
+		g_string_truncate(words, last != NULL ? (gsize)(last - words->str) + 1 : 0);
+	}
+	if (fcntl(fds[1], F_SETFL, fcntl(fds[1], F_GETFL) | O_NONBLOCK) != 0 ||
+	    !write_all(fds[1], (const guint8 *)words->str, words->len)) {
 		gint err = errno;
 
 		close(fds[0]);
@@ -1824,9 +1904,10 @@ read_counts(
 		guint dropped = 0;
 
 		if (sscanf(p, "axis-book-normalise: mends %u parts %u images-dropped %u", &mends, &parts, &dropped) == 3) {
-			run->mends = mends;
-			run->parts = parts;
-			run->images_dropped = dropped;
+			/* The helper's own count is not trusted: the columns are int. */
+			run->mends = MIN(mends, (guint)INT_MAX);
+			run->parts = MIN(parts, (guint)INT_MAX);
+			run->images_dropped = MIN(dropped, (guint)INT_MAX);
 		}
 	}
 }
@@ -1949,11 +2030,14 @@ make_ready(
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[3];
 	AxisDbConn *conn;
+	gboolean works;
 	gint err = 0;
 
 	params[0] = id;
 	params[1] = file;
 	params[2] = run->lease;
+	/* Outside any transaction: a self-test runs a helper. */
+	works = helpers_pass(run);
 	if (fails_here(run->c, "db-ready", &err)) {
 		g_set_error_literal(&local, G_IO_ERROR, G_IO_ERROR_FAILED, "the database refused the ready (a test's)");
 		return wait_database(run, local, TRUE, error);
@@ -1972,7 +2056,7 @@ make_ready(
 	        3, params, &result, &local) &&
 	    (axis_db_result_get_n_rows(result) == 0 ||
 	     (note_event(conn, run->row.book_id, "converted", "Axis made an EPUB copy of the book's file.", &local) &&
-	      converter_works(conn, &local))) &&
+	      converter_works(conn, works, &local))) &&
 	    axis_db_conn_commit(conn, &local)) {
 		axis_db_pool_release(run->self->pool, conn);
 		if (axis_db_result_get_n_rows(result) > 0) {
@@ -2001,25 +2085,37 @@ same_file_at(
 	gboolean     *exists
 ){
 	struct stat st;
+	struct stat opened;
 	g_autofree gchar *sum = NULL;
 	guint64 size = 0;
+	gint flags;
 	gint fd;
 
 	*exists = FALSE;
 	if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
 		return errno == ENOENT ? 0 : -1;
 	*exists = TRUE;
-	if (!S_ISREG(st.st_mode) || (gint64)st.st_size != run->row.size_bytes)
+	if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (gint64)st.st_size != run->row.size_bytes)
 		return 0;
-	fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+	/* Not blocking, and the descriptor looked at again: a FIFO put in the
+	 * name's place since the stat must not hold the run. */
+	fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
 	if (fd < 0)
-		return -1;
+		return errno == ELOOP || errno == ENXIO ? 0 : -1;
+	if (fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode) || opened.st_nlink != 1 ||
+	    (gint64)opened.st_size != run->row.size_bytes) {
+		close(fd);
+		return 0;
+	}
+	flags = fcntl(fd, F_GETFL);
+	if (flags >= 0)
+		(void)fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
 	sum = sha256_of_fd(run->c, fd, NULL, &size);
 	close(fd);
 	if (sum == NULL)
 		return -1;
 	if (ino != NULL)
-		*ino = (guint64)st.st_ino;
+		*ino = (guint64)opened.st_ino;
 	return g_strcmp0(sum, run->row.sha256) == 0 && (gint64)size == run->row.size_bytes ? 1 : 0;
 }
 
@@ -2125,6 +2221,7 @@ run_steps(
 	guint64 copied = 0;
 	guint64 raw_size = 0;
 	gboolean hit = FALSE;
+	gboolean from_database = FALSE;
 	gint book_fd = -1;
 	gint out = -1;
 	gint in = -1;
@@ -2223,6 +2320,8 @@ run_steps(
 	}
 	close(book_fd);
 	book_fd = -1;
+	g_free(run->seen_sha256);
+	run->seen_sha256 = g_strdup(sum);
 	if (run->row.file_sha256 != NULL && strcmp(run->row.file_sha256, sum) != 0)
 		return record_failed(run, "source_changed", NULL, -1, NULL, 0, error);
 	{
@@ -2349,9 +2448,9 @@ run_steps(
 	/* Room again, then the normaliser, with the words on descriptor 5. */
 	if (!room_for(run, epub_limit(raw_size), &reason))
 		return wait_room(run, reason, epub_limit(raw_size), error);
-	words = words_pipe(run, &local);
+	words = words_pipe(run, &from_database, &local);
 	if (words < 0)
-		return wait_database(run, local, FALSE, error);
+		return from_database ? wait_database(run, local, FALSE, error) : wait_error(run, local, FALSE, error);
 	out = create_work(run, EPUB, &local);
 	if (out < 0) {
 		close(words);
@@ -2563,7 +2662,9 @@ axis_books_convert_run(
 	}
 	if (g_strcmp0(run.row.state, "running") == 0) {
 		g_mutex_lock(&c->lock);
-		earlier = !g_hash_table_remove(c->unrecorded, run.row.lease);
+		/* Looked up only: the token goes when the take has committed, so a
+		 * database error before it is never a strike later. */
+		earlier = !g_hash_table_contains(c->unrecorded, run.row.lease);
 		g_mutex_unlock(&c->lock);
 	}
 	run.folder = converter_dir(self);
@@ -2635,6 +2736,7 @@ axis_books_convert_run(
 			ok = TRUE;
 			goto out;
 		}
+		forget_unrecorded(&run);
 		set_token(&run, lease);
 		g_free(run.row.state);
 		run.row.state = g_strdup("running");
@@ -2748,8 +2850,7 @@ remakes(
 	g_autofree gchar *folder = converter_dir(self);
 	g_autofree gchar *detail = NULL;
 	g_autofree gchar *normaliser = NULL;
-	g_autofree gchar *limit = NULL;
-	const gchar *params[2];
+	const gchar *params[1];
 	gboolean sandbox = FALSE;
 	gint64 budget = setting_int(self, AXIS_BOOKS_SETTING_REMAKES, 20);
 	gint64 made = 0;
@@ -2769,14 +2870,12 @@ remakes(
 	if (!read_versions(self, folder, &v, &detail, &sandbox))
 		return TRUE;
 	normaliser = int_text(v.normaliser);
-	limit = int_text(budget);
 	params[0] = normaliser;
-	params[1] = limit;
-	if (!axis_db_conn_exec(conn, "SELECT c.book_file_id FROM book_conversion c JOIN book_file bf ON bf.id = c.book_file_id"
-	        " JOIN library_file lf ON lf.id = bf.file_id WHERE c.state = 'ready' AND lf.state = 'present'"
+	if (!axis_db_conn_exec(conn, "SELECT c.book_file_id, c.id FROM book_conversion c"
+	        " JOIN book_file bf ON bf.id = c.book_file_id JOIN library_file lf ON lf.id = bf.file_id WHERE c.state = 'ready' AND lf.state = 'present'"
 	        " AND c.normaliser_version <> $1::int AND NOT EXISTS (SELECT 1 FROM book_conversion o"
 	        "  WHERE o.book_file_id = c.book_file_id AND o.state IN ('queued', 'running', 'placing'))"
-	        " ORDER BY c.id LIMIT $2::bigint", 2, params, &ready, error)) {
+	        " ORDER BY c.id LIMIT 500", 1, params, &ready, error)) {
 		versions_clear(&v);
 		return FALSE;
 	}
@@ -2786,7 +2885,19 @@ remakes(
 		const gchar *one[1];
 		gint64 id = 0;
 
+		gboolean allowed = FALSE;
+		gint64 copy = 0;
+
 		axis_db_result_get_int64(ready, i, 0, &id);
+		axis_db_result_get_int64(ready, i, 1, &copy);
+		/* Rule 4 for the file's latest failed row since this copy, as for the
+		 * failed rows below. */
+		if (!retry_allowed(conn, id, copy, &v, &allowed, error)) {
+			versions_clear(&v);
+			return FALSE;
+		}
+		if (!allowed)
+			continue;
 		file = int_text(id);
 		one[0] = file;
 		if (!axis_db_conn_exec(conn, "INSERT INTO book_conversion (book_file_id) VALUES ($1::bigint)"
@@ -2820,7 +2931,7 @@ remakes(
 		gint64 id = 0;
 
 		axis_db_result_get_int64(failed, i, 0, &file);
-		if (!retry_allowed(conn, file, &v, &allowed, error) ||
+		if (!retry_allowed(conn, file, 0, &v, &allowed, error) ||
 		    (allowed && !make_conversion(conn, file, FALSE, AXIS_BOOKS_CONVERT_PRIORITY_CHECK, &id, error))) {
 			versions_clear(&v);
 			return FALSE;
@@ -3241,14 +3352,18 @@ axis_books_convert_open_copy(
 	    (gint64)book_st.st_size != recorded[2] ||
 	    (gint64)book_st.st_ctim.tv_sec * G_GINT64_CONSTANT(1000000000) + book_st.st_ctim.tv_nsec != recorded[3] ||
 	    (gint64)book_st.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) + book_st.st_mtim.tv_nsec != recorded[4]) {
-		g_autofree gchar *sum = sha256_of_fd(self->convert, book_fd, NULL, NULL);
+		g_autofree gchar *sum = NULL;
 
-		if (sum == NULL) {
-			close(book_fd);
-			*unavailable = TRUE;
-			return -1;
+		/* A size that differs is another file: no read of it. */
+		if ((gint64)book_st.st_size == recorded[2]) {
+			sum = sha256_of_fd(self->convert, book_fd, NULL, NULL);
+			if (sum == NULL) {
+				close(book_fd);
+				*unavailable = TRUE;
+				return -1;
+			}
 		}
-		if (strcmp(sum, source_sha256) != 0) {
+		if (sum == NULL || strcmp(sum, source_sha256) != 0) {
 			close(book_fd);
 			supersede(self, id, "source_changed");
 			*status = AXIS_BOOKS_COPY_CHANGED;
@@ -3305,7 +3420,10 @@ axis_books_convert_open_copy(
 		*unavailable = TRUE;
 		return -1;
 	}
-	if (fd >= 0 && (fstat(fd, st) != 0 || !S_ISREG(st->st_mode) || (gint64)st->st_size != size)) {
+	/* A regular file of the recorded size that no other name holds: a link
+	 * made to another file is not the copy. */
+	if (fd >= 0 && (fstat(fd, st) != 0 || !S_ISREG(st->st_mode) || st->st_nlink != 1 ||
+	    (gint64)st->st_size != size)) {
 		close(fd);
 		fd = -1;
 	}
