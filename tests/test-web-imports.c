@@ -4455,6 +4455,113 @@ test_already_blocked(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
 }
 
+/* Spec (import): a fake release whose client has not removed the download
+ * yet says it is on the blocklist, offers only "Delete its files", and the
+ * deletion works; once the files are gone it offers nothing. */
+static gint64
+fake_junk_import(
+	Fixture  *fx,
+	gint64   *download_out,
+	gchar   **dir
+){
+	gint64 movie = 0;
+	gint64 id = junk_import(fx, &movie, download_out, dir);
+
+	g_free(q(fx, "INSERT INTO movie_blocklist (movie_id, key, name_key, release_name, reason, reason_text, created_by)"
+		" VALUES (%" G_GINT64_FORMAT ", 'name:1:0:" JUNK_RELEASE "', lower('1:0:" JUNK_RELEASE "'), '" JUNK_RELEASE "',"
+		" 'fake', 'The download held a program (Codec/Install.Player.exe).', 'Axis') RETURNING 1", movie));
+	g_free(q(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'fake' WHERE download_id = %" G_GINT64_FORMAT
+		" RETURNING id", *download_out));
+	g_free(q(fx, "UPDATE import SET state = 'dismissed', reason = 'fake_release', reason_text = 'Fake release: the"
+		" download held a program (Codec/Install.Player.exe).', finished_at = now() WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", id));
+	forget_searches(fx);
+	return id;
+}
+
+static void
+test_fake_release_delete_files(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *confirm = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 download = 0;
+	gint64 id = fake_junk_import(fx, &download, &dir);
+	AxisTestReply reply;
+
+	page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+	confirm = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", id);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Fake release<");
+	assert_contains(reply.body, "This release is on the blocklist of Thistle (1981) since ");
+	assert_contains(reply.body, "This release is already on the blocklist; this only deletes its files.");
+	assert_contains(reply.body, "Delete its files");
+	assert_lacks(reply.body, "Block this release and delete its files");
+	assert_lacks(reply.body, "Delete its files only");
+	axis_test_reply_clear(&reply);
+	/* Not for a viewer. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "delete-download");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, confirm);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "This release is already on the blocklist; you are only confirming that its files are "
+		"deleted.");
+	axis_test_reply_clear(&reply);
+	digest = junk_digest(fx, id);
+	form = g_strdup_printf("confirm=yes&seen=blocked&digest=%s", digest);
+	reply = post_as(fx, fx->admin, confirm, confirm, form);
+	if (reply.status != 303)
+		g_error("expected a redirect, got %u:\n%s", reply.status, reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+	/* The blocklist is as it was, and no search began. */
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_blocklist WHERE reason = 'fake'");
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+	/* Once the files are gone: the line, and nothing to delete. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "This release is on the blocklist of Thistle (1981) since ");
+	assert_lacks(reply.body, "Delete its files");
+	axis_test_reply_clear(&reply);
+}
+
+static void
+test_fake_release_files_gone(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *confirm = NULL;
+	gint64 download = 0;
+	gint64 id = fake_junk_import(fx, &download, &dir);
+	AxisTestReply reply;
+
+	{
+		g_autofree gchar *film = g_build_filename(dir, JUNK_RELEASE ".mkv", NULL);
+		g_autofree gchar *nfo = g_build_filename(dir, JUNK_RELEASE ".nfo", NULL);
+
+		g_assert_cmpint(g_remove(film), ==, 0);
+		g_assert_cmpint(g_remove(nfo), ==, 0);
+		g_assert_cmpint(g_remove(dir), ==, 0);
+	}
+	page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+	confirm = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", id);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "This release is on the blocklist of Thistle (1981) since ");
+	assert_contains(reply.body, "The files of this download are gone");
+	assert_lacks(reply.body, "delete-download");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, confirm);
+	assert_contains(reply.body, "gone already");
+	assert_lacks(reply.body, "name=\"digest\"");
+	axis_test_reply_clear(&reply);
+}
+
 /* Spec (import): an import that did not come from a search has no blocklist
  * line and no block choice, and says why. */
 static void
@@ -8299,6 +8406,8 @@ main(int argc, char **argv)
 	ADD("/web/imports/torrent-gone", test_a_torrent_gone_on_the_page);
 	ADD("/web/imports/move", test_a_move_on_the_page);
 	ADD("/web/imports/fake-release", test_fake_release_on_the_pages);
+	ADD("/web/imports/fake-release/delete-files", test_fake_release_delete_files);
+	ADD("/web/imports/fake-release/files-gone", test_fake_release_files_gone);
 	ADD("/web/imports/leftovers", test_leftovers_page);
 	ADD("/web/imports/leftovers-live", test_leftovers_live);
 	ADD("/web/imports/leftovers-unknown", test_leftovers_unknown);

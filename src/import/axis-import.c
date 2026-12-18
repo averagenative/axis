@@ -1364,6 +1364,7 @@ axis_import_close_deleted(
 	const AxisImportOwner *owner;
 	const gchar *state;
 	const gchar *params[2];
+	gboolean fake = FALSE;
 	AxisImportSettle settled = AXIS_IMPORT_SETTLED;
 	gint64 download_id;
 	gint64 current_owner;
@@ -1406,8 +1407,8 @@ axis_import_close_deleted(
 			}
 		}
 	}
-	ok = ok && axis_db_conn_exec(conn, "SELECT state, module, download_id, owner_id FROM import WHERE id = $1::bigint"
-		" FOR UPDATE", 1, params, &row, error);
+	ok = ok && axis_db_conn_exec(conn, "SELECT state, module, download_id, owner_id, reason FROM import"
+		" WHERE id = $1::bigint FOR UPDATE", 1, params, &row, error);
 	if (!ok)
 		goto out;
 	if (axis_db_result_get_n_rows(row) == 0) {
@@ -1419,6 +1420,12 @@ axis_import_close_deleted(
 	owner = axis_import_find_owner(self, axis_db_result_get_text(row, 0, 1));
 	download_id = row_int(row, 0, 2, 0);
 	current_owner = row_int(row, 0, 3, 0);
+	/* A fake release (the preview's "fake_release"): already dismissed, its
+	 * release blocklisted and its grab closed by Axis, so that only the files
+	 * and the download go, and no grab or blocklist is touched again. */
+	fake = g_strcmp0(state, "dismissed") == 0 && g_strcmp0(axis_db_result_get_text(row, 0, 4), "fake_release") == 0;
+	if (fake)
+		state = "fake_release";
 	/* As a dismissal: one left 'running' by a job that died is as waiting,
 	 * and one a job is placing now is refused. */
 	if (g_strcmp0(state, "running") == 0) {
@@ -1437,7 +1444,8 @@ axis_import_close_deleted(
 		}
 		state = "waiting";
 	}
-	if (g_strcmp0(state, "blocked") != 0 && g_strcmp0(state, "waiting") != 0 && g_strcmp0(state, "partial") != 0) {
+	if (g_strcmp0(state, "blocked") != 0 && g_strcmp0(state, "waiting") != 0 && g_strcmp0(state, "partial") != 0 &&
+	    !fake) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_CHANGED,
 			"That import is not waiting for a decision any more.");
 		ok = FALSE;
@@ -1505,9 +1513,9 @@ axis_import_close_deleted(
 		" client_removal = 'pending', client_removal_text = NULL, folder_removal = NULL, folder_removal_text = NULL"
 		" WHERE id = $1::bigint", 2, params, NULL, error) &&
 		axis_import_disc_stop(conn, import_id, "Stopped: the download was deleted.", error);
-	if (ok && target != NULL && owner != NULL && owner->info->download_deleted != NULL)
+	if (!fake && ok && target != NULL && owner != NULL && owner->info->download_deleted != NULL)
 		ok = owner->info->download_deleted(owner->data, conn, target, user, block, error);
-	else if (ok && target != NULL && owner != NULL && owner->info->dismissed != NULL)
+	else if (!fake && ok && target != NULL && owner != NULL && owner->info->dismissed != NULL)
 		ok = owner->info->dismissed(owner->data, conn, target, user, error);
 	text = g_strdup_printf("Asked to delete the download, on disk and at its client.%s%s", block ?
 		" The release was put on the blocklist too." : "", put_back > 0 ? " Files that an interrupted run had moved "

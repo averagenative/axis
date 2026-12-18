@@ -563,6 +563,9 @@ typedef struct
 	/* Whether its release is on the title's blocklist (an import of a
 	 * download of Axis's: its grab). */
 	AxisImportBlockState block;
+	/* A fake release (dismissed, fake_release): 1 when its files are still on
+	 * the disk (they can be deleted), -1 when they are gone, 0 otherwise. */
+	gint             fake_files;
 	gint64          now_us;
 	GError         *error;
 } ImportWork;
@@ -600,6 +603,16 @@ import_run(
 	    !axis_import_block_state(self->import, work->id, &work->block, &local))
 		g_debug("imports: an import's blocklist state could not be read: %s", local->message);
 	g_clear_error(&local);
+	if (work->error == NULL && work->info->download_id > 0 && g_strcmp0(work->info->state, "dismissed") == 0 &&
+	    g_strcmp0(work->info->reason, "fake_release") == 0) {
+		g_autoptr(AxisImportDeletePreview) preview = NULL;
+
+		if (axis_import_delete_preview(self->import, work->id, &preview, &local) && preview != NULL)
+			work->fake_files = preview->allowed ? 1 : preview->gone ? -1 : 0;
+		else if (local != NULL)
+			g_debug("imports: a fake release's files could not be looked at: %s", local->message);
+		g_clear_error(&local);
+	}
 	/* Its job in hand: where it stands, for its line. */
 	work->now_us = g_get_real_time();
 	if (work->error == NULL && !axis_job_live_read_pool(axis_import_get_pool(self->import), keys, &work->live, &local))
@@ -1884,6 +1897,21 @@ import_done(
 	if (axis_web_request_is_admin(request) &&
 	    (g_strcmp0(info->state, "blocked") == 0 || g_strcmp0(info->state, "waiting") == 0))
 		ADD(content, actions_card(request, info, work->choices, &work->block, &placed));
+	/* A fake release: the client removes the download with its files (asked
+	 * again if it does not); while they are still on the disk they can be
+	 * deleted here, and the release is on the blocklist already. */
+	if (axis_web_request_is_admin(request) && work->fake_files != 0) {
+		card = axis_web_storage_card(work->fake_files > 0 ? "Delete the files of this download" :
+			"The files of this download");
+		htmx_element_set_id(HTMX_ELEMENT(card), "import-delete-card");
+		if (work->fake_files > 0) {
+			ADD(card, delete_choices(info, &work->block));
+		} else {
+			ADD(card, axis_web_storage_text("help", "The files of this download are gone: there is nothing left to "
+				"delete."));
+		}
+		ADD(content, card);
+	}
 	/* A partly imported one has no card of actions; its download can be
 	 * deleted all the same (what it placed stays). */
 	if (axis_web_request_is_admin(request) && g_strcmp0(info->state, "partial") == 0 && info->download_id > 0) {

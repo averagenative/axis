@@ -129,6 +129,14 @@ download's line under **Finished lately** on the **Downloads** page says
 A release that you chose by hand and that was a fake appears under **Needs
 attention** and says that it was a fake release, not a failed download.
 
+The import's page says that the release is on the blocklist. While the
+client hasn't removed the download yet, so its files are still on the disk,
+the page offers one choice, **Delete its files**, with the sentence "This
+release is already on the blocklist; this only deletes its files." The
+confirmation opens with "This release is already on the blocklist; you are
+only confirming that its files are deleted." Once the files are gone, the
+page says so and offers nothing to delete.
+
 Axis counts a file as a program by its last extension, without regard to
 case. So `Show.S01E01.mkv.exe` is a program, and `Show.S01E01.exe.mkv` is
 not. A file in a folder of the download counts. These are the extensions:
