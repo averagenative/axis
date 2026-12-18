@@ -441,18 +441,18 @@ axis_xml_reader_free(AxisXmlReader *self)
 AxisXmlSingleByte
 axis_xml_single_byte_name(const gchar *name)
 {
-	static const gchar *const latin1[] = { "iso-8859-1", "iso_8859-1", "latin1", "l1", NULL };
-	static const gchar *const cp1252[] = { "windows-1252", "cp1252", NULL };
+	static const gchar *const latin1_names[] = { "iso-8859-1", "iso_8859-1", "latin1", "l1", NULL };
+	static const gchar *const cp1252_names[] = { "windows-1252", "cp1252", NULL };
 	guint i;
 
 	if (name == NULL)
 		return AXIS_XML_SINGLE_BYTE_NONE;
-	for (i = 0; latin1[i] != NULL; i++) {
-		if (g_ascii_strcasecmp(name, latin1[i]) == 0)
+	for (i = 0; latin1_names[i] != NULL; i++) {
+		if (g_ascii_strcasecmp(name, latin1_names[i]) == 0)
 			return AXIS_XML_SINGLE_BYTE_LATIN1;
 	}
-	for (i = 0; cp1252[i] != NULL; i++) {
-		if (g_ascii_strcasecmp(name, cp1252[i]) == 0)
+	for (i = 0; cp1252_names[i] != NULL; i++) {
+		if (g_ascii_strcasecmp(name, cp1252_names[i]) == 0)
 			return AXIS_XML_SINGLE_BYTE_CP1252;
 	}
 	return AXIS_XML_SINGLE_BYTE_NONE;
