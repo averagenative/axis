@@ -26,6 +26,7 @@
 
 #include "import/axis-book-epub.h"
 #include "import/axis-book-image.h"
+#include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-private.h"
 #include "modules/books/axis-books-read-page.h"
 #include "storage/axis-storage-error.h"
@@ -538,9 +539,13 @@ typedef struct
 	gint64             book_id;
 	gint64             user_id;
 	gboolean           may_download;
+	gint64             want_copy;	/* the copy the address names (?copy=, c<id>), 0: none */
 	/* Found. */
 	BookRow            row;
 	guint              status;	/* 0: shown; else a refusal's */
+	gint64             copy_id;	/* the EPUB copy read, 0: the book's own file */
+	gboolean           family;	/* the file is of the MOBI family */
+	AxisBooksCopyStatus copy_status;
 	gint               fd;
 	AxisBookSource     src;
 	AxisBookEpub      *epub;
@@ -576,11 +581,27 @@ open_book(
 	o->fd = -1;
 	if (!read_book_row(self, o->book_id, &o->row, &o->error))
 		return FALSE;
-	if (!o->row.exists || o->row.book_file_id == 0 || !readable_format(o->row.format)) {
+	o->family = o->row.exists && o->row.book_file_id != 0 && axis_books_convert_format(o->row.format);
+	if (!o->row.exists || o->row.book_file_id == 0 || (!readable_format(o->row.format) && !o->family)) {
 		o->status = 404;
 		return FALSE;
 	}
-	o->fd = open_row_file(self, &o->row, &st, &status, &o->error);
+	if (o->family) {
+		/* Its EPUB copy, only while every rule of "A copy is used only
+		 * when" holds, checked now. */
+		gboolean unavailable = FALSE;
+
+		o->fd = axis_books_convert_open_copy(self, o->row.book_file_id, &o->copy_id, &st, &o->copy_status,
+			&unavailable, &o->error);
+		if (o->fd < 0) {
+			if (o->copy_status != AXIS_BOOKS_COPY_OK)
+				o->copy_id = 0;
+			o->status = unavailable ? 503 : 404;
+			return FALSE;
+		}
+	} else {
+		o->fd = open_row_file(self, &o->row, &st, &status, &o->error);
+	}
 	if (o->fd < 0) {
 		o->status = status;
 		return FALSE;
@@ -724,15 +745,36 @@ refused(
 	return not_found(request);
 }
 
+/* A chapter's or a page's address; one of an EPUB copy names the copy. */
 static gchar *
 read_href(
 	gint64 book_id,
+	gint64 copy,
 	guint  n,
 	guint  p
 ){
+	g_autofree gchar *query = copy > 0 ? g_strdup_printf("?copy=%" G_GINT64_FORMAT, copy) : NULL;
+
 	if (p == 0)
-		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u", book_id, n);
-	return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u/%u", book_id, n, p);
+		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u%s", book_id, n, query != NULL ? query : "");
+	return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u/%u%s", book_id, n, p, query != NULL ? query : "");
+}
+
+/* ?copy=: the copy an address names, 0 when it names none (or not as a
+ * number of 1 to 19 digits). */
+static gint64
+copy_param(HtmxRequest *request)
+{
+	const gchar *value = htmx_request_get_query_param(request, "copy");
+	gsize i;
+
+	if (value == NULL || value[0] < '1' || value[0] > '9' || strlen(value) > 18)
+		return 0;
+	for (i = 0; value[i] != '\0'; i++) {
+		if (!g_ascii_isdigit(value[i]))
+			return 0;
+	}
+	return g_ascii_strtoll(value, NULL, 10);
 }
 
 /* A lang taken from the book's file: letters, digits and hyphens. */
@@ -812,15 +854,87 @@ heading(
 }
 
 static HtmxNode *
-download_link(gint64 book_id)
-{
-	g_autofree gchar *href = g_strdup_printf("/books/%" G_GINT64_FORMAT "/file", book_id);
-	HtmxNode *a = link_node(href, "Download", "button");
+file_link(
+	const gchar *href,
+	const gchar *label
+){
+	HtmxNode *a = link_node(href, label, "button");
 
 	htmx_element_set_attribute(HTMX_ELEMENT(a), "download", "");
 	/* A file, not a page: htmx does not boost it. */
 	htmx_element_set_attribute(HTMX_ELEMENT(a), "hx-boost", "false");
 	return a;
+}
+
+static HtmxNode *
+download_link(gint64 book_id)
+{
+	g_autofree gchar *href = g_strdup_printf("/books/%" G_GINT64_FORMAT "/file", book_id);
+
+	return file_link(href, "Download");
+}
+
+/* Both files of a book of the MOBI family that has its EPUB copy. */
+static void
+add_downloads(
+	HtmxNode *parent,
+	gint64    book_id,
+	gboolean  copy
+){
+	g_autofree gchar *file = g_strdup_printf("/books/%" G_GINT64_FORMAT "/file", book_id);
+
+	add(parent, file_link(file, copy ? "Download the file" : "Download"));
+	if (copy) {
+		g_autofree gchar *epub = g_strdup_printf("/books/%" G_GINT64_FORMAT "/file/epub", book_id);
+
+		add(parent, file_link(epub, "Download as EPUB (made by Axis)"));
+	}
+}
+
+/* Why a book of the MOBI family is not read now, from what the use found
+ * (and the copy asked for, as one that someone waits on, when there is
+ * none). */
+static gchar *
+copy_not_used(
+	AxisBooks *self,
+	Opened    *o,
+	gboolean   ask
+){
+	AxisBooksCopyInfo info;
+	g_autoptr(GError) local = NULL;
+	gchar *text = NULL;
+
+	if (ask && o->copy_status == AXIS_BOOKS_COPY_NONE) {
+		gint64 id = 0;
+
+		if (!axis_books_convert_ask(self, o->row.book_file_id, FALSE, &id, &local)) {
+			g_message("books: no EPUB copy of book %" G_GINT64_FORMAT " is asked for now: %s", o->book_id,
+				local->message);
+			g_clear_error(&local);
+		}
+	}
+	if (!axis_books_convert_info(self, o->row.book_file_id, &info, &local)) {
+		g_message("books: what is known of the EPUB copy of book %" G_GINT64_FORMAT " is not read: %s", o->book_id,
+			local->message);
+		memset(&info, 0, sizeof(info));
+	}
+	switch (o->copy_status) {
+	case AXIS_BOOKS_COPY_FILE_AWAY:
+		text = g_strdup_printf("The book's file cannot be found on %s right now. Axis offers the EPUB copy only while "
+			"the file is there.", info.disk != NULL ? info.disk : "its disk");
+		break;
+	case AXIS_BOOKS_COPY_CHANGED:
+		text = g_strdup("The book's file changed since Axis filed it, so its EPUB copy is not used.");
+		break;
+	case AXIS_BOOKS_COPY_GONE:
+		text = g_strdup("Axis is making the EPUB copy again.");
+		break;
+	default:
+		text = axis_books_copy_sentence(&info);
+		break;
+	}
+	axis_books_copy_info_clear(&info);
+	return text;
 }
 
 /* ── The contents ───────────────────────────────────────────────── */
@@ -853,6 +967,7 @@ read_place(
 	gint64      user_id,
 	gint64      book_id,
 	gint64     *file,
+	gint64     *copy,
 	guint      *item,
 	guint      *page,
 	gboolean   *found,
@@ -866,10 +981,11 @@ read_place(
 
 	*found = FALSE;
 	*file = 0;
+	*copy = 0;
 	params[0] = user;
 	params[1] = book;
-	if (!axis_db_pool_exec(self->pool, "SELECT coalesce(book_file_id, 0), item, page FROM book_place"
-	    " WHERE user_id = $1 AND book_id = $2", 2, params, &result, error))
+	if (!axis_db_pool_exec(self->pool, "SELECT coalesce(book_file_id, 0), item, page, coalesce(conversion_id, 0)"
+	    " FROM book_place WHERE user_id = $1 AND book_id = $2", 2, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
 		return TRUE;
@@ -879,6 +995,7 @@ read_place(
 	*item = (guint)n;
 	axis_db_result_get_int64(result, 0, 2, &n);
 	*page = (guint)n;
+	axis_db_result_get_int64(result, 0, 3, copy);
 	return TRUE;
 }
 
@@ -893,6 +1010,7 @@ start_href(
 	GError    **error
 ){
 	gint64 file = 0;
+	gint64 copy = 0;
 	guint item = 0;
 	guint page = 0;
 	gboolean found = FALSE;
@@ -900,15 +1018,16 @@ start_href(
 
 	*continues = FALSE;
 	*elsewhere = FALSE;
-	if (!read_place(self, o->user_id, o->book_id, &file, &item, &page, &found, error))
+	if (!read_place(self, o->user_id, o->book_id, &file, &copy, &item, &page, &found, error))
 		return NULL;
-	if (found && file == o->row.book_file_id && item >= 1 && item <= axis_book_epub_get_n_spine(o->epub)) {
+	if (found && file == o->row.book_file_id && copy == o->copy_id && item >= 1 &&
+	    item <= axis_book_epub_get_n_spine(o->epub)) {
 		*continues = TRUE;
-		return read_href(o->book_id, item, page);
+		return read_href(o->book_id, o->copy_id, item, page);
 	}
 	*elsewhere = found;
 	first = linear_from(o->epub, 0, 1);
-	return read_href(o->book_id, first >= 0 ? (guint)first + 1 : 1, 0);
+	return read_href(o->book_id, o->copy_id, first >= 0 ? (guint)first + 1 : 1, 0);
 }
 
 /* An entry's target: the spine's item of its name, with ?to= for a
@@ -927,9 +1046,12 @@ entry_href(
 	if (entry->fragment != NULL) {
 		g_autofree gchar *to = axis_book_percent_encode(entry->fragment);
 
+		if (o->copy_id > 0)
+			return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%d?copy=%" G_GINT64_FORMAT "&to=%s", o->book_id,
+				spine + 1, o->copy_id, to);
 		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%d?to=%s", o->book_id, spine + 1, to);
 	}
-	return read_href(o->book_id, (guint)spine + 1, 0);
+	return read_href(o->book_id, o->copy_id, (guint)spine + 1, 0);
 }
 
 /* The contents' list, levels nested as ol within li. */
@@ -956,7 +1078,7 @@ contents_list(Opened *o)
 			HtmxNode *li = htmx_node_new("li");
 
 			if (s->linear && g_strcmp0(it->media_type, READ_MEDIA_TYPE) == 0) {
-				g_autofree gchar *href = read_href(o->book_id, i + 1, 0);
+				g_autofree gchar *href = read_href(o->book_id, o->copy_id, i + 1, 0);
 
 				add(li, link_node(href, label, NULL));
 			} else {
@@ -1019,7 +1141,25 @@ contents_run(
 	gboolean elsewhere = FALSE;
 
 	if (!open_book(self, o)) {
-		if (o->error != NULL || o->problem == NULL)
+		if (o->error != NULL)
+			return;
+		/* A book of the MOBI family whose copy is not used now: why. */
+		if (o->family) {
+			g_autofree gchar *why = copy_not_used(self, o, TRUE);
+
+			wrapper = reader_wrapper();
+			add(wrapper, heading(o->row.title, o->row.authors));
+			add(wrapper, para(NULL, why));
+			if (o->may_download && o->copy_status != AXIS_BOOKS_COPY_FILE_AWAY) {
+				actions = htmx_node_new("p");
+				htmx_element_add_class(HTMX_ELEMENT(actions), "book-reader-actions");
+				add_downloads(actions, o->book_id, FALSE);
+				add(wrapper, actions);
+			}
+			work->content = wrapper;
+			return;
+		}
+		if (o->problem == NULL)
 			return;
 	}
 	wrapper = reader_wrapper();
@@ -1042,11 +1182,18 @@ contents_run(
 	htmx_element_add_class(HTMX_ELEMENT(actions), "book-reader-actions");
 	add(actions, link_node(start, continues ? "Continue reading" : "Start reading", "button button-primary"));
 	if (o->may_download)
-		add(actions, download_link(o->book_id));
+		add_downloads(actions, o->book_id, o->copy_id > 0);
 	add(wrapper, actions);
-	if (elsewhere)
-		add(wrapper, para("book-reader-note", "Your place was in another file of this book, which Axis no longer "
-			"has, so reading starts again."));
+	if (o->copy_id > 0)
+		add(wrapper, para("book-reader-note", "You read an EPUB copy that Axis made of the book's file. The book's own "
+			"file stays as it is."));
+	if (o->want_copy > 0 && o->want_copy != o->copy_id)
+		add(wrapper, para("book-reader-note", "Axis made the EPUB copy of this book again since that page was shown, "
+			"so the place in it starts again."));
+	else if (elsewhere)
+		add(wrapper, para("book-reader-note", o->copy_id > 0 ? "Your place was in another file or another EPUB copy "
+			"of this book, which Axis no longer has, so reading starts again." : "Your place was in another file of "
+			"this book, which Axis no longer has, so reading starts again."));
 	if (axis_book_epub_get_pre_paginated(o->epub))
 		add(wrapper, para("book-reader-note", "This book is laid out page by page, such as a picture book. Axis shows "
 			"its text and pictures in one column, and it may read better downloaded."));
@@ -1097,6 +1244,7 @@ handle_contents(
 	work = g_new0(ContentsWork, 1);
 	work->o.fd = -1;
 	work->o.book_id = id;
+	work->o.want_copy = copy_param(request);
 	work->o.user_id = axis_web_request_get_user_id(request);
 	work->o.may_download = TRUE;
 	return gate_enter(self, &self->reader->renders, request, contents_run, contents_done, work, contents_work_free);
@@ -1182,18 +1330,23 @@ write_place(
 	g_autofree gchar *file = g_strdup_printf("%" G_GINT64_FORMAT, work->o.row.book_file_id);
 	g_autofree gchar *item = g_strdup_printf("%u", work->n);
 	g_autofree gchar *page = g_strdup_printf("%u", work->p);
-	const gchar *params[5];
+	g_autofree gchar *copy = g_strdup_printf("%" G_GINT64_FORMAT, work->o.copy_id);
+	const gchar *params[6];
 
 	params[0] = user;
 	params[1] = book;
 	params[2] = file;
 	params[3] = item;
 	params[4] = page;
-	return axis_db_pool_exec(self->pool, "INSERT INTO book_place AS p (user_id, book_id, book_file_id, item, page)"
-		" VALUES ($1, $2, $3, $4, $5) ON CONFLICT (user_id, book_id) DO UPDATE SET book_file_id = EXCLUDED.book_file_id,"
-		" item = EXCLUDED.item, page = EXCLUDED.page, updated_at = now()"
-		" WHERE (p.book_file_id, p.item, p.page) IS DISTINCT FROM (EXCLUDED.book_file_id, EXCLUDED.item, EXCLUDED.page)",
-		5, params, NULL, error);
+	params[5] = copy;
+	/* In a copy, the copy too: a place in another copy starts again. */
+	return axis_db_pool_exec(self->pool, "INSERT INTO book_place AS p (user_id, book_id, book_file_id, item, page,"
+		" conversion_id) VALUES ($1, $2, $3, $4, $5, nullif($6::bigint, 0)) ON CONFLICT (user_id, book_id) DO UPDATE"
+		" SET book_file_id = EXCLUDED.book_file_id, item = EXCLUDED.item, page = EXCLUDED.page,"
+		" conversion_id = EXCLUDED.conversion_id, updated_at = now()"
+		" WHERE (p.book_file_id, p.item, p.page, p.conversion_id)"
+		"  IS DISTINCT FROM (EXCLUDED.book_file_id, EXCLUDED.item, EXCLUDED.page, EXCLUDED.conversion_id)",
+		6, params, NULL, error);
 }
 
 /* Previous, Contents and Next. */
@@ -1202,26 +1355,29 @@ page_nav(PageWork *work)
 {
 	HtmxNode *nav = htmx_node_new("nav");
 	gint64 id = work->o.book_id;
+	gint64 copy = work->o.copy_id;
 	g_autofree gchar *contents = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read", id);
 
 	htmx_element_add_class(HTMX_ELEMENT(nav), "book-reader-nav");
 	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Pages");
 	if (work->p > 1) {
-		g_autofree gchar *href = read_href(id, work->n, work->p - 1);
+		g_autofree gchar *href = read_href(id, copy, work->n, work->p - 1);
 
 		add(nav, link_node(href, "Previous", "button"));
 	} else if (work->previous >= 0) {
-		g_autofree gchar *href = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%d/last", id, work->previous + 1);
+		g_autofree gchar *href = copy > 0 ? g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%d/last?copy=%"
+			G_GINT64_FORMAT, id, work->previous + 1, copy) : g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%d/last",
+			id, work->previous + 1);
 
 		add(nav, link_node(href, "Previous", "button"));
 	}
 	add(nav, link_node(contents, "Contents", "button"));
 	if (work->p >= 1 && work->p < work->n_pages) {
-		g_autofree gchar *href = read_href(id, work->n, work->p + 1);
+		g_autofree gchar *href = read_href(id, copy, work->n, work->p + 1);
 
 		add(nav, link_node(href, "Next", "button"));
 	} else if (work->next >= 0) {
-		g_autofree gchar *href = read_href(id, (guint)work->next + 1, 0);
+		g_autofree gchar *href = read_href(id, copy, (guint)work->next + 1, 0);
 
 		add(nav, link_node(href, "Next", "button"));
 	}
@@ -1264,6 +1420,18 @@ page_run(
 	if (!open_book(self, o)) {
 		if (o->problem != NULL)
 			work->chapter_problem = g_strdup(o->problem);
+		/* A page of a copy that is no longer used: the contents say why. */
+		if (o->family && o->error == NULL && o->problem == NULL && o->status != 503)
+			work->redirect = o->want_copy > 0 ? g_strdup_printf("/books/%" G_GINT64_FORMAT "/read?copy=%"
+				G_GINT64_FORMAT, o->book_id, o->want_copy) : g_strdup_printf("/books/%" G_GINT64_FORMAT "/read",
+				o->book_id);
+		return;
+	}
+	/* An address of another copy than the one used now: the contents, which
+	 * say that the copy was made again. */
+	if (o->want_copy > 0 && o->want_copy != o->copy_id) {
+		work->redirect = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read?copy=%" G_GINT64_FORMAT, o->book_id,
+			o->want_copy);
 		return;
 	}
 	if (work->n > axis_book_epub_get_n_spine(o->epub)) {
@@ -1287,8 +1455,8 @@ page_run(
 	}
 	if (work->last) {
 		/* 303 to its last page, or to its first address, which says why. */
-		work->redirect = chapter != NULL ? read_href(o->book_id, work->n, axis_book_chapter_get_n_pages(chapter)) :
-			read_href(o->book_id, work->n, 0);
+		work->redirect = chapter != NULL ? read_href(o->book_id, o->copy_id, work->n,
+			axis_book_chapter_get_n_pages(chapter)) : read_href(o->book_id, o->copy_id, work->n, 0);
 		return;
 	}
 	if (chapter != NULL) {
@@ -1299,8 +1467,9 @@ page_run(
 			guint page = id > 0 ? axis_book_chapter_page_of_id(chapter, id) : 0;
 
 			if (page > 0) {
-				work->redirect = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u/%u#bk-%u", o->book_id, work->n,
-					page, id);
+				g_autofree gchar *href = read_href(o->book_id, o->copy_id, work->n, page);
+
+				work->redirect = g_strdup_printf("%s#bk-%u", href, id);
 				return;
 			}
 		}
@@ -1328,6 +1497,7 @@ page_run(
 		memset(&pctx, 0, sizeof(pctx));
 		pctx.book_id = o->book_id;
 		pctx.file_id = o->row.book_file_id;
+		pctx.copy_id = o->copy_id;
 		pctx.spine = work->n - 1;
 		pctx.page = work->p;
 		work->pixels = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -1423,6 +1593,7 @@ page_request(
 	work->o.book_id = id;
 	work->o.user_id = axis_web_request_get_user_id(request);
 	work->o.may_download = TRUE;
+	work->o.want_copy = copy_param(request);
 	work->n = n;
 	work->p = p;
 	work->last = last;
@@ -1460,7 +1631,7 @@ handle_page(
 typedef struct
 {
 	Opened   o;
-	guint    f;	/* the book's file, as the address says */
+	guint    f;	/* the book's file, as the address says; 0 with a copy's */
 	guint    m;	/* the manifest's item, 1-based */
 	GBytes  *bytes;
 	const gchar *type;
@@ -1490,8 +1661,10 @@ image_run(
 
 	if (!open_book(self, o))
 		return;
-	/* f is the book's file; m an item of its manifest. */
-	if ((gint64)work->f != o->row.book_file_id || work->m > axis_book_epub_get_n_items(o->epub)) {
+	/* f is the book's file, read as it is, or c<id> the copy read now; m an
+	 * item of its manifest.  An image of another copy is not there. */
+	if ((o->want_copy > 0 ? o->want_copy != o->copy_id : (o->copy_id != 0 || (gint64)work->f != o->row.book_file_id)) ||
+	    work->m > axis_book_epub_get_n_items(o->epub)) {
 		o->status = 404;
 		return;
 	}
@@ -1540,18 +1713,30 @@ handle_image(
 ){
 	AxisBooks *self = user_data;
 	ImageWork *work;
+	const gchar *segment = params != NULL ? g_hash_table_lookup(params, "f") : NULL;
+	gint64 copy = 0;
 	guint id = 0;
 	guint f = 0;
 	guint m = 0;
 
-	if (!param_number(params, "id", &id) || !param_number(params, "f", &f) || !param_number(params, "m", &m) ||
-	    m > AXIS_BOOK_EPUB_MAX_MANIFEST)
+	/* The file segment: the book's file's id, or c and the copy's. */
+	if (segment != NULL && segment[0] == 'c') {
+		guint n = 0;
+
+		if (!address_number(segment + 1, &n))
+			return not_found(request);
+		copy = n;
+	} else if (!param_number(params, "f", &f)) {
+		return not_found(request);
+	}
+	if (!param_number(params, "id", &id) || !param_number(params, "m", &m) || m > AXIS_BOOK_EPUB_MAX_MANIFEST)
 		return not_found(request);
 	if (!axis_web_request_may_handle_books(request))
 		return may_not(request);
 	work = g_new0(ImageWork, 1);
 	work->o.fd = -1;
 	work->o.book_id = id;
+	work->o.want_copy = copy;
 	work->f = f;
 	work->m = m;
 	return gate_enter(self, &self->reader->images, request, image_run, image_done, work, image_work_free);
@@ -1632,6 +1817,7 @@ axis_books_read_offer_clear(AxisBooksReadOffer *offer)
 	g_free(offer->format);
 	g_free(offer->problem);
 	g_free(offer->read_href);
+	g_free(offer->copy_text);
 	memset(offer, 0, sizeof(*offer));
 }
 
@@ -1655,7 +1841,9 @@ axis_books_read_offer(
 		return FALSE;
 	offer->has_file = o.row.exists && o.row.book_file_id != 0;
 	offer->format = g_strdup(o.row.format);
-	if (!offer->has_file || !readable_format(o.row.format)) {
+	offer->family = offer->has_file && axis_books_convert_format(o.row.format);
+	offer->book_file_id = o.row.book_file_id;
+	if (!offer->has_file || (!readable_format(o.row.format) && !offer->family)) {
 		opened_clear(&o);
 		return TRUE;
 	}
@@ -1666,6 +1854,18 @@ axis_books_read_offer(
 			opened_clear(&o);
 			return FALSE;
 		}
+		if (o.family) {
+			AxisBooksCopyInfo info;
+
+			offer->copy_text = copy_not_used(self, &o, FALSE);
+			if (axis_books_convert_info(self, offer->book_file_id, &info, NULL)) {
+				offer->may_try_again = g_strcmp0(info.state, "failed") == 0;
+				offer->may_make = info.id == 0 && !info.convert_on;
+				axis_books_copy_info_clear(&info);
+			}
+			opened_clear(&o);
+			return TRUE;
+		}
 		offer->problem = g_steal_pointer(&o.problem);
 		if (offer->problem == NULL && o.status == 503)
 			offer->problem = g_strdup("the disk that holds its file is offline");
@@ -1673,6 +1873,15 @@ axis_books_read_offer(
 		return TRUE;
 	}
 	offer->readable = TRUE;
+	if (o.family) {
+		AxisBooksCopyInfo info;
+
+		offer->copy = TRUE;
+		if (axis_books_convert_info(self, offer->book_file_id, &info, NULL)) {
+			offer->copy_text = axis_books_copy_sentence(&info);
+			axis_books_copy_info_clear(&info);
+		}
+	}
 	offer->read_href = start_href(self, &o, &offer->continues, &elsewhere, error);
 	opened_clear(&o);
 	return offer->read_href != NULL;
@@ -1681,7 +1890,8 @@ axis_books_read_offer(
 HtmxNode *
 axis_books_read_offer_card(
 	gint64                    book_id,
-	const AxisBooksReadOffer *offer
+	const AxisBooksReadOffer *offer,
+	HtmxNode                 *actions
 ){
 	HtmxNode *card = axis_web_storage_card("Read");
 	HtmxNode *line = htmx_node_new("p");
@@ -1691,25 +1901,100 @@ axis_books_read_offer_card(
 	if (offer->readable)
 		add(line, link_node(offer->read_href, offer->continues ? "Continue reading" : "Start reading",
 			"button button-primary"));
-	add(line, download_link(book_id));
+	add_downloads(line, book_id, offer->family && offer->copy);
 	add(card, line);
 	if (g_strcmp0(offer->format, "pdf") == 0) {
 		add(card, para(NULL, "This book is a PDF. Download it to read it."));
-	} else if (g_strcmp0(offer->format, "mobi") == 0 || g_strcmp0(offer->format, "azw") == 0 ||
-	           g_strcmp0(offer->format, "azw3") == 0) {
+	} else if (offer->family) {
 		g_autofree gchar *upper = g_ascii_strup(offer->format, -1);
 		/* "a MOBI file", "an AZW3 file". */
-		g_autofree gchar *text = g_strdup_printf("This book is %s %s file. Download it to read it.",
-			upper[0] == 'A' ? "an" : "a", upper);
+		/* (A copy that failed: no "until then".) */
+		g_autofree gchar *text = g_strdup_printf("This book is %s %s file. %s", upper[0] == 'A' ? "an" : "a", upper,
+			offer->copy ? "Axis reads it, and offers it as EPUB, through an EPUB copy that it made; the book's own "
+			"file stays as it is." : offer->may_try_again ? "Download it to read it." : "Axis reads it through an "
+			"EPUB copy that it makes; until then, download it to read it.");
 
 		add(card, para(NULL, text));
+		if (offer->copy_text != NULL)
+			add(card, para(NULL, offer->copy_text));
+		/* (Send to Kindle, which would send the copy, is not built yet.) */
 	} else if (offer->problem != NULL) {
 		g_autofree gchar *text = g_strdup_printf("Axis cannot show this book: %s. Download it to read it.",
 			offer->problem);
 
 		add(card, para(NULL, text));
 	}
+	if (actions != NULL)
+		add(card, actions);
 	return card;
+}
+
+/* ── Download of the EPUB copy ──────────────────────────────────── */
+
+/* On the preview's thread: the book's EPUB copy, opened as each use opens
+ * it, named <Title> - <Author>.epub. */
+static gboolean
+copy_resolve(
+	gpointer                  data,
+	AxisWebPreviewAttachment *attachment,
+	GError                  **error
+){
+	DownloadWork *work = data;
+	BookRow row;
+	AxisBooksCopyStatus status = AXIS_BOOKS_COPY_NONE;
+	gboolean unavailable = FALSE;
+	gint64 copy = 0;
+
+	if (!read_book_row(work->owner, work->book_id, &row, error))
+		return FALSE;
+	attachment->status = 404;
+	attachment->heading = "Not found";
+	attachment->message = "This book has no EPUB copy that Axis can offer now. Its page says why.";
+	if (row.exists && row.book_file_id != 0 && axis_books_convert_format(row.format)) {
+		gint fd = axis_books_convert_open_copy(work->owner, row.book_file_id, &copy, &attachment->st, &status,
+			&unavailable, error);
+
+		if (fd < 0 && error != NULL && *error != NULL) {
+			book_row_clear(&row);
+			return FALSE;
+		}
+		if (fd >= 0) {
+			attachment->fd = fd;
+			attachment->status = 0;
+			attachment->name = row.authors != NULL ? g_strdup_printf("%s - %s.epub", row.title, row.authors) :
+				g_strdup_printf("%s.epub", row.title);
+			attachment->content_type = "application/epub+zip";
+		} else if (unavailable) {
+			attachment->status = 503;
+			attachment->heading = "The disk is not there";
+			attachment->message = "The disk that holds this book's file is offline or does not answer. Try again when "
+				"it is back.";
+		}
+	}
+	book_row_clear(&row);
+	return TRUE;
+}
+
+static HtmxResponse *
+handle_copy_file(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	AxisBooks *self = user_data;
+	DownloadWork *work;
+	guint id = 0;
+
+	if (!param_number(params, "id", &id))
+		return not_found(request);
+	if (!axis_web_request_may_handle_books(request))
+		return may_not(request);
+	if (self->preview == NULL)
+		return not_found(request);
+	work = g_new0(DownloadWork, 1);
+	work->owner = axis_books_ref(self);
+	work->book_id = id;
+	return axis_web_preview_serve_attachment(self->preview, request, copy_resolve, work, download_work_free);
 }
 
 /* ── Routes ─────────────────────────────────────────────────────── */
@@ -1725,4 +2010,5 @@ axis_books_read_register(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/:id/read/:n", AXIS_WEB_ROUTE_DEFAULT, handle_item, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/:id/read/:n/:p", AXIS_WEB_ROUTE_DEFAULT, handle_page, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/:id/file", AXIS_WEB_ROUTE_DEFAULT, handle_file, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/books/:id/file/epub", AXIS_WEB_ROUTE_DEFAULT, handle_copy_file, self);
 }

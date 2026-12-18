@@ -53,6 +53,7 @@ document() {
 		docs/24-use-plugins.md|docs/25-run-scripts-on-events.md|\
 		docs/26-get-notices-outside-axis.md|\
 		docs/27-filter-delay-and-protect.md|docs/28-write-a-plugin.md|\
+		docs/31-read-or-download-a-book.md|\
 		docs/32-run-your-own-matrix-server.md|\
 		docs/PLUGIN-API.md|docs/PLUGIN-EVENTS.md|docs/PLUGIN-INTERNALS.md|\
 		docs/images/24-plugin.png|docs/images/24-plugins.png|\

@@ -1441,6 +1441,14 @@ accounted(
 	        " UNION ALL SELECT 1 FROM import_handover h JOIN import i ON i.id = h.import_id"
 	        " WHERE h.volume_id = $1::bigint AND h.work_name = $2 AND h.step IN ('copying', 'copied', 'removing')"
 	        " AND i.state IN ('waiting', 'running', 'blocked')"
+	        /* A run's files of a book's EPUB copy, by their names: its
+	         * conversion's id and the token of the lease it holds (stage 2c). */
+	        " UNION ALL SELECT 1 FROM book_conversion c"
+	        " WHERE c.id = substring($2 FROM '^\\.axis-convert-([1-9][0-9]{0,17})-')::bigint"
+	        " AND c.state IN ('running', 'placing') AND $2 IN ("
+	        "  '.axis-convert-' || c.id || '-' || replace(c.lease::text, '-', '') || '-source',"
+	        "  '.axis-convert-' || c.id || '-' || replace(c.lease::text, '-', '') || '-raw',"
+	        "  '.axis-convert-' || c.id || '-' || replace(c.lease::text, '-', '') || '-epub')"
 	        " LIMIT 1", 2, params, &result, error))
 		return FALSE;
 	*yes = axis_db_result_get_n_rows(result) > 0;

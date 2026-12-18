@@ -79,6 +79,16 @@
 	" ORDER BY h.id DESC LIMIT 1), 'other')" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id WHERE b.id = $1::bigint"
 
+/* A book of the Books module, by its id, and its EPUB copy (stage 2c):
+ * "ready" when a file of it has one, "no_file" when it has no file, else
+ * "other". */
+#define PROBE_BOOK_COPY "SELECT t.title || coalesce(' by ' || (SELECT a.name FROM meta_book_credit c" \
+	" JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND c.role = 'author'" \
+	" ORDER BY c.position LIMIT 1), ''), CASE WHEN EXISTS (SELECT 1 FROM book_conversion v JOIN book_file f" \
+	" ON f.id = v.book_file_id WHERE f.book_id = b.id AND v.state = 'ready') THEN 'ready'" \
+	" WHEN NOT EXISTS (SELECT 1 FROM book_file f WHERE f.book_id = b.id) THEN 'no_file' ELSE 'other' END" \
+	" FROM book b JOIN meta_title t ON t.id = b.title_id WHERE b.id = $1::bigint"
+
 /* A worker, by its name, and $2 the second the notice was told: "refused"
  * and "paused" when it has that notice now, "heard" when it was heard from
  * in the last two minutes, "back" when it was heard from after the notice
@@ -338,6 +348,24 @@ books_handover(
 	if (state_is(end, "taken_back"))
 		return say("The file of %s was taken back into the recycle folder.", book);
 	return say("The file of %s no longer waits in an ingest folder.", book);
+}
+
+/* A book whose EPUB copy failed at its third strike (stage 2c): a copy made
+ * now, or its file gone. */
+static gchar *
+books_convert(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *book = thing(end, "book", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed from Axis.", book);
+	if (state_is(end, "ready"))
+		return say("%s has an EPUB copy now.", book);
+	if (state_is(end, "no_file"))
+		return say("The file of %s is no longer in the library.", book);
+	return say("The EPUB copy of %s no longer needs a look.", book);
 }
 
 /* A download client, and an indexer: "ok" is the state of one whose last
@@ -832,6 +860,11 @@ static const Kind catalogue[] = {
 	  "Axis no longer counts the titles migrated through %s that wait for you", "connection", NULL },
 	{ { "books.attention", "the books", PROBE_BOOK, NAMED }, books_attention, NULL,
 	  "Axis no longer checks whether %s needs attention", "book", NULL },
+	{ { "books.convert", "the books", PROBE_BOOK_COPY, NAMED }, books_convert, NULL,
+	  "Axis no longer checks whether %s has an EPUB copy", "book", NULL },
+	{ { "books.converter", "the books", NULL, ALONE }, NULL,
+	  "Axis's book converter works again, or no conversion waits for it now%s.",
+	  "Axis no longer checks whether its book converter works", NULL, NULL },
 	{ { "books.handover", "the books", PROBE_HANDOVER, NAMED }, books_handover, NULL,
 	  "Axis no longer checks whether the file it handed over for %s was taken", "book", NULL },
 	{ { "books.signin", "the books provider's sign-in", NULL, ALONE }, NULL,

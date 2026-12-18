@@ -33,8 +33,10 @@
 #include "core/axis-module-state.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-read.h"
 #include "probe/axis-probe.h"
+#include "storage/axis-storage.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
@@ -869,8 +871,10 @@ test_read_not_epub(Fixture *fx, gconstpointer data)
 		const gchar *says;
 	} cases[] = {
 		{ fx->lanterns, "This book is a PDF. Download it to read it." },
-		{ fx->mobi, "This book is a MOBI file. Download it to read it." },
-		{ fx->azw3, "This book is an AZW3 file. Download it to read it." },
+		{ fx->mobi, "This book is a MOBI file. Axis reads it through an EPUB copy that it makes; until then, download "
+		  "it to read it." },
+		{ fx->azw3, "This book is an AZW3 file. Axis reads it through an EPUB copy that it makes; until then, "
+		  "download it to read it." },
 		{ fx->locked, "Axis cannot show this book: it holds META-INF/rights.xml, the mark of Adobe&#39;s DRM" },
 	};
 	guint i;
@@ -887,7 +891,37 @@ test_read_not_epub(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, download);
 		assert_lacks(reply.body, "Start reading");
 		axis_test_reply_clear(&reply);
-		if (cases[i].book != fx->locked) {
+		if (cases[i].book == fx->mobi || cases[i].book == fx->azw3) {
+			/* Stage 2c: no copy yet.  The page says so, and Read asks for
+			 * one as a conversion that someone waits on. */
+			gint64 conversion;
+
+			reply = get_as(fx, fx->reader, page);
+			assert_contains(reply.body, "Axis makes an EPUB copy of this book in the background");
+			axis_test_reply_clear(&reply);
+			reply = get_as(fx, fx->reader, read);
+			g_assert_cmpuint(reply.status, ==, 200);
+			assert_contains(reply.body, "Axis is making an EPUB copy of this book, for reading and sending.");
+			assert_contains(reply.body, download);
+			assert_lacks(reply.body, "Start reading");
+			assert_lacks(reply.body, "/file/epub");
+			axis_test_reply_clear(&reply);
+			conversion = axis_test_library_n(fx->t, "SELECT c.id FROM book_conversion c JOIN book_file f ON"
+				" f.id = c.book_file_id WHERE f.book_id = %" G_GINT64_FORMAT " AND c.state = 'queued'", cases[i].book);
+			g_assert_cmpint(conversion, >, 0);
+			g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM job WHERE dedupe_key ="
+				" 'books.convert-now:%" G_GINT64_FORMAT "' AND priority = 10 AND state = 'queued'", conversion), ==, 1);
+			/* Asked again: the same conversion, no second. */
+			g_assert_cmpuint(status_of(fx, fx->reader, read), ==, 200);
+			g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_conversion c JOIN book_file f ON"
+				" f.id = c.book_file_id WHERE f.book_id = %" G_GINT64_FORMAT, cases[i].book), ==, 1);
+			g_assert_cmpuint(status_of(fx, fx->reader, file), ==, 200);
+			{
+				g_autofree gchar *epub = path_of(cases[i].book, "/file/epub");
+
+				g_assert_cmpuint(status_of(fx, fx->reader, epub), ==, 404);
+			}
+		} else if (cases[i].book != fx->locked) {
 			g_assert_cmpuint(status_of(fx, fx->reader, read), ==, 404);
 		} else {
 			reply = get_as(fx, fx->reader, read);
@@ -1293,6 +1327,378 @@ test_disposition(void)
 	}
 }
 
+
+/* ── The EPUB copy of a MOBI (stage 2c) ──────────────────────────── */
+
+/* The first match of @pattern's group 1 in @html, or NULL. */
+static gchar *
+first_match(
+	const gchar *html,
+	const gchar *pattern
+){
+	g_autoptr(GRegex) regex = g_regex_new(pattern, 0, 0, NULL);
+	g_autoptr(GMatchInfo) match = NULL;
+
+	g_assert_nonnull(regex);
+	if (!g_regex_match(regex, html, 0, &match))
+		return NULL;
+	return g_match_info_fetch(match, 1);
+}
+
+/* Writing allowed, and the helpers of this build (stage 2c). */
+static void
+converter_ready(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_CONVERTER_DIR, AXIS_BOOK_HELPERS_DIR, &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+}
+
+static gint64
+make_copy(
+	Fixture *fx,
+	gint64   file
+){
+	AxisBooksConvertReport report;
+	g_autoptr(GError) error = NULL;
+	gint64 id = 0;
+
+	g_assert_true(axis_books_convert_ask(fx->books, file, FALSE, &id, &error));
+	g_assert_cmpint(id, >, 0);
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_books_convert_run(fx->books, id, 0, TRUE, NULL, &report, &error));
+	g_assert_no_error(error);
+	if (!g_str_has_prefix(report.outcome, "ready") && !g_str_has_prefix(report.outcome, "failed"))
+		g_error("the conversion %s", report.outcome);
+	axis_books_convert_report_clear(&report);
+	return id;
+}
+
+static gchar *
+post_as(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *token_from,
+	const gchar *path,
+	guint       *status
+){
+	AxisTestReply opened = get_as(fx, cookie, token_from);
+	g_autofree gchar *token = axis_test_web_csrf_token(opened.body);
+	g_autofree gchar *escaped = g_uri_escape_string(token != NULL ? token : "", NULL, TRUE);
+	g_autofree gchar *body = g_strdup_printf("_csrf=%s", escaped);
+	AxisTestReply reply;
+	gchar *location;
+
+	axis_test_reply_clear(&opened);
+	reply = axis_test_web_request(fx->session, fx->port, "POST", path, cookie, NULL, body);
+	*status = reply.status;
+	location = g_strdup(axis_test_reply_header(&reply, "Location"));
+	axis_test_reply_clear(&reply);
+	return location;
+}
+
+/* /web/books/converted-read (13.49), /web/books/converted-download-both
+ * (13.50), /web/books/converted-routes (13.85), /books/convert/upgraded
+ * (13.48, the reading place) and /web/books/converted-file-missing (13.77):
+ * a MOBI is read through its EPUB copy, made by the real helpers: the
+ * reader's addresses name the copy; its images are at c<id>; Download
+ * offers the file and the copy; a copy made again leaves the old
+ * addresses: an old chapter goes to the contents, which say so, an old
+ * image is not found, a place starts again; a link at the copy's name is
+ * not followed; a book's file that is missing makes the copy not used. */
+static void
+test_converted_read(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const same_origin[] = { "Sec-Fetch-Site", "same-origin", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *seed = g_build_filename(AXIS_SOURCE_DIR, "tests", "fuzz", "corpus", "fuzz-book-convert",
+		"ok-v6-images", NULL);
+	g_autofree gchar *bytes = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *contents = NULL;
+	g_autofree gchar *epub = NULL;
+	g_autofree gchar *start = NULL;
+	g_autofree gchar *chapter = NULL;
+	g_autofree gchar *image = NULL;
+	g_autofree gchar *copy_param = NULL;
+	g_autofree gchar *copy_file = NULL;
+	AxisTestReply reply;
+	gsize length = 0;
+	gint64 book;
+	gint64 file;
+	gint64 first;
+	gint64 second;
+
+	g_assert_true(g_file_get_contents(seed, &bytes, &length, NULL));
+	write_bytes(fx->disk, "books/Ann Example/The Brine Almanac/The Brine Almanac.mobi", (const guint8 *)bytes,
+		length);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->books_root));
+	book = add_book(fx, "The Brine Almanac", fx->books_root);
+	exec_sql(fx, "WITH a AS (INSERT INTO meta_book_author (name) VALUES ('Ann Example') RETURNING id)"
+		" INSERT INTO meta_book_credit (title_id, position, author_id, role) SELECT b.title_id, 0, a.id, 'author'"
+		" FROM book b, a WHERE b.id = %" G_GINT64_FORMAT, book);
+	file = add_file(fx, book, fx->books_root, "Ann Example/The Brine Almanac/The Brine Almanac.mobi", "mobi");
+	converter_ready(fx);
+	first = make_copy(fx, file);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'ready'"), ==, 1);
+	page = path_of(book, "");
+	contents = path_of(book, "/read");
+	epub = path_of(book, "/file/epub");
+	copy_param = g_strdup_printf("?copy=%" G_GINT64_FORMAT, first);
+
+	/* The book's page: Read, both downloads, the copy's sentence. */
+	reply = get_as(fx, fx->reader, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Start reading");
+	assert_contains(reply.body, "Download the file");
+	assert_contains(reply.body, "Download as EPUB (made by Axis)");
+	assert_contains(reply.body, "This book is a MOBI file. Axis reads it, and offers it as EPUB, through an EPUB copy");
+	assert_contains(reply.body, "An EPUB copy that Axis made on ");
+	assert_contains(reply.body, copy_param);
+	assert_lacks(reply.body, "Try again");
+	axis_test_reply_clear(&reply);
+
+	/* The contents, and a chapter: every address names the copy. */
+	reply = get_as(fx, fx->reader, contents);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "You read an EPUB copy that Axis made of the book");
+	start = first_match(reply.body, "href=\"(/books/[0-9]+/read/[^\"]*)\"[^>]*>Start reading");
+	g_assert_nonnull(start);
+	g_assert_nonnull(strstr(start, copy_param));
+	axis_test_reply_clear(&reply);
+	reply = get_with(fx, fx->reader, "GET", start, same_origin);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_place WHERE user_id = 3 AND conversion_id IS NOT NULL"),
+		==, 1);
+	axis_test_reply_clear(&reply);
+	/* An image of the copy, at c<id>: the first that a chapter shows. */
+	{
+		guint n;
+
+		for (n = 1; n <= 20 && image == NULL; n++) {
+			g_autofree gchar *path = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u%s", book, n, copy_param);
+
+			reply = get_as(fx, fx->reader, path);
+			if (reply.status == 200) {
+				g_autofree gchar *pattern = g_strdup_printf("src=\"(/books/[0-9]+/read/image/c%" G_GINT64_FORMAT
+					"/[0-9]+)\"", first);
+
+				image = first_match(reply.body, pattern);
+				if (image != NULL)
+					chapter = g_strdup(path);
+			}
+			axis_test_reply_clear(&reply);
+		}
+	}
+	g_assert_nonnull(image);
+	reply = get_as(fx, fx->reader, image);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_true(g_str_has_prefix(axis_test_reply_header(&reply, "Content-Type"), "image/"));
+	axis_test_reply_clear(&reply);
+	/* Another copy's image, and the book's own file's: not there. */
+	{
+		g_autofree gchar *other = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/image/c%" G_GINT64_FORMAT "/1",
+			book, first + 1000);
+		g_autofree gchar *own = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/image/%" G_GINT64_FORMAT "/1", book,
+			file);
+
+		g_assert_cmpuint(status_of(fx, fx->reader, other), ==, 404);
+		g_assert_cmpuint(status_of(fx, fx->reader, own), ==, 404);
+	}
+
+	/* Download as EPUB: the copy, named <Title> - <Author>.epub. */
+	reply = get_as(fx, fx->reader, epub);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Content-Type"), ==, "application/epub+zip");
+	assert_contains(axis_test_reply_header(&reply, "Content-Disposition"),
+		"filename=\"The Brine Almanac - Ann Example.epub\"");
+	g_assert_cmpint(reply.length, ==, query_int(fx, "SELECT size_bytes FROM book_conversion WHERE state = 'ready'"));
+	g_assert_true(memcmp(reply.body, "PK\x03\x04", 4) == 0);
+	axis_test_reply_clear(&reply);
+	/* And the file as it arrived. */
+	{
+		g_autofree gchar *own = path_of(book, "/file");
+
+		reply = get_as(fx, fx->reader, own);
+		g_assert_cmpuint(reply.status, ==, 200);
+		g_assert_cmpuint(reply.length, ==, length);
+		axis_test_reply_clear(&reply);
+	}
+
+	/* The copy removed: not served; made again, as someone waits. */
+	copy_file = g_build_filename(fx->disk, ".axis-converted", NULL);
+	{
+		g_autofree gchar *name = g_strdup_printf("%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT ".epub", file, first);
+		g_autofree gchar *path = g_build_filename(copy_file, name, NULL);
+
+		g_assert_cmpint(g_unlink(path), ==, 0);
+	}
+	reply = get_as(fx, fx->reader, contents);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis is making the EPUB copy again.");
+	assert_lacks(reply.body, "Start reading");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(status_of(fx, fx->reader, epub), ==, 404);
+	second = query_int(fx, "SELECT id FROM book_conversion WHERE state = 'queued'");
+	g_assert_cmpint(second, >, first);
+	g_assert_cmpint(make_copy(fx, file), ==, second);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'ready'"), ==, 1);
+
+	/* The old copy's addresses: the chapter goes to the contents, which say
+	 * the copy was made again; its image is not found; the place starts
+	 * again. */
+	reply = get_as(fx, fx->reader, chapter);
+	g_assert_cmpuint(reply.status, ==, 303);
+	{
+		g_autofree gchar *expected = g_strdup_printf("/books/%" G_GINT64_FORMAT "/read%s", book, copy_param);
+
+		g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, expected);
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->reader, expected);
+	}
+	assert_contains(reply.body, "Axis made the EPUB copy of this book again since that page was shown, so the place in"
+		" it starts again.");
+	assert_contains(reply.body, "Start reading");
+	assert_lacks(reply.body, "Continue reading");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(status_of(fx, fx->reader, image), ==, 404);
+	reply = get_as(fx, fx->reader, contents);
+	assert_contains(reply.body, "Your place was in another file or another EPUB copy of this book");
+	assert_lacks(reply.body, "Continue reading");
+	axis_test_reply_clear(&reply);
+
+	/* A link at the copy's name: never followed. */
+	{
+		g_autofree gchar *name = g_strdup_printf("%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT ".epub", file, second);
+		g_autofree gchar *path = g_build_filename(copy_file, name, NULL);
+		g_autofree gchar *elsewhere = g_build_filename(fx->t->dir, "elsewhere.epub", NULL);
+
+		g_assert_cmpint(g_rename(path, elsewhere), ==, 0);
+		g_assert_cmpint(symlink(elsewhere, path), ==, 0);
+	}
+	g_assert_cmpuint(status_of(fx, fx->reader, epub), ==, 404);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'superseded' AND reason = 'gone'"),
+		==, 2);
+	(void)make_copy(fx, file);
+
+	/* The book's file missing: the copy is not used (the reader has no
+	 * file to offer, as for any book), and stays for when it is back. */
+	exec_sql(fx, "UPDATE library_file SET state = 'missing', suspected_at = now(), suspected_scan_id = 1,"
+		" missing_at = now() WHERE id = (SELECT file_id FROM book_file WHERE id = %" G_GINT64_FORMAT ")", file);
+	g_assert_cmpuint(status_of(fx, fx->reader, contents), ==, 404);
+	g_assert_cmpuint(status_of(fx, fx->reader, epub), ==, 404);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'ready'"), ==, 1);
+	exec_sql(fx, "UPDATE library_file SET state = 'present', suspected_at = NULL, suspected_scan_id = NULL,"
+		" missing_at = NULL WHERE id = (SELECT file_id FROM book_file WHERE id = %" G_GINT64_FORMAT ")", file);
+	/* Its disk offline: not used, and the contents say why. */
+	axis_test_library_unplug(fx->t, fx->disk, "disk1");
+	reply = get_as(fx, fx->reader, contents);
+	assert_contains(reply.body, "cannot be found on Disk one right now. Axis offers the EPUB copy only while the file is"
+		" there.");
+	assert_lacks(reply.body, "Start reading");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(status_of(fx, fx->reader, epub), ==, 503);
+	axis_test_library_plug(fx->t, fx->disk, "disk1");
+	g_assert_cmpuint(status_of(fx, fx->reader, epub), ==, 200);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'ready'"), ==, 1);
+}
+
+/* /web/books/convert-state (13.56) and /web/books/locked-after-import
+ * (13.88): a MOBI whose copy could not be made (locked) stays In library:
+ * its page says why, offers Download of the file and no Read; Try again for
+ * administrators only, which makes a new conversion. */
+static void
+test_convert_state(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *seed = g_build_filename(AXIS_SOURCE_DIR, "tests", "fuzz", "corpus", "fuzz-book-convert",
+		"locked-hybrid-exth-two-records", NULL);
+	g_autofree gchar *bytes = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *location = NULL;
+	AxisTestReply reply;
+	gsize length = 0;
+	guint status = 0;
+	gint64 book;
+	gint64 file;
+
+	g_assert_true(g_file_get_contents(seed, &bytes, &length, NULL));
+	write_bytes(fx->disk, "books/Ann Example/The Shut Harbour/The Shut Harbour.azw3", (const guint8 *)bytes, length);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->books_root));
+	book = add_book(fx, "The Shut Harbour", fx->books_root);
+	file = add_file(fx, book, fx->books_root, "Ann Example/The Shut Harbour/The Shut Harbour.azw3", "azw3");
+	converter_ready(fx);
+	(void)make_copy(fx, file);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'failed' AND reason = 'locked'"),
+		==, 1);
+	page = path_of(book, "");
+	action = path_of(book, "/convert");
+
+	reply = get_as(fx, fx->reader, page);
+	assert_contains(reply.body, "This book is an AZW3 file. Download it to read it.");
+	assert_contains(reply.body, "This file is locked by DRM, and Axis does not convert it.");
+	assert_contains(reply.body, ">Download<");
+	assert_lacks(reply.body, "Start reading");
+	assert_lacks(reply.body, "Download as EPUB");
+	assert_lacks(reply.body, "Try again");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Try again");
+	axis_test_reply_clear(&reply);
+	/* Not for a person who is not an administrator. */
+	g_free(post_as(fx, fx->reader, page, action, &status));
+	g_assert_cmpuint(status, !=, 303);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion"), ==, 1);
+	/* An administrator's: a new conversion, waited on, and the page. */
+	location = post_as(fx, fx->admin, page, action, &status);
+	g_assert_cmpuint(status, ==, 303);
+	g_assert_true(g_str_has_prefix(location, page));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion WHERE state = 'queued'"), ==, 1);
+	reply = get_as(fx, fx->reader, page);
+	assert_contains(reply.body, "Axis is making an EPUB copy of this book, for reading and sending.");
+	axis_test_reply_clear(&reply);
+	/* Each wait's reason, on the book's page. */
+	{
+		static const struct
+		{
+			const gchar *wait;
+			const gchar *detail;
+			const gchar *text;
+		} waits[] = {
+			{ "read_only", "write: EROFS", "Disk one is read-only, so Axis cannot keep an EPUB copy there." },
+			{ "no_room", "room", "There is not enough room on Disk one to convert the book." },
+			{ "io_error", "read: EIO", "Axis could not read or write what it needs to convert this book, and tries"
+			  " again; an administrator has a notice." },
+			{ "converter_fault", "self-test", "Axis&#39;s converter is not working; an administrator has a notice." },
+			{ "not_started", "sandbox: this machine has no Landlock", "Axis could not start its converter: this"
+			  " machine has no Landlock." },
+			{ "source_unavailable", "offline", "The book&#39;s file cannot be found on Disk one right now." },
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(waits); i++) {
+			exec_sql(fx, "UPDATE book_conversion SET wait_reason = '%s', wait_detail = '%s', retry_at = now() +"
+				" interval '1 hour' WHERE state = 'queued'", waits[i].wait, waits[i].detail);
+			reply = get_as(fx, fx->reader, page);
+			assert_contains(reply.body, waits[i].text);
+			assert_lacks(reply.body, "Start reading");
+			axis_test_reply_clear(&reply);
+		}
+	}
+	/* books.convert off, and no conversion: Make an EPUB copy. */
+	exec_sql(fx, "DELETE FROM book_conversion");
+	g_assert_true(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_CONVERT, "false", &error));
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Make an EPUB copy");
+	assert_contains(reply.body, "copies are made only when someone asks for one");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1309,5 +1715,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-busy", Fixture, NULL, test_read_busy);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-image-reads", Fixture, NULL, test_read_image_reads);
 	AXIS_TEST_ADD_DB_CASE("/web/books/download", Fixture, NULL, test_download);
+	AXIS_TEST_ADD_DB_CASE("/web/books/converted-read", Fixture, NULL, test_converted_read);
+	AXIS_TEST_ADD_DB_CASE("/web/books/convert-state", Fixture, NULL, test_convert_state);
 	return g_test_run();
 }

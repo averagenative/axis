@@ -44,6 +44,7 @@
 #include "import/axis-import.h"
 #include "library/axis-library-hand.h"
 #include "library/axis-library-name.h"
+#include "modules/books/axis-books-convert.h"
 #include "release/axis-release.h"
 #include "release/axis-release-book.h"
 
@@ -666,6 +667,7 @@ link_file(
 	/* What the file said, each made to fit its column or dropped
 	 * (axis_book_file_stored()), and its language as a code Axis knows. */
 	AxisBookFileStored said;
+	g_autoptr(AxisDbResult) linked_row = NULL;
 	const gchar *params[12];
 	gboolean ok;
 
@@ -709,14 +711,23 @@ link_file(
 	        " said_authors = CASE WHEN " KEEP " THEN book_file.said_authors ELSE EXCLUDED.said_authors END,"
 	        " said_language = CASE WHEN " KEEP " THEN book_file.said_language ELSE EXCLUDED.said_language END,"
 	        " said_isbn = CASE WHEN " KEEP " THEN book_file.said_isbn ELSE EXCLUDED.said_isbn END,"
-	        " came = 'import', import_id = EXCLUDED.import_id, release_name = EXCLUDED.release_name, linked_at = now()",
-	        12, params, NULL, error);
+	        " came = 'import', import_id = EXCLUDED.import_id, release_name = EXCLUDED.release_name, linked_at = now()"
+	        " RETURNING id",
+	        12, params, &linked_row, error);
 	axis_book_file_stored_clear(&said);
 	if (!ok ||
 	    /* An import by Axis of a file at a path a person unlinked by hand is
 	     * a new file: that decision does not hold for it. */
 	    !axis_library_hand_unlink_clear(conn, linked->library_file_id, error))
 		return FALSE;
+	/* Its EPUB copy, for a file of the MOBI family: after a savepoint, so
+	 * that the import never fails or waits because of it (stage 2c). */
+	if (axis_books_convert_format(format) && axis_db_result_get_n_rows(linked_row) > 0) {
+		gint64 book_file_id = 0;
+
+		axis_db_result_get_int64(linked_row, 0, 0, &book_file_id);
+		axis_books_convert_queue_in(data, conn, book_file_id, FALSE);
+	}
 	/* (The book's history has "imported" from the import's own record of it,
 	 * through note_event().) */
 	if (grab == NULL)

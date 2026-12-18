@@ -600,6 +600,23 @@ axis_web_add_activity_words(
 	gpointer                  user_data
 );
 
+/* A module's card on Helper programs (System): built on the main loop when
+ * the page is shown, with no I/O but a small file; %NULL for none. */
+typedef HtmxNode *(*AxisWebHelperCardFunc)(gpointer user_data);
+
+/* From register_routes: the card goes with the module. */
+void
+axis_web_add_helper_card(
+	AxisWeb               *self,
+	AxisWebHelperCardFunc  func,
+	gpointer               user_data
+);
+
+/* The cards of the modules that are on (transfer full: HtmxNode
+ * references). */
+GPtrArray *
+axis_web_helper_cards(AxisWeb *self);
+
 /* Every module's words over @items (worker thread). */
 void
 axis_web_activity_words(

@@ -1970,22 +1970,28 @@ axis_book_chapter_link_href(
 ){
 	guint page;
 
+	/* A page of an EPUB copy names the copy (?copy=), so that a copy made
+	 * again never answers it with its own parts. */
+	g_autofree gchar *copy = ctx->copy_id > 0 ? g_strdup_printf("copy=%" G_GINT64_FORMAT, ctx->copy_id) : NULL;
+
 	switch (node->link) {
 	case AXIS_BOOK_LINK_ITEM:
 		if (node->link_fragment != NULL) {
 			g_autofree gchar *to = axis_book_percent_encode(node->link_fragment);
 
-			return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u?to=%s", ctx->book_id, node->link_item + 1, to);
+			return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u?%s%sto=%s", ctx->book_id, node->link_item + 1,
+				copy != NULL ? copy : "", copy != NULL ? "&" : "", to);
 		}
-		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u", ctx->book_id, node->link_item + 1);
+		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u%s%s", ctx->book_id, node->link_item + 1,
+			copy != NULL ? "?" : "", copy != NULL ? copy : "");
 	case AXIS_BOOK_LINK_HERE:
 		page = axis_book_chapter_page_of_id(self, node->link_id);
 		if (page == 0)
 			return NULL;
 		if (page == ctx->page)
 			return g_strdup_printf("#bk-%u", node->link_id);
-		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u/%u#bk-%u", ctx->book_id, ctx->spine + 1, page,
-			node->link_id);
+		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/%u/%u%s%s#bk-%u", ctx->book_id, ctx->spine + 1, page,
+			copy != NULL ? "?" : "", copy != NULL ? copy : "", node->link_id);
 	default:
 		return NULL;
 	}
@@ -1996,6 +2002,10 @@ axis_book_chapter_image_src(
 	const AxisBookNode        *node,
 	const AxisBookPageContext *ctx
 ){
+	/* An EPUB copy's image: its file segment is c<conversion id>. */
+	if (ctx->copy_id > 0)
+		return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/image/c%" G_GINT64_FORMAT "/%u", ctx->book_id,
+			ctx->copy_id, node->image_item + 1);
 	return g_strdup_printf("/books/%" G_GINT64_FORMAT "/read/image/%" G_GINT64_FORMAT "/%u", ctx->book_id,
 		ctx->file_id, node->image_item + 1);
 }

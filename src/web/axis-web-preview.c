@@ -651,8 +651,22 @@ open_attachment(Open *open)
 	g_autoptr(GError) error = NULL;
 
 	memset(&attachment, 0, sizeof(attachment));
+	attachment.fd = -1;
 	if (!open->resolve(open->resolve_data, &attachment, &error)) {
 		open->error = g_steal_pointer(&error);
+		g_free(attachment.name);
+		if (attachment.fd > 0)
+			close(attachment.fd);
+		return;
+	}
+	if (attachment.fd > 0) {
+		/* A file the resolver opened itself: sent as it is. */
+		open->fd = attachment.fd;
+		open->st = attachment.st;
+		open->attachment_type = attachment.content_type != NULL ? attachment.content_type :
+			"application/octet-stream";
+		open->content_type = open->attachment_type;
+		open->disposition = axis_web_preview_disposition(attachment.name);
 		g_free(attachment.name);
 		return;
 	}

@@ -1302,6 +1302,12 @@ test_scale(Fixture *fx, gconstpointer data)
 	gint64 second;
 	gint last;
 
+	/* Autovacuum off for the two tables: it may analyse them, or hold them
+	 * (and so make the list's own ANALYZE (SKIP_LOCKED) skip them), at any
+	 * moment, which would leave the statistics checked below to chance.  The
+	 * only analyses are then the test's own and the list's. */
+	sql(fx, "ALTER TABLE conversion_run_entry SET (autovacuum_enabled = off)");
+	sql(fx, "ALTER TABLE conversion_run_unit SET (autovacuum_enabled = off)");
 	files = make_scale(fx);
 	g_test_message("%" G_GINT64_FORMAT " files, %d series", files, SCALE_SERIES);
 	g_assert_cmpint(files, >=, 50000);
@@ -1436,6 +1442,8 @@ test_scale(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(statements_for(fx, path, "Ready to start"), <=, 16);
 	g_test_message("the page of a second run of %" G_GINT64_FORMAT " files: %" G_GINT64_FORMAT " ms", files,
 		(g_get_monotonic_time() - started) / 1000);
+	sql(fx, "ALTER TABLE conversion_run_entry RESET (autovacuum_enabled)");
+	sql(fx, "ALTER TABLE conversion_run_unit RESET (autovacuum_enabled)");
 }
 
 /* ── Kept files, by choice (convert-kept-files) ─────────────────── */

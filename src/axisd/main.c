@@ -62,6 +62,7 @@
 #include "meta/axis-meta-tvdb.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-read.h"
 #include "modules/tv/axis-tv.h"
 #include "plugin/axis-fault-guard.h"
@@ -709,7 +710,7 @@ on_start_signal(gpointer user_data)
 static const gchar *const job_queues[] = {
 	AXIS_JOB_MAINTENANCE_QUEUE, AXIS_LIBRARY_SCAN_QUEUE, AXIS_PROBE_QUEUE, AXIS_ESTIMATE_SAMPLE_QUEUE,
 	AXIS_COMPAT_QUEUE, AXIS_META_QUEUE, AXIS_DOWNLOAD_QUEUE, AXIS_ACQUIRE_SEARCH_QUEUE, AXIS_CONVERSION_QUEUE,
-	AXIS_YOUTUBE_QUEUE,
+	AXIS_YOUTUBE_QUEUE, AXIS_BOOKS_CONVERT_QUEUE,
 	NULL
 };
 

@@ -18,6 +18,7 @@
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library-name.h"
+#include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-read.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
@@ -37,6 +38,37 @@ contact_validate(
 	*reason = g_strdup("must be an e-mail address of printable characters, without spaces, quotes, brackets, "
 		"commas or semicolons");
 	return FALSE;
+}
+
+/* The converter's folder: an absolute path, with no "." or ".." in it. */
+static gboolean
+converter_dir_validate(
+	const gchar  *text,
+	gchar       **reason
+){
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	if (text == NULL || text[0] != '/' || !g_utf8_validate(text, -1, NULL)) {
+		*reason = g_strdup("must be an absolute path, such as " AXIS_BOOKS_CONVERTER_DIR_DEFAULT);
+		return FALSE;
+	}
+	parts = g_strsplit(text, "/", 0);
+	for (i = 0; parts[i] != NULL; i++) {
+		const gchar *p;
+
+		if (strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0) {
+			*reason = g_strdup("must not have . or .. in it");
+			return FALSE;
+		}
+		for (p = parts[i]; *p != '\0'; p++) {
+			if ((guchar)*p < 0x20 || *p == 0x7f) {
+				*reason = g_strdup("must be printable characters");
+				return FALSE;
+			}
+		}
+	}
+	return TRUE;
 }
 
 /* A client id goes in a request to Hardcover: printable, no space. */
@@ -92,6 +124,19 @@ static const AxisSettingInfo settings_table[] = {
 	  "A book handed to an ingest folder is looked for there once a minute, and once an hour after its first hour. "
 	  "When its file is still there after this long, the book needs attention, and its page offers to take the file "
 	  "back.", 0, "1h", 600, 30 * 86400, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_CONVERT, AXIS_SETTING_BOOLEAN, "Make an EPUB copy of each MOBI, AZW and AZW3 book",
+	  "Axis makes the copy in the background when the book's file is filed, in a folder of its own on the same disk "
+	  "(.axis-converted), so that the book can be read in the browser and downloaded as EPUB. The book's own file "
+	  "stays as it is. Off: a copy is made only when someone opens Read, or when an administrator asks for one on "
+	  "the book's page.", 0, "true", 0, 0, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_CONVERTER_DIR, AXIS_SETTING_STRING, "Folder of the book converter's programs",
+	  "The folder that holds axis-book-convert and axis-book-normalise, which must be of this build of Axis. The "
+	  "image installs them in " AXIS_BOOKS_CONVERTER_DIR_DEFAULT "; change it only for an installation of your own.",
+	  AXIS_SETTING_DEPLOYMENT, AXIS_BOOKS_CONVERTER_DIR_DEFAULT, 1, 1000, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_REMAKES, AXIS_SETTING_INTEGER, "EPUB copies made again per hour",
+	  "When a new Axis has a newer converter, Axis makes the books' EPUB copies again, and tries again the books "
+	  "that it could not convert, at most this many an hour, in the background. A copy that someone waits for goes "
+	  "first.", 0, "20", 1, 1000, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -408,6 +453,7 @@ axis_books_new(
 	self->meta = axis_meta_ref(meta);
 	self->storage = axis_storage_ref(storage);
 	self->reader = axis_books_reader_new();
+	self->convert = axis_books_convert_new();
 	/* The searches: only with indexers and download clients to search and
 	 * send with. */
 	if (indexers != NULL && downloads != NULL)
@@ -419,6 +465,7 @@ axis_books_new(
 	axis_meta_add_reference(meta, "books", "SELECT title_id FROM book");
 	axis_setting_set_validator(AXIS_BOOKS_SETTING_CONTACT, contact_validate);
 	axis_setting_set_validator(AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, client_validate);
+	axis_setting_set_validator(AXIS_BOOKS_SETTING_CONVERTER_DIR, converter_dir_validate);
 	return self;
 }
 
@@ -438,6 +485,7 @@ axis_books_unref(AxisBooks *self)
 	g_clear_pointer(&self->acquire, axis_acquire_free);
 	g_clear_pointer(&self->preview, axis_web_preview_unref);
 	axis_books_reader_free(self->reader);
+	axis_books_convert_free(self->convert);
 	axis_meta_unref(self->meta);
 	axis_storage_unref(self->storage);
 	if (self->settings != NULL)
@@ -522,6 +570,8 @@ start(
 
 	self->stopping = FALSE;
 	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, TRUE);
+	/* The EPUB copies' check, at each start (stage 2c). */
+	axis_books_convert_started(self);
 	return TRUE;
 }
 
@@ -649,6 +699,52 @@ handover_handler(
 	return TRUE;
 }
 
+/* One conversion of a book's file to an EPUB copy (axis-books-convert.c).
+ * It succeeds whenever the row records the run's outcome. */
+static gboolean
+convert_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	JsonObject *payload = axis_job_context_get_payload(context);
+	AxisBooksConvertReport report;
+	gint64 id;
+	gboolean ok;
+
+	if (payload == NULL || !json_object_has_member(payload, "conversion")) {
+		g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "the job names no conversion");
+		return FALSE;
+	}
+	id = json_object_get_int_member(payload, "conversion");
+	memset(&report, 0, sizeof(report));
+	ok = axis_books_convert_run(user_data, id, axis_job_context_get_id(context),
+		json_object_has_member(payload, "now") && json_object_get_boolean_member(payload, "now"),
+		axis_job_context_get_cancellable(context), &report, error);
+	if (ok && report.outcome != NULL)
+		g_debug("books: conversion %" G_GINT64_FORMAT ": %s", id, report.outcome);
+	axis_books_convert_report_clear(&report);
+	return ok;
+}
+
+static gboolean
+convert_check_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksConvertCheckReport report;
+
+	(void)context;
+	if (!axis_books_convert_check(user_data, &report, error))
+		return FALSE;
+	if (report.made > 0 || report.queued > 0 || report.remakes > 0 || report.deleted > 0 || report.removed > 0)
+		g_info("books: the EPUB copies: %u conversions made, %u queued, %u made again, %u old rows deleted, %u "
+			"copies of no conversion removed", report.made, report.queued, report.remakes, report.deleted,
+			report.removed);
+	return TRUE;
+}
+
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the downloads queue, beside the films' and the series'. */
 	{ AXIS_BOOKS_SEARCH_KIND, AXIS_ACQUIRE_SEARCH_QUEUE, 2, search_handler,
@@ -659,6 +755,11 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Choosing books to search for", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_BOOKS_HANDOVER_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, handover_handler,
 	  "Looking whether the books handed over were taken", AXIS_JOB_CLASS_UPKEEP },
+	/* On a queue of its own, so that an import never waits for one. */
+	{ AXIS_BOOKS_CONVERT_KIND, AXIS_BOOKS_CONVERT_QUEUE, AXIS_BOOKS_CONVERT_MAX_ATTEMPTS, convert_handler,
+	  "Making an EPUB copy of a book", AXIS_JOB_CLASS_WORK },
+	{ AXIS_BOOKS_CONVERT_CHECK_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, convert_check_handler,
+	  "Looking after the books' EPUB copies", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -666,6 +767,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_BOOKS_FOLLOW_SCHEDULE, AXIS_BOOKS_FOLLOW_KIND, NULL, AXIS_BOOKS_FOLLOW_INTERVAL_S },
 	{ AXIS_BOOKS_SCHEDULE_SCHEDULE, AXIS_BOOKS_SCHEDULE_KIND, NULL, AXIS_BOOKS_SCHEDULE_INTERVAL_S },
 	{ AXIS_BOOKS_HANDOVER_SCHEDULE, AXIS_BOOKS_HANDOVER_KIND, NULL, AXIS_BOOKS_HANDOVER_INTERVAL_S },
+	{ AXIS_BOOKS_CONVERT_CHECK_SCHEDULE, AXIS_BOOKS_CONVERT_CHECK_KIND, NULL, AXIS_BOOKS_CONVERT_CHECK_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 

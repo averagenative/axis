@@ -126,7 +126,7 @@ port = 7800
 # How many connections to keep open, 1 to 64.  Leave it unset and Axis
 # chooses: what its job queue needs (the [jobs] concurrency added up, plus
 # 2) and 4 more for the pages, the health checks and the worker API, never
-# fewer than 10 (15 with the default concurrency).  If you set it, it must be
+# fewer than 10 (17 with the default concurrency).  If you set it, it must be
 # at least the concurrency added up plus 2, and 4 more is recommended; a
 # smaller one stops axisd at start, before it changes anything in the
 # database, with the number it needs.
@@ -249,10 +249,12 @@ level = info
 # A converted file is checked and put in place on "convert": a check decodes
 # both files and can take as long as the film runs, so it has a queue of its
 # own; keep it at 1.
+# Making the EPUB copy of a MOBI, AZW or AZW3 book runs on "books.convert",
+# one book at a time in sandboxed helpers; keep it at 1.
 # The database pool needs at least the total plus 2 connections: with the
 # defaults (maintenance:1, scan:1, probe:1, sample:1, compat:1, metadata:1,
-# downloads:1, searches:1, convert:1, youtube:1) that is 10 plus 2, and with
-# scan:2 and probe:2 as below, 12 plus 2.  Without a pool_size Axis makes the pool that
+# downloads:1, searches:1, convert:1, youtube:1, books.convert:1) that is 11
+# plus 2, and with scan:2 and probe:2 as below, 13 plus 2.  Without a pool_size Axis makes the pool that
 # and 4 more by itself.  With one, set it to at least the total plus 2 (plus
 # 4 is recommended): a pool_size chosen for an earlier version, whose
 # queues were fewer, can be too small now, and axisd then says so at start

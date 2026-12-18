@@ -290,6 +290,11 @@ profiles_card(void)
 		"TCP to ports 443 and 80, or to the proxy's port alone when a proxy is set, and DNS over TCP and UDP, on "
 		"any address. Where this machine's Landlock is older than version 4, any TCP port, and older than 10, any "
 		"UDP port. Never run without the file system rules.");
+	profile_row(body, "axis-book-convert and axis-book-normalise, which make the EPUB copy of a MOBI, AZW or AZW3 book",
+		"The file it is given, open; its own folder of programs and libraries (books.converter_dir), and the "
+		"system's libraries.",
+		"Nothing by name: it writes what it makes into the file it is given, open, within a size limit.",
+		"None.");
 	profile_row(body, "A plugin's trial load, before it is loaded into Axis",
 		"The plugin's file, open; the system's programs and libraries.",
 		"Nothing by name: it says on its pipes whether the plugin loaded.",
@@ -358,6 +363,15 @@ handle_helpers(
 	if (refused != NULL)
 		axis_web_auth_add(content, refused);
 	axis_web_auth_add(content, profiles_card());
+	/* The modules' own helpers (the book converter). */
+	{
+		AxisWebSettings *self = user_data;
+		g_autoptr(GPtrArray) cards = axis_web_helper_cards(self->web);
+		guint i;
+
+		for (i = 0; i < cards->len; i++)
+			htmx_node_add_child(HTMX_NODE(content), g_ptr_array_index(cards, i));
+	}
 	return axis_web_page_respond(request, "Helper programs", HTMX_NODE(content));
 }
 

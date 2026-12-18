@@ -222,7 +222,7 @@ The table lists each capability in `openspec/specs/` and what is planned beyond 
 | Extension | `plugins` | Built; not reviewed, and not run on a real server |
 | Operations | `deployment`, `user-documentation` | Built; the guide has 29 pages and 24 images |
 | Safety | `helper-sandbox` (ffprobe, ffmpeg and yt-dlp in a sandbox) | Built; NVENC and VA-API test encodes run in it; not run in a container or with a real yt-dlp |
-| Media | `books` (change `add-books-module`) | Stages 1a to 2 built: the list of books, Hardcover once signed in and Open Library, the book search, the grab, the follow-up, the import that checks a book's file from inside and files it as Author/Title, and the hand-over to the ingest folder of a library application such as Calibre-Web-Automated (see "Books" under "Known limits") |
+| Media | `books` (change `add-books-module`) | Stages 1a to 2 built: the list of books, Hardcover once signed in and Open Library, the book search, the grab, the follow-up, the import that checks a book's file from inside and files it as Author/Title, the hand-over to the ingest folder of a library application such as Calibre-Web-Automated, the reader and Download (stage 2b), and the EPUB copy of each MOBI, AZW and AZW3 book that Axis keeps (stage 2c) (see "Books" under "Known limits") |
 | Planned | Music, the rest of books, audiobooks, games, a request portal, placement between disks, audio conversion, file preview | Not built |
 
 ## The 1.0 release
@@ -1084,6 +1084,7 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - A book can be added without a library folder for books, and waits without one. The dashboard's checklist asks for one while the module is on.
 - A book's page is `/books/<id>`. The title page of a book (`/title/<id>`) is the shared one, with **In Books** or **Add to Books** on it.
 - Not tried in a browser.
+- The EPUB copy of a MOBI, AZW or AZW3 book (stage 2c) is a second file in `.axis-converted` at the top of the book's disk, made by two sandboxed helpers built from libmobi without its code for DRM; the book's own file is only read. Not converted: a file locked by DRM, KFX, a print replica, a file named `.prc` (no book's file; a Mobipocket file named `.prc` can be renamed `.mobi`), a PDF and every other format; a book handed to an ingest folder. A disk that Axis cannot write (read-only storage, a disk mounted read-only, no room) gets no copy, and its conversions wait. Formatting carried only in the book's CSS, and its fonts, are lost. A book cannot be converted that has more than 10,000 tags in the wrong order in a part, a block of more than 256 KiB of text, more than 100,000 targets of links, text in an element that the allow-list drops, or that would need more than 5,000 parts. The Keep list's "Never converted" does not hold back the copy. The disk's page does not count `.axis-converted` apart or list its leftovers yet (task 13.108). Send to Kindle is not built; that Amazon takes the copy is believed, not tried. Run on made-up files only: the tests and one end-to-end run of the daemon (design.md, "Stage 2c as built: the conversion"); the trial's 361 real files were run through the helpers in the first half, not through the job.
 
 ### Notices outside Axis
 
