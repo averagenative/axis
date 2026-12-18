@@ -296,6 +296,13 @@ axis_library_request_scan(
 			"not scan: another program takes the files in it.", root->name);
 		return FALSE;
 	}
+	/* (Stage 3.)  Nor an import folder: what is in it is not the library's
+	 * until Axis has filed it elsewhere. */
+	if (root->mode != AXIS_ROOT_MODE_KEEP) {
+		g_set_error(error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_INVALID, "%s is an import folder, which Axis does "
+			"not scan: Axis takes the books put into it and files them in another library folder.", root->name);
+		return FALSE;
+	}
 
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)

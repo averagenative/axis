@@ -59,6 +59,9 @@ A book's import is there too. Its reasons are in [How Axis checks and files a
 book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book), and a
 book that waits in an ingest folder is in [Hand books to
 Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md#when-calibre-web-automated-doesnt-take-a-file).
+A file that you put into an import folder isn't an import until Axis files
+it: why it stays in the folder is on the **Import folder** page, and in
+[What stays in the folder](33-put-books-into-an-import-folder.md#what-stays-in-the-folder).
 
 | What you see | Why | What to read |
 | --- | --- | --- |

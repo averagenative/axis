@@ -197,3 +197,127 @@ axis_test_books_register_dependencies(AxisModuleRegistry *registry)
 			g_error("cannot register the stand-in %s: %s", ids[i], error->message);
 	}
 }
+
+/* ── A made-up EPUB ─────────────────────────────────────────────── */
+
+static guint32
+crc32_of(
+	const guint8 *p,
+	gsize         length
+){
+	guint32 crc = 0xffffffff;
+	gsize i;
+	guint k;
+
+	for (i = 0; i < length; i++) {
+		crc ^= p[i];
+		for (k = 0; k < 8; k++)
+			crc = (crc >> 1) ^ (0xedb88320 & (0 - (crc & 1)));
+	}
+	return ~crc;
+}
+
+static void
+put16(
+	GByteArray *out,
+	guint       v
+){
+	guint8 b[2] = { (guint8)(v & 0xff), (guint8)((v >> 8) & 0xff) };
+
+	g_byte_array_append(out, b, 2);
+}
+
+static void
+put32(
+	GByteArray *out,
+	guint32     v
+){
+	guint8 b[4] = { (guint8)(v & 0xff), (guint8)((v >> 8) & 0xff), (guint8)((v >> 16) & 0xff), (guint8)(v >> 24) };
+
+	g_byte_array_append(out, b, 4);
+}
+
+GByteArray *
+axis_test_books_epub(
+	const gchar *title,
+	const gchar *author,
+	const gchar *isbn,
+	const gchar *extra,
+	gsize        pad,
+	gchar        fill
+){
+	g_autofree gchar *opf = g_strdup_printf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package "
+		"xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"id\"><metadata "
+		"xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">%s%s</dc:identifier>%s%s%s%s%s%s"
+		"<dc:language>en</dc:language></metadata><manifest/><spine/></package>\n", isbn != NULL ? "urn:isbn:" :
+		"urn:uuid:made-up-", isbn != NULL ? isbn : "0001", title != NULL ? "<dc:title>" : "", title != NULL ? title :
+		"", title != NULL ? "</dc:title>" : "", author != NULL ? "<dc:creator>" : "", author != NULL ? author : "",
+		author != NULL ? "</dc:creator>" : "");
+	g_autofree gchar *notes = g_malloc(pad + 1);
+	const gchar *names[5] = { "mimetype", "META-INF/container.xml", "OEBPS/content.opf", "OEBPS/notes.txt", extra };
+	const gchar *datas[5];
+	GByteArray *out = g_byte_array_new();
+	g_autoptr(GByteArray) dir = g_byte_array_new();
+	guint count = extra != NULL ? 5 : 4;
+	guint32 offsets[5];
+	guint i;
+
+	memset(notes, fill, pad);
+	notes[pad] = '\0';
+	datas[0] = "application/epub+zip";
+	datas[1] = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container version=\"1.0\" "
+		"xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" "
+		"media-type=\"application/oebps-package+xml\"/></rootfiles></container>\n";
+	datas[2] = opf;
+	datas[3] = notes;
+	datas[4] = "<rights/>";
+	for (i = 0; i < count; i++) {
+		gsize length = strlen(datas[i]);
+		guint32 crc = crc32_of((const guint8 *)datas[i], length);
+
+		offsets[i] = out->len;
+		put32(out, 0x04034b50);
+		put16(out, 20);
+		put16(out, 0);
+		put16(out, 0);
+		put32(out, 0);
+		put32(out, crc);
+		put32(out, (guint32)length);
+		put32(out, (guint32)length);
+		put16(out, (guint)strlen(names[i]));
+		put16(out, 0);
+		g_byte_array_append(out, (const guint8 *)names[i], strlen(names[i]));
+		g_byte_array_append(out, (const guint8 *)datas[i], length);
+		put32(dir, 0x02014b50);
+		put16(dir, 20);
+		put16(dir, 20);
+		put16(dir, 0);
+		put16(dir, 0);
+		put32(dir, 0);
+		put32(dir, crc);
+		put32(dir, (guint32)length);
+		put32(dir, (guint32)length);
+		put16(dir, (guint)strlen(names[i]));
+		put16(dir, 0);
+		put16(dir, 0);
+		put16(dir, 0);
+		put16(dir, 0);
+		put32(dir, 0);
+		put32(dir, offsets[i]);
+		g_byte_array_append(dir, (const guint8 *)names[i], strlen(names[i]));
+	}
+	{
+		guint32 at = out->len;
+
+		g_byte_array_append(out, dir->data, dir->len);
+		put32(out, 0x06054b50);
+		put16(out, 0);
+		put16(out, 0);
+		put16(out, count);
+		put16(out, count);
+		put32(out, dir->len);
+		put32(out, at);
+		put16(out, 0);
+	}
+	return out;
+}

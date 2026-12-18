@@ -165,9 +165,15 @@ axis_web_storage_text_field(
 	"https://github.com/averagenative/axis/blob/main/docs/30-hand-books-to-calibre-web-automated.md"
 #define AXIS_WEB_HANDOVER_GUIDE_NAME "Hand books to Calibre-Web-Automated"
 
-/* The kind of a library folder for Books (add-books-module, stage 2), as two
- * radio buttons named "mode" ("keep", "handover"), each with the words that
- * say what follows from it; @mode is chosen.  @prefix makes the ids. */
+/* The guide page of the import folder of Books (add-books-module, stage 3). */
+#define AXIS_WEB_IMPORT_FOLDER_GUIDE_URL \
+	"https://github.com/averagenative/axis/blob/main/docs/33-put-books-into-an-import-folder.md"
+#define AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME "Put books into an import folder"
+
+/* The kind of a library folder for Books (add-books-module, stages 2 and 3),
+ * as three radio buttons named "mode" ("keep", "handover", "import"), each
+ * with the words that say what follows from it; @mode is chosen.  @prefix
+ * makes the ids. */
 HtmxNode *
 axis_web_storage_root_kind_field(
 	const gchar  *prefix,

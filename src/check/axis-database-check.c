@@ -850,11 +850,20 @@ read_partial_records(
 	        "  AND f.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n AND f.step IS NOT NULL"
 	        "  AND i.state IN ('waiting', 'running', 'blocked') AND i.dest_volume_id = $1::bigint)"
 	        " OR EXISTS (SELECT 1 FROM conversion c WHERE n.n > $3::bigint AND c.id = n.n - $3::bigint"
-	        "  AND c.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n AND c.state = 'placing' AND c.volume_id = $1::bigint),"
+	        "  AND c.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n AND c.state = 'placing' AND c.volume_id = $1::bigint)"
+	        /* A copy that a move of an import folder of Books is making, or
+	         * keeps (held), by the item's id in its name (stage 3). */
+	        " OR EXISTS (SELECT 1 FROM book_import_item m JOIN library_root d ON d.id = m.dest_root_id"
+	        "  WHERE n.n >= 9000000000000000000::bigint AND m.id = n.n - 9000000000000000000::bigint"
+	        "  AND m.dest_temp = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n AND m.state IN ('placing', 'held')"
+	        "  AND d.volume_id = $1::bigint),"
 	        " coalesce((SELECT 'import ' || i.id || ' (' || i.state || ')' FROM import_file f JOIN import i"
 	        "  ON i.id = f.import_id WHERE f.id = n.n AND f.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n),"
 	        "  (SELECT 'conversion ' || c.id || ' (' || c.state || ')' FROM conversion c WHERE n.n > $3::bigint"
-	        "  AND c.id = n.n - $3::bigint AND c.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n))"
+	        "  AND c.id = n.n - $3::bigint AND c.temp_name = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n),"
+	        "  (SELECT 'import folder file ' || m.id || ' (' || m.state || ')' FROM book_import_item m"
+	        "  WHERE n.n >= 9000000000000000000::bigint AND m.id = n.n - 9000000000000000000::bigint"
+	        "  AND m.dest_temp = '" AXIS_VOLUME_TEMP_PREFIX "' || n.n))"
 	        " FROM unnest($2::bigint[]) WITH ORDINALITY AS n(n, i) ORDER BY n.i", 3, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows) && i < partials->len; i++) {

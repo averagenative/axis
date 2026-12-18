@@ -19,6 +19,7 @@
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library-name.h"
 #include "modules/books/axis-books-convert.h"
+#include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-read.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
@@ -124,6 +125,10 @@ static const AxisSettingInfo settings_table[] = {
 	  "A book handed to an ingest folder is looked for there once a minute, and once an hour after its first hour. "
 	  "When its file is still there after this long, the book needs attention, and its page offers to take the file "
 	  "back.", 0, "1h", 600, 30 * 86400, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_IMPORT_SETTLE, AXIS_SETTING_DURATION, "Take a file from an import folder after it is unchanged for",
+	  "Axis takes a file put into an import folder of Books once two looks at least this far apart, the last this "
+	  "long after the file last changed by the system's clock, found it the same. Make it longer for an import "
+	  "folder on a network share, which a copy may leave unchanged for a while.", 0, "2m", 30, 86400, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_CONVERT, AXIS_SETTING_BOOLEAN, "Make an EPUB copy of each MOBI, AZW and AZW3 book",
 	  "Axis makes the copy in the background when the book's file is filed, in a folder of its own on the same disk "
 	  "(.axis-converted), so that the book can be read in the browser and downloaded as EPUB. The book's own file "
@@ -454,6 +459,8 @@ axis_books_new(
 	self->storage = axis_storage_ref(storage);
 	self->reader = axis_books_reader_new();
 	self->convert = axis_books_convert_new();
+	/* Not counted yet: listed. */
+	self->import_folders = -1;
 	/* The searches: only with indexers and download clients to search and
 	 * send with. */
 	if (indexers != NULL && downloads != NULL)
@@ -572,6 +579,8 @@ start(
 	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, TRUE);
 	/* The EPUB copies' check, at each start (stage 2c). */
 	axis_books_convert_started(self);
+	/* The import folders' hint (stage 3). */
+	axis_books_import_folder_started(self);
 	return TRUE;
 }
 
@@ -581,6 +590,7 @@ stop(gpointer user_data)
 	AxisBooks *self = user_data;
 
 	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, FALSE);
+	axis_books_import_folder_stopped(self);
 }
 
 static void
@@ -699,6 +709,25 @@ handover_handler(
 	return TRUE;
 }
 
+/* The import folders (stage 3): looked at, and their files checked,
+ * identified and filed. */
+static gboolean
+import_folder_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksImportFolderReport report;
+
+	if (!axis_books_import_folder_run(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	if (report.filed > 0)
+		g_info("books: %u %s filed from %u import %s; %u %s for a person", report.filed,
+			report.filed == 1 ? "file" : "files", report.folders, report.folders == 1 ? "folder" : "folders",
+			report.waiting, report.waiting == 1 ? "waits" : "wait");
+	return TRUE;
+}
+
 /* One conversion of a book's file to an EPUB copy (axis-books-convert.c).
  * It succeeds whenever the row records the run's outcome. */
 static gboolean
@@ -760,6 +789,8 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Making an EPUB copy of a book", AXIS_JOB_CLASS_WORK },
 	{ AXIS_BOOKS_CONVERT_CHECK_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, convert_check_handler,
 	  "Looking after the books' EPUB copies", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_BOOKS_IMPORT_FOLDER_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, import_folder_handler,
+	  "Filing the books put into the import folders", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -768,6 +799,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_BOOKS_SCHEDULE_SCHEDULE, AXIS_BOOKS_SCHEDULE_KIND, NULL, AXIS_BOOKS_SCHEDULE_INTERVAL_S },
 	{ AXIS_BOOKS_HANDOVER_SCHEDULE, AXIS_BOOKS_HANDOVER_KIND, NULL, AXIS_BOOKS_HANDOVER_INTERVAL_S },
 	{ AXIS_BOOKS_CONVERT_CHECK_SCHEDULE, AXIS_BOOKS_CONVERT_CHECK_KIND, NULL, AXIS_BOOKS_CONVERT_CHECK_INTERVAL_S },
+	{ AXIS_BOOKS_IMPORT_FOLDER_SCHEDULE, AXIS_BOOKS_IMPORT_FOLDER_KIND, NULL, AXIS_BOOKS_IMPORT_FOLDER_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -777,10 +809,22 @@ static const AxisNavEntry nav_entries[] = {
 	{ "All", "/books", 150, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
 	{ "Wanted", "/books/wanted", 155, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
 	{ "History", "/books/history", 170, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
+	/* While an import folder exists (nav_shown()). */
+	{ "Import folder", AXIS_BOOKS_IMPORT_FOLDER_PATH, 175, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Format profiles", "/books/profiles", 180, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Book details", "/books/details", 35, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
+
+static gboolean
+nav_shown(
+	const AxisNavEntry *entry,
+	gpointer            user_data
+){
+	if (g_strcmp0(entry->path, AXIS_BOOKS_IMPORT_FOLDER_PATH) == 0)
+		return user_data == NULL || axis_books_import_folder_listed(user_data);
+	return TRUE;
+}
 
 static const gchar *const depends[] = {
 	AXIS_META_MODULE_ID, AXIS_INDEXER_MODULE_ID, AXIS_DOWNLOAD_MODULE_ID, AXIS_QUALITY_MODULE_ID, NULL
@@ -800,6 +844,7 @@ axis_books_get_module(void)
 		info.job_handlers = handlers;
 		info.job_schedules = schedules;
 		info.nav_entries = nav_entries;
+		info.nav_shown = nav_shown;
 		info.description = "The ebooks Axis looks after: find a book by its title, its author or an ISBN, with "
 			"details and covers from Hardcover once Axis is signed in to it and from Open Library otherwise, and "
 			"Axis searches the indexers for it, takes the best release its format profile accepts, hands it to a "
@@ -1163,7 +1208,8 @@ axis_books_folders(
 		g_autoptr(AxisVolumeInfo) volume = NULL;
 		AxisBooksFolder *folder;
 
-		if (root->media_type != AXIS_MEDIA_BOOKS)
+		/* (An import folder is no book's folder: stage 3.) */
+		if (root->media_type != AXIS_MEDIA_BOOKS || root->mode == AXIS_ROOT_MODE_IMPORT)
 			continue;
 		volume = axis_storage_get_volume(self->storage, root->volume_id);
 		folder = g_new0(AxisBooksFolder, 1);
@@ -1285,7 +1331,8 @@ check_choices(
 	params[1] = root;
 	if (!axis_db_conn_exec(conn, "SELECT (SELECT id FROM book_profile WHERE ($1::bigint = 0 AND built_in)"
 	        "  OR id = $1::bigint ORDER BY id LIMIT 1),"
-	        " $2::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $2::bigint AND media_type = 'books')", 2,
+	        " $2::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $2::bigint AND media_type = 'books'"
+	        "  AND mode <> 'import')", 2,
 	        params, &result, error))
 		return FALSE;
 	if (!axis_db_result_get_int64(result, 0, 0, &found) || found <= 0)

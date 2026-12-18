@@ -137,3 +137,4 @@
 20261217025830_books_in_hand.sql
 20261217221205_books_convert.sql
 20261218020146_fake_releases.sql
+20261218171446_books_import_folder.sql

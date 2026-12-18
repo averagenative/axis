@@ -719,7 +719,19 @@ kind_card(
 	ADD(card, axis_web_storage_text("help", root->mode == AXIS_ROOT_MODE_HANDOVER ?
 		"This is an ingest folder: Axis hands each book it imports to the library application that watches it, and "
 		"keeps no copy. Axis does not scan it." :
+		root->mode == AXIS_ROOT_MODE_IMPORT ?
+		"This is an import folder: Axis takes each book file put here once it stops changing, checks it, finds its "
+		"book, and moves it into the Books folder chosen for it. What waits for you, and where its books are filed, "
+		"are on the Import folder page under Books. Axis never deletes anything here, and never removes a folder. "
+		"Axis does not scan it." :
 		"Axis keeps the books it imports in this folder."));
+	if (root->mode == AXIS_ROOT_MODE_IMPORT) {
+		g_autofree gchar *href = g_strdup_printf("/books/import-folder#folder-%" G_GINT64_FORMAT, root->id);
+		HtmxP *line = htmx_p_new();
+
+		ADD(line, link_to(href, "Open the Import folder page"));
+		ADD(card, line);
+	}
 	if (!axis_web_request_is_admin(request))
 		return card;
 	form = axis_web_auth_post_form(request, action);
@@ -793,7 +805,8 @@ root_page(
 		g_strdup_printf("Every %u hours", view->interval_seconds / 3600) :
 		g_strdup_printf("Every %u minutes", view->interval_seconds / 60);
 	fact(facts, "Scanned", root->mode == AXIS_ROOT_MODE_HANDOVER ? "Never: another program takes what is in an "
-		"ingest folder" : every);
+		"ingest folder" : root->mode == AXIS_ROOT_MODE_IMPORT ? "Never: Axis looks at an import folder every minute "
+		"for book files to file elsewhere" : every);
 	if (view->patterns[0] != NULL) {
 		g_autofree gchar *joined = g_strjoinv("  ", view->patterns);
 
@@ -812,8 +825,9 @@ root_page(
 
 	if (root->media_type == AXIS_MEDIA_BOOKS)
 		ADD(content, kind_card(request, root, &placed));
-	/* An ingest folder is never scanned: no scan to show or ask for. */
-	if (root->mode != AXIS_ROOT_MODE_HANDOVER) {
+	/* An ingest folder or an import folder is never scanned: no scan to
+	 * show or ask for. */
+	if (root->mode == AXIS_ROOT_MODE_KEEP) {
 		ADD(content, last_scan_card(view->last, view->findings));
 		ADD(content, index_card(view->last_complete));
 		if (view->n_invalid_names > 0)

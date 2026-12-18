@@ -32,6 +32,7 @@ struct _AxisBooks
 	struct _AxisBooksConvert *convert;	/* owned: the EPUB copies (axis-books-convert.c) */
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
+	gint          import_folders;	/* atomic: import folders at the last count, -1 unknown (stage 3) */
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -131,6 +132,23 @@ axis_books_names_family(
  * has them. */
 const gchar *
 axis_books_language_two(const gchar *code);
+
+/* The folders a book's file is filed under, as an import names them: its
+ * first author's and its title's (with its year beside a twin), each made a
+ * name (axis-books-import.c). */
+gboolean
+axis_books_file_place(
+	AxisDbConn  *conn,
+	gint64       book_id,
+	gchar      **author_part,
+	gchar      **title_part,
+	GError     **error
+);
+
+/* The language a book's file gives as its ISO 639-1 code, or %NULL when
+ * Axis does not know it (axis-books-import.c). */
+gchar *
+axis_books_language_of(const gchar *said);
 
 /* The format profile's words and order, for the manual search's page. */
 const AxisAcquireOwnJudge *
