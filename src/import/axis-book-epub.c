@@ -536,9 +536,11 @@ zip_read(
 
 /* ── EPUB ───────────────────────────────────────────────────────── */
 
-AxisXmlLimits
-axis_book_epub_xml_limits(gsize length)
-{
+static AxisXmlLimits
+xml_limits(
+	gsize    length,
+	gboolean decoded
+){
 	AxisXmlLimits limits;
 
 	memset(&limits, 0, sizeof(limits));
@@ -546,7 +548,114 @@ axis_book_epub_xml_limits(gsize length)
 	limits.max_depth = 32;
 	limits.max_attributes = 32;
 	limits.max_elements = 50000;
+	limits.encoding_handled = decoded;
 	return limits;
+}
+
+/* For container.xml and the package document, which open() decoded when
+ * they were written in ISO-8859-1 or windows-1252 (or are ASCII). */
+AxisXmlLimits
+axis_book_epub_xml_limits(gsize length)
+{
+	return xml_limits(length, TRUE);
+}
+
+/* The windows-1252 characters of the bytes 0x80 to 0x9F; 0 where it has
+ * none (0x81, 0x8D, 0x8F, 0x90, 0x9D). */
+static const guint16 cp1252_high[32] = {
+	0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+	0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
+};
+
+/* A text in a name's way: for the problem of a refused encoding. */
+static __thread gchar encoding_problem[200];
+
+/*
+ * Makes a document of container.xml or of the package a document the XML
+ * reader reads: one declared ISO-8859-1 or windows-1252 with a byte at or
+ * above 0x80 is decoded into UTF-8 by a fixed table (no iconv, no locale),
+ * its 1 MiB bound already applied to *@bytes; one of only ASCII is left as
+ * it is, since it is the same in UTF-8; any other encoding is refused,
+ * named.  *@decoded says whether *@bytes was changed.
+ */
+static AxisBookFileState
+decode_declared(
+	const gchar   *what,
+	gchar        **bytes,
+	gsize         *length,
+	gboolean      *decoded,
+	const gchar  **problem
+){
+	gsize at = 0;
+	gsize n = 0;
+	gsize i;
+	gboolean high = FALSE;
+	AxisXmlSingleByte kind;
+	g_autofree gchar *name = NULL;
+	GString *out;
+
+	*decoded = FALSE;
+	if (*length >= 2 && (memcmp(*bytes, "\xfe\xff", 2) == 0 || memcmp(*bytes, "\xff\xfe", 2) == 0)) {
+		g_snprintf(encoding_problem, sizeof(encoding_problem),
+		           "its %s is written in UTF-16, an encoding that Axis does not read", what);
+		*problem = encoding_problem;
+		return AXIS_BOOK_FILE_UNREADABLE;
+	}
+	if (!axis_xml_declared_encoding(*bytes, *length, &at, &n))
+		return AXIS_BOOK_FILE_OK;
+	name = g_strndup(*bytes + at, n);
+	kind = axis_xml_single_byte_name(name);
+	if (kind == AXIS_XML_SINGLE_BYTE_NONE) {
+		if (g_ascii_strcasecmp(name, "utf-8") != 0 && g_ascii_strcasecmp(name, "utf8") != 0 &&
+		    g_ascii_strcasecmp(name, "us-ascii") != 0 && g_ascii_strcasecmp(name, "ascii") != 0) {
+			g_autofree gchar *shown = g_strndup(name, 40);
+
+			g_snprintf(encoding_problem, sizeof(encoding_problem),
+			           "its %s is written in %s, an encoding that Axis does not read", what,
+			           g_utf8_validate(shown, -1, NULL) ? shown : "an unknown encoding");
+			*problem = encoding_problem;
+			return AXIS_BOOK_FILE_UNREADABLE;
+		}
+		return AXIS_BOOK_FILE_OK;
+	}
+	for (i = 0; i < *length; i++) {
+		if ((guchar)(*bytes)[i] >= 0x80) {
+			high = TRUE;
+			break;
+		}
+	}
+	if (!high)
+		return AXIS_BOOK_FILE_OK;
+	if (*length >= 3 && memcmp(*bytes, "\xef\xbb\xbf", 3) == 0) {
+		g_snprintf(encoding_problem, sizeof(encoding_problem),
+		           "its %s begins with a UTF-8 byte order mark and says it is written in %s", what, name);
+		*problem = encoding_problem;
+		return AXIS_BOOK_FILE_UNREADABLE;
+	}
+	out = g_string_sized_new(*length + *length / 2 + 1);
+	for (i = 0; i < *length; i++) {
+		guchar c = (guchar)(*bytes)[i];
+		gunichar u = c;
+
+		if (c >= 0x80 && c < 0xA0 && kind == AXIS_XML_SINGLE_BYTE_CP1252) {
+			u = cp1252_high[c - 0x80];
+			if (u == 0) {
+				g_string_free(out, TRUE);
+				g_snprintf(encoding_problem, sizeof(encoding_problem),
+				           "its %s says windows-1252 and holds a byte (0x%02X) that windows-1252 does not have", what, c);
+				*problem = encoding_problem;
+				return AXIS_BOOK_FILE_UNREADABLE;
+			}
+		}
+		g_string_append_unichar(out, u);
+	}
+	g_free(*bytes);
+	*length = out->len;
+	*bytes = g_string_free(out, FALSE);
+	*decoded = TRUE;
+	return AXIS_BOOK_FILE_OK;
 }
 
 /* Whether META-INF/encryption.xml encrypts more than fonts. */
@@ -556,7 +665,7 @@ read_encryption(
 	gsize         length,
 	const gchar **problem
 ){
-	AxisXmlLimits limits = axis_book_epub_xml_limits(length);
+	AxisXmlLimits limits = xml_limits(length, FALSE);
 	g_autoptr(AxisXmlReader) reader = axis_xml_reader_new(xml, length, &limits);
 	AxisXmlEvent event;
 	gboolean other = FALSE;
@@ -634,6 +743,7 @@ struct _AxisBookEpub
 	gchar         *package_name;
 	gchar         *package;	/* the package document, NUL-ended */
 	gsize          package_length;
+	gboolean       package_decoded;	/* it was decoded from ISO-8859-1 or windows-1252 */
 	gboolean       structure_read;
 	GPtrArray     *items;	/* AxisBookEpubItem */
 	GHashTable    *item_by_name;	/* entry's name (borrowed) -> index + 1 */
@@ -695,6 +805,7 @@ axis_book_epub_open(
 	const ZipEntry *entry;
 	g_autofree gchar *bytes = NULL;
 	gsize length = 0;
+	gboolean decoded = FALSE;
 	AxisBookFileState state;
 	guint i;
 
@@ -705,10 +816,22 @@ axis_book_epub_open(
 	state = zip_open(src, &self->zip, problem);
 	if (state != AXIS_BOOK_FILE_OK)
 		return state;
-	/* Its first entry says what it is. */
+	/* Its "mimetype" says what it is, wherever it is in the directory and
+	 * stored or deflated (zip_open() refused a second one of that name);
+	 * the archive still begins at byte 0 with a local file header, and the
+	 * directory names an entry that begins there, so that no byte comes
+	 * before the first entry. */
 	entry = g_hash_table_lookup(self->zip.by_name, "mimetype");
-	if (entry == NULL || entry->offset != 0) {
-		*problem = "its first entry is not \"mimetype\": it is a ZIP archive, not an EPUB";
+	if (entry == NULL) {
+		*problem = "it has no entry named \"mimetype\": it is a ZIP archive, not an EPUB";
+		return AXIS_BOOK_FILE_NOT_FORMAT;
+	}
+	for (i = 0; i < self->zip.entries->len; i++) {
+		if (((const ZipEntry *)g_ptr_array_index(self->zip.entries, i))->offset == 0)
+			break;
+	}
+	if (i == self->zip.entries->len) {
+		*problem = "its ZIP directory names no entry at the start of the file: bytes come before its first entry";
 		return AXIS_BOOK_FILE_NOT_FORMAT;
 	}
 	state = zip_read(src, entry, 64, &bytes, &length, problem);
@@ -745,6 +868,8 @@ axis_book_epub_open(
 	}
 	state = zip_read(src, entry, AXIS_BOOK_FILE_MAX_XML, &bytes, &length, problem);
 	if (state == AXIS_BOOK_FILE_OK)
+		state = decode_declared("META-INF/container.xml", &bytes, &length, &decoded, problem);
+	if (state == AXIS_BOOK_FILE_OK)
 		state = read_container(bytes, length, &self->package_name, problem);
 	g_clear_pointer(&bytes, g_free);
 	if (state == AXIS_BOOK_FILE_OK && !name_inside(self->package_name, strlen(self->package_name))) {
@@ -757,6 +882,9 @@ axis_book_epub_open(
 	}
 	if (state == AXIS_BOOK_FILE_OK)
 		state = zip_read(src, entry, AXIS_BOOK_FILE_MAX_XML, &self->package, &self->package_length, problem);
+	if (state == AXIS_BOOK_FILE_OK)
+		state = decode_declared("package document", &self->package, &self->package_length,
+		                        &self->package_decoded, problem);
 	if (state != AXIS_BOOK_FILE_OK)
 		return state;
 	*epub = g_steal_pointer(&self);
@@ -770,6 +898,12 @@ axis_book_epub_get_package(
 ){
 	*length = self->package_length;
 	return self->package;
+}
+
+gboolean
+axis_book_epub_get_package_decoded(AxisBookEpub *self)
+{
+	return self->package_decoded;
 }
 
 const gchar *

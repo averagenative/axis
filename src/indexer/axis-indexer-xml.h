@@ -88,6 +88,10 @@ G_BEGIN_DECLS
  * @max_attributes: the most attributes of one element (0: %AXIS_XML_MAX_ATTRIBUTES)
  * @max_elements: the most elements in the document (0: %AXIS_XML_MAX_ELEMENTS)
  * @xhtml: the XHTML mode (above); %FALSE for every indexer
+ * @encoding_handled: the caller has dealt with a declared encoding of
+ *   ISO-8859-1 or windows-1252 (the bytes are ASCII, or were decoded into
+ *   UTF-8 by axis_xml_decode_single_byte()), so the declaration is taken;
+ *   %FALSE for every indexer
  */
 typedef struct
 {
@@ -96,6 +100,7 @@ typedef struct
 	guint    max_attributes;
 	guint    max_elements;
 	gboolean xhtml;
+	gboolean encoding_handled;
 } AxisXmlLimits;
 
 /* How many named references the XHTML mode reads. */
@@ -229,6 +234,43 @@ gunichar
 axis_xml_xhtml_reference(
 	const gchar *name,
 	gsize        length
+);
+
+/**
+ * AxisXmlSingleByte:
+ * @AXIS_XML_SINGLE_BYTE_NONE: not one of the two names below
+ * @AXIS_XML_SINGLE_BYTE_LATIN1: iso-8859-1, iso_8859-1, latin1 or l1
+ * @AXIS_XML_SINGLE_BYTE_CP1252: windows-1252 or cp1252
+ */
+typedef enum
+{
+	AXIS_XML_SINGLE_BYTE_NONE,
+	AXIS_XML_SINGLE_BYTE_LATIN1,
+	AXIS_XML_SINGLE_BYTE_CP1252
+} AxisXmlSingleByte;
+
+/* Which of the two single-byte encodings @name is, in any case. */
+AxisXmlSingleByte
+axis_xml_single_byte_name(const gchar *name);
+
+/**
+ * axis_xml_declared_encoding:
+ * @data: a document
+ * @length: its length
+ * @value_at: (out): where the declared encoding's name begins in @data
+ * @value_length: (out): its length
+ *
+ * Finds the encoding that the document's XML declaration names, as the
+ * reader finds it.  Returns %TRUE when it names one; %FALSE when there is
+ * no declaration or it names none.  A declaration that is not readable
+ * counts as naming none: the reader refuses it.
+ */
+gboolean
+axis_xml_declared_encoding(
+	const gchar *data,
+	gsize        length,
+	gsize       *value_at,
+	gsize       *value_length
 );
 
 /* "attr" for "newznab:attr" and for "attr". */

@@ -438,40 +438,132 @@ axis_xml_reader_free(AxisXmlReader *self)
 
 /* ── The prolog ─────────────────────────────────────────────────── */
 
+AxisXmlSingleByte
+axis_xml_single_byte_name(const gchar *name)
+{
+	static const gchar *const latin1[] = { "iso-8859-1", "iso_8859-1", "latin1", "l1", NULL };
+	static const gchar *const cp1252[] = { "windows-1252", "cp1252", NULL };
+	guint i;
+
+	if (name == NULL)
+		return AXIS_XML_SINGLE_BYTE_NONE;
+	for (i = 0; latin1[i] != NULL; i++) {
+		if (g_ascii_strcasecmp(name, latin1[i]) == 0)
+			return AXIS_XML_SINGLE_BYTE_LATIN1;
+	}
+	for (i = 0; cp1252[i] != NULL; i++) {
+		if (g_ascii_strcasecmp(name, cp1252[i]) == 0)
+			return AXIS_XML_SINGLE_BYTE_CP1252;
+	}
+	return AXIS_XML_SINGLE_BYTE_NONE;
+}
+
+/* Where the encoding named in the declaration that @head (at most 512
+ * bytes, without its "?>") holds is: %TRUE with the offsets, %FALSE with
+ * *@readable %FALSE when the declaration is not readable. */
+static gboolean
+declaration_value(
+	const gchar *head,
+	gsize        head_length,
+	gboolean    *readable,
+	gsize       *value_at,
+	gsize       *value_length
+){
+	const gchar *encoding = NULL;
+	const gchar *p;
+	const gchar *close;
+	const gchar *end = head + head_length;
+	gchar quote;
+	gsize i;
+
+	*readable = TRUE;
+	for (i = 0; i + 8 <= head_length; i++) {
+		if (memcmp(head + i, "encoding", 8) == 0) {
+			encoding = head + i;
+			break;
+		}
+	}
+	if (encoding == NULL)
+		return FALSE;
+	p = encoding + 8;
+	while (p < end && is_space(*p))
+		p++;
+	if (p >= end || *p++ != '=') {
+		*readable = FALSE;
+		return FALSE;
+	}
+	while (p < end && is_space(*p))
+		p++;
+	if (p >= end) {
+		*readable = FALSE;
+		return FALSE;
+	}
+	quote = *p++;
+	close = quote == '"' || quote == '\'' ? memchr(p, quote, (gsize)(end - p)) : NULL;
+	if (close == NULL) {
+		*readable = FALSE;
+		return FALSE;
+	}
+	*value_at = (gsize)(p - head);
+	*value_length = (gsize)(close - p);
+	return TRUE;
+}
+
+gboolean
+axis_xml_declared_encoding(
+	const gchar *data,
+	gsize        length,
+	gsize       *value_at,
+	gsize       *value_length
+){
+	gsize pos = 0;
+	gsize end;
+	gboolean readable;
+
+	if (length >= 3 && memcmp(data, "\xef\xbb\xbf", 3) == 0)
+		pos = 3;
+	while (pos < length && is_space(data[pos]))
+		pos++;
+	if (pos + 6 > length || memcmp(data + pos, "<?xml", 5) != 0 || !is_space(data[pos + 5]))
+		return FALSE;
+	for (end = pos; end + 2 <= length; end++) {
+		if (data[end] == '?' && data[end + 1] == '>')
+			break;
+	}
+	if (end + 2 > length || end - pos > 512)
+		return FALSE;
+	if (!declaration_value(data + pos, end - pos, &readable, value_at, value_length))
+		return FALSE;
+	*value_at += pos;
+	return TRUE;
+}
+
 /* The XML declaration at the very start: its encoding, when it names one,
- * must be UTF-8 (or US-ASCII, a part of it). */
+ * must be UTF-8 (or US-ASCII, a part of it), or, when the caller has dealt
+ * with it, ISO-8859-1 or windows-1252. */
 static const gchar *
 read_declaration(AxisXmlReader *self)
 {
 	gssize end = find(self, self->pos, "?>");
 	g_autofree gchar *head = NULL;
-	const gchar *encoding;
+	gboolean readable;
+	gsize at;
+	gsize n;
 
 	if (end < 0 || (gsize)end - self->pos > 512)
 		return "the XML declaration does not end";
 	head = g_strndup(self->data + self->pos, (gsize)end - self->pos);
 	self->pos = (gsize)end + 2;
-	encoding = strstr(head, "encoding");
-	if (encoding != NULL) {
-		const gchar *p = encoding + strlen("encoding");
-		gchar quote;
-		const gchar *close;
-		g_autofree gchar *value = NULL;
+	if (declaration_value(head, strlen(head), &readable, &at, &n)) {
+		g_autofree gchar *value = g_strndup(head + at, n);
 
-		while (is_space(*p))
-			p++;
-		if (*p++ != '=')
-			return "the XML declaration is not readable";
-		while (is_space(*p))
-			p++;
-		quote = *p++;
-		if ((quote != '"' && quote != '\'') || (close = strchr(p, quote)) == NULL)
-			return "the XML declaration is not readable";
-		value = g_strndup(p, (gsize)(close - p));
 		if (g_ascii_strcasecmp(value, "utf-8") != 0 && g_ascii_strcasecmp(value, "utf8") != 0 &&
-		    g_ascii_strcasecmp(value, "us-ascii") != 0 && g_ascii_strcasecmp(value, "ascii") != 0)
+		    g_ascii_strcasecmp(value, "us-ascii") != 0 && g_ascii_strcasecmp(value, "ascii") != 0 &&
+		    !(self->limits.encoding_handled && axis_xml_single_byte_name(value) != AXIS_XML_SINGLE_BYTE_NONE))
 			return self->limits.xhtml ? "the document is written in an encoding that Axis does not read" :
 				"the document is in an encoding other than UTF-8";
+	} else if (!readable) {
+		return "the XML declaration is not readable";
 	}
 	return NULL;
 }

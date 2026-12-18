@@ -393,9 +393,17 @@ make Axis read without end:
 
 - **EPUB and KEPUB**: the ZIP's list of files, its `mimetype`, its
   `META-INF/container.xml` and the package document that it names. Axis
-  takes the title, the authors, the language and the ISBNs. It doesn't
-  read a file whose ZIP has a name that leads out of the archive, or an
-  entry that inflates past its bound, or XML that declares an entity.
+  takes the title, the authors, the language and the ISBNs. It takes a
+  `mimetype` entry at any place in the ZIP, stored or deflated, as long as
+  its content is `application/epub+zip` (a line feed or spaces after it are
+  fine) and the file starts with the ZIP's first entry. It takes a
+  `container.xml` or package document that declares ISO-8859-1 or
+  windows-1252, and reads it as that encoding. The book's chapters must
+  still be UTF-8. It doesn't read a file whose ZIP has a name that leads
+  out of the archive, or an entry that inflates past its bound, or XML that
+  declares an entity, or a `container.xml` or package document in another
+  encoding (Shift_JIS or UTF-16, for example), or a `mimetype` that says
+  anything else or appears twice.
 - **MOBI, AZW and AZW3**: the header of the file and its EXTH records: the
   title, the authors, the language and the ISBN.
 - **PDF**: the header, the first and the last 64 KiB of the file, and
