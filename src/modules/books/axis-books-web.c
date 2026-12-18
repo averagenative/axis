@@ -29,6 +29,7 @@
 
 #include "modules/books/axis-books-private.h"
 #include "modules/books/axis-books-convert.h"
+#include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-read.h"
 
 #include <string.h>
@@ -2869,7 +2870,9 @@ books_source(
 		return FALSE;
 	if (!handover_source(self, reading, items, error) ||
 	    /* The EPUB copies: a book's third strike, and the converter's faults. */
-	    !axis_books_convert_attention(self, reading, items, error))
+	    !axis_books_convert_attention(self, reading, items, error) ||
+	    /* The files of the import folders that wait for a person (stage 3). */
+	    !axis_books_import_folder_attention(self, reading, items, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *title = axis_db_result_get_text(result, i, 1);
@@ -3133,6 +3136,7 @@ axis_books_web_register(
 	axis_web_add_dashboard_part(web, dash_collect, dash_render, g_free, self);
 	/* The fixed addresses before the one with a parameter in its place. */
 	axis_books_read_register(self, web);
+	axis_books_import_folder_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);

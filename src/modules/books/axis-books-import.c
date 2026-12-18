@@ -158,6 +158,60 @@ title_head(const gchar *title)
 	return head[0] != '\0' ? g_steal_pointer(&head) : g_strdup(title);
 }
 
+gboolean
+axis_books_file_place(
+	AxisDbConn  *conn,
+	gint64       book_id,
+	gchar      **author_part,
+	gchar      **title_part,
+	GError     **error
+){
+	g_autofree gchar *book_text = int_text(book_id);
+	g_autoptr(AxisDbResult) book = NULL;
+	g_autoptr(AxisDbResult) twins = NULL;
+	g_autofree gchar *head = NULL;
+	const gchar *first_author;
+	const gchar *params[3];
+	gint64 year;
+
+	*author_part = NULL;
+	*title_part = NULL;
+	params[0] = book_text;
+	if (!axis_db_conn_exec(conn, "SELECT t.title, coalesce(t.year, 0), (SELECT a.name FROM meta_book_credit c"
+	        " JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id AND c.role = 'author'"
+	        " ORDER BY c.position LIMIT 1), (SELECT c.author_id FROM meta_book_credit c WHERE c.title_id = t.id"
+	        " AND c.role = 'author' ORDER BY c.position LIMIT 1) FROM book b JOIN meta_title t ON t.id = b.title_id"
+	        " WHERE b.id = $1::bigint", 1, params, &book, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(book) == 0) {
+		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such book");
+		return FALSE;
+	}
+	head = title_head(axis_db_result_get_text(book, 0, 0));
+	year = row_int(book, 0, 1);
+	first_author = axis_db_result_get_text(book, 0, 2);
+	/* Another managed work of the same first author with the same title
+	 * (without its subtitle): both have their year, as resolve() names them. */
+	if (first_author != NULL && year > 0) {
+		params[1] = head;
+		params[2] = axis_db_result_get_text(book, 0, 3);
+		if (!axis_db_conn_exec(conn, "SELECT 1 FROM book b JOIN meta_title t ON t.id = b.title_id"
+		        " WHERE b.id <> $1::bigint AND lower(btrim(split_part(t.title, ':', 1))) = lower($2)"
+		        " AND (SELECT c.author_id FROM meta_book_credit c WHERE c.title_id = t.id AND c.role = 'author'"
+		        "  ORDER BY c.position LIMIT 1) = $3::bigint LIMIT 1", 3, params, &twins, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(twins) > 0) {
+			gchar *with_year = g_strdup_printf("%s (%" G_GINT64_FORMAT ")", head, year);
+
+			g_free(head);
+			head = with_year;
+		}
+	}
+	*author_part = name_part(first_author, AUTHOR_NAME_MAX, "Unknown author");
+	*title_part = name_part(head, TITLE_NAME_MAX, "Untitled");
+	return TRUE;
+}
+
 static gboolean
 resolve(
 	gpointer            data,
@@ -414,6 +468,12 @@ language_of(const gchar *said)
 	 * it ("english", "deutsch", "ger"). */
 	code = axis_release_book_language(lower);
 	return code != NULL ? g_strdup(code) : NULL;
+}
+
+gchar *
+axis_books_language_of(const gchar *said)
+{
+	return language_of(said);
 }
 
 static gboolean

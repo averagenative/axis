@@ -133,6 +133,10 @@ typedef struct
  *   one plain sentence saying where a person asks for its work again, for
  *   a kind whose jobs its owner tries again rather than the Jobs page's
  *   Retry (axis_job_registry_set_retry_elsewhere()), ended by %NULL
+ * @nav_shown: (nullable): whether one of @nav_entries is listed now, asked
+ *   with the module's user data each time the navigation is built (on the
+ *   main loop: no I/O); %NULL: every entry always (Books lists its Import
+ *   folder page only while an import folder exists)
  *
  * The registry copies @id, @name, @description and the ids in
  * @depends_on; the struct need not outlive registration.  The tables are
@@ -162,6 +166,7 @@ typedef struct _AxisModuleInfo
 	guint                      flags;
 	const gchar *const        *depends_on;
 	const gchar *const        *job_retry_elsewhere;
+	gboolean                 (*nav_shown)(const AxisNavEntry *entry, gpointer user_data);
 } AxisModuleInfo;
 
 /**

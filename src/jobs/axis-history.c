@@ -635,6 +635,7 @@ static const AxisModuleInfo module = {
 	setting_table,
 	AXIS_MODULE_REQUIRED,
 	NULL,
+	NULL,
 	NULL
 };
 

@@ -49,6 +49,21 @@ axis_test_openlibrary_free(AxisTestOpenLibrary *self);
 void
 axis_test_books_register_dependencies(AxisModuleRegistry *registry);
 
+/* An EPUB (a ZIP of stored entries, "mimetype" first) whose package gives
+ * @title (nullable), @author (nullable) and the ISBN @isbn (nullable), with
+ * the entry @extra (nullable: a name such as META-INF/rights.xml, which
+ * locks it) and notes of @pad bytes of @fill, which make it larger than the
+ * 10 KiB of a book of an import folder and tell copies apart. */
+GByteArray *
+axis_test_books_epub(
+	const gchar *title,
+	const gchar *author,
+	const gchar *isbn,
+	const gchar *extra,
+	gsize        pad,
+	gchar        fill
+);
+
 G_END_DECLS
 
 #endif /* AXIS_TEST_BOOKS_H */

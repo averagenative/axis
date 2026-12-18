@@ -70,6 +70,10 @@
 	" THEN 'blocked' WHEN b.attention IS NOT NULL THEN 'attention' ELSE 'other' END" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id WHERE b.id = $1::bigint"
 
+/* A file of an import folder of Books (stage 3), by its row's id: its path
+ * within the folder, and its state (done, dismissed, gone, waiting, ...). */
+#define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
+
 /* A book of the Books module, by its id, and what became of its latest
  * hand-over to an ingest folder (stage 2): "taken", "taken_back", "handed",
  * "not_taken", or "other" for none. */
@@ -348,6 +352,30 @@ books_handover(
 	if (state_is(end, "taken_back"))
 		return say("The file of %s was taken back into the recycle folder.", book);
 	return say("The file of %s no longer waits in an ingest folder.", book);
+}
+
+/* A file of an import folder that waited for a person (stage 3): filed,
+ * dismissed, gone from the folder, or looked at again. */
+static gchar *
+books_import_folder(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *file = thing(end, "file", alone);
+
+	if (end->probed && end->gone)
+		return say("Axis no longer keeps a row for %s of the import folder.", file);
+	if (state_is(end, "done"))
+		return say("Axis filed %s from the import folder.", file);
+	if (state_is(end, "dismissed"))
+		return say("%s was dismissed: it stays in the import folder, and Axis leaves it alone while it is unchanged.",
+			file);
+	if (state_is(end, "gone"))
+		return say("%s is no longer in the import folder.", file);
+	if (state_is(end, "settling") || state_is(end, "checking") || state_is(end, "identifying") ||
+	    state_is(end, "placing"))
+		return say("Axis is looking at %s in the import folder again.", file);
+	return say("%s in the import folder no longer waits for you.", file);
 }
 
 /* A book whose EPUB copy failed at its third strike (stage 2c): a copy made
@@ -867,6 +895,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks whether its book converter works", NULL, NULL },
 	{ { "books.handover", "the books", PROBE_HANDOVER, NAMED }, books_handover, NULL,
 	  "Axis no longer checks whether the file it handed over for %s was taken", "book", NULL },
+	{ { "books.import_folder", "the books", PROBE_IMPORT_ITEM, NAMED }, books_import_folder, NULL,
+	  "Axis no longer checks whether %s in the import folder needs you", "file", NULL },
 	{ { "books.signin", "the books provider's sign-in", NULL, ALONE }, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.",
 	  "Axis no longer checks its sign-in to Hardcover", NULL, NULL },

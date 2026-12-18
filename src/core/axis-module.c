@@ -21,6 +21,7 @@ typedef struct
 	const gchar *const        *job_retry_elsewhere;
 	void                     (*register_routes)(AxisWeb *web, gpointer user_data);
 	const AxisNavEntry        *nav_entries;
+	gboolean                 (*nav_shown)(const AxisNavEntry *entry, gpointer user_data);
 	gchar                     *description;
 	const AxisSettingInfo     *settings;
 	guint                      flags;
@@ -223,6 +224,7 @@ axis_module_registry_register(
 	module->job_retry_elsewhere = info->job_retry_elsewhere;
 	module->register_routes = info->register_routes;
 	module->nav_entries = info->nav_entries;
+	module->nav_shown = info->nav_shown;
 	module->description = g_strdup(info->description);
 	module->settings = info->settings;
 	module->flags = info->flags;
@@ -371,7 +373,8 @@ axis_module_registry_collect_nav(
 			continue;
 
 		for (entry = module->nav_entries; entry != NULL && entry->label != NULL; entry++) {
-			if (entry->group != group || (entry->admin_only && !admin))
+			if (entry->group != group || (entry->admin_only && !admin) ||
+			    (module->nav_shown != NULL && !module->nav_shown(entry, module->user_data)))
 				continue;
 			g_array_append_val(entries, *entry);
 		}

@@ -121,6 +121,20 @@ static const Case cases[] = {
 	{ "books.handover", "4", 1, "module-off", NULL, "Copper Lanterns by Bo Sample", 0, NULL,
 	  "Axis no longer checks whether the file it handed over for the book Copper Lanterns by Bo Sample was taken: its "
 	  "module is switched off.", T },
+	{ "books.import_folder", "7", 1, "done", "Ann Example/saltmere.epub", NULL, 0, NULL,
+	  "Axis filed the file Ann Example/saltmere.epub from the import folder.", T },
+	{ "books.import_folder", "7", 1, "dismissed", "notes-17.epub", NULL, 0, NULL, "The file notes-17.epub was "
+	  "dismissed: it stays in the import folder, and Axis leaves it alone while it is unchanged.", T },
+	{ "books.import_folder", "7", 1, "gone", NULL, "notes-17.epub", 0, NULL,
+	  "Axis no longer keeps a row for the file notes-17.epub of the import folder.", T },
+	{ "books.import_folder", "7", 1, "settling", NULL, "notes-17.epub", 0, NULL,
+	  "Axis is looking at the file notes-17.epub in the import folder again.", T },
+	{ "books.import_folder", "7", 1, "waiting", "notes-17.epub", NULL, 0, NULL,
+	  "The file notes-17.epub in the import folder no longer waits for you.", T },
+	{ "books.import_folder", "7", 1, "gone", NULL, NULL, 0, NULL,
+	  "Axis no longer keeps a row for the file of the import folder.", F },
+	{ "books.import_folder", "7", 1, "module-off", NULL, "notes-17.epub", 0, NULL, "Axis no longer checks whether "
+	  "the file notes-17.epub in the import folder needs you: its module is switched off.", T },
 	{ "books.signin", "hardcover", 1, "-", NULL, NULL, 0, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.", T },
 	{ "books.signin", "hardcover", 1, "module-off", NULL, NULL, 0, NULL,
