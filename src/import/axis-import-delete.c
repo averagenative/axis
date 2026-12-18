@@ -75,6 +75,7 @@ axis_import_delete_preview_free(AxisImportDeletePreview *preview)
 	g_free(preview->path);
 	g_free(preview->client_path);
 	g_clear_pointer(&preview->placed, g_ptr_array_unref);
+	axis_import_block_state_clear(&preview->block);
 	g_free(preview->digest);
 	g_free(preview);
 }
@@ -135,7 +136,7 @@ axis_import_delete_preview(
 	*preview_out = NULL;
 	params[0] = id;
 	if (!axis_db_pool_exec(self->pool, "SELECT i.state, i.module, i.download_id, i.title_label, i.release_name,"
-	        " i.owner_id FROM import i WHERE i.id = $1::bigint", 1, params, &row, error))
+	        " i.owner_id, i.reason FROM import i WHERE i.id = $1::bigint", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_NOT_FOUND, "There is no such import.");
@@ -143,6 +144,12 @@ axis_import_delete_preview(
 	}
 	state = axis_db_result_get_text(row, 0, 0);
 	download_id = int_of(row, 0, 2);
+	/* A fake release (dismissed by the import, blocklisted by Axis) whose
+	 * download the client has not removed yet: the one ended import that can
+	 * be deleted, as "fake_release" for the digest and the request.  Whether
+	 * its files are still there is judged below. */
+	if (g_strcmp0(state, "dismissed") == 0 && g_strcmp0(axis_db_result_get_text(row, 0, 6), "fake_release") == 0)
+		state = "fake_release";
 	/* The states a dismissal takes, and none a job is placing. */
 	if (g_strcmp0(state, "running") == 0) {
 		if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM job WHERE dedupe_key = '" AXIS_IMPORT_KEY_PREFIX "' || $1"
@@ -155,7 +162,8 @@ axis_import_delete_preview(
 		}
 		state = "waiting";
 	}
-	if (g_strcmp0(state, "blocked") != 0 && g_strcmp0(state, "waiting") != 0 && g_strcmp0(state, "partial") != 0) {
+	if (g_strcmp0(state, "blocked") != 0 && g_strcmp0(state, "waiting") != 0 && g_strcmp0(state, "partial") != 0 &&
+	    g_strcmp0(state, "fake_release") != 0) {
 		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED,
 			"That import is not waiting for a decision.");
 		return FALSE;
@@ -175,13 +183,9 @@ axis_import_delete_preview(
 	preview->module = g_strdup(axis_db_result_get_text(row, 0, 1));
 	preview->title_label = g_strdup(axis_db_result_get_text(row, 0, 3));
 	preview->release_name = g_strdup(axis_db_result_get_text(row, 0, 4));
-	{
-		gint64 grab_id = 0;
-
-		if (!axis_import_grab_of(self, preview->module, download_id, int_of(row, 0, 5), &grab_id, error))
-			return FALSE;
-		preview->has_grab = grab_id > 0;
-	}
+	if (!axis_import_block_state(self, import_id, &preview->block, error))
+		return FALSE;
+	preview->has_grab = preview->block.has_grab;
 	preview->by = look.client_deletes ? AXIS_IMPORT_DELETE_BY_CLIENT : look.at_client ?
 		AXIS_IMPORT_DELETE_BY_AXIS_KEPT : AXIS_IMPORT_DELETE_BY_AXIS_GONE;
 	preview->gone = g_strcmp0(look.state, "gone") == 0;
@@ -194,6 +198,17 @@ axis_import_delete_preview(
 		look.text = g_strdup("the torrent is no longer where Axis recorded it, and its client still lists it. It was "
 			"probably moved in the client. Axis will not delete it: remove it in the client, or dismiss the import");
 		g_clear_pointer(&look.client_path, g_free);
+	}
+	/* A fake release has no import to close: only files that are still there
+	 * are deleted, and once they are gone nothing is offered. */
+	if (g_strcmp0(state, "fake_release") == 0 && look.state != NULL) {
+		preview->allowed = FALSE;
+		if (preview->gone) {
+			g_free(look.text);
+			g_clear_pointer(&look.client_path, g_free);
+			look.text = g_strdup("the files of this fake release are gone already, and there is nothing left to "
+				"delete");
+		}
 	}
 	preview->waits = g_strcmp0(look.state, "waiting") == 0;
 	preview->file = look.file;

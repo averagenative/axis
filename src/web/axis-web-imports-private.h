@@ -101,6 +101,24 @@ axis_web_imports_register_delete(
 	AxisWeb        *web
 );
 
+/* One sentence on the blocklist for an import's page and its confirmation:
+ * "This release is on the blocklist of <title> since <date>, by <who>.",
+ * "This release is not on the blocklist.", or, for an import with no grab,
+ * "No release to block: this import did not come from a search."
+ * (axis-web-imports-delete.c). */
+gchar *
+axis_web_imports_block_sentence(
+	const AxisImportBlockState *state,
+	const gchar                *title
+);
+
+/* "/imports/<id>/delete-download" with the choice: @block adds block=yes. */
+gchar *
+axis_web_imports_delete_path(
+	gint64    import_id,
+	gboolean  block
+);
+
 /* Media -> Duplicates (axis-web-imports-duplicates.c). */
 void
 axis_web_imports_register_duplicates(

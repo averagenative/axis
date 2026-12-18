@@ -843,6 +843,30 @@ fail:
 	return FALSE;
 }
 
+/* Whether the grab's release is on the book's blocklist (the import's page). */
+static gboolean
+block_state(
+	gpointer                data,
+	AxisDbConn             *conn,
+	const AxisImportTarget *target,
+	AxisImportBlockState   *state,
+	GError                **error
+){
+	AxisBooks *self = data;
+	AxisAcquireBlockState got;
+
+	if (self->acquire == NULL)
+		return TRUE;
+	if (!axis_acquire_grab_block_state(self->acquire, conn, target->owner_id, target->grab_id, &got, error))
+		return FALSE;
+	state->blocked = got.blocked;
+	state->reason = g_steal_pointer(&got.reason);
+	state->by = g_steal_pointer(&got.by);
+	state->since_us = got.since_us;
+	axis_acquire_block_state_clear(&got);
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_BOOKS_MODULE_ID,
 	"book",
@@ -866,7 +890,8 @@ static const AxisImportOwnerInfo owner_info = {
 	NULL,
 	NULL,
 	NULL,	/* own_folder: a book is filed under the names Axis gives */
-	book_judge
+	book_judge,
+	block_state
 };
 
 void

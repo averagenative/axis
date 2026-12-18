@@ -196,6 +196,54 @@ row_bool(
 	return value;
 }
 
+void
+axis_acquire_block_state_clear(AxisAcquireBlockState *state)
+{
+	if (state == NULL)
+		return;
+	g_clear_pointer(&state->reason, g_free);
+	g_clear_pointer(&state->by, g_free);
+	state->blocked = FALSE;
+	state->since_us = 0;
+}
+
+gboolean
+axis_acquire_grab_block_state(
+	AxisAcquire            *self,
+	AxisDbConn             *conn,
+	gint64                  owner_id,
+	gint64                  grab_id,
+	AxisAcquireBlockState  *state,
+	GError                **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(GPtrArray) keys = NULL;
+	g_autofree gchar *owner = axis_acquire_int_text(owner_id);
+	g_autofree gchar *grab = axis_acquire_int_text(grab_id);
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.name_key, coalesce(g.info_hash, d.info_hash)"
+		" FROM %G g LEFT JOIN download d ON d.id = g.download_id WHERE g.id = $1::bigint AND g.%O = $2::bigint");
+	const AxisAcquireBlockKey *key;
+	const gchar *params[2];
+
+	memset(state, 0, sizeof(*state));
+	params[0] = grab;
+	params[1] = owner;
+	if (!axis_db_conn_exec(conn, sql, 2, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	if (!axis_acquire_store_block_keys(self, conn, owner_id, &keys, error))
+		return FALSE;
+	key = axis_acquire_blocked_by(keys, axis_db_result_get_text(row, 0, 0), axis_db_result_get_text(row, 0, 1));
+	if (key != NULL) {
+		state->blocked = TRUE;
+		state->reason = g_strdup(key->reason);
+		state->by = g_strdup(key->created_by);
+		state->since_us = key->created_us;
+	}
+	return TRUE;
+}
+
 gboolean
 axis_acquire_block_grab_find(
 	AxisAcquire            *self,

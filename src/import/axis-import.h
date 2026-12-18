@@ -736,6 +736,30 @@ axis_import_file_title_free(AxisImportFileTitle *title);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportFileTitle, axis_import_file_title_free)
 
+/**
+ * AxisImportBlockState:
+ * @has_grab: a grab of Axis's brought the download (a release that could be
+ *   blocked); without one the other members are not set
+ * @blocked: the grab's release is on the title's blocklist now
+ * @reason: (nullable): why it is ("blocked": a person; "given_up"; "fake";
+ *   other: a failed download)
+ * @by: (nullable): who put it there
+ * @since_us: when
+ *
+ * Whether the release of an import's grab is on the title's blocklist.
+ */
+typedef struct
+{
+	gboolean  has_grab;
+	gboolean  blocked;
+	gchar    *reason;
+	gchar    *by;
+	gint64    since_us;
+} AxisImportBlockState;
+
+void
+axis_import_block_state_clear(AxisImportBlockState *state);
+
 typedef struct
 {
 	const gchar *module;
@@ -773,7 +797,8 @@ typedef struct
 	 * closed with the reason "deleted" and no removal of its own (the import
 	 * module asks the client, after judging the place), the title's history
 	 * says who deleted it, and with @block the release is on the title's
-	 * blocklist as blocked by that person.  No search is queued.  An owner
+	 * blocklist as blocked by that person, and the next best is searched for
+	 * (a search is queued only with @block).  An owner
 	 * without it is told dismissed(). */
 	gboolean   (*download_deleted)(gpointer data, AxisDbConn *conn, const AxisImportTarget *target, const gchar *user,
 	                               gboolean block, GError **error);
@@ -836,11 +861,35 @@ typedef struct
 	 * connection of its own. */
 	gboolean   (*book_judge)(gpointer data, const AxisImportTarget *target, const AxisBookFile *said,
 	                         gchar **contradiction);
+	/* (nullable; the last member, so that an owner that does not name it has
+	 * none; import-block-delete-clear) On @conn: whether the release of the
+	 * target's grab is on the title's blocklist, into @state (its
+	 * @has_grab is set by the caller).  Reads only. */
+	gboolean   (*block_state)(gpointer data, AxisDbConn *conn, const AxisImportTarget *target,
+	                          AxisImportBlockState *state, GError **error);
 } AxisImportOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
 
 typedef struct _AxisImport AxisImport;
+
+/**
+ * axis_import_block_state:
+ * @import_id: the import
+ * @state: (out caller-allocates): cleared by the caller
+ *
+ * Reads only: whether the import came from a grab, and whether that grab's
+ * release is on the title's blocklist (by the match a search makes).  An
+ * import with no grab (a folder a person chose) has no @has_grab.  Fails
+ * with %AXIS_IMPORT_ERROR_NOT_FOUND for no such import.
+ */
+gboolean
+axis_import_block_state(
+	AxisImport            *self,
+	gint64                 import_id,
+	AxisImportBlockState  *state,
+	GError               **error
+);
 
 /**
  * axis_import_new:
@@ -1453,7 +1502,8 @@ typedef enum
  *   already placed, which stay
  * @n_linked: how many of those are other names of files of the download
  *   (hard links): the names and their content stay
- * @has_grab: the download came from a grab (the blocklist tick is offered)
+ * @has_grab: the download came from a grab (a release that can be blocked)
+ * @block: with @has_grab, the state of the release on the blocklist now
  * @digest: what the confirmation showed, for the post to compare
  *
  * What "Delete this download" would do, for its confirmation page.
@@ -1479,6 +1529,7 @@ typedef struct
 	GPtrArray          *placed;
 	guint               n_linked;
 	gboolean            has_grab;
+	AxisImportBlockState block;
 	gchar              *digest;
 } AxisImportDeletePreview;
 
@@ -1544,8 +1595,8 @@ typedef enum
  * judged, and only when the client says it is at the recorded place); and
  * what the client kept, or left when it no longer had the download, is
  * deleted by the removal of a download's leftover, under that removal's
- * rules.  Nothing in a library folder is ever deleted, and no search is
- * queued.  What could not be finished is finished by the hourly cleanup.
+ * rules.  Nothing in a library folder is ever deleted, and a search is
+ * queued only with @block.  What could not be finished is finished by the hourly cleanup.
  */
 gboolean
 axis_import_delete_download(

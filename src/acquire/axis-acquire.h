@@ -2046,6 +2046,7 @@ typedef struct
 	gchar *info_hash;
 	gchar *reason;
 	gchar *created_by;	/* (nullable) */
+	gint64 created_us;
 } AxisAcquireBlockKey;
 
 void
@@ -2199,6 +2200,46 @@ axis_acquire_block_grab_free(AxisAcquireBlockGrab *grab);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquireBlockGrab, axis_acquire_block_grab_free)
 
 /**
+ * AxisAcquireBlockState:
+ * @blocked: the grab's release is on the owner's blocklist now
+ * @reason: (nullable): why ("blocked" by a person, "given_up", "failed", ...)
+ * @by: (nullable): who put it there
+ * @since_us: when (0 when not blocked)
+ *
+ * Whether one grab's release is blocked, for a page that says so.
+ */
+typedef struct
+{
+	gboolean  blocked;
+	gchar    *reason;
+	gchar    *by;
+	gint64    since_us;
+} AxisAcquireBlockState;
+
+void
+axis_acquire_block_state_clear(AxisAcquireBlockState *state);
+
+/**
+ * axis_acquire_grab_block_state:
+ * @conn: a connection of the caller's
+ * @owner_id, @grab_id: the grab
+ * @state: (out caller-allocates): cleared by the caller with
+ *   axis_acquire_block_state_clear()
+ *
+ * Reads only: whether the grab's release is on the owner's blocklist, by
+ * the very match a search makes (axis_acquire_blocked_by()).
+ */
+gboolean
+axis_acquire_grab_block_state(
+	AxisAcquire            *self,
+	AxisDbConn             *conn,
+	gint64                  owner_id,
+	gint64                  grab_id,
+	AxisAcquireBlockState  *state,
+	GError                **error
+);
+
+/**
  * axis_acquire_block_grab_find:
  * @grab_id, @download_id, @import_id: the first that is not 0 names the
  *   grab: itself, the download it sent, or an import of that download
@@ -2256,8 +2297,11 @@ axis_acquire_block_grab(
  * after judging the download's place; the follow-up's own removals never
  * take a grab closed so), the owner's history says who deleted it (event
  * kind "removal"), and with @block the release is on the owner's blocklist
- * as blocked by that person (%AXIS_ACQUIRE_BLOCK_PERSON).  No search is
- * queued: the title is wanted again under the ordinary rules.
+ * as blocked by that person (%AXIS_ACQUIRE_BLOCK_PERSON), and the search for
+ * the next best release is queued as after Block and search again (not for a
+ * title that is not monitored, nor after a release chosen by hand).  Without
+ * @block no search is queued: the title is wanted again under the ordinary
+ * rules.
  */
 gboolean
 axis_acquire_grab_deleted(

@@ -129,6 +129,14 @@ download's line under **Finished lately** on the **Downloads** page says
 A release that you chose by hand and that was a fake appears under **Needs
 attention** and says that it was a fake release, not a failed download.
 
+The import's page says that the release is on the blocklist. While the
+client hasn't removed the download yet, so its files are still on the disk,
+the page offers one choice, **Delete its files**, with the sentence "This
+release is already on the blocklist; this only deletes its files." The
+confirmation opens with "This release is already on the blocklist; you are
+only confirming that its files are deleted." Once the files are gone, the
+page says so and offers nothing to delete.
+
 Axis counts a file as a program by its last extension, without regard to
 case. So `Show.S01E01.mkv.exe` is a program, and `Show.S01E01.exe.mkv` is
 not. A file in a folder of the download counts. These are the extensions:
@@ -602,16 +610,43 @@ If the download is another title's, use **It is another movie** (or
 When an import is blocked, waiting or partly imported, the download might be
 the wrong thing: a sample, a fake, or a release you do not want after all.
 **Dismiss this import** closes the import and leaves the download on the disk
-and at its client. **Delete this download** closes the import and deletes the
-download in both places. You need to be an administrator.
+and at its client. Deleting closes the import and deletes the download in
+both places. You need to be an administrator.
+
+Deleting is two separate choices, because deleting files and blocking a
+release are different things:
+
+- **Block this release and delete its files** puts the release on the
+  blocklist of the movie or series, asks the download client to remove the
+  download with its files, and searches again for another release.
+- **Delete its files only** deletes the files and does not block the
+  release, so a later search can take it again.
+
+Every import page that came from a search says which case it is, under the
+state, in one sentence: "This release is on the blocklist of *title* since
+*date*, by *person*." or "This release is not on the blocklist." When the
+release is on the blocklist already, only **Delete its files** is offered,
+with the sentence "This release is already on the blocklist; this only
+deletes its files." A folder that a person chose for a manual import did not
+come from a search, so the page says "No release to block: this import did
+not come from a search", and offers no block.
 
 1. Open **Activity**, then **Imports**, and open the import.
-2. Select **Delete this download**. On a blocked or waiting import, it is
-   beside **Dismiss this import**. On a partly imported one, it is in the
-   card **Delete the rest of this download**. The **Downloads** page has the
-   same link on the row of a finished download whose import is blocked or
-   partly imported.
-3. Read the page **Delete this download?**. It writes nothing. It shows:
+2. Read the sentence about the blocklist, then select one of the two
+   choices. On a blocked or waiting import, they are under **Ways to resolve
+   this import**. On a partly imported one, they are in the card **Delete the
+   rest of this download**. The **Downloads** page has a link **Delete this
+   download** on the row of a finished download whose import is blocked or
+   partly imported. It opens the same page for **Delete its files only**.
+3. Read the page **Delete this download?**. It writes nothing. The first line
+   under the heading says what happens to the release, and is one of:
+   - "This release will be put on the blocklist and its files deleted; Axis
+     then searches again."
+   - "Only the files are deleted; the release is not blocked."
+   - "This release is already on the blocklist; you are only confirming that
+     its files are deleted."
+
+   A link on the page switches to the other choice. The page also shows:
    - **On the disk** and **At the download client**: the folder or file that
      goes.
    - **What**: a folder with the number of files in it, or one file. For a
@@ -622,10 +657,14 @@ download in both places. You need to be an administrator.
    - **Who deletes it**: the torrent client, or Axis.
    - What stays: the files that this import already placed in the library,
      each with its place.
-4. Optional: tick **Also put this release on the blocklist, so that no
-   search takes it again**. The box is not ticked by default. Without it,
-   the next search can take the same release again.
-5. Select **Delete this download**.
+4. Select the button, which carries the name of your choice: **Block this
+   release and delete its files**, **Delete its files only** or **Delete its
+   files**.
+
+Axis reads the blocklist again when you confirm. If someone blocked the
+release, or took it off the blocklist, after the page was made, Axis deletes
+nothing. It shows the page again with "The blocklist changed since this page
+was made" and what is so now. Read it, then choose again.
 
 Deleting cannot be undone. The files do not go to a recycle folder.
 
@@ -633,10 +672,13 @@ What happens next:
 
 - The import is closed, with your name. Its state reads
   **Download deleted**. The grab, when one is open, is closed, and the movie
-  or the episodes that were not imported are wanted again. Axis starts no
-  search now. The next scheduled search takes the title up. To block the
-  release and search at once instead, use **Block and search again** on the
-  **Downloads** page.
+  or the episodes that were not imported are wanted again. After **Delete
+  its files only**, Axis starts no search now, and the next scheduled search
+  takes the title up. After **Block this release and delete its files**, the
+  release is on the blocklist under your name, and Axis starts a search for
+  another release at once. It starts no search for a title that is not
+  monitored, or for a release that you chose by hand from a manual search.
+  The movie's or series' history says whether a search was started.
 - For a torrent that its client still has, Axis asks the client to remove
   the torrent with its files. Axis deletes nothing itself. Axis asks only
   when the client says the torrent is still at the place where it
@@ -698,7 +740,7 @@ after imports** finishes it under the same rules. The job looks at the
 download again first. If you moved the torrent in the meantime, the job
 deletes nothing and the import's page says why.
 
-![The Delete this download? page for a made-up Usenet download: its place on the disk and at the client, a folder with one file of 5.4 GiB, who deletes it, and the blocklist box](images/05-delete-download.png)
+![The Delete this download? page for a made-up Usenet download: its place on the disk and at the client, a folder with one file of 5.4 GiB, and who deletes it](images/05-delete-download.png)
 
 ## Clean up duplicates
 
@@ -1182,6 +1224,8 @@ Here is what happens in each case:
 | **Delete this download?** says "Axis does not delete this download" and shows no button | A rule refuses, and the sentence says which. The files are where the page says. Common causes: the client keeps Axis's category or label in no folder of its own, the download is in a library folder, you moved the torrent in its client, or the client's path mapping changed. Fix the cause, or select **Dismiss this import** and delete the files yourself. |
 | **Delete this download?** says "It cannot be deleted now" | The client does not answer, the disk is offline or mounted read-only, or **Read-only storage** is on. Nothing was changed. Fix that, then open the page again. |
 | After you confirm, the page **Delete this download?** is shown again and says that something "changed since this page was made" | The download, its place or the import changed after the page was made. Nothing was deleted. Read the page as it is now, then confirm again. |
+| After you confirm, the page **Delete this download?** says "The blocklist changed since this page was made" | Someone put the release on the blocklist, or took it off, after the page was made. Nothing was deleted. Read the first line under the heading, then confirm your choice again. |
+| An import's page says "This release is not on the blocklist" after you chose to delete its files | You chose **Delete its files only**, which does not block. To block it later, use **Block this release** on the **Downloads** page, or the movie's or series' page. |
 | The import's page says the download "is not deleted yet" | The client did not answer, or the disk could not be written, in the moment after you confirmed. Axis looks again every hour. **At the download client** on the import's page says what is still to be done. |
 | The import's page says the download's files "were left where they are" | A rule applied after you confirmed, for example because the client moved the torrent. The import is closed. **At the download client** and the line after it say which rule and where the files are. Delete them yourself, or on the **Leftovers in the download folders** page. |
 | **Delete this download** says the download "cannot be deleted now" and names a temporary name | A run was interrupted after it moved a file into the library under a temporary name, and Axis cannot put the file back now. Select **Retry this import**, then delete the download if you still want to. |
@@ -1254,7 +1298,7 @@ Here is what happens in each case:
   a real server.
 - Deluge's answer has been seen for real. qBittorrent's has not, so the
   torrent steps with qBittorrent are believed and not proven.
-- **Delete this download** has been tested with test doubles for the
+- **Block this release and delete its files** and **Delete its files only** have been tested with test doubles for the
   clients and a real directory for the disk. It has not run on a real
   server, with a real client or in a browser. A disk mounted read-only has
   no test of its own: the tests cover an offline disk and **Read-only
