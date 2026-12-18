@@ -33,6 +33,7 @@ G_BEGIN_DECLS
 #define AXIS_IMPORT_WATCH_MAX_DEPTH    4	/* levels of folders below the top */
 #define AXIS_IMPORT_WATCH_MAX_ENTRIES  10000	/* entries a look, the rest on the next */
 #define AXIS_IMPORT_WATCH_MAX_NAMES    200000	/* names read of one folder */
+#define AXIS_IMPORT_WATCH_MAX_PATH     4096	/* bytes of a stored path */
 
 /**
  * AxisImportWatchValues:
@@ -124,13 +125,19 @@ axis_import_watch_lease(gint fd);
  * @AXIS_IMPORT_WATCH_NOT_FILE: neither a regular file nor a folder (a
  *   device, a socket, a FIFO), or a folder on another file system
  * @AXIS_IMPORT_WATCH_TOO_DEEP: a folder below the depth bound, not read
+ * @AXIS_IMPORT_WATCH_TOO_LONG: a folder that holds a name whose stored path
+ *   would be longer than AXIS_IMPORT_WATCH_MAX_PATH bytes: listed once a
+ *   look, by the folder's own path, and what is at that name is not
+ *   examined (a name of bytes that are not UTF-8 is stored four bytes for
+ *   each, so a deep path of such names passes the bound)
  */
 typedef enum
 {
 	AXIS_IMPORT_WATCH_FILE,
 	AXIS_IMPORT_WATCH_LINK,
 	AXIS_IMPORT_WATCH_NOT_FILE,
-	AXIS_IMPORT_WATCH_TOO_DEEP
+	AXIS_IMPORT_WATCH_TOO_DEEP,
+	AXIS_IMPORT_WATCH_TOO_LONG
 } AxisImportWatchKind;
 
 /**
@@ -138,7 +145,7 @@ typedef enum
  * @kind: what it is
  * @path: its path below the folder's top, in the stored form of
  *   library/axis-library-name.h
- * @name: its name's bytes
+ * @name: its name's bytes (for a folder listed as too long, its stored name)
  * @depth: how many folders it is below the top (0: at the top)
  * @values: its five values (for a file; zeros but @ino and @dev for the rest)
  */
@@ -176,10 +183,12 @@ typedef struct
 /**
  * AxisImportWatchResult:
  * @entries: (element-type AxisImportWatchEntry): what was found, in the
- *   look's order (each folder's names sorted by their bytes, its folders
- *   read where they come)
+ *   look's order (each folder's names sorted by the bytes of their stored
+ *   form, the order axis_import_watch_path_compare() and the cursor go by,
+ *   its folders read where they come)
  * @others: the regular files the module does not take
  * @cursor: where the next look goes on; "" when this one reached the end
+ *   (never longer than AXIS_IMPORT_WATCH_MAX_PATH bytes)
  * @reached_end: this look went on to the folder's end
  * @clean: every folder of it could be read
  * @problem: (nullable): why not, the first folder's

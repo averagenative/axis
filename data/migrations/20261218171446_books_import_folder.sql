@@ -28,8 +28,15 @@
 --    asked, what it says of itself, the book, and while it is moved the
 --    run's token, the name it was claimed under in its volume's work area and
 --    the names it goes to.  At most one row of a path is open (not done, gone
---    or dismissed).  A row that is done, gone or dismissed is removed after
---    import.recycle_retention.
+--    or dismissed; a row held, below, is not open either).  A row that is done,
+--    gone or dismissed is removed after import.recycle_retention, never while
+--    it names a claimed file.  A claimed file whose first name was taken
+--    meanwhile, so that Axis could not name it back, keeps its row in the
+--    state 'held' with the name it has in the work area, until it leaves the
+--    work area; a new file at its first name is a new row.  A look that
+--    finds more than three new book files groups their rows
+--    (notice_group), so that the files of one drop that wait for a person
+--    are one notice.
 --  - book_file.came: 'import_folder', a file filed from an import folder
 --    (the plugins' file.linked follows from the trigger plugin_book_file,
 --    which fires for any way but 'import').
@@ -141,14 +148,17 @@ CREATE TABLE book_import_item (
 	tries          integer     NOT NULL DEFAULT 0,
 	next_try_at    timestamptz,
 	waiting_since  timestamptz,
+	-- The rows of the new book files of one look that found more than three:
+	-- the id of the first, the one notice of those that wait for a person.
+	notice_group   bigint,
 	created_at     timestamptz NOT NULL DEFAULT now(),
 	updated_at     timestamptz NOT NULL DEFAULT now(),
 	finished_at    timestamptz,
 
 	CONSTRAINT book_import_item_form CHECK (
-		kind IN ('book', 'archive', 'link', 'not_file', 'too_deep')
-		AND state IN ('settling', 'checking', 'identifying', 'waiting', 'duplicate', 'refused', 'placing', 'done',
-			'dismissed', 'gone')
+		kind IN ('book', 'archive', 'link', 'not_file', 'too_deep', 'too_long')
+		AND state IN ('settling', 'checking', 'identifying', 'waiting', 'duplicate', 'refused', 'placing', 'held',
+			'done', 'dismissed', 'gone')
 		AND (format IS NULL OR format IN ('epub', 'kepub', 'azw3', 'azw', 'mobi', 'pdf'))
 		AND path <> '' AND octet_length(path) <= 4096 AND path !~ '(^/|/$|//)'
 		AND size_bytes >= 0 AND looks_still >= 0 AND tries >= 0
@@ -166,13 +176,18 @@ CREATE TABLE book_import_item (
 		AND (dest_temp IS NULL OR dest_temp ~ '^\.axis-partial-[0-9]{1,20}$')
 		AND (step IS NULL OR step IN ('claimed', 'copied', 'published'))
 		AND (state <> 'placing' OR (token IS NOT NULL AND sha256 IS NOT NULL))
+		-- A claimed file is named only while it is moved, held, or left
+		-- behind by a copy to another disk; a held row always names one.
+		AND (claim_name IS NULL OR state IN ('placing', 'held', 'done'))
+		AND (state <> 'held' OR claim_name IS NOT NULL)
+		AND (notice_group IS NULL OR notice_group > 0)
 		AND ((state IN ('done', 'dismissed', 'gone')) = (finished_at IS NOT NULL)))
 );
 
 -- One open row a path; the latest row of a path; what waits; the work area's
--- claimed names; and an index for each reference.
+-- claimed names; the groups of the notices; and an index for each reference.
 CREATE UNIQUE INDEX book_import_item_open ON book_import_item (root_id, path)
-	WHERE state NOT IN ('done', 'dismissed', 'gone');
+	WHERE state NOT IN ('done', 'dismissed', 'gone', 'held');
 CREATE INDEX book_import_item_path ON book_import_item (root_id, path, id);
 CREATE INDEX book_import_item_state ON book_import_item (state, root_id);
 CREATE INDEX book_import_item_claim ON book_import_item (volume_id, claim_name) WHERE claim_name IS NOT NULL;
@@ -180,3 +195,4 @@ CREATE INDEX book_import_item_finished ON book_import_item (finished_at) WHERE f
 CREATE INDEX book_import_item_book ON book_import_item (book_id) WHERE book_id IS NOT NULL;
 CREATE INDEX book_import_item_file ON book_import_item (book_file_id) WHERE book_file_id IS NOT NULL;
 CREATE INDEX book_import_item_import ON book_import_item (import_id) WHERE import_id IS NOT NULL;
+CREATE INDEX book_import_item_group ON book_import_item (notice_group) WHERE notice_group IS NOT NULL;

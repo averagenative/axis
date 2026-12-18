@@ -38,10 +38,12 @@
 #include "import/axis-import.h"
 #include "import/axis-import-watch.h"
 #include "library/axis-library.h"
+#include "library/axis-library-name.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "storage/axis-storage.h"
+#include "storage/axis-volume-write.h"
 
 #define CORPUS "tests/fuzz/corpus/"
 #define INBOX  "inbox"
@@ -80,6 +82,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_test_log_reset();
 	axis_books_import_folder_test_clock(0);
 	axis_books_import_folder_test_hook(NULL, NULL);
+	axis_books_import_folder_test_budget(-1);
+	axis_books_import_folder_test_claim_errno(0);
 	fx->t = axis_test_library_new(8);
 	if (fx->t == NULL)
 		return;
@@ -134,6 +138,10 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 {
 	axis_books_import_folder_test_clock(0);
 	axis_books_import_folder_test_hook(NULL, NULL);
+	axis_books_import_folder_test_budget(-1);
+	axis_books_import_folder_test_claim_errno(0);
+	axis_volume_write_test_fail_publish_sync(FALSE);
+	axis_volume_write_test_fail_folder_sync(FALSE);
 	if (fx->t == NULL) {
 		axis_test_log_reset();
 		return;
@@ -763,8 +771,21 @@ test_locked_or_broken(Fixture *fx, gconstpointer data)
 	g_assert_true(exists(small_path));
 	g_assert_true(exists(pdf_path));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+	/* Four new files of one look: one notice of them, naming the first
+	 * three and linking to the rows that wait (review, item 12). */
 	items = notices(fx);
-	g_assert_cmpuint(items->len, ==, 4);
+	g_assert_cmpuint(items->len, ==, 1);
+	{
+		const AxisAttentionItem *item = g_ptr_array_index(items, 0);
+
+		g_assert_cmpstr(item->kind, ==, "books.import_folder_group");
+		g_assert_cmpuint(item->count, ==, 4);
+		g_assert_cmpstr(item->name, ==, "junk.epub, locked.epub, notes.azw");
+		g_assert_nonnull(strstr(item->text, "4 files that Axis found together in the import folder Book inbox wait for "
+			"you, the first of them"));
+		g_assert_cmpstr(item->tail, ==, ", and more. Choose their books, or dismiss them.");
+		g_assert_cmpstr(item->href, ==, "/books/import-folder#waiting");
+	}
 }
 
 /* 5.30: Folders stay: the folders a file was in, emptied, and an empty
@@ -1518,6 +1539,814 @@ test_kind_refused(Fixture *fx, gconstpointer data)
 		" WHERE mode = 'import')"), <=, 0);
 }
 
+/* ── The review of the import folder (pull request 137) ─────────── */
+
+/* The latest item of @path, its reason's text holds @part. */
+#define expect_text(fx, path, part) \
+	expect_in((fx), (part), "SELECT reason_text FROM book_import_item WHERE path = '%s' ORDER BY id DESC LIMIT 1", \
+		(path))
+
+/* The notice of @kind and @subject among @items, or NULL. */
+static const AxisAttentionItem *
+notice_of(
+	GPtrArray   *items,
+	const gchar *kind,
+	gint64       subject
+){
+	g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT, subject);
+	guint i;
+
+	for (i = 0; i < items->len; i++) {
+		const AxisAttentionItem *item = g_ptr_array_index(items, i);
+
+		if (strcmp(item->kind, kind) == 0 && strcmp(item->subject, text) == 0)
+			return item;
+	}
+	return NULL;
+}
+
+/* R1: a file's own title is never overruled by its folders' names.  One
+ * that says it is "Lantern Hours" in the folder of "The Saltmere Ledger"
+ * waits for a person with the folders' book offered (and nothing is added
+ * when the person's choice cannot be recorded, item 11); one that gives no
+ * title of its own is filed by its folders. */
+static void
+test_folder_names_differ(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) lantern = axis_test_books_epub("Lantern Hours", "Ann Example", NULL, NULL, 12000, 'A');
+	g_autoptr(GByteArray) untitled = axis_test_books_epub(NULL, NULL, NULL, NULL, 12000, 'B');
+	g_autofree gchar *dropped = inbox_path(fx, "Ann Example/The Saltmere Ledger/lantern-hours.epub");
+	g_autofree gchar *bare = inbox_path(fx, "Bo Sample - A Quiet Orchard/untitled.epub");
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+	g_autofree gchar *orchard = NULL;
+	g_autofree gchar *placed = NULL;
+	gint64 id;
+	gint64 title;
+
+	put(dropped, lantern->data, lantern->len);
+	settle(fx);
+	expect_state(fx, "Ann Example/The Saltmere Ledger/lantern-hours.epub", "waiting folder_differs");
+	expect_text(fx, "Ann Example/The Saltmere Ledger/lantern-hours.epub", "The file says it is \"Lantern Hours\" by "
+		"Ann Example, which Axis did not find, and its folders name \"The Saltmere Ledger\" by Ann Example: Axis "
+		"does not file it by its folders' names. Choose its book.");
+	expect_q(fx, "The Saltmere Ledger by Ann Example", "SELECT candidates->0->>'l' FROM book_import_item");
+	g_assert_true(same_bytes(dropped, lantern->data, lantern->len));
+	g_assert_false(exists(filed));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+
+	/* A choice whose record cannot be written adds no book. */
+	id = item_of(fx, "Ann Example/The Saltmere Ledger/lantern-hours.epub");
+	title = n(fx, "SELECT (candidates->0->>'t')::bigint FROM book_import_item");
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_refuse_choice() RETURNS trigger LANGUAGE plpgsql AS $$"
+		" BEGIN IF OLD.state = 'waiting' AND NEW.state = 'identifying' THEN RAISE EXCEPTION 'refused for the test';"
+		" END IF; RETURN NEW; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER test_refuse_choice BEFORE UPDATE ON book_import_item FOR EACH ROW"
+		" EXECUTE FUNCTION test_refuse_choice()");
+	g_assert_false(axis_books_import_item_choose(fx->books, id, title, "root", &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER test_refuse_choice ON book_import_item");
+	/* The person's choice: filed as that book. */
+	g_assert_true(axis_books_import_item_choose(fx->books, id, title, "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_state(fx, "Ann Example/The Saltmere Ledger/lantern-hours.epub", "done");
+	g_assert_true(same_bytes(filed, lantern->data, lantern->len));
+
+	/* No title of its own: its folders say which book it is. */
+	put(bare, untitled->data, untitled->len);
+	later(fx, 130);
+	settle(fx);
+	expect_state(fx, "Bo Sample - A Quiet Orchard/untitled.epub", "done");
+	placed = q(fx, "SELECT dest_dir || '/' || dest_name FROM book_import_item WHERE state = 'done'"
+		" AND path = 'Bo Sample - A Quiet Orchard/untitled.epub'");
+	g_assert_nonnull(strstr(placed, "A Quiet Orchard"));
+	orchard = shelf_path(fx, placed);
+	g_assert_true(same_bytes(orchard, untitled->data, untitled->len));
+}
+
+/* R6: an ISBN of another book than the file says it is is not trusted:
+ * the file waits with both books offered, the ISBN's first.  A file whose
+ * ISBN is of the book it says it is is filed by it. */
+static void
+test_isbn_differs(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) wrong = axis_test_books_epub("Lantern Hours", "Dee Nobody", AXIS_TEST_BOOKS_EBOOK, NULL,
+		12000, 'C');
+	g_autoptr(GByteArray) right = axis_test_books_epub("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_EBOOK,
+		NULL, 12000, 'D');
+	g_autofree gchar *dropped = inbox_path(fx, "lantern-hours.epub");
+	g_autofree gchar *second = inbox_path(fx, "saltmere.epub");
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+
+	put(dropped, wrong->data, wrong->len);
+	settle(fx);
+	expect_state(fx, "lantern-hours.epub", "waiting isbn_differs");
+	expect_text(fx, "lantern-hours.epub", "The file's ISBN " AXIS_TEST_BOOKS_EBOOK " is that of The Saltmere Ledger by "
+		"Ann Example, but the file says it is \"Lantern Hours\" by Dee Nobody: Axis does not trust the ISBN. Choose "
+		"the book it is.");
+	expect_q(fx, "The Saltmere Ledger by Ann Example", "SELECT candidates->0->>'l' FROM book_import_item");
+	g_assert_true(exists(dropped));
+	g_assert_false(exists(filed));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+
+	put(second, right->data, right->len);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "saltmere.epub", "done");
+	g_assert_true(same_bytes(filed, right->data, right->len));
+	expect_state(fx, "lantern-hours.epub", "waiting isbn_differs");
+}
+
+/* R2 and item 4: a file that Axis cannot move out of its folder waits once,
+ * saying why, and is not read again each run: a folder Axis may not write
+ * (permission denied), and one mounted apart from its disk. */
+static void
+test_cannot_move(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'E');
+	g_autoptr(GByteArray) orchard = axis_test_books_epub("A Quiet Orchard", "Bo Sample", NULL, NULL, 12000, 'F');
+	g_autoptr(GByteArray) epub = saltmere('G');
+	g_autofree gchar *mounted = inbox_path(fx, "tidewater.epub");
+	g_autofree gchar *refused = inbox_path(fx, "orchard.epub");
+	g_autofree gchar *folder = inbox_path(fx, "locked");
+	g_autofree gchar *locked = inbox_path(fx, "locked/saltmere.epub");
+	g_autofree gchar *stamp = NULL;
+	g_autofree gchar *again = NULL;
+	g_autoptr(GPtrArray) items = NULL;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*was not claimed*");
+	/* Mounted apart (as a bind mount of the folder alone would be). */
+	put(mounted, tide->data, tide->len);
+	axis_books_import_folder_test_claim_errno(EXDEV);
+	settle(fx);
+	expect_state(fx, "tidewater.epub", "waiting cannot_move");
+	expect_text(fx, "tidewater.epub", "Axis cannot move files out of this folder: the folder is on another mount than "
+		"the rest of its disk");
+	/* Refused by the disk (permission denied). */
+	put(refused, orchard->data, orchard->len);
+	axis_books_import_folder_test_claim_errno(EACCES);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "orchard.epub", "waiting cannot_move");
+	expect_text(fx, "orchard.epub", "Axis cannot move files out of this folder: permission denied");
+	axis_books_import_folder_test_claim_errno(0);
+	g_assert_true(exists(mounted));
+	g_assert_true(exists(refused));
+	/* Said once: not read again, nor said again, each run. */
+	stamp = q(fx, "SELECT string_agg(updated_at::text, ',' ORDER BY id) FROM book_import_item");
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	again = q(fx, "SELECT string_agg(updated_at::text, ',' ORDER BY id) FROM book_import_item");
+	g_assert_cmpstr(stamp, ==, again);
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 2);
+	g_assert_nonnull(strstr(((AxisAttentionItem *)g_ptr_array_index(items, 0))->tail, "Axis cannot move files out of "
+		"the folder it is in"));
+	/* Once the folder lets Axis, Try again files it. */
+	g_assert_true(axis_books_import_item_retry(fx->books, item_of(fx, "tidewater.epub"), "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_state(fx, "tidewater.epub", "done");
+
+	/* A folder of the import folder Axis may not write: as a person other
+	 * than root sees it. */
+	if (geteuid() == 0)
+		return;
+	put(locked, epub->data, epub->len);
+	g_assert_cmpint(chmod(folder, 0555), ==, 0);
+	settle(fx);
+	expect_state(fx, "locked/saltmere.epub", "waiting cannot_move");
+	expect_text(fx, "locked/saltmere.epub", "Axis cannot move files out of this folder: permission denied");
+	g_assert_true(same_bytes(locked, epub->data, epub->len));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE path = 'locked/saltmere.epub'"), ==, 1);
+	g_assert_cmpint(chmod(folder, 0755), ==, 0);
+}
+
+typedef struct
+{
+	Fixture    *fx;
+	gchar      *path;
+	GByteArray *with;
+	gboolean    done;
+} Retake;
+
+/* Once claimed: the claimed file changes, and a new file takes its first
+ * name, so that it cannot be named back. */
+static gboolean
+retake_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	Retake *r = data;
+	g_autofree gchar *claim = NULL;
+	g_autofree gchar *path = NULL;
+	gint fd;
+
+	if (r->done || strcmp(stage, "claimed") != 0)
+		return TRUE;
+	r->done = TRUE;
+	claim = q(r->fx, "SELECT claim_name FROM book_import_item WHERE id = %" G_GINT64_FORMAT, item_id);
+	path = g_build_filename(r->fx->disk, ".axis-work", claim, NULL);
+	fd = open(path, O_WRONLY);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(pwrite(fd, "Z", 1, 3000), ==, 1);
+	close(fd);
+	put(r->path, r->with->data, r->with->len);
+	return TRUE;
+}
+
+/* R3 and items 2 and 13: a claimed file that cannot be named back stays
+ * recorded, held, and shown with where it is; the new file at its old name
+ * is a new item; neither a person's buttons nor the folder's removal or
+ * change of kind lose it; once a person moves it away, the row lets it go. */
+static void
+test_claim_held(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('H');
+	g_autoptr(GByteArray) other = saltmere('I');
+	g_autofree gchar *dropped = inbox_path(fx, "saltmere.epub");
+	g_autofree gchar *claim = NULL;
+	g_autofree gchar *claimed = NULL;
+	g_autofree gchar *elsewhere = g_build_filename(fx->t->dir, "moved-away.epub", NULL);
+	g_autofree gchar *where = NULL;
+	g_autoptr(GPtrArray) items = NULL;
+	const AxisAttentionItem *notice;
+	gint64 first;
+	Retake r;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*not named back*");
+	put(dropped, epub->data, epub->len);
+	memset(&r, 0, sizeof(r));
+	r.fx = fx;
+	r.path = dropped;
+	r.with = other;
+	axis_books_import_folder_test_hook(retake_at, &r);
+	settle(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(r.done);
+	first = n(fx, "SELECT id FROM book_import_item WHERE state = 'held'");
+	g_assert_cmpint(first, >, 0);
+	expect_q(fx, "held changed", "SELECT state || ' ' || reason FROM book_import_item WHERE id = %" G_GINT64_FORMAT,
+		first);
+	claim = q(fx, "SELECT claim_name FROM book_import_item WHERE id = %" G_GINT64_FORMAT, first);
+	claimed = g_build_filename(fx->disk, ".axis-work", claim, NULL);
+	g_assert_true(exists(claimed));
+	where = g_strdup_printf("Axis was moving this file and did not file it: it changed while Axis moved it. Axis "
+		"could not put it back as saltmere.epub in the import folder Book inbox (another file has that name now), "
+		"so it is at %s: move it where you want it.", claimed);
+	expect_in(fx, where, "SELECT reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, first);
+	/* A person's buttons are refused for it. */
+	g_assert_false(axis_books_import_item_dismiss(fx->books, first, "root", &error));
+	g_assert_nonnull(strstr(error->message, "That file is in the work area of its disk"));
+	g_clear_error(&error);
+	g_assert_false(axis_books_import_item_retry(fx->books, first, "root", &error));
+	g_clear_error(&error);
+	/* The folder keeps its kind and stays while it holds the file's record. */
+	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->inbox, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_assert_nonnull(strstr(error->message, "keeps it in the work area of its disk"));
+	g_clear_error(&error);
+	g_assert_false(axis_storage_set_root_mode(fx->t->storage, fx->inbox, AXIS_ROOT_MODE_KEEP, &error));
+	g_assert_nonnull(strstr(error->message, "then change its kind."));
+	g_clear_error(&error);
+	/* Its notice says where it is. */
+	items = notices(fx);
+	notice = notice_of(items, "books.import_folder", first);
+	g_assert_nonnull(notice);
+	g_assert_nonnull(strstr(notice->tail, "Axis could not put it back after a move that did not end"));
+
+	/* The new file at its old name: a new item, filed; the held one stays. */
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "saltmere.epub", "done");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE path = 'saltmere.epub'"), ==, 2);
+	expect_q(fx, claim, "SELECT claim_name FROM book_import_item WHERE id = %" G_GINT64_FORMAT, first);
+	g_assert_true(exists(claimed));
+
+	/* Moved away by a person: let go, and the folder can go. */
+	g_assert_cmpint(g_rename(claimed, elsewhere), ==, 0);
+	run(fx);
+	expect_q(fx, "gone", "SELECT state || coalesce(' ' || claim_name, '') FROM book_import_item WHERE id = %"
+		G_GINT64_FORMAT, first);
+	g_assert_true(axis_storage_remove_root(fx->t->storage, fx->inbox, &error));
+	g_assert_no_error(error);
+}
+
+static gboolean
+want_any(
+	const gchar *name,
+	gpointer     data
+){
+	return TRUE;
+}
+
+/* R4 and item 6: looks that go on from a cursor see every name once, a
+ * name that is not UTF-8 among them: the walk goes in the cursor's order. */
+static void
+test_cursor_order(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "Zed.epub", "\xff" "odd.epub", "a.epub", "zz.epub" };
+	g_autofree gchar *top_path = inbox_path(fx, "");
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autofree gchar *cursor = g_strdup("");
+	g_autoptr(GString) odd = g_string_new(NULL);
+	guint looks = 0;
+	guint i;
+	gint top;
+
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		g_autofree gchar *path = inbox_path(fx, names[i]);
+
+		put(path, (const guint8 *)"x", 1);
+	}
+	top = open(top_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	g_assert_cmpint(top, >=, 0);
+	do {
+		g_autoptr(GError) error = NULL;
+		AxisImportWatchResult result;
+		AxisImportWatchLook how;
+
+		memset(&how, 0, sizeof(how));
+		how.cursor = cursor;
+		how.max_entries = 1;
+		how.wanted = want_any;
+		g_assert_true(axis_import_watch_look(top, &how, &result, &error));
+		g_assert_no_error(error);
+		for (i = 0; i < result.entries->len; i++) {
+			const AxisImportWatchEntry *entry = g_ptr_array_index(result.entries, i);
+
+			g_assert_false(g_hash_table_contains(seen, entry->path));
+			g_hash_table_add(seen, g_strdup(entry->path));
+		}
+		g_free(cursor);
+		cursor = g_strdup(result.reached_end ? "" : result.cursor);
+		axis_import_watch_result_clear(&result);
+		g_assert_cmpuint(++looks, <, 20);
+	} while (cursor[0] != '\0');
+	close(top);
+	g_assert_cmpuint(g_hash_table_size(seen), ==, 4);
+	axis_library_name_encode(odd, names[1], strlen(names[1]));
+	g_assert_true(g_str_has_prefix(odd->str, "\\x"));
+	g_assert_true(g_hash_table_contains(seen, odd->str));
+	g_assert_true(g_hash_table_contains(seen, "zz.epub"));
+}
+
+/* R5 and item 5: a path longer than a record holds stops nothing: its
+ * folder is listed once as passed by, saying why, and the other files are
+ * filed.  An entry that cannot be recorded, a file whose handling fails and
+ * a folder whose run fails are each said so, and the rest go on. */
+static void
+test_one_fails(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('J');
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'K');
+	g_autoptr(GByteArray) orchard = axis_test_books_epub("A Quiet Orchard", "Bo Sample", NULL, NULL, 12000, 'L');
+	g_autoptr(GString) rel = g_string_new(NULL);
+	g_autofree gchar *good = inbox_path(fx, "saltmere.epub");
+	g_autofree gchar *bad = inbox_path(fx, "bad.epub");
+	g_autofree gchar *unrecorded = inbox_path(fx, "unrecorded.epub");
+	g_autofree gchar *deep = NULL;
+	g_autofree gchar *inbox2 = g_build_filename(fx->disk, "inbox2", NULL);
+	g_autofree gchar *other = g_build_filename(fx->disk, "inbox2", "orchard.epub", NULL);
+	g_autoptr(GPtrArray) items = NULL;
+	gint64 second = 0;
+	guint i;
+	guint k;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*was not recorded*");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*failed*");
+	/* Four folders of 255 bytes that are not UTF-8 (1,020 bytes each as
+	 * stored), and a file in the last: a path of 4,170 bytes. */
+	for (k = 0; k < 4; k++) {
+		if (k > 0)
+			g_string_append_c(rel, '/');
+		for (i = 0; i < 255; i++)
+			g_string_append_c(rel, (gchar)(0x80 + (i + k) % 0x40));
+	}
+	g_string_append_c(rel, '/');
+	for (i = 0; i < 20; i++)
+		g_string_append_c(rel, (gchar)0x80);
+	g_string_append(rel, "x.epub");
+	deep = inbox_path(fx, rel->str);
+	put(deep, epub->data, epub->len);
+	put(good, epub->data, epub->len);
+	/* A file whose handling fails, and an entry that cannot be recorded. */
+	put(bad, tide->data, tide->len);
+	put(unrecorded, tide->data, tide->len);
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_fail_one() RETURNS trigger LANGUAGE plpgsql AS $$"
+		" BEGIN IF NEW.path = 'bad.epub' AND NEW.state = 'identifying' THEN RAISE EXCEPTION 'failed for the test';"
+		" END IF; IF NEW.path = 'unrecorded.epub' THEN RAISE EXCEPTION 'not recorded for the test'; END IF;"
+		" RETURN NEW; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER test_fail_one BEFORE INSERT OR UPDATE ON book_import_item"
+		" FOR EACH ROW EXECUTE FUNCTION test_fail_one()");
+	settle(fx);
+	expect_state(fx, "saltmere.epub", "done");
+	g_assert_false(exists(good));
+	g_assert_true(exists(deep));
+	expect_q(fx, "too_long refused too_long", "SELECT kind || ' ' || state || ' ' || reason FROM book_import_item"
+		" WHERE kind = 'too_long'");
+	expect_q(fx, "4083", "SELECT octet_length(path) FROM book_import_item WHERE kind = 'too_long'");
+	expect_in(fx, "Axis could not record unrecorded.epub in this folder (", "SELECT look_problem FROM"
+		" book_import_folder");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE path = 'unrecorded.epub'"), ==, 0);
+	expect_q(fx, "failed true", "SELECT reason || ' ' || (next_try_at IS NOT NULL) FROM book_import_item"
+		" WHERE path = 'bad.epub'");
+	expect_text(fx, "bad.epub", "Axis could not handle this file: ");
+	expect_text(fx, "bad.epub", "failed for the test");
+	g_assert_true(exists(bad));
+	g_assert_cmpuint(fx->report.failed, >=, 1);
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 1);
+	g_assert_nonnull(strstr(((AxisAttentionItem *)g_ptr_array_index(items, 0))->tail, "Axis could not handle it, "
+		"and tries again in an hour"));
+	/* An hour on, it is tried again. */
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER test_fail_one ON book_import_item");
+	later(fx, 3700);
+	run(fx);
+	expect_state(fx, "bad.epub", "done");
+
+	/* A folder whose run fails: said on its card, and the next folder goes
+	 * on. */
+	axis_test_storage_mkdir(inbox2);
+	g_assert_true(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, "inbox2", AXIS_MEDIA_BOOKS, "Second inbox",
+		AXIS_ROOT_MODE_IMPORT, &second, &error));
+	g_assert_no_error(error);
+	run(fx);
+	{
+		g_autofree gchar *sql = g_strdup_printf("CREATE FUNCTION test_fail_folder() RETURNS trigger LANGUAGE"
+			" plpgsql AS $$ BEGIN IF NEW.root_id = %" G_GINT64_FORMAT " AND NEW.looked_at IS DISTINCT FROM"
+			" OLD.looked_at THEN RAISE EXCEPTION 'folder failed for the test'; END IF; RETURN NEW; END $$", fx->inbox);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER test_fail_folder BEFORE UPDATE ON book_import_folder FOR EACH ROW"
+		" EXECUTE FUNCTION test_fail_folder()");
+	put(other, orchard->data, orchard->len);
+	settle(fx);
+	g_assert_false(exists(other));
+	expect_q(fx, "done", "SELECT state FROM book_import_item WHERE path = 'orchard.epub'");
+	expect_in(fx, "Axis could not finish with this folder on its last run: ", "SELECT look_problem FROM"
+		" book_import_folder WHERE root_id = %" G_GINT64_FORMAT, fx->inbox);
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER test_fail_folder ON book_import_folder");
+}
+
+/* Item 7: a run works for a bounded time, at least one file a folder, and
+ * the next run goes on. */
+static void
+test_budget(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = saltmere('M');
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'N');
+	g_autoptr(GByteArray) orchard = axis_test_books_epub("A Quiet Orchard", "Bo Sample", NULL, NULL, 12000, 'O');
+	g_autofree gchar *a = inbox_path(fx, "a.epub");
+	g_autofree gchar *b = inbox_path(fx, "b.epub");
+	g_autofree gchar *c = inbox_path(fx, "c.epub");
+
+	put(a, epub->data, epub->len);
+	put(b, tide->data, tide->len);
+	put(c, orchard->data, orchard->len);
+	axis_books_import_folder_test_budget(0);
+	run(fx);
+	g_assert_cmpuint(fx->report.worked, ==, 0);
+	g_assert_cmpuint(fx->report.seen, ==, 3);
+	later(fx, 130);
+	run(fx);
+	g_assert_cmpuint(fx->report.worked, ==, 1);
+	expect_q(fx, "a.epub done,b.epub settling,c.epub settling", "SELECT string_agg(path || ' ' || state, ','"
+		" ORDER BY path) FROM book_import_item");
+	run(fx);
+	g_assert_cmpuint(fx->report.worked, ==, 1);
+	run(fx);
+	expect_q(fx, "a.epub done,b.epub done,c.epub done", "SELECT string_agg(path || ' ' || state, ','"
+		" ORDER BY path) FROM book_import_item");
+	/* Without the bound of a test: all in one run. */
+	axis_books_import_folder_test_budget(-1);
+}
+
+/* Item 11: Dismiss pressed while a run identifies the file stops its move. */
+static gboolean
+dismiss_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	Fixture *fx = data;
+	g_autoptr(GError) error = NULL;
+
+	if (strcmp(stage, "identified") == 0) {
+		g_assert_true(axis_books_import_item_dismiss(fx->books, item_id, "root", &error));
+		g_assert_no_error(error);
+	}
+	return TRUE;
+}
+
+static void
+test_dismissed_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = saltmere('P');
+	g_autofree gchar *dropped = inbox_path(fx, "saltmere.epub");
+	g_autofree gchar *work = g_build_filename(fx->disk, ".axis-work", NULL);
+
+	put(dropped, epub->data, epub->len);
+	axis_books_import_folder_test_hook(dismiss_at, fx);
+	settle(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	expect_state(fx, "saltmere.epub", "dismissed");
+	g_assert_true(same_bytes(dropped, epub->data, epub->len));
+	g_assert_cmpuint(entries_of(work), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	expect_q(fx, "t", "SELECT claim_name IS NULL FROM book_import_item");
+}
+
+/* Items 3 and 10: a copy to another disk whose folders cannot be flushed
+ * keeps the file it was copied from, saying so once; so does one whose
+ * claimed file changed before the last comparison; neither is read again,
+ * and once a person removes the file the row lets it go. */
+static void
+test_copy_kept(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('Q');
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'R');
+	g_autoptr(GByteArray) orchard = axis_test_books_epub("A Quiet Orchard", "Bo Sample", NULL, NULL, 12000, 'S');
+	g_autofree gchar *disk2 = axis_test_library_disk(fx->t, "disk2");
+	g_autofree gchar *dropped = inbox_path(fx, "saltmere.epub");
+	g_autofree gchar *second = inbox_path(fx, "tidewater.epub");
+	g_autofree gchar *third = inbox_path(fx, "orchard.epub");
+	g_autofree gchar *filed = g_build_filename(disk2, "shelf", FILED, NULL);
+	g_autofree gchar *claimed = NULL;
+	g_autofree gchar *stamp = NULL;
+	g_autofree gchar *again = NULL;
+	g_autoptr(GPtrArray) items = NULL;
+	AxisBooksImportFolderSettings settings;
+	gint64 volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+	gint64 shelf2 = axis_test_library_add_root(fx->t, volume2, disk2, "shelf", AXIS_MEDIA_BOOKS);
+	Change change;
+	gint fd;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*not the one Axis copied*");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*flushed*");
+	run(fx);
+	memset(&settings, 0, sizeof(settings));
+	settings.dest_root_id = shelf2;
+	settings.add_books = TRUE;
+	g_assert_true(axis_books_import_folder_set(fx->books, fx->inbox, &settings, "root", &error));
+	g_assert_no_error(error);
+
+	/* The copy's folder not flushed after it got its name. */
+	put(dropped, epub->data, epub->len);
+	axis_volume_write_test_fail_publish_sync(TRUE);
+	settle(fx);
+	axis_volume_write_test_fail_publish_sync(FALSE);
+	expect_state(fx, "saltmere.epub", "done claim_kept");
+	g_assert_true(same_bytes(filed, epub->data, epub->len));
+	expect_text(fx, "saltmere.epub", "could not be flushed to the disk");
+	claimed = q(fx, "SELECT '%s/.axis-work/' || claim_name FROM book_import_item", fx->disk);
+	g_assert_true(same_bytes(claimed, epub->data, epub->len));
+	expect_text(fx, "saltmere.epub", claimed);
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 1);
+	g_assert_nonnull(strstr(((AxisAttentionItem *)g_ptr_array_index(items, 0))->tail, "it is filed, but Axis kept "
+		"the file it copied it from"));
+	g_clear_pointer(&items, g_ptr_array_unref);
+	/* Changed since: neither read nor said again. */
+	fd = open(claimed, O_WRONLY);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(pwrite(fd, "Z", 1, 3000), ==, 1);
+	close(fd);
+	stamp = q(fx, "SELECT updated_at::text || reason_text FROM book_import_item");
+	later(fx, 60);
+	run(fx);
+	again = q(fx, "SELECT updated_at::text || reason_text FROM book_import_item");
+	g_assert_cmpstr(stamp, ==, again);
+	/* Removed by a person: let go. */
+	g_assert_cmpint(g_unlink(claimed), ==, 0);
+	run(fx);
+	expect_q(fx, "done", "SELECT state || coalesce(' ' || reason, '') || coalesce(' ' || claim_name, '')"
+		" FROM book_import_item");
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 0);
+	g_clear_pointer(&items, g_ptr_array_unref);
+
+	/* A folder that holds the copy not flushed. */
+	put(second, tide->data, tide->len);
+	axis_volume_write_test_fail_folder_sync(TRUE);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	axis_volume_write_test_fail_folder_sync(FALSE);
+	expect_state(fx, "tidewater.epub", "done claim_kept");
+
+	/* Recorded, then the claimed file changed before the last comparison:
+	 * kept, said once. */
+	put(third, orchard->data, orchard->len);
+	memset(&change, 0, sizeof(change));
+	change.fx = fx;
+	change.stage = "recorded";
+	axis_books_import_folder_test_hook(change_at, &change);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(change.done);
+	g_free(claimed);
+	claimed = q(fx, "SELECT '%s/.axis-work/' || claim_name FROM book_import_item WHERE path = 'orchard.epub'",
+		fx->disk);
+	expect_state(fx, "orchard.epub", "done claim_kept");
+	expect_text(fx, "orchard.epub", "is not the same as what it copied any more, so Axis keeps it");
+	g_free(stamp);
+	stamp = q(fx, "SELECT updated_at::text FROM book_import_item WHERE path = 'orchard.epub'");
+	later(fx, 60);
+	run(fx);
+	g_free(again);
+	again = q(fx, "SELECT updated_at::text FROM book_import_item WHERE path = 'orchard.epub'");
+	g_assert_cmpstr(stamp, ==, again);
+	g_assert_true(exists(claimed));
+}
+
+typedef struct
+{
+	Fixture     *fx;
+	const gchar *disk2;
+	gboolean     whole;
+	gchar       *away;
+	GByteArray  *epub;
+} Partial;
+
+/* Before the copy: a partial copy of Axis's left in the Books folder (the
+ * whole file, or half of it), the claimed file taken away by a person, and
+ * the run ended there. */
+static gboolean
+partial_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	Partial *p = data;
+	g_autofree gchar *temp = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *claim = NULL;
+	g_autofree gchar *partial = NULL;
+	g_autofree gchar *claimed = NULL;
+
+	if (strcmp(stage, "copy") != 0)
+		return TRUE;
+	temp = q(p->fx, "SELECT dest_temp FROM book_import_item WHERE id = %" G_GINT64_FORMAT, item_id);
+	dir = q(p->fx, "SELECT dest_dir FROM book_import_item WHERE id = %" G_GINT64_FORMAT, item_id);
+	claim = q(p->fx, "SELECT claim_name FROM book_import_item WHERE id = %" G_GINT64_FORMAT, item_id);
+	partial = g_build_filename(p->disk2, "shelf", dir, temp, NULL);
+	put(partial, p->epub->data, p->whole ? p->epub->len : p->epub->len / 2);
+	claimed = g_build_filename(p->fx->disk, ".axis-work", claim, NULL);
+	g_assert_cmpint(g_rename(claimed, p->away), ==, 0);
+	return FALSE;
+}
+
+/* Item 9: a copy that ended part way leaves nothing of Axis's in the Books
+ * folder: a partial copy is removed when the item ends lost, and a whole
+ * one whose claimed file a person took away is the copy there is, and is
+ * filed. */
+static void
+test_partial_copy(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('T');
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'U');
+	g_autofree gchar *disk2 = axis_test_library_disk(fx->t, "disk2");
+	g_autofree gchar *dropped = inbox_path(fx, "saltmere.epub");
+	g_autofree gchar *second = inbox_path(fx, "tidewater.epub");
+	g_autofree gchar *title_dir = g_build_filename(disk2, "shelf", "Ann Example", "The Saltmere Ledger", NULL);
+	g_autofree gchar *tide_filed = g_build_filename(disk2, "shelf", "Cy Placeholder", "Tidewater Almanac",
+		"Tidewater Almanac - Cy Placeholder.epub", NULL);
+	AxisBooksImportFolderSettings settings;
+	gint64 volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+	gint64 shelf2 = axis_test_library_add_root(fx->t, volume2, disk2, "shelf", AXIS_MEDIA_BOOKS);
+	Partial p;
+
+	run(fx);
+	memset(&settings, 0, sizeof(settings));
+	settings.dest_root_id = shelf2;
+	settings.add_books = TRUE;
+	g_assert_true(axis_books_import_folder_set(fx->books, fx->inbox, &settings, "root", &error));
+	g_assert_no_error(error);
+
+	memset(&p, 0, sizeof(p));
+	p.fx = fx;
+	p.disk2 = disk2;
+	p.away = g_build_filename(fx->t->dir, "taken-away.epub", NULL);
+	p.epub = epub;
+	put(dropped, epub->data, epub->len);
+	axis_books_import_folder_test_hook(partial_at, &p);
+	settle(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	expect_state(fx, "saltmere.epub", "placing");
+	g_assert_cmpuint(entries_of(title_dir), ==, 1);
+	run(fx);
+	expect_state(fx, "saltmere.epub", "waiting lost");
+	g_assert_cmpuint(entries_of(title_dir), ==, 0);
+	g_free(p.away);
+
+	p.whole = TRUE;
+	p.away = g_build_filename(fx->t->dir, "taken-away-too.epub", NULL);
+	p.epub = tide;
+	put(second, tide->data, tide->len);
+	axis_books_import_folder_test_hook(partial_at, &p);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	expect_state(fx, "tidewater.epub", "placing");
+	run(fx);
+	expect_state(fx, "tidewater.epub", "done");
+	g_assert_true(same_bytes(tide_filed, tide->data, tide->len));
+	g_free(p.away);
+}
+
+/* Item 12: a look that finds three new files makes a notice of each; one
+ * that finds more makes one, naming the count and the first three, linking
+ * to the rows that wait, and ending when they are settled. */
+static void
+test_notice_groups(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *junk = g_malloc0(12000);
+	g_autoptr(GPtrArray) items = NULL;
+	const AxisAttentionItem *group = NULL;
+	const gchar *const first[] = { "a.epub", "b.epub", "c.epub" };
+	const gchar *const more[] = { "d.epub", "e.epub", "f.epub", "g.epub", "h.epub" };
+	guint i;
+
+	memset(junk, 'z', 12000);
+	for (i = 0; i < G_N_ELEMENTS(first); i++) {
+		g_autofree gchar *path = inbox_path(fx, first[i]);
+
+		put(path, (const guint8 *)junk, 12000);
+	}
+	settle(fx);
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 3);
+	for (i = 0; i < items->len; i++)
+		g_assert_cmpstr(((AxisAttentionItem *)g_ptr_array_index(items, i))->kind, ==, "books.import_folder");
+	g_clear_pointer(&items, g_ptr_array_unref);
+
+	for (i = 0; i < G_N_ELEMENTS(more); i++) {
+		g_autofree gchar *path = inbox_path(fx, more[i]);
+
+		put(path, (const guint8 *)junk, 12000);
+	}
+	later(fx, 130);
+	settle(fx);
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 4);
+	for (i = 0; i < items->len; i++) {
+		if (strcmp(((AxisAttentionItem *)g_ptr_array_index(items, i))->kind, "books.import_folder_group") == 0)
+			group = g_ptr_array_index(items, i);
+	}
+	g_assert_nonnull(group);
+	g_assert_cmpuint(group->count, ==, 5);
+	g_assert_cmpstr(group->name, ==, "d.epub, e.epub, f.epub");
+	g_assert_cmpstr(group->href, ==, "/books/import-folder#waiting");
+	g_assert_cmpint(g_ascii_strtoll(group->subject, NULL, 10), ==, item_of(fx, "d.epub"));
+	g_clear_pointer(&items, g_ptr_array_unref);
+	/* Settled one by one: the one notice counts down, then ends. */
+	for (i = 0; i + 1 < G_N_ELEMENTS(more); i++) {
+		g_assert_true(axis_books_import_item_dismiss(fx->books, item_of(fx, more[i]), "root", &error));
+		g_assert_no_error(error);
+	}
+	items = notices(fx);
+	group = NULL;
+	for (i = 0; i < items->len; i++) {
+		if (strcmp(((AxisAttentionItem *)g_ptr_array_index(items, i))->kind, "books.import_folder_group") == 0)
+			group = g_ptr_array_index(items, i);
+	}
+	g_assert_nonnull(group);
+	g_assert_cmpuint(group->count, ==, 1);
+	g_assert_cmpstr(group->name, ==, "h.epub");
+	g_assert_nonnull(strstr(group->text, "One file that Axis found among others in the import folder Book inbox"));
+	g_clear_pointer(&items, g_ptr_array_unref);
+	g_assert_true(axis_books_import_item_dismiss(fx->books, item_of(fx, "h.epub"), "root", &error));
+	g_assert_no_error(error);
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 3);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1545,5 +2374,16 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/restart-placed", Fixture, NULL, test_restart_placed);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/bounds", Fixture, NULL, test_bounds);
 	AXIS_TEST_ADD_DB_CASE("/storage/import-folder/kind-refused", Fixture, NULL, test_kind_refused);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/folder-names-differ", Fixture, NULL, test_folder_names_differ);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/isbn-differs", Fixture, NULL, test_isbn_differs);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/cannot-move", Fixture, NULL, test_cannot_move);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/claim-held", Fixture, NULL, test_claim_held);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/cursor-order", Fixture, NULL, test_cursor_order);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/one-fails", Fixture, NULL, test_one_fails);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/budget", Fixture, NULL, test_budget);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/dismissed-meanwhile", Fixture, NULL, test_dismissed_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/copy-kept", Fixture, NULL, test_copy_kept);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/partial-copy", Fixture, NULL, test_partial_copy);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/notice-groups", Fixture, NULL, test_notice_groups);
 	return g_test_run();
 }

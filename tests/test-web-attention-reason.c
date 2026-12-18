@@ -135,6 +135,14 @@ static const Case cases[] = {
 	  "Axis no longer keeps a row for the file of the import folder.", F },
 	{ "books.import_folder", "7", 1, "module-off", NULL, "notes-17.epub", 0, NULL, "Axis no longer checks whether "
 	  "the file notes-17.epub in the import folder needs you: its module is switched off.", T },
+	{ "books.import_folder_group", "7", 5, "settled", "Book inbox", NULL, 0, NULL,
+	  "None of the files found together in the import folder Book inbox waits for you now.", T },
+	{ "books.import_folder_group", "7", 5, "gone", NULL, "Book inbox", 0, NULL,
+	  "Axis no longer keeps the rows of the files found together in the import folder Book inbox.", T },
+	{ "books.import_folder_group", "7", 5, "gone", NULL, NULL, 0, NULL,
+	  "Axis no longer keeps the rows of the files found together in the import folder.", F },
+	{ "books.import_folder_group", "7", 5, "module-off", NULL, "Book inbox", 0, NULL, "Axis no longer checks "
+	  "whether the files found together in the import folder Book inbox need you: its module is switched off.", T },
 	{ "books.signin", "hardcover", 1, "-", NULL, NULL, 0, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.", T },
 	{ "books.signin", "hardcover", 1, "module-off", NULL, NULL, 0, NULL,

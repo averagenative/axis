@@ -66,6 +66,12 @@ A Books folder that an import folder files into stays a folder that Axis
 keeps: Axis refuses to change its kind until you choose another folder for
 the import folder.
 
+Axis also refuses to remove an import folder, or to change its kind, while
+it's moving one of the folder's files, or while it keeps one of them in the
+work area of its disk. The folder's record is the one that says where that
+file is. Let Axis finish, or move the file where you want it, and then try
+again.
+
 Axis never scans an import folder as a library folder, and no book has it
 as its library folder.
 
@@ -109,6 +115,10 @@ To wait longer, set **Take a file from an import folder after it is
 unchanged for** in the **Books** card under **System**, then **General**,
 then **Settings**.
 
+Axis works on the files of its import folders for up to a minute at each
+look, and then lets its other jobs run. When you copy in hundreds of books
+at once, Axis files them over several minutes.
+
 Axis passes by, and doesn't list, a name that begins with a dot and a name
 that ends in `.part`, `.partial`, `.crdownload`, `.download`, `.tmp`,
 `.temp` or `~`, which programs use for a file they're still writing.
@@ -126,8 +136,14 @@ and the folder's card counts them.
 2. **Finds its book**: by the ISBN that the file gives, then by its title
    and first author at the details provider, then by the names of its
    folders (`Author/Title/file` or `Author - Title/file`). Exactly one work
-   must fit; Axis never guesses. A PDF gives no title, so it's found by its
-   folders' names.
+   must fit; Axis never guesses. What the file says of itself comes first:
+   - Axis trusts an ISBN only when its book fits the file's own title and
+     authors. When it doesn't, the file waits for you with both books.
+   - Axis uses the folders' names only when the file gives no title, or
+     when the names fit the file's title. A PDF often gives no title, so
+     it's found by its folders' names. A file whose title Axis doesn't find,
+     in folders that name another book, waits for you, and Axis doesn't
+     file it by its folders.
 3. **Adds the book** when Books doesn't have it and the folder adds books:
    monitored, into the chosen Books folder, with the folder's format
    profile. The book's history says "Added by the import folder Book
@@ -139,8 +155,10 @@ and the folder's card counts them.
    a downloaded book. See
    [Where the file goes](29-find-and-download-a-book.md#where-the-file-goes).
    When the chosen Books folder is on another disk, Axis copies the file
-   there, checks the copy's SHA-256, and only then removes the file from
-   the work area.
+   there, checks the copy's SHA-256, flushes the copy and its folders to
+   the disk, and only then removes the file from the work area. When the
+   disk doesn't confirm the flush, Axis keeps the file in the work area,
+   and the **Import folder** page says where it is.
 5. **Records it**: the book's file, an import on the **Imports** page, and
    the book's history. Axis makes an EPUB copy of a MOBI, AZW or AZW3 book
    as for a downloaded one.
@@ -151,7 +169,14 @@ where it went and whether Axis added its book.
 If Axis stops in the middle of a move, it takes the move up again when it
 starts: it finds the file by its names and its SHA-256, at the book's
 place, in the work area or at its first name, and finishes the move or
-starts it again. It never adds a book twice for one file.
+starts it again. It never adds a book twice for one file, and it removes
+the partial copy that it was writing.
+
+When Axis can't put a file back under its name after a move that didn't
+end, for example because a new file has that name now, the file stays in
+the work area of its disk. The **Import folder** page lists it with
+**Where it is**, and Axis lets the row go once you move the file away. A
+new file at the old name is a new file to Axis.
 
 ## What stays in the folder
 
@@ -181,7 +206,12 @@ make no notice.
 
 **Needs attention** has one notice for each file that waits for you. The
 notice names the file and links to its row on the **Import folder** page.
-It ends when the file no longer waits. A file that waits because the
+It ends when the file no longer waits.
+
+When Axis finds more than three new files in one look, as when you copy a
+folder in, the ones of them that wait for you share one notice instead.
+The notice says how many wait, names the first three, and links to the
+**Waiting for you** card. It ends when none of them waits. A file that waits because the
 details provider doesn't answer makes a notice only after a day; until
 then, Axis asks again after 5 minutes, 15 minutes, an hour, and then every
 6 hours.
@@ -226,6 +256,15 @@ file without reading it, until fewer wait.
 | "The file changed while Axis moved it" | A program wrote to the file during the move. Axis put it back under its name. | Nothing: Axis takes it once it stops changing. |
 | "A file named ... is in the folder ... already" | A file has the book's name in the Books folder. Axis never replaces a file. | Move or rename that file, then select **Try again**. |
 | "Axis cannot find the file it was moving" | The file was removed or moved during the move. | Nothing, if you removed it. Otherwise look in the places the reason names. |
+| "The file's ISBN ... is that of ..., but the file says it is ..." | The ISBN's book doesn't fit the file's own title and authors. | Select **File it as this book** beside the right one. |
+| "The file says it is ..., which Axis did not find, and its folders name ..." | The folders' names don't fit the file's own title. | Select **File it as this book** beside the right one, or **Choose the book**. |
+| "Axis cannot move files out of this folder: permission denied" | The user that Axis runs as can't write to the folder that holds the file. | Let that user write to the folder, then select **Try again**. |
+| "Axis cannot move files out of this folder: the folder is on another mount" | The folder is mounted on its own, for example by a bind mount, so it isn't on the same mount as the work area at the disk's top. | Mount the disk's top instead, or add the folder's mount as a disk of its own, then select **Try again**. |
+| "Where it is: ..." | Axis couldn't put the file back after a move that didn't end, or the disk didn't confirm a copy. | Move the file from the work area where you want it. Axis lets the row go once it's no longer there. |
+| "Axis could not handle this file" | Something failed while Axis handled this one file. | Nothing: Axis tries again an hour later. Report it if it stays. |
+| "A folder that holds a name whose path within the import folder is too long" | A path in the folder is over 4,096 bytes. | Give the file or folder a shorter name, or move it up a level. |
+| "Axis could not finish with this folder on its last run" on the folder's card | Something failed for the whole folder. Axis went on with the other import folders. | Nothing: Axis tries again at the next look. Report it if it stays. |
+| Axis refuses to remove the import folder or change its kind | Axis is moving one of its files, or keeps one in the work area. | Let Axis finish, or move the file that the **Import folder** page lists, then try again. |
 | "Axis checks and identifies the files here, but moves none of them now" on the folder's card | **Read-only storage** is on, or the disk can't be written to. | Switch **Read-only storage** off in **Settings**, or bring the disk back. Axis then files what waits. |
 | A file stays out of the list for minutes | It's still settling: Axis waits for two looks two minutes apart. | Wait. The folder's card counts the files settling. |
 

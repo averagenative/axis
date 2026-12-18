@@ -1755,6 +1755,65 @@ test_import_folder_dismissed(Fixture *fx, gconstpointer data)
 	axis_books_import_folder_test_clock(0);
 }
 
+/*
+ * The review of pull request 137, items 2 and 12: a file held in the work
+ * area of its disk is listed with where it is and no button, and its notice
+ * says so; the files that one look found more than three of make one
+ * notice, naming the count and the first three, linked to the rows that
+ * wait.
+ */
+static void
+test_import_folder_held_and_grouped(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *held = NULL;
+	g_autofree gchar *where = NULL;
+	g_autofree gchar *dismiss = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	gint64 inbox = import_folders(fx);
+
+	sql = g_strdup_printf("INSERT INTO book_import_item (root_id, volume_id, path, kind, format, state, reason,"
+		" reason_text, sha256, token, claim_name, waiting_since) SELECT r.id, r.volume_id, 'held.epub', 'book', 'epub',"
+		" 'held', 'changed', 'Axis was moving this file and did not file it: it changed while Axis moved it.',"
+		" repeat('a', 64), gen_random_uuid(), '.axis-import-1-0123456789abcdef0123456789abcdef', now()"
+		" FROM library_root r WHERE r.id = %" G_GINT64_FORMAT, inbox);
+	axis_test_db_exec(fx->t->db, sql);
+	g_free(sql);
+	sql = g_strdup_printf("INSERT INTO book_import_item (root_id, volume_id, path, kind, format, state, reason,"
+		" reason_text, waiting_since) SELECT r.id, r.volume_id, p, 'book', 'epub', 'refused', 'not_format',"
+		" 'Not a book file.', now() FROM library_root r, unnest(ARRAY['a.epub', 'b.epub', 'c.epub', 'd.epub']) p"
+		" WHERE r.id = %" G_GINT64_FORMAT, inbox);
+	axis_test_db_exec(fx->t->db, sql);
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET notice_group = (SELECT min(id) FROM book_import_item"
+		" WHERE path <> 'held.epub') WHERE path <> 'held.epub'");
+	held = axis_test_db_query(fx->t->db, "SELECT id FROM book_import_item WHERE state = 'held'");
+
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h3>held.epub</h3>");
+	where = g_strdup_printf("Where it is: %s/.axis-work/.axis-import-1-0123456789abcdef0123456789abcdef. Axis lets "
+		"this row go once the file is no longer there.", fx->disk);
+	assert_contains(reply.body, where);
+	dismiss = g_strdup_printf("/books/import-folder/%s/dismiss", held);
+	assert_lacks(reply.body, dismiss);
+	assert_contains(reply.body, "id=\"waiting\"");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "The file </span><bdi>held.epub</bdi><span> in the import folder inbox waits for "
+		"you: Axis could not put it back after a move that did not end, so it is in the work area of its disk, "
+		"where the page says: move it where you want it.");
+	assert_contains(reply.body, "4 files that Axis found together in the import folder inbox wait for you, the "
+		"first of them: </span><bdi>a.epub, b.epub, c.epub</bdi><span>, and more. Choose their books, or dismiss "
+		"them.");
+	assert_contains(reply.body, "href=\"/books/import-folder#waiting\"");
+	assert_lacks(reply.body, "<bdi>d.epub</bdi>");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1773,5 +1832,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/no-book-found", Fixture, NULL, test_import_folder_no_book);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/chosen-by-hand", Fixture, NULL, test_import_folder_chosen);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/dismissed", Fixture, NULL, test_import_folder_dismissed);
+	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/held-and-grouped", Fixture, NULL,
+		test_import_folder_held_and_grouped);
 	return g_test_run();
 }

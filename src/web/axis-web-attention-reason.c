@@ -74,6 +74,11 @@
  * within the folder, and its state (done, dismissed, gone, waiting, ...). */
 #define PROBE_IMPORT_ITEM "SELECT path, state FROM book_import_item WHERE id = $1::bigint"
 
+/* The files of an import folder of Books that one look found more than
+ * three of (stage 3), by the first one's id: the import folder's name. */
+#define PROBE_IMPORT_GROUP "SELECT r.name, 'settled' FROM book_import_item i JOIN library_root r" \
+	" ON r.id = i.root_id WHERE i.id = $1::bigint"
+
 /* A book of the Books module, by its id, and what became of its latest
  * hand-over to an ingest folder (stage 2): "taken", "taken_back", "handed",
  * "not_taken", or "other" for none. */
@@ -376,6 +381,20 @@ books_import_folder(
 	    state_is(end, "placing"))
 		return say("Axis is looking at %s in the import folder again.", file);
 	return say("%s in the import folder no longer waits for you.", file);
+}
+
+/* The files that one look of an import folder found more than three of
+ * (stage 3): none of them waits for a person any more. */
+static gchar *
+books_import_folder_group(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *folder = thing(end, "import folder", alone);
+
+	if (end->probed && end->gone)
+		return say("Axis no longer keeps the rows of the files found together in %s.", folder);
+	return say("None of the files found together in %s waits for you now.", folder);
 }
 
 /* A book whose EPUB copy failed at its third strike (stage 2c): a copy made
@@ -897,6 +916,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks whether the file it handed over for %s was taken", "book", NULL },
 	{ { "books.import_folder", "the books", PROBE_IMPORT_ITEM, NAMED }, books_import_folder, NULL,
 	  "Axis no longer checks whether %s in the import folder needs you", "file", NULL },
+	{ { "books.import_folder_group", "the books", PROBE_IMPORT_GROUP, NAMED }, books_import_folder_group, NULL,
+	  "Axis no longer checks whether the files found together in %s need you", "import folder", NULL },
 	{ { "books.signin", "the books provider's sign-in", NULL, ALONE }, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.",
 	  "Axis no longer checks its sign-in to Hardcover", NULL, NULL },

@@ -1062,7 +1062,10 @@ axis_storage_add_root_adopting(
  * folder would move them); for an import folder that is a book's folder or
  * where another import folder files its books; and for a folder that is not
  * Axis's to keep any more while an import folder files its books into it;
- * %AXIS_STORAGE_ERROR_NOT_FOUND for no such root.  The same mode again
+ * and for an import folder that stops being one while Axis moves a file of
+ * it or keeps one in the work area of its disk (its rows are the record of
+ * where that file is); %AXIS_STORAGE_ERROR_NOT_FOUND for no such root.  The
+ * same mode again
  * changes nothing.
  *
  * Returns: %TRUE on success
@@ -1090,7 +1093,10 @@ axis_storage_root_mode_refusal(
  *
  * Forgets a root.  Touches no file.  Refused with
  * %AXIS_STORAGE_ERROR_UNAVAILABLE while its volume is not online (a check
- * is made now): nothing about a volume is forgotten while it is away.
+ * is made now): nothing about a volume is forgotten while it is away; and
+ * with %AXIS_STORAGE_ERROR_REFUSED, saying why, while a book is handed into
+ * it, or while Axis moves a file of an import folder or keeps one in the
+ * work area of its disk (the folder's rows are the record of it).
  *
  * Returns: %TRUE on success
  */

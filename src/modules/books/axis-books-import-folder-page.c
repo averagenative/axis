@@ -20,6 +20,7 @@
 #include "library/axis-library-name.h"
 #include "meta/axis-meta-book.h"
 #include "modules/books/axis-books-private.h"
+#include "storage/axis-volume-write.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
@@ -228,9 +229,13 @@ page_run(
 	        &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT i.id, i.root_id, r.name, i.path, i.kind, i.state, i.reason,"
 	        " i.reason_text, i.size_bytes, i.format, i.said_title, i.said_authors, i.said_isbn, coalesce(i.book_id, 0),"
-	        " i.candidates::text, (i.sha256 IS NOT NULL)"
-	        " FROM book_import_item i JOIN library_root r ON r.id = i.root_id"
-	        " WHERE i.state IN ('waiting', 'duplicate', 'refused') OR (i.state = 'identifying' AND i.reason = 'provider')"
+	        " i.candidates::text, (i.sha256 IS NOT NULL),"
+	        " CASE WHEN i.claim_name IS NOT NULL THEN v.path || '/" AXIS_VOLUME_WORK_DIR "/' || i.claim_name END"
+	        " FROM book_import_item i JOIN library_root r ON r.id = i.root_id JOIN volume v ON v.id = r.volume_id"
+	        " WHERE i.state IN ('waiting', 'duplicate', 'refused', 'held')"
+	        " OR (i.state = 'identifying' AND i.reason = 'provider')"
+	        " OR (i.state = 'done' AND i.claim_name IS NOT NULL AND i.reason IS NOT NULL)"
+	        " OR (i.reason = 'failed' AND i.state IN ('settling', 'checking', 'identifying', 'placing'))"
 	        " ORDER BY i.kind <> 'book', r.name, i.path, i.id LIMIT 1100", 0, NULL, &work->items, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT i.id, r.name, i.path, coalesce(i.book_id, 0), i.dest_dir, i.dest_name,"
 	        " d.name, i.added_book FROM book_import_item i JOIN library_root r ON r.id = i.root_id"
@@ -447,6 +452,8 @@ item_row(
 	const gchar *reason = axis_db_result_get_text(items, row, 6);
 	const gchar *format = axis_db_result_get_text(items, row, 9);
 	gboolean book = g_strcmp0(kind, "book") == 0;
+	gboolean kept = axis_db_result_get_text(items, row, 16) != NULL &&
+		(g_strcmp0(state, "held") == 0 || g_strcmp0(state, "done") == 0);
 	g_autofree gchar *row_id = g_strdup_printf("item-%" G_GINT64_FORMAT, id);
 	g_autofree gchar *shown = shown_path(axis_db_result_get_text(items, row, 3));
 	g_autofree gchar *size = g_format_size_full((guint64)row_int(items, row, 8), G_FORMAT_SIZE_IEC_UNITS);
@@ -457,7 +464,7 @@ item_row(
 	g_autofree gchar *dismiss = g_strdup_printf("%s/dismiss", base);
 	g_autofree gchar *choose = g_strdup_printf("%s/choose", base);
 	HtmxDiv *node = htmx_div_new();
-	HtmxDiv *actions = htmx_div_new();
+	HtmxDiv *actions;
 	AxisBookFormat fmt = AXIS_BOOK_FORMAT_NONE;
 
 	htmx_element_set_id(HTMX_ELEMENT(node), row_id);
@@ -474,10 +481,26 @@ item_row(
 		ADD(node, axis_web_storage_text("help", said));
 	}
 	if (axis_db_result_get_text(items, row, 7) != NULL)
-		ADD(node, axis_web_storage_text(g_strcmp0(state, "refused") == 0 && book ? "notice notice-warning" : NULL,
-			axis_db_result_get_text(items, row, 7)));
-	if (g_strcmp0(reason, "several") == 0 || g_strcmp0(reason, "not_added") == 0)
+		ADD(node, axis_web_storage_text((g_strcmp0(state, "refused") == 0 && book) || kept ? "notice notice-warning" :
+			NULL, axis_db_result_get_text(items, row, 7)));
+	/* A file Axis keeps in the work area of its disk: where it is, and no
+	 * button, for Axis neither moves nor forgets it until a person has moved
+	 * it away. */
+	if (kept) {
+		g_autofree gchar *where = g_strdup_printf("Where it is: %s. Axis lets this row go once the file is no longer "
+			"there.", axis_db_result_get_text(items, row, 16));
+
+		ADD(node, axis_web_storage_text("help", where));
+		return HTMX_NODE(node);
+	}
+	if (g_strcmp0(reason, "several") == 0 || g_strcmp0(reason, "not_added") == 0 ||
+	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0)
 		add_candidates(request, HTMX_NODE(node), id, axis_db_result_get_text(items, row, 14));
+	/* A file being moved when its handling failed: Axis takes it up again
+	 * by itself, and nothing is offered meanwhile. */
+	if (g_strcmp0(state, "placing") == 0)
+		return HTMX_NODE(node);
+	actions = htmx_div_new();
 	htmx_element_add_class(HTMX_ELEMENT(actions), "inline-form");
 	if (g_strcmp0(state, "duplicate") == 0 && row_int(items, row, 13) > 0) {
 		g_autofree gchar *href = g_strdup_printf("/books/%" G_GINT64_FORMAT, row_int(items, row, 13));

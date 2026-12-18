@@ -498,6 +498,37 @@ fail:
 	return FALSE;
 }
 
+/* Why an import folder of Books cannot be changed or removed now (@what:
+ * "remove it"): files of it that Axis is moving, or keeps in the work area
+ * of its disk, which its rows are the one record of; *@why %NULL when none
+ * is.  Inside the caller's transaction, the folder's row locked. */
+static gboolean
+import_claims_refusal(
+	AxisDbConn   *conn,
+	const gchar  *id_text,
+	const gchar  *what,
+	gchar       **why,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) claims = NULL;
+	const gchar *params[1];
+	gint64 n = 0;
+
+	*why = NULL;
+	params[0] = id_text;
+	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM book_import_item WHERE root_id = $1::bigint"
+	                       " AND (state = 'placing' OR claim_name IS NOT NULL)", 1, params, &claims, error))
+		return FALSE;
+	axis_db_result_get_int64(claims, 0, 0, &n);
+	if (n > 0)
+		*why = g_strdup_printf("Axis is moving %" G_GINT64_FORMAT " file%s of this import folder, or keeps %s in the "
+			"work area of its disk, and this folder's record is the one that says where %s. The Import folder page "
+			"under Books lists %s: let Axis finish, or move %s where you want %s, then %s.", n, n == 1 ? "" : "s",
+			n == 1 ? "it" : "them", n == 1 ? "it is" : "they are", n == 1 ? "it" : "them", n == 1 ? "it" : "them",
+			n == 1 ? "it" : "them", what);
+	return TRUE;
+}
+
 gboolean
 axis_storage_set_root_mode(
 	AxisStorage   *self,
@@ -624,6 +655,21 @@ axis_storage_set_root_mode(
 			goto fail;
 		}
 	}
+	/* (Stage 3.)  An import folder whose files Axis is moving, or keeps in
+	 * the work area of its disk, stays one: its record of those files would
+	 * go with its kind.  A move takes the row's share lock to begin
+	 * (axis-books-import-folder.c, place()), so what is counted here is all
+	 * there is. */
+	if (was == AXIS_ROOT_MODE_IMPORT) {
+		g_autofree gchar *why = NULL;
+
+		if (!import_claims_refusal(conn, id_text, "change its kind", &why, error))
+			goto fail;
+		if (why != NULL) {
+			g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, why);
+			goto fail;
+		}
+	}
 	g_clear_pointer(&result, axis_db_result_free);
 	params[1] = axis_root_mode_to_string(mode);
 	if (!axis_db_conn_exec(conn, "UPDATE library_root SET mode = $2 WHERE id = $1::bigint", 2, params, NULL,
@@ -706,6 +752,18 @@ axis_storage_remove_root(
 					"ingest folder%s, and records the hand-over in it. Let %s finish, or dismiss %s under Imports, then "
 					"remove the folder.", label != NULL ? label : "a book", n > 1 ? " (and other books besides)" : "",
 					n > 1 ? "those imports" : "its import", n > 1 ? "them" : "it");
+				ok = FALSE;
+			}
+		}
+		/* Nor while Axis moves a file of the import folder, or keeps one in
+		 * the work area of its disk: the folder's rows are its record of
+		 * them, and would go with it. */
+		if (ok) {
+			g_autofree gchar *why = NULL;
+
+			ok = import_claims_refusal(conn, id_text, "remove it", &why, error);
+			if (ok && why != NULL) {
+				g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, why);
 				ok = FALSE;
 			}
 		}

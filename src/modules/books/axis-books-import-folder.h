@@ -28,6 +28,17 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_IMPORT_MAX_WAITING        1000
 /* A file that waits on the provider makes a notice after this. */
 #define AXIS_BOOKS_IMPORT_PROVIDER_NOTICE_S  86400
+/* The work of one run of the job, past which it ends and the next run goes
+ * on (the maintenance queue's one worker runs the disk check, the follows
+ * and the rest between): each folder's look always, then its files, at
+ * least one of each folder. */
+#define AXIS_BOOKS_IMPORT_RUN_BUDGET_S       60
+/* A look that finds more new book files than this makes one notice of those
+ * of them that wait for a person, not one each. */
+#define AXIS_BOOKS_IMPORT_NOTICES_ALONE      3
+/* A file whose handling failed is tried again after this, when Axis tries
+ * it again by itself. */
+#define AXIS_BOOKS_IMPORT_FAILED_RETRY_S     3600
 /* The page's address. */
 #define AXIS_BOOKS_IMPORT_FOLDER_PATH        "/books/import-folder"
 
@@ -37,6 +48,9 @@ G_BEGIN_DECLS
  * @seen: files seen in them
  * @filed: files filed
  * @waiting: files that wait for a person after this run
+ * @worked: files checked, identified or moved (or taken up after a stop)
+ * @failed: files and folders whose handling failed, each recorded on its
+ *   row or on its folder's card, the run going on with the rest
  */
 typedef struct
 {
@@ -44,12 +58,16 @@ typedef struct
 	guint seen;
 	guint filed;
 	guint waiting;
+	guint worked;
+	guint failed;
 } AxisBooksImportFolderReport;
 
 /* One run of the job: every import folder looked at once, the files moved
  * that were left half moved, those that settled checked, identified and
- * filed, and the rows of the files gone, done or dismissed long ago
- * removed. */
+ * filed until AXIS_BOOKS_IMPORT_RUN_BUDGET_S is spent, and the rows of the
+ * files gone, done or dismissed long ago removed.  A file or a folder whose
+ * handling fails is recorded so, and the run goes on with the rest: it
+ * fails only when the database cannot be used at all. */
 gboolean
 axis_books_import_folder_run(
 	AxisBooks                    *self,
@@ -165,8 +183,19 @@ axis_books_import_folder_register(
 void
 axis_books_import_folder_test_clock(gint64 offset_us);
 
+/* Tests: what one run works for at most, instead of
+ * AXIS_BOOKS_IMPORT_RUN_BUDGET_S (a negative value: that). */
+void
+axis_books_import_folder_test_budget(gint64 budget_us);
+
+/* Tests: while @err is not 0, each claim of a file fails as if its rename
+ * had failed with the errno @err. */
+void
+axis_books_import_folder_test_claim_errno(gint err);
+
 /* Tests: called with @stage and the item: "read" after a file's read,
- * before its values are taken again; "claim" before the claim, "claimed"
+ * before its values are taken again; "identified" when its book is known
+ * and its move is about to be recorded; "claim" before the claim, "claimed"
  * after it, "place" after the claimed file was found the same, "copy"
  * before a copy to another disk, "placed" when the file has its name in
  * the destination, before the record, and "recorded" after it, before the

@@ -173,12 +173,33 @@ trouble(
 	}
 }
 
+/* A name of a folder, as read and in its stored form. */
+typedef struct
+{
+	gchar *raw;
+	gchar *stored;
+} Name;
+
+static void
+name_free(gpointer data)
+{
+	Name *name = data;
+
+	g_free(name->raw);
+	g_free(name->stored);
+	g_free(name);
+}
+
+/* By the bytes of the stored form, the order of the paths that the cursor
+ * is compared in: a name that is not UTF-8 sorts where its stored form
+ * ("\\xff...") does, never where its raw bytes would, or a look that goes
+ * on from the cursor would pass it by for good. */
 static gint
-by_bytes(
+by_stored(
 	gconstpointer a,
 	gconstpointer b
 ){
-	return strcmp(*(const gchar *const *)a, *(const gchar *const *)b);
+	return strcmp((*(Name *const *)a)->stored, (*(Name *const *)b)->stored);
 }
 
 static void
@@ -213,7 +234,8 @@ walk_folder(
 	guint        depth
 ){
 	const gchar *cursor = walk->look->cursor;
-	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(name_free);
+	gboolean long_listed = FALSE;
 	DIR *stream;
 	gint copy;
 	guint i;
@@ -229,6 +251,9 @@ walk_folder(
 		close(copy);
 		return;
 	}
+	/* (From the first name: the copy shares where an earlier look of the
+	 * same descriptor stopped reading.) */
+	rewinddir(stream);
 	while (TRUE) {
 		struct dirent *d;
 
@@ -245,20 +270,29 @@ walk_folder(
 			trouble(walk, prefix, E2BIG);
 			break;
 		}
-		g_ptr_array_add(names, g_strdup(d->d_name));
+		{
+			Name *one = g_new0(Name, 1);
+			GString *stored = g_string_new(NULL);
+
+			one->raw = g_strdup(d->d_name);
+			axis_library_name_encode(stored, one->raw, strlen(one->raw));
+			one->stored = g_string_free(stored, FALSE);
+			g_ptr_array_add(names, one);
+		}
 	}
 	closedir(stream);
-	g_ptr_array_sort(names, by_bytes);
+	g_ptr_array_sort(names, by_stored);
 
 	for (i = 0; i < names->len && !walk->stopped; i++) {
-		const gchar *name = g_ptr_array_index(names, i);
+		const Name *one = g_ptr_array_index(names, i);
+		const gchar *name = one->raw;
 		g_autoptr(GString) path = g_string_new(prefix);
 		gboolean ahead;
 		struct stat st;
 
 		if (path->len > 0)
 			g_string_append_c(path, '/');
-		axis_library_name_encode(path, name, strlen(name));
+		g_string_append(path, one->stored);
 		/* Where an earlier look stopped: what came before it is passed now,
 		 * and a folder on the way to it is gone into. */
 		ahead = cursor != NULL && cursor[0] != '\0' && on_the_way(path->str, cursor);
@@ -268,6 +302,25 @@ walk_folder(
 		 * writes to, a folder such as .Trash; never listed.) */
 		if (name[0] == '.')
 			continue;
+		/* A path longer than a record holds: its folder is listed once, and
+		 * what is at the name is not examined (nor is the cursor put there,
+		 * so that the cursor always fits too). */
+		if (path->len > AXIS_IMPORT_WATCH_MAX_PATH) {
+			struct stat here;
+
+			walk->seen++;
+			if (walk->seen > walk->max) {
+				walk->stopped = TRUE;
+				break;
+			}
+			if (!long_listed && prefix[0] != '\0' && fstat(dir, &here) == 0) {
+				const gchar *slash = strrchr(prefix, '/');
+
+				add_entry(walk, AXIS_IMPORT_WATCH_TOO_LONG, prefix, slash != NULL ? slash + 1 : prefix, depth, &here);
+				long_listed = TRUE;
+			}
+			continue;
+		}
 		if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
 			if (errno != ENOENT)
 				trouble(walk, path->str, errno);
