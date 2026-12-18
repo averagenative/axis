@@ -472,11 +472,20 @@ axis_web_storage_media_select(
 	"takes it and removes it from there. Axis keeps no copy, so the book is read through that application, not " \
 	"through Axis: a book's page says Handed over. The folder must be a folder inside the disk, not the disk's top; " \
 	"Axis does not scan it, and the application's user must be able to delete files in it."
+/* (add-books-module, stage 3.)  Where the books go is chosen on the Import
+ * folder page under Books, which repeats these words with that folder's
+ * name. */
+#define KIND_IMPORT_TEXT "Put book files here, or folders of them. Axis takes each file once it stops changing, " \
+	"checks it, finds its book, and moves it into the Books folder you choose for it on the Import folder page under " \
+	"Books. A file that it cannot match, a second file of a book, and a locked or broken file stay here, and Axis " \
+	"lists them on the Import folder page. Axis never deletes anything here, and never removes a folder. The folder " \
+	"must be a folder inside the disk, not the disk's top; Axis does not scan it, and no book has it as its folder."
 
 const gchar *
 axis_web_storage_root_kind_label(AxisRootMode mode)
 {
 	return mode == AXIS_ROOT_MODE_HANDOVER ? "An ingest folder that a library application watches" :
+		mode == AXIS_ROOT_MODE_IMPORT ? "An import folder: Axis takes the books put here and files them" :
 		"A folder Axis keeps itself";
 }
 
@@ -500,23 +509,26 @@ kind_option(
 	if (checked)
 		htmx_element_set_attribute(HTMX_ELEMENT(input), "checked", "checked");
 	htmx_node_set_text_content(HTMX_NODE(label), mode == AXIS_ROOT_MODE_HANDOVER ? "An ingest folder that a "
-		"library application watches (such as Calibre-Web-Automated)" : "A folder Axis keeps itself");
+		"library application watches (such as Calibre-Web-Automated)" : axis_web_storage_root_kind_label(mode));
 	htmx_element_add_class(HTMX_ELEMENT(words), "help");
 	htmx_node_set_text_content(HTMX_NODE(words), help);
 	ADD(div, input);
 	ADD(div, label);
 	ADD(div, words);
-	if (mode == AXIS_ROOT_MODE_HANDOVER) {
+	if (mode == AXIS_ROOT_MODE_HANDOVER || mode == AXIS_ROOT_MODE_IMPORT) {
 		HtmxP *line = htmx_p_new();
 		HtmxSpan *before = htmx_span_new();
 		HtmxSpan *after = htmx_span_new();
-		HtmxA *link = htmx_a_new_with_href(AXIS_WEB_HANDOVER_GUIDE_URL);
+		HtmxA *link = htmx_a_new_with_href(mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_URL :
+			AXIS_WEB_HANDOVER_GUIDE_URL);
 
 		/* Where the folder and the application are set up: the guide. */
 		htmx_element_add_class(HTMX_ELEMENT(line), "help");
-		htmx_node_set_text_content(HTMX_NODE(before), "How to share the folder with the library application, and "
-			"which owner and mode it needs, is in the guide ");
-		htmx_node_set_text_content(HTMX_NODE(link), AXIS_WEB_HANDOVER_GUIDE_NAME);
+		htmx_node_set_text_content(HTMX_NODE(before), mode == AXIS_ROOT_MODE_IMPORT ? "What Axis takes from an "
+			"import folder, and what it leaves there for you, is in the guide " : "How to share the folder with the "
+			"library application, and which owner and mode it needs, is in the guide ");
+		htmx_node_set_text_content(HTMX_NODE(link), mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME :
+			AXIS_WEB_HANDOVER_GUIDE_NAME);
 		htmx_a_set_target(link, "_blank");
 		htmx_a_set_rel(link, "noreferrer noopener");
 		htmx_node_set_text_content(HTMX_NODE(after), ".");
@@ -539,11 +551,12 @@ axis_web_storage_root_kind_field(
 	htmx_element_add_class(HTMX_ELEMENT(set), "field");
 	ADD(set, htmx_legend_new_with_text("Kind of folder (Books only)"));
 	htmx_element_add_class(HTMX_ELEMENT(note), "help");
-	htmx_node_set_text_content(HTMX_NODE(note), "A library folder for Books is one of two kinds. A folder that holds "
-		"anything else is always one Axis keeps.");
+	htmx_node_set_text_content(HTMX_NODE(note), "A library folder for Books is one of three kinds. A folder that "
+		"holds anything else is always one Axis keeps.");
 	ADD(set, note);
-	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_KEEP, KIND_KEEP_TEXT, mode != AXIS_ROOT_MODE_HANDOVER));
+	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_KEEP, KIND_KEEP_TEXT, mode == AXIS_ROOT_MODE_KEEP));
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_HANDOVER, KIND_HANDOVER_TEXT, mode == AXIS_ROOT_MODE_HANDOVER));
+	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_IMPORT, KIND_IMPORT_TEXT, mode == AXIS_ROOT_MODE_IMPORT));
 	return HTMX_NODE(set);
 }
 

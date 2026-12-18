@@ -1993,6 +1993,23 @@ axis_volume_write_book_convert_name_valid(const gchar *name)
 }
 
 gboolean
+axis_volume_write_import_claim_name_valid(const gchar *name)
+{
+	const gchar *p = NULL;
+	guint i;
+
+	if (name == NULL || !g_str_has_prefix(name, ".axis-import-") ||
+	    !number_of(name + strlen(".axis-import-"), 19, &p) || *p != '-')
+		return FALSE;
+	p++;
+	for (i = 0; i < 32; i++) {
+		if (!g_ascii_isdigit(p[i]) && !(p[i] >= 'a' && p[i] <= 'f'))
+			return FALSE;
+	}
+	return p[32] == '\0';
+}
+
+gboolean
 axis_volume_write_work_name_valid(const gchar *name)
 {
 	const gchar *p = NULL;
@@ -2002,6 +2019,9 @@ axis_volume_write_work_name_valid(const gchar *name)
 		return FALSE;
 	/* A run of a book's conversion (add-books-module, stage 2c). */
 	if (axis_volume_write_book_convert_name_valid(name))
+		return TRUE;
+	/* A person's file claimed from an import folder (stage 3). */
+	if (axis_volume_write_import_claim_name_valid(name))
 		return TRUE;
 	if (g_str_has_prefix(name, "trial-")) {
 		if (!number_of(name + 6, 19, &p))
@@ -2052,6 +2072,59 @@ may_write_work(
 	if (!axis_volume_write_work_name_valid(name))
 		return invalid(error, "Only a name of Axis's in the work area can be used.");
 	return TRUE;
+}
+
+/* ── The import folder (add-books-module, stage 3) ─────────────── */
+
+gboolean
+axis_volume_write_import_claim(
+	AxisVolumeGuard  *guard,
+	gint              src_dir,
+	const gchar      *src_name,
+	guint64           ino,
+	gint              work,
+	const gchar      *claim_name,
+	GError          **error
+){
+	if (!may_write(guard, src_dir, error) || !is_work_area(guard, work, error))
+		return FALSE;
+	if (!library_name_valid(src_name) || !axis_volume_write_import_claim_name_valid(claim_name))
+		return invalid(error, "A name to claim is not allowed.");
+	return rename_checked(guard, src_dir, src_name, ino, work, claim_name, error);
+}
+
+gboolean
+axis_volume_write_import_unclaim(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              src_dir,
+	const gchar      *src_name,
+	GError          **error
+){
+	if (!may_write(guard, src_dir, error) || !is_work_area(guard, work, error))
+		return FALSE;
+	if (!library_name_valid(src_name) || !axis_volume_write_import_claim_name_valid(claim_name))
+		return invalid(error, "A name to give back is not allowed.");
+	return rename_checked(guard, work, claim_name, ino, src_dir, src_name, error);
+}
+
+gboolean
+axis_volume_write_import_place(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *final_name,
+	GError          **error
+){
+	if (!may_write(guard, dir, error) || !is_work_area(guard, work, error))
+		return FALSE;
+	if (!library_name_valid(final_name) || !axis_volume_write_import_claim_name_valid(claim_name))
+		return invalid(error, "A name to place is not allowed.");
+	return rename_checked(guard, work, claim_name, ino, dir, final_name, error);
 }
 
 gint

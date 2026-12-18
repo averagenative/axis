@@ -1449,6 +1449,9 @@ accounted(
 	        "  '.axis-convert-' || c.id || '-' || replace(c.lease::text, '-', '') || '-source',"
 	        "  '.axis-convert-' || c.id || '-' || replace(c.lease::text, '-', '') || '-raw',"
 	        "  '.axis-convert-' || c.id || '-' || replace(c.lease::text, '-', '') || '-epub')"
+	        /* A person's file claimed from an import folder while it is moved,
+	         * or whose claim a move left (stage 3): its item's. */
+	        " UNION ALL SELECT 1 FROM book_import_item m WHERE m.volume_id = $1::bigint AND m.claim_name = $2"
 	        " LIMIT 1", 2, params, &result, error))
 		return FALSE;
 	*yes = axis_db_result_get_n_rows(result) > 0;
@@ -1524,7 +1527,10 @@ leftovers_of(
 		params[1] = stored;
 		params[2] = ino;
 		params[3] = size;
-		params[4] = S_ISREG(st.st_mode) && axis_volume_write_work_name_valid(entry->d_name) ? "true" : "false";
+		/* (A person's file claimed from an import folder is never Axis's to
+		 * remove: listed only; add-books-module, stage 3.) */
+		params[4] = S_ISREG(st.st_mode) && axis_volume_write_work_name_valid(entry->d_name) &&
+			!axis_volume_write_import_claim_name_valid(entry->d_name) ? "true" : "false";
 		/* First seen now, or again when it is another file than listed. */
 		if (!axis_db_conn_exec(conn, "INSERT INTO conversion_leftover (volume_id, name, inode, size, ours)"
 		        " VALUES ($1::bigint, $2, $3::bigint, $4::bigint, $5::boolean) ON CONFLICT (volume_id, name) DO UPDATE"

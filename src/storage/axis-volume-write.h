@@ -94,6 +94,14 @@ axis_volume_write_converted_name_valid(const gchar *name);
 gboolean
 axis_volume_write_book_convert_name_valid(const gchar *name);
 
+/* Whether @name is a person's file claimed from an import folder while
+ * Axis moves it (add-books-module, stage 3): ".axis-import-<item id>-<token>",
+ * the id 1 to 19 digits without a leading zero, the token 32 lower-case
+ * hexadecimal digits.  axis_volume_write_work_name_valid() takes them, and
+ * the work area's tidy never removes one: the file is a person's. */
+gboolean
+axis_volume_write_import_claim_name_valid(const gchar *name);
+
 /* Whether @name is AXIS_VOLUME_TEMP_PREFIX followed by 1 to 20 digits. */
 gboolean
 axis_volume_write_temp_name_valid(const gchar *name);
@@ -899,6 +907,67 @@ axis_volume_write_remove_moved(
  * of it into the library under a temporary name, and removes its own files
  * from it.
  */
+
+/**
+ * axis_volume_write_import_claim:
+ * @src_dir: the folder of the import folder the file is in, on the guard's
+ *   filesystem
+ * @src_name: the file's name there (one component, none of Axis's own)
+ * @ino: the inode the caller checked it has
+ * @work: the work area
+ * @claim_name: its name in the work area
+ *   (axis_volume_write_import_claim_name_valid())
+ *
+ * (add-books-module, stage 3.)  Takes a person's file out of an import
+ * folder into the work area under a name that holds the item and the run, so
+ * that no other program takes it half moved: one rename that never replaces
+ * a name (or, where the filesystem has no RENAME_NOREPLACE, a link, checked,
+ * and then the removal of its first name).  Its data, mode, owner and times
+ * are not touched (its change time is the system's).  %G_IO_ERROR_EXISTS
+ * when @claim_name is taken; %AXIS_STORAGE_ERROR_NOT_CONTAINED when
+ * @src_name is not the regular file @ino.  Both folders are flushed after.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_volume_write_import_claim(
+	AxisVolumeGuard  *guard,
+	gint              src_dir,
+	const gchar      *src_name,
+	guint64           ino,
+	gint              work,
+	const gchar      *claim_name,
+	GError          **error
+);
+
+/* The undo of axis_volume_write_import_claim(), the same way: the file gets
+ * @src_name in @src_dir back, never replacing a name (%G_IO_ERROR_EXISTS
+ * when it is taken now: the claimed name is left as it is). */
+gboolean
+axis_volume_write_import_unclaim(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              src_dir,
+	const gchar      *src_name,
+	GError          **error
+);
+
+/* A claimed file (@claim_name in the work area, the regular file @ino) gets
+ * its place in a library folder on the same filesystem: @final_name in
+ * @dir, never replacing a name (%G_IO_ERROR_EXISTS when it is taken: the
+ * claimed name is left as it is). */
+gboolean
+axis_volume_write_import_place(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *final_name,
+	GError          **error
+);
 
 /**
  * axis_volume_write_work_create:

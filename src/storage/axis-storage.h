@@ -353,11 +353,18 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisVolumeInfo, axis_volume_info_free)
  *   (add-books-module, stage 2).  The scanner leaves it out, and an import
  *   puts a book's file at its top in one rename from the volume's work area
  *   and keeps no copy.
+ * @AXIS_ROOT_MODE_IMPORT: an import folder that a person puts book files
+ *   into: Axis takes each once it stops changing, checks it, finds its
+ *   book and files it into a Books folder Axis keeps (add-books-module,
+ *   stage 3, design.md section 7, "The import folder").  A Books folder below
+ *   its volume's top only; the scanner leaves it out, and no book has it as
+ *   its folder.
  */
 typedef enum
 {
 	AXIS_ROOT_MODE_KEEP,
-	AXIS_ROOT_MODE_HANDOVER
+	AXIS_ROOT_MODE_HANDOVER,
+	AXIS_ROOT_MODE_IMPORT
 } AxisRootMode;
 
 typedef struct
@@ -371,7 +378,7 @@ typedef struct
 	AxisRootMode   mode;
 } AxisRootInfo;
 
-/* "keep", "handover" (library_root.mode). */
+/* "keep", "handover", "import" (library_root.mode). */
 const gchar *
 axis_root_mode_to_string(AxisRootMode mode);
 
@@ -1046,13 +1053,17 @@ axis_storage_add_root_adopting(
  * @mode: the kind of folder it is to be
  *
  * Changes which kind of folder a root is (add-books-module, stage 2: a
- * Books folder Axis keeps, or an ingest folder).  Touches no file.  Refused
- * with %AXIS_STORAGE_ERROR_INVALID, saying why in a sentence, for an ingest
- * folder that would not hold Books, that would be the volume's top ("the
- * ingest folder must be a folder inside the disk"), or that holds files the
- * library's index has as present (the program that empties an ingest
- * folder would take them); %AXIS_STORAGE_ERROR_NOT_FOUND for no such root.
- * The same mode again changes nothing.
+ * Books folder Axis keeps, or an ingest folder; stage 3: an import folder).
+ * Touches no file.  Refused with %AXIS_STORAGE_ERROR_INVALID, saying why in
+ * a sentence, for an ingest folder or an import folder that would not hold
+ * Books, that would be the volume's top ("the ingest folder must be a folder
+ * inside the disk"), or that holds files the library's index has as present
+ * (the program that empties an ingest folder would take them; an import
+ * folder would move them); for an import folder that is a book's folder or
+ * where another import folder files its books; and for a folder that is not
+ * Axis's to keep any more while an import folder files its books into it;
+ * %AXIS_STORAGE_ERROR_NOT_FOUND for no such root.  The same mode again
+ * changes nothing.
  *
  * Returns: %TRUE on success
  */

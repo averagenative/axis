@@ -28,7 +28,7 @@
 	"id, volume_id, rel_path, media_type, name, " \
 	"(extract(epoch FROM created_at) * 1000000)::bigint, mode"
 
-static const gchar *const mode_names[] = { "keep", "handover" };
+static const gchar *const mode_names[] = { "keep", "handover", "import" };
 
 const gchar *
 axis_root_mode_to_string(AxisRootMode mode)
@@ -75,13 +75,18 @@ axis_storage_root_mode_refusal(
 	}
 	if (mode == AXIS_ROOT_MODE_KEEP)
 		return NULL;
-	if (mode != AXIS_ROOT_MODE_HANDOVER)
+	if (mode != AXIS_ROOT_MODE_HANDOVER && mode != AXIS_ROOT_MODE_IMPORT)
 		return "That is not a kind of library folder Axis knows.";
 	if (media_type != AXIS_MEDIA_BOOKS)
-		return "Only a library folder for Books can be an ingest folder.";
+		return mode == AXIS_ROOT_MODE_IMPORT ? "Only a library folder for Books can be an import folder." :
+			"Only a library folder for Books can be an ingest folder.";
 	/* (library_root_ingest: the volume's marker, recycle folder and work area
 	 * are at its top, and must never be inside the folder another program
-	 * empties.) */
+	 * empties, nor inside the folder whose files Axis moves out.) */
+	if ((rel_path == NULL || rel_path[0] == '\0') && mode == AXIS_ROOT_MODE_IMPORT)
+		return "The import folder must be a folder inside the disk, not the top of the disk: the disk's top holds "
+			"Axis's own files (its marker, its recycle folder and its work area) and its other library folders, and Axis "
+			"moves the books put into an import folder out of it. Make a folder on the disk for it, and choose that.";
 	if (rel_path == NULL || rel_path[0] == '\0')
 		return "The ingest folder must be a folder inside the disk, not the top of the disk: the disk's top holds "
 			"Axis's own files (its marker, its recycle folder and its work area), which the program that empties the "
@@ -316,8 +321,10 @@ adopt_books(
 	gint64 count = 0;
 
 	params[0] = root;
-	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM library_root WHERE media_type = 'books' AND id <> $1::bigint",
-	        1, params, &result, error) ||
+	/* (An import folder is no book's folder: it does not count, and is never
+	 * taken; add-books-module, stage 3.) */
+	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM library_root WHERE media_type = 'books' AND mode <> 'import'"
+	        " AND id <> $1::bigint", 1, params, &result, error) ||
 	    !axis_db_result_get_int64(result, 0, 0, &others))
 		return FALSE;
 	g_clear_pointer(&result, axis_db_result_free);
@@ -466,14 +473,16 @@ axis_storage_add_root_adopting(
 	if (!axis_db_conn_exec(conn, "INSERT INTO library_root (volume_id, rel_path, media_type, name, mode)"
 	                       " VALUES ($1::bigint, $2, $3, $4, $5) RETURNING id", 5, params, &result, error) ||
 	    !axis_db_result_get_int64(result, 0, 0, &new_id) ||
-	    (media_type == AXIS_MEDIA_BOOKS && !adopt_books(conn, new_id, label, taken, waiting, error)) ||
+	    (media_type == AXIS_MEDIA_BOOKS && mode != AXIS_ROOT_MODE_IMPORT &&
+	     !adopt_books(conn, new_id, label, taken, waiting, error)) ||
 	    !axis_db_conn_commit(conn, error))
 		goto fail;
 	axis_db_pool_release(self->pool, conn);
 
 	axis_storage_count_roots(self, volume_id, 1);
 	g_message("root '%s' (%s%s) added on volume '%s' at %s%s%s", label,
-		axis_media_type_to_string(media_type), mode == AXIS_ROOT_MODE_HANDOVER ? ", an ingest folder" : "",
+		axis_media_type_to_string(media_type), mode == AXIS_ROOT_MODE_HANDOVER ? ", an ingest folder" :
+		mode == AXIS_ROOT_MODE_IMPORT ? ", an import folder" : "",
 		volume->name, volume->path, relative[0] != '\0' ? "/" : "", relative);
 	axis_storage_notify(self, NULL, FALSE);
 	if (id != NULL)
@@ -558,7 +567,15 @@ axis_storage_set_root_mode(
 		goto fail;
 	}
 	/* A folder whose files Axis knows is a folder of the library: the
-	 * program that empties an ingest folder would take every one of them. */
+	 * program that empties an ingest folder would take every one of them, and
+	 * an import folder would move them. */
+	if (mode == AXIS_ROOT_MODE_IMPORT && present > 0) {
+		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "The folder holds %" G_GINT64_FORMAT
+			" file%s that Axis keeps in its library, and Axis moves the books put into an import folder out of it. Move "
+			"them to another library folder first, or choose another folder for the import folder.", present,
+			present == 1 ? "" : "s");
+		goto fail;
+	}
 	if (mode == AXIS_ROOT_MODE_HANDOVER && present > 0) {
 		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "The folder holds %" G_GINT64_FORMAT
 			" file%s that Axis keeps in its library, and the program that watches an ingest folder takes every file in "
@@ -576,6 +593,37 @@ axis_storage_set_root_mode(
 			placing == 1 ? "it" : "them", placing == 1 ? "it" : "them");
 		goto fail;
 	}
+	/* (Stage 3.)  An import folder is no book's folder and files into a
+	 * folder Axis keeps: a folder that books have, or that an import folder
+	 * files into, cannot become one; and a folder that an import folder files
+	 * into stays one that Axis keeps. */
+	{
+		g_autoptr(AxisDbResult) uses = NULL;
+		gint64 books = 0;
+		gint64 filed_into = 0;
+
+		if (!axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM book WHERE root_id = $1::bigint),"
+		                       " (SELECT count(*) FROM book_import_folder WHERE dest_root_id = $1::bigint)", 1, params,
+		                       &uses, error))
+			goto fail;
+		axis_db_result_get_int64(uses, 0, 0, &books);
+		axis_db_result_get_int64(uses, 0, 1, &filed_into);
+		if (mode == AXIS_ROOT_MODE_IMPORT && books > 0) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " book%s %s this "
+				"folder as %s library folder, and an import folder is no book's folder: Axis files the books put into it "
+				"elsewhere. Choose another folder for %s first, on %s page.", books, books == 1 ? "" : "s",
+				books == 1 ? "has" : "have", books == 1 ? "its" : "their", books == 1 ? "it" : "them",
+				books == 1 ? "its" : "each one's");
+			goto fail;
+		}
+		if (mode != AXIS_ROOT_MODE_KEEP && filed_into > 0) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " import folder%s "
+				"%s %s books into this folder, and an import folder files into a folder Axis keeps itself. Choose another "
+				"folder for %s first, on the Import folder page under Books.", filed_into, filed_into == 1 ? "" : "s",
+				filed_into == 1 ? "files" : "file", filed_into == 1 ? "its" : "their", filed_into == 1 ? "it" : "them");
+			goto fail;
+		}
+	}
 	g_clear_pointer(&result, axis_db_result_free);
 	params[1] = axis_root_mode_to_string(mode);
 	if (!axis_db_conn_exec(conn, "UPDATE library_root SET mode = $2 WHERE id = $1::bigint", 2, params, NULL,
@@ -584,7 +632,7 @@ axis_storage_set_root_mode(
 		goto fail;
 	axis_db_pool_release(self->pool, conn);
 	g_message("root %" G_GINT64_FORMAT " is %s now", id, mode == AXIS_ROOT_MODE_HANDOVER ?
-		"an ingest folder" : "a folder Axis keeps");
+		"an ingest folder" : mode == AXIS_ROOT_MODE_IMPORT ? "an import folder" : "a folder Axis keeps");
 	axis_storage_notify(self, NULL, FALSE);
 	return TRUE;
 

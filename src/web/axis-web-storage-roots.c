@@ -221,6 +221,7 @@ list_work_done(
 			ADD(name_cell, root_link);
 			ADD(row, name_cell);
 			ADD(row, htmx_td_new_with_text(root->mode == AXIS_ROOT_MODE_HANDOVER ? "Books, an ingest folder" :
+				root->mode == AXIS_ROOT_MODE_IMPORT ? "Books, an import folder" :
 				axis_media_type_label(root->media_type)));
 			ADD(row, volume_cell);
 			ADD(row, where);
@@ -392,8 +393,10 @@ handle_add(
 		/* The kind of folder is for Books: it is not ignored for another
 		 * kind, or a folder of Movies would be made one Axis keeps behind
 		 * a choice that said otherwise. */
-		if (type != AXIS_MEDIA_BOOKS && parsed == AXIS_ROOT_MODE_HANDOVER)
+		if (type != AXIS_MEDIA_BOOKS && parsed != AXIS_ROOT_MODE_KEEP)
 			return axis_web_error_respond(request, 400, "The library folder was not added",
+				parsed == AXIS_ROOT_MODE_IMPORT ? "Only a library folder for Books can be an import folder. Choose "
+				"Books in What it holds, or choose A folder Axis keeps itself." :
 				"Only a library folder for Books can be an ingest folder. Choose Books in What it holds, or "
 				"choose A folder Axis keeps itself.");
 		work = g_new0(RootWork, 1);
