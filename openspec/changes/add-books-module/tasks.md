@@ -491,11 +491,11 @@ Build:
 
 The import folder (owner, 2026-12-17: "an 'import' directory that we can dump folders/files into that will just process them and bring them into axis", and "do books first then the rest afterwards"); `design.md`, section 7, "The import folder". Movies and TV get one afterwards, in a change of their own.
 
-- [ ] 5.5 The owner's questions E1 to E6 (section 7) are read; each default is built unless the owner changed it.
-- [ ] 5.6 The fourth kind of Books folder: `library_root.mode = 'import'`, with its destination (a Books folder Axis keeps itself, required), its format profile ("Ebook, any format" by default) and "Add books that Books does not have yet" (on); the form's words, and the words for a destination on another disk; refused at a volume's top, at or under `.axis-work`, `.axis-recycle` or `.axis-converted`, above or below another library folder, and for a folder whose files Axis keeps (`axis_storage_set_root_mode()`); the scanner leaving it out. Migration `books_identify` (the value in the check, the settings, `book_import_item`, and `import_folder` in the check of `book_file.came`).
-- [ ] 5.7 The shared watch, `src/import/axis-import-folder.c`, which knows nothing of books, with a module's hooks (the names and sizes it takes, the checks, the identification, the filed name, the record): the job `books.import-folder` every minute, sooner on an inotify event taken as a hint only; the five values of each regular file, to the nanosecond; settled after two looks at least `books.import_settle` (2 minutes) apart and that long after its change time; the read lease where the kernel gives one; the names passed by; the five values again on the descriptor after the read; a file cut short looked at again after the settle time; symbolic links and other kinds passed by and listed; four levels of folders; 10,000 entries a look, 1,000 waiting; the state table and the restart in each state, by names and SHA-256, never by an inode alone; the claim's work name `.axis-import-<item id>-<run token>` known to the volume write layer, and the work area's tidy leaving a claimed name whose item is `placing` and listing, never removing, any other. **(hard)**
-- [ ] 5.8 Books' hooks: the checks of a download (section 6, step 2, with section 6f's check); identification from inside the file (an ISBN, then the title and the authors at the provider, then the folder's names; one work only, never a guess; a provider that cannot be reached tried again on its back-off); the book added, monitored, into the destination with the folder's profile, its history saying so, never twice for one item; the move (the claim, the check of the same file, the place by `place_film()` with `name_taken`, a destination on another disk as a verified copy and then the removal of the claimed name after a last comparison, and the claim named back when the file changed); the record (`book_file` with `came = 'import_folder'`, the import's record, the conversion of stage 2c for the MOBI family); a second file of a book left in place and listed on Duplicates; nothing else moved or deleted, and no folder removed. **(hard)**
-- [ ] 5.9 The Import folder page (`/books/import-folder`, administrators, in Books' row while an import folder exists): the rows that need a person, with the reason, Choose the book (a search as Add a book's), the candidates when more than one book fits, Try again and Dismiss; the files moved in the last hour; the count settling and of other files left. The notice `books.import_folder`, "Waiting for you", one for each file that needs a person (not an archive; a file waiting on the provider only after a day), naming the file and linking to `/books/import-folder#item-<id>`, ended when its row leaves the page. The guide page "Put books into an import folder", and the known limits (no archives; a folder on a network file system is judged by its looks alone; folders are never removed). The review by someone who did not write it, as section 7 says. **(review)**
+- [x] 5.5 The owner's questions E1 to E6 (section 7) are read; each default is built unless the owner changed it. (2026-12-18: every default built, none changed.)
+- [x] 5.6 The fourth kind of Books folder: `library_root.mode = 'import'`, with its destination (a Books folder Axis keeps itself, required), its format profile ("Ebook, any format" by default) and "Add books that Books does not have yet" (on); the form's words, and the words for a destination on another disk; refused at a volume's top, at or under `.axis-work`, `.axis-recycle` or `.axis-converted`, above or below another library folder, and for a folder whose files Axis keeps (`axis_storage_set_root_mode()`); the scanner leaving it out. Migration `books_import_folder` (the value in the check, the settings in `book_import_folder`, `book_import_item`, and `import_folder` in the checks of `book_file.came` and `book.added_how`); `books_identify` stays the migration of 5.1 and 5.3 only. As built, the settings are on the Import folder page, which the form names (design.md, section 7, "The import folder as built").
+- [x] 5.7 The shared watch, `src/import/axis-import-folder.c` (as built `src/import/axis-import-watch.c`, the state table and the move Books' own in this stage), which knows nothing of books, with a module's hooks (the names and sizes it takes, the checks, the identification, the filed name, the record): the job `books.import-folder` every minute, sooner on an inotify event taken as a hint only; the five values of each regular file, to the nanosecond; settled after two looks at least `books.import_settle` (2 minutes) apart and that long after its change time; the read lease where the kernel gives one; the names passed by; the five values again on the descriptor after the read; a file cut short looked at again after the settle time; symbolic links and other kinds passed by and listed; four levels of folders; 10,000 entries a look, 1,000 waiting; the state table and the restart in each state, by names and SHA-256, never by an inode alone; the claim's work name `.axis-import-<item id>-<run token>` known to the volume write layer, and the work area's tidy leaving a claimed name whose item is `placing` and listing, never removing, any other. **(hard)**
+- [x] 5.8 Books' hooks: the checks of a download (section 6, step 2, with section 6f's check); identification from inside the file (an ISBN, then the title and the authors at the provider, then the folder's names; one work only, never a guess; a provider that cannot be reached tried again on its back-off); the book added, monitored, into the destination with the folder's profile, its history saying so, never twice for one item; the move (the claim, the check of the same file, the place by `place_film()` with `name_taken`, a destination on another disk as a verified copy and then the removal of the claimed name after a last comparison, and the claim named back when the file changed); the record (`book_file` with `came = 'import_folder'`, the import's record, the conversion of stage 2c for the MOBI family); a second file of a book left in place and listed on Duplicates (as built, listed on the Import folder page as a second file of its book; the Duplicates listing comes with 5.2); nothing else moved or deleted, and no folder removed. **(hard)**
+- [ ] 5.9 The Import folder page (`/books/import-folder`, administrators, in Books' row while an import folder exists): the rows that need a person, with the reason, Choose the book (a search as Add a book's), the candidates when more than one book fits, Try again and Dismiss; the files moved in the last hour; the count settling and of other files left. The notice `books.import_folder`, "Waiting for you", one for each file that needs a person (not an archive; a file waiting on the provider only after a day), naming the file and linking to `/books/import-folder#item-<id>`, ended when its row leaves the page. The guide page "Put books into an import folder", and the known limits (no archives; a folder on a network file system is judged by its looks alone; folders are never removed). The review by someone who did not write it, as section 7 says. **(review)** (2026-12-18: built, with the guide page `docs/33-put-books-into-an-import-folder.md`; the review is still to come.)
 
 Tests, `books`:
 
@@ -510,29 +510,29 @@ Tests, `books`:
 
 Tests of the import folder, `books`, in `tests/test-books-import-folder.c` and `tests/test-web-books.c`:
 
-- [ ] 5.20 `/books/import-folder/filed`: Filed from the import folder.
-- [ ] 5.21 `/books/import-folder/still-being-copied`: Still being copied.
-- [ ] 5.22 `/books/import-folder/change-time`: A file copied in with its modification time in the past waits for its change time.
-- [ ] 5.23 `/books/import-folder/write-lease`: A file that another process holds open for writing is not taken where a lease can be asked for.
-- [ ] 5.24 `/books/import-folder/names-passed-by`: A leading dot and each ending of a file being written are passed by and not listed.
-- [ ] 5.25 `/books/import-folder/changed-after-read`: A file whose values change during its read settles again, and nothing of the read is recorded.
-- [ ] 5.26 `/books/import-folder/cut-short`: A file cut short that grows again settles again; one that stays as it is is refused as broken.
-- [ ] 5.27 `/books/import-folder/mobi`: A MOBI.
-- [ ] 5.28 `/books/import-folder/second-file`: A second file of a book.
-- [ ] 5.29 `/books/import-folder/locked-or-broken`: Locked or broken.
-- [ ] 5.30 `/books/import-folder/folders-stay`: Folders stay.
-- [ ] 5.31 `/books/import-folder/replaced-during-move`: Replaced during the move.
-- [ ] 5.32 `/books/import-folder/links-not-followed`: A symbolic link to a book outside the folder is not followed, read or moved.
-- [ ] 5.33 `/books/import-folder/archive-left`: A ZIP and a RAR are listed as archives and left; an EPUB is not taken for one.
-- [ ] 5.34 `/books/import-folder/other-disk`: A destination on another disk gets a verified copy before the file is removed; a copy that differs removes nothing in the import folder.
-- [ ] 5.35 `/books/import-folder/provider-down`: A provider that cannot be reached leaves the file identifying, tried again, never matched by a guess, with no notice until a day.
-- [ ] 5.36 `/books/import-folder/add-books-off`: With "Add books that Books does not have yet" off, a file of an unknown book waits.
-- [ ] 5.37 `/web/books/import-folder/no-book-found`: No book found.
-- [ ] 5.38 `/web/books/import-folder/chosen-by-hand`: Chosen by hand.
-- [ ] 5.39 `/web/books/import-folder/dismissed`: A dismissed file is not looked at again while unchanged; a change makes it a new item.
-- [ ] 5.40 `/books/import-folder/restart-in-each-state`: A restart after the claim, and in each state of the table; a book never added twice.
-- [ ] 5.41 `/books/import-folder/bounds`: Four levels, 10,000 entries a look, 1,000 waiting.
-- [ ] 5.42 `/storage/import-folder/kind-refused`: The kind refused at a volume's top, under `.axis-*`, over or under another library folder; the scanner leaves an import folder out.
+- [x] 5.20 `/books/import-folder/filed`: Filed from the import folder.
+- [x] 5.21 `/books/import-folder/still-being-copied`: Still being copied.
+- [x] 5.22 `/books/import-folder/change-time`: A file copied in with its modification time in the past waits for its change time.
+- [x] 5.23 `/books/import-folder/write-lease`: A file that another process holds open for writing is not taken where a lease can be asked for.
+- [x] 5.24 `/books/import-folder/names-passed-by`: A leading dot and each ending of a file being written are passed by and not listed.
+- [x] 5.25 `/books/import-folder/changed-after-read`: A file whose values change during its read settles again, and nothing of the read is recorded.
+- [x] 5.26 `/books/import-folder/cut-short`: A file cut short that grows again settles again; one that stays as it is is refused as broken.
+- [x] 5.27 `/books/import-folder/mobi`: A MOBI.
+- [x] 5.28 `/books/import-folder/second-file`: A second file of a book.
+- [x] 5.29 `/books/import-folder/locked-or-broken`: Locked or broken.
+- [x] 5.30 `/books/import-folder/folders-stay`: Folders stay.
+- [x] 5.31 `/books/import-folder/replaced-during-move`: Replaced during the move.
+- [x] 5.32 `/books/import-folder/links-not-followed`: A symbolic link to a book outside the folder is not followed, read or moved.
+- [x] 5.33 `/books/import-folder/archive-left`: A ZIP and a RAR are listed as archives and left; an EPUB is not taken for one.
+- [x] 5.34 `/books/import-folder/other-disk`: A destination on another disk gets a verified copy before the file is removed; a copy that differs removes nothing in the import folder.
+- [x] 5.35 `/books/import-folder/provider-down`: A provider that cannot be reached leaves the file identifying, tried again, never matched by a guess, with no notice until a day.
+- [x] 5.36 `/books/import-folder/add-books-off`: With "Add books that Books does not have yet" off, a file of an unknown book waits.
+- [x] 5.37 `/web/books/import-folder/no-book-found`: No book found.
+- [x] 5.38 `/web/books/import-folder/chosen-by-hand`: Chosen by hand.
+- [x] 5.39 `/web/books/import-folder/dismissed`: A dismissed file is not looked at again while unchanged; a change makes it a new item.
+- [x] 5.40 `/books/import-folder/restart-in-each-state`: A restart after the claim, and in each state of the table; a book never added twice.
+- [x] 5.41 `/books/import-folder/bounds`: Four levels, 10,000 entries a look, 1,000 waiting.
+- [x] 5.42 `/storage/import-folder/kind-refused`: The kind refused at a volume's top, under `.axis-*`, over or under another library folder; the scanner leaves an import folder out.
 
 ## 6. Stage 4: series (simple, after stage 1)
 

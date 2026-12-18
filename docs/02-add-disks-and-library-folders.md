@@ -137,12 +137,19 @@ filesystem, whether or not that disk is online.
    downloaded for it. **YouTube** holds videos that you download from
    YouTube, apart from your movies and series; see [Download a video from
    YouTube](17-download-from-youtube.md).
-5. For a **Books** folder, choose its **Kind of folder**: **A folder Axis
-   keeps itself**, or **An ingest folder that a library application
-   watches**. See
-   [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
+5. For a **Books** folder, choose its **Kind of folder**, one of three:
+   - **A folder Axis keeps itself**: Axis files its books here.
+   - **An ingest folder that a library application watches**: Axis hands
+     each book to that application. See
+     [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
+   - **An import folder: Axis takes the books put here and files them**:
+     you copy ebook files into it, and Axis files each one in a folder
+     that it keeps. See
+     [Put books into an import folder](33-put-books-into-an-import-folder.md).
+
    A folder that holds anything else is always one that Axis keeps, and
-   Axis refuses an ingest folder for another kind of media.
+   Axis refuses an ingest folder or an import folder for another kind of
+   media. Movies and TV have no import folder yet.
 6. Enter a **Name** if you want one. Select **Add the library folder**.
 
 Axis shows "The library folder has been added." and starts to scan it. When
@@ -154,7 +161,8 @@ Library folders on one disk never contain one another.
 
 Repeat for each folder. A typical setup has one **Movies** library folder and
 one **TV** library folder on each disk that holds them, and one **Books**
-library folder where you want the books, or an ingest folder.
+library folder where you want the books, or an ingest folder, with an import
+folder beside it if you have ebook files to bring in.
 
 ## Act on a disk that is filling up
 
