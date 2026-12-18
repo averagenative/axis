@@ -75,6 +75,7 @@ axis_import_delete_preview_free(AxisImportDeletePreview *preview)
 	g_free(preview->path);
 	g_free(preview->client_path);
 	g_clear_pointer(&preview->placed, g_ptr_array_unref);
+	axis_import_block_state_clear(&preview->block);
 	g_free(preview->digest);
 	g_free(preview);
 }
@@ -175,13 +176,9 @@ axis_import_delete_preview(
 	preview->module = g_strdup(axis_db_result_get_text(row, 0, 1));
 	preview->title_label = g_strdup(axis_db_result_get_text(row, 0, 3));
 	preview->release_name = g_strdup(axis_db_result_get_text(row, 0, 4));
-	{
-		gint64 grab_id = 0;
-
-		if (!axis_import_grab_of(self, preview->module, download_id, int_of(row, 0, 5), &grab_id, error))
-			return FALSE;
-		preview->has_grab = grab_id > 0;
-	}
+	if (!axis_import_block_state(self, import_id, &preview->block, error))
+		return FALSE;
+	preview->has_grab = preview->block.has_grab;
 	preview->by = look.client_deletes ? AXIS_IMPORT_DELETE_BY_CLIENT : look.at_client ?
 		AXIS_IMPORT_DELETE_BY_AXIS_KEPT : AXIS_IMPORT_DELETE_BY_AXIS_GONE;
 	preview->gone = g_strcmp0(look.state, "gone") == 0;

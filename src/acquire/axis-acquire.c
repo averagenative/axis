@@ -930,8 +930,8 @@ axis_acquire_store_block_keys(
 	GError      **error
 ){
 	g_autofree gchar *id = axis_acquire_int_text(owner_id);
-	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT key, name_key, info_hash, reason, created_by FROM %B"
-		" WHERE %O = $1::bigint ORDER BY id");
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT key, name_key, info_hash, reason, created_by, "
+		AXIS_ACQUIRE_US("created_at") " FROM %B WHERE %O = $1::bigint ORDER BY id");
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[1];
 	guint i;
@@ -948,6 +948,7 @@ axis_acquire_store_block_keys(
 		key->info_hash = get_text(result, i, 2);
 		key->reason = get_text(result, i, 3);
 		key->created_by = get_text(result, i, 4);
+		key->created_us = get_int(result, i, 5, 0);
 		g_ptr_array_add(*keys, key);
 	}
 	return TRUE;

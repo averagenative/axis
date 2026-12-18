@@ -1289,6 +1289,62 @@ axis_import_grab_of(
 	return ok;
 }
 
+void
+axis_import_block_state_clear(AxisImportBlockState *state)
+{
+	if (state == NULL)
+		return;
+	g_clear_pointer(&state->reason, g_free);
+	g_clear_pointer(&state->by, g_free);
+	memset(state, 0, sizeof(*state));
+}
+
+gboolean
+axis_import_block_state(
+	AxisImport            *self,
+	gint64                 import_id,
+	AxisImportBlockState  *state,
+	GError               **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisImportTarget) target = NULL;
+	g_autofree gchar *id = axis_import_int_text(import_id);
+	g_autofree gchar *problem = NULL;
+	const AxisImportOwner *owner;
+	const gchar *params[1];
+	AxisDbConn *conn;
+	gboolean ok;
+
+	memset(state, 0, sizeof(*state));
+	params[0] = id;
+	if (!axis_db_pool_exec(self->pool, "SELECT module, download_id, owner_id FROM import WHERE id = $1::bigint", 1,
+	        params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0) {
+		g_set_error_literal(error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_NOT_FOUND, "There is no such import.");
+		return FALSE;
+	}
+	owner = axis_import_find_owner(self, axis_db_result_get_text(row, 0, 0));
+	if (owner == NULL || row_int(row, 0, 1, 0) <= 0)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	/* One its owner holds (a series' numbering changed since the grab) has
+	 * its grab all the same. */
+	ok = owner->info->resolve(owner->data, conn, row_int(row, 0, 1, 0), row_int(row, 0, 2, 0), &target, &problem,
+		error);
+	if (ok && target != NULL && target->grab_id > 0) {
+		state->has_grab = TRUE;
+		if (owner->info->block_state != NULL)
+			ok = owner->info->block_state(owner->data, conn, target, state, error);
+	}
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		axis_import_block_state_clear(state);
+	return ok;
+}
+
 gboolean
 axis_import_close_deleted(
 	AxisImport   *self,

@@ -4070,7 +4070,9 @@ test_delete_download(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, page);
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, link);
-	assert_contains(reply.body, "Delete this download");
+	/* (Was "Delete this download": the page now offers two named choices.) */
+	assert_contains(reply.body, "Delete its files only");
+	assert_contains(reply.body, "Block this release and delete its files");
 	assert_contains(reply.body, "Dismiss this import (the download stays where it is)");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->viewer, page);
@@ -4112,7 +4114,10 @@ test_delete_download(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "The Usenet client removes the job and keeps its folder; Axis deletes the folder.");
 	assert_contains(reply.body, "Deleting cannot be undone");
 	assert_contains(reply.body, "no search is started now");
-	assert_contains(reply.body, "Also put this release on the blocklist, so that no search takes it again");
+	/* (Was the unticked checkbox "Also put this release on the blocklist": the
+	 * choice is now a sentence, and the page's own choice is carried.) */
+	assert_contains(reply.body, "Only the files are deleted; the release is not blocked.");
+	assert_lacks(reply.body, "Also put this release on the blocklist");
 	assert_contains(reply.body, digest);
 	/* The tick is off by default. */
 	assert_lacks(reply.body, " checked");
@@ -4247,6 +4252,277 @@ test_delete_download_block(Fixture *fx, gconstpointer data)
 		G_GINT64_FORMAT " AND release_name = '" JUNK_RELEASE "'", movie);
 	assert_qf(fx, "root", "SELECT by_user FROM movie_event WHERE movie_id = %" G_GINT64_FORMAT " AND kind = 'removal'",
 		movie);
+}
+
+/* ── Block and delete, said plainly (import-block-delete-clear) ── */
+
+static void
+forget_searches(Fixture *fx)
+{
+	g_free(q(fx, "DELETE FROM job WHERE kind = 'movies.search' RETURNING 1"));
+}
+
+/* Spec (import): the import's page says whether its release is on the
+ * blocklist, and offers two named choices; the confirmation says what will
+ * happen to the release first, carries the choice (no checkbox), and offers
+ * the other one. */
+static void
+test_block_line_and_choices(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *confirm = NULL;
+	gint64 id = junk_import(fx, NULL, NULL, &dir);
+	AxisTestReply reply;
+
+	page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+	confirm = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", id);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "This release is not on the blocklist.");
+	assert_contains(reply.body, "Block this release and delete its files");
+	assert_contains(reply.body, "The release goes on the blocklist, the download client removes the download with its "
+		"files, and Axis searches again.");
+	assert_contains(reply.body, "Delete its files only");
+	assert_contains(reply.body, "The release is not blocked, so a later search may take it again.");
+	assert_contains(reply.body, "Retry this import");
+	assert_contains(reply.body, "Dismiss this import (the download stays where it is)");
+	assert_contains(reply.body, "/delete-download?block=yes");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	/* A viewer is told too, and offered nothing. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "This release is not on the blocklist.");
+	assert_lacks(reply.body, "delete-download");
+	axis_test_reply_clear(&reply);
+
+	/* The confirmation of the block choice. */
+	{
+		g_autofree gchar *with = g_strdup_printf("%s?block=yes", confirm);
+
+		reply = get_as(fx, fx->admin, with);
+	}
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_csp_clean(reply.body);
+	assert_forms_carry_token(reply.body);
+	assert_contains(reply.body, "This release will be put on the blocklist and its files deleted; Axis then searches "
+		"again.");
+	assert_contains(reply.body, "name=\"block\" value=\"yes\"");
+	assert_contains(reply.body, "name=\"seen\" value=\"open\"");
+	assert_contains(reply.body, "Block this release and delete its files");
+	assert_contains(reply.body, "Delete its files only, and do not block the release");
+	assert_lacks(reply.body, "Also put this release on the blocklist");
+	assert_lacks(reply.body, "type=\"checkbox\"");
+	axis_test_reply_clear(&reply);
+	/* And of the other. */
+	reply = get_as(fx, fx->admin, confirm);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Only the files are deleted; the release is not blocked.");
+	assert_lacks(reply.body, "name=\"block\"");
+	assert_contains(reply.body, "name=\"seen\" value=\"open\"");
+	assert_contains(reply.body, "Delete its files only");
+	assert_contains(reply.body, "Block this release too, and search again");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (import): "Block this release and delete its files" through the
+ * confirmation blocks the release by name and, when the grab has one, by
+ * hash, deletes the files, closes the grab and queues the search. */
+static void
+test_block_and_delete(Fixture *fx, gconstpointer data)
+{
+	static const gchar hash[] = "0123456789abcdef0123456789abcdef01234567";
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *confirm = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 movie = 0;
+	gint64 download = 0;
+	gint64 id = junk_import(fx, &movie, &download, &dir);
+	AxisTestReply reply;
+
+	g_free(q(fx, "UPDATE movie_grab SET info_hash = '%s' WHERE download_id = %" G_GINT64_FORMAT " RETURNING 1", hash,
+		download));
+	forget_searches(fx);
+	confirm = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", id);
+	digest = junk_digest(fx, id);
+	form = g_strdup_printf("confirm=yes&block=yes&seen=open&digest=%s", digest);
+	reply = post_as(fx, fx->admin, confirm, confirm, form);
+	if (reply.status != 303)
+		g_error("expected a redirect, got %u:\n%s", reply.status, reply.body);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=block_download_deleted");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+	g_assert_false(axis_test_download_fake_has(fx->fake, JUNK_REF));
+	assert_qf(fx, "blocked/root/" JUNK_RELEASE, "SELECT reason || '/' || created_by || '/' || release_name FROM"
+		" movie_blocklist WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_blocklist WHERE movie_id = %" G_GINT64_FORMAT " AND info_hash = '%s'"
+		" AND name_key = lower('1:0:" JUNK_RELEASE "')", movie, hash);
+	assert_qf(fx, "deleted", "SELECT close_reason FROM movie_grab WHERE download_id = %" G_GINT64_FORMAT, download);
+	assert_qf(fx, "dismissed/download_deleted", "SELECT state || '/' || reason FROM import WHERE id = %" G_GINT64_FORMAT,
+		id);
+	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search' AND payload->>'cause' = 'retry'");
+	{
+		g_autofree gchar *done = g_strdup_printf("/imports/%" G_GINT64_FORMAT "?done=block_download_deleted", id);
+
+		reply = get_as(fx, fx->admin, done);
+	}
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The release is on the blocklist now, under your name, and Axis searches again");
+	assert_contains(reply.body, "The download was deleted, and the import is closed.");
+	assert_contains(reply.body, "This release is on the blocklist of Thistle (1981) since ");
+	assert_contains(reply.body, ", by root.");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (import): "Delete its files only" deletes and does not block, and
+ * starts no search. */
+static void
+test_delete_files_only(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *confirm = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 movie = 0;
+	gint64 download = 0;
+	gint64 id = junk_import(fx, &movie, &download, &dir);
+	AxisTestReply reply;
+
+	forget_searches(fx);
+	confirm = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", id);
+	digest = junk_digest(fx, id);
+	form = g_strdup_printf("confirm=yes&seen=open&digest=%s", digest);
+	reply = post_as(fx, fx->admin, confirm, confirm, form);
+	if (reply.status != 303)
+		g_error("expected a redirect, got %u:\n%s", reply.status, reply.body);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=download_deleted");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_blocklist WHERE movie_id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+	assert_qf(fx, "deleted", "SELECT close_reason FROM movie_grab WHERE download_id = %" G_GINT64_FORMAT, download);
+}
+
+/* Spec (import): a release that is on the blocklist already is said so, and
+ * only "Delete its files" is offered; a post that asks for a block anyway
+ * only deletes. */
+static void
+test_already_blocked(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *confirm = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 movie = 0;
+	gint64 id = junk_import(fx, &movie, NULL, &dir);
+	AxisTestReply reply;
+
+	g_free(q(fx, "INSERT INTO movie_blocklist (movie_id, key, name_key, release_name, reason, reason_text, created_by)"
+		" VALUES (%" G_GINT64_FORMAT ", 'name:1:0:" JUNK_RELEASE "', lower('1:0:" JUNK_RELEASE "'), '" JUNK_RELEASE "',"
+		" 'blocked', 'Blocked by ada.', 'ada') RETURNING 1", movie));
+	forget_searches(fx);
+	page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+	confirm = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", id);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "This release is on the blocklist of Thistle (1981) since ");
+	assert_contains(reply.body, ", by ada.");
+	assert_contains(reply.body, "This release is already on the blocklist; this only deletes its files.");
+	assert_contains(reply.body, "Delete its files");
+	assert_lacks(reply.body, "Block this release and delete its files");
+	assert_lacks(reply.body, "Delete its files only");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, confirm);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "This release is already on the blocklist; you are only confirming that its files are "
+		"deleted.");
+	assert_contains(reply.body, "name=\"seen\" value=\"blocked\"");
+	assert_lacks(reply.body, "Block this release too");
+	axis_test_reply_clear(&reply);
+	digest = junk_digest(fx, id);
+	form = g_strdup_printf("confirm=yes&block=yes&seen=blocked&digest=%s", digest);
+	reply = post_as(fx, fx->admin, confirm, confirm, form);
+	if (reply.status != 303)
+		g_error("expected a redirect, got %u:\n%s", reply.status, reply.body);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=download_deleted");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+	assert_qf(fx, "1/ada", "SELECT count(*) || '/' || max(created_by) FROM movie_blocklist WHERE movie_id = %"
+		G_GINT64_FORMAT, movie);
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search'");
+}
+
+/* Spec (import): an import that did not come from a search has no blocklist
+ * line and no block choice, and says why. */
+static void
+test_no_grab_no_block(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *page = NULL;
+	gint64 id = junk_import(fx, NULL, NULL, &dir);
+	AxisTestReply reply;
+
+	g_free(q(fx, "UPDATE import SET download_id = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING 1", id));
+	page = g_strdup_printf("/imports/%" G_GINT64_FORMAT, id);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No release to block: this import did not come from a search");
+	assert_lacks(reply.body, "This release is not on the blocklist");
+	assert_lacks(reply.body, "Block this release");
+	assert_lacks(reply.body, "delete-download");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (import): a change of the blocklist between the confirmation and the
+ * post is reported, and nothing is deleted. */
+static void
+test_blocklist_changed_between(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *confirm = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *before = NULL;
+	gint64 movie = 0;
+	gint64 download = 0;
+	gint64 id = junk_import(fx, &movie, &download, &dir);
+	AxisTestReply reply;
+
+	before = axis_test_storage_digest(dir);
+	confirm = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", id);
+	digest = junk_digest(fx, id);
+	form = g_strdup_printf("confirm=yes&block=yes&seen=open&digest=%s", digest);
+	/* Someone blocked it in between. */
+	g_free(q(fx, "INSERT INTO movie_blocklist (movie_id, key, name_key, release_name, reason, reason_text, created_by)"
+		" VALUES (%" G_GINT64_FORMAT ", 'name:1:0:" JUNK_RELEASE "', lower('1:0:" JUNK_RELEASE "'), '" JUNK_RELEASE "',"
+		" 'blocked', 'Blocked by ada.', 'ada') RETURNING 1", movie));
+	reply = post_as(fx, fx->admin, confirm, confirm, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "The blocklist changed since this page was made.");
+	assert_contains(reply.body, "This release is on the blocklist of Thistle (1981) since ");
+	assert_contains(reply.body, "Nothing was deleted.");
+	assert_contains(reply.body, "This release is already on the blocklist; you are only confirming that its files are "
+		"deleted.");
+	axis_test_reply_clear(&reply);
+	assert_junk_untouched(fx, id, download, dir, before);
+	/* The other way: it was blocked when the page was made, and is not now. */
+	g_free(q(fx, "DELETE FROM movie_blocklist WHERE movie_id = %" G_GINT64_FORMAT " RETURNING 1", movie));
+	g_free(form);
+	form = g_strdup_printf("confirm=yes&seen=blocked&digest=%s", digest);
+	reply = post_as(fx, fx->admin, confirm, confirm, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "The blocklist changed since this page was made. This release is not on the blocklist.");
+	axis_test_reply_clear(&reply);
+	assert_junk_untouched(fx, id, download, dir, before);
+	/* A block asked for an import with no grab is refused. */
+	g_free(q(fx, "UPDATE import SET download_id = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING 1", id));
+	reply = post_as(fx, fx->admin, confirm, confirm, form);
+	g_assert_cmpuint(reply.status, >=, 400);
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(dir, G_FILE_TEST_EXISTS));
 }
 
 /* ── By hand (by-hand) ─────────────────────────────────────────── */
@@ -8008,6 +8284,12 @@ main(int argc, char **argv)
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE(path, Fixture, NULL, func)
 	ADD("/web/imports/delete-download/page", test_delete_download);
 	ADD("/web/imports/delete-download/block", test_delete_download_block);
+	ADD("/web/imports/delete-download/block-line", test_block_line_and_choices);
+	ADD("/web/imports/delete-download/block-and-delete", test_block_and_delete);
+	ADD("/web/imports/delete-download/files-only", test_delete_files_only);
+	ADD("/web/imports/delete-download/already-blocked", test_already_blocked);
+	ADD("/web/imports/delete-download/no-grab", test_no_grab_no_block);
+	ADD("/web/imports/delete-download/blocklist-changed", test_blocklist_changed_between);
 	ADD("/web/imports/duplicates", test_duplicates);
 	ADD("/web/imports/assign", test_assign);
 	ADD("/web/imports/pages", test_pages);

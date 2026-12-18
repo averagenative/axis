@@ -19,10 +19,12 @@
 
 #include <string.h>
 
+#include "acquire/axis-acquire.h"
 #include "core/axis-size.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-table.h"
 #include "web/axis-web-storage-private.h"
 
 #define ADD axis_web_storage_add
@@ -32,7 +34,11 @@ typedef struct
 	gint64                    id;
 	gboolean                  post;
 	gchar                    *digest;
+	/* The choice: "Block this release and delete its files" (block=yes) or
+	 * "Delete its files only"; and, on the post, what the page showed of the
+	 * blocklist ("blocked" or "open"), which the post checks again. */
 	gboolean                  block;
+	gchar                    *seen;
 	gchar                    *user;
 	AxisImportDeletePreview  *preview;
 	AxisImportDeleteOutcome   outcome;
@@ -45,12 +51,48 @@ typedef struct
 	GError                   *error;
 } DeleteWork;
 
+gchar *
+axis_web_imports_delete_path(
+	gint64    import_id,
+	gboolean  block
+){
+	return g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download%s", import_id, block ? "?block=yes" : "");
+}
+
+gchar *
+axis_web_imports_block_sentence(
+	const AxisImportBlockState *state,
+	const gchar                *title
+){
+	g_autofree gchar *when = NULL;
+	g_autofree gchar *who = NULL;
+	const gchar *reason;
+
+	if (!state->has_grab)
+		return g_strdup("No release to block: this import did not come from a search.");
+	if (!state->blocked)
+		return g_strdup("This release is not on the blocklist.");
+	reason = state->reason;
+	when = axis_web_format_time(state->since_us, "");
+	if (g_strcmp0(reason, AXIS_ACQUIRE_BLOCK_PERSON) == 0)
+		who = g_strdup(state->by != NULL ? state->by : "an administrator");
+	else if (g_strcmp0(reason, "given_up") == 0)
+		who = g_strdup_printf("%s, who gave up on its download", state->by != NULL ? state->by : "an administrator");
+	else if (g_strcmp0(reason, "fake") == 0)
+		who = g_strdup("Axis, because its download held a program");
+	else
+		who = g_strdup("Axis, because its download failed");
+	return g_strdup_printf("This release is on the blocklist of %s since %s, by %s.", title != NULL ? title : "its title",
+		when, who);
+}
+
 static void
 delete_work_free(gpointer data)
 {
 	DeleteWork *work = data;
 
 	g_free(work->digest);
+	g_free(work->seen);
 	g_free(work->user);
 	g_free(work->changed);
 	axis_import_delete_preview_free(work->preview);
@@ -66,6 +108,35 @@ delete_run(
 	DeleteWork *work = data;
 
 	if (work->post) {
+		g_autoptr(AxisImportDeletePreview) now = NULL;
+		const gchar *seen = work->seen != NULL ? work->seen : "open";
+
+		/* The blocklist, read again: the page said what it was, and the choice
+		 * is made on that. */
+		if (!axis_import_delete_preview(self->import, work->id, &now, &work->error)) {
+			if (!g_error_matches(work->error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_REFUSED))
+				return;
+		} else {
+			const gchar *is = now->block.blocked ? "blocked" : "open";
+
+			if (work->block && !now->has_grab) {
+				g_set_error_literal(&work->error, AXIS_IMPORT_ERROR, AXIS_IMPORT_ERROR_INVALID, "No release to block: "
+					"this import did not come from a search. Nothing was deleted.");
+				return;
+			}
+			if (now->has_grab && g_strcmp0(seen, is) != 0) {
+				g_autofree gchar *what = axis_web_imports_block_sentence(&now->block, now->title_label);
+
+				work->changed = g_strdup_printf("The blocklist changed since this page was made. %s Nothing was "
+					"deleted. Read what is so now, and choose again.", what);
+				work->preview = g_steal_pointer(&now);
+				return;
+			}
+			/* Already blocked, as the page said: only its files go. */
+			if (now->block.blocked)
+				work->block = FALSE;
+		}
+		g_clear_error(&work->error);
 		if (axis_import_delete_download(self->import, work->id, work->digest, work->block, work->user, &work->outcome,
 		        &work->error)) {
 			work->done = TRUE;
@@ -93,6 +164,14 @@ bullet(const gchar *text)
 	return HTMX_NODE(item);
 }
 
+typedef enum
+{
+	MODE_NO_GRAB,
+	MODE_ONLY,
+	MODE_BLOCK,
+	MODE_ALREADY
+} DeleteMode;
+
 static HtmxResponse *
 confirm_page(
 	HtmxRequest *request,
@@ -109,8 +188,22 @@ confirm_page(
 	HtmxNode *facts;
 	guint i;
 
+	/* What happens to the release, in one sentence, before anything else. */
+	DeleteMode mode = !p->has_grab ? MODE_NO_GRAB : p->block.blocked ? MODE_ALREADY : work->block ? MODE_BLOCK : MODE_ONLY;
+
 	htmx_node_set_text_content(HTMX_NODE(title), "Delete this download?");
 	ADD(content, title);
+	{
+		HtmxNode *line = axis_web_storage_text("help", mode == MODE_BLOCK ?
+			"This release will be put on the blocklist and its files deleted; Axis then searches again." :
+			mode == MODE_ONLY ? "Only the files are deleted; the release is not blocked." :
+			mode == MODE_ALREADY ? "This release is already on the blocklist; you are only confirming that its files "
+			"are deleted." : "Its files are deleted. There is no release to block: this import did not come from a "
+			"search.");
+
+		htmx_element_set_id(HTMX_ELEMENT(line), "delete-choice");
+		ADD(content, line);
+	}
 	if (work->changed != NULL)
 		ADD(content, axis_web_auth_notice(TRUE, work->changed));
 
@@ -170,7 +263,12 @@ confirm_page(
 	card = axis_web_storage_card("What stays, and what else happens");
 	{
 		HtmxUl *list = htmx_ul_new();
-		g_autofree gchar *wanted = p->has_grab ?
+		g_autofree gchar *wanted = mode == MODE_BLOCK ?
+			g_strdup_printf("The import is closed and its grab is closed. The %s wanted again, and a search for another "
+				"release starts now (only for a title that is monitored, and not after a release that was chosen by "
+				"hand).", tv ? "episodes it had not imported are" : p->module != NULL && strcmp(p->module, "books") == 0 ?
+				"book is" : "movie is") :
+			p->has_grab ?
 			g_strdup_printf("The import is closed and its grab is closed. The %s wanted again; no search is started "
 				"now, and the next scheduled search takes it up.", tv ? "episodes it had not imported are" : "movie is") :
 			g_strdup("The import is closed. No grab is open for it, so there is none to close, and no search is "
@@ -210,9 +308,12 @@ confirm_page(
 			ADD(list, bullet(linked));
 		}
 		ADD(list, bullet(wanted));
-		if (p->has_grab)
-			ADD(list, bullet("The release is not blocked unless you tick the box, so the next search may take this "
-				"release again."));
+		if (mode == MODE_BLOCK)
+			ADD(list, bullet("The release is put on the blocklist, under your name: no search takes it again."));
+		else if (mode == MODE_ONLY)
+			ADD(list, bullet("The release is not blocked, so a later search may take this release again."));
+		else if (mode == MODE_ALREADY)
+			ADD(list, bullet("The release is on the blocklist already, and stays there."));
 		ADD(list, bullet("If the client does not answer or the disk cannot be written in that moment, the import's "
 			"page says what is still to be done, and Axis finishes it within the hour."));
 		ADD(card, list);
@@ -225,13 +326,25 @@ confirm_page(
 		htmx_element_add_class(HTMX_ELEMENT(form), "form");
 		ADD(form, axis_web_auth_hidden("confirm", "yes"));
 		ADD(form, axis_web_auth_hidden("digest", p->digest));
+		/* The choice made on the import's page, and what the page showed of the
+		 * blocklist: the post checks both again. */
+		if (mode == MODE_BLOCK)
+			ADD(form, axis_web_auth_hidden("block", "yes"));
 		if (p->has_grab)
-			ADD(form, axis_web_storage_checkbox("delete-download-block", "Also put this release on the blocklist, so "
-				"that no search takes it again", "block", FALSE));
+			ADD(form, axis_web_auth_hidden("seen", p->block.blocked ? "blocked" : "open"));
 		htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-		ADD(actions, axis_web_auth_button("Delete this download", "button-danger"));
+		ADD(actions, axis_web_auth_button(mode == MODE_BLOCK ? "Block this release and delete its files" :
+			mode == MODE_ONLY ? "Delete its files only" : mode == MODE_ALREADY ? "Delete its files" :
+			"Delete this download", "button-danger"));
 		ADD(form, actions);
 		ADD(card, form);
+		/* The other choice. */
+		if (mode == MODE_ONLY || mode == MODE_BLOCK) {
+			g_autofree gchar *other = axis_web_imports_delete_path(work->id, mode == MODE_ONLY);
+
+			ADD(card, axis_web_browser_link(other, mode == MODE_ONLY ? "Block this release too, and search again" :
+				"Delete its files only, and do not block the release"));
+		}
 	}
 	ADD(content, card);
 	ADD(content, axis_web_browser_link(back, "Back to the import, without deleting"));
@@ -269,7 +382,11 @@ delete_done(
 	axis_web_storage_audit(request, "import %" G_GINT64_FORMAT " delete_download%s", work->id, work->block ?
 		" (and blocked)" : "");
 	location = g_strdup_printf("/imports/%" G_GINT64_FORMAT, work->id);
-	return axis_web_place_redirect(request, location, work->outcome == AXIS_IMPORT_DELETE_DELETED ? "download_deleted" :
+	/* "block_..." says the release was put on the blocklist too. */
+	return axis_web_place_redirect(request, location, work->block ? (work->outcome == AXIS_IMPORT_DELETE_DELETED ?
+		"block_download_deleted" : work->outcome == AXIS_IMPORT_DELETE_GONE ? "block_download_gone" :
+		work->outcome == AXIS_IMPORT_DELETE_LEFT ? "block_download_left" : "block_download_waiting") :
+		work->outcome == AXIS_IMPORT_DELETE_DELETED ? "download_deleted" :
 		work->outcome == AXIS_IMPORT_DELETE_GONE ? "download_gone" : work->outcome == AXIS_IMPORT_DELETE_LEFT ?
 		"download_left" : "download_waiting", NULL);
 }
@@ -296,9 +413,12 @@ handle_delete(
 	work = g_new0(DeleteWork, 1);
 	work->id = id;
 	work->post = post;
+	if (!post)
+		work->block = g_strcmp0(htmx_request_get_query_param(request, "block"), "yes") == 0;
 	if (post) {
 		work->digest = g_strdup(htmx_request_get_form_value(request, "digest"));
 		work->block = axis_web_storage_form_yes(request, "block");
+		work->seen = g_strdup(htmx_request_get_form_value(request, "seen"));
 		work->user = g_strdup(axis_web_request_get_username(request));
 	}
 	return axis_web_imports_dispatch(user_data, request, delete_run, delete_done, work, delete_work_free);

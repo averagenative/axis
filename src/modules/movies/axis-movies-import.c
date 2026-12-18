@@ -1300,6 +1300,30 @@ own_folder(
 	return TRUE;
 }
 
+/* Whether the grab's release is on the film's blocklist (the import's page). */
+static gboolean
+block_state(
+	gpointer                data,
+	AxisDbConn             *conn,
+	const AxisImportTarget *target,
+	AxisImportBlockState   *state,
+	GError                **error
+){
+	AxisMovies *self = data;
+	AxisAcquireBlockState got;
+
+	if (self->acquire == NULL)
+		return TRUE;
+	if (!axis_acquire_grab_block_state(self->acquire, conn, target->owner_id, target->grab_id, &got, error))
+		return FALSE;
+	state->blocked = got.blocked;
+	state->reason = g_steal_pointer(&got.reason);
+	state->by = g_steal_pointer(&got.by);
+	state->since_us = got.since_us;
+	axis_acquire_block_state_clear(&got);
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_MOVIES_MODULE_ID,
 	"movie",
@@ -1323,7 +1347,8 @@ static const AxisImportOwnerInfo owner_info = {
 	file_title,
 	search_now,
 	own_folder,
-	NULL	/* book_judge: not books */
+	NULL,	/* book_judge: not books */
+	block_state
 };
 
 void

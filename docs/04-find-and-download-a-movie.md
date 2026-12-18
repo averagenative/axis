@@ -397,7 +397,7 @@ The page does not offer the replace in these cases, and says why:
 
 | What the page says | What to do |
 | --- | --- |
-| "... has arrived and waits for its import. Resolve the import first." | Select **Open its import**. A download that has completed is not replaced. To get rid of it, use **Delete this download** on the import's page (see [Imports, leftovers, and cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)). |
+| "... has arrived and waits for its import. Resolve the import first." | Select **Open its import**. A download that has completed is not replaced. To get rid of it, use **Block this release and delete its files** or **Delete its files only** on the import's page (see [Imports, leftovers, and cleanup jobs](05-imports-leftovers-and-cleanup-jobs.md)). |
 | "A release ... is being sent to the client right now. Try again in a moment." | Open the confirmation again after a few seconds. |
 | "Axis is still removing an earlier download ... from the client. Nothing is grabbed until it is gone." | Wait. Axis asks the client again every minute. If it does not go, remove it in the client. |
 | "This very release is the one in flight" | Nothing: the release you chose is the one that is downloading. |
@@ -445,6 +445,12 @@ yourself. Only an administrator can block.
   the release, asks the download client to remove the download with its
   files, and looks for the next best release. After a release you chose by
   hand, you choose the next one too.
+- For a download whose import is blocked or waiting, the import's page says
+  whether the release is on the blocklist. **Block this release and delete
+  its files** does what **Block and search again** does, and deletes the
+  download's files. **Delete its files only** does not block the release.
+  See [Imports, leftovers, and cleanup
+  jobs](05-imports-leftovers-and-cleanup-jobs.md#delete-a-download-you-do-not-want).
 - For a file that is in the library already, select **Block this release**
   on the file's row of the movie's page. Axis only blocks the release for
   the future. The file, its link to the movie and everything else stay as

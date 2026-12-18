@@ -560,6 +560,9 @@ typedef struct
 	AxisImportInfo *info;
 	GPtrArray      *choices;
 	GPtrArray      *live;	/* (nullable) AxisJobLive: its job in hand */
+	/* Whether its release is on the title's blocklist (an import of a
+	 * download of Axis's: its grab). */
+	AxisImportBlockState block;
 	gint64          now_us;
 	GError         *error;
 } ImportWork;
@@ -572,6 +575,7 @@ import_work_free(gpointer data)
 	g_free(work->done);
 	g_clear_pointer(&work->live, g_ptr_array_unref);
 	axis_import_info_free(work->info);
+	axis_import_block_state_clear(&work->block);
 	g_clear_pointer(&work->choices, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -592,6 +596,10 @@ import_run(
 	if (axis_import_get(self->import, work->id, &work->info, &work->error) &&
 	    (g_strcmp0(work->info->state, "blocked") == 0 || g_strcmp0(work->info->state, "waiting") == 0))
 		axis_import_list_choices(self->import, work->info->module, &work->choices, &work->error);
+	if (work->error == NULL && work->info->download_id > 0 &&
+	    !axis_import_block_state(self->import, work->id, &work->block, &local))
+		g_debug("imports: an import's blocklist state could not be read: %s", local->message);
+	g_clear_error(&local);
 	/* Its job in hand: where it stands, for its line. */
 	work->now_us = g_get_real_time();
 	if (work->error == NULL && !axis_job_live_read_pool(axis_import_get_pool(self->import), keys, &work->live, &local))
@@ -653,7 +661,7 @@ import_line(const ImportWork *work)
 }
 
 static const gchar *
-import_done_message(const gchar *key)
+import_done_message_plain(const gchar *key)
 {
 	static const struct
 	{
@@ -689,6 +697,24 @@ import_done_message(const gchar *key)
 			return messages[i].text;
 	}
 	return NULL;
+}
+
+/* A "block_..." key says the release was put on the blocklist too, in front of
+ * what became of the download. */
+static gchar *
+import_done_message(const gchar *key)
+{
+	const gchar *plain;
+
+	if (key != NULL && g_str_has_prefix(key, "block_")) {
+		plain = import_done_message_plain(key + 6);
+		if (plain != NULL)
+			return g_strconcat("The release is on the blocklist now, under your name, and Axis searches again when "
+				"the title is monitored. ", plain, NULL);
+		return NULL;
+	}
+	plain = import_done_message_plain(key);
+	return plain != NULL ? g_strdup(plain) : NULL;
 }
 
 static const gchar *
@@ -1435,18 +1461,55 @@ act_form(
 	return form;
 }
 
-/* The way to the confirmation of "Delete this download" (a link: the
- * confirmation writes nothing, and the deletion is its post). */
+/* The way to the confirmation of the deletion (a link: the confirmation
+ * writes nothing, and the deletion is its post): one button and one sentence
+ * for each choice.  For a release that can be blocked and is not, "Block this
+ * release and delete its files" and "Delete its files only"; for one already
+ * on the blocklist, only "Delete its files"; for an import with no grab,
+ * "Delete this download" as before. */
 static HtmxNode *
-delete_download_link(const AxisImportInfo *info)
-{
-	g_autofree gchar *href = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", info->id);
+delete_choice(
+	gint64       id,
+	gboolean     block,
+	const gchar *label,
+	const gchar *sentence,
+	const gchar *css
+){
+	g_autofree gchar *href = axis_web_imports_delete_path(id, block);
+	HtmxDiv *choice = htmx_div_new();
 	HtmxA *link = htmx_a_new_with_href(href);
 
+	htmx_element_add_class(HTMX_ELEMENT(choice), "film-actions");
 	htmx_element_add_class(HTMX_ELEMENT(link), "button");
-	htmx_element_add_class(HTMX_ELEMENT(link), "button-danger");
-	htmx_node_set_text_content(HTMX_NODE(link), "Delete this download");
-	return HTMX_NODE(link);
+	htmx_element_add_class(HTMX_ELEMENT(link), css);
+	htmx_node_set_text_content(HTMX_NODE(link), label);
+	ADD(choice, link);
+	ADD(choice, axis_web_storage_text("help", sentence));
+	return HTMX_NODE(choice);
+}
+
+static HtmxNode *
+delete_choices(
+	const AxisImportInfo       *info,
+	const AxisImportBlockState *block
+){
+	HtmxDiv *box = htmx_div_new();
+
+	htmx_element_set_id(HTMX_ELEMENT(box), "import-delete-choices");
+	if (!block->has_grab) {
+		ADD(box, delete_choice(info->id, FALSE, "Delete this download", "Deletes the download's files. No release is "
+			"blocked: this import did not come from a search.", "button-danger"));
+	} else if (block->blocked) {
+		ADD(box, delete_choice(info->id, FALSE, "Delete its files", "This release is already on the blocklist; this "
+			"only deletes its files.", "button-danger"));
+	} else {
+		ADD(box, delete_choice(info->id, TRUE, "Block this release and delete its files", "The release goes on the "
+			"blocklist, the download client removes the download with its files, and Axis searches again.",
+			"button-danger"));
+		ADD(box, delete_choice(info->id, FALSE, "Delete its files only", "The release is not blocked, so a later search "
+			"may take it again.", "button-danger"));
+	}
+	return HTMX_NODE(box);
 }
 
 static HtmxNode *
@@ -1454,6 +1517,7 @@ actions_card(
 	HtmxRequest          *request,
 	const AxisImportInfo *info,
 	GPtrArray            *choices,
+	const AxisImportBlockState *block,
 	AxisWebNotice        *placed
 ){
 	HtmxNode *card = axis_web_storage_card("Ways to resolve this import");
@@ -1563,11 +1627,11 @@ actions_card(
 		ADD(row, act_form(request, info->id, "retry", "Retry this import", NULL));
 		ADD(row, act_form(request, info->id, "dismiss", "Dismiss this import (the download stays where it is)",
 			"button-danger"));
+		ADD(card, row);
 		/* Only for what a download of Axis's brought: a folder a person
 		 * named is theirs, and the Leftovers page is where it can go. */
 		if (info->download_id > 0)
-			ADD(row, delete_download_link(info));
-		ADD(card, row);
+			ADD(card, delete_choices(info, block));
 	}
 	return card;
 }
@@ -1675,7 +1739,7 @@ import_done(
 	g_autoptr(HtmxDiv) content = NULL;
 	g_autofree gchar *source = NULL;
 	g_autofree gchar *where = NULL;
-	const gchar *notice = import_done_message(work->done);
+	g_autofree gchar *notice = import_done_message(work->done);
 	HtmxNode *facts;
 	HtmxDiv *line;
 	HtmxNode *card;
@@ -1704,6 +1768,15 @@ import_done(
 	ADD(content, line);
 	/* What its job is doing now (add-activity-feedback). */
 	ADD(content, import_line(work));
+	/* Whether its release is on the blocklist: said plainly, so that "delete
+	 * its files" is never read as a block. */
+	{
+		g_autofree gchar *sentence = axis_web_imports_block_sentence(&work->block, info->title_label);
+		HtmxNode *blocked = axis_web_storage_text("import-blocklist", sentence);
+
+		htmx_element_set_id(HTMX_ELEMENT(blocked), "import-blocklist");
+		ADD(content, blocked);
+	}
 	if (g_strcmp0(info->state, "waiting") == 0 || g_strcmp0(info->state, "blocked") == 0) {
 		HtmxNode *ro = read_only_notice(self);
 
@@ -1810,7 +1883,7 @@ import_done(
 	}
 	if (axis_web_request_is_admin(request) &&
 	    (g_strcmp0(info->state, "blocked") == 0 || g_strcmp0(info->state, "waiting") == 0))
-		ADD(content, actions_card(request, info, work->choices, &placed));
+		ADD(content, actions_card(request, info, work->choices, &work->block, &placed));
 	/* A partly imported one has no card of actions; its download can be
 	 * deleted all the same (what it placed stays). */
 	if (axis_web_request_is_admin(request) && g_strcmp0(info->state, "partial") == 0 && info->download_id > 0) {
@@ -1819,7 +1892,7 @@ import_done(
 		ADD(card, axis_web_storage_text("help", "When the files that were not imported are not wanted, delete the "
 			"download, on the disk and at its client. The files this import placed in the library stay. A page shows "
 			"what would go before anything is deleted."));
-		ADD(card, delete_download_link(info));
+		ADD(card, delete_choices(info, &work->block));
 		ADD(content, card);
 	}
 	{

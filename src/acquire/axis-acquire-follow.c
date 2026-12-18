@@ -59,9 +59,12 @@ row_int(
 
 /* ── Dealing with a failed grab ─────────────────────────────────── */
 
+/* On @conn, in the caller's transaction: marks the grab for its search for
+ * the next best, once per grab, and has the owner queue it. */
 static gboolean
-enqueue_retry(
+enqueue_retry_on(
 	AxisAcquire  *self,
+	AxisDbConn   *conn,
 	gint64        owner_id,
 	gint64        grab_id,
 	const gchar  *user,
@@ -73,17 +76,14 @@ enqueue_retry(
 	g_autofree gchar *sql = axis_acquire_sql(self, "UPDATE %G SET retry_at = now() WHERE id = $1::bigint"
 		" AND retry_at IS NULL RETURNING id, coalesce(set_aside = 'hand', false), release_name, protocol = 'youtube'");
 	g_autoptr(AxisDbResult) marked = NULL;
-	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
 	const gchar *params[1];
 	gboolean by_hand = FALSE;
 	gboolean ok;
 
 	*queued = FALSE;
-	if (conn == NULL)
-		return FALSE;
 	params[0] = grab;
 	/* Once per grab. */
-	ok = axis_db_conn_begin(conn, error) && axis_db_conn_exec(conn, sql, 1, params, &marked, error);
+	ok = axis_db_conn_exec(conn, sql, 1, params, &marked, error);
 	if (ok && axis_db_result_get_n_rows(marked) > 0)
 		axis_db_result_get_boolean(marked, 0, 1, &by_hand);
 	/* A release a person chose by hand from a manual search: the next one is
@@ -117,6 +117,27 @@ enqueue_retry(
 			*queued = ok;
 		}
 	}
+	return ok;
+}
+
+static gboolean
+enqueue_retry(
+	AxisAcquire  *self,
+	gint64        owner_id,
+	gint64        grab_id,
+	const gchar  *user,
+	gboolean      if_monitored,
+	gboolean     *queued,
+	GError      **error
+){
+	AxisDbConn *conn = axis_db_pool_acquire(self->pool, error);
+	gboolean ok;
+
+	*queued = FALSE;
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && enqueue_retry_on(self, conn, owner_id, grab_id, user, if_monitored, queued,
+		error);
 	ok = ok && axis_db_conn_commit(conn, error);
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
@@ -485,6 +506,7 @@ axis_acquire_grab_deleted(
 	const gchar *name = release;
 	const gchar *params[2];
 	gboolean blocked = FALSE;
+	gboolean searched = FALSE;
 
 	if (grab_id > 0) {
 		params[0] = grab_text;
@@ -508,13 +530,19 @@ axis_acquire_grab_deleted(
 			        AXIS_ACQUIRE_BLOCK_PERSON, why, grab_id, user, error))
 				return FALSE;
 			blocked = TRUE;
+			/* "Block this release and delete its files": the next best is
+			 * looked for, as after Block and search again (a title that is
+			 * not monitored, or a release chosen by hand, has none). */
+			if (!enqueue_retry_on(self, conn, owner_id, grab_id, user, TRUE, &searched, error))
+				return FALSE;
 		}
 	} else {
 		grab_id = 0;
 	}
 	return axis_acquire_eventf(self, conn, owner_id, NULL, "removal", user, 0, grab_id, error,
-		"%s: its download was deleted by %s from the import's page. The %s is wanted again; no search was started "
-		"for it.%s%s%s", name != NULL ? name : "A download", user != NULL ? user : "an administrator", self->info->noun,
+		"%s: its download was deleted by %s from the import's page. The %s is wanted again; %s.%s%s%s",
+		name != NULL ? name : "A download", user != NULL ? user : "an administrator", self->info->noun,
+		searched ? "a search for the next best release was started" : "no search was started for it",
 		blocked ? " The release is on the " : "", blocked ? whose : "", blocked ? " blocklist now." : "");
 }
 
