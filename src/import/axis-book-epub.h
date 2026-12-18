@@ -12,7 +12,7 @@
  * checked: no absolute name, no ".." component, no name twice; at most
  * AXIS_BOOK_FILE_MAX_ENTRIES entries in a directory of at most
  * AXIS_BOOK_FILE_MAX_DIRECTORY bytes; no ZIP64, no archive in parts), the
- * first entry "mimetype" with "application/epub+zip", the marks of DRM
+ * an entry "mimetype" (anywhere in the directory, stored or deflated) with "application/epub+zip", the marks of DRM
  * (META-INF/rights.xml, META-INF/license.lcpl, META-INF/sinf.xml, and an
  * encryption in META-INF/encryption.xml other than the two font
  * obfuscations), META-INF/container.xml, and the bytes of the package
@@ -118,7 +118,9 @@ typedef struct _AxisBookEpub AxisBookEpub;
 /**
  * axis_book_epub_open:
  * @epub: (out) (transfer full): the container, when %AXIS_BOOK_FILE_OK
- * @problem: (out): why not, a fixed sentence fragment
+ * @problem: (out): why not, a fixed sentence fragment; at most a name of the
+ *   XML EncName form from the file, in a buffer that the next call on the
+ *   thread overwrites
  *
  * Returns: %AXIS_BOOK_FILE_OK, or what the file is instead
  */
@@ -137,12 +139,19 @@ axis_book_epub_unref(AxisBookEpub *self);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBookEpub, axis_book_epub_unref)
 
-/* The package document as stored in the file (NUL-ended), and its name. */
+/* The package document (NUL-ended), and its name.  It is as stored in the
+ * file, except when it was written in ISO-8859-1 or windows-1252 with a byte
+ * at or above 0x80: then it is those bytes decoded into UTF-8 (design.md,
+ * section 6f), and axis_book_epub_get_package_decoded() is %TRUE.  A copy of
+ * the file never edits a decoded document by its spans. */
 const gchar *
 axis_book_epub_get_package(
 	AxisBookEpub *self,
 	gsize        *length
 );
+
+gboolean
+axis_book_epub_get_package_decoded(AxisBookEpub *self);
 
 const gchar *
 axis_book_epub_get_package_name(AxisBookEpub *self);
@@ -256,7 +265,9 @@ axis_book_epub_resolve(
 	gchar       **name
 );
 
-/* The limits the package document and container.xml are read with. */
+/* The limits the package document and container.xml are read with: the
+ * declaration of ISO-8859-1 or windows-1252 is taken, since open() decoded
+ * the document or it is ASCII. */
 AxisXmlLimits
 axis_book_epub_xml_limits(gsize length);
 

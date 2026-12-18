@@ -458,27 +458,27 @@ Tests, `books`, `helper-sandbox` and storage:
 
 Build:
 
-- [ ] 14.1 The owner's questions D1 and D2 (section 6f) are read; each default is built unless the owner changed it.
-- [ ] 14.2 `mimetype` at any place in the directory, stored or deflated, the only entry of its name, its content, with the white space at its end taken off as today, exactly `application/epub+zip`, and at most 64 bytes inflated; a ZIP without one still not an EPUB; byte 0 still a local file header, and the directory naming an entry at offset 0 (`src/import/axis-book-epub.c`).
-- [ ] 14.3 `META-INF/container.xml` and the package document declared ISO-8859-1 (`iso-8859-1`, `iso_8859-1`, `latin1`, `l1`) or windows-1252 (`windows-1252`, `cp1252`), case ignored, decoded into UTF-8 by a fixed table before the XML reader reads them, the bound of 1 MiB applied before decoding; the bytes 0x81, 0x8D, 0x8F, 0x90 and 0x9D refused in windows-1252; a UTF-8 byte order mark with such a declaration refused; an all-ASCII document read as it is; any other encoding refused, naming it. Chapters unchanged: UTF-8 only.
-- [ ] 14.4 The repair of a send (task 10.8, when it is built) copies a decoded package document as stored and never edits it; a needed language edit then stops the send with the reason. The first-bytes check of a direct download (stage 6) takes a ZIP's local header for an EPUB, not `mimetype` at byte 30.
-- [ ] 14.5 The fuzz seeds of `tests/fuzz/fuzz-book-epub.c` gain each relaxed form and its hostile twin; the known limits in `openspec/project.md` say what is accepted; the review by someone who did not write it tries each form with its hostile twin. **(review)**
+- [x] 14.1 The owner's questions D1 and D2 (section 6f) are read; each default is built unless the owner changed it.
+- [x] 14.2 `mimetype` at any place in the directory, stored or deflated, the only entry of its name, its content, with the white space at its end taken off as today, exactly `application/epub+zip`, and at most 64 bytes inflated; a ZIP without one still not an EPUB; byte 0 still a local file header, and the directory naming an entry at offset 0 (`src/import/axis-book-epub.c`).
+- [x] 14.3 `META-INF/container.xml` and the package document declared ISO-8859-1 (`iso-8859-1`, `iso_8859-1`, `latin1`, `l1`) or windows-1252 (`windows-1252`, `cp1252`), case ignored, decoded into UTF-8 by a fixed table before the XML reader reads them, the bound of 1 MiB applied before decoding; the bytes 0x81, 0x8D, 0x8F, 0x90 and 0x9D refused in windows-1252; a UTF-8 byte order mark with such a declaration refused; an all-ASCII document read as it is; any other encoding refused, naming it. Chapters unchanged: UTF-8 only.
+- [ ] 14.4 (Open: built with task 10.8 and with stage 6, which are not built yet. The reader gives `axis_book_epub_get_package_decoded()` for them.) The repair of a send (task 10.8, when it is built) copies a decoded package document as stored and never edits it; a needed language edit then stops the send with the reason. The first-bytes check of a direct download (stage 6) takes a ZIP's local header for an EPUB, not `mimetype` at byte 30.
+- [ ] 14.5 (Built: the fuzz seeds, one fuzz run and the known limits in `openspec/project.md` and the guide page; open: the review.) The fuzz seeds of `tests/fuzz/fuzz-book-epub.c` gain each relaxed form and its hostile twin; the known limits in `openspec/project.md` say what is accepted; the review by someone who did not write it tries each form with its hostile twin. **(review)**
 
 Tests, `books`:
 
-- [ ] 14.10 `/book-file/epub/mimetype-not-first`: `mimetype` not first.
-- [ ] 14.11 `/book-file/epub/mimetype-deflated`: A deflated `mimetype` with the right content.
-- [ ] 14.12 `/book-file/epub/mimetype-content`: A line feed or spaces after the type accepted, as today; still refused: a wrong content, 65 bytes, two entries.
-- [ ] 14.13 `/book-file/epub/no-mimetype`: A ZIP without `mimetype` is not an EPUB.
-- [ ] 14.14 `/book-file/epub/package-latin1`: A package document in ISO-8859-1 (all ASCII, and with the byte 0xE9).
-- [ ] 14.15 `/book-file/epub/package-windows-1252`: The byte 0x93 read, the byte 0x81 refused.
-- [ ] 14.16 `/book-file/epub/package-other-encoding`: Shift_JIS and UTF-16 refused, naming the encoding.
-- [ ] 14.17 `/book-file/epub/strict-unchanged`: Every hostile seed of stage 1c refused as before.
-- [ ] 14.18 `/book-file/kindle-fix/latin1-package`: A decoded package document copied as stored, and a missing language stopping the send (with the mail client).
-- [ ] 14.19 `/book-file/download-first-bytes`: A direct download of an EPUB whose `mimetype` is not first passes the first-bytes check (with stage 6).
-- [ ] 14.20 `/book-file/epub/first-entry-at-zero`: Bytes before the first local header, and a directory that names no entry at offset 0, refused.
-- [ ] 14.21 `/book-file/epub/package-bom-and-declaration`: A UTF-8 byte order mark with an ISO-8859-1 or windows-1252 declaration refused.
-- [ ] 14.22 `/book-file/epub/package-decoded-size`: A package document of 1 MiB in windows-1252 decoded to 3 MiB and read; one of 1 MiB and one byte refused before decoding.
+- [x] 14.10 `/book-file/epub/mimetype-not-first`: `mimetype` not first.
+- [x] 14.11 `/book-file/epub/mimetype-deflated`: A deflated `mimetype` with the right content.
+- [x] 14.12 `/book-file/epub/mimetype-content`: A line feed or spaces after the type accepted, as today; still refused: a wrong content, 65 bytes, two entries.
+- [x] 14.13 `/book-file/epub/no-mimetype`: A ZIP without `mimetype` is not an EPUB.
+- [x] 14.14 `/book-file/epub/package-latin1`: A package document in ISO-8859-1 (all ASCII, and with the byte 0xE9).
+- [x] 14.15 `/book-file/epub/package-windows-1252`: The byte 0x93 read, the byte 0x81 refused.
+- [x] 14.16 `/book-file/epub/package-other-encoding`: Shift_JIS and UTF-16 refused, naming the encoding.
+- [x] 14.17 `/book-file/epub/strict-unchanged`: Every hostile seed of stage 1c refused as before.
+- [ ] 14.18 (Open: built with task 10.8.) `/book-file/kindle-fix/latin1-package`: A decoded package document copied as stored, and a missing language stopping the send (with the mail client).
+- [ ] 14.19 (Open: built with stage 6.) `/book-file/download-first-bytes`: A direct download of an EPUB whose `mimetype` is not first passes the first-bytes check (with stage 6).
+- [x] 14.20 `/book-file/epub/first-entry-at-zero`: Bytes before the first local header, and a directory that names no entry at offset 0, refused; the entry at offset 0 is checked against its own local header too (`/book-file/epub/prefix-stub`: a stub before the first header, and a directory entry at 0 whose header names another file, refused; a joined ZIP whose directory lists its first entry at 0 read).
+- [x] 14.21 `/book-file/epub/package-bom-and-declaration`: A UTF-8 byte order mark with an ISO-8859-1 or windows-1252 declaration refused.
+- [x] 14.22 `/book-file/epub/package-decoded-size`: A package document of 1 MiB in windows-1252 decoded to 3 MiB and read; one of 1 MiB and one byte refused before decoding.
 
 ## 5. Stage 3: books already there, and the import folder (hard)
 

@@ -103,8 +103,8 @@ test_hostile(void)
 		g_assert_nonnull(strstr(entity->problem, "entity"));
 		g_assert_nonnull(strstr(dotdot->problem, "leads out of the archive"));
 	}
-	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_EPUB), >=, 13);
-	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_KEPUB), >=, 13);
+	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_EPUB), >=, 54);
+	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_KEPUB), >=, 54);
 	g_assert_cmpuint(each_seed("fuzz-book-mobi", AXIS_BOOK_FORMAT_MOBI), >=, 7);
 	g_assert_cmpuint(each_seed("fuzz-book-mobi", AXIS_BOOK_FORMAT_AZW3), >=, 7);
 	g_assert_cmpuint(each_seed("fuzz-book-pdf", AXIS_BOOK_FORMAT_PDF), >=, 4);
@@ -383,6 +383,215 @@ test_stored_fits(void)
 	}
 }
 
+
+/* ── The EPUB check, relaxed (design.md, section 6f) ──────────────── */
+
+#define EPUB "fuzz-book-epub"
+
+static void
+assert_epub_ok(
+	const gchar *name,
+	const gchar *title
+){
+	g_autoptr(AxisBookFile) file = read_seed(EPUB, name, AXIS_BOOK_FORMAT_EPUB);
+
+	if (file->state != AXIS_BOOK_FILE_OK)
+		g_error("%s: state %d (%s)", name, file->state, file->problem != NULL ? file->problem : "none");
+	g_assert_null(file->problem);
+	g_assert_cmpstr(file->title, ==, title);
+}
+
+/* A seed refused as @state, with @words in its reason, and nothing kept. */
+static void
+assert_epub_refused(
+	const gchar    *name,
+	AxisBookFileState state,
+	const gchar    *words
+){
+	g_autoptr(AxisBookFile) file = read_seed(EPUB, name, AXIS_BOOK_FORMAT_EPUB);
+
+	if (file->state != state)
+		g_error("%s: state %d, not %d (%s)", name, file->state, state, file->problem != NULL ? file->problem : "none");
+	g_assert_nonnull(file->problem);
+	if (words != NULL && strstr(file->problem, words) == NULL)
+		g_error("%s: the reason \"%s\" lacks \"%s\"", name, file->problem, words);
+	g_assert_null(file->title);
+	g_assert_cmpuint(file->authors->len, ==, 0);
+}
+
+/* Spec (books): The EPUB check takes a "mimetype" that is not first. */
+static void
+test_epub_mimetype_not_first(void)
+{
+	assert_epub_ok("ok-mimetype-third", "The Tidewrack Atlas");
+	assert_epub_ok("ok-mimetype-last-deflated", "The Tidewrack Atlas");
+}
+
+static void
+test_epub_mimetype_deflated(void)
+{
+	assert_epub_ok("ok-mimetype-deflated", "The Tidewrack Atlas");
+}
+
+static void
+test_epub_mimetype_content(void)
+{
+	assert_epub_ok("ok-mimetype-newline", "The Tidewrack Atlas");
+	assert_epub_ok("ok-mimetype-spaces", "The Tidewrack Atlas");
+	assert_epub_refused("notformat-mimetype-wrong", AXIS_BOOK_FILE_NOT_FORMAT, "application/epub+zip");
+	assert_epub_refused("unreadable-mimetype-65", AXIS_BOOK_FILE_UNREADABLE, "bound");
+	assert_epub_refused("unreadable-mimetype-twice", AXIS_BOOK_FILE_UNREADABLE, "one name");
+}
+
+static void
+test_epub_first_entry_at_zero(void)
+{
+	assert_epub_refused("notformat-mimetype-third-no-entry-at-zero", AXIS_BOOK_FILE_NOT_FORMAT, "first entry");
+}
+
+/* Spec (books): bytes before the first local header, with the "mimetype"
+ * third, are refused; the entry at byte 0 is read by its own header. */
+static void
+test_epub_prefix_stub(void)
+{
+	assert_epub_refused("notformat-prefix-stub", AXIS_BOOK_FILE_NOT_FORMAT, "not a ZIP archive");
+	/* A directory entry at offset 0 whose local header names another file. */
+	assert_epub_refused("unreadable-zero-entry-name-mismatch", AXIS_BOOK_FILE_UNREADABLE, "disagree");
+	/* A joined ZIP whose directory honestly lists its first entry at 0. */
+	assert_epub_ok("ok-concat-other-zip", "The Tidewrack Atlas");
+}
+
+static void
+test_epub_no_mimetype(void)
+{
+	assert_epub_refused("notformat-no-mimetype", AXIS_BOOK_FILE_NOT_FORMAT, "mimetype");
+	assert_epub_refused("notformat-no-mimetype-relaxed", AXIS_BOOK_FILE_NOT_FORMAT, "mimetype");
+}
+
+static void
+test_epub_package_latin1(void)
+{
+	assert_epub_ok("ok-package-latin1-ascii", "The Tidewrack Atlas");
+	assert_epub_ok("ok-package-latin1-alias", "The Tidewrack Atlas");
+	assert_epub_ok("ok-package-latin1-e9", "Le Caf\xc3\xa9 Saltmere");
+	/* The C1 control character 0x85 is taken out as any control character. */
+	{
+		g_autoptr(AxisBookFile) file = read_seed(EPUB, "ok-package-latin1-c1", AXIS_BOOK_FORMAT_EPUB);
+
+		g_assert_cmpint(file->state, ==, AXIS_BOOK_FILE_OK);
+		g_assert_nonnull(file->title);
+		g_assert_true(g_utf8_validate(file->title, -1, NULL));
+		g_assert_nonnull(strstr(file->title, "Ledger"));
+		g_assert_nonnull(strstr(file->title, "Atlas"));
+	}
+	/* container.xml too: its package document's name has a byte of Latin-1. */
+	assert_epub_ok("ok-container-latin1-high", "The Tidewrack Atlas");
+	/* The twin: a document type with an entity, in the same encoding. */
+	assert_epub_refused("unreadable-package-latin1-entity", AXIS_BOOK_FILE_UNREADABLE, "entity");
+	assert_epub_refused("unreadable-package-latin1-entity-ascii", AXIS_BOOK_FILE_UNREADABLE, "entity");
+}
+
+static void
+test_epub_package_windows_1252(void)
+{
+	assert_epub_ok("ok-package-cp1252-quote", "The \xe2\x80\x9cTidewrack\xe2\x80\x9d Atlas");
+	assert_epub_ok("ok-package-cp1252-ascii", "The Tidewrack Atlas");
+	assert_epub_refused("unreadable-package-cp1252-81", AXIS_BOOK_FILE_UNREADABLE, "0x81");
+	assert_epub_refused("unreadable-package-cp1252-9d", AXIS_BOOK_FILE_UNREADABLE, "0x9D");
+}
+
+static void
+test_epub_package_other_encoding(void)
+{
+	assert_epub_refused("unreadable-package-sjis", AXIS_BOOK_FILE_UNREADABLE, "Shift_JIS");
+	assert_epub_refused("unreadable-package-sjis-ascii", AXIS_BOOK_FILE_UNREADABLE, "Shift_JIS");
+	assert_epub_refused("unreadable-container-sjis", AXIS_BOOK_FILE_UNREADABLE, "Shift_JIS");
+	assert_epub_refused("unreadable-package-utf16", AXIS_BOOK_FILE_UNREADABLE, "UTF-16");
+	assert_epub_refused("unreadable-package-utf16-declared", AXIS_BOOK_FILE_UNREADABLE, "UTF-16");
+}
+
+/* A refused encoding is named only when its name is an XML EncName; the
+ * text of a problem is never anything else of the file. */
+static void
+test_epub_encoding_name_fixed_text(void)
+{
+	static const gchar *const seeds[] = {
+		"unreadable-package-encoding-newline", "unreadable-package-encoding-esc",
+		"unreadable-package-encoding-empty"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(seeds); i++) {
+		g_autoptr(AxisBookFile) file = read_seed(EPUB, seeds[i], AXIS_BOOK_FORMAT_EPUB);
+		const gchar *c;
+
+		g_assert_cmpint(file->state, ==, AXIS_BOOK_FILE_UNREADABLE);
+		g_assert_nonnull(file->problem);
+		g_assert_nonnull(strstr(file->problem, "an encoding Axis does not know"));
+		for (c = file->problem; *c != '\0'; c++)
+			g_assert_true((guchar)*c >= 0x20 && (guchar)*c <= 0x7e);
+	}
+	/* A well-formed name is still named. */
+	assert_epub_refused("unreadable-package-sjis", AXIS_BOOK_FILE_UNREADABLE, "written in Shift_JIS");
+}
+
+/* Only a pseudo-attribute "encoding" counts, not the tail of another name. */
+static void
+test_epub_encoding_pseudo_attribute(void)
+{
+	assert_epub_ok("ok-package-encoding-substring", "Le Caf\xc3\xa9");
+}
+
+/* A fonts-only encryption.xml declared ISO-8859-1 in ASCII is read. */
+static void
+test_epub_encryption_latin1(void)
+{
+	assert_epub_ok("ok-encryption-latin1-ascii", "Le Caf\xc3\xa9");
+}
+
+static void
+test_epub_package_bom_and_declaration(void)
+{
+	assert_epub_refused("unreadable-package-bom-latin1", AXIS_BOOK_FILE_UNREADABLE, "byte order mark");
+	assert_epub_refused("unreadable-package-bom-cp1252", AXIS_BOOK_FILE_UNREADABLE, "byte order mark");
+}
+
+static void
+test_epub_package_decoded_size(void)
+{
+	assert_epub_ok("ok-package-cp1252-1mib", "The Tidewrack Atlas");
+	assert_epub_refused("unreadable-package-cp1252-1mib-plus-one", AXIS_BOOK_FILE_UNREADABLE, "bound");
+}
+
+/* Spec (books): what made the check safe is unchanged: every hostile seed of
+ * stage 1c is refused as before, and the relaxed forms' twins are too. */
+static void
+test_epub_strict_unchanged(void)
+{
+	static const struct
+	{
+		const gchar    *name;
+		AxisBookFileState state;
+		const gchar    *words;
+	} refused[] = {
+		{ "unreadable-bomb", AXIS_BOOK_FILE_UNREADABLE, "inflate past the bound" },
+		{ "unreadable-bomb-lying", AXIS_BOOK_FILE_UNREADABLE, "inflate past the bound" },
+		{ "unreadable-entity", AXIS_BOOK_FILE_UNREADABLE, "entity" },
+		{ "unreadable-dotdot", AXIS_BOOK_FILE_UNREADABLE, "leads out of the archive" },
+		{ "unreadable-no-container", AXIS_BOOK_FILE_UNREADABLE, "container.xml" },
+		{ "unreadable-mimetype-third-dotdot", AXIS_BOOK_FILE_UNREADABLE, "leads out of the archive" },
+		{ "unreadable-mimetype-third-entity", AXIS_BOOK_FILE_UNREADABLE, "entity" },
+		{ "locked-encryption", AXIS_BOOK_FILE_LOCKED, NULL },
+		{ "locked-lcp", AXIS_BOOK_FILE_LOCKED, NULL },
+		{ "locked-rights", AXIS_BOOK_FILE_LOCKED, NULL },
+		{ "notformat-not-zip", AXIS_BOOK_FILE_NOT_FORMAT, NULL },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(refused); i++)
+		assert_epub_refused(refused[i].name, refused[i].state, refused[i].words);
+}
+
 static void
 test_format_of_name(void)
 {
@@ -409,5 +618,20 @@ main(int argc, char **argv)
 	g_test_add_func("/book-file/pdf-linearized", test_pdf_linearized);
 	g_test_add_func("/book-file/stored-fits", test_stored_fits);
 	g_test_add_func("/book-file/format-of-name", test_format_of_name);
+	g_test_add_func("/book-file/epub/mimetype-not-first", test_epub_mimetype_not_first);
+	g_test_add_func("/book-file/epub/mimetype-deflated", test_epub_mimetype_deflated);
+	g_test_add_func("/book-file/epub/mimetype-content", test_epub_mimetype_content);
+	g_test_add_func("/book-file/epub/first-entry-at-zero", test_epub_first_entry_at_zero);
+	g_test_add_func("/book-file/epub/prefix-stub", test_epub_prefix_stub);
+	g_test_add_func("/book-file/epub/encoding-name-fixed-text", test_epub_encoding_name_fixed_text);
+	g_test_add_func("/book-file/epub/encoding-pseudo-attribute", test_epub_encoding_pseudo_attribute);
+	g_test_add_func("/book-file/epub/encryption-latin1", test_epub_encryption_latin1);
+	g_test_add_func("/book-file/epub/no-mimetype", test_epub_no_mimetype);
+	g_test_add_func("/book-file/epub/package-latin1", test_epub_package_latin1);
+	g_test_add_func("/book-file/epub/package-windows-1252", test_epub_package_windows_1252);
+	g_test_add_func("/book-file/epub/package-other-encoding", test_epub_package_other_encoding);
+	g_test_add_func("/book-file/epub/package-bom-and-declaration", test_epub_package_bom_and_declaration);
+	g_test_add_func("/book-file/epub/package-decoded-size", test_epub_package_decoded_size);
+	g_test_add_func("/book-file/epub/strict-unchanged", test_epub_strict_unchanged);
 	return g_test_run();
 }
