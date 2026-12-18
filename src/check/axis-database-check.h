@@ -16,8 +16,9 @@
  *                               record of a retired file names, so that
  *                               nothing will ever remove it
  *     partial-file-unrecorded   a temporary file (".axis-partial-N") in a
- *                               library folder that no open import and no
- *                               conversion being placed records
+ *                               library folder that no open import, no
+ *                               conversion being placed and no file being
+ *                               moved by an import folder of Books records
  *   Rows that point at nothing
  *     recycle-row-without-file  a record of a retired file kept in the
  *                               recycle folder whose file is not there

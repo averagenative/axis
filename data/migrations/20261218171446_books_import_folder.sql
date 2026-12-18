@@ -33,7 +33,9 @@
 --    it names a claimed file.  A claimed file whose first name was taken
 --    meanwhile, so that Axis could not name it back, keeps its row in the
 --    state 'held' with the name it has in the work area, until it leaves the
---    work area; a new file at its first name is a new row.  A look that
+--    work area; a new file at its first name is a new row.  A copy verified
+--    whole in a Books folder, whose claimed file is gone and whose name could
+--    not be given, is held the same way, by its temporary name.  A look that
 --    finds more than three new book files groups their rows
 --    (notice_group), so that the files of one drop that wait for a person
 --    are one notice.
@@ -177,9 +179,11 @@ CREATE TABLE book_import_item (
 		AND (step IS NULL OR step IN ('claimed', 'copied', 'published'))
 		AND (state <> 'placing' OR (token IS NOT NULL AND sha256 IS NOT NULL))
 		-- A claimed file is named only while it is moved, held, or left
-		-- behind by a copy to another disk; a held row always names one.
+		-- behind by a copy to another disk; a held row always names one, or
+		-- a copy verified whole at its temporary name in a Books folder (the
+		-- claimed file of which is gone, and which could not be named).
 		AND (claim_name IS NULL OR state IN ('placing', 'held', 'done'))
-		AND (state <> 'held' OR claim_name IS NOT NULL)
+		AND (state <> 'held' OR claim_name IS NOT NULL OR dest_temp IS NOT NULL)
 		AND (notice_group IS NULL OR notice_group > 0)
 		AND ((state IN ('done', 'dismissed', 'gone')) = (finished_at IS NOT NULL)))
 );

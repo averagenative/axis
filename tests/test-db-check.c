@@ -474,12 +474,26 @@ test_partial_file_unrecorded(Fixture *fx, gconstpointer data)
 	gint64 import;
 	gint64 file;
 
+	gint64 root;
+	gint64 item;
+	g_autofree gchar *item_name = NULL;
+
 	SKIP_WITHOUT_DB(fx);
 	volume = volume_with_marker(fx, "disk-one", &dir);
-	root_on(fx, volume, dir, "films", "movies");
+	root = root_on(fx, volume, dir, "films", "movies");
 	folder = g_build_filename(dir, "films", "Made-up Title (2001)", NULL);
 	axis_test_storage_mkdir(folder);
 	make_file("seventy-seven", folder, ".axis-partial-77", NULL);
+	/* The copy of a file that an import folder of Books is moving (or holds,
+	 * its claimed file gone) is that import folder's own, by the item's id in
+	 * its name. */
+	item = queryf_int(fx, "INSERT INTO book_import_item (root_id, volume_id, path, kind, state, dest_root_id,"
+		" dest_temp) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'a.epub', 'book', 'held', %"
+		G_GINT64_FORMAT ", '.axis-partial-1') RETURNING id", root, volume, root);
+	execf(fx, "UPDATE book_import_item SET dest_temp = '.axis-partial-' || (9000000000000000000 + id)"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", item);
+	item_name = g_strdup_printf(".axis-partial-%" G_GINT64_FORMAT, 9000000000000000000 + item);
+	make_file("held copy", folder, item_name, NULL);
 	/* One a finished import named: its run will not come back for it. */
 	import = queryf_int(fx, "INSERT INTO import (module, title_label, source_path, state,"
 		" finished_at, dest_volume_id) VALUES ('movies', 'Made-up Title (2001)', 'dl/Made-up', 'imported', now(), %"

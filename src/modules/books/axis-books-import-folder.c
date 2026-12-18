@@ -472,6 +472,7 @@ typedef struct
 	gchar                 *dest_temp;
 	gint                   tries;
 	gint64                 next_try_at;	/* us, 0 for none */
+	gint64                 dest_root_id;	/* where the move was recorded to go, 0 for none */
 } Item;
 
 static void
@@ -499,7 +500,8 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(Item, item_free)
 	" (extract(epoch FROM still_since) * 1000000)::bigint, looks_still, sha256," \
 	" coalesce((extract(epoch FROM cut_at) * 1000000)::bigint, 0), said_title, said_authors, said_language," \
 	" said_isbn, coalesce(book_id, 0), added_book, claim_name, dest_dir, dest_name, dest_temp, tries," \
-	" coalesce((extract(epoch FROM next_try_at) * 1000000)::bigint, 0) FROM book_import_item"
+	" coalesce((extract(epoch FROM next_try_at) * 1000000)::bigint, 0), coalesce(dest_root_id, 0)" \
+	" FROM book_import_item"
 
 static Item *
 item_of(
@@ -536,6 +538,7 @@ item_of(
 	item->dest_temp = row_dup(result, row, 23);
 	item->tries = (gint)row_int(result, row, 24);
 	item->next_try_at = row_int(result, row, 25);
+	item->dest_root_id = row_int(result, row, 26);
 	return item;
 }
 
@@ -568,12 +571,13 @@ us_text(gint64 us)
 /* The item stops in @state ("waiting", "duplicate", "refused") for a
  * person, with @reason and its sentence. */
 static gboolean
-item_stop(
+item_stop_with(
 	Run          *run,
 	const Item   *item,
 	const gchar  *state,
 	const gchar  *reason,
 	const gchar  *text,
+	gboolean      unchosen,
 	GError      **error
 ){
 	g_autofree gchar *id = int_text(item->id);
@@ -587,10 +591,41 @@ item_stop(
 	/* (Never a row a person settled meanwhile; and never one that names a
 	 * claimed file, which the table refuses: a claim is given back, cleared
 	 * once its file is gone, or held, before.) */
-	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = $2, reason = $3, reason_text = $4,"
+	return axis_db_conn_exec(run->conn, unchosen ? "UPDATE book_import_item SET state = $2, reason = $3,"
+		" reason_text = $4, token = CASE WHEN claim_name IS NULL THEN NULL ELSE token END, step = NULL,"
+		" dest_temp = NULL, waiting_since = coalesce(waiting_since, now()), updated_at = now()"
+		" WHERE id = $1::bigint AND state NOT IN ('done', 'dismissed', 'gone', 'held') AND book_id IS NULL" :
+		"UPDATE book_import_item SET state = $2, reason = $3, reason_text = $4,"
 		" token = CASE WHEN claim_name IS NULL THEN NULL ELSE token END, step = NULL, dest_temp = NULL,"
 		" waiting_since = coalesce(waiting_since, now()), updated_at = now() WHERE id = $1::bigint"
 		" AND state NOT IN ('done', 'dismissed', 'gone', 'held')", 4, params, NULL, error);
+}
+
+static gboolean
+item_stop(
+	Run          *run,
+	const Item   *item,
+	const gchar  *state,
+	const gchar  *reason,
+	const gchar  *text,
+	GError      **error
+){
+	return item_stop_with(run, item, state, reason, text, FALSE, error);
+}
+
+/* As item_stop(), for what an identification found, and only while no
+ * person has chosen the file's book meanwhile (a choice is never undone by
+ * what a run found out of date). */
+static gboolean
+item_stop_unchosen(
+	Run          *run,
+	const Item   *item,
+	const gchar  *state,
+	const gchar  *reason,
+	const gchar  *text,
+	GError      **error
+){
+	return item_stop_with(run, item, state, reason, text, TRUE, error);
 }
 
 /* The item's claimed file stays in the work area, recorded, and waits for
@@ -1165,7 +1200,7 @@ note_entry(
 	params[1] = entry->path;
 	params[2] = reason_text;
 	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET reason_text = $3 WHERE root_id = $1::bigint"
-		" AND path = $2 AND state NOT IN ('done', 'dismissed', 'gone')", 3, params, NULL, error);
+		" AND path = $2 AND state NOT IN ('done', 'dismissed', 'gone', 'held')", 3, params, NULL, error);
 }
 
 /* One look at the folder, from where the last one stopped. */
@@ -1266,12 +1301,13 @@ look(
 	params[4] = others;
 	params[5] = problem;
 	/* A pass that read every folder: what it did not see is gone.  (A folder
-	 * that cannot be read concludes nothing.)  A file being moved, or whose
-	 * claimed name is in the work area, is the move's. */
+	 * that cannot be read concludes nothing.)  A file being moved, whose
+	 * claimed name is in the work area, or whose copy is held in a Books folder
+	 * is the move's. */
 	if (result.reached_end && clean &&
 	    !axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'gone', finished_at = now(),"
 	        " updated_at = now() WHERE root_id = $1::bigint AND state NOT IN ('done', 'dismissed', 'gone', 'placing')"
-	        " AND claim_name IS NULL AND seen_pass < $2::bigint", 2, (const gchar *[]){ root, pass_text }, NULL,
+	        " AND claim_name IS NULL AND NOT (state = 'held' AND dest_temp IS NOT NULL) AND seen_pass < $2::bigint", 2, (const gchar *[]){ root, pass_text }, NULL,
 	        error)) {
 		axis_import_watch_result_clear(&result);
 		return FALSE;
@@ -1881,7 +1917,7 @@ back_off(
 	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET tries = least(tries + 1, 1000000),"
 		" next_try_at = to_timestamp($2::double precision), reason = 'provider', reason_text = $3,"
 		" waiting_since = coalesce(waiting_since, to_timestamp($4::double precision)), updated_at = now()"
-		" WHERE id = $1::bigint", 4, params, NULL, error);
+		" WHERE id = $1::bigint AND state = 'identifying' AND book_id IS NULL", 4, params, NULL, error);
 }
 
 /* The book of @title_id: Books' own, or added into the folder's
@@ -1982,9 +2018,12 @@ book_of_work(
 		params[1] = book;
 		params[2] = added ? "true" : "false";
 		params[3] = state;
+		/* A run's own find never replaces a book a person chose while it
+		 * looked (the row's book is set); a person's choice replaces any. */
+		params[4] = own ? "false" : "true";
 		ok = axis_db_conn_exec(run->conn, "UPDATE book_import_item SET book_id = $2::bigint,"
 			" added_book = added_book OR $3::boolean, candidates = NULL, updated_at = now() WHERE id = $1::bigint"
-			" AND state = $4 RETURNING id", 4, params, &marked, error);
+			" AND state = $4 AND ($5::boolean OR book_id IS NULL) RETURNING id", 5, params, &marked, error);
 	}
 	if (ok && axis_db_result_get_n_rows(marked) == 0) {
 		/* A person settled the item meanwhile: nothing of this stays. */
@@ -2034,8 +2073,8 @@ set_candidates(
 	json = json_to_string(node, FALSE);
 	params[0] = id;
 	params[1] = fit->len > 0 ? json : NULL;
-	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET candidates = $2::jsonb WHERE id = $1::bigint",
-		2, params, NULL, error);
+	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET candidates = $2::jsonb WHERE id = $1::bigint"
+		" AND book_id IS NULL", 2, params, NULL, error);
 }
 
 static gboolean
@@ -2058,9 +2097,11 @@ identify(
 
 		folder_names(item->path, &dir_author, &dir_title);
 		if (dir_author == NULL || dir_title == NULL)
-			return item_stop(run, item, "waiting", "no_book", "The file gives no ISBN and no title, and its folders "
+			return item_stop_unchosen(run, item, "waiting", "no_book", "The file gives no ISBN and no title, and its folders "
 				"do not name one: choose its book.", error);
 	}
+	if (!hook("identify", item->id))
+		return TRUE;
 	if (provider == NULL)
 		return back_off(run, item, "No books provider can be asked now; Axis tries again later.", error);
 	if (!identify_work(run, provider, item, &title_id, fit, &found, error))
@@ -2072,11 +2113,11 @@ identify(
 		return back_off(run, item, why, error);
 	}
 	case FOUND_NONE:
-		return item_stop(run, item, "waiting", "no_book", "Axis found no book that this file's ISBN, title and "
+		return item_stop_unchosen(run, item, "waiting", "no_book", "Axis found no book that this file's ISBN, title and "
 			"authors fit, or its folders' names: choose its book.", error);
 	case FOUND_SEVERAL:
 		return set_candidates(run, item, fit, error) &&
-			item_stop(run, item, "waiting", "several", "More than one book fits this file: choose the one it is.",
+			item_stop_unchosen(run, item, "waiting", "several", "More than one book fits this file: choose the one it is.",
 				error);
 	case FOUND_ISBN_DIFFERS: {
 		g_autofree gchar *isbn_label = label_of(run, g_array_index(fit, gint64, 0));
@@ -2084,7 +2125,7 @@ identify(
 		g_autofree gchar *text = g_strdup_printf("The file's ISBN %s is that of %s, but the file says it is %s: "
 			"Axis does not trust the ISBN. Choose the book it is.", item->said_isbn, isbn_label, says);
 
-		return set_candidates(run, item, fit, error) && item_stop(run, item, "waiting", "isbn_differs", text,
+		return set_candidates(run, item, fit, error) && item_stop_unchosen(run, item, "waiting", "isbn_differs", text,
 			error);
 	}
 	case FOUND_FOLDER_DIFFERS: {
@@ -2096,7 +2137,7 @@ identify(
 		folder_names(item->path, &dir_author, &dir_title);
 		text = g_strdup_printf("The file says it is %s, which Axis did not find, and its folders name \"%s\" by "
 			"%s: Axis does not file it by its folders' names. Choose its book.", says, dir_title, dir_author);
-		return set_candidates(run, item, fit, error) && item_stop(run, item, "waiting", "folder_differs", text,
+		return set_candidates(run, item, fit, error) && item_stop_unchosen(run, item, "waiting", "folder_differs", text,
 			error);
 	}
 	case FOUND_ONE:
@@ -2134,8 +2175,8 @@ identify(
 				"add books: choose the book to add it and file the file.", label);
 		params[0] = id;
 		params[1] = json;
-		return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET candidates = $2::jsonb WHERE id = $1::bigint",
-			2, params, NULL, error) && item_stop(run, item, "waiting", "not_added", text, error);
+		return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET candidates = $2::jsonb WHERE id = $1::bigint"
+			" AND book_id IS NULL", 2, params, NULL, error) && item_stop_unchosen(run, item, "waiting", "not_added", text, error);
 	}
 	(void)said;
 	return TRUE;
@@ -2218,6 +2259,7 @@ record(
 	Item         *item,
 	gint          dir,
 	gboolean      copied,
+	const gchar  *kept,
 	GError      **error
 ){
 	g_autoptr(GString) rel = g_string_new(item->dest_dir);
@@ -2332,10 +2374,16 @@ record(
 		params[1] = bf;
 		params[2] = import_id;
 		params[3] = copied ? "true" : "false";
+		/* The fact that the claimed file may be the only copy is saved with
+		 * the record, in the one transaction: a stop after it never lets the
+		 * next run remove that file as the copy's twin. */
+		params[4] = copied && item->claim_name != NULL ? kept : NULL;
 		if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'done', finished_at = now(),"
-		        " step = 'published', book_file_id = nullif($2::bigint, 0), import_id = $3::bigint, reason = NULL,"
-		        " reason_text = NULL, claim_name = CASE WHEN $4::boolean THEN claim_name END, dest_temp = NULL,"
-		        " updated_at = now() WHERE id = $1::bigint", 4, params, NULL, error))
+		        " step = 'published', book_file_id = nullif($2::bigint, 0), import_id = $3::bigint,"
+		        " reason = CASE WHEN $5::text IS NOT NULL THEN 'claim_kept' END, reason_text = $5::text,"
+		        " waiting_since = CASE WHEN $5::text IS NOT NULL THEN coalesce(waiting_since, now()) ELSE waiting_since"
+		        " END, claim_name = CASE WHEN $4::boolean THEN claim_name END, dest_temp = NULL,"
+		        " updated_at = now() WHERE id = $1::bigint", 5, params, NULL, error))
 			return FALSE;
 	}
 	run->report->filed++;
@@ -2541,25 +2589,175 @@ dest_folder_open(
 	return fd;
 }
 
-/* Axis's own partial copy of the item in the destination removed (a copy to
- * another disk that did not end): never left in a library. */
-static void
+/* Where the item's move was recorded to go: the volume and path of its
+ * Books folder and the folder's name, which is not the folder's destination
+ * now when a person changed that while the move was stopped.  %FALSE when
+ * the move records none, or the Books folder is gone. */
+static gboolean
+item_dest(
+	Run         *run,
+	const Item  *item,
+	gint64      *volume_id,
+	gchar      **rel_path,
+	gchar      **name
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = int_text(item->dest_root_id);
+	const gchar *params[1];
+
+	*volume_id = 0;
+	*rel_path = NULL;
+	*name = NULL;
+	if (item->dest_root_id <= 0)
+		return FALSE;
+	params[0] = id;
+	if (!axis_db_conn_exec(run->conn, "SELECT volume_id, rel_path, name FROM library_root WHERE id = $1::bigint", 1,
+	        params, &result, NULL) || axis_db_result_get_n_rows(result) != 1)
+		return FALSE;
+	*volume_id = row_int(result, 0, 0);
+	*rel_path = row_dup(result, 0, 1);
+	*name = row_dup(result, 0, 2);
+	return TRUE;
+}
+
+/* Axis's own copy of the item in its destination, at its temporary name,
+ * removed when it is not known whole: never a copy that was verified whole
+ * (it is the file, when the claimed file is gone), and never anything but a
+ * name of Axis's own.  The Books folder is the one the move was recorded
+ * to, which is not the folder's destination now when that was changed
+ * meanwhile.  @original_present: the file it was copied from is still there
+ * (in the work area or at its first name), so no copy is the only one.
+ * Returns %TRUE when a copy verified whole was found and left. */
+static gboolean
 drop_partial(
+	Run              *run,
+	const Folder     *folder,
+	AxisVolumeGuard  *guard,
+	AxisVolumeGuard  *dguard,
+	const Item       *item,
+	gboolean          original_present
+){
+	g_autoptr(GError) local = NULL;
+	g_autoptr(AxisVolumeGuard) own = NULL;
+	g_autofree gchar *rel = NULL;
+	g_autofree gchar *name = NULL;
+	AxisVolumeGuard *use = NULL;
+	gboolean whole = FALSE;
+	struct stat st;
+	gint64 volume = 0;
+	gint tdir = -1;
+	gint saved = 0;
+	gint fd;
+
+	if (item->dest_temp == NULL || item->dest_dir == NULL || !axis_volume_write_temp_name_valid(item->dest_temp))
+		return FALSE;
+	if (!item_dest(run, item, &volume, &rel, &name)) {
+		if (folder->dest_root_id <= 0)
+			return FALSE;
+		volume = folder->dest_volume_id;
+		rel = g_strdup(folder->dest_rel_path);
+	}
+	if (volume == folder->volume_id)
+		use = guard;
+	else if (volume == folder->dest_volume_id && dguard != NULL)
+		use = dguard;
+	else
+		use = own = axis_volume_guard_acquire(run->self->storage, volume, AXIS_VOLUME_INTENT_WRITE, NULL);
+	if (use == NULL || rel == NULL)
+		return FALSE;
+	if (axis_storage_open_dir_beneath(axis_volume_guard_get_fd(use), rel, item->dest_dir, &tdir, &saved) !=
+	    AXIS_STORAGE_OPEN_OK)
+		return FALSE;
+	fd = open_regular(tdir, item->dest_temp, &st);
+	if (fd < 0) {
+		close(tdir);
+		return FALSE;
+	}
+	if (!original_present && item->sha256 != NULL && (guint64)st.st_size == item->values.size) {
+		g_autofree gchar *sum = axis_import_watch_checksum(fd, (guint64)st.st_size);
+
+		whole = sum != NULL && strcmp(sum, item->sha256) == 0;
+	}
+	close(fd);
+	if (!whole && !axis_volume_write_unlink_temp(use, tdir, item->dest_temp, (guint64)st.st_ino, TRUE, NULL, &local))
+		g_warning("books: the partial copy %s was not removed: %s", item->dest_temp, local->message);
+	close(tdir);
+	return whole;
+}
+
+/* A copy verified whole at its temporary name, whose claimed file is gone
+ * and whose name in the Books folder is taken: it is the file, so it stays
+ * where it is, recorded and shown, held for a person. */
+static gboolean
+hold_copy(
+	Run          *run,
+	const Folder *folder,
+	const Item   *item,
+	GError      **error
+){
+	g_autofree gchar *id = int_text(item->id);
+	g_autofree gchar *rel_shown = NULL;
+	g_autofree gchar *rel = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *cut = NULL;
+	gint64 volume = 0;
+	const gchar *params[3];
+
+	if (!item_dest(run, item, &volume, &rel, &name))
+		name = g_strdup(folder->dest_name != NULL ? folder->dest_name : "the Books folder");
+	rel_shown = shown_path(item->dest_dir);
+	text = g_strdup_printf("Axis was moving this file to the Books folder %s when it stopped. The copy it made there "
+		"is whole and checked, the file it copied from is gone, and Axis could not give the copy its name %s (another "
+		"file has it, or the book has a file now), so the copy is the file. Axis keeps it, as %s in the folder %s "
+		"of %s, and does not remove it: rename it, or move it where you want it. Axis lets this row go once it is "
+		"gone.", name, item->dest_name != NULL ? item->dest_name : "(none)", item->dest_temp, rel_shown, name);
+	cut = g_utf8_substring(text, 0, MIN(g_utf8_strlen(text, -1), 2000));
+	params[0] = id;
+	params[1] = "copy_kept";
+	params[2] = cut;
+	g_message("books: the verified copy %s of an import folder stays in the Books folder: it cannot be named",
+		item->dest_temp);
+	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'held', reason = $2, reason_text = $3,"
+		" step = NULL, next_try_at = NULL, waiting_since = coalesce(waiting_since, now()), updated_at = now()"
+		" WHERE id = $1::bigint AND dest_temp IS NOT NULL AND state NOT IN ('done', 'dismissed', 'gone', 'held')", 3,
+		params, NULL, error);
+}
+
+/* The folders that hold a copy to another disk (the Books folder's top, the
+ * author's folder and the title's) flushed to the disk, all of them: a
+ * file is on the disk only when the whole chain of new folders is. */
+static gboolean
+flush_chain(
 	const Folder     *folder,
 	AxisVolumeGuard  *dguard,
 	const Item       *item
 ){
-	g_autoptr(GError) local = NULL;
-	gint tdir;
+	g_auto(GStrv) parts = item->dest_dir != NULL ? g_strsplit(item->dest_dir, "/", 2) : NULL;
+	gboolean ok = FALSE;
+	gint fd = -1;
+	gint saved = 0;
 
-	if (dguard == NULL || item->dest_temp == NULL || item->dest_dir == NULL)
-		return;
-	tdir = dest_folder_open(folder, dguard, item);
-	if (tdir < 0)
-		return;
-	if (!axis_volume_write_unlink_temp(dguard, tdir, item->dest_temp, 0, TRUE, NULL, &local))
-		g_warning("books: the partial copy %s was not removed: %s", item->dest_temp, local->message);
-	close(tdir);
+	if (dguard == NULL || parts == NULL || g_strv_length(parts) != 2 || folder->dest_rel_path == NULL)
+		return FALSE;
+	if (axis_storage_open_dir_beneath(axis_volume_guard_get_fd(dguard), folder->dest_rel_path, "", &fd, &saved) !=
+	    AXIS_STORAGE_OPEN_OK)
+		return FALSE;
+	ok = axis_volume_write_flush_dir(dguard, fd);
+	close(fd);
+	fd = -1;
+	if (axis_storage_open_dir_beneath(axis_volume_guard_get_fd(dguard), folder->dest_rel_path, parts[0], &fd,
+	        &saved) != AXIS_STORAGE_OPEN_OK)
+		return FALSE;
+	ok = axis_volume_write_flush_dir(dguard, fd) && ok;
+	close(fd);
+	fd = -1;
+	if (axis_storage_open_dir_beneath(axis_volume_guard_get_fd(dguard), folder->dest_rel_path, item->dest_dir, &fd,
+	        &saved) != AXIS_STORAGE_OPEN_OK)
+		return FALSE;
+	ok = axis_volume_write_flush_dir(dguard, fd) && ok;
+	close(fd);
+	return ok;
 }
 
 /* The folder in the import folder that holds the item's file, open, and
@@ -2968,7 +3166,7 @@ place(
 			axis_db_conn_rollback(run->conn, NULL);
 			goto out;
 		}
-		if (!record(run, folder, item, tdir, FALSE, error) || !axis_db_conn_commit(run->conn, error)) {
+		if (!record(run, folder, item, tdir, FALSE, NULL, error) || !axis_db_conn_commit(run->conn, error)) {
 			axis_db_conn_rollback(run->conn, NULL);
 			goto fail;
 		}
@@ -2980,6 +3178,7 @@ place(
 		 * when the copy is not known to be on the disk. */
 		g_autofree gchar *temp = g_strdup_printf("%s9%018" G_GINT64_FORMAT, AXIS_VOLUME_TEMP_PREFIX, item->id);
 		g_autofree gchar *checksum = NULL;
+		g_autofree gchar *kept = NULL;
 		gboolean synced = TRUE;
 		guint64 tino = 0;
 
@@ -3038,19 +3237,20 @@ place(
 			axis_db_conn_rollback(run->conn, NULL);
 			goto out;
 		}
-		if (!record(run, folder, item, tdir, TRUE, error) || !axis_db_conn_commit(run->conn, error)) {
+		if (!synced || !flushed) {
+			g_autofree gchar *where = claim_where(folder, item);
+
+			kept = g_strdup_printf(CLAIM_NOT_FLUSHED, where);
+		}
+		if (!record(run, folder, item, tdir, TRUE, kept, error) || !axis_db_conn_commit(run->conn, error)) {
 			axis_db_conn_rollback(run->conn, NULL);
 			goto fail;
 		}
 		if (!hook("recorded", item->id))
 			goto out;
-		if (!synced || !flushed) {
-			g_autofree gchar *where = claim_where(folder, item);
-			g_autofree gchar *kept = g_strdup_printf(CLAIM_NOT_FLUSHED, where);
-
-			ok = keep_claim(run, item, kept, error);
+		/* (Not flushed: the record says so already, and keeps the file.) */
+		if (kept != NULL)
 			goto out;
-		}
 		ok = drop_claim(run, folder, item, guard, work, error);
 		goto out;
 	}
@@ -3118,7 +3318,7 @@ publish_partial(
 		close(tdir);
 		return TRUE;
 	}
-	ok = record(run, folder, item, tdir, FALSE, error) && axis_db_conn_commit(run->conn, error);
+	ok = record(run, folder, item, tdir, FALSE, NULL, error) && axis_db_conn_commit(run->conn, error);
 	if (!ok)
 		axis_db_conn_rollback(run->conn, NULL);
 	close(tdir);
@@ -3173,26 +3373,29 @@ resume(
 		g_autofree gchar *sum = axis_import_watch_checksum(fd, (guint64)st.st_size);
 
 		close(fd);
-		if ((guint64)st.st_size == item->values.size && sum != NULL && strcmp(sum, item->sha256) == 0) {
+		/* On the same disk it is the moved file only when it is the very file
+		 * (its inode and device are the item's): a file of the same bytes
+		 * that is another one is another file's, and the claimed file is not
+		 * forgotten for it. */
+		if ((guint64)st.st_size == item->values.size && sum != NULL && strcmp(sum, item->sha256) == 0 &&
+		    (!same_disk || ((guint64)st.st_ino == item->values.ino && (guint64)st.st_dev == item->values.dev))) {
 			g_autofree gchar *reason = NULL;
 			g_autofree gchar *text = NULL;
-			gboolean synced = same_disk || axis_volume_write_flush_dir(dguard, tdir);
+			g_autofree gchar *kept = NULL;
+			gboolean synced = same_disk || flush_chain(folder, dguard, item);
 
+			if (!synced && item->claim_name != NULL) {
+				g_autofree gchar *where = claim_where(folder, item);
+
+				kept = g_strdup_printf(CLAIM_NOT_FLUSHED, where);
+			}
 			ok = axis_db_conn_begin(run->conn, error) && book_refusal(run, item, TRUE, &reason, &text, error);
 			if (ok && reason == NULL) {
-				ok = record(run, folder, item, tdir, !same_disk, error) && axis_db_conn_commit(run->conn, error);
+				ok = record(run, folder, item, tdir, !same_disk, kept, error) && axis_db_conn_commit(run->conn, error);
 				if (!ok)
 					axis_db_conn_rollback(run->conn, NULL);
-				if (ok && !same_disk && item->claim_name != NULL) {
-					if (synced) {
-						ok = drop_claim(run, folder, item, guard, work, error);
-					} else {
-						g_autofree gchar *where = claim_where(folder, item);
-						g_autofree gchar *kept = g_strdup_printf(CLAIM_NOT_FLUSHED, where);
-
-						ok = keep_claim(run, item, kept, error);
-					}
-				}
+				if (ok && !same_disk && item->claim_name != NULL && synced)
+					ok = drop_claim(run, folder, item, guard, work, error);
 				close_fd(&tdir);
 				close_fd(&work);
 				return ok;
@@ -3243,7 +3446,7 @@ resume(
 				return FALSE;
 			}
 		}
-		drop_partial(folder, dguard, item);
+		(void)drop_partial(run, folder, guard, dguard, item, TRUE);
 		if (same && known) {
 			close_fd(&work);
 			return place(run, folder, item, TRUE, error);
@@ -3301,7 +3504,7 @@ resume(
 			close(top);
 			if (!ok)
 				return FALSE;
-			drop_partial(folder, dguard, item);
+			(void)drop_partial(run, folder, guard, dguard, item, TRUE);
 			if (!same || !known)
 				return item_resettle(run, item, NULL, error);
 			return place(run, folder, item, FALSE, error);
@@ -3316,8 +3519,11 @@ resume(
 			item->dest_name != NULL ? item->dest_name : "(none)",
 			folder->dest_name != NULL ? folder->dest_name : "the destination");
 
-		/* Nowhere: once a look no longer sees it at its path, it is gone. */
-		drop_partial(folder, dguard, item);
+		/* Nowhere: a copy that is not known whole is removed; one verified
+		 * whole is the file, kept as it is. */
+		if (drop_partial(run, folder, guard, dguard, item, FALSE))
+			return hold_copy(run, folder, item, error);
+		/* Once a look no longer sees it at its path, it is gone. */
 		return item_stop(run, item, "waiting", "lost", text, error);
 	}
 }
@@ -3462,6 +3668,63 @@ claims_run(
 	return ok;
 }
 
+/* The copies Axis holds in a Books folder (a verified copy whose claimed
+ * file is gone and that could not be named): only looked for, and the row
+ * lets go once a person has moved or renamed the copy away. */
+static gboolean
+copies_run(
+	Run     *run,
+	Folder  *folder,
+	GError **error
+){
+	g_autoptr(AxisDbResult) held = NULL;
+	g_autofree gchar *root = int_text(folder->root_id);
+	const gchar *params[1];
+	gboolean ok = TRUE;
+	guint i;
+
+	params[0] = root;
+	if (!axis_db_conn_exec(run->conn, ITEM_COLUMNS " WHERE root_id = $1::bigint AND state = 'held'"
+	        " AND claim_name IS NULL AND dest_temp IS NOT NULL ORDER BY id LIMIT 1000", 1, params, &held, error))
+		return FALSE;
+	for (i = 0; ok && i < axis_db_result_get_n_rows(held); i++) {
+		g_autoptr(Item) item = item_of(held, i);
+		g_autoptr(AxisVolumeGuard) guard = NULL;
+		g_autofree gchar *rel = NULL;
+		g_autofree gchar *name = NULL;
+		g_autofree gchar *id = int_text(item->id);
+		struct stat st;
+		gint64 volume = 0;
+		gint tdir = -1;
+		gint saved = 0;
+		gboolean gone = FALSE;
+
+		if (item->dest_dir == NULL || !item_dest(run, item, &volume, &rel, &name))
+			continue;
+		guard = axis_volume_guard_acquire(run->self->storage, volume, AXIS_VOLUME_INTENT_READ, NULL);
+		if (guard == NULL)
+			continue;
+		switch (axis_storage_open_dir_beneath(axis_volume_guard_get_fd(guard), rel, item->dest_dir, &tdir, &saved)) {
+		case AXIS_STORAGE_OPEN_OK:
+			gone = fstatat(tdir, item->dest_temp, &st, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT;
+			close(tdir);
+			break;
+		case AXIS_STORAGE_OPEN_MISSING:
+			gone = TRUE;
+			break;
+		default:
+			break;
+		}
+		if (!gone)
+			continue;
+		params[0] = id;
+		ok = axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'gone', finished_at = now(),"
+			" dest_temp = NULL, token = NULL, updated_at = now() WHERE id = $1::bigint AND state = 'held'"
+			" AND claim_name IS NULL", 1, params, NULL, error);
+	}
+	return ok;
+}
+
 static gboolean
 folder_run(
 	Run     *run,
@@ -3564,7 +3827,7 @@ folder_run(
 		}
 	}
 	close(top);
-	if (!claims_run(run, folder, error))
+	if (!claims_run(run, folder, error) || !copies_run(run, folder, error))
 		return FALSE;
 	/* What the page says of the folder: the files settling, and whether a
 	 * lease could be asked for. */
@@ -3783,8 +4046,8 @@ person_item(
 	}
 	if (strcmp(*state, "held") == 0) {
 		g_clear_pointer(state, g_free);
-		return invalid(error, "That file is in the work area of its disk, where its row says: move it where you want "
-			"it yourself, and Axis lets it go.");
+		return invalid(error, "Axis keeps that file where its row says, and does not move it: move it where you want "
+			"it, or remove it, yourself, and Axis lets the row go.");
 	}
 	return TRUE;
 }
@@ -3976,8 +4239,8 @@ notice_why(
 	const gchar *reason
 ){
 	if (strcmp(state, "held") == 0)
-		return "Axis could not put it back after a move that did not end, so it is in the work area of its disk, "
-			"where the page says: move it where you want it";
+		return "Axis could not finish or undo a move that did not end, and keeps the file where the page says: "
+			"move it where you want it, or remove it";
 	if (strcmp(state, "done") == 0)
 		return "it is filed, but Axis kept the file it copied it from in the work area of its disk: remove that file "
 			"yourself";
@@ -4082,12 +4345,11 @@ axis_books_import_folder_attention(
 		if (n == 1) {
 			text = g_strdup_printf("One file that Axis found among others in the import folder %s waits for you: ",
 				axis_db_result_get_text(groups, i, 1));
-			tail = g_strdup(". Choose its book, or dismiss it.");
+			tail = g_strdup(". See why on the page.");
 		} else {
 			text = g_strdup_printf("%" G_GINT64_FORMAT " files that Axis found together in the import folder %s "
 				"wait for you%s: ", n, axis_db_result_get_text(groups, i, 1), n > 3 ? ", the first of them" : "");
-			tail = g_strdup(n > 3 ? ", and more. Choose their books, or dismiss them." :
-				". Choose their books, or dismiss them.");
+			tail = g_strdup(n > 3 ? ", and more. See why on the page." : ". See why on the page.");
 		}
 		item = axis_attention_item_new("books.import_folder_group", subject, AXIS_ATTENTION_WAITING, (guint64)n,
 			row_int(groups, i, 3));

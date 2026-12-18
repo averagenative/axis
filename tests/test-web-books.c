@@ -1791,8 +1791,9 @@ test_import_folder_held_and_grouped(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/books/import-folder");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "<h3>held.epub</h3>");
-	where = g_strdup_printf("Where it is: %s/.axis-work/.axis-import-1-0123456789abcdef0123456789abcdef. Axis lets "
-		"this row go once the file is no longer there.", fx->disk);
+	where = g_strdup_printf("Where it is: %s/.axis-work/.axis-import-1-0123456789abcdef0123456789abcdef. What you can "
+		"do: move the file where you want it, or remove it if you do not want it. Axis lets this row go once the "
+		"file is no longer there.", fx->disk);
 	assert_contains(reply.body, where);
 	dismiss = g_strdup_printf("/books/import-folder/%s/dismiss", held);
 	assert_lacks(reply.body, dismiss);
@@ -1803,11 +1804,10 @@ test_import_folder_held_and_grouped(Fixture *fx, gconstpointer data)
 	axis_test_web_read_attention(fx->web);
 	reply = get_as(fx, fx->admin, "/attention");
 	assert_contains(reply.body, "The file </span><bdi>held.epub</bdi><span> in the import folder inbox waits for "
-		"you: Axis could not put it back after a move that did not end, so it is in the work area of its disk, "
-		"where the page says: move it where you want it.");
+		"you: Axis could not finish or undo a move that did not end, and keeps the file where the page says: "
+		"move it where you want it, or remove it.");
 	assert_contains(reply.body, "4 files that Axis found together in the import folder inbox wait for you, the "
-		"first of them: </span><bdi>a.epub, b.epub, c.epub</bdi><span>, and more. Choose their books, or dismiss "
-		"them.");
+		"first of them: </span><bdi>a.epub, b.epub, c.epub</bdi><span>, and more. See why on the page.");
 	assert_contains(reply.body, "href=\"/books/import-folder#waiting\"");
 	assert_lacks(reply.body, "<bdi>d.epub</bdi>");
 	assert_csp_clean(reply.body);

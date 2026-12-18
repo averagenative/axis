@@ -452,8 +452,11 @@ item_row(
 	const gchar *reason = axis_db_result_get_text(items, row, 6);
 	const gchar *format = axis_db_result_get_text(items, row, 9);
 	gboolean book = g_strcmp0(kind, "book") == 0;
-	gboolean kept = axis_db_result_get_text(items, row, 16) != NULL &&
-		(g_strcmp0(state, "held") == 0 || g_strcmp0(state, "done") == 0);
+	/* A held file is in the work area or, a copy, in the Books folder; a done
+	 * one whose claimed file Axis kept is in the work area: no button for any,
+	 * for Axis neither moves nor forgets it until a person has. */
+	gboolean kept = g_strcmp0(state, "held") == 0 ||
+		(axis_db_result_get_text(items, row, 16) != NULL && g_strcmp0(state, "done") == 0);
 	g_autofree gchar *row_id = g_strdup_printf("item-%" G_GINT64_FORMAT, id);
 	g_autofree gchar *shown = shown_path(axis_db_result_get_text(items, row, 3));
 	g_autofree gchar *size = g_format_size_full((guint64)row_int(items, row, 8), G_FORMAT_SIZE_IEC_UNITS);
@@ -487,8 +490,13 @@ item_row(
 	 * button, for Axis neither moves nor forgets it until a person has moved
 	 * it away. */
 	if (kept) {
-		g_autofree gchar *where = g_strdup_printf("Where it is: %s. Axis lets this row go once the file is no longer "
-			"there.", axis_db_result_get_text(items, row, 16));
+		const gchar *claimed = axis_db_result_get_text(items, row, 16);
+		g_autofree gchar *where = claimed != NULL ?
+			g_strdup_printf("Where it is: %s. What you can do: move the file where you want it, or remove it if you "
+				"do not want it. Axis lets this row go once the file is no longer there.", claimed) :
+			g_strdup("Where it is: in the Books folder, as the text above says. What you can do: rename the file or "
+				"move it where you want it, or remove it if you do not want it. Axis lets this row go once the file "
+				"is no longer there.");
 
 		ADD(node, axis_web_storage_text("help", where));
 		return HTMX_NODE(node);

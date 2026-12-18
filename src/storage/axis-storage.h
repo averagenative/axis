@@ -770,8 +770,11 @@ axis_storage_add_volume(
  * @allow_unavailable, the volume is verified as a read guard verifies it,
  * and it fails with %AXIS_STORAGE_ERROR_UNAVAILABLE, removing nothing,
  * when that does not succeed now (offline, mismatched, hung, or the
- * helper too busy to look); with %AXIS_STORAGE_ERROR_NOT_FOUND for an
- * unknown id; and with a database error.
+ * helper too busy to look); with %AXIS_STORAGE_ERROR_REFUSED, saying why,
+ * while Axis moves a file of an import folder on the volume or to it, or
+ * keeps one in a work area or a Books folder (the folder's rows are the
+ * record of it); with %AXIS_STORAGE_ERROR_NOT_FOUND for an unknown id; and
+ * with a database error.
  *
  * Returns: %TRUE on success
  */

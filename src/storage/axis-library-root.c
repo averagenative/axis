@@ -517,7 +517,7 @@ import_claims_refusal(
 	*why = NULL;
 	params[0] = id_text;
 	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM book_import_item WHERE root_id = $1::bigint"
-	                       " AND (state = 'placing' OR claim_name IS NOT NULL)", 1, params, &claims, error))
+	                       " AND (state IN ('placing', 'held') OR claim_name IS NOT NULL)", 1, params, &claims, error))
 		return FALSE;
 	axis_db_result_get_int64(claims, 0, 0, &n);
 	if (n > 0)

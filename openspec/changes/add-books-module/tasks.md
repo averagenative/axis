@@ -548,6 +548,14 @@ The review of pull request 137 (design.md, section 7, "The import folder as buil
 - [x] 5.52 `/books/import-folder/review/partial-copy`: No partial copy of Axis's is left at the destination when an item ends lost.
 - [x] 5.53 `/books/import-folder/review/notice-groups`: Three new files make three notices; more make one, with the count and the first three, ended when none waits.
 - [x] 5.54 `/web/books/import-folder/held-and-grouped`: A held file is listed with where it is and no button; the group notice links to the rows that wait.
+- [x] 5.55 `/books/import-folder/review2/choose-during-identify` and `choose-provider-down`: A person's Choose while a run identifies the file is not overwritten by the run's find, and a provider that does not answer does not push the chosen file back.
+- [x] 5.56 `/books/import-folder/review2/remove-volume-refused`: A disk with a held or a placing file of an import folder is not removed.
+- [x] 5.57 `/books/import-folder/review2/held-text-kept`: A link at a held file's old path leaves its explanation as it was.
+- [x] 5.58 `/books/import-folder/review2/whole-copy-kept`: A whole verified copy whose claimed file is gone and whose name is taken is held, kept, shown and never removed; let go once a person moves it.
+- [x] 5.59 `/books/import-folder/review2/old-destination-partial`: A destination changed while a move is stopped leaves no partial copy in the old Books folder.
+- [x] 5.60 `/books/import-folder/review2/same-bytes-other-file`: A file of the same bytes that is not the moved file at the destination name does not take the claimed file's place; it is given back.
+- [x] 5.61 `/books/import-folder/review2/not-flushed-saved`: The not-flushed fact is saved with the record, and a restart that cannot flush the folders keeps the claimed file.
+- [x] 5.62 `/db/check/partial-file-unrecorded`: The copies of an import folder's moves, in progress or held, are not reported.
 
 ## 6. Stage 4: series (simple, after stage 1)
 

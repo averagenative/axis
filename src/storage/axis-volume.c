@@ -1042,6 +1042,35 @@ axis_storage_remove_volume(
 		return FALSE;
 
 	params[0] = id_text;
+	/* Files of an import folder that Axis is moving, or keeps in a work area
+	 * or a Books folder, on this disk or to it: the folder's rows are the one
+	 * record of where they are, and removing the disk would remove them.  The
+	 * import folders of the disk are locked first, which waits for a move
+	 * that claims a file now (it holds the folder's row shared). */
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM library_root WHERE volume_id = $1::bigint AND mode = 'import'"
+	                       " FOR UPDATE", 1, params, &result, error))
+		goto fail;
+	g_clear_pointer(&result, axis_db_result_free);
+	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM book_import_item WHERE (state IN ('placing', 'held')"
+	                       " OR claim_name IS NOT NULL) AND (volume_id = $1::bigint OR dest_root_id IN"
+	                       " (SELECT id FROM library_root WHERE volume_id = $1::bigint))", 1, params, &result, error))
+		goto fail;
+	{
+		gint64 moving = 0;
+
+		axis_db_result_get_int64(result, 0, 0, &moving);
+		if (moving > 0) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED,
+				"Axis is moving %" G_GINT64_FORMAT " file%s of an import folder, or keeps %s in the work area of "
+				"its disk or in a Books folder, and the import folder's record is the one that says where %s. The "
+				"Import folder page under Books lists %s: let Axis finish, or move %s where you want %s, then "
+				"remove the disk.", moving, moving == 1 ? "" : "s", moving == 1 ? "it" : "them",
+				moving == 1 ? "it is" : "they are", moving == 1 ? "it" : "them", moving == 1 ? "it" : "them",
+				moving == 1 ? "it" : "them");
+			goto fail;
+		}
+	}
+	g_clear_pointer(&result, axis_db_result_free);
 	if (!axis_db_conn_exec(conn, "DELETE FROM library_root WHERE volume_id = $1::bigint", 1, params,
 	                       &result, error))
 		goto fail;
