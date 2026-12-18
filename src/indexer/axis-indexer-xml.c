@@ -180,8 +180,8 @@ void_element(const gchar *name)
 /* The mending mode: the character windows-1252 has at the byte @value (128
  * to 159), as HTML reads a reference to it; U+FFFD for the five bytes it
  * leaves undefined (129, 141, 143, 144, 157). */
-static gunichar
-windows_1252(gunichar value)
+gunichar
+axis_xml_windows_1252(gunichar value)
 {
 	static const gunichar table[32] = {
 		0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
@@ -341,7 +341,7 @@ decode(
 			if (!char_allowed(value))
 				return "a character reference names a character XML does not allow";
 			if (self->mend && !self->mend_no_windows_1252)
-				value = windows_1252(value);
+				value = axis_xml_windows_1252(value);
 			if (value >= 0x80 && value <= 0x9f)
 				self->c1_references++;
 			g_string_append_unichar(out, value);
@@ -477,8 +477,10 @@ declaration_value(
 	gsize i;
 
 	*readable = TRUE;
-	for (i = 0; i + 8 <= head_length; i++) {
-		if (memcmp(head + i, "encoding", 8) == 0) {
+	/* "encoding" is a pseudo-attribute: white space before it, after the
+	 * "<?xml" and the version, never the tail of another name. */
+	for (i = 5; i + 8 <= head_length; i++) {
+		if (is_space(head[i - 1]) && memcmp(head + i, "encoding", 8) == 0) {
 			encoding = head + i;
 			break;
 		}

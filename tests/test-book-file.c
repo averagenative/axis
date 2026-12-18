@@ -103,8 +103,8 @@ test_hostile(void)
 		g_assert_nonnull(strstr(entity->problem, "entity"));
 		g_assert_nonnull(strstr(dotdot->problem, "leads out of the archive"));
 	}
-	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_EPUB), >=, 46);
-	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_KEPUB), >=, 46);
+	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_EPUB), >=, 54);
+	g_assert_cmpuint(each_seed("fuzz-book-epub", AXIS_BOOK_FORMAT_KEPUB), >=, 54);
 	g_assert_cmpuint(each_seed("fuzz-book-mobi", AXIS_BOOK_FORMAT_MOBI), >=, 7);
 	g_assert_cmpuint(each_seed("fuzz-book-mobi", AXIS_BOOK_FORMAT_AZW3), >=, 7);
 	g_assert_cmpuint(each_seed("fuzz-book-pdf", AXIS_BOOK_FORMAT_PDF), >=, 4);
@@ -449,6 +449,18 @@ test_epub_first_entry_at_zero(void)
 	assert_epub_refused("notformat-mimetype-third-no-entry-at-zero", AXIS_BOOK_FILE_NOT_FORMAT, "first entry");
 }
 
+/* Spec (books): bytes before the first local header, with the "mimetype"
+ * third, are refused; the entry at byte 0 is read by its own header. */
+static void
+test_epub_prefix_stub(void)
+{
+	assert_epub_refused("notformat-prefix-stub", AXIS_BOOK_FILE_NOT_FORMAT, "not a ZIP archive");
+	/* A directory entry at offset 0 whose local header names another file. */
+	assert_epub_refused("unreadable-zero-entry-name-mismatch", AXIS_BOOK_FILE_UNREADABLE, "disagree");
+	/* A joined ZIP whose directory honestly lists its first entry at 0. */
+	assert_epub_ok("ok-concat-other-zip", "The Tidewrack Atlas");
+}
+
 static void
 test_epub_no_mimetype(void)
 {
@@ -496,6 +508,45 @@ test_epub_package_other_encoding(void)
 	assert_epub_refused("unreadable-container-sjis", AXIS_BOOK_FILE_UNREADABLE, "Shift_JIS");
 	assert_epub_refused("unreadable-package-utf16", AXIS_BOOK_FILE_UNREADABLE, "UTF-16");
 	assert_epub_refused("unreadable-package-utf16-declared", AXIS_BOOK_FILE_UNREADABLE, "UTF-16");
+}
+
+/* A refused encoding is named only when its name is an XML EncName; the
+ * text of a problem is never anything else of the file. */
+static void
+test_epub_encoding_name_fixed_text(void)
+{
+	static const gchar *const seeds[] = {
+		"unreadable-package-encoding-newline", "unreadable-package-encoding-esc",
+		"unreadable-package-encoding-empty"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(seeds); i++) {
+		g_autoptr(AxisBookFile) file = read_seed(EPUB, seeds[i], AXIS_BOOK_FORMAT_EPUB);
+		const gchar *c;
+
+		g_assert_cmpint(file->state, ==, AXIS_BOOK_FILE_UNREADABLE);
+		g_assert_nonnull(file->problem);
+		g_assert_nonnull(strstr(file->problem, "an encoding Axis does not know"));
+		for (c = file->problem; *c != '\0'; c++)
+			g_assert_true((guchar)*c >= 0x20 && (guchar)*c <= 0x7e);
+	}
+	/* A well-formed name is still named. */
+	assert_epub_refused("unreadable-package-sjis", AXIS_BOOK_FILE_UNREADABLE, "written in Shift_JIS");
+}
+
+/* Only a pseudo-attribute "encoding" counts, not the tail of another name. */
+static void
+test_epub_encoding_pseudo_attribute(void)
+{
+	assert_epub_ok("ok-package-encoding-substring", "Le Caf\xc3\xa9");
+}
+
+/* A fonts-only encryption.xml declared ISO-8859-1 in ASCII is read. */
+static void
+test_epub_encryption_latin1(void)
+{
+	assert_epub_ok("ok-encryption-latin1-ascii", "Le Caf\xc3\xa9");
 }
 
 static void
@@ -571,6 +622,10 @@ main(int argc, char **argv)
 	g_test_add_func("/book-file/epub/mimetype-deflated", test_epub_mimetype_deflated);
 	g_test_add_func("/book-file/epub/mimetype-content", test_epub_mimetype_content);
 	g_test_add_func("/book-file/epub/first-entry-at-zero", test_epub_first_entry_at_zero);
+	g_test_add_func("/book-file/epub/prefix-stub", test_epub_prefix_stub);
+	g_test_add_func("/book-file/epub/encoding-name-fixed-text", test_epub_encoding_name_fixed_text);
+	g_test_add_func("/book-file/epub/encoding-pseudo-attribute", test_epub_encoding_pseudo_attribute);
+	g_test_add_func("/book-file/epub/encryption-latin1", test_epub_encryption_latin1);
 	g_test_add_func("/book-file/epub/no-mimetype", test_epub_no_mimetype);
 	g_test_add_func("/book-file/epub/package-latin1", test_epub_package_latin1);
 	g_test_add_func("/book-file/epub/package-windows-1252", test_epub_package_windows_1252);

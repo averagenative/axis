@@ -136,14 +136,18 @@ check(const AxisBookFile *file)
 	check_stored(file);
 }
 
+/* @problem is the first reading's problem, copied before the second reading
+ * (the text of a problem may live in a buffer that the next reading on the
+ * thread overwrites). */
 static gboolean
 same(
 	const AxisBookFile *a,
+	const gchar        *problem,
 	const AxisBookFile *b
 ){
 	guint i;
 
-	if (a->state != b->state || g_strcmp0(a->problem, b->problem) != 0 || g_strcmp0(a->title, b->title) != 0 ||
+	if (a->state != b->state || g_strcmp0(problem, b->problem) != 0 || g_strcmp0(a->title, b->title) != 0 ||
 	    g_strcmp0(a->language, b->language) != 0 || a->authors->len != b->authors->len || a->isbns->len != b->isbns->len)
 		return FALSE;
 	for (i = 0; i < a->authors->len; i++)
@@ -162,15 +166,25 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	g_autoptr(AxisBookFile) file = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_EPUB, data, size);
 	g_autoptr(AxisBookFile) again = NULL;
 	g_autoptr(AxisBookFile) kepub = NULL;
+	g_autofree gchar *problem = NULL;
 
 	if (g_get_monotonic_time() - start > BOUND_US)
 		FAIL("a read that took too long");
 	check(file);
+	problem = g_strdup(file->problem);
+	if (problem != NULL) {
+		const gchar *c;
+
+		for (c = problem; *c != '\0'; c++) {
+			if ((guchar)*c < 0x20 || (guchar)*c > 0x7e)
+				FAIL("a problem text holds a byte of the file or a control character");
+		}
+	}
 	again = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_EPUB, data, size);
-	if (!same(file, again))
+	if (!same(file, problem, again))
 		FAIL("two readings of the same bytes differ");
 	kepub = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_KEPUB, data, size);
-	if (!same(file, kepub))
+	if (!same(file, problem, kepub))
 		FAIL("a KEPUB is not read as an EPUB");
 	return 0;
 }

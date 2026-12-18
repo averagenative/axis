@@ -118,7 +118,9 @@ typedef struct _AxisBookEpub AxisBookEpub;
 /**
  * axis_book_epub_open:
  * @epub: (out) (transfer full): the container, when %AXIS_BOOK_FILE_OK
- * @problem: (out): why not, a fixed sentence fragment
+ * @problem: (out): why not, a fixed sentence fragment; at most a name of the
+ *   XML EncName form from the file, in a buffer that the next call on the
+ *   thread overwrites
  *
  * Returns: %AXIS_BOOK_FILE_OK, or what the file is instead
  */

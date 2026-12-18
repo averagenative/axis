@@ -560,16 +560,26 @@ axis_book_epub_xml_limits(gsize length)
 	return xml_limits(length, TRUE);
 }
 
-/* The windows-1252 characters of the bytes 0x80 to 0x9F; 0 where it has
- * none (0x81, 0x8D, 0x8F, 0x90, 0x9D). */
-static const guint16 cp1252_high[32] = {
-	0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
-	0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178
-};
+/* Whether @name is an XML EncName ([A-Za-z][A-Za-z0-9._-]*) of at most 40
+ * bytes: only then is it named in a problem. */
+static gboolean
+is_enc_name(
+	const gchar *name,
+	gsize        length
+){
+	gsize i;
 
-/* A text in a name's way: for the problem of a refused encoding. */
+	if (length == 0 || length > 40 || !g_ascii_isalpha(name[0]))
+		return FALSE;
+	for (i = 1; i < length; i++) {
+		if (!g_ascii_isalnum(name[i]) && name[i] != '.' && name[i] != '_' && name[i] != '-')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* A text for the problem of a refused encoding: it holds a name only when
+ * the name is an EncName. */
 static __thread gchar encoding_problem[200];
 
 /*
@@ -610,11 +620,12 @@ decode_declared(
 	if (kind == AXIS_XML_SINGLE_BYTE_NONE) {
 		if (g_ascii_strcasecmp(name, "utf-8") != 0 && g_ascii_strcasecmp(name, "utf8") != 0 &&
 		    g_ascii_strcasecmp(name, "us-ascii") != 0 && g_ascii_strcasecmp(name, "ascii") != 0) {
-			g_autofree gchar *shown = g_strndup(name, 40);
-
-			g_snprintf(encoding_problem, sizeof(encoding_problem),
-			           "its %s is written in %s, an encoding that Axis does not read", what,
-			           g_utf8_validate(shown, -1, NULL) ? shown : "an unknown encoding");
+			if (is_enc_name(name, n))
+				g_snprintf(encoding_problem, sizeof(encoding_problem),
+				           "its %s is written in %s, an encoding that Axis does not read", what, name);
+			else
+				g_snprintf(encoding_problem, sizeof(encoding_problem),
+				           "its %s is written in an encoding Axis does not know", what);
 			*problem = encoding_problem;
 			return AXIS_BOOK_FILE_UNREADABLE;
 		}
@@ -640,8 +651,8 @@ decode_declared(
 		gunichar u = c;
 
 		if (c >= 0x80 && c < 0xA0 && kind == AXIS_XML_SINGLE_BYTE_CP1252) {
-			u = cp1252_high[c - 0x80];
-			if (u == 0) {
+			u = axis_xml_windows_1252(c);
+			if (u == 0xfffd) {
 				g_string_free(out, TRUE);
 				g_snprintf(encoding_problem, sizeof(encoding_problem),
 				           "its %s says windows-1252 and holds a byte (0x%02X) that windows-1252 does not have", what, c);
@@ -665,7 +676,7 @@ read_encryption(
 	gsize         length,
 	const gchar **problem
 ){
-	AxisXmlLimits limits = xml_limits(length, FALSE);
+	AxisXmlLimits limits = xml_limits(length, TRUE);
 	g_autoptr(AxisXmlReader) reader = axis_xml_reader_new(xml, length, &limits);
 	AxisXmlEvent event;
 	gboolean other = FALSE;
@@ -834,6 +845,15 @@ axis_book_epub_open(
 		*problem = "its ZIP directory names no entry at the start of the file: bytes come before its first entry";
 		return AXIS_BOOK_FILE_NOT_FORMAT;
 	}
+	{
+		guint64 first_data = 0;
+
+		/* The entry at byte 0 is checked like any other: its local header
+		 * must be the one its directory entry names. */
+		state = zip_data_at(src, g_ptr_array_index(self->zip.entries, i), &first_data, problem);
+		if (state != AXIS_BOOK_FILE_OK)
+			return state;
+	}
 	state = zip_read(src, entry, 64, &bytes, &length, problem);
 	if (state != AXIS_BOOK_FILE_OK)
 		return state;
@@ -854,6 +874,8 @@ axis_book_epub_open(
 	entry = zip_find_any_case(&self->zip, "META-INF/encryption.xml");
 	if (entry != NULL) {
 		state = zip_read(src, entry, AXIS_BOOK_FILE_MAX_XML, &bytes, &length, problem);
+		if (state == AXIS_BOOK_FILE_OK)
+			state = decode_declared("META-INF/encryption.xml", &bytes, &length, &decoded, problem);
 		if (state == AXIS_BOOK_FILE_OK)
 			state = read_encryption(bytes, length, problem);
 		g_clear_pointer(&bytes, g_free);

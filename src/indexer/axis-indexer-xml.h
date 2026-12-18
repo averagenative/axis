@@ -236,6 +236,12 @@ axis_xml_xhtml_reference(
 	gsize        length
 );
 
+/* The character windows-1252 has at the byte @value (0x80 to 0x9F; any other
+ * value as it is), as HTML reads a reference to it: U+FFFD for the five
+ * bytes it leaves undefined. */
+gunichar
+axis_xml_windows_1252(gunichar value);
+
 /**
  * AxisXmlSingleByte:
  * @AXIS_XML_SINGLE_BYTE_NONE: not one of the two names below

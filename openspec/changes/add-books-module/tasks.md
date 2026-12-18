@@ -476,7 +476,7 @@ Tests, `books`:
 - [x] 14.17 `/book-file/epub/strict-unchanged`: Every hostile seed of stage 1c refused as before.
 - [ ] 14.18 (Open: built with task 10.8.) `/book-file/kindle-fix/latin1-package`: A decoded package document copied as stored, and a missing language stopping the send (with the mail client).
 - [ ] 14.19 (Open: built with stage 6.) `/book-file/download-first-bytes`: A direct download of an EPUB whose `mimetype` is not first passes the first-bytes check (with stage 6).
-- [x] 14.20 `/book-file/epub/first-entry-at-zero`: Bytes before the first local header, and a directory that names no entry at offset 0, refused.
+- [x] 14.20 `/book-file/epub/first-entry-at-zero`: Bytes before the first local header, and a directory that names no entry at offset 0, refused; the entry at offset 0 is checked against its own local header too (`/book-file/epub/prefix-stub`: a stub before the first header, and a directory entry at 0 whose header names another file, refused; a joined ZIP whose directory lists its first entry at 0 read).
 - [x] 14.21 `/book-file/epub/package-bom-and-declaration`: A UTF-8 byte order mark with an ISO-8859-1 or windows-1252 declaration refused.
 - [x] 14.22 `/book-file/epub/package-decoded-size`: A package document of 1 MiB in windows-1252 decoded to 3 MiB and read; one of 1 MiB and one byte refused before decoding.
 
