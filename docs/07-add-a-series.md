@@ -702,7 +702,10 @@ Axis then only blocks the release for the future and leaves the file and its
 link alone. The blocklist is at the bottom of an episode's or a season's
 releases page. It says how each release got there, and **Unblock** takes one
 off. A release you block is blocked by its name from every indexer. A
-release that failed is blocked only from the indexer it came from.
+release that failed is blocked only from the indexer it came from. A release
+whose download held a program reads **Fake release**: Axis blocked it by
+itself, by its name from every indexer, and searched again (see [Fake
+releases](05-imports-leftovers-and-cleanup-jobs.md#fake-releases)).
 
 Adding a series can queue dozens of searches at once. They run one after
 another on a queue of their own, the searches you asked for first, so they

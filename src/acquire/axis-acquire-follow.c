@@ -24,6 +24,11 @@
  *    before their import (its import ended "files_gone") closes its grab
  *    the same way, is removed from its client without its data, and the
  *    next best is looked for when the title is monitored.
+ *  - A completed download whose import found a program in it (a fake
+ *    release: its import ended "fake_release") is given up on as Block and
+ *    search again does, by Axis: on the blocklist, its grab closed "fake",
+ *    removed from its client with its files (asked again until the client
+ *    has done it), and the next best looked for as after a failure.
  *  - A completed download records the completion once.
  *  - A claim that was never handed to a client (the daemon stopped between
  *    the claim and the send) is settled: the download that was sent for it
@@ -33,6 +38,7 @@
 #include "acquire/axis-acquire-private.h"
 #include "download/axis-download-words.h"
 #include "jobs/axis-history.h"
+#include "library/axis-library-name.h"
 
 #include <string.h>
 
@@ -406,7 +412,8 @@ axis_acquire_handle_failure_full(
 	ok = ok && axis_acquire_eventf(self, conn, owner_id, NULL, strcmp(failure->close_reason, "given_up") == 0 ||
 		strcmp(failure->close_reason, "replaced") == 0 ?
 		"abandoned" : strcmp(failure->close_reason, "removed") == 0 || strcmp(failure->close_reason, "files_gone") == 0 ?
-		"removal" : "failed", user, 0, grab_id, error,
+		"removal" : strcmp(failure->close_reason, AXIS_ACQUIRE_CLOSE_FAKE) == 0 ? "blocklisted" : "failed", user, 0,
+		grab_id, error,
 		"%s: %s%s%s%s%s", release, failure->text, failure->block_reason != NULL ? " It is on the " : "",
 		failure->block_reason != NULL ? whose : "", failure->block_reason != NULL ? " blocklist now." : "",
 		/* Written before the client is asked, so it says what holds either way:
@@ -865,6 +872,74 @@ handle_files_gone(
 	return TRUE;
 }
 
+/*
+ * A fake release (block-fake-releases): the latest import of an open grab's
+ * download found a program, a script or a shortcut in it and ended so
+ * (dismissed, fake_release, by the import module), importing nothing.  What
+ * Block and search again does, done by Axis: the release on the owner's
+ * blocklist with the reason "fake" (matched by its info-hash, and by its
+ * name from any indexer, as a person's entry is), the grab closed "fake",
+ * the download removed from its client with its files, and the next best
+ * looked for as after a failed download (none after a release a person
+ * chose by hand: enqueue_retry() says so).  Once: the grab is closed by it,
+ * in the transaction that writes the blocklist and the history, and a
+ * removal that did not happen is asked again by retry_removals().
+ */
+static gboolean
+handle_fakes(
+	AxisAcquire              *self,
+	AxisAcquireFollowReport  *report,
+	GError                  **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O,"
+		" (SELECT f.path FROM import_file f WHERE f.import_id = i.id"
+		"  AND f.reasons @> '[{\"c\": \"program\"}]'::jsonb ORDER BY f.position LIMIT 1), i.source_path"
+		" FROM %G g JOIN download d ON d.id = g.download_id"
+		" JOIN LATERAL (SELECT id, state, reason, source_path FROM import WHERE download_id = d.id ORDER BY id DESC"
+		"  LIMIT 1) i ON true"
+		" WHERE g.closed_at IS NULL AND i.state = 'dismissed' AND i.reason = 'fake_release' ORDER BY g.id LIMIT 200");
+	guint i;
+
+	if (!axis_db_pool_exec(self->pool, sql, 0, NULL, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		const gchar *path = axis_db_result_get_text(rows, i, 2);
+		const gchar *source = axis_db_result_get_text(rows, i, 3);
+		g_autofree gchar *last = NULL;
+		g_autofree gchar *whole = NULL;
+		g_autofree gchar *shown = NULL;
+		AxisAcquireFailure failure;
+		gboolean handled = FALSE;
+		gboolean ok;
+
+		/* (A download that is the one file: its name is the import's place.) */
+		if (path != NULL && path[0] == '\0' && source != NULL) {
+			last = g_path_get_basename(source);
+			path = last;
+		}
+		/* (Cut, so that the words fit the blocklist's and the grab's 1000.) */
+		whole = path != NULL ? axis_library_name_display(path) : NULL;
+		shown = whole != NULL ? axis_acquire_text_cut(whole, 300) : NULL;
+		memset(&failure, 0, sizeof(failure));
+		failure.close_reason = AXIS_ACQUIRE_CLOSE_FAKE;
+		failure.block_reason = AXIS_ACQUIRE_BLOCK_FAKE;
+		failure.text = shown != NULL && shown[0] != '\0' ?
+			g_strdup_printf("Fake release: the download held a program: %s. Axis imported nothing from it.", shown) :
+			g_strdup("Fake release: the download held a program. Axis imported nothing from it.");
+		failure.remove = TRUE;
+		failure.retry = TRUE;
+		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, TRUE, &handled,
+			report, error);
+		if (ok && handled)
+			g_message("%s: grab %" G_GINT64_FORMAT ": %s", self->info->module, row_int(rows, i, 0), failure.text);
+		g_free(failure.text);
+		if (!ok)
+			return FALSE;
+	}
+	return TRUE;
+}
+
 /* When a removal that failed is asked again: the wait grows by doubling from
  * a minute to an hour (AXIS_ACQUIRE_REMOVAL_RETRY_*). */
 typedef struct
@@ -962,8 +1037,10 @@ give_up_removal(
  * completed: for a grab a person replaced, that one is still asked for
  * (nothing imports it), and where its place is refused it is left at its
  * client for good, said on the Downloads page and in the owner's history.
- * (For the other reasons a completed one is marked done without asking, as
- * before: it arrived after Axis gave up on it, and stays at its client.)
+ * A fake release's is asked for too: it is always complete, and its files
+ * hold the program.  (For the other reasons a completed one is marked done
+ * without asking, as before: it arrived after Axis gave up on it, and stays
+ * at its client.)
  * A removal the client did not do is asked again after a minute, then after
  * twice as long each time, up to an hour (removal_asked()), and a day after
  * the grab closed Axis stops (give_up_removal()). */
@@ -976,7 +1053,8 @@ retry_removals(
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, g.download_id, (d.state IN " LIVE_STATES
 		" OR (d.state = 'failed' AND d.client_ref IS NOT NULL)),"
-		" g.close_reason IN ('failed', 'stalled', 'given_up', 'gone', 'not_taken') AND g.retry_at IS NULL,"
+		" g.close_reason IN ('failed', 'stalled', 'given_up', 'gone', 'not_taken', '" AXIS_ACQUIRE_CLOSE_FAKE "')"
+		" AND g.retry_at IS NULL,"
 		" g.close_reason = 'files_gone',"
 		/* A grab a person replaced: the place is judged before the client is
 		 * asked, each time (remove_download()).  No search follows it: the
@@ -984,8 +1062,11 @@ retry_removals(
 		" g.close_reason = 'replaced',"
 		/* It finished downloading while its removal waited: for a replace it
 		 * is still asked for (nobody imports it: its grab is closed), and a
-		 * place that is refused ends the removal as kept. */
-		" g.close_reason = 'replaced' AND d.state = 'completed' AND d.client_ref IS NOT NULL, g.release_name,"
+		 * place that is refused ends the removal as kept.  A fake release has
+		 * always finished (its import found the program): its files are still
+		 * asked to go until the client has removed it (block-fake-releases). */
+		" g.close_reason IN ('replaced', '" AXIS_ACQUIRE_CLOSE_FAKE "') AND d.state = 'completed'"
+		" AND d.client_ref IS NOT NULL, g.release_name,"
 		" extract(epoch FROM now() - g.closed_at)::bigint, g.removal_text"
 		" FROM %G g JOIN download d ON d.id = g.download_id"
 		" WHERE g.closed_at IS NOT NULL AND g.removal IN ('pending', 'failed') ORDER BY g.id LIMIT 100");
@@ -1181,7 +1262,7 @@ axis_acquire_run_follow(
 	memset(&report, 0, sizeof(report));
 	ok = lift_setup_blocks(self, error) && finish_stale_searches(self, error) && settle_claims(self, &report, error) &&
 		handle_problems(self, &report, error) && handle_files_gone(self, &report, error) &&
-		retry_removals(self, &report, error) &&
+		handle_fakes(self, &report, error) && retry_removals(self, &report, error) &&
 		record_completions(self, &report, error) &&
 		(self->info->follow_more == NULL || self->info->follow_more(self->data, &report, error)) &&
 		axis_acquire_prune_searches(self, FALSE, NULL, error);

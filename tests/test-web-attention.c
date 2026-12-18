@@ -4441,6 +4441,32 @@ test_hand_grabs_failed(Fixture *fx, gconstpointer data)
 	assert_lacks(season_searched, "chosen by hand");
 }
 
+/* Spec (attention): A grab by hand that was a fake release.  A release
+ * chosen by hand whose download held a program is named so, not counted as an
+ * ordinary failure (block-fake-releases); mixed with a failure, the fake is
+ * said too. */
+static void
+test_hand_grabs_fake(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *faked = NULL;
+	g_autofree gchar *mixed = NULL;
+	gint64 fake;
+
+	start(fx);
+	fake = add_movie(fx, "Driftwood Pier", NULL, TRUE, NULL);
+	add_movie_grab(fx, fake, "hand", "fake", 30);
+	read_board(fx);
+	faked = page_of(fx, fx->admin);
+	assert_contains(faked, "The release chosen by hand for 1 movie was a fake release: its download held a program, so "
+		"Axis blocked it and removed the download, and no search follows it");
+	assert_lacks(faked, "failed to download");
+	add_movie_grab(fx, add_movie(fx, "Lantern Row", NULL, TRUE, NULL), "hand", "failed", 30);
+	read_board(fx);
+	mixed = page_of(fx, fx->admin);
+	assert_contains(mixed, "failed to download, and no search follows them");
+	assert_contains(mixed, "1 of them was a fake release: its download held a program.");
+}
+
 /* Spec (attention): The outbound interface.  After its wait, "Not working";
  * an indexer the binding refused is its consequence meanwhile; gone with the
  * binding. */
@@ -5807,6 +5833,7 @@ main(int argc, char **argv)
 	ADD("/web-attention/n3/indexer-keys", test_indexer_keys);
 	ADD("/web-attention/n3/provider-key-missing", test_provider_key_missing);
 	ADD("/web-attention/n3/hand-grabs-failed", test_hand_grabs_failed);
+	ADD("/web-attention/n3/hand-grabs-fake", test_hand_grabs_fake);
 	ADD("/web-attention/n3/outbound-interface", test_outbound_interface);
 	ADD("/web-attention/sandbox", test_sandbox_notices);
 	ADD("/web-attention/n3/proxy-to-trust", test_proxy_to_trust);

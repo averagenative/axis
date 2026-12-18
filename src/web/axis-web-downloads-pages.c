@@ -447,7 +447,8 @@ static HtmxNode *
 recent_row(
 	const AxisDownloadInfo *info,
 	gboolean                admin,
-	gint64                  import_id
+	gint64                  import_id,
+	const gchar            *fake
 ){
 	static const gchar *const css[AXIS_DOWNLOAD_N_STATES] = {
 		"badge-note", "badge-note", "badge-running", "badge-note", "badge-succeeded", "badge-failed", "badge-warn",
@@ -465,7 +466,8 @@ recent_row(
 	ADD(row, cell_node(axis_web_browser_badge(axis_download_state_label(info->state),
 		css[CLAMP((gint)info->state, 0, AXIS_DOWNLOAD_N_STATES - 1)])));
 	ADD(row, cell_text(when));
-	if ((info->state == AXIS_DOWNLOAD_COMPLETED || info->state == AXIS_DOWNLOAD_IMPORTED) && info->rel_path != NULL) {
+	if (fake == NULL && (info->state == AXIS_DOWNLOAD_COMPLETED || info->state == AXIS_DOWNLOAD_IMPORTED) &&
+	    info->rel_path != NULL) {
 		HtmxSpan *volume = htmx_span_new();
 		HtmxCode *path = htmx_code_new();
 		g_autofree gchar *on = g_strdup_printf("%s: ", info->volume_name != NULL ? info->volume_name :
@@ -490,7 +492,8 @@ recent_row(
 		 * (notice-grouping) has the client's own, with its links. */
 		g_autofree gchar *plain = info->state == AXIS_DOWNLOAD_FAILED && info->message != NULL ?
 			axis_download_failure_words(info->message, NULL) : NULL;
-		const gchar *why = plain != NULL ? plain : info->message != NULL ? info->message : info->problem;
+		const gchar *why = fake != NULL ? fake : plain != NULL ? plain : info->message != NULL ? info->message :
+			info->problem;
 
 		if (info->state == AXIS_DOWNLOAD_GONE && why == NULL)
 			why = "No longer in the client, which did not say why.";
@@ -609,7 +612,8 @@ static HtmxNode *
 recent_list(
 	GPtrArray  *rows,
 	gboolean    admin,
-	GHashTable *imports
+	GHashTable *imports,
+	GHashTable *fakes
 ){
 	HtmxNode *card = list_box("downloads-recent", "recent", "Finished lately");
 	HtmxNode *table;
@@ -627,7 +631,8 @@ recent_list(
 		const AxisDownloadInfo *info = g_ptr_array_index(rows, i);
 		const gint64 *import_id = imports != NULL ? g_hash_table_lookup(imports, &info->id) : NULL;
 
-		ADD(body, recent_row(info, admin, import_id != NULL ? *import_id : 0));
+		ADD(body, recent_row(info, admin, import_id != NULL ? *import_id : 0,
+			fakes != NULL ? g_hash_table_lookup(fakes, &info->id) : NULL));
 	}
 	ADD(table, body);
 	ADD(card, table);
@@ -743,6 +748,10 @@ typedef struct
 	 * done of each download that has one (gint64 download id -> gint64
 	 * import id), for the row's "Delete this download". */
 	GHashTable *imports;
+	/* (nullable) The downloads listed whose import found a program in them
+	 * (a fake release: dismissed, fake_release), by their id (gint64 ->
+	 * the import's words), for every reader (block-fake-releases). */
+	GHashTable *fakes;
 	GError    *error;
 } PageWork;
 
@@ -754,6 +763,7 @@ page_work_free(gpointer data)
 	g_free(work->done);
 	g_free(work->part);
 	g_clear_pointer(&work->imports, g_hash_table_unref);
+	g_clear_pointer(&work->fakes, g_hash_table_unref);
 	g_clear_pointer(&work->active, g_ptr_array_unref);
 	g_clear_pointer(&work->recent, g_ptr_array_unref);
 	g_clear_pointer(&work->clients, g_ptr_array_unref);
@@ -796,6 +806,37 @@ page_run(
 			}
 		} else {
 			g_debug("downloads: the imports that wait for a person could not be read: %s", local->message);
+		}
+	}
+	/* The listed downloads that were fake releases: what their import said,
+	 * by the latest import of each (one statement over import_download).  A
+	 * failure costs the words, not the page. */
+	if (work->recent != NULL && work->recent->len > 0) {
+		g_autoptr(AxisDbResult) rows = NULL;
+		g_autoptr(GError) local = NULL;
+		g_autoptr(GString) ids = g_string_new("{");
+		const gchar *params[1];
+		guint i;
+
+		for (i = 0; i < work->recent->len; i++)
+			g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "",
+				((const AxisDownloadInfo *)g_ptr_array_index(work->recent, i))->id);
+		g_string_append_c(ids, '}');
+		params[0] = ids->str;
+		if (axis_db_pool_exec(axis_downloads_get_pool(self->downloads), "SELECT l.download_id, l.reason_text FROM"
+		        " (SELECT DISTINCT ON (download_id) download_id, state, reason, reason_text FROM import"
+		        "  WHERE download_id = ANY ($1::bigint[]) ORDER BY download_id, id DESC) l"
+		        " WHERE l.state = 'dismissed' AND l.reason = 'fake_release' AND l.reason_text IS NOT NULL", 1, params,
+		        &rows, &local)) {
+			work->fakes = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+			for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+				gint64 *download = g_new0(gint64, 1);
+
+				axis_db_result_get_int64(rows, i, 0, download);
+				g_hash_table_replace(work->fakes, download, g_strdup(axis_db_result_get_text(rows, i, 1)));
+			}
+		} else {
+			g_debug("downloads: the fake releases could not be read: %s", local->message);
 		}
 	}
 	if (work->part == NULL)
@@ -864,7 +905,7 @@ page_done(
 	if (work->part != NULL) {
 		g_autoptr(HtmxNode) node = strcmp(work->part, "active") == 0 ? active_list(work->active, work->admin,
 			books_on(request)) :
-			recent_list(work->recent, work->admin, work->imports);
+			recent_list(work->recent, work->admin, work->imports, work->fakes);
 
 		return fragment_response(node);
 	}
@@ -893,7 +934,7 @@ page_done(
 	if (work->admin)
 		leftovers_notice(HTMX_NODE(content), work->clients);
 	ADD(content, active_list(work->active, work->admin, books_on(request)));
-	ADD(content, recent_list(work->recent, work->admin, work->imports));
+	ADD(content, recent_list(work->recent, work->admin, work->imports, work->fakes));
 	axis_web_page_add_topic(request, work->admin ? AXIS_DOWNLOADS_TOPIC_ADMIN : AXIS_DOWNLOADS_TOPIC);
 	return axis_web_page_respond(request, "Downloads", HTMX_NODE(content));
 }

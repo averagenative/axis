@@ -45,6 +45,7 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "axis-test-sandbox.h"
 #include "axis-test-case.h"
@@ -4340,6 +4341,162 @@ test_import_blocked(Fixture *fx, gconstpointer data)
 			" WHERE id = $1::bigint", 1, params, NULL, &error));
 		g_assert_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_UNIQUE_VIOLATION);
 	}
+}
+
+#define FAKE_EPISODE "Harbour.Lights.S02E02.1080p.WEB.h264-GRP"
+
+/* Spec (block-fake-releases): a download of an episode that holds a program
+ * (the episode's name with .exe), beside a video in a folder, a real-looking
+ * episode, its subtitle and an .nfo.  Nothing of it is imported, and the
+ * import does not wait for a person: it ends "Fake release".  The follow-up
+ * puts the release on the series' blocklist by its name, closes the grab,
+ * asks the client to remove it with its files, and queues a search for the
+ * episode, as after a failed download; the history says so.  Once.  The next
+ * search takes another release: the fake is refused from any indexer. */
+static void
+test_import_fake_release(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = {
+		FAKE_EPISODE ".exe", "readme/readme.mkv", FAKE_EPISODE ".mkv", FAKE_EPISODE ".en.srt", FAKE_EPISODE ".nfo",
+		NULL
+	};
+	static const Rel rels[] = {
+		{ FAKE_EPISODE, 1500000000 },
+		{ STORM_WEBDL, 1400000000 }
+	};
+	g_autofree gchar *dir = season_dir(fx, 2);
+	g_autofree gchar *placed = NULL;
+	g_autofree gchar *episodes = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *name_key = axis_acquire_name_key(1, 0, NULL, FAKE_EPISODE);
+	gint64 series = add_series(fx);
+	gint64 storm = episode_id(fx, series, 2, 2);
+	gint64 download;
+	gint64 import_id;
+
+	episodes = g_strdup_printf("{%" G_GINT64_FORMAT "}", storm);
+	write_download(fx, FAKE_EPISODE, files);
+	download = add_download(fx, series, FAKE_EPISODE, "nzo_fake", episodes);
+	exec(fx, "UPDATE series_grab SET name_key = '%s' WHERE download_id = %" G_GINT64_FORMAT, name_key, download);
+	import_id = request_import(fx, download);
+	assert_import(fx, import_id, "dismissed/fake_release");
+	text = q(fx, "SELECT reason_text FROM import WHERE id = %" G_GINT64_FORMAT, import_id);
+	assert_contains(text, "Fake release: the download held a program (" FAKE_EPISODE ".exe).");
+	placed = videos_in(dir);
+	g_assert_cmpstr(placed, ==, "");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_file");
+	assert_qf(fx, "0", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND role IS NOT NULL",
+		import_id);
+	assert_qf(fx, "program", "SELECT reasons->0->>'c' FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND path = '" FAKE_EPISODE ".exe'", import_id);
+	assert_qf(fx, "fake_release", "SELECT reasons->0->>'c' FROM import_file WHERE import_id = %" G_GINT64_FORMAT
+		" AND path = 'readme/readme.mkv'", import_id);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_event WHERE kind = 'import_blocked'");
+
+	g_assert_cmpuint(follow(fx).failed, ==, 1);
+	assert_qf(fx, "fake", "SELECT close_reason FROM series_grab");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_grab_episode WHERE open");
+	assert_qf(fx, "fake|" FAKE_EPISODE "|Fake release: the download held a program: " FAKE_EPISODE ".exe. Axis imported "
+		"nothing from it.", "SELECT reason || '|' || release_name || '|' || reason_text FROM series_blocklist");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_blocklist WHERE key = 'name:' || name_key AND info_hash IS NULL");
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", "nzo_fake"), ==, 1);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove-data", "nzo_fake"), ==, 1);
+	assert_qf(fx, "removed", "SELECT state FROM download WHERE id = %" G_GINT64_FORMAT, download);
+	assert_qf(fx, "retry", "SELECT payload->>'cause' FROM job WHERE kind = 'tv.search' AND state = 'queued'");
+	key = episode_key(fx, series, 2, 2);
+	{
+		g_autofree gchar *queued = queued_searches(fx, series);
+
+		g_assert_cmpstr(queued, ==, key);
+	}
+	assert_qf(fx, "1", "SELECT count(*) FROM series_event WHERE kind = 'blocklisted' AND text LIKE"
+		" '%%Fake release: the download held a program: " FAKE_EPISODE ".exe.%%series'' blocklist now.%%'");
+	assert_ep(fx, series, 2, 2, AXIS_TV_SEARCHING, "A search that holds it is queued.");
+	/* Once. */
+	g_assert_cmpuint(follow(fx).failed, ==, 0);
+	assert_import(fx, import_id, "dismissed/fake_release");
+	follow(fx);
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", "nzo_fake"), ==, 1);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_blocklist");
+	assert_qf(fx, "1", "SELECT count(*) FROM series_event WHERE kind = 'blocklisted'");
+	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'tv.search' AND state = 'queued'");
+
+	/* The next search: the same release from another indexer is refused, as
+	 * on the blocklist, and the other one is taken. */
+	set_releases(fx, rels, G_N_ELEMENTS(rels));
+	g_assert_cmpstr(search(fx, series, AXIS_TV_SCOPE_EPISODE, storm).outcome, ==, "grabbed");
+	assert_qf(fx, STORM_WEBDL, "SELECT release_name FROM series_grab WHERE closed_at IS NULL");
+	assert_qf(fx, "t", "SELECT blocklisted FROM series_candidate WHERE name = '" FAKE_EPISODE "' AND search_id ="
+		" (SELECT max(id) FROM series_search)");
+}
+
+/* Spec (block-fake-releases): a small program of another name beside a good
+ * episode, the dummy "RARBG_DO_NOT_MIRROR.exe" of a few hundred kilobytes, is
+ * left alone: the episode is imported with its subtitle, the program is not,
+ * the import's page says so, the release is not blocked and its download is
+ * not given up on. */
+static void
+test_import_program_marker(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = {
+		"RARBG_DO_NOT_MIRROR.exe", FAKE_EPISODE ".mkv", FAKE_EPISODE ".en.srt", FAKE_EPISODE ".nfo", NULL
+	};
+	g_autofree gchar *dir = season_dir(fx, 2);
+	g_autofree gchar *placed = NULL;
+	g_autofree gchar *episodes = NULL;
+	g_autofree gchar *name_key = axis_acquire_name_key(1, 0, NULL, FAKE_EPISODE);
+	gint64 series = add_series(fx);
+	gint64 storm = episode_id(fx, series, 2, 2);
+	gint64 download;
+	gint64 import_id;
+
+	episodes = g_strdup_printf("{%" G_GINT64_FORMAT "}", storm);
+	write_download(fx, FAKE_EPISODE, files);
+	download = add_download(fx, series, FAKE_EPISODE, "nzo_marker", episodes);
+	exec(fx, "UPDATE series_grab SET name_key = '%s' WHERE download_id = %" G_GINT64_FORMAT, name_key, download);
+	import_id = request_import(fx, download);
+	assert_import(fx, import_id, "imported");
+	placed = videos_in(dir);
+	g_assert_cmpuint(strlen(placed), >, 0);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file");
+	assert_qf(fx, "1", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path ="
+		" 'RARBG_DO_NOT_MIRROR.exe' AND role IS NULL AND NOT accepted AND reasons @> '[{\"c\": \"program\"}]'"
+		" AND reasons::text LIKE '%%RARBG_DO_NOT_MIRROR.exe: a program, not imported%%'", import_id);
+	assert_qf(fx, "imported", "SELECT close_reason FROM series_grab");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_blocklist");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_event WHERE kind = 'blocklisted'");
+	follow(fx);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_blocklist");
+}
+
+/* Spec (block-fake-releases): the case that was seen.  A large program named
+ * as the release beside a short video in a folder that the import already
+ * refuses: a fake, whatever else it holds. */
+static void
+test_import_program_lure(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = { FAKE_EPISODE ".exe", "readme/readme.mkv", NULL };
+	g_autofree gchar *program = NULL;
+	g_autofree gchar *episodes = NULL;
+	g_autofree gchar *name_key = axis_acquire_name_key(1, 0, NULL, FAKE_EPISODE);
+	gint64 series = add_series(fx);
+	gint64 storm = episode_id(fx, series, 2, 2);
+	gint64 download;
+	gint64 import_id;
+
+	episodes = g_strdup_printf("{%" G_GINT64_FORMAT "}", storm);
+	write_download(fx, FAKE_EPISODE, files);
+	program = g_build_filename(fx->downloads, FAKE_EPISODE, FAKE_EPISODE ".exe", NULL);
+	g_assert_cmpint(truncate(program, (off_t)(1100ull * 1024 * 1024)), ==, 0);
+	download = add_download(fx, series, FAKE_EPISODE, "nzo_lure", episodes);
+	exec(fx, "UPDATE series_grab SET name_key = '%s' WHERE download_id = %" G_GINT64_FORMAT, name_key, download);
+	import_id = request_import(fx, download);
+	assert_import(fx, import_id, "dismissed/fake_release");
+	assert_qf(fx, "1", "SELECT count(*) FROM import WHERE id = %" G_GINT64_FORMAT " AND reason_text LIKE"
+		"'%%The program is large (1.1%%'", import_id);
+	g_assert_cmpuint(follow(fx).failed, ==, 1);
+	assert_qf(fx, "fake", "SELECT close_reason FROM series_grab");
 }
 
 /* The runtime check of an episode's file (each file here runs 45 minutes):
@@ -12901,6 +13058,9 @@ main(int argc, char **argv)
 	ADD("/tv/import/extra", test_import_extra);
 	ADD("/tv/import/group-prefixed", test_import_group_prefixed);
 	ADD("/tv/import/blocked", test_import_blocked);
+	ADD("/tv/import/fake-release", test_import_fake_release);
+	ADD("/tv/import/program-marker", test_import_program_marker);
+	ADD("/tv/import/program-lure", test_import_program_lure);
 	ADD("/tv/import/runtime-episode", test_import_runtime_episode);
 	ADD("/tv/import/upgrade", test_import_upgrade);
 	ADD("/tv/import/upgrade-refused-late", test_import_upgrade_refused_late);

@@ -925,6 +925,91 @@ static const gchar *const archive_extensions[] = {
 	".rar", ".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zipx", ".lzh", ".arj", NULL
 };
 
+/*
+ * The extensions of a program, a script or a shortcut: a file that runs, or
+ * makes something run, when a person opens it (block-fake-releases).  No
+ * release of a movie, an episode or a book holds one: a download that does is
+ * a fake, the "install this codec" lure, and Axis imports nothing from it.
+ * The one list Axis keeps of them.  Matched on the last extension, without
+ * regard to case, after any dots and spaces at the end of the name (which
+ * Windows drops), so that "Show.S01E01.mkv.exe" and "setup.EXE." are
+ * programs and "Show.S01E01.exe.mkv" is a video.  Never add an extension a
+ * real release of any module carries: .txt, .nfo, .srt and the other
+ * subtitles, .sfv, .md5, .jpg, .png, .url, .epub, .mobi, .azw3, .azw, .pdf,
+ * .cbz, .cbr, .iso, .img, .bin.
+ */
+static const struct
+{
+	const gchar *ext;
+	const gchar *why;
+} program_extensions[] = {
+	/* Windows: programs. */
+	{ ".exe", "a Windows program" },
+	{ ".com", "a Windows program (the MS-DOS form)" },
+	{ ".scr", "a Windows screen saver, which is a program" },
+	{ ".pif", "a Windows shortcut to a program, which runs it" },
+	{ ".cpl", "a Windows Control Panel item, which is a program" },
+	/* Windows: installers, which run what they hold. */
+	{ ".msi", "a Windows installer" },
+	{ ".msp", "a Windows installer patch" },
+	{ ".msix", "a Windows app installer" },
+	{ ".msixbundle", "a Windows app installer" },
+	{ ".appx", "a Windows app installer" },
+	{ ".appxbundle", "a Windows app installer" },
+	/* Windows: scripts, which its own hosts run on a double click. */
+	{ ".bat", "a Windows batch script" },
+	{ ".cmd", "a Windows batch script" },
+	{ ".vbs", "a VBScript script" },
+	{ ".vbe", "an encoded VBScript script" },
+	{ ".js", "a JScript script, which Windows runs" },
+	{ ".jse", "an encoded JScript script" },
+	{ ".wsf", "a Windows Script Host script" },
+	{ ".wsh", "a Windows Script Host settings file, which runs a script" },
+	{ ".hta", "an HTML application, which Windows runs as a program" },
+	{ ".ps1", "a PowerShell script" },
+	{ ".psm1", "a PowerShell module" },
+	/* Windows: shortcuts and changes to the system. */
+	{ ".lnk", "a Windows shortcut, which can run any command" },
+	{ ".scf", "a Windows Explorer command file" },
+	{ ".reg", "a Windows registry file, which changes the system's settings" },
+	/* Java, on any system. */
+	{ ".jar", "a Java program" },
+	/* Other systems' programs and installers. */
+	{ ".apk", "an Android app" },
+	{ ".dmg", "a macOS disk image of a program" },
+	{ ".pkg", "a macOS installer" },
+	{ ".appimage", "a Linux program" }
+};
+
+const gchar *
+axis_import_program_kind(
+	const gchar *name,
+	gsize        length
+){
+	g_autofree gchar *ext = NULL;
+	guint i;
+
+	if (name == NULL || memchr(name, '\0', length) != NULL)
+		return NULL;
+	/* (Windows drops dots and spaces at the end of a name.) */
+	while (length > 0 && (name[length - 1] == '.' || name[length - 1] == ' '))
+		length--;
+	ext = axis_import_extension(name, length);
+	for (i = 0; ext != NULL && i < G_N_ELEMENTS(program_extensions); i++) {
+		if (strcmp(ext, program_extensions[i].ext) == 0)
+			return program_extensions[i].why;
+	}
+	return NULL;
+}
+
+gboolean
+axis_import_is_program(
+	const gchar *name,
+	gsize        length
+){
+	return axis_import_program_kind(name, length) != NULL;
+}
+
 AxisImportFileKind
 axis_import_file_kind(
 	const gchar *name,

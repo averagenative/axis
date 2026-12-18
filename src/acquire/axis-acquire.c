@@ -978,14 +978,16 @@ axis_acquire_blocked_by(
 	for (i = 0; keys != NULL && i < keys->len; i++) {
 		const AxisAcquireBlockKey *key = g_ptr_array_index(keys, i);
 		gboolean person = g_strcmp0(key->reason, AXIS_ACQUIRE_BLOCK_PERSON) == 0;
+		gboolean fake = g_strcmp0(key->reason, AXIS_ACQUIRE_BLOCK_FAKE) == 0;
 		gboolean on = FALSE;
 
 		if (info_hash != NULL && key->info_hash != NULL && strcmp(info_hash, key->info_hash) == 0)
 			on = TRUE;
 		else if (name_key != NULL && key->name_key != NULL && strcmp(name_key, key->name_key) == 0)
 			on = TRUE;
-		/* A person blocked the release: the same name from any indexer. */
-		else if (person && name != NULL && g_strcmp0(name, name_of_key(key->name_key)) == 0)
+		/* A person blocked the release, or its download held a program: the
+		 * same name from any indexer (a fake is posted to many). */
+		else if ((person || fake) && name != NULL && g_strcmp0(name, name_of_key(key->name_key)) == 0)
 			on = TRUE;
 		if (!on)
 			continue;
@@ -1021,6 +1023,8 @@ axis_acquire_block_words(
 		return g_strdup_printf("blocked by %s", created_by != NULL ? created_by : "an administrator");
 	if (g_strcmp0(reason, "given_up") == 0)
 		return g_strdup_printf("%s gave up on its download", created_by != NULL ? created_by : "an administrator");
+	if (g_strcmp0(reason, AXIS_ACQUIRE_BLOCK_FAKE) == 0)
+		return g_strdup("its download held a program, so it is a fake release");
 	return g_strdup("it failed before");
 }
 

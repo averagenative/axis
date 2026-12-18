@@ -95,6 +95,10 @@ state_badge_for(
 	 * as a dismissal, which leaves the download where it is. */
 	if (g_strcmp0(state, "dismissed") == 0 && g_strcmp0(reason, "download_deleted") == 0)
 		return axis_web_browser_badge("Download deleted", "badge-note");
+	/* The download held a program: nothing was imported, and Axis blocked
+	 * the release and looks for another by itself (block-fake-releases). */
+	if (g_strcmp0(state, "dismissed") == 0 && g_strcmp0(reason, "fake_release") == 0)
+		return axis_web_browser_badge("Fake release", "badge-failed");
 	if (g_strcmp0(state, "imported") == 0)
 		return axis_web_browser_badge("Imported", "badge-succeeded");
 	if (g_strcmp0(state, "blocked") == 0)

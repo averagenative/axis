@@ -3905,7 +3905,8 @@ static const AxisWebColumn block_columns[] = {
 	{ NULL, 0 }
 };
 
-/* An entry's origin: a failure's, or a person's (add-block-release). */
+/* An entry's origin: a failure's, a person's (add-block-release), or a fake
+ * release's. */
 static gchar *
 block_origin(const AxisAcquireBlock *b)
 {
@@ -3915,6 +3916,9 @@ block_origin(const AxisAcquireBlock *b)
 		return g_strdup_printf("Blocked by %s", who);
 	if (g_strcmp0(b->reason, "given_up") == 0)
 		return g_strdup_printf("Download given up on by %s", who);
+	/* Its download held a program (block-fake-releases). */
+	if (g_strcmp0(b->reason, AXIS_ACQUIRE_BLOCK_FAKE) == 0)
+		return g_strdup("Fake release");
 	return g_strdup("Failed");
 }
 

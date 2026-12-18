@@ -303,6 +303,42 @@ axis_import_extension(
 	gsize        length
 );
 
+/**
+ * axis_import_program_kind:
+ * @name: a file's name (bytes), without its folder
+ *
+ * What kind of program, script or shortcut a file called @name is, by its
+ * last extension (the one list of them, in axis-import-name.c), without
+ * regard to case and after any dots and spaces at its end: "a Windows
+ * program".  A download that holds one is taken for a fake release
+ * (block-fake-releases).  Pure.
+ *
+ * Returns: (transfer none) (nullable): the kind, or %NULL when it is none
+ */
+const gchar *
+axis_import_program_kind(
+	const gchar *name,
+	gsize        length
+);
+
+/*
+ * A program is large when it is more than this many bytes (16 MiB).  A
+ * download that holds a program is a fake release when it holds a large one,
+ * whatever the program is named, and the files beside it.  No marker or
+ * dummy file that genuine releases carry is that big (the best known, the
+ * dummy "RARBG_DO_NOT_MIRROR.exe", is a few hundred kilobytes), and the
+ * fakes carry a full-size payload, often more than a gigabyte
+ * (block-fake-releases).
+ */
+#define AXIS_IMPORT_PROGRAM_LARGE ((guint64)16 * 1024 * 1024)
+
+/* Whether axis_import_program_kind() names a kind for @name. */
+gboolean
+axis_import_is_program(
+	const gchar *name,
+	gsize        length
+);
+
 /* Whether a video called @name is an extra by its suffix ("-trailer",
  * "-featurette", ...), and @type the suffix's word ("trailer"). */
 gboolean

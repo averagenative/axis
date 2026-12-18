@@ -143,14 +143,22 @@ axis_acquire_cause_valid(const gchar *cause);
 /*
  * A grab by hand whose download failed, of the grab table's alias g: a
  * release a person chose with Grab this one (set_aside 'hand'), closed by the
- * follow-up for a failed, stalled, vanished or untaken download.  No search
- * follows it (@retry of AxisAcquireOwnerInfo): the next release is chosen by
- * hand too.  The partial indexes movie_grab_hand_failed and
- * series_grab_hand_failed (0089_hand_grab_failures.sql) hold exactly these
- * rows; keep the three alike.
+ * follow-up for a failed, stalled, vanished or untaken download, or for a
+ * fake release (its download held a program).  No search follows it (@retry
+ * of AxisAcquireOwnerInfo): the next release is chosen by hand too.  The
+ * partial indexes movie_grab_hand_failed, series_grab_hand_failed and
+ * book_grab_hand_failed (made again by 20261218020146_fake_releases.sql)
+ * hold exactly these rows; keep the four alike.
  */
 #define AXIS_ACQUIRE_HAND_FAILED_SQL \
-	"g.set_aside = 'hand' AND g.close_reason IN ('failed', 'stalled', 'gone', 'not_taken')"
+	"g.set_aside = 'hand' AND g.close_reason IN ('failed', 'stalled', 'gone', 'not_taken', 'fake')"
+
+/* A fake release (block-fake-releases): its download held a program, a
+ * script or a shortcut, and its import took nothing.  The grab's close
+ * reason, and the reason of its blocklist entry, which is matched by the
+ * release's name from any indexer as a person's entry is. */
+#define AXIS_ACQUIRE_CLOSE_FAKE "fake"
+#define AXIS_ACQUIRE_BLOCK_FAKE "fake"
 
 /**
  * AxisAcquireAttention:
@@ -2059,9 +2067,11 @@ axis_acquire_store_block_keys(
  * @info_hash (nullable) is on, %NULL when it is on none.  An entry matches
  * by its info-hash, or by its name key ("<source>:<indexer>:<name>": the same
  * name from the same indexer).  An entry a person made
- * (%AXIS_ACQUIRE_BLOCK_PERSON) also matches the same folded name from any
- * indexer: a person blocks the release, not one indexer's copy of it.  An
- * entry a person made is returned before a failure's.
+ * (%AXIS_ACQUIRE_BLOCK_PERSON), or one for a fake release
+ * (%AXIS_ACQUIRE_BLOCK_FAKE), also matches the same folded name from any
+ * indexer: a person blocks the release, not one indexer's copy of it, and a
+ * fake is posted under one name to many.  An entry a person made is returned
+ * before any other.
  *
  * Returns: (transfer none) (nullable)
  */
@@ -2087,7 +2097,7 @@ axis_acquire_block_by_person(const gchar *reason);
 
 /* Why a release is on the blocklist, to follow "It is on the blocklist: ":
  * "it failed before", "blocked by <person>", "<person> gave up on its
- * download". */
+ * download", "its download held a program, so it is a fake release". */
 gchar *
 axis_acquire_block_words(
 	const gchar *reason,
