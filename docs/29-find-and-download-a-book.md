@@ -468,9 +468,16 @@ waits until you dismiss the blocked one.
 
 ### When the download holds a program
 
-No release of a book holds a program. When the download holds a program, a
-script or a shortcut, such as `The Saltmere Ledger.pdf.exe` beside the
-book's EPUB, Axis takes the release for a fake and needs nothing from you:
+A program alone doesn't make a book's download a fake. Many genuine releases
+carry a small harmless program, such as the dummy `RARBG_DO_NOT_MIRROR.exe`.
+Axis imports the book as usual, never imports the program, and says on the
+import's page "a program, not imported".
+
+When the download holds a program, a script or a shortcut and one of these
+is true, Axis takes the release for a fake and needs nothing from you: no file
+in the download would be imported for the book, the program is larger than 16
+MiB, or the program's name carries the release's name or the book's title,
+such as `The Saltmere Ledger.pdf.exe` beside the book's EPUB.
 
 - Nothing is imported, not even the EPUB. The import ends as **Fake
   release**, and names the program.

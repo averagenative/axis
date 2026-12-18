@@ -1673,6 +1673,37 @@ test_import_fake_release(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (block-fake-releases): A small program whose name has nothing of the
+ * release, beside the right book's EPUB (the dummy "RARBG_DO_NOT_MIRROR.exe"
+ * of a few hundred kilobytes, and a name that merely ends in a web address),
+ * is left alone: the EPUB is imported, the program is not, the import's page
+ * says so, and nothing is blocked.
+ */
+static void
+test_import_program_marker(Fixture *fx, gconstpointer data)
+{
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
+	g_autofree gchar *words = NULL;
+
+	beside_the_book(fx, "RARBG_DO_NOT_MIRROR.exe", "a made-up dummy program\n");
+	beside_the_book(fx, "www.example.com", "a made-up web address\n");
+	g_assert_cmpstr(run_import(fx, import), ==, "imported");
+	{
+		g_autofree gchar *filed = on_disk(fx, FILED_EPUB);
+
+		g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+	}
+	words = q(fx, "SELECT string_agg(r->>'t', '|' ORDER BY f.path) FROM import_file f, jsonb_array_elements(f.reasons) r"
+		" WHERE f.import_id = %" G_GINT64_FORMAT " AND r->>'c' = 'program' AND f.role IS NULL AND NOT f.accepted",
+		import);
+	g_assert_nonnull(strstr(words, "RARBG_DO_NOT_MIRROR.exe: a program, not imported"));
+	g_assert_nonnull(strstr(words, "www.example.com: a program, not imported"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_blocklist"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab WHERE close_reason = 'imported'"), ==, 1);
+}
+
+/*
  * Spec (block-fake-releases): A book release's own files are not a fake.
  * The download holds the EPUB and the book in the other formats releases
  * carry (Kobo, Kindle, MOBI, PDF, a comic's CBZ and CBR), a cover, the
@@ -4255,6 +4286,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/another-book", Fixture, NULL, test_import_another_book);
 	AXIS_TEST_ADD_DB_CASE("/books/import/drm", Fixture, NULL, test_import_drm);
 	AXIS_TEST_ADD_DB_CASE("/books/import/fake-release", Fixture, NULL, test_import_fake_release);
+	AXIS_TEST_ADD_DB_CASE("/books/import/program-marker", Fixture, NULL, test_import_program_marker);
 	AXIS_TEST_ADD_DB_CASE("/books/import/fake-release-not-caught", Fixture, NULL, test_import_fake_release_not_caught);
 	AXIS_TEST_ADD_DB_CASE("/books/import/hostile", Fixture, NULL, test_import_hostile);
 	AXIS_TEST_ADD_DB_CASE("/books/import/filed", Fixture, NULL, test_import_filed);

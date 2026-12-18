@@ -321,6 +321,17 @@ axis_import_program_kind(
 	gsize        length
 );
 
+/*
+ * A program is large when it is more than this many bytes (16 MiB).  A
+ * download that holds a program is a fake release when it holds a large one,
+ * whatever the program is named, and the files beside it.  No marker or
+ * dummy file that genuine releases carry is that big (the best known, the
+ * dummy "RARBG_DO_NOT_MIRROR.exe", is a few hundred kilobytes), and the
+ * fakes carry a full-size payload, often more than a gigabyte
+ * (block-fake-releases).
+ */
+#define AXIS_IMPORT_PROGRAM_LARGE ((guint64)16 * 1024 * 1024)
+
 /* Whether axis_import_program_kind() names a kind for @name. */
 gboolean
 axis_import_is_program(

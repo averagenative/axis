@@ -6786,6 +6786,19 @@ fake_follow(Fixture *fx)
 	return follow;
 }
 
+/* The size a program must pass to be a large one (block-fake-releases): one
+ * byte more than the rule's limit, made without writing it (a sparse file: the
+ * import reads sizes from stat and never reads a program). */
+#define LARGE_PROGRAM (AXIS_IMPORT_PROGRAM_LARGE + 1)
+
+static void
+grow_sparse(
+	const gchar *path,
+	guint64      size
+){
+	g_assert_cmpint(truncate(path, (off_t)size), ==, 0);
+}
+
 /* What a fake release leaves of an import: it ended "Fake release", nothing
  * was placed or recorded in the library, nothing of the download moved, the
  * program has its reason, every other file says why it was not taken, and no
@@ -6907,6 +6920,160 @@ test_fake_release_torrent(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search' AND payload->>'cause' = 'retry'");
 }
 
+/* A download of @release for @movie that holds @program (a path in it, of
+ * @size bytes: sparse, so that a large one is not written) and, by @with:
+ * "film" the film, its sample, a subtitle and an .nfo; "lure" a short video
+ * in a folder, as the fakes carry; "notes" a text only.  Its import is
+ * requested; the id of the import, and the download in *@download_out. */
+static gint64
+program_download(
+	Fixture     *fx,
+	gint64       movie,
+	const gchar *release,
+	const gchar *with,
+	const gchar *program,
+	guint64      size,
+	gint64      *download_out,
+	gchar      **kept_out
+){
+	g_autofree gchar *ref = g_strdup_printf("nzo_%s", release);
+	g_autofree gchar *rel = g_strconcat("downloads/", release, NULL);
+	g_autofree gchar *path = g_strconcat("/data/downloads/", release, NULL);
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *file = NULL;
+	gint64 download;
+
+	if (g_strcmp0(with, "film") == 0) {
+		dir = standard_download(fx, release, 3);
+		file = g_strconcat(release, ".mkv", NULL);
+	} else if (g_strcmp0(with, "lure") == 0) {
+		dir = g_build_filename(fx->downloads, release, NULL);
+		file = g_strdup("readme/readme.mkv");
+		{
+			g_autofree gchar *lure = g_build_filename(dir, file, NULL);
+
+			write_media(lure, SAMPLE_LINE, 8 * 1024, 4);
+		}
+	} else {
+		dir = g_build_filename(fx->downloads, release, NULL);
+		file = g_strdup("readme.txt");
+		{
+			g_autofree gchar *notes = g_build_filename(dir, file, NULL);
+
+			write_text(notes, "made-up notes\n");
+		}
+	}
+	{
+		g_autofree gchar *full = g_build_filename(dir, program, NULL);
+
+		write_media(full, "MZ a made-up program", 4 * 1024, 9);
+		grow_sparse(full, size);
+	}
+	download = add_download(fx, movie, "usenet", release, rel, ref);
+	axis_test_download_fake_put(fx->fake, ref, release, "axis", NULL, "completed", 1000, 1000, path, NULL);
+	if (download_out != NULL)
+		*download_out = download;
+	if (kept_out != NULL)
+		*kept_out = g_build_filename(dir, file, NULL);
+	return request(fx, download);
+}
+
+typedef struct
+{
+	const gchar *with;	/* "film", "lure" or "notes": what is beside the program */
+	const gchar *program;	/* its path in the download */
+	guint64      size;
+	const gchar *rule;	/* a fake: the words of the rule that held; else %NULL */
+} ProgramCase;
+
+/* Spec (block-fake-releases): a small program is a harmless marker, not a
+ * fake, when its name has nothing of the release and the download holds a
+ * file that is imported: the dummy that RARBG put in its torrents, any small
+ * program of another name, and a name that merely ends in a web address.
+ * The media is imported as usual, the program is never imported and the
+ * import's page says it was left alone, nothing is blocked, the download is
+ * not removed because of it, and no search follows. */
+static const ProgramCase marker_cases[] = {
+	{ "film", "RARBG_DO_NOT_MIRROR.exe", 200 * 1024, NULL },
+	{ "film", "Codec/Setup.msi", 32 * 1024, NULL },
+	{ "film", "www.example.com", 1024, NULL },
+	/* At the limit, not more than it. */
+	{ "film", "Tools/Check.exe", 16 * 1024 * 1024, NULL }
+};
+
+static void
+test_program_marker_left_alone(Fixture *fx, gconstpointer data)
+{
+	const ProgramCase *c = data;
+	g_autofree gchar *folder = g_build_filename(fx->films, LANTERN_FOLDER, NULL);
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *words = NULL;
+	g_autofree gchar *program = g_build_filename(fx->downloads, LANTERN_RELEASE, c->program, NULL);
+	gint64 movie = add_film(fx, LANTERN_ID);
+	gint64 download = 0;
+	gint64 id;
+
+	id = program_download(fx, movie, LANTERN_RELEASE, c->with, c->program, c->size, &download, &kept);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	g_assert_cmpuint(count_videos(folder), ==, 1);
+	assert_qf(fx, "1", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path = '%s'"
+		" AND role IS NULL AND NOT accepted AND step IS NULL AND library_file_id IS NULL AND reasons @>"
+		" '[{\"c\": \"program\"}]'", id, c->program);
+	words = q(fx, "SELECT r->>'t' FROM import_file f, jsonb_array_elements(f.reasons) r WHERE f.import_id = %"
+		G_GINT64_FORMAT " AND f.path = '%s' AND r->>'c' = 'program'", id, c->program);
+	assert_contains(words, strrchr(c->program, '/') != NULL ? strrchr(c->program, '/') + 1 : c->program);
+	assert_contains(words, ": a program, not imported");
+	/* Never imported, and not deleted by the import. */
+	g_assert_true(g_file_test(program, G_FILE_TEST_IS_REGULAR));
+	fake_follow(fx);
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_blocklist");
+	assert_qf(fx, "imported", "SELECT close_reason FROM movie_grab WHERE download_id = %" G_GINT64_FORMAT, download);
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_event WHERE kind = 'blocklisted'");
+	assert_qf(fx, "0", "SELECT count(*) FROM job WHERE kind = 'movies.search' AND payload->>'cause' = 'retry'");
+	assert_qf(fx, "0", "SELECT count(*) FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id WHERE"
+		" lf.rel_path LIKE '%%.exe' OR lf.rel_path LIKE '%%.msi' OR lf.rel_path LIKE '%%.com'");
+}
+
+/* Spec (block-fake-releases): a download that holds a program is a fake when
+ * (1) no file in it would be imported for the title (a small program of an
+ * unrelated name, and only notes beside it), (2) the program is large (more
+ * than 16 MiB), with an unrelated name, beside a good film, (3) its name
+ * carries the release's name, or the title's name as the import reads it
+ * ("Marrowfield Lanterns 2011.exe"), small, beside a good film; and the
+ * lure: a large program named as the release beside a short video in a
+ * folder.  Each ends "Fake release", nothing imported, nothing waits for a
+ * person, the follow-up gives the release up. */
+static const ProgramCase fake_cases[] = {
+	{ "notes", "Codec/Setup.exe", 32 * 1024, "No file in the download would be imported for this title" },
+	{ "film", "Tools/Player.exe", 16 * 1024 * 1024 + 1, "The program is large (16" },
+	{ "film", LANTERN_RELEASE ".exe", 40 * 1024, "The program's name carries the name of the release" },
+	{ "film", "Marrowfield Lanterns 2011.exe", 40 * 1024, "The program's name carries the name of the release" },
+	{ "film", "Marrowfield Lanterns.exe", 40 * 1024, "The program's name carries the name of the release" },
+	{ "lure", LANTERN_RELEASE ".exe", 1100ull * 1024 * 1024, "The program is large (1.1" }
+};
+
+static void
+test_program_fake_rules(Fixture *fx, gconstpointer data)
+{
+	const ProgramCase *c = data;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 movie = add_film(fx, LANTERN_ID);
+	gint64 download = 0;
+	gint64 id;
+
+	id = program_download(fx, movie, LANTERN_RELEASE, c->with, c->program, c->size, &download, &kept);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "dismissed");
+	assert_fake_import(fx, id, c->program, kept);
+	text = q(fx, "SELECT reason_text FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	assert_contains(text, c->rule);
+	fake_follow(fx);
+	assert_qf(fx, "fake", "SELECT close_reason FROM movie_grab WHERE download_id = %" G_GINT64_FORMAT, download);
+	assert_qf(fx, "1", "SELECT count(*) FROM movie_blocklist WHERE reason = 'fake'");
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove-data", NULL), ==, 1);
+	assert_qf(fx, "1", "SELECT count(*) FROM job WHERE kind = 'movies.search' AND payload->>'cause' = 'retry'");
+}
+
 #define LONG_FOLDER \
 	"Codec.Pack.Installer.Folder.With.A.Very.Long.Name.Made.Up.For.The.Test.Of.Words.That.Must.Fit.Their.Columns." \
 	"Codec.Pack.Installer.Folder.With.A.Very.Long.Name.Made.Up.For.The.Test.Of.Words.That.Must.Fit.Their.Columns." \
@@ -6949,6 +7116,11 @@ test_fake_release_usenet(Fixture *fx, gconstpointer data)
 		gint64 id;
 
 		write_media(program, "MZ a made-up program", 32 * 1024, 9);
+		/* A program that is large is a fake whatever it is named; the one
+		 * that carries the release's name is a fake at any size (the rule's
+		 * other tests are below). */
+		if (strstr(programs[i], LANTERN_RELEASE) == NULL)
+			grow_sparse(program, LARGE_PROGRAM);
 		download = add_download(fx, movie, "usenet", release, rel, ref);
 		axis_test_download_fake_put(fx->fake, ref, release, "axis", NULL, "completed", 1000, 1000, path, NULL);
 		id = request(fx, download);
@@ -7040,6 +7212,7 @@ test_fake_release_restart(Fixture *fx, gconstpointer data)
 	program = g_build_filename(dir, "Codec", "Setup.msi", NULL);
 	film = g_build_filename(dir, LANTERN_RELEASE ".mkv", NULL);
 	write_media(program, "a made-up installer", 32 * 1024, 9);
+	grow_sparse(program, LARGE_PROGRAM);
 
 	hook_at(fx, "fake_release", AXIS_IMPORT_HOOK_CRASH);
 	message = run_failing(fx, id);
@@ -7099,6 +7272,7 @@ test_fake_release_by_hand(Fixture *fx, gconstpointer data)
 		g_autofree gchar *program = g_build_filename(fx->downloads, LANTERN_RELEASE, "Watch.Now.hta", NULL);
 
 		write_text(program, "a made-up application\n");
+		grow_sparse(program, LARGE_PROGRAM);
 	}
 	film = g_build_filename(fx->downloads, LANTERN_RELEASE, LANTERN_RELEASE ".mkv", NULL);
 	g_assert_cmpstr(run(fx, id, NULL), ==, "dismissed");
@@ -9542,6 +9716,21 @@ main(int argc, char **argv)
 	ADD("/import/fake-release/torrent", test_fake_release_torrent);
 	ADD("/import/fake-release/usenet", test_fake_release_usenet);
 	ADD("/import/fake-release/not-caught", test_fake_release_not_caught);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/marker-rarbg", Fixture, &marker_cases[0], test_program_marker_left_alone);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/marker-small-unrelated", Fixture, &marker_cases[1],
+		test_program_marker_left_alone);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/marker-web-address", Fixture, &marker_cases[2],
+		test_program_marker_left_alone);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/marker-at-the-limit", Fixture, &marker_cases[3],
+		test_program_marker_left_alone);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/rule-1-nothing-imported", Fixture, &fake_cases[0],
+		test_program_fake_rules);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/rule-2-large", Fixture, &fake_cases[1], test_program_fake_rules);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/rule-3-release-name", Fixture, &fake_cases[2], test_program_fake_rules);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/rule-3-title-name", Fixture, &fake_cases[3], test_program_fake_rules);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/rule-3-title-no-year", Fixture, &fake_cases[4],
+		test_program_fake_rules);
+	AXIS_TEST_ADD_DB_CASE("/import/fake-release/lure", Fixture, &fake_cases[5], test_program_fake_rules);
 	ADD("/import/fake-release/restart", test_fake_release_restart);
 	ADD("/import/fake-release/by-hand", test_fake_release_by_hand);
 	ADD("/import/fake-release/blocklist-match", test_fake_release_blocklist_match);

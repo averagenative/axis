@@ -3422,10 +3422,12 @@ hand_source(
 	gint64 newest = 0;
 	gint64 series = 0;
 	gint64 since = 0;
+	gint64 fakes = 0;
 
 	if (!axis_db_pool_query_bounded(self->pool,
 	        "SELECT count(DISTINCT g.series_id), coalesce(max(g.id), 0), coalesce(min(g.series_id), 0),"
-	        " coalesce(floor(extract(epoch FROM max(g.closed_at)))::bigint, 0)"
+	        " coalesce(floor(extract(epoch FROM max(g.closed_at)))::bigint, 0),"
+	        " count(DISTINCT g.series_id) FILTER (WHERE g.close_reason = 'fake')"
 	        " FROM series_grab g WHERE " AXIS_ACQUIRE_HAND_FAILED_SQL
 	        " AND EXISTS (SELECT 1 FROM series_grab_episode ge JOIN series_episode e ON e.id = ge.episode_id"
 	        "  WHERE ge.grab_id = g.id AND e.gone_at IS NULL"
@@ -3440,13 +3442,32 @@ hand_source(
 	axis_db_result_get_int64(result, 0, 1, &newest);
 	axis_db_result_get_int64(result, 0, 2, &series);
 	axis_db_result_get_int64(result, 0, 3, &since);
+	axis_db_result_get_int64(result, 0, 4, &fakes);
 	if (n <= 0)
 		return TRUE;
-	text = n == 1 ? g_strdup("The release chosen by hand for 1 series failed to download, and no search follows it: "
-			"Axis leaves the next choice to a person. Choose another release from the series' manual search.") :
-		g_strdup_printf("The releases chosen by hand for %" G_GINT64_FORMAT " series failed to download, and no "
-			"search follows them: Axis leaves the next choice to a person. Choose another release from each series' "
-			"manual search.", n);
+	/* A fake release (its download held a program) is named so, and not
+	 * counted as an ordinary failure (block-fake-releases). */
+	if (fakes >= n)
+		text = n == 1 ? g_strdup("The release chosen by hand for 1 series was a fake release: its download held a "
+				"program, so Axis blocked it and removed the download, and no search follows it: Axis leaves the next "
+				"choice to a person. Choose another release from the series' manual search.") :
+			g_strdup_printf("The releases chosen by hand for %" G_GINT64_FORMAT " series were fake releases: their "
+				"downloads held a program, so Axis blocked them and removed the downloads, and no search follows them: "
+				"Axis leaves the next choice to a person. Choose another release from each series' manual search.", n);
+	else
+		text = n == 1 ? g_strdup("The release chosen by hand for 1 series failed to download, and no search follows "
+				"it: Axis leaves the next choice to a person. Choose another release from the series' manual search.") :
+			g_strdup_printf("The releases chosen by hand for %" G_GINT64_FORMAT " series failed to download, and no "
+				"search follows them: Axis leaves the next choice to a person. Choose another release from each "
+				"series' manual search.", n);
+	if (fakes > 0 && fakes < n) {
+		g_autofree gchar *more = g_strdup_printf("%s %" G_GINT64_FORMAT " of them %s fake %s: %s download%s held a "
+			"program.", text, fakes, fakes == 1 ? "was a" : "were", fakes == 1 ? "release" : "releases",
+			fakes == 1 ? "its" : "their", fakes == 1 ? "" : "s");
+
+		g_free(text);
+		text = g_steal_pointer(&more);
+	}
 	item = axis_attention_item_new("tv.hand_failed", "", AXIS_ATTENTION_WAITING, (guint64)n, newest);
 	axis_attention_item_say(item, text, NULL, NULL);
 	if (n == 1) {

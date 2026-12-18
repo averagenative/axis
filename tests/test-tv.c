@@ -45,6 +45,7 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "axis-test-sandbox.h"
 #include "axis-test-case.h"
@@ -4428,6 +4429,74 @@ test_import_fake_release(Fixture *fx, gconstpointer data)
 	assert_qf(fx, STORM_WEBDL, "SELECT release_name FROM series_grab WHERE closed_at IS NULL");
 	assert_qf(fx, "t", "SELECT blocklisted FROM series_candidate WHERE name = '" FAKE_EPISODE "' AND search_id ="
 		" (SELECT max(id) FROM series_search)");
+}
+
+/* Spec (block-fake-releases): a small program of another name beside a good
+ * episode, the dummy "RARBG_DO_NOT_MIRROR.exe" of a few hundred kilobytes, is
+ * left alone: the episode is imported with its subtitle, the program is not,
+ * the import's page says so, the release is not blocked and its download is
+ * not given up on. */
+static void
+test_import_program_marker(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = {
+		"RARBG_DO_NOT_MIRROR.exe", FAKE_EPISODE ".mkv", FAKE_EPISODE ".en.srt", FAKE_EPISODE ".nfo", NULL
+	};
+	g_autofree gchar *dir = season_dir(fx, 2);
+	g_autofree gchar *placed = NULL;
+	g_autofree gchar *episodes = NULL;
+	g_autofree gchar *name_key = axis_acquire_name_key(1, 0, NULL, FAKE_EPISODE);
+	gint64 series = add_series(fx);
+	gint64 storm = episode_id(fx, series, 2, 2);
+	gint64 download;
+	gint64 import_id;
+
+	episodes = g_strdup_printf("{%" G_GINT64_FORMAT "}", storm);
+	write_download(fx, FAKE_EPISODE, files);
+	download = add_download(fx, series, FAKE_EPISODE, "nzo_marker", episodes);
+	exec(fx, "UPDATE series_grab SET name_key = '%s' WHERE download_id = %" G_GINT64_FORMAT, name_key, download);
+	import_id = request_import(fx, download);
+	assert_import(fx, import_id, "imported");
+	placed = videos_in(dir);
+	g_assert_cmpuint(strlen(placed), >, 0);
+	assert_qf(fx, "1", "SELECT count(*) FROM series_file");
+	assert_qf(fx, "1", "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT " AND path ="
+		" 'RARBG_DO_NOT_MIRROR.exe' AND role IS NULL AND NOT accepted AND reasons @> '[{\"c\": \"program\"}]'"
+		" AND reasons::text LIKE '%%RARBG_DO_NOT_MIRROR.exe: a program, not imported%%'", import_id);
+	assert_qf(fx, "imported", "SELECT close_reason FROM series_grab");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_blocklist");
+	assert_qf(fx, "0", "SELECT count(*) FROM series_event WHERE kind = 'blocklisted'");
+	follow(fx);
+	assert_qf(fx, "0", "SELECT count(*) FROM series_blocklist");
+}
+
+/* Spec (block-fake-releases): the case that was seen.  A large program named
+ * as the release beside a short video in a folder that the import already
+ * refuses: a fake, whatever else it holds. */
+static void
+test_import_program_lure(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const files[] = { FAKE_EPISODE ".exe", "readme/readme.mkv", NULL };
+	g_autofree gchar *program = NULL;
+	g_autofree gchar *episodes = NULL;
+	g_autofree gchar *name_key = axis_acquire_name_key(1, 0, NULL, FAKE_EPISODE);
+	gint64 series = add_series(fx);
+	gint64 storm = episode_id(fx, series, 2, 2);
+	gint64 download;
+	gint64 import_id;
+
+	episodes = g_strdup_printf("{%" G_GINT64_FORMAT "}", storm);
+	write_download(fx, FAKE_EPISODE, files);
+	program = g_build_filename(fx->downloads, FAKE_EPISODE, FAKE_EPISODE ".exe", NULL);
+	g_assert_cmpint(truncate(program, (off_t)(1100ull * 1024 * 1024)), ==, 0);
+	download = add_download(fx, series, FAKE_EPISODE, "nzo_lure", episodes);
+	exec(fx, "UPDATE series_grab SET name_key = '%s' WHERE download_id = %" G_GINT64_FORMAT, name_key, download);
+	import_id = request_import(fx, download);
+	assert_import(fx, import_id, "dismissed/fake_release");
+	assert_qf(fx, "1", "SELECT count(*) FROM import WHERE id = %" G_GINT64_FORMAT " AND reason_text LIKE"
+		"'%%The program is large (1.1%%'", import_id);
+	g_assert_cmpuint(follow(fx).failed, ==, 1);
+	assert_qf(fx, "fake", "SELECT close_reason FROM series_grab");
 }
 
 /* The runtime check of an episode's file (each file here runs 45 minutes):
@@ -12990,6 +13059,8 @@ main(int argc, char **argv)
 	ADD("/tv/import/group-prefixed", test_import_group_prefixed);
 	ADD("/tv/import/blocked", test_import_blocked);
 	ADD("/tv/import/fake-release", test_import_fake_release);
+	ADD("/tv/import/program-marker", test_import_program_marker);
+	ADD("/tv/import/program-lure", test_import_program_lure);
 	ADD("/tv/import/runtime-episode", test_import_runtime_episode);
 	ADD("/tv/import/upgrade", test_import_upgrade);
 	ADD("/tv/import/upgrade-refused-late", test_import_upgrade_refused_late);

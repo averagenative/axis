@@ -75,13 +75,39 @@ administrator's link on that page) shows what names Axis gives the files.
 
 ## Fake releases
 
-No release of a movie, an episode or a book holds a program. A download that
-holds one is a fake, and often carries a video that tells you to install a
-"codec" first. Axis recognizes such a download by itself, for movies, series
-and books, and you don't need to do anything about it.
+A fake release is a download that carries a program, and often a video that
+tells you to install a "codec" first. Axis recognizes such a download by
+itself, for movies, series and books, and you don't need to do anything about
+it.
 
-When an import finds a program, a script or a shortcut among a download's
-files, Axis does what **Block and search again** does, by itself:
+A program alone doesn't make a download a fake. Many genuine releases carry a
+small harmless program beside the real files. The best known is the dummy
+`RARBG_DO_NOT_MIRROR.exe`, a few hundred kilobytes, that RARBG put in its
+torrents, and that is still widely seeded. A download is a fake release only
+when it holds a program, a script or a shortcut, **and** at least one of
+these is true:
+
+1. No file in the download would be imported for the title that Axis grabbed
+   it for. For example, a 1.1 GiB `Show.S04E10.1080p.WEB.h264-GRP.exe` beside
+   a five-minute `readme/readme.mkv`, which the import refuses.
+2. The program is large: more than 16 MiB. No marker or dummy file is that
+   big, and the fakes carry a full-size payload.
+3. The program's name carries the release's name, or the name of the title as
+   the import reads it. For example `Show.S04E10.exe` for a release of that
+   episode, or `Some Movie 2020.exe` for that movie. Axis compares names the
+   way the import compares the names of video files.
+
+When none of these is true, Axis imports the media as usual and never imports
+the program. The import's page says that it left the program alone, for
+example "RARBG_DO_NOT_MIRROR.exe: a program, not imported", and Axis handles
+the download as it handles any finished download. It doesn't block the
+release, and it doesn't delete the download's files because of the program.
+A name that merely ends in a web address, such as `www.example.com`, is
+treated the same way: a small file with that name beside a good video is left
+alone.
+
+When a download is a fake, Axis does what **Block and search again** does, by
+itself:
 
 1. It imports nothing from the download, whatever else the download holds.
    The import ends as **Fake release**, and its page names the program. The
@@ -99,7 +125,9 @@ files, Axis does what **Block and search again** does, by itself:
 
 The title's history shows **Blocklisted** with the program's name. The
 download's line under **Finished lately** on the **Downloads** page says
-"Fake release" too.
+"Fake release" too. The import's page says which of the three rules held.
+A release that you chose by hand and that was a fake appears under **Needs
+attention** and says that it was a fake release, not a failed download.
 
 Axis counts a file as a program by its last extension, without regard to
 case. So `Show.S01E01.mkv.exe` is a program, and `Show.S01E01.exe.mkv` is
@@ -128,8 +156,11 @@ Axis doesn't look for programs in these places:
   from its client.
 
 A folder that you import by hand, or a download that no search of Axis's
-grabbed, has no release that Axis can block. Its import is blocked instead,
-and names the program. Delete the download, or dismiss the import.
+grabbed, has no release that Axis can block. When a large program, or one
+named like the release or the title, is in it, its import is blocked instead,
+and names the program. Delete the download, or dismiss the import. A small
+program of another name beside files that Axis imports is left alone there,
+as in any other download.
 
 ## Watch a download's file before you decide
 
@@ -1122,8 +1153,9 @@ Here is what happens in each case:
 | After **Import the selected anyway**, the page says that some imports were "left as they are" | "Import anyway" cannot override what blocks them, they were not ticked (you left them out, or they were blocked after you opened the page), or Axis refused them when it looked again. Each is still under **Blocked imports**. Open it to see what blocks it. |
 | Every import is a copy and space doubles for a while | The download folder and the library are on different disks, or on one disk mounted twice. See the layout rule above. |
 | **Files gone** on an import you did not expect | A cleanup job deleted the download first. Make its age longer than your slowest import. |
-| An import is **Fake release** | The download held a program, a script or a shortcut. Axis blocked the release, asked the client to remove it with its files, and searches again by itself. You don't need to do anything. See [Fake releases](#fake-releases). |
-| An import is blocked and says the download or folder "holds a program" | Axis didn't grab it, so there is no release to block. Delete the download, or dismiss the import. See [Fake releases](#fake-releases). |
+| An import is **Fake release** | The download held a program, a script or a shortcut that was large, or named like the release or the title, or the download held nothing to import. Axis blocked the release, asked the client to remove it with its files, and searches again by itself. You don't need to do anything. See [Fake releases](#fake-releases). |
+| An import is blocked and says the download or folder "holds a program" | The program is large or is named like the release, and Axis didn't grab the download, so there is no release to block. Delete the download, or dismiss the import. See [Fake releases](#fake-releases). |
+| An import says "a program, not imported" for a file such as `RARBG_DO_NOT_MIRROR.exe` | The program is small, its name has nothing of the release, and the download holds files that Axis imports. Axis left the program alone and imported the rest. You don't need to do anything. See [Fake releases](#fake-releases). |
 | A leftover does not say **Yes** | Read its reason. Delete it by hand on the disk if you are sure. |
 | After you confirm many leftovers, the page says "this review is not current" | The review was confirmed already, it is more than 30 minutes old, or Axis restarted since. Nothing was deleted. Select **Review it again**. |
 | The result page says "Axis stopped after about 30 seconds" | The folder holds more than Axis deletes in one run. Select **Review it again** to go on with the rest. |
