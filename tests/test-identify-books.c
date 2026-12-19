@@ -1178,9 +1178,23 @@ test_title_fits(void)
 		{ "Lantern Hours", "Lantern Hours: Stories" },
 		{ "Ember Road: Book One", "Ember Road - Book One" },
 		{ "The Ember Road: Book One", "Ember Road: Book One" },
-		{ "The", "the" }
+		{ "The", "the" },
+		/* A publisher's label is no subtitle. */
+		{ "The Lanternwright: A Novel", "The Lanternwright" },
+		{ "The Lanternwright: A Novel", "The Lanternwright: Embers" },
+		{ "The Lanternwright", "The Lanternwright: a thriller" },
+		/* A series tail is no part of the title. */
+		{ "Grey (The Saltmere Cycle, Book 3)", "Grey" },
+		{ "Grey (Saltmere Cycle #3) (The Lost Archive Chronicles)", "Grey" },
+		{ "Grey [Saltmere 3]", "Grey" },
+		{ "Grey", "Grey (Saltmere Bk 3)" },
+		{ "Grey (Part 2)", "Grey (Vol 1)" }
 	};
 	static const gchar *const differ[][2] = {
+		{ "The Lanternwright: Ashes", "The Lanternwright: Embers" },
+		{ "Grey (Director's Cut)", "Grey" },
+		{ "Grey: Ashes (Saltmere Cycle, Book 3)", "Grey: Embers" },
+		{ "Grey (Saltmere Cycle, Book 3)", "Silver" },
 		{ "Ember Road: Book One", "Ember Road: Book Two" },
 		{ "The Ember Road: Book One", "Ember Road: Book Two" },
 		{ "Ember Road: Book One", "Ember Road: Book One: Notes" },
@@ -1194,7 +1208,13 @@ test_title_fits(void)
 		{ "Sample, D. E.", "D. E. Sample" },
 		{ "Ann Example, Bo Sample", "Ann Example" },
 		{ "Ann Example", "Ann Example" },
-		{ "Example, Jr.", "Example" }
+		{ "Example, Jr.", "Example" },
+		{ "Ann Example;", "Ann Example" },
+		{ "Example, Ann;", "Ann Example" },
+		{ "; Ann Example, ", "Ann Example" },
+		{ "Ann Example & Bo Sample", "Ann Example" },
+		{ "Example, Ann; Sample, Bo", "Ann Example" },
+		{ "Ann Example;Bo Sample", "Ann Example" }
 	};
 	guint i;
 
@@ -1223,6 +1243,37 @@ test_title_fits(void)
 		g_assert_cmpstr(sub, ==, "stories");
 		g_assert_null(none);
 		g_assert_cmpstr(a, ==, b);
+	}
+	/* A title that starts with its author; one by another author keeps it. */
+	{
+		static const gchar *const cleaned[][3] = {
+			{ "Example, Ann - The Lanternwright", "Ann Example", "The Lanternwright" },
+			{ "Ann Example - The Lanternwright", "Ann Example", "The Lanternwright" },
+			{ "Ann Example - The Lanternwright", "Example, Ann;", "The Lanternwright" },
+			{ "Ann Example - The Lanternwright", "Bo Sample, Ann Example", "The Lanternwright" },
+			{ "Ann Example - Notes", "Bo Sample", "Ann Example - Notes" },
+			{ "Grey (Director's Cut)", "Ann Example", "Grey (Director's Cut)" },
+			{ "Example, Ann - Grey (Saltmere Cycle #3)", "Ann Example", "Grey" }
+		};
+
+		for (i = 0; i < G_N_ELEMENTS(cleaned); i++) {
+			g_autofree gchar *got = axis_books_clean_title(cleaned[i][0], cleaned[i][1]);
+
+			g_assert_cmpstr(got, ==, cleaned[i][2]);
+		}
+	}
+	/* Hyphens in names are no matter, either way. */
+	{
+		g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
+		g_autoptr(GPtrArray) seri = g_ptr_array_new_with_free_func(g_free);
+
+		axis_books_add_family(families, "Bo Se-ri");
+		axis_books_add_family(seri, "Bo Seri");
+		g_assert_true(axis_books_names_family(families, "Bo Seri"));
+		g_assert_true(axis_books_names_family(seri, "Bo Se-ri"));
+		g_assert_true(axis_books_names_family(families, "Se-ri, Bo"));
+		g_assert_true(axis_books_names_family(families, "Bo Se ri"));
+		g_assert_false(axis_books_names_family(families, "Bo Sample"));
 	}
 }
 
