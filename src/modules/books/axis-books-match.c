@@ -119,17 +119,21 @@ trim_name(const gchar *text)
 }
 
 /* Whether the group @inside (the text between a title's trailing brackets)
- * names a position or a series: "Book 3", "Bk 3", "#3", "Vol 3", "Volume 3",
- * "Part 3", a number at its end, or one of the words "series", "trilogy",
- * "duology", "cycle", "saga", "chronicles", "sequence", "quartet". */
+ * names a series: one of the words "series", "trilogy", "duology", "cycle",
+ * "saga", "chronicles", "sequence", "quartet"; or a name with a position
+ * ("Saltmere 3", "Saltmere #3", "Saltmere Bk 3"); or a year alone ("2019").
+ * A position alone ("Book 3", "#3", "Part 2", "Vol 1", "3") stays: it tells
+ * one volume of a title from another, which are two books. */
 static gboolean
 names_position(const gchar *inside)
 {
 	static const gchar *const words[] = { "series", "trilogy", "duology", "cycle", "saga", "chronicles", "sequence",
 		"quartet", NULL };
-	static const gchar *const marks[] = { "book", "bk", "vol", "volume", "part", NULL };
+	static const gchar *const marks[] = { "book", "bk", "vol", "volume", "part", "of", NULL };
 	g_autofree gchar *lower = g_ascii_strdown(inside, -1);
 	g_auto(GStrv) tokens = NULL;
+	gboolean position = FALSE;
+	gboolean name = FALSE;
 	guint n;
 	guint i;
 
@@ -146,15 +150,19 @@ names_position(const gchar *inside)
 			g_free(tokens[i]);
 	}
 	tokens[n] = NULL;
+	/* A year alone: four digits from 1400 to 2199. */
+	if (n == 1 && strlen(tokens[0]) == 4 && strspn(tokens[0], "0123456789") == 4 &&
+	        (tokens[0][0] == '1' ? tokens[0][1] >= '4' : tokens[0][0] == '2' && tokens[0][1] <= '1'))
+		return TRUE;
 	for (i = 0; i < n; i++) {
 		if (g_strv_contains(words, tokens[i]))
 			return TRUE;
-		if (tokens[i][0] == '#' && g_ascii_isdigit(tokens[i][1]))
-			return TRUE;
-		if (g_strv_contains(marks, tokens[i]) && i + 1 < n && g_ascii_isdigit(tokens[i + 1][0]))
-			return TRUE;
+		if ((tokens[i][0] == '#' && g_ascii_isdigit(tokens[i][1])) || g_ascii_isdigit(tokens[i][0]))
+			position = TRUE;
+		else if (!g_strv_contains(marks, tokens[i]))
+			name = TRUE;
 	}
-	return n > 0 && g_ascii_isdigit(tokens[n - 1][0]);
+	return position && name;
 }
 
 /* @title without the trailing bracketed groups (up to three) that name a

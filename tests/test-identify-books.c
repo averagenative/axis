@@ -1188,11 +1188,20 @@ test_title_fits(void)
 		{ "Grey (Saltmere Cycle #3) (The Lost Archive Chronicles)", "Grey" },
 		{ "Grey [Saltmere 3]", "Grey" },
 		{ "Grey", "Grey (Saltmere Bk 3)" },
-		{ "Grey (Part 2)", "Grey (Vol 1)" }
+		{ "Grey (Saltmere, #3)", "Grey" },
+		/* A year alone is no part of the title. */
+		{ "Grey (2019)", "Grey" }
 	};
 	static const gchar *const differ[][2] = {
 		{ "The Lanternwright: Ashes", "The Lanternwright: Embers" },
 		{ "Grey (Director's Cut)", "Grey" },
+		/* A position alone tells one volume of a title from another. */
+		{ "Grey (Part 2)", "Grey (Vol 1)" },
+		{ "Grey (Part 1)", "Grey (Part 2)" },
+		{ "Grey (Book 3)", "Grey" },
+		{ "Grey (#2)", "Grey" },
+		{ "Grey (Book 3 of 5)", "Grey" },
+		{ "Grey (19)", "Grey" },
 		{ "Grey: Ashes (Saltmere Cycle, Book 3)", "Grey: Embers" },
 		{ "Grey (Saltmere Cycle, Book 3)", "Silver" },
 		{ "Ember Road: Book One", "Ember Road: Book Two" },
