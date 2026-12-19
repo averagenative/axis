@@ -575,6 +575,7 @@ The review of pull request 140 (design.md, section 7, "Books already on disk as 
 - [x] 5.76 `/books/match/title-fits`: Up to three trailing bracketed groups that name a series (Series, Trilogy, Duology, Cycle, Saga, Chronicles, Sequence, Quartet), a name with a position ("Saltmere 3", "Saltmere #3", "Saltmere Bk 3"), or a year alone ("2019") are dropped from a title for matching and for the keys that Duplicates compares; "Grey (Director's Cut)" keeps its group, and so does a position alone ("Part 2", "Vol 1", "Book 3", "#2"), which tells one volume of a title from another; the provider is asked for the cleaned title (2026-12-19: built)
 - [x] 5.77 `/books/match/title-fits`: A title that begins with one of the book's own authors ("Example, Ann - " or "Ann Example - ") loses that prefix for matching; "Ann Example - Notes" by another author keeps it (2026-12-19: built)
 - [x] 5.78 `/books/match/title-fits`: Authors' names are compared with hyphens ignored, and a hyphen written as a space is no matter ("Bo Se-ri", "Bo Seri", "Bo Se ri") (2026-12-19: built)
+- [x] 5.79 `/books/match/title-fits`: The title that the provider is asked for leaves out a last subtitle that is only a publisher's label ("The Lanternwright: A Novel" is asked as "The Lanternwright"), since a provider's search can find nothing for the whole; a title that is only a label stays as it is (2026-12-19: built, after the first read of a real Calibre library with the rule of 5.74)
 
 ## 6. Stage 4: series (simple, after stage 1)
 

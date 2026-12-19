@@ -252,6 +252,33 @@ prefix_is_author(
 	return FALSE;
 }
 
+/* Whether @text, a subtitle, is only a publisher's label: "A Novel", "A
+ * Novella", "A Thriller", "A Memoir", "A Mystery" or "A Romance". */
+static gboolean
+is_label(const gchar *text)
+{
+	static const gchar *const labels[] = { "anovel", "anovella", "athriller", "amemoir", "amystery", "aromance",
+		NULL };
+	g_autofree gchar *raw = axis_release_title_key(text);
+
+	return raw != NULL && g_strv_contains(labels, raw);
+}
+
+/* @title (taken) without a last subtitle that is only a publisher's label:
+ * "Grey: A Novel" is "Grey", which a provider's search finds where it does
+ * not find the whole. */
+static gchar *
+without_label(gchar *title)
+{
+	gchar *colon = strrchr(title, ':');
+
+	if (colon != NULL && colon != title && is_label(colon + 1)) {
+		*colon = '\0';
+		g_strchomp(title);
+	}
+	return title;
+}
+
 gchar *
 axis_books_clean_title(
 	const gchar *title,
@@ -269,9 +296,9 @@ axis_books_clean_title(
 		g_autofree gchar *rest = g_strstrip(g_strdup(dash + 3));
 
 		if (rest[0] != '\0' && prefix_is_author(prefix, authors))
-			return g_steal_pointer(&rest);
+			return without_label(g_steal_pointer(&rest));
 	}
-	return g_steal_pointer(&tail);
+	return without_label(g_steal_pointer(&tail));
 }
 
 /* A title's keys: the whole, the part before its first colon (the whole
@@ -301,14 +328,8 @@ title_parts(
 	*head = part_key(title, (gssize)(colon - title));
 	*subtitle = part_key(colon + 1, -1);
 	/* A publisher's label ("A Novel") is no subtitle. */
-	if (*subtitle != NULL) {
-		static const gchar *const labels[] = { "anovel", "anovella", "athriller", "amemoir", "amystery",
-			"aromance", NULL };
-		g_autofree gchar *raw = axis_release_title_key(colon + 1);
-
-		if (raw != NULL && g_strv_contains(labels, raw))
-			g_clear_pointer(subtitle, g_free);
-	}
+	if (*subtitle != NULL && is_label(colon + 1))
+		g_clear_pointer(subtitle, g_free);
 }
 
 gboolean
