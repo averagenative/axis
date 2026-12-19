@@ -13,7 +13,9 @@
  * "Needs attention" and the book's page, taken back.  And the module's pages
  * as an administrator uses them: found by ISBN, added, added again,
  * changed and removed, each in the history with its user, and every page
- * free of scripts and inline styles.
+ * free of scripts and inline styles.  (books, stages 4 and 5) A series of
+ * four; A book published later; Only new books; All books, reviewed: the
+ * follows, with the stand-in Hardcover's series and author lists.
  *
  * With AXIS_TEST_BOOKS_PAGES set to a directory, the pages are also saved
  * there, for looking at in a browser.
@@ -44,6 +46,7 @@
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
@@ -1948,6 +1951,617 @@ test_calibre_choose(Fixture *fx, gconstpointer data)
 	(void)data;
 }
 
+/* ── Followed series and authors (stages 4 and 5) ───────────────── */
+
+/* Signed in to Hardcover, the first book of "Saltmere Cycle" added as the
+ * Add page does it, by its ISBN; returns the book's id.  Its series and its
+ * author are then known, with Hardcover's keys. */
+static gint64
+add_ledger_from_hardcover(Fixture *fx)
+{
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	gint64 book;
+
+	switch_books(fx, TRUE);
+	axis_test_hardcover_sign_in(fx->hc, fx->meta);
+	reply = get_as(fx, fx->admin, "/books/add?q=978-0-00-000001-9");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
+	axis_test_reply_clear(&reply);
+	title = axis_test_db_query(fx->t->db, "SELECT id FROM meta_title WHERE provider = 'hardcover' AND"
+		" provider_id = '9100001'");
+	g_assert_nonnull(title);
+	form = g_strdup_printf("profile=0&root=0&monitored=yes&title=%s", title);
+	reply = post_as(fx, fx->admin, "/books/add", "/books", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	book = g_ascii_strtoll(axis_test_reply_header(&reply, "Location") + strlen("/books/"), NULL, 10);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(book, >, 0);
+	return book;
+}
+
+static gint64
+series_id(Fixture *fx)
+{
+	return query_int(fx, "SELECT series_id FROM meta_book_series_key WHERE scheme = 'hardcover' AND value = '7100001'");
+}
+
+static gint64
+ann_id(Fixture *fx)
+{
+	return query_int(fx, "SELECT author_id FROM meta_book_author_key WHERE scheme = 'hardcover' AND value = '8100001'");
+}
+
+/* The book of the Hardcover work @work, or 0. */
+static gint64
+book_of(
+	Fixture     *fx,
+	const gchar *work
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT coalesce((SELECT b.id FROM book b JOIN meta_title t ON t.id ="
+		" b.title_id WHERE t.provider = 'hardcover' AND t.provider_id = '%s'), 0)", work);
+
+	return query_int(fx, sql);
+}
+
+static gint64
+work_of(
+	Fixture     *fx,
+	const gchar *work
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM meta_title WHERE provider = 'hardcover' AND provider_id ="
+		" '%s'", work);
+
+	return query_int(fx, sql);
+}
+
+/* The tag of the element whose id is @id in @body, whatever the order of
+ * its attributes; it must be there. */
+static gchar *
+tag_of(
+	const gchar *body,
+	const gchar *id
+){
+	g_autofree gchar *needle = g_strdup_printf(" id=\"%s\"", id);
+	const gchar *at = body != NULL ? strstr(body, needle) : NULL;
+	const gchar *start;
+	const gchar *end;
+
+	if (at == NULL)
+		g_error("no element with the id %s in:\n%s", id, body != NULL ? body : "(null)");
+	for (start = at; start > body && *start != '<'; start--)
+		;
+	end = strchr(at, '>');
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start + 1));
+}
+
+/* The element @id has each of the attributes @...: "checked=\"checked\"". */
+static void
+assert_tag(
+	const gchar *body,
+	const gchar *id,
+	...
+){
+	g_autofree gchar *tag = tag_of(body, id);
+	const gchar *attribute;
+	va_list args;
+
+	va_start(args, id);
+	while ((attribute = va_arg(args, const gchar *)) != NULL) {
+		if (g_str_has_prefix(attribute, "!"))
+			assert_lacks(tag, attribute + 1);
+		else
+			assert_contains(tag, attribute);
+	}
+	va_end(args);
+}
+
+static guint
+hardcover_queries(Fixture *fx)
+{
+	return axis_test_hardcover_count(fx->hc, &fx->hc->queries);
+}
+
+/* The follows that are due, read again as the job does. */
+static AxisBooksFollowsReport
+refresh_due(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisBooksFollowsReport report;
+
+	axis_test_db_exec(fx->t->db, "UPDATE book_follow SET next_refresh_at = now() - interval '1 minute'");
+	g_assert_true(axis_books_follows_refresh(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+static void
+set_later(
+	Fixture  *fx,
+	gboolean  later
+){
+	g_mutex_lock(&fx->hc->lock);
+	fx->hc->later = later;
+	g_mutex_unlock(&fx->hc->lock);
+}
+
+/* Follows "Saltmere Cycle" from its form, "Only main books" ticked; returns
+ * the follow's id. */
+static gint64
+follow_cycle(Fixture *fx)
+{
+	g_autofree gchar *path = g_strdup_printf("/books/series/follow?series=%" G_GINT64_FORMAT, series_id(fx));
+	g_autofree gchar *form = g_strdup_printf("series=%" G_GINT64_FORMAT "&profile=0&root=0&main_only=yes",
+		series_id(fx));
+	AxisTestReply reply = post_as(fx, fx->admin, path, "/books/series/follow", form);
+	const gchar *location;
+	gint64 follow;
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	g_assert_true(g_str_has_prefix(location, "/books/series?done=followed"));
+	follow = query_int(fx, "SELECT id FROM book_follow WHERE kind = 'series'");
+	{
+		g_autofree gchar *place = g_strdup_printf("#follow-%" G_GINT64_FORMAT, follow);
+
+		g_assert_true(g_str_has_suffix(location, place));
+	}
+	axis_test_reply_clear(&reply);
+	return follow;
+}
+
+/*
+ * Spec (books): A series of four.  Followed from the first book's page,
+ * the books at places 1, 2 and 3 are Axis's (the first was already, and is
+ * not added again), and the novella at 2.5 and the omnibus are listed on the
+ * Series page as not taken, each with its reason.  One question to
+ * Hardcover.  A viewer sees the page and may not follow; a series is
+ * followed once; ending the follow with "Also remove the books it added
+ * that have no file" removes those two, and not the first book.
+ */
+static void
+test_series_four(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *form_path = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 ledger = add_ledger_from_hardcover(fx);
+	AxisTestReply reply;
+	gint64 follow;
+	guint asked;
+
+	/* The book's page offers to follow its series and its author. */
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, ledger);
+	form_path = g_strdup_printf("/books/series/follow?series=%" G_GINT64_FORMAT, series_id(fx));
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	text = g_strdup_printf("<span>The series Saltmere Cycle: </span><a href=\"%s\">Follow this series</a>", form_path);
+	assert_contains(reply.body, text);
+	g_free(text);
+	text = g_strdup_printf("<span>The author Ann Example: </span><a href=\"/books/authors/follow?author=%"
+		G_GINT64_FORMAT "\">Follow this author</a>", ann_id(fx));
+	assert_contains(reply.body, text);
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, page);
+	assert_lacks(reply.body, "Follow this series");
+	axis_test_reply_clear(&reply);
+
+	/* The form: profile, folder, "Only main books" ticked. */
+	reply = get_as(fx, fx->admin, form_path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Follow the series Saltmere Cycle");
+	assert_contains(reply.body, "Format profile of the books it adds");
+	assert_contains(reply.body, "Library folder of the books it adds");
+	assert_tag(reply.body, "follow-main-only", "name=\"main_only\"", "value=\"yes\"", "checked=\"checked\"", NULL);
+	assert_contains(reply.body, ">Only main books</label>");
+	assert_csp_clean(reply.body);
+	save_page("series-follow.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, form_path);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_free(text);
+	text = g_strdup_printf("series=%" G_GINT64_FORMAT "&profile=0&root=0&main_only=yes", series_id(fx));
+	reply = post_as(fx, fx->viewer, "/books", "/books/series/follow", text);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+
+	asked = hardcover_queries(fx);
+	follow = follow_cycle(fx);
+	g_assert_cmpuint(hardcover_queries(fx), ==, asked + 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+	g_assert_cmpint(book_of(fx, "9100001"), ==, ledger);
+	g_assert_cmpint(book_of(fx, "9100002"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100003"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100005"), ==, 0);
+	g_assert_cmpint(book_of(fx, "9100004"), ==, 0);
+	g_free(text);
+	text = g_strdup_printf("SELECT count(*) FROM book WHERE follow_id = %" G_GINT64_FORMAT " AND added_how = 'series'"
+		" AND monitored", follow);
+	g_assert_cmpint(query_int(fx, text), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE follow_id IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE state = 'skipped'"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'followed' AND by_user = 'root'"), ==,
+		1);
+
+	/* The Series page: the follow, each book with its place and state, and
+	 * why the two were not taken. */
+	reply = get_as(fx, fx->admin, "/books/series?done=followed");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_free(text);
+	text = g_strdup_printf("id=\"follow-%" G_GINT64_FORMAT "\"", follow);
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "Followed. The list below says which books Axis added, and why it left any out.");
+	assert_contains(reply.body, "The Brinewater Oath");
+	assert_contains(reply.body, "A Saltmere Interlude");
+	assert_contains(reply.body, "Its place is 2.5, between the series&#39; main books, so it is not one of them.");
+	assert_contains(reply.body, "A compilation of books 1-3, not a main book of the series.");
+	assert_contains(reply.body, "The main books: each with a whole number in the series, not a compilation");
+	assert_contains(reply.body, ">Read it again now</button>");
+	assert_contains(reply.body, ">Also remove the books it added that have no file</label>");
+	assert_contains(reply.body, "No book in Books is in a series that you do not follow.");
+	assert_csp_clean(reply.body);
+	save_page("series.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books/series");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "A Saltmere Interlude");
+	assert_no_action(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A book it added says so on its page. */
+	g_free(page);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, book_of(fx, "9100002"));
+	reply = get_as(fx, fx->admin, page);
+	g_free(text);
+	text = g_strdup_printf("<span>The follow of the series Saltmere Cycle. </span><a href=\"/books/series#follow-%"
+		G_GINT64_FORMAT "\">Open the follow</a>", follow);
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "<span>The series Saltmere Cycle: followed. </span>");
+	axis_test_reply_clear(&reply);
+
+	/* Followed once. */
+	reply = get_as(fx, fx->admin, form_path);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "You follow this series already.");
+	axis_test_reply_clear(&reply);
+	g_free(text);
+	text = g_strdup_printf("series=%" G_GINT64_FORMAT "&profile=0&root=0&main_only=yes", series_id(fx));
+	reply = post_as(fx, fx->admin, "/books/series", "/books/series/follow", text);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* Ended, with the books it added that have no file. */
+	g_free(page);
+	page = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "/remove", follow);
+	reply = post_as(fx, fx->admin, "/books/series", page, "books=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=unfollowed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+	g_assert_cmpint(book_of(fx, "9100001"), ==, ledger);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'unfollowed' AND text LIKE"
+		" '%removed 2 books it added%'"), ==, 1);
+	reply = get_as(fx, fx->admin, "/books/series");
+	assert_contains(reply.body, "You follow no series yet.");
+	assert_contains(reply.body, "Follow this series</a>");
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
+/*
+ * Spec (books): A book published later.  Hardcover lists a fourth book of
+ * the followed series, first published in 2090: the next refresh adds it,
+ * Not out yet, and its history says the series' follow added it.  Reading
+ * again adds nothing twice, does not bring back a book a person removed nor
+ * watch again one a person stopped; a book Hardcover no longer lists stays,
+ * and its page says so; a follow whose reads fail three times in a row is a
+ * notice that links to it.
+ */
+static void
+test_series_published_later(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisBookFacts) facts = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *text = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+	gint64 follow;
+	gint64 reckoning;
+
+	(void)add_ledger_from_hardcover(fx);
+	follow = follow_cycle(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* Not due: nothing is asked. */
+	g_assert_true(axis_books_follows_refresh(fx->books, NULL, &report, &error));
+	g_assert_cmpuint(report.refreshed, ==, 0);
+
+	set_later(fx, TRUE);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpuint(report.failed, ==, 0);
+	reckoning = book_of(fx, "9100006");
+	g_assert_cmpint(reckoning, >, 0);
+	g_assert_true(axis_books_get(fx->books, reckoning, &facts, &error));
+	g_assert_cmpint(axis_book_derive(facts, NULL), ==, AXIS_BOOK_NOT_OUT_YET);
+	text = g_strdup_printf("SELECT count(*) FROM book_event WHERE book_id = %" G_GINT64_FORMAT " AND kind = 'added'"
+		" AND text = 'Added by the follow of the series Saltmere Cycle.' AND by_user IS NULL", reckoning);
+	g_assert_cmpint(query_int(fx, text), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE refreshed_at IS NOT NULL AND failures = 0"
+		" AND next_refresh_at > now() + interval '23 hours'"), ==, 1);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, reckoning);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Not out yet");
+	assert_contains(reply.body, "The follow of the series Saltmere Cycle.");
+	axis_test_reply_clear(&reply);
+
+	/* Again: nothing twice; a removed book stays removed, a stopped one
+	 * stopped. */
+	g_assert_true(axis_books_remove(fx->books, book_of(fx, "9100002"), "root", &error));
+	g_assert_no_error(error);
+	g_free(text);
+	text = g_strdup_printf("UPDATE book SET monitored = false WHERE id = %" G_GINT64_FORMAT, book_of(fx, "9100003"));
+	axis_test_db_exec(fx->t->db, text);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(book_of(fx, "9100002"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE monitored"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* Read it again now, a person's: the same. */
+	g_free(page);
+	page = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "/refresh", follow);
+	reply = post_as(fx, fx->admin, "/books/series", page, NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=read");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* No longer listed: it stays, and its page says so. */
+	set_later(fx, FALSE);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpint(book_of(fx, "9100006"), ==, reckoning);
+	g_free(page);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, reckoning);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Hardcover no longer lists it in the series Saltmere Cycle; it stays in Books.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/series");
+	assert_contains(reply.body, "Not out yet; Hardcover no longer lists it here");
+	axis_test_reply_clear(&reply);
+
+	/* Three failed reads in a row (Hardcover no longer lists the series
+	 * under its key): a notice that links to the follow. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_book_series_key SET value = '7100099' WHERE value = '7100001'");
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.failed, ==, 1);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "The followed series");
+	axis_test_reply_clear(&reply);
+	(void)refresh_due(fx);
+	(void)refresh_due(fx);
+	g_assert_cmpint(query_int(fx, "SELECT failures FROM book_follow"), ==, 3);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "<span>The followed series </span><bdi>Saltmere Cycle</bdi><span> could not be read at"
+		" Hardcover 3 times in a row, so Axis adds nothing new of it: Hardcover lists no book in that series.</span>");
+	g_free(text);
+	text = g_strdup_printf("href=\"/books/series#follow-%" G_GINT64_FORMAT "\"", follow);
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "Open the Series page");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/series");
+	assert_contains(reply.body, "The last 3 reads failed: Hardcover lists no book in that series.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_book_series_key SET value = '7100001' WHERE value = '7100099'");
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "The followed series");
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
+/*
+ * Spec (books): Only new books.  Following Ann Example with "Only new
+ * books" adds nothing at once; when Hardcover later lists a new work of
+ * hers (2090), the refresh adds it, and not an older one it lists only now
+ * (2015).
+ */
+static void
+test_author_only_new(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form_path = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *text = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+	gint64 follow;
+
+	(void)add_ledger_from_hardcover(fx);
+	reply = get_as(fx, fx->admin, "/books/authors");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "You follow no author yet.");
+	form_path = g_strdup_printf("/books/authors/follow?author=%" G_GINT64_FORMAT, ann_id(fx));
+	text = g_strdup_printf("<a href=\"%s\">Follow this author</a>", form_path);
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "Ann Example");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, form_path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Follow the author Ann Example");
+	assert_tag(reply.body, "follow-mode-new", "name=\"mode\"", "value=\"new\"", "checked=\"checked\"", NULL);
+	assert_tag(reply.body, "follow-mode-all", "name=\"mode\"", "value=\"all\"", "!checked", NULL);
+	assert_contains(reply.body, ">Only new books</label>");
+	assert_contains(reply.body, ">All books</label>");
+	assert_csp_clean(reply.body);
+	save_page("author-follow.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	form = g_strdup_printf("author=%" G_GINT64_FORMAT "&mode=new&profile=0&root=0", ann_id(fx));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/books/authors?done=followed");
+	axis_test_reply_clear(&reply);
+	follow = query_int(fx, "SELECT id FROM book_follow WHERE kind = 'author' AND mode = 'new'");
+	g_assert_cmpint(follow, >, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE state = 'before'"), ==, 6);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE state = 'managed'"), ==, 1);
+
+	set_later(fx, TRUE);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpint(book_of(fx, "9100006"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100009"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 2);
+	g_free(text);
+	text = g_strdup_printf("SELECT count(*) FROM book WHERE follow_id = %" G_GINT64_FORMAT " AND added_how = 'author'",
+		follow);
+	g_assert_cmpint(query_int(fx, text), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'added' AND text = 'Added by the follow"
+		" of the author Ann Example.'"), ==, 1);
+	g_free(text);
+	text = g_strdup_printf("SELECT state || ': ' || reason FROM book_follow_work WHERE title_id = %" G_GINT64_FORMAT,
+		work_of(fx, "9100009"));
+	{
+		g_autofree gchar *state = axis_test_db_query(fx->t->db, text);
+
+		g_assert_cmpstr(state, ==, "before: First published before the follow began.");
+	}
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+
+	reply = get_as(fx, fx->admin, "/books/authors");
+	assert_contains(reply.body, "Only new books: each book first published after the follow began");
+	assert_contains(reply.body, "The Saltmere Reckoning");
+	assert_contains(reply.body, "earlier books of the author&#39;s are not taken: Hardcover listed them before the follow"
+		" began.");
+	assert_lacks(reply.body, "Das Saltmere-Kontobuch");
+	assert_csp_clean(reply.body);
+	save_page("authors.html", reply.body);
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
+/*
+ * Spec (books): All books, reviewed.  "All books" first lists Ann
+ * Example's works, nothing added: the German translation, the omnibus and
+ * the summary unticked with their reasons, the book Axis manages unticked
+ * and not to be ticked, her other books ticked.  The person's answer adds
+ * what was left ticked; a book the list did not show is refused.
+ */
+static void
+test_author_all_reviewed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form_path = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *text = NULL;
+	GString *answer;
+	AxisTestReply reply;
+	const gchar *const works[] = { "9100001", "9100002", "9100003", "9100004", "9100005", "9100007", "9100008", NULL };
+	guint i;
+
+	(void)add_ledger_from_hardcover(fx);
+	form_path = g_strdup_printf("/books/authors/follow?author=%" G_GINT64_FORMAT, ann_id(fx));
+	form = g_strdup_printf("author=%" G_GINT64_FORMAT "&mode=all&profile=0&root=0", ann_id(fx));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Follow the author Ann Example: all books");
+	assert_contains(reply.body, "Its editions are in German, while most of Ann Example&#39;s books are in English: it is"
+		" likely a translation.");
+	assert_contains(reply.body, "A compilation, such as a box set or an omnibus.");
+	assert_contains(reply.body, "Its title says it is a summary of a book or a guide to one.");
+	assert_contains(reply.body, "Axis manages it already.");
+	assert_contains(reply.body, ">Follow and add the ticked books</button>");
+	assert_contains(reply.body, "name=\"reviewed\"");
+	assert_lacks(reply.body, "Made-up Harbour Stories");
+	text = g_strdup_printf("pick-%" G_GINT64_FORMAT, work_of(fx, "9100007"));
+	assert_tag(reply.body, text, "aria-label=\"Add Das Saltmere-Kontobuch\"", "value=\"yes\"", "!checked", NULL);
+	g_free(text);
+	text = g_strdup_printf("pick-%" G_GINT64_FORMAT, work_of(fx, "9100002"));
+	assert_tag(reply.body, text, "aria-label=\"Add The Brinewater Oath\"", "checked=\"checked\"", NULL);
+	g_free(text);
+	text = g_strdup_printf("pick-%" G_GINT64_FORMAT, work_of(fx, "9100001"));
+	assert_tag(reply.body, text, "aria-label=\"Add The Saltmere Ledger\"", "disabled=\"disabled\"", "!checked",
+		NULL);
+	g_free(text);
+	text = g_strdup_printf("name=\"listed_%" G_GINT64_FORMAT "\"", work_of(fx, "9100008"));
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "3 of 7 books are ticked.");
+	assert_csp_clean(reply.body);
+	save_page("author-review.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+
+	/* A viewer may not; nor a book the list did not show. */
+	reply = post_as(fx, fx->viewer, "/books", "/books/authors/follow", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_free(text);
+	text = g_strdup_printf("%s&reviewed=yes&listed_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes", form,
+		work_of(fx, "9100006") > 0 ? work_of(fx, "9100006") : (gint64)999999, work_of(fx, "9100006") > 0 ?
+		work_of(fx, "9100006") : (gint64)999999);
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", text);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "A book ticked is not one of the author&#39;s that the list showed.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+
+	/* The answer: every work listed; The Brinewater Oath and The Copperfen
+	 * Gate left ticked, the novella unticked by the person. */
+	answer = g_string_new(form);
+	g_string_append(answer, "&reviewed=yes");
+	for (i = 0; works[i] != NULL; i++)
+		g_string_append_printf(answer, "&listed_%" G_GINT64_FORMAT "=yes", work_of(fx, works[i]));
+	g_string_append_printf(answer, "&pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes",
+		work_of(fx, "9100002"), work_of(fx, "9100003"));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", answer->str);
+	g_string_free(answer, TRUE);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "/books/authors?done=followed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+	g_assert_cmpint(book_of(fx, "9100002"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100003"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100005"), ==, 0);
+	g_assert_cmpint(book_of(fx, "9100007"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE mode = 'all'"), ==, 1);
+	g_free(text);
+	text = g_strdup_printf("SELECT state || ': ' || reason FROM book_follow_work WHERE title_id = %" G_GINT64_FORMAT,
+		work_of(fx, "9100005"));
+	{
+		g_autofree gchar *state = axis_test_db_query(fx->t->db, text);
+
+		g_assert_cmpstr(state, ==, "before: Left unticked when the follow began.");
+	}
+	reply = get_as(fx, fx->admin, "/books/authors");
+	assert_contains(reply.body, "All books (the ones left ticked when it began), then each book first published after"
+		" the follow began");
+	assert_contains(reply.body, "The Brinewater Oath");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1969,5 +2583,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/dismissed", Fixture, NULL, test_import_folder_dismissed);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/held-and-grouped", Fixture, NULL,
 		test_import_folder_held_and_grouped);
+	AXIS_TEST_ADD_DB_CASE("/books/series/four", Fixture, NULL, test_series_four);
+	AXIS_TEST_ADD_DB_CASE("/books/series/published-later", Fixture, NULL, test_series_published_later);
+	AXIS_TEST_ADD_DB_CASE("/books/author/only-new", Fixture, NULL, test_author_only_new);
+	AXIS_TEST_ADD_DB_CASE("/web/books/author-all-reviewed", Fixture, NULL, test_author_all_reviewed);
 	return g_test_run();
 }

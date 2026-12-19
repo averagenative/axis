@@ -9,7 +9,7 @@
  *
  * Spec scenarios (metadata): A work with its series; An answer of another
  * shape; Signed in; Refused; A search by an author's name; A cover from
- * Hardcover.
+ * Hardcover; The refresh's share is spent.
  *
  * No request ever goes to Hardcover or Open Library: the stand-ins are
  * tests/axis-test-hardcover.h and tests/axis-test-books.h, answering the
@@ -49,6 +49,7 @@
 #include "meta/axis-meta-hardcover-parse.h"
 #include "meta/axis-meta-oauth-parse.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-follows.h"
 #include "quality/axis-quality-store.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
@@ -1912,6 +1913,105 @@ test_signin_ends(Fixture *fx, gconstpointer data)
 	assert_secrets_kept(fx);
 }
 
+/*
+ * Spec (metadata): The refresh's share is spent.  The refresh of follows
+ * asks Hardcover at most its share of the day: past it, nothing is sent and
+ * the follows not yet read wait for the next day, still due, while a
+ * person's search, add and follow are still answered.
+ */
+static void
+test_refresh_share_spent(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GArray) works = NULL;
+	AxisMetaSearchAnswer answer;
+	AxisMetaSigninStatus status;
+	AxisBooksFollowsReport report;
+	AxisBooksFollowSpec spec;
+	gboolean complete = FALSE;
+	gint64 series = 0;
+	gint64 follow = 0;
+	guint added = 0;
+	guint sent;
+
+	sign_in(fx);
+	/* A share of two: two reads, and the third is not sent. */
+	g_assert_true(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 2, NULL, &series,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpint(series, >, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_series_member m JOIN meta_book_series_key k"
+		" ON k.series_id = m.series_id WHERE k.value = '7100001'"), ==, 5);
+	g_assert_true(axis_meta_fetch_author_works(fx->meta, AXIS_META_HARDCOVER_NAME, "8100001", 2, NULL, &works,
+		&complete, &error));
+	g_assert_no_error(error);
+	g_assert_true(complete);
+	/* Her works, not the book she wrote a foreword for. */
+	g_assert_cmpuint(works->len, ==, 7);
+	sent = requests_to_hardcover(fx);
+	g_assert_false(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 2, NULL, &series,
+		&error));
+	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
+	assert_contains(error->message, "the refresh of follows has used its 2 questions of Hardcover for today");
+	g_clear_error(&error);
+	g_assert_cmpuint(requests_to_hardcover(fx), ==, sent);
+	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
+	g_assert_cmpint(status.share_used, ==, 2);
+	g_assert_cmpint(status.budget_used, ==, 2);
+	axis_meta_signin_status_clear(&status);
+
+	/* A person's search is still answered by Hardcover, and a person's
+	 * read of the series. */
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "still asked", 0, WAIT,
+		&answer, &error));
+	g_assert_false(answer.saved);
+	axis_meta_search_answer_clear(&answer);
+	g_assert_true(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 0, NULL, &series,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(requests_to_hardcover(fx), ==, sent + 4);
+
+	/* The module's refresh, with a share of three (two used): the series
+	 * and the author are followed, a person's follows (not counted), and
+	 * both are due; the series is read, and the author waits, still due. */
+	g_assert_true(axis_settings_set(fx->settings, "books.provider_budget", "3", &error));
+	g_assert_no_error(error);
+	memset(&spec, 0, sizeof(spec));
+	spec.kind = AXIS_BOOKS_FOLLOW_SERIES;
+	spec.target_id = series;
+	spec.main_only = TRUE;
+	g_assert_true(axis_books_follow_start(fx->books, &spec, "root", &follow, &added, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(added, ==, 3);
+	spec.kind = AXIS_BOOKS_FOLLOW_AUTHOR;
+	spec.target_id = query_int(fx, "SELECT author_id FROM meta_book_author_key WHERE value = '8100001'");
+	g_assert_true(axis_books_follow_start(fx->books, &spec, "root", &follow, &added, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(added, ==, 0);
+	axis_meta_signin_get_status(fx->meta, AXIS_META_HARDCOVER_NAME, &status);
+	g_assert_cmpint(status.share_used, ==, 2);
+	axis_meta_signin_status_clear(&status);
+	axis_test_db_exec(fx->t->db, "UPDATE book_follow SET next_refresh_at = now() - CASE kind WHEN 'series' THEN"
+		" interval '2 minutes' ELSE interval '1 minute' END");
+	sent = requests_to_hardcover(fx);
+	g_assert_true(axis_books_follows_refresh(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.waiting, ==, 1);
+	g_assert_cmpuint(report.failed, ==, 0);
+	g_assert_cmpuint(requests_to_hardcover(fx), ==, sent + 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'author' AND next_refresh_at <= now()"
+		" AND failures = 0 AND last_error IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'series' AND next_refresh_at > now()"),
+		==, 1);
+	/* Still a person's search. */
+	g_assert_true(axis_meta_search(fx->meta, AXIS_META_HARDCOVER_NAME, AXIS_META_KIND_BOOK, "asked again", 0, WAIT,
+		&answer, &error));
+	g_assert_false(answer.saved);
+	axis_meta_search_answer_clear(&answer);
+	(void)data;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1933,5 +2033,6 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/author-pages", Fixture, NULL, test_author_pages);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/budget", Fixture, NULL, test_budget);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-ends", Fixture, NULL, test_signin_ends);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refresh-share-spent", Fixture, NULL, test_refresh_share_spent);
 	return g_test_run();
 }

@@ -478,13 +478,23 @@ axis_books_cover_provider(AxisBooks *self);
  * @profile_id: its format profile; 0 for the first built-in one
  * @root_id: its library folder for Books; 0 for none
  * @monitored: whether Axis looks for it
+ * @follow_id: (stages 4 and 5) the follow that adds it, or 0 for one added
+ *   by hand; it is added as the follow's kind says ('series', 'author')
+ * @how: (nullable) the words of its history's "added" line, when a follow
+ *   adds it ("Added by the follow of the series Saltmere Cycle.")
+ * @stored_only: add it from what is stored, asking no provider for its
+ *   whole record or a cover (a follow, which keeps to its share of the
+ *   provider's day; the record is fetched when its page is opened)
  */
 typedef struct
 {
-	gint64   title_id;
-	gint64   profile_id;
-	gint64   root_id;
-	gboolean monitored;
+	gint64       title_id;
+	gint64       profile_id;
+	gint64       root_id;
+	gboolean     monitored;
+	gint64       follow_id;
+	const gchar *how;
+	gboolean     stored_only;
 } AxisBooksAdd;
 
 /**

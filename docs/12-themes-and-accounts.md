@@ -11,7 +11,9 @@ ask for a movie or a series
 but changes nothing else. A user can also read and download books, when an
 administrator allows it for that user: see [Let a user read and download
 books](31-read-or-download-a-book.md#let-a-user-read-and-download-books).
-Books can't be requested yet.
+A user sees the book series and authors that Axis follows, and only an
+administrator can follow one or stop following it. Books can't be requested
+yet.
 
 ## Before you begin
 

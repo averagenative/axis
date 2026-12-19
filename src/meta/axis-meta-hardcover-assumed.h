@@ -150,4 +150,36 @@
 #define AXIS_META_HARDCOVER_IMAGE_HOST   "assets.hardcover.app"
 #define AXIS_META_HARDCOVER_IMAGE_ORIGIN "https://assets.hardcover.app"
 
+/* 13. A series' works (add-books-module, stage 4, the follow of a series):
+ * the top-level book_series, filtered by series_id and by the book's
+ * canonical_id being null, ordered by position (unnumbered places last) and
+ * then by the book's users_count, most read first, at most
+ * AXIS_META_HARDCOVER_SERIES_WORKS entries; each entry position (a number,
+ * or null), details ("1-3" for a compilation), compilation, series {id,
+ * name, primary_books_count} and book (as 10, brief).  Read in the
+ * documentation's guide "Getting All Books in a Series" and the book_series
+ * schema page (2026-12-19), which filter and order the same way.  ASSUMED:
+ * that read:catalog may read book_series at the top level, and that the
+ * first book at a whole-number place is the series' book there (a second
+ * one at that place, such as another edition entered as a book or a
+ * translation, is read as not a main book).  One request of the day's
+ * budget. */
+#define AXIS_META_HARDCOVER_SERIES_WORKS 200
+
+/* 14. An author's books (stage 5, the follow of an author): the top-level
+ * contributions, filtered by author_id, contributable_type "Book" and the
+ * book's canonical_id being null, ordered by the book's release_date (the
+ * newest first, undated first), AXIS_META_HARDCOVER_AUTHOR_PAGE a page with
+ * offset; each entry contribution (as 10) and book (as 10, brief, with its
+ * five most read editions' id and language {code2, code3}).  Read in the
+ * documentation's guide "Getting an Author's Books" and the contributions
+ * schema page (2026-12-19), which page an author's contributions by limit
+ * and offset because a list of them is capped.  ASSUMED: that read:catalog
+ * may read contributions at the top level, and that a work's language is
+ * that of its editions (a book has no language of its own in the schema).
+ * A page is one request; at most AXIS_META_HARDCOVER_AUTHOR_PAGES pages are
+ * read of one author. */
+#define AXIS_META_HARDCOVER_AUTHOR_PAGE  100
+#define AXIS_META_HARDCOVER_AUTHOR_PAGES 10
+
 #endif /* AXIS_META_HARDCOVER_ASSUMED_H */

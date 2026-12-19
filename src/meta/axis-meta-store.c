@@ -624,6 +624,53 @@ store_book_series(
 		" WHERE k.series_id = s.id)", 0, NULL, NULL, error);
 }
 
+gboolean
+axis_meta_store_series_members(
+	AxisDbConn                *conn,
+	const gchar               *provider,
+	const AxisMetaSeriesList  *list,
+	GArray                    *ids,
+	gint64                    *series_id,
+	GError                   **error
+){
+	g_autofree gchar *series_text = NULL;
+	g_autoptr(GString) listed = g_string_new("{");
+	const gchar *params[4];
+	guint i;
+
+	g_return_val_if_fail(list->series->key != NULL && ids->len == list->places->len, FALSE);
+
+	*series_id = 0;
+	if (!book_series(conn, provider, list->series, series_id, error))
+		return FALSE;
+	series_text = g_strdup_printf("%" G_GINT64_FORMAT, *series_id);
+	for (i = 0; i < ids->len; i++) {
+		const AxisMetaBookSeries *place = g_ptr_array_index(list->places, i);
+		g_autofree gchar *id_text = g_strdup_printf("%" G_GINT64_FORMAT, g_array_index(ids, gint64, i));
+
+		g_string_append_printf(listed, "%s%s", i > 0 ? "," : "", id_text);
+		params[0] = series_text;
+		params[1] = id_text;
+		params[2] = place->position;
+		params[3] = place->main ? "true" : "false";
+		if (!axis_db_conn_exec(conn, "INSERT INTO meta_book_series_member (series_id, title_id, position, sort_key, main)"
+		        " VALUES ($1::bigint, $2::bigint, $3::text, CASE WHEN $3::text IS NULL THEN NULL"
+		        " ELSE split_part($3::text, '-', 1)::numeric"
+		        " END, $4::boolean) ON CONFLICT (series_id, title_id) DO UPDATE SET position = EXCLUDED.position,"
+		        " sort_key = EXCLUDED.sort_key, main = EXCLUDED.main", 4, params, NULL, error))
+			return FALSE;
+	}
+	g_string_append_c(listed, '}');
+	if (list->cut)
+		return TRUE;
+	/* The whole series was answered: a work it no longer lists is no
+	 * member of it now. */
+	params[0] = series_text;
+	params[1] = listed->str;
+	return axis_db_conn_exec(conn, "DELETE FROM meta_book_series_member WHERE series_id = $1::bigint"
+		" AND NOT (title_id = ANY ($2::bigint[]))", 2, params, NULL, error);
+}
+
 /*
  * A book's part of an answer, for the work @id_text: from the record
  * provider (@record), its own facts and its people in order (the people a

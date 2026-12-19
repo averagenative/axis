@@ -1634,6 +1634,231 @@ axis_meta_fetch_list(
 	return TRUE;
 }
 
+/* ── A series' works and an author's (add-books-module, stages 4 and 5) ── */
+
+/* The most pages of an author's works read in one go. */
+#define AXIS_META_FOLLOW_MAX_PAGES 10
+
+/* The provider @name, with what a follow asks of it, and its fetch handle
+ * filled in with @share. */
+static AxisMetaProviderEntry *
+follow_provider(
+	AxisMeta       *self,
+	const gchar    *name,
+	gboolean        series,
+	gint64          share,
+	GCancellable   *cancellable,
+	AxisMetaFetch  *fetch,
+	GError        **error
+){
+	AxisMetaProviderEntry *entry = axis_meta_entry_find(self, name);
+
+	if (entry == NULL || (series ? entry->info->series_works == NULL : entry->info->author_works == NULL)) {
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "%s does not list the works of %s",
+			entry != NULL ? entry->info->label : "that provider", series ? "a series" : "an author");
+		return NULL;
+	}
+	if (g_atomic_int_get(&self->stopped)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "the daemon is stopping");
+		return NULL;
+	}
+	memset(fetch, 0, sizeof(*fetch));
+	fetch->meta = self;
+	fetch->provider = entry;
+	fetch->cancellable = cancellable != NULL ? cancellable : self->cancel;
+	fetch->deadline_us = g_get_monotonic_time() + (gint64)background_ms(self) * 1000;
+	fetch->share_limit = MAX(share, 0);
+	return entry;
+}
+
+/* Stores the brief records @titles, their ids in @ids (a work merged into
+ * another stored work has that one's id). */
+static gboolean
+store_briefs(
+	AxisMeta               *self,
+	AxisMetaProviderEntry  *entry,
+	GPtrArray              *titles,
+	AxisDbConn             *conn,
+	GArray                 *ids,
+	GError                **error
+){
+	guint i;
+
+	for (i = 0; i < titles->len; i++) {
+		AxisMetaTitle *title = g_ptr_array_index(titles, i);
+		gint64 stored = 0;
+
+		if (!axis_meta_store_title_from(conn, title, entry->info->secondary, &stored, error))
+			return FALSE;
+		title->id = stored;
+		g_array_append_val(ids, stored);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_meta_fetch_series_works(
+	AxisMeta      *self,
+	const gchar   *provider,
+	const gchar   *key,
+	gint64         share,
+	GCancellable  *cancellable,
+	gint64        *series_id,
+	GError       **error
+){
+	g_autoptr(AxisMetaSeriesList) list = NULL;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	AxisDbConn *conn;
+	guint i;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && series_id != NULL, FALSE);
+
+	*series_id = 0;
+	entry = follow_provider(self, provider, TRUE, share, cancellable, &fetch, error);
+	if (entry == NULL)
+		return FALSE;
+	if (key == NULL || !axis_meta_id_valid(entry->info->name, key)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a series of the provider's");
+		return FALSE;
+	}
+	if (!entry->info->series_works(entry->info, &fetch, key, &list, error))
+		return FALSE;
+	if (list == NULL || list->series->name == NULL || list->titles->len != list->places->len) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: there is "
+			"no series");
+		return FALSE;
+	}
+	for (i = 0; i < list->titles->len; i++) {
+		if (!axis_meta_title_check(g_ptr_array_index(list->titles, i), entry->info->name, &problem)) {
+			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: %s", problem);
+			return FALSE;
+		}
+	}
+	conn = axis_db_pool_acquire(self->pool, &local);
+	if (conn == NULL) {
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	/* Each work in a transaction of its own, as any answer's; then the
+	 * series' members in one. */
+	ok = store_briefs(self, entry, list->titles, conn, ids, &local) && axis_db_conn_begin(conn, &local);
+	if (ok) {
+		ok = axis_meta_store_series_members(conn, entry->info->name, list, ids, series_id, &local) &&
+			axis_db_conn_commit(conn, &local);
+		if (!ok)
+			axis_db_conn_rollback(conn, NULL);
+	}
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		*series_id = 0;
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+axis_meta_fetch_author_works(
+	AxisMeta      *self,
+	const gchar   *provider,
+	const gchar   *key,
+	gint64         share,
+	GCancellable  *cancellable,
+	GArray       **title_ids,
+	gboolean      *complete,
+	GError       **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	g_autoptr(GError) local = NULL;
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	AxisDbConn *conn;
+	gboolean more = TRUE;
+	guint page;
+	guint i;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && title_ids != NULL, FALSE);
+
+	*title_ids = NULL;
+	if (complete != NULL)
+		*complete = FALSE;
+	entry = follow_provider(self, provider, FALSE, share, cancellable, &fetch, error);
+	if (entry == NULL)
+		return FALSE;
+	if (key == NULL || !axis_meta_id_valid(entry->info->name, key)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not an author of the "
+			"provider's");
+		return FALSE;
+	}
+	/* Every page first, then the store: a failure after the first page
+	 * stores nothing. */
+	for (page = 1; more; page++) {
+		g_autoptr(GPtrArray) titles = NULL;
+		g_autofree gchar *problem = NULL;
+
+		more = FALSE;
+		if (!entry->info->author_works(entry->info, &fetch, key, page, &titles, &more, error))
+			return FALSE;
+		for (i = 0; titles != NULL && i < titles->len; i++) {
+			AxisMetaTitle *title = g_ptr_array_index(titles, i);
+			gboolean twice = FALSE;
+			guint j;
+
+			if (!axis_meta_title_check(title, entry->info->name, &problem)) {
+				g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: %s",
+					problem);
+				return FALSE;
+			}
+			for (j = 0; j < all->len && !twice; j++)
+				twice = g_strcmp0(((AxisMetaTitle *)g_ptr_array_index(all, j))->provider_id, title->provider_id) == 0;
+			if (!twice)
+				g_ptr_array_add(all, g_ptr_array_steal_index(titles, i--));
+		}
+		/* A page is fetched within the background's time, each one. */
+		fetch.deadline_us = g_get_monotonic_time() + (gint64)background_ms(self) * 1000;
+		if (!more && complete != NULL)
+			*complete = TRUE;
+		/* At most AXIS_META_FOLLOW_MAX_PAGES pages of one author. */
+		if (more && page >= AXIS_META_FOLLOW_MAX_PAGES)
+			break;
+	}
+	conn = axis_db_pool_acquire(self->pool, &local);
+	if (conn == NULL) {
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	ok = store_briefs(self, entry, all, conn, ids, &local);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	/* Each once: two records found to be one work are one id. */
+	{
+		GArray *once = g_array_new(FALSE, FALSE, sizeof(gint64));
+
+		for (i = 0; i < ids->len; i++) {
+			gint64 id = g_array_index(ids, gint64, i);
+			gboolean twice = FALSE;
+			guint j;
+
+			for (j = 0; j < once->len && !twice; j++)
+				twice = g_array_index(once, gint64, j) == id;
+			if (!twice)
+				g_array_append_val(once, id);
+		}
+		*title_ids = once;
+	}
+	return TRUE;
+}
+
 gboolean
 axis_meta_fetch_genres(
 	AxisMeta      *self,

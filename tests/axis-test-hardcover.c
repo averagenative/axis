@@ -265,7 +265,21 @@ handle_query(
 	default:
 		break;
 	}
-	if (strstr(body, "books_by_pk") != NULL) {
+	if (strstr(body, "book_series(where") != NULL) {
+		id = variable(body, "id");
+		if (g_strcmp0(id, "7100001") == 0)
+			name = g_strdup(self->later ? "series-7100001-later.json" : "series-7100001.json");
+		else
+			answer_json(answer, 200, g_bytes_new_static("{\"data\": {\"book_series\": []}}", 29));
+	} else if (strstr(body, "contributions(where") != NULL) {
+		g_autofree gchar *offset = variable(body, "offset");
+
+		id = variable(body, "id");
+		if (g_strcmp0(id, "8100001") == 0 && g_strcmp0(offset, "0") == 0)
+			name = g_strdup(self->later ? "author-8100001-later.json" : "author-8100001.json");
+		else
+			answer_json(answer, 200, g_bytes_new_static("{\"data\": {\"contributions\": []}}", 31));
+	} else if (strstr(body, "books_by_pk") != NULL) {
 		id = variable(body, "id");
 		if (self->query_mode == AXIS_TEST_HARDCOVER_OTHER_SHAPE && g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0)
 			name = g_strdup("work-other-shape.json");
@@ -299,7 +313,8 @@ handle_query(
 	} else {
 		name = g_strdup("errors.json");
 	}
-	answer_file(answer, 200, name);
+	if (name != NULL)
+		answer_file(answer, 200, name);
 	add_headers(self, answer, FALSE);
 }
 

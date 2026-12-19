@@ -31,6 +31,7 @@
 
 #include "core/axis-http.h"
 #include "core/axis-setting.h"
+#include "meta/axis-meta-book.h"
 #include "meta/axis-meta-model.h"
 
 G_BEGIN_DECLS
@@ -332,6 +333,13 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  * @signin: (nullable): a provider a person signs Axis in to (Hardcover):
  *   it has no key (@key_header %NULL, no @login), serves books only, and
  *   asks with axis_meta_fetch_graphql()
+ * @series_works: (nullable): the works of the provider's series @key, in
+ *   its order, as brief records with their places (add-books-module, stage
+ *   4: the follow of a series)
+ * @author_works: (nullable): page @page (1 and up) of the works the
+ *   provider's author @key wrote, as brief records with their editions'
+ *   languages; *@more when a page after it may have more (stage 5: the
+ *   follow of an author)
  *
  * The fields for books (add-books-module): a provider whose @kinds hold
  * %AXIS_META_KIND_BOOK has @search, @title and @image_path; its @title
@@ -397,6 +405,11 @@ struct _AxisMetaProviderInfo
 	gdouble      rate_without_contact;
 
 	const AxisMetaSigninInfo *signin;
+
+	gboolean (*series_works)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *key,
+	                         AxisMetaSeriesList **list, GError **error);
+	gboolean (*author_works)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *key, guint page,
+	                         GPtrArray **titles, gboolean *more, GError **error);
 };
 
 /* A contact address that may go in a User-Agent: 3 to 100 printable ASCII

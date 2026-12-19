@@ -152,6 +152,10 @@ struct _AxisMetaFetch
 	 * (axis_meta_fetch_set_found()); -1 and %FALSE when it said nothing. */
 	gint64                 found_total;
 	gboolean               found_more;
+	/* The most questions of the provider's day that the questions asked
+	 * with a share may take together (the refresh of follows, stages 4 and
+	 * 5); 0 for a person's question, which has no share. */
+	gint64                 share_limit;
 };
 
 /* Wipes and frees a provider's token state (axis-meta.c's entry_free()). */
@@ -341,6 +345,21 @@ axis_meta_store_title_from(
 	gboolean              secondary,
 	gint64               *id,
 	GError              **error
+);
+
+/* (add-books-module, stage 4.)  The series of @list as @provider listed it
+ * (its name and count updated, or added under its key), and its members:
+ * the works @ids (stored already, parallel to @list->places) at their
+ * places, and, unless the answer was cut (@list->cut), no other work of it.
+ * A work's places in other series stay. */
+gboolean
+axis_meta_store_series_members(
+	AxisDbConn                *conn,
+	const gchar               *provider,
+	const AxisMetaSeriesList  *list,
+	GArray                    *ids,
+	gint64                    *series_id,
+	GError                   **error
 );
 
 /* The stored title @id: with its ids, and when @full its other names and

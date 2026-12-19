@@ -67,6 +67,7 @@ struct _AxisTestHardcover
 	gboolean              slow_down;	/* the next poll is answered slow_down */
 	gboolean              elsewhere;	/* the device answer's addresses are on another host */
 	gboolean              ratelimit;	/* RateLimit headers on every answer */
+	gboolean              later;	/* the series' and the author's later lists (a fourth book) */
 	gint64                day_remaining;	/* for the headers */
 	AxisTestHardcoverMode renew_mode;
 	AxisTestHardcoverMode query_mode;

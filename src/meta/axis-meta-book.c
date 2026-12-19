@@ -72,6 +72,29 @@ axis_meta_book_series_free(AxisMetaBookSeries *series)
 	g_free(series);
 }
 
+AxisMetaSeriesList *
+axis_meta_series_list_new(void)
+{
+	AxisMetaSeriesList *list = g_new0(AxisMetaSeriesList, 1);
+
+	list->series = g_new0(AxisMetaBookSeries, 1);
+	list->series->works = -1;
+	list->titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	list->places = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_book_series_free);
+	return list;
+}
+
+void
+axis_meta_series_list_free(AxisMetaSeriesList *list)
+{
+	if (list == NULL)
+		return;
+	axis_meta_book_series_free(list->series);
+	g_clear_pointer(&list->titles, g_ptr_array_unref);
+	g_clear_pointer(&list->places, g_ptr_array_unref);
+	g_free(list);
+}
+
 AxisMetaBook *
 axis_meta_book_new(void)
 {

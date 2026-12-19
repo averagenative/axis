@@ -30,6 +30,7 @@
 #include "modules/books/axis-books-private.h"
 #include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-calibre.h"
+#include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-read.h"
 
@@ -822,6 +823,7 @@ typedef struct
 	gboolean               may_read;	/* reads, downloads and sends books (axis-books-read.c) */
 	gint64                 user_id;
 	AxisBooksReadOffer     offer;
+	AxisBooksBookFollows   follows;	/* its series and authors, and the follow that added it */
 	GError                *error;
 } BookWork;
 
@@ -840,6 +842,7 @@ book_work_free(gpointer data)
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	axis_books_read_offer_clear(&work->offer);
+	axis_books_book_follows_clear(&work->follows);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -861,7 +864,8 @@ book_run(
 	if (work->answer.title != NULL)
 		work->poster = axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(work->answer.title),
 			work->answer.title->poster_ref, AXIS_META_ART_POSTER, TRUE);
-	if (!axis_books_history(self, work->id, 0, BOOK_HISTORY, &work->events, &work->error))
+	if (!axis_books_history(self, work->id, 0, BOOK_HISTORY, &work->events, &work->error) ||
+	    !axis_books_book_follows(self, work->id, work->facts->title_id, &work->follows, &work->error))
 		return;
 	work->searches = axis_books_get_acquire(self) != NULL;
 	if (!axis_books_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL, &work->error))
@@ -1242,6 +1246,86 @@ details_from(
 		answer->stale ? " (to be refreshed)" : "");
 }
 
+/* One line of the Follow fact: "The series Saltmere Cycle: Follow this
+ * series", or "...: followed (Open its follow)". */
+static void
+follow_line(
+	HtmxNode                    *lines,
+	const AxisBooksFollowTarget *target,
+	AxisBooksFollowKind          kind,
+	gboolean                     admin
+){
+	gboolean series = kind == AXIS_BOOKS_FOLLOW_SERIES;
+	const gchar *path = series ? AXIS_BOOKS_SERIES_PATH : AXIS_BOOKS_AUTHORS_PATH;
+	g_autofree gchar *before = g_strdup_printf("The %s %s: ", series ? "series" : "author", target->name);
+	HtmxNode *line = HTMX_NODE(htmx_p_new());
+
+	if (target->follow_id != 0) {
+		g_autofree gchar *href = g_strdup_printf("%s#follow-%" G_GINT64_FORMAT, path, target->follow_id);
+		g_autofree gchar *text = g_strdup_printf("%sfollowed. ", before);
+
+		ADD(lines, words_with_link(line, text, href, "Open its follow", "."));
+	} else if (!admin) {
+		g_object_unref(line);
+		return;
+	} else if (target->key == NULL) {
+		g_autofree gchar *text = g_strdup_printf("%sHardcover does not know %s by a key, so Axis cannot follow %s.",
+			before, series ? "this series" : "this author", series ? "it" : "them");
+
+		ADD(lines, text_node(line, NULL, text));
+	} else {
+		g_autofree gchar *href = g_strdup_printf("%s/follow?%s=%" G_GINT64_FORMAT, path, series ? "series" : "author",
+			target->id);
+
+		ADD(lines, words_with_link(line, before, href, series ? "Follow this series" : "Follow this author", NULL));
+	}
+}
+
+/* The follows of a book's page: which follow added it, the one Hardcover
+ * no longer lists it in, and beside each of its series and authors whether
+ * a follow follows it, or (an administrator's) Follow this series. */
+static void
+follow_facts(
+	HtmxNode *facts,
+	BookWork *work
+){
+	HtmxNode *lines = HTMX_NODE(htmx_div_new());
+	gboolean any = FALSE;
+	guint i;
+
+	if (work->follows.added_by != NULL) {
+		g_autofree gchar *href = g_strdup_printf("%s#follow-%" G_GINT64_FORMAT,
+			work->follows.added_by_kind == AXIS_BOOKS_FOLLOW_SERIES ? AXIS_BOOKS_SERIES_PATH : AXIS_BOOKS_AUTHORS_PATH,
+			work->follows.added_by_id);
+		g_autofree gchar *text = g_strdup_printf("The follow of %s. ", work->follows.added_by);
+
+		axis_web_browser_fact_node(facts, "Added by", words_with_link(HTMX_NODE(htmx_span_new()), text, href,
+			"Open the follow", "."));
+	}
+	if (work->follows.gone != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Hardcover no longer lists it in the series %s; it stays in Books.",
+			work->follows.gone);
+
+		axis_web_browser_fact(facts, "No longer listed", text);
+	}
+	for (i = 0; work->follows.series != NULL && i < work->follows.series->len; i++) {
+		guint before = g_list_length(htmx_node_get_children(lines));
+
+		follow_line(lines, g_ptr_array_index(work->follows.series, i), AXIS_BOOKS_FOLLOW_SERIES, work->admin);
+		any = any || g_list_length(htmx_node_get_children(lines)) > before;
+	}
+	for (i = 0; work->follows.authors != NULL && i < work->follows.authors->len; i++) {
+		guint before = g_list_length(htmx_node_get_children(lines));
+
+		follow_line(lines, g_ptr_array_index(work->follows.authors, i), AXIS_BOOKS_FOLLOW_AUTHOR, work->admin);
+		any = any || g_list_length(htmx_node_get_children(lines)) > before;
+	}
+	if (any)
+		axis_web_browser_fact_node(facts, "Follow", lines);
+	else
+		g_object_unref(lines);
+}
+
 static HtmxResponse *
 book_done(
 	AxisBooks   *self,
@@ -1376,6 +1460,7 @@ book_done(
 
 		axis_web_browser_fact(facts, "Series", places);
 	}
+	follow_facts(facts, work);
 	if (title != NULL) {
 		HtmxNode *ids = axis_web_meta_id_links(title);
 		g_autofree gchar *from = details_from(self->meta, &work->answer);
@@ -2874,7 +2959,8 @@ books_source(
 	    /* The EPUB copies: a book's third strike, and the converter's faults. */
 	    !axis_books_convert_attention(self, reading, items, error) ||
 	    /* The files of the import folders that wait for a person (stage 3). */
-	    !axis_books_import_folder_attention(self, reading, items, error))
+	    !axis_books_import_folder_attention(self, reading, items, error) ||
+	    !axis_books_follows_attention(self, reading, items, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *title = axis_db_result_get_text(result, i, 1);
@@ -3141,6 +3227,7 @@ axis_books_web_register(
 	axis_books_import_folder_register(self, web);
 	axis_books_calibre_register(self, web);
 	axis_books_duplicates_register(self, web);
+	axis_books_follows_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);

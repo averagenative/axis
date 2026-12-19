@@ -804,3 +804,234 @@ axis_meta_hardcover_parse_isbn(
 	}
 	return TRUE;
 }
+
+/* ── A series' works (stage 4) ──────────────────────────────────── */
+
+static const Field member_fields[] = {
+	{ "position", T_NUMBER, TRUE },
+	{ "details", T_STRING, TRUE },
+	{ "compilation", T_BOOL, TRUE },
+	{ "series", T_OBJECT, FALSE },
+	{ "book", T_OBJECT, TRUE },
+};
+
+/* A brief record of @book, or %NULL when it is a duplicate merged into
+ * another, has no title, or is not one Axis keeps. */
+static AxisMetaTitle *
+brief_of(const AxisJsonNode *book)
+{
+	AxisMetaTitle *title;
+
+	if (canonical_of(book) != 0 && canonical_of(book) != id_of(axis_json_member(book, "id")))
+		return NULL;
+	title = work_of(book, FALSE);
+	if (title->title == NULL || !axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, NULL)) {
+		axis_meta_title_free(title);
+		return NULL;
+	}
+	return title;
+}
+
+static gboolean
+listed_already(
+	const GPtrArray     *titles,
+	const AxisMetaTitle *title
+){
+	guint i;
+
+	for (i = 0; i < titles->len; i++) {
+		if (g_strcmp0(((const AxisMetaTitle *)g_ptr_array_index(titles, i))->provider_id, title->provider_id) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+gboolean
+axis_meta_hardcover_parse_series(
+	const gchar          *text,
+	gsize                 length,
+	const gchar          *key,
+	AxisMetaSeriesList  **out,
+	GError              **error
+){
+	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
+	g_autoptr(AxisMetaSeriesList) result = NULL;
+	g_autoptr(GHashTable) taken = NULL;
+	const AxisJsonNode *data;
+	const AxisJsonNode *list;
+	guint i;
+
+	*out = NULL;
+	if (doc == NULL || (data = data_of(doc, error)) == NULL)
+		return FALSE;
+	list = axis_json_member(data, "book_series");
+	if (axis_json_type(list) != AXIS_JSON_ARRAY)
+		return unreadable(error, "it has no list of a series' books");
+	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const AxisJsonNode *book = NULL;
+		g_autofree gchar *got = NULL;
+
+		if (!shaped(entry, member_fields, G_N_ELEMENTS(member_fields)) ||
+		    !shaped(axis_json_member(entry, "series"), series_fields, G_N_ELEMENTS(series_fields)))
+			return unreadable(error, "a place in the series is not of the shape Axis reads");
+		member(entry, "book", T_OBJECT, TRUE, &book);
+		if (book != NULL && !work_shaped(book, FALSE))
+			return unreadable(error, "a book of the series is not of the shape Axis reads");
+		got = id_text(axis_json_member(axis_json_member(entry, "series"), "id"));
+		if (g_strcmp0(got, key) != 0)
+			return unreadable(error, "it is not the series that was asked for");
+	}
+	if (axis_json_length(list) == 0) {
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s lists no book in that series", LABEL);
+		return FALSE;
+	}
+	result = axis_meta_series_list_new();
+	{
+		const AxisJsonNode *series = axis_json_member(axis_json_element(list, 0), "series");
+		gint64 works = -1;
+
+		result->series->key = g_strdup(key);
+		result->series->name = axis_meta_json_text(series, "name", AXIS_META_TITLE_MAX_CHARS);
+		if (!axis_json_get_integer(axis_json_member(series, "primary_books_count"), 0, 100000, &works))
+			works = -1;
+		result->series->works = (gint)works;
+	}
+	if (result->series->name == NULL)
+		return unreadable(error, "the series has no name");
+	result->cut = axis_json_length(list) >= AXIS_META_HARDCOVER_SERIES_WORKS;
+	/* Assumption 13: by place, the most read first at a place; a later work
+	 * at a whole-number place already given is not a main book. */
+	taken = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const AxisJsonNode *book = axis_json_member(entry, "book");
+		gboolean compilation = FALSE;
+		AxisMetaBookSeries *place;
+		AxisMetaTitle *title;
+
+		if (axis_json_type(book) != AXIS_JSON_OBJECT || (title = brief_of(book)) == NULL)
+			continue;
+		if (listed_already(result->titles, title)) {
+			axis_meta_title_free(title);
+			continue;
+		}
+		axis_json_get_boolean(axis_json_member(entry, "compilation"), &compilation);
+		place = g_new0(AxisMetaBookSeries, 1);
+		place->key = g_strdup(key);
+		place->name = g_strdup(result->series->name);
+		place->works = result->series->works;
+		place->position = position_of(entry);
+		place->main = place->position != NULL && axis_meta_book_position_whole(place->position) && !compilation &&
+			!title->book->compilation && !title->book->partial &&
+			!g_hash_table_contains(taken, place->position);
+		if (place->main)
+			g_hash_table_add(taken, g_strdup(place->position));
+		g_ptr_array_add(result->titles, title);
+		g_ptr_array_add(result->places, place);
+	}
+	*out = g_steal_pointer(&result);
+	return TRUE;
+}
+
+/* ── An author's works (stage 5) ────────────────────────────────── */
+
+static const Field credit_fields[] = {
+	{ "contribution", T_STRING, TRUE },
+	{ "book", T_OBJECT, TRUE },
+};
+
+static const Field language_edition_fields[] = {
+	{ "id", T_ID, FALSE },
+	{ "language", T_OBJECT, TRUE },
+};
+
+/* The editions of an author's work as asked for (their ids and languages):
+ * evidence of the work's language. */
+static void
+add_languages(
+	AxisMetaTitle      *title,
+	const AxisJsonNode *list
+){
+	AxisMetaBook *book = title->book;
+	guint i;
+
+	book->editions = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_book_edition_free);
+	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES && book->editions->len < AXIS_META_BOOK_MAX_EDITIONS;
+	     i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		AxisMetaBookEdition *edition = g_new0(AxisMetaBookEdition, 1);
+		gboolean twice = FALSE;
+		guint j;
+
+		edition->key = id_text(axis_json_member(entry, "id"));
+		edition->language = language_of(axis_json_member(entry, "language"));
+		for (j = 0; j < book->editions->len && !twice; j++)
+			twice = strcmp(((const AxisMetaBookEdition *)g_ptr_array_index(book->editions, j))->key, edition->key) == 0;
+		if (twice) {
+			axis_meta_book_edition_free(edition);
+			continue;
+		}
+		g_ptr_array_add(book->editions, edition);
+	}
+}
+
+gboolean
+axis_meta_hardcover_parse_author_works(
+	const gchar  *text,
+	gsize         length,
+	GPtrArray   **titles,
+	guint        *entries,
+	GError      **error
+){
+	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
+	g_autoptr(GPtrArray) out = NULL;
+	const AxisJsonNode *data;
+	const AxisJsonNode *list;
+	guint i;
+
+	*titles = NULL;
+	*entries = 0;
+	if (doc == NULL || (data = data_of(doc, error)) == NULL)
+		return FALSE;
+	list = axis_json_member(data, "contributions");
+	if (axis_json_type(list) != AXIS_JSON_ARRAY)
+		return unreadable(error, "it has no list of an author's books");
+	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const AxisJsonNode *book = NULL;
+		const AxisJsonNode *editions = NULL;
+
+		if (!shaped(entry, credit_fields, G_N_ELEMENTS(credit_fields)))
+			return unreadable(error, "a book of the author is not of the shape Axis reads");
+		member(entry, "book", T_OBJECT, TRUE, &book);
+		if (book == NULL)
+			continue;
+		if (!work_shaped(book, FALSE) || !member(book, "editions", T_LIST, FALSE, &editions) ||
+		    !all_shaped(editions, language_edition_fields, G_N_ELEMENTS(language_edition_fields), "language",
+		        language_fields, G_N_ELEMENTS(language_fields)))
+			return unreadable(error, "a book of the author is not of the shape Axis reads");
+	}
+	out = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const AxisJsonNode *book = axis_json_member(entry, "book");
+		AxisMetaTitle *title;
+
+		/* Assumption 14: a work the author wrote, not one translated, edited
+		 * or introduced. */
+		if (axis_json_type(book) != AXIS_JSON_OBJECT ||
+		    strcmp(role_of(axis_json_string(axis_json_member(entry, "contribution"))), "author") != 0 ||
+		    (title = brief_of(book)) == NULL)
+			continue;
+		if (listed_already(out, title)) {
+			axis_meta_title_free(title);
+			continue;
+		}
+		add_languages(title, axis_json_member(book, "editions"));
+		g_ptr_array_add(out, title);
+	}
+	*entries = MIN(axis_json_length(list), MAX_ENTRIES);
+	*titles = g_steal_pointer(&out);
+	return TRUE;
+}

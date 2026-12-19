@@ -20,6 +20,14 @@
 #    are one work found twice; "The Copperfen Gate" (9100003), book 3 of
 #    "Saltmere Cycle"; an omnibus of books 1 to 3 (9100004), a compilation;
 #    and a duplicate of the third (9100099) merged into it (canonical_id).
+#  - A followed series and a followed author (stages 4 and 5): the series'
+#    books (series-7100001.json) are the first book, "The Brinewater Oath"
+#    (9100002, book 2), a novella at 2.5 (9100005), the third book and the
+#    omnibus; Ann Example's works (author-8100001.json) are those, a German
+#    translation of the first book (9100007) and a summary of it (9100008).
+#    Later (the -later files) Hardcover lists a fourth book, "The Saltmere
+#    Reckoning" (9100006), first published in 2090, so not out yet; and
+#    among her works an older one too, "The Saltmere Letters" (9100009, 2015).
 #  - Identifiers are numbers chosen here (books 91000NN, editions 61000NN,
 #    people 81000NN, series 71000NN); ISBNs are of the reserved-looking run
 #    978-0-00-0000NN-C with their right check digits.
@@ -60,6 +68,7 @@ TALES = {"id": 7100002, "name": "Made-up Harbour Tales", "primary_books_count": 
 
 ENGLISH = {"code2": "en", "code3": "eng"}
 FRENCH = {"code2": "fr", "code3": "fre"}
+GERMAN = {"code2": "de", "code3": "ger"}
 HOUSE = {"name": "Made-up House"}
 
 
@@ -122,6 +131,51 @@ OMNIBUS = brief(4, "Saltmere Cycle Omnibus", "2022-10-04", 2022, [credit(ANN)], 
                 image=cover("https://images.example/editions/6100008/omnibus.jpg"))
 DUPLICATE = brief(99, "The Copperfen Gate", None, 2021, [credit(ANN)], canonical=9100003,
                   image=cover("http://assets.hardcover.app/editions/6100099/duplicate.jpg"))
+
+# The followed series and author (stages 4 and 5).
+OATH = brief(2, "The Brinewater Oath", "2020-02-11", 2020, [credit(ANN)])
+INTERLUDE = brief(5, "A Saltmere Interlude", "2020-09-15", 2020, [credit(ANN)])
+RECKONING = brief(6, "The Saltmere Reckoning", "2090-05-02", 2090, [credit(ANN)])
+GERMAN_LEDGER = brief(7, "Das Saltmere-Kontobuch", "2020-06-01", 2020, [credit(ANN), credit(CAL, "Translator")])
+SUMMARY = brief(8, "Summary of The Saltmere Ledger", "2019-05-20", 2019, [credit(ANN)])
+LETTERS = brief(9, "The Saltmere Letters", "2015-01-20", 2015, [credit(ANN)])
+
+
+def member(book, position, details=None, compilation=False):
+    """A row of book_series: the place, the series and the book."""
+    return {"position": position, "details": details, "compilation": compilation, "series": CYCLE, "book": book}
+
+
+def series_books(later):
+    rows = [member(LEDGER, 1, "1"), member(OATH, 2, "2"), member(INTERLUDE, 2.5, "2.5"), member(GATE, 3, "3"),
+            member(OMNIBUS, 1, "1-3", compilation=True)]
+    if later:
+        rows.insert(4, member(RECKONING, 4, "4"))
+    return rows
+
+
+def languages(book, *codes):
+    """A book with its editions' languages, as the author's works give it."""
+    out = dict(book)
+    out["editions"] = [{"id": 6100100 + 10 * (book["id"] - 9100000) + n, "language": code}
+                       for n, code in enumerate(codes)]
+    return out
+
+
+def author_works(later):
+    works = [languages(GERMAN_LEDGER, GERMAN), languages(OMNIBUS, ENGLISH), languages(GATE, ENGLISH, FRENCH),
+             languages(INTERLUDE, ENGLISH), languages(OATH, ENGLISH), languages(SUMMARY, ENGLISH),
+             languages(LEDGER, ENGLISH, None)]
+    if later:
+        works.insert(0, languages(RECKONING))
+        works.append(languages(LETTERS, ENGLISH))
+    rows = [{"contribution": None, "book": book} for book in works]
+    # Her foreword to a book of another's is not an authorship.
+    rows.insert(1, {"contribution": "Foreword", "book": languages(brief(10, "Made-up Harbour Stories", "2018-03-03",
+                                                                        2018, [credit(BEA), credit(ANN, "Foreword")]),
+                                                                  ENGLISH)})
+    return rows
+
 
 GUS = {"id": 8100010, "name": "Gus Mockname"}
 IVY = {"id": 8100011, "name": "Ivy Sample"}
@@ -218,6 +272,10 @@ def fixtures():
     out["author-gus-1.json"] = data("search", search_page(by_author[:20], GUS_WORKS, 1))
     out["author-gus-2.json"] = data("search", search_page(by_author[20:], GUS_WORKS, 2))
     out["books-gus.json"] = data("books", GUS_OTHERS + [gus_tale(n) for n in range(1, GUS_WORKS + 1)])
+    out["series-7100001.json"] = data("book_series", series_books(False))
+    out["series-7100001-later.json"] = data("book_series", series_books(True))
+    out["author-8100001.json"] = data("contributions", author_works(False))
+    out["author-8100001-later.json"] = data("contributions", author_works(True))
     out["isbn-9100001.json"] = data("editions", [{"book_id": 9100001}])
     out["isbn-9100003.json"] = data("editions", [{"book_id": 9100003}, {"book_id": 9100003}])
     out["isbn-none.json"] = data("editions", [])

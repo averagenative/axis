@@ -20,6 +20,7 @@
 #include "library/axis-library-name.h"
 #include "modules/books/axis-books-calibre.h"
 #include "modules/books/axis-books-convert.h"
+#include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-read.h"
 #include "download/axis-download.h"
@@ -122,6 +123,14 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, AXIS_SETTING_STRING, "Hardcover client id",
 	  "Leave empty to use the Axis project's own client at Hardcover. Set it only to sign in through a client "
 	  "of your own. The sign-in itself is on the Book details page.", 0, "", 0, 200, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_PROVIDER_BUDGET, AXIS_SETTING_INTEGER, "Hardcover questions a day for followed series and authors",
+	  "The refresh of the series and authors you follow asks Hardcover at most this many questions a UTC day; the "
+	  "follows left wait for the next day. The rest of Hardcover's day (5,000 questions on its free plan) stays for "
+	  "your own searches and adds. Reading a series is one question, and a page of 100 of an author's books is one.",
+	  0, "2000", 1, 5000, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_REFRESH_FOLLOWS, AXIS_SETTING_DURATION, "Read each followed series and author again every",
+	  "How often Axis asks Hardcover whether a followed series or author has a new book. A book it finds is added "
+	  "with the follow's format profile and library folder.", 0, "1d", 6 * 3600, 30 * 86400, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_HANDOVER_WAIT, AXIS_SETTING_DURATION, "Notice when a book handed over is not taken after",
 	  "A book handed to an ingest folder is looked for there once a minute, and once an hour after its first hour. "
 	  "When its file is still there after this long, the book needs attention, and its page offers to take the file "
@@ -791,6 +800,23 @@ convert_check_handler(
 	return TRUE;
 }
 
+/* The followed series and authors that are due (stages 4 and 5). */
+static gboolean
+follows_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksFollowsReport report;
+
+	if (!axis_books_follows_refresh(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	if (report.refreshed > 0 || report.failed > 0 || report.waiting > 0)
+		g_info("books: the follows: %u read, %u failed, %u books added, %u wait for the next day", report.refreshed,
+			report.failed, report.added, report.waiting);
+	return TRUE;
+}
+
 /* The Calibre libraries' reads and the matches that wait (stage 3). */
 static gboolean
 calibre_handler(
@@ -827,6 +853,8 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Filing the books put into the import folders", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_BOOKS_CALIBRE_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, calibre_handler,
 	  "Reading the Calibre libraries", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_BOOKS_FOLLOWS_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, follows_handler,
+	  "Looking for new books of the followed series and authors", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -837,6 +865,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_BOOKS_CONVERT_CHECK_SCHEDULE, AXIS_BOOKS_CONVERT_CHECK_KIND, NULL, AXIS_BOOKS_CONVERT_CHECK_INTERVAL_S },
 	{ AXIS_BOOKS_IMPORT_FOLDER_SCHEDULE, AXIS_BOOKS_IMPORT_FOLDER_KIND, NULL, AXIS_BOOKS_IMPORT_FOLDER_INTERVAL_S },
 	{ AXIS_BOOKS_CALIBRE_SCHEDULE, AXIS_BOOKS_CALIBRE_KIND, NULL, AXIS_BOOKS_CALIBRE_INTERVAL_S },
+	{ AXIS_BOOKS_FOLLOWS_SCHEDULE, AXIS_BOOKS_FOLLOWS_KIND, NULL, AXIS_BOOKS_FOLLOWS_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -845,6 +874,8 @@ static const AxisJobScheduleInfo schedules[] = {
 static const AxisNavEntry nav_entries[] = {
 	{ "All", "/books", 150, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
 	{ "Wanted", "/books/wanted", 155, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
+	{ "Series", AXIS_BOOKS_SERIES_PATH, 160, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
+	{ "Authors", AXIS_BOOKS_AUTHORS_PATH, 165, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
 	{ "History", "/books/history", 170, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
 	/* While an import folder exists (nav_shown()). */
 	{ "Import folder", AXIS_BOOKS_IMPORT_FOLDER_PATH, 175, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
@@ -891,7 +922,8 @@ axis_books_get_module(void)
 			"Axis searches the indexers for it, takes the best release its format profile accepts, hands it to a "
 			"download client, follows it until it has arrived, checks the book's file from inside and files it in "
 			"the book's library folder as Author/Title, or hands it to the ingest folder of a library application "
-			"such as Calibre-Web-Automated in one step and watches until that application takes it.";
+			"such as Calibre-Web-Automated in one step and watches until that application takes it. A followed "
+			"series or author adds its books, and each new one that Hardcover lists.";
 		info.settings = axis_books_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;
@@ -1357,7 +1389,7 @@ axis_books_store_event(
 	params[6] = search;
 	params[7] = grab;
 	return axis_db_conn_exec(conn, "INSERT INTO book_event (book_id, title_id, title_label, kind, text, by_user,"
-		" search_id, grab_id) VALUES (nullif($1::bigint, 0), $2::bigint, $3, $4, $5, $6, nullif($7::bigint, 0),"
+		" search_id, grab_id) VALUES (nullif($1::bigint, 0), nullif($2::bigint, 0), $3, $4, $5, $6, nullif($7::bigint, 0),"
 		" nullif($8::bigint, 0))", 8, params, NULL, error);
 }
 
@@ -1439,12 +1471,13 @@ axis_books_add(
 	g_autofree gchar *title = NULL;
 	g_autofree gchar *profile = NULL;
 	g_autofree gchar *root = NULL;
+	g_autofree gchar *follow = NULL;
 	g_autofree gchar *label = NULL;
 	g_autofree gchar *text = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(GError) local = NULL;
 	AxisMetaTitleAnswer answer;
-	const gchar *params[5];
+	const gchar *params[6];
 	gint64 profile_id = add->profile_id;
 	AxisDbConn *conn;
 	gboolean ok;
@@ -1452,6 +1485,24 @@ axis_books_add(
 	g_return_val_if_fail(self != NULL && add != NULL && book_id != NULL, FALSE);
 
 	*book_id = 0;
+	/* A follow's: what is stored, of the kind book. */
+	if (add->stored_only) {
+		g_autoptr(AxisDbResult) kind = NULL;
+
+		title = g_strdup_printf("%" G_GINT64_FORMAT, add->title_id);
+		params[0] = title;
+		if (!axis_db_pool_exec(self->pool, "SELECT kind FROM meta_title WHERE id = $1::bigint", 1, params, &kind,
+		        error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(kind) == 0) {
+			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such title");
+			return FALSE;
+		}
+		if (g_strcmp0(axis_db_result_get_text(kind, 0, 0), "book") != 0)
+			return invalid(error, "that title is not a book");
+		g_clear_pointer(&title, g_free);
+		goto stored;
+	}
 	/* Its whole record (its people and its editions), when its provider
 	 * answers in time; what is stored is enough when it does not. */
 	if (!axis_meta_get_title(self->meta, add->title_id, AXIS_BOOKS_META_WAIT_MS, &answer, &local)) {
@@ -1469,6 +1520,7 @@ axis_books_add(
 	if (!ok)
 		return invalid(error, "that title is not a book");
 
+stored:
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
@@ -1478,14 +1530,18 @@ axis_books_add(
 	if (ok) {
 		profile = g_strdup_printf("%" G_GINT64_FORMAT, profile_id);
 		root = g_strdup_printf("%" G_GINT64_FORMAT, add->root_id);
+		follow = g_strdup_printf("%" G_GINT64_FORMAT, add->follow_id);
 		params[1] = profile;
 		params[2] = root;
 		params[3] = add->monitored ? "true" : "false";
 		params[4] = user != NULL && user[0] != '\0' && strlen(user) <= 200 && g_utf8_validate(user, -1, NULL) ?
 			user : NULL;
-		ok = axis_db_conn_exec(conn, "INSERT INTO book (title_id, profile_id, root_id, monitored, added_by)"
-			" VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), $4::boolean, $5)"
-			" ON CONFLICT (title_id) DO NOTHING RETURNING id", 5, params, &result, error);
+		params[5] = follow;
+		/* A follow's book is added as its kind ('series', 'author'). */
+		ok = axis_db_conn_exec(conn, "INSERT INTO book (title_id, profile_id, root_id, monitored, added_by, follow_id,"
+			" added_how) SELECT $1::bigint, $2::bigint, nullif($3::bigint, 0), $4::boolean, $5, f.id,"
+			" coalesce(f.kind, 'hand') FROM (SELECT 1) one LEFT JOIN book_follow f ON f.id = $6::bigint"
+			" ON CONFLICT (title_id) DO NOTHING RETURNING id", 6, params, &result, error);
 	}
 	if (ok && axis_db_result_get_n_rows(result) == 0) {
 		g_autoptr(AxisDbResult) existing = NULL;
@@ -1504,7 +1560,8 @@ axis_books_add(
 		ok = label != NULL;
 	}
 	if (ok) {
-		text = g_strdup_printf("Added%s.", add->monitored ? "" : ", not monitored");
+		text = add->how != NULL ? g_strdup(add->how) : g_strdup_printf("Added%s.", add->monitored ? "" :
+			", not monitored");
 		ok = axis_books_store_event(conn, *book_id, add->title_id, label, "added", text, user, 0, 0, error);
 	}
 	/* Its files identification found on disk are its now (stage 3). */

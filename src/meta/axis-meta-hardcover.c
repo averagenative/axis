@@ -57,8 +57,38 @@ static const gchar isbn_query[] =
 	"  editions(where: {_or: [{isbn_13: {_eq: $isbn13}}, {isbn_10: {_eq: $isbn10}}]}, limit: 5) { book_id }\n"
 	"}";
 
+/* Assumption 13: a series' works, the first at each place the most read. */
+static const gchar series_query[] =
+	"query Series($id: Int!) {\n"
+	"  book_series(where: {series_id: {_eq: $id}, book: {canonical_id: {_is_null: true}}},\n"
+	"    order_by: [{position: asc_nulls_last}, {book: {users_count: desc}}], limit: 200) {\n"
+	"    position details compilation\n"
+	"    series { id name primary_books_count }\n"
+	"    book {\n"
+	BRIEF_FIELDS
+	"    }\n"
+	"  }\n"
+	"}";
+
+/* Assumption 14: a page of an author's books, the newest first, each with
+ * the languages of its most read editions. */
+static const gchar author_works_query[] =
+	"query AuthorWorks($id: Int!, $offset: Int!) {\n"
+	"  contributions(where: {author_id: {_eq: $id}, contributable_type: {_eq: \"Book\"},\n"
+	"    book: {canonical_id: {_is_null: true}}}, order_by: {book: {release_date: desc_nulls_first}},\n"
+	"    limit: 100, offset: $offset) {\n"
+	"    contribution\n"
+	"    book {\n"
+	BRIEF_FIELDS
+	"      editions(limit: 5, order_by: {users_count: desc}) { id language { code2 code3 } }\n"
+	"    }\n"
+	"  }\n"
+	"}";
+
 G_STATIC_ASSERT(AXIS_META_HARDCOVER_SEARCH_PAGE == 20);
 G_STATIC_ASSERT(AXIS_META_HARDCOVER_EDITIONS == 100);
+G_STATIC_ASSERT(AXIS_META_HARDCOVER_SERIES_WORKS == 200);
+G_STATIC_ASSERT(AXIS_META_HARDCOVER_AUTHOR_PAGE == 100);
 
 static gboolean
 not_books(
@@ -365,6 +395,71 @@ hc_find(
 	return TRUE;
 }
 
+/* ── A series' works, and an author's (stages 4 and 5) ───────────── */
+
+static gboolean
+hc_series_works(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	const gchar                 *key,
+	AxisMetaSeriesList         **list,
+	GError                     **error
+){
+	g_autoptr(GBytes) body = NULL;
+	AxisHttpGraphqlVariable variable;
+	const gchar *data = NULL;
+	gsize length = 0;
+
+	*list = NULL;
+	if (!axis_meta_hardcover_id_valid(key)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a series of Hardcover's");
+		return FALSE;
+	}
+	variable.name = "id";
+	variable.type = AXIS_HTTP_GRAPHQL_INT;
+	variable.value = key;
+	return ask(fetch, series_query, &variable, 1, &body, &data, &length, error) &&
+	       axis_meta_hardcover_parse_series(data, length, key, list, error);
+}
+
+static gboolean
+hc_author_works(
+	const AxisMetaProviderInfo  *info,
+	AxisMetaFetch               *fetch,
+	const gchar                 *key,
+	guint                        page,
+	GPtrArray                  **titles,
+	gboolean                    *more,
+	GError                     **error
+){
+	g_autoptr(GBytes) body = NULL;
+	g_autofree gchar *offset = NULL;
+	AxisHttpGraphqlVariable variables[2];
+	const gchar *data = NULL;
+	gsize length = 0;
+	guint entries = 0;
+
+	*titles = NULL;
+	*more = FALSE;
+	if (!axis_meta_hardcover_id_valid(key) || page < 1 || page > AXIS_META_HARDCOVER_AUTHOR_PAGES) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a page of an author's "
+			"books at Hardcover");
+		return FALSE;
+	}
+	offset = g_strdup_printf("%u", (page - 1) * AXIS_META_HARDCOVER_AUTHOR_PAGE);
+	variables[0].name = "id";
+	variables[0].type = AXIS_HTTP_GRAPHQL_INT;
+	variables[0].value = key;
+	variables[1].name = "offset";
+	variables[1].type = AXIS_HTTP_GRAPHQL_INT;
+	variables[1].value = offset;
+	if (!ask(fetch, author_works_query, variables, 2, &body, &data, &length, error) ||
+	    !axis_meta_hardcover_parse_author_works(data, length, titles, &entries, error))
+		return FALSE;
+	*more = entries >= AXIS_META_HARDCOVER_AUTHOR_PAGE && page < AXIS_META_HARDCOVER_AUTHOR_PAGES;
+	return TRUE;
+}
+
 /* Assumption 12: the reference is the cover's path on the image host,
  * the same for every size (Axis makes its own smaller copies). */
 static gchar *
@@ -426,7 +521,9 @@ static const AxisMetaProviderInfo hardcover_info = {
 	NULL,
 	NULL,
 	0,
-	&hardcover_signin
+	&hardcover_signin,
+	hc_series_works,
+	hc_author_works
 };
 
 const AxisMetaProviderInfo *

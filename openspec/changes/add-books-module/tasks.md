@@ -575,33 +575,33 @@ The review of pull request 140 (design.md, section 7, "Books already on disk as 
 
 Build:
 
-- [ ] 6.1 Migration `books_series`: `meta_book_series`, `meta_book_series_member`, `book_follow`.
-- [ ] 6.2 Follow and unfollow a series; the refresh of follows within `books.provider_budget`; "Only main books"; the Series page.
-- [ ] 6.3 The guide page "Follow a book series".
-- [ ] 6.4 "Send to <device> when it arrives" on a followed series, each person's own, off by default, for the books filed after the choice (stage 2b, task 10.10).
+- [x] 6.1 Migration `books_series`: `meta_book_series`, `meta_book_series_member`, `book_follow`. (2026-12-19: built; the two series tables came with stage 1's metadata, so `books_series` adds `book_follow`, `book_follow_work` (what each follow met, took or left out, and why), `book.follow_id` and the history's kinds `followed` and `unfollowed`; design.md, "Stage 4 and 5 as built".)
+- [x] 6.2 Follow and unfollow a series; the refresh of follows within `books.provider_budget`; "Only main books"; the Series page. (2026-12-19: built; followed from a book's page or the Series page, the job `books.refresh-follows` every hour for the follows that are due (`books.refresh_follows`, a day), the notice after three failed reads in a row; design.md, "Stage 4 and 5 as built".)
+- [x] 6.3 The guide page "Follow a book series". (2026-12-19: built; `docs/35-follow-a-book-series.md`.)
+- [ ] 6.4 "Send to <device> when it arrives" on a followed series, each person's own, off by default, for the books filed after the choice (stage 2b, task 10.10). (Waits for task 10.10, the wish of a book's page, which is not built.)
 
-Tests, `books`:
+Tests, `books`, in `tests/test-web-books.c`:
 
-- [ ] 6.10 `/books/series/four`: A series of four.
-- [ ] 6.11 `/books/series/published-later`: A book published later.
-- [ ] 6.12 `/books/kindle/send-when-it-arrives-series`: From a followed series.
+- [x] 6.10 `/books/series/four`: A series of four.
+- [x] 6.11 `/books/series/published-later`: A book published later.
+- [ ] 6.12 `/books/kindle/send-when-it-arrives-series`: From a followed series. (Waits for task 10.10, with task 6.4.)
 
 Tests, `metadata`:
 
-- [ ] 6.20 `/meta/hardcover/refresh-share-spent`: The refresh's share is spent.
+- [x] 6.20 `/meta/hardcover/refresh-share-spent`: The refresh's share is spent. (In `tests/test-meta-hardcover.c`.)
 
 ## 7. Stage 5: authors (simple, after stage 4)
 
 Build:
 
-- [ ] 7.1 Follow an author, "only new books" or "all books" with the review list; the Authors page.
-- [ ] 7.2 The guide page "Follow an author".
-- [ ] 7.3 "Send to <device> when it arrives" on a followed author, as for a series (task 6.4), with its test in `/books/kindle/send-when-it-arrives-series`.
+- [x] 7.1 Follow an author, "only new books" or "all books" with the review list; the Authors page. (2026-12-19: built; the review is a page that a form post answers, and its own form adds what is left ticked; design.md, "Stage 4 and 5 as built".)
+- [x] 7.2 The guide page "Follow an author". (2026-12-19: built; `docs/36-follow-an-author.md`.)
+- [ ] 7.3 "Send to <device> when it arrives" on a followed author, as for a series (task 6.4), with its test in `/books/kindle/send-when-it-arrives-series`. (Waits for task 10.10, as task 6.4 does.)
 
-Tests, `books`:
+Tests, `books`, in `tests/test-web-books.c`:
 
-- [ ] 7.10 `/books/author/only-new`: Only new books.
-- [ ] 7.11 `/web/books/author-all-reviewed`: All books, reviewed.
+- [x] 7.10 `/books/author/only-new`: Only new books.
+- [x] 7.11 `/web/books/author-all-reviewed`: All books, reviewed.
 
 ## 8. Stage 6: direct sources (hard)
 
