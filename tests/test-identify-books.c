@@ -1262,7 +1262,12 @@ test_title_fits(void)
 			{ "Ann Example - The Lanternwright", "Bo Sample, Ann Example", "The Lanternwright" },
 			{ "Ann Example - Notes", "Bo Sample", "Ann Example - Notes" },
 			{ "Grey (Director's Cut)", "Ann Example", "Grey (Director's Cut)" },
-			{ "Example, Ann - Grey (Saltmere Cycle #3)", "Ann Example", "Grey" }
+			{ "Example, Ann - Grey (Saltmere Cycle #3)", "Ann Example", "Grey" },
+			/* A label is left out of what the provider is asked for. */
+			{ "The Lanternwright: A Novel", "Ann Example", "The Lanternwright" },
+			{ "Grey: Ashes: a thriller (Saltmere Cycle #3)", "Ann Example", "Grey: Ashes" },
+			{ "The Lanternwright: Embers", "Ann Example", "The Lanternwright: Embers" },
+			{ "A Novel", "Ann Example", "A Novel" }
 		};
 
 		for (i = 0; i < G_N_ELEMENTS(cleaned); i++) {

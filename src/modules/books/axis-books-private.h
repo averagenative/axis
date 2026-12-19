@@ -245,7 +245,8 @@ axis_books_title_fits(
 /* @title as it is matched: without the trailing bracketed groups that name
  * a position or a series ("Grey (Saltmere Cycle #3)") and, when it begins with
  * one of @authors (nullable) and " - ", without that prefix ("Example, Ann -
- * Grey").  The same title when neither holds; free with g_free(). */
+ * Grey"); then without a last subtitle that is only a publisher's label
+ * ("Grey: A Novel").  The same title when none holds; free with g_free(). */
 gchar *
 axis_books_clean_title(
 	const gchar *title,
