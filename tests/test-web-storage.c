@@ -821,6 +821,13 @@ test_roots_pages(Fixture *fx, gconstpointer data)
 	assert_lacks(reply.body, "field-check\"><input id=\"roots-mode");
 	axis_test_reply_clear(&reply);
 
+	/* A disk's own page offers the kind too, so a Calibre library can be
+	 * added from there as the kind it must be. */
+	reply = get_as(fx, fx->admin, "/storage/volumes/1");
+	assert_contains(reply.body, "<div class=\"kind-option\"><input id=\"root-mode-keep\"");
+	assert_contains(reply.body, "id=\"root-mode-calibre\"");
+	axis_test_reply_clear(&reply);
+
 	/* An ingest folder is for Books only: not made quietly of another kind. */
 	g_clear_pointer(&form, g_free);
 	form = form_of("volume", "1", "path", "Shows", "type", "tv", "mode", "handover", NULL);

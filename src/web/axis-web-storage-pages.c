@@ -702,6 +702,9 @@ add_root_form(
 	axis_web_auth_add(form, axis_web_auth_hidden("return", "volume"));
 	ADD(form, axis_web_storage_text_field("root-path", "Directory", "path", NULL, "Movies", help));
 	ADD(form, axis_web_storage_media_select("root-type", "type"));
+	/* The kind, as on the Library folders page: a Calibre library (a folder
+	 * holding metadata.db) can be added only as that kind. */
+	ADD(form, axis_web_storage_root_kind_field("root-mode", AXIS_ROOT_MODE_KEEP));
 	ADD(form, axis_web_storage_text_field("root-name", "Name", "name", NULL, NULL,
 		"Optional. The directory's own name is used when this is empty."));
 	axis_web_auth_add(form, axis_web_auth_button("Add the library folder", "button-primary"));
