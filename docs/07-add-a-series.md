@@ -17,7 +17,9 @@ off. You also need a **TV** library folder on an online disk
 ## Steps
 
 1. Type `Harbour Lights` in the search box at the top of any page. Pick
-   **TV** in **Search in**, or open the **TV** tab of the results.
+   **TV** in **Search in**, or open the **TV** tab of the results. A search
+   of **TV** doesn't wait for the other kinds. See [Read the search
+   results](04-find-and-download-a-movie.md#read-the-search-results).
 2. Open the right result. Its title page lists **Seasons and air dates**.
 3. In the add form, read: "Not among your series. Add it with what to
    monitor, and Axis looks for each episode once it has aired and until it

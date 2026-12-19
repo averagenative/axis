@@ -5,6 +5,9 @@
  *
  *   GET /search?q=&kind=&page=   films, series and books that match, as
  *                                cards (books while the Books module is on)
+ *   GET /search/section?...      one kind's section of the results, for
+ *                                the placeholder that is waiting for it
+ *                                (htmx only; see below)
  *   GET /search/poster?...       one poster, for the card that is waiting
  *                                for it (htmx only; see below)
  *
@@ -15,6 +18,19 @@
  * results region.  Beside the box a select narrows the search to films or
  * series (kind=): part of the form, sent with what is typed, searching
  * again when it changes, and following the tab chosen on the results.
+ *
+ * The kinds are asked at once, each by a thread of its own, so a search
+ * takes as long as its slowest provider and not the sum of them (books
+ * come from slower providers than movies and series).  A search narrowed
+ * to one kind (Movies, TV or Books) waits for that kind alone: the others
+ * are queued in the background, so that the tab clicked next is answered
+ * from the store, and their tabs show no count until it is known.  For
+ * "All" with htmx, movies and series are shown as soon as they answer and
+ * the books come as a section of their own: the results hold a placeholder
+ * that asks /search/section for it when it loads (as the posters do), and
+ * the answer replaces it.  Books that the store has fresh need no
+ * placeholder.  Without htmx the page waits for every kind (asked at once)
+ * and shows them together.
  *
  * Posters arrive after the text.  A result renders from the store at once;
  * a poster that is not kept yet was queued to be fetched (by the metadata
@@ -300,6 +316,10 @@ typedef struct
 	gchar                      *problem;	/* the question could not be asked */
 	guint                       shown;	/* how many of the answer are shown */
 	GPtrArray                  *posters;	/* gchar * (nullable), one per shown title */
+	gboolean                    waited;	/* the search waited for the answer; else it was only queued */
+	gboolean                    known;	/* its number of titles is known (the tab shows it) */
+	gboolean                    deferred;	/* its section comes later, as a placeholder asks for it */
+	GError                     *error;	/* the search failed (not "cannot be asked") */
 } Found;
 
 typedef struct
@@ -310,6 +330,10 @@ typedef struct
 	gboolean          too_short;
 	gboolean          region_only;	/* only the results region is wanted */
 	gboolean          books;	/* the Books module is on: books are searched too */
+	gboolean          may_defer;	/* "All" with htmx: books may come as a section of their own */
+	gboolean          section;	/* the request is for one kind's section */
+	AxisMetaKind      section_kind;
+	gboolean          alone;	/* the section: movies and series found nothing */
 	Tab               tab;
 	guint             page;
 	Found             found[N_KINDS];
@@ -328,6 +352,7 @@ search_work_free(gpointer data)
 	for (i = 0; i < N_KINDS; i++) {
 		axis_meta_search_answer_clear(&work->found[i].answer);
 		g_free(work->found[i].problem);
+		g_clear_error(&work->found[i].error);
 		g_clear_pointer(&work->found[i].posters, g_ptr_array_unref);
 	}
 	g_clear_pointer(&work->shown, g_ptr_array_unref);
@@ -373,12 +398,94 @@ shown_of(
 	return MIN(limit, total);
 }
 
+/* What one kind's thread is to do. */
+typedef struct
+{
+	AxisWebMeta *self;
+	SearchWork  *work;
+	Found       *found;
+	gboolean     wait;	/* wait for the answer; else queue the question and read the store */
+} AskJob;
+
+/* Asks @found's provider and waits for the answer (and, for a provider a
+ * person signs in to that did not answer, the next one).  Touches @found
+ * alone: it runs on a thread of its own. */
+static void
+ask_waiting(
+	AxisWebMeta *self,
+	SearchWork  *work,
+	Found       *found
+){
+	g_autoptr(GError) local = NULL;
+
+	found->waited = TRUE;
+	found->known = TRUE;
+	if (!axis_meta_search(self->meta, found->provider->name, found->kind, work->query, 0,
+	        AXIS_META_DEFAULT_WAIT_MS, &found->answer, &local)) {
+		if (!g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_INVALID)) {
+			found->error = g_steal_pointer(&local);
+			return;
+		}
+		found->problem = g_strdup(local->message);
+		memset(&found->answer, 0, sizeof(found->answer));
+		return;
+	}
+	/* A provider a person signs in to (Hardcover) that did not answer:
+	 * the next one (Open Library) is asked instead. */
+	if (found->answer.saved && found->provider->signin != NULL) {
+		const AxisMetaProviderInfo *next = axis_meta_provider_for_kind(self->meta, found->kind, found->provider);
+		AxisMetaSearchAnswer other;
+
+		memset(&other, 0, sizeof(other));
+		if (next != NULL && axis_meta_search(self->meta, next->name, found->kind, work->query, 0,
+		        AXIS_META_DEFAULT_WAIT_MS, &other, NULL)) {
+			axis_meta_search_answer_clear(&found->answer);
+			found->answer = other;
+			found->provider = next;
+		}
+	}
+}
+
+/* Queues the question without waiting, and reads what the store has: the
+ * kind is not shown now, but its tab's number is, when the store has it
+ * fresh, and the tab clicked next is answered from the store. */
+static void
+ask_queued(
+	AxisWebMeta *self,
+	SearchWork  *work,
+	Found       *found
+){
+	g_autoptr(GError) local = NULL;
+
+	if (!axis_meta_search(self->meta, found->provider->name, found->kind, work->query, 0, 0, &found->answer,
+	        &local)) {
+		axis_meta_search_answer_clear(&found->answer);
+		return;
+	}
+	found->known = found->answer.fetched_us > 0 && !found->answer.stale && !found->answer.saved;
+}
+
+static gpointer
+ask_thread(gpointer data)
+{
+	AskJob *job = data;
+
+	if (job->wait)
+		ask_waiting(job->self, job->work, job->found);
+	else
+		ask_queued(job->self, job->work, job->found);
+	return NULL;
+}
+
 static void
 search_run(
 	AxisWebMeta *self,
 	gpointer     data
 ){
 	SearchWork *work = data;
+	AskJob jobs[N_KINDS];
+	GThread *threads[N_KINDS];
+	guint n_jobs = 0;
 	guint k;
 	guint i;
 
@@ -386,9 +493,12 @@ search_run(
 		return;
 	for (k = 0; k < N_KINDS; k++) {
 		Found *found = &work->found[k];
-		g_autoptr(GError) local = NULL;
 
 		found->kind = kinds_searched[k];
+		found->known = TRUE;
+		/* A section asks for its kind alone. */
+		if (work->section && found->kind != work->section_kind)
+			continue;
 		/* Books only while their module is on. */
 		if (found->kind == AXIS_META_KIND_BOOK && !work->books)
 			continue;
@@ -396,29 +506,43 @@ search_run(
 		if (found->provider == NULL)
 			continue;
 		work->any_provider = TRUE;
-		if (!axis_meta_search(self->meta, found->provider->name, found->kind, work->query, 0,
-		        AXIS_META_DEFAULT_WAIT_MS, &found->answer, &local)) {
-			if (!g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_INVALID)) {
-				work->error = g_steal_pointer(&local);
-				return;
-			}
-			found->problem = g_strdup(local->message);
-			memset(&found->answer, 0, sizeof(found->answer));
-			continue;
+		found->known = FALSE;
+		jobs[n_jobs].self = self;
+		jobs[n_jobs].work = work;
+		jobs[n_jobs].found = found;
+		/* The kind shown waits; the others are queued.  Books for "All"
+		 * with htmx are queued too, and come as a section when not fresh. */
+		jobs[n_jobs].wait = work->section || work->tab == TAB_ALL || work->tab == tab_of(found->kind);
+		if (jobs[n_jobs].wait && found->kind == AXIS_META_KIND_BOOK && work->may_defer && !work->section &&
+		    work->tab == TAB_ALL) {
+			jobs[n_jobs].wait = FALSE;
+			found->deferred = TRUE;
 		}
-		/* A provider a person signs in to (Hardcover) that did not answer:
-		 * the next one (Open Library) is asked instead. */
-		if (found->answer.saved && found->provider->signin != NULL) {
-			const AxisMetaProviderInfo *next = axis_meta_provider_for_kind(self->meta, found->kind, found->provider);
-			AxisMetaSearchAnswer other;
+		n_jobs++;
+	}
 
-			memset(&other, 0, sizeof(other));
-			if (next != NULL && axis_meta_search(self->meta, next->name, found->kind, work->query, 0,
-			        AXIS_META_DEFAULT_WAIT_MS, &other, NULL)) {
-				axis_meta_search_answer_clear(&found->answer);
-				found->answer = other;
-				found->provider = next;
-			}
+	/* One thread for each kind but the first, which this one asks itself:
+	 * a search takes as long as its slowest provider.  Each thread writes
+	 * its own Found; the metadata layer is safe to ask from many threads. */
+	for (i = 1; i < n_jobs; i++)
+		threads[i] = g_thread_new("search-kind", ask_thread, &jobs[i]);
+	if (n_jobs > 0)
+		ask_thread(&jobs[0]);
+	for (i = 1; i < n_jobs; i++)
+		g_thread_join(threads[i]);
+	for (k = 0; k < N_KINDS; k++) {
+		if (work->found[k].error != NULL && work->error == NULL)
+			work->error = g_steal_pointer(&work->found[k].error);
+	}
+	if (work->error != NULL)
+		return;
+	/* Books that were fresh in the store need no placeholder. */
+	for (k = 0; k < N_KINDS; k++) {
+		Found *found = &work->found[k];
+
+		if (found->deferred && found->known) {
+			found->deferred = FALSE;
+			found->waited = TRUE;
 		}
 	}
 
@@ -429,7 +553,8 @@ search_run(
 		Found *found = &work->found[k];
 
 		found->posters = g_ptr_array_new_with_free_func(g_free);
-		found->shown = found->answer.titles != NULL ? shown_of(work, found->kind, found->answer.titles->len) : 0;
+		found->shown = found->waited && found->answer.titles != NULL ?
+			shown_of(work, found->kind, found->answer.titles->len) : 0;
 		for (i = 0; i < found->shown; i++) {
 			const AxisMetaTitle *title = g_ptr_array_index(found->answer.titles, i);
 
@@ -492,21 +617,26 @@ region_link(
 	return HTMX_NODE(link);
 }
 
-/* A label and, set apart, a count: "Films 23". */
+/* A label and, set apart, a count: "Films 23"; @known FALSE: the label alone. */
 static void
 add_label_and_count(
 	gpointer     parent,
 	const gchar *label,
-	guint        count
+	guint        count,
+	gboolean     known
 ){
 	HtmxSpan *name = htmx_span_new();
-	HtmxSpan *figure = htmx_span_new();
-	g_autofree gchar *text = g_strdup_printf("%u", count);
+	HtmxSpan *figure;
+	g_autofree gchar *text = NULL;
 
 	htmx_node_set_text_content(HTMX_NODE(name), label);
+	ADD(parent, name);
+	if (!known)
+		return;
+	figure = htmx_span_new();
+	text = g_strdup_printf("%u", count);
 	htmx_element_add_class(HTMX_ELEMENT(figure), "tab-count");
 	htmx_node_set_text_content(HTMX_NODE(figure), text);
-	ADD(parent, name);
 	ADD(parent, figure);
 }
 
@@ -601,11 +731,13 @@ tabs_new(const SearchWork *work)
 		Tab          tab;
 		const gchar *label;
 		guint        count;
+		gboolean     known;
 	} tabs[] = {
-		{ TAB_ALL, "All", films + series + books },
-		{ TAB_FILMS, "Movies", films },
-		{ TAB_SERIES, "TV", series },
-		{ TAB_BOOKS, "Books", books }
+		{ TAB_ALL, "All", films + series + books, work->found[0].known && work->found[1].known &&
+			work->found[2].known },
+		{ TAB_FILMS, "Movies", films, work->found[0].known },
+		{ TAB_SERIES, "TV", series, work->found[1].known },
+		{ TAB_BOOKS, "Books", books, work->found[2].known }
 	};
 	guint i;
 
@@ -622,7 +754,7 @@ tabs_new(const SearchWork *work)
 		href = search_url(work, tabs[i].tab, 1);
 		link = region_link_new(href);
 
-		add_label_and_count(link, tabs[i].label, tabs[i].count);
+		add_label_and_count(link, tabs[i].label, tabs[i].count, tabs[i].known);
 		if (tabs[i].tab == work->tab) {
 			htmx_element_add_class(HTMX_ELEMENT(link), "current");
 			htmx_element_set_attribute(HTMX_ELEMENT(link), "aria-current", "page");
@@ -683,7 +815,7 @@ group_new(
 		HtmxHeading *heading = htmx_h2_new();
 
 		add_label_and_count(heading, found->kind == AXIS_META_KIND_FILM ? "Movies" :
-			found->kind == AXIS_META_KIND_BOOK ? "Books" : "TV", total);
+			found->kind == AXIS_META_KIND_BOOK ? "Books" : "TV", total, TRUE);
 		ADD(group, heading);
 	}
 	htmx_element_add_class(HTMX_ELEMENT(grid), "title-grid");
@@ -726,6 +858,55 @@ group_new(
 	return HTMX_NODE(group);
 }
 
+/* The address of @found's section. */
+static gchar *
+section_url(
+	const SearchWork *work,
+	const Found      *found,
+	gboolean          alone
+){
+	g_autofree gchar *q = g_uri_escape_string(work->query, NULL, FALSE);
+
+	return g_strdup_printf("/search/section?q=%s&kind=%s%s", q, tab_value(tab_of(found->kind)),
+		alone ? "&alone=1" : "");
+}
+
+/*
+ * Where the section of a kind that is still being asked will be: with htmx
+ * it asks the server for the section when it loads, and is replaced by it;
+ * without htmx (the page then waited for every kind) there is none.  Its
+ * link opens the kind's tab, in case the section does not come.
+ */
+static HtmxNode *
+pending_new(
+	const SearchWork *work,
+	const Found      *found,
+	gboolean          alone
+){
+	HtmxSection *group = htmx_section_new();
+	HtmxHeading *heading = htmx_h2_new();
+	HtmxP *line = htmx_p_new();
+	g_autofree gchar *path = section_url(work, found, alone);
+	g_autofree gchar *tab = search_url(work, tab_of(found->kind), 1);
+	g_autofree gchar *id = g_strdup_printf("search-section-%s", tab_value(tab_of(found->kind)));
+	g_autofree gchar *text = g_strdup_printf("Looking for %s. ", kind_word(found->kind));
+
+	htmx_element_set_id(HTMX_ELEMENT(group), id);
+	htmx_element_add_class(HTMX_ELEMENT(group), "title-group");
+	htmx_element_add_class(HTMX_ELEMENT(group), "search-pending");
+	htmx_element_set_attribute(HTMX_ELEMENT(group), "hx-get", path);
+	htmx_element_set_attribute(HTMX_ELEMENT(group), "hx-trigger", "load");
+	htmx_element_set_attribute(HTMX_ELEMENT(group), "hx-swap", "outerHTML");
+	add_label_and_count(heading, found->kind == AXIS_META_KIND_BOOK ? "Books" : found->kind == AXIS_META_KIND_FILM ?
+		"Movies" : "TV", 0, FALSE);
+	ADD(group, heading);
+	htmx_element_add_class(HTMX_ELEMENT(line), "help");
+	htmx_node_set_text_content(HTMX_NODE(line), text);
+	ADD(line, region_link("Open the tab", tab));
+	ADD(group, line);
+	return HTMX_NODE(group);
+}
+
 static HtmxNode *
 results_new(
 	SearchWork    *work,
@@ -734,6 +915,7 @@ results_new(
 ){
 	HtmxDiv *region = htmx_div_new();
 	gboolean any_saved = FALSE;
+	gboolean has_deferred = FALSE;
 	guint total = 0;
 	guint i;
 
@@ -769,6 +951,7 @@ results_new(
 			ADD(region, notice("notice notice-warning", found->problem));
 		if (found->provider != NULL && found->answer.saved)
 			any_saved = TRUE;
+		has_deferred = has_deferred || found->deferred;
 		total += found->answer.titles != NULL ? found->answer.titles->len : 0;
 	}
 	saved_notices(work, HTMX_NODE(region));
@@ -787,7 +970,7 @@ results_new(
 		ADD(region, bar);
 	}
 	/* Nothing shown because nothing could be asked is not "nothing matches". */
-	if (total == 0 && !any_saved) {
+	if (total == 0 && !any_saved && !has_deferred) {
 		g_autofree gchar *text = g_strdup_printf("Nothing matches \"%s\". Check the spelling, or try a shorter "
 			"name.", work->query);
 
@@ -798,6 +981,8 @@ results_new(
 
 		if (found->shown > 0)
 			ADD(region, group_new(work, request, found, placed));
+		else if (found->deferred)
+			ADD(region, pending_new(work, found, total == 0 && !any_saved));
 	}
 	/* Whoever supplied what is shown is named, as its terms require. */
 	for (i = 0; i < N_KINDS; i++) {
@@ -893,6 +1078,7 @@ handle_search(
 	work->page = 1;
 	if (page != NULL && page[0] >= '1' && page[0] < '1' + MAX_PAGES && page[1] == '\0')
 		work->page = (guint)(page[0] - '0');
+	work->may_defer = work->books && htmx_request_is_htmx(request);
 	work->region_only = headers != NULL && htmx_request_is_htmx(request) &&
 		g_strcmp0(htmx_request_headers_get_target_id(headers), RESULTS_ID) == 0;
 
@@ -929,6 +1115,119 @@ handle_search(
 		return refused;
 	}
 	return axis_web_meta_dispatch(self, request, search_run, search_done, work, search_work_free);
+}
+
+/* ── One kind's section, for its placeholder ───────────────────── */
+
+static HtmxResponse *
+section_done(
+	AxisWebMeta *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	SearchWork *work = data;
+	const Found *found = NULL;
+	g_autoptr(HtmxFragment) both = htmx_fragment_new();
+	g_autofree gchar *here = NULL;
+	g_autofree gchar *markup = NULL;
+	HtmxResponse *response;
+	HtmxNode *bar;
+	guint k;
+
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	for (k = 0; k < N_KINDS; k++) {
+		if (work->found[k].kind == work->section_kind && work->found[k].provider != NULL)
+			found = &work->found[k];
+	}
+	/* Without htmx there is no placeholder: the tab is the page for it. */
+	if (!htmx_request_is_htmx(request)) {
+		g_autofree gchar *tab = search_url(work, tab_of(work->section_kind), 1);
+
+		response = htmx_response_new();
+		htmx_response_set_status(response, 303);
+		htmx_response_add_header(response, "Location", tab);
+		return response;
+	}
+	/* The cards' forms and links come back to the results, not to this part. */
+	here = search_url(work, TAB_ALL, 1);
+	axis_web_back_set_here(request, here);
+	if (found != NULL) {
+		if (found->problem != NULL)
+			ADD(both, notice("notice notice-warning", found->problem));
+		saved_notices(work, HTMX_NODE(both));
+		bar = found->shown > 0 ? axis_web_actions_render_bar(work->actions, request, found->kind) : NULL;
+		if (bar != NULL)
+			ADD(both, bar);
+		if (found->shown > 0) {
+			ADD(both, group_new(work, request, found, NULL));
+			ADD(both, axis_web_meta_attribution(found->provider));
+		} else if (work->alone && found->problem == NULL && !found->answer.saved) {
+			g_autofree gchar *text = g_strdup_printf("Nothing matches \"%s\". Check the spelling, or try a "
+				"shorter name.", work->query);
+
+			ADD(both, axis_web_storage_text("no-results", text));
+		}
+	}
+	markup = htmx_element_render(HTMX_ELEMENT(both));
+	response = htmx_response_new();
+	htmx_response_set_content(response, markup);
+	htmx_response_set_content_type(response, "text/html; charset=utf-8");
+	return response;
+}
+
+static HtmxResponse *
+handle_section(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	AxisWebMeta *self = user_data;
+	const AxisAuthState *state = axis_web_auth_state(request);
+	const gchar *raw = htmx_request_get_query_param(request, "q");
+	const gchar *kind = htmx_request_get_query_param(request, "kind");
+	SearchWork *work = g_new0(SearchWork, 1);
+	guint retry = 0;
+
+	work->web = axis_web_from_request(request);
+	work->books = books_on(request);
+	work->tab = TAB_ALL;
+	work->section = TRUE;
+	work->page = 1;
+	work->alone = g_strcmp0(htmx_request_get_query_param(request, "alone"), "1") == 0;
+	if (g_strcmp0(kind, "film") == 0)
+		work->section_kind = AXIS_META_KIND_FILM;
+	else if (g_strcmp0(kind, "series") == 0)
+		work->section_kind = AXIS_META_KIND_SERIES;
+	else if (g_strcmp0(kind, "book") == 0 && work->books)
+		work->section_kind = AXIS_META_KIND_BOOK;
+	else
+		work->too_long = TRUE;
+	if (!work->too_long && raw != NULL && strlen(raw) <= MAX_QUERY_BYTES && g_utf8_validate(raw, -1, NULL)) {
+		work->query = axis_meta_query_clean(raw);
+		if (work->query != NULL && g_utf8_strlen(work->query, -1) < MIN_QUERY_CHARS)
+			g_clear_pointer(&work->query, g_free);
+	}
+	if (work->query == NULL) {
+		HtmxResponse *none = htmx_response_new();
+
+		search_work_free(work);
+		htmx_response_set_status(none, 204);
+		return none;
+	}
+	/* The sections of a search are limited as searches are, with a bucket of
+	 * their own: one search is two requests, and asking is not free. */
+	if (state != NULL && !take_search(self, -1 - state->user_id, &retry)) {
+		HtmxResponse *refused;
+		g_autofree gchar *after = g_strdup_printf("%u", retry);
+
+		search_work_free(work);
+		refused = axis_web_error_respond(request, 429, "Too many searches",
+			"You are searching faster than Axis allows. Wait a few seconds and try again.");
+		htmx_response_add_header(refused, "Retry-After", after);
+		return refused;
+	}
+	return axis_web_meta_dispatch(self, request, search_run, section_done, work, search_work_free);
 }
 
 /* ── The posters that come later ────────────────────────────────── */
@@ -1039,6 +1338,7 @@ axis_web_search_register(
 	AxisWeb     *web
 ){
 	axis_web_route_full(web, HTMX_METHOD_GET, "/search", AXIS_WEB_ROUTE_DEFAULT, handle_search, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/search/section", AXIS_WEB_ROUTE_DEFAULT, handle_section, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_WEB_META_POSTER_PATH, AXIS_WEB_ROUTE_DEFAULT, handle_poster, self);
 	axis_web_set_search_box(web, search_box, self);
 }
