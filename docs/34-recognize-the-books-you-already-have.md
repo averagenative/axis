@@ -60,14 +60,22 @@ complete scan, as it does for movies and series.
    - **Unknown**: more than one book fits, its ISBN is of another book than
      its title, or no book fits. It waits for you, with what the file says
      and the books that fit.
-   - **Waiting for the details provider**: the provider didn't answer. Axis
-     tries again later by itself.
+   - **Waiting for the details provider**: the provider didn't answer for
+     this file. Axis goes on with the other files, and tries this one again
+     later by itself.
    - A file that Axis filed itself, or that you linked by hand, is its
      book's already, and is linked as **Imported**.
 
-   A loose file, one at the top of the folder or in a folder that isn't
-   named `Author/Title`, is matched by what it says of itself only, never
-   by the names of its folders. Axis doesn't move it.
+   A title fits a book's when it's the same, or when only one of the two has
+   a subtitle. Two different subtitles never fit, so "Ember Road: Book One"
+   isn't "Ember Road: Book Two". A leading "The", "A" or "An" on one side
+   only doesn't matter, and an author written "Example, Ann" is Ann Example.
+
+   Axis uses the names of a file's folders only for a file filed as
+   `Author/Title/` at the top of the Books folder. A loose file, one at the
+   top of the folder, in a folder such as `Ann Example - The Saltmere
+   Ledger/`, or deeper down, is matched by what it says of itself only.
+   Axis doesn't move it.
 4. Review what waits. For each file, select **Confirm** for the book that
    Axis offers, **Choose this book** beside the right one, **Search for the
    book** (by title, author or ISBN), or **Mark as not a book**.
@@ -132,6 +140,13 @@ Axis refuses the kind for a folder that holds something other than Books,
 and for a folder that holds files Axis keeps. Remove such a folder (nothing
 on the disk is deleted) and add the folder again as a Calibre library.
 
+A folder that holds `metadata.db` at its top can only be a Calibre library.
+Axis refuses every other kind for it, for movies and series too, because as
+any other kind Axis would scan, move or hand over the files that Calibre
+keeps. A Calibre library also stays one: its folder's page offers no other
+kind. To use the folder as another kind, remove the library folder (nothing
+on the disk is deleted) and add the folder again.
+
 ### What Axis reads
 
 Open **Media**, then **Books**, then **Calibre library**. The page has a
@@ -150,12 +165,32 @@ card for each library, with when Axis last read it and what it found.
   changed.
 - It passes by names that begin with a dot, symbolic links, and folders on
   another file system. It opens no other file.
+- Axis removes a book folder from its list only after a read that saw the
+  whole library. When it can't open or list a folder of the library, or
+  the library lists no book folder while Axis knew some, the read doesn't
+  finish: the card says why, Axis removes nothing from its list, and it
+  reads the library again in an hour.
+- A folder of more than 10,000 entries is read to 10,000. The card says
+  that the read was cut and where, and Axis removes nothing from its list.
 
 Axis matches each book as it matches a file: by an ISBN of an edition of a
 book whose title fits, then by another identifier, then by a title and
 authors that only one book fits. It never matches a Calibre book by the
 names of its folders. A book that it can't match is listed on the card with
-what it says and why.
+what it says and why. Axis tries it again when you select **Read now**, and
+when you add or manage a book of its title or ISBN.
+
+When Axis didn't match a book folder, you can tell it which book the
+folder holds:
+
+1. Select **Choose the book** beside it. The search starts with what the
+   book folder says.
+2. Search by title, author or ISBN if you need to, and select **This is the
+   book** beside the right one.
+
+Axis then treats the book folder as matched to that book, and keeps your
+choice when the book folder's files change. It writes nothing in the
+library.
 
 ### What follows from a match
 
@@ -171,6 +206,8 @@ search for it or hand it over." Its history says when Axis found it there.
   to import it all the same.
 - When its book folder goes from the library, the book is **Wanted** again
   after the next read.
+- When the book folder's files change, Axis matches it again. The book
+  stays **In library** until the new match is made.
 
 ## Name the Calibre library of an ingest folder
 
@@ -181,9 +218,11 @@ Calibre library that Axis reads, name that library for the folder:
 2. In the card **The Calibre library of each ingest folder**, choose the
    library beside the ingest folder, and select **Save**.
 
-Axis then confirms each hand-over once the book is in the library: the
-book's history says "The library application imported the file handed to
-Book ingest as ...". See
+Axis then confirms each hand-over once a book folder of the book appears in
+the library, or gains a book file, after the hand-over: the book's history
+says "The library application imported the file handed to Book ingest as
+...". An older copy of the book whose metadata changes confirms nothing.
+See
 [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
 
 ## See two files of one book on Duplicates
@@ -194,16 +233,24 @@ a Books folder that Axis keeps, in a Calibre library that it reads, and a
 second file of a book in an import folder.
 
 Two files are one book's when they give ISBNs of editions of the same book,
-or are linked to it, or, when one gives no ISBN, when their titles without
-a subtitle and their first authors are the same. Each file is listed with
-its format, size, folder and what it says of itself.
+or are linked to it, or, when one gives no ISBN, when their titles and
+first authors are the same. A subtitle that one of them lacks doesn't
+matter, but two different subtitles are two books, so the books of a
+series aren't listed as one. A leading article and an author written
+"Last, First" don't matter either. Each file is listed with its format,
+size, folder and what it says of itself.
 
 Axis removes nothing by itself:
 
 - For a file in a Books folder that Axis keeps, **Delete this file** opens
   a page that says what happens before anything is deleted: the file goes
   to the recycle folder of its disk, and Axis deletes it from there after
-  the time set for the recycle folder.
+  the time set for the recycle folder. Axis deletes it only while another
+  file of the book stays in a Books folder that it keeps: the page names
+  that file, and says that the book stays in the library and that Axis
+  searches for nothing. The last file of a book is never deleted from
+  there; to be rid of the book, remove it on its page. A copy in a Calibre
+  library doesn't count as a file that stays.
 - A file in a Calibre library is never offered for removal. Remove it in
   Calibre, if you want.
 - A second file in an import folder links to its row on the **Import
@@ -227,15 +274,22 @@ Axis removes nothing by itself:
 | "No books provider can be asked now" on the Books folder's card | The Books module is off, or no books details provider answers. | Switch Books on, or see **Book details** under **Settings**. |
 | A file waits under **Unknown** with "2 books fit what it says" | Its title and authors fit more than one book. | Select **Choose this book** beside the right one. |
 | A file waits under **Likely** | It says nothing of its title, and its folders name one book. | Select **Confirm** if the folders are right. |
-| "The details provider did not answer: identification goes on later" on the Books folder's card | A file needed the details provider, which didn't answer. Axis stops the run there, and the files after it wait too. | Nothing: Axis tries again after the time the card gives. Check your connection to Open Library if it goes on. |
+| A file waits with "The books provider did not answer for it" | The details provider didn't answer for that file. Axis went on with the others. | Nothing: Axis tries the file again later. |
+| "The details provider did not answer: identification goes on later" on the Books folder's card | The details provider stopped answering, and Axis paused it. Axis stops the run there, and the files after it wait too. | Nothing: Axis tries again after the time the card gives. Check your connection to Open Library if it goes on. |
 | Adding the Calibre library's disk read-only is refused: "has no marker yet" | Its filesystem gives no identifier of its own (a network share, FUSE or `tmpfs`). | Mount it read-write once, so that Axis writes `.axis-volume` at its top, then read-only again. |
 | Adding the Calibre library's disk is refused: "on the same filesystem as disk" | The library is a folder of a disk that Axis has. | Add it as a library folder of that disk instead. |
 | "Its disk is not online: the read waits for it." on the Calibre library's card | The library's disk is away. | Bring the disk back. Axis reads it within an hour. |
 | "Axis could not open the library" | The folder isn't there, or the user that Axis runs as can't read it. | Check the mount and its permissions, then select **Read now**. |
 | "The library has more than 100,000 book folders" | Axis reads at most 100,000. | Nothing: Axis read the first 100,000 by their authors' names. |
+| "The last read did not finish: Axis could not read 1 folder of the library" | The user that Axis runs as can't open or list that folder. Axis removed nothing from its list. | Fix the folder's permissions. Axis reads the library again within an hour. |
+| "The last read did not finish: the library listed no book folder" | The library's folder was empty when Axis read it, often a mount that wasn't ready. Axis removed nothing from its list. | Check the mount. Axis reads the library again within an hour. |
+| "The last read was cut" | A folder of the library holds more than 10,000 entries. Axis removed nothing from its list. | Move what doesn't belong to Calibre out of that folder, then select **Read now**. |
 | A Calibre book "Not matched" with "its metadata.opf is larger than 1 MiB" | Axis reads at most 1 MiB of a package document. | Nothing. The book isn't matched. |
-| A Calibre book "Not matched" with "N books fit its title and authors" | Axis doesn't guess. | Add the book by its ISBN under **Add a book**, if you want Axis to know it. |
+| A Calibre book "Not matched" with "N books fit its title and authors" | Axis doesn't guess. | Select **Choose the book** beside it, and choose the right one. |
 | Axis refuses "A Calibre library that Axis only reads" | The folder holds something other than Books, or files that Axis keeps. | Choose **Books**, or remove the folder and add it again as a Calibre library. |
+| Adding a folder is refused: "The folder holds metadata.db at its top" | The folder is a Calibre library. | Add it as **A Calibre library that Axis only reads**. |
+| A Calibre library's page says "A Calibre library stays one" | Axis never scanned it, so it can't become another kind. | Remove the library folder and add the folder again as the other kind. |
+| **Delete this file** says "This is the last file of" the book | Axis keeps no other file of the book. | Nothing, or remove the book on its page. |
 
 ## Verified
 
@@ -247,7 +301,15 @@ Axis removes nothing by itself:
   confirmed, a library whose `metadata.db` is watched and never opened
   while nothing in the library changes, a package document with an entity
   or of 2 MiB, a link not followed, and the duplicates by ISBN and by title
-  and first author.
+  and first author. After the review of pull request 140, also: a Calibre
+  library that stays one and a folder with `metadata.db` that can be
+  nothing else, a folder that doesn't open, an empty listing and a cut
+  read that remove nothing, a match kept while the provider is silent,
+  **Choose the book** and Read now, a hand-over not confirmed by an older
+  copy, titles with subtitles, articles and "Last, First", a file whose
+  lookup isn't answered, the last file of a book kept on **Delete this
+  file** (`tests/test-books.c`), and the Calibre library page
+  (`tests/test-web-books.c`).
 - Run on 2026-12-19 with a built `axisd` against a test database, with no
   route to the internet, a Books folder and a Calibre library of made-up
   books on two disks of their own: the Calibre library was read when it

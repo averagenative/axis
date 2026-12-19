@@ -150,12 +150,18 @@ filesystem, whether or not that disk is online.
      Calibre-Web-Automated keeps. Axis reads its book folders' `metadata.opf`
      files once a day to know which books you have, never opens its
      `metadata.db`, and never writes in it. It may be the top of its disk.
+     On a disk that Axis can write to, Axis writes one small file, its
+     marker `.axis-volume`, at the top of the disk: inside the library when
+     the library is the whole disk.
      See [Recognize the books you already have](34-recognize-the-books-you-already-have.md).
 
    A folder that holds anything else is always one that Axis keeps, and
    Axis refuses an ingest folder, an import folder or a Calibre library for
    another kind of media. Movies and TV have no import folder and no
-   Calibre library.
+   Calibre library. A folder that holds `metadata.db` at its top can only
+   be a Calibre library, for any kind of media, and a Calibre library stays
+   one: to use its folder as another kind, remove the library folder
+   (nothing on the disk is deleted) and add the folder again.
 6. Enter a **Name** if you want one. Select **Add the library folder**.
 
 Axis shows "The library folder has been added." and starts to scan it. When

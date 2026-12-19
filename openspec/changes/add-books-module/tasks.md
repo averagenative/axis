@@ -485,7 +485,7 @@ Tests, `books`:
 Build:
 
 - [x] 5.1 Identification learns books: an owner of the kind `book`, Books folders, the file kind `book`, evidence from inside the file and its ISBN, filed files and loose ones (a loose file without the folder's names, never moved), the run's statements asked of the owner (Migration `books_identify` where a check names the kinds). (2026-12-19: built; design.md, section 7, "Books already on disk as built".)
-- [x] 5.2 Duplicates of books on the Duplicates page, without a probe: one work's files by an ISBN of the same work first, then by the folded title without its subtitle and the first author; each with its format, size, folder and what it says of itself; removal only at a person's word, and never offered for a file in a Calibre library. (2026-12-19: built as a part of the Duplicates page; a kept file links to its own deletion page.)
+- [x] 5.2 Duplicates of books on the Duplicates page, without a probe: one work's files by an ISBN of the same work first, then by the folded title without its subtitle and the first author; each with its format, size, folder and what it says of itself; removal only at a person's word, and never offered for a file in a Calibre library. (2026-12-19: built as a part of the Duplicates page; a kept file links to its own deletion page. After the review of pull request 140: two different subtitles are two books, and a kept file is deleted only while another file of its book stays.)
 - [x] 5.3 A Calibre library, by question 5's revisited answer: the third kind of Books folder (as built the fourth, after the import folder), "A Calibre library that Axis only reads", with what follows from it on the folder's form; the field of an ingest folder that names its Calibre library; the read of `Author/Title (id)/` folders within bounds (two levels, 100,000 book folders), at most daily and when a person asks; the reader of `metadata.opf` (libxml2 without network or entities, at most 1 MiB) with its fuzz target `tests/fuzz/fuzz-book-opf.c`, and the book file when there is none; the match by ISBN, the other identifiers, then title and authors; the evidence; never opening `metadata.db`; nothing written. Migration `books_identify`. (2026-12-19: built; the ingest folder's library is chosen on the Calibre library page, `/books/calibre`.)
 - [ ] 5.4 The guide page "Recognize the books you already have": a Books folder, loose files, and a Calibre library mounted read-only; the review by someone who did not write it. (2026-12-19: the page is `docs/34-recognize-the-books-you-already-have.md`; the review waits.)
 
@@ -556,6 +556,20 @@ The review of pull request 137 (design.md, section 7, "The import folder as buil
 - [x] 5.60 `/books/import-folder/review2/same-bytes-other-file`: A file of the same bytes that is not the moved file at the destination name does not take the claimed file's place; it is given back.
 - [x] 5.61 `/books/import-folder/review2/not-flushed-saved`: The not-flushed fact is saved with the record, and a restart that cannot flush the folders keeps the claimed file.
 - [x] 5.62 `/db/check/partial-file-unrecorded`: The copies of an import folder's moves, in progress or held, are not reported.
+
+The review of pull request 140 (design.md, section 7, "Books already on disk as built"):
+
+- [x] 5.63 `/books/library-app/kind`: A Calibre library stays one (no other kind for it, the way out said); a folder that holds `metadata.db` at its top is added or changed to no kind but a Calibre library, for any media type.
+- [x] 5.64 `/books/library-app/read-incomplete`: An author folder that does not open, and a library that lists no book folder while Axis knew some, leave the read unfinished and remove nothing, the book In library; a top folder of more than 10,000 entries is said to be cut, and nothing is removed.
+- [x] 5.65 `/books/library-app/match-kept`: A matched book folder whose files change keeps its match while the provider does not answer, the book In library; matched again once it does.
+- [x] 5.66 `/books/library-app/choose`: A book folder Axis did not match is matched again on Read now and when a book of its title is added; Choose the book matches it, the book In library and its history saying a person chose; a choice made already, or of no work, is refused; a person's choice stands when the folder's files change.
+- [x] 5.67 `/books/library-app/handover-older-copy`: An older copy of the work whose `metadata.opf` is edited confirms no hand-over; the application's new book folder does.
+- [x] 5.68 `/books/match/title-fits`, `/identify/books/article-and-last-first` and `/books/duplicates/siblings`: Two different subtitles never fit, and a missing one does; a leading article on one side and "Last, First" are no matter, in identification and in Duplicates, where two books of a series are not one.
+- [x] 5.69 `/identify/books/provider-silent`: A file whose lookup the provider does not answer waits with its own back-off, and the run links the others.
+- [x] 5.70 `/identify/books/loose-file`: A file in `Author - Title/`, or deeper than `Author/Title/`, is not matched by its folders' names.
+- [x] 5.71 `/books/duplicates/delete-keeps-a-file`, in `tests/test-books.c`: A kept file is deleted from its page only while another file of the book stays, which the page names; the last file is not, nor by two pages that each delete one of the last two copies.
+- [x] 5.72 `/books/import/names-windows-can-show`, in `tests/test-books.c`: A book filed now has none of `< > " | ? *` in its folders' names, and no name ending in a dot or a space.
+- [x] 5.73 `/web/books/calibre/choose`, in `tests/test-web-books.c`: The Calibre library page lists a book folder Axis did not match with what that means and Choose the book; the choice is made and said; a Calibre library's folder page offers no kind, and a post of one is refused.
 
 ## 6. Stage 4: series (simple, after stage 1)
 

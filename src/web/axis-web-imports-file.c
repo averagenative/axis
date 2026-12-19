@@ -299,6 +299,10 @@ review_page(
 			"grabs a release that its quality profile accepts.", group->label);
 
 		ADD(card, axis_web_storage_text(NULL, text));
+	} else if (group->stays != NULL) {
+		/* (Its owner says which copy stays, and that nothing is searched
+		 * for: a book's second file.) */
+		ADD(card, axis_web_storage_text(NULL, group->stays));
 	} else {
 		ADD(card, axis_web_storage_text("help", "A monitored title is searched for again at its next scheduled search, "
 			"and Delete and search for a replacement does it now. A title that is not monitored is not searched for."));

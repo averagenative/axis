@@ -746,6 +746,14 @@ kind_card(
 	}
 	if (!axis_web_request_is_admin(request))
 		return card;
+	/* (Stage 3.)  A Calibre library stays one: Axis never scanned it, so it
+	 * does not know which of its files are Calibre's. */
+	if (root->mode == AXIS_ROOT_MODE_CALIBRE) {
+		ADD(card, axis_web_storage_text("help", "A Calibre library stays one. To use the folder as another kind, remove "
+			"this library folder (nothing on the disk is deleted) and add the folder again; a folder that holds "
+			"metadata.db at its top can only be a Calibre library."));
+		return card;
+	}
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	ADD(form, axis_web_storage_root_kind_field("root-mode", root->mode));

@@ -2078,11 +2078,19 @@ examine_book(
 		g_propagate_error(error, g_steal_pointer(&local));
 		return FALSE;
 	}
+	/* The provider did not answer for this file: never "unknown".  It
+	 * waits with its own back-off (store_unit()), so that the run goes on
+	 * with the others and the next run does not begin with it again; while
+	 * the provider holds Axis off, the run stops once it is stored. */
 	if (found.waiting) {
-		/* The provider did not answer: never "unknown", the run stops. */
-		axis_identify_book_verdict_clear(&found);
-		stop_run(run, "The details provider did not answer: identification goes on later.");
-		return TRUE;
+		g_array_set_size(found.candidates, 0);
+		found.title_id = 0;
+		found.confidence = AXIS_IDENTIFY_UNKNOWN;
+		if (found.reasons->len == 0)
+			axis_identify_add_reason(found.reasons, "provider_waiting", "The books provider did not answer for it: Axis "
+				"looks at it again later");
+		if (provider_paused(run))
+			run->halt = TRUE;
 	}
 
 	unit = g_new0(Unit, 1);
@@ -2112,6 +2120,7 @@ examine_book(
 	}
 	unit->verdict = g_new0(AxisIdentifyVerdict, 1);
 	unit->verdict->confidence = found.confidence;
+	unit->verdict->waiting = found.waiting;
 	unit->verdict->reasons = g_steal_pointer(&found.reasons);
 	unit->verdict->candidates = g_ptr_array_new();
 	for (i = 0; i < unit->titles->len; i++) {

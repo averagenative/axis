@@ -8,8 +8,9 @@
  * Calibre library that it reads, or an import folder that holds a second
  * file of a book.  Two files are one work's when they give an ISBN of the
  * same work (or are linked to it), or, when either gives none, when their
- * titles without a subtitle and their first authors fold to the same keys.
- * No probe is needed.
+ * titles (without a leading article; a subtitle that one of them lacks is
+ * no matter, two different subtitles are two books) and their first
+ * authors fold to the same keys.  No probe is needed.
  *
  * Nothing here removes anything.  For a file in a Books folder that Axis
  * keeps, an administrator is offered the file's own deletion page
@@ -41,7 +42,7 @@
 	" SELECT 'kept'::text AS src, lf.id AS ref, r.name AS root_name, lf.rel_path AS path," \
 	"  coalesce(d.format, bf.format) AS format, lf.size AS size," \
 	"  coalesce(d.said_title, bf.said_title) AS said_title, coalesce(d.said_authors, bf.said_authors) AS said_authors," \
-	"  coalesce(d.said_isbn, bf.said_isbn) AS said_isbn, d.title_key, d.author_key," \
+	"  coalesce(d.said_isbn, bf.said_isbn) AS said_isbn, d.title_key, d.subtitle_key, d.author_key," \
 	"  coalesce(b.title_id, li.title_id, (SELECT e.title_id FROM meta_book_edition e" \
 	"   WHERE e.isbn13 = coalesce(d.said_isbn, bf.said_isbn))) AS work, b.id AS book_id" \
 	" FROM library_file lf JOIN library_root r ON r.id = lf.root_id" \
@@ -54,22 +55,32 @@
 	" SELECT 'calibre', cb.id, r.name, cb.path," \
 	"  (SELECT string_agg(upper(f->>'format'), ', ' ORDER BY f->>'format') FROM jsonb_array_elements(cb.files) f)," \
 	"  (SELECT sum((f->>'size')::bigint) FROM jsonb_array_elements(cb.files) f)," \
-	"  cb.said_title, cb.said_authors, cb.said_isbn, cb.title_key, cb.author_key," \
+	"  cb.said_title, cb.said_authors, cb.said_isbn, cb.title_key, cb.subtitle_key, cb.author_key," \
 	"  coalesce(cb.title_id, (SELECT e.title_id FROM meta_book_edition e WHERE e.isbn13 = cb.said_isbn)), NULL::bigint" \
 	" FROM book_calibre_book cb JOIN library_root r ON r.id = cb.root_id WHERE r.mode = 'calibre'" \
 	" UNION ALL" \
 	" SELECT 'import', i.id, r.name, i.path, i.format, i.size_bytes, i.said_title, i.said_authors, i.said_isbn," \
-	"  NULL, NULL, b.title_id, b.id" \
+	"  NULL, NULL, NULL, b.title_id, b.id" \
 	" FROM book_import_item i JOIN library_root r ON r.id = i.root_id JOIN book b ON b.id = i.book_id" \
 	" WHERE i.state = 'duplicate')," \
+	/* A title without a subtitle takes the one subtitle that the files of \
+	 * its title and first author give, when they give only one; two \
+	 * different subtitles are two books ("Saga: Book One", "Saga: Book \
+	 * Two"). */ \
+	" ks AS (SELECT title_key, author_key, count(DISTINCT subtitle_key) AS subs, min(subtitle_key) AS sub FROM c" \
+	"  WHERE title_key IS NOT NULL AND subtitle_key IS NOT NULL GROUP BY title_key, author_key)," \
+	" c2 AS (SELECT c.*, CASE WHEN c.title_key IS NULL THEN NULL WHEN c.subtitle_key IS NOT NULL THEN c.subtitle_key" \
+	"   WHEN ks.subs = 1 THEN ks.sub ELSE '' END AS sk" \
+	"  FROM c LEFT JOIN ks ON ks.title_key = c.title_key AND ks.author_key IS NOT DISTINCT FROM c.author_key)," \
 	/* A file without a work joins the work that its keys name, when they \
 	 * name only one. */ \
-	" kw AS (SELECT title_key, author_key, min(work) AS work, count(DISTINCT work) AS works FROM c" \
-	"  WHERE work IS NOT NULL AND title_key IS NOT NULL GROUP BY title_key, author_key)," \
-	" g AS (SELECT c.*, CASE WHEN c.work IS NOT NULL THEN 'w' || c.work WHEN kw.works = 1 THEN 'w' || kw.work" \
-	"   WHEN c.title_key IS NOT NULL THEN 'k' || c.title_key || '/' || coalesce(c.author_key, '') END AS gk," \
-	"   coalesce(c.work, CASE WHEN kw.works = 1 THEN kw.work END) AS group_work" \
-	"  FROM c LEFT JOIN kw ON kw.title_key = c.title_key AND kw.author_key IS NOT DISTINCT FROM c.author_key)," \
+	" kw AS (SELECT title_key, sk, author_key, min(work) AS work, count(DISTINCT work) AS works FROM c2" \
+	"  WHERE work IS NOT NULL AND title_key IS NOT NULL GROUP BY title_key, sk, author_key)," \
+	" g AS (SELECT c2.*, CASE WHEN c2.work IS NOT NULL THEN 'w' || c2.work WHEN kw.works = 1 THEN 'w' || kw.work" \
+	"   WHEN c2.title_key IS NOT NULL THEN 'k' || c2.title_key || '/' || c2.sk || '/' || coalesce(c2.author_key, '')" \
+	"   END AS gk, coalesce(c2.work, CASE WHEN kw.works = 1 THEN kw.work END) AS group_work" \
+	"  FROM c2 LEFT JOIN kw ON kw.title_key = c2.title_key AND kw.sk = c2.sk" \
+	"   AND kw.author_key IS NOT DISTINCT FROM c2.author_key)," \
 	" n AS (SELECT gk, count(*) AS files, bool_and(work IS NOT NULL AND said_isbn IS NOT NULL) AS all_isbn" \
 	"  FROM g WHERE gk IS NOT NULL GROUP BY gk HAVING count(*) > 1 ORDER BY gk LIMIT " G_STRINGIFY(GROUPS_SHOWN) ")" \
 	" SELECT g.gk, g.src, g.ref, g.root_name, g.path, g.format, coalesce(g.size, 0), g.said_title, g.said_authors," \
@@ -234,7 +245,7 @@ group_card(
 	guint i;
 
 	summary = g_strdup_printf("%" G_GINT64_FORMAT " files of one work, %s.", row_int(rows, first, 11), by_isbn ?
-		"each by an ISBN of an edition of it" : "by their titles without a subtitle and their first authors, or the "
+		"each by an ISBN of an edition of it" : "by their titles and their first authors, or the "
 		"work a file is linked to");
 	ADD(card, axis_web_storage_text(NULL, summary));
 	for (i = first; i < end; i++) {
@@ -291,9 +302,10 @@ render(
 	ADD(part, axis_web_storage_text(NULL, "Files of one work, wherever Axis knows them: in a Books folder that Axis "
 		"keeps, in a Calibre library that it reads, and a second file of a book in an import folder. Two files are one "
 		"work's when they give an ISBN of an edition of the same work, or, when one gives none, when their titles "
-		"without a subtitle and their first authors are the same. Axis removes nothing by itself. Delete this file "
-		"opens a page that says what happens before anything is deleted: the file goes to the recycle folder of its "
-		"disk. A file in a Calibre library is never offered for removal."));
+		"and their first authors are the same (a subtitle that one of them lacks is no matter; two different "
+		"subtitles are two books). Axis removes nothing by itself. Delete this file opens a page that says what "
+		"happens before anything is deleted: the file goes to the recycle folder of its disk, and only while another "
+		"file of its book stays. A file in a Calibre library is never offered for removal."));
 	if (figures == NULL || figures->error != NULL) {
 		g_autofree gchar *text = g_strdup_printf("The duplicates of books could not be read: %s.", figures != NULL &&
 			figures->error != NULL ? figures->error->message : "unknown");

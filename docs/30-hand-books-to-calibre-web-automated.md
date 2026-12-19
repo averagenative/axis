@@ -254,8 +254,10 @@ each hand-over itself:
    **The Calibre library of each ingest folder**, choose that library beside
    the ingest folder, and select **Save**.
 
-Once a read of the library finds the book (by its ISBN, another identifier,
-or a title and authors that only one book fits), the book's history says
+Once a read of the library finds a book folder of the book that appeared,
+or gained a book file, after the hand-over (by its ISBN, another
+identifier, or a title and authors that only one book fits), the book's
+history says
 "The library application imported the file handed to ... as ...: it is in
 the Calibre library ..., at ...". Axis reads the library once a day, and
 within a minute when you select **Read now** on that page. A book that is

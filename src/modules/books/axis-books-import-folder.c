@@ -52,6 +52,7 @@
 #include "library/axis-library-hand.h"
 #include "library/axis-library-name.h"
 #include "meta/axis-meta-book.h"
+#include "modules/books/axis-books-calibre.h"
 #include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-private.h"
 #include "release/axis-release-book.h"
@@ -1654,6 +1655,14 @@ book_of_work(
 			guint linked = 0;
 
 			ok = axis_books_link_identified(run->conn, item->book_id, title_id, &linked, error);
+		}
+		/* A book folder of a Calibre library that Axis could not match may
+		 * be this one: matched again by the next read's run. */
+		if (ok) {
+			g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+
+			g_array_append_val(ids, title_id);
+			ok = axis_books_calibre_recheck(run->conn, ids, error);
 		}
 	}
 	if (ok) {

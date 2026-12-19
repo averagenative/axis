@@ -488,8 +488,11 @@ axis_web_storage_media_select(
 	"and when you ask, it reads each book folder's metadata.opf (or its book file when there is none) to know which " \
 	"books are already there, so that it does not download or hand over a book you have. Axis never opens " \
 	"metadata.db, and never writes, moves, renames or deletes anything in it, so you can add its disk read-only. " \
-	"Axis does not scan it, no book has it as its folder, and its books are listed on the Calibre library page under " \
-	"Books."
+	"On a disk that Axis can write to, Axis writes one small file, its marker .axis-volume, at the top of the disk: " \
+	"inside the library when the library is the whole disk. Axis does not scan it, no book has it as its folder, " \
+	"and its books are listed on the Calibre library page under Books. A folder that holds metadata.db at its top " \
+	"can only be a Calibre library, and a Calibre library stays one: to use its folder as another kind, remove it " \
+	"and add it again."
 
 const gchar *
 axis_web_storage_root_kind_label(AxisRootMode mode)

@@ -20,14 +20,18 @@
 --    of itself, read once for each of its sizes and names (identification
 --    reads it again when its scope changes): its format, whether it could be
 --    read and why not, its title, authors, language and first ISBN, and the
---    keys Duplicates compares (its title folded without a subtitle, its first
---    author folded).
+--    keys Duplicates compares (its title folded without a subtitle and
+--    without a leading article, its subtitle folded, its first author folded
+--    in the order "First Last").
 --  - book_calibre_library: one row for each Calibre library: when it was
---    read, when a person asked for a read, what the last read found, and
---    where a read that goes on over several runs is.
+--    read, when a person asked for a read, what the last read found, where a
+--    read that goes on over several runs is, and the folders it could not
+--    read or was cut at (a read that missed any removes nothing).
 --  - book_calibre_book: one row for each book folder of a Calibre library
 --    (`Author/Title (id)`): what its metadata.opf (or, without one, its book
---    file) says, its book files, and the work it was matched to and how.
+--    file) says, its book files, when it last gained a book file, and the
+--    work it was matched to and how (a person's choice among them); a match
+--    is kept while the folder, read again, is matched again.
 --  - book_ingest_calibre: the Calibre library that an ingest folder's
 --    application fills, so that a hand-over is confirmed and a book already
 --    there is not handed over.
@@ -76,6 +80,7 @@ CREATE TABLE book_disk_file (
 	said_language text,
 	said_isbn     text,
 	title_key     text,
+	subtitle_key  text,
 	author_key    text,
 	read_at       timestamptz NOT NULL DEFAULT now(),
 
@@ -89,6 +94,7 @@ CREATE TABLE book_disk_file (
 		AND (said_language IS NULL OR char_length(said_language) BETWEEN 1 AND 1000)
 		AND (said_isbn IS NULL OR said_isbn ~ '^97[89][0-9]{10}$')
 		AND (title_key IS NULL OR char_length(title_key) BETWEEN 1 AND 1000)
+		AND (subtitle_key IS NULL OR (title_key IS NOT NULL AND char_length(subtitle_key) BETWEEN 1 AND 1000))
 		AND (author_key IS NULL OR char_length(author_key) BETWEEN 1 AND 1000))
 );
 
@@ -112,13 +118,22 @@ CREATE TABLE book_calibre_library (
 	-- stored form of library_file.rel_path).
 	started_at   timestamptz,
 	cursor       text        COLLATE "C",
+	-- What this read could not see: the folders it could not open or list
+	-- (the first of them, with why), and the first folder that held more
+	-- entries than a read reads of one (10,000).  A read that missed any, or
+	-- was cut, removes no book folder from the list.
+	missed       integer     NOT NULL DEFAULT 0,
+	missed_text  text,
+	cut_text     text,
 
 	CONSTRAINT book_calibre_library_form CHECK (
 		books >= 0 AND matched >= 0 AND pending >= 0
 		AND (cursor IS NULL OR (started_at IS NOT NULL AND cursor <> '' AND octet_length(cursor) <= 1024))
 		AND (read_text IS NULL OR char_length(read_text) BETWEEN 1 AND 1000)
 		AND (asked_by IS NULL OR char_length(asked_by) BETWEEN 1 AND 200)
-		AND (problem IS NULL OR char_length(problem) BETWEEN 1 AND 1000))
+		AND (problem IS NULL OR char_length(problem) BETWEEN 1 AND 1000)
+		AND missed >= 0 AND (missed_text IS NULL OR char_length(missed_text) BETWEEN 1 AND 1000)
+		AND (cut_text IS NULL OR char_length(cut_text) BETWEEN 1 AND 1000))
 );
 
 -- A book folder of a Calibre library, as its last read found it.
@@ -139,12 +154,19 @@ CREATE TABLE book_calibre_book (
 	identifiers   jsonb       NOT NULL DEFAULT '{}',
 	files         jsonb       NOT NULL DEFAULT '[]',
 	title_key     text,
+	subtitle_key  text,
 	author_key    text,
 	fingerprint   text        NOT NULL,
+	-- The newest modification time of the book files it gained when it was
+	-- first read or last gained one: a hand-over is confirmed only by a book
+	-- folder that appeared or gained a file after it was handed over.
+	grown_at      timestamptz,
 	title_id      bigint      REFERENCES meta_title (id) ON DELETE SET NULL,
 	matched_how   text,
 	match_state   text        NOT NULL DEFAULT 'pending',
 	match_text    text,
+	-- Read again since its match: matched again, the match kept meanwhile.
+	rematch       boolean     NOT NULL DEFAULT false,
 	retry_at      timestamptz,
 	tries         smallint    NOT NULL DEFAULT 0,
 	seen_at       timestamptz NOT NULL DEFAULT now(),
@@ -162,14 +184,16 @@ CREATE TABLE book_calibre_book (
 		AND cardinality(isbns) <= 20
 		AND jsonb_typeof(identifiers) = 'object' AND jsonb_typeof(files) = 'array'
 		AND (title_key IS NULL OR char_length(title_key) BETWEEN 1 AND 1000)
+		AND (subtitle_key IS NULL OR (title_key IS NOT NULL AND char_length(subtitle_key) BETWEEN 1 AND 1000))
 		AND (author_key IS NULL OR char_length(author_key) BETWEEN 1 AND 1000)
 		AND fingerprint ~ '^[0-9a-f]{32}$'
 		AND match_state IN ('pending', 'matched', 'none', 'unsure', 'waiting')
-		AND (matched_how IS NULL OR matched_how IN ('isbn', 'identifier', 'title'))
+		AND (matched_how IS NULL OR matched_how IN ('isbn', 'identifier', 'title', 'person'))
 		-- (A matched work that the store let go is null: the next read
 		-- matches the book again.)
 		AND (title_id IS NULL OR match_state = 'matched')
 		AND ((match_state = 'matched') = (matched_how IS NOT NULL))
+		AND (NOT rematch OR (match_state = 'matched' AND matched_how <> 'person'))
 		AND (match_text IS NULL OR char_length(match_text) BETWEEN 1 AND 1000)
 		AND tries >= 0)
 );
@@ -177,7 +201,7 @@ CREATE TABLE book_calibre_book (
 CREATE UNIQUE INDEX book_calibre_book_path ON book_calibre_book (root_id, path);
 CREATE INDEX book_calibre_book_title ON book_calibre_book (title_id) WHERE title_id IS NOT NULL;
 CREATE INDEX book_calibre_book_pending ON book_calibre_book (root_id, retry_at)
-	WHERE match_state IN ('pending', 'waiting');
+	WHERE match_state IN ('pending', 'waiting') OR rematch;
 CREATE INDEX book_calibre_book_isbn ON book_calibre_book (said_isbn) WHERE said_isbn IS NOT NULL;
 CREATE INDEX book_calibre_book_key ON book_calibre_book (title_key, author_key) WHERE title_key IS NOT NULL;
 

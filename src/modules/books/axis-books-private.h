@@ -232,7 +232,10 @@ axis_books_match(
 	GError                    **error
 );
 
-/* Whether a title key of @other is one of @title's. */
+/* Whether @other is the title @title, each folded without a leading
+ * article ("The Diamond Age" is "Diamond Age"): the whole titles alike, or
+ * the same title before a subtitle that one of them lacks.  Two different
+ * subtitles never fit ("Saga: Book One" is not "Saga: Book Two"). */
 gboolean
 axis_books_title_fits(
 	const gchar *title,
@@ -248,9 +251,16 @@ axis_books_folder_names(
 	gchar       **title
 );
 
-/* The first author of "Ann Example, Bo Sample" (nullable). */
+/* The first author of "Ann Example, Bo Sample" (nullable); of one author
+ * written "Example, Ann", "Ann Example". */
 gchar *
 axis_books_first_author(const gchar *authors);
+
+/* A name written "Last, First" ("Stephenson, Neal", "Le Guin, Ursula K.")
+ * as "First Last"; any other text as it is (two people, "Neal Stephenson,
+ * Neil Gaiman", stay two). */
+gchar *
+axis_books_author_natural(const gchar *name);
 
 /* "\"Lantern Hours\" by Ann Example": what a file says it is. */
 /* Books' part of the Duplicates page (axis-books-duplicates.c, stage 3). */
@@ -267,10 +277,14 @@ axis_books_said_label(
 );
 
 /* What Duplicates compares (design.md section 7): a title folded as the
- * title key is, without its subtitle; the first author folded.  %NULL for
+ * title key is, without a leading article, before its subtitle; its
+ * subtitle folded so; the first author folded, "First Last".  %NULL for
  * none. */
 gchar *
 axis_books_title_key(const gchar *title);
+
+gchar *
+axis_books_subtitle_key(const gchar *title);
 
 gchar *
 axis_books_author_key(const gchar *authors);

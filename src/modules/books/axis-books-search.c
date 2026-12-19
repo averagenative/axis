@@ -205,12 +205,14 @@ axis_books_has_key(
 }
 
 /* The family name of a person, folded: the last word of the name that is
- * not a suffix ("Ann Example" -> "example"); %NULL for none. */
+ * not a suffix ("Ann Example" -> "example"; "Example, Ann" too); %NULL for
+ * none. */
 static gchar *
 family_of(const gchar *name)
 {
 	static const gchar *const suffixes[] = { "jr", "sr", "ii", "iii", "iv", NULL };
-	g_autofree gchar *words = axis_meta_book_words(name);
+	g_autofree gchar *natural = axis_books_author_natural(name);
+	g_autofree gchar *words = axis_meta_book_words(natural);
 	g_auto(GStrv) parts = NULL;
 	gint n;
 

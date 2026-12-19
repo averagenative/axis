@@ -1070,6 +1070,11 @@ test_handover_volume_top(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "<label for=\"roots-mode-calibre\">A Calibre library that Axis only reads</label>");
 	assert_contains(reply.body, "Axis never opens metadata.db, and never writes, moves, renames or deletes anything in "
 		"it, so you can add its disk read-only.");
+	/* (Where Axis's marker goes, and that the kind stays.) */
+	assert_contains(reply.body, "On a disk that Axis can write to, Axis writes one small file, its marker .axis-volume, "
+		"at the top of the disk: inside the library when the library is the whole disk.");
+	assert_contains(reply.body, "A folder that holds metadata.db at its top can only be a Calibre library, and a "
+		"Calibre library stays one: to use its folder as another kind, remove it and add it again.");
 	assert_csp_clean(reply.body);
 	save_page("roots-add.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -1821,6 +1826,128 @@ test_import_folder_held_and_grouped(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/*
+ * Stage 3 (review): the Calibre library page.  A book folder that Axis did
+ * not match is listed with what that means and Choose the book, whose
+ * choice makes the managed book In library and writes nothing in the
+ * library; a choice made already is refused.  A Calibre library stays one:
+ * its folder's page offers no kind, and a post of one is refused.
+ */
+static void
+test_calibre_choose(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *disk2 = NULL;
+	g_autofree gchar *db = NULL;
+	g_autofree gchar *row = NULL;
+	g_autofree gchar *choose = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *kind = NULL;
+	gint64 volume2;
+	gint64 calibre = 0;
+	gint64 title;
+	AxisTestReply reply;
+
+	switch_books(fx, TRUE);
+	disk2 = axis_test_library_disk(fx->t, "disk2");
+	volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+	db = g_build_filename(disk2, "metadata.db", NULL);
+	g_assert_true(g_file_set_contents(db, "SQLite format 3", -1, &error));
+	g_assert_true(axis_storage_add_root_mode(fx->t->storage, volume2, "", AXIS_MEDIA_BOOKS, "Calibre Library",
+		AXIS_ROOT_MODE_CALIBRE, &calibre, &error));
+	g_assert_no_error(error);
+	title = find_paperback(fx);
+	(void)add_as_admin(fx, title);
+	{
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO book_calibre_library (root_id, read_at, books) VALUES (%"
+			G_GINT64_FORMAT ", now(), 1) RETURNING root_id", calibre);
+		g_autofree gchar *done = axis_test_db_query(fx->t->db, sql);
+
+		g_assert_nonnull(done);
+		g_free(sql);
+		sql = g_strdup_printf("INSERT INTO book_calibre_book (root_id, path, from_opf, state, said_title, said_authors,"
+			" title_key, author_key, fingerprint, match_state, match_text) VALUES (%" G_GINT64_FORMAT ", 'Zed Nobody/The"
+			" Saltmere Ledger (9)', true, 'ok', 'The Saltmere Ledger', 'Zed Nobody', 'saltmereledger', 'zednobody',"
+			" repeat('a', 32), 'none', 'No book that the provider knows fits what it says.') RETURNING id", calibre);
+		row = axis_test_db_query(fx->t->db, sql);
+		g_assert_nonnull(row);
+	}
+
+	/* The page: the book folder, what not matched means, and the way to
+	 * say which book it is. */
+	choose = g_strdup_printf("/books/calibre/book/%s/choose", row);
+	reply = get_as(fx, fx->admin, "/books/calibre");
+	g_assert_cmpuint(reply.status, ==, 200);
+	{
+		g_autofree gchar *id = g_strdup_printf("id=\"calibre-book-%s\"", row);
+		g_autofree gchar *href = g_strdup_printf("href=\"%s\"", choose);
+
+		assert_contains(reply.body, id);
+		assert_contains(reply.body, href);
+	}
+	assert_contains(reply.body, ">Choose the book</a>");
+	assert_contains(reply.body, "Not matched: Axis does not guess. A managed book whose Calibre book is one of these is "
+		"not In library, so Axis searches for it and hands it over again. Choose the book tells Axis which book it is: "
+		"Axis then does neither, and writes nothing in the library.");
+	assert_lacks(reply.body, "add it by its ISBN");
+	assert_csp_clean(reply.body);
+	save_page("calibre-not-matched.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Choose the book: what the folder says is the first search. */
+	reply = get_as(fx, fx->admin, choose);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "in the Calibre library Calibre Library, is. Axis then knows it: a managed book of it is "
+		"In library there, so Axis does not search for it or hand it over. Axis writes nothing in the library.");
+	assert_contains(reply.body, "Why Axis did not match it: No book that the provider knows fits what it says.");
+	assert_contains(reply.body, "value=\"The Saltmere Ledger Zed Nobody\"");
+	assert_contains(reply.body, ">This is the book</button>");
+	assert_csp_clean(reply.body);
+	save_page("calibre-choose.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, choose);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+
+	form = g_strdup_printf("title=%" G_GINT64_FORMAT, title);
+	reply = post_as(fx, fx->admin, choose, choose, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=chosen");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_calibre_book WHERE match_state = 'matched'"
+		" AND matched_how = 'person' AND match_text = 'Chosen by root.'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'in_calibre'"), ==, 1);
+	reply = get_as(fx, fx->admin, "/books/calibre?done=chosen");
+	assert_contains(reply.body, "Chosen: a managed book of it is In library there, so Axis does not search for it or "
+		"hand it over. Nothing was written in the library.");
+	assert_lacks(reply.body, ">Choose the book</a>");
+	axis_test_reply_clear(&reply);
+	/* Chosen already. */
+	reply = post_as(fx, fx->admin, "/books/calibre", choose, form);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "That book folder is not one Axis did not match.");
+	axis_test_reply_clear(&reply);
+
+	/* Its library folder's page: the kind stays. */
+	page = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT, calibre);
+	kind = g_strdup_printf("%s/kind", page);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "A Calibre library stays one. To use the folder as another kind, remove this library "
+		"folder (nothing on the disk is deleted) and add the folder again; a folder that holds metadata.db at its top "
+		"can only be a Calibre library.");
+	assert_lacks(reply.body, "Save the kind of folder");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, page, kind, "mode=keep");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "A Calibre library stays one");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM library_root WHERE mode = 'calibre'"), ==, 1);
+	(void)data;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1838,6 +1965,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/list-tabs-like-movies", Fixture, NULL, test_list_tabs_like_movies);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/no-book-found", Fixture, NULL, test_import_folder_no_book);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/chosen-by-hand", Fixture, NULL, test_import_folder_chosen);
+	AXIS_TEST_ADD_DB_CASE("/web/books/calibre/choose", Fixture, NULL, test_calibre_choose);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/dismissed", Fixture, NULL, test_import_folder_dismissed);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/held-and-grouped", Fixture, NULL,
 		test_import_folder_held_and_grouped);

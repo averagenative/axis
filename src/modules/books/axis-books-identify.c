@@ -31,6 +31,7 @@
 #include "identify/axis-identify.h"
 #include "import/axis-book-file.h"
 #include "library/axis-library-name.h"
+#include "modules/books/axis-books-calibre.h"
 
 static gchar *
 int_text(gint64 value)
@@ -47,6 +48,21 @@ base_of(const gchar *rel_path)
 	const gchar *slash = rel_path != NULL ? strrchr(rel_path, '/') : NULL;
 
 	return slash != NULL ? slash + 1 : rel_path != NULL ? rel_path : "";
+}
+
+/* Whether @rel_path is filed as Axis files a book, Author/Title/file, at the
+ * folder's top: only then are its folders' names a book's (design.md section
+ * 7).  A loose file (at the top, or in a folder of any other shape) is never
+ * matched by its folders. */
+static gboolean
+filed_as_author_title(const gchar *rel_path)
+{
+	const gchar *p;
+	guint slashes = 0;
+
+	for (p = rel_path; p != NULL && *p != '\0'; p++)
+		slashes += *p == '/';
+	return slashes == 2;
 }
 
 static const gchar *
@@ -74,9 +90,11 @@ store_disk_file(
 	g_autofree gchar *id = int_text(file->file_id);
 	g_autofree gchar *size = int_text(MAX(file->size, 0));
 	g_autofree gchar *title_key = axis_books_title_key(stored->title);
+	g_autofree gchar *subtitle_key = axis_books_subtitle_key(stored->title);
 	g_autofree gchar *author_key = axis_books_author_key(stored->authors);
 	g_autofree gchar *why = problem != NULL ? g_utf8_substring(problem, 0, 1000) : NULL;
-	const gchar *params[11];
+	gboolean title_kept = title_key != NULL && strlen(title_key) <= 1000;
+	const gchar *params[12];
 
 	params[0] = id;
 	params[1] = format != AXIS_BOOK_FORMAT_NONE ? axis_book_format_name(format) : "epub";
@@ -87,15 +105,17 @@ store_disk_file(
 	params[6] = stored->authors;
 	params[7] = stored->language;
 	params[8] = stored->isbn;
-	params[9] = title_key != NULL && strlen(title_key) <= 1000 ? title_key : NULL;
+	params[9] = title_kept ? title_key : NULL;
 	params[10] = author_key != NULL && strlen(author_key) <= 1000 ? author_key : NULL;
+	params[11] = title_kept && subtitle_key != NULL && strlen(subtitle_key) <= 1000 ? subtitle_key : NULL;
 	return axis_db_conn_exec(conn, "INSERT INTO book_disk_file (file_id, format, size_bytes, state, problem, said_title,"
-		" said_authors, said_language, said_isbn, title_key, author_key) SELECT $1::bigint, $2, $3::bigint, $4, $5, $6, $7,"
-		" $8, $9, $10, $11 WHERE EXISTS (SELECT 1 FROM library_file WHERE id = $1::bigint)"
+		" said_authors, said_language, said_isbn, title_key, author_key, subtitle_key) SELECT $1::bigint, $2, $3::bigint,"
+		" $4, $5, $6, $7, $8, $9, $10, $11, $12 WHERE EXISTS (SELECT 1 FROM library_file WHERE id = $1::bigint)"
 		" ON CONFLICT (file_id) DO UPDATE SET format = EXCLUDED.format, size_bytes = EXCLUDED.size_bytes,"
 		" state = EXCLUDED.state, problem = EXCLUDED.problem, said_title = EXCLUDED.said_title,"
 		" said_authors = EXCLUDED.said_authors, said_language = EXCLUDED.said_language, said_isbn = EXCLUDED.said_isbn,"
-		" title_key = EXCLUDED.title_key, author_key = EXCLUDED.author_key, read_at = now()", 11, params, NULL, error);
+		" title_key = EXCLUDED.title_key, author_key = EXCLUDED.author_key, subtitle_key = EXCLUDED.subtitle_key,"
+		" read_at = now()", 12, params, NULL, error);
 }
 
 /* The work an import, the import folder or a person linked the file to;
@@ -234,7 +254,7 @@ on_examine(
 	said.authors = stored.authors;
 	said.isbn = stored.isbn;
 	said.path = file->rel_path;
-	said.use_folders = TRUE;
+	said.use_folders = filed_as_author_title(file->rel_path);
 	if (!axis_books_match(self, conn, provider, &said, &title_id, fit, &found, &how, error)) {
 		ok = FALSE;
 		goto out;
@@ -584,6 +604,33 @@ on_manage(
 	axis_db_result_get_int64(fresh, 0, 0, &n_added);
 	*added = (guint)MAX(n_added, 0);
 	*skipped = (guint)MAX(n_titles - n_added, 0);
+	/* The book folders of a Calibre library that Axis could not match and
+	 * that may be one of these: matched again by the next run (the books
+	 * are managed whatever this says). */
+	if (n_added > 0) {
+		g_autoptr(AxisDbResult) titles = NULL;
+		g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+		g_autoptr(GError) local = NULL;
+		guint i;
+
+		conn = axis_db_pool_acquire(self->pool, &local);
+		if (conn != NULL) {
+			if (axis_db_conn_exec(conn, "SELECT DISTINCT i.title_id FROM library_identity i JOIN book b"
+			        " ON b.title_id = i.title_id WHERE i.root_id = $1::bigint AND i.state = 'linked'", 1, params, &titles,
+			        &local)) {
+				for (i = 0; i < axis_db_result_get_n_rows(titles); i++) {
+					gint64 id = 0;
+
+					axis_db_result_get_int64(titles, i, 0, &id);
+					g_array_append_val(ids, id);
+				}
+				(void)axis_books_calibre_recheck(conn, ids, &local);
+			}
+			axis_db_pool_release(self->pool, conn);
+		}
+		if (local != NULL)
+			g_warning("books: the Calibre libraries' books were not matched again: %s", local->message);
+	}
 	return TRUE;
 }
 

@@ -42,6 +42,7 @@
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
 #include "modules/books/axis-books-calibre.h"
+#include "modules/books/axis-books-private.h"
 #include "storage/axis-storage.h"
 
 #define SHELF    "books"
@@ -109,6 +110,13 @@ handle(
 		answer->status = 404;
 		return;
 	}
+	/* A search the provider never answers. */
+	if (strstr(query, "silent") != NULL) {
+		answer->status = 503;
+		answer->content_type = g_strdup("text/plain");
+		answer->body = g_bytes_new_static("down", 4);
+		return;
+	}
 	if (strstr(query, "q=key:/works/ol9000001w") != NULL) {
 		text = read_fixture("people-OL9000001W.json", &length);
 	} else if (strstr(query, "harbor") != NULL) {
@@ -123,6 +131,20 @@ handle(
 	answer->status = 200;
 	answer->content_type = g_strdup("application/json");
 	answer->body = g_bytes_new_take(text, length);
+}
+
+/* A provider that answers nothing. */
+static void
+unavailable(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	(void)request;
+	(void)user_data;
+	answer->status = 503;
+	answer->content_type = g_strdup("text/plain");
+	answer->body = g_bytes_new_static("down", 4);
 }
 
 /* ── The fixture ────────────────────────────────────────────────── */
@@ -650,12 +672,20 @@ test_loose_file(Fixture *fx, gconstpointer data)
 	put_book(fx, "saltmere.epub", "The Saltmere Ledger", "Ann Example", NULL, 'l');
 	put_book(fx, "notes.epub", NULL, NULL, NULL, 'n');
 	put_book(fx, untitled, NULL, NULL, NULL, 'u');
+	/* Not filed as Author/Title/ at the folder's top: its folders' names
+	 * are not a book's. */
+	put_book(fx, "Ann Example - The Saltmere Ledger/untitled.epub", NULL, NULL, NULL, 'v');
+	put_book(fx, "Shelf two/Ann Example/The Saltmere Ledger/untitled.epub", NULL, NULL, NULL, 'w');
 	scan(fx);
 	before = digest(fx->disk);
 	identify(fx);
 	expect_unit(fx, "saltmere.epub", "linked sure The Saltmere Ledger auto");
 	expect_unit(fx, "notes.epub", "review unknown - -");
 	expect_unit(fx, untitled, "review likely - -");
+	expect_unit(fx, "Ann Example - The Saltmere Ledger/untitled.epub", "review unknown - -");
+	expect_unit(fx, "Shelf two/Ann Example/The Saltmere Ledger/untitled.epub", "review unknown - -");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM library_identity WHERE rel_path LIKE '%/untitled.epub'"
+		" AND jsonb_array_length(candidates) > 0"), ==, 1);
 	expect_q(fx, "The Saltmere Ledger", "SELECT t.title FROM library_identity i, jsonb_array_elements(i.candidates) c"
 		" JOIN meta_title t ON t.id = (c->>'id')::bigint WHERE i.rel_path = '%s'", untitled);
 	g_assert_true(axis_identify_add_all(fx->identify, fx->shelf, 0, TRUE, "alice", &added, NULL, &error));
@@ -743,7 +773,9 @@ test_already_there(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(fx->report.read, ==, 0);
 	g_assert_cmpuint(fx->report.unchanged, ==, 1);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_event WHERE kind = 'in_calibre'"), ==, 1);
-	/* A book folder gone from the library is gone from Axis too. */
+	/* A book folder gone from the library is gone from Axis too (the
+	 * library still lists another: one that lists none is not believed). */
+	put_calibre_book(fx, "Cy Placeholder/Tidewater Almanac (2)", NULL, "Tidewater Almanac", "Cy Placeholder", NULL);
 	{
 		g_autofree gchar *dir = g_build_filename(fx->disk2, "Ann Example", NULL);
 		g_autofree gchar *argv = g_strdup_printf("rm -rf '%s'", dir);
@@ -752,7 +784,8 @@ test_already_there(Fixture *fx, gconstpointer data)
 	}
 	calibre_again(fx);
 	g_assert_cmpuint(fx->report.gone, ==, 1);
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book"), ==, 1);
+	expect_q(fx, "", "SELECT coalesce(problem, '') FROM book_calibre_library");
 	g_clear_pointer(&facts, axis_book_facts_free);
 	g_assert_true(axis_books_get(fx->books, book, &facts, &error));
 	g_assert_cmpint(axis_book_derive(facts, NULL), ==, AXIS_BOOK_WANTED);
@@ -991,6 +1024,64 @@ test_calibre_kind(Fixture *fx, gconstpointer data)
 		expect_in(error->message, "is a Calibre library, which Axis does not scan");
 		g_clear_error(&error);
 	}
+	/* A Calibre library stays one: never scanned, Axis knows none of its
+	 * files, so it is not made a folder that Axis keeps (scanned, its files
+	 * offered for deletion on Duplicates), an import folder (its books moved
+	 * out) or an ingest folder. */
+	put_calibre_top(fx);
+	{
+		static const AxisRootMode others[] = { AXIS_ROOT_MODE_KEEP, AXIS_ROOT_MODE_IMPORT, AXIS_ROOT_MODE_HANDOVER };
+		guint k;
+
+		for (k = 0; k < G_N_ELEMENTS(others); k++) {
+			g_assert_false(axis_storage_set_root_mode(fx->t->storage, fx->calibre, others[k], &error));
+			g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+			expect_in(error->message, "A Calibre library stays one");
+			expect_in(error->message, "remove this library folder (nothing on the disk is deleted) and add the folder "
+				"again");
+			g_clear_error(&error);
+		}
+		expect_q(fx, "calibre", "SELECT mode FROM library_root WHERE id = %" G_GINT64_FORMAT, fx->calibre);
+	}
+	/* A folder that holds metadata.db at its top is added only as a
+	 * Calibre library, and a folder Axis keeps that comes to hold one
+	 * becomes no import or ingest folder. */
+	{
+		g_autofree gchar *copy = g_build_filename(fx->disk, "Library copy", NULL);
+		g_autofree gchar *copy_db = g_build_filename(copy, "metadata.db", NULL);
+		g_autofree gchar *shelf_db = g_build_filename(fx->disk, SHELF, "metadata.db", NULL);
+		static const AxisRootMode refused[] = { AXIS_ROOT_MODE_KEEP, AXIS_ROOT_MODE_IMPORT, AXIS_ROOT_MODE_HANDOVER };
+		gint64 made = 0;
+		guint k;
+
+		put_bytes(copy_db, (const guint8 *)"SQLite format 3\0made-up", 23);
+		for (k = 0; k < G_N_ELEMENTS(refused); k++) {
+			g_assert_false(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, "Library copy", AXIS_MEDIA_BOOKS,
+				"Library copy", refused[k], &made, &error));
+			g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+			expect_in(error->message, "The folder holds metadata.db at its top: it is a Calibre library, which Axis "
+				"only reads. Add it as \"A Calibre library that Axis only reads\"");
+			g_clear_error(&error);
+		}
+		/* (Movies too: a folder of films is one Axis keeps.) */
+		g_assert_false(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, "Library copy", AXIS_MEDIA_MOVIES,
+			"Library copy", AXIS_ROOT_MODE_KEEP, &made, &error));
+		expect_in(error->message, "The folder holds metadata.db at its top");
+		g_clear_error(&error);
+		g_assert_true(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, "Library copy", AXIS_MEDIA_BOOKS,
+			"Library copy", AXIS_ROOT_MODE_CALIBRE, &made, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(made, >, 0);
+
+		put_bytes(shelf_db, (const guint8 *)"SQLite format 3\0made-up", 23);
+		g_assert_false(axis_storage_set_root_mode(fx->t->storage, fx->shelf, AXIS_ROOT_MODE_IMPORT, &error));
+		expect_in(error->message, "The folder holds metadata.db at its top");
+		g_clear_error(&error);
+		g_assert_false(axis_storage_set_root_mode(fx->t->storage, fx->shelf, AXIS_ROOT_MODE_HANDOVER, &error));
+		expect_in(error->message, "The folder holds metadata.db at its top");
+		g_clear_error(&error);
+		expect_q(fx, "keep", "SELECT mode FROM library_root WHERE id = %" G_GINT64_FORMAT, fx->shelf);
+	}
 }
 
 /* ── 5.16, 5.17: Duplicates ─────────────────────────────────────── */
@@ -1069,6 +1160,373 @@ test_duplicates_by_title_author(Fixture *fx, gconstpointer data)
 		"1 kept lantern-2.epub 0 0\n");
 }
 
+/* ── Review of stage 3: how titles and authors fit ──────────────── */
+
+/* A title fits another folded whole, or when only one of them has a
+ * subtitle; two different subtitles never fit.  A leading article on one
+ * side only is no matter, and one author written "Last, First" is "First
+ * Last". */
+static void
+test_title_fits(void)
+{
+	static const gchar *const fit[][2] = {
+		{ "Quiet Orchard", "The Quiet Orchard" },
+		{ "The Quiet Orchard", "Quiet Orchard" },
+		{ "A Quiet Orchard", "Quiet Orchard" },
+		{ "An Ember Road", "the ember road" },
+		{ "Lantern Hours: Stories", "Lantern Hours" },
+		{ "Lantern Hours", "Lantern Hours: Stories" },
+		{ "Ember Road: Book One", "Ember Road - Book One" },
+		{ "The Ember Road: Book One", "Ember Road: Book One" },
+		{ "The", "the" }
+	};
+	static const gchar *const differ[][2] = {
+		{ "Ember Road: Book One", "Ember Road: Book Two" },
+		{ "The Ember Road: Book One", "Ember Road: Book Two" },
+		{ "Ember Road: Book One", "Ember Road: Book One: Notes" },
+		{ "Ember Road", "Harbor of Echoes" },
+		{ "The", "A" },
+		{ "Quiet Orchard", "Quiet Orchards" }
+	};
+	static const gchar *const authors[][2] = {
+		{ "Example, Ann", "Ann Example" },
+		{ "Le Placeholder, Cy K.", "Cy K. Le Placeholder" },
+		{ "Sample, D. E.", "D. E. Sample" },
+		{ "Ann Example, Bo Sample", "Ann Example" },
+		{ "Ann Example", "Ann Example" },
+		{ "Example, Jr.", "Example" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(fit); i++) {
+		if (!axis_books_title_fits(fit[i][0], fit[i][1]))
+			g_error("\"%s\" does not fit \"%s\"", fit[i][0], fit[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(differ); i++) {
+		if (axis_books_title_fits(differ[i][0], differ[i][1]))
+			g_error("\"%s\" fits \"%s\"", differ[i][0], differ[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(authors); i++) {
+		g_autofree gchar *first = axis_books_first_author(authors[i][0]);
+
+		g_assert_cmpstr(first, ==, authors[i][1]);
+	}
+	/* What Duplicates compares. */
+	{
+		g_autofree gchar *head = axis_books_title_key("The Quiet Orchard: Stories");
+		g_autofree gchar *sub = axis_books_subtitle_key("The Quiet Orchard: Stories");
+		g_autofree gchar *none = axis_books_subtitle_key("Quiet Orchard");
+		g_autofree gchar *a = axis_books_author_key("Example, Ann");
+		g_autofree gchar *b = axis_books_author_key("Ann Example");
+
+		g_assert_cmpstr(head, ==, "quietorchard");
+		g_assert_cmpstr(sub, ==, "stories");
+		g_assert_null(none);
+		g_assert_cmpstr(a, ==, b);
+	}
+}
+
+/* From the import folder's first run on a real library: a file whose title
+ * lacks the work's leading article, by an author written "Last, First", is
+ * the work. */
+static void
+test_article_and_last_first(Fixture *fx, gconstpointer data)
+{
+	const gchar *rel = "Ann Example/Saltmere Ledger/saltmere.epub";
+
+	put_book(fx, rel, "Saltmere Ledger", "Example, Ann", NULL, 'r');
+	scan(fx);
+	identify(fx);
+	expect_unit(fx, rel, "linked sure The Saltmere Ledger auto");
+}
+
+/* A file whose lookup the provider does not answer waits with its own
+ * back-off, and the run goes on with the others: the newest file does not
+ * stop every run. */
+static void
+test_provider_silent(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisIdentifyReport report;
+
+	put_book(fx, "tidewater.epub", "Tidewater Almanac", "Cy Placeholder", NULL, 't');
+	scan(fx);
+	g_usleep(20000);
+	put_book(fx, "silent.epub", "Silent Tides", "Cy Placeholder", NULL, 's');
+	scan(fx);
+	g_assert_true(axis_identify_run_root(fx->identify, fx->shelf, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_false(report.provider_down);
+	expect_unit(fx, "silent.epub", "waiting unknown - -");
+	expect_unit(fx, "tidewater.epub", "linked sure Tidewater Almanac auto");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM library_identity WHERE rel_path = 'silent.epub'"
+		" AND retry_at > now() AND tries = 1"), ==, 1);
+	/* Not before its time: the next run leaves it. */
+	g_assert_true(axis_identify_run_root(fx->identify, fx->shelf, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.examined, ==, 0);
+	expect_unit(fx, "silent.epub", "waiting unknown - -");
+}
+
+/* Duplicates: two books of a series ("Book One", "Book Two") are not one,
+ * and neither is joined by the series' title alone; a leading article and
+ * "Last, First" are no matter. */
+static void
+test_duplicates_siblings(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *got = NULL;
+
+	put_book(fx, "Hal Example/Ember Road/ember-1.epub", "Ember Road: Book One", "Hal Example", NULL, '1');
+	put_book(fx, "ember-2.epub", "Ember Road: Book Two", "Hal Example", NULL, '2');
+	put_book(fx, "ember.epub", "Ember Road", "Hal Example", NULL, '3');
+	put_book(fx, "orchard.epub", "The Quiet Orchard", "Ivy Placeholder", NULL, '4');
+	put_book(fx, "orchard-2.epub", "Quiet Orchard", "Placeholder, Ivy", NULL, '5');
+	scan(fx);
+	identify(fx);
+	got = duplicates(fx);
+	g_assert_cmpstr(got, ==,
+		"1 kept orchard-2.epub 0 0\n"
+		"1 kept orchard.epub 0 0\n");
+}
+
+/* A read that did not see the whole library removes nothing: an author
+ * folder that does not open, a library that lists no book folder while
+ * Axis knew some, and a top folder cut at 10,000 entries; each says why. */
+static void
+test_calibre_read_incomplete(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisBookFacts) facts = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *ann = opf("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_PAPERBACK, 1);
+	g_autofree gchar *ann_dir = g_build_filename(fx->disk2, "Ann Example", NULL);
+	g_autofree gchar *cy_dir = g_build_filename(fx->disk2, "Cy Placeholder", NULL);
+	gint64 book;
+	guint i;
+
+	put_calibre_top(fx);
+	put_calibre_book(fx, "Ann Example/The Saltmere Ledger (1)", ann, "The Saltmere Ledger", "Ann Example", NULL);
+	put_calibre_book(fx, "Cy Placeholder/Tidewater Almanac (2)", NULL, "Tidewater Almanac", "Cy Placeholder", NULL);
+	book = add_saltmere(fx);
+	calibre(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book"), ==, 2);
+	expect_q(fx, "", "SELECT coalesce(problem, '') FROM book_calibre_library");
+
+	/* An author folder that does not open. */
+	if (geteuid() != 0) {
+		g_assert_cmpint(g_chmod(cy_dir, 0), ==, 0);
+		calibre_again(fx);
+		g_assert_cmpint(g_chmod(cy_dir, 0755), ==, 0);
+		g_assert_cmpuint(fx->report.gone, ==, 0);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book"), ==, 2);
+		expect_q(fx, "The last read did not finish: Axis could not read 1 folder of the library, the folder Cy "
+			"Placeholder (Permission denied). It removed no book folder from the list, and reads the library again in "
+			"an hour. true", "SELECT problem || ' ' || (retry_at > now()) FROM book_calibre_library");
+	}
+
+	/* A library that lists no book folder: a disk not ready, not an empty
+	 * library.  The book stays In library. */
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *argv = g_strdup_printf("rm -rf '%s'", i == 0 ? ann_dir : cy_dir);
+
+		g_assert_cmpint(system(argv), ==, 0);
+	}
+	calibre_again(fx);
+	g_assert_cmpuint(fx->report.gone, ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book"), ==, 2);
+	expect_q(fx, "The last read did not finish: the library listed no book folder, though Axis knew 2 of them. It "
+		"removed none of them from the list, and reads the library again in an hour.",
+		"SELECT problem FROM book_calibre_library");
+	g_assert_true(axis_books_get(fx->books, book, &facts, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_book_derive(facts, NULL), ==, AXIS_BOOK_IN_LIBRARY);
+
+	/* A top folder of more than 10,000 entries: cut, said, nothing
+	 * removed. */
+	put_calibre_book(fx, "Ann Example/The Saltmere Ledger (1)", ann, "The Saltmere Ledger", "Ann Example", NULL);
+	for (i = 0; i <= AXIS_BOOKS_CALIBRE_MAX_ENTRIES; i++) {
+		g_autofree gchar *name = g_strdup_printf("%s/made-up-%05u.txt", fx->disk2, i);
+		gint fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+
+		g_assert_cmpint(fd, >=, 0);
+		close(fd);
+	}
+	calibre_again(fx);
+	g_assert_cmpuint(fx->report.gone, ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book"), ==, 2);
+	expect_q(fx, "The last read was cut: the library's top folder holds more than 10,000 entries, and Axis read 10,000 "
+		"of them. It removed no book folder from the list.|Read 2 book folders; the read was cut, so none was removed "
+		"from the list.", "SELECT problem || '|' || read_text FROM book_calibre_library");
+}
+
+/* A book folder whose files change keeps its match until it is matched
+ * again: with the provider not answering, the book stays In library and is
+ * not searched for. */
+static void
+test_calibre_match_kept(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisBookFacts) facts = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = opf("The Saltmere Ledger", "Ann Example", NULL, 1);
+	g_autofree gchar *edited = opf("Saltmere Ledger", "Ann Example", NULL, 1);
+	g_autofree gchar *path = g_build_filename(fx->disk2, "Ann Example", "The Saltmere Ledger (1)", "metadata.opf",
+		NULL);
+	gint64 book;
+
+	put_calibre_top(fx);
+	put_calibre_book(fx, "Ann Example/The Saltmere Ledger (1)", first, "The Saltmere Ledger", "Ann Example", NULL);
+	book = add_saltmere(fx);
+	calibre(fx);
+	expect_q(fx, "matched title false", "SELECT match_state || ' ' || matched_how || ' ' || rematch FROM book_calibre_book");
+
+	axis_test_plex_set_handler(fx->ol->api, unavailable, NULL);
+	g_usleep(10000);
+	put_bytes(path, (const guint8 *)edited, strlen(edited));
+	calibre_again(fx);
+	g_assert_cmpuint(fx->report.read, ==, 1);
+	expect_q(fx, "matched title true The Saltmere Ledger Saltmere Ledger", "SELECT c.match_state || ' ' || c.matched_how"
+		" || ' ' || c.rematch || ' ' || t.title || ' ' || c.said_title FROM book_calibre_book c"
+		" JOIN meta_title t ON t.id = c.title_id");
+	g_assert_true(axis_books_get(fx->books, book, &facts, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_book_derive(facts, NULL), ==, AXIS_BOOK_IN_LIBRARY);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book b WHERE " AXIS_BOOKS_IN_CALIBRE_SQL("b")), ==, 1);
+
+	/* The provider back, its time come: matched again by what it says now. */
+	axis_test_plex_set_handler(fx->ol->api, handle, NULL);
+	g_free(q(fx, "UPDATE book_calibre_book SET retry_at = now() - interval '1 second' RETURNING id"));
+	calibre(fx);
+	expect_q(fx, "matched title false", "SELECT match_state || ' ' || matched_how || ' ' || rematch FROM book_calibre_book");
+}
+
+/* What Axis did not match is matched again on Read now and when a book is
+ * added; a person's Choose the book matches it, and stands. */
+static void
+test_calibre_choose(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisBookFacts) facts = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *harbor = opf("Harbor of Echoes", "Dee Sample", NULL, 8);
+	g_autofree gchar *stranger = opf("The Saltmere Ledger", "Zed Nobody", NULL, 9);
+	g_autofree gchar *grown = g_build_filename(fx->disk2, "Zed Nobody", "The Saltmere Ledger (9)", "extra.epub", NULL);
+	gint64 row;
+	gint64 book;
+
+	put_calibre_top(fx);
+	put_calibre_book(fx, "Dee Sample/Harbor of Echoes (8)", harbor, NULL, NULL, NULL);
+	put_calibre_book(fx, "Zed Nobody/The Saltmere Ledger (9)", stranger, NULL, NULL, NULL);
+	calibre(fx);
+	expect_q(fx, "Dee Sample/Harbor of Echoes (8) unsure|Zed Nobody/The Saltmere Ledger (9) none",
+		"SELECT string_agg(path || ' ' || match_state, '|' ORDER BY path) FROM book_calibre_book");
+
+	/* Read now: matched again. */
+	g_free(q(fx, "UPDATE book_calibre_book SET match_text = 'made-up marker' RETURNING id"));
+	calibre_again(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_calibre_book WHERE match_text = 'made-up marker'"), ==, 0);
+	expect_q(fx, "unsure|none", "SELECT string_agg(match_state, '|' ORDER BY path) FROM book_calibre_book");
+
+	/* A book added: the book folder of its title is matched again, the
+	 * other is not. */
+	g_free(q(fx, "UPDATE book_calibre_book SET match_text = 'made-up marker' RETURNING id"));
+	book = add_saltmere(fx);
+	expect_q(fx, "unsure|pending", "SELECT string_agg(match_state, '|' ORDER BY path) FROM book_calibre_book");
+	calibre(fx);
+	expect_q(fx, "made-up marker|No book that the provider knows fits what it says.",
+		"SELECT string_agg(match_text, '|' ORDER BY path) FROM book_calibre_book");
+	g_assert_true(axis_books_get(fx->books, book, &facts, &error));
+	g_assert_cmpint(axis_book_derive(facts, NULL), ==, AXIS_BOOK_WANTED);
+	g_clear_pointer(&facts, axis_book_facts_free);
+
+	/* Choose the book: the folder is the work, the book In library, its
+	 * history says how. */
+	row = n(fx, "SELECT id FROM book_calibre_book WHERE path LIKE 'Zed Nobody/%'");
+	g_assert_true(axis_books_calibre_choose(fx->books, row, work_of(fx, AXIS_TEST_BOOKS_WORK), "alice", &error));
+	g_assert_no_error(error);
+	expect_q(fx, "matched person false Chosen by alice.", "SELECT match_state || ' ' || matched_how || ' ' || rematch ||"
+		" ' ' || match_text FROM book_calibre_book WHERE id = %" G_GINT64_FORMAT, row);
+	g_assert_true(axis_books_get(fx->books, book, &facts, &error));
+	g_assert_cmpint(axis_book_derive(facts, NULL), ==, AXIS_BOOK_IN_LIBRARY);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_event WHERE kind = 'in_calibre' AND text LIKE"
+		" 'Found in the Calibre library Calibre Library, at Zed Nobody/The Saltmere Ledger (9), as a person chose:%'"),
+		==, 1);
+	/* Chosen already: refused; no such work: refused. */
+	g_assert_false(axis_books_calibre_choose(fx->books, row, work_of(fx, AXIS_TEST_BOOKS_WORK), "alice", &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_assert_false(axis_books_calibre_choose(fx->books, n(fx, "SELECT id FROM book_calibre_book WHERE path LIKE"
+		" 'Dee Sample/%'"), 999999999, "alice", &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	/* Its files change: the person's word stands. */
+	put_bytes(grown, (const guint8 *)"made-up", 7);
+	calibre_again(fx);
+	expect_q(fx, "matched person false", "SELECT match_state || ' ' || matched_how || ' ' || rematch FROM book_calibre_book"
+		" WHERE id = %" G_GINT64_FORMAT, row);
+}
+
+/* A hand-over is confirmed only by a book folder that appeared or gained a
+ * book file since it was handed over: a metadata edit of an older copy of
+ * the work confirms nothing. */
+static void
+test_handover_older_copy(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *older = opf("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_PAPERBACK, 1);
+	g_autofree gchar *edited = opf("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_EBOOK, 1);
+	g_autofree gchar *newer = opf("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_PAPERBACK, 4);
+	g_autofree gchar *older_dir = g_build_filename(fx->disk2, "Ann Example", "The Saltmere Ledger (1)", NULL);
+	g_autofree gchar *older_opf = g_build_filename(older_dir, "metadata.opf", NULL);
+	g_autofree gchar *ingest_dir = g_build_filename(fx->disk, INGEST, NULL);
+	g_autoptr(GDir) dir = NULL;
+	const gchar *name;
+	gint64 ingest = 0;
+	gint64 book;
+
+	axis_test_storage_mkdir(ingest_dir);
+	g_assert_true(axis_storage_add_root_mode(fx->t->storage, fx->volume_id, INGEST, AXIS_MEDIA_BOOKS, "Book ingest",
+		AXIS_ROOT_MODE_HANDOVER, &ingest, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_books_calibre_set_ingest(fx->books, ingest, fx->calibre, "alice", &error));
+	g_assert_no_error(error);
+	put_calibre_top(fx);
+	put_calibre_book(fx, "Ann Example/The Saltmere Ledger (1)", older, "The Saltmere Ledger", "Ann Example", NULL);
+	/* (Its files an hour old.) */
+	dir = g_dir_open(older_dir, 0, NULL);
+	g_assert_nonnull(dir);
+	while ((name = g_dir_read_name(dir)) != NULL) {
+		g_autofree gchar *path = g_build_filename(older_dir, name, NULL);
+		struct timespec times[2];
+
+		clock_gettime(CLOCK_REALTIME, &times[0]);
+		times[0].tv_sec -= 3600;
+		times[1] = times[0];
+		g_assert_cmpint(utimensat(AT_FDCWD, path, times, 0), ==, 0);
+	}
+	book = add_saltmere(fx);
+	calibre(fx);
+	g_assert_cmpuint(fx->report.matched, ==, 1);
+	g_free(q(fx, "INSERT INTO book_handover (book_id, root_id, volume_id, folder, folder_name, name, format,"
+		" size_bytes, inode, sha256, state, taken_at) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", 'ingest', 'Book ingest', 'The Saltmere Ledger - Ann Example.epub', 'epub', 1, 1, '%064d',"
+		" 'taken', now()) RETURNING id", book, ingest, fx->volume_id, 0));
+
+	/* Its metadata edited (another ISBN of the work): matched again, no
+	 * hand-over confirmed. */
+	g_usleep(10000);
+	put_bytes(older_opf, (const guint8 *)edited, strlen(edited));
+	calibre_again(fx);
+	g_assert_cmpuint(fx->report.read, ==, 1);
+	g_assert_cmpuint(fx->report.matched, ==, 1);
+	g_assert_cmpuint(fx->report.confirmed, ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_handover WHERE found_at IS NOT NULL"), ==, 0);
+
+	/* The application's new book folder of the work: confirmed. */
+	put_calibre_book(fx, "Ann Example/The Saltmere Ledger (4)", newer, "The Saltmere Ledger", "Ann Example", NULL);
+	calibre_again(fx);
+	g_assert_cmpuint(fx->report.confirmed, ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_event WHERE kind = 'handover_imported' AND text LIKE"
+		" '%in the Calibre library Calibre Library, at Ann Example/The Saltmere Ledger (4).'"), ==, 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1084,5 +1542,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/library-app/kind", Fixture, NULL, test_calibre_kind);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/by-isbn", Fixture, NULL, test_duplicates_by_isbn);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/by-title-author", Fixture, NULL, test_duplicates_by_title_author);
+	g_test_add_func("/books/match/title-fits", test_title_fits);
+	AXIS_TEST_ADD_DB_CASE("/identify/books/article-and-last-first", Fixture, NULL, test_article_and_last_first);
+	AXIS_TEST_ADD_DB_CASE("/identify/books/provider-silent", Fixture, NULL, test_provider_silent);
+	AXIS_TEST_ADD_DB_CASE("/books/duplicates/siblings", Fixture, NULL, test_duplicates_siblings);
+	AXIS_TEST_ADD_DB_CASE("/books/library-app/read-incomplete", Fixture, NULL, test_calibre_read_incomplete);
+	AXIS_TEST_ADD_DB_CASE("/books/library-app/match-kept", Fixture, NULL, test_calibre_match_kept);
+	AXIS_TEST_ADD_DB_CASE("/books/library-app/choose", Fixture, NULL, test_calibre_choose);
+	AXIS_TEST_ADD_DB_CASE("/books/library-app/handover-older-copy", Fixture, NULL, test_handover_older_copy);
 	return g_test_run();
 }

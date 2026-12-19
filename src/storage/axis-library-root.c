@@ -20,8 +20,11 @@
 #include "storage/axis-volume-guard.h"
 #include "storage/axis-volume-write.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <gio/gio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define ROOT_COLUMNS \
@@ -245,19 +248,60 @@ relative_path(
 	return TRUE;
 }
 
+/* (Stage 3.)  A folder that holds a Calibre library's metadata.db at its
+ * top is a Calibre library: as a folder Axis keeps it would be scanned and
+ * Duplicates would offer Calibre's own files for deletion, as an import
+ * folder its books would be moved out, as an ingest folder they would be
+ * handed over.  It can only be a Calibre library, which Axis only reads. */
+#define CALIBRE_DB_NAME "metadata.db"
+#define CALIBRE_DB_REFUSAL \
+	"The folder holds metadata.db at its top: it is a Calibre library, which Axis only reads. Add it as \"A " \
+	"Calibre library that Axis only reads\" (a library folder for Books). As any other kind, Axis would scan, move " \
+	"or hand over the files that Calibre keeps in it."
+#define CALIBRE_STAYS_REFUSAL \
+	"A Calibre library stays one: Axis only reads it and never scanned it, so it does not know which of its files " \
+	"are Calibre's own. To use the folder as another kind, remove this library folder (nothing on the disk is " \
+	"deleted) and add the folder again; a folder that holds metadata.db at its top can only be a Calibre library."
+
+/* Whether the directory @fd holds an entry named metadata.db (a link
+ * too, unfollowed). */
+static gboolean
+holds_calibre_db(
+	gint       fd,
+	gboolean  *holds,
+	GError   **error
+){
+	struct stat st;
+
+	*holds = FALSE;
+	if (fstatat(fd, CALIBRE_DB_NAME, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+		*holds = TRUE;
+		return TRUE;
+	}
+	if (errno == ENOENT)
+		return TRUE;
+	g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, "Axis could not look for a Calibre library's "
+		"metadata.db in the folder: %s.", g_strerror(errno));
+	return FALSE;
+}
+
 /* Opens @relative through a read guard to prove it is a directory inside
- * the volume, then checks the guard again. */
+ * the volume, then checks the guard again; *@calibre_db: whether it holds
+ * metadata.db at its top (%NULL: not looked for). */
 static gboolean
 verify_directory(
 	AxisStorage          *self,
 	const AxisVolumeInfo *volume,
 	const gchar          *relative,
+	gboolean             *calibre_db,
 	GError              **error
 ){
 	g_autoptr(AxisVolumeGuard) guard = NULL;
 	GError *local = NULL;
 	gint fd;
 
+	if (calibre_db != NULL)
+		*calibre_db = FALSE;
 	guard = axis_volume_guard_acquire(self, volume->id, AXIS_VOLUME_INTENT_READ, error);
 	if (guard == NULL)
 		return FALSE;
@@ -277,8 +321,40 @@ verify_directory(
 		}
 		return FALSE;
 	}
+	if (calibre_db != NULL && !holds_calibre_db(fd, calibre_db, error)) {
+		close(fd);
+		return FALSE;
+	}
 	close(fd);
 
+	return axis_volume_guard_check(guard, error);
+}
+
+/* Whether the folder @relative of the disk @volume_id holds metadata.db at
+ * its top. */
+static gboolean
+root_holds_calibre_db(
+	AxisStorage  *self,
+	gint64        volume_id,
+	const gchar  *relative,
+	gboolean     *holds,
+	GError      **error
+){
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	gint fd;
+
+	*holds = FALSE;
+	guard = axis_volume_guard_acquire(self, volume_id, AXIS_VOLUME_INTENT_READ, error);
+	if (guard == NULL)
+		return FALSE;
+	fd = axis_volume_guard_open_dir(guard, relative, error);
+	if (fd < 0)
+		return FALSE;
+	if (!holds_calibre_db(fd, holds, error)) {
+		close(fd);
+		return FALSE;
+	}
+	close(fd);
 	return axis_volume_guard_check(guard, error);
 }
 
@@ -421,8 +497,16 @@ axis_storage_add_root_adopting(
 		return FALSE;
 	}
 
-	if (!verify_directory(self, volume, relative, error))
-		return FALSE;
+	{
+		gboolean calibre_db = FALSE;
+
+		if (!verify_directory(self, volume, relative, &calibre_db, error))
+			return FALSE;
+		if (calibre_db && mode != AXIS_ROOT_MODE_CALIBRE) {
+			g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, CALIBRE_DB_REFUSAL);
+			return FALSE;
+		}
+	}
 
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
@@ -570,8 +654,8 @@ axis_storage_set_root_mode(
 	 * recorded.  (A scan that runs now finds the folder of its kind when it
 	 * reads it.) */
 	if (!axis_db_conn_begin(conn, error) ||
-	    !axis_db_conn_exec(conn, "SELECT rel_path, media_type, mode FROM library_root WHERE id = $1::bigint FOR UPDATE",
-	                       1, params, &result, error))
+	    !axis_db_conn_exec(conn, "SELECT rel_path, media_type, mode, volume_id FROM library_root WHERE id = $1::bigint"
+	                       " FOR UPDATE", 1, params, &result, error))
 		goto fail;
 	if (axis_db_result_get_n_rows(result) != 1) {
 		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND,
@@ -601,10 +685,35 @@ axis_storage_set_root_mode(
 		axis_db_pool_release(self->pool, conn);
 		return TRUE;
 	}
+	/* (Stage 3.)  A Calibre library was never scanned, so the files Axis
+	 * knows of it are none and say nothing: it becomes another kind only by
+	 * being removed and added again.  A folder that holds metadata.db at its
+	 * top becomes no other kind. */
+	if (was == AXIS_ROOT_MODE_CALIBRE) {
+		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, CALIBRE_STAYS_REFUSAL);
+		goto fail;
+	}
 	problem = axis_storage_root_mode_refusal(media_type, axis_db_result_get_text(result, 0, 0), mode);
 	if (problem != NULL) {
 		g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, problem);
 		goto fail;
+	}
+	if (mode != AXIS_ROOT_MODE_CALIBRE) {
+		g_autoptr(GError) local = NULL;
+		gint64 volume_id = 0;
+		gboolean calibre_db = FALSE;
+
+		axis_db_result_get_int64(result, 0, 3, &volume_id);
+		if (!root_holds_calibre_db(self, volume_id, axis_db_result_get_text(result, 0, 0), &calibre_db, &local)) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED, "Axis could not look in the folder on "
+				"its disk, and a folder that holds a Calibre library's metadata.db can only be a Calibre library: %s",
+				local->message);
+			goto fail;
+		}
+		if (calibre_db) {
+			g_set_error_literal(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, CALIBRE_DB_REFUSAL);
+			goto fail;
+		}
 	}
 	/* A folder whose files Axis knows is a folder of the library: the
 	 * program that empties an ingest folder would take every one of them, and
@@ -701,16 +810,8 @@ axis_storage_set_root_mode(
 	if (!axis_db_conn_exec(conn, "UPDATE library_root SET mode = $2 WHERE id = $1::bigint", 2, params, NULL,
 	                       error))
 		goto fail;
-	/* (Stage 3.)  What a Calibre library's reads found goes with its kind,
-	 * and so does the Calibre library an ingest folder named; an ingest folder
-	 * that names a Calibre library is a folder that is one no longer. */
-	if (was == AXIS_ROOT_MODE_CALIBRE &&
-	    (!axis_db_conn_exec(conn, "DELETE FROM book_calibre_book WHERE root_id = $1::bigint", 1, params, NULL, error) ||
-	     !axis_db_conn_exec(conn, "DELETE FROM book_calibre_library WHERE root_id = $1::bigint", 1, params, NULL,
-	                        error) ||
-	     !axis_db_conn_exec(conn, "DELETE FROM book_ingest_calibre WHERE calibre_root_id = $1::bigint", 1, params, NULL,
-	                        error)))
-		goto fail;
+	/* (Stage 3.)  The Calibre library an ingest folder named goes with its
+	 * kind.  (A Calibre library never becomes another kind: see above.) */
 	if (was == AXIS_ROOT_MODE_HANDOVER &&
 	    !axis_db_conn_exec(conn, "DELETE FROM book_ingest_calibre WHERE ingest_root_id = $1::bigint", 1, params, NULL,
 	                       error))

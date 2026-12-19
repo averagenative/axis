@@ -85,6 +85,37 @@ axis_books_calibre_ask(
 	GError      **error
 );
 
+/* The book folders of every Calibre library that Axis did not match
+ * ("none", "unsure") and that may be one of @title_ids (gint64, works just
+ * added or managed): their title folded alike, or an ISBN of an edition of
+ * the work.  They are matched again by the next run.  In @conn's
+ * transaction when it has one. */
+gboolean
+axis_books_calibre_recheck(
+	AxisDbConn    *conn,
+	const GArray  *title_ids,
+	GError       **error
+);
+
+/* A person's word: the book folder @book_row_id, which Axis did not match,
+ * is the work @title_id.  Its managed book is In library there, and a
+ * hand-over of it taken since the folder appeared or gained a book file is
+ * confirmed.  AXIS_BOOKS_ERROR_NOT_FOUND for no such work, or a folder that
+ * is matched already. */
+gboolean
+axis_books_calibre_choose(
+	AxisBooks    *self,
+	gint64        book_row_id,
+	gint64        title_id,
+	const gchar  *user,
+	GError      **error
+);
+
+/* "by its ISBN", "as a person chose": how a book folder was matched, in
+ * words (book_calibre_book.matched_how). */
+const gchar *
+axis_books_calibre_how_words(const gchar *how);
+
 /* The Calibre library that the application of the ingest folder @ingest_id
  * fills (0: none). */
 gboolean

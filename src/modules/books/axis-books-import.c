@@ -110,8 +110,25 @@ array_words(const gchar *array)
 	return g_strsplit(inner, ",", -1);
 }
 
-/* @text made a name by the import's character rule, at most @max bytes (cut
- * on a character), never empty: @fallback then. */
+/* (Stage 3.)  The characters that Windows cannot show in a name, over a
+ * share: each is "_" in a name Axis gives a book's folder (as Calibre names
+ * its own).  The import's rule makes "/" and "\\" a "-" and ":" a " -", and
+ * leaves no dot or space at the end. */
+static void
+windows_safe(gchar *name)
+{
+	gchar *p;
+
+	for (p = name; *p != '\0'; p++) {
+		if (strchr("<>\"|?*", *p) != NULL)
+			*p = '_';
+	}
+}
+
+/* @text made a name by the import's character rule, without the characters
+ * Windows cannot show, at most @max bytes (cut on a character), never
+ * empty: @fallback then.  Only a book filed now is named so: a file filed
+ * before keeps its name. */
 static gchar *
 name_part(
 	const gchar *text,
@@ -120,6 +137,8 @@ name_part(
 ){
 	g_autofree gchar *clean = axis_import_name_clean(text, -1);
 	const gchar *end;
+
+	windows_safe(clean);
 
 	if (strlen(clean) > max) {
 		end = clean;
@@ -946,9 +965,19 @@ block_state(
 	return TRUE;
 }
 
+/* The present files of the book @book other than @file (its book_file
+ * rows): the file's path, its folder's name and its disk's. */
+#define OTHER_FILES_SQL \
+	"SELECT f.rel_path, r.name, v.name FROM book_file bf JOIN library_file f ON f.id = bf.file_id" \
+	" JOIN library_root r ON r.id = f.root_id JOIN volume v ON v.id = r.volume_id" \
+	" WHERE bf.book_id = $1::bigint AND f.state = 'present' AND bf.file_id <> ALL($2::bigint[])" \
+	" ORDER BY f.id"
+
 /* (Stage 3, Duplicates of books.)  On @conn: the book the library file
  * @file_id is a file of, for the page of the file and its deletion; Axis
- * asks no search of a book from there. */
+ * asks no search of a book from there.  The file can be deleted from its
+ * page only while another file of the book stays: the review says which,
+ * and that nothing is searched for. */
 static gboolean
 file_title(
 	gpointer              data,
@@ -958,8 +987,11 @@ file_title(
 	GError              **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) others = NULL;
 	g_autofree gchar *file = int_text(file_id);
-	const gchar *params[1];
+	g_autofree gchar *book = NULL;
+	g_autofree gchar *files = NULL;
+	const gchar *params[2];
 
 	(void)data;
 	params[0] = file;
@@ -976,6 +1008,25 @@ file_title(
 		return FALSE;
 	title->label = g_strdup(title->title_label);
 	title->href = g_strdup_printf("/books/%" G_GINT64_FORMAT, title->owner_id);
+	book = int_text(title->owner_id);
+	files = g_strdup_printf("{%s}", file);
+	params[0] = book;
+	params[1] = files;
+	if (!axis_db_conn_exec(conn, OTHER_FILES_SQL, 2, params, &others, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(others) == 0) {
+		title->kept_why = g_strdup_printf("This is the last file of %s that Axis has, so Axis does not delete it from "
+			"here: the book would be left with no file. To be rid of the book, remove it on its page.",
+			title->title_label);
+	} else {
+		g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(others, 0, 0));
+		guint n = axis_db_result_get_n_rows(others);
+
+		title->stays = g_strdup_printf("%s keeps %s: %s, in the library folder %s on the disk %s%s. So the book stays "
+			"in the library, and Axis searches for nothing.", title->title_label, n == 1 ? "its other file" :
+			"its other files", shown, axis_db_result_get_text(others, 0, 1), axis_db_result_get_text(others, 0, 2),
+			n == 1 ? "" : n == 2 ? ", and one more" : ", and more");
+	}
 	return TRUE;
 }
 
@@ -996,6 +1047,7 @@ dup_guard(
 ){
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(AxisDbResult) gone = NULL;
+	g_autoptr(AxisDbResult) left = NULL;
 	g_autoptr(GString) array = g_string_new("{");
 	g_autofree gchar *book = int_text(owner_id);
 	const gchar *params[2];
@@ -1025,11 +1077,17 @@ dup_guard(
 	if (!axis_db_conn_exec(conn, "SELECT 1 FROM book_file WHERE book_id = $1::bigint ORDER BY file_id FOR UPDATE", 1,
 	        params, NULL, error) ||
 	    !axis_db_conn_exec(conn, "SELECT u.id FROM unnest($2::bigint[]) u(id) WHERE NOT EXISTS (SELECT 1 FROM book_file"
-	        " bf WHERE bf.file_id = u.id AND bf.book_id = $1::bigint) LIMIT 1", 2, params, &gone, error))
+	        " bf WHERE bf.file_id = u.id AND bf.book_id = $1::bigint) LIMIT 1", 2, params, &gone, error) ||
+	    !axis_db_conn_exec(conn, OTHER_FILES_SQL, 2, params, &left, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(gone) > 0)
 		*refusal = g_strdup("The file is no longer linked to this book: its link changed while the request was "
 			"checked. Nothing was removed: look again.");
+	/* Read under the book's lock: the book keeps another file, or nothing
+	 * goes (two pages that each delete one of two copies leave one). */
+	else if (axis_db_result_get_n_rows(left) == 0)
+		*refusal = g_strdup("This is the last file of the book that Axis has: nothing was deleted, so that the book "
+			"keeps a file. To be rid of the book, remove it on its page.");
 	return TRUE;
 }
 

@@ -60,22 +60,153 @@ work_families(
 	return TRUE;
 }
 
+/* @text without a leading English article ("The", "A", "An") when words
+ * follow it: "The Diamond Age" is "Diamond Age". */
+static const gchar *
+without_article(const gchar *text)
+{
+	static const gchar *const articles[] = { "the ", "a ", "an " };
+	const gchar *p = text;
+	guint i;
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+	for (i = 0; i < G_N_ELEMENTS(articles); i++) {
+		gsize n = strlen(articles[i]);
+		const gchar *rest;
+
+		if (g_ascii_strncasecmp(p, articles[i], n) != 0)
+			continue;
+		for (rest = p + n; *rest == ' ' || *rest == '\t'; rest++)
+			;
+		if (*rest != '\0' && *rest != ':')
+			return rest;
+	}
+	return p;
+}
+
+/* The key of @text (@length bytes, -1: all) without a leading article;
+ * %NULL when it folds to nothing. */
+static gchar *
+part_key(
+	const gchar *text,
+	gssize       length
+){
+	g_autofree gchar *part = length < 0 ? g_strdup(text) : g_strndup(text, (gsize)length);
+	gchar *key = axis_release_title_key(without_article(part));
+
+	if (key != NULL && key[0] == '\0')
+		g_clear_pointer(&key, g_free);
+	return key;
+}
+
+/* A title's keys: the whole, the part before its first colon (the whole
+ * when it has none) and the part after it (its subtitle, %NULL for none),
+ * each folded without a leading article. */
+static void
+title_parts(
+	const gchar  *title,
+	gchar       **whole,
+	gchar       **head,
+	gchar       **subtitle
+){
+	const gchar *colon = title != NULL ? strchr(title, ':') : NULL;
+
+	*whole = NULL;
+	*head = NULL;
+	*subtitle = NULL;
+	if (title == NULL)
+		return;
+	*whole = part_key(title, -1);
+	if (colon == NULL || colon == title) {
+		*head = g_strdup(*whole);
+		return;
+	}
+	*head = part_key(title, (gssize)(colon - title));
+	*subtitle = part_key(colon + 1, -1);
+}
+
 gboolean
 axis_books_title_fits(
 	const gchar *title,
 	const gchar *other
 ){
-	g_autoptr(GPtrArray) keys = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(GPtrArray) others = g_ptr_array_new_with_free_func(g_free);
-	guint k;
+	g_autofree gchar *whole = NULL;
+	g_autofree gchar *head = NULL;
+	g_autofree gchar *subtitle = NULL;
+	g_autofree gchar *other_whole = NULL;
+	g_autofree gchar *other_head = NULL;
+	g_autofree gchar *other_subtitle = NULL;
 
-	axis_books_add_title_keys(keys, title);
-	axis_books_add_title_keys(others, other);
-	for (k = 0; k < others->len; k++) {
-		if (axis_books_has_key(keys, g_ptr_array_index(others, k)))
-			return TRUE;
+	title_parts(title, &whole, &head, &subtitle);
+	title_parts(other, &other_whole, &other_head, &other_subtitle);
+	/* The whole titles, folded, alike ("Saga Book One" is "Saga: Book
+	 * One"). */
+	if (whole != NULL && other_whole != NULL && strcmp(whole, other_whole) == 0)
+		return TRUE;
+	/* The same title before a subtitle: a subtitle missing on one side
+	 * fits; two different subtitles never do ("Saga: Book One" is not
+	 * "Saga: Book Two"). */
+	if (head == NULL || other_head == NULL || strcmp(head, other_head) != 0)
+		return FALSE;
+	return subtitle == NULL || other_subtitle == NULL;
+}
+
+/* Whether @word is an initial ("K.", "K") or a suffix of a name. */
+static gboolean
+short_word(const gchar *word)
+{
+	gsize n = strlen(word);
+
+	return n == 1 || (n == 2 && word[1] == '.');
+}
+
+gchar *
+axis_books_author_natural(const gchar *name)
+{
+	static const gchar *const suffixes[] = { "jr", "jr.", "sr", "sr.", "ii", "iii", "iv", NULL };
+	g_auto(GStrv) parts = NULL;
+	g_auto(GStrv) before = NULL;
+	g_auto(GStrv) after = NULL;
+	g_autofree gchar *last = NULL;
+	g_autofree gchar *given = NULL;
+	g_autofree gchar *lower = NULL;
+	guint n_before;
+	guint n_after;
+	guint full = 0;
+	guint i;
+
+	if (name == NULL)
+		return NULL;
+	parts = g_strsplit(name, ",", -1);
+	if (g_strv_length(parts) != 2)
+		return g_strdup(name);
+	last = g_strstrip(g_strdup(parts[0]));
+	given = g_strstrip(g_strdup(parts[1]));
+	if (last[0] == '\0' || given[0] == '\0')
+		return g_strdup(name);
+	lower = g_ascii_strdown(given, -1);
+	if (g_strv_contains(suffixes, lower))
+		return g_strdup(name);
+	before = g_strsplit_set(last, " \t", -1);
+	after = g_strsplit_set(given, " \t", -1);
+	n_before = 0;
+	for (i = 0; before[i] != NULL; i++)
+		n_before += before[i][0] != '\0';
+	n_after = 0;
+	for (i = 0; after[i] != NULL; i++) {
+		if (after[i][0] == '\0')
+			continue;
+		n_after++;
+		if (!short_word(after[i]))
+			full++;
 	}
-	return FALSE;
+	/* "Stephenson, Neal", "Le Guin, Ursula K.", "Tolkien, J. R. R.": a
+	 * family name of one or two words, and given names of which one at most
+	 * is written in full.  "Neal Stephenson, Neil Gaiman" is two people. */
+	if (n_before == 0 || n_before > 2 || n_after == 0 || n_after > 3 || full > 1)
+		return g_strdup(name);
+	return g_strdup_printf("%s %s", given, last);
 }
 
 /* Whether the family name of @author is a word of @authors. */
@@ -355,10 +486,15 @@ axis_books_folder_names(
 gchar *
 axis_books_first_author(const gchar *authors)
 {
+	g_autofree gchar *natural = NULL;
 	const gchar *comma;
 
 	if (authors == NULL)
 		return NULL;
+	/* One author written "Last, First" is that author, not two. */
+	natural = axis_books_author_natural(authors);
+	if (strcmp(natural, authors) != 0)
+		return g_steal_pointer(&natural);
 	comma = strchr(authors, ',');
 	return comma != NULL ? g_strstrip(g_strndup(authors, (gsize)(comma - authors))) : g_strdup(authors);
 }
@@ -515,23 +651,32 @@ axis_books_match(
 gchar *
 axis_books_title_key(const gchar *title)
 {
-	const gchar *colon;
-	g_autofree gchar *head = NULL;
-	gchar *key;
+	g_autofree gchar *whole = NULL;
+	g_autofree gchar *subtitle = NULL;
+	gchar *head = NULL;
 
-	if (title == NULL)
-		return NULL;
-	colon = strchr(title, ':');
-	head = colon != NULL && colon > title ? g_strndup(title, (gsize)(colon - title)) : g_strdup(title);
-	key = axis_release_title_key(head);
-	if (key != NULL && key[0] == '\0')
-		g_clear_pointer(&key, g_free);
-	return key;
+	title_parts(title, &whole, &head, &subtitle);
+	return head;
+}
+
+gchar *
+axis_books_subtitle_key(const gchar *title)
+{
+	g_autofree gchar *whole = NULL;
+	g_autofree gchar *head = NULL;
+	gchar *subtitle = NULL;
+
+	title_parts(title, &whole, &head, &subtitle);
+	/* (A subtitle with no title before it is no subtitle.) */
+	if (head == NULL)
+		g_clear_pointer(&subtitle, g_free);
+	return subtitle;
 }
 
 gchar *
 axis_books_author_key(const gchar *authors)
 {
+	/* ("Example, Ann" is "Ann Example".) */
 	g_autofree gchar *first = axis_books_first_author(authors);
 	gchar *key = first != NULL ? axis_meta_book_words(first) : NULL;
 

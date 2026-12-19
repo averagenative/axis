@@ -1528,13 +1528,18 @@ axis_books_add(
 			" ORDER BY cb.id LIMIT 1", 1, params, &calibre, error);
 		if (ok && axis_db_result_get_n_rows(calibre) == 1) {
 			g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(calibre, 0, 1));
-			const gchar *how = axis_db_result_get_text(calibre, 0, 2);
 			g_autofree gchar *found = g_strdup_printf("Found in the Calibre library %s, at %s, %s: it is In library "
 				"there, so Axis does not search for it or hand it over.", axis_db_result_get_text(calibre, 0, 0), shown,
-				g_strcmp0(how, "isbn") == 0 ? "by its ISBN" : g_strcmp0(how, "identifier") == 0 ?
-				"by an identifier it gives" : "by its title and authors");
+				axis_books_calibre_how_words(axis_db_result_get_text(calibre, 0, 2)));
 
 			ok = axis_books_store_event(conn, *book_id, add->title_id, label, "in_calibre", found, NULL, 0, 0, error);
+		} else if (ok) {
+			/* Not matched there: a book folder Axis could not match may be
+			 * this one, now that the store knows the work. */
+			g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+
+			g_array_append_val(ids, add->title_id);
+			ok = axis_books_calibre_recheck(conn, ids, error);
 		}
 	}
 	ok = ok && axis_db_conn_commit(conn, error);
