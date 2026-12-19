@@ -58,6 +58,28 @@ You need:
 If the form says "There is no library folder for movies on a disk that is
 online, so there is nowhere for it to go," add a **Movies** root first.
 
+### Read the search results
+
+The search box asks each kind of title at once, so a search takes as long as
+the slowest service it asks, not the sum of them. Movies and TV come from
+TMDb. Books, when the Books module is on, come from Hardcover or Open
+Library, which can be slower.
+
+- **Movies**, **TV** or **Books** in **Search in**, or the matching tab:
+  Axis waits for that kind alone and shows it as soon as it answers. It
+  also asks the other kinds in the background, so the tab you select next
+  is ready. Until Axis knows how many titles a kind has, its tab shows the
+  name without a number.
+- **All**: the **Movies** and **TV** sections appear first. While Axis
+  waits for the books, the page shows "Looking for books." in the place
+  where the **Books** section goes, and the section replaces it when the
+  answer comes. If the books don't come, select **Open the tab**.
+- If a service doesn't answer in time, its section says so, and shows the
+  results Axis saved earlier, with the date. The other sections are not
+  held back.
+- Without htmx (a browser with scripts switched off), **All** waits for
+  every kind and shows them together. The kinds are still asked at once.
+
 ### Add several movies from a list
 
 The search results and the **Discover** pages have an **Add to Movies**
@@ -993,6 +1015,12 @@ itself.
 | A file of the movie stays after **Also delete its files** | The page and the history name the file and the reason. To delete it anyway, use its own page, or delete it yourself. |
 
 ## Verified
+
+- The search that asks each kind at once, a search of one kind that does not
+  wait for the others, and the **Books** section of **All** that arrives
+  after the movies and TV have run in the tests only, with made-up titles
+  and a stand-in book provider that answers slowly. They have not been seen
+  in a browser yet.
 
 - Removing a movie with the two buttons, **Remove, and keep its files** and
   **Remove, and delete its N files**, and the notice on the list of movies

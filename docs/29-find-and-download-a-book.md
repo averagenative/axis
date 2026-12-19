@@ -218,6 +218,11 @@ You can also find a book with the search box at the top of any page:
 choose **Books** in **Search in**. An administrator sees **Add to Books** on
 the card of a book that Axis doesn't manage yet.
 
+A search of **Books** doesn't wait for movies or TV, and a search of
+**Movies** or **TV** doesn't wait for the book providers, which are slower.
+In **All**, the books arrive after the movies and TV: the page shows "Looking
+for books." until they do. See [Read the search results](04-find-and-download-a-movie.md#read-the-search-results).
+
 ## Read a book's state
 
 Each book has one state, worked out from what Axis knows of it:

@@ -44,6 +44,10 @@
 
 #define WITH_ACTIONS 1
 #define WITHOUT_KEY  2
+#define WITH_BOOKS   4
+
+/* How long the stand-in book provider takes to answer. */
+#define BOOKS_DELAY_MS 1500
 
 typedef struct
 {
@@ -54,6 +58,7 @@ typedef struct
 	gchar               *dir;
 	AxisDataDir         *data;
 	AxisTestMetaFixture *fa;
+	AxisTestMetaFixture *fb;	/* the stand-in book provider (WITH_BOOKS) */
 	AxisMeta            *meta;
 	AxisWebMeta         *meta_ui;
 	AxisModuleRegistry  *registry;
@@ -123,6 +128,29 @@ static const AxisModuleInfo actions_module = {
 	.description = "Offers an action for every title, for the tests of the action slot."
 };
 
+/* The Books module, as far as the search needs to know it is on. */
+static const AxisModuleInfo books_module = {
+	.id = "books",
+	.name = "Books",
+	.description = "Stands in for the Books module, for the tests of the search."
+};
+
+/* The book provider's answer, after a wait: a slow service. */
+static void
+slow_books(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	static const gchar json[] = "{\"results\":[{\"id\":\"301\",\"kind\":\"book\",\"title\":\"The Mazework Atlas\","
+		"\"year\":2020,\"overview\":\"A book about maps that redraw themselves.\",\"poster\":\"/b301.png\"}]}";
+
+	g_usleep(BOOKS_DELAY_MS * 1000);
+	answer->status = 200;
+	answer->content_type = g_strdup("application/json");
+	answer->body = g_bytes_new_static(json, sizeof(json) - 1);
+}
+
 static void
 fixture_setup(Fixture *fx, gconstpointer data)
 {
@@ -150,6 +178,12 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	fx->fa = axis_test_meta_fixture_new("fixture", 50.0, 10);
 	g_assert_true(axis_meta_add_provider(fx->meta, &fx->fa->info, &error));
+	if ((flags & WITH_BOOKS) != 0) {
+		fx->fb = axis_test_meta_fixture_new("fixtureb", 50.0, 10);
+		fx->fb->info.kinds = AXIS_META_KIND_BIT(AXIS_META_KIND_BOOK);
+		axis_test_plex_set_handler(fx->fb->api, slow_books, NULL);
+		g_assert_true(axis_meta_add_provider(fx->meta, &fx->fb->info, &error));
+	}
 	memset(&tuning, 0, sizeof(tuning));
 	tuning.request_timeout_ms = 3000;
 	tuning.background_ms = 8000;
@@ -163,6 +197,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		&error));
 	if ((flags & WITH_ACTIONS) != 0)
 		g_assert_true(axis_module_registry_register(fx->registry, &actions_module, NULL, &error));
+	if ((flags & WITH_BOOKS) != 0)
+		g_assert_true(axis_module_registry_register(fx->registry, &books_module, NULL, &error));
 	g_assert_no_error(error);
 	g_assert_true(axis_settings_add_modules(fx->settings, fx->registry, &error));
 	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
@@ -185,6 +221,9 @@ fixture_setup(Fixture *fx, gconstpointer data)
 
 	if ((flags & WITHOUT_KEY) == 0) {
 		g_assert_true(axis_settings_set(fx->settings, "metadata.fixture_key", KEY, &error));
+		g_assert_no_error(error);
+		if (fx->fb != NULL)
+			g_assert_true(axis_settings_set(fx->settings, "metadata.fixtureb_key", KEY, &error));
 		g_assert_no_error(error);
 	}
 	axis_test_meta_fixture_standard(fx->fa);
@@ -214,6 +253,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_module_registry_free(fx->registry);
 	axis_meta_unref(fx->meta);
 	axis_test_meta_fixture_free(fx->fa);
+	axis_test_meta_fixture_free(fx->fb);
 	axis_settings_unref(fx->settings);
 	axis_data_dir_unref(fx->data);
 	axis_db_pool_free(fx->pool);
@@ -425,6 +465,119 @@ wait_for_artwork(
 }
 
 /* ── Search ─────────────────────────────────────────────────────── */
+
+/* ── Slow providers ─────────────────────────────────────────────── */
+
+static gdouble
+seconds_since(gint64 start_us)
+{
+	return (gdouble)(g_get_monotonic_time() - start_us) / G_USEC_PER_SEC;
+}
+
+/* The search for the kind chosen does not wait for a slow book provider, and
+ * the Books tab, clicked after, is answered. */
+static void
+test_one_kind_does_not_wait_for_books(Fixture *fx, gconstpointer data)
+{
+	gint64 start = g_get_monotonic_time();
+	AxisTestReply films = get_as(fx, fx->viewer, "/search?q=mazework&kind=film");
+	gdouble took = seconds_since(start);
+	AxisTestReply books;
+
+	g_test_message("Movies search with slow books: %.2f s", took);
+	g_assert_cmpuint(films.status, ==, 200);
+	g_assert_cmpfloat(took, <, BOOKS_DELAY_MS / 1000.0 - 0.5);
+	assert_contains(films.body, "The Mazework Reloaded");
+	/* The tab of the kind that is not known yet shows no number. */
+	assert_contains(films.body, "<span>Books</span></a>");
+	assert_lacks(films.body, "The Mazework Atlas");
+	assert_lacks(films.body, "search-pending");
+	axis_test_reply_clear(&films);
+
+	/* The Books tab waits for the question already asked, and shows it. */
+	books = get_htmx(fx, fx->viewer, "/search?q=mazework&kind=book", "search-results");
+	g_assert_cmpuint(books.status, ==, 200);
+	assert_contains(books.body, "The Mazework Atlas");
+	assert_lacks(books.body, "The Mazework Reloaded");
+	axis_test_reply_clear(&books);
+}
+
+/* All with htmx: movies and series at once, books as a section that the
+ * placeholder asks for. */
+static void
+test_all_shows_books_later(Fixture *fx, gconstpointer data)
+{
+	gint64 start = g_get_monotonic_time();
+	AxisTestReply all = get_htmx(fx, fx->viewer, "/search?q=mazework", "content");
+	gdouble took = seconds_since(start);
+	AxisTestReply section;
+	AxisTestReply again;
+
+	g_test_message("All search with slow books, htmx: %.2f s", took);
+	g_assert_cmpuint(all.status, ==, 200);
+	g_assert_cmpfloat(took, <, BOOKS_DELAY_MS / 1000.0 - 0.5);
+	assert_contains(all.body, "The Mazework Reloaded");
+	assert_contains(all.body, "Fixture Street");
+	assert_lacks(all.body, "The Mazework Atlas");
+	assert_contains(all.body, "id=\"search-section-book\"");
+	assert_contains(all.body, "hx-get=\"/search/section?q=mazework&amp;kind=book\"");
+	assert_contains(all.body, "hx-trigger=\"load\"");
+	assert_contains(all.body, "hx-swap=\"outerHTML\"");
+	assert_lacks(all.body, "Nothing matches");
+	assert_csp_clean(all.body);
+	axis_test_reply_clear(&all);
+
+	section = get_htmx(fx, fx->viewer, "/search/section?q=mazework&kind=book", NULL);
+	g_assert_cmpuint(section.status, ==, 200);
+	assert_contains(section.body, "The Mazework Atlas");
+	assert_contains(section.body, "<h2>");
+	assert_contains(section.body, "Fixture fixtureb: Test data");
+	assert_lacks(section.body, "The Mazework Reloaded");
+	assert_lacks(section.body, "<html");
+	/* Its cards come back to the results, not to the section. */
+	assert_contains(section.body, "from=%2Fsearch%3Fq%3Dmazework");
+	assert_csp_clean(section.body);
+	axis_test_reply_clear(&section);
+
+	/* The books are in the store now: no placeholder, they come at once. */
+	again = get_htmx(fx, fx->viewer, "/search?q=mazework", "content");
+	assert_contains(again.body, "The Mazework Atlas");
+	assert_lacks(again.body, "search-pending");
+	axis_test_reply_clear(&again);
+}
+
+/* Without htmx the page waits for every kind, asked at once, and shows them
+ * together. */
+static void
+test_all_without_htmx_waits_for_all(Fixture *fx, gconstpointer data)
+{
+	gint64 start = g_get_monotonic_time();
+	AxisTestReply all = get_as(fx, fx->viewer, "/search?q=mazework");
+	gdouble took = seconds_since(start);
+	g_autoptr(GRegex) counts = g_regex_new("tab-count\">([0-9]+)<", 0, 0, NULL);
+	g_autoptr(GMatchInfo) info = NULL;
+	g_autofree gchar *total = NULL;
+	AxisTestReply section;
+
+	g_assert_cmpuint(all.status, ==, 200);
+	g_assert_cmpfloat(took, >=, BOOKS_DELAY_MS / 1000.0 - 0.3);
+	/* Asked at once: the wait is the slowest, not a sum. */
+	g_assert_cmpfloat(took, <, BOOKS_DELAY_MS / 1000.0 + 1.0);
+	assert_contains(all.body, "The Mazework Reloaded");
+	assert_contains(all.body, "Fixture Street");
+	assert_contains(all.body, "The Mazework Atlas");
+	assert_lacks(all.body, "search-pending");
+	g_regex_match(counts, all.body, 0, &info);
+	g_assert_true(g_match_info_matches(info));
+	total = g_match_info_fetch(info, 1);
+	g_assert_cmpstr(total, ==, "5");
+	axis_test_reply_clear(&all);
+
+	/* A section asked for without htmx opens the tab. */
+	section = get_as(fx, fx->viewer, "/search/section?q=mazework&kind=book");
+	g_assert_cmpuint(section.status, ==, 303);
+	axis_test_reply_clear(&section);
+}
 
 /* Spec: Search; Without script */
 static void
@@ -1692,6 +1845,12 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/provider-down", Fixture, NULL, test_provider_down);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/no-provider", Fixture, GUINT_TO_POINTER(WITHOUT_KEY), test_no_provider);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/slow-images", Fixture, NULL, test_slow_image_host);
+	AXIS_TEST_ADD_DB_CASE("/web-search/search/one-kind-books-slow", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_one_kind_does_not_wait_for_books);
+	AXIS_TEST_ADD_DB_CASE("/web-search/search/all-books-later", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_all_shows_books_later);
+	AXIS_TEST_ADD_DB_CASE("/web-search/search/all-without-htmx", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_all_without_htmx_waits_for_all);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/posters", Fixture, NULL, test_posters_arrive_after_the_text);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/more", Fixture, NULL, test_twenty_and_more);
 	AXIS_TEST_ADD_DB_CASE("/web-search/search/rate-limit", Fixture, NULL, test_rate_limit_per_user);
