@@ -29,6 +29,7 @@
 
 #include "modules/books/axis-books-private.h"
 #include "modules/books/axis-books-convert.h"
+#include "modules/books/axis-books-calibre.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-read.h"
 
@@ -2865,7 +2866,8 @@ books_source(
 	        "  AND NOT EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
 	        "   WHERE f.book_id = b.id AND lf.state = 'present')"
 	        "  AND NOT EXISTS (SELECT 1 FROM book_handover h WHERE h.book_id = b.id"
-	        "   AND h.state IN ('handed', 'not_taken', 'taken')))"
+	        "   AND h.state IN ('handed', 'not_taken', 'taken'))"
+	        "  AND NOT " AXIS_BOOKS_IN_CALIBRE_SQL("b") ")"
 	        " ORDER BY b.id LIMIT " G_STRINGIFY(ATTENTION_BOOKS), reading->deadline_ms, &result, error))
 		return FALSE;
 	if (!handover_source(self, reading, items, error) ||
@@ -3137,6 +3139,8 @@ axis_books_web_register(
 	/* The fixed addresses before the one with a parameter in its place. */
 	axis_books_read_register(self, web);
 	axis_books_import_folder_register(self, web);
+	axis_books_calibre_register(self, web);
+	axis_books_duplicates_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);

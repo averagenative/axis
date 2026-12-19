@@ -52,6 +52,7 @@
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
 #include "download/axis-download.h"
+#include "identify/axis-identify.h"
 #include "import/axis-import.h"
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
@@ -290,6 +291,12 @@ typedef struct
 	gint64                 handover_taken_us;
 	/* Its library folder is an ingest folder (stage 2). */
 	gboolean               root_ingest;
+	/* (Stage 3.)  A Calibre library that holds it (nullable): the library's
+	 * name, the book folder's path (shown), and how it was matched ("isbn",
+	 * "identifier", "title"). */
+	gchar                 *calibre_library;
+	gchar                 *calibre_path;
+	gchar                 *calibre_how;
 } AxisBookFacts;
 
 void
@@ -525,6 +532,27 @@ axis_books_remove(
 );
 
 /* ── Reading ────────────────────────────────────────────────────── */
+
+/**
+ * axis_books_duplicates_read:
+ * @rows: (out) (transfer full): the files of books that are of one work, as
+ *   the Duplicates page lists them (stage 3), by group: the group's key, the
+ *   file's place ("kept": a library file of a Books folder that Axis keeps;
+ *   "calibre": a book folder of a Calibre library; "import": a second file
+ *   of a book in an import folder), its id there, the folder's name, its
+ *   path (stored form), format, size, what it says (title, authors, ISBN),
+ *   its book (0: none), the files in the group, whether it has a work, and
+ *   whether every file of the group gives an ISBN of its work; then the
+ *   work's title and first author (nullable)
+ *
+ * Reads only.
+ */
+gboolean
+axis_books_duplicates_read(
+	AxisBooks     *self,
+	AxisDbResult **rows,
+	GError       **error
+);
 
 /**
  * axis_books_get:
@@ -823,6 +851,23 @@ axis_books_unblock(
 	gint64        entry_id,
 	const gchar  *user,
 	GError      **error
+);
+
+/* ── Identification (axis-books-identify.c, stage 3) ───────────── */
+
+/**
+ * axis_books_set_identify:
+ * @identify: (nullable): the identification layer (borrowed; outlives the
+ *   module)
+ *
+ * The books' owner of identification: each book file of a Books folder that
+ * Axis keeps is read from inside and matched to its work, and a managed
+ * book's files identified on disk are linked to it (task 5.1).
+ */
+void
+axis_books_set_identify(
+	AxisBooks    *self,
+	AxisIdentify *identify
 );
 
 /* ── Filing (axis-books-import.c, stage 1c) ─────────────────────── */

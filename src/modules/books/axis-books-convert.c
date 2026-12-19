@@ -3186,9 +3186,11 @@ axis_books_convert_check(
 		return FALSE;
 	if (!axis_db_conn_exec(conn, "SELECT clock_timestamp()::text", 0, NULL, &clock, error))
 		goto out;
-	/* A conversion for each file of the family that has none. */
+	/* A conversion for each file of the family that has none.  (Not of a
+	 * file identification found on disk, stage 3: identification writes
+	 * nothing on a disk, and a person asks for its copy on its book's page.) */
 	if (setting_on(self, AXIS_BOOKS_SETTING_CONVERT, TRUE)) {
-		if (!axis_db_conn_exec(conn, "SELECT bf.id" KEPT_SQL
+		if (!axis_db_conn_exec(conn, "SELECT bf.id" KEPT_SQL " AND bf.came <> 'identification'"
 		        " AND NOT EXISTS (SELECT 1 FROM book_conversion c WHERE c.book_file_id = bf.id"
 		        "  AND c.state IN ('queued', 'running', 'placing', 'ready', 'failed'))"
 		        " ORDER BY bf.id LIMIT " G_STRINGIFY(CHECK_BATCH), 0, NULL, &result, error))

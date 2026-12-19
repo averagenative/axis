@@ -50,6 +50,7 @@ candidate_info_free(AxisIdentifyCandidateInfo *candidate)
 		return;
 	axis_meta_title_free(candidate->title);
 	g_free(candidate->why);
+	g_free(candidate->detail);
 	g_free(candidate->poster);
 	g_free(candidate);
 }
@@ -120,11 +121,12 @@ static const gchar roots_select[] =
 	" LEFT JOIN library_root_state s ON s.root_id = r.id"
 	" LEFT JOIN library_identity_root ir ON ir.root_id = r.id"
 	" LEFT JOIN library_identity i ON i.root_id = r.id"
-	" WHERE r.media_type IN ('movies', 'tv')";
+	" WHERE " AXIS_IDENTIFY_ROOTS;
 
 static const gchar roots_group[] =
 	" GROUP BY r.id, r.name, v.name, v.state, s.complete_generation, ir.scopes, ir.pending, ir.last_run_at,"
-	" ir.last_run_text, ir.retry_after, ir.seasons_pending ORDER BY r.media_type = 'tv', lower(r.name), r.id";
+	" ir.last_run_text, ir.retry_after, ir.seasons_pending"
+	" ORDER BY CASE r.media_type WHEN 'movies' THEN 0 WHEN 'tv' THEN 1 ELSE 2 END, lower(r.name), r.id";
 
 static gboolean
 read_roots(
@@ -213,12 +215,12 @@ axis_identify_get_root(
 	if (root_id <= 0 || !read_roots(self, root_id, &roots, error)) {
 		if (root_id <= 0)
 			g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND, "there is no such root of "
-				"movies or for TV");
+				"movies, for TV or of books");
 		return FALSE;
 	}
 	if (roots->len == 0) {
-		g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND, "there is no such root of movies "
-			"or for TV");
+		g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND, "there is no such root of movies, "
+			"for TV or of books");
 		return FALSE;
 	}
 	*info = g_ptr_array_steal_index(roots, 0);
@@ -321,8 +323,13 @@ read_titles(
 	 * series' seasons. */
 	if (!axis_db_pool_exec(self->pool, "SELECT t.id, t.kind, t.provider, t.provider_id, t.title, t.original_title, t.year,"
 	        " t.overview, t.runtime_minutes, t.poster_ref, (SELECT count(*) FROM meta_season_followed s"
-	        " WHERE s.title_id = t.id AND s.number > 0) FROM meta_title t WHERE t.id = ANY($1::bigint[])", 1, params, &rows,
-	        error))
+	        " WHERE s.title_id = t.id AND s.number > 0),"
+	        " CASE WHEN t.kind = 'book' THEN concat_ws('; ', 'by ' || (SELECT string_agg(a.name, ', ' ORDER BY c.position)"
+	        "  FROM meta_book_credit c JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = t.id"
+	        "  AND c.role = 'author'), nullif(t.subtitle, ''),"
+	        "  (SELECT count(*) || CASE WHEN count(*) = 1 THEN ' edition known' ELSE ' editions known' END"
+	        "   FROM meta_book_edition e WHERE e.title_id = t.id HAVING count(*) > 0)) END"
+	        " FROM meta_title t WHERE t.id = ANY($1::bigint[])", 1, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < ids->len; i++) {
 		gint64 want = g_array_index(ids, gint64, i);
@@ -347,6 +354,9 @@ read_titles(
 			c->title->runtime = (gint)axis_identify_row_int(rows, k, 8, 0);
 			c->title->poster_ref = axis_identify_row_text(rows, k, 9);
 			c->seasons = (guint)CLAMP(axis_identify_row_int(rows, k, 10, 0), 0, 10000);
+			/* A book's: its authors, its subtitle, the editions known. */
+			if (!axis_db_result_is_null(rows, k, 11) && axis_db_result_get_text(rows, k, 11)[0] != '\0')
+				c->detail = axis_identify_row_text(rows, k, 11);
 			/* Only looks: a poster not kept is fetched when its card's
 			 * placeholder is on screen and asks for it (/search/poster),
 			 * not for every candidate of a list. */
@@ -818,7 +828,8 @@ film_label(
 
 	*label = NULL;
 	params[0] = id;
-	params[1] = axis_meta_kind_to_string(kind == AXIS_META_KIND_SERIES ? AXIS_META_KIND_SERIES : AXIS_META_KIND_FILM);
+	params[1] = axis_meta_kind_to_string(kind == AXIS_META_KIND_SERIES || kind == AXIS_META_KIND_BOOK ? kind :
+		AXIS_META_KIND_FILM);
 	if (!axis_db_conn_exec(conn, "SELECT title, year FROM meta_title WHERE id = $1::bigint AND kind = $2", 2,
 	        params, &rows, error))
 		return FALSE;
@@ -982,7 +993,7 @@ act_in_transaction(
 			return FALSE;
 		if (g_strcmp0(state, "linked") == 0)
 			text = g_strdup_printf("Undid the link to %s; back to review", label != NULL ? label :
-				kind == AXIS_META_KIND_SERIES ? "a series" : "a movie");
+				kind == AXIS_META_KIND_SERIES ? "a series" : kind == AXIS_META_KIND_BOOK ? "a book" : "a movie");
 		else
 			text = g_strdup_printf("Undid \"not a %s\"; back to review", noun);
 		target = current;
@@ -1052,19 +1063,23 @@ axis_identify_add_all(
 	kind = axis_db_result_get_n_rows(found) > 0 ? axis_identify_root_kind(axis_db_result_get_text(found, 0, 0)) :
 		(AxisMetaKind)0;
 	if (kind == 0) {
-		g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND, "there is no such root of movies "
-			"or for TV");
+		g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND, "there is no such root of movies, "
+			"for TV or of books");
 		return FALSE;
 	}
 	owner = axis_identify_owner(self, kind, &data);
 	if (owner == NULL || owner->manage == NULL) {
 		g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_UNAVAILABLE, kind == AXIS_META_KIND_SERIES ?
-			"nothing manages series: the TV module is off" : "nothing manages movies: the Movies module is off");
+			"nothing manages series: the TV module is off" : kind == AXIS_META_KIND_BOOK ?
+			"nothing manages books: the Books module is off" : "nothing manages movies: the Movies module is off");
 		return FALSE;
 	}
 	if (!owner->manage(data, root_id, profile_id, monitored, user, &n_added, &n_skipped, error))
 		return FALSE;
-	if (kind == AXIS_META_KIND_SERIES)
+	if (kind == AXIS_META_KIND_BOOK)
+		text = g_strdup_printf("Added %u identified %s (%u managed already), %s; nothing was searched for", n_added,
+			n_added == 1 ? "book" : "books", n_skipped, monitored ? "monitored" : "not monitored");
+	else if (kind == AXIS_META_KIND_SERIES)
 		text = g_strdup_printf("Added %u identified series (%u managed already), %s; nothing was searched for",
 			n_added, n_skipped, monitored ? "monitoring future episodes" : "monitoring nothing yet");
 	else

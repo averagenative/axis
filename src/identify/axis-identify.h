@@ -67,6 +67,13 @@ G_BEGIN_DECLS
 
 #define AXIS_IDENTIFY_MODULE_ID            "identify"
 
+/* The SQL, over library_root r, of the roots identification reads: of
+ * movies, for TV, and the Books folders that Axis keeps (stage 3 of
+ * add-books-module; never an ingest folder, an import folder or a Calibre
+ * library). */
+#define AXIS_IDENTIFY_ROOTS \
+	"(r.media_type IN ('movies', 'tv') OR (r.media_type = 'books' AND r.mode = 'keep'))"
+
 /* One root's run (scan queue, one at a time per root: de-duplicated by
  * AXIS_IDENTIFY_KEY_PREFIX and the root's id), and the scheduler that queues
  * one for every films root that has something to look at (maintenance). */
@@ -126,7 +133,66 @@ typedef enum
 GQuark
 axis_identify_error_quark(void);
 
-/* ── The owners of films and of series ──────────────────────────── */
+/* ── The owners of films, of series and of books ────────────────── */
+
+/**
+ * AxisIdentifyBookFile:
+ * @root_id: its root (a Books folder that Axis keeps)
+ * @file_id: its library_file row
+ * @rel_path: its path within the root, in the stored form
+ * @size: its size in bytes
+ * @fd: the file, open read-only through a volume guard taken to read (one
+ *   component at a time, no symbolic link, a regular file only), or -1
+ * @open_problem: (nullable): why it could not be opened
+ *
+ * One book file of a root of Books, as a run hands it to the books' owner
+ * (add-books-module, stage 3).  The owner reads it; it never writes it.
+ */
+typedef struct
+{
+	gint64       root_id;
+	gint64       file_id;
+	const gchar *rel_path;
+	gint64       size;
+	gint         fd;
+	const gchar *open_problem;
+} AxisIdentifyBookFile;
+
+/**
+ * AxisIdentifyBookVerdict:
+ * @confidence: sure (linked by itself), likely (a person confirms) or
+ *   unknown (a person chooses)
+ * @title_id: the work it is (sure) or most likely is (likely); 0 for none
+ * @candidates: (element-type gint64): the works to show a person, best
+ *   first (at most %AXIS_IDENTIFY_MAX_CANDIDATES are kept)
+ * @reasons: (element-type AxisIdentifyReason): why, in order; the code of
+ *   the first is "imported" for a file that an import of Axis filed
+ * @waiting: the provider did not answer: looked at again later
+ * @read_text: (nullable): what the file says of itself, in words
+ * @read_title: (nullable): the title it gives
+ */
+typedef struct
+{
+	AxisIdentifyConfidence  confidence;
+	gint64                  title_id;
+	GArray                 *candidates;
+	GPtrArray              *reasons;
+	gboolean                waiting;
+	gchar                  *read_text;
+	gchar                  *read_title;
+} AxisIdentifyBookVerdict;
+
+void
+axis_identify_book_verdict_clear(AxisIdentifyBookVerdict *verdict);
+
+/* Adds a reason (@code, then a sentence) to @reasons. */
+void
+axis_identify_add_reason(
+	GPtrArray   *reasons,
+	const gchar *code,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(3, 4);
 
 /**
  * AxisIdentifyOwnerInfo:
@@ -143,8 +209,13 @@ axis_identify_error_quark(void);
  *   searching nothing; *@added and *@skipped (managed already) say how many
  * @managed: whether the owner manages @title_id
  * @count_managed: how many of the titles linked in @root_id it manages
- * @kind: the titles it owns: %AXIS_META_KIND_FILM (a root of movies) or
- *   %AXIS_META_KIND_SERIES (a root for TV)
+ * @kind: the titles it owns: %AXIS_META_KIND_FILM (a root of movies),
+ *   %AXIS_META_KIND_SERIES (a root for TV) or %AXIS_META_KIND_BOOK (a Books
+ *   folder that Axis keeps)
+ * @examine: (nullable; the books' owner only) one book file: what it says
+ *   and the work it is, into @verdict (initialised by the caller).  Fails
+ *   with %AXIS_IDENTIFY_ERROR_UNAVAILABLE while the owner cannot look (its
+ *   module is off): the run stops and waits.
  */
 typedef struct
 {
@@ -157,6 +228,8 @@ typedef struct
 	gboolean   (*managed)(gpointer data, AxisDbConn *conn, gint64 title_id, gboolean *managed, GError **error);
 	gboolean   (*count_managed)(gpointer data, AxisDbConn *conn, gint64 root_id, guint *managed, GError **error);
 	AxisMetaKind kind;
+	gboolean   (*examine)(gpointer data, const AxisIdentifyBookFile *file, AxisIdentifyBookVerdict *verdict,
+	                      GError **error);
 } AxisIdentifyOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */
@@ -217,8 +290,9 @@ axis_identify_get_owner_module_for(
 	AxisMetaKind  kind
 );
 
-/* What a root of @media_type ("movies", "tv") is identified as: a film, a
- * series, or 0 for a root of any other type. */
+/* What a root of @media_type ("movies", "tv", "books") is identified as: a
+ * film, a series, a book (a Books folder that Axis keeps: the caller reads
+ * only those; AXIS_IDENTIFY_ROOTS), or 0 for a root of any other type. */
 AxisMetaKind
 axis_identify_root_kind(const gchar *media_type);
 
@@ -416,13 +490,16 @@ typedef struct
 
 /* A title shown as a candidate: the stored record (brief) and why.
  * @seasons: a series' numbered seasons the stored record lists (specials
- * not counted), 0 when it lists none. */
+ * not counted), 0 when it lists none.  @detail: (nullable) a book's
+ * authors, subtitle and the editions known, in words: what tells two works
+ * of one title apart. */
 typedef struct
 {
 	AxisMetaTitle *title;
 	gchar         *why;
 	gchar         *poster;	/* the stored poster's content hash, or NULL */
 	guint          seasons;
+	gchar         *detail;
 } AxisIdentifyCandidateInfo;
 
 /* A person's action on a unit. */

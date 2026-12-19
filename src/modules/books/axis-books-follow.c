@@ -20,6 +20,7 @@
  */
 
 #include "modules/books/axis-books-private.h"
+#include "modules/books/axis-books-calibre.h"
 
 #include <string.h>
 
@@ -74,6 +75,8 @@ axis_books_run_schedule(
 		/* (Nor one handed to an ingest folder, waiting or taken: stage 2.) */
 		" AND NOT EXISTS (SELECT 1 FROM book_handover h WHERE h.book_id = b.id"
 		"  AND h.state IN ('handed', 'not_taken', 'taken'))"
+		/* (Nor one in a Calibre library that Axis reads: stage 3.) */
+		" AND NOT " AXIS_BOOKS_IN_CALIBRE_SQL("b")
 		" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_BOOKS_SEARCH_KEY_PREFIX "' || b.id::text"
 		"  AND j.state IN ('queued', 'running'))"
 		" ORDER BY b.last_search_at ASC NULLS FIRST, b.added_at, b.id", 0, NULL, &rows, error);

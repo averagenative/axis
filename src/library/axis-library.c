@@ -296,6 +296,13 @@ axis_library_request_scan(
 			"not scan: another program takes the files in it.", root->name);
 		return FALSE;
 	}
+	/* (Stage 3.)  Nor a Calibre library, which Axis only reads with its
+	 * own job, never as a library. */
+	if (root->mode == AXIS_ROOT_MODE_CALIBRE) {
+		g_set_error(error, AXIS_LIBRARY_ERROR, AXIS_LIBRARY_ERROR_INVALID, "%s is a Calibre library, which Axis does "
+			"not scan: it reads each book folder's metadata.opf on the Calibre library page under Books.", root->name);
+		return FALSE;
+	}
 	/* (Stage 3.)  Nor an import folder: what is in it is not the library's
 	 * until Axis has filed it elsewhere. */
 	if (root->mode != AXIS_ROOT_MODE_KEEP) {

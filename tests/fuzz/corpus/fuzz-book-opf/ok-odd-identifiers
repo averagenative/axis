@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+<dc:title>   The   Lanternwright   </dc:title><dc:creator>Ann Example</dc:creator>
+<dc:identifier opf:scheme="isbn">978-0-00-000002-6</dc:identifier>
+<dc:identifier opf:scheme="amazon">not an id!</dc:identifier>
+<dc:identifier opf:scheme="a scheme with spaces">X1</dc:identifier>
+<dc:identifier opf:scheme="mobi-asin">B000000099</dc:identifier>
+<dc:identifier opf:scheme="mobi-asin">B000000098</dc:identifier>
+<dc:identifier opf:scheme="OPENLIBRARY">OL9000101M</dc:identifier>
+<dc:identifier>0000000019</dc:identifier></metadata></package>

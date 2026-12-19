@@ -25,9 +25,9 @@ struct _AxisIdentify
 	AxisSettings                *settings;	/* (nullable) owned */
 	AxisStorage                 *storage;	/* owned */
 	AxisMeta                    *meta;	/* owned */
-	/* By kind (AXIS_META_KIND_FILM, _SERIES): (nullable) each. */
-	const AxisIdentifyOwnerInfo *owners[3];
-	gpointer                     owner_data[3];
+	/* By kind (AXIS_META_KIND_FILM, _SERIES, _BOOK): (nullable) each. */
+	const AxisIdentifyOwnerInfo *owners[4];
+	gpointer                     owner_data[4];
 	GMutex                       lock;
 	AxisIdentifyTuning           tuning;	/* (lock) */
 };
@@ -92,7 +92,7 @@ axis_identify_provider_for(
 	AxisMetaKind  kind
 );
 
-/* "movie" or "series"; "movies" or "series". */
+/* "movie", "series" or "book"; "movies", "series" or "books". */
 const gchar *
 axis_identify_noun(AxisMetaKind kind);
 

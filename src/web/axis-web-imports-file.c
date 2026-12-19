@@ -181,7 +181,7 @@ facts_of(const FileWork *work)
 	if (group->module != NULL && group->href != NULL)
 		axis_web_browser_fact_node(facts, "A file of", axis_web_browser_link(group->href, group->label));
 	else
-		axis_web_browser_fact(facts, "A file of", "No movie or episode: it is not linked to one");
+		axis_web_browser_fact(facts, "A file of", "Nothing: it is not linked to a movie, an episode or a book");
 	return facts;
 }
 

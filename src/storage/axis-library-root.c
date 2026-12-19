@@ -28,7 +28,7 @@
 	"id, volume_id, rel_path, media_type, name, " \
 	"(extract(epoch FROM created_at) * 1000000)::bigint, mode"
 
-static const gchar *const mode_names[] = { "keep", "handover", "import" };
+static const gchar *const mode_names[] = { "keep", "handover", "import", "calibre" };
 
 const gchar *
 axis_root_mode_to_string(AxisRootMode mode)
@@ -75,11 +75,18 @@ axis_storage_root_mode_refusal(
 	}
 	if (mode == AXIS_ROOT_MODE_KEEP)
 		return NULL;
-	if (mode != AXIS_ROOT_MODE_HANDOVER && mode != AXIS_ROOT_MODE_IMPORT)
+	if (mode != AXIS_ROOT_MODE_HANDOVER && mode != AXIS_ROOT_MODE_IMPORT && mode != AXIS_ROOT_MODE_CALIBRE)
 		return "That is not a kind of library folder Axis knows.";
 	if (media_type != AXIS_MEDIA_BOOKS)
 		return mode == AXIS_ROOT_MODE_IMPORT ? "Only a library folder for Books can be an import folder." :
+			mode == AXIS_ROOT_MODE_CALIBRE ? "Only a library folder for Books can be a Calibre library." :
 			"Only a library folder for Books can be an ingest folder.";
+	/* (Stage 3.)  A Calibre library is only read: it may be the top of its
+	 * disk (a library mounted read-only on its own), and Axis writes nothing
+	 * in it, so Axis's own folders at that top are no matter; its read leaves
+	 * out every name that begins with a dot.) */
+	if (mode == AXIS_ROOT_MODE_CALIBRE)
+		return NULL;
 	/* (library_root_ingest: the volume's marker, recycle folder and work area
 	 * are at its top, and must never be inside the folder another program
 	 * empties, nor inside the folder whose files Axis moves out.) */
@@ -321,9 +328,10 @@ adopt_books(
 	gint64 count = 0;
 
 	params[0] = root;
-	/* (An import folder is no book's folder: it does not count, and is never
-	 * taken; add-books-module, stage 3.) */
-	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM library_root WHERE media_type = 'books' AND mode <> 'import'"
+	/* (An import folder and a Calibre library are no book's folder: they do
+	 * not count, and are never taken; add-books-module, stage 3.) */
+	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM library_root WHERE media_type = 'books'"
+	        " AND mode IN ('keep', 'handover')"
 	        " AND id <> $1::bigint", 1, params, &result, error) ||
 	    !axis_db_result_get_int64(result, 0, 0, &others))
 		return FALSE;
@@ -473,7 +481,7 @@ axis_storage_add_root_adopting(
 	if (!axis_db_conn_exec(conn, "INSERT INTO library_root (volume_id, rel_path, media_type, name, mode)"
 	                       " VALUES ($1::bigint, $2, $3, $4, $5) RETURNING id", 5, params, &result, error) ||
 	    !axis_db_result_get_int64(result, 0, 0, &new_id) ||
-	    (media_type == AXIS_MEDIA_BOOKS && mode != AXIS_ROOT_MODE_IMPORT &&
+	    (media_type == AXIS_MEDIA_BOOKS && mode != AXIS_ROOT_MODE_IMPORT && mode != AXIS_ROOT_MODE_CALIBRE &&
 	     !adopt_books(conn, new_id, label, taken, waiting, error)) ||
 	    !axis_db_conn_commit(conn, error))
 		goto fail;
@@ -482,7 +490,8 @@ axis_storage_add_root_adopting(
 	axis_storage_count_roots(self, volume_id, 1);
 	g_message("root '%s' (%s%s) added on volume '%s' at %s%s%s", label,
 		axis_media_type_to_string(media_type), mode == AXIS_ROOT_MODE_HANDOVER ? ", an ingest folder" :
-		mode == AXIS_ROOT_MODE_IMPORT ? ", an import folder" : "",
+		mode == AXIS_ROOT_MODE_IMPORT ? ", an import folder" : mode == AXIS_ROOT_MODE_CALIBRE ?
+		", a Calibre library that Axis only reads" : "",
 		volume->name, volume->path, relative[0] != '\0' ? "/" : "", relative);
 	axis_storage_notify(self, NULL, FALSE);
 	if (id != NULL)
@@ -607,6 +616,15 @@ axis_storage_set_root_mode(
 			present == 1 ? "" : "s");
 		goto fail;
 	}
+	/* (Stage 3.)  A Calibre library is never scanned: the files Axis knows
+	 * in a folder of its library would stay as they were. */
+	if (mode == AXIS_ROOT_MODE_CALIBRE && present > 0) {
+		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "The folder holds %" G_GINT64_FORMAT
+			" file%s that Axis knows as a Books folder of its library, and a Calibre library is only read, never scanned. "
+			"To read it as a Calibre library, remove this library folder (nothing on the disk is deleted) and add the "
+			"folder again as a Calibre library.", present, present == 1 ? "" : "s");
+		goto fail;
+	}
 	if (mode == AXIS_ROOT_MODE_HANDOVER && present > 0) {
 		g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "The folder holds %" G_GINT64_FORMAT
 			" file%s that Axis keeps in its library, and the program that watches an ingest folder takes every file in "
@@ -647,6 +665,14 @@ axis_storage_set_root_mode(
 				books == 1 ? "its" : "each one's");
 			goto fail;
 		}
+		if (mode == AXIS_ROOT_MODE_CALIBRE && books > 0) {
+			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " book%s %s this "
+				"folder as %s library folder, and Axis never writes in a Calibre library: it is no book's folder. Choose "
+				"another folder for %s first, on %s page.", books, books == 1 ? "" : "s",
+				books == 1 ? "has" : "have", books == 1 ? "its" : "their", books == 1 ? "it" : "them",
+				books == 1 ? "its" : "each one's");
+			goto fail;
+		}
 		if (mode != AXIS_ROOT_MODE_KEEP && filed_into > 0) {
 			g_set_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID, "%" G_GINT64_FORMAT " import folder%s "
 				"%s %s books into this folder, and an import folder files into a folder Axis keeps itself. Choose another "
@@ -673,12 +699,37 @@ axis_storage_set_root_mode(
 	g_clear_pointer(&result, axis_db_result_free);
 	params[1] = axis_root_mode_to_string(mode);
 	if (!axis_db_conn_exec(conn, "UPDATE library_root SET mode = $2 WHERE id = $1::bigint", 2, params, NULL,
-	                       error) ||
-	    !axis_db_conn_commit(conn, error))
+	                       error))
+		goto fail;
+	/* (Stage 3.)  What a Calibre library's reads found goes with its kind,
+	 * and so does the Calibre library an ingest folder named; an ingest folder
+	 * that names a Calibre library is a folder that is one no longer. */
+	if (was == AXIS_ROOT_MODE_CALIBRE &&
+	    (!axis_db_conn_exec(conn, "DELETE FROM book_calibre_book WHERE root_id = $1::bigint", 1, params, NULL, error) ||
+	     !axis_db_conn_exec(conn, "DELETE FROM book_calibre_library WHERE root_id = $1::bigint", 1, params, NULL,
+	                        error) ||
+	     !axis_db_conn_exec(conn, "DELETE FROM book_ingest_calibre WHERE calibre_root_id = $1::bigint", 1, params, NULL,
+	                        error)))
+		goto fail;
+	if (was == AXIS_ROOT_MODE_HANDOVER &&
+	    !axis_db_conn_exec(conn, "DELETE FROM book_ingest_calibre WHERE ingest_root_id = $1::bigint", 1, params, NULL,
+	                       error))
+		goto fail;
+	/* (Identification's units of a Books folder that Axis kept, and with
+	 * them its links, go when the folder becomes another kind.) */
+	if (was == AXIS_ROOT_MODE_KEEP && media_type == AXIS_MEDIA_BOOKS &&
+	    (!axis_db_conn_exec(conn, "DELETE FROM library_identity WHERE root_id = $1::bigint", 1, params, NULL, error) ||
+	     !axis_db_conn_exec(conn, "DELETE FROM library_identity_scope WHERE root_id = $1::bigint", 1, params, NULL,
+	                        error) ||
+	     !axis_db_conn_exec(conn, "DELETE FROM library_identity_root WHERE root_id = $1::bigint", 1, params, NULL,
+	                        error)))
+		goto fail;
+	if (!axis_db_conn_commit(conn, error))
 		goto fail;
 	axis_db_pool_release(self->pool, conn);
 	g_message("root %" G_GINT64_FORMAT " is %s now", id, mode == AXIS_ROOT_MODE_HANDOVER ?
-		"an ingest folder" : mode == AXIS_ROOT_MODE_IMPORT ? "an import folder" : "a folder Axis keeps");
+		"an ingest folder" : mode == AXIS_ROOT_MODE_IMPORT ? "an import folder" : mode == AXIS_ROOT_MODE_CALIBRE ?
+		"a Calibre library that Axis only reads" : "a folder Axis keeps");
 	axis_storage_notify(self, NULL, FALSE);
 	return TRUE;
 

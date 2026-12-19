@@ -1087,7 +1087,12 @@ test_pages(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, " found in the library wait");
 	assert_contains(reply.body, " for a person to say which title ");
-	assert_contains(reply.body, "<a href=\"/identify\">Open Identify</a>");
+	/* (Every one waits in one library folder: the notice links to its list.) */
+	{
+		g_autofree gchar *link = g_strdup_printf("<a href=\"%s\">Open them in Identify</a>", root);
+
+		assert_contains(reply.body, link);
+	}
 	assert_lacks(reply.body, "no longer look");
 	assert_lacks(reply.body, "Axis could not read");
 	axis_test_reply_clear(&reply);

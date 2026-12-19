@@ -1048,7 +1048,7 @@ test_handover_volume_top(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/storage/roots");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "<legend>Kind of folder (Books only)</legend>");
-	assert_contains(reply.body, "A library folder for Books is one of three kinds. A folder that holds anything else "
+	assert_contains(reply.body, "A library folder for Books is one of four kinds. A folder that holds anything else "
 		"is always one Axis keeps.");
 	assert_contains(reply.body, "<input id=\"roots-mode-keep\" checked=\"checked\" type=\"radio\" name=\"mode\" "
 		"value=\"keep\" />");
@@ -1063,6 +1063,13 @@ test_handover_volume_top(Fixture *fx, gconstpointer data)
 		"disk&#39;s top; Axis does not scan it, and the application&#39;s user must be able to delete files in it.");
 	assert_contains(reply.body, "href=\"" HANDOVER_GUIDE);
 	assert_contains(reply.body, ">Hand books to Calibre-Web-Automated</a>");
+	/* (Stage 3: the fourth kind, and where an ingest folder names its
+	 * Calibre library.) */
+	assert_contains(reply.body, "When the application keeps a Calibre library that Axis reads, name it for this "
+		"folder on the Calibre library page under Books.");
+	assert_contains(reply.body, "<label for=\"roots-mode-calibre\">A Calibre library that Axis only reads</label>");
+	assert_contains(reply.body, "Axis never opens metadata.db, and never writes, moves, renames or deletes anything in "
+		"it, so you can add its disk read-only.");
 	assert_csp_clean(reply.body);
 	save_page("roots-add.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -1473,7 +1480,7 @@ import_folders(Fixture *fx)
 	/* The form offers the kind, with its words and its guide. */
 	reply = get_as(fx, fx->admin, "/storage/roots");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "A library folder for Books is one of three kinds.");
+	assert_contains(reply.body, "A library folder for Books is one of four kinds.");
 	assert_contains(reply.body, "An import folder: Axis takes the books put here and files them");
 	assert_contains(reply.body, "Put book files here, or folders of them. Axis takes each file once it stops changing, "
 		"checks it, finds its book, and moves it into the Books folder you choose for it on the Import folder page");

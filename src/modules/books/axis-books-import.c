@@ -424,6 +424,25 @@ resolve(
 					"it waits there for the library application to take it");
 		}
 	}
+	/* (Stage 3.)  In a Calibre library that Axis reads: the library
+	 * application has it, as after a hand-over it took. */
+	if (target->book_handed == NULL && target->existing->len == 0) {
+		g_autoptr(AxisDbResult) found = NULL;
+
+		params[0] = book_text;
+		if (!axis_db_conn_exec(conn, "SELECT cr.name, cb.path FROM book b JOIN book_calibre_book cb"
+		        " ON cb.title_id = b.title_id JOIN library_root cr ON cr.id = cb.root_id"
+		        " WHERE b.id = $1::bigint AND cb.match_state = 'matched' ORDER BY cb.id LIMIT 1", 1, params, &found,
+		        error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(found) > 0) {
+			g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(found, 0, 1));
+
+			target->book_handed_taken = TRUE;
+			target->book_handed = g_strdup_printf("%s is in the Calibre library %s already, at %s.", target->label,
+				axis_db_result_get_text(found, 0, 0), shown);
+		}
+	}
 	*target_out = g_steal_pointer(&target);
 	return TRUE;
 }
@@ -927,6 +946,93 @@ block_state(
 	return TRUE;
 }
 
+/* (Stage 3, Duplicates of books.)  On @conn: the book the library file
+ * @file_id is a file of, for the page of the file and its deletion; Axis
+ * asks no search of a book from there. */
+static gboolean
+file_title(
+	gpointer              data,
+	AxisDbConn           *conn,
+	gint64                file_id,
+	AxisImportFileTitle  *title,
+	GError              **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *file = int_text(file_id);
+	const gchar *params[1];
+
+	(void)data;
+	params[0] = file;
+	if (!axis_db_conn_exec(conn, "SELECT b.id, b.title_id FROM book_file bf JOIN book b ON b.id = bf.book_id"
+	        " WHERE bf.file_id = $1::bigint", 1, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0)
+		return TRUE;
+	title->owner_id = row_int(row, 0, 0);
+	title->item_id = 0;
+	title->title_id = row_int(row, 0, 1);
+	title->title_label = axis_books_label_of(conn, title->title_id, error);
+	if (title->title_label == NULL)
+		return FALSE;
+	title->label = g_strdup(title->title_label);
+	title->href = g_strdup_printf("/books/%" G_GINT64_FORMAT, title->owner_id);
+	return TRUE;
+}
+
+/* (Stage 3.)  In the deletion's transaction: the book held, and refused
+ * while a download of it is on the way or a file named is no longer the
+ * book's.  Nothing else of the book is judged: a deletion from a file's page
+ * asks a person, who sees which book it is. */
+static gboolean
+dup_guard(
+	gpointer       data,
+	AxisDbConn    *conn,
+	gint64         owner_id,
+	gint64         item_id,
+	const GArray  *remove,
+	GPtrArray     *others,
+	gchar        **refusal,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(AxisDbResult) gone = NULL;
+	g_autoptr(GString) array = g_string_new("{");
+	g_autofree gchar *book = int_text(owner_id);
+	const gchar *params[2];
+	guint i;
+
+	(void)data;
+	(void)item_id;
+	(void)others;
+	*refusal = NULL;
+	params[0] = book;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM book WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "SELECT release_name FROM book_grab WHERE book_id = $1::bigint AND closed_at IS NULL"
+	        " LIMIT 1", 1, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) > 0) {
+		*refusal = g_strdup_printf("A download for this book is on the way (%s), and its import may file these very "
+			"files. Wait for it, or remove that download on the Downloads page, then look again.",
+			axis_db_result_get_text(rows, 0, 0) != NULL ? axis_db_result_get_text(rows, 0, 0) : "a release");
+		return TRUE;
+	}
+	if (remove == NULL || remove->len == 0)
+		return TRUE;
+	for (i = 0; i < remove->len; i++)
+		g_string_append_printf(array, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(remove, gint64, i));
+	g_string_append_c(array, '}');
+	params[1] = array->str;
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM book_file WHERE book_id = $1::bigint ORDER BY file_id FOR UPDATE", 1,
+	        params, NULL, error) ||
+	    !axis_db_conn_exec(conn, "SELECT u.id FROM unnest($2::bigint[]) u(id) WHERE NOT EXISTS (SELECT 1 FROM book_file"
+	        " bf WHERE bf.file_id = u.id AND bf.book_id = $1::bigint) LIMIT 1", 2, params, &gone, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(gone) > 0)
+		*refusal = g_strdup("The file is no longer linked to this book: its link changed while the request was "
+			"checked. Nothing was removed: look again.");
+	return TRUE;
+}
+
 static const AxisImportOwnerInfo owner_info = {
 	AXIS_BOOKS_MODULE_ID,
 	"book",
@@ -943,12 +1049,12 @@ static const AxisImportOwnerInfo owner_info = {
 	NULL,
 	NULL,	/* assign_lock, assign_claimed */
 	NULL,
-	NULL,	/* dup_list, dup_guard: one file a book */
-	NULL,
+	NULL,	/* dup_list: Books lists its duplicates itself (axis-books-duplicates.c) */
+	dup_guard,	/* (for the deletion of one file from its page) */
 	download_deleted,
-	NULL,	/* file_link, file_title, search_now: the pages of library files do not name books yet */
-	NULL,
-	NULL,
+	NULL,	/* file_link */
+	file_title,
+	NULL,	/* search_now: no search of a book from a file's page */
 	NULL,	/* own_folder: a book is filed under the names Axis gives */
 	book_judge,
 	block_state

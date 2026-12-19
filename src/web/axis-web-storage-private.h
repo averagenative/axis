@@ -170,8 +170,14 @@ axis_web_storage_text_field(
 	"https://github.com/averagenative/axis/blob/main/docs/33-put-books-into-an-import-folder.md"
 #define AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME "Put books into an import folder"
 
+/* The guide page of the books already on disk and a Calibre library
+ * (add-books-module, stage 3, tasks 5.1 to 5.4). */
+#define AXIS_WEB_BOOKS_ON_DISK_GUIDE_URL \
+	"https://github.com/averagenative/axis/blob/main/docs/34-recognize-the-books-you-already-have.md"
+#define AXIS_WEB_BOOKS_ON_DISK_GUIDE_NAME "Recognize the books you already have"
+
 /* The kind of a library folder for Books (add-books-module, stages 2 and 3),
- * as three radio buttons named "mode" ("keep", "handover", "import"), each
+ * as four radio buttons named "mode" ("keep", "handover", "import", "calibre"), each
  * with the words that say what follows from it; @mode is chosen.  @prefix
  * makes the ids. */
 HtmxNode *

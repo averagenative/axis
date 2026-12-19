@@ -617,6 +617,40 @@ axis_web_add_helper_card(
 GPtrArray *
 axis_web_helper_cards(AxisWeb *self);
 
+/**
+ * AxisWebDuplicatesPart:
+ * @collect: on a worker thread, never the main loop: reads what the part
+ *   shows (it may block on the database); returns (transfer full)
+ *   (nullable) the figures
+ * @render: on the main loop: the part's cards for @request (an
+ *   administrator's request may carry actions), or %NULL for none
+ * @free_figures: (nullable): frees what @collect returned
+ * @user_data: for all three
+ *
+ * A module's part of the Duplicates page (/duplicates), below the movies'
+ * and the episodes' groups (add-books-module, stage 3: the duplicates of
+ * books).
+ */
+typedef struct
+{
+	gpointer  (*collect)(gpointer user_data);
+	HtmxNode *(*render)(HtmxRequest *request, gpointer figures, gpointer user_data);
+	GDestroyNotify free_figures;
+	gpointer  user_data;
+} AxisWebDuplicatesPart;
+
+/* From register_routes: the part goes with the module.  @part is copied. */
+void
+axis_web_add_duplicates_part(
+	AxisWeb                     *self,
+	const AxisWebDuplicatesPart *part
+);
+
+/* (Main loop) The parts of the modules that are on now (transfer container:
+ * the parts are the shell's, for its lifetime). */
+GPtrArray *
+axis_web_duplicates_parts(AxisWeb *self);
+
 /* Every module's words over @items (worker thread). */
 void
 axis_web_activity_words(

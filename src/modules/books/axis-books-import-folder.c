@@ -1489,283 +1489,6 @@ check(
 
 /* ── Identification ─────────────────────────────────────────────── */
 
-typedef enum
-{
-	FOUND_NONE,
-	FOUND_ONE,
-	FOUND_SEVERAL,
-	FOUND_NO_ANSWER,
-	FOUND_ISBN_DIFFERS,
-	FOUND_FOLDER_DIFFERS
-} Found;
-
-/* The family names of the authors of the work @title_id that the store
- * keeps, and those of @extra's credits (nullable: an answer's work). */
-static gboolean
-work_families(
-	Run                  *run,
-	gint64                title_id,
-	const AxisMetaTitle  *extra,
-	GPtrArray            *families,
-	GError              **error
-){
-	g_autoptr(AxisDbResult) credits = NULL;
-	g_autofree gchar *title_text = int_text(title_id);
-	const gchar *params[1];
-	guint k;
-
-	params[0] = title_text;
-	if (!axis_db_conn_exec(run->conn, "SELECT a.name FROM meta_book_credit c JOIN meta_book_author a"
-	        " ON a.id = c.author_id WHERE c.title_id = $1::bigint AND c.role = 'author' ORDER BY c.position"
-	        " LIMIT 20", 1, params, &credits, error))
-		return FALSE;
-	for (k = 0; k < axis_db_result_get_n_rows(credits); k++)
-		axis_books_add_family(families, axis_db_result_get_text(credits, k, 0));
-	if (extra != NULL && extra->book != NULL && extra->book->credits != NULL) {
-		for (k = 0; k < extra->book->credits->len; k++)
-			axis_books_add_family(families, ((const AxisMetaBookCredit *)g_ptr_array_index(extra->book->credits,
-				k))->name);
-	}
-	return TRUE;
-}
-
-/* Whether a title key of @other is one of @title's. */
-static gboolean
-title_fits(
-	const gchar *title,
-	const gchar *other
-){
-	g_autoptr(GPtrArray) keys = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(GPtrArray) others = g_ptr_array_new_with_free_func(g_free);
-	guint k;
-
-	axis_books_add_title_keys(keys, title);
-	axis_books_add_title_keys(others, other);
-	for (k = 0; k < others->len; k++) {
-		if (axis_books_has_key(keys, g_ptr_array_index(others, k)))
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/* Whether the family name of @author is a word of @authors. */
-static gboolean
-author_fits(
-	const gchar *authors,
-	const gchar *author
-){
-	g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
-
-	axis_books_add_family(families, author);
-	return families->len > 0 && axis_books_names_family(families, authors);
-}
-
-/* The works the answer holds that fit @title and @author: a title key of
- * the work is one of @title's, and a family name of its authors is a word
- * of @author ("Hold and ask": a clean candidate only, never a guess). */
-static gboolean
-fitting(
-	Run                        *run,
-	const AxisMetaSearchAnswer *answer,
-	const gchar                *title,
-	const gchar                *author,
-	GArray                     *fit,
-	GError                    **error
-){
-	guint i;
-
-	for (i = 0; answer->titles != NULL && i < answer->titles->len; i++) {
-		const AxisMetaTitle *t = g_ptr_array_index(answer->titles, i);
-		g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
-		guint k;
-
-		if (t->kind != AXIS_META_KIND_BOOK || t->title == NULL || !title_fits(title, t->title))
-			continue;
-		if (!work_families(run, t->id, t, families, error))
-			return FALSE;
-		if (families->len == 0 || !axis_books_names_family(families, author))
-			continue;
-		for (k = 0; k < fit->len; k++) {
-			if (g_array_index(fit, gint64, k) == t->id)
-				break;
-		}
-		if (k == fit->len)
-			g_array_append_val(fit, t->id);
-	}
-	return TRUE;
-}
-
-/* A search of @title and @author at @provider: the works that fit. */
-static gboolean
-search(
-	Run                        *run,
-	const AxisMetaProviderInfo *provider,
-	const gchar                *title,
-	const gchar                *author,
-	GArray                     *fit,
-	gboolean                   *answered,
-	GError                    **error
-){
-	g_autofree gchar *text = g_strdup_printf("%s %s", title, author);
-	g_autoptr(GError) local = NULL;
-	AxisMetaSearchAnswer answer;
-	gboolean ok;
-
-	memset(&answer, 0, sizeof(answer));
-	if (!axis_meta_search(run->self->meta, provider->name, AXIS_META_KIND_BOOK, text, 0, AXIS_BOOKS_META_WAIT_MS,
-	        &answer, &local)) {
-		/* Nothing to look for (a title of punctuation): no work. */
-		if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_INVALID)) {
-			*answered = TRUE;
-			return TRUE;
-		}
-		g_propagate_error(error, g_steal_pointer(&local));
-		return FALSE;
-	}
-	*answered = !(answer.saved && answer.fetched_us == 0);
-	ok = !*answered || fitting(run, &answer, title, author, fit, error);
-	axis_meta_search_answer_clear(&answer);
-	return ok;
-}
-
-/* Whether the work @title_id (with @extra, nullable: the answer's work) is
- * the one the file says it is: its title fits the file's own title, and,
- * when both name authors, a family name of the work's is a word of the
- * file's.  A file that gives no title of its own has nothing to say
- * against it. */
-static gboolean
-work_fits_file(
-	Run                  *run,
-	gint64                title_id,
-	const AxisMetaTitle  *extra,
-	const Item           *item,
-	gboolean             *fits,
-	GError              **error
-){
-	g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
-	g_autoptr(AxisDbResult) stored = NULL;
-	g_autofree gchar *title_text = int_text(title_id);
-	const gchar *title = extra != NULL ? extra->title : NULL;
-	const gchar *params[1];
-
-	*fits = TRUE;
-	if (item->said_title == NULL)
-		return TRUE;
-	if (title == NULL) {
-		params[0] = title_text;
-		if (!axis_db_conn_exec(run->conn, "SELECT title FROM meta_title WHERE id = $1::bigint", 1, params, &stored,
-		        error))
-			return FALSE;
-		title = axis_db_result_get_n_rows(stored) == 1 ? axis_db_result_get_text(stored, 0, 0) : NULL;
-	}
-	if (title == NULL || !title_fits(item->said_title, title)) {
-		*fits = FALSE;
-		return TRUE;
-	}
-	if (item->said_authors == NULL)
-		return TRUE;
-	if (!work_families(run, title_id, extra, families, error))
-		return FALSE;
-	*fits = families->len == 0 || axis_books_names_family(families, item->said_authors);
-	return TRUE;
-}
-
-/* The work of the file's ISBN: the store's, else the provider's, and
- * whether it is the one the file says it is (work_fits_file()). */
-static gboolean
-by_isbn(
-	Run                        *run,
-	const AxisMetaProviderInfo *provider,
-	const Item                 *item,
-	gint64                     *title_id,
-	gboolean                   *fits,
-	gboolean                   *answered,
-	GError                    **error
-){
-	g_autoptr(GError) local = NULL;
-	const AxisMetaTitle *found = NULL;
-	AxisMetaSearchAnswer answer;
-	gboolean ok;
-	guint i;
-	guint n = 0;
-
-	*title_id = 0;
-	*fits = FALSE;
-	*answered = TRUE;
-	if (!axis_meta_find_book_by_isbn(run->self->meta, item->said_isbn, title_id, error))
-		return FALSE;
-	if (*title_id > 0)
-		return work_fits_file(run, *title_id, NULL, item, fits, error);
-	memset(&answer, 0, sizeof(answer));
-	if (!axis_meta_find(run->self->meta, provider->name, AXIS_META_KIND_BOOK, AXIS_META_ISBN_SCHEME, item->said_isbn,
-	        AXIS_BOOKS_META_WAIT_MS, &answer, &local)) {
-		if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_INVALID))
-			return TRUE;
-		g_propagate_error(error, g_steal_pointer(&local));
-		return FALSE;
-	}
-	*answered = !(answer.saved && answer.fetched_us == 0);
-	for (i = 0; answer.titles != NULL && i < answer.titles->len; i++) {
-		const AxisMetaTitle *t = g_ptr_array_index(answer.titles, i);
-
-		if (t->kind == AXIS_META_KIND_BOOK) {
-			found = t;
-			n++;
-		}
-	}
-	/* An edition of one work settles it, when it is the file's. */
-	ok = TRUE;
-	if (n == 1) {
-		*title_id = found->id;
-		ok = work_fits_file(run, *title_id, found, item, fits, error);
-	}
-	axis_meta_search_answer_clear(&answer);
-	return ok;
-}
-
-/* The names of the folders a file is in: "Author/Title/file" or
- * "Author - Title/file". */
-static void
-folder_names(
-	const gchar  *path,
-	gchar       **author,
-	gchar       **title
-){
-	g_auto(GStrv) parts = g_strsplit(path, "/", -1);
-	guint n = g_strv_length(parts);
-
-	*author = NULL;
-	*title = NULL;
-	if (n >= 2) {
-		g_autofree gchar *parent = axis_library_name_display(parts[n - 2]);
-		const gchar *dash = strstr(parent, " - ");
-
-		if (dash != NULL && dash != parent && dash[3] != '\0') {
-			*author = g_strstrip(g_strndup(parent, (gsize)(dash - parent)));
-			*title = g_strstrip(g_strdup(dash + 3));
-		} else if (n >= 3) {
-			*author = axis_library_name_display(parts[n - 3]);
-			*title = g_strdup(parent);
-		}
-	}
-	if (*author != NULL && (*author)[0] == '\0')
-		g_clear_pointer(author, g_free);
-	if (*title != NULL && (*title)[0] == '\0')
-		g_clear_pointer(title, g_free);
-}
-
-/* The first author of "Ann Example, Bo Sample". */
-static gchar *
-first_of(const gchar *authors)
-{
-	const gchar *comma;
-
-	if (authors == NULL)
-		return NULL;
-	comma = strchr(authors, ',');
-	return comma != NULL ? g_strstrip(g_strndup(authors, (gsize)(comma - authors))) : g_strdup(authors);
-}
-
 /* "The Saltmere Ledger by Ann Example", for a candidate. */
 static gchar *
 label_of(
@@ -1782,34 +1505,10 @@ label_of(
 static gchar *
 said_label(const Item *item)
 {
-	if (item->said_title != NULL && item->said_authors != NULL)
-		return g_strdup_printf("\"%s\" by %s", item->said_title, item->said_authors);
-	if (item->said_title != NULL)
-		return g_strdup_printf("\"%s\"", item->said_title);
-	return g_strdup("a book it does not name");
+	return axis_books_said_label(item->said_title, item->said_authors);
 }
 
-/* Whether the folders' names are the file's: it gives no title of its own,
- * or they fit its title and, when it names authors, its authors.  A
- * folder's names never override what a file says of itself. */
-static gboolean
-folders_fit(
-	const Item  *item,
-	const gchar *dir_author,
-	const gchar *dir_title
-){
-	if (dir_author == NULL || dir_title == NULL)
-		return FALSE;
-	if (item->said_title == NULL)
-		return TRUE;
-	return title_fits(item->said_title, dir_title) &&
-		(item->said_authors == NULL || author_fits(item->said_authors, dir_author));
-}
-
-/* Finds the work of the file.  FOUND_ISBN_DIFFERS: the work of its ISBN
- * is not the one it says it is (the ISBN's work first in @fit, then those
- * its title fits); FOUND_FOLDER_DIFFERS: nothing fits what it says, and its
- * folders name another book (in @fit, when the provider knows it). */
+/* Finds the work of the file (the shared matcher, axis-books-match.c). */
 static gboolean
 identify_work(
 	Run                        *run,
@@ -1817,81 +1516,19 @@ identify_work(
 	const Item                 *item,
 	gint64                     *title_id,
 	GArray                     *fit,
-	Found                      *found,
+	AxisBooksFound             *found,
 	GError                    **error
 ){
-	g_autofree gchar *author = first_of(item->said_authors);
-	g_autofree gchar *dir_author = NULL;
-	g_autofree gchar *dir_title = NULL;
-	gboolean answered = TRUE;
-	gboolean by_folders;
-	gboolean fits = FALSE;
-	gint64 isbn_work = 0;
-	guint k;
+	AxisBooksMatchHow how = AXIS_BOOKS_BY_NONE;
+	AxisBooksSaid said;
 
-	*title_id = 0;
-	*found = FOUND_NONE;
-	folder_names(item->path, &dir_author, &dir_title);
-	by_folders = folders_fit(item, dir_author, dir_title);
-	/* 1. An ISBN the file gives, when its work is the one the file says. */
-	if (item->said_isbn != NULL) {
-		if (!by_isbn(run, provider, item, &isbn_work, &fits, &answered, error))
-			return FALSE;
-		if (isbn_work > 0 && fits) {
-			*title_id = isbn_work;
-			*found = FOUND_ONE;
-			return TRUE;
-		}
-		if (isbn_work <= 0 && !answered) {
-			*found = FOUND_NO_ANSWER;
-			return TRUE;
-		}
-	}
-	/* 2. Its title and authors (the folder's author when it names none: the
-	 * title that has to fit is still the file's own). */
-	if (item->said_title != NULL && (author != NULL || dir_author != NULL)) {
-		if (!search(run, provider, item->said_title, author != NULL ? author : dir_author, fit, &answered, error))
-			return FALSE;
-		if (!answered) {
-			*found = FOUND_NO_ANSWER;
-			return TRUE;
-		}
-	}
-	/* 3. The folder's names, after the file's own words, when they are its. */
-	if (fit->len == 0 && by_folders) {
-		if (!search(run, provider, dir_title, dir_author, fit, &answered, error))
-			return FALSE;
-		if (!answered) {
-			*found = FOUND_NO_ANSWER;
-			return TRUE;
-		}
-	}
-	/* An ISBN of another book than the file says: a person chooses, the
-	 * ISBN's work first among what fits. */
-	if (isbn_work > 0) {
-		for (k = 0; k < fit->len && g_array_index(fit, gint64, k) != isbn_work; k++)
-			;
-		if (k < fit->len)
-			g_array_remove_index(fit, k);
-		g_array_prepend_val(fit, isbn_work);
-		*found = FOUND_ISBN_DIFFERS;
-		return TRUE;
-	}
-	if (fit->len == 1) {
-		*title_id = g_array_index(fit, gint64, 0);
-		*found = FOUND_ONE;
-	} else if (fit->len > 1) {
-		*found = FOUND_SEVERAL;
-	} else if (dir_author != NULL && dir_title != NULL && !by_folders) {
-		/* Its folders name another book than it says it is: offered, never
-		 * taken (a provider that does not answer now only offers nothing). */
-		if (!search(run, provider, dir_title, dir_author, fit, &answered, error))
-			return FALSE;
-		if (!answered)
-			g_array_set_size(fit, 0);
-		*found = FOUND_FOLDER_DIFFERS;
-	}
-	return TRUE;
+	memset(&said, 0, sizeof(said));
+	said.title = item->said_title;
+	said.authors = item->said_authors;
+	said.isbn = item->said_isbn;
+	said.path = item->path;
+	said.use_folders = TRUE;
+	return axis_books_match(run->self, run->conn, provider, &said, title_id, fit, found, &how, error);
 }
 
 /* The provider did not answer: tried again on a back-off (5 minutes, 15,
@@ -2012,6 +1649,12 @@ book_of_work(
 			text = g_strdup_printf("Added by the import folder %s, for the file %s; monitored.", folder->name, shown);
 			ok = axis_books_store_event(run->conn, item->book_id, title_id, label, "added", text, user, 0, 0, error);
 		}
+		/* Its files identification found on disk are its too (stage 3). */
+		if (ok) {
+			guint linked = 0;
+
+			ok = axis_books_link_identified(run->conn, item->book_id, title_id, &linked, error);
+		}
 	}
 	if (ok) {
 		params[0] = id;
@@ -2089,13 +1732,13 @@ identify(
 	g_autofree gchar *said = NULL;
 	gint64 title_id = 0;
 	gboolean not_added = FALSE;
-	Found found;
+	AxisBooksFound found;
 
 	if (item->said_isbn == NULL && item->said_title == NULL) {
 		g_autofree gchar *dir_author = NULL;
 		g_autofree gchar *dir_title = NULL;
 
-		folder_names(item->path, &dir_author, &dir_title);
+		axis_books_folder_names(item->path, &dir_author, &dir_title);
 		if (dir_author == NULL || dir_title == NULL)
 			return item_stop_unchosen(run, item, "waiting", "no_book", "The file gives no ISBN and no title, and its folders "
 				"do not name one: choose its book.", error);
@@ -2107,19 +1750,19 @@ identify(
 	if (!identify_work(run, provider, item, &title_id, fit, &found, error))
 		return FALSE;
 	switch (found) {
-	case FOUND_NO_ANSWER: {
+	case AXIS_BOOKS_FOUND_NO_ANSWER: {
 		g_autofree gchar *why = g_strdup_printf("%s did not answer; Axis tries again later.", provider->label);
 
 		return back_off(run, item, why, error);
 	}
-	case FOUND_NONE:
+	case AXIS_BOOKS_FOUND_NONE:
 		return item_stop_unchosen(run, item, "waiting", "no_book", "Axis found no book that this file's ISBN, title and "
 			"authors fit, or its folders' names: choose its book.", error);
-	case FOUND_SEVERAL:
+	case AXIS_BOOKS_FOUND_SEVERAL:
 		return set_candidates(run, item, fit, error) &&
 			item_stop_unchosen(run, item, "waiting", "several", "More than one book fits this file: choose the one it is.",
 				error);
-	case FOUND_ISBN_DIFFERS: {
+	case AXIS_BOOKS_FOUND_ISBN_DIFFERS: {
 		g_autofree gchar *isbn_label = label_of(run, g_array_index(fit, gint64, 0));
 		g_autofree gchar *says = said_label(item);
 		g_autofree gchar *text = g_strdup_printf("The file's ISBN %s is that of %s, but the file says it is %s: "
@@ -2128,19 +1771,19 @@ identify(
 		return set_candidates(run, item, fit, error) && item_stop_unchosen(run, item, "waiting", "isbn_differs", text,
 			error);
 	}
-	case FOUND_FOLDER_DIFFERS: {
+	case AXIS_BOOKS_FOUND_FOLDER_DIFFERS: {
 		g_autofree gchar *dir_author = NULL;
 		g_autofree gchar *dir_title = NULL;
 		g_autofree gchar *says = said_label(item);
 		g_autofree gchar *text = NULL;
 
-		folder_names(item->path, &dir_author, &dir_title);
+		axis_books_folder_names(item->path, &dir_author, &dir_title);
 		text = g_strdup_printf("The file says it is %s, which Axis did not find, and its folders name \"%s\" by "
 			"%s: Axis does not file it by its folders' names. Choose its book.", says, dir_title, dir_author);
 		return set_candidates(run, item, fit, error) && item_stop_unchosen(run, item, "waiting", "folder_differs", text,
 			error);
 	}
-	case FOUND_ONE:
+	case AXIS_BOOKS_FOUND_ONE:
 	default:
 		break;
 	}

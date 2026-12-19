@@ -265,6 +265,24 @@ axis_book_epub_resolve(
 	gchar       **name
 );
 
+/*
+ * Makes a document named @what (in the problem: "its <what> is written in
+ * UTF-16...") one the XML reader reads: one declared ISO-8859-1 or
+ * windows-1252 with a byte at or above 0x80 is decoded into UTF-8 by a
+ * fixed table, *@bytes replaced (owned, g_free) and *@decoded set; one of
+ * only ASCII or UTF-8 is left; UTF-16 and any other encoding are refused.
+ * *@problem: a sentence in a buffer of the thread, valid until its next
+ * call.
+ */
+AxisBookFileState
+axis_book_epub_decode_declared(
+	const gchar   *what,
+	gchar        **bytes,
+	gsize         *length,
+	gboolean      *decoded,
+	const gchar  **problem
+);
+
 /* The limits the package document and container.xml are read with: the
  * declaration of ISO-8859-1 or windows-1252 is taken, since open() decoded
  * the document or it is ASCII. */

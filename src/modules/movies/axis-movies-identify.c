@@ -380,7 +380,8 @@ static const AxisIdentifyOwnerInfo owner_info = {
 	on_manage,
 	on_managed,
 	on_count_managed,
-	AXIS_META_KIND_FILM
+	AXIS_META_KIND_FILM,
+	NULL
 };
 
 void

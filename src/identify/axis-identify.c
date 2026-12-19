@@ -6,6 +6,8 @@
 
 #include "identify/axis-identify-private.h"
 
+#include <stdarg.h>
+
 #include <json-glib/json-glib.h>
 #include <string.h>
 
@@ -97,11 +99,11 @@ axis_identify_unref(AxisIdentify *self)
 	g_free(self);
 }
 
-/* The slot of @kind's owner: 1 films (also for 0), 2 series. */
+/* The slot of @kind's owner: 1 films (also for 0), 2 series, 3 books. */
 static guint
 owner_slot(AxisMetaKind kind)
 {
-	return kind == AXIS_META_KIND_SERIES ? 2 : 1;
+	return kind == AXIS_META_KIND_SERIES ? 2 : kind == AXIS_META_KIND_BOOK ? 3 : 1;
 }
 
 void
@@ -155,19 +157,51 @@ axis_identify_root_kind(const gchar *media_type)
 		return AXIS_META_KIND_FILM;
 	if (g_strcmp0(media_type, "tv") == 0)
 		return AXIS_META_KIND_SERIES;
+	if (g_strcmp0(media_type, "books") == 0)
+		return AXIS_META_KIND_BOOK;
 	return (AxisMetaKind)0;
 }
 
 const gchar *
 axis_identify_noun(AxisMetaKind kind)
 {
-	return kind == AXIS_META_KIND_SERIES ? "series" : "movie";
+	return kind == AXIS_META_KIND_SERIES ? "series" : kind == AXIS_META_KIND_BOOK ? "book" : "movie";
 }
 
 const gchar *
 axis_identify_nouns(AxisMetaKind kind)
 {
-	return kind == AXIS_META_KIND_SERIES ? "series" : "movies";
+	return kind == AXIS_META_KIND_SERIES ? "series" : kind == AXIS_META_KIND_BOOK ? "books" : "movies";
+}
+
+void
+axis_identify_book_verdict_clear(AxisIdentifyBookVerdict *verdict)
+{
+	if (verdict == NULL)
+		return;
+	g_clear_pointer(&verdict->candidates, g_array_unref);
+	g_clear_pointer(&verdict->reasons, g_ptr_array_unref);
+	g_clear_pointer(&verdict->read_text, g_free);
+	g_clear_pointer(&verdict->read_title, g_free);
+	verdict->title_id = 0;
+	verdict->waiting = FALSE;
+}
+
+void
+axis_identify_add_reason(
+	GPtrArray   *reasons,
+	const gchar *code,
+	const gchar *format,
+	...
+){
+	AxisIdentifyReason *reason = g_new0(AxisIdentifyReason, 1);
+	va_list args;
+
+	va_start(args, format);
+	reason->text = g_strdup_vprintf(format, args);
+	va_end(args);
+	reason->code = g_strdup(code);
+	g_ptr_array_add(reasons, reason);
 }
 
 AxisDbPool *
@@ -442,12 +476,12 @@ axis_identify_request(
 	if (created != NULL)
 		*created = FALSE;
 	params[0] = root;
-	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM library_root WHERE id = $1::bigint AND media_type IN ('movies',"
-	        " 'tv')", 1, params, &found, error))
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM library_root r WHERE r.id = $1::bigint AND " AXIS_IDENTIFY_ROOTS,
+	        1, params, &found, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(found) == 0) {
-		g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND, "there is no such root of movies "
-			"or for TV");
+		g_set_error_literal(error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND, "there is no such root of movies, "
+			"for TV or of books");
 		return FALSE;
 	}
 	conn = axis_db_pool_acquire(self->pool, error);
@@ -487,7 +521,7 @@ axis_identify_run_schedule(
 	 * index range; a quiet root costs no run at all. */
 	if (!axis_db_pool_exec(self->pool, "SELECT r.id FROM library_root r JOIN library_root_state s ON s.root_id = r.id"
 	        " LEFT JOIN library_identity_root ir ON ir.root_id = r.id"
-	        " WHERE r.media_type IN ('movies', 'tv') AND s.complete_generation > 0"
+	        " WHERE " AXIS_IDENTIFY_ROOTS " AND s.complete_generation > 0"
 	        " AND (ir.root_id IS NULL OR ir.run_started_at IS NULL"
 	        "  OR (ir.retry_after IS NOT NULL AND ir.retry_after <= now())"
 	        "  OR (ir.retry_after IS NULL AND (ir.pending > 0 OR ir.seasons_pending > 0"
@@ -528,7 +562,7 @@ axis_identify_run_continue(
 	if (queued != NULL)
 		*queued = 0;
 	if (!axis_db_pool_exec(self->pool, "SELECT ir.root_id FROM library_identity_root ir"
-	        " JOIN library_root r ON r.id = ir.root_id AND r.media_type IN ('movies', 'tv')"
+	        " JOIN library_root r ON r.id = ir.root_id AND " AXIS_IDENTIFY_ROOTS
 	        " WHERE ir.retry_after IS NULL AND (ir.pending > 0 OR ir.seasons_pending > 0)"
 	        " ORDER BY ir.root_id LIMIT 1000", 0, NULL, &roots, error))
 		return FALSE;

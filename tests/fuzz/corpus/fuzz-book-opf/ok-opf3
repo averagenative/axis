@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">urn:isbn:9780000000026</dc:identifier>
+    <dc:title>A Quiet Orchard</dc:title>
+    <dc:creator id="c1">Bo Sample</dc:creator>
+    <meta refines="#c1" property="role" scheme="marc:relators">aut</meta>
+    <dc:creator id="c2">Ann Example</dc:creator>
+    <meta refines="#c2" property="role" scheme="marc:relators">aut</meta>
+    <dc:creator id="c3">Ed Illustrator</dc:creator>
+    <meta refines="#c3" property="role" scheme="marc:relators">ill</meta>
+    <dc:language>en</dc:language>
+  </metadata>
+</package>

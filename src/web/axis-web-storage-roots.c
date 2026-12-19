@@ -222,6 +222,7 @@ list_work_done(
 			ADD(row, name_cell);
 			ADD(row, htmx_td_new_with_text(root->mode == AXIS_ROOT_MODE_HANDOVER ? "Books, an ingest folder" :
 				root->mode == AXIS_ROOT_MODE_IMPORT ? "Books, an import folder" :
+				root->mode == AXIS_ROOT_MODE_CALIBRE ? "Books, a Calibre library that Axis only reads" :
 				axis_media_type_label(root->media_type)));
 			ADD(row, volume_cell);
 			ADD(row, where);
@@ -396,6 +397,8 @@ handle_add(
 		if (type != AXIS_MEDIA_BOOKS && parsed != AXIS_ROOT_MODE_KEEP)
 			return axis_web_error_respond(request, 400, "The library folder was not added",
 				parsed == AXIS_ROOT_MODE_IMPORT ? "Only a library folder for Books can be an import folder. Choose "
+				"Books in What it holds, or choose A folder Axis keeps itself." :
+				parsed == AXIS_ROOT_MODE_CALIBRE ? "Only a library folder for Books can be a Calibre library. Choose "
 				"Books in What it holds, or choose A folder Axis keeps itself." :
 				"Only a library folder for Books can be an ingest folder. Choose Books in What it holds, or "
 				"choose A folder Axis keeps itself.");

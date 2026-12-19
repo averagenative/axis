@@ -40,6 +40,7 @@
 #include "library/axis-library-name.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
+#include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 
@@ -67,6 +68,10 @@ typedef struct
 	AxisImportDupGroup    *group;
 	AxisImportDupOutcome   outcome;
 	gchar                 *refusal;
+	/* The list: the modules' parts (AxisWebDuplicatesPart, the shell's) and
+	 * what each collected, in the same order. */
+	GPtrArray             *parts;
+	GPtrArray             *figures;
 	GError                *error;
 } DupWork;
 
@@ -74,6 +79,17 @@ static void
 dup_work_free(gpointer data)
 {
 	DupWork *work = data;
+	guint i;
+
+	for (i = 0; work->figures != NULL && i < work->figures->len; i++) {
+		const AxisWebDuplicatesPart *part = g_ptr_array_index(work->parts, i);
+		gpointer figures = g_ptr_array_index(work->figures, i);
+
+		if (figures != NULL && part->free_figures != NULL)
+			part->free_figures(figures);
+	}
+	g_clear_pointer(&work->figures, g_ptr_array_unref);
+	g_clear_pointer(&work->parts, g_ptr_array_unref);
 
 	g_free(work->module);
 	g_clear_pointer(&work->ticked, g_array_unref);
@@ -94,8 +110,18 @@ dup_run(
 ){
 	DupWork *work = data;
 
-	if (work->list)
+	if (work->list) {
+		guint i;
+
 		axis_import_duplicates_list(self->import, &work->groups, &work->error);
+		/* The modules' parts (Books'), each read here. */
+		work->figures = g_ptr_array_new();
+		for (i = 0; work->error == NULL && work->parts != NULL && i < work->parts->len; i++) {
+			const AxisWebDuplicatesPart *part = g_ptr_array_index(work->parts, i);
+
+			g_ptr_array_add(work->figures, part->collect(part->user_data));
+		}
+	}
 	else if (work->recycled)
 		axis_import_duplicates_recycled(self->import, &work->items, &work->error);
 	else if (work->remove)
@@ -259,6 +285,9 @@ list_done(
 		"copy of each, so a second file is usually left from a grab by force, an assignment or a link made by hand. For "
 		"each, Axis says which file it would keep and why. Nothing is removed until an administrator reviews a group "
 		"and confirms, and a removed file goes to the recycle folder of its disk first."));
+	if (work->parts != NULL && work->parts->len > 0)
+		ADD(content, axis_web_storage_text("help", "Books are listed below the movies and episodes, by the work their "
+			"files give."));
 	if (done != NULL && g_ascii_string_to_unsigned(done, 10, 1, 1000, &n, NULL)) {
 		g_autofree gchar *text = g_strdup_printf("%" G_GUINT64_FORMAT " %s removed from the library. The title's history "
 			"says which.", n, n == 1 ? "file was" : "files were");
@@ -269,6 +298,13 @@ list_done(
 		ADD(content, axis_web_storage_text(NULL, "No movie and no episode has more than one file linked."));
 	for (i = 0; i < work->groups->len; i++)
 		ADD(content, group_card(g_ptr_array_index(work->groups, i), admin));
+	for (i = 0; work->parts != NULL && work->figures != NULL && i < work->parts->len && i < work->figures->len; i++) {
+		const AxisWebDuplicatesPart *part = g_ptr_array_index(work->parts, i);
+		HtmxNode *node = part->render(request, g_ptr_array_index(work->figures, i), part->user_data);
+
+		if (node != NULL)
+			ADD(content, node);
+	}
 	ADD(content, axis_web_storage_text("help", "Files with the same content, and folders of the same title in more than "
 		"one place, whether or not Axis links them, are listed under Disk usage."));
 	ADD(content, axis_web_browser_link("/analysis/duplicates", "Likely duplicate files (Disk usage)"));
@@ -675,6 +711,7 @@ handle_list(
 	DupWork *work = g_new0(DupWork, 1);
 
 	work->list = TRUE;
+	work->parts = axis_web_duplicates_parts(axis_web_from_request(request));
 	return axis_web_imports_dispatch(user_data, request, dup_run, dup_done, work, dup_work_free);
 }
 
