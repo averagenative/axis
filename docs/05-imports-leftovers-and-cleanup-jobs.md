@@ -14,7 +14,8 @@ book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book). The
 sections below on assigning files by hand, series, discs, duplicates and
 replacing a file are about movies and episodes. A blocked book import
 offers **Import anyway**, **Retry this import** and **Dismiss this import**,
-and the **Duplicates** page doesn't list books yet.
+and the **Duplicates** page lists books in a section of their own (see
+[Clean up duplicates](#clean-up-duplicates)).
 
 ## Before you begin
 
@@ -748,6 +749,15 @@ Axis keeps one copy of each movie and each episode. A grab by force, an
 assignment by hand, or a link made by hand can leave a second file linked
 to the same movie or episode. The **Duplicates** page lists those, says
 which file Axis would keep, and lets an administrator remove the others.
+
+Books differ: the page's **Books** section lists the files of one book by
+their ISBNs, or by their titles and first authors, in a Books folder that
+Axis keeps, a Calibre library that it reads, and an import folder. Two
+different subtitles are two books. Axis recommends nothing for a book,
+needs no analysis of its files, and offers **Delete this file** for a file
+of a Books folder that it keeps only while another file of the book stays
+there, never for a file in a Calibre library. See
+[Recognize the books you already have](34-recognize-the-books-you-already-have.md#see-two-files-of-one-book-on-duplicates).
 
 A file that holds two episodes is not a duplicate by itself. It is listed
 only when one of its episodes has another file too.

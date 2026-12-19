@@ -359,12 +359,19 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisVolumeInfo, axis_volume_info_free)
  *   stage 3, design.md section 7, "The import folder").  A Books folder below
  *   its volume's top only; the scanner leaves it out, and no book has it as
  *   its folder.
+ * @AXIS_ROOT_MODE_CALIBRE: a Calibre library that Axis only reads
+ *   (add-books-module, stage 3, design.md section 7): the books' module
+ *   reads each book folder's metadata.opf, never metadata.db, and writes,
+ *   moves, renames and deletes nothing in it.  A Books folder only, the top
+ *   of its disk allowed (a library mounted read-only on its own); the
+ *   scanner leaves it out, and no book has it as its folder.
  */
 typedef enum
 {
 	AXIS_ROOT_MODE_KEEP,
 	AXIS_ROOT_MODE_HANDOVER,
-	AXIS_ROOT_MODE_IMPORT
+	AXIS_ROOT_MODE_IMPORT,
+	AXIS_ROOT_MODE_CALIBRE
 } AxisRootMode;
 
 typedef struct

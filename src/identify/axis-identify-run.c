@@ -1,16 +1,18 @@
 /*
- * axis-identify-run.c - one run over a root of movies or for TV: which
+ * axis-identify-run.c - one run over a root of movies, for TV or of books: which
  * scopes are new or changed, the units of each, their evidence (names,
  * identifiers, a sidecar .nfo, the provider's answers, the probe), the
  * verdict, and storing it; for TV, what each episode file's name holds and
  * the seasons the linked series need
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Read-only on the library: the only file this opens is a sidecar .nfo,
- * through a read guard, with axis_storage_open_file_beneath() (one
- * component at a time from the volume's top, no symbolic link, a regular
- * file only, read-only), and of it at most AXIS_IDENTIFY_NFO_MAX bytes are
- * read.  Nothing here writes to a volume.
+ * Read-only on the library: the only files this opens are a sidecar .nfo
+ * and, in a Books folder, a book file, through a read guard, with
+ * axis_storage_open_file_beneath() (one component at a time from the
+ * volume's top, no symbolic link, a regular file only, read-only); of a
+ * .nfo at most AXIS_IDENTIFY_NFO_MAX bytes are read, and a book file is read
+ * by the books' owner within the book reader's bounds.  Nothing here writes
+ * to a volume.
  *
  * A root for TV: a scope is a folder at its top (a series' folder, every
  * video below it, its season folders included) or a video at its top, and
@@ -18,6 +20,12 @@
  * name is read with the name most of its episode files share
  * (axis_identify_series_name()), and the runtime checked is that of the
  * episode the main video's name holds.  No .nfo is read for a series.
+ *
+ * A Books folder that Axis keeps (add-books-module, stage 3): each book file
+ * is a scope and a unit of its own, wherever it is in the folder (filed as
+ * Author/Title or loose); it is opened read-only through the read guard as
+ * a .nfo is, and the books' owner reads it and finds its work
+ * (examine_book(), axis-books-identify.c).
  */
 
 #include "identify/axis-identify-private.h"
@@ -30,6 +38,10 @@
 #include "library/axis-library-name.h"
 #include "storage/axis-storage-open.h"
 #include "storage/axis-volume-guard.h"
+
+/* The files of a Books folder that count: its book files (add-books-module,
+ * stage 3). */
+#define BOOKS_COUNTED "(f.kind = 'book' AND f.state IN ('present', 'suspected'))"
 
 /* ── The run ────────────────────────────────────────────────────── */
 
@@ -129,6 +141,7 @@ typedef struct
 	gint                 read_year;
 	GPtrArray           *held;	/* Held */
 	guint                not_read;	/* videos of its scope beyond the most read */
+	GPtrArray           *titles;	/* (nullable) a book's: the stored works its verdict names (AxisMetaTitle) */
 } Unit;
 
 static void
@@ -142,6 +155,8 @@ unit_free(Unit *unit)
 	g_free(unit->read_text);
 	g_free(unit->read_title);
 	g_ptr_array_unref(unit->held);
+	if (unit->titles != NULL)
+		g_ptr_array_unref(unit->titles);
 	g_free(unit);
 }
 
@@ -1731,6 +1746,9 @@ store_unit(
 		fp[4] = video->quality.quality == AXIS_QUALITY_UNKNOWN ?
 			axis_release_resolution_name(video->quality.resolution) : NULL;
 		fp[5] = text;
+		/* (A book's file has no quality of the ladder.) */
+		if (run->kind == AXIS_META_KIND_BOOK)
+			fp[3] = fp[4] = fp[5] = NULL;
 		if (!axis_db_conn_exec(conn, "INSERT INTO library_identity_file (file_id, identity_id, best, quality, resolution,"
 		        " quality_text) VALUES ($1::bigint, $2::bigint, $3::boolean, $4, $5, $6) ON CONFLICT (file_id) DO UPDATE"
 		        " SET identity_id = EXCLUDED.identity_id, best = EXCLUDED.best, quality = EXCLUDED.quality,"
@@ -1955,6 +1973,178 @@ examine_scope(
 	return TRUE;
 }
 
+/* ── A Books folder (add-books-module, stage 3) ─────────────────── */
+
+/*
+ * A scope of a Books folder that Axis keeps: one book file, one unit.  The
+ * file is opened here, read-only, through the run's read guard (one
+ * component at a time, no link, a regular file only), and the books' owner
+ * reads it and finds its work (axis-books-identify.c); nothing is written.
+ */
+static gboolean
+examine_book(
+	Run         *run,
+	const gchar *path,
+	const gchar *fingerprint,
+	gboolean    *done,
+	GError     **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GPtrArray) units = g_ptr_array_new_with_free_func((GDestroyNotify)unit_free);
+	g_autoptr(GPtrArray) videos = g_ptr_array_new_with_free_func((GDestroyNotify)video_free);
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *root = axis_identify_int_text(run->root_id);
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	const AxisIdentifyOwnerInfo *owner;
+	AxisIdentifyBookVerdict found;
+	AxisIdentifyBookFile file;
+	AxisStorageOpenStatus status = AXIS_STORAGE_OPEN_FAILED;
+	const gchar *params[2];
+	gpointer data = NULL;
+	Video *video;
+	Unit *unit;
+	struct stat st;
+	gint saved = 0;
+	gint fd = -1;
+	gboolean ok;
+	guint i;
+
+	*done = FALSE;
+	params[0] = root;
+	params[1] = path;
+	if (!axis_db_pool_exec(run->self->pool, "SELECT f.id, f.rel_path, f.base_name, f.size FROM library_file f"
+	        " WHERE f.root_id = $1::bigint AND f.path_hash = library_path_hash($2) AND " BOOKS_COUNTED
+	        " ORDER BY f.id LIMIT 1", 2, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0) {
+		/* Gone meanwhile: the next run forgets it. */
+		*done = TRUE;
+		return TRUE;
+	}
+	owner = axis_identify_owner(run->self, AXIS_META_KIND_BOOK, &data);
+	if (owner == NULL || owner->examine == NULL) {
+		stop_run(run, "The Books module is off: identification of its folders waits for it.");
+		return TRUE;
+	}
+	video = g_new0(Video, 1);
+	video->file_id = axis_identify_row_int(rows, 0, 0, 0);
+	video->rel_path = axis_identify_row_text(rows, 0, 1);
+	video->base = axis_identify_row_text(rows, 0, 2);
+	video->size = axis_identify_row_int(rows, 0, 3, 0);
+	video->folder_season = -1;
+	video->best = TRUE;
+	video->quality.quality = AXIS_QUALITY_UNKNOWN;
+	g_ptr_array_add(videos, video);
+
+	if (run->guard == NULL) {
+		run->guard = axis_volume_guard_acquire(run->self->storage, run->volume_id, AXIS_VOLUME_INTENT_READ, &local);
+		if (run->guard == NULL) {
+			stop_run(run, "The volume is away: identification waits for it.");
+			return TRUE;
+		}
+	}
+	status = axis_storage_open_file_beneath(axis_volume_guard_get_fd(run->guard), run->root_rel, video->rel_path, &fd,
+		&st, &saved);
+	if (status != AXIS_STORAGE_OPEN_OK && !axis_volume_guard_check(run->guard, NULL)) {
+		stop_run(run, "The volume went away: identification waits for it.");
+		return TRUE;
+	}
+	if (status == AXIS_STORAGE_OPEN_MISSING) {
+		/* Gone from the disk since the scan: never matched by its folders'
+		 * names; the scan forgets it, or finds it back as changed. */
+		*done = TRUE;
+		return TRUE;
+	}
+	memset(&file, 0, sizeof(file));
+	file.root_id = run->root_id;
+	file.file_id = video->file_id;
+	file.rel_path = video->rel_path;
+	file.size = video->size;
+	file.fd = status == AXIS_STORAGE_OPEN_OK ? fd : -1;
+	file.open_problem = status == AXIS_STORAGE_OPEN_OK ? NULL : axis_storage_open_status_describe(status);
+	memset(&found, 0, sizeof(found));
+	found.confidence = AXIS_IDENTIFY_UNKNOWN;
+	found.reasons = g_ptr_array_new_with_free_func((GDestroyNotify)axis_identify_reason_free);
+	found.candidates = g_array_new(FALSE, FALSE, sizeof(gint64));
+	ok = owner->examine(data, &file, &found, &local);
+	if (fd >= 0)
+		close(fd);
+	if (!ok) {
+		axis_identify_book_verdict_clear(&found);
+		if (g_error_matches(local, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_UNAVAILABLE)) {
+			stop_run(run, local->message);
+			return TRUE;
+		}
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	/* The provider did not answer for this file: never "unknown".  It
+	 * waits with its own back-off (store_unit()), so that the run goes on
+	 * with the others and the next run does not begin with it again; while
+	 * the provider holds Axis off, the run stops once it is stored. */
+	if (found.waiting) {
+		g_array_set_size(found.candidates, 0);
+		found.title_id = 0;
+		found.confidence = AXIS_IDENTIFY_UNKNOWN;
+		if (found.reasons->len == 0)
+			axis_identify_add_reason(found.reasons, "provider_waiting", "The books provider did not answer for it: Axis "
+				"looks at it again later");
+		if (provider_paused(run))
+			run->halt = TRUE;
+	}
+
+	unit = g_new0(Unit, 1);
+	unit->folder = FALSE;
+	unit->videos = g_ptr_array_new();
+	g_ptr_array_add(unit->videos, video);
+	unit->main = video;
+	unit->rel_path = g_strdup(path);
+	unit->held = g_ptr_array_new_with_free_func((GDestroyNotify)held_free);
+	/* (What a file says is cut to what the unit's row keeps.) */
+	unit->read_text = found.read_text != NULL ? axis_identify_text_cut(found.read_text, 2000) : NULL;
+	unit->read_title = found.read_title != NULL ? axis_identify_text_cut(found.read_title, 200) : NULL;
+	g_ptr_array_add(units, unit);
+	/* The works it names, as the store has them: the verdict points into
+	 * them until the unit is stored. */
+	if (found.title_id > 0)
+		g_array_append_val(ids, found.title_id);
+	for (i = 0; i < found.candidates->len; i++) {
+		gint64 id = g_array_index(found.candidates, gint64, i);
+
+		if (id > 0 && id != found.title_id)
+			g_array_append_val(ids, id);
+	}
+	if (!axis_meta_load_titles(run->self->meta, ids, &unit->titles, error)) {
+		axis_identify_book_verdict_clear(&found);
+		return FALSE;
+	}
+	unit->verdict = g_new0(AxisIdentifyVerdict, 1);
+	unit->verdict->confidence = found.confidence;
+	unit->verdict->waiting = found.waiting;
+	unit->verdict->reasons = g_steal_pointer(&found.reasons);
+	unit->verdict->candidates = g_ptr_array_new();
+	for (i = 0; i < unit->titles->len; i++) {
+		AxisMetaTitle *t = g_ptr_array_index(unit->titles, i);
+
+		if (t->kind != AXIS_META_KIND_BOOK)
+			continue;
+		if (t->id == found.title_id)
+			unit->verdict->title = t;
+		if (unit->verdict->candidates->len < AXIS_IDENTIFY_MAX_CANDIDATES)
+			g_ptr_array_add(unit->verdict->candidates, t);
+	}
+	/* A work the store no longer has is no match. */
+	if (unit->verdict->title == NULL && unit->verdict->confidence != AXIS_IDENTIFY_UNKNOWN)
+		unit->verdict->confidence = unit->verdict->candidates->len > 0 ? AXIS_IDENTIFY_LIKELY : AXIS_IDENTIFY_UNKNOWN;
+	axis_identify_book_verdict_clear(&found);
+	if (run->report != NULL)
+		run->report->units++;
+	if (!store_scope(run, path, fingerprint, units, error))
+		return FALSE;
+	*done = TRUE;
+	return TRUE;
+}
+
 /* ── The scopes of a root ───────────────────────────────────────── */
 
 /* The scope of a counted video: its directory, or itself at the top; in a
@@ -1965,7 +2155,18 @@ examine_scope(
 static const gchar *
 scope_of(const Run *run)
 {
+	/* (A Books folder's: each book file is a scope of its own.) */
+	if (run->kind == AXIS_META_KIND_BOOK)
+		return "f.rel_path";
 	return run->kind == AXIS_META_KIND_SERIES ? SCOPE_OF_SERIES : SCOPE_OF;
+}
+
+/* The files of a root that count: its videos (axis_identify_counted_
+ * condition()), or a Books folder's book files (BOOKS_COUNTED). */
+static const gchar *
+counted_of(const Run *run)
+{
+	return run->kind == AXIS_META_KIND_BOOK ? BOOKS_COUNTED : axis_identify_counted_condition();
 }
 
 /* What a scope's fingerprint is made of, for each of its videos: a film
@@ -1975,6 +2176,10 @@ scope_of(const Run *run)
 static const gchar *
 fingerprint_of(const Run *run)
 {
+	/* A book file's name, size and inode: another file at its path is
+	 * read again. */
+	if (run->kind == AXIS_META_KIND_BOOK)
+		return "f.base_name || '/' || f.size::text || '/' || coalesce(f.inode::text, '')";
 	return run->kind == AXIS_META_KIND_SERIES ?
 		"f.rel_path || '/' || f.size::text || '/' || (mi.duration_ms IS NOT NULL)::text" :
 		"f.base_name || '/' || f.size::text || '/' || (mi.duration_ms IS NOT NULL)::text";
@@ -1999,7 +2204,7 @@ forget_gone(
 		" JOIN library_root r ON r.id = f.root_id WHERE f.root_id = $1::bigint AND %s)"
 		" DELETE FROM library_identity_scope s WHERE s.root_id = $1::bigint"
 		" AND NOT EXISTS (SELECT 1 FROM cur WHERE cur.h = s.path_hash) RETURNING s.path_hash", scope_of(run),
-		axis_identify_counted_condition());
+		counted_of(run));
 	conn = axis_db_pool_acquire(run->self->pool, error);
 	if (conn == NULL)
 		return FALSE;
@@ -2208,7 +2413,7 @@ axis_identify_run_root(
 
 	params[0] = root_text;
 	if (!axis_db_pool_exec(self->pool, "SELECT r.volume_id, r.rel_path, r.media_type, coalesce(s.complete_generation, 0),"
-	        " ir.retry_after > now(), now()::text FROM library_root r LEFT JOIN library_root_state s ON s.root_id = r.id"
+	        " ir.retry_after > now(), now()::text, r.mode FROM library_root r LEFT JOIN library_root_state s ON s.root_id = r.id"
 	        " LEFT JOIN library_identity_root ir ON ir.root_id = r.id WHERE r.id = $1::bigint", 1, params, &root, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(root) == 0) {
@@ -2216,8 +2421,8 @@ axis_identify_run_root(
 		return TRUE;
 	}
 	run.kind = axis_identify_root_kind(axis_db_result_get_text(root, 0, 2));
-	if (run.kind == 0) {
-		report->skipped = "not a root of movies or for TV";
+	if (run.kind == 0 || (run.kind == AXIS_META_KIND_BOOK && g_strcmp0(axis_db_result_get_text(root, 0, 6), "keep") != 0)) {
+		report->skipped = "not a root of movies, for TV or a Books folder that Axis keeps";
 		return TRUE;
 	}
 	/* What the scheduler compares with next time: a scan or a probe after
@@ -2243,8 +2448,9 @@ axis_identify_run_root(
 	if (run.provider == NULL) {
 		/* Looked at again after the wait, in case one has been added. */
 		report->skipped = run.kind == AXIS_META_KIND_SERIES ? "no details provider serves series" :
-			"no details provider serves movies";
+			run.kind == AXIS_META_KIND_BOOK ? "no details provider serves books" : "no details provider serves movies";
 		ok = record_root(&run, 0, 0, run.kind == AXIS_META_KIND_SERIES ? "No details provider serves series: "
+			"identification waits for one." : run.kind == AXIS_META_KIND_BOOK ? "No details provider serves books: "
 			"identification waits for one." : "No details provider serves movies: identification waits for one.", TRUE,
 			error);
 		g_free(run.started);
@@ -2272,7 +2478,7 @@ axis_identify_run_root(
 		"   AND i.scope_hash = library_path_hash(c.path) AND " AXIS_IDENTIFY_AGAIN "))"
 		" SELECT d.path, d.loose, d.fp, count(*) OVER (), (SELECT count(*) FROM cur) FROM diff d"
 		" ORDER BY d.newest DESC, d.path LIMIT $2::integer", scope_of(&run), fingerprint_of(&run),
-		run.kind == AXIS_META_KIND_SERIES ? "f.rel_path" : "f.base_name", axis_identify_counted_condition());
+		run.kind == AXIS_META_KIND_SERIES ? "f.rel_path" : "f.base_name", counted_of(&run));
 	if (!axis_db_pool_exec(self->pool, sql, 2, params, &scopes, error))
 		goto out_fail;
 	if (axis_db_result_get_n_rows(scopes) > 0) {
@@ -2295,8 +2501,11 @@ axis_identify_run_root(
 		if (g_get_monotonic_time() > run.deadline_us)
 			break;
 		axis_db_result_get_boolean(scopes, i, 1, &loose);
-		if (!examine_scope(&run, axis_db_result_get_text(scopes, i, 0), loose, axis_db_result_get_text(scopes, i, 2),
-		        &done, error))
+		if (run.kind == AXIS_META_KIND_BOOK ?
+		        !examine_book(&run, axis_db_result_get_text(scopes, i, 0), axis_db_result_get_text(scopes, i, 2), &done,
+		                      error) :
+		        !examine_scope(&run, axis_db_result_get_text(scopes, i, 0), loose, axis_db_result_get_text(scopes, i, 2),
+		                       &done, error))
 			goto out_fail;
 		if (done)
 			report->examined++;
@@ -2316,6 +2525,9 @@ axis_identify_run_root(
 		text = g_strdup_printf("%s %u looked at, %u left.", run.stop_text, report->examined, report->pending);
 	else if (report->examined == 0 && report->seasons == 0)
 		text = g_strdup("Nothing new or changed.");
+	else if (run.kind == AXIS_META_KIND_BOOK)
+		text = g_strdup_printf("Looked at %u of the new or changed book files (%u linked, %u to review), %u left.",
+			report->examined, report->linked, report->review, report->pending);
 	else if (run.kind == AXIS_META_KIND_SERIES)
 		text = g_strdup_printf("Looked at %u of the new or changed folders and files (%u linked, %u to review%s), %u left; %u %s "
 			"of the series fetched, %u left.", report->examined, report->linked, report->review,

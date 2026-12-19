@@ -590,8 +590,8 @@ static __thread gchar encoding_problem[200];
  * it is, since it is the same in UTF-8; any other encoding is refused,
  * named.  *@decoded says whether *@bytes was changed.
  */
-static AxisBookFileState
-decode_declared(
+AxisBookFileState
+axis_book_epub_decode_declared(
 	const gchar   *what,
 	gchar        **bytes,
 	gsize         *length,
@@ -875,7 +875,7 @@ axis_book_epub_open(
 	if (entry != NULL) {
 		state = zip_read(src, entry, AXIS_BOOK_FILE_MAX_XML, &bytes, &length, problem);
 		if (state == AXIS_BOOK_FILE_OK)
-			state = decode_declared("META-INF/encryption.xml", &bytes, &length, &decoded, problem);
+			state = axis_book_epub_decode_declared("META-INF/encryption.xml", &bytes, &length, &decoded, problem);
 		if (state == AXIS_BOOK_FILE_OK)
 			state = read_encryption(bytes, length, problem);
 		g_clear_pointer(&bytes, g_free);
@@ -890,7 +890,7 @@ axis_book_epub_open(
 	}
 	state = zip_read(src, entry, AXIS_BOOK_FILE_MAX_XML, &bytes, &length, problem);
 	if (state == AXIS_BOOK_FILE_OK)
-		state = decode_declared("META-INF/container.xml", &bytes, &length, &decoded, problem);
+		state = axis_book_epub_decode_declared("META-INF/container.xml", &bytes, &length, &decoded, problem);
 	if (state == AXIS_BOOK_FILE_OK)
 		state = read_container(bytes, length, &self->package_name, problem);
 	g_clear_pointer(&bytes, g_free);
@@ -905,7 +905,7 @@ axis_book_epub_open(
 	if (state == AXIS_BOOK_FILE_OK)
 		state = zip_read(src, entry, AXIS_BOOK_FILE_MAX_XML, &self->package, &self->package_length, problem);
 	if (state == AXIS_BOOK_FILE_OK)
-		state = decode_declared("package document", &self->package, &self->package_length,
+		state = axis_book_epub_decode_declared("package document", &self->package, &self->package_length,
 		                        &self->package_decoded, problem);
 	if (state != AXIS_BOOK_FILE_OK)
 		return state;

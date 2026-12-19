@@ -283,12 +283,59 @@ creator_free(Creator *c)
 	g_free(c);
 }
 
-/* The package document's metadata into @file. */
+/* What a package document's identifier is, by its scheme: an ISBN when
+ * it names none or names ISBN (or the text says urn:isbn:), else another
+ * identifier (@scheme, folded to lower case, and @value) into @identifiers,
+ * at most AXIS_BOOK_FILE_MAX_IDENTIFIERS of them. */
+static void
+add_identifier(
+	AxisBookFile *file,
+	GPtrArray    *identifiers,
+	const gchar  *scheme,
+	const gchar  *value
+){
+	g_autofree gchar *folded = NULL;
+	gchar *isbn;
+	guint i;
+
+	if (value == NULL)
+		return;
+	if (scheme == NULL || scheme[0] == '\0' || g_ascii_strcasecmp(scheme, "isbn") == 0 ||
+	    g_ascii_strncasecmp(value, "urn:isbn:", 9) == 0) {
+		add_isbn(file, value);
+		return;
+	}
+	isbn = NULL;
+	folded = g_ascii_strdown(scheme, -1);
+	/* An identifier of letters and digits only, as the store keeps them. */
+	for (i = 0; value[i] != '\0'; i++) {
+		if (!g_ascii_isalnum(value[i]) || i >= 24)
+			return;
+	}
+	for (i = 0; folded[i] != '\0'; i++) {
+		if ((!g_ascii_isalnum(folded[i]) && folded[i] != '-' && folded[i] != '_') || i >= 16)
+			return;
+	}
+	if (identifiers->len >= AXIS_BOOK_FILE_MAX_IDENTIFIERS * 2)
+		return;
+	for (i = 0; i + 1 < identifiers->len; i += 2) {
+		if (strcmp(g_ptr_array_index(identifiers, i), folded) == 0)
+			return;
+	}
+	g_ptr_array_add(identifiers, g_steal_pointer(&folded));
+	g_ptr_array_add(identifiers, g_strdup(value));
+	(void)isbn;
+}
+
+/* The package document's metadata into @file; with @identifiers (an OPF
+ * document of its own, a Calibre book folder's metadata.opf), an
+ * identifier is read by its scheme (add_identifier()). */
 static AxisBookFileState
 read_package(
 	const gchar   *xml,
 	gsize          length,
 	AxisBookFile  *file,
+	GPtrArray     *identifiers,
 	const gchar  **problem
 ){
 	AxisXmlLimits limits = axis_book_epub_xml_limits(length);
@@ -300,6 +347,7 @@ read_package(
 	g_autofree gchar *what_id = NULL;
 	g_autofree gchar *what_role = NULL;
 	g_autofree gchar *refines = NULL;
+	g_autofree gchar *what_scheme = NULL;
 	guint metadata = 0;	/* the depth of <metadata>, 0 outside */
 	guint at = 0;	/* the depth of the element read */
 	AxisXmlEvent event;
@@ -341,6 +389,8 @@ read_package(
 				what_role = g_strdup(axis_xml_reader_attribute(reader, "role"));
 				g_free(refines);
 				refines = g_strdup(axis_xml_reader_attribute(reader, "refines"));
+				g_free(what_scheme);
+				what_scheme = g_strdup(axis_xml_reader_attribute(reader, "scheme"));
 			}
 			continue;
 		}
@@ -353,7 +403,10 @@ read_package(
 			} else if (strcmp(what, "language") == 0 && file->language == NULL) {
 				file->language = value;
 			} else if (strcmp(what, "identifier") == 0) {
-				add_isbn(file, value);
+				if (identifiers != NULL)
+					add_identifier(file, identifiers, what_scheme, value);
+				else
+					add_isbn(file, value);
 				g_free(value);
 			} else if (strcmp(what, "creator") == 0 && value != NULL && creators->len < AXIS_BOOK_FILE_MAX_AUTHORS * 2) {
 				Creator *c = g_new0(Creator, 1);
@@ -403,7 +456,7 @@ read_epub(
 	state = axis_book_epub_open(src, &epub, &problem);
 	if (state == AXIS_BOOK_FILE_OK) {
 		package = axis_book_epub_get_package(epub, &length);
-		state = read_package(package, length, file, &problem);
+		state = read_package(package, length, file, NULL, &problem);
 	}
 	if (state != AXIS_BOOK_FILE_OK)
 		refuse(file, state, problem);
@@ -719,6 +772,40 @@ axis_book_file_read_fd(
 	guint64         size
 ){
 	return axis_book_file_read(format, size, fd_read_at, GINT_TO_POINTER(fd));
+}
+
+AxisBookFile *
+axis_book_file_read_opf(
+	const guint8  *bytes,
+	gsize          length,
+	GPtrArray     *identifiers
+){
+	AxisBookFile *file = file_new(AXIS_BOOK_FORMAT_NONE);
+	g_autofree gchar *copy = NULL;
+	const gchar *problem = NULL;
+	gboolean decoded = FALSE;
+	AxisBookFileState state;
+
+	g_return_val_if_fail(identifiers != NULL, file);
+
+	if (length > AXIS_BOOK_FILE_MAX_XML) {
+		refuse(file, AXIS_BOOK_FILE_UNREADABLE, "its metadata.opf is larger than 1 MiB, more than Axis reads");
+		return file;
+	}
+	copy = g_malloc(length + 1);
+	if (length > 0)
+		memcpy(copy, bytes, length);
+	copy[length] = '\0';
+	state = axis_book_epub_decode_declared("metadata.opf", &copy, &length, &decoded, &problem);
+	if (state == AXIS_BOOK_FILE_OK)
+		state = read_package(copy, length, file, identifiers, &problem);
+	if (state != AXIS_BOOK_FILE_OK)
+		g_ptr_array_set_size(identifiers, 0);
+	if (state != AXIS_BOOK_FILE_OK)
+		refuse(file, state, problem != NULL && strstr(problem, "package document") != NULL ?
+			"its metadata.opf is not XML Axis reads: a document type declaration or an entity, which Axis never "
+			"reads, or broken XML" : problem);
+	return file;
 }
 
 AxisBookFormat

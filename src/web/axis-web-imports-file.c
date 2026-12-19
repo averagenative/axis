@@ -181,7 +181,7 @@ facts_of(const FileWork *work)
 	if (group->module != NULL && group->href != NULL)
 		axis_web_browser_fact_node(facts, "A file of", axis_web_browser_link(group->href, group->label));
 	else
-		axis_web_browser_fact(facts, "A file of", "No movie or episode: it is not linked to one");
+		axis_web_browser_fact(facts, "A file of", "Nothing: it is not linked to a movie, an episode or a book");
 	return facts;
 }
 
@@ -299,6 +299,10 @@ review_page(
 			"grabs a release that its quality profile accepts.", group->label);
 
 		ADD(card, axis_web_storage_text(NULL, text));
+	} else if (group->stays != NULL) {
+		/* (Its owner says which copy stays, and that nothing is searched
+		 * for: a book's second file.) */
+		ADD(card, axis_web_storage_text(NULL, group->stays));
 	} else {
 		ADD(card, axis_web_storage_text("help", "A monitored title is searched for again at its next scheduled search, "
 			"and Delete and search for a replacement does it now. A title that is not monitored is not searched for."));

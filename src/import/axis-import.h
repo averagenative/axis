@@ -712,6 +712,11 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisImportFileLink, axis_import_file_link_free)
  *   has, in the order of the data; empty for a movie
  * @search_why: (nullable): why a person's Search now cannot be asked for it
  *   now, in one sentence; %NULL when it can
+ * @stays: (nullable): for an owner whose title keeps another file, which
+ *   one stays and what comes of the deletion, in one or two sentences (the
+ *   review says it in place of a search to come); %NULL to say nothing
+ * @kept_why: (nullable): why the owner never lets this file go from its
+ *   page (the title's last file), in one sentence; %NULL when it may
  *
  * What one library file is a file of, for its page (file-delete-and-replace):
  * the owner's file_title() fills it.
@@ -726,6 +731,8 @@ typedef struct
 	gchar   *href;
 	GArray  *items;
 	gchar   *search_why;
+	gchar   *stays;
+	gchar   *kept_why;
 } AxisImportFileTitle;
 
 AxisImportFileTitle *
@@ -2610,6 +2617,8 @@ axis_import_dup_file_set_probe(
  * @searched_bad: @searched says that the search was not asked for
  * @hand: (nullable): how a person or another program linked or keeps the
  *   file, in a clause ("a person assigned it by hand"); %NULL when neither
+ * @stays: (nullable): the owner's AxisImportFileTitle.stays
+ * @kept_why: (nullable): the owner's AxisImportFileTitle.kept_why
  */
 struct _AxisImportDupGroup
 {
@@ -2637,6 +2646,8 @@ struct _AxisImportDupGroup
 	gchar               *searched;
 	gboolean             searched_bad;
 	gchar               *hand;
+	gchar               *stays;
+	gchar               *kept_why;
 };
 
 /* At most this many files are removed by one request: the title stays locked

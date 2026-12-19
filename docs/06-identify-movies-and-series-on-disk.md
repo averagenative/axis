@@ -5,9 +5,11 @@ have to titles, how to review the matches it is not sure of, and how to have
 Axis manage a title that is already on disk. Allow about 30 minutes, plus
 the time identification takes on a large library.
 
-Identifying is for movies and series. Axis doesn't recognize the books that
-are already on your disks yet: a book you want Axis to manage is added by
-hand ([Find and download a book](29-find-and-download-a-book.md)).
+This page is about movies and series. The **Identify** page also lists
+the Books folders that Axis keeps, and recognizes each book file from
+inside it, by its ISBN, title and authors, rather than by the names of its
+folders. See
+[Recognize the books you already have](34-recognize-the-books-you-already-have.md).
 
 Matching tells Axis what you have, so it does not search for it again and
 weighs a better release against the file you own. Matching never renames,
@@ -32,9 +34,9 @@ You need:
    remains), so a large library takes hours. This protects the
    details provider from a flood of requests. The setting **Folders looked
    at per run** (**Identify** card in **Settings**) controls it.
-2. Open **Library**, then **Identify**. The page is headed **Identify movies
-   and series on disk** and lists **Library
-   folders of movies and TV**. Each library folder shows its progress, for example "40 of 120
+2. Open **Library**, then **Identify**. The page is headed **Identify movies,
+   series and books on disk** and lists **Library
+   folders of movies, TV and books**. Each library folder shows its progress, for example "40 of 120
    movie folders and files looked at; 80 left, a few at each run." To start
    a run at once, select **Identify new and changed files now**.
 3. Open a library folder. It lists what waits for you:

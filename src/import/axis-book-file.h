@@ -58,6 +58,7 @@ G_BEGIN_DECLS
 #define AXIS_BOOK_FILE_MAX_TEXT      1000	/* bytes of a title, an author, a language */
 #define AXIS_BOOK_FILE_MAX_AUTHORS   20
 #define AXIS_BOOK_FILE_MAX_ISBNS     20
+#define AXIS_BOOK_FILE_MAX_IDENTIFIERS 20	/* other identifiers of an OPF document */
 
 /**
  * AxisBookFileState:
@@ -138,6 +139,31 @@ axis_book_file_read_fd(
 	AxisBookFormat  format,
 	gint            fd,
 	guint64         size
+);
+
+/**
+ * axis_book_file_read_opf:
+ * @bytes: an OPF package document of its own (a Calibre book folder's
+ *   metadata.opf), at most %AXIS_BOOK_FILE_MAX_XML bytes (a longer one is
+ *   refused unread)
+ * @identifiers: (element-type utf8): where its identifiers other than an
+ *   ISBN go, a scheme (folded to lower case: "calibre", "uuid", "amazon")
+ *   then its value, each of letters and digits only; one of each scheme,
+ *   at most %AXIS_BOOK_FILE_MAX_IDENTIFIERS (free function g_free)
+ *
+ * Reads it as an EPUB's package document is read (the bounded reader: no
+ * document type declaration, no entity, no network; ISO-8859-1 and
+ * windows-1252 decoded by a fixed table, any other encoding but UTF-8
+ * refused), except that an identifier is an ISBN only when it names no
+ * scheme or the scheme ISBN.  Its format is %AXIS_BOOK_FORMAT_NONE.
+ *
+ * Returns: (transfer full): what it says, or why not
+ */
+AxisBookFile *
+axis_book_file_read_opf(
+	const guint8  *bytes,
+	gsize          length,
+	GPtrArray     *identifiers
 );
 
 /* The format a file's name states by its extension: ".epub" (".kepub.epub"

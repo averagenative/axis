@@ -9552,7 +9552,8 @@ kind_held(
 		text = g_strdup_printf("The library folder %s changed its kind (%s) as this import began: nothing was written "
 			"there. Axis begins again in a minute, as the folder is now.", run->root->name, now ==
 			AXIS_ROOT_MODE_HANDOVER ? "it is now an ingest folder that a library application watches" :
-			"it is now a folder Axis keeps itself");
+			now == AXIS_ROOT_MODE_CALIBRE ? "it is now a Calibre library that Axis only reads" :
+			now == AXIS_ROOT_MODE_IMPORT ? "it is now an import folder" : "it is now a folder Axis keeps itself");
 		return wait_for(run, "folder_changed", text, 60, FALSE, error);
 	}
 	*conn = held;
@@ -10026,6 +10027,16 @@ axis_import_run(
 		goto out;
 	if (run.book && (run.ho_step != NULL || (run.root->mode == AXIS_ROOT_MODE_HANDOVER && !run.book_begun))) {
 		ok = hand_over(&run, error);
+		goto out;
+	}
+	/* (add-books-module, stage 3.)  Axis never writes in a Calibre library:
+	 * no book has one as its folder, and none is filed there. */
+	if (run.root->mode == AXIS_ROOT_MODE_CALIBRE) {
+		g_autofree gchar *text = g_strdup_printf("The library folder %s is a Calibre library that Axis only reads: "
+			"nothing was written there. Choose the book's folder on its page, then retry the import; or dismiss it.",
+			run.root->name);
+
+		ok = block_one(&run, "no_root", FALSE, text, error);
 		goto out;
 	}
 	run.root_fd = axis_volume_guard_open_dir(run.dest, run.root->rel_path, &local);

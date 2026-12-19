@@ -18,6 +18,7 @@
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-registry.h"
 #include "library/axis-library-name.h"
+#include "modules/books/axis-books-calibre.h"
 #include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-read.h"
@@ -279,6 +280,16 @@ axis_book_derive(
 				facts->file_path : "?");
 		return AXIS_BOOK_IN_LIBRARY;
 	}
+	/* In a Calibre library that Axis reads (stage 3): the library
+	 * application has it. */
+	if (facts->calibre_library != NULL) {
+		if (reason != NULL)
+			*reason = g_strdup_printf("It is in the Calibre library %s, at %s (found %s). Axis does not search for it "
+				"or hand it over.", facts->calibre_library, facts->calibre_path != NULL ? facts->calibre_path : "?",
+				g_strcmp0(facts->calibre_how, "isbn") == 0 ? "by its ISBN" : g_strcmp0(facts->calibre_how,
+				"identifier") == 0 ? "by an identifier it gives" : "by its title and authors");
+		return AXIS_BOOK_IN_LIBRARY;
+	}
 	/* Its file in an ingest folder, waiting to be taken (stage 2). */
 	if (facts->handover_id != 0 && g_strcmp0(facts->handover_state, "taken") != 0) {
 		g_autofree gchar *at = axis_book_time_text(facts->handover_us);
@@ -400,6 +411,9 @@ axis_book_facts_free(AxisBookFacts *facts)
 	g_free(facts->handover_state);
 	g_free(facts->handover_folder);
 	g_free(facts->handover_name);
+	g_free(facts->calibre_library);
+	g_free(facts->calibre_path);
+	g_free(facts->calibre_how);
 	g_free(facts);
 }
 
@@ -461,6 +475,7 @@ axis_books_new(
 	self->convert = axis_books_convert_new();
 	/* Not counted yet: listed. */
 	self->import_folders = -1;
+	self->calibre_libraries = -1;
 	/* The searches: only with indexers and download clients to search and
 	 * send with. */
 	if (indexers != NULL && downloads != NULL)
@@ -577,6 +592,7 @@ start(
 
 	self->stopping = FALSE;
 	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, TRUE);
+	g_atomic_int_set(&self->started, 1);
 	/* The EPUB copies' check, at each start (stage 2c). */
 	axis_books_convert_started(self);
 	/* The import folders' hint (stage 3). */
@@ -589,6 +605,7 @@ stop(gpointer user_data)
 {
 	AxisBooks *self = user_data;
 
+	g_atomic_int_set(&self->started, 0);
 	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, FALSE);
 	axis_books_import_folder_stopped(self);
 }
@@ -774,6 +791,23 @@ convert_check_handler(
 	return TRUE;
 }
 
+/* The Calibre libraries' reads and the matches that wait (stage 3). */
+static gboolean
+calibre_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksCalibreReport report;
+
+	if (!axis_books_calibre_run(user_data, axis_job_context_get_cancellable(context), &report, error))
+		return FALSE;
+	if (report.read > 0 || report.gone > 0 || report.matched > 0 || report.confirmed > 0)
+		g_info("books: the Calibre libraries: %u book folders read, %u unchanged, %u gone, %u matched, %u hand-overs "
+			"confirmed", report.read, report.unchanged, report.gone, report.matched, report.confirmed);
+	return TRUE;
+}
+
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the downloads queue, beside the films' and the series'. */
 	{ AXIS_BOOKS_SEARCH_KIND, AXIS_ACQUIRE_SEARCH_QUEUE, 2, search_handler,
@@ -791,6 +825,8 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Looking after the books' EPUB copies", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_BOOKS_IMPORT_FOLDER_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, import_folder_handler,
 	  "Filing the books put into the import folders", AXIS_JOB_CLASS_UPKEEP },
+	{ AXIS_BOOKS_CALIBRE_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, calibre_handler,
+	  "Reading the Calibre libraries", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
@@ -800,6 +836,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_BOOKS_HANDOVER_SCHEDULE, AXIS_BOOKS_HANDOVER_KIND, NULL, AXIS_BOOKS_HANDOVER_INTERVAL_S },
 	{ AXIS_BOOKS_CONVERT_CHECK_SCHEDULE, AXIS_BOOKS_CONVERT_CHECK_KIND, NULL, AXIS_BOOKS_CONVERT_CHECK_INTERVAL_S },
 	{ AXIS_BOOKS_IMPORT_FOLDER_SCHEDULE, AXIS_BOOKS_IMPORT_FOLDER_KIND, NULL, AXIS_BOOKS_IMPORT_FOLDER_INTERVAL_S },
+	{ AXIS_BOOKS_CALIBRE_SCHEDULE, AXIS_BOOKS_CALIBRE_KIND, NULL, AXIS_BOOKS_CALIBRE_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -811,6 +848,8 @@ static const AxisNavEntry nav_entries[] = {
 	{ "History", "/books/history", 170, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
 	/* While an import folder exists (nav_shown()). */
 	{ "Import folder", AXIS_BOOKS_IMPORT_FOLDER_PATH, 175, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
+	/* While a Calibre library exists (nav_shown()). */
+	{ "Calibre library", AXIS_BOOKS_CALIBRE_PATH, 176, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Format profiles", "/books/profiles", 180, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Book details", "/books/details", 35, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
@@ -823,6 +862,8 @@ nav_shown(
 ){
 	if (g_strcmp0(entry->path, AXIS_BOOKS_IMPORT_FOLDER_PATH) == 0)
 		return user_data == NULL || axis_books_import_folder_listed(user_data);
+	if (g_strcmp0(entry->path, AXIS_BOOKS_CALIBRE_PATH) == 0)
+		return user_data == NULL || axis_books_calibre_listed(user_data);
 	return TRUE;
 }
 
@@ -876,7 +917,8 @@ axis_books_get_module(void)
 	" coalesce(bi.download_id = g.download_id, false)," \
 	" coalesce(ho.id, 0), ho.state, ho.folder_name, ho.name," \
 	" coalesce(floor(extract(epoch FROM ho.handed_at))::bigint, 0)," \
-	" coalesce(floor(extract(epoch FROM ho.taken_at))::bigint, 0), coalesce(r.mode = 'handover', false)" \
+	" coalesce(floor(extract(epoch FROM ho.taken_at))::bigint, 0), coalesce(r.mode = 'handover', false)," \
+	" cal.name, cal.path, cal.matched_how" \
 	" FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id" \
 	" LEFT JOIN library_root r ON r.id = b.root_id" \
 	" LEFT JOIN book_grab g ON g.book_id = b.id AND g.closed_at IS NULL" \
@@ -892,7 +934,10 @@ axis_books_get_module(void)
 	"  ON true" \
 	" LEFT JOIN LATERAL (SELECT h.id, h.state, h.folder_name, h.name, h.handed_at, h.taken_at FROM book_handover h" \
 	"  WHERE h.book_id = b.id AND h.state IN ('handed', 'not_taken', 'taken')" \
-	"  ORDER BY h.state = 'taken', h.id DESC LIMIT 1) ho ON true"
+	"  ORDER BY h.state = 'taken', h.id DESC LIMIT 1) ho ON true" \
+	" LEFT JOIN LATERAL (SELECT cr.name, cb.path, cb.matched_how FROM book_calibre_book cb" \
+	"  JOIN library_root cr ON cr.id = cb.root_id WHERE cb.title_id = b.title_id AND cb.match_state = 'matched'" \
+	"  ORDER BY cb.id LIMIT 1) cal ON true"
 
 static gchar *
 text_at(
@@ -964,6 +1009,10 @@ facts_from_row(
 	if (axis_db_result_get_int64(result, row, 41, &number))
 		facts->handover_taken_us = number * G_USEC_PER_SEC;
 	axis_db_result_get_boolean(result, row, 42, &facts->root_ingest);
+	facts->calibre_library = text_at(result, row, 43);
+	if (!axis_db_result_is_null(result, row, 44))
+		facts->calibre_path = axis_library_name_display(axis_db_result_get_text(result, row, 44));
+	facts->calibre_how = text_at(result, row, 45);
 	return facts;
 }
 
@@ -1208,8 +1257,9 @@ axis_books_folders(
 		g_autoptr(AxisVolumeInfo) volume = NULL;
 		AxisBooksFolder *folder;
 
-		/* (An import folder is no book's folder: stage 3.) */
-		if (root->media_type != AXIS_MEDIA_BOOKS || root->mode == AXIS_ROOT_MODE_IMPORT)
+		/* (An import folder and a Calibre library are no book's folder: stage 3.) */
+		if (root->media_type != AXIS_MEDIA_BOOKS || root->mode == AXIS_ROOT_MODE_IMPORT ||
+		    root->mode == AXIS_ROOT_MODE_CALIBRE)
 			continue;
 		volume = axis_storage_get_volume(self->storage, root->volume_id);
 		folder = g_new0(AxisBooksFolder, 1);
@@ -1332,7 +1382,7 @@ check_choices(
 	if (!axis_db_conn_exec(conn, "SELECT (SELECT id FROM book_profile WHERE ($1::bigint = 0 AND built_in)"
 	        "  OR id = $1::bigint ORDER BY id LIMIT 1),"
 	        " $2::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $2::bigint AND media_type = 'books'"
-	        "  AND mode <> 'import')", 2,
+	        "  AND mode IN ('keep', 'handover'))", 2,
 	        params, &result, error))
 		return FALSE;
 	if (!axis_db_result_get_int64(result, 0, 0, &found) || found <= 0)
@@ -1455,9 +1505,44 @@ axis_books_add(
 	}
 	if (ok) {
 		text = g_strdup_printf("Added%s.", add->monitored ? "" : ", not monitored");
-		ok = axis_books_store_event(conn, *book_id, add->title_id, label, "added", text, user, 0, 0, error) &&
-			axis_db_conn_commit(conn, error);
+		ok = axis_books_store_event(conn, *book_id, add->title_id, label, "added", text, user, 0, 0, error);
 	}
+	/* Its files identification found on disk are its now (stage 3). */
+	if (ok) {
+		guint linked = 0;
+
+		ok = axis_books_link_identified(conn, *book_id, add->title_id, &linked, error);
+		if (ok && linked > 0) {
+			g_autofree gchar *found = g_strdup_printf("Found on disk by identification: %s linked, so it is in the "
+				"library.", linked == 1 ? "its file is" : "its files are");
+
+			ok = axis_books_store_event(conn, *book_id, add->title_id, label, "identified", found, NULL, 0, 0, error);
+		}
+	}
+	/* Already in a Calibre library that Axis reads (stage 3): said once. */
+	if (ok) {
+		g_autoptr(AxisDbResult) calibre = NULL;
+
+		ok = axis_db_conn_exec(conn, "SELECT r.name, cb.path, cb.matched_how FROM book_calibre_book cb"
+			" JOIN library_root r ON r.id = cb.root_id WHERE cb.title_id = $1::bigint AND cb.match_state = 'matched'"
+			" ORDER BY cb.id LIMIT 1", 1, params, &calibre, error);
+		if (ok && axis_db_result_get_n_rows(calibre) == 1) {
+			g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(calibre, 0, 1));
+			g_autofree gchar *found = g_strdup_printf("Found in the Calibre library %s, at %s, %s: it is In library "
+				"there, so Axis does not search for it or hand it over.", axis_db_result_get_text(calibre, 0, 0), shown,
+				axis_books_calibre_how_words(axis_db_result_get_text(calibre, 0, 2)));
+
+			ok = axis_books_store_event(conn, *book_id, add->title_id, label, "in_calibre", found, NULL, 0, 0, error);
+		} else if (ok) {
+			/* Not matched there: a book folder Axis could not match may be
+			 * this one, now that the store knows the work. */
+			g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+
+			g_array_append_val(ids, add->title_id);
+			ok = axis_books_calibre_recheck(conn, ids, error);
+		}
+	}
+	ok = ok && axis_db_conn_commit(conn, error);
 	if (!ok) {
 		axis_db_conn_rollback(conn, NULL);
 		*book_id = 0;

@@ -635,7 +635,7 @@ axis_identify_search_words(
 ){
 	g_autofree gchar *after = NULL;
 
-	if (kind != AXIS_META_KIND_SERIES && axis_identify_series_mark(read_title, NULL, &after) && after[0] != '\0')
+	if (kind == AXIS_META_KIND_FILM && axis_identify_series_mark(read_title, NULL, &after) && after[0] != '\0')
 		return g_steal_pointer(&after);
 	return g_strdup(read_title);
 }
@@ -1758,6 +1758,24 @@ axis_identify_settle_text(
 ){
 	gboolean series = kind == AXIS_META_KIND_SERIES;
 
+	/* A book file (stage 3 of Books): by what the file says. */
+	if (kind == AXIS_META_KIND_BOOK) {
+		if (has_code(reasons, "folders"))
+			return "The file says nothing of its title: confirm the book its folders name if it is the right one, or "
+				"search for another.";
+		if (has_code(reasons, "isbn_differs"))
+			return "Its ISBN is an edition of another book than the one it names: choose the right one here, or search "
+				"for another.";
+		if (has_code(reasons, "folder_differs"))
+			return "No book fits what the file says, and its folders name another: choose the right one here, or "
+				"search for another.";
+		if (has_code(reasons, "several"))
+			return "Several books fit what the file says: choose the right one here, or search for another.";
+		if (has_code(reasons, "none"))
+			return "Search for the book by its title, its author or its ISBN and choose it, or mark the file as not a "
+				"book.";
+		return "Confirm the book here if it is the right one, or search for another.";
+	}
 	/* The first that applies, the most decisive cause first. */
 	if (has_code(reasons, "provider_waiting"))
 		return series ? "The details provider did not answer for a series this folder may be: Axis looks at it again "

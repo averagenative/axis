@@ -33,6 +33,8 @@ struct _AxisBooks
 	guint         pending;		/* main loop: pages' work in flight */
 	gboolean      stopping;		/* main loop */
 	gint          import_folders;	/* atomic: import folders at the last count, -1 unknown (stage 3) */
+	gint          started;		/* atomic: the module is on (identification's look at a file, stage 3) */
+	gint          calibre_libraries;	/* atomic: Calibre libraries at the last count, -1 unknown (stage 3) */
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -160,6 +162,144 @@ void
 axis_books_web_register(
 	AxisBooks *self,
 	AxisWeb   *web
+);
+
+/* ── Which work a file is (axis-books-match.c, stage 3): the import
+ * folder's, identification's and the Calibre library's one matcher ── */
+
+/**
+ * AxisBooksSaid:
+ * @title: (nullable): the title the file gives
+ * @authors: (nullable): its authors, ", " between them
+ * @isbn: (nullable): its first ISBN, as ISBN-13
+ * @identifiers: (nullable) (element-type utf8): its other identifiers, a
+ *   scheme then its value ("amazon", "B0000000AB"), a Calibre book's
+ * @path: (nullable): its path within its folder, in the stored form, for
+ *   its folders' names ("Author/Title/file" or "Author - Title/file")
+ * @use_folders: whether its folders' names may be used
+ */
+typedef struct
+{
+	const gchar     *title;
+	const gchar     *authors;
+	const gchar     *isbn;
+	const GPtrArray *identifiers;
+	const gchar     *path;
+	gboolean         use_folders;
+} AxisBooksSaid;
+
+typedef enum
+{
+	AXIS_BOOKS_FOUND_NONE,
+	AXIS_BOOKS_FOUND_ONE,
+	AXIS_BOOKS_FOUND_SEVERAL,
+	AXIS_BOOKS_FOUND_NO_ANSWER,	/* the provider did not answer: try again later */
+	AXIS_BOOKS_FOUND_ISBN_DIFFERS,	/* the ISBN's work is not the one it says it is (first in fit) */
+	AXIS_BOOKS_FOUND_FOLDER_DIFFERS	/* nothing fits what it says, and its folders name another book */
+} AxisBooksFound;
+
+typedef enum
+{
+	AXIS_BOOKS_BY_NONE,
+	AXIS_BOOKS_BY_ISBN,
+	AXIS_BOOKS_BY_IDENTIFIER,
+	AXIS_BOOKS_BY_TITLE,	/* its title and authors */
+	AXIS_BOOKS_BY_FOLDERS	/* its folders' names alone */
+} AxisBooksMatchHow;
+
+/**
+ * axis_books_match:
+ * @provider: (nullable): the books provider (none: the store only)
+ * @title_id: (out): with %AXIS_BOOKS_FOUND_ONE, the work
+ * @fit: (element-type gint64): the works that fit, best first
+ * @how: (out): with %AXIS_BOOKS_FOUND_ONE and _SEVERAL, by what
+ *
+ * Finds the work of a file: its ISBN, when the ISBN's work is the one it
+ * says it is; another identifier the store knows; its title and authors;
+ * its folders' names when they fit what it says.  Reads on @conn; asks the
+ * provider (the store keeps its answers).
+ */
+gboolean
+axis_books_match(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	gint64                     *title_id,
+	GArray                     *fit,
+	AxisBooksFound             *found,
+	AxisBooksMatchHow          *how,
+	GError                    **error
+);
+
+/* Whether @other is the title @title, each folded without a leading
+ * article ("The Diamond Age" is "Diamond Age"): the whole titles alike, or
+ * the same title before a subtitle that one of them lacks.  Two different
+ * subtitles never fit ("Saga: Book One" is not "Saga: Book Two"). */
+gboolean
+axis_books_title_fits(
+	const gchar *title,
+	const gchar *other
+);
+
+/* The names of the folders a file is in: "Author/Title/file" or
+ * "Author - Title/file"; %NULL each otherwise. */
+void
+axis_books_folder_names(
+	const gchar  *path,
+	gchar       **author,
+	gchar       **title
+);
+
+/* The first author of "Ann Example, Bo Sample" (nullable); of one author
+ * written "Example, Ann", "Ann Example". */
+gchar *
+axis_books_first_author(const gchar *authors);
+
+/* A name written "Last, First" ("Stephenson, Neal", "Le Guin, Ursula K.")
+ * as "First Last"; any other text as it is (two people, "Neal Stephenson,
+ * Neil Gaiman", stay two). */
+gchar *
+axis_books_author_natural(const gchar *name);
+
+/* "\"Lantern Hours\" by Ann Example": what a file says it is. */
+/* Books' part of the Duplicates page (axis-books-duplicates.c, stage 3). */
+void
+axis_books_duplicates_register(
+	AxisBooks *self,
+	AxisWeb   *web
+);
+
+gchar *
+axis_books_said_label(
+	const gchar *title,
+	const gchar *authors
+);
+
+/* What Duplicates compares (design.md section 7): a title folded as the
+ * title key is, without a leading article, before its subtitle; its
+ * subtitle folded so; the first author folded, "First Last".  %NULL for
+ * none. */
+gchar *
+axis_books_title_key(const gchar *title);
+
+gchar *
+axis_books_subtitle_key(const gchar *title);
+
+gchar *
+axis_books_author_key(const gchar *authors);
+
+/* ── Identification (axis-books-identify.c, stage 3) ───────────── */
+
+/* The files identification linked to @title_id, linked to @book_id now (a
+ * book just added); *@linked: how many. */
+gboolean
+axis_books_link_identified(
+	AxisDbConn   *conn,
+	gint64        book_id,
+	gint64        title_id,
+	guint        *linked,
+	GError      **error
 );
 
 G_END_DECLS

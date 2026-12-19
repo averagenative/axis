@@ -126,33 +126,61 @@ review_source(
 ){
 	AxisWebIdentify *self = user_data;
 	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *movies_text = NULL;
-	g_autofree gchar *series_text = NULL;
-	g_autofree gchar *text = NULL;
+	g_autoptr(GPtrArray) parts = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GString) said = g_string_new(NULL);
+	g_autofree gchar *href = NULL;
 	AxisAttentionItem *item;
 	gint64 movies = 0;
 	gint64 series = 0;
+	gint64 books = 0;
 	gint64 newest = 0;
+	gint64 first_root = 0;
+	gint64 last_root = 0;
+	gint64 total;
+	guint i;
 
 	if (!axis_db_pool_query_bounded(axis_identify_get_pool(self->identify),
 	        "SELECT count(*) FILTER (WHERE r.media_type = 'movies'), count(*) FILTER (WHERE r.media_type = 'tv'),"
-	        " coalesce(max(i.id), 0) FROM library_identity i JOIN library_root r ON r.id = i.root_id"
+	        " count(*) FILTER (WHERE r.media_type = 'books'), coalesce(max(i.id), 0), coalesce(min(i.root_id), 0),"
+	        " coalesce(max(i.root_id), 0) FROM library_identity i JOIN library_root r ON r.id = i.root_id"
 	        " WHERE i.state = 'review'", reading->deadline_ms, &result, error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, &movies);
 	axis_db_result_get_int64(result, 0, 1, &series);
-	axis_db_result_get_int64(result, 0, 2, &newest);
-	if (movies + series <= 0)
+	axis_db_result_get_int64(result, 0, 2, &books);
+	axis_db_result_get_int64(result, 0, 3, &newest);
+	axis_db_result_get_int64(result, 0, 4, &first_root);
+	axis_db_result_get_int64(result, 0, 5, &last_root);
+	total = movies + series + books;
+	if (total <= 0)
 		return TRUE;
-	movies_text = movies == 1 ? g_strdup("1 movie") : g_strdup_printf("%" G_GINT64_FORMAT " movies", movies);
-	series_text = series == 1 ? g_strdup("1 series folder") :
-		g_strdup_printf("%" G_GINT64_FORMAT " series folders", series);
-	text = g_strdup_printf("%s%s%s found in the library %s for a person to say which title %s.",
-		movies > 0 ? movies_text : "", movies > 0 && series > 0 ? " and " : "", series > 0 ? series_text : "",
-		movies + series == 1 ? "waits" : "wait", movies + series == 1 ? "it is" : "they are");
-	item = axis_attention_item_new("identify.review", "", AXIS_ATTENTION_WAITING, (guint64)(movies + series), newest);
-	axis_attention_item_say(item, text, NULL, NULL);
-	axis_attention_item_link(item, "/identify", "Open Identify");
+	if (movies > 0)
+		g_ptr_array_add(parts, movies == 1 ? g_strdup("1 movie") : g_strdup_printf("%" G_GINT64_FORMAT " movies",
+			movies));
+	if (series > 0)
+		g_ptr_array_add(parts, series == 1 ? g_strdup("1 series folder") :
+			g_strdup_printf("%" G_GINT64_FORMAT " series folders", series));
+	if (books > 0)
+		g_ptr_array_add(parts, books == 1 ? g_strdup("1 book file") :
+			g_strdup_printf("%" G_GINT64_FORMAT " book files", books));
+	for (i = 0; i < parts->len; i++)
+		g_string_append_printf(said, "%s%s", i == 0 ? "" : i + 1 == parts->len ? " and " : ", ",
+			(const gchar *)g_ptr_array_index(parts, i));
+	g_string_append_printf(said, " found in the library %s for a person to say which title %s.",
+		total == 1 ? "waits" : "wait", total == 1 ? "it is" : "they are");
+	item = axis_attention_item_new("identify.review", "", AXIS_ATTENTION_WAITING, (guint64)total, newest);
+	axis_attention_item_say(item, said->str, NULL, NULL);
+	/* (A notice links to where it is acted on: the one unit, or the one
+	 * library folder's list.) */
+	if (total == 1 && newest > 0) {
+		href = g_strdup_printf("/identify/units/%" G_GINT64_FORMAT, newest);
+		axis_attention_item_link(item, href, "Open it in Identify");
+	} else if (first_root > 0 && first_root == last_root) {
+		href = g_strdup_printf("/identify/roots/%" G_GINT64_FORMAT, first_root);
+		axis_attention_item_link(item, href, "Open them in Identify");
+	} else {
+		axis_attention_item_link(item, "/identify", "Open Identify");
+	}
 	g_ptr_array_add(items, item);
 	return TRUE;
 }

@@ -123,6 +123,8 @@ axis_import_dup_group_free(AxisImportDupGroup *group)
 	g_free(group->search_why);
 	g_free(group->searched);
 	g_free(group->hand);
+	g_free(group->stays);
+	g_free(group->kept_why);
 	g_free(group);
 }
 
@@ -1374,6 +1376,8 @@ axis_import_file_title_free(AxisImportFileTitle *title)
 	g_free(title->href);
 	g_clear_pointer(&title->items, g_array_unref);
 	g_free(title->search_why);
+	g_free(title->stays);
+	g_free(title->kept_why);
 	g_free(title);
 }
 
@@ -1487,6 +1491,8 @@ title_of(
 		g_clear_pointer(&group->items, g_array_unref);
 		group->items = g_steal_pointer(&title->items);
 		set_text(&group->search_why, g_steal_pointer(&title->search_why));
+		set_text(&group->stays, g_steal_pointer(&title->stays));
+		set_text(&group->kept_why, g_steal_pointer(&title->kept_why));
 		if (group->search_why == NULL && owner->info->search_now == NULL)
 			group->search_why = g_strdup("Axis cannot ask for a search of it from here.");
 		else if (group->search_why == NULL && on != NULL && !on(group->module, on_data))
@@ -1646,6 +1652,9 @@ single_hold(
 	judge_single(self, found);
 	f = g_ptr_array_index(found->files, 0);
 	name = file_name(f);
+	/* A file its owner never lets go from here (a book's last file). */
+	if (*why == NULL && found->kept_why != NULL)
+		*why = g_strdup(found->kept_why);
 	if (*why == NULL && g_strcmp0(found->state, "present") != 0)
 		*why = g_strdup("The last complete scan did not find this file, so there is nothing on its disk to delete.");
 	if (*why == NULL && found->module != NULL && !import_open(conn, found, why, error))
@@ -1716,6 +1725,8 @@ axis_import_file_title(
 		look(self, g_ptr_array_index(found->files, 0), axis_storage_is_read_only_mode(self->storage));
 		if (many)
 			found->busy = g_strdup("It is linked to more than one title, so Axis does not delete it from here.");
+		else if (found->kept_why != NULL)
+			found->busy = g_strdup(found->kept_why);
 		*group = g_steal_pointer(&found);
 	}
 	return TRUE;

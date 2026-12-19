@@ -519,7 +519,11 @@ Axis files the book in its library folder as
 
 - The author is the first author as the details provider gives the name.
 - The title is the book's title without its subtitle.
-- Characters that a file name can't hold are replaced, as for a movie.
+- Characters that a file name can't hold are replaced, as for a movie. In
+  the author and the title, each of `<`, `>`, `"`, `|`, `?` and `*` is also
+  replaced with `_`, as Calibre names its folders, so that Windows shows
+  the folders and the file over a share. A book filed before keeps its
+  names.
 - When two books that Axis manages have the same first author and the same
   title, both names get the first year after the title, such as `The
   Saltmere Ledger (2019)`.

@@ -464,14 +464,15 @@ axis_web_storage_media_select(
 	return HTMX_NODE(field);
 }
 
-/* The words of the two kinds, the same on the form that adds a folder and
- * on a folder's page. */
+/* The words of the kinds, the same on the form that adds a folder and on a
+ * folder's page. */
 #define KIND_KEEP_TEXT "Axis files each book in it as Author/Title/Title - Author.ext and keeps the file there. A " \
 	"book's page shows where its file is. Another program should not move or rename what is in it."
 #define KIND_HANDOVER_TEXT "Axis puts each checked book at the top of it in one step, and the library application " \
 	"takes it and removes it from there. Axis keeps no copy, so the book is read through that application, not " \
 	"through Axis: a book's page says Handed over. The folder must be a folder inside the disk, not the disk's top; " \
-	"Axis does not scan it, and the application's user must be able to delete files in it."
+	"Axis does not scan it, and the application's user must be able to delete files in it. When the application " \
+	"keeps a Calibre library that Axis reads, name it for this folder on the Calibre library page under Books."
 /* (add-books-module, stage 3.)  Where the books go is chosen on the Import
  * folder page under Books, which repeats these words with that folder's
  * name. */
@@ -481,11 +482,24 @@ axis_web_storage_media_select(
 	"lists them on the Import folder page. Axis never deletes anything here, and never removes a folder. The folder " \
 	"must be a folder inside the disk, not the disk's top; Axis does not scan it, and no book has it as its folder."
 
+/* (Stage 3.)  Which books it holds is on the Calibre library page under
+ * Books. */
+#define KIND_CALIBRE_TEXT "A library that Calibre or Calibre-Web-Automated keeps. Axis only reads it: once a day, " \
+	"and when you ask, it reads each book folder's metadata.opf (or its book file when there is none) to know which " \
+	"books are already there, so that it does not download or hand over a book you have. Axis never opens " \
+	"metadata.db, and never writes, moves, renames or deletes anything in it, so you can add its disk read-only. " \
+	"On a disk that Axis can write to, Axis writes one small file, its marker .axis-volume, at the top of the disk: " \
+	"inside the library when the library is the whole disk. Axis does not scan it, no book has it as its folder, " \
+	"and its books are listed on the Calibre library page under Books. A folder that holds metadata.db at its top " \
+	"can only be a Calibre library, and a Calibre library stays one: to use its folder as another kind, remove it " \
+	"and add it again."
+
 const gchar *
 axis_web_storage_root_kind_label(AxisRootMode mode)
 {
 	return mode == AXIS_ROOT_MODE_HANDOVER ? "An ingest folder that a library application watches" :
 		mode == AXIS_ROOT_MODE_IMPORT ? "An import folder: Axis takes the books put here and files them" :
+		mode == AXIS_ROOT_MODE_CALIBRE ? "A Calibre library that Axis only reads" :
 		"A folder Axis keeps itself";
 }
 
@@ -515,20 +529,21 @@ kind_option(
 	ADD(div, input);
 	ADD(div, label);
 	ADD(div, words);
-	if (mode == AXIS_ROOT_MODE_HANDOVER || mode == AXIS_ROOT_MODE_IMPORT) {
+	if (mode == AXIS_ROOT_MODE_HANDOVER || mode == AXIS_ROOT_MODE_IMPORT || mode == AXIS_ROOT_MODE_CALIBRE) {
 		HtmxP *line = htmx_p_new();
 		HtmxSpan *before = htmx_span_new();
 		HtmxSpan *after = htmx_span_new();
 		HtmxA *link = htmx_a_new_with_href(mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_URL :
-			AXIS_WEB_HANDOVER_GUIDE_URL);
+			mode == AXIS_ROOT_MODE_CALIBRE ? AXIS_WEB_BOOKS_ON_DISK_GUIDE_URL : AXIS_WEB_HANDOVER_GUIDE_URL);
 
 		/* Where the folder and the application are set up: the guide. */
 		htmx_element_add_class(HTMX_ELEMENT(line), "help");
 		htmx_node_set_text_content(HTMX_NODE(before), mode == AXIS_ROOT_MODE_IMPORT ? "What Axis takes from an "
-			"import folder, and what it leaves there for you, is in the guide " : "How to share the folder with the "
-			"library application, and which owner and mode it needs, is in the guide ");
+			"import folder, and what it leaves there for you, is in the guide " : mode == AXIS_ROOT_MODE_CALIBRE ?
+			"How to add the library read-only, and what Axis reads in it, is in the guide " : "How to share the folder "
+			"with the library application, and which owner and mode it needs, is in the guide ");
 		htmx_node_set_text_content(HTMX_NODE(link), mode == AXIS_ROOT_MODE_IMPORT ? AXIS_WEB_IMPORT_FOLDER_GUIDE_NAME :
-			AXIS_WEB_HANDOVER_GUIDE_NAME);
+			mode == AXIS_ROOT_MODE_CALIBRE ? AXIS_WEB_BOOKS_ON_DISK_GUIDE_NAME : AXIS_WEB_HANDOVER_GUIDE_NAME);
 		htmx_a_set_target(link, "_blank");
 		htmx_a_set_rel(link, "noreferrer noopener");
 		htmx_node_set_text_content(HTMX_NODE(after), ".");
@@ -551,12 +566,13 @@ axis_web_storage_root_kind_field(
 	htmx_element_add_class(HTMX_ELEMENT(set), "field");
 	ADD(set, htmx_legend_new_with_text("Kind of folder (Books only)"));
 	htmx_element_add_class(HTMX_ELEMENT(note), "help");
-	htmx_node_set_text_content(HTMX_NODE(note), "A library folder for Books is one of three kinds. A folder that "
+	htmx_node_set_text_content(HTMX_NODE(note), "A library folder for Books is one of four kinds. A folder that "
 		"holds anything else is always one Axis keeps.");
 	ADD(set, note);
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_KEEP, KIND_KEEP_TEXT, mode == AXIS_ROOT_MODE_KEEP));
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_HANDOVER, KIND_HANDOVER_TEXT, mode == AXIS_ROOT_MODE_HANDOVER));
 	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_IMPORT, KIND_IMPORT_TEXT, mode == AXIS_ROOT_MODE_IMPORT));
+	ADD(set, kind_option(prefix, AXIS_ROOT_MODE_CALIBRE, KIND_CALIBRE_TEXT, mode == AXIS_ROOT_MODE_CALIBRE));
 	return HTMX_NODE(set);
 }
 

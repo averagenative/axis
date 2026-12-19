@@ -1638,6 +1638,9 @@ serve(
 	 * inside and file it in the book's library folder. */
 	books = axis_books_new(pool, settings, meta, indexers, downloads, storage);
 	axis_books_set_import(books, import);
+	/* The owner of what identification finds in the Books folders that Axis
+	 * keeps (stage 3). */
+	axis_books_set_identify(books, identify);
 	/* A book's Download is sent by the file preview's handler, under its
 	 * cap, through the volume guard. */
 	axis_books_set_preview(books, preview);

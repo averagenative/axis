@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='koi8-r'?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uuid_id" version="2.0">
+    <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+        <dc:identifier opf:scheme="calibre" id="calibre_id">12</dc:identifier>
+        <dc:identifier opf:scheme="uuid" id="uuid_id">00000000-0000-4000-8000-000000000012</dc:identifier>
+        <dc:title>The Saltmere Ledger</dc:title>
+        <dc:creator opf:file-as="Example, Ann" opf:role="aut">Ann ExДmple</dc:creator>
+        <dc:contributor opf:file-as="calibre" opf:role="bkp">calibre (7.0.0)</dc:contributor>
+        <dc:date>2019-03-01T00:00:00+00:00</dc:date>
+        <dc:publisher>Made-up Press</dc:publisher>
+        <dc:identifier opf:scheme="ISBN">9780000000019</dc:identifier>
+        <dc:identifier opf:scheme="AMAZON">B000000012</dc:identifier>
+        <dc:language>eng</dc:language>
+        <meta name="calibre:timestamp" content="2026-12-01T00:00:00+00:00"/>
+        <meta name="calibre:title_sort" content="Saltmere Ledger, The"/>
+    </metadata>
+    <guide>
+        <reference type="cover" title="Cover" href="cover.jpg"/>
+    </guide>
+</package>

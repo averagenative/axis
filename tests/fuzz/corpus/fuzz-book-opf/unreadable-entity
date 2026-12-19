@@ -1,0 +1,4 @@
+<?xml version="1.0"?>
+<!DOCTYPE package [ <!ENTITY title "The Saltmere Ledger"> ]>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:title>&title;</dc:title><dc:creator>Ann Example</dc:creator></metadata></package>

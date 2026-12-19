@@ -7205,7 +7205,7 @@ test_file_delete_and_search(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&reply);
 		reply = get_as(fx, fx->admin, loose_review);
 		g_assert_cmpuint(reply.status, ==, 200);
-		assert_contains(reply.body, "No movie or episode: it is not linked to one");
+		assert_contains(reply.body, "Nothing: it is not linked to a movie, an episode or a book");
 		loose_digest = digest_of(reply.body);
 		axis_test_reply_clear(&reply);
 		loose_form = g_strdup_printf("confirm=yes&search=yes&digest=%s", loose_digest);

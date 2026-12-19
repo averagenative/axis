@@ -255,6 +255,30 @@ figure(
 	return HTMX_NODE(box);
 }
 
+/* "Marked as not a movie" (a series, a book). */
+static const gchar *
+not_label(AxisMetaKind kind)
+{
+	return kind == AXIS_META_KIND_SERIES ? "Marked as not a series" : kind == AXIS_META_KIND_BOOK ?
+		"Marked as not a book" : "Marked as not a movie";
+}
+
+/* "Mark as not a movie" (a series, a book). */
+static const gchar *
+mark_label(AxisMetaKind kind)
+{
+	return kind == AXIS_META_KIND_SERIES ? "Mark as not a series" : kind == AXIS_META_KIND_BOOK ?
+		"Mark as not a book" : "Mark as not a movie";
+}
+
+/* "Undo \"not a movie\"" (a series, a book). */
+static const gchar *
+undo_label(AxisMetaKind kind)
+{
+	return kind == AXIS_META_KIND_SERIES ? "Undo \"not a series\"" : kind == AXIS_META_KIND_BOOK ?
+		"Undo \"not a book\"" : "Undo \"not a movie\"";
+}
+
 /* The last segment of a stored path. */
 static gchar *
 base_of(const gchar *stored)
@@ -277,8 +301,7 @@ axis_web_identify_badge(const AxisIdentifyUnitInfo *unit)
 		return axis_web_browser_badge("Linked by a person", "badge-succeeded");
 	}
 	if (g_strcmp0(unit->state, "not_film") == 0)
-		return axis_web_browser_badge(unit->kind == AXIS_META_KIND_SERIES ? "Marked as not a series" : "Marked as not a movie",
-			"badge-note");
+		return axis_web_browser_badge(not_label(unit->kind), "badge-note");
 	if (g_strcmp0(unit->state, "waiting") == 0)
 		return axis_web_browser_badge("Waiting for the details provider", "badge-note");
 	if (g_strcmp0(unit->confidence, "unknown") == 0 || unit->confidence == NULL)
@@ -315,7 +338,13 @@ axis_web_identify_files_table(
 		{ "Quality", AXIS_WEB_COL_WIDE },
 		{ NULL, 0 }
 	};
-	HtmxNode *table = axis_web_table_new("identify-files", columns);
+	static const AxisWebColumn book_columns[] = {
+		{ "File", AXIS_WEB_COL_NAME },
+		{ "Size", AXIS_WEB_COL_SIZE },
+		{ NULL, 0 }
+	};
+	gboolean book = unit->kind == AXIS_META_KIND_BOOK;
+	HtmxNode *table = axis_web_table_new("identify-files", book ? book_columns : columns);
 	HtmxTbody *body = htmx_tbody_new();
 	guint i;
 
@@ -341,8 +370,8 @@ axis_web_identify_files_table(
 
 			ADD(name, axis_web_storage_text("range-detail", holds));
 		}
-		/* A file Axis could not match: it can be linked by hand. */
-		if (offer_link) {
+		/* A file Axis could not match: it can be linked by hand (a video). */
+		if (offer_link && !book) {
 			g_autofree gchar *by_hand = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/link", file->file_id);
 			HtmxDiv *offer = htmx_div_new();
 
@@ -352,6 +381,10 @@ axis_web_identify_files_table(
 		}
 		ADD(row, name);
 		ADD(row, cell_text(size));
+		if (book) {
+			ADD(body, row);
+			continue;
+		}
 		ADD(row, cell_text(file->duration_ms > 0 ? runs : "not read yet"));
 		htmx_node_set_text_content(HTMX_NODE(quality), quality_words(file));
 		if (file->quality_text != NULL)
@@ -467,8 +500,8 @@ search_button(
 	ADD(form, axis_web_auth_hidden("find", "1"));
 	if (back_carried(back))
 		back_fields(HTMX_NODE(form), back);
-	ADD(form, button(unit->kind == AXIS_META_KIND_SERIES ? "Search for the series" : "Search for the movie", NULL,
-		TRUE));
+	ADD(form, button(unit->kind == AXIS_META_KIND_SERIES ? "Search for the series" : unit->kind == AXIS_META_KIND_BOOK ?
+		"Search for the book" : "Search for the movie", NULL, TRUE));
 	return HTMX_NODE(form);
 }
 
@@ -486,6 +519,10 @@ candidate_facts(const AxisIdentifyCandidateInfo *c)
 			g_string_append_printf(text, "%u %s", c->seasons, c->seasons == 1 ? "season" : "seasons");
 		if (runs != NULL)
 			g_string_append_printf(text, "%s%s an episode", text->len > 0 ? ", " : "", runs);
+	} else if (c->title->kind == AXIS_META_KIND_BOOK) {
+		/* A book's authors, subtitle and the editions known. */
+		if (c->detail != NULL)
+			g_string_append(text, c->detail);
 	} else if (runs != NULL) {
 		g_string_append_printf(text, "Runs %s", runs);
 	}
@@ -540,6 +577,7 @@ pick_list(
 
 			ADD(text, act_form(request, unit->id, confirm ? "confirm" : "choose", confirm ? 0 : c->title->id, back,
 				unit->kind == AXIS_META_KIND_SERIES ? (confirm ? "Confirm this series" : "Choose this series") :
+				unit->kind == AXIS_META_KIND_BOOK ? (confirm ? "Confirm this book" : "Choose this book") :
 				(confirm ? "Confirm this movie" : "Choose this movie"),
 				confirm ? "button-primary" : NULL, TRUE));
 		}
@@ -565,8 +603,10 @@ unit_block(
 	g_autofree gchar *href = unit_href(unit->id, back);
 	g_autofree gchar *id = card_id(back->list, unit->id);
 	g_autofree gchar *runs = minutes_text(unit->duration_ms);
-	g_autofree gchar *runs_text = unit->duration_ms > 0 ? g_strdup_printf("Runs %s", runs) :
-		g_strdup("Not read yet");
+	/* (A book file: what it says of itself, as a video's runtime.) */
+	g_autofree gchar *runs_text = unit->kind == AXIS_META_KIND_BOOK ? (unit->read_text != NULL ?
+		g_strdup_printf("It says: %s", unit->read_text) : g_strdup("Not read yet")) : unit->duration_ms > 0 ?
+		g_strdup_printf("Runs %s", runs) : g_strdup("Not read yet");
 	HtmxA *link = htmx_a_new_with_href(href);
 
 	htmx_element_set_id(HTMX_ELEMENT(row), id);
@@ -598,8 +638,7 @@ unit_block(
 			ADD(actions, act_form(request, unit->id, "undo", 0, back, "Undo the link", NULL, TRUE));
 		}
 		ADD(actions, search_button(unit, back));
-		ADD(actions, act_form(request, unit->id, "not_film", 0, back, unit->kind == AXIS_META_KIND_SERIES ?
-			"Mark as not a series" : "Mark as not a movie", NULL, TRUE));
+		ADD(actions, act_form(request, unit->id, "not_film", 0, back, mark_label(unit->kind), NULL, TRUE));
 		ADD(side, actions);
 	}
 	ADD(row, side);
@@ -616,13 +655,15 @@ done_message(const gchar *key)
 	} messages[] = {
 		{ "confirm", "Confirmed: it is linked to the title." },
 		{ "choose", "Linked to the title you chose." },
-		{ "not_film", "Marked as not a movie (or not a series): Axis leaves it alone." },
+		{ "not_film", "Marked as not a movie (or not a series, or not a book): Axis leaves it alone." },
 		{ "undo", "Undone: it is back in review, and its title no longer counts its files." },
 		{ "run", "Identification of this library folder is queued: it looks at what is new or changed." },
 		{ "added", "Axis manages the identified movies now: each is in the library with its file, and nothing was "
 		  "searched for." },
 		{ "added_series", "Axis manages the identified series now: their episodes on disk are in the library, and "
 		  "nothing was searched for." },
+		{ "added_books", "Axis manages the identified books now: each is In library with its file, and nothing was "
+		  "searched for." },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -682,13 +723,14 @@ acted_notice(
 		ADD(line, axis_web_browser_name_node(acted->rel_path));
 		notice_words(HTMX_NODE(line), " to ");
 		htmx_node_set_text_content(HTMX_NODE(title), acted->title_label != NULL ? acted->title_label :
-			series ? "the series" : "the movie");
+			series ? "the series" : acted->kind == AXIS_META_KIND_BOOK ? "the book" : "the movie");
 		ADD(line, title);
 		notice_words(HTMX_NODE(line), ".");
 	} else if (marked) {
 		notice_words(HTMX_NODE(line), "Marked ");
 		ADD(line, axis_web_browser_name_node(acted->rel_path));
 		notice_words(HTMX_NODE(line), series ? " as not a series: it is left alone." :
+			acted->kind == AXIS_META_KIND_BOOK ? " as not a book: it is left alone." :
 			" as not a movie: it is left alone.");
 	} else {
 		notice_words(HTMX_NODE(line), "Undone: ");
@@ -697,8 +739,8 @@ acted_notice(
 	}
 	ADD(notice, line);
 	if (axis_web_request_is_admin(request) && !undone && g_strcmp0(acted->linked_how, "imported") != 0) {
-		HtmxNode *undo = act_form(request, acted->id, "undo", 0, back, linked ? "Undo the link" : series ?
-			"Undo \"not a series\"" : "Undo \"not a movie\"", NULL, TRUE);
+		HtmxNode *undo = act_form(request, acted->id, "undo", 0, back, linked ? "Undo the link" :
+			undo_label(acted->kind), NULL, TRUE);
 
 		ADD(undo, axis_web_auth_hidden("land", "self"));
 		ADD(notice, undo);
@@ -722,8 +764,11 @@ progress_block(const AxisIdentifyRootInfo *root)
 		g_autofree gchar *done = axis_web_browser_format_count(root->scopes - MIN(root->pending, root->scopes));
 		g_autofree gchar *all = axis_web_browser_format_count(root->scopes);
 
-		g_string_append_printf(text, "%s of %s %s folders and files looked at", done, all,
-			root->kind == AXIS_META_KIND_SERIES ? "series" : "movie");
+		if (root->kind == AXIS_META_KIND_BOOK)
+			g_string_append_printf(text, "%s of %s book files looked at", done, all);
+		else
+			g_string_append_printf(text, "%s of %s %s folders and files looked at", done, all,
+				root->kind == AXIS_META_KIND_SERIES ? "series" : "movie");
 		if (root->pending > 0)
 			g_string_append_printf(text, "; %u left, %s", root->pending, root->running ? "being looked at now" :
 				"a few at each run");
@@ -768,8 +813,8 @@ counts_row(
 	ADD(row, figure(root->confirmed, "linked by a person", links && root->confirmed > 0 ? linked : NULL));
 	ADD(row, figure(root->likely, "likely, to review", links && root->likely > 0 ? likely : NULL));
 	ADD(row, figure(root->unknown, "unknown, to review", links && root->unknown > 0 ? unknown : NULL));
-	ADD(row, figure(root->not_film, root->kind == AXIS_META_KIND_SERIES ? "not a series" : "not a movie",
-		links && root->not_film > 0 ? not_film : NULL));
+	ADD(row, figure(root->not_film, root->kind == AXIS_META_KIND_SERIES ? "not a series" :
+		root->kind == AXIS_META_KIND_BOOK ? "not a book" : "not a movie", links && root->not_film > 0 ? not_film : NULL));
 	if (root->waiting > 0)
 		ADD(row, figure(root->waiting, "waiting for the details provider", links ? waiting : NULL));
 	if (root->doubted > 0)
@@ -793,7 +838,9 @@ provider_known(AxisWebIdentify *self)
 static const gchar intro[] = "The movies and series already on your disks, matched to the titles they are (by an "
 	"identifier in a name or an .nfo file, or by the title, year and running time), so Axis knows what you have and "
 	"does not download it again; sure matches are linked by themselves, the rest wait here for you. Each video in a "
-	"series' folder is read for the episodes its name holds. Nothing on disk is renamed, moved or changed.";
+	"series' folder is read for the episodes its name holds. In a Books folder that Axis keeps, each book file is read "
+	"from inside (its ISBN, title and authors) and matched to its work, wherever it is in the folder. Nothing on disk "
+	"is renamed, moved or changed.";
 
 /* ── Media management -> Identify ───────────────────────────────── */
 
@@ -836,7 +883,7 @@ roots_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	content = htmx_div_new();
-	ADD(content, heading(1, "Identify movies and series on disk"));
+	ADD(content, heading(1, "Identify movies, series and books on disk"));
 	ADD(content, axis_web_page_intro(intro));
 	if (!provider_known(self))
 		ADD(content, axis_web_storage_text("notice notice-warning", "No details provider serves movies and series yet: "
@@ -844,10 +891,10 @@ roots_done(
 	if (!provider_known(self))
 		ADD(content, axis_web_browser_link("/metadata", "Movie and TV details"));
 	if (work->roots->len == 0) {
-		HtmxNode *card = axis_web_storage_card("Library folders of movies and TV");
+		HtmxNode *card = axis_web_storage_card("Library folders of movies, TV and books");
 
-		ADD(card, axis_web_storage_text("help", "No library folder holds movies or TV. Add a library folder of type "
-			"Movies or TV under Storage; its first complete scan starts identification."));
+		ADD(card, axis_web_storage_text("help", "No library folder holds movies, TV or books. Add a library folder of "
+			"type Movies, TV or Books under Storage; its first complete scan starts identification."));
 		ADD(card, axis_web_browser_link("/storage", "Add a library folder under Disks"));
 		ADD(content, card);
 	}
@@ -856,7 +903,8 @@ roots_done(
 		g_autofree gchar *href = g_strdup_printf("/identify/roots/%" G_GINT64_FORMAT, root->root_id);
 		g_autofree gchar *state = g_ascii_strdown(axis_volume_state_label(root->volume_state), -1);
 		g_autofree gchar *where = g_strdup_printf("%s, on %s, %s.", root->kind == AXIS_META_KIND_SERIES ?
-			"TV" : "Movies", root->volume_name != NULL ? root->volume_name : "a disk", state);
+			"TV" : root->kind == AXIS_META_KIND_BOOK ? "Books" : "Movies", root->volume_name != NULL ? root->volume_name :
+			"a disk", state);
 		HtmxSection *card = htmx_section_new();
 		HtmxHeading *h2 = htmx_h2_new();
 
@@ -869,7 +917,7 @@ roots_done(
 		ADD(card, progress_block(root));
 		ADD(content, card);
 	}
-	return axis_web_page_respond(request, "Identify movies and series on disk", HTMX_NODE(content));
+	return axis_web_page_respond(request, "Identify movies, series and books on disk", HTMX_NODE(content));
 }
 
 static HtmxResponse *
@@ -1061,8 +1109,18 @@ linked_table(
 		{ "", AXIS_WEB_COL_ACTIONS },
 		{ NULL, 0 }
 	};
-	const AxisWebColumn *columns = units->len > 0 && ((const AxisIdentifyUnitInfo *)g_ptr_array_index(units, 0))->kind ==
-		AXIS_META_KIND_SERIES ? series_columns : movie_columns;
+	static const AxisWebColumn book_columns[] = {
+		{ "File", AXIS_WEB_COL_NAME },
+		{ "Book", AXIS_WEB_COL_WIDE },
+		{ "How", AXIS_WEB_COL_STATE },
+		{ "When", AXIS_WEB_COL_DATE },
+		{ "", AXIS_WEB_COL_ACTIONS },
+		{ NULL, 0 }
+	};
+	AxisMetaKind kind = units->len > 0 ? ((const AxisIdentifyUnitInfo *)g_ptr_array_index(units, 0))->kind :
+		AXIS_META_KIND_FILM;
+	const AxisWebColumn *columns = kind == AXIS_META_KIND_SERIES ? series_columns : kind == AXIS_META_KIND_BOOK ?
+		book_columns : movie_columns;
 	HtmxNode *table = axis_web_table_new("identify-linked", columns);
 	HtmxTbody *body = htmx_tbody_new();
 	gboolean admin = axis_web_request_is_admin(request);
@@ -1142,8 +1200,8 @@ not_film_table(
 		ADD(name, link);
 		ADD(row, name);
 		ADD(row, cell_text(when));
-		ADD(row, admin ? cell_node(act_form(request, unit->id, "undo", 0, back, unit->kind == AXIS_META_KIND_SERIES ?
-			"Undo \"not a series\"" : "Undo \"not a movie\"", NULL, TRUE)) : cell_text(""));
+		ADD(row, admin ? cell_node(act_form(request, unit->id, "undo", 0, back, undo_label(unit->kind), NULL, TRUE)) :
+			cell_text(""));
 		ADD(body, row);
 	}
 	ADD(table, body);
@@ -1237,6 +1295,54 @@ add_card(
 			"scheduler; a file whose name states no source is upgraded only if the profile says so."));
 	button = series ? g_strdup_printf("Manage %u series", waiting) :
 		g_strdup_printf("Manage %u %s", waiting, waiting == 1 ? "movie" : "movies");
+	ADD(form, axis_web_auth_button(button, "button-primary"));
+	ADD(card, form);
+	return card;
+}
+
+/* A Books folder's bulk add: the monitoring; the first built-in format
+ * profile, which each book's page changes. */
+static HtmxNode *
+add_books_card(
+	HtmxRequest                *request,
+	const AxisIdentifyRootInfo *root
+){
+	HtmxNode *card = axis_web_storage_card("Manage every identified book");
+	g_autofree gchar *href = g_strdup_printf("/identify/roots/%" G_GINT64_FORMAT "/add", root->root_id);
+	guint waiting = root->titles - MIN(root->managed, root->titles);
+	g_autofree gchar *books = axis_web_count(root->titles, "book is", "books are");
+	g_autofree gchar *managed = axis_web_count(root->managed, "is", "are");
+	g_autofree gchar *text = g_strdup_printf("%s identified in this library folder; %s managed by Axis already. Managed "
+		"here, each is In library with its file where it is, takes this folder as its library folder and the format "
+		"profile Ebook, EPUB first (each book's page changes either), and nothing is searched for.", books, managed);
+	g_autofree gchar *button = NULL;
+	HtmxNode *form;
+	HtmxDiv *watch_field;
+	HtmxLabel *watch_label;
+	HtmxSelect *watch;
+
+	htmx_element_add_class(HTMX_ELEMENT(card), "identify-add");
+	ADD(card, axis_web_storage_text("help", text));
+	if (waiting == 0)
+		return card;
+	form = axis_web_auth_post_form(request, href);
+	htmx_element_add_class(HTMX_ELEMENT(form), "film-form");
+	watch_field = htmx_div_new();
+	htmx_element_add_class(HTMX_ELEMENT(watch_field), "field");
+	htmx_element_add_class(HTMX_ELEMENT(watch_field), "field-wide");
+	watch_label = htmx_label_new_for("identify-monitored");
+	htmx_node_set_text_content(HTMX_NODE(watch_label), "Monitoring");
+	watch = htmx_select_new_with_name("monitored");
+	htmx_element_set_id(HTMX_ELEMENT(watch), "identify-monitored");
+	ADD(watch, htmx_option_new_with_value("no", "Not monitored"));
+	ADD(watch, htmx_option_new_with_value("yes", "Monitored"));
+	ADD(watch_field, watch_label);
+	ADD(watch_field, watch);
+	ADD(form, watch_field);
+	ADD(card, axis_web_storage_text("help", "Not monitored: nothing is ever searched for them. Monitored: a book "
+		"whose file goes from the disk is searched for again, by the scheduler. A book file is never replaced by "
+		"another while it is there."));
+	button = g_strdup_printf("Manage %u %s", waiting, waiting == 1 ? "book" : "books");
 	ADD(form, axis_web_auth_button(button, "button-primary"));
 	ADD(card, form);
 	return card;
@@ -1354,7 +1460,8 @@ root_done(
 	gboolean whole;
 
 	if (g_error_matches(work->error, AXIS_IDENTIFY_ERROR, AXIS_IDENTIFY_ERROR_NOT_FOUND))
-		return axis_web_error_respond(request, 404, "Not found", "There is no such library folder of movies or TV.");
+		return axis_web_error_respond(request, 404, "Not found", "There is no such library folder of movies, TV or "
+			"books.");
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	base = g_strdup_printf("/identify/roots/%" G_GINT64_FORMAT, root->root_id);
@@ -1453,7 +1560,8 @@ root_done(
 		ADD(card, axis_web_identify_run_form(request, root->root_id, NULL));
 	ADD(content, card);
 	if (admin && root->titles > 0)
-		ADD(content, add_card(request, root, work->profiles, work->default_slug));
+		ADD(content, root->kind == AXIS_META_KIND_BOOK ? add_books_card(request, root) :
+			add_card(request, root, work->profiles, work->default_slug));
 	{
 		g_autofree gchar *all_likely = g_strdup_printf("%s?list=likely", base);
 		g_autofree gchar *all_unknown = g_strdup_printf("%s?list=unknown", base);
@@ -1596,6 +1704,7 @@ found_free(AxisIdentifyCandidateInfo *c)
 	axis_meta_title_free(c->title);
 	g_free(c->poster);
 	g_free(c->why);
+	g_free(c->detail);
 	g_free(c);
 }
 
@@ -1622,15 +1731,20 @@ unit_run(
 	}
 	if (work->query == NULL)
 		return;
-	/* A series' folder is looked for among series, a film's among films. */
-	kind = work->unit->kind == AXIS_META_KIND_SERIES ? AXIS_META_KIND_SERIES : AXIS_META_KIND_FILM;
-	for (i = 0; i < axis_meta_n_providers(meta) && provider == NULL; i++) {
+	/* A series' folder is looked for among series, a film's among films, a
+	 * book file among books (the provider the Books module asks). */
+	kind = work->unit->kind == AXIS_META_KIND_SERIES || work->unit->kind == AXIS_META_KIND_BOOK ? work->unit->kind :
+		AXIS_META_KIND_FILM;
+	if (kind == AXIS_META_KIND_BOOK)
+		provider = axis_meta_provider_for_kind(meta, AXIS_META_KIND_BOOK, NULL);
+	for (i = 0; kind != AXIS_META_KIND_BOOK && i < axis_meta_n_providers(meta) && provider == NULL; i++) {
 		if ((axis_meta_provider_at(meta, i)->kinds & AXIS_META_KIND_BIT(kind)) != 0 &&
 		    !axis_meta_provider_at(meta, i)->secondary)
 			provider = axis_meta_provider_at(meta, i);
 	}
 	if (provider == NULL) {
 		work->problem = g_strdup(kind == AXIS_META_KIND_SERIES ? "No details provider serves series: add the TMDb token under Settings." :
+			kind == AXIS_META_KIND_BOOK ? "No books provider can be asked now: turn Books on, or see Book details." :
 			"No details provider serves movies: add the TMDb token under Settings.");
 		return;
 	}
@@ -1684,8 +1798,10 @@ search_form(
 	/* Searching again keeps the list it came from. */
 	if (back_carried(back))
 		back_fields(HTMX_NODE(form), back);
-	ADD(form, axis_web_storage_text_field("identify-q", "Title", "q", query != NULL ? query : words, NULL, NULL));
-	ADD(form, axis_web_storage_text_field("identify-year", "Year", "year", year_text, NULL, NULL));
+	ADD(form, axis_web_storage_text_field("identify-q", unit->kind == AXIS_META_KIND_BOOK ? "Title, author or ISBN" :
+		"Title", "q", query != NULL ? query : words, NULL, NULL));
+	if (unit->kind != AXIS_META_KIND_BOOK)
+		ADD(form, axis_web_storage_text_field("identify-year", "Year", "year", year_text, NULL, NULL));
 	htmx_node_set_text_content(HTMX_NODE(button), "Search");
 	ADD(form, button);
 	return HTMX_NODE(form);
@@ -1705,6 +1821,7 @@ unit_done(
 	const gchar *notice = done_message(work->done);
 	gboolean admin = axis_web_request_is_admin(request);
 	gboolean series;
+	gboolean book;
 	HtmxNode *facts;
 	HtmxNode *card;
 	HtmxDiv *line;
@@ -1715,6 +1832,7 @@ unit_done(
 	if (work->error != NULL)
 		return axis_web_internal_error(request, work->error);
 	series = unit->kind == AXIS_META_KIND_SERIES;
+	book = unit->kind == AXIS_META_KIND_BOOK;
 	base = base_of(unit->rel_path);
 	root_href = g_strdup_printf("/identify/roots/%" G_GINT64_FORMAT, unit->root_id);
 	content = htmx_div_new();
@@ -1741,11 +1859,12 @@ unit_done(
 	facts = axis_web_browser_facts_new();
 	axis_web_browser_fact_node(facts, "Library folder", text_link(root_href, unit->root_name));
 	axis_web_browser_fact_node(facts, "Path", axis_web_browser_name_node(unit->rel_path));
-	axis_web_browser_fact(facts, "Kind", g_strcmp0(unit->unit_kind, "folder") == 0 ? (series ? "A series' folder" :
-		"A movie folder") : series ? "An episode file at the top of the library folder" : "A file standing alone");
+	axis_web_browser_fact(facts, "Kind", book ? "A book file of a Books folder that Axis keeps" :
+		g_strcmp0(unit->unit_kind, "folder") == 0 ? (series ? "A series' folder" : "A movie folder") : series ?
+		"An episode file at the top of the library folder" : "A file standing alone");
 	if (unit->read_text != NULL)
-		axis_web_browser_fact(facts, "Read from the names", unit->read_text);
-	{
+		axis_web_browser_fact(facts, book ? "What the file says" : "Read from the names", unit->read_text);
+	if (!book) {
 		g_autofree gchar *runs = minutes_text(unit->duration_ms);
 
 		axis_web_browser_fact(facts, "Runtime", unit->duration_ms > 0 ? runs : "not read yet");
@@ -1763,6 +1882,10 @@ unit_done(
 		axis_web_browser_fact(facts, "Managed by Axis", unit->managed ? "yes: its episodes on disk are in the library" :
 			"no: it is listed as On disk, not managed by Axis; manage it from its page, or every identified "
 			"series of the library folder at once");
+	else if (g_strcmp0(unit->state, "linked") == 0 && unit->title_id > 0 && book)
+		axis_web_browser_fact(facts, "Managed by Axis", unit->managed ? "yes: it is In library with this file" :
+			"no: Axis does not manage this book; add it from its page, or every identified book of the library "
+			"folder at once, and this file is its");
 	else if (g_strcmp0(unit->state, "linked") == 0 && unit->title_id > 0)
 		axis_web_browser_fact(facts, "Managed by Axis", unit->managed ? "yes: it is in the library" :
 			"no: it is listed as On disk, not managed by Axis; manage it from its page, or every identified movie of "
@@ -1783,7 +1906,7 @@ unit_done(
 		ADD(card, settle_line(unit));
 	ADD(content, card);
 
-	card = axis_web_storage_card("Videos");
+	card = axis_web_storage_card(book ? "The file" : "Videos");
 	ADD(card, axis_web_identify_files_table(unit, admin && g_strcmp0(unit->state, "linked") != 0));
 	ADD(content, card);
 
@@ -1793,7 +1916,8 @@ unit_done(
 		ADD(content, card);
 	}
 	if (admin && g_strcmp0(unit->linked_how, "imported") != 0) {
-		card = axis_web_storage_card(series ? "Search for the series" : "Search for the movie");
+		card = axis_web_storage_card(series ? "Search for the series" : book ? "Search for the book" :
+			"Search for the movie");
 		htmx_element_set_id(HTMX_ELEMENT(card), "search");
 		ADD(card, search_form(unit, work->query, work->year, &work->back));
 		if (work->problem != NULL)
@@ -1802,6 +1926,7 @@ unit_done(
 			ADD(card, pick_list(request, unit, work->found, TRUE, &work->back));
 		else if (work->found != NULL && work->problem == NULL)
 			ADD(card, axis_web_storage_text("help", series ? "TMDb knows no series of that title: try another spelling, or clear the year." :
+				book ? "The books provider knows no book of that title: try another spelling, the author or the ISBN." :
 				"TMDb knows no movie of that title: try another spelling, or clear the year."));
 		ADD(content, card);
 
@@ -1815,10 +1940,9 @@ unit_done(
 					"button-primary", TRUE));
 			if (g_strcmp0(unit->state, "linked") == 0 || g_strcmp0(unit->state, "not_film") == 0)
 				ADD(row, act_form(request, unit->id, "undo", 0, &work->back, g_strcmp0(unit->state, "linked") == 0 ?
-					"Undo the link" : series ? "Undo \"not a series\"" : "Undo \"not a movie\"", NULL, TRUE));
+					"Undo the link" : undo_label(unit->kind), NULL, TRUE));
 			if (g_strcmp0(unit->state, "not_film") != 0)
-				ADD(row, act_form(request, unit->id, "not_film", 0, &work->back, series ? "Mark as not a series" :
-					"Mark as not a movie", NULL, TRUE));
+				ADD(row, act_form(request, unit->id, "not_film", 0, &work->back, mark_label(unit->kind), NULL, TRUE));
 			ADD(card, row);
 		}
 		ADD(card, axis_web_storage_text("help", "Every action is recorded with your name. Nothing on disk is changed."));
@@ -2106,6 +2230,7 @@ typedef struct
 	guint        added;
 	guint        skipped;
 	gboolean     series;	/* the root is one for TV */
+	gboolean     books;	/* the root is a Books folder */
 	const gchar *back;	/* the setup guide's address (static), or NULL */
 	GError      *error;
 } RootActWork;
@@ -2130,6 +2255,7 @@ root_act_run(
 
 	if (work->add && axis_identify_get_root(self->identify, work->root_id, &root, NULL)) {
 		work->series = root->kind == AXIS_META_KIND_SERIES;
+		work->books = root->kind == AXIS_META_KIND_BOOK;
 		axis_identify_root_info_free(root);
 	}
 	if (work->add)
@@ -2170,7 +2296,7 @@ root_act_done(
 		location = axis_web_setup_return_location(work->back, work->add ? "added" : "run");
 	else
 		location = g_strdup_printf("/identify/roots/%" G_GINT64_FORMAT "?done=%s", work->root_id, work->add ?
-			(work->series ? "added_series" : "added") : "run");
+			(work->series ? "added_series" : work->books ? "added_books" : "added") : "run");
 	return axis_web_auth_redirect(request, location);
 }
 

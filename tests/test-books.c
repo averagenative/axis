@@ -68,6 +68,7 @@
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
 #include "modules/books/axis-books-convert.h"
+#include "modules/books/axis-books-private.h"
 #include "library/axis-library.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
@@ -4262,6 +4263,161 @@ test_handover_other_filesystem(void)
 	g_test_trap_assert_passed();
 }
 
+/* ── Review of stage 3 ──────────────────────────────────────────── */
+
+/* The files of @book in its Books folder, by name, linked as a person
+ * linked them; the folder scanned first. */
+static void
+kept_copies(
+	Fixture            *fx,
+	gint64              book,
+	const gchar *const *names
+){
+	g_autofree gchar *root_text = q(fx, "SELECT root_id FROM book WHERE id = %" G_GINT64_FORMAT, book);
+	gint64 root = g_ascii_strtoll(root_text, NULL, 10);
+	guint i;
+
+	for (i = 0; names[i] != NULL; i++) {
+		g_autofree gchar *path = g_build_filename(fx->disk, "books", "Ann Example", "The Saltmere Ledger", names[i],
+			NULL);
+		g_autoptr(GByteArray) epub = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 4000,
+			(gchar)('a' + i));
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *dir = g_path_get_dirname(path);
+
+		g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+		g_assert_true(g_file_set_contents(path, (const gchar *)epub->data, (gssize)epub->len, &error));
+		g_assert_no_error(error);
+	}
+	{
+		g_autoptr(AxisScanResult) result = axis_test_library_scan_expect(fx->t, root, AXIS_SCAN_COMPLETE,
+			AXIS_SCAN_REASON_NONE);
+
+		g_assert_nonnull(result);
+	}
+	g_free(q(fx, "INSERT INTO book_file (book_id, file_id, format, size_bytes, came) SELECT %" G_GINT64_FORMAT
+		", id, 'epub', size, 'hand' FROM library_file WHERE root_id = %" G_GINT64_FORMAT " ORDER BY rel_path"
+		" RETURNING id", book, root));
+}
+
+static gint64
+kept_file_id(
+	Fixture     *fx,
+	const gchar *name
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM library_file WHERE rel_path = 'Ann Example/The Saltmere"
+		" Ledger/%s'", name);
+
+	return query_int(fx, sql);
+}
+
+/* Duplicates of books: "Delete this file" on a book file's page deletes a
+ * copy only while another file of the book stays, and the page says which
+ * stays and that nothing is searched for.  The last file is never deleted
+ * from there, nor by two pages that each delete one of the last two
+ * copies. */
+static void
+test_delete_keeps_a_file(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "one.epub", "three.epub", "two.epub", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisImportDupGroup) first = NULL;
+	g_autoptr(AxisImportDupGroup) tab_a = NULL;
+	g_autoptr(AxisImportDupGroup) tab_b = NULL;
+	g_autoptr(AxisImportDupGroup) done = NULL;
+	g_autoptr(AxisImportDupGroup) done_a = NULL;
+	g_autoptr(AxisImportDupGroup) refused_group = NULL;
+	g_autoptr(AxisImportDupGroup) last = NULL;
+	g_autofree gchar *refusal = NULL;
+	AxisImportDupOutcome outcome;
+	gint64 book;
+
+	switch_on(fx);
+	book = add_with_folder(fx, find_isbn(fx, AXIS_TEST_BOOKS_PAPERBACK));
+	kept_copies(fx, book, names);
+
+	/* Three copies: the first goes, and the page said which stays. */
+	g_assert_true(axis_import_file_delete_review(fx->import, kept_file_id(fx, "one.epub"), NULL, NULL, &first,
+		&error));
+	g_assert_no_error(error);
+	g_assert_nonnull(first);
+	g_assert_null(first->busy);
+	g_assert_cmpstr(first->stays, ==, "The Saltmere Ledger by Ann Example keeps its other files: Ann Example/The "
+		"Saltmere Ledger/three.epub, in the library folder books on the disk Disk one, and one more. So the book "
+		"stays in the library, and Axis searches for nothing.");
+	g_assert_true(axis_import_file_delete(fx->import, kept_file_id(fx, "one.epub"), first->digest, FALSE, "alice",
+		NULL, NULL, &outcome, &refusal, &done, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_DUP_DONE);
+
+	/* Two copies, each on a page of its own: one goes, the other stays. */
+	g_assert_true(axis_import_file_delete_review(fx->import, kept_file_id(fx, "three.epub"), NULL, NULL, &tab_a,
+		&error));
+	g_assert_true(axis_import_file_delete_review(fx->import, kept_file_id(fx, "two.epub"), NULL, NULL, &tab_b,
+		&error));
+	g_assert_no_error(error);
+	g_assert_null(tab_a->busy);
+	g_assert_null(tab_b->busy);
+	g_assert_nonnull(strstr(tab_b->stays, "keeps its other file: Ann Example/The Saltmere Ledger/three.epub,"));
+	g_assert_true(axis_import_file_delete(fx->import, kept_file_id(fx, "three.epub"), tab_a->digest, FALSE, "alice",
+		NULL, NULL, &outcome, &refusal, &done_a, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_DUP_DONE);
+	g_assert_true(axis_import_file_delete(fx->import, kept_file_id(fx, "two.epub"), tab_b->digest, FALSE, "alice",
+		NULL, NULL, &outcome, &refusal, &refused_group, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_DUP_REFUSED);
+	g_assert_cmpstr(refusal, ==, "This is the last file of The Saltmere Ledger by Ann Example that Axis has, so Axis "
+		"does not delete it from here: the book would be left with no file. To be rid of the book, remove it on its "
+		"page.");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file bf JOIN library_file f ON f.id = bf.file_id"
+		" WHERE f.state = 'present'"), ==, 1);
+	{
+		g_autofree gchar *kept = g_build_filename(fx->disk, "books", "Ann Example", "The Saltmere Ledger", "two.epub",
+			NULL);
+
+		g_assert_true(g_file_test(kept, G_FILE_TEST_EXISTS));
+	}
+
+	/* Its page says so, and offers no deletion. */
+	g_assert_true(axis_import_file_delete_review(fx->import, kept_file_id(fx, "two.epub"), NULL, NULL, &last,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(last->busy, ==, "This is the last file of The Saltmere Ledger by Ann Example that Axis has, so Axis "
+		"does not delete it from here: the book would be left with no file. To be rid of the book, remove it on its "
+		"page.");
+	g_assert_null(last->stays);
+	(void)data;
+}
+
+/* A book filed now gets names that Windows can show over a share: each
+ * of < > " | ? * is "_", and no name ends in a dot or a space. */
+static void
+test_names_windows_can_show(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *author = NULL;
+	g_autofree gchar *title = NULL;
+	AxisDbConn *conn;
+	gint64 book;
+
+	switch_on(fx);
+	book = add_with_folder(fx, find_isbn(fx, AXIS_TEST_BOOKS_PAPERBACK));
+	g_free(q(fx, "UPDATE meta_title SET title = 'Who Keeps <the> \"Lantern\"? | A*B: Notes' WHERE id = (SELECT"
+		" title_id FROM book WHERE id = %" G_GINT64_FORMAT ") RETURNING id", book));
+	g_free(q(fx, "UPDATE meta_book_author SET name = 'Ann Example. ' WHERE id IN (SELECT c.author_id FROM"
+		" meta_book_credit c JOIN book b ON b.title_id = c.title_id WHERE b.id = %" G_GINT64_FORMAT ") RETURNING id",
+		book));
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_nonnull(conn);
+	g_assert_true(axis_books_file_place(conn, book, &author, &title, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	g_assert_cmpstr(author, ==, "Ann Example");
+	g_assert_cmpstr(title, ==, "Who Keeps _the_ _Lantern__ _ A_B");
+	(void)data;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4321,6 +4477,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/handover/cannot-look", Fixture, NULL, test_handover_cannot_look);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/kind-changed", Fixture, NULL, test_handover_kind_changed);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/work-area", Fixture, NULL, test_handover_work_area);
+	AXIS_TEST_ADD_DB_CASE("/books/duplicates/delete-keeps-a-file", Fixture, NULL, test_delete_keeps_a_file);
+	AXIS_TEST_ADD_DB_CASE("/books/import/names-windows-can-show", Fixture, NULL, test_names_windows_can_show);
 	g_test_add_func("/books/handover/other-filesystem", test_handover_other_filesystem);
 	return g_test_run();
 }

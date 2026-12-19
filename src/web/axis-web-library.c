@@ -724,6 +724,11 @@ kind_card(
 		"book, and moves it into the Books folder chosen for it. What waits for you, and where its books are filed, "
 		"are on the Import folder page under Books. Axis never deletes anything here, and never removes a folder. "
 		"Axis does not scan it." :
+		root->mode == AXIS_ROOT_MODE_CALIBRE ?
+		"This is a Calibre library that Axis only reads: once a day, and when you ask, Axis reads each book folder's "
+		"metadata.opf to know which books are already there. It never opens metadata.db, and never writes, moves, "
+		"renames or deletes anything in it. Axis does not scan it; its books are on the Calibre library page under "
+		"Books." :
 		"Axis keeps the books it imports in this folder."));
 	if (root->mode == AXIS_ROOT_MODE_IMPORT) {
 		g_autofree gchar *href = g_strdup_printf("/books/import-folder#folder-%" G_GINT64_FORMAT, root->id);
@@ -732,8 +737,23 @@ kind_card(
 		ADD(line, link_to(href, "Open the Import folder page"));
 		ADD(card, line);
 	}
+	if (root->mode == AXIS_ROOT_MODE_CALIBRE) {
+		g_autofree gchar *href = g_strdup_printf("/books/calibre#library-%" G_GINT64_FORMAT, root->id);
+		HtmxP *line = htmx_p_new();
+
+		ADD(line, link_to(href, "Open the Calibre library page"));
+		ADD(card, line);
+	}
 	if (!axis_web_request_is_admin(request))
 		return card;
+	/* (Stage 3.)  A Calibre library stays one: Axis never scanned it, so it
+	 * does not know which of its files are Calibre's. */
+	if (root->mode == AXIS_ROOT_MODE_CALIBRE) {
+		ADD(card, axis_web_storage_text("help", "A Calibre library stays one. To use the folder as another kind, remove "
+			"this library folder (nothing on the disk is deleted) and add the folder again; a folder that holds "
+			"metadata.db at its top can only be a Calibre library."));
+		return card;
+	}
 	form = axis_web_auth_post_form(request, action);
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	ADD(form, axis_web_storage_root_kind_field("root-mode", root->mode));
@@ -806,7 +826,8 @@ root_page(
 		g_strdup_printf("Every %u minutes", view->interval_seconds / 60);
 	fact(facts, "Scanned", root->mode == AXIS_ROOT_MODE_HANDOVER ? "Never: another program takes what is in an "
 		"ingest folder" : root->mode == AXIS_ROOT_MODE_IMPORT ? "Never: Axis looks at an import folder every minute "
-		"for book files to file elsewhere" : every);
+		"for book files to file elsewhere" : root->mode == AXIS_ROOT_MODE_CALIBRE ? "Never: Axis reads a Calibre "
+		"library's metadata.opf files once a day, and when you ask, on the Calibre library page under Books" : every);
 	if (view->patterns[0] != NULL) {
 		g_autofree gchar *joined = g_strjoinv("  ", view->patterns);
 

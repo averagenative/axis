@@ -205,12 +205,14 @@ axis_books_has_key(
 }
 
 /* The family name of a person, folded: the last word of the name that is
- * not a suffix ("Ann Example" -> "example"); %NULL for none. */
+ * not a suffix ("Ann Example" -> "example"; "Example, Ann" too); %NULL for
+ * none. */
 static gchar *
 family_of(const gchar *name)
 {
 	static const gchar *const suffixes[] = { "jr", "sr", "ii", "iii", "iv", NULL };
-	g_autofree gchar *words = axis_meta_book_words(name);
+	g_autofree gchar *natural = axis_books_author_natural(name);
+	g_autofree gchar *words = axis_meta_book_words(natural);
 	g_auto(GStrv) parts = NULL;
 	gint n;
 
@@ -358,6 +360,7 @@ load(
 	gboolean open = FALSE;
 	gboolean has_file = FALSE;
 	const gchar *handed = NULL;
+	const gchar *calibre = NULL;
 	Book *book;
 	guint i;
 
@@ -374,7 +377,9 @@ load(
 	        " EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
 	        "  WHERE bf.book_id = b.id AND lf.state = 'present'),"
 	        " (SELECT h.state FROM book_handover h WHERE h.book_id = b.id AND h.state IN ('handed', 'not_taken', 'taken')"
-	        "  ORDER BY h.state = 'taken', h.id DESC LIMIT 1)"
+	        "  ORDER BY h.state = 'taken', h.id DESC LIMIT 1),"
+	        " (SELECT cr.name FROM book_calibre_book cb JOIN library_root cr ON cr.id = cb.root_id"
+	        "  WHERE cb.title_id = b.title_id AND cb.match_state = 'matched' ORDER BY cb.id LIMIT 1)"
 	        " FROM book b JOIN meta_title t ON t.id = b.title_id JOIN book_profile p ON p.id = b.profile_id"
 	        " LEFT JOIN library_root r ON r.id = b.root_id LEFT JOIN volume v ON v.id = r.volume_id"
 	        " WHERE b.id = $1::bigint", 1, params, &row, error))
@@ -406,6 +411,7 @@ load(
 	book->author = g_strdup(axis_db_result_get_text(row, 0, 18));
 	axis_db_result_get_boolean(row, 0, 19, &has_file);
 	handed = axis_db_result_get_text(row, 0, 20);
+	calibre = axis_db_result_get_text(row, 0, 21);
 
 	want = axis_acquire_want_new();
 	want->owner_id = book->book_id;
@@ -435,6 +441,9 @@ load(
 	/* Once it has a file, never by itself (whatever its format). */
 	else if (!target->by_hand && has_file)
 		*skip = "it has a file in the library";
+	/* Nor once a Calibre library that Axis reads holds it (stage 3). */
+	else if (!target->by_hand && calibre != NULL)
+		*skip = "it is in a Calibre library that Axis reads";
 	/* Nor once it was handed to an ingest folder (stage 2): taken, or
 	 * waiting to be. */
 	else if (!target->by_hand && g_strcmp0(handed, "taken") == 0)
@@ -1193,6 +1202,7 @@ hand_preview(
 	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, want->owner_id);
 	const gchar *params[1];
 	const gchar *handed = NULL;
+	const gchar *calibre = NULL;
 	gboolean has_file = FALSE;
 	gboolean ingest = FALSE;
 
@@ -1202,17 +1212,25 @@ hand_preview(
 	        " (SELECT h.state FROM book_handover h WHERE h.book_id = $1::bigint"
 	        "  AND h.state IN ('handed', 'not_taken', 'taken') ORDER BY h.state = 'taken', h.id DESC LIMIT 1),"
 	        " coalesce((SELECT r.mode = 'handover' FROM book b JOIN library_root r ON r.id = b.root_id"
-	        "  WHERE b.id = $1::bigint), false)", 1, params, &row, error))
+	        "  WHERE b.id = $1::bigint), false),"
+	        " (SELECT cr.name FROM book b JOIN book_calibre_book cb ON cb.title_id = b.title_id"
+	        "  JOIN library_root cr ON cr.id = cb.root_id WHERE b.id = $1::bigint AND cb.match_state = 'matched'"
+	        "  ORDER BY cb.id LIMIT 1)", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) > 0) {
 		axis_db_result_get_boolean(row, 0, 0, &has_file);
 		handed = axis_db_result_get_text(row, 0, 1);
 		axis_db_result_get_boolean(row, 0, 2, &ingest);
+		calibre = axis_db_result_get_text(row, 0, 3);
 	}
-	if (!has_file && handed == NULL)
+	if (!has_file && handed == NULL && calibre == NULL)
 		g_ptr_array_add(preview->fills, g_strdup("the book"));
 	g_free(preview->import_text);
-	if (has_file)
+	if (!has_file && calibre != NULL)
+		preview->import_text = g_strdup_printf("The book is in the Calibre library %s already: once this has "
+			"downloaded, its import waits for you to import it anyway, since the library application makes a second "
+			"record of a book it is given again. The format profile is set aside.", calibre);
+	else if (has_file)
 		preview->import_text = g_strdup("The book has a file in the library already, and this version of Axis does "
 			"not replace a book's file: once it has downloaded, its import is blocked, and the download is left with "
 			"its client. The format profile is set aside.");
