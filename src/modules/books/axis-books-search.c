@@ -212,7 +212,7 @@ family_of(const gchar *name)
 {
 	static const gchar *const suffixes[] = { "jr", "sr", "ii", "iii", "iv", NULL };
 	g_autofree gchar *natural = axis_books_author_natural(name);
-	g_autofree gchar *words = axis_meta_book_words(natural);
+	g_autofree gchar *words = axis_books_name_words(natural);
 	g_auto(GStrv) parts = NULL;
 	gint n;
 
@@ -250,18 +250,33 @@ axis_books_names_family(
 	const GPtrArray *families,
 	const gchar     *text
 ){
-	g_autofree gchar *words = axis_meta_book_words(text);
+	g_autofree gchar *words = axis_books_name_words(text);
+	g_autofree gchar *spaced = axis_meta_book_words(text);
 	g_autofree gchar *padded = NULL;
+	g_auto(GStrv) parts = NULL;
 	guint i;
+	guint k;
 
 	if (words == NULL)
 		return FALSE;
 	padded = g_strdup_printf(" %s ", words);
 	for (i = 0; i < families->len; i++) {
-		g_autofree gchar *word = g_strdup_printf(" %s ", (const gchar *)g_ptr_array_index(families, i));
+		const gchar *family = g_ptr_array_index(families, i);
+		g_autofree gchar *word = g_strdup_printf(" %s ", family);
 
 		if (strstr(padded, word) != NULL)
 			return TRUE;
+	}
+	/* A hyphen written as a space ("Se ri" for "Se-ri"): two words of the
+	 * text joined are the family name. */
+	parts = g_strsplit(spaced != NULL ? spaced : "", " ", -1);
+	for (k = 0; parts[k] != NULL && parts[k + 1] != NULL; k++) {
+		g_autofree gchar *joined = g_strconcat(parts[k], parts[k + 1], NULL);
+
+		for (i = 0; i < families->len; i++) {
+			if (strcmp(joined, g_ptr_array_index(families, i)) == 0)
+				return TRUE;
+		}
 	}
 	return FALSE;
 }

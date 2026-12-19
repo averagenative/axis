@@ -546,7 +546,8 @@ store_book(
 	GError      **error
 ){
 	g_autoptr(AxisDbResult) stored = NULL;
-	g_autofree gchar *subtitle_key = axis_books_subtitle_key(read->stored.title);
+	g_autofree gchar *cleaned = axis_books_clean_title(read->stored.title, read->stored.authors);
+	g_autofree gchar *subtitle_key = axis_books_subtitle_key(cleaned);
 	g_autofree gchar *newest = first_read && newest_book_file(files) > 0 ?
 		g_strdup_printf("%" G_GINT64_FORMAT, newest_book_file(files)) : NULL;
 	g_autofree gchar *root = int_text(root_id);
@@ -557,7 +558,7 @@ store_book(
 	g_autofree gchar *isbns = strings_json(read->isbns);
 	g_autofree gchar *identifiers = identifiers_json(read->identifiers);
 	g_autofree gchar *file_list = files_json(files);
-	g_autofree gchar *title_key = axis_books_title_key(read->stored.title);
+	g_autofree gchar *title_key = axis_books_title_key(cleaned);
 	g_autofree gchar *author_key = axis_books_author_key(read->stored.authors);
 	gboolean title_kept = title_key != NULL && strlen(title_key) <= 1000;
 	const gchar *params[18];
