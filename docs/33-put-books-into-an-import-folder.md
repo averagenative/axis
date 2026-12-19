@@ -232,7 +232,8 @@ file without reading it, until fewer wait.
 - Axis sees new files sooner only at the top of the folder. A file in a
   folder below waits for the next look, within a minute.
 - A second file of a book stays in the import folder and is listed on the
-  **Import folder** page. The **Duplicates** page doesn't list it yet.
+  **Import folder** page, and in the **Books** section of the
+  **Duplicates** page.
 - Movies and TV have no import folder yet.
 
 ## Troubleshooting

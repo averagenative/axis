@@ -241,6 +241,26 @@ it may have converted the book, or set it aside as failed. To find out,
 look in Calibre-Web-Automated, which keeps a copy of each file that failed
 in its `processed_books` folders.
 
+### Have Axis confirm that the book is in the library
+
+When Axis can read Calibre-Web-Automated's Calibre library, it confirms
+each hand-over itself:
+
+1. Add the library's folder to Axis as a Books library folder of the kind
+   **A Calibre library that Axis only reads**, preferably on a disk mounted
+   read-only. See
+   [Recognize the books you already have](34-recognize-the-books-you-already-have.md#have-axis-read-a-calibre-library).
+2. Open **Media**, then **Books**, then **Calibre library**. In the card
+   **The Calibre library of each ingest folder**, choose that library beside
+   the ingest folder, and select **Save**.
+
+Once a read of the library finds the book (by its ISBN, another identifier,
+or a title and authors that only one book fits), the book's history says
+"The library application imported the file handed to ... as ...: it is in
+the Calibre library ..., at ...". Axis reads the library once a day, and
+within a minute when you select **Read now** on that page. A book that is
+in the library already is **In library**, and Axis doesn't hand it over.
+
 Calibre-Web-Automated adds a book that it already has as a new record. So
 that you don't get the same book twice, Axis doesn't hand a book over
 again by itself:

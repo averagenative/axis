@@ -131,13 +131,13 @@ filesystem, whether or not that disk is online.
 4. Choose **What it holds**: **Movies**, **TV**, **Music**,
    **Audiobooks**, **Books**, **Downloads**, **Other** or **YouTube**. Axis
    uses **Movies** and **TV** library folders for finding, downloading and
-   identifying today, and **Books** folders for finding and downloading
-   books (it doesn't identify the books that are already on a disk yet).
+   identifying today, and **Books** folders for finding, downloading and
+   recognizing books.
    A **Music** or **Audiobooks** folder is scanned, and nothing is found or
    downloaded for it. **YouTube** holds videos that you download from
    YouTube, apart from your movies and series; see [Download a video from
    YouTube](17-download-from-youtube.md).
-5. For a **Books** folder, choose its **Kind of folder**, one of three:
+5. For a **Books** folder, choose its **Kind of folder**, one of four:
    - **A folder Axis keeps itself**: Axis files its books here.
    - **An ingest folder that a library application watches**: Axis hands
      each book to that application. See
@@ -146,10 +146,16 @@ filesystem, whether or not that disk is online.
      you copy ebook files into it, and Axis files each one in a folder
      that it keeps. See
      [Put books into an import folder](33-put-books-into-an-import-folder.md).
+   - **A Calibre library that Axis only reads**: a library that Calibre or
+     Calibre-Web-Automated keeps. Axis reads its book folders' `metadata.opf`
+     files once a day to know which books you have, never opens its
+     `metadata.db`, and never writes in it. It may be the top of its disk.
+     See [Recognize the books you already have](34-recognize-the-books-you-already-have.md).
 
    A folder that holds anything else is always one that Axis keeps, and
-   Axis refuses an ingest folder or an import folder for another kind of
-   media. Movies and TV have no import folder yet.
+   Axis refuses an ingest folder, an import folder or a Calibre library for
+   another kind of media. Movies and TV have no import folder and no
+   Calibre library.
 6. Enter a **Name** if you want one. Select **Add the library folder**.
 
 Axis shows "The library folder has been added." and starts to scan it. When
@@ -162,7 +168,8 @@ Library folders on one disk never contain one another.
 Repeat for each folder. A typical setup has one **Movies** library folder and
 one **TV** library folder on each disk that holds them, and one **Books**
 library folder where you want the books, or an ingest folder, with an import
-folder beside it if you have ebook files to bring in.
+folder beside it if you have ebook files to bring in, and a Calibre library
+if Calibre-Web-Automated keeps one.
 
 ## Act on a disk that is filling up
 

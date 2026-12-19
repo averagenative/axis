@@ -749,6 +749,14 @@ assignment by hand, or a link made by hand can leave a second file linked
 to the same movie or episode. The **Duplicates** page lists those, says
 which file Axis would keep, and lets an administrator remove the others.
 
+Books differ: the page's **Books** section lists the files of one book by
+their ISBNs, or by their titles and first authors, in a Books folder that
+Axis keeps, a Calibre library that it reads, and an import folder. Axis
+recommends nothing for a book, needs no analysis of its files, and offers
+**Delete this file** for a file of a Books folder that it keeps, never for a
+file in a Calibre library. See
+[Recognize the books you already have](34-recognize-the-books-you-already-have.md#see-two-files-of-one-book-on-duplicates).
+
 A file that holds two episodes is not a duplicate by itself. It is listed
 only when one of its episodes has another file too.
 
