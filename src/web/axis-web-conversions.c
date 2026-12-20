@@ -2208,14 +2208,35 @@ axis_web_conversions_compat_verdict(
 ){
 	g_autoptr(AxisCompatReport) report = NULL;
 	g_autoptr(GError) error = NULL;
+	AxisCompatVerdict verdict;
+	guint libraries = 0;
 
-	if (compat == NULL || !axis_compat_is_enabled(compat))
+	if (accepted != NULL)
+		*accepted = NULL;
+	if (compat == NULL)
 		return AXIS_VERDICT_UNKNOWN;
-	if (!axis_compat_compute_report(compat, &report, &error)) {
-		g_message("conversions: the player check's verdict cannot be worked out: %s", error->message);
+	if (axis_compat_is_enabled(compat)) {
+		if (!axis_compat_compute_report(compat, &report, &error)) {
+			g_message("conversions: the player check's verdict cannot be worked out: %s", error->message);
+			return AXIS_VERDICT_UNKNOWN;
+		}
+		verdict = axis_compat_report_root_verdict_accepted(report, root_id, slug, &libraries, accepted);
+		/* A folder that a media server library maps is judged by its
+		 * libraries alone. */
+		if (libraries > 0)
+			return verdict;
+		g_clear_pointer(accepted, g_free);
+	}
+	/* No media server library maps the folder (or Player compatibility is
+	 * off): its verdict is unknown, and counts as accepted only with an
+	 * acceptance of the folder itself for the profile's current version
+	 * (add-conversion-api). */
+	if (accepted != NULL && !axis_compat_folder_accepted(compat, root_id, slug, accepted, &error)) {
+		g_message("conversions: the acceptance of library folder %" G_GINT64_FORMAT " cannot be read: %s", root_id,
+			error->message);
 		return AXIS_VERDICT_UNKNOWN;
 	}
-	return axis_compat_report_root_verdict_accepted(report, root_id, slug, NULL, accepted);
+	return AXIS_VERDICT_UNKNOWN;
 }
 
 /* ── The module ─────────────────────────────────────────────────── */

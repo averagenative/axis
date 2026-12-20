@@ -15,6 +15,21 @@ G_BEGIN_DECLS
 void axis_api_op_get_token(AxisApiCall *call);
 void axis_api_op_get_openapi(AxisApiCall *call);
 
+/* Conversions (api/axis-api-conversions.c; add-conversion-api). */
+void axis_api_op_list_profiles(AxisApiCall *call);
+void axis_api_op_get_profile(AxisApiCall *call);
+void axis_api_op_copy_profile(AxisApiCall *call);
+void axis_api_op_edit_profile(AxisApiCall *call);
+void axis_api_op_list_trials(AxisApiCall *call);
+void axis_api_op_prove_profile(AxisApiCall *call);
+void axis_api_op_list_library_folders(AxisApiCall *call);
+void axis_api_op_accept_folder_verdict(AxisApiCall *call);
+void axis_api_op_withdraw_folder_verdict(AxisApiCall *call);
+void axis_api_op_plan_conversion_run(AxisApiCall *call);
+void axis_api_op_get_conversion_run(AxisApiCall *call);
+void axis_api_op_start_conversion_run(AxisApiCall *call);
+void axis_api_op_resume_conversion_work(AxisApiCall *call);
+
 /* Answers with a document that is not checked against a schema: the
  * OpenAPI description alone, which is written from the table. */
 void
