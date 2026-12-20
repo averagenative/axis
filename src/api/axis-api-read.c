@@ -564,7 +564,8 @@ axis_api_read(
 
 	g_return_val_if_fail(op != NULL && error != NULL, NULL);
 
-	memset(error, 0, sizeof(*error));
+	/* An error of an earlier call goes (the caller zeroed it once). */
+	axis_api_read_error_clear(error);
 	input = g_new0(AxisApiInput, 1);
 	input->values = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, value_free);
 

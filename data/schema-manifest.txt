@@ -514,6 +514,11 @@ column	compat_evidence.profile	type=text	null=yes	default=	identity=	generated=
 column	compat_evidence.res_class	type=text	null=yes	default=	identity=	generated=
 column	compat_evidence.session_id	type=bigint	null=no	default=	identity=	generated=
 column	compat_evidence.stated_reason	type=text	null=yes	default=	identity=	generated=
+column	compat_folder_acceptance.accepted_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	compat_folder_acceptance.accepted_by	type=text	null=no	default=	identity=	generated=
+column	compat_folder_acceptance.profile_id	type=bigint	null=no	default=	identity=	generated=
+column	compat_folder_acceptance.revision_id	type=bigint	null=no	default=	identity=	generated=
+column	compat_folder_acceptance.root_id	type=bigint	null=no	default=	identity=	generated=
 column	compat_library.folders	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	compat_library.key	type=text	null=no	default=	identity=	generated=
 column	compat_library.kind	type=text	null=no	default=	identity=	generated=
@@ -2470,6 +2475,11 @@ constraint	compat_evidence.compat_evidence_form	type=check	definition=CHECK kind
 constraint	compat_evidence.compat_evidence_pkey	type=primary key	columns=session_id, kind, failed_property	nulls=distinct	deferrable=no	valid=yes
 constraint	compat_evidence.compat_evidence_reason	type=check	definition=CHECK stated_reason IS NULL OR char_lengthstated_reason <= 64	deferrable=no	valid=yes
 constraint	compat_evidence.compat_evidence_session_id_fkey	type=foreign key	columns=session_id	references=compat_session (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_form	type=check	definition=CHECK char_lengthaccepted_by >= 1 AND char_lengthaccepted_by <= 200 AND accepted_by !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_pkey	type=primary key	columns=root_id, profile_id	nulls=distinct	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_profile_id_fkey	type=foreign key	columns=profile_id	references=conversion_profile (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_revision	type=foreign key	columns=revision_id, profile_id	references=conversion_profile_revision (id, profile_id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	compat_library.compat_library_form	type=check	definition=CHECK key ~ '^[A-Za-z0-9_.:-]{1,128}$'::text AND kind = ANY ARRAY['movie'::text, 'show'::text, 'artist'::text, 'other'::text] AND title IS NULL OR char_lengthtitle <= 128 AND cardinalityfolders <= 32	deferrable=no	valid=yes
 constraint	compat_library.compat_library_kind	type=check	definition=CHECK server_kind ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
 constraint	compat_library.compat_library_pkey	type=primary key	columns=server_kind, key	nulls=distinct	deferrable=no	valid=yes
@@ -3792,6 +3802,7 @@ table	book_profile
 table	book_search
 table	compat_device
 table	compat_evidence
+table	compat_folder_acceptance
 table	compat_library
 table	compat_notify
 table	compat_path_map

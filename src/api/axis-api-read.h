@@ -57,7 +57,8 @@ G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisApiReadError, axis_api_read_error_clear)
  * @raw_query: (nullable): the query string as sent, not decoded
  * @body: (nullable): a POST's body
  * @length: its length
- * @error: (out caller-allocates): why it was refused
+ * @error: (out caller-allocates): why it was refused; zeroed by the caller
+ *   before its first use (what an earlier call left there is freed)
  *
  * Returns: (transfer full) (nullable): the input, or %NULL with @error set
  */
