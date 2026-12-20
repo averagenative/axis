@@ -300,12 +300,14 @@ test_get_token(Fixture *fx, gconstpointer data)
 static void
 test_hash_only(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *hash = axis_token_hash(fx->token);
-	g_autofree gchar *sql = g_strdup_printf("SELECT count(*) FROM api_token WHERE token_hash = '%s'", hash);
+	g_autofree gchar *hash = NULL;
+	g_autofree gchar *sql = NULL;
 	g_autofree gchar *found = NULL;
 	g_autofree gchar *rows = NULL;
 
 	SKIP_WITHOUT_DB(fx);
+	hash = axis_token_hash(fx->token);
+	sql = g_strdup_printf("SELECT count(*) FROM api_token WHERE token_hash = '%s'", hash);
 	found = query(fx, sql);
 	g_assert_cmpstr(found, ==, "1");
 	/* No column holds the token itself, nor the log. */
@@ -339,12 +341,12 @@ test_revoked(Fixture *fx, gconstpointer data)
 static void
 test_expired(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *hash = axis_token_hash(fx->token);
-	g_autofree gchar *wrong = NULL;
+	g_autofree gchar *hash = NULL;
 	AxisTestReply reply;
 	guint i;
 
 	SKIP_WITHOUT_DB(fx);
+	hash = axis_token_hash(fx->token);
 	/* Its time passed a second ago. */
 	axis_api_tokens_put(fx->tokens, fx->token_id, hash, "home-agent", TRUE, fx->alice, "alice",
 		g_get_real_time() - G_USEC_PER_SEC, FALSE);
@@ -481,11 +483,12 @@ test_maker_deleted(Fixture *fx, gconstpointer data)
 static void
 test_token_in_query(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *path = g_strdup_printf("/api/v1/token?access_token=%s", fx->token);
+	g_autofree gchar *path = NULL;
 	g_autofree gchar *why = NULL;
 	AxisTestReply reply;
 
 	SKIP_WITHOUT_DB(fx);
+	path = g_strdup_printf("/api/v1/token?access_token=%s", fx->token);
 	reply = call(fx, "GET", path, NULL, NULL, NULL);
 	assert_error(&reply, 400, "token-in-address");
 	axis_test_reply_clear(&reply);
@@ -502,10 +505,11 @@ test_token_in_query(Fixture *fx, gconstpointer data)
 static void
 test_other_classes(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *bare = g_strdup(fx->token + 8);
+	g_autofree gchar *bare = NULL;
 	AxisTestReply reply;
 
 	SKIP_WITHOUT_DB(fx);
+	bare = g_strdup(fx->token + 8);
 	/* A token without the prefix (as a worker's or a portal's looks), and
 	 * a scheme other than Bearer. */
 	reply = call(fx, "GET", "/api/v1/token", bare, NULL, NULL);
@@ -524,14 +528,18 @@ test_other_classes(Fixture *fx, gconstpointer data)
 static void
 test_two_headers(Fixture *fx, gconstpointer data)
 {
-	g_autofree gchar *value = g_strconcat("Bearer ", fx->token, NULL);
-	const gchar *const extra[] = { "Authorization", value, NULL };
+	g_autofree gchar *value = NULL;
 	AxisTestReply reply;
 
 	SKIP_WITHOUT_DB(fx);
+	value = g_strconcat("Bearer ", fx->token, NULL);
+	{
+	const gchar *const extra[] = { "Authorization", value, NULL };
+
 	reply = call(fx, "GET", "/api/v1/token", fx->token, NULL, extra);
 	assert_error(&reply, 401, "unauthorized");
 	axis_test_reply_clear(&reply);
+	}
 }
 
 static void
