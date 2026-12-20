@@ -139,3 +139,4 @@
 20261218020146_fake_releases.sql
 20261218171446_books_import_folder.sql
 20261219052349_books_identify.sql
+20261220213614_api_tokens.sql

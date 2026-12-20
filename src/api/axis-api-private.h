@@ -1,0 +1,30 @@
+/*
+ * axis-api-private.h - what the API's own files share: the operations'
+ * handlers and the schemas the table names
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef AXIS_API_PRIVATE_H
+#define AXIS_API_PRIVATE_H
+
+#include "api/axis-api.h"
+
+G_BEGIN_DECLS
+
+/* The API itself (api/axis-api-handlers.c). */
+void axis_api_op_get_token(AxisApiCall *call);
+void axis_api_op_get_openapi(AxisApiCall *call);
+
+/* Answers with a document that is not checked against a schema: the
+ * OpenAPI description alone, which is written from the table. */
+void
+axis_api_call_answer_document(
+	AxisApiCall *call,
+	gchar       *json
+);
+
+extern const AxisApiSchema axis_api_schema_token_answer;
+
+G_END_DECLS
+
+#endif /* AXIS_API_PRIVATE_H */
