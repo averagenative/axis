@@ -89,6 +89,7 @@ it, but it finds and downloads nothing for them.
 | Send Axis's own connections through a VPN, and know what stops while the VPN is down | [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md) |
 | Let Plex or Jellyfin see what Axis imports, and map their paths to Axis's | [Use Plex or Jellyfin beside Axis](21-use-plex-or-jellyfin-beside-axis.md) |
 | Turn plugins on, and approve, set up and stop one | [Use plugins](24-use-plugins.md) |
+| Let an agent or a script drive conversions with an API token: profiles, trials, proving and standing runs | [Let an agent or a script drive Axis](35-drive-axis-from-an-agent-or-script.md) |
 | Run a script of mine when a download finishes or a conversion fails, or let it decide | [Run scripts on events](25-run-scripts-on-events.md) |
 | Be told by Discord, ntfy, Gotify, a Matrix room, or a server of mine when something needs my attention | [Get notices outside Axis](26-get-notices-outside-axis.md) |
 | Run a small Matrix server of my own, so that Axis's notices reach a Matrix app on my phone | [Run your own Matrix server for notices](32-run-your-own-matrix-server.md) |

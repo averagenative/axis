@@ -1,0 +1,28 @@
+# Tasks
+
+## 1. The folder's acceptance
+
+- [x] 1.1 Migration `20261220221541_folder_verdict_acceptance`: `compat_folder_acceptance` keyed by the library folder and the profile, with the version, who and when; it goes with its folder or its profile.
+- [x] 1.2 `axis_compat_accept_folder()`: refused without a person, for another version than shown, for a profile that does not apply to the folder, for a folder that does not exist, and for a folder a media server library maps; accepting again replaces.
+- [x] 1.3 `axis_compat_withdraw_folder()`, `axis_compat_folder_accepted()`, `axis_compat_folder_acceptances()`, `axis_compat_folder_mapped()`.
+- [x] 1.4 `axis_web_conversions_compat_verdict()`: with no media server library behind the folder (or Player compatibility off), unknown, with the folder's acceptance for the current version as its words; with one, the libraries' verdicts alone.
+- [x] 1.5 The pairing card: what accepting means, its box, the button; who and when once accepted, with a button to withdraw; the notices; audit lines.
+- [x] 1.6 Tests: `tests/test-compat-folder.c` (accepted, refused, another version, mapped, removed).
+
+## 2. The operations
+
+- [x] 2.1 The schemas, parameters, errors and entries in `src/api/axis-api-ops-conversions.inc`.
+- [x] 2.2 The handlers in `src/api/axis-api-conversions.c`, each calling its page's engine function, with the engine's errors mapped to the API's words.
+- [x] 2.3 The `DOCUMENT` parameter kind in the reader, the writer's check and the generated reference.
+- [x] 2.4 The reference regenerated (`make api-docs`).
+- [ ] 2.5 Tests of each operation against a test daemon with conversions (today: the table's rules, the examples against their schemas, and the operations called by hand against a copy of one installation's database).
+
+## 3. Documentation
+
+- [x] 3.1 `docs/35-drive-axis-from-an-agent-or-script.md`: the walk-through from a built-in profile to a standing run, with the Verified note.
+- [x] 3.2 `docs/10-convert-a-whole-library.md`: replacing originals in a folder no media server maps.
+- [ ] 3.3 `openspec/project.md`: the known limits.
+
+## 4. Review
+
+- [ ] 4.1 A review by someone who did not write it: the change deletes originals.

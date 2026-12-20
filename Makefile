@@ -18,6 +18,7 @@
 #                        tests/tools/check-made-up.py)
 #   make check-migration-order  only the check that the migrations reach main
 #                        in the order of their names (python3, no network)
+#   make api-docs        the API reference under docs/api/, from the operation table
 #   make new-migration NAME=name  a new migration, named by the UTC time
 #   make check-book-markup  only the check that a book's pages place no raw
 #                        markup (python3; tests/tools/check-book-markup.py)
@@ -1038,6 +1039,14 @@ run-jellyfin: $(AXISD) $(LIVE_BINS)
 # migration (or renaming one), and commit the file with the migration;
 # /db/schema/manifest fails until then.
 .PHONY: schema-manifest
+# The API reference under docs/api/ (openapi.json, README.md and a page for
+# each operation), written from the operation table (src/api/axis-api-ops.c);
+# tests/test-api-docs.c fails in make check when it is old.
+.PHONY: api-docs
+api-docs: $(OUTDIR)/tests/test-api-docs
+	$(Q)AXIS_API_DOCS_WRITE=1 $(OUTDIR)/tests/test-api-docs -q
+	@echo "  GEN     docs/api/"
+
 schema-manifest: $(OUTDIR)/tests/test-db-schema
 	$(Q)AXIS_SCHEMA_MANIFEST_WRITE=$(abspath $(SCHEMA_MANIFEST)) $(TESTDIR)/with-postgres.sh \
 		$(OUTDIR)/tests/test-db-schema -p /db/schema/manifest

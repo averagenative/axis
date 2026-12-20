@@ -496,6 +496,33 @@ because you made a new version of the profile, the run pauses itself and
 switch its standing off, and then make a new standing run with the current
 version.
 
+## Replace originals in a folder no media server maps
+
+A replacement needs the playback verdict of the file's library folder to be
+safe, or unknown and accepted. The verdict comes from the media server
+libraries mapped to the folder on **Player compatibility**. A folder that no
+media server library maps has nothing behind its verdict: it is unknown, and
+a run that replaces originals pauses itself at its first file there. That is
+the case when you use no media server, or when your media server reads
+copies of the library kept in other folders.
+
+If your players can play what the profile makes, you may accept that unknown
+verdict for the folder:
+
+1. Open **Library**, then **Conversion profiles**, then **Assign
+   conversion profiles to library folders**, and choose the profile in the
+   folder's row. A card names the folder and the profile.
+2. Under its playback verdict, read what accepting means, and tick the box.
+3. Select **Accept the unknown verdict for this folder**.
+
+The acceptance counts for the profile's current version only: a new version
+needs it again. It counts only while no media server library maps the
+folder; once one does, that library's verdict decides. It never lets a risky
+verdict through. To take it back, select **Withdraw the acceptance** on the
+same card. Through the API, the same are `accept_folder_verdict` and
+`withdraw_folder_verdict`
+([Let an agent or a script drive Axis](35-drive-axis-from-an-agent-or-script.md)).
+
 ## What the screen shows
 
 Axis stops a run by itself in a few cases and says why on the run page:
