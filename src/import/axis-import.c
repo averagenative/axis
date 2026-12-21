@@ -366,7 +366,9 @@ static const AxisSettingInfo setting_table[] = {
 	  "When an upgrade replaces a movie's file, the old one is moved into .axis-recycle at the top of its disk "
 	  "and kept this long, so that it can be put back by hand. Its space stays used until then. 0: removed as soon "
 	  "as the upgrade is complete and recorded. The default is two days. A file removed on the Duplicates page is "
-	  "kept the same way and as long; with 0 it is deleted for good at the next clean-up.", 0, "2d", 0, 365 * 86400,
+	  "kept the same way and as long; with 0 it is deleted for good at the next clean-up. It also sets how long "
+	  "the files that a Books import folder moves out (second copies, covers and other small files left with a "
+	  "filed book, and files deleted on its page) are kept there.", 0, "2d", 0, 365 * 86400,
 	  0, 0, NULL },
 	{ AXIS_IMPORT_SETTING_DIR_MODE, AXIS_SETTING_STRING, "Permissions of new folders (octal)",
 	  "Octal, as chmod takes it (0755), and at least 0700. Only folders Axis makes get it; files, and anything "

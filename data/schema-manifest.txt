@@ -383,6 +383,7 @@ column	book_handover.state	type=text	null=no	default='handed'::text	identity=	ge
 column	book_handover.taken_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_handover.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	book_import_folder.add_books	type=boolean	null=no	default=true	identity=	generated=
+column	book_import_folder.cleanup	type=boolean	null=no	default=true	identity=	generated=
 column	book_import_folder.dest_root_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_import_folder.lease_ok	type=boolean	null=yes	default=	identity=	generated=
 column	book_import_folder.look_cursor	type=text	null=no	default=''::text	identity=	generated=	collation=C
@@ -400,6 +401,7 @@ column	book_import_item.book_file_id	type=bigint	null=yes	default=	identity=	gen
 column	book_import_item.book_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_import_item.candidates	type=jsonb	null=yes	default=	identity=	generated=
 column	book_import_item.claim_name	type=text	null=yes	default=	identity=	generated=
+column	book_import_item.copy_judged	type=boolean	null=no	default=false	identity=	generated=
 column	book_import_item.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_import_item.ctime_ns	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.cut_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -432,11 +434,20 @@ column	book_import_item.size_bytes	type=bigint	null=no	default=0	identity=	gener
 column	book_import_item.state	type=text	null=no	default='settling'::text	identity=	generated=
 column	book_import_item.step	type=text	null=yes	default=	identity=	generated=
 column	book_import_item.still_since	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_import_item.tidy	type=boolean	null=no	default=false	identity=	generated=
 column	book_import_item.token	type=uuid	null=yes	default=	identity=	generated=
 column	book_import_item.tries	type=integer	null=no	default=0	identity=	generated=
 column	book_import_item.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_import_item.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	book_import_item.waiting_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_import_removal.by_user	type=text	null=yes	default=	identity=	generated=
+column	book_import_removal.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_import_removal.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_import_removal.item_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_import_removal.kind	type=text	null=no	default=	identity=	generated=
+column	book_import_removal.path	type=text	null=no	default=	identity=	generated=	collation=C
+column	book_import_removal.recycle_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_removal.root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.calibre_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.ingest_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.set_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -2357,7 +2368,7 @@ constraint	book_disk_file.book_disk_file_file_id_fkey	type=foreign key	columns=f
 constraint	book_disk_file.book_disk_file_form	type=check	definition=CHECK format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND state = ANY ARRAY['ok'::text, 'locked'::text, 'not_format'::text, 'unreadable'::text] AND size_bytes >= 0 AND problem IS NULL OR char_lengthproblem >= 1 AND char_lengthproblem <= 1000 AND said_title IS NULL OR char_lengthsaid_title >= 1 AND char_lengthsaid_title <= 1000 AND said_authors IS NULL OR char_lengthsaid_authors >= 1 AND char_lengthsaid_authors <= 2000 AND said_language IS NULL OR char_lengthsaid_language >= 1 AND char_lengthsaid_language <= 1000 AND said_isbn IS NULL OR said_isbn ~ '^97[89][0-9]{10}$'::text AND title_key IS NULL OR char_lengthtitle_key >= 1 AND char_lengthtitle_key <= 1000 AND subtitle_key IS NULL OR title_key IS NOT NULL AND char_lengthsubtitle_key >= 1 AND char_lengthsubtitle_key <= 1000 AND author_key IS NULL OR char_lengthauthor_key >= 1 AND char_lengthauthor_key <= 1000	deferrable=no	valid=yes
 constraint	book_disk_file.book_disk_file_pkey	type=primary key	columns=file_id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_event.book_event_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'upgraded'::text, 'hand_link'::text, 'handed_over'::text, 'handover_taken'::text, 'handover_not_taken'::text, 'taken_back'::text, 'converted'::text, 'convert_failed'::text, 'identified'::text, 'unlinked'::text, 'in_calibre'::text, 'handover_imported'::text]	deferrable=no	valid=yes
+constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'upgraded'::text, 'hand_link'::text, 'handed_over'::text, 'handover_taken'::text, 'handover_not_taken'::text, 'taken_back'::text, 'converted'::text, 'convert_failed'::text, 'identified'::text, 'unlinked'::text, 'in_calibre'::text, 'handover_imported'::text, 'copy_removed'::text]	deferrable=no	valid=yes
 constraint	book_event.book_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_event.book_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	book_event.book_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2398,6 +2409,11 @@ constraint	book_import_item.book_import_item_form	type=check	definition=CHECK ki
 constraint	book_import_item.book_import_item_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_form	type=check	definition=CHECK kind = ANY ARRAY['second_copy'::text, 'companion'::text, 'person'::text] AND path <> ''::text AND octet_lengthpath <= 4096 AND path !~ '^/|/$|//'::text AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200 AND kind = 'person'::text OR by_user IS NULL	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_item_id_fkey	type=foreign key	columns=item_id	references=book_import_item (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_recycle_id_fkey	type=foreign key	columns=recycle_id	references=import_recycle (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_calibre_root_id_fkey	type=foreign key	columns=calibre_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_form	type=check	definition=CHECK ingest_root_id <> calibre_root_id AND set_by IS NULL OR char_lengthset_by >= 1 AND char_lengthset_by <= 200	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_ingest_root_id_fkey	type=foreign key	columns=ingest_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
@@ -3395,6 +3411,10 @@ index	book_import_item.book_import_item_import	unique=no	definition=USING btree 
 index	book_import_item.book_import_item_open	unique=yes	definition=USING btree (root_id, path) WHERE (state <> ALL (ARRAY['done'::text, 'dismissed'::text, 'gone'::text, 'held'::text]))	valid=yes
 index	book_import_item.book_import_item_path	unique=no	definition=USING btree (root_id, path, id)	valid=yes
 index	book_import_item.book_import_item_state	unique=no	definition=USING btree (state, root_id)	valid=yes
+index	book_import_item.book_import_item_tidy	unique=no	definition=USING btree (root_id) WHERE tidy	valid=yes
+index	book_import_removal.book_import_removal_item	unique=no	definition=USING btree (item_id)	valid=yes
+index	book_import_removal.book_import_removal_recycle	unique=yes	definition=USING btree (recycle_id)	valid=yes
+index	book_import_removal.book_import_removal_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	book_ingest_calibre.book_ingest_calibre_library	unique=no	definition=USING btree (calibre_root_id)	valid=yes
 index	book_place.book_place_book_idx	unique=no	definition=USING btree (book_id)	valid=yes
 index	book_place.book_place_conversion_idx	unique=no	definition=USING btree (conversion_id)	valid=yes
@@ -3652,6 +3672,7 @@ sequence	book_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775
 sequence	book_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_handover.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_item.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_import_removal.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_notify.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3739,6 +3760,7 @@ table	book_grab
 table	book_handover
 table	book_import_folder
 table	book_import_item
+table	book_import_removal
 table	book_ingest_calibre
 table	book_place
 table	book_profile

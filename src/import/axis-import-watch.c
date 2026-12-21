@@ -110,6 +110,7 @@ void
 axis_import_watch_result_clear(AxisImportWatchResult *result)
 {
 	g_clear_pointer(&result->entries, g_ptr_array_unref);
+	g_clear_pointer(&result->empty, g_ptr_array_unref);
 	g_clear_pointer(&result->cursor, g_free);
 	g_clear_pointer(&result->problem, g_free);
 }
@@ -236,6 +237,7 @@ walk_folder(
 	const gchar *cursor = walk->look->cursor;
 	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(name_free);
 	gboolean long_listed = FALSE;
+	gboolean whole = TRUE;
 	DIR *stream;
 	gint copy;
 	guint i;
@@ -260,14 +262,17 @@ walk_folder(
 		errno = 0;
 		d = readdir(stream);
 		if (d == NULL) {
-			if (errno != 0)
+			if (errno != 0) {
 				trouble(walk, prefix, errno);
+				whole = FALSE;
+			}
 			break;
 		}
 		if (strcmp(d->d_name, ".") == 0 || strcmp(d->d_name, "..") == 0)
 			continue;
 		if (names->len >= AXIS_IMPORT_WATCH_MAX_NAMES) {
 			trouble(walk, prefix, E2BIG);
+			whole = FALSE;
 			break;
 		}
 		{
@@ -282,6 +287,23 @@ walk_folder(
 	}
 	closedir(stream);
 	g_ptr_array_sort(names, by_stored);
+	/* A folder below the top that holds no name at all, read whole: listed
+	 * apart, with its own five values (a module may remove it). */
+	if (whole && names->len == 0 && prefix[0] != '\0') {
+		struct stat here;
+
+		if (fstat(dir, &here) == 0 && S_ISDIR(here.st_mode)) {
+			AxisImportWatchEntry *entry = g_new0(AxisImportWatchEntry, 1);
+			const gchar *slash = strrchr(prefix, '/');
+
+			entry->kind = AXIS_IMPORT_WATCH_EMPTY;
+			entry->path = g_strdup(prefix);
+			entry->name = g_strdup(slash != NULL ? slash + 1 : prefix);
+			entry->depth = depth > 0 ? depth - 1 : 0;
+			axis_import_watch_values_of(&here, &entry->values);
+			g_ptr_array_add(walk->result->empty, entry);
+		}
+	}
 
 	for (i = 0; i < names->len && !walk->stopped; i++) {
 		const Name *one = g_ptr_array_index(names, i);
@@ -397,6 +419,7 @@ axis_import_watch_look(
 
 	memset(result, 0, sizeof(*result));
 	result->entries = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_watch_entry_free);
+	result->empty = g_ptr_array_new_with_free_func((GDestroyNotify)axis_import_watch_entry_free);
 	result->clean = TRUE;
 	result->cursor = g_strdup(look->cursor != NULL ? look->cursor : "");
 	if (fstat(top, &st) != 0 || !S_ISDIR(st.st_mode)) {
