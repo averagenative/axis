@@ -722,8 +722,9 @@ kind_card(
 		root->mode == AXIS_ROOT_MODE_IMPORT ?
 		"This is an import folder: Axis takes each book file put here once it stops changing, checks it, finds its "
 		"book, and moves it into the Books folder chosen for it. What waits for you, and where its books are filed, "
-		"are on the Import folder page under Books. Axis never deletes anything here, and never removes a folder. "
-		"Axis does not scan it." :
+		"are on the Import folder page under Books. Once a book is filed, Axis cleans up after it, unless that page "
+		"says not to: a second copy of the book, and the covers and other small files left in its folder, go to the "
+		"recycle folder of the disk, and a folder left empty is removed. Axis does not scan it." :
 		root->mode == AXIS_ROOT_MODE_CALIBRE ?
 		"This is a Calibre library that Axis only reads: once a day, and when you ask, Axis reads each book folder's "
 		"metadata.opf to know which books are already there. It never opens metadata.db, and never writes, moves, "

@@ -478,9 +478,11 @@ axis_web_storage_media_select(
  * name. */
 #define KIND_IMPORT_TEXT "Put book files here, or folders of them. Axis takes each file once it stops changing, " \
 	"checks it, finds its book, and moves it into the Books folder you choose for it on the Import folder page under " \
-	"Books. A file that it cannot match, a second file of a book, and a locked or broken file stay here, and Axis " \
-	"lists them on the Import folder page. Axis never deletes anything here, and never removes a folder. The folder " \
-	"must be a folder inside the disk, not the disk's top; Axis does not scan it, and no book has it as its folder."
+	"Books. A file that it cannot match, and a locked or broken file, stay here, and Axis lists them on the Import " \
+	"folder page. Once a book is filed, Axis cleans up after it (a setting on that page, on unless you turn it off): " \
+	"a second copy of the book, and the covers and other small files left in its folder, go to the recycle folder of " \
+	"the disk, and a folder left empty is removed. The folder must be a folder inside the disk, not the disk's top; " \
+	"Axis does not scan it, and no book has it as its folder."
 
 /* (Stage 3.)  Which books it holds is on the Calibre library page under
  * Books. */
