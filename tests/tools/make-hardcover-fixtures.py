@@ -36,9 +36,10 @@
 #    of a search with one of another shape (books-other-shape.json) have the
 #    omnibus's "compilation" as text: Axis leaves that book out and reads
 #    the others.
-#  - Errors: a question that no longer fits (errors.json, "validation-failed")
-#    and one Hardcover could not answer just now (graphql-busy.json,
-#    "postgres-error").
+#  - Errors: a question that no longer fits (errors.json, "validation-failed"),
+#    one Hardcover could not answer just now (graphql-busy.json,
+#    "postgres-error"), and a token it does not take, answered with a 200 as
+#    Hasura does (graphql-invalid-jwt.json, "invalid-jwt").
 #  - Covers: the third book's on assets.hardcover.app, the host Axis reads
 #    (assumption 12); the omnibus's on another host and the duplicate's over
 #    http, which Axis does not read; the first book has none.
@@ -290,6 +291,8 @@ def fixtures():
                                       "extensions": {"path": "$.selectionSet.books_by_pk", "code": "validation-failed"}}]}
     out["graphql-busy.json"] = {"errors": [{"message": "database query error",
                                             "extensions": {"path": "$", "code": "postgres-error"}}]}
+    out["graphql-invalid-jwt.json"] = {"errors": [{"message": "Could not verify JWT: JWTExpired",
+                                                   "extensions": {"path": "$", "code": "invalid-jwt"}}]}
     out["device.json"] = {"device_code": "made-up-device-code-0001", "user_code": "WXYZ-2345",
                           "verification_uri": "https://hardcover.app/link",
                           "verification_uri_complete": "https://hardcover.app/link?user_code=WXYZ-2345",

@@ -631,6 +631,14 @@ answer. The system log has one line for such an answer: how many entries
 Axis left out, why it left out the first, and the first one's Hardcover
 id.
 
+A search whose answer left out a book isn't kept as current: the next
+search asks Hardcover again. When a file of the import folder fits none of
+the books that Axis could read in such an answer, Axis doesn't decide that
+no book fits, because the book that was left out may be the file's. The
+file waits, and Axis tries again later. When Axis leaves out one of the
+series of a book, it keeps the series that it stored for the book before,
+so a series that you follow doesn't lose the book.
+
 Axis can't read an answer when the answer as a whole has another shape:
 it isn't JSON, it has no data, a list is missing, or none of a list's
 entries can be read. Axis then shows the details it stored before, and the
@@ -643,20 +651,37 @@ be read" with the reason. The next answer that Axis can read ends it.
 When Hardcover says that Axis's question no longer fits its catalog, the
 card and the notice also say that a newer version of Axis may be needed.
 When Hardcover answers with an error of its own, such as a timeout or a
-database error, Axis counts that as no answer: it tries again later, as
-when Hardcover is down, and the answers aren't marked as unreadable.
+database error, Axis asks that question again later, and the answers
+aren't marked as unreadable. Axis's other questions go on as before: Axis
+waits before it asks Hardcover anything again only when Hardcover doesn't
+answer at all. When Hardcover's answer says that it doesn't take Axis's
+sign-in, Axis renews the sign-in once, as it does when Hardcover's access
+expires.
 
 ### How Axis matches a title
 
-When Axis looks a file's title up, it leaves out a last bracket that only
-notes the edition, as it leaves out a series and a publisher's label such
-as "A Novel". For example, Axis looks up "The Lanternwright (with bonus
-short story The Copperfen Gate): A Novel" as "The Lanternwright". A note of
-the edition starts with "with", "includes", "including", "plus" or
-"featuring", or holds a word such as "bonus", "edition", "unabridged",
-"tie-in", "excerpt", "illustrated", "anniversary" or "deluxe". A bracket
-that names an omnibus, a box set or a volume, such as "(Omnibus Edition)"
-or "(Part 2)", stays, because those are other books.
+Axis first looks a file's title up as the file writes it, without a
+series in brackets and without a publisher's label such as "A Novel". Only
+when no book fits does Axis look the title up again without a last bracket
+that only notes the edition. For example, Axis looks up "The Lanternwright
+(with bonus short story The Copperfen Gate): A Novel" first as "The
+Lanternwright (with bonus short story The Copperfen Gate)", and then as
+"The Lanternwright". So a file named "Grey (Movie Tie-in Edition)" matches
+the book of that name when Hardcover lists one, and "Grey" otherwise. A
+file named "Grey" never matches "Grey (Movie Tie-in Edition)".
+
+A note of the edition holds a word such as "bonus", "edition",
+"unabridged", "tie-in", "illustrated", "anniversary" or "deluxe". A bracket
+that starts with "with", "includes", "including", "plus" or "featuring" is
+a note only when it names something that comes with the book, such as a
+bonus story, an excerpt, a chapter or an afterword, so "(With Love)" stays.
+These brackets also stay, because they can name another book:
+
+- A sample, an excerpt or a preview, such as "(Sample)".
+- An omnibus or a box set, such as "(Omnibus Edition)".
+- A volume or a number, such as "(Part 2)", "(Deluxe Edition, Book Two)"
+  or "(Deluxe Edition 2)". A year, as in "(2019 Edition)", and an
+  anniversary, as in "(25th Anniversary Edition)", aren't numbers here.
 
 ## The checklist on the dashboard
 
@@ -676,6 +701,7 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "Hardcover sign-in is not available" | This build of Axis has no Hardcover client id, and none is set in **Settings**. | Set **Hardcover client id** in the **Books** card of **Settings**, or use a build that has one. |
 | "Hardcover's answers cannot be read" in **Needs attention** | Three of Hardcover's answers in a row had a shape that Axis doesn't read. The notice gives the reason. Axis keeps the details it stored before and shows them. | Open **Book details** to read when and why. If the notice says that a newer version of Axis may be needed, update Axis. Otherwise, wait: the next answer that Axis can read ends the notice. |
 | "Hardcover's answer about this file could not be read: ..." on a file of the import folder | Hardcover answered about the file, and Axis couldn't read the answer. | Nothing. Axis tries again later, as when Hardcover doesn't answer. |
+| "Hardcover's answer about this file left out 2 books it could not read: ..." on a file of the import folder | Axis left books out of Hardcover's answer, and none of the books it could read fits the file. | Nothing. Axis tries again later. If the reason stays, the system log says why Axis left the books out. |
 | "The sign-in was declined at Hardcover." | Someone declined Axis at Hardcover. | Start the sign-in again. |
 | "... knows no book with the ISBN ..." | Open Library has no edition with that ISBN. | Check the digits, or search by the title or the author. |
 | "Axis manages that book already." | The book is in Books, perhaps found by another edition's ISBN. | Follow **Open the book**. |
@@ -748,10 +774,12 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   shape, a question that no longer fits, an error of Hardcover's own, the
   notice after three answers in a row and the **Hardcover** card are
   covered by the test suite on 2026-12-21 with a stand-in Hardcover
-  (`tests/test-meta-hardcover.c` and its fuzz target). A title with a note
-  of its edition is covered by `tests/test-identify-books.c` and
-  `tests/test-meta-hardcover.c`, and the import folder's reason by
-  `tests/test-books-import-folder.c`.
+  (`tests/test-meta-hardcover.c` and its fuzz target), and so are a search
+  answer with a book left out, an error that refuses Axis's sign-in, and a
+  followed series whose book's series place was left out
+  (`tests/test-web-books.c`). A title with a note of its edition is covered
+  by `tests/test-identify-books.c` and `tests/test-meta-hardcover.c`, and
+  the import folder's reason by `tests/test-books-import-folder.c`.
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,

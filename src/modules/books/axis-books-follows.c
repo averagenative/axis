@@ -559,12 +559,15 @@ series_reason(
 
 /* What the series' follow takes of the series as stored: each work it has
  * no final record of (one met before and skipped is weighed again, so that
- * a place Hardcover corrects is taken); and the works Hardcover no longer
- * lists in it. */
+ * a place Hardcover corrects is taken); and, when Hardcover's whole list
+ * was read (@whole), the works it no longer lists in it.  A list that was
+ * cut, or that left a work out, marks nothing gone: the work may still be
+ * in the series, whatever the store holds now. */
 static gboolean
 apply_series(
 	AxisBooks     *self,
 	const Follow  *follow,
+	gboolean       whole,
 	const gchar   *user,
 	guint         *added,
 	GError       **error
@@ -609,7 +612,12 @@ apply_series(
 	others_clear(&others);
 	if (!ok)
 		return FALSE;
-	/* A work Hardcover no longer lists stays managed; its page says so. */
+	/* A work Hardcover no longer lists stays managed; its page says so.  A
+	 * work listed again is no longer gone, whole list or not. */
+	if (!whole)
+		return axis_db_pool_exec(self->pool, "UPDATE book_follow_work w SET gone_at = NULL WHERE w.follow_id ="
+			" $2::bigint AND w.gone_at IS NOT NULL AND EXISTS (SELECT 1 FROM meta_book_series_member m WHERE"
+			" m.series_id = $1::bigint AND m.title_id = w.title_id)", 2, params, NULL, error);
 	return axis_db_pool_exec(self->pool, "UPDATE book_follow_work w SET gone_at = CASE WHEN EXISTS (SELECT 1"
 		" FROM meta_book_series_member m WHERE m.series_id = $1::bigint AND m.title_id = w.title_id) THEN NULL"
 		" ELSE coalesce(w.gone_at, now()) END WHERE w.follow_id = $2::bigint", 2, params, NULL, error);
@@ -1137,6 +1145,7 @@ axis_books_follow_start(
 	gboolean started = FALSE;
 	gint64 profile_id = 0;
 	gint64 stored = 0;
+	gboolean whole = FALSE;
 	AxisDbConn *conn;
 	gboolean ok;
 
@@ -1180,7 +1189,7 @@ axis_books_follow_start(
 	/* Hardcover, now: a person's question.  "All books" was asked in the
 	 * review; what the person confirms is read from the store. */
 	if (spec->kind == AXIS_BOOKS_FOLLOW_SERIES) {
-		if (!axis_meta_fetch_series_works(self->meta, PROVIDER, key, 0, NULL, &stored, error))
+		if (!axis_meta_fetch_series_works(self->meta, PROVIDER, key, 0, NULL, &stored, &whole, error))
 			return FALSE;
 	} else if (!spec->all) {
 		if (!axis_meta_fetch_author_works(self->meta, PROVIDER, key, 0, NULL, &ids, NULL, error))
@@ -1260,7 +1269,7 @@ axis_books_follow_start(
 	if (follow == NULL)
 		return FALSE;
 	if (spec->kind == AXIS_BOOKS_FOLLOW_SERIES)
-		ok = apply_series(self, follow, user, added, error);
+		ok = apply_series(self, follow, whole, user, added, error);
 	else
 		ok = start_author(self, follow, ids, follow->picked, user, added, error);
 	return ok && note_read(self, follow->id, error);
@@ -1440,8 +1449,8 @@ refresh_follow(
 			kind_word(follow->kind));
 		ok = FALSE;
 	} else if (follow->kind == AXIS_BOOKS_FOLLOW_SERIES) {
-		ok = axis_meta_fetch_series_works(self->meta, PROVIDER, follow->key, share, cancellable, &stored, &local) &&
-			apply_series(self, follow, user, added, &local);
+		ok = axis_meta_fetch_series_works(self->meta, PROVIDER, follow->key, share, cancellable, &stored, &complete,
+			&local) && apply_series(self, follow, complete, user, added, &local);
 		if (!ok && g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND)) {
 			g_clear_error(&local);
 			g_set_error(&local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "Hardcover lists no book in the series %s "

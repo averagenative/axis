@@ -85,7 +85,9 @@ axis_meta_hardcover_left_out_clear(AxisMetaHardcoverLeftOut *left);
  *
  * The answer {"data": {"books_by_pk": {...}}}; a books_by_pk of null fails
  * with %AXIS_META_ERROR_NOT_FOUND.  The work itself, its people and its
- * lists are the frame: one of another shape fails the answer.
+ * lists are the frame: one of another shape fails the answer.  A place in a
+ * series left out marks the work's places partial
+ * (AxisMetaBook.series_partial), so that storing them takes none away.
  */
 gboolean
 axis_meta_hardcover_parse_work(
@@ -159,7 +161,9 @@ axis_meta_hardcover_parse_isbn(
  * the list is marked cut (@list->cut), so that no work stored as a member
  * is taken out of the series by this answer; a book listed twice is read
  * once.  No entry at all, or none with a book that is kept, fails with
- * %AXIS_META_ERROR_NOT_FOUND, so that a series is never read as empty. */
+ * %AXIS_META_ERROR_NOT_FOUND, so that a series is never read as empty; but
+ * when an entry was left out and none is kept, the answer is one Axis
+ * cannot read (%AXIS_META_ERROR_UNREADABLE), not one that lists none. */
 gboolean
 axis_meta_hardcover_parse_series(
 	const gchar               *text,

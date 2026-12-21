@@ -292,7 +292,7 @@ data_of(
 	const AxisJsonNode *root = axis_json_doc_get_root(doc);
 	const AxisJsonNode *data;
 
-	if (axis_meta_json_graphql_refused(LABEL, root, error))
+	if (axis_meta_json_graphql_refused(LABEL, root, NULL, error))
 		return NULL;
 	data = axis_json_member(root, "data");
 	if (axis_json_type(data) != AXIS_JSON_OBJECT) {
@@ -509,7 +509,9 @@ position_of(const AxisJsonNode *place)
 	return axis_meta_book_position_of(number);
 }
 
-/* A work's places in series; a place of another shape is left out. */
+/* A work's places in series; a place of another shape is left out, and
+ * then the work's places are partial (book->series_partial): storing them
+ * takes no place away. */
 static void
 add_series(
 	AxisMetaTitle            *title,
@@ -519,6 +521,8 @@ add_series(
 	AxisMetaBook *book = title->book;
 	guint i;
 
+	if (axis_json_length(list) > MAX_ENTRIES)
+		book->series_partial = TRUE;
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
 		const AxisJsonNode *place = axis_json_element(list, i);
 		const AxisJsonNode *series = axis_json_member(place, "series");
@@ -535,16 +539,21 @@ add_series(
 		        "series")) != NULL || (problem = nested_problem(place, "series", TRUE, series_fields,
 		        G_N_ELEMENTS(series_fields), "the series of a place of the book")) != NULL) {
 			leave_out(left, problem, axis_json_type(series) == AXIS_JSON_OBJECT ? entry_id(series) : 0);
+			book->series_partial = TRUE;
 			continue;
 		}
 		if (axis_json_type(series) != AXIS_JSON_OBJECT)
 			continue;
-		if (book->series != NULL && book->series->len >= AXIS_META_BOOK_MAX_SERIES)
+		if (book->series != NULL && book->series->len >= AXIS_META_BOOK_MAX_SERIES) {
+			book->series_partial = TRUE;
 			break;
+		}
 		key = id_text(axis_json_member(series, "id"));
 		name = axis_meta_json_text(series, "name", AXIS_META_TITLE_MAX_CHARS);
-		if (name == NULL)
+		if (name == NULL) {
+			book->series_partial = TRUE;
 			continue;
+		}
 		for (j = 0; book->series != NULL && j < book->series->len && !twice; j++)
 			twice = g_strcmp0(((AxisMetaBookSeries *)g_ptr_array_index(book->series, j))->key, key) == 0;
 		if (twice)
@@ -1102,9 +1111,9 @@ axis_meta_hardcover_parse_series(
 	/* An entry left out may be a member: nothing is taken out of the
 	 * series by this answer. */
 	cut = mine.count > 0;
-	if (!list_read(&mine, fine->len, "place", left, error))
-		return FALSE;
 	if (fine->len == 0) {
+		if (!list_read(&mine, 0, "place", left, error))
+			return FALSE;
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s lists no book in that series", LABEL);
 		return FALSE;
 	}
@@ -1120,8 +1129,10 @@ axis_meta_hardcover_parse_series(
 			works = -1;
 		result->series->works = (gint)works;
 	}
-	if (result->series->name == NULL)
+	if (result->series->name == NULL) {
+		axis_meta_hardcover_left_out_clear(&mine);
 		return unreadable(error, "the series has no name");
+	}
 	result->cut = cut || axis_json_length(list) >= AXIS_META_HARDCOVER_SERIES_WORKS;
 	/* Assumption 13: by place, the most read first at a place; a later work
 	 * at a whole-number place already given is not a main book. */
@@ -1138,10 +1149,7 @@ axis_meta_hardcover_parse_series(
 			continue;
 		if ((title = brief_of(book, "a book of the series", &why)) == NULL) {
 			/* (Counted for the log, and the list is then cut.) */
-			if (left != NULL)
-				leave_out_work(left, why, entry_id(book));
-			else
-				g_free(why);
+			leave_out_work(&mine, why, entry_id(book));
 			result->cut = TRUE;
 			continue;
 		}
@@ -1165,11 +1173,16 @@ axis_meta_hardcover_parse_series(
 	}
 	/* Entries none of which is a book Axis keeps (each with no book, or a
 	 * book merged into another or with no title) are no list of the series:
-	 * read as one, they would take every member out of it. */
+	 * read as one, they would take every member out of it.  When some were
+	 * left out, the answer is one Axis cannot read (the series may well
+	 * list books), never one that lists none. */
 	if (result->titles->len == 0) {
+		if (!list_read(&mine, 0, "book", left, error))
+			return FALSE;
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s lists no book in that series", LABEL);
 		return FALSE;
 	}
+	list_read(&mine, result->titles->len, "book", left, NULL);
 	*out = g_steal_pointer(&result);
 	return TRUE;
 }

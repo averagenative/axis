@@ -471,12 +471,28 @@ test_parse_left_out(void)
 		g_assert_no_error(error);
 		g_assert_cmpuint(work->book->series->len, ==, 1);
 		g_assert_cmpstr(series_at(work, 0)->name, ==, "Made-up Harbour Tales");
+		/* Its places are not all there: the stored ones stay (15.26). */
+		g_assert_true(work->book->series_partial);
 		g_assert_cmpuint(work->book->editions->len, ==, 3);
 		g_assert_cmpuint(left.count, ==, 2);
 		g_assert_cmpuint(left.works, ==, 0);
 		g_assert_cmpstr(left.why, ==, "the position of a place of the book in a series is not a number");
 		g_assert_cmpint(left.id, ==, 7100001);
 		axis_meta_hardcover_left_out_clear(&left);
+		axis_meta_title_free(work);
+	}
+	g_free(text);
+	/* As it is: all its places. */
+	text = read_fixture("work-9100003.json", &length);
+	{
+		AxisMetaTitle *work = NULL;
+		gint64 canonical = -1;
+
+		g_assert_true(axis_meta_hardcover_parse_work(text, length, AXIS_TEST_HARDCOVER_GATE, &work, &canonical, &left,
+			&error));
+		g_assert_cmpuint(work->book->series->len, ==, 2);
+		g_assert_false(work->book->series_partial);
+		g_assert_cmpuint(left.count, ==, 0);
 		axis_meta_title_free(work);
 	}
 	g_free(text);
@@ -509,6 +525,44 @@ test_parse_left_out(void)
 		axis_meta_series_list_free(list);
 	}
 	g_free(text);
+
+	/* A series whose entries left out leave nothing Axis keeps: no list
+	 * Axis reads, never one that lists no book (15.27).  Its places of
+	 * another shape, or its books. */
+	{
+		static const gchar *const nothing_kept[] = {
+			"{\"data\": {\"book_series\": [{\"position\": \"one\", \"series\": {\"id\": 7100001, \"name\": "
+			"\"Saltmere Cycle\"}, \"book\": {\"id\": 9100001, \"title\": \"The Saltmere Ledger\"}}, {\"position\": 2, "
+			"\"series\": {\"id\": 7100001, \"name\": \"Saltmere Cycle\"}, \"book\": {\"id\": 9100002, \"title\": "
+			"\"The Brinewater Oath\", \"canonical_id\": 9100001}}]}}",
+			"{\"data\": {\"book_series\": [{\"position\": 1, \"series\": {\"id\": 7100001, \"name\": "
+			"\"Saltmere Cycle\"}, \"book\": {\"id\": 9100001, \"title\": 7}}]}}",
+			"{\"data\": {\"book_series\": [{\"position\": \"one\", \"series\": {\"id\": 7100001, \"name\": "
+			"\"Saltmere Cycle\"}, \"book\": {\"id\": 9100001, \"title\": \"The Saltmere Ledger\"}}]}}",
+		};
+		static const gchar merged_only[] = "{\"data\": {\"book_series\": [{\"position\": 1, \"details\": null, "
+			"\"compilation\": false, \"series\": {\"id\": 7100001, \"name\": \"Saltmere Cycle\", \"primary_books_count\": "
+			"3}, \"book\": {\"id\": 9100002, \"title\": \"The Brinewater Oath\", \"subtitle\": null, "
+			"\"release_date\": null, \"release_year\": null, \"compilation\": false, \"is_partial_book\": false, "
+			"\"canonical_id\": 9100001, \"image\": null, \"contributions\": []}}]}}";
+		AxisMetaSeriesList *list = NULL;
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(nothing_kept); i++) {
+			g_assert_false(axis_meta_hardcover_parse_series(nothing_kept[i], strlen(nothing_kept[i]), "7100001", &list,
+				&left, &error));
+			g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE);
+			g_assert_true(g_str_has_prefix(error->message, "Hardcover's answer cannot be read: no "));
+			g_assert_nonnull(strstr(error->message, " of its list could be read: "));
+			g_assert_null(list);
+			g_clear_error(&error);
+		}
+		/* Nothing left out, and no book kept: none listed. */
+		g_assert_false(axis_meta_hardcover_parse_series(merged_only, sizeof(merged_only) - 1, "7100001", &list, &left,
+			&error));
+		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND);
+		g_clear_error(&error);
+	}
 
 	/* An author's books: an edition's language of another shape is left out
 	 * of the book's languages; a book of another shape is left out. */
@@ -617,15 +671,44 @@ test_parse_graphql_errors(void)
 	g_assert_cmpuint(g_utf8_strlen(error->message, -1), <=, 80 + AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS);
 	g_clear_error(&error);
 
-	/* As the sign-in's query reads a 200 first. */
-	g_assert_true(axis_meta_json_graphql_answered("Hardcover", "{\"data\": {}}", 12, &error));
-	g_assert_true(axis_meta_json_graphql_answered("Hardcover", "not json \"errors\"", 17, &error));
-	g_assert_no_error(error);
-	g_assert_false(axis_meta_json_graphql_answered("Hardcover", busy, strlen(busy), &error));
-	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
-	g_clear_error(&error);
-	g_assert_false(axis_meta_json_graphql_answered("Hardcover", old, strlen(old), &error));
-	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE);
+	/* As the sign-in's query reads a 200 first: what its errors mean. */
+	{
+		g_autofree gchar *jwt = read_fixture("graphql-invalid-jwt.json", &length);
+		static const gchar *const signin[] = {
+			"{\"errors\": [{\"message\": \"made up\", \"extensions\": {\"code\": \"access-denied\"}}]}",
+			"{\"errors\": [{\"message\": \"made up\", \"extensions\": {\"code\": \"invalid-headers\"}}]}",
+		};
+		AxisMetaGraphqlRefusal kind = AXIS_META_GRAPHQL_SCHEMA;
+
+		g_assert_true(axis_meta_json_graphql_answered("Hardcover", "{\"data\": {}}", 12, &kind, &error));
+		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_ANSWERED);
+		g_assert_true(axis_meta_json_graphql_answered("Hardcover", "not json \"errors\"", 17, &kind, &error));
+		g_assert_no_error(error);
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", busy, strlen(busy), &kind, &error));
+		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
+		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_TROUBLE);
+		g_clear_error(&error);
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", old, strlen(old), &kind, &error));
+		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE);
+		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_SCHEMA);
+		g_clear_error(&error);
+		/* Hasura's codes of a refused sign-in: as an HTTP 401 (15.28). */
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", jwt, strlen(jwt), &kind, &error));
+		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
+		g_assert_cmpstr(error->message, ==, "Hardcover refused Axis's access token (invalid-jwt): Could not verify JWT: "
+			"JWTExpired");
+		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_SIGNIN);
+		g_clear_error(&error);
+		for (i = 0; i < G_N_ELEMENTS(signin); i++) {
+			g_assert_false(axis_meta_json_graphql_answered("Hardcover", signin[i], strlen(signin[i]), &kind, &error));
+			g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_SIGNIN);
+			g_clear_error(&error);
+		}
+		/* (The readers pass none.) */
+		g_assert_false(axis_meta_hardcover_parse_work(jwt, strlen(jwt), AXIS_TEST_HARDCOVER_GATE, &title, &canonical,
+			NULL, &error));
+		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
+	}
 }
 
 /* A cover's address: read only when it is https on Hardcover's image host
@@ -1671,13 +1754,14 @@ test_other_shape(Fixture *fx, gconstpointer data)
 }
 
 /*
- * add-books-module, task 15.13.  Hardcover answers that Axis's question no
- * longer fits its schema ("validation-failed"): each answer cannot be read,
- * and at the third in a row the notice says that a newer version of Axis
- * may be needed.  An answer whose error is Hardcover's own trouble
- * ("postgres-error") is no answer: it counts as a failure for the back-off,
- * never as an answer that could not be read, and leaves the notice as it
- * was.  An answer read clears it.
+ * add-books-module, tasks 15.13 and 15.29.  Hardcover answers that Axis's
+ * question no longer fits its schema ("validation-failed"): each answer
+ * cannot be read, and at the third in a row the notice says that a newer
+ * version of Axis may be needed.  An answer whose error is Hardcover's own
+ * trouble ("postgres-error") fails that question, which is asked again
+ * later; it is an answer all the same, so it starts no back-off of every
+ * question, is never an answer that could not be read, and leaves the
+ * notice as it was.  An answer read clears it.
  */
 static void
 test_question_old(Fixture *fx, gconstpointer data)
@@ -1715,18 +1799,25 @@ test_question_old(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "That is 3 answers in a row. A newer version of Axis may be needed.");
 	axis_test_reply_clear(&reply);
 
-	/* Hardcover's own trouble: no answer, a failure for the back-off. */
+	/* Hardcover's own trouble: the question fails, and no back-off. */
 	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_GRAPHQL_BUSY);
-	search_hardcover(fx, "made up four", &answer);
-	g_assert_true(answer.saved);
-	g_assert_null(answer.unreadable);
-	g_assert_nonnull(answer.problem);
-	axis_meta_search_answer_clear(&answer);
-	hardcover_status(fx, &status);
-	g_assert_cmpuint(status.unreadable_runs, ==, 3);
-	g_assert_cmpuint(status.limit.failures, ==, 1);
-	g_assert_nonnull(strstr(status.limit.last_error, "(postgres-error): database query error"));
-	axis_meta_provider_status_clear(&status);
+	for (i = 0; i < 2; i++) {
+		guint before = axis_test_hardcover_count(fx->hc, &fx->hc->queries);
+
+		search_hardcover(fx, i == 0 ? "made up four" : "made up four again", &answer);
+		g_assert_true(answer.saved);
+		g_assert_cmpint(answer.fetched_us, ==, 0);
+		g_assert_null(answer.unreadable);
+		g_assert_nonnull(answer.problem);
+		axis_meta_search_answer_clear(&answer);
+		/* Asked at once, both times. */
+		g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->queries), ==, before + 1);
+		hardcover_status(fx, &status);
+		g_assert_cmpuint(status.unreadable_runs, ==, 3);
+		g_assert_cmpuint(status.limit.failures, ==, 0);
+		axis_meta_provider_status_clear(&status);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_search WHERE query LIKE 'made up four%'"), ==, 0);
 	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "Hardcover's answer to a search could not be read: *"),
 		==, 3);
 	board = attention_page(fx);
@@ -1777,13 +1868,14 @@ match_file(
 }
 
 /*
- * add-books-module, task 15.14.  A search's books with one of another shape
- * (the omnibus's "compilation" as text): that book is left out with its
- * reason, logged once, and the search is read with the two others, so
- * Hardcover's answers stay readable and a file that fits one of them is
- * identified by its title.  A file titled "<Title> (with bonus short story
- * <Other>): A Novel" whose ISBN names the work "<Title>" is identified by
- * the ISBN: the edition's note is no part of the title.
+ * add-books-module, tasks 15.14 and 15.23.  A search's books with one of
+ * another shape (the omnibus's "compilation" as text): that book is left
+ * out with its reason, logged once, and the search is read with the two
+ * others, so Hardcover's answers stay readable, and is shown, partly read;
+ * a file that fits one of them is identified by its title.  A file titled
+ * "<Title> (with bonus short story <Other>): A Novel" whose ISBN names the
+ * work "<Title>" is identified by the ISBN: the edition's note is no part
+ * of the file's title.
  */
 static void
 test_book_left_out(Fixture *fx, gconstpointer data)
@@ -1799,6 +1891,11 @@ test_book_left_out(Fixture *fx, gconstpointer data)
 	search_hardcover(fx, "saltmere", &answer);
 	g_assert_false(answer.saved);
 	g_assert_null(answer.unreadable);
+	g_assert_true(answer.partly);
+	g_assert_cmpuint(answer.left_out, ==, 1);
+	g_assert_cmpstr(answer.left_out_why, ==, "the compilation of a book is not true or false");
+	g_assert_cmpint(answer.fetched_us, >, 0);
+	g_assert_false(answer.stale);
 	g_assert_cmpuint(answer.titles->len, ==, 2);
 	g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(answer.titles, 0))->title, ==, "The Copperfen Gate");
 	g_assert_cmpstr(((AxisMetaTitle *)g_ptr_array_index(answer.titles, 1))->title, ==, "The Saltmere Ledger");
@@ -1834,6 +1931,199 @@ test_book_left_out(Fixture *fx, gconstpointer data)
 	/* A note that is not an edition's ("Part 2") still tells another book. */
 	g_assert_cmpint(match_file(fx, "The Copperfen Gate (Part 2)", "Example, Ann", AXIS_TEST_HARDCOVER_GATE_ISBN, &work,
 		&how), ==, AXIS_BOOKS_FOUND_ISBN_DIFFERS);
+}
+
+/* As match_file(), through axis_books_match_full(): *@problem is what of
+ * Hardcover's answer could not be used. */
+static AxisBooksFound
+match_file_full(
+	Fixture      *fx,
+	const gchar  *title,
+	const gchar  *authors,
+	gint64       *work,
+	gchar       **problem
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GArray) fit = g_array_new(FALSE, FALSE, sizeof(gint64));
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+	AxisBooksFound found = AXIS_BOOKS_FOUND_NONE;
+	AxisBooksMatchHow how = AXIS_BOOKS_BY_NONE;
+	AxisBooksSaid said;
+
+	g_assert_no_error(error);
+	memset(&said, 0, sizeof(said));
+	said.title = title;
+	said.authors = authors;
+	g_assert_true(axis_books_match_full(fx->books, conn, axis_meta_provider_at(fx->meta, 0), &said, work, fit, &found,
+		&how, problem, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	return found;
+}
+
+/*
+ * add-books-module, task 15.23.  A search whose answer left a book out, of
+ * which no book fits the file, is no answer: the file waits, and its
+ * reason says how many books Hardcover's answer left out and why.  The
+ * lookup is stored, but never as fresh: the next ask goes to Hardcover
+ * again, and once the book is read, the file is identified.
+ */
+static void
+test_partly_no_fit(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *problem = NULL;
+	gint64 work = 0;
+	guint before;
+
+	sign_in(fx);
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_BOOK_OTHER_SHAPE);
+	g_assert_cmpint(match_file_full(fx, "Saltmere Cycle Omnibus", "Example, Ann", &work, &problem), ==,
+		AXIS_BOOKS_FOUND_NO_ANSWER);
+	g_assert_cmpint(work, ==, 0);
+	g_assert_cmpstr(problem, ==, "Hardcover's answer about this file left out 1 book it could not read: the "
+		"compilation of a book is not true or false");
+	g_clear_pointer(&problem, g_free);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_search WHERE provider = 'hardcover' AND fetched_at ="
+		" 'epoch'"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_search WHERE provider = 'hardcover' AND fetched_at >"
+		" 'epoch'"), ==, 0);
+
+	/* Asked again: Hardcover is asked again, not the stored lookup. */
+	before = axis_test_hardcover_count(fx->hc, &fx->hc->queries);
+	g_assert_cmpint(match_file_full(fx, "Saltmere Cycle Omnibus", "Example, Ann", &work, &problem), ==,
+		AXIS_BOOKS_FOUND_NO_ANSWER);
+	g_assert_nonnull(problem);
+	g_clear_pointer(&problem, g_free);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->queries), >, before);
+
+	/* The book read: identified, and the lookup stored as fresh. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	g_assert_cmpint(match_file_full(fx, "Saltmere Cycle Omnibus", "Example, Ann", &work, &problem), ==,
+		AXIS_BOOKS_FOUND_ONE);
+	g_assert_null(problem);
+	g_assert_cmpint(work, ==, query_int(fx, "SELECT id FROM meta_title WHERE provider = 'hardcover' AND provider_id ="
+		" '9100004'"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_search WHERE provider = 'hardcover' AND fetched_at ="
+		" 'epoch'"), ==, 0);
+	(void)data;
+}
+
+/* The books of any search: "Grey" (9100003) and "Grey (Movie Tie-in
+ * Edition)" (9100001), both by Ann Example. */
+static const gchar grey_books[] = "{\"data\": {\"books\": ["
+	"{\"id\": 9100003, \"title\": \"Grey\", \"subtitle\": null, \"release_date\": \"2021-04-06\", "
+	"\"release_year\": 2021, \"compilation\": false, \"is_partial_book\": false, \"canonical_id\": null, "
+	"\"image\": null, \"contributions\": [{\"contribution\": null, \"author\": {\"id\": 8100001, \"name\": "
+	"\"Ann Example\"}}]}, "
+	"{\"id\": 9100001, \"title\": \"Grey (Movie Tie-in Edition)\", \"subtitle\": null, \"release_date\": "
+	"\"2023-01-10\", \"release_year\": 2023, \"compilation\": false, \"is_partial_book\": false, "
+	"\"canonical_id\": null, \"image\": null, \"contributions\": [{\"contribution\": null, \"author\": {\"id\": "
+	"8100001, \"name\": \"Ann Example\"}}]}]}}";
+
+/*
+ * add-books-module, task 15.24.  Hardcover lists "Grey" and "Grey (Movie
+ * Tie-in Edition)" by the same author.  A file titled "Grey" is the one
+ * work "Grey"; one titled "Grey (Movie Tie-in Edition)" is that work only;
+ * one titled "Grey (with bonus short story The Copperfen Gate)" fits no
+ * work as written, and is "Grey" without its note.  A file titled "Grey
+ * (Sample)" or "Grey (Deluxe Edition, Book Two)" fits neither.
+ */
+static void
+test_edition_note_works(Fixture *fx, gconstpointer data)
+{
+	AxisBooksMatchHow how = AXIS_BOOKS_BY_NONE;
+	gint64 grey;
+	gint64 tie_in;
+	gint64 work = 0;
+
+	sign_in(fx);
+	axis_test_hardcover_set_answer(fx->hc, TRUE, grey_books);
+	g_assert_cmpint(match_file(fx, "Grey", "Example, Ann", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(how, ==, AXIS_BOOKS_BY_TITLE);
+	grey = query_int(fx, "SELECT id FROM meta_title WHERE provider = 'hardcover' AND provider_id = '9100003'");
+	tie_in = query_int(fx, "SELECT id FROM meta_title WHERE provider = 'hardcover' AND provider_id = '9100001'");
+	g_assert_cmpint(work, ==, grey);
+	g_assert_cmpint(match_file(fx, "Grey (Movie Tie-in Edition)", "Ann Example", NULL, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, tie_in);
+	g_assert_cmpint(match_file(fx, "Grey (with bonus short story The Copperfen Gate)", "Ann Example", NULL, &work,
+		&how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, grey);
+	g_assert_cmpint(match_file(fx, "Grey (with bonus short story The Copperfen Gate): A Novel", "Ann Example", NULL,
+		&work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, grey);
+	g_assert_cmpint(match_file(fx, "Grey (Sample)", "Ann Example", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_NONE);
+	g_assert_cmpint(match_file(fx, "Grey (Deluxe Edition, Book Two)", "Ann Example", NULL, &work, &how), ==,
+		AXIS_BOOKS_FOUND_NONE);
+	axis_test_hardcover_set_answer(fx->hc, TRUE, NULL);
+	(void)data;
+}
+
+/*
+ * add-books-module, task 15.28.  Hardcover answers a token it does not take
+ * as Hasura does, with a 200 whose error is "invalid-jwt": that is its 401.
+ * Axis renews the sign-in once and asks again, with no back-off; refused
+ * again with the token just given, the question fails, to be asked later,
+ * with no back-off and no answer that could not be read; and when the
+ * renewal is refused too, the sign-in is lost, as with a 401.
+ */
+static void
+test_signin_in_errors(Fixture *fx, gconstpointer data)
+{
+	AxisMetaProviderStatus status;
+	AxisMetaSearchAnswer answer;
+	g_autofree gchar *kept = NULL;
+	guint renewals;
+	guint refused;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "Hardcover refused Axis's sign-in*");
+	sign_in(fx);
+	axis_test_hardcover_set_signin_in_errors(fx->hc, TRUE);
+	renewals = axis_test_hardcover_count(fx->hc, &fx->hc->renewals);
+	refused = axis_test_hardcover_count(fx->hc, &fx->hc->refused_queries);
+
+	/* The token expired: renewed once, and the search answered. */
+	axis_test_hardcover_expire_access(fx->hc);
+	search_hardcover(fx, "made up refused once", &answer);
+	g_assert_false(answer.saved);
+	g_assert_cmpuint(answer.titles->len, >, 0);
+	axis_meta_search_answer_clear(&answer);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, renewals + 1);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->refused_queries), ==, refused + 1);
+	hardcover_status(fx, &status);
+	g_assert_cmpuint(status.limit.failures, ==, 0);
+	g_assert_cmpuint(status.unreadable_runs, ==, 0);
+	axis_meta_provider_status_clear(&status);
+
+	/* Every token refused, the one just given too: the question fails. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_REFUSE);
+	search_hardcover(fx, "made up refused twice", &answer);
+	g_assert_true(answer.saved);
+	g_assert_null(answer.unreadable);
+	g_assert_nonnull(answer.problem);
+	g_assert_nonnull(strstr(answer.problem, "refused the access token it had just given Axis"));
+	axis_meta_search_answer_clear(&answer);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->renewals), ==, renewals + 2);
+	hardcover_status(fx, &status);
+	g_assert_cmpuint(status.limit.failures, ==, 0);
+	g_assert_cmpuint(status.unreadable_runs, ==, 0);
+	axis_meta_provider_status_clear(&status);
+	kept = stored_refresh(fx);
+	g_assert_nonnull(kept);
+	g_clear_pointer(&kept, g_free);
+
+	/* The renewal refused as well: the sign-in is lost. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_REFUSE, AXIS_TEST_HARDCOVER_REFUSE);
+	search_hardcover(fx, "made up refused for good", &answer);
+	g_assert_true(answer.saved);
+	axis_meta_search_answer_clear(&answer);
+	kept = stored_refresh(fx);
+	g_assert_null(kept);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_signin WHERE ended_why = 'refused'"), ==, 1);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "Hardcover refused Axis's sign-in*"), ==, 1);
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	axis_test_hardcover_set_signin_in_errors(fx->hc, FALSE);
+	(void)data;
 }
 
 /*
@@ -2480,7 +2770,7 @@ test_refresh_share_spent(Fixture *fx, gconstpointer data)
 	sign_in(fx);
 	/* A share of two: two reads, and the third is not sent. */
 	g_assert_true(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 2, NULL, &series,
-		&error));
+		NULL, &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(series, >, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_series_member m JOIN meta_book_series_key k"
@@ -2493,7 +2783,7 @@ test_refresh_share_spent(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(works->len, ==, 7);
 	sent = requests_to_hardcover(fx);
 	g_assert_false(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 2, NULL, &series,
-		&error));
+		NULL, &error));
 	g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED);
 	assert_contains(error->message, "the refresh of follows has used its 2 questions of Hardcover for today");
 	g_clear_error(&error);
@@ -2510,7 +2800,7 @@ test_refresh_share_spent(Fixture *fx, gconstpointer data)
 	g_assert_false(answer.saved);
 	axis_meta_search_answer_clear(&answer);
 	g_assert_true(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 0, NULL, &series,
-		&error));
+		NULL, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(requests_to_hardcover(fx), ==, sent + 4);
 
@@ -2649,7 +2939,7 @@ test_refresh_share_waits(Fixture *fx, gconstpointer data)
 		g_assert_no_error(error);
 	}
 	g_assert_true(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 0, NULL, &series,
-		&error));
+		NULL, &error));
 	g_assert_no_error(error);
 	memset(&spec, 0, sizeof(spec));
 	spec.kind = AXIS_BOOKS_FOLLOW_AUTHOR;
@@ -2710,6 +3000,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/other-shape", Fixture, NULL, test_other_shape);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/question-old", Fixture, NULL, test_question_old);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/book-left-out", Fixture, NULL, test_book_left_out);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/partly-no-fit", Fixture, NULL, test_partly_no_fit);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/edition-note-works", Fixture, NULL, test_edition_note_works);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-in-errors", Fixture, NULL, test_signin_in_errors);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signed-in", Fixture, NULL, test_signed_in);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refused", Fixture, NULL, test_refused);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/rotation", Fixture, NULL, test_rotation);

@@ -147,11 +147,22 @@ schema_code(const gchar *code)
 	return code != NULL && g_strv_contains(codes, code);
 }
 
+/* Whether @code says the provider refused Axis's sign-in: Hasura's codes
+ * for a token it does not take, which Hardcover answers with a 200. */
+static gboolean
+signin_code(const gchar *code)
+{
+	static const gchar *const codes[] = { "invalid-jwt", "access-denied", "invalid-headers", NULL };
+
+	return code != NULL && g_strv_contains(codes, code);
+}
+
 gboolean
 axis_meta_json_graphql_refused(
-	const gchar         *label,
-	const AxisJsonNode  *root,
-	GError             **error
+	const gchar             *label,
+	const AxisJsonNode      *root,
+	AxisMetaGraphqlRefusal  *kind,
+	GError                 **error
 ){
 	const AxisJsonNode *errors = axis_json_member(root, "errors");
 	const AxisJsonNode *first;
@@ -159,9 +170,13 @@ axis_meta_json_graphql_refused(
 	g_autofree gchar *message = NULL;
 	g_autofree gchar *code = NULL;
 
+	if (kind != NULL)
+		*kind = AXIS_META_GRAPHQL_ANSWERED;
 	if (errors == NULL || axis_json_type(errors) == AXIS_JSON_NULL)
 		return FALSE;
 	if (axis_json_type(errors) != AXIS_JSON_ARRAY) {
+		if (kind != NULL)
+			*kind = AXIS_META_GRAPHQL_SCHEMA;
 		axis_meta_json_unreadable(label, error, "its errors are not a list");
 		return TRUE;
 	}
@@ -169,6 +184,8 @@ axis_meta_json_graphql_refused(
 		return FALSE;
 	first = axis_json_element(errors, 0);
 	if (axis_json_type(first) != AXIS_JSON_OBJECT) {
+		if (kind != NULL)
+			*kind = AXIS_META_GRAPHQL_SCHEMA;
 		axis_meta_json_unreadable(label, error, "its first error is not an object");
 		return TRUE;
 	}
@@ -181,9 +198,20 @@ axis_meta_json_graphql_refused(
 		g_autofree gchar *why = g_strdup_printf(AXIS_META_GRAPHQL_SCHEMA_WHY "%s: %s", label,
 			message != NULL ? message : "it gave no message");
 
+		if (kind != NULL)
+			*kind = AXIS_META_GRAPHQL_SCHEMA;
 		axis_meta_json_unreadable(label, error, why);
 		return TRUE;
 	}
+	if (signin_code(code)) {
+		if (kind != NULL)
+			*kind = AXIS_META_GRAPHQL_SIGNIN;
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE, "%s refused Axis's access token (%s): %s",
+			label, code, message != NULL ? message : "it gave no message");
+		return TRUE;
+	}
+	if (kind != NULL)
+		*kind = AXIS_META_GRAPHQL_TROUBLE;
 	g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE, "%s could not answer the question just now%s%s%s: "
 		"%s", label, code != NULL ? " (" : "", code != NULL ? code : "", code != NULL ? ")" : "",
 		message != NULL ? message : "it gave no message");
@@ -192,15 +220,18 @@ axis_meta_json_graphql_refused(
 
 gboolean
 axis_meta_json_graphql_answered(
-	const gchar  *label,
-	const gchar  *data,
-	gsize         length,
-	GError      **error
+	const gchar             *label,
+	const gchar             *data,
+	gsize                    length,
+	AxisMetaGraphqlRefusal  *kind,
+	GError                 **error
 ){
 	g_autofree gchar *problem = NULL;
 	AxisJsonDoc *doc;
 	gboolean refused;
 
+	if (kind != NULL)
+		*kind = AXIS_META_GRAPHQL_ANSWERED;
 	/* Most answers hold no "errors" at all: they are parsed once, by their
 	 * reader. */
 	if (data == NULL || length == 0 || g_strstr_len(data, (gssize)length, "\"errors\"") == NULL)
@@ -209,7 +240,7 @@ axis_meta_json_graphql_answered(
 	if (doc == NULL)
 		return TRUE;
 	refused = axis_json_type(axis_json_doc_get_root(doc)) == AXIS_JSON_OBJECT &&
-		axis_meta_json_graphql_refused(label, axis_json_doc_get_root(doc), error);
+		axis_meta_json_graphql_refused(label, axis_json_doc_get_root(doc), kind, error);
 	axis_json_doc_free(doc);
 	return !refused;
 }

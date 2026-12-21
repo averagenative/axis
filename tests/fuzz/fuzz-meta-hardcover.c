@@ -306,7 +306,7 @@ check_series(
 	guint i;
 
 	if (!axis_meta_hardcover_parse_series(text, length, "7100001", &list, &left, &error)) {
-		if (list != NULL)
+		if (list != NULL || left.count != 0)
 			abort();
 		check_failure(error, TRUE, &left);
 		return;

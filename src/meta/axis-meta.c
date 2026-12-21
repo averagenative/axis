@@ -789,6 +789,7 @@ axis_meta_search_answer_clear(AxisMetaSearchAnswer *answer)
 	g_clear_pointer(&answer->titles, g_ptr_array_unref);
 	g_clear_pointer(&answer->problem, g_free);
 	g_clear_pointer(&answer->unreadable, g_free);
+	g_clear_pointer(&answer->left_out_why, g_free);
 	memset(answer, 0, sizeof(*answer));
 }
 
@@ -916,7 +917,9 @@ lookup_answer(
 ){
 	AxisMetaFreshness freshness;
 	g_autoptr(GError) asked = NULL;
+	g_autofree gchar *partly_why = NULL;
 	gboolean found = FALSE;
+	guint partly = 0;
 
 	axis_meta_get_freshness(self, &freshness);
 	answer->provider = entry->info;
@@ -925,19 +928,33 @@ lookup_answer(
 		axis_meta_pending_unref(self, pending);
 		return FALSE;
 	}
+	/* (A lookup stored partly read has no time: it is never fresh.) */
 	if (found && !stale(answer->fetched_us, answer->titles->len == 0 ? freshness.negative : freshness.search)) {
 		axis_meta_pending_unref(self, pending);
 		return TRUE;
 	}
-	if (axis_meta_ask(self, pending, wait_ms, &asked)) {
+	if (axis_meta_ask_partly(self, pending, wait_ms, &partly, &partly_why, &asked)) {
 		if (!read_lookup(self, entry, kind, lookup, query, year, &found, answer, error))
 			return FALSE;
+		/* Read with books left out: fetched just now all the same (and
+		 * partly read still when the lookup was pruned in between). */
+		if (found ? answer->fetched_us == 0 : partly > 0) {
+			answer->partly = TRUE;
+			answer->left_out = partly;
+			answer->left_out_why = g_steal_pointer(&partly_why);
+			if (found)
+				answer->fetched_us = g_get_real_time();
+		}
 	} else if (wait_ms > 0) {
 		answer->saved = TRUE;
 		answer->problem = problem_text(asked);
 		if (g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE))
 			answer->unreadable = axis_meta_fetch_unreadable_why(asked, entry->info);
 	}
+	/* What is shown of a lookup stored partly read, when the provider was
+	 * not asked again or did not answer. */
+	if (found && answer->fetched_us == 0)
+		answer->partly = TRUE;
 	answer->stale = found && stale(answer->fetched_us, answer->titles->len == 0 ? freshness.negative :
 		freshness.search);
 	return TRUE;

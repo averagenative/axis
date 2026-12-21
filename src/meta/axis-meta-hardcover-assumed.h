@@ -83,8 +83,10 @@
  * ["request_exceeds_capacity"], "message": ...}, 429 with Retry-After; a 2xx
  * with "errors" is a question Hardcover did not answer: Hasura's
  * extensions.code "validation-failed" or "parse-failed" (and GraphQL's own)
- * that the question no longer fits the schema, any other code ("unexpected",
- * "postgres-error") Hardcover's own trouble, tried again later.  ASSUMED. */
+ * that the question no longer fits the schema, "invalid-jwt",
+ * "access-denied" or "invalid-headers" that the token was refused (as a
+ * 401), any other code ("unexpected", "postgres-error") Hardcover's own
+ * trouble, tried again later.  ASSUMED. */
 
 /* 9. search(query:, query_type: "Book", per_page:, page:) answers
  * {"ids": [...], "results": {...}} with the books' ids in order, as

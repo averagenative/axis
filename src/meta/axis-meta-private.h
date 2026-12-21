@@ -141,6 +141,11 @@ typedef struct
 	gboolean               finished;	/* (meta lock) */
 	gboolean               ok;		/* (meta lock) */
 	GError                *error;		/* (meta lock) */
+	/* A search or a find whose answer was read with books left out
+	 * (axis_meta_fetch_note_partly()): how many, and why the first was;
+	 * written before finished is, read after it (meta lock). */
+	guint                  partly;
+	gchar                 *partly_why;
 } AxisMetaPending;
 
 struct _AxisMetaFetch
@@ -165,6 +170,11 @@ struct _AxisMetaFetch
 	 * (axis_meta_fetch_note_left_out()): a list of works is then not
 	 * whole. */
 	guint                  left_out;
+	/* Books a search's or a find's answers held that its reader left out
+	 * (axis_meta_fetch_note_partly()), and why the first was (owned): the
+	 * lookup is then not whole, and is not kept as a fresh one. */
+	guint                  partly;
+	gchar                 *partly_why;
 };
 
 /* Wipes and frees a provider's token state (axis-meta.c's entry_free()). */
@@ -194,6 +204,19 @@ axis_meta_ask(
 	AxisMeta         *self,
 	AxisMetaPending  *pending,
 	guint             wait_ms,
+	GError          **error
+);
+
+/* axis_meta_ask(), and on success what the answer of a search or a find
+ * left out (AxisMetaPending.partly and .partly_why, copied; 0 and %NULL
+ * when it left nothing out, or when the store held the answer already). */
+gboolean
+axis_meta_ask_partly(
+	AxisMeta         *self,
+	AxisMetaPending  *pending,
+	guint             wait_ms,
+	guint            *partly,
+	gchar           **partly_why,
 	GError          **error
 );
 
@@ -415,9 +438,10 @@ axis_meta_store_find_id(
 	GError      **error
 );
 
-/* A saved lookup: *@found, its result ids and when it was fetched; and,
- * for a page of a search, *@total (nullable: -1 when the provider did not
- * say) and *@more (nullable). */
+/* A saved lookup: *@found, its result ids and when it was fetched (0 for
+ * one saved partly read: never fresh); and, for a page of a search,
+ * *@total (nullable: -1 when the provider did not say) and *@more
+ * (nullable). */
 gboolean
 axis_meta_store_get_lookup(
 	AxisDbConn   *conn,
@@ -434,7 +458,10 @@ axis_meta_store_get_lookup(
 	GError      **error
 );
 
-/* Saves a lookup; @total is -1 when the provider did not say. */
+/* Saves a lookup; @total is -1 when the provider did not say.  A lookup
+ * whose answer was read with books left out (@partly) is saved as fetched
+ * at the epoch: shown, but never fresh, so that the next ask goes to the
+ * provider again. */
 gboolean
 axis_meta_store_put_lookup(
 	AxisDbConn   *conn,
@@ -446,6 +473,7 @@ axis_meta_store_put_lookup(
 	GArray       *ids,
 	gint64        total,
 	gboolean      more,
+	gboolean      partly,
 	GError      **error
 );
 

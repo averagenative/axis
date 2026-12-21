@@ -333,7 +333,10 @@ details provider doesn't answer makes a notice only after a day; until
 then, Axis asks again after 5 minutes, 15 minutes, an hour, and then every
 6 hours. A file whose answer Axis couldn't read waits the same way, and its
 reason says so and why, as in "Hardcover's answer about this file could not
-be read: ...; Axis tries again later."
+be read: ...; Axis tries again later." So does a file that fits none of
+the books of an answer from which Axis left books out, since a book that
+was left out may be the file's: "Hardcover's answer about this file left
+out 2 books it could not read: ...; Axis tries again later."
 
 When 1,000 files wait for you in one import folder, Axis lists each new
 file without reading it, until fewer wait.

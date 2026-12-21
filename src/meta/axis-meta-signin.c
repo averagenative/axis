@@ -853,22 +853,30 @@ query_once(
 	if (ok) {
 		gsize length = 0;
 		const gchar *data = g_bytes_get_data(*body, &length);
+		AxisMetaGraphqlRefusal kind = AXIS_META_GRAPHQL_ANSWERED;
 
-		/* A 2xx whose "errors" say the question was not answered: one that
-		 * no longer fits the schema cannot be read; any other is the
-		 * provider not answering, a failure for the back-off as a 5xx is
-		 * (add-books-module, design.md, "Reading Hardcover's answers"). */
-		if (!axis_meta_json_graphql_answered(info->label, data, length, &local)) {
-			if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE))
-				axis_meta_limiter_failed(provider->limiter, local->message);
-			else
-				axis_meta_limiter_answered(provider->limiter);
+		/* A 2xx is an answer for the limiter, whatever its "errors" say: an
+		 * error that the question no longer fits the schema cannot be read;
+		 * one that the sign-in was refused is as an HTTP 401; any other is
+		 * the provider's trouble, tried again later but no back-off for every
+		 * question (add-books-module, design.md, "Reading Hardcover's
+		 * answers"). */
+		axis_meta_limiter_answered(provider->limiter);
+		if (!axis_meta_json_graphql_answered(info->label, data, length, &kind, &local)) {
 			g_clear_pointer(body, g_bytes_unref);
-			g_propagate_error(error, g_steal_pointer(&local));
 			axis_http_response_clear(&response);
+			if (kind != AXIS_META_GRAPHQL_SIGNIN) {
+				g_propagate_error(error, g_steal_pointer(&local));
+				return FALSE;
+			}
+			*status = 401;
+			if (quiet_401)
+				g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS, "%s", local->message);
+			else
+				g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
+					"%s refused the access token it had just given Axis; it is asked again later", info->label);
 			return FALSE;
 		}
-		axis_meta_limiter_answered(provider->limiter);
 		axis_http_response_clear(&response);
 		return TRUE;
 	}

@@ -89,9 +89,32 @@ axis_meta_json_year_of(const gchar *date);
 #define AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS 200
 
 /**
+ * AxisMetaGraphqlRefusal:
+ * @AXIS_META_GRAPHQL_ANSWERED: the answer has no errors
+ * @AXIS_META_GRAPHQL_SCHEMA: Axis's question no longer fits the schema, or
+ *   the errors cannot be read: the answer cannot be read
+ * @AXIS_META_GRAPHQL_SIGNIN: the provider refused Axis's sign-in (Hasura's
+ *   "invalid-jwt", "access-denied", "invalid-headers"): handled as the
+ *   provider's HTTP 401 is
+ * @AXIS_META_GRAPHQL_TROUBLE: the provider could not answer just now (a
+ *   time-out, a database error, throttling, no code at all): tried again
+ *   later, but an answer all the same, so no back-off
+ *
+ * What the errors of a GraphQL answer that came (a 2xx) mean.
+ */
+typedef enum
+{
+	AXIS_META_GRAPHQL_ANSWERED,
+	AXIS_META_GRAPHQL_SCHEMA,
+	AXIS_META_GRAPHQL_SIGNIN,
+	AXIS_META_GRAPHQL_TROUBLE
+} AxisMetaGraphqlRefusal;
+
+/**
  * axis_meta_json_graphql_refused:
  * @label: the provider's name for people
  * @root: the answer's top object
+ * @kind: (out) (optional): what the errors mean
  *
  * Whether a GraphQL answer says the question was not answered: a list
  * "errors" that is not empty (null or an empty list is none).  Its first
@@ -99,32 +122,38 @@ axis_meta_json_year_of(const gchar *date);
  * the question does not fit the schema (GraphQL's or Hasura's
  * "validation-failed" and "parse-failed", and "not-supported") fails with
  * %AXIS_META_ERROR_UNREADABLE, "<label>'s answer cannot be read: Axis's
- * question no longer fits <label>: <message>"; any other error (a time-out,
- * a database error, throttling, no code at all) is the provider not
- * answering, %AXIS_META_ERROR_UNAVAILABLE, as a 5xx is.  A list of errors
- * that cannot be read is %AXIS_META_ERROR_UNREADABLE.  The message kept is
- * cleaned (valid UTF-8, no control characters) and cut to
- * %AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS; the code to letters, digits and "-".
+ * question no longer fits <label>: <message>"; a code that says the sign-in
+ * was refused ("invalid-jwt", "access-denied", "invalid-headers") with
+ * %AXIS_META_ERROR_UNAVAILABLE, "<label> refused Axis's access token
+ * (<code>): <message>"; any other error (a time-out, a database error,
+ * throttling, no code at all) is the provider not answering now,
+ * %AXIS_META_ERROR_UNAVAILABLE.  A list of errors that cannot be read is
+ * %AXIS_META_ERROR_UNREADABLE.  The message kept is cleaned (valid UTF-8,
+ * no control characters) and cut to %AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS;
+ * the code to letters, digits and "-".
  *
  * Returns: %TRUE when it has errors (*@error then says what they mean)
  */
 gboolean
 axis_meta_json_graphql_refused(
-	const gchar         *label,
-	const AxisJsonNode  *root,
-	GError             **error
+	const gchar             *label,
+	const AxisJsonNode      *root,
+	AxisMetaGraphqlRefusal  *kind,
+	GError                 **error
 );
 
-/* The same for an answer as it came: %FALSE, with *@error, when it is JSON
- * whose top object has errors (axis_meta_json_graphql_refused()); %TRUE for
- * any other answer, which its reader reads (an answer that is not JSON is
- * the reader's to refuse).  Parses only an answer that holds "errors". */
+/* The same for an answer as it came: %FALSE, with *@kind and *@error, when
+ * it is JSON whose top object has errors (axis_meta_json_graphql_refused());
+ * %TRUE for any other answer, which its reader reads (an answer that is not
+ * JSON is the reader's to refuse).  Parses only an answer that holds
+ * "errors". */
 gboolean
 axis_meta_json_graphql_answered(
-	const gchar  *label,
-	const gchar  *data,
-	gsize         length,
-	GError      **error
+	const gchar             *label,
+	const gchar             *data,
+	gsize                    length,
+	AxisMetaGraphqlRefusal  *kind,
+	GError                 **error
 );
 
 G_END_DECLS

@@ -3204,6 +3204,72 @@ test_follow_failed_reads(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * A place left out (add-books-module, task 15.22).  Hardcover's answer for
+ * The Copperfen Gate, in "Saltmere Cycle" and "Made-up Harbour Tales", has
+ * its place in the cycle of another shape: its other place is read, and its
+ * place in the cycle stays, so the follow of the cycle marks nothing gone.
+ * A series' answer that leaves the work out marks nothing gone either, even
+ * when the store no longer lists the work in the series; read whole again,
+ * the work is listed again.
+ */
+static void
+test_follow_place_left_out(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *member = NULL;
+	g_autofree gchar *drop = NULL;
+	AxisBooksFollowsReport report;
+	AxisMetaTitleAnswer answer;
+
+	(void)add_ledger_from_hardcover(fx);
+	(void)follow_cycle(fx);
+	member = g_strdup_printf("SELECT count(*) FROM meta_book_series_member WHERE series_id = %" G_GINT64_FORMAT
+		" AND title_id = %" G_GINT64_FORMAT, series_id(fx), work_of(fx, "9100003"));
+	drop = g_strdup_printf("DELETE FROM meta_book_series_member WHERE series_id = %" G_GINT64_FORMAT
+		" AND title_id = %" G_GINT64_FORMAT, series_id(fx), work_of(fx, "9100003"));
+	g_assert_cmpint(query_int(fx, member), ==, 1);
+
+	/* The work fetched again, its place in the cycle of another shape. */
+	body = axis_test_hardcover_fixture_text("work-9100003.json", "\"position\": 3,", "\"position\": \"3\",", NULL);
+	axis_test_hardcover_set_answer(fx->hc, FALSE, body);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET detail_fetched_at = now() - interval '400 days'"
+		" WHERE provider = 'hardcover'");
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_get_title(fx->meta, work_of(fx, "9100003"), AXIS_TEST_WAIT_MS, &answer, &error));
+	g_assert_no_error(error);
+	g_assert_false(answer.saved);
+	axis_meta_title_answer_clear(&answer);
+	axis_test_hardcover_set_answer(fx->hc, FALSE, NULL);
+	g_assert_cmpint(query_int(fx, member), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_series_member m JOIN meta_book_series s ON s.id ="
+		" m.series_id WHERE s.name = 'Made-up Harbour Tales'"), ==, 1);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+
+	/* The series' answer leaves the work out, and the store has lost it. */
+	axis_test_db_exec(fx->t->db, drop);
+	g_free(body);
+	body = axis_test_hardcover_fixture_text("series-7100001.json", "\"subtitle\": \"A Saltmere Tale\",",
+		"\"subtitle\": 7,", NULL);
+	axis_test_hardcover_set_body(fx->hc, FALSE, body);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.failed, ==, 0);
+	g_assert_cmpint(query_int(fx, member), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+
+	/* Read whole again: listed again, and still not gone. */
+	axis_test_hardcover_set_body(fx->hc, FALSE, NULL);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpint(query_int(fx, member), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+	(void)data;
+}
+
+/*
  * Weighed again.  A novella the series' follow skipped at 2.5 is taken
  * once Hardcover gives it a place of its own; a new book of the author's
  * that Hardcover lists with no date yet waits for it, and is added once
@@ -3421,5 +3487,6 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/follow/weighed-again", Fixture, NULL, test_follow_weighed_again);
 	AXIS_TEST_ADD_DB_CASE("/books/follow/not-again", Fixture, NULL, test_follow_not_again);
 	AXIS_TEST_ADD_DB_CASE("/web/books/follow-run-and-pages", Fixture, NULL, test_follow_run_and_pages);
+	AXIS_TEST_ADD_DB_CASE("/web/books/follow-place-left-out", Fixture, NULL, test_follow_place_left_out);
 	return g_test_run();
 }

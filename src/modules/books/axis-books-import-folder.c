@@ -1556,7 +1556,7 @@ identify_work(
 	gint64                     *title_id,
 	GArray                     *fit,
 	AxisBooksFound             *found,
-	gchar                     **unreadable,
+	gchar                     **problem,
 	GError                    **error
 ){
 	AxisBooksMatchHow how = AXIS_BOOKS_BY_NONE;
@@ -1568,12 +1568,12 @@ identify_work(
 	said.isbn = item->said_isbn;
 	said.path = item->path;
 	said.use_folders = TRUE;
-	return axis_books_match_full(run->self, run->conn, provider, &said, title_id, fit, found, &how, unreadable, error);
+	return axis_books_match_full(run->self, run->conn, provider, &said, title_id, fit, found, &how, problem, error);
 }
 
-/* The provider did not answer, or its answer could not be read: tried
- * again on a back-off (5 minutes, 15, an hour, then every 6 hours), never
- * matched by a guess. */
+/* The provider did not answer, or its answer could not be read, or was
+ * read with books left out of which none fits: tried again on a back-off
+ * (5 minutes, 15, an hour, then every 6 hours), never matched by a guess. */
 static gboolean
 back_off(
 	Run          *run,
@@ -1779,7 +1779,7 @@ identify(
 	const AxisMetaProviderInfo *provider = axis_books_provider(run->self);
 	g_autoptr(GArray) fit = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autofree gchar *said = NULL;
-	g_autofree gchar *unreadable = NULL;
+	g_autofree gchar *problem = NULL;
 	gint64 title_id = 0;
 	gboolean not_added = FALSE;
 	AxisBooksFound found;
@@ -1797,16 +1797,14 @@ identify(
 		return TRUE;
 	if (provider == NULL)
 		return back_off(run, item, "No books provider can be asked now; Axis tries again later.", error);
-	if (!identify_work(run, provider, item, &title_id, fit, &found, &unreadable, error))
+	if (!identify_work(run, provider, item, &title_id, fit, &found, &problem, error))
 		return FALSE;
 	switch (found) {
 	case AXIS_BOOKS_FOUND_NO_ANSWER: {
-		/* An answer that could not be read is told from none, on the same
-		 * back-off. */
-		g_autofree gchar *short_why = unreadable != NULL ? axis_library_text_clean(unreadable, 200) : NULL;
-		g_autofree gchar *why = short_why != NULL ?
-			g_strdup_printf("%s's answer about this file could not be read: %s; Axis tries again later.",
-				provider->label, short_why) :
+		/* An answer that could not be read, or that left books out, is told
+		 * from none, on the same back-off. */
+		g_autofree gchar *short_why = problem != NULL ? axis_library_text_clean(problem, 400) : NULL;
+		g_autofree gchar *why = short_why != NULL ? g_strdup_printf("%s; Axis tries again later.", short_why) :
 			g_strdup_printf("%s did not answer; Axis tries again later.", provider->label);
 
 		return back_off(run, item, why, error);

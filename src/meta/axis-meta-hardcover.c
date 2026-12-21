@@ -124,13 +124,17 @@ ask(
  * log for each answer: one that could not be read is a warning with why;
  * one read with entries left out (@left) is a line of information with how
  * many, why the first was and its Hardcover id, and the works left out are
- * noted on @fetch.  The messages hold no token (they are Axis's own words,
- * and the first error's cleaned message).  Clears @left; returns @ok.
+ * noted on @fetch.  An answer whose books are what a search or a find
+ * gives (@books) and that left some out makes the lookup partly read
+ * (axis_meta_fetch_note_partly()).  The messages hold no token (they are
+ * Axis's own words, and the first error's cleaned message).  Clears @left;
+ * returns @ok.
  */
 static gboolean
 answer_read(
 	AxisMetaFetch            *fetch,
 	const gchar              *question,
+	gboolean                  books,
 	gboolean                  ok,
 	AxisMetaHardcoverLeftOut *left,
 	GError                  **error
@@ -152,6 +156,8 @@ answer_read(
 			left->count, left->count == 1 ? "entry" : "entries", id, left->why != NULL ? left->why : "of its shape");
 		if (left->works > 0)
 			axis_meta_fetch_note_left_out(fetch, left->works);
+		if (books)
+			axis_meta_fetch_note_partly(fetch, left->count, left->why);
 	}
 	axis_meta_hardcover_left_out_clear(left);
 	return ok;
@@ -207,7 +213,7 @@ search_ids(
 	variables[1].name = "page";
 	variables[1].type = AXIS_HTTP_GRAPHQL_INT;
 	variables[1].value = page_text;
-	return answer_read(fetch, "search", ask(fetch, document, variables, 2, &body, &data, &length, error) &&
+	return answer_read(fetch, "search", TRUE, ask(fetch, document, variables, 2, &body, &data, &length, error) &&
 		axis_meta_hardcover_parse_search(data, length, ids, found, &left, error), &left, error);
 }
 
@@ -290,7 +296,7 @@ hc_search(
 	variable.value = list->str;
 	/* One answer, read for each search in its order (what it left out is
 	 * noted once). */
-	if (!answer_read(fetch, "search", ask(fetch, books_query, &variable, 1, &brief, &data, &length, error) &&
+	if (!answer_read(fetch, "search", TRUE, ask(fetch, books_query, &variable, 1, &brief, &data, &length, error) &&
 	        axis_meta_hardcover_parse_books(data, length, by_title, &title_works, &left, error) &&
 	        (by_author == NULL || axis_meta_hardcover_parse_books(data, length, by_author, &author_works, NULL,
 	        error)), &left, error)) {
@@ -338,7 +344,7 @@ work(
 	variable.name = "id";
 	variable.type = AXIS_HTTP_GRAPHQL_INT;
 	variable.value = id;
-	return answer_read(fetch, question, ask(fetch, work_query, &variable, 1, &body, &data, &length, error) &&
+	return answer_read(fetch, question, FALSE, ask(fetch, work_query, &variable, 1, &body, &data, &length, error) &&
 		axis_meta_hardcover_parse_work(data, length, id, title, canonical, &left, error), &left, error);
 }
 
@@ -403,7 +409,7 @@ hc_find(
 	variables[1].type = AXIS_HTTP_GRAPHQL_STRING;
 	/* An ISBN of 979 has no ISBN-10: the second test matches nothing. */
 	variables[1].value = isbn10 != NULL ? isbn10 : value;
-	if (!answer_read(fetch, "find", ask(fetch, isbn_query, variables, 2, &body, &data, &length, error) &&
+	if (!answer_read(fetch, "find", TRUE, ask(fetch, isbn_query, variables, 2, &body, &data, &length, error) &&
 	        axis_meta_hardcover_parse_isbn(data, length, &book_id, &left, error), &left, error))
 		return FALSE;
 	if (book_id == 0) {
@@ -465,7 +471,7 @@ hc_series_works(
 	variable.name = "id";
 	variable.type = AXIS_HTTP_GRAPHQL_INT;
 	variable.value = key;
-	return answer_read(fetch, "series", ask(fetch, series_query, &variable, 1, &body, &data, &length, error) &&
+	return answer_read(fetch, "series", FALSE, ask(fetch, series_query, &variable, 1, &body, &data, &length, error) &&
 		axis_meta_hardcover_parse_series(data, length, key, list, &left, error), &left, error);
 }
 
@@ -501,7 +507,7 @@ hc_author_works(
 	variables[1].name = "offset";
 	variables[1].type = AXIS_HTTP_GRAPHQL_INT;
 	variables[1].value = offset;
-	if (!answer_read(fetch, "page of an author's books", ask(fetch, author_works_query, variables, 2, &body, &data,
+	if (!answer_read(fetch, "page of an author's books", FALSE, ask(fetch, author_works_query, variables, 2, &body, &data,
 	        &length, error) && axis_meta_hardcover_parse_author_works(data, length, titles, &entries, &left, error),
 	        &left, error))
 		return FALSE;

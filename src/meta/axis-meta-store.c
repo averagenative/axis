@@ -580,7 +580,9 @@ book_series(
 
 /* The work @id_text's places in series as @provider's answer gives them:
  * those of the provider's series replace what was stored of them (a series
- * of another provider's, or of no key, stays). */
+ * of another provider's, or of no key, stays).  An answer that left a place
+ * out (book->series_partial) only adds and updates places: the one left out
+ * may be any of those stored, and the work stays in it. */
 static gboolean
 store_book_series(
 	AxisDbConn          *conn,
@@ -594,9 +596,9 @@ store_book_series(
 
 	params[0] = id_text;
 	params[1] = title->provider;
-	if (!axis_db_conn_exec(conn, "DELETE FROM meta_book_series_member m WHERE m.title_id = $1::bigint"
-	        " AND EXISTS (SELECT 1 FROM meta_book_series_key k WHERE k.series_id = m.series_id AND k.scheme = $2)", 2,
-	        params, NULL, error))
+	if (!title->book->series_partial && !axis_db_conn_exec(conn, "DELETE FROM meta_book_series_member m WHERE"
+	        " m.title_id = $1::bigint AND EXISTS (SELECT 1 FROM meta_book_series_key k WHERE k.series_id = m.series_id"
+	        " AND k.scheme = $2)", 2, params, NULL, error))
 		return FALSE;
 	for (i = 0; i < places->len; i++) {
 		const AxisMetaBookSeries *place = g_ptr_array_index(places, i);
@@ -1574,13 +1576,14 @@ axis_meta_store_put_lookup(
 	GArray       *ids,
 	gint64        total,
 	gboolean      more,
+	gboolean      partly,
 	GError      **error
 ){
 	g_autofree gchar *year_text = g_strdup_printf("%d", year);
 	g_autofree gchar *array = axis_meta_sql_int_array(ids);
 	g_autofree gchar *total_text = total >= 0 ? g_strdup_printf("%" G_GINT64_FORMAT, MIN(total,
 		AXIS_META_SEARCH_MAX_TOTAL)) : NULL;
-	const gchar *params[8];
+	const gchar *params[9];
 
 	params[0] = provider;
 	params[1] = axis_meta_kind_to_string(kind);
@@ -1590,11 +1593,13 @@ axis_meta_store_put_lookup(
 	params[5] = array;
 	params[6] = total_text;
 	params[7] = more ? "true" : "false";
+	params[8] = partly ? "true" : "false";
 	return axis_db_conn_exec(conn, "INSERT INTO meta_search (provider, kind, lookup, query, year, result_ids, total,"
-		" more) VALUES ($1, $2, $3, $4, $5::integer, $6::bigint[], $7::integer, $8::boolean)"
+		" more, fetched_at) VALUES ($1, $2, $3, $4, $5::integer, $6::bigint[], $7::integer, $8::boolean,"
+		" CASE WHEN $9::boolean THEN 'epoch'::timestamptz ELSE now() END)"
 		" ON CONFLICT (provider, kind, lookup, query, year)"
 		" DO UPDATE SET result_ids = EXCLUDED.result_ids, total = EXCLUDED.total, more = EXCLUDED.more,"
-		" fetched_at = now()", 8, params, NULL, error);
+		" fetched_at = EXCLUDED.fetched_at", 9, params, NULL, error);
 }
 
 gchar *
