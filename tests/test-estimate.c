@@ -1495,7 +1495,13 @@ test_any_picture(void)
 	v->color_transfer = g_strdup("smpte2084");
 	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_DOLBY_VISION);
 	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	/* Its signalling not whole: still by its base layer. */
+	v->hdr_uncertain = TRUE;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	v->hdr_uncertain = FALSE;
 	v->dv_bl_compat_id = 0;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_DOLBY_VISION);
+	v->dv_bl_compat_id = -1;
 	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_DOLBY_VISION);
 	c.info->hdr_format = v->hdr_format = AXIS_HDR_HDR10PLUS;
 	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_HDR10PLUS);

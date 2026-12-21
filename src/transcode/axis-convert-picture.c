@@ -32,6 +32,21 @@ axis_convert_picture_hdr(const AxisMediaStream *stream)
 
 	g_return_val_if_fail(stream != NULL, AXIS_HDR_NONE);
 
+	/* Dolby Vision by its base layer, whether or not its signalling was
+	 * whole: the base layer is what is written. */
+	if (stream->hdr_format == AXIS_HDR_DOLBY_VISION) {
+		switch (stream->dv_bl_compat_id) {
+		case 1:
+		case 6:
+			return AXIS_HDR_HDR10;
+		case 4:
+			return AXIS_HDR_HLG;
+		case 2:
+			return AXIS_HDR_SDR;
+		default:
+			return AXIS_HDR_DOLBY_VISION;
+		}
+	}
 	if (!stream->hdr_uncertain) {
 		switch (stream->hdr_format) {
 		case AXIS_HDR_SDR:
@@ -55,9 +70,6 @@ axis_convert_picture_hdr(const AxisMediaStream *stream)
 		default:
 			break;
 		}
-	} else if (stream->hdr_format == AXIS_HDR_DOLBY_VISION) {
-		/* Dolby Vision that is not whole: not converted. */
-		return AXIS_HDR_DOLBY_VISION;
 	}
 	/* Not classified: by the transfer characteristics. */
 	if (g_strcmp0(stream->color_transfer, "smpte2084") == 0)

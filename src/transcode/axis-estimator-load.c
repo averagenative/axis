@@ -267,7 +267,11 @@ read_stream(
 		g_strcmp0(sub, "image") == 0 ? AXIS_SUBTITLE_IMAGE : AXIS_SUBTITLE_UNKNOWN;
 	s->dv_profile = AXIS_PROBE_UNKNOWN;
 	s->dv_level = AXIS_PROBE_UNKNOWN;
-	s->dv_bl_compat_id = AXIS_PROBE_UNKNOWN;
+	/* What convert.any_picture reads (transcode/axis-convert-picture.h):
+	 * a Dolby Vision base layer's compatibility, and the transfer of a
+	 * picture whose HDR the probe could not classify. */
+	s->dv_bl_compat_id = (gint)int_at(result, row, 25, AXIS_PROBE_UNKNOWN);
+	s->color_transfer = text_at(result, row, 26);
 	s->dv_hdr10_compatible = AXIS_TRI_UNKNOWN;
 	s->tag_bitrate = AXIS_PROBE_UNKNOWN;
 	return s;

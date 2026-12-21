@@ -12,9 +12,11 @@
  * exactly that:
  *
  *  - Dolby Vision: its base layer, as its compatibility id says (1 and 6:
- *    HDR10; 4: HLG; 2: SDR).  The Dolby Vision layer is dropped.  A base
- *    layer with no compatible signal (profile 5) stays Dolby Vision, which
- *    is never converted: its colours would be wrong;
+ *    HDR10; 4: HLG; 2: SDR), whether or not the probe found its signalling
+ *    whole.  The Dolby Vision layer is dropped.  A base layer with no
+ *    compatible signal (profile 5), or one whose compatibility is not
+ *    known, stays Dolby Vision, which is never converted: its colours would
+ *    be wrong;
  *  - HDR10+: HDR10, with its static metadata; the dynamic metadata is
  *    dropped;
  *  - HDR that the probe could not classify: by the stream's transfer
