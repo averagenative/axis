@@ -1,0 +1,11 @@
+{
+ "errors": [
+  {
+   "message": "Could not verify JWT: JWTExpired",
+   "extensions": {
+    "path": "$",
+    "code": "invalid-jwt"
+   }
+  }
+ ]
+}

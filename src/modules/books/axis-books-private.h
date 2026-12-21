@@ -232,10 +232,40 @@ axis_books_match(
 	GError                    **error
 );
 
+/**
+ * axis_books_match_full:
+ * @problem: (out) (nullable) (optional): with %AXIS_BOOKS_FOUND_NO_ANSWER,
+ *   when the provider did answer but Axis could not use its answer: what of
+ *   it, a sentence safe to show without its end ("Hardcover's answer about
+ *   this file could not be read: <why>", "Hardcover's answer about this file
+ *   left out 2 books it could not read: <why>"); else %NULL
+ *
+ * axis_books_match(), telling a provider that did not answer from one whose
+ * answer could not be read, or was read with books left out of which none
+ * fits the file (AxisMetaSearchAnswer.partly): such an answer is no answer,
+ * never "no book fits".
+ */
+gboolean
+axis_books_match_full(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	gint64                     *title_id,
+	GArray                     *fit,
+	AxisBooksFound             *found,
+	AxisBooksMatchHow          *how,
+	gchar                     **problem,
+	GError                    **error
+);
+
 /* Whether @other is the title @title, each folded without a leading
- * article ("The Diamond Age" is "Diamond Age"): the whole titles alike, or
- * the same title before a subtitle that one of them lacks.  Two different
- * subtitles never fit ("Saga: Book One" is not "Saga: Book Two"). */
+ * article ("The Diamond Age" is "Diamond Age") and without the trailing
+ * groups that name a series: the whole titles alike, or the same title
+ * before a subtitle that one of them lacks or that both have.  Two
+ * different subtitles never fit ("Saga: Book One" is not "Saga: Book
+ * Two").  A note of the edition is no matter only where the caller asks
+ * with a file's title without it (axis_books_bare_title()). */
 gboolean
 axis_books_title_fits(
 	const gchar *title,
@@ -252,6 +282,19 @@ axis_books_clean_title(
 	const gchar *title,
 	const gchar *authors
 );
+
+/* A file's title @title (as axis_books_clean_title() gives it) without the
+ * trailing bracketed groups that are only a note of its edition, at its end
+ * and before its first colon: "Grey (with bonus short story The Copperfen
+ * Gate)" and "Grey (Movie Tie-in Edition)" are "Grey", "Grey (Deluxe
+ * Edition): Ashes" is "Grey: Ashes".  A group with a mark of a position or
+ * a number ("Grey (Deluxe Edition, Book Two)"), an omnibus, a box set, a
+ * sample or an excerpt stays.  The same title when it has none; %NULL for
+ * %NULL.  For the file's own title only: what identification matches when
+ * the title as written fits no work, and what Duplicates compares; never a
+ * provider's title of a work. */
+gchar *
+axis_books_bare_title(const gchar *title);
 
 /* @name folded, hyphens ignored ("Bo Se-ri" is "Bo Seri"). */
 gchar *

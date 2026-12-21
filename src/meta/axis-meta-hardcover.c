@@ -118,6 +118,51 @@ ask(
 	return TRUE;
 }
 
+/*
+ * What came of one answer to a question of the kind @question ("search",
+ * "find", "title", "series", "page of an author's books"), one line in the
+ * log for each answer: one that could not be read is a warning with why;
+ * one read with entries left out (@left) is a line of information with how
+ * many, why the first was and its Hardcover id, and the works left out are
+ * noted on @fetch.  An answer whose books are what a search or a find
+ * gives (@books) and that left some out makes the lookup partly read
+ * (axis_meta_fetch_note_partly()).  The messages hold no token (they are
+ * Axis's own words, and the first error's cleaned message).  Clears @left;
+ * returns @ok.
+ */
+static gboolean
+answer_read(
+	AxisMetaFetch            *fetch,
+	const gchar              *question,
+	gboolean                  books,
+	gboolean                  ok,
+	AxisMetaHardcoverLeftOut *left,
+	GError                  **error
+){
+	static const gchar own[] = AXIS_META_HARDCOVER_LABEL "'s answer cannot be read: ";
+
+	if (!ok && error != NULL && g_error_matches(*error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE)) {
+		const gchar *why = (*error)->message;
+
+		if (g_str_has_prefix(why, own))
+			why += sizeof(own) - 1;
+		g_warning("Hardcover's answer to a %s could not be read: %s", question, why);
+	}
+	if (ok && left->count > 0) {
+		g_autofree gchar *id = left->id > 0 ? g_strdup_printf(" (Hardcover id %" G_GINT64_FORMAT ")", left->id) :
+			g_strdup("");
+
+		g_info("Hardcover's answer to a %s was read with %u %s left out; the first%s because %s", question,
+			left->count, left->count == 1 ? "entry" : "entries", id, left->why != NULL ? left->why : "of its shape");
+		if (left->works > 0)
+			axis_meta_fetch_note_left_out(fetch, left->works);
+		if (books)
+			axis_meta_fetch_note_partly(fetch, left->count, left->why);
+	}
+	axis_meta_hardcover_left_out_clear(left);
+	return ok;
+}
+
 /* ── A search ───────────────────────────────────────────────────── */
 
 /* The words as Hardcover is sent them: valid UTF-8, no control characters,
@@ -157,6 +202,7 @@ search_ids(
 ){
 	g_autofree gchar *page_text = g_strdup_printf("%u", page);
 	g_autoptr(GBytes) body = NULL;
+	AxisMetaHardcoverLeftOut left = { 0 };
 	AxisHttpGraphqlVariable variables[2];
 	const gchar *data = NULL;
 	gsize length = 0;
@@ -167,8 +213,8 @@ search_ids(
 	variables[1].name = "page";
 	variables[1].type = AXIS_HTTP_GRAPHQL_INT;
 	variables[1].value = page_text;
-	return ask(fetch, document, variables, 2, &body, &data, &length, error) &&
-	       axis_meta_hardcover_parse_search(data, length, ids, found, error);
+	return answer_read(fetch, "search", TRUE, ask(fetch, document, variables, 2, &body, &data, &length, error) &&
+		axis_meta_hardcover_parse_search(data, length, ids, found, &left, error), &left, error);
 }
 
 /*
@@ -195,6 +241,7 @@ hc_search(
 	g_autoptr(GArray) by_title = NULL;
 	g_autoptr(GArray) by_author = NULL;
 	g_autoptr(GArray) all = NULL;
+	AxisMetaHardcoverLeftOut left = { 0 };
 	GPtrArray *title_works = NULL;
 	GPtrArray *author_works = NULL;
 	gint64 title_found = -1;
@@ -247,10 +294,12 @@ hc_search(
 	variable.name = "ids";
 	variable.type = AXIS_HTTP_GRAPHQL_INT_LIST;
 	variable.value = list->str;
-	/* One answer, read for each search in its order. */
-	if (!ask(fetch, books_query, &variable, 1, &brief, &data, &length, error) ||
-	    !axis_meta_hardcover_parse_books(data, length, by_title, &title_works, error) ||
-	    (by_author != NULL && !axis_meta_hardcover_parse_books(data, length, by_author, &author_works, error))) {
+	/* One answer, read for each search in its order (what it left out is
+	 * noted once). */
+	if (!answer_read(fetch, "search", TRUE, ask(fetch, books_query, &variable, 1, &brief, &data, &length, error) &&
+	        axis_meta_hardcover_parse_books(data, length, by_title, &title_works, &left, error) &&
+	        (by_author == NULL || axis_meta_hardcover_parse_books(data, length, by_author, &author_works, NULL,
+	        error)), &left, error)) {
 		g_string_free(list, TRUE);
 		g_clear_pointer(&title_works, g_ptr_array_unref);
 		return FALSE;
@@ -274,12 +323,14 @@ hc_search(
 static gboolean
 work(
 	AxisMetaFetch   *fetch,
+	const gchar     *question,
 	const gchar     *id,
 	AxisMetaTitle  **title,
 	gint64          *canonical,
 	GError         **error
 ){
 	g_autoptr(GBytes) body = NULL;
+	AxisMetaHardcoverLeftOut left = { 0 };
 	AxisHttpGraphqlVariable variable;
 	const gchar *data = NULL;
 	gsize length = 0;
@@ -293,8 +344,8 @@ work(
 	variable.name = "id";
 	variable.type = AXIS_HTTP_GRAPHQL_INT;
 	variable.value = id;
-	return ask(fetch, work_query, &variable, 1, &body, &data, &length, error) &&
-	       axis_meta_hardcover_parse_work(data, length, id, title, canonical, error);
+	return answer_read(fetch, question, FALSE, ask(fetch, work_query, &variable, 1, &body, &data, &length, error) &&
+		axis_meta_hardcover_parse_work(data, length, id, title, canonical, &left, error), &left, error);
 }
 
 static gboolean
@@ -313,7 +364,7 @@ hc_title(
 		return FALSE;
 	/* The work asked for, even when Hardcover merged it into another: the
 	 * layer stores what was asked for (a search leaves such a work out). */
-	return work(fetch, id, title, &canonical, error);
+	return work(fetch, "title", id, title, &canonical, error);
 }
 
 /* An edition by its ISBN: the work it belongs to (the one it was merged
@@ -334,6 +385,7 @@ hc_find(
 	g_autoptr(GBytes) body = NULL;
 	g_autofree gchar *isbn10 = NULL;
 	g_autofree gchar *id = NULL;
+	AxisMetaHardcoverLeftOut left = { 0 };
 	AxisHttpGraphqlVariable variables[2];
 	const gchar *data = NULL;
 	gsize length = 0;
@@ -357,22 +409,22 @@ hc_find(
 	variables[1].type = AXIS_HTTP_GRAPHQL_STRING;
 	/* An ISBN of 979 has no ISBN-10: the second test matches nothing. */
 	variables[1].value = isbn10 != NULL ? isbn10 : value;
-	if (!ask(fetch, isbn_query, variables, 2, &body, &data, &length, error) ||
-	    !axis_meta_hardcover_parse_isbn(data, length, &book_id, error))
+	if (!answer_read(fetch, "find", TRUE, ask(fetch, isbn_query, variables, 2, &body, &data, &length, error) &&
+	        axis_meta_hardcover_parse_isbn(data, length, &book_id, &left, error), &left, error))
 		return FALSE;
 	if (book_id == 0) {
 		*results = g_steal_pointer(&out);
 		return TRUE;
 	}
 	id = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
-	if (!work(fetch, id, &title, &canonical, error))
+	if (!work(fetch, "find", id, &title, &canonical, error))
 		return FALSE;
 	if (canonical != 0) {
 		g_autofree gchar *other = g_strdup_printf("%" G_GINT64_FORMAT, canonical);
 		gint64 again = 0;
 
 		g_clear_pointer(&title, axis_meta_title_free);
-		if (!work(fetch, other, &title, &again, error))
+		if (!work(fetch, "find", other, &title, &again, error))
 			return FALSE;
 	}
 	for (i = 0; i < title->book->editions->len; i++) {
@@ -406,6 +458,7 @@ hc_series_works(
 	GError                     **error
 ){
 	g_autoptr(GBytes) body = NULL;
+	AxisMetaHardcoverLeftOut left = { 0 };
 	AxisHttpGraphqlVariable variable;
 	const gchar *data = NULL;
 	gsize length = 0;
@@ -418,8 +471,8 @@ hc_series_works(
 	variable.name = "id";
 	variable.type = AXIS_HTTP_GRAPHQL_INT;
 	variable.value = key;
-	return ask(fetch, series_query, &variable, 1, &body, &data, &length, error) &&
-	       axis_meta_hardcover_parse_series(data, length, key, list, error);
+	return answer_read(fetch, "series", FALSE, ask(fetch, series_query, &variable, 1, &body, &data, &length, error) &&
+		axis_meta_hardcover_parse_series(data, length, key, list, &left, error), &left, error);
 }
 
 static gboolean
@@ -434,6 +487,7 @@ hc_author_works(
 ){
 	g_autoptr(GBytes) body = NULL;
 	g_autofree gchar *offset = NULL;
+	AxisMetaHardcoverLeftOut left = { 0 };
 	AxisHttpGraphqlVariable variables[2];
 	const gchar *data = NULL;
 	gsize length = 0;
@@ -453,8 +507,9 @@ hc_author_works(
 	variables[1].name = "offset";
 	variables[1].type = AXIS_HTTP_GRAPHQL_INT;
 	variables[1].value = offset;
-	if (!ask(fetch, author_works_query, variables, 2, &body, &data, &length, error) ||
-	    !axis_meta_hardcover_parse_author_works(data, length, titles, &entries, error))
+	if (!answer_read(fetch, "page of an author's books", FALSE, ask(fetch, author_works_query, variables, 2, &body, &data,
+	        &length, error) && axis_meta_hardcover_parse_author_works(data, length, titles, &entries, &left, error),
+	        &left, error))
 		return FALSE;
 	/* A full page may have more after it, the last page Axis reads too:
 	 * the caller then knows the list was cut. */

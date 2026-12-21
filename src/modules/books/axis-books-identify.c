@@ -90,8 +90,10 @@ store_disk_file(
 	g_autofree gchar *id = int_text(file->file_id);
 	g_autofree gchar *size = int_text(MAX(file->size, 0));
 	g_autofree gchar *cleaned = axis_books_clean_title(stored->title, stored->authors);
-	g_autofree gchar *title_key = axis_books_title_key(cleaned);
-	g_autofree gchar *subtitle_key = axis_books_subtitle_key(cleaned);
+	/* (A file's own title: without a note of its edition.) */
+	g_autofree gchar *bare = axis_books_bare_title(cleaned);
+	g_autofree gchar *title_key = axis_books_title_key(bare);
+	g_autofree gchar *subtitle_key = axis_books_subtitle_key(bare);
 	g_autofree gchar *author_key = axis_books_author_key(stored->authors);
 	g_autofree gchar *why = problem != NULL ? g_utf8_substring(problem, 0, 1000) : NULL;
 	gboolean title_kept = title_key != NULL && strlen(title_key) <= 1000;

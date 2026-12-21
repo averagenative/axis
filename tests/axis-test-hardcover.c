@@ -109,6 +109,33 @@ axis_test_hardcover_set_body(
 	g_mutex_unlock(&self->lock);
 }
 
+void
+axis_test_hardcover_set_answer(
+	AxisTestHardcover *self,
+	gboolean           books,
+	const gchar       *body
+){
+	g_mutex_lock(&self->lock);
+	if (books) {
+		g_free(self->books_body);
+		self->books_body = g_strdup(body);
+	} else {
+		g_free(self->work_body);
+		self->work_body = g_strdup(body);
+	}
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_hardcover_set_signin_in_errors(
+	AxisTestHardcover *self,
+	gboolean           in_errors
+){
+	g_mutex_lock(&self->lock);
+	self->signin_in_errors = in_errors;
+	g_mutex_unlock(&self->lock);
+}
+
 /* With the lock held: the headers of every answer, when asked for. */
 static void
 add_headers(
@@ -306,7 +333,10 @@ handle_query(
 	if (auth == NULL || !g_str_has_prefix(auth, "Bearer ") || self->access == NULL ||
 	    strcmp(auth + 7, self->access) != 0 || self->query_mode == AXIS_TEST_HARDCOVER_REFUSE) {
 		self->refused_queries++;
-		answer_file(answer, 401, "invalid-token.json");
+		if (self->signin_in_errors)
+			answer_file(answer, 200, "graphql-invalid-jwt.json");
+		else
+			answer_file(answer, 401, "invalid-token.json");
 		return;
 	}
 	if (strstr(body, "mutation") != NULL)
@@ -325,6 +355,14 @@ handle_query(
 		return;
 	case AXIS_TEST_HARDCOVER_BROKEN:
 		answer_json(answer, 500, g_bytes_new_static("{}", 2));
+		return;
+	case AXIS_TEST_HARDCOVER_QUESTION_OLD:
+		answer_file(answer, 200, "errors.json");
+		add_headers(self, answer, FALSE);
+		return;
+	case AXIS_TEST_HARDCOVER_GRAPHQL_BUSY:
+		answer_file(answer, 200, "graphql-busy.json");
+		add_headers(self, answer, FALSE);
 		return;
 	default:
 		break;
@@ -353,7 +391,9 @@ handle_query(
 			answer_json(answer, 200, g_bytes_new_static("{\"data\": {\"contributions\": []}}", 31));
 	} else if (strstr(body, "books_by_pk") != NULL) {
 		id = variable(body, "id");
-		if (self->query_mode == AXIS_TEST_HARDCOVER_OTHER_SHAPE && g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0)
+		if (g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0 && self->work_body != NULL)
+			answer_json(answer, 200, g_bytes_new(self->work_body, strlen(self->work_body)));
+		else if (self->query_mode == AXIS_TEST_HARDCOVER_OTHER_SHAPE && g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0)
 			name = g_strdup("work-other-shape.json");
 		else if (g_strcmp0(id, "9100001") == 0 || g_strcmp0(id, "9100003") == 0 || g_strcmp0(id, "9100004") == 0)
 			name = g_strdup_printf("work-%s.json", id);
@@ -372,7 +412,11 @@ handle_query(
 		else
 			name = g_strdup("search.json");
 	} else if (strstr(body, "books(where") != NULL) {
-		name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" : "books.json");
+		if (self->books_body != NULL && strstr(body, "91003") == NULL)
+			answer_json(answer, 200, g_bytes_new(self->books_body, strlen(self->books_body)));
+		else
+			name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" :
+				self->query_mode == AXIS_TEST_HARDCOVER_BOOK_OTHER_SHAPE ? "books-other-shape.json" : "books.json");
 	} else if (strstr(body, "editions(where") != NULL) {
 		g_autofree gchar *isbn = variable(body, "isbn13");
 
@@ -479,6 +523,8 @@ axis_test_hardcover_free(AxisTestHardcover *self)
 	g_free(self->refresh);
 	g_free(self->series_body);
 	g_free(self->author_body);
+	g_free(self->work_body);
+	g_free(self->books_body);
 	g_ptr_array_unref(self->spent);
 	g_ptr_array_unref(self->given);
 	g_mutex_clear(&self->lock);

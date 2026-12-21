@@ -31,8 +31,15 @@
 #  - Identifiers are numbers chosen here (books 91000NN, editions 61000NN,
 #    people 81000NN, series 71000NN); ISBNs are of the reserved-looking run
 #    978-0-00-0000NN-C with their right check digits.
-#  - An answer of another shape (other-shape.json) has one member of another
-#    type than Axis reads: the place in a series as text.
+#  - An answer of another shape (work-other-shape.json) has one member of
+#    the work of another type than Axis reads: its year as text.  The books
+#    of a search with one of another shape (books-other-shape.json) have the
+#    omnibus's "compilation" as text: Axis leaves that book out and reads
+#    the others.
+#  - Errors: a question that no longer fits (errors.json, "validation-failed"),
+#    one Hardcover could not answer just now (graphql-busy.json,
+#    "postgres-error"), and a token it does not take, answered with a 200 as
+#    Hasura does (graphql-invalid-jwt.json, "invalid-jwt").
 #  - Covers: the third book's on assets.hardcover.app, the host Axis reads
 #    (assumption 12); the omnibus's on another host and the duplicate's over
 #    http, which Axis does not read; the first book has none.
@@ -242,7 +249,7 @@ def work_omnibus():
 
 def other_shape():
     work = work_gate()
-    work["book_series"] = [dict(work["book_series"][0], position="three")]
+    work["release_year"] = "2021"
     return work
 
 
@@ -261,6 +268,7 @@ def fixtures():
     out["search.json"] = data("search", search_page(["9100003", 9100001, "9100004", "9100099"], 4, 1))
     out["search-empty.json"] = data("search", search_page([], 0, 1))
     out["books.json"] = data("books", [DUPLICATE, OMNIBUS, LEDGER, GATE])
+    out["books-other-shape.json"] = data("books", [DUPLICATE, dict(OMNIBUS, compilation="yes"), LEDGER, GATE])
     # The plain search by his name: the titles with his words first, then
     # his works by the words alone (least read first, as the words do not
     # tell them apart), 20 a page.
@@ -281,6 +289,10 @@ def fixtures():
     out["isbn-none.json"] = data("editions", [])
     out["errors.json"] = {"errors": [{"message": "field 'made_up_field' not found in type: 'books'",
                                       "extensions": {"path": "$.selectionSet.books_by_pk", "code": "validation-failed"}}]}
+    out["graphql-busy.json"] = {"errors": [{"message": "database query error",
+                                            "extensions": {"path": "$", "code": "postgres-error"}}]}
+    out["graphql-invalid-jwt.json"] = {"errors": [{"message": "Could not verify JWT: JWTExpired",
+                                                   "extensions": {"path": "$", "code": "invalid-jwt"}}]}
     out["device.json"] = {"device_code": "made-up-device-code-0001", "user_code": "WXYZ-2345",
                           "verification_uri": "https://hardcover.app/link",
                           "verification_uri_complete": "https://hardcover.app/link?user_code=WXYZ-2345",

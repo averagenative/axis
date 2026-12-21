@@ -351,8 +351,17 @@ axis_meta_provider_find(
  *   the day renews
  * @unreadable_us: when its last answer to a search, a title or a lookup
  *   could not be read (real time); 0 when the last one could
+ * @unreadable_why: (nullable): why that answer could not be read, in short
+ *   and safe to show (at most %AXIS_META_UNREADABLE_WHY_MAX_CHARS); %NULL
+ *   when the last one could
+ * @unreadable_runs: how many of its answers in a row could not be read,
+ *   with none that could between; 0 when the last one could
+ * @readable_us: when its last answer that could be read came (real time);
+ *   0 when none came since the daemon started
  *
- * axis_meta_provider_ready() says whether it can be asked.
+ * axis_meta_provider_ready() says whether it can be asked.  An answer that
+ * did not come (a time-out, a 5xx, a GraphQL error that is not about the
+ * question's shape) changes none of the last four.
  */
 typedef struct
 {
@@ -373,7 +382,13 @@ typedef struct
 	gboolean                    signed_in;
 	gboolean                    day_spent;
 	gint64                      unreadable_us;
+	gchar                      *unreadable_why;
+	guint                       unreadable_runs;
+	gint64                      readable_us;
 } AxisMetaProviderStatus;
+
+/* The most characters of AxisMetaProviderStatus.unreadable_why. */
+#define AXIS_META_UNREADABLE_WHY_MAX_CHARS 300
 
 void
 axis_meta_provider_status(
@@ -661,6 +676,17 @@ axis_meta_title_period(
  * @total: how many results the provider counts for the whole search, all
  *   pages; -1 when it does not say (a search of books says it)
  * @more: the provider has a page after this one (a search of books)
+ * @unreadable: (nullable): with @saved, the provider did answer, but its
+ *   answer could not be read: why, in short and safe to show (as
+ *   AxisMetaProviderStatus.unreadable_why); %NULL when it did not answer
+ * @partly: the answer shown was read with books left out of it (of a shape
+ *   Axis does not read): @titles are not all the provider gave, and no
+ *   "nothing fits" may be concluded from them.  Such an answer is stored,
+ *   but never as a fresh one: the next ask goes to the provider again.
+ * @left_out: with @partly, how many books (or editions) were left out; 0
+ *   when that is not known (the answer was stored by another caller's ask)
+ * @left_out_why: (nullable): with @partly, why the first one was, in short
+ *   and safe to show
  */
 typedef struct
 {
@@ -672,6 +698,10 @@ typedef struct
 	gchar                      *problem;
 	gint64                      total;
 	gboolean                    more;
+	gchar                      *unreadable;
+	gboolean                    partly;
+	guint                       left_out;
+	gchar                      *left_out_why;
 } AxisMetaSearchAnswer;
 
 /* The last page of a search of books that is asked for (of a film or a
@@ -940,12 +970,16 @@ axis_meta_provider_lists(
  *   share and is held to the day's budget alone
  * @cancellable: (nullable): the job's
  * @series_id: (out): the series as stored (meta_book_series)
+ * @complete: (out) (optional): the whole list was read: the answer was not
+ *   cut at the most Axis asks for, and no work of it was left out (of a
+ *   shape Axis does not read).  Only then is a work the store does not hold
+ *   as a member gone from the series.
  *
  * (add-books-module, stage 4.)  Asks the provider here and now, on the
  * caller's thread, for the works of its series @key (one question), stores
  * each as a brief record, and stores the series' members as the answer
  * lists them: a work it no longer lists is no longer a member, unless the
- * answer was cut at the most Axis asks for.  Fails with
+ * answer was cut at the most Axis asks for or left a work out.  Fails with
  * %AXIS_META_ERROR_INVALID when the provider has no series' works, with
  * %AXIS_META_ERROR_RATE_LIMITED when @share or the day is used up (nothing
  * is sent then), and otherwise as the provider's functions fail.
@@ -960,6 +994,7 @@ axis_meta_fetch_series_works(
 	gint64         share,
 	GCancellable  *cancellable,
 	gint64        *series_id,
+	gboolean      *complete,
 	GError       **error
 );
 

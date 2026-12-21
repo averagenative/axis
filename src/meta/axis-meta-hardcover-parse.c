@@ -43,6 +43,74 @@ axis_meta_hardcover_id_valid(const gchar *id)
 	return TRUE;
 }
 
+/* ── What is left out ───────────────────────────────────────────── */
+
+void
+axis_meta_hardcover_left_out_clear(AxisMetaHardcoverLeftOut *left)
+{
+	if (left == NULL)
+		return;
+	g_clear_pointer(&left->why, g_free);
+	memset(left, 0, sizeof(*left));
+}
+
+/* Notes an entry left out of a list, for @why (taken), with its own @id
+ * (0: none Axis could read). */
+static void
+leave_out(
+	AxisMetaHardcoverLeftOut *left,
+	gchar                    *why,
+	gint64                    id
+){
+	left->count++;
+	if (left->why == NULL) {
+		left->why = why;
+		left->id = id;
+		return;
+	}
+	g_free(why);
+}
+
+/* The same for a work of a list. */
+static void
+leave_out_work(
+	AxisMetaHardcoverLeftOut *left,
+	gchar                    *why,
+	gint64                    id
+){
+	left->works++;
+	leave_out(left, why, id);
+}
+
+/* The end of a list's reading: what @mine left out goes to @left (nullable);
+ * but a list of which every entry was left out (none of them @read) is no
+ * list Axis can read, and fails with the first reason. */
+static gboolean
+list_read(
+	AxisMetaHardcoverLeftOut *mine,
+	guint                     read,
+	const gchar              *what,
+	AxisMetaHardcoverLeftOut *left,
+	GError                  **error
+){
+	if (mine->count > 0 && read == 0) {
+		g_autofree gchar *why = g_strdup_printf("no %s of its list could be read: %s", what, mine->why);
+
+		axis_meta_hardcover_left_out_clear(mine);
+		return unreadable(error, why);
+	}
+	if (left != NULL && mine->count > 0) {
+		left->count += mine->count;
+		left->works += mine->works;
+		if (left->why == NULL) {
+			left->why = g_steal_pointer(&mine->why);
+			left->id = mine->id;
+		}
+	}
+	axis_meta_hardcover_left_out_clear(mine);
+	return TRUE;
+}
+
 /* ── Shapes ─────────────────────────────────────────────────────── */
 
 typedef enum
@@ -119,23 +187,72 @@ typedef struct
 	gboolean     nullable;
 } Field;
 
-/* Whether @object is an object with every one of @fields. */
-static gboolean
-shaped(
+static const gchar *
+type_words(Type type)
+{
+	switch (type) {
+	case T_ID:
+		return "a whole number above 0";
+	case T_INT:
+		return "a whole number";
+	case T_NUMBER:
+		return "a number";
+	case T_STRING:
+		return "text";
+	case T_BOOL:
+		return "true or false";
+	case T_OBJECT:
+		return "an object";
+	case T_LIST:
+		return "a list";
+	}
+	return "of the type Axis reads";
+}
+
+/* Why @object is not an object with every one of @fields, naming @what and
+ * the field ("the compilation of a book is null"); %NULL when it is one. */
+static gchar *
+shape_problem(
 	const AxisJsonNode *object,
 	const Field        *fields,
-	guint               n_fields
+	guint               n_fields,
+	const gchar        *what
 ){
 	const AxisJsonNode *value;
 	guint i;
 
 	if (axis_json_type(object) != AXIS_JSON_OBJECT)
-		return FALSE;
+		return g_strdup_printf("%s is not an object", what);
 	for (i = 0; i < n_fields; i++) {
-		if (!member(object, fields[i].name, fields[i].type, fields[i].nullable, &value))
-			return FALSE;
+		const AxisJsonNode *node = axis_json_member(object, fields[i].name);
+
+		if (member(object, fields[i].name, fields[i].type, fields[i].nullable, &value))
+			continue;
+		if (node == NULL)
+			return g_strdup_printf("%s has no %s", what, fields[i].name);
+		if (axis_json_type(node) == AXIS_JSON_NULL)
+			return g_strdup_printf("the %s of %s is null", fields[i].name, what);
+		return g_strdup_printf("the %s of %s is not %s", fields[i].name, what, type_words(fields[i].type));
 	}
-	return TRUE;
+	return NULL;
+}
+
+/* Why the object @name of @object (there, or null when @nullable: no
+ * problem) is not one with @fields; %NULL when it is. */
+static gchar *
+nested_problem(
+	const AxisJsonNode *object,
+	const gchar        *name,
+	gboolean            nullable,
+	const Field        *fields,
+	guint               n_fields,
+	const gchar        *what
+){
+	const AxisJsonNode *inner = axis_json_member(object, name);
+
+	if (inner == NULL || (axis_json_type(inner) == AXIS_JSON_NULL && nullable))
+		return NULL;
+	return shape_problem(inner, fields, n_fields, what);
 }
 
 static gint64
@@ -147,6 +264,17 @@ id_of(const AxisJsonNode *node)
 	return value;
 }
 
+/* The id of an entry, when it has one Axis reads; else 0. */
+static gint64
+entry_id(const AxisJsonNode *entry)
+{
+	const AxisJsonNode *id = NULL;
+
+	if (axis_json_type(entry) != AXIS_JSON_OBJECT || !member(entry, "id", T_ID, FALSE, &id))
+		return 0;
+	return id_of(id);
+}
+
 static gchar *
 id_text(const AxisJsonNode *node)
 {
@@ -154,7 +282,8 @@ id_text(const AxisJsonNode *node)
 }
 
 /* The answer's "data": an object; an answer with "errors" is a question
- * Hardcover did not take, whatever else it holds. */
+ * Hardcover did not answer, whatever else it holds (its first error says
+ * whether the question no longer fits, or Hardcover could not answer). */
 static const AxisJsonNode *
 data_of(
 	AxisJsonDoc  *doc,
@@ -163,10 +292,8 @@ data_of(
 	const AxisJsonNode *root = axis_json_doc_get_root(doc);
 	const AxisJsonNode *data;
 
-	if (axis_json_member(root, "errors") != NULL) {
-		unreadable(error, "it says the question has errors");
+	if (axis_meta_json_graphql_refused(LABEL, root, NULL, error))
 		return NULL;
-	}
 	data = axis_json_member(root, "data");
 	if (axis_json_type(data) != AXIS_JSON_OBJECT) {
 		unreadable(error, "it has no data");
@@ -177,13 +304,14 @@ data_of(
 
 /* ── A work ─────────────────────────────────────────────────────── */
 
+/* Assumption 10.  "compilation" may be null, read as not one. */
 static const Field work_fields[] = {
 	{ "id", T_ID, FALSE },
 	{ "title", T_STRING, TRUE },
 	{ "subtitle", T_STRING, TRUE },
 	{ "release_date", T_STRING, TRUE },
 	{ "release_year", T_INT, TRUE },
-	{ "compilation", T_BOOL, FALSE },
+	{ "compilation", T_BOOL, TRUE },
 	{ "is_partial_book", T_BOOL, TRUE },
 	{ "canonical_id", T_ID, TRUE },
 	{ "contributions", T_LIST, FALSE },
@@ -246,70 +374,36 @@ static const Field publisher_fields[] = {
 	{ "name", T_STRING, TRUE },
 };
 
-/* Every element of @list an object with @fields (and, for each one with
- * nested objects, theirs). */
-static gboolean
-all_shaped(
-	const AxisJsonNode *list,
-	const Field        *fields,
-	guint               n_fields,
-	const gchar        *nested,
-	const Field        *nested_fields,
-	guint               n_nested
-){
-	guint i;
-
-	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
-		const AxisJsonNode *entry = axis_json_element(list, i);
-		const AxisJsonNode *inner = NULL;
-
-		if (!shaped(entry, fields, n_fields))
-			return FALSE;
-		if (nested != NULL && member(entry, nested, T_OBJECT, TRUE, &inner) && inner != NULL &&
-		    !shaped(inner, nested_fields, n_nested))
-			return FALSE;
-	}
-	return TRUE;
-}
-
-static gboolean
-work_shaped(
+/* Why @book (@what: "the book", "a book") is not a brief record of the
+ * shape Axis reads, its people included: they are what a work is matched
+ * and filed by, so a work is read with all of them or not at all.  %NULL
+ * when it is one. */
+static gchar *
+work_problem(
 	const AxisJsonNode *book,
-	gboolean            detail
+	const gchar        *what
 ){
 	const AxisJsonNode *list = NULL;
-	const AxisJsonNode *image = NULL;
+	g_autofree gchar *of_image = g_strdup_printf("the image of %s", what);
+	g_autofree gchar *of_person = g_strdup_printf("a person of %s", what);
+	gchar *problem;
 	guint i;
 
-	if (!shaped(book, work_fields, G_N_ELEMENTS(work_fields)))
-		return FALSE;
-	member(book, "image", T_OBJECT, TRUE, &image);
-	if (image != NULL && !shaped(image, image_fields, G_N_ELEMENTS(image_fields)))
-		return FALSE;
+	if ((problem = shape_problem(book, work_fields, G_N_ELEMENTS(work_fields), what)) != NULL ||
+	    (problem = nested_problem(book, "image", TRUE, image_fields, G_N_ELEMENTS(image_fields), of_image)) != NULL)
+		return problem;
 	member(book, "contributions", T_LIST, FALSE, &list);
-	if (!all_shaped(list, contribution_fields, G_N_ELEMENTS(contribution_fields), "author", author_fields,
-	        G_N_ELEMENTS(author_fields)))
-		return FALSE;
-	if (!detail)
-		return TRUE;
-	if (!shaped(book, detail_fields, G_N_ELEMENTS(detail_fields)))
-		return FALSE;
-	member(book, "book_series", T_LIST, FALSE, &list);
-	if (!all_shaped(list, place_fields, G_N_ELEMENTS(place_fields), "series", series_fields,
-	        G_N_ELEMENTS(series_fields)))
-		return FALSE;
-	member(book, "editions", T_LIST, FALSE, &list);
-	if (!all_shaped(list, edition_fields, G_N_ELEMENTS(edition_fields), "language", language_fields,
-	        G_N_ELEMENTS(language_fields)))
-		return FALSE;
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
-		const AxisJsonNode *publisher = NULL;
+		const AxisJsonNode *entry = axis_json_element(list, i);
 
-		member(axis_json_element(list, i), "publisher", T_OBJECT, TRUE, &publisher);
-		if (publisher != NULL && !shaped(publisher, publisher_fields, G_N_ELEMENTS(publisher_fields)))
-			return FALSE;
+		/* "the author of a person of a book is not an object", "the id of
+		 * a person of a book is null". */
+		if ((problem = shape_problem(entry, contribution_fields, G_N_ELEMENTS(contribution_fields), of_person)) !=
+		    NULL || (problem = nested_problem(entry, "author", TRUE, author_fields, G_N_ELEMENTS(author_fields),
+		    of_person)) != NULL)
+			return problem;
 	}
-	return TRUE;
+	return NULL;
 }
 
 /* Assumption 10: the roles Axis tells apart. */
@@ -415,14 +509,20 @@ position_of(const AxisJsonNode *place)
 	return axis_meta_book_position_of(number);
 }
 
+/* A work's places in series; a place of another shape is left out, and
+ * then the work's places are partial (book->series_partial): storing them
+ * takes no place away. */
 static void
 add_series(
-	AxisMetaTitle      *title,
-	const AxisJsonNode *list
+	AxisMetaTitle            *title,
+	const AxisJsonNode       *list,
+	AxisMetaHardcoverLeftOut *left
 ){
 	AxisMetaBook *book = title->book;
 	guint i;
 
+	if (axis_json_length(list) > MAX_ENTRIES)
+		book->series_partial = TRUE;
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
 		const AxisJsonNode *place = axis_json_element(list, i);
 		const AxisJsonNode *series = axis_json_member(place, "series");
@@ -430,18 +530,30 @@ add_series(
 		AxisMetaBookSeries *entry;
 		g_autofree gchar *key = NULL;
 		g_autofree gchar *name = NULL;
+		gchar *problem;
 		gint64 works = -1;
 		gboolean twice = FALSE;
 		guint j;
 
+		if ((problem = shape_problem(place, place_fields, G_N_ELEMENTS(place_fields), "a place of the book in a "
+		        "series")) != NULL || (problem = nested_problem(place, "series", TRUE, series_fields,
+		        G_N_ELEMENTS(series_fields), "the series of a place of the book")) != NULL) {
+			leave_out(left, problem, axis_json_type(series) == AXIS_JSON_OBJECT ? entry_id(series) : 0);
+			book->series_partial = TRUE;
+			continue;
+		}
 		if (axis_json_type(series) != AXIS_JSON_OBJECT)
 			continue;
-		if (book->series != NULL && book->series->len >= AXIS_META_BOOK_MAX_SERIES)
+		if (book->series != NULL && book->series->len >= AXIS_META_BOOK_MAX_SERIES) {
+			book->series_partial = TRUE;
 			break;
+		}
 		key = id_text(axis_json_member(series, "id"));
 		name = axis_meta_json_text(series, "name", AXIS_META_TITLE_MAX_CHARS);
-		if (name == NULL)
+		if (name == NULL) {
+			book->series_partial = TRUE;
 			continue;
+		}
 		for (j = 0; book->series != NULL && j < book->series->len && !twice; j++)
 			twice = g_strcmp0(((AxisMetaBookSeries *)g_ptr_array_index(book->series, j))->key, key) == 0;
 		if (twice)
@@ -511,10 +623,26 @@ language_of(const AxisJsonNode *language)
 	return NULL;
 }
 
+/* Why @entry is not an edition of the shape Axis reads; %NULL when it is. */
+static gchar *
+edition_problem(const AxisJsonNode *entry)
+{
+	gchar *problem;
+
+	if ((problem = shape_problem(entry, edition_fields, G_N_ELEMENTS(edition_fields), "an edition")) != NULL ||
+	    (problem = nested_problem(entry, "language", TRUE, language_fields, G_N_ELEMENTS(language_fields),
+	    "the language of an edition")) != NULL)
+		return problem;
+	return nested_problem(entry, "publisher", TRUE, publisher_fields, G_N_ELEMENTS(publisher_fields),
+		"the publisher of an edition");
+}
+
+/* A work's editions; an edition of another shape is left out. */
 static void
 add_editions(
-	AxisMetaTitle      *title,
-	const AxisJsonNode *list
+	AxisMetaTitle            *title,
+	const AxisJsonNode       *list,
+	AxisMetaHardcoverLeftOut *left
 ){
 	AxisMetaBook *book = title->book;
 	guint i;
@@ -523,10 +651,16 @@ add_editions(
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES && book->editions->len < AXIS_META_BOOK_MAX_EDITIONS;
 	     i++) {
 		const AxisJsonNode *entry = axis_json_element(list, i);
-		AxisMetaBookEdition *edition = g_new0(AxisMetaBookEdition, 1);
+		AxisMetaBookEdition *edition;
+		gchar *problem = edition_problem(entry);
 		gboolean twice = FALSE;
 		guint j;
 
+		if (problem != NULL) {
+			leave_out(left, problem, entry_id(entry));
+			continue;
+		}
+		edition = g_new0(AxisMetaBookEdition, 1);
 		edition->key = id_text(axis_json_member(entry, "id"));
 		edition->isbn13 = axis_meta_isbn13_of(axis_json_string(axis_json_member(entry, "isbn_13")));
 		if (edition->isbn13 == NULL)
@@ -580,11 +714,13 @@ axis_meta_hardcover_image_ref(const gchar *url)
 	return g_strdup(path);
 }
 
-/* A work as a title: in full (@detail), or brief. */
+/* A work as a title: in full (@detail, its editions and places of another
+ * shape left out into @left), or brief. */
 static AxisMetaTitle *
 work_of(
-	const AxisJsonNode *book,
-	gboolean            detail
+	const AxisJsonNode       *book,
+	gboolean                  detail,
+	AxisMetaHardcoverLeftOut *left
 ){
 	AxisMetaTitle *title = axis_meta_title_new(AXIS_META_KIND_BOOK);
 	gboolean partial = FALSE;
@@ -607,8 +743,8 @@ work_of(
 	add_credits(title, axis_json_member(book, "contributions"));
 	if (detail) {
 		title->overview = axis_meta_json_text(book, "description", AXIS_META_OVERVIEW_MAX_CHARS);
-		add_series(title, axis_json_member(book, "book_series"));
-		add_editions(title, axis_json_member(book, "editions"));
+		add_series(title, axis_json_member(book, "book_series"), left);
+		add_editions(title, axis_json_member(book, "editions"), left);
 	}
 	return title;
 }
@@ -621,17 +757,52 @@ canonical_of(const AxisJsonNode *book)
 	return axis_json_type(canonical) == AXIS_JSON_NUMBER ? id_of(canonical) : 0;
 }
 
+/* Whether @book (of the shape Axis reads) is a duplicate merged into
+ * another: no work of its own. */
+static gboolean
+merged(const AxisJsonNode *book)
+{
+	return canonical_of(book) != 0 && canonical_of(book) != id_of(axis_json_member(book, "id"));
+}
+
+/* A brief record of @book (of the shape Axis reads), or %NULL with *@why
+ * when it has no title or is not one Axis keeps (@what: "a book"). */
+static AxisMetaTitle *
+brief_of(
+	const AxisJsonNode  *book,
+	const gchar         *what,
+	gchar              **why
+){
+	AxisMetaTitle *title = work_of(book, FALSE, NULL);
+	g_autofree gchar *problem = NULL;
+
+	*why = NULL;
+	if (title->title == NULL) {
+		*why = g_strdup_printf("%s has no title", what);
+		axis_meta_title_free(title);
+		return NULL;
+	}
+	if (!axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, &problem)) {
+		*why = g_strdup_printf("%s cannot be used: %s", what, problem);
+		axis_meta_title_free(title);
+		return NULL;
+	}
+	return title;
+}
+
 gboolean
 axis_meta_hardcover_parse_work(
-	const gchar    *text,
-	gsize           length,
-	const gchar    *id,
-	AxisMetaTitle **title_out,
-	gint64         *canonical,
-	GError        **error
+	const gchar               *text,
+	gsize                      length,
+	const gchar               *id,
+	AxisMetaTitle            **title_out,
+	gint64                    *canonical,
+	AxisMetaHardcoverLeftOut  *left,
+	GError                   **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
 	g_autoptr(AxisMetaTitle) title = NULL;
+	AxisMetaHardcoverLeftOut mine = { 0 };
 	g_autofree gchar *problem = NULL;
 	g_autofree gchar *got = NULL;
 	const AxisJsonNode *data;
@@ -648,19 +819,27 @@ axis_meta_hardcover_parse_work(
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s has no such book", LABEL);
 		return FALSE;
 	}
-	if (!work_shaped(book, TRUE))
-		return unreadable(error, "the book is not of the shape Axis reads");
+	/* The work itself, its people and its lists are the answer's frame. */
+	if ((problem = work_problem(book, "the book")) != NULL ||
+	    (problem = shape_problem(book, detail_fields, G_N_ELEMENTS(detail_fields), "the book")) != NULL)
+		return unreadable(error, problem);
 	got = id_text(axis_json_member(book, "id"));
 	if (g_strcmp0(got, id) != 0)
 		return unreadable(error, "it is not the book that was asked for");
 	*canonical = canonical_of(book);
 	if (*canonical == id_of(axis_json_member(book, "id")))
 		*canonical = 0;
-	title = work_of(book, TRUE);
-	if (title->title == NULL)
+	title = work_of(book, TRUE, &mine);
+	if (title->title == NULL) {
+		axis_meta_hardcover_left_out_clear(&mine);
 		return unreadable(error, "the book has no title");
-	if (!axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, &problem))
+	}
+	if (!axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, &problem)) {
+		axis_meta_hardcover_left_out_clear(&mine);
 		return unreadable(error, problem);
+	}
+	/* (Its editions and places: a work may have none of either.) */
+	list_read(&mine, 1, "edition", left, NULL);
 	*title_out = g_steal_pointer(&title);
 	return TRUE;
 }
@@ -669,19 +848,22 @@ axis_meta_hardcover_parse_work(
 
 gboolean
 axis_meta_hardcover_parse_search(
-	const gchar  *text,
-	gsize         length,
-	GArray      **ids_out,
-	gint64       *found,
-	GError      **error
+	const gchar               *text,
+	gsize                      length,
+	GArray                   **ids_out,
+	gint64                    *found,
+	AxisMetaHardcoverLeftOut  *left,
+	GError                   **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
 	g_autoptr(GArray) ids = NULL;
+	AxisMetaHardcoverLeftOut mine = { 0 };
 	const AxisJsonNode *data;
 	const AxisJsonNode *search;
 	const AxisJsonNode *list;
 	const AxisJsonNode *results;
 	gint64 count = 0;
+	guint read = 0;
 	guint i;
 	guint j;
 
@@ -708,32 +890,41 @@ axis_meta_hardcover_parse_search(
 		gboolean twice = FALSE;
 
 		/* Assumption 9: a number, or a string of digits. */
-		if (axis_json_type(node) == AXIS_JSON_STRING && !axis_meta_hardcover_id_valid(axis_json_string(node)))
-			return unreadable(error, "an id of its search is not a number");
-		if ((axis_json_type(node) != AXIS_JSON_NUMBER && axis_json_type(node) != AXIS_JSON_STRING) ||
-		    !axis_json_get_integer(node, 1, G_GINT64_CONSTANT(999999999999), &value))
-			return unreadable(error, "an id of its search is not a number");
+		if ((axis_json_type(node) == AXIS_JSON_STRING && !axis_meta_hardcover_id_valid(axis_json_string(node))) ||
+		    (axis_json_type(node) != AXIS_JSON_NUMBER && axis_json_type(node) != AXIS_JSON_STRING) ||
+		    !axis_json_get_integer(node, 1, G_GINT64_CONSTANT(999999999999), &value)) {
+			leave_out(&mine, g_strdup("an id of the search is not a number"), 0);
+			continue;
+		}
+		read++;
 		for (j = 0; j < ids->len && !twice; j++)
 			twice = g_array_index(ids, gint64, j) == value;
 		if (!twice)
 			g_array_append_val(ids, value);
 	}
+	if (!list_read(&mine, read, "id", left, error))
+		return FALSE;
 	*ids_out = g_steal_pointer(&ids);
 	return TRUE;
 }
 
 gboolean
 axis_meta_hardcover_parse_books(
-	const gchar  *text,
-	gsize         length,
-	GArray       *ids,
-	GPtrArray   **titles,
-	GError      **error
+	const gchar               *text,
+	gsize                      length,
+	GArray                    *ids,
+	GPtrArray                **titles,
+	AxisMetaHardcoverLeftOut  *left,
+	GError                   **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
 	g_autoptr(GPtrArray) out = NULL;
+	g_autoptr(GPtrArray) read = NULL;
+	AxisMetaHardcoverLeftOut mine = { 0 };
 	const AxisJsonNode *data;
 	const AxisJsonNode *list;
+	guint fine = 0;
+	guint n;
 	guint i;
 	guint j;
 
@@ -743,30 +934,43 @@ axis_meta_hardcover_parse_books(
 	list = axis_json_member(data, "books");
 	if (axis_json_type(list) != AXIS_JSON_ARRAY)
 		return unreadable(error, "it has no list of books");
-	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
-		if (!work_shaped(axis_json_element(list, i), FALSE))
-			return unreadable(error, "a book is not of the shape Axis reads");
+	/* Every book of the answer, each a record or nothing (NULL): one of
+	 * another shape, of no title or not usable is left out with its
+	 * reason. */
+	n = MIN(axis_json_length(list), MAX_ENTRIES);
+	read = g_ptr_array_new_full(n, (GDestroyNotify)axis_meta_title_free);
+	for (i = 0; i < n; i++) {
+		const AxisJsonNode *book = axis_json_element(list, i);
+		AxisMetaTitle *title = NULL;
+		gchar *why = work_problem(book, "a book");
+
+		if (why == NULL && !merged(book))
+			title = brief_of(book, "a book", &why);
+		if (why != NULL)
+			leave_out_work(&mine, why, entry_id(book));
+		else
+			fine++;
+		g_ptr_array_add(read, title);
 	}
+	if (!list_read(&mine, fine, "book", left, error))
+		return FALSE;
 	out = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
 	/* In the order of the search, which is the order of relevance. */
 	for (j = 0; ids != NULL && j < ids->len; j++) {
 		gint64 want = g_array_index(ids, gint64, j);
 
-		for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
-			const AxisJsonNode *book = axis_json_element(list, i);
+		for (i = 0; i < n; i++) {
 			AxisMetaTitle *title;
 
-			if (id_of(axis_json_member(book, "id")) != want)
+			if (entry_id(axis_json_element(list, i)) != want)
 				continue;
-			/* A duplicate merged into another is not a work of its own. */
-			if (canonical_of(book) != 0 && canonical_of(book) != want)
-				break;
-			title = work_of(book, FALSE);
-			if (title->title == NULL || !axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, NULL)) {
-				axis_meta_title_free(title);
-				break;
+			/* Left out, or a duplicate merged into another (not a work of
+			 * its own): nothing for this id. */
+			title = g_ptr_array_index(read, i);
+			if (title != NULL) {
+				read->pdata[i] = NULL;
+				g_ptr_array_add(out, title);
 			}
-			g_ptr_array_add(out, title);
 			break;
 		}
 	}
@@ -776,17 +980,23 @@ axis_meta_hardcover_parse_books(
 
 /* ── An ISBN ────────────────────────────────────────────────────── */
 
+static const Field isbn_fields[] = {
+	{ "book_id", T_ID, TRUE },
+};
+
 gboolean
 axis_meta_hardcover_parse_isbn(
-	const gchar  *text,
-	gsize         length,
-	gint64       *book_id,
-	GError      **error
+	const gchar               *text,
+	gsize                      length,
+	gint64                    *book_id,
+	AxisMetaHardcoverLeftOut  *left,
+	GError                   **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
+	AxisMetaHardcoverLeftOut mine = { 0 };
 	const AxisJsonNode *data;
 	const AxisJsonNode *list;
-	const AxisJsonNode *value;
+	guint read = 0;
 	guint i;
 
 	*book_id = 0;
@@ -796,11 +1006,22 @@ axis_meta_hardcover_parse_isbn(
 	if (axis_json_type(list) != AXIS_JSON_ARRAY)
 		return unreadable(error, "it has no list of editions");
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
-		if (axis_json_type(axis_json_element(list, i)) != AXIS_JSON_OBJECT ||
-		    !member(axis_json_element(list, i), "book_id", T_ID, TRUE, &value))
-			return unreadable(error, "an edition is not of the shape Axis reads");
+		const AxisJsonNode *entry = axis_json_element(list, i);
+		const AxisJsonNode *value = NULL;
+		gchar *problem = shape_problem(entry, isbn_fields, G_N_ELEMENTS(isbn_fields), "an edition");
+
+		if (problem != NULL) {
+			leave_out(&mine, problem, 0);
+			continue;
+		}
+		read++;
+		member(entry, "book_id", T_ID, TRUE, &value);
 		if (*book_id == 0 && value != NULL)
 			*book_id = id_of(value);
+	}
+	if (!list_read(&mine, read, "edition", left, error)) {
+		*book_id = 0;
+		return FALSE;
 	}
 	return TRUE;
 }
@@ -814,23 +1035,6 @@ static const Field member_fields[] = {
 	{ "series", T_OBJECT, FALSE },
 	{ "book", T_OBJECT, TRUE },
 };
-
-/* A brief record of @book, or %NULL when it is a duplicate merged into
- * another, has no title, or is not one Axis keeps. */
-static AxisMetaTitle *
-brief_of(const AxisJsonNode *book)
-{
-	AxisMetaTitle *title;
-
-	if (canonical_of(book) != 0 && canonical_of(book) != id_of(axis_json_member(book, "id")))
-		return NULL;
-	title = work_of(book, FALSE);
-	if (title->title == NULL || !axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, NULL)) {
-		axis_meta_title_free(title);
-		return NULL;
-	}
-	return title;
-}
 
 static gboolean
 listed_already(
@@ -846,19 +1050,39 @@ listed_already(
 	return FALSE;
 }
 
+/* Why @entry is not a place in a series of the shape Axis reads, with its
+ * series and its book; %NULL when it is. */
+static gchar *
+place_problem(const AxisJsonNode *entry)
+{
+	const AxisJsonNode *book = NULL;
+	gchar *problem;
+
+	if ((problem = shape_problem(entry, member_fields, G_N_ELEMENTS(member_fields), "a place in the series")) != NULL ||
+	    (problem = shape_problem(axis_json_member(entry, "series"), series_fields, G_N_ELEMENTS(series_fields),
+	    "the series of a place")) != NULL)
+		return problem;
+	member(entry, "book", T_OBJECT, TRUE, &book);
+	return book != NULL ? work_problem(book, "a book of the series") : NULL;
+}
+
 gboolean
 axis_meta_hardcover_parse_series(
-	const gchar          *text,
-	gsize                 length,
-	const gchar          *key,
-	AxisMetaSeriesList  **out,
-	GError              **error
+	const gchar               *text,
+	gsize                      length,
+	const gchar               *key,
+	AxisMetaSeriesList       **out,
+	AxisMetaHardcoverLeftOut  *left,
+	GError                   **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
 	g_autoptr(AxisMetaSeriesList) result = NULL;
 	g_autoptr(GHashTable) taken = NULL;
+	g_autoptr(GArray) fine = NULL;
+	AxisMetaHardcoverLeftOut mine = { 0 };
 	const AxisJsonNode *data;
 	const AxisJsonNode *list;
+	gboolean cut = FALSE;
 	guint i;
 
 	*out = NULL;
@@ -867,28 +1091,36 @@ axis_meta_hardcover_parse_series(
 	list = axis_json_member(data, "book_series");
 	if (axis_json_type(list) != AXIS_JSON_ARRAY)
 		return unreadable(error, "it has no list of a series' books");
+	fine = g_array_new(FALSE, FALSE, sizeof(guint));
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
 		const AxisJsonNode *entry = axis_json_element(list, i);
-		const AxisJsonNode *book = NULL;
 		g_autofree gchar *got = NULL;
+		gchar *problem = place_problem(entry);
 
-		if (!shaped(entry, member_fields, G_N_ELEMENTS(member_fields)) ||
-		    !shaped(axis_json_member(entry, "series"), series_fields, G_N_ELEMENTS(series_fields)))
-			return unreadable(error, "a place in the series is not of the shape Axis reads");
-		member(entry, "book", T_OBJECT, TRUE, &book);
-		if (book != NULL && !work_shaped(book, FALSE))
-			return unreadable(error, "a book of the series is not of the shape Axis reads");
+		if (problem != NULL) {
+			leave_out_work(&mine, problem, entry_id(axis_json_member(entry, "book")));
+			continue;
+		}
 		got = id_text(axis_json_member(axis_json_member(entry, "series"), "id"));
-		if (g_strcmp0(got, key) != 0)
+		if (g_strcmp0(got, key) != 0) {
+			axis_meta_hardcover_left_out_clear(&mine);
 			return unreadable(error, "it is not the series that was asked for");
+		}
+		g_array_append_val(fine, i);
 	}
-	if (axis_json_length(list) == 0) {
+	/* An entry left out may be a member: nothing is taken out of the
+	 * series by this answer. */
+	cut = mine.count > 0;
+	if (fine->len == 0) {
+		if (!list_read(&mine, 0, "place", left, error))
+			return FALSE;
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s lists no book in that series", LABEL);
 		return FALSE;
 	}
 	result = axis_meta_series_list_new();
 	{
-		const AxisJsonNode *series = axis_json_member(axis_json_element(list, 0), "series");
+		const AxisJsonNode *series = axis_json_member(axis_json_element(list, g_array_index(fine, guint, 0)),
+			"series");
 		gint64 works = -1;
 
 		result->series->key = g_strdup(key);
@@ -897,21 +1129,30 @@ axis_meta_hardcover_parse_series(
 			works = -1;
 		result->series->works = (gint)works;
 	}
-	if (result->series->name == NULL)
+	if (result->series->name == NULL) {
+		axis_meta_hardcover_left_out_clear(&mine);
 		return unreadable(error, "the series has no name");
-	result->cut = axis_json_length(list) >= AXIS_META_HARDCOVER_SERIES_WORKS;
+	}
+	result->cut = cut || axis_json_length(list) >= AXIS_META_HARDCOVER_SERIES_WORKS;
 	/* Assumption 13: by place, the most read first at a place; a later work
 	 * at a whole-number place already given is not a main book. */
 	taken = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
-		const AxisJsonNode *entry = axis_json_element(list, i);
+	for (i = 0; i < fine->len; i++) {
+		const AxisJsonNode *entry = axis_json_element(list, g_array_index(fine, guint, i));
 		const AxisJsonNode *book = axis_json_member(entry, "book");
 		gboolean compilation = FALSE;
 		AxisMetaBookSeries *place;
 		AxisMetaTitle *title;
+		gchar *why = NULL;
 
-		if (axis_json_type(book) != AXIS_JSON_OBJECT || (title = brief_of(book)) == NULL)
+		if (axis_json_type(book) != AXIS_JSON_OBJECT || merged(book))
 			continue;
+		if ((title = brief_of(book, "a book of the series", &why)) == NULL) {
+			/* (Counted for the log, and the list is then cut.) */
+			leave_out_work(&mine, why, entry_id(book));
+			result->cut = TRUE;
+			continue;
+		}
 		if (listed_already(result->titles, title)) {
 			axis_meta_title_free(title);
 			continue;
@@ -932,11 +1173,16 @@ axis_meta_hardcover_parse_series(
 	}
 	/* Entries none of which is a book Axis keeps (each with no book, or a
 	 * book merged into another or with no title) are no list of the series:
-	 * read as one, they would take every member out of it. */
+	 * read as one, they would take every member out of it.  When some were
+	 * left out, the answer is one Axis cannot read (the series may well
+	 * list books), never one that lists none. */
 	if (result->titles->len == 0) {
+		if (!list_read(&mine, 0, "book", left, error))
+			return FALSE;
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s lists no book in that series", LABEL);
 		return FALSE;
 	}
+	list_read(&mine, result->titles->len, "book", left, NULL);
 	*out = g_steal_pointer(&result);
 	return TRUE;
 }
@@ -953,12 +1199,27 @@ static const Field language_edition_fields[] = {
 	{ "language", T_OBJECT, TRUE },
 };
 
+/* Why @entry is not an edition as an author's list asks for it (its id and
+ * language); %NULL when it is. */
+static gchar *
+language_edition_problem(const AxisJsonNode *entry)
+{
+	gchar *problem = shape_problem(entry, language_edition_fields, G_N_ELEMENTS(language_edition_fields),
+		"an edition of a book of the author");
+
+	if (problem != NULL)
+		return problem;
+	return nested_problem(entry, "language", TRUE, language_fields, G_N_ELEMENTS(language_fields),
+		"the language of an edition of a book of the author");
+}
+
 /* The editions of an author's work as asked for (their ids and languages):
- * evidence of the work's language. */
+ * evidence of the work's language.  One of another shape is left out. */
 static void
 add_languages(
-	AxisMetaTitle      *title,
-	const AxisJsonNode *list
+	AxisMetaTitle            *title,
+	const AxisJsonNode       *list,
+	AxisMetaHardcoverLeftOut *left
 ){
 	AxisMetaBook *book = title->book;
 	guint i;
@@ -967,10 +1228,16 @@ add_languages(
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES && book->editions->len < AXIS_META_BOOK_MAX_EDITIONS;
 	     i++) {
 		const AxisJsonNode *entry = axis_json_element(list, i);
-		AxisMetaBookEdition *edition = g_new0(AxisMetaBookEdition, 1);
+		AxisMetaBookEdition *edition;
+		gchar *problem = language_edition_problem(entry);
 		gboolean twice = FALSE;
 		guint j;
 
+		if (problem != NULL) {
+			leave_out(left, problem, entry_id(entry));
+			continue;
+		}
+		edition = g_new0(AxisMetaBookEdition, 1);
 		edition->key = id_text(axis_json_member(entry, "id"));
 		edition->language = language_of(axis_json_member(entry, "language"));
 		for (j = 0; j < book->editions->len && !twice; j++)
@@ -983,18 +1250,43 @@ add_languages(
 	}
 }
 
+/* Why @entry is not an entry of an author's list of the shape Axis reads,
+ * with its book and the book's list of editions; %NULL when it is. */
+static gchar *
+author_entry_problem(const AxisJsonNode *entry)
+{
+	const AxisJsonNode *book = NULL;
+	const AxisJsonNode *editions = NULL;
+	gchar *problem;
+
+	if ((problem = shape_problem(entry, credit_fields, G_N_ELEMENTS(credit_fields), "an entry of the author's list")) !=
+	    NULL)
+		return problem;
+	member(entry, "book", T_OBJECT, TRUE, &book);
+	if (book == NULL)
+		return NULL;
+	if ((problem = work_problem(book, "a book of the author")) != NULL)
+		return problem;
+	if (!member(book, "editions", T_LIST, FALSE, &editions))
+		return g_strdup("a book of the author has no list of editions");
+	return NULL;
+}
+
 gboolean
 axis_meta_hardcover_parse_author_works(
-	const gchar  *text,
-	gsize         length,
-	GPtrArray   **titles,
-	guint        *entries,
-	GError      **error
+	const gchar               *text,
+	gsize                      length,
+	GPtrArray                **titles,
+	guint                     *entries,
+	AxisMetaHardcoverLeftOut  *left,
+	GError                   **error
 ){
 	g_autoptr(AxisJsonDoc) doc = axis_meta_json_parse(LABEL, text, length, error);
 	g_autoptr(GPtrArray) out = NULL;
+	AxisMetaHardcoverLeftOut mine = { 0 };
 	const AxisJsonNode *data;
 	const AxisJsonNode *list;
+	guint fine = 0;
 	guint i;
 
 	*titles = NULL;
@@ -1004,40 +1296,39 @@ axis_meta_hardcover_parse_author_works(
 	list = axis_json_member(data, "contributions");
 	if (axis_json_type(list) != AXIS_JSON_ARRAY)
 		return unreadable(error, "it has no list of an author's books");
-	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
-		const AxisJsonNode *entry = axis_json_element(list, i);
-		const AxisJsonNode *book = NULL;
-		const AxisJsonNode *editions = NULL;
-
-		if (!shaped(entry, credit_fields, G_N_ELEMENTS(credit_fields)))
-			return unreadable(error, "a book of the author is not of the shape Axis reads");
-		member(entry, "book", T_OBJECT, TRUE, &book);
-		if (book == NULL)
-			continue;
-		if (!work_shaped(book, FALSE) || !member(book, "editions", T_LIST, FALSE, &editions) ||
-		    !all_shaped(editions, language_edition_fields, G_N_ELEMENTS(language_edition_fields), "language",
-		        language_fields, G_N_ELEMENTS(language_fields)))
-			return unreadable(error, "a book of the author is not of the shape Axis reads");
-	}
 	out = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
 	for (i = 0; i < axis_json_length(list) && i < MAX_ENTRIES; i++) {
 		const AxisJsonNode *entry = axis_json_element(list, i);
 		const AxisJsonNode *book = axis_json_member(entry, "book");
 		AxisMetaTitle *title;
+		gchar *why = author_entry_problem(entry);
 
+		if (why != NULL) {
+			leave_out_work(&mine, why, axis_json_type(book) == AXIS_JSON_OBJECT ? entry_id(book) : 0);
+			continue;
+		}
 		/* Assumption 14: a work the author wrote, not one translated, edited
 		 * or introduced. */
 		if (axis_json_type(book) != AXIS_JSON_OBJECT ||
 		    strcmp(role_of(axis_json_string(axis_json_member(entry, "contribution"))), "author") != 0 ||
-		    (title = brief_of(book)) == NULL)
+		    merged(book)) {
+			fine++;
 			continue;
+		}
+		if ((title = brief_of(book, "a book of the author", &why)) == NULL) {
+			leave_out_work(&mine, why, entry_id(book));
+			continue;
+		}
+		fine++;
 		if (listed_already(out, title)) {
 			axis_meta_title_free(title);
 			continue;
 		}
-		add_languages(title, axis_json_member(book, "editions"));
+		add_languages(title, axis_json_member(book, "editions"), &mine);
 		g_ptr_array_add(out, title);
 	}
+	if (!list_read(&mine, fine, "book", left, error))
+		return FALSE;
 	*entries = MIN(axis_json_length(list), MAX_ENTRIES);
 	*titles = g_steal_pointer(&out);
 	return TRUE;

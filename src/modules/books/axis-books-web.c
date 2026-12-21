@@ -48,6 +48,7 @@
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
 #include "web/axis-web-titles.h"
+#include "meta/axis-meta-json.h"
 #include "meta/axis-meta-openlibrary-parse.h"
 
 #define ADD axis_web_storage_add
@@ -2477,6 +2478,62 @@ typedef enum
 	SIGNIN_OUT
 } SigninAct;
 
+/* What became of the provider's answers (AxisMetaProviderStatus). */
+typedef struct
+{
+	gint64  unreadable_us;	/* the last one could not be read, then; 0: it could */
+	gchar  *unreadable_why;	/* nullable: why, in short */
+	guint   unreadable_runs;	/* how many in a row could not */
+	gint64  readable_us;	/* the last one that could; 0: none since the start */
+} Answers;
+
+/* A notice that the provider's answers cannot be read only after this many
+ * in a row: one answer of a shape Axis does not read, among answers that
+ * are fine, is no notice. */
+#define UNREADABLE_NOTICE_RUNS 3
+
+/* The most characters of the reason a notice gives. */
+#define UNREADABLE_NOTICE_CHARS 120
+
+static void
+answers_clear(Answers *answers)
+{
+	g_clear_pointer(&answers->unreadable_why, g_free);
+	memset(answers, 0, sizeof(*answers));
+}
+
+static void
+answers_get(
+	AxisMeta                   *meta,
+	const AxisMetaProviderInfo *info,
+	Answers                    *answers
+){
+	guint i;
+
+	memset(answers, 0, sizeof(*answers));
+	for (i = 0; info != NULL && i < axis_meta_n_providers(meta); i++) {
+		AxisMetaProviderStatus status;
+
+		if (axis_meta_provider_at(meta, i) != info)
+			continue;
+		axis_meta_provider_status(meta, i, &status);
+		answers->unreadable_us = status.unreadable_us;
+		answers->unreadable_why = g_steal_pointer(&status.unreadable_why);
+		answers->unreadable_runs = status.unreadable_runs;
+		answers->readable_us = status.readable_us;
+		axis_meta_provider_status_clear(&status);
+	}
+}
+
+/* Whether the reason an answer could not be read says that Axis's question
+ * no longer fits the provider: the one case a newer version of Axis is
+ * needed for. */
+static gboolean
+answers_question_old(const Answers *answers)
+{
+	return answers->unreadable_why != NULL && g_str_has_prefix(answers->unreadable_why, AXIS_META_GRAPHQL_SCHEMA_WHY);
+}
+
 typedef struct
 {
 	SigninAct                   act;
@@ -2484,7 +2541,7 @@ typedef struct
 	const AxisMetaProviderInfo *provider;	/* the primary, now */
 	const AxisMetaProviderInfo *hardcover;	/* nullable */
 	AxisMetaSigninStatus        signin;
-	gint64                      unreadable_us;
+	Answers                     answers;
 	gboolean                    contact;
 	gboolean                    revoked;
 	GError                     *error;
@@ -2496,29 +2553,9 @@ details_work_free(gpointer data)
 	DetailsWork *work = data;
 
 	axis_meta_signin_status_clear(&work->signin);
+	answers_clear(&work->answers);
 	g_clear_error(&work->error);
 	g_free(work);
-}
-
-/* The provider's status: when its answers last could not be read. */
-static gint64
-unreadable_since(
-	AxisMeta                   *meta,
-	const AxisMetaProviderInfo *info
-){
-	gint64 since = 0;
-	guint i;
-
-	for (i = 0; info != NULL && i < axis_meta_n_providers(meta); i++) {
-		AxisMetaProviderStatus status;
-
-		if (axis_meta_provider_at(meta, i) != info)
-			continue;
-		axis_meta_provider_status(meta, i, &status);
-		since = status.unreadable_us;
-		axis_meta_provider_status_clear(&status);
-	}
-	return since;
 }
 
 static void
@@ -2550,7 +2587,7 @@ details_run(
 	work->contact = axis_books_contact_set(self);
 	if (work->hardcover != NULL) {
 		axis_meta_signin_get_status(meta, work->hardcover->name, &work->signin);
-		work->unreadable_us = unreadable_since(meta, work->hardcover);
+		answers_get(meta, work->hardcover, &work->answers);
 	}
 }
 
@@ -2698,6 +2735,41 @@ signin_block(
 	}
 }
 
+/* What the Hardcover card says of its answers: when the last one Axis
+ * could read came, and when the last one could not be read, when and why. */
+static HtmxNode *
+answers_block(const Answers *answers)
+{
+	g_autoptr(HtmxDiv) block = htmx_div_new();
+	g_autofree gchar *last = NULL;
+
+	if (answers->readable_us != 0) {
+		g_autofree gchar *when = axis_web_storage_format_time(answers->readable_us, "");
+
+		last = g_strdup_printf("Hardcover last gave an answer that Axis could read on %s.", when);
+	} else {
+		last = g_strdup("Hardcover has not given an answer that Axis could read since Axis last started.");
+	}
+	ADD(block, axis_web_storage_text(NULL, last));
+	if (answers->unreadable_us != 0) {
+		g_autofree gchar *when = axis_web_storage_format_time(answers->unreadable_us, "");
+		g_autoptr(GString) text = g_string_new(NULL);
+
+		g_string_append_printf(text, "Axis could not read Hardcover's last answer, on %s: %s. Axis kept nothing of "
+			"it, and shows the details that it stored before.", when, answers->unreadable_why != NULL ?
+			answers->unreadable_why : "it was not of the shape that Axis reads");
+		if (answers->unreadable_runs >= UNREADABLE_NOTICE_RUNS)
+			g_string_append_printf(text, " That is %u answers in a row.", answers->unreadable_runs);
+		else
+			g_string_append_printf(text, " That is %s in a row, so it is not a notice yet: the answers after it may "
+				"be fine.", answers->unreadable_runs == 2 ? "two answers" : "one answer");
+		if (answers_question_old(answers))
+			g_string_append(text, " A newer version of Axis may be needed.");
+		ADD(block, axis_web_browser_warning(text->str));
+	}
+	return HTMX_NODE(g_steal_pointer(&block));
+}
+
 static HtmxResponse *
 details_page(
 	AxisBooks   *self,
@@ -2736,14 +2808,7 @@ details_page(
 
 	card = card_new("Hardcover");
 	htmx_element_set_id(HTMX_ELEMENT(card), "hardcover");
-	if (work->unreadable_us != 0) {
-		g_autofree gchar *when = axis_web_storage_format_time(work->unreadable_us, "");
-		g_autofree gchar *text = g_strdup_printf("Hardcover's answers could not be read (last on %s): its answer did "
-			"not have the shape Axis reads, so nothing of it was kept, and the details stored before are shown. "
-			"A newer version of Axis may be needed.", when);
-
-		ADD(card, axis_web_browser_warning(text));
-	}
+	ADD(card, answers_block(&work->answers));
 	ADD(card, signin_block(request, work));
 	ADD(content, card);
 
@@ -3021,7 +3086,7 @@ signin_source(
 	g_autoptr(AxisDbResult) result = NULL;
 	AxisAttentionItem *item;
 	const gchar *params[1];
-	gint64 unreadable;
+	Answers answers;
 
 	if (hardcover == NULL)
 		return TRUE;
@@ -3046,16 +3111,24 @@ signin_source(
 		item->since_us = ended;
 		g_ptr_array_add(items, item);
 	}
-	unreadable = unreadable_since(axis_books_get_meta(self), hardcover);
-	if (unreadable != 0) {
+	answers_get(axis_books_get_meta(self), hardcover, &answers);
+	/* Only after answers in a row that could not be read, with none that
+	 * could between; one that can be read clears it. */
+	if (answers.unreadable_us != 0 && answers.unreadable_runs >= UNREADABLE_NOTICE_RUNS) {
+		g_autofree gchar *why = axis_library_text_clean(answers.unreadable_why != NULL ? answers.unreadable_why :
+			"it was not of the shape that Axis reads", UNREADABLE_NOTICE_CHARS);
+		g_autofree gchar *text = g_strdup_printf("Hardcover's answers cannot be read: %s. The details stored "
+			"before are shown.%s", why, answers_question_old(&answers) ? " A newer version of Axis may be needed." :
+			"");
+
 		item = axis_attention_item_new("books.unreadable", hardcover->name, AXIS_ATTENTION_LOOK, 1,
-			unreadable / G_USEC_PER_SEC);
-		axis_attention_item_say(item, "Hardcover's answers cannot be read: the details stored before are shown, "
-			"and a newer version of Axis may be needed.", NULL, NULL);
+			answers.unreadable_us / G_USEC_PER_SEC);
+		axis_attention_item_say(item, text, NULL, NULL);
 		axis_attention_item_link(item, "/books/details#hardcover", "Open Book details");
-		item->since_us = unreadable;
+		item->since_us = answers.unreadable_us;
 		g_ptr_array_add(items, item);
 	}
+	answers_clear(&answers);
 	(void)reading;
 	return TRUE;
 }

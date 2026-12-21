@@ -50,7 +50,10 @@ typedef enum
 	AXIS_TEST_HARDCOVER_BUSY,	/* 429 with Retry-After: 1 */
 	AXIS_TEST_HARDCOVER_BROKEN,	/* 500, after rotating the token (a renewal) */
 	AXIS_TEST_HARDCOVER_OTHER_SHAPE,	/* a work of another shape (a query) */
-	AXIS_TEST_HARDCOVER_CAPACITY	/* 403 request_exceeds_capacity (a query) */
+	AXIS_TEST_HARDCOVER_CAPACITY,	/* 403 request_exceeds_capacity (a query) */
+	AXIS_TEST_HARDCOVER_BOOK_OTHER_SHAPE,	/* a search's books with one of another shape (a query) */
+	AXIS_TEST_HARDCOVER_QUESTION_OLD,	/* 200 with a "validation-failed" error, to any query */
+	AXIS_TEST_HARDCOVER_GRAPHQL_BUSY	/* 200 with a "postgres-error" error, to any query */
 } AxisTestHardcoverMode;
 
 typedef struct _AxisTestHardcover AxisTestHardcover;
@@ -70,6 +73,10 @@ struct _AxisTestHardcover
 	gboolean              later;	/* the series' and the author's later lists (a fourth book) */
 	gchar                *series_body;	/* (nullable) the answer for the series 7100001 instead */
 	gchar                *author_body;	/* (nullable) the answer for the first page of 8100001 instead */
+	gchar                *work_body;	/* (nullable) the answer for the work 9100003 instead */
+	gchar                *books_body;	/* (nullable) the answer for the books of any search instead */
+	gboolean              signin_in_errors;	/* a token it does not take is answered as Hasura does: a 200
+					 * with an "invalid-jwt" error, not a 401 */
 	guint                 author_pages;	/* the author 8100002 ("Bea Sample"): this many full pages of
 					 * 100 made-up works each, then an empty one */
 	gboolean              author_repeat;	/* each of those pages lists the same 100 works */
@@ -111,6 +118,22 @@ axis_test_hardcover_set_body(
 	AxisTestHardcover *self,
 	gboolean           author,
 	const gchar       *body
+);
+
+/* Sets work_body (or books_body: @books) under the lock; %NULL answers the
+ * files again. */
+void
+axis_test_hardcover_set_answer(
+	AxisTestHardcover *self,
+	gboolean           books,
+	const gchar       *body
+);
+
+/* Sets signin_in_errors under the lock. */
+void
+axis_test_hardcover_set_signin_in_errors(
+	AxisTestHardcover *self,
+	gboolean           in_errors
 );
 
 void

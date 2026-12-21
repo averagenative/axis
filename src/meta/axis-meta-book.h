@@ -157,6 +157,10 @@ typedef struct
  * @series: (element-type AxisMetaBookSeries) (nullable): the work's places
  *   in series, each series once; %NULL when the answer did not say, so that
  *   the stored ones are kept (an empty list: in none)
+ * @series_partial: the answer gave places that are not in @series (of a
+ *   shape Axis does not read, or past the most it keeps): the places stored
+ *   are added to and updated by @series, and none is taken away, as
+ *   editions are
  */
 typedef struct _AxisMetaBook
 {
@@ -167,6 +171,7 @@ typedef struct _AxisMetaBook
 	gboolean               compilation;
 	gboolean               partial;
 	GPtrArray             *series;
+	gboolean               series_partial;
 } AxisMetaBook;
 
 AxisMetaBook *
