@@ -182,6 +182,14 @@ static const AxisSettingInfo setting_table[] = {
 	  "characteristics, and a scan type that is not known is taken as progressive. Still never converted: Dolby "
 	  "Vision without a compatible base layer (profile 5), HDR that cannot be told at all, interlaced pictures, and "
 	  "files with other hard links.", 0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_QUICK_CHECKS, AXIS_SETTING_BOOLEAN, "Quick checks only (a plain transcode)",
+	  "Off (the default): every converted file passes all ten checks. On: checks 4 to 8, which read or decode "
+	  "the whole of both files (the picture's own HDR values, a complete decode, the packets, the copied tracks "
+	  "bit for bit, the picture's similarity), are not made: each is recorded as not made, and the file is "
+	  "trusted as a plain script trusts ffmpeg. Still made: the file is there (1), the original did not change "
+	  "(2), the streams are the planned ones (3), it is smaller by the profile's saving (9), and the request's "
+	  "gates hold just before placement (10). The checks are then made on this server, never handed to a "
+	  "worker.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_PROVE_TRIALS, AXIS_SETTING_INTEGER, "Passed trials needed to prove a conversion profile version",
 	  "How many passed trials of a conversion profile version, on as many different files, an administrator needs before "
 	  "marking it proven (which allows replacing files with it).", 0, "3", 1, 20, 0, 0, NULL },

@@ -1531,6 +1531,29 @@ axis_conversion_verify(
 				found->source = v.src_st;
 				goto out;
 			}
+			/* Quick checks only (convert.quick_checks): 4 to 8 not made, each
+			 * recorded as such, and on to 9. */
+			if (axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE)) {
+				guint k;
+
+				if (!record(&v, 3, passed, detail, error))
+					goto out;
+				if (!passed) {
+					/* 4 is recorded with 3 (see rejected:). */
+					if (!axis_conversion_record_check_pool(self->pool, row->id, 4, "skipped", "Not run: an earlier "
+					        "check failed.", error))
+						goto out;
+					*failed = 3;
+					goto rejected;
+				}
+				for (k = 4; k <= 8; k++) {
+					if (!record(&v, k, TRUE, "Not made: quick checks only (Settings, \"Quick checks only\"); the "
+					        "converted file is trusted as ffmpeg wrote it.", error))
+						goto out;
+				}
+				n = 8;
+				continue;
+			}
 			/* 4 runs with it, whatever 3 found. */
 			{
 				g_autofree gchar *picture = NULL;

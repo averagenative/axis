@@ -789,7 +789,9 @@ decide(
 			"(%s): this server measures them", row->id, last != NULL ? last : state);
 		return TRUE;
 	}
-	if (where == AXIS_CONVERSION_CHECKS_SERVER)
+	/* Quick checks only: nothing to measure, so nothing handed out. */
+	if (where == AXIS_CONVERSION_CHECKS_SERVER ||
+	    axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE))
 		return TRUE;
 	if (where == AXIS_CONVERSION_CHECKS_WORKER) {
 		if (!suitable_workers(self, row->volume_id, NULL, &workers, error))

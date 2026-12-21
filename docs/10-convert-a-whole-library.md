@@ -519,6 +519,21 @@ converted file expect what the conversion makes, so a file that does not
 come out so is rejected and its original kept. A run's list is made when it
 is planned: plan a new run after you change the setting.
 
+## Quick checks only: a plain transcode
+
+Off by default. **Settings → Conversions → "Quick checks only (a plain
+transcode)"** (`convert.quick_checks`, also through the API's
+set_conversion_setting) skips the five checks that read or decode the
+whole of both files: 4 (the picture's own HDR values), 5 (a complete
+decode), 6 (the packets), 7 (the copied tracks bit for bit) and 8 (the
+picture's similarity). Each is recorded on the conversion's page as "Not
+made", and the file is trusted as ffmpeg wrote it, as a plain script
+would. The checks that take no time are still made, since they are what
+keep an original from being lost: the file is there (1), the original did
+not change meanwhile (2), the streams are the planned ones (3), it is
+smaller by the profile's saving (9), and the request's gates hold just
+before placement (10). A trial passes, and proves its version, on those.
+
 ## Re-encode audio to Vorbis, as compress_video does
 
 A profile copies every audio track untouched unless you choose otherwise.

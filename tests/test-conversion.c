@@ -5237,6 +5237,51 @@ test_encoder_long_progress(Fixture *fx, gconstpointer data)
 	stop_worker(fx, w);
 }
 
+/* Quick checks only: a trial passes with checks 4 to 8 recorded as not
+ * made, and none of them handed to a worker; off again, all ten are made. */
+static void
+test_quick_checks(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *five = NULL;
+	g_autofree gchar *three = NULL;
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_QUICK_CHECKS, "true", &error));
+	g_assert_no_error(error);
+	w = start_worker(fx);
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	five = axis_test_library_q(fx->t, "SELECT detail FROM conversion_check WHERE conversion_id = %" G_GINT64_FORMAT
+		" AND number = 5", id);
+	g_assert_nonnull(strstr(five, "Not made: quick checks only"));
+	three = axis_test_library_q(fx->t, "SELECT detail FROM conversion_check WHERE conversion_id = %" G_GINT64_FORMAT
+		" AND number = 3", id);
+	g_assert_null(strstr(three, "Not made"));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM job WHERE kind = 'convert.verify'"), ==, 0);
+
+	/* Off again: every check is made. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_CONVERSION_SETTING_QUICK_CHECKS, "false", &error));
+	g_assert_no_error(error);
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	finish_ok(fx, id);
+	assert_state(fx, id, "done");
+	assert_all_passed(fx, id);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion_check WHERE conversion_id = %"
+		G_GINT64_FORMAT " AND detail LIKE 'Not made%%'", id), ==, 0);
+	stop_worker(fx, w);
+}
+
 /* ── The checks measured on a worker (verify-on-worker) ─────────── */
 
 /* Claims work of @kind as the worker of @token: %NULL when there is none. */
@@ -7402,6 +7447,7 @@ main(int argc, char **argv)
 	ADD("claim-reads-source", test_claim_reads_source);
 	ADD("encoder-crash-pauses", test_encoder_crash_pauses);
 	ADD("encoder-long-progress", test_encoder_long_progress);
+	ADD("quick-checks", test_quick_checks);
 	ADD("checks-on-worker", test_checks_on_worker);
 	ADD("checks-not-of-this-file", test_checks_not_of_this_file);
 	ADD("checks-refused", test_checks_refused);

@@ -283,7 +283,8 @@ axis_convert_check_bitstream(
 ){
 	static const gchar *const rest[] = {
 		"-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "fd", "-fd", "3", "-i", "fd:",
-		"-map", "0:0", "-c", "copy", "-f", "hevc", "-protocol_whitelist", "fd", "-fd", "4", "fd:", NULL
+		"-map", "0:0", "-frames:0", "8", "-c", "copy", "-f", "hevc", "-protocol_whitelist", "fd", "-fd", "4", "fd:",
+		NULL
 	};
 	g_autoptr(GError) local = NULL;
 	g_autoptr(AxisMediaInfo) raw = NULL;

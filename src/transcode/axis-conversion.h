@@ -88,6 +88,7 @@ G_BEGIN_DECLS
 #define AXIS_CONVERSION_SETTING_TRIAL_RETENTION  "convert.trial_retention"
 #define AXIS_CONVERSION_SETTING_LEFTOVER_GRACE   "convert.leftover_grace"
 #define AXIS_CONVERSION_SETTING_SIMILARITY       "convert.min_similarity"
+#define AXIS_CONVERSION_SETTING_QUICK_CHECKS     "convert.quick_checks"
 #define AXIS_CONVERSION_SETTING_PROVE_TRIALS     "convert.prove_trials"
 #define AXIS_CONVERSION_SETTING_OTHER_OWNER      "convert.allow_other_owner"
 #define AXIS_CONVERSION_SETTING_NETWORK_FS       "convert.allow_network_fs"
