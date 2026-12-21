@@ -9,6 +9,7 @@
  */
 
 #include "transcode/axis-estimate-private.h"
+#include "transcode/axis-convert-picture.h"
 
 #include <math.h>
 #include <string.h>
@@ -307,9 +308,34 @@ video_reason(
 
 	axis_estimate_shape_init(&shape, info);
 
-	/* HDR, then the scan type: only for a file that has a picture (one
-	 * without falls to the layout check). */
-	if (shape.n_video > 0) {
+	/* By size alone (convert.any_picture): the picture's HDR as a
+	 * conversion takes it (transcode/axis-convert-picture.h), and a scan
+	 * type that is not known is taken as progressive.  Interlaced is still
+	 * not converted, nor HDR that cannot be told, nor Dolby Vision without
+	 * a compatible base layer. */
+	if (shape.n_video > 0 && target->any_picture) {
+		AxisHdrFormat taken = AXIS_HDR_SDR;
+
+		for (i = 0; i < info->streams->len; i++) {
+			const AxisMediaStream *s = g_ptr_array_index(info->streams, i);
+			AxisHdrFormat hdr;
+
+			if (s->kind != AXIS_STREAM_VIDEO || s->attached_pic)
+				continue;
+			hdr = axis_convert_picture_hdr(s);
+			if (hdr == AXIS_HDR_NONE || (guint)hdr > AXIS_HDR_DOLBY_VISION)
+				return AXIS_ESTIMATE_HDR_UNCERTAIN;
+			if (hdr == AXIS_HDR_DOLBY_VISION)
+				return AXIS_ESTIMATE_DOLBY_VISION;
+			if (hdr > taken)
+				taken = hdr;
+		}
+		if ((taken == AXIS_HDR_HDR10 || taken == AXIS_HDR_HLG) &&
+		    (target->hdr_bit_depth < 10 || target->codec != AXIS_TCODEC_HEVC))
+			return AXIS_ESTIMATE_HDR_TO_SDR;
+		if (info->interlaced == AXIS_TRI_YES || (shape.video != NULL && field_based(shape.video->field_order)))
+			return AXIS_ESTIMATE_INTERLACED;
+	} else if (shape.n_video > 0) {
 		gboolean uncertain = info->hdr_uncertain || info->hdr_format == AXIS_HDR_NONE;
 
 		for (i = 0; i < info->streams->len; i++) {

@@ -275,6 +275,7 @@ axis_estimate_target_configure(
 	*target = *builtin;
 	if (config == NULL || builtin->media != AXIS_TARGET_VIDEO)
 		return;
+	target->any_picture = config->any_picture;
 	/* Audio is always encoded in software: the families are about
 	 * pictures.  A video target assumes the encoder the workers have when
 	 * its profile allows that one, else the profile's first choice. */

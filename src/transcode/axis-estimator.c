@@ -5,6 +5,7 @@
  */
 
 #include "transcode/axis-estimator-load.h"
+#include "transcode/axis-convert-picture.h"
 
 #include <string.h>
 
@@ -127,6 +128,11 @@ axis_estimator_get_config(
 	encoder = axis_estimator_get_string(self, AXIS_ESTIMATE_SETTING_ENCODER, "software");
 	if (!axis_encoder_family_from_string(encoder, &config->encoder))
 		config->encoder = AXIS_ENCODER_SOFTWARE;
+	{
+		g_autofree gchar *any = axis_estimator_get_string(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, "false");
+
+		config->any_picture = g_strcmp0(any, "true") == 0;
+	}
 }
 
 gchar *
@@ -139,8 +145,8 @@ axis_estimator_config_key(
 	guint i;
 
 	axis_estimator_get_config(self, &config);
-	g_string_append_printf(key, "model %d; %s; revisions", AXIS_ESTIMATE_MODEL_VERSION,
-		axis_encoder_family_to_string(config.encoder));
+	g_string_append_printf(key, "model %d; %s%s; revisions", AXIS_ESTIMATE_MODEL_VERSION,
+		axis_encoder_family_to_string(config.encoder), config.any_picture ? "; any picture" : "");
 	for (i = 0; scheduled != NULL && i < scheduled->len; i++) {
 		const AxisProfileRevision *rev = g_ptr_array_index(scheduled, i);
 

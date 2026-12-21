@@ -36,6 +36,7 @@
  */
 
 #include "transcode/axis-convert.h"
+#include "transcode/axis-convert-picture.h"
 
 #include <string.h>
 
@@ -486,7 +487,9 @@ static AxisConvertRefusal
 check_file(
 	const AxisProfileDefinition *def,
 	const AxisMediaInfo         *info,
+	gboolean                     any_picture,
 	const AxisMediaStream      **main_out,
+	AxisHdrFormat               *hdr_out,
 	Colour                      *colour
 ){
 	const AxisMediaStream *main;
@@ -521,6 +524,27 @@ check_file(
 	if (pictures != 1 || main == NULL || main->codec == NULL || main->width <= 0 || main->height <= 0)
 		return AXIS_CONVERT_REFUSE_PICTURE;
 
+	/* By size alone (convert.any_picture): the picture's HDR as a
+	 * conversion takes it, which the plan then carries and the checks
+	 * expect; a scan type that is not known is taken as progressive. */
+	if (any_picture) {
+		AxisHdrFormat hdr = axis_convert_picture_hdr(main);
+
+		if (hdr == AXIS_HDR_NONE || (guint)hdr > AXIS_HDR_DOLBY_VISION)
+			return AXIS_CONVERT_REFUSE_HDR_UNCERTAIN;
+		if (hdr == AXIS_HDR_DOLBY_VISION)
+			return AXIS_CONVERT_REFUSE_DOLBY_VISION;
+		if ((hdr == AXIS_HDR_HDR10 || hdr == AXIS_HDR_HLG) && (!def->keep_hdr || def->codec != AXIS_TCODEC_HEVC))
+			return AXIS_CONVERT_REFUSE_HDR_TO_SDR;
+		/* Metadata that is there must be whole; none is written then. */
+		if (!axis_hdr10_metadata_valid(&main->hdr10))
+			return AXIS_CONVERT_REFUSE_HDR10_METADATA;
+		if (info->interlaced == AXIS_TRI_YES || field_based(main->field_order))
+			return AXIS_CONVERT_REFUSE_INTERLACED;
+		*hdr_out = hdr;
+		goto picture_known;
+	}
+
 	/* HDR, as the eligibility decides it, and then what the output needs. */
 	if (info->hdr_uncertain || main->hdr_uncertain || main->hdr_format == AXIS_HDR_NONE ||
 	    info->hdr_format == AXIS_HDR_NONE || (guint)main->hdr_format > AXIS_HDR_DOLBY_VISION)
@@ -543,7 +567,9 @@ check_file(
 		return AXIS_CONVERT_REFUSE_INTERLACED;
 	if (info->interlaced != AXIS_TRI_NO && g_strcmp0(main->field_order, "progressive") != 0)
 		return AXIS_CONVERT_REFUSE_INTERLACED;
+	*hdr_out = main->hdr_format;
 
+picture_known:
 	if (!in_list(main->pixel_format, pixel_formats) || main->bit_depth < 8 || main->bit_depth > 12)
 		return AXIS_CONVERT_REFUSE_PIXEL_FORMAT;
 
@@ -612,7 +638,8 @@ picture_arguments(
 	const Colour             *colour,
 	const AxisHdr10Metadata  *hdr10,
 	gint                      bit_depth,
-	gint                      quality
+	gint                      quality,
+	gboolean                  drop_dolby_vision
 ){
 	g_autofree gchar *setparams = setparams_filter(colour);
 	gboolean ten = bit_depth >= 10;
@@ -668,6 +695,8 @@ picture_arguments(
 			g_string_append_printf(params, "%slog-level=error", params->len > 0 ? ":" : "");
 			arg_stream(args, "-x265-params", 0, params->str);
 			g_string_free(params, TRUE);
+			if (drop_dolby_vision)
+				arg_stream(args, "-dolbyvision", 0, "0");
 			/* x265 drops A/53 closed captions unless asked (x264, NVENC
 			 * and VA-API pass them on by default). */
 			arg_stream(args, "-a53cc", 0, "1");
@@ -703,6 +732,7 @@ axis_convert_plan_build(
 	const AxisEncoderCapability *cap;
 	const AxisMediaStream *main = NULL;
 	const AxisMediaStream *stereo_source = NULL;
+	AxisHdrFormat hdr = AXIS_HDR_NONE;
 	AxisConvertRefusal refusal;
 	AxisConvertStream *video;
 	Options options;
@@ -736,7 +766,7 @@ axis_convert_plan_build(
 		refusal = AXIS_CONVERT_REFUSE_OPTIONS;
 		goto refuse;
 	}
-	refusal = check_file(def, info, &main, &colour);
+	refusal = check_file(def, info, given != NULL && given->any_picture, &main, &hdr, &colour);
 	if (refusal != AXIS_CONVERT_OK)
 		goto refuse;
 	mp4 = def->container == AXIS_CONTAINER_MP4;
@@ -759,7 +789,7 @@ axis_convert_plan_build(
 		refusal = AXIS_CONVERT_REFUSE_NOT_CAPABLE;
 		goto refuse;
 	}
-	bit_depth = main->hdr_format == AXIS_HDR_HDR10 || main->hdr_format == AXIS_HDR_HLG ? 10 : def->bit_depth;
+	bit_depth = hdr == AXIS_HDR_HDR10 || hdr == AXIS_HDR_HLG ? 10 : def->bit_depth;
 	if (caps == NULL || caps->tool_digest == NULL) {
 		refusal = AXIS_CONVERT_REFUSE_NOT_MEASURED;
 		goto refuse;
@@ -770,7 +800,7 @@ axis_convert_plan_build(
 		goto refuse;
 	}
 	if (!cap->usable || (bit_depth >= 10 && (!encoder->ten_bit || !cap->ten_bit)) ||
-	    (main->hdr_format == AXIS_HDR_HDR10 && !cap->hdr10)) {
+	    (hdr == AXIS_HDR_HDR10 && !cap->hdr10)) {
 		refusal = AXIS_CONVERT_REFUSE_NOT_CAPABLE;
 		goto refuse;
 	}
@@ -797,7 +827,7 @@ axis_convert_plan_build(
 	plan->level = level;
 	plan->quality = quality;
 	plan->bit_depth = bit_depth;
-	plan->hdr_format = main->hdr_format;
+	plan->hdr_format = hdr;
 	plan->chapters = info->chapter_count;
 	plan->duration_ms = info->duration_ms;
 	plan->frame_rate = main->frame_rate > 0 ? main->frame_rate : -1.0;
@@ -812,9 +842,12 @@ axis_convert_plan_build(
 	video->color_transfer = colour.transfer;
 	video->color_space = colour.matrix;
 	video->color_range = colour.range;
-	video->hdr_format = main->hdr_format;
-	if (main->hdr_format == AXIS_HDR_HDR10 || main->hdr_format == AXIS_HDR_HLG)
+	video->hdr_format = hdr;
+	if (hdr == AXIS_HDR_HDR10 || hdr == AXIS_HDR_HLG)
 		video->hdr10 = main->hdr10;
+	/* A Dolby Vision source becomes its base layer: x265 must not write
+	 * the Dolby Vision layer again from the frames' metadata. */
+	plan->drop_dolby_vision = main->hdr_format == AXIS_HDR_DOLBY_VISION;
 	if (colour.primaries == NULL)
 		note(plan, NOTE_UNSTATED_PRIMARIES);
 	if (colour.transfer == NULL)
@@ -992,7 +1025,8 @@ axis_convert_plan_build(
 
 		switch (s->action) {
 		case AXIS_CONVERT_ENCODE:
-			picture_arguments(args, encoder, &options, &colour, &s->hdr10, bit_depth, quality);
+			picture_arguments(args, encoder, &options, &colour, &s->hdr10, bit_depth, quality,
+				plan->drop_dolby_vision);
 			break;
 		case AXIS_CONVERT_STEREO:
 			arg_stream(args, "-c", s->position, "aac");

@@ -372,6 +372,10 @@ typedef struct
 	gint64                     duration_ms;
 	gdouble                    frame_rate;
 	gchar                     *tool_digest;
+	/* The source is Dolby Vision and is written as its base layer
+	 * (convert.any_picture): x265 is told not to write a Dolby Vision
+	 * layer. */
+	gboolean                   drop_dolby_vision;
 } AxisConvertPlan;
 
 void
@@ -407,6 +411,9 @@ typedef struct
 	guint              threads;
 	AxisEncoderFamily  family_order[AXIS_ENCODER_COUNT];
 	guint              n_family_order;
+	/* convert.any_picture: by size alone, whatever the HDR or the scan
+	 * type (transcode/axis-convert-picture.h); FALSE: as ever. */
+	gboolean           any_picture;
 } AxisConvertOptions;
 
 /**

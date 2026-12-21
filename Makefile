@@ -205,6 +205,7 @@ CORE_SOURCES := \
 	$(SRCDIR)/transcode/axis-convert-caps.c \
 	$(SRCDIR)/transcode/axis-convert-check.c \
 	$(SRCDIR)/transcode/axis-convert-encoder.c \
+	$(SRCDIR)/transcode/axis-convert-picture.c \
 	$(SRCDIR)/transcode/axis-convert-plan.c \
 	$(SRCDIR)/transcode/axis-convert-progress.c \
 	$(SRCDIR)/transcode/axis-estimate-target.c \
@@ -302,6 +303,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/transcode/axis-profile-definition.c $(SRCDIR)/transcode/axis-profile-lock.c \
                     $(SRCDIR)/transcode/axis-profile-builtin.c \
                     $(SRCDIR)/transcode/axis-convert-encoder.c $(SRCDIR)/transcode/axis-convert-plan.c \
+                    $(SRCDIR)/transcode/axis-convert-picture.c \
                     $(SRCDIR)/transcode/axis-convert-check.c $(SRCDIR)/transcode/axis-convert-progress.c \
                     $(SRCDIR)/compat/axis-compat-model.c $(SRCDIR)/compat/axis-compat-plex.c \
                     $(SRCDIR)/compat/axis-compat-jellyfin.c $(SRCDIR)/compat/axis-compat-reasons.c \

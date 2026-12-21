@@ -17,6 +17,15 @@
 - [x] 2.4 The reference regenerated (`make api-docs`).
 - [ ] 2.5 Tests of each operation against a test daemon with conversions (today: the table's rules, the examples against their schemas, and the operations called by hand against a copy of one installation's database).
 
+## 2b. Convert by size alone (owner's request, 2026-12-20)
+
+- [x] 2b.1 The setting `convert.any_picture` (off by default): with it off, nothing changes.
+- [x] 2b.2 `axis_convert_picture_hdr()`: Dolby Vision to its base layer by its compatibility id (profile 5 stays refused), HDR10+ to HDR10, unclassified HDR by its transfer.
+- [x] 2b.3 The eligibility and the plan take a picture's HDR so with it on, and a scan type not known as progressive; interlaced is still refused. The plan carries the HDR it makes, so the checks expect it.
+- [x] 2b.4 `-dolbyvision 0` for x265 with a Dolby Vision source, and the arguments' validator takes that value only.
+- [x] 2b.5 Tests: `/estimate/any-picture`, `/convert/any-picture`.
+- [ ] 2b.6 A real Dolby Vision file converted, checked and played.
+
 ## 3. Documentation
 
 - [x] 3.1 `docs/35-drive-axis-from-an-agent-or-script.md`: the walk-through from a built-in profile to a standing run, with the Verified note.

@@ -496,6 +496,29 @@ because you made a new version of the profile, the run pauses itself and
 switch its standing off, and then make a new standing run with the current
 version.
 
+## Convert by size alone, whatever the HDR or scan type
+
+By default a run leaves out Dolby Vision, HDR10+ and HDR whose signalling
+the probe could not classify, and pictures not known to be progressive, each
+with its reason in **Files left out, and why**. If you would rather convert
+them and accept what is lost, switch on **Convert by size alone, whatever
+the HDR or scan type** under **System**, **Settings**, in the conversion
+settings. It is off unless you switch it on. With it on:
+
+- Dolby Vision is converted to its base layer (HDR10, HLG or SDR, as the
+  file's compatibility id says), and the Dolby Vision layer is lost.
+- HDR10+ is converted to HDR10, and its dynamic metadata is lost.
+- HDR the probe could not classify is taken by its transfer characteristics
+  (PQ as HDR10, HLG as HLG, an SDR transfer as SDR).
+- A picture not known to be progressive is taken as progressive.
+
+Still left out: Dolby Vision without a compatible base layer (profile 5),
+whose colours would be wrong; HDR whose kind cannot be told at all; pictures
+known to be interlaced; and files with other hard links. The checks of each
+converted file expect what the conversion makes, so a file that does not
+come out so is rejected and its original kept. A run's list is made when it
+is planned: plan a new run after you change the setting.
+
 ## Replace originals in a folder no media server maps
 
 A replacement needs the playback verdict of the file's library folder to be

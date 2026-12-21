@@ -241,6 +241,9 @@ typedef struct
 	gdouble               min_saving;
 	gint64                min_saving_bytes;
 	gint64                efficient_milli;
+	/* convert.any_picture (transcode/axis-convert-picture.h); FALSE: the
+	 * picture rules as ever. */
+	gboolean              any_picture;
 } AxisEstimateTarget;
 
 /* Whatever a target says, a file (or album) that would save less than this
@@ -271,6 +274,7 @@ axis_estimate_target_ids(void);
 typedef struct
 {
 	AxisEncoderFamily encoder;
+	gboolean          any_picture;	/* convert.any_picture */
 } AxisEstimateConfig;
 
 /* The default of the setting. */

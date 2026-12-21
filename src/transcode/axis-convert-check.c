@@ -440,6 +440,10 @@ axis_convert_args_valid(
 			ok = encoder_params_ok(value, FALSE);
 		} else if (strcmp(name, "a53cc") == 0) {
 			ok = strcmp(value, "1") == 0;
+		} else if (strcmp(name, "dolbyvision") == 0) {
+			/* convert.any_picture: a Dolby Vision source written as its
+			 * base layer, never with a Dolby Vision layer. */
+			ok = strcmp(value, "0") == 0;
 		} else if (strcmp(name, "threads") == 0) {
 			ok = number_in(value, 1, 64);
 		} else {

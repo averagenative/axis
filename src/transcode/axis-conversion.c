@@ -5,6 +5,7 @@
  */
 
 #include "transcode/axis-conversion-private.h"
+#include "transcode/axis-convert-picture.h"
 
 #include <math.h>
 #include <string.h>
@@ -174,6 +175,13 @@ static const AxisSettingInfo setting_table[] = {
 	  "Check 8 compares a second of the original and the new file at five points with SSIM (1 is the same "
 	  "picture); every point's lowest figure must be at least this. It catches a wrong or damaged picture, not "
 	  "small losses of quality.", 0, "0.85", 0, 0, 0.5, 0.999, NULL },
+	{ AXIS_CONVERSION_SETTING_ANY_PICTURE, AXIS_SETTING_BOOLEAN, "Convert by size alone, whatever the HDR or scan type",
+	  "Off (the default): a Dolby Vision, HDR10+ or uncertain HDR source is never converted, nor one that is not known "
+	  "to be progressive. On: Dolby Vision is converted to its base layer (HDR10, HLG or SDR) and loses its Dolby "
+	  "Vision layer, HDR10+ to HDR10 and loses its dynamic metadata, HDR the probe could not classify by its transfer "
+	  "characteristics, and a scan type that is not known is taken as progressive. Still never converted: Dolby "
+	  "Vision without a compatible base layer (profile 5), HDR that cannot be told at all, interlaced pictures, and "
+	  "files with other hard links.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_PROVE_TRIALS, AXIS_SETTING_INTEGER, "Passed trials needed to prove a conversion profile version",
 	  "How many passed trials of a conversion profile version, on as many different files, an administrator needs before "
 	  "marking it proven (which allows replacing files with it).", 0, "3", 1, 20, 0, 0, NULL },
@@ -424,6 +432,7 @@ axis_conversion_options(
 	order = setting_string(self, AXIS_CONVERSION_SETTING_ENCODER_ORDER);
 	if (!axis_convert_family_order_parse(order, options->family_order, &options->n_family_order, NULL))
 		options->n_family_order = 0;
+	options->any_picture = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
 }
 
 void

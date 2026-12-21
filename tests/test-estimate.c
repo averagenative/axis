@@ -1462,6 +1462,65 @@ test_property(void)
 	}
 }
 
+/* ── By size alone (convert.any_picture) ───────────────────────── */
+
+static AxisEstimateReason
+any_reason(
+	Case                    *c,
+	const AxisEstimateModel *model
+){
+	AxisEstimateTarget relaxed = *target("space_saver");
+	AxisEstimateResult result;
+
+	relaxed.any_picture = TRUE;
+	return axis_estimate_eligibility(&c->file, &relaxed, model, &result);
+}
+
+/* Off, as ever (test_each_reason); on, Dolby Vision with a compatible base
+ * layer, HDR10+, HDR known by its transfer and a scan type not known are
+ * taken; Dolby Vision profile 5, HDR that cannot be told and interlaced are
+ * not. */
+static void
+test_any_picture(void)
+{
+	g_autoptr(AxisEstimateModel) model = axis_estimate_model_new();
+	AxisMediaStream *v;
+	Case c;
+
+	case_film(&c);
+	v = g_ptr_array_index(c.info->streams, 0);
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_DOLBY_VISION;
+	v->dv_bl_compat_id = 1;
+	g_free(v->color_transfer);
+	v->color_transfer = g_strdup("smpte2084");
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_DOLBY_VISION);
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	v->dv_bl_compat_id = 0;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_DOLBY_VISION);
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_HDR10PLUS;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_HDR10PLUS);
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	/* Not classified: by the transfer; with none on 10 bits, not at all. */
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_NONE;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	g_clear_pointer(&v->color_transfer, g_free);
+	v->bit_depth = 10;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_HDR_UNCERTAIN);
+	v->bit_depth = 8;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	c.info->hdr_format = v->hdr_format = AXIS_HDR_SDR;
+	/* The scan type: not known is taken; interlaced is not. */
+	g_free(v->field_order);
+	v->field_order = NULL;
+	c.info->interlaced = AXIS_TRI_UNKNOWN;
+	assert_reason(&c, "space_saver", model, AXIS_ESTIMATE_FIELD_ORDER_UNKNOWN);
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_ELIGIBLE);
+	c.info->interlaced = AXIS_TRI_YES;
+	g_assert_cmpint(any_reason(&c, model), ==, AXIS_ESTIMATE_INTERLACED);
+	case_clear(&c);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1469,6 +1528,7 @@ main(int argc, char **argv)
 
 	g_test_add_func("/estimate/names", test_names);
 	g_test_add_func("/estimate/each-reason", test_each_reason);
+	g_test_add_func("/estimate/any-picture", test_any_picture);
 	g_test_add_func("/estimate/order-video", test_order_video);
 	g_test_add_func("/estimate/order-audio", test_order_audio);
 	g_test_add_func("/estimate/never-larger", test_never_larger);

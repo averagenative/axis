@@ -14,6 +14,8 @@ Setting it up on a real installation found a gap that is not the API's: a librar
 - **The acceptance of a folder's unknown verdict**: kept for a library folder and a profile, given for the profile's current version (`compat_folder_acceptance`), on the profile's pairing card ("Assign conversion profiles to library folders") and through the API. The gate of a replacement (condition 10) counts it only while no media server library maps the folder; once one does, the libraries' verdicts decide as before. It never passes risky (a folder no library maps cannot be risky), and never another version.
 - **A new kind of parameter**, `DOCUMENT`: an object that an engine reads by strict rules of its own (a profile's definition), passed whole, at most 8 KiB, with no member twice at any depth.
 
+- **Convert by size alone** (the owner's request, 2026-12-20): a setting, `convert.any_picture`, off by default, under which Dolby Vision is converted to its base layer, HDR10+ to HDR10, unclassified HDR by its transfer, and a scan type not known as progressive. Dolby Vision profile 5, HDR that cannot be told, interlaced pictures and hard-linked files stay left out. With the setting off, nothing changes.
+
 What stays out: deleting anything, changing settings or workers, assigning profiles, the per-run limits, cancelling or pausing a run, setting a trial aside, single-file conversions, and listing a library's files.
 
 ## Capabilities
