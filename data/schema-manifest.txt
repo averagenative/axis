@@ -401,6 +401,7 @@ column	book_import_item.book_file_id	type=bigint	null=yes	default=	identity=	gen
 column	book_import_item.book_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_import_item.candidates	type=jsonb	null=yes	default=	identity=	generated=
 column	book_import_item.claim_name	type=text	null=yes	default=	identity=	generated=
+column	book_import_item.copy_judged	type=boolean	null=no	default=false	identity=	generated=
 column	book_import_item.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_import_item.ctime_ns	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.cut_at	type=timestamp with time zone	null=yes	default=	identity=	generated=

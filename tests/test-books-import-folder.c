@@ -2915,6 +2915,48 @@ put_sparse(
 	close(fd);
 }
 
+/* The five values of the file of the item @id as its row has them (what a
+ * page shows), or zeros. */
+static AxisImportWatchValues
+shown_of(
+	Fixture *fx,
+	gint64   id
+){
+	g_autofree gchar *text = q(fx, "SELECT dev || ' ' || inode || ' ' || size_bytes || ' ' || mtime_ns || ' ' ||"
+		" ctime_ns FROM book_import_item WHERE id = %" G_GINT64_FORMAT, id);
+	g_auto(GStrv) parts = text != NULL ? g_strsplit(text, " ", -1) : NULL;
+	AxisImportWatchValues values;
+
+	memset(&values, 0, sizeof(values));
+	if (parts != NULL && g_strv_length(parts) == 5) {
+		values.dev = (guint64)g_ascii_strtoll(parts[0], NULL, 10);
+		values.ino = (guint64)g_ascii_strtoll(parts[1], NULL, 10);
+		values.size = (guint64)g_ascii_strtoll(parts[2], NULL, 10);
+		values.mtime_ns = g_ascii_strtoll(parts[3], NULL, 10);
+		values.ctime_ns = g_ascii_strtoll(parts[4], NULL, 10);
+	}
+	return values;
+}
+
+/* A person's delete of @ids (at most 4), as the page showed them now. */
+static gboolean
+delete_shown(
+	Fixture                 *fx,
+	gint64                   root_id,
+	const gint64            *ids,
+	guint                    n_ids,
+	AxisBooksImportDeleted  *deleted,
+	GError                 **error
+){
+	AxisImportWatchValues shown[4];
+	guint i;
+
+	g_assert_cmpuint(n_ids, <=, G_N_ELEMENTS(shown));
+	for (i = 0; i < n_ids; i++)
+		shown[i] = shown_of(fx, ids[i]);
+	return axis_books_import_items_delete(fx->books, root_id, ids, shown, n_ids, NULL, "root", deleted, error);
+}
+
 /* 5.80: The best format of a drop is filed, and the rest of it cleaned up:
  * of a MOBI and an EPUB of one book in one folder, met MOBI first, the EPUB
  * is filed (the profile names EPUB first), the MOBI goes to the recycle
@@ -2976,9 +3018,10 @@ test_best_format(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE tidy"), ==, 0);
 }
 
-/* 5.81: A file that comes after its book has one is a second copy, even of
- * a format the profile would rather have: the MOBI filed first stays the
- * book's file, and the EPUB dropped later goes to the recycle folder. */
+/* 5.81: A file that comes after its book has one never replaces the book's
+ * file: the MOBI filed first stays the book's file; an EPUB dropped later,
+ * a format the profile would rather have, waits for a person, a day on too
+ * (review S4); a MOBI dropped later goes to the recycle folder. */
 static void
 test_later_copy_never_replaces(Fixture *fx, gconstpointer data)
 {
@@ -2986,33 +3029,66 @@ test_later_copy_never_replaces(Fixture *fx, gconstpointer data)
 	g_autoptr(GByteArray) mobi = saltmere_mobi();
 	g_autofree gchar *m = inbox_path(fx, "First/saltmere.mobi");
 	g_autofree gchar *e = inbox_path(fx, "Later/saltmere.epub");
+	g_autofree gchar *again = inbox_path(fx, "Again/saltmere.mobi");
 	g_autofree gchar *filed = shelf_path(fx, "Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.mobi");
-	g_autofree gchar *in_recycle = recycled_path(fx, "Later/saltmere.epub");
+	g_autoptr(GPtrArray) items = NULL;
+	const AxisAttentionItem *notice;
 
 	put(m, mobi->data, mobi->len);
 	settle(fx);
 	g_assert_true(same_bytes(filed, mobi->data, mobi->len));
 	g_assert_false(exists(in_inbox(fx, "First")));
 	put(e, epub->data, epub->len);
+	put_text(fx, "Later/cover.jpg", "cover");
 	later(fx, 60);
 	settle(fx);
-	expect_state(fx, "Later/saltmere.epub", "gone second_copy");
-	g_assert_true(same_bytes(in_recycle, epub->data, epub->len));
+	expect_state(fx, "Later/saltmere.epub", "duplicate better_format");
+	expect_in(fx, "A better format than the file Axis has: Axis never replaces a book's file by itself. This book "
+		"already has a file (", "SELECT reason_text FROM book_import_item WHERE path = 'Later/saltmere.epub'");
+	expect_in(fx, ": Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.mobi, MOBI), and this file is "
+		"EPUB, which the format profile of this folder (Ebook, any format) puts before it. The file stays here: delete "
+		"it if you do not want it, or dismiss it.", "SELECT reason_text FROM book_import_item WHERE path ="
+		" 'Later/saltmere.epub'");
+	g_assert_true(same_bytes(e, epub->data, epub->len));
+	g_assert_true(exists(in_inbox(fx, "Later/cover.jpg")));
 	g_assert_true(same_bytes(filed, mobi->data, mobi->len));
 	expect_q(fx, "mobi", "SELECT string_agg(format, ',') FROM book_file");
-	g_assert_false(exists(in_inbox(fx, "Later")));
-	expect_in(fx, "A second copy, EPUB, was removed from the import folder Book inbox (Later/saltmere.epub)",
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	items = notices(fx);
+	notice = notice_of(items, "books.import_folder", item_of(fx, "Later/saltmere.epub"));
+	g_assert_nonnull(notice);
+	g_assert_nonnull(strstr(notice->tail, "it is a better format than its book's file, and Axis never replaces a "
+		"book's file by itself"));
+	/* A later MOBI, the book's own format: a second copy, removed. */
+	put(again, mobi->data, mobi->len);
+	later(fx, 60);
+	settle(fx);
+	expect_state(fx, "Again/saltmere.mobi", "gone second_copy");
+	g_assert_true(exists(in_recycle(fx, "Again/saltmere.mobi")));
+	g_assert_false(exists(in_inbox(fx, "Again")));
+	expect_in(fx, "A second copy, MOBI, was removed from the import folder Book inbox (Again/saltmere.mobi)",
 		"SELECT text FROM book_event WHERE kind = 'copy_removed'");
+	/* The EPUB still waits, a day on. */
+	later(fx, 86400 + 60);
+	run(fx);
+	expect_state(fx, "Later/saltmere.epub", "duplicate better_format");
+	g_assert_true(same_bytes(e, epub->data, epub->len));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 1);
 }
 
-/* 5.82: What is left of a filed book goes: the small files beside it and
- * in the folders above it, those folders once empty, never the import
- * folder itself, and nothing at its top. */
+/* 5.82: What is left of a filed book goes: the small files in its folder
+ * and in the folders below it, those folders once empty, then each folder
+ * above that is empty then, never the import folder itself.  A folder above
+ * is never looked through: a .DS_Store in it, and a folder of wallpapers
+ * beside the book's folder, stay, and keep it (review S1).  A folder below
+ * that Axis emptied goes at once, not a settle time on: the module's clock
+ * is less than the settle time ahead of the moves here (review S5). */
 static void
 test_leftovers_and_parents(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GByteArray) epub = saltmere('s');
 	g_autofree gchar *author = inbox_path(fx, "Ann Example");
+	g_autofree gchar *book = inbox_path(fx, "Ann Example/The Saltmere Ledger");
 	g_autofree gchar *top = g_build_filename(fx->disk, INBOX, NULL);
 	g_autofree gchar *readme = inbox_path(fx, "readme.txt");
 
@@ -3021,22 +3097,42 @@ test_leftovers_and_parents(Fixture *fx, gconstpointer data)
 	put_text(fx, "Ann Example/The Saltmere Ledger/Thumbs.db", "thumbs");
 	put_text(fx, "Ann Example/The Saltmere Ledger/release.nfo", "nfo");
 	put_text(fx, "Ann Example/The Saltmere Ledger/Extras/back.png", "back");
+	put_text(fx, "Ann Example/The Saltmere Ledger/Extras/Deeper/spine.png", "spine");
 	put_text(fx, "Ann Example/.DS_Store", "ds");
+	put_text(fx, "Ann Example/Wallpapers/wall.png", "wall");
 	put_text(fx, "readme.txt", "a file at the top");
-	settle(fx);
+	/* A look now; the next one four seconds on, its clock 118 seconds ahead:
+	 * the book settled (122 seconds), a folder Axis empties less than the
+	 * settle time (120 seconds) old by the run's clock. */
+	run(fx);
+	g_usleep(4 * G_USEC_PER_SEC);
+	later(fx, 118);
+	run(fx);
 	expect_state(fx, "Ann Example/The Saltmere Ledger/saltmere.epub", "done");
-	g_assert_false(exists(author));
-	g_assert_true(g_file_test(top, G_FILE_TEST_IS_DIR));
-	g_assert_true(exists(readme));
+	g_assert_false(exists(book));
 	g_assert_true(exists(in_recycle(fx, "Ann Example/The Saltmere Ledger/cover.JPG")));
 	g_assert_true(exists(in_recycle(fx, "Ann Example/The Saltmere Ledger/Thumbs.db")));
 	g_assert_true(exists(in_recycle(fx, "Ann Example/The Saltmere Ledger/release.nfo")));
 	g_assert_true(exists(in_recycle(fx, "Ann Example/The Saltmere Ledger/Extras/back.png")));
-	g_assert_true(exists(in_recycle(fx, "Ann Example/.DS_Store")));
+	g_assert_true(exists(in_recycle(fx, "Ann Example/The Saltmere Ledger/Extras/Deeper/spine.png")));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 5);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_removal WHERE kind = 'companion' AND item_id IS NULL"),
 		==, 5);
 	g_assert_cmpuint(fx->report.folders_removed, ==, 3);
+	/* The folder above, and what is in it, stay. */
+	g_assert_true(g_file_test(author, G_FILE_TEST_IS_DIR));
+	g_assert_true(exists(in_inbox(fx, "Ann Example/.DS_Store")));
+	g_assert_true(exists(in_inbox(fx, "Ann Example/Wallpapers/wall.png")));
+	g_assert_false(exists(in_recycle(fx, "Ann Example/.DS_Store")));
+	g_assert_true(g_file_test(top, G_FILE_TEST_IS_DIR));
+	g_assert_true(exists(readme));
+	/* A day on too. */
+	later(fx, 86400 + 60);
+	run(fx);
+	g_assert_true(exists(in_inbox(fx, "Ann Example/.DS_Store")));
+	g_assert_true(exists(in_inbox(fx, "Ann Example/Wallpapers/wall.png")));
+	g_assert_true(exists(readme));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 5);
 }
 
 /* 5.83: A folder that still holds a book file that waits keeps everything:
@@ -3068,7 +3164,7 @@ test_waiting_keeps_folder(Fixture *fx, gconstpointer data)
 	/* Deleted by a person: the file, then what is left. */
 	id = item_of(fx, "Shelf/junk.epub");
 	memset(&deleted, 0, sizeof(deleted));
-	g_assert_true(axis_books_import_items_delete(fx->books, fx->inbox, &id, 1, NULL, "root", &deleted, &error));
+	g_assert_true(delete_shown(fx, fx->inbox, &id, 1, &deleted, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(deleted.removed, ==, 1);
 	axis_books_import_deleted_clear(&deleted);
@@ -3082,9 +3178,10 @@ test_waiting_keeps_folder(Fixture *fx, gconstpointer data)
 	g_assert_true(exists(in_recycle(fx, "Shelf/cover.jpg")));
 }
 
-/* 5.84: A file Axis does not know, a large image, a link and an archive
- * stay, and keep their folders; an archive keeps the small files beside it
- * too. */
+/* 5.84: A file Axis does not know, a large image, a .txt file over 64 KiB
+ * (review S1), a link and an archive stay, and keep their folders; an
+ * archive keeps the small files beside it too.  An empty folder that never
+ * held a file the look listed stays, two days on (review d). */
 static void
 test_unknown_and_archive_stay(Fixture *fx, gconstpointer data)
 {
@@ -3096,6 +3193,8 @@ test_unknown_and_archive_stay(Fixture *fx, gconstpointer data)
 	put(in_inbox(fx, "Mixed/tidewater.epub"), tide->data, tide->len);
 	put_text(fx, "Mixed/notes.docx", "notes");
 	put_text(fx, "Mixed/cover.jpg", "cover");
+	put_text(fx, "Mixed/readme.txt", "a short note");
+	put_sparse(in_inbox(fx, "Mixed/story.txt"), 65 * 1024);
 	put_sparse(in_inbox(fx, "Mixed/poster.jpg"), 21 * 1024 * 1024);
 	put_text(fx, "Linked/x", "");
 	g_assert_cmpint(g_unlink(in_inbox(fx, "Linked/x")), ==, 0);
@@ -3110,6 +3209,8 @@ test_unknown_and_archive_stay(Fixture *fx, gconstpointer data)
 	/* Only the small file beside the book Axis knows goes. */
 	g_assert_false(exists(in_inbox(fx, "Mixed/cover.jpg")));
 	g_assert_true(exists(in_recycle(fx, "Mixed/cover.jpg")));
+	g_assert_true(exists(in_recycle(fx, "Mixed/readme.txt")));
+	g_assert_true(exists(in_inbox(fx, "Mixed/story.txt")));
 	g_assert_true(exists(in_inbox(fx, "Mixed/notes.docx")));
 	g_assert_true(exists(in_inbox(fx, "Mixed/poster.jpg")));
 	g_assert_true(g_file_test(in_inbox(fx, "Mixed/linked.jpg"), G_FILE_TEST_IS_SYMLINK));
@@ -3120,9 +3221,11 @@ test_unknown_and_archive_stay(Fixture *fx, gconstpointer data)
 	run(fx);
 	g_assert_true(exists(in_inbox(fx, "Mixed/notes.docx")));
 	g_assert_true(exists(in_inbox(fx, "Packed/cover.jpg")));
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 1);
-	/* An empty folder a person left is removed a day on. */
-	g_assert_false(exists(in_inbox(fx, "Linked")));
+	g_assert_true(exists(in_inbox(fx, "Mixed/story.txt")));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 2);
+	/* An empty folder that never held a book file stays (a mount point
+	 * whose disk is away looks the same). */
+	g_assert_true(g_file_test(in_inbox(fx, "Linked"), G_FILE_TEST_IS_DIR));
 }
 
 /* 5.85: A second copy that changed since it was judged is not removed but
@@ -3359,7 +3462,7 @@ test_cleanup_off(Fixture *fx, gconstpointer data)
 	/* A person's delete moves only that file. */
 	id = item_of(fx, "Drop/a saltmere.mobi");
 	memset(&deleted, 0, sizeof(deleted));
-	g_assert_true(axis_books_import_items_delete(fx->books, fx->inbox, &id, 1, NULL, "root", &deleted, &error));
+	g_assert_true(delete_shown(fx, fx->inbox, &id, 1, &deleted, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(deleted.removed, ==, 1);
 	axis_books_import_deleted_clear(&deleted);
@@ -3405,20 +3508,20 @@ test_delete_refused(Fixture *fx, gconstpointer data)
 		AXIS_ROOT_MODE_IMPORT, &second_id, &error));
 	g_assert_no_error(error);
 	memset(&deleted, 0, sizeof(deleted));
-	g_assert_false(axis_books_import_items_delete(fx->books, second_id, &junk_id, 1, NULL, "root", &deleted, &error));
+	g_assert_false(delete_shown(fx, second_id, &junk_id, 1, &deleted, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
 	g_clear_error(&error);
 	ids[0] = junk_id;
 	ids[1] = junk_id;
-	g_assert_false(axis_books_import_items_delete(fx->books, fx->shelf, ids, 1, NULL, "root", &deleted, &error));
+	g_assert_false(delete_shown(fx, fx->shelf, ids, 1, &deleted, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
 	g_clear_error(&error);
 	g_assert_true(exists(broken));
 	/* A file filed, and a link: they do not wait. */
-	g_assert_false(axis_books_import_items_delete(fx->books, fx->inbox, &done_id, 1, NULL, "root", &deleted, &error));
+	g_assert_false(delete_shown(fx, fx->inbox, &done_id, 1, &deleted, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
 	g_clear_error(&error);
-	g_assert_false(axis_books_import_items_delete(fx->books, fx->inbox, &link_id, 1, NULL, "root", &deleted, &error));
+	g_assert_false(delete_shown(fx, fx->inbox, &link_id, 1, &deleted, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
 	g_clear_error(&error);
 	g_assert_true(g_file_test(in_inbox(fx, "linked.epub"), G_FILE_TEST_IS_SYMLINK));
@@ -3434,7 +3537,7 @@ test_delete_refused(Fixture *fx, gconstpointer data)
 	ids[0] = junk_id;
 	ids[1] = link_id;
 	memset(&deleted, 0, sizeof(deleted));
-	g_assert_true(axis_books_import_items_delete(fx->books, fx->inbox, ids, 2, NULL, "root", &deleted, &error));
+	g_assert_true(delete_shown(fx, fx->inbox, ids, 2, &deleted, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(deleted.removed, ==, 0);
 	g_assert_cmpuint(deleted.changed, ==, 1);
@@ -3449,10 +3552,616 @@ test_delete_refused(Fixture *fx, gconstpointer data)
 	junk_id = item_of(fx, "junk.epub");
 	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
 	g_assert_no_error(error);
-	g_assert_false(axis_books_import_items_delete(fx->books, fx->inbox, &junk_id, 1, NULL, "root", &deleted, &error));
+	g_assert_false(delete_shown(fx, fx->inbox, &junk_id, 1, &deleted, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
 	g_clear_error(&error);
 	g_assert_true(exists(broken));
+}
+
+/* ── Cleaning up after filing: the review's findings ────────────── */
+
+/* 5.91: Delete this file moves only the file the page showed: once the look
+ * found another file at its name (the same row, other values), the delete
+ * is refused with why and nothing moves, and the row is not read again;
+ * as the page shows it then, it is deleted (review S2). */
+static void
+test_delete_what_was_shown(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = g_malloc0(12000);
+	g_autofree gchar *other = g_malloc0(14000);
+	g_autofree gchar *junk = inbox_path(fx, "junk.epub");
+	AxisBooksImportDeleted deleted;
+	AxisImportWatchValues shown;
+	gint64 id;
+
+	memset(first, 'x', 12000);
+	memset(other, 'y', 14000);
+	put(junk, (const guint8 *)first, 12000);
+	settle(fx);
+	expect_q(fx, "refused", "SELECT state FROM book_import_item WHERE path = 'junk.epub'");
+	id = item_of(fx, "junk.epub");
+	shown = shown_of(fx, id);
+	/* Another file at the name, seen by the looks. */
+	g_assert_cmpint(g_unlink(junk), ==, 0);
+	put(junk, (const guint8 *)other, 14000);
+	settle(fx);
+	expect_q(fx, "refused", "SELECT state FROM book_import_item WHERE path = 'junk.epub'");
+	g_assert_cmpint(item_of(fx, "junk.epub"), ==, id);
+	memset(&deleted, 0, sizeof(deleted));
+	g_assert_false(axis_books_import_items_delete(fx->books, fx->inbox, &id, &shown, 1, NULL, "root", &deleted,
+		&error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "The file at that name is not the one the page showed any more"));
+	g_clear_error(&error);
+	g_assert_cmpuint(deleted.changed, ==, 1);
+	g_assert_cmpuint(deleted.removed, ==, 0);
+	axis_books_import_deleted_clear(&deleted);
+	g_assert_true(same_bytes(junk, (const guint8 *)other, 14000));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	expect_q(fx, "refused", "SELECT state FROM book_import_item WHERE path = 'junk.epub'");
+	/* As the page shows it now. */
+	g_assert_true(delete_shown(fx, fx->inbox, &id, 1, &deleted, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(deleted.removed, ==, 1);
+	axis_books_import_deleted_clear(&deleted);
+	g_assert_true(same_bytes(in_recycle(fx, "junk.epub"), (const guint8 *)other, 14000));
+}
+
+typedef struct
+{
+	Fixture  *fx;
+	gint64    id;	/* at whose "placed" */
+	gboolean  done;
+} TouchAt;
+
+/* At "placed" of the item, once: Busy/notes.docx written. */
+static gboolean
+touch_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	TouchAt *t = data;
+
+	if (t->done || strcmp(stage, "placed") != 0 || item_id != t->id)
+		return TRUE;
+	t->done = TRUE;
+	put_text(t->fx, "Busy/notes.docx", "notes");
+	return TRUE;
+}
+
+/* 5.92: A folder that holds a name a program writes to (rsync's
+ * ".name.XXXXXX", qBittorrent's ".!qB"), or anything changed within the
+ * settle time, keeps its small files for now, and they go once that is over
+ * (review S3). */
+static void
+test_being_written_holds(Fixture *fx, gconstpointer data)
+{
+	TouchAt touch;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('K');
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'L');
+	g_autoptr(GByteArray) orchard = axis_test_books_epub("A Quiet Orchard", "Bo Sample", NULL, NULL, 12000, 'M');
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_IMPORT_SETTLE, "30s", &error));
+	g_assert_no_error(error);
+	put(in_inbox(fx, "Rsync/saltmere.epub"), epub->data, epub->len);
+	put_text(fx, "Rsync/cover.jpg", "cover");
+	put_text(fx, "Rsync/.tidewater.epub.Xa9k2B", "part of a book");
+	put(in_inbox(fx, "Torrent/tidewater.epub"), tide->data, tide->len);
+	put_text(fx, "Torrent/cover.jpg", "cover");
+	put_text(fx, "Torrent/orchard.epub.!qB", "part of a book");
+	put(in_inbox(fx, "Busy/orchard.epub"), orchard->data, orchard->len);
+	put_text(fx, "Busy/cover.jpg", "cover");
+	/* A look; the next one six seconds on, its clock 25 seconds ahead: the
+	 * books and covers 31 seconds old, past the settle time of 30 seconds,
+	 * and a file written beside a book as it is filed 25 seconds old. */
+	run(fx);
+	memset(&touch, 0, sizeof(touch));
+	touch.fx = fx;
+	touch.id = item_of(fx, "Busy/orchard.epub");
+	g_usleep(6 * G_USEC_PER_SEC);
+	later(fx, 25);
+	axis_books_import_folder_test_hook(touch_at, &touch);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(touch.done);
+	expect_state(fx, "Rsync/saltmere.epub", "done");
+	expect_state(fx, "Torrent/tidewater.epub", "done");
+	expect_state(fx, "Busy/orchard.epub", "done");
+	g_assert_true(exists(in_inbox(fx, "Rsync/cover.jpg")));
+	g_assert_true(exists(in_inbox(fx, "Torrent/cover.jpg")));
+	g_assert_true(exists(in_inbox(fx, "Busy/cover.jpg")));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE tidy"), ==, 3);
+	/* While the names are written: still kept. */
+	later(fx, 130);
+	run(fx);
+	g_assert_true(exists(in_inbox(fx, "Rsync/cover.jpg")));
+	g_assert_true(exists(in_inbox(fx, "Torrent/cover.jpg")));
+	g_assert_false(exists(in_inbox(fx, "Busy/cover.jpg")));
+	g_assert_true(exists(in_inbox(fx, "Busy/notes.docx")));
+	/* Once they are gone: the covers go, and the folders. */
+	g_assert_cmpint(g_unlink(in_inbox(fx, "Rsync/.tidewater.epub.Xa9k2B")), ==, 0);
+	g_assert_cmpint(g_unlink(in_inbox(fx, "Torrent/orchard.epub.!qB")), ==, 0);
+	later(fx, 130);
+	run(fx);
+	g_assert_true(exists(in_recycle(fx, "Rsync/cover.jpg")));
+	g_assert_true(exists(in_recycle(fx, "Torrent/cover.jpg")));
+	g_assert_false(exists(in_inbox(fx, "Rsync")));
+	g_assert_false(exists(in_inbox(fx, "Torrent")));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE tidy"), ==, 0);
+}
+
+/* 5.93: The best format is filed across looks (review S4): a MOBI that
+ * settled waits while an EPUB beside it still settles, and is a second
+ * copy once the EPUB is filed. */
+static void
+test_best_format_waits_for_settling(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = saltmere('N');
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+
+	put(in_inbox(fx, "Drop/saltmere.mobi"), mobi->data, mobi->len);
+	run(fx);
+	later(fx, 130);
+	put(in_inbox(fx, "Drop/saltmere.epub"), epub->data, epub->len);
+	run(fx);
+	expect_q(fx, "identifying", "SELECT state FROM book_import_item WHERE path = 'Drop/saltmere.mobi'");
+	expect_state(fx, "Drop/saltmere.epub", "settling");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "Drop/saltmere.epub", "done");
+	expect_state(fx, "Drop/saltmere.mobi", "gone second_copy");
+	g_assert_true(same_bytes(filed, epub->data, epub->len));
+	expect_q(fx, "epub", "SELECT string_agg(format, ',') FROM book_file");
+	g_assert_true(exists(in_recycle(fx, "Drop/saltmere.mobi")));
+}
+
+/* 5.94: The best format is filed across stops (review S4): while the EPUB
+ * of a drop is not filed (its name is taken in the Books folder), the MOBI
+ * beside it waits, runs on too; once the name is free and the EPUB is tried
+ * again, the EPUB is filed and the MOBI is a second copy. */
+static void
+test_best_format_waits_for_stop(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('O');
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+
+	put(filed, (const guint8 *)"another file", 12);
+	put(in_inbox(fx, "Drop/saltmere.epub"), epub->data, epub->len);
+	put(in_inbox(fx, "Drop/saltmere.mobi"), mobi->data, mobi->len);
+	settle(fx);
+	expect_state(fx, "Drop/saltmere.epub", "waiting name_taken");
+	expect_q(fx, "identifying", "SELECT state FROM book_import_item WHERE path = 'Drop/saltmere.mobi'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	later(fx, 600);
+	run(fx);
+	expect_q(fx, "identifying", "SELECT state FROM book_import_item WHERE path = 'Drop/saltmere.mobi'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	g_assert_true(exists(in_inbox(fx, "Drop/saltmere.mobi")));
+	/* The name freed, and Try again. */
+	g_assert_cmpint(g_unlink(filed), ==, 0);
+	g_assert_true(axis_books_import_item_retry(fx->books, item_of(fx, "Drop/saltmere.epub"), "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_q(fx, "identifying", "SELECT state FROM book_import_item WHERE path = 'Drop/saltmere.mobi'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "Drop/saltmere.epub", "done");
+	expect_state(fx, "Drop/saltmere.mobi", "gone second_copy");
+	g_assert_true(same_bytes(filed, epub->data, epub->len));
+	expect_q(fx, "epub", "SELECT string_agg(format, ',') FROM book_file");
+}
+
+/* 5.95: A Mac's AppleDouble files ("._saltmere.epub", "._cover.jpg") are
+ * small files that go with a book, never book files: they go with the rest
+ * (review S6). */
+static void
+test_apple_double(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = saltmere('P');
+
+	put(in_inbox(fx, "Mac/saltmere.epub"), epub->data, epub->len);
+	put_text(fx, "Mac/._saltmere.epub", "what a Mac keeps of it");
+	put_text(fx, "Mac/cover.jpg", "cover");
+	put_text(fx, "Mac/._cover.jpg", "what a Mac keeps of it");
+	settle(fx);
+	expect_state(fx, "Mac/saltmere.epub", "done");
+	g_assert_true(exists(in_recycle(fx, "Mac/._saltmere.epub")));
+	g_assert_true(exists(in_recycle(fx, "Mac/._cover.jpg")));
+	g_assert_true(exists(in_recycle(fx, "Mac/cover.jpg")));
+	g_assert_false(exists(in_inbox(fx, "Mac")));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 1);
+}
+
+/* 5.96: An empty folder goes when it held a book file the look listed that
+ * is gone, a day after it was emptied; one that never held such a file (a
+ * mount point whose disk is away) stays (review d). */
+static void
+test_empty_folders(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'Q');
+
+	g_assert_cmpint(g_mkdir(in_inbox(fx, "Mount"), 0755), ==, 0);
+	put(in_inbox(fx, "Taken/tidewater.epub"), tide->data, tide->len);
+	run(fx);
+	expect_state(fx, "Taken/tidewater.epub", "settling");
+	/* A person takes the file away while it settles. */
+	g_assert_cmpint(g_unlink(in_inbox(fx, "Taken/tidewater.epub")), ==, 0);
+	run(fx);
+	expect_state(fx, "Taken/tidewater.epub", "gone");
+	g_assert_true(g_file_test(in_inbox(fx, "Taken"), G_FILE_TEST_IS_DIR));
+	later(fx, 600);
+	run(fx);
+	g_assert_true(g_file_test(in_inbox(fx, "Taken"), G_FILE_TEST_IS_DIR));
+	/* A day on. */
+	later(fx, 86400);
+	run(fx);
+	g_assert_false(exists(in_inbox(fx, "Taken")));
+	g_assert_true(g_file_test(in_inbox(fx, "Mount"), G_FILE_TEST_IS_DIR));
+	later(fx, 2 * 86400);
+	run(fx);
+	g_assert_true(g_file_test(in_inbox(fx, "Mount"), G_FILE_TEST_IS_DIR));
+}
+
+/* 5.97: A file that waited for a person and that a person removed by hand:
+ * the small files left with it go, and the folder (review f). */
+static void
+test_waiting_removed_by_hand(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = axis_test_books_epub("Lantern Hours", "Dee Nobody", NULL, NULL, 12000, 'R');
+
+	put(in_inbox(fx, "Unknown/lantern.epub"), epub->data, epub->len);
+	put_text(fx, "Unknown/cover.jpg", "cover");
+	settle(fx);
+	expect_state(fx, "Unknown/lantern.epub", "waiting no_book");
+	g_assert_true(exists(in_inbox(fx, "Unknown/cover.jpg")));
+	g_assert_cmpint(g_unlink(in_inbox(fx, "Unknown/lantern.epub")), ==, 0);
+	run(fx);
+	expect_state(fx, "Unknown/lantern.epub", "gone no_book");
+	g_assert_true(exists(in_recycle(fx, "Unknown/cover.jpg")));
+	g_assert_false(exists(in_inbox(fx, "Unknown")));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE tidy"), ==, 0);
+}
+
+typedef struct
+{
+	Fixture  *fx;
+	gchar    *path;	/* what to put at "surveyed" */
+	GBytes   *bytes;
+	gboolean  done;
+} SurveyAt;
+
+/* At "surveyed", once: a book file copied into the folder. */
+static gboolean
+survey_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	SurveyAt *s = data;
+	gsize size = 0;
+	gconstpointer bytes = g_bytes_get_data(s->bytes, &size);
+
+	(void)item_id;
+	if (s->done || strcmp(stage, "surveyed") != 0)
+		return TRUE;
+	s->done = TRUE;
+	put(s->path, bytes, size);
+	return TRUE;
+}
+
+/* 5.98: A book file copied in between the folder's survey and the moves of
+ * its small files: the folder is listed again right before them, and
+ * nothing moves; once that book is filed too, the rest goes (review g). */
+static void
+test_book_copied_in_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = saltmere('S');
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'T');
+	SurveyAt at;
+
+	memset(&at, 0, sizeof(at));
+	at.fx = fx;
+	at.path = inbox_path(fx, "Drop/tidewater.epub");
+	at.bytes = g_bytes_new(tide->data, tide->len);
+	put(in_inbox(fx, "Drop/saltmere.epub"), epub->data, epub->len);
+	put_text(fx, "Drop/cover.jpg", "cover");
+	axis_books_import_folder_test_hook(survey_at, &at);
+	settle(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(at.done);
+	expect_state(fx, "Drop/saltmere.epub", "done");
+	g_assert_true(exists(in_inbox(fx, "Drop/cover.jpg")));
+	g_assert_true(exists(at.path));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	/* That book filed: the rest goes. */
+	settle(fx);
+	expect_state(fx, "Drop/tidewater.epub", "done");
+	g_assert_true(exists(in_recycle(fx, "Drop/cover.jpg")));
+	g_assert_false(exists(in_inbox(fx, "Drop")));
+	g_free(at.path);
+	g_bytes_unref(at.bytes);
+}
+
+typedef struct
+{
+	Fixture                *fx;
+	gint64                  id;
+	AxisImportWatchValues   shown;
+	GThread                *thread;
+	gboolean                ok;
+	AxisBooksImportDeleted  deleted;
+	GError                 *error;
+} Race;
+
+static gpointer
+race_delete(gpointer data)
+{
+	Race *r = data;
+
+	r->ok = axis_books_import_items_delete(r->fx->books, r->fx->inbox, &r->id, &r->shown, 1, NULL, "root",
+		&r->deleted, &r->error);
+	return NULL;
+}
+
+/* At "record" of the item, once: a person's delete of the same file, which
+ * waits for the row's lock that the clean-up holds. */
+static gboolean
+race_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	Race *r = data;
+
+	if (r->thread != NULL || strcmp(stage, "record") != 0 || item_id != r->id)
+		return TRUE;
+	r->thread = g_thread_new("delete", race_delete, r);
+	g_usleep(500 * 1000);
+	return TRUE;
+}
+
+/* 5.99: A person's Delete of a second copy while the clean-up removes it:
+ * one removal, recorded once; the person's is refused (review a). */
+static void
+test_delete_while_removed(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) first = saltmere('U');
+	g_autoptr(GByteArray) second = saltmere('V');
+	Race race;
+
+	memset(&race, 0, sizeof(race));
+	race.fx = fx;
+	put(in_inbox(fx, "a/saltmere.epub"), first->data, first->len);
+	put(in_inbox(fx, "b/saltmere.epub"), second->data, second->len);
+	run(fx);
+	race.id = item_of(fx, "b/saltmere.epub");
+	race.shown = shown_of(fx, race.id);
+	later(fx, 130);
+	axis_books_import_folder_test_hook(race_at, &race);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_nonnull(race.thread);
+	g_thread_join(race.thread);
+	g_assert_false(race.ok);
+	g_assert_error(race.error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_clear_error(&race.error);
+	g_assert_cmpuint(race.deleted.removed, ==, 0);
+	axis_books_import_deleted_clear(&race.deleted);
+	expect_state(fx, "b/saltmere.epub", "gone second_copy");
+	g_assert_true(same_bytes(in_recycle(fx, "b/saltmere.epub"), second->data, second->len));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_removal"), ==, 1);
+	expect_q(fx, "second_copy kept", "SELECT m.kind || ' ' || c.state FROM book_import_removal m"
+		" JOIN import_recycle c ON c.id = m.recycle_id");
+}
+
+typedef struct
+{
+	Fixture *fx;
+	gint64   first;	/* at whose "remove" */
+	gint64   other;	/* the item chosen */
+	gboolean done;
+} ChooseDuringRemoval;
+
+static gboolean
+choose_during_removal_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	ChooseDuringRemoval *c = data;
+	g_autoptr(GError) error = NULL;
+	gint64 title;
+
+	if (c->done || strcmp(stage, "remove") != 0 || item_id != c->first)
+		return TRUE;
+	c->done = TRUE;
+	title = n(c->fx, "SELECT title_id FROM book");
+	g_assert_true(axis_books_import_item_choose(c->fx->books, c->other, title, "root", &error));
+	g_assert_no_error(error);
+	return TRUE;
+}
+
+/* 5.100: A person's Choose of a second copy made while the clean-up removes
+ * another one is kept: the row changed, not the file, so it is left as the
+ * person set it, and it is judged by the person's choice on the next run
+ * (review b). */
+static void
+test_choose_kept_during_cleanup(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) first = saltmere('W');
+	g_autoptr(GByteArray) one = saltmere('X');
+	g_autoptr(GByteArray) two = saltmere('Y');
+	ChooseDuringRemoval at;
+
+	memset(&at, 0, sizeof(at));
+	at.fx = fx;
+	put(in_inbox(fx, "a/saltmere.epub"), first->data, first->len);
+	put(in_inbox(fx, "b1/saltmere.epub"), one->data, one->len);
+	put(in_inbox(fx, "b2/saltmere.epub"), two->data, two->len);
+	run(fx);
+	at.first = item_of(fx, "b1/saltmere.epub");
+	at.other = item_of(fx, "b2/saltmere.epub");
+	axis_books_import_folder_test_hook(choose_during_removal_at, &at);
+	later(fx, 130);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(at.done);
+	expect_state(fx, "b1/saltmere.epub", "gone second_copy");
+	/* The choice stands: not read again, its book kept. */
+	expect_q(fx, "identifying true", "SELECT state || ' ' || (book_id IS NOT NULL) FROM book_import_item"
+		" WHERE path = 'b2/saltmere.epub'");
+	g_assert_true(exists(in_inbox(fx, "b2/saltmere.epub")));
+	/* The next run: judged by it, a second copy, removed. */
+	run(fx);
+	expect_state(fx, "b2/saltmere.epub", "gone second_copy");
+	g_assert_true(exists(in_recycle(fx, "b2/saltmere.epub")));
+}
+
+/* At "removed" of the item, once: the removal's own row deleted, as if its
+ * import folder had gone meanwhile. */
+static gboolean
+drop_removal_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	RemoveAt *r = data;
+	g_autofree gchar *sql = NULL;
+
+	if (r->done || strcmp(stage, "removed") != 0 || item_id <= 0)
+		return TRUE;
+	r->done = TRUE;
+	sql = g_strdup_printf("DELETE FROM book_import_removal WHERE item_id = %" G_GINT64_FORMAT, item_id);
+	axis_test_db_exec(r->fx->t->db, sql);
+	return TRUE;
+}
+
+/* 5.101: While a removal of an import folder's file is under way, the
+ * folder is not removed and keeps its kind; a file with another name
+ * elsewhere (a download client's hardlink) found in the recycle folder
+ * after a stop is recorded there, and deleted from there by import.cleanup,
+ * its other name kept; a removal whose own row went meanwhile is recorded
+ * in the recycle folder all the same (review c). */
+static void
+test_removal_records_kept(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) first = saltmere('Z');
+	g_autoptr(GByteArray) second = saltmere('0');
+	g_autoptr(GByteArray) third = saltmere('1');
+	g_autoptr(GByteArray) fourth = saltmere('2');
+	g_autoptr(AxisDownloads) downloads = NULL;
+	g_autoptr(AxisProbe) probe = NULL;
+	g_autoptr(AxisImport) import = NULL;
+	g_autofree gchar *client = g_build_filename(fx->t->dir, "client copy.epub", NULL);
+	AxisImportCleanupReport report;
+	RemoveAt at = { fx, "remove", NULL, TRUE, FALSE };
+	RemoveAt stop = { fx, "removed", NULL, TRUE, FALSE };
+	RemoveAt drop = { fx, "removed", NULL, FALSE, FALSE };
+
+	/* 1. Stopped with its move recorded and not made: the folder stays, and
+	 * keeps its kind, until the next run settles it. */
+	put(in_inbox(fx, "a/saltmere.epub"), first->data, first->len);
+	put(in_inbox(fx, "b/saltmere.epub"), second->data, second->len);
+	axis_books_import_folder_test_hook(remove_at, &at);
+	settle(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(at.done);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'moving'"), ==, 1);
+	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->inbox, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_assert_nonnull(strstr(error->message, "Axis is moving 1 file of this import folder to the recycle folder"));
+	g_clear_error(&error);
+	g_assert_false(axis_storage_set_root_mode(fx->t->storage, fx->inbox, AXIS_ROOT_MODE_KEEP, &error));
+	g_assert_nonnull(strstr(error->message, "to the recycle folder of its disk"));
+	g_clear_error(&error);
+	later(fx, 400);
+	run(fx);
+	expect_state(fx, "b/saltmere.epub", "gone second_copy");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 1);
+
+	/* 2. A file with another name elsewhere, stopped after its move. */
+	put(in_inbox(fx, "c/saltmere.epub"), third->data, third->len);
+	g_assert_cmpint(link(in_inbox(fx, "c/saltmere.epub"), client), ==, 0);
+	axis_books_import_folder_test_hook(remove_at, &stop);
+	settle(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(stop.done);
+	g_assert_true(exists(in_recycle(fx, "c/saltmere.epub")));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'moving'"), ==, 1);
+	later(fx, 400);
+	run(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'moving'"), ==, 0);
+	expect_q(fx, "kept", "SELECT state FROM import_recycle WHERE original_path = 'inbox/c/saltmere.epub'");
+	expect_state(fx, "c/saltmere.epub", "gone second_copy");
+
+	/* 3. Its own row gone between the move and its record. */
+	put(in_inbox(fx, "d/saltmere.epub"), fourth->data, fourth->len);
+	axis_books_import_folder_test_hook(drop_removal_at, &drop);
+	settle(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(drop.done);
+	g_assert_true(exists(in_recycle(fx, "d/saltmere.epub")));
+	expect_q(fx, "kept", "SELECT state FROM import_recycle WHERE original_path = 'inbox/d/saltmere.epub'");
+
+	/* Each deleted from the recycle folder once due; the other name of the
+	 * linked one is kept. */
+	downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	probe = axis_probe_new(fx->t->pool, fx->t->storage, NULL);
+	import = axis_import_new(fx->t->pool, fx->settings, fx->t->storage, downloads, probe);
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = now() - interval '1 minute'");
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run_cleanup(import, 0, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.removed, ==, 3);
+	g_assert_false(exists(in_recycle(fx, "b/saltmere.epub")));
+	g_assert_false(exists(in_recycle(fx, "c/saltmere.epub")));
+	g_assert_false(exists(in_recycle(fx, "d/saltmere.epub")));
+	g_assert_true(same_bytes(client, third->data, third->len));
+}
+
+/* 5.102: A second copy judged before the clean-up was turned on (or before
+ * it was built) is identified again before its file is moved: nothing is
+ * moved on the run that turns it on; the next run judges it again, and
+ * removes it (review e). */
+static void
+test_old_copy_judged_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) first = saltmere('3');
+	g_autoptr(GByteArray) second = saltmere('4');
+	AxisBooksImportFolderSettings settings;
+
+	cleanup_off(fx);
+	put(in_inbox(fx, "a/saltmere.epub"), first->data, first->len);
+	put(in_inbox(fx, "b/saltmere.epub"), second->data, second->len);
+	settle(fx);
+	expect_state(fx, "b/saltmere.epub", "duplicate has_file");
+	expect_q(fx, "f", "SELECT copy_judged FROM book_import_item WHERE path = 'b/saltmere.epub'");
+	memset(&settings, 0, sizeof(settings));
+	settings.dest_root_id = fx->shelf;
+	settings.add_books = TRUE;
+	settings.cleanup = TRUE;
+	g_assert_true(axis_books_import_folder_set(fx->books, fx->inbox, &settings, "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_q(fx, "identifying", "SELECT state || coalesce(' ' || book_id, '') FROM book_import_item"
+		" WHERE path = 'b/saltmere.epub'");
+	g_assert_true(exists(in_inbox(fx, "b/saltmere.epub")));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	run(fx);
+	expect_state(fx, "b/saltmere.epub", "gone second_copy");
+	g_assert_true(same_bytes(in_recycle(fx, "b/saltmere.epub"), second->data, second->len));
 }
 
 int
@@ -3522,5 +4231,27 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup/recycled-emptied", Fixture, NULL, test_recycled_emptied);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup/off", Fixture, NULL, test_cleanup_off);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup/delete-refused", Fixture, NULL, test_delete_refused);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/delete-what-was-shown", Fixture, NULL,
+		test_delete_what_was_shown);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/being-written-holds", Fixture, NULL,
+		test_being_written_holds);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/best-format-waits-for-settling", Fixture, NULL,
+		test_best_format_waits_for_settling);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/best-format-waits-for-stop", Fixture, NULL,
+		test_best_format_waits_for_stop);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/apple-double", Fixture, NULL, test_apple_double);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/empty-folders", Fixture, NULL, test_empty_folders);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/waiting-removed-by-hand", Fixture, NULL,
+		test_waiting_removed_by_hand);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/book-copied-in-meanwhile", Fixture, NULL,
+		test_book_copied_in_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/delete-while-removed", Fixture, NULL,
+		test_delete_while_removed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/choose-kept", Fixture, NULL,
+		test_choose_kept_during_cleanup);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/removal-records-kept", Fixture, NULL,
+		test_removal_records_kept);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/old-copy-judged-again", Fixture, NULL,
+		test_old_copy_judged_again);
 	return g_test_run();
 }

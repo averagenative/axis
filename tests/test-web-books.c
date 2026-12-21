@@ -1773,13 +1773,43 @@ test_import_folder_dismissed(Fixture *fx, gconstpointer data)
 	axis_books_import_folder_test_clock(0);
 }
 
+/* The value of the hidden input @name of @html ("name=\"@name\" value=\"...\""), or NULL. */
+static gchar *
+hidden_of(
+	const gchar *html,
+	const gchar *name
+){
+	g_autofree gchar *marker = g_strdup_printf("name=\"%s\" value=\"", name);
+	const gchar *start = strstr(html, marker);
+	const gchar *end;
+
+	if (start == NULL)
+		return NULL;
+	start += strlen(marker);
+	end = strchr(start, '"');
+	return end != NULL ? g_strndup(start, (gsize)(end - start)) : NULL;
+}
+
+/* @values ("...:ctime", or several joined by ","), the last change time
+ * of the last one other: a file that is not the one shown. */
+static gchar *
+stale_of(const gchar *values)
+{
+	const gchar *last = strrchr(values, ':');
+
+	g_assert_nonnull(last);
+	return g_strdup_printf("%.*s:1", (gint)(last - values), values);
+}
+
 /*
  * 5.90: Delete what waits.  Each file that waits has Delete this file, and
  * each reason that more than one file waits for has a Delete of its own;
  * each asks first on a page that says which files go, where to and for how
  * long, and that nothing in the library changes; the files go to the
  * recycle folder of the disk.  Only an administrator's, with the CSRF
- * token, and only for the files of the import folder asked for.
+ * token, and only for the files of the import folder asked for.  The review
+ * of pull request 145, S2: a delete posts the files as the page showed them
+ * (their five values), and a file that is not that file any more stays.
  */
 static void
 test_import_folder_delete(Fixture *fx, gconstpointer data)
@@ -1805,6 +1835,9 @@ test_import_folder_delete(Fixture *fx, gconstpointer data)
 	g_autofree gchar *path_b = g_build_filename(fx->disk, "inbox", "locked-b.epub", NULL);
 	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "inbox", "lantern.epub", NULL);
 	g_autofree gchar *added = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *items = NULL;
+	g_autofree gchar *stale = NULL;
 	AxisTestReply reply;
 	gint64 offset = 0;
 	gint64 inbox = import_folders(fx);
@@ -1857,18 +1890,29 @@ test_import_folder_delete(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "What is deleted: 1 file of the import folder inbox");
 	assert_contains(reply.body, "<li>lantern.epub (");
 	assert_contains(reply.body, "/.axis-recycle), under its path in the import folder, and deletes it from there after 2 "
-		"days. Until then you can take it back from there yourself.");
+		"days. Until then you can take it back from there yourself: put it somewhere other than the import folder, since "
+		"with Clean up after filing on, Axis removes a second copy put back there again.");
 	assert_contains(reply.body, "Nothing in your library changes: no book, book file or history of a book is touched");
 	assert_contains(reply.body, ">Delete this file</button>");
 	assert_contains(reply.body, ">Keep it</a>");
 	assert_csp_clean(reply.body);
 	save_page("import-folder-delete.html", reply.body);
+	/* The file as the page showed it: "dev:ino:size:mtime:ctime". */
+	shown = hidden_of(reply.body, "file");
+	g_assert_nonnull(shown);
+	{
+		g_auto(GStrv) parts = g_strsplit(shown, ":", -1);
+
+		g_assert_cmpuint(g_strv_length(parts), ==, 5);
+		g_assert_cmpint(g_ascii_strtoll(parts[2], NULL, 10), ==, query_int(fx, "SELECT size_bytes FROM "
+			"book_import_item WHERE path = 'lantern.epub' AND state = 'waiting'"));
+	}
 	axis_test_reply_clear(&reply);
 	/* Not a viewer's: neither the page nor the delete. */
 	reply = get_as(fx, fx->viewer, page);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
-	form = g_strdup_printf("folder=%" G_GINT64_FORMAT, inbox);
+	form = g_strdup_printf("folder=%" G_GINT64_FORMAT "&file=%s", inbox, shown);
 	reply = post_as(fx, fx->viewer, "/books", page, form);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
@@ -1877,10 +1921,32 @@ test_import_folder_delete(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
 	/* Said to be of another import folder: nothing is deleted. */
-	other_form = g_strdup_printf("folder=%" G_GINT64_FORMAT, other);
+	other_form = g_strdup_printf("folder=%" G_GINT64_FORMAT "&file=%s", other, shown);
 	reply = post_as(fx, fx->admin, page, page, other_form);
 	g_assert_cmpuint(reply.status, ==, 404);
 	assert_contains(reply.body, "That file is not in that import folder, so Axis deleted nothing.");
+	axis_test_reply_clear(&reply);
+	/* Without the file as the page showed it: nothing is deleted. */
+	{
+		g_autofree gchar *bare = g_strdup_printf("folder=%" G_GINT64_FORMAT, inbox);
+
+		reply = post_as(fx, fx->admin, page, page, bare);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "Choose the files to delete.");
+		axis_test_reply_clear(&reply);
+	}
+	/* Another file than the page showed (its change time other): refused,
+	 * with why, and nothing is deleted. */
+	{
+		g_autofree gchar *other_file = stale_of(shown);
+
+		stale = g_strdup_printf("folder=%" G_GINT64_FORMAT "&file=%s", inbox, other_file);
+	}
+	reply = post_as(fx, fx->admin, page, page, stale);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "The file at that name is not the one the page showed any more (it changed, or another "
+		"file has its name now). Axis left it, and reads it again: look at it on the Import folder page, and delete it "
+		"from there if you still want to.");
 	axis_test_reply_clear(&reply);
 	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
@@ -1899,7 +1965,14 @@ test_import_folder_delete(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Moved to the recycle folder");
 	assert_contains(reply.body, "lantern.epub, from inbox (deleted by root): in ");
 	assert_contains(reply.body, "/.axis-recycle/inbox/lantern.epub until ");
+	assert_contains(reply.body, "What Axis moved out of the import folders and still keeps in the recycle folder of "
+		"their disks");
 	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	/* Listed while it is kept, not only for a day (review S8). */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_removal SET created_at = now() - interval '36 hours'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "lantern.epub, from inbox (deleted by root): in ");
 	axis_test_reply_clear(&reply);
 	/* Again: it waits no more. */
 	reply = post_as(fx, fx->admin, "/books/import-folder", page, form);
@@ -1921,9 +1994,21 @@ test_import_folder_delete(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, ">Delete the 2 locked files</button>");
 	assert_contains(reply.body, ">Keep them</a>");
 	assert_csp_clean(reply.body);
+	/* "id:dev:ino:size:mtime:ctime" of each, as the page showed them. */
+	items = hidden_of(reply.body, "items");
+	g_assert_nonnull(items);
+	{
+		g_auto(GStrv) each = g_strsplit(items, ",", -1);
+		g_autofree gchar *a_at = g_strdup_printf("%s:", a);
+		g_autofree gchar *b_at = g_strdup_printf("%s:", b);
+
+		g_assert_cmpuint(g_strv_length(each), ==, 2);
+		g_assert_true(g_str_has_prefix(each[0], a_at) || g_str_has_prefix(each[0], b_at));
+		g_assert_true(g_str_has_prefix(each[1], a_at) || g_str_has_prefix(each[1], b_at));
+	}
 	axis_test_reply_clear(&reply);
 	bulk = g_strdup_printf("/books/import-folder/folders/%" G_GINT64_FORMAT "/delete", inbox);
-	bulk_form = g_strdup_printf("reason=locked&items=%s%%2C%s", a, b);
+	bulk_form = g_strdup_printf("reason=locked&items=%s", items);
 	reply = get_as(fx, fx->viewer, bulk_page);
 	g_assert_cmpuint(reply.status, ==, 403);
 	axis_test_reply_clear(&reply);
@@ -1940,6 +2025,41 @@ test_import_folder_delete(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_true(g_file_test(path_a, G_FILE_TEST_IS_REGULAR));
 	g_assert_true(g_file_test(path_b, G_FILE_TEST_IS_REGULAR));
+	/* Ids alone, as before the review: nothing is deleted. */
+	{
+		g_autofree gchar *ids = g_strdup_printf("reason=locked&items=%s%%2C%s", a, b);
+
+		reply = post_as(fx, fx->admin, bulk_page, bulk, ids);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "Choose the files to delete.");
+		axis_test_reply_clear(&reply);
+	}
+	/* One of them not as the page showed it: the other is deleted, it stays. */
+	{
+		g_autofree gchar *last_other = stale_of(items);
+		g_autofree gchar *one_stale = g_strdup_printf("reason=locked&items=%s", last_other);
+
+		reply = post_as(fx, fx->admin, bulk_page, bulk, one_stale);
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=deleted-some");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(g_file_test(path_a, G_FILE_TEST_EXISTS) + g_file_test(path_b, G_FILE_TEST_EXISTS), ==, 1);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 2);
+		reply = get_as(fx, fx->admin, "/books/import-folder?done=deleted-some");
+		assert_contains(reply.body, "Axis moved some of the files to the recycle folder of their disk. The others are not "
+			"the files the page showed any more");
+		axis_test_reply_clear(&reply);
+	}
+	/* The one left, as the page shows it now. */
+	reply = get_as(fx, fx->admin, bulk_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_free(items);
+	items = hidden_of(reply.body, "items");
+	g_assert_nonnull(items);
+	g_assert_null(strchr(items, ','));
+	axis_test_reply_clear(&reply);
+	g_free(bulk_form);
+	bulk_form = g_strdup_printf("reason=locked&items=%s", items);
 	/* Deleted. */
 	reply = post_as(fx, fx->admin, bulk_page, bulk, bulk_form);
 	g_assert_cmpuint(reply.status, ==, 303);

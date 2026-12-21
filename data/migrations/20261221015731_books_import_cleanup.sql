@@ -12,10 +12,14 @@
 --
 --  - book_import_folder.cleanup: the setting, on for the import folders
 --    there are already and for new ones.
---  - book_import_item.tidy: a file filed, or removed, whose folders Axis
+--  - book_import_item.tidy: a file filed, or removed, whose folder Axis
 --    still has to look at for what is left of the book (covers, .opf and
 --    other small files, and folders left empty).  Set with the record of the
---    file; cleared once its folders are seen to, or after a day.
+--    file; cleared once its folder is seen to, or after a day.
+--  - book_import_item.copy_judged: a second copy judged by the rules of this
+--    change while the folder's clean-up was on.  A row judged before (every
+--    row of this migration, and one judged while the setting was off) is
+--    identified again before its file is moved to the recycle folder.
 --  - book_import_removal: each file that Axis moved out of an import folder
 --    into the recycle folder of its disk: a second copy of a book that has a
 --    file, a small file left beside a filed book (a companion), or a file a
@@ -29,7 +33,12 @@
 --  - book_event.kind: 'copy_removed', the history of a book whose second
 --    copy was removed.
 --
--- On a live database: the migration runs in one transaction.  The two
+-- An import folder is not removed, and keeps its kind, while a removal of
+-- it is under way (its import_recycle row 'moving'): its book_import_removal
+-- rows go with the folder, and the record of the file in the recycle folder
+-- would be lost (axis-library-root.c).
+--
+-- On a live database: the migration runs in one transaction.  The three
 -- columns with a constant default change no row; the check of book_event
 -- holds an exclusive lock on it for one scan.  The new table is empty, and
 -- its references hold writes to library_root, book_import_item and
@@ -38,6 +47,7 @@
 ALTER TABLE book_import_folder ADD COLUMN cleanup boolean NOT NULL DEFAULT true;
 
 ALTER TABLE book_import_item ADD COLUMN tidy boolean NOT NULL DEFAULT false;
+ALTER TABLE book_import_item ADD COLUMN copy_judged boolean NOT NULL DEFAULT false;
 CREATE INDEX book_import_item_tidy ON book_import_item (root_id) WHERE tidy;
 
 CREATE TABLE book_import_removal (

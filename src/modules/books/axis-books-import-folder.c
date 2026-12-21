@@ -20,15 +20,18 @@
  * import layer's (import/axis-import-watch.c); the checks, the
  * identification, the name and the record are Books'.
  *
- * What is never done: a file is never deleted, replaced or moved unless it
- * is checked, identified, its book has no file, and its SHA-256 read through
- * an open descriptor is the one recorded; a folder is never removed; nothing
- * found in a file is run; a symbolic link is never followed.  The questions
- * E1 to E6 of section 7 are built with their defaults: no archive is
- * unpacked; two looks books.import_settle (2 minutes) apart and that long
- * after the change time; the profile "Ebook, any format"; a book that Books
- * does not have is added, monitored; a destination on another disk gets a
- * verified copy, and then the claimed file is removed; folders stay.
+ * What is never done: a file is never filed, replaced or moved into the
+ * library unless it is checked, identified, its book has no file, and its
+ * SHA-256 read through an open descriptor is the one recorded; nothing is
+ * unlinked in the folder (what the clean-up after filing takes goes to the
+ * recycle folder of the disk); nothing found in a file is run; a symbolic
+ * link is never followed.  The questions E1 to E5 of section 7 are built
+ * with their defaults: no archive is unpacked; two looks
+ * books.import_settle (2 minutes) apart and that long after the change
+ * time; the profile "Ebook, any format"; a book that Books does not have is
+ * added, monitored; a destination on another disk gets a verified copy, and
+ * then the claimed file is removed.  E6 the owner changed on 2026-12-20:
+ * "Cleaning up after filing" below.
  */
 
 #include "modules/books/axis-books-import-folder.h"
@@ -590,23 +593,28 @@ item_stop_with(
 ){
 	g_autofree gchar *id = int_text(item->id);
 	g_autofree gchar *cut = g_utf8_substring(text, 0, MIN(g_utf8_strlen(text, -1), 2000));
-	const gchar *params[4];
+	const gchar *params[5];
 
 	params[0] = id;
 	params[1] = state;
 	params[2] = reason;
 	params[3] = cut;
+	/* A second copy judged while the clean-up is on: by the rules it moves
+	 * a file by (one judged otherwise is identified again first). */
+	params[4] = run->cleanup ? "true" : "false";
 	/* (Never a row a person settled meanwhile; and never one that names a
 	 * claimed file, which the table refuses: a claim is given back, cleared
 	 * once its file is gone, or held, before.) */
 	return axis_db_conn_exec(run->conn, unchosen ? "UPDATE book_import_item SET state = $2, reason = $3,"
 		" reason_text = $4, token = CASE WHEN claim_name IS NULL THEN NULL ELSE token END, step = NULL,"
-		" dest_temp = NULL, waiting_since = coalesce(waiting_since, now()), updated_at = now()"
+		" dest_temp = NULL, waiting_since = coalesce(waiting_since, now()),"
+		" copy_judged = ($2 = 'duplicate' AND $5::boolean), updated_at = now()"
 		" WHERE id = $1::bigint AND state NOT IN ('done', 'dismissed', 'gone', 'held') AND book_id IS NULL" :
 		"UPDATE book_import_item SET state = $2, reason = $3, reason_text = $4,"
 		" token = CASE WHEN claim_name IS NULL THEN NULL ELSE token END, step = NULL, dest_temp = NULL,"
-		" waiting_since = coalesce(waiting_since, now()), updated_at = now() WHERE id = $1::bigint"
-		" AND state NOT IN ('done', 'dismissed', 'gone', 'held')", 4, params, NULL, error);
+		" waiting_since = coalesce(waiting_since, now()), copy_judged = ($2 = 'duplicate' AND $5::boolean),"
+		" updated_at = now() WHERE id = $1::bigint AND state NOT IN ('done', 'dismissed', 'gone', 'held')", 5,
+		params, NULL, error);
 }
 
 static gboolean
@@ -698,12 +706,15 @@ claim_present(
 }
 
 /* The item settles again from now, with @values (nullable: as recorded):
- * nothing of a read is kept. */
+ * nothing of a read is kept.  @placing: only a row being moved (a claim
+ * that was not made, a move taken up after a stop); otherwise never one, so
+ * that a person's Delete, or the clean-up, never undoes a move under way. */
 static gboolean
-item_resettle(
+item_resettle_from(
 	Run                         *run,
 	const Item                  *item,
 	const AxisImportWatchValues *values,
+	gboolean                     placing,
 	GError                     **error
 ){
 	g_autofree gchar *id = int_text(item->id);
@@ -714,7 +725,7 @@ item_resettle(
 	g_autofree gchar *mtime = int_text(v->mtime_ns);
 	g_autofree gchar *ctime = int_text(v->ctime_ns);
 	g_autofree gchar *now = us_text(run->now);
-	const gchar *params[7];
+	const gchar *params[8];
 
 	params[0] = id;
 	params[1] = dev;
@@ -723,6 +734,7 @@ item_resettle(
 	params[4] = mtime;
 	params[5] = ctime;
 	params[6] = now;
+	params[7] = placing ? "true" : "false";
 	/* (A claim is never cleared here: a row that still names a claimed file
 	 * is refused by the table, so its file is never forgotten.) */
 	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'settling', dev = $2::bigint,"
@@ -731,8 +743,20 @@ item_resettle(
 		" said_title = NULL, said_authors = NULL, said_language = NULL, said_isbn = NULL, reason = NULL,"
 		" reason_text = NULL, candidates = NULL, book_id = NULL, token = NULL, dest_dir = NULL,"
 		" dest_name = NULL, dest_temp = NULL, step = NULL, tries = 0, next_try_at = NULL, waiting_since = NULL,"
-		" updated_at = now() WHERE id = $1::bigint AND state NOT IN ('done', 'dismissed', 'gone', 'held')", 7, params,
+		" copy_judged = false, updated_at = now() WHERE id = $1::bigint"
+		" AND state NOT IN ('done', 'dismissed', 'gone', 'held') AND (state = 'placing') = $8::boolean", 8, params,
 		NULL, error);
+}
+
+/* The item settles again (item_resettle_from()): never one being moved. */
+static gboolean
+item_resettle(
+	Run                         *run,
+	const Item                  *item,
+	const AxisImportWatchValues *values,
+	GError                     **error
+){
+	return item_resettle_from(run, item, values, FALSE, error);
 }
 
 /* ── Opening the folders ────────────────────────────────────────── */
@@ -1159,7 +1183,7 @@ note_entry(
 			" state = $11, reason = $12, reason_text = $13, sha256 = NULL, cut_at = NULL, said_title = NULL,"
 			" said_authors = NULL, said_language = NULL, said_isbn = NULL, candidates = NULL, book_id = NULL,"
 			" token = NULL, dest_dir = NULL, dest_name = NULL, dest_temp = NULL, step = NULL, tries = 0,"
-			" next_try_at = NULL, waiting_since = NULL, updated_at = now() WHERE id = $1::bigint"
+			" next_try_at = NULL, waiting_since = NULL, copy_judged = false, updated_at = now() WHERE id = $1::bigint"
 			" AND state NOT IN ('done', 'dismissed', 'gone', 'held', 'placing') AND claim_name IS NULL", 13, params,
 			NULL, error);
 	}
@@ -1314,12 +1338,15 @@ look(
 	/* A pass that read every folder: what it did not see is gone.  (A folder
 	 * that cannot be read concludes nothing.)  A file being moved, whose
 	 * claimed name is in the work area, or whose copy is held in a Books folder
-	 * is the move's. */
+	 * is the move's.  A file that waited for a person and that a person took
+	 * away: its folder is seen to as a filed file's is, with Clean up after
+	 * filing on. */
 	if (result.reached_end && clean &&
 	    !axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'gone', finished_at = now(),"
+	        " tidy = ($3::boolean AND state IN ('waiting', 'duplicate', 'refused') AND kind IN ('book', 'archive')),"
 	        " updated_at = now() WHERE root_id = $1::bigint AND state NOT IN ('done', 'dismissed', 'gone', 'placing')"
-	        " AND claim_name IS NULL AND NOT (state = 'held' AND dest_temp IS NOT NULL) AND seen_pass < $2::bigint", 2, (const gchar *[]){ root, pass_text }, NULL,
-	        error)) {
+	        " AND claim_name IS NULL AND NOT (state = 'held' AND dest_temp IS NOT NULL) AND seen_pass < $2::bigint", 3,
+	        (const gchar *[]){ root, pass_text, folder->cleanup ? "true" : "false" }, NULL, error)) {
 		axis_import_watch_result_clear(&result);
 		return FALSE;
 	}
@@ -1847,12 +1874,26 @@ identify(
 
 /* ── The move ───────────────────────────────────────────────────── */
 
-/* Why the book cannot take a file now: a file of its own, or a file handed
- * over that waits; %NULL when it can.  Inside a transaction, the book is
- * held until it ends. */
+static guint format_rank(const Folder *folder, AxisBookFormat format);
+
+/* The state a file stops in for a refusal of book_refusal(): a second copy
+ * is a duplicate, the rest wait. */
+static const gchar *
+refusal_state(const gchar *reason)
+{
+	return g_strcmp0(reason, "has_file") == 0 || g_strcmp0(reason, "better_format") == 0 ? "duplicate" : "waiting";
+}
+
+/* Why the book cannot take a file now: a file of its own ("has_file", or
+ * "better_format" for a file of a format that the folder's profile names
+ * before every file the book has: Axis never replaces a book's file, and
+ * such a copy is never removed by itself), or a file handed over that
+ * waits; %NULL when it can.  Inside a transaction, the book is held until
+ * it ends. */
 static gboolean
 book_refusal(
 	Run          *run,
+	const Folder *folder,
 	const Item   *item,
 	gboolean      hold,
 	gchar       **reason,
@@ -1876,13 +1917,45 @@ book_refusal(
 		*text = g_strdup("The book this file was filed for was removed from Books: choose its book again.");
 		return TRUE;
 	}
-	if (!axis_db_conn_exec(run->conn, "SELECT r.name, lf.rel_path FROM book_file f JOIN library_file lf"
+	if (!axis_db_conn_exec(run->conn, "SELECT r.name, lf.rel_path, f.format FROM book_file f JOIN library_file lf"
 	        " ON lf.id = f.file_id JOIN library_root r ON r.id = lf.root_id WHERE f.book_id = $1::bigint"
-	        " AND lf.state = 'present' ORDER BY lf.id LIMIT 1", 1, params, &other, error))
+	        " AND lf.state = 'present' ORDER BY lf.id LIMIT 50", 1, params, &other, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(other) > 0) {
 		g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(other, 0, 1));
+		guint own = format_rank(folder, item->format);
+		guint best = G_MAXUINT;
+		guint best_row = 0;
+		guint i;
 
+		/* The format of each file the book has, against this one's. */
+		for (i = 0; i < axis_db_result_get_n_rows(other); i++) {
+			AxisBookFormat format = AXIS_BOOK_FORMAT_NONE;
+			const gchar *name = axis_db_result_get_text(other, i, 2);
+			guint rank = name != NULL && axis_book_format_from_name(name, &format) ? format_rank(folder, format) :
+				G_MAXUINT;
+
+			if (rank < best) {
+				best = rank;
+				best_row = i;
+			}
+		}
+		if (own < best) {
+			AxisBookFormat theirs = AXIS_BOOK_FORMAT_NONE;
+			const gchar *name = axis_db_result_get_text(other, best_row, 2);
+			g_autofree gchar *their_shown = axis_library_name_display(axis_db_result_get_text(other, best_row, 1));
+
+			if (name != NULL)
+				(void)axis_book_format_from_name(name, &theirs);
+			*reason = g_strdup("better_format");
+			*text = g_strdup_printf("A better format than the file Axis has: Axis never replaces a book's file by "
+				"itself. This book already has a file (%s: %s, %s), and this file is %s, which the format profile of this "
+				"folder (%s) puts before it. The file stays here: delete it if you do not want it, or dismiss it.",
+				axis_db_result_get_text(other, best_row, 0), their_shown, theirs != AXIS_BOOK_FORMAT_NONE ?
+				axis_book_format_label(theirs) : "a book file", axis_book_format_label(item->format),
+				folder->profile_name != NULL ? folder->profile_name : "");
+			return TRUE;
+		}
 		*reason = g_strdup("has_file");
 		*text = run->cleanup ?
 			g_strdup_printf("This book already has a file (%s: %s), and Axis gives a book one file and never "
@@ -2155,7 +2228,7 @@ not_filed_why(const gchar *reason)
 		return "a file has its name in the Books folder";
 	if (g_strcmp0(reason, "copy_failed") == 0)
 		return "Axis could not copy it to the Books folder's disk";
-	if (g_strcmp0(reason, "has_file") == 0)
+	if (g_strcmp0(reason, "has_file") == 0 || g_strcmp0(reason, "better_format") == 0)
 		return "its book has a file already";
 	return "its book cannot take it now";
 }
@@ -2551,7 +2624,7 @@ claim_failed(
 
 		return item_stop(run, item, "waiting", "cannot_move", text, error);
 	}
-	return item_resettle(run, item, NULL, error);
+	return item_resettle_from(run, item, NULL, TRUE, error);
 }
 
 #define CLAIM_NOT_FLUSHED "The book's file is filed, but a folder that holds the verified copy in the Books folder " \
@@ -2615,10 +2688,10 @@ place(
 
 	if (!claimed) {
 		/* Its names, and a book that can take it, before anything moves. */
-		if (!book_refusal(run, item, FALSE, &reason, &text, error))
+		if (!book_refusal(run, folder, item, FALSE, &reason, &text, error))
 			goto fail;
 		if (reason != NULL) {
-			ok = item_stop(run, item, strcmp(reason, "has_file") == 0 ? "duplicate" : "waiting", reason, text, error);
+			ok = item_stop(run, item, refusal_state(reason), reason, text, error);
 			goto out;
 		}
 		if (!axis_books_file_place(run->conn, item->book_id, &author, &title, error))
@@ -2813,14 +2886,14 @@ place(
 	if (same_disk) {
 		if (!axis_db_conn_begin(run->conn, error))
 			goto fail;
-		if (!book_refusal(run, item, TRUE, &reason, &text, error)) {
+		if (!book_refusal(run, folder, item, TRUE, &reason, &text, error)) {
 			axis_db_conn_rollback(run->conn, NULL);
 			goto fail;
 		}
 		if (reason != NULL) {
 			axis_db_conn_rollback(run->conn, NULL);
-			ok = give_back(run, folder, item, guard, work, dir, name, ino, strcmp(reason, "has_file") == 0 ?
-				"duplicate" : "waiting", reason, text, error);
+			ok = give_back(run, folder, item, guard, work, dir, name, ino, refusal_state(reason),
+				reason, text, error);
 			goto out;
 		}
 		if (!axis_volume_write_import_place(guard, work, item->claim_name, ino, tdir, item->dest_name, &local)) {
@@ -2882,15 +2955,15 @@ place(
 			goto fail;
 		if (!axis_db_conn_begin(run->conn, error))
 			goto fail;
-		if (!book_refusal(run, item, TRUE, &reason, &text, error)) {
+		if (!book_refusal(run, folder, item, TRUE, &reason, &text, error)) {
 			axis_db_conn_rollback(run->conn, NULL);
 			goto fail;
 		}
 		if (reason != NULL) {
 			axis_db_conn_rollback(run->conn, NULL);
 			(void)axis_volume_write_unlink_temp(dguard, tdir, temp, tino, TRUE, NULL, NULL);
-			ok = give_back(run, folder, item, guard, work, dir, name, ino, strcmp(reason, "has_file") == 0 ?
-				"duplicate" : "waiting", reason, text, error);
+			ok = give_back(run, folder, item, guard, work, dir, name, ino, refusal_state(reason),
+				reason, text, error);
 			goto out;
 		}
 		if (!axis_volume_write_publish_synced(dguard, tdir, temp, tino, item->dest_name, &synced, &local)) {
@@ -2974,7 +3047,7 @@ publish_partial(
 		close(tdir);
 		return TRUE;
 	}
-	if (!axis_db_conn_begin(run->conn, error) || !book_refusal(run, item, TRUE, &reason, &text, error)) {
+	if (!axis_db_conn_begin(run->conn, error) || !book_refusal(run, folder, item, TRUE, &reason, &text, error)) {
 		axis_db_conn_rollback(run->conn, NULL);
 		close(tdir);
 		return FALSE;
@@ -3058,7 +3131,7 @@ resume(
 
 				kept = g_strdup_printf(CLAIM_NOT_FLUSHED, where);
 			}
-			ok = axis_db_conn_begin(run->conn, error) && book_refusal(run, item, TRUE, &reason, &text, error);
+			ok = axis_db_conn_begin(run->conn, error) && book_refusal(run, folder, item, TRUE, &reason, &text, error);
 			if (ok && reason == NULL) {
 				ok = record(run, folder, item, tdir, !same_disk, kept, error) && axis_db_conn_commit(run->conn, error);
 				if (!ok)
@@ -3175,7 +3248,7 @@ resume(
 				return FALSE;
 			(void)drop_partial(run, folder, guard, dguard, item, TRUE);
 			if (!same || !known)
-				return item_resettle(run, item, NULL, error);
+				return item_resettle_from(run, item, NULL, TRUE, error);
 			return place(run, folder, item, FALSE, error);
 		}
 		close(top);
@@ -3203,31 +3276,39 @@ resume(
  * (The owner, 2026-12-20: "Clean up the files when we import them" and "I
  * don't want to just leave hanging files in the import".)  With the
  * folder's setting "Clean up after filing" on, which it is unless a person
- * turns it off: a second copy of a book that has a file, and the small files
- * left beside a filed book (companions), go into the recycle folder of the
- * disk, each recorded in import_recycle and book_import_removal, and the
- * hourly import.cleanup deletes them from there after
- * import.recycle_retention, as it does every recycled file.  A folder that
- * holds nothing after that is removed by one rmdir, then each folder above
- * it that holds nothing then, never the import folder itself; a folder that
- * held nothing for a day, which no move of Axis's emptied, goes the same
- * way.  Nothing is unlinked here.  Each file is the one judged (its five
- * values, and a second copy's SHA-256), reached through descriptors that
- * follow no link, at its name within the import folder; one that changed is
- * left, and looked at again.  A person's Delete this file goes the same way,
- * setting or not.
+ * turns it off: a second copy of a book that has a file (of its format or a
+ * worse one in the folder's profile: a better one waits for a person), and
+ * the small files left in the folder of a filed or removed book and in the
+ * folders below it (companions), go into the recycle folder of the disk,
+ * each recorded in import_recycle and book_import_removal, and the hourly
+ * import.cleanup deletes them from there after import.recycle_retention, as
+ * it does every recycled file.  A folder that Axis emptied so is removed by
+ * one rmdir, then each folder above it that holds nothing then, never the
+ * import folder itself; a folder above is never looked through.  A folder
+ * that held files the look listed, all gone, and that held nothing for a
+ * day, goes the same way; one that never held a file the look listed (an
+ * empty mount point) stays.  Nothing is unlinked here.  Each file is the one
+ * judged (its five values, and a second copy's SHA-256), reached through
+ * descriptors that follow no link, at its name within the import folder;
+ * one that changed is left, and looked at again.  A folder that holds a
+ * book file, an archive, a name being written, or anything that changed
+ * within the settle time is left as it is for now.  A person's Delete this
+ * file goes the same way, setting or not.
  */
 
 /* The most bytes of a small file that goes with a book: a larger one is not
- * one, and stays. */
+ * one, and stays; a text file is a release's note only up to the smaller
+ * bound (a longer one may be a book of its own). */
 #define COMPANION_MAX_BYTES      (20 * 1024 * 1024)
+#define COMPANION_TEXT_MAX_BYTES (64 * 1024)
 /* The most names a folder's survey reads, all through: more, and the folder
  * is left as it is. */
 #define TIDY_MAX_NAMES           1000
-/* A filed file's folders are seen to for a day at most. */
+/* A filed file's folder is seen to for a day at most. */
 #define TIDY_GIVE_UP_S           86400
-/* A folder that no move of Axis's emptied is removed once it held nothing
- * for this long (its change time). */
+/* A folder that held files the look listed, all gone, and that no move of
+ * Axis's emptied, is removed once it held nothing for this long (its change
+ * time). */
 #define EMPTY_FOLDER_DAY_S       86400
 /* A removal left 'moving' this long is not one under way (a removal moves
  * the file and records it at once): its record was cut short. */
@@ -3243,16 +3324,33 @@ static const gchar *const companion_endings[] = {
 
 static const gchar *const companion_names[] = { "thumbs.db", ".ds_store", "desktop.ini", NULL };
 
+/* A Mac's AppleDouble file ("._book.epub", "._cover.jpg"): what a Mac keeps
+ * of another file's metadata, never a book. */
 static gboolean
-is_companion(const gchar *name)
+is_apple_double(const gchar *name)
 {
+	return name[0] == '.' && name[1] == '_' && name[2] != '\0';
+}
+
+/* A small file that goes with a book, of @size bytes. */
+static gboolean
+is_companion(
+	const gchar *name,
+	gint64       size
+){
 	g_autofree gchar *lower = g_ascii_strdown(name, -1);
 	guint i;
 
+	if (size < 0 || size > COMPANION_MAX_BYTES)
+		return FALSE;
+	if (is_apple_double(name))
+		return TRUE;
 	for (i = 0; companion_names[i] != NULL; i++) {
 		if (strcmp(lower, companion_names[i]) == 0)
 			return TRUE;
 	}
+	if (g_str_has_suffix(lower, ".txt"))
+		return strlen(lower) > strlen(".txt") && size <= COMPANION_TEXT_MAX_BYTES;
 	for (i = 0; companion_endings[i] != NULL; i++) {
 		if (strlen(lower) > strlen(companion_endings[i]) && g_str_has_suffix(lower, companion_endings[i]))
 			return TRUE;
@@ -3260,10 +3358,35 @@ is_companion(const gchar *name)
 	return FALSE;
 }
 
-/* A name a program writes to first (".part", "~"...), a hidden one too. */
+/* rsync's temporary name of a file it copies: ".name.XXXXXX", the end six
+ * letters or digits. */
+static gboolean
+is_rsync_temporary(const gchar *name)
+{
+	const gchar *dot = strrchr(name, '.');
+	guint i;
+
+	if (name[0] != '.' || dot == NULL || dot - name < 2 || strlen(dot + 1) != 6)
+		return FALSE;
+	for (i = 1; i <= 6; i++) {
+		if (!g_ascii_isalnum(dot[i]))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* A name a program writes to first: ".part", "~" and the rest the look
+ * passes by, a hidden one too, qBittorrent's ".!qB" and rsync's temporary
+ * name. */
 static gboolean
 being_written(const gchar *name)
 {
+	gsize n = strlen(name);
+
+	if (n >= 4 && g_ascii_strcasecmp(name + n - 4, ".!qb") == 0)
+		return TRUE;
+	if (is_rsync_temporary(name))
+		return TRUE;
 	return axis_import_watch_name_passed_by(name[0] == '.' && name[1] != '\0' ? name + 1 : name);
 }
 
@@ -3349,7 +3472,9 @@ recycle_place(
 
 /* The record of a removal finished, its file being in the recycle folder at
  * @recycle_path (stored, from the disk's top): kept there until the
- * cleanup's time, its item gone with why, and a second copy's book's
+ * cleanup's time, whatever became of the removal's own row (the file is in
+ * the recycle folder, and import.cleanup deletes it from there), and, while
+ * that row is there, its item gone with why and a second copy's book's
  * history.  A removal finished meanwhile is left as it is. */
 static gboolean
 finish_removal(
@@ -3372,19 +3497,9 @@ finish_removal(
 	gint64 book_id;
 	gboolean ok;
 
-	params[0] = id;
-	if (!axis_db_conn_exec(run->conn, "SELECT m.kind, coalesce(m.item_id, 0), m.path, m.by_user,"
-	        " coalesce(i.book_id, 0), i.format FROM book_import_removal m"
-	        " LEFT JOIN book_import_item i ON i.id = m.item_id WHERE m.recycle_id = $1::bigint", 1, params, &what,
-	        error))
-		return FALSE;
-	if (axis_db_result_get_n_rows(what) != 1)
-		return TRUE;
-	kind = axis_db_result_get_text(what, 0, 0);
-	item_id = row_int(what, 0, 1);
-	book_id = row_int(what, 0, 4);
 	if (!axis_db_conn_begin(run->conn, error))
 		return FALSE;
+	params[0] = id;
 	params[1] = recycle_path;
 	params[2] = retention;
 	ok = axis_db_conn_exec(run->conn, "UPDATE import_recycle SET state = 'kept', recycle_path = $2,"
@@ -3394,6 +3509,27 @@ finish_removal(
 		axis_db_conn_rollback(run->conn, NULL);
 		return TRUE;
 	}
+	ok = ok && axis_db_conn_exec(run->conn, "SELECT m.kind, coalesce(m.item_id, 0), m.path, m.by_user,"
+		" coalesce(i.book_id, 0), i.format FROM book_import_removal m"
+		" LEFT JOIN book_import_item i ON i.id = m.item_id WHERE m.recycle_id = $1::bigint", 1, params, &what,
+		error);
+	if (!ok) {
+		axis_db_conn_rollback(run->conn, NULL);
+		return FALSE;
+	}
+	if (axis_db_result_get_n_rows(what) != 1) {
+		/* (Its import folder was removed meanwhile: the file is recorded in
+		 * the recycle folder all the same.) */
+		if (!axis_db_conn_commit(run->conn, error)) {
+			axis_db_conn_rollback(run->conn, NULL);
+			return FALSE;
+		}
+		run->report->removed++;
+		return TRUE;
+	}
+	kind = axis_db_result_get_text(what, 0, 0);
+	item_id = row_int(what, 0, 1);
+	book_id = row_int(what, 0, 4);
 	if (ok && item_id > 0) {
 		g_autofree gchar *item = int_text(item_id);
 		gboolean person = strcmp(kind, "person") == 0;
@@ -3459,11 +3595,12 @@ typedef enum
 } Settled;
 
 /* A removal left 'moving' (a stop, or a move that failed), settled by where
- * its file's inode is now: in the recycle folder with no other name, its
- * record is finished; at its place, nothing moved and the row is forgotten;
- * in neither (both looked at), the row says it is gone, unless @refused (the
- * move was refused just now, so it was not made, and the row is
- * forgotten).  Nothing moves. */
+ * its file's inode is now: in the recycle folder (its inode and size, with
+ * other names elsewhere or not: a file a download client links to keeps
+ * its other name), its record is finished; at its place, nothing moved and
+ * the row is forgotten; in neither (both looked at), the row says it is
+ * gone, unless @refused (the move was refused just now, so it was not made,
+ * and the row is forgotten).  Nothing moves. */
 static gboolean
 settle_removal(
 	Run              *run,
@@ -3505,7 +3642,7 @@ settle_removal(
 		g_autofree gchar *candidate = axis_volume_write_recycle_candidate(parts[n - 1], k);
 
 		if (fstatat(dir, candidate, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) &&
-		    (gint64)st.st_ino == inode && (gint64)st.st_size == size && st.st_nlink == 1)
+		    (gint64)st.st_ino == inode && (gint64)st.st_size == size)
 			found = g_steal_pointer(&candidate);
 	}
 	if (dir >= 0)
@@ -3550,7 +3687,9 @@ settle_removal(
 typedef enum
 {
 	REMOVAL_DONE,		/* in the recycle folder, recorded */
-	REMOVAL_CHANGED,	/* not the file judged, or its row changed: left */
+	REMOVAL_FILE_CHANGED,	/* the file at the name is not the one judged: left, to be read again */
+	REMOVAL_ROW_CHANGED,	/* its row changed, or a removal of it is under way: left as it is */
+	REMOVAL_VERDICT,	/* a second copy that its book's file no longer makes one: *why and *verdict say why */
 	REMOVAL_GONE,		/* not at its name */
 	REMOVAL_FAILED,		/* the disk refused: left, *why says why */
 	REMOVAL_STOPPED		/* a test stopped the run */
@@ -3561,6 +3700,7 @@ typedef struct
 {
 	const gchar           *kind;	/* "second_copy", "companion" or "person" */
 	gint64                 item_id;	/* 0 for a companion */
+	const Item            *item;	/* a second copy's, judged again before its move */
 	const gchar           *path;	/* stored, below the import folder's top */
 	AxisImportWatchValues  values;	/* as judged */
 	const gchar           *sha256;	/* (nullable) as read, compared too */
@@ -3569,7 +3709,12 @@ typedef struct
 
 /* Moves one file into the recycle folder of its disk: the very file judged,
  * at its name (a link or anything but a regular file is never touched), its
- * move recorded before it is made and finished after. */
+ * move recorded before it is made and finished after.  An item's, only
+ * while its row is as judged (its lock taken first, then looked at, so that
+ * a person's Delete and the clean-up's removal of one file are one), its
+ * import folder still one, and a second copy only while its book's file
+ * still makes it one (*@verdict and *@why: the reason and text it stops
+ * with when not). */
 static gboolean
 remove_file(
 	Run              *run,
@@ -3579,6 +3724,7 @@ remove_file(
 	const Removal    *r,
 	RemovalOutcome   *outcome,
 	gchar           **why,
+	gchar           **verdict,
 	GError          **error
 ){
 	g_autoptr(GError) local = NULL;
@@ -3605,8 +3751,10 @@ remove_file(
 
 	*outcome = REMOVAL_FAILED;
 	*why = NULL;
+	if (verdict != NULL)
+		*verdict = NULL;
 	if (!recycle_place(folder, r->path, &where, &stored_dir)) {
-		*outcome = REMOVAL_CHANGED;
+		*outcome = REMOVAL_ROW_CHANGED;
 		return TRUE;
 	}
 	/* 1. The file judged, at its name. */
@@ -3616,7 +3764,7 @@ remove_file(
 		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
 			*outcome = REMOVAL_GONE;
 		else if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_NOT_REGULAR_FILE))
-			*outcome = REMOVAL_CHANGED;
+			*outcome = REMOVAL_FILE_CHANGED;
 		else
 			*why = g_strdup(local->message);
 		return TRUE;
@@ -3625,7 +3773,7 @@ remove_file(
 	if (!axis_import_watch_values_equal(&now, &r->values)) {
 		close(fd);
 		close_fd(&dir);
-		*outcome = REMOVAL_CHANGED;
+		*outcome = REMOVAL_FILE_CHANGED;
 		return TRUE;
 	}
 	if (r->sha256 != NULL) {
@@ -3640,44 +3788,112 @@ remove_file(
 		if (!same) {
 			close(fd);
 			close_fd(&dir);
-			*outcome = REMOVAL_CHANGED;
+			*outcome = REMOVAL_FILE_CHANGED;
 			return TRUE;
 		}
 	}
 	close(fd);
 
-	/* 2. The move recorded before it is made: an item's only while its row
-	 * is as judged, and no other removal of it is under way. */
+	/* 2. The move recorded before it is made: while the folder is an import
+	 * folder (its row shared, as a move holds it: it is neither removed nor
+	 * given another kind meanwhile), and an item's only while its row is as
+	 * judged and no other removal of it is under way.  The item's lock is
+	 * taken first, and its row looked at after, in a statement of its own
+	 * (which sees what a removal that held the lock committed). */
 	if (!axis_db_conn_begin(run->conn, error)) {
 		close_fd(&dir);
 		return FALSE;
 	}
+	{
+		g_autoptr(AxisDbResult) import = NULL;
+
+		params[0] = root;
+		if (!axis_db_conn_exec(run->conn, "SELECT 1 FROM library_root WHERE id = $1::bigint AND mode = 'import'"
+		        " FOR SHARE", 1, params, &import, error)) {
+			axis_db_conn_rollback(run->conn, NULL);
+			close_fd(&dir);
+			return FALSE;
+		}
+		if (axis_db_result_get_n_rows(import) != 1) {
+			axis_db_conn_rollback(run->conn, NULL);
+			close_fd(&dir);
+			*outcome = REMOVAL_ROW_CHANGED;
+			return TRUE;
+		}
+	}
 	if (r->item_id > 0) {
+		g_autoptr(AxisDbResult) locked = NULL;
 		g_autoptr(AxisDbResult) held = NULL;
+		gboolean copy = strcmp(r->kind, "second_copy") == 0;
 
 		params[0] = item;
 		params[1] = root;
+		if (!axis_db_conn_exec(run->conn, "SELECT 1 FROM book_import_item WHERE id = $1::bigint"
+		        " AND root_id = $2::bigint FOR UPDATE", 2, params, &locked, error)) {
+			axis_db_conn_rollback(run->conn, NULL);
+			close_fd(&dir);
+			return FALSE;
+		}
 		params[2] = dev;
 		params[3] = ino;
 		params[4] = size;
 		params[5] = mtime;
 		params[6] = ctime;
 		params[7] = strcmp(r->kind, "person") == 0 ? "{waiting,duplicate,refused}" : "{duplicate}";
-		if (!axis_db_conn_exec(run->conn, "SELECT 1 FROM book_import_item i WHERE i.id = $1::bigint"
+		if (axis_db_result_get_n_rows(locked) == 1 &&
+		    !axis_db_conn_exec(run->conn, copy ? "SELECT 1 FROM book_import_item i WHERE i.id = $1::bigint"
+		        " AND i.root_id = $2::bigint AND i.claim_name IS NULL AND i.state = ANY ($8::text[])"
+		        " AND i.reason = 'has_file' AND i.copy_judged"
+		        " AND i.dev = $3::bigint AND i.inode = $4::bigint AND i.size_bytes = $5::bigint"
+		        " AND i.mtime_ns = $6::bigint AND i.ctime_ns = $7::bigint AND NOT EXISTS (SELECT 1"
+		        "  FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id WHERE m.item_id = i.id"
+		        "  AND c.state = 'moving')" :
+		        "SELECT 1 FROM book_import_item i WHERE i.id = $1::bigint"
 		        " AND i.root_id = $2::bigint AND i.claim_name IS NULL AND i.state = ANY ($8::text[])"
 		        " AND i.dev = $3::bigint AND i.inode = $4::bigint AND i.size_bytes = $5::bigint"
 		        " AND i.mtime_ns = $6::bigint AND i.ctime_ns = $7::bigint AND NOT EXISTS (SELECT 1"
 		        "  FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id WHERE m.item_id = i.id"
-		        "  AND c.state = 'moving') FOR UPDATE OF i", 8, params, &held, error)) {
+		        "  AND c.state = 'moving')", 8, params, &held, error)) {
 			axis_db_conn_rollback(run->conn, NULL);
 			close_fd(&dir);
 			return FALSE;
 		}
-		if (axis_db_result_get_n_rows(held) != 1) {
+		if (axis_db_result_get_n_rows(locked) != 1 || axis_db_result_get_n_rows(held) != 1) {
 			axis_db_conn_rollback(run->conn, NULL);
 			close_fd(&dir);
-			*outcome = REMOVAL_CHANGED;
+			*outcome = REMOVAL_ROW_CHANGED;
 			return TRUE;
+		}
+		/* A second copy: judged again, its book held, by the book's files
+		 * now (a better format than the book's file is never removed). */
+		if (copy && r->item != NULL) {
+			g_autoptr(AxisDbResult) present = NULL;
+			g_autofree gchar *reason = NULL;
+			g_autofree gchar *text = NULL;
+			g_autofree gchar *book = int_text(r->item->book_id);
+
+			if (!book_refusal(run, folder, r->item, TRUE, &reason, &text, error)) {
+				axis_db_conn_rollback(run->conn, NULL);
+				close_fd(&dir);
+				return FALSE;
+			}
+			params[0] = book;
+			if (g_strcmp0(reason, "has_file") == 0 &&
+			    !axis_db_conn_exec(run->conn, "SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+			        " WHERE f.book_id = $1::bigint AND lf.state = 'present' LIMIT 1", 1, params, &present, error)) {
+				axis_db_conn_rollback(run->conn, NULL);
+				close_fd(&dir);
+				return FALSE;
+			}
+			if (g_strcmp0(reason, "has_file") != 0 || axis_db_result_get_n_rows(present) != 1) {
+				axis_db_conn_rollback(run->conn, NULL);
+				close_fd(&dir);
+				*outcome = REMOVAL_VERDICT;
+				*why = g_steal_pointer(&text);
+				if (verdict != NULL)
+					*verdict = g_steal_pointer(&reason);
+				return TRUE;
+			}
 		}
 	}
 	params[0] = volume;
@@ -3699,8 +3915,18 @@ remove_file(
 	params[4] = r->path;
 	params[5] = r->user;
 	if (!axis_db_conn_exec(run->conn, "INSERT INTO book_import_removal (root_id, item_id, recycle_id, kind, path,"
-	        " by_user) VALUES ($1::bigint, nullif($2::bigint, 0), $3::bigint, $4, $5, $6)", 6, params, NULL, error) ||
-	    !axis_db_conn_commit(run->conn, error)) {
+	        " by_user) VALUES ($1::bigint, nullif($2::bigint, 0), $3::bigint, $4, $5, $6)", 6, params, NULL, error)) {
+		axis_db_conn_rollback(run->conn, NULL);
+		close_fd(&dir);
+		return FALSE;
+	}
+	if (!hook("record", r->item_id)) {
+		axis_db_conn_rollback(run->conn, NULL);
+		close_fd(&dir);
+		*outcome = REMOVAL_STOPPED;
+		return TRUE;
+	}
+	if (!axis_db_conn_commit(run->conn, error)) {
 		axis_db_conn_rollback(run->conn, NULL);
 		close_fd(&dir);
 		return FALSE;
@@ -3730,7 +3956,7 @@ remove_file(
 		if (settled == SETTLED_KEPT)
 			*outcome = REMOVAL_DONE;
 		else if (g_error_matches(local, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED))
-			*outcome = REMOVAL_CHANGED;
+			*outcome = REMOVAL_FILE_CHANGED;
 		else
 			*why = g_strdup(local->message);
 		return TRUE;
@@ -3822,7 +4048,11 @@ copy_kept(
 /* The second copies of the folder's books (the clean-up's rule 2): each a
  * file checked, matched with the certainty a move needs (one book found, or
  * a person's choice), and refused only because its book has a file of its
- * own now; never a file whose book waits for a file handed over. */
+ * own now, of the copy's format or a better one in the folder's profile
+ * (judged again, the book held, right before the move: a better format
+ * than the book's file waits for a person); never a file whose book waits
+ * for a file handed over.  A second copy judged otherwise (before this
+ * clean-up was built, or while it was off) is identified again first. */
 static gboolean
 second_copies_run(
 	Run              *run,
@@ -3840,9 +4070,17 @@ second_copies_run(
 
 	params[0] = root;
 	params[1] = now;
+	/* (The check's record is kept: only the book is found again.) */
+	if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'identifying', book_id = NULL,"
+	        " reason = NULL, reason_text = NULL, candidates = NULL, tries = 0, next_try_at = NULL,"
+	        " waiting_since = NULL, updated_at = now() WHERE root_id = $1::bigint AND kind = 'book'"
+	        " AND state = 'duplicate' AND reason = 'has_file' AND NOT copy_judged AND claim_name IS NULL"
+	        " AND sha256 IS NOT NULL", 1, params, NULL, error))
+		return FALSE;
 	if (!axis_db_conn_exec(run->conn, ITEM_COLUMNS " WHERE root_id = $1::bigint AND kind = 'book'"
-	        " AND state = 'duplicate' AND reason = 'has_file' AND claim_name IS NULL AND sha256 IS NOT NULL"
-	        " AND book_id IS NOT NULL AND (next_try_at IS NULL OR next_try_at <= to_timestamp($2::double precision))"
+	        " AND state = 'duplicate' AND reason = 'has_file' AND copy_judged AND claim_name IS NULL"
+	        " AND sha256 IS NOT NULL AND book_id IS NOT NULL"
+	        " AND (next_try_at IS NULL OR next_try_at <= to_timestamp($2::double precision))"
 	        " AND EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
 	        "  WHERE f.book_id = book_import_item.book_id AND lf.state = 'present')"
 	        " ORDER BY path, id LIMIT 200", 2, params, &copies, error))
@@ -3850,6 +4088,8 @@ second_copies_run(
 	for (i = 0; i < axis_db_result_get_n_rows(copies) && !run->stopped; i++) {
 		g_autoptr(Item) item = item_of(copies, i);
 		g_autofree gchar *why = NULL;
+		g_autofree gchar *verdict = NULL;
+		g_autofree gchar *id = int_text(item->id);
 		RemovalOutcome outcome;
 		Removal r;
 
@@ -3858,17 +4098,30 @@ second_copies_run(
 		memset(&r, 0, sizeof(r));
 		r.kind = "second_copy";
 		r.item_id = item->id;
+		r.item = item;
 		r.path = item->path;
 		r.values = item->values;
 		r.sha256 = item->sha256;
-		if (!remove_file(run, folder, guard, top, &r, &outcome, &why, error))
+		if (!remove_file(run, folder, guard, top, &r, &outcome, &why, &verdict, error))
 			return FALSE;
 		done++;
 		switch (outcome) {
-		case REMOVAL_CHANGED:
+		case REMOVAL_FILE_CHANGED:
 			/* Read again: it is not the file that was judged. */
 			if (!item_resettle(run, item, NULL, error))
 				return FALSE;
+			break;
+		case REMOVAL_VERDICT:
+			params[0] = id;
+			if (verdict == NULL) {
+				/* Its book has no file now: it is moved as a file of its own. */
+				if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'identifying', reason = NULL,"
+				        " reason_text = NULL, waiting_since = NULL, copy_judged = false, updated_at = now()"
+				        " WHERE id = $1::bigint AND state = 'duplicate' AND claim_name IS NULL", 1, params, NULL, error))
+					return FALSE;
+			} else if (!item_stop(run, item, refusal_state(verdict), verdict, why, error)) {
+				return FALSE;
+			}
 			break;
 		case REMOVAL_FAILED:
 			if (!copy_kept(run, item, why != NULL ? why : "the disk refused", error))
@@ -3877,6 +4130,9 @@ second_copies_run(
 		case REMOVAL_STOPPED:
 			run->stopped = TRUE;
 			break;
+		case REMOVAL_ROW_CHANGED:
+			/* (Its row is a person's, or changed meanwhile: as it is, and
+			 * the next run looks again.) */
 		case REMOVAL_DONE:
 		case REMOVAL_GONE:
 		default:
@@ -3895,9 +4151,10 @@ changed_us(const struct stat *st)
 
 /* The folder @path (stored, below the top) removed when it holds nothing,
  * by one rmdir that the system refuses for a folder holding anything: only
- * the folder @ino when that is not 0, and only once nothing in it came or
- * went for @min_age_us (a folder a person may have just made).
- * *@removed: it was. */
+ * the folder @ino when that is not 0, and, when @min_age_us is not 0, only
+ * once nothing in it came or went for that long (a folder a person may have
+ * just made; 0: a folder Axis emptied, removed at once).  *@removed: it
+ * was. */
 static gboolean
 remove_empty(
 	Run              *run,
@@ -3923,7 +4180,7 @@ remove_empty(
 	    AXIS_STORAGE_OPEN_OK)
 		return TRUE;
 	if (fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) ||
-	    (ino != 0 && (guint64)st.st_ino != ino) || run->now - changed_us(&st) < min_age_us) {
+	    (ino != 0 && (guint64)st.st_ino != ino) || (min_age_us > 0 && now_us() - changed_us(&st) < min_age_us)) {
 		close(dir);
 		return TRUE;
 	}
@@ -3942,8 +4199,9 @@ remove_empty(
 }
 
 /* @path removed when it holds nothing (remove_empty()), then each folder
- * above it that holds nothing then, up to the import folder's top, which
- * stays. */
+ * above it that holds nothing then (Axis emptied it: at once), up to the
+ * import folder's top, which stays.  A folder above is only ever removed so,
+ * never looked through. */
 static void
 remove_empty_up(
 	Run              *run,
@@ -3989,11 +4247,12 @@ typedef struct
 {
 	Run       *run;
 	guint64    dev;
+	gint64     at;	/* us: when the survey began */
 	GPtrArray *leftovers;	/* Leftover: the settled small files that go with a book */
 	GPtrArray *folders;	/* gchar *: the folders in it, each after those inside it */
 	guint      names;
-	gboolean   blocked;	/* a book file, an archive, a name being written, a folder not read */
-	gboolean   later;	/* a small file still changing */
+	gboolean   blocked;	/* a book file, an archive, a folder not read: as it is */
+	gboolean   later;	/* a name being written, or anything changed within the settle time: next time */
 } Survey;
 
 static void
@@ -4039,6 +4298,10 @@ survey(
 				s->blocked = TRUE;
 			continue;
 		}
+		/* Anything that came, went or changed within the settle time (a
+		 * file being copied in, a folder being filled): next time. */
+		if (s->at - changed_us(&st) < s->run->settle_us)
+			s->later = TRUE;
 		if (S_ISDIR(st.st_mode)) {
 			struct stat here;
 			gint sub;
@@ -4062,22 +4325,23 @@ survey(
 			g_ptr_array_add(s->folders, g_strdup(child->str));
 			continue;
 		}
-		if (!S_ISREG(st.st_mode))
-			continue;	/* a link, a device: it stays */
-		if (axis_book_file_format_of_name(d->d_name, strlen(d->d_name)) != AXIS_BOOK_FORMAT_NONE ||
-		    is_archive(d->d_name)) {
-			s->blocked = TRUE;
+		/* A name a program writes to (a download, a copy under way): next
+		 * time, whatever it is. */
+		if (being_written(d->d_name) && !is_apple_double(d->d_name) &&
+		    g_ascii_strcasecmp(d->d_name, ".ds_store") != 0) {
+			s->later = TRUE;
 			continue;
 		}
-		if (is_companion(d->d_name) && st.st_size <= COMPANION_MAX_BYTES && child->len <= AXIS_IMPORT_WATCH_MAX_PATH) {
+		if (!S_ISREG(st.st_mode))
+			continue;	/* a link, a device: it stays */
+		if (is_companion(d->d_name, (gint64)st.st_size) && child->len <= AXIS_IMPORT_WATCH_MAX_PATH) {
 			Leftover *leftover;
 			AxisImportWatchValues values;
 
 			axis_import_watch_values_of(&st, &values);
 			/* Changed within the settle time, perhaps still being written:
 			 * next time. */
-			if (s->run->now - changed_us(&st) < s->run->settle_us ||
-			    s->run->now - values.mtime_ns / 1000 < s->run->settle_us) {
+			if (s->at - changed_us(&st) < s->run->settle_us || s->at - values.mtime_ns / 1000 < s->run->settle_us) {
 				s->later = TRUE;
 				continue;
 			}
@@ -4087,8 +4351,11 @@ survey(
 			g_ptr_array_add(s->leftovers, leftover);
 			continue;
 		}
-		if (being_written(d->d_name))
+		if (axis_book_file_format_of_name(d->d_name, strlen(d->d_name)) != AXIS_BOOK_FORMAT_NONE ||
+		    is_archive(d->d_name)) {
 			s->blocked = TRUE;
+			continue;
+		}
 		/* Any other file stays, and keeps its folder. */
 	}
 	closedir(stream);
@@ -4106,13 +4373,74 @@ parts_of(const gchar *path)
 	return n;
 }
 
-/* What is left of a filed book in the folder @path (stored, below the top),
- * when no book file is left in it (the clean-up's rules 3 and 4): its small
- * files that go with a book moved to the recycle folder, then the folders in
- * it that hold nothing (unless a person may have just made one), then the
- * folder itself and those above it that hold nothing then.  Nothing at all
- * while a file of it waits, settles, is moved or held, or while it holds a
- * book file or an archive.  *@later: something is to be seen to again. */
+/* The folder @path (stored, below the top) surveyed all through: %FALSE
+ * when it cannot be (*@later: it is to be seen to again). */
+static gboolean
+survey_folder(
+	Run              *run,
+	const Folder     *folder,
+	AxisVolumeGuard  *guard,
+	const gchar      *path,
+	Survey           *s,
+	gboolean         *later
+){
+	gint saved = 0;
+	gint dir = -1;
+
+	switch (axis_storage_open_dir_beneath(axis_volume_guard_get_fd(guard), folder->rel_path, path, &dir, &saved)) {
+	case AXIS_STORAGE_OPEN_OK:
+		break;
+	case AXIS_STORAGE_OPEN_MISSING:
+		return FALSE;
+	default:
+		*later = TRUE;
+		return FALSE;
+	}
+	s->run = run;
+	s->dev = axis_volume_guard_get_dev(guard);
+	s->at = now_us();
+	survey(s, dir, path, parts_of(path));
+	close(dir);
+	return TRUE;
+}
+
+/* Whether a row of the folder's records a file the look listed below the
+ * folder @path (stored): a folder that held one. */
+static gboolean
+held_listed(
+	Run           *run,
+	const Folder  *folder,
+	const gchar   *path,
+	gboolean      *held,
+	GError       **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *root = int_text(folder->root_id);
+	const gchar *params[2];
+
+	params[0] = root;
+	params[1] = path;
+	if (!axis_db_conn_exec(run->conn, "SELECT 1 FROM book_import_item WHERE root_id = $1::bigint"
+	        " AND kind IN ('book', 'archive') AND starts_with(path, $2 || '/') LIMIT 1", 2, params, &rows, error))
+		return FALSE;
+	*held = axis_db_result_get_n_rows(rows) > 0;
+	return TRUE;
+}
+
+/* What is left of a filed or removed book in its folder @path (stored,
+ * below the top), when no book file is left in it (the clean-up's rules 3
+ * and 4): the small files that go with a book, in it and in the folders
+ * below it, moved to the recycle folder; then the folders below it that
+ * Axis emptied so, or that held files the look listed (unless a person may
+ * have just made one); then the folder itself, and those above it that hold
+ * nothing then.  Nothing at all while a file of it waits, settles, is moved
+ * or held, while it holds a book file or an archive, or while anything in
+ * it is being written or changed within the settle time; and the folder is
+ * listed again right before the moves, which stop when anything came or
+ * changed meanwhile.  @by_axis: Axis moved the book out of it (filed or
+ * removed it), so that it is removed at once once empty; else (a file that
+ * waited, which a person took away) only once nothing in it came or went
+ * for the settle time.  *@later: something is to be seen to again. */
 static gboolean
 tidy_folder(
 	Run              *run,
@@ -4120,17 +4448,20 @@ tidy_folder(
 	AxisVolumeGuard  *guard,
 	gint              top,
 	const gchar      *path,
+	gboolean          by_axis,
 	gboolean         *later,
 	GError          **error
 ){
 	g_autoptr(AxisDbResult) open_rows = NULL;
 	g_autoptr(GPtrArray) leftovers = g_ptr_array_new_with_free_func((GDestroyNotify)leftover_free);
 	g_autoptr(GPtrArray) folders = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) again_leftovers = g_ptr_array_new_with_free_func((GDestroyNotify)leftover_free);
+	g_autoptr(GPtrArray) again_folders = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GHashTable) emptied = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_autofree gchar *root = int_text(folder->root_id);
 	const gchar *params[2];
 	Survey s;
-	gint saved = 0;
-	gint dir = -1;
+	Survey again;
 	guint i;
 
 	*later = FALSE;
@@ -4144,27 +4475,36 @@ tidy_folder(
 		return FALSE;
 	if (axis_db_result_get_n_rows(open_rows) > 0)
 		return TRUE;
-	switch (axis_storage_open_dir_beneath(axis_volume_guard_get_fd(guard), folder->rel_path, path, &dir, &saved)) {
-	case AXIS_STORAGE_OPEN_OK:
-		break;
-	case AXIS_STORAGE_OPEN_MISSING:
+	memset(&s, 0, sizeof(s));
+	s.leftovers = leftovers;
+	s.folders = folders;
+	if (!survey_folder(run, folder, guard, path, &s, later))
 		return TRUE;
-	default:
+	if (s.blocked)
+		return TRUE;
+	if (s.later) {
 		*later = TRUE;
 		return TRUE;
 	}
-	memset(&s, 0, sizeof(s));
-	s.run = run;
-	s.dev = axis_volume_guard_get_dev(guard);
-	s.leftovers = leftovers;
-	s.folders = folders;
-	survey(&s, dir, path, parts_of(path));
-	close(dir);
-	if (s.blocked)
+	/* Listed again right before the moves: a book file copied in, or
+	 * anything that came or changed since, and nothing moves now. */
+	if (!hook("surveyed", 0)) {
+		run->stopped = TRUE;
 		return TRUE;
-	*later = s.later;
-	for (i = 0; i < leftovers->len && !run->stopped; i++) {
-		const Leftover *leftover = g_ptr_array_index(leftovers, i);
+	}
+	memset(&again, 0, sizeof(again));
+	again.leftovers = again_leftovers;
+	again.folders = again_folders;
+	if (!survey_folder(run, folder, guard, path, &again, later))
+		return TRUE;
+	if (again.blocked)
+		return TRUE;
+	if (again.later || again.names != s.names || again_leftovers->len != leftovers->len) {
+		*later = TRUE;
+		return TRUE;
+	}
+	for (i = 0; i < again_leftovers->len && !run->stopped; i++) {
+		const Leftover *leftover = g_ptr_array_index(again_leftovers, i);
 		g_autofree gchar *why = NULL;
 		RemovalOutcome outcome;
 		Removal r;
@@ -4173,14 +4513,19 @@ tidy_folder(
 		r.kind = "companion";
 		r.path = leftover->path;
 		r.values = leftover->values;
-		if (!remove_file(run, folder, guard, top, &r, &outcome, &why, error))
+		if (!remove_file(run, folder, guard, top, &r, &outcome, &why, NULL, error))
 			return FALSE;
 		switch (outcome) {
-		case REMOVAL_CHANGED:
-			*later = TRUE;
+		case REMOVAL_DONE:
+			{
+				const gchar *slash = strrchr(leftover->path, '/');
+
+				if (slash != NULL)
+					g_hash_table_add(emptied, g_strndup(leftover->path, (gsize)(slash - leftover->path)));
+			}
 			break;
 		case REMOVAL_FAILED:
-			/* (Tried again while the file's folders are seen to, a day at
+			/* (Tried again while the file's folder is seen to, a day at
 			 * most.) */
 			g_warning("books: %s of the import folder %s was not moved to the recycle folder: %s", leftover->path,
 				folder->name, why != NULL ? why : "the disk refused");
@@ -4189,21 +4534,46 @@ tidy_folder(
 		case REMOVAL_STOPPED:
 			run->stopped = TRUE;
 			return TRUE;
-		case REMOVAL_DONE:
 		case REMOVAL_GONE:
+			break;
+		case REMOVAL_FILE_CHANGED:
+		case REMOVAL_ROW_CHANGED:
+		case REMOVAL_VERDICT:
 		default:
+			*later = TRUE;
 			break;
 		}
 	}
-	/* The folders in it, each after those inside it: a folder that came or
-	 * went within the settle time may be one a person is filling. */
-	for (i = 0; i < folders->len; i++) {
+	/* The folders in it, each after those inside it: one that Axis emptied
+	 * (of a small file, or of a folder it removed) at once; one that held
+	 * files the look listed once nothing in it came or went for the settle
+	 * time; one that never held anything Axis saw (a mount point with its
+	 * disk away, say) stays. */
+	for (i = 0; i < again_folders->len && !run->stopped; i++) {
+		const gchar *sub = g_ptr_array_index(again_folders, i);
 		gboolean removed = FALSE;
+		gboolean listed = FALSE;
 
-		(void)remove_empty(run, folder, guard, g_ptr_array_index(folders, i), 0, run->settle_us, &removed);
+		if (g_hash_table_contains(emptied, sub)) {
+			(void)remove_empty(run, folder, guard, sub, 0, 0, &removed);
+		} else {
+			if (!held_listed(run, folder, sub, &listed, error))
+				return FALSE;
+			if (listed)
+				(void)remove_empty(run, folder, guard, sub, 0, run->settle_us, &removed);
+		}
+		if (removed) {
+			const gchar *slash = strrchr(sub, '/');
+
+			if (slash != NULL)
+				g_hash_table_add(emptied, g_strndup(sub, (gsize)(slash - sub)));
+		}
 	}
-	/* The folder itself, and those above it: emptied by Axis's moves. */
-	remove_empty_up(run, folder, guard, path, 0, 0);
+	/* The folder itself, which Axis emptied of the book (or of its small
+	 * files), and those above it that hold nothing then. */
+	if (!run->stopped)
+		remove_empty_up(run, folder, guard, path, 0, by_axis || g_hash_table_contains(emptied, path) ? 0 :
+			run->settle_us);
 	return TRUE;
 }
 
@@ -4223,10 +4593,10 @@ deepest_first(
 	return -strcmp(x, y);
 }
 
-/* The folders of the files filed or removed lately (their rows' tidy):
- * each folder that holds one, and each above it, below the top, seen to by
- * tidy_folder() deepest first.  A file's row lets go once all its folders
- * are seen to, or after a day. */
+/* The folders of the files filed or removed lately (their rows' tidy): the
+ * folder that held each, below the top (the top itself is never looked
+ * through), seen to by tidy_folder() deepest first.  A file's row lets go
+ * once its folder is seen to, or after a day. */
 static gboolean
 tidy_run(
 	Run              *run,
@@ -4238,6 +4608,7 @@ tidy_run(
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(GHashTable) later = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GHashTable) by_axis = g_hash_table_new(g_str_hash, g_str_equal);
 	g_autoptr(GPtrArray) order = g_ptr_array_new();
 	g_autoptr(GString) done = g_string_new("{");
 	g_autofree gchar *root = int_text(folder->root_id);
@@ -4247,24 +4618,31 @@ tidy_run(
 
 	params[0] = root;
 	params[1] = old;
-	if (!axis_db_conn_exec(run->conn, "SELECT id, path, finished_at < to_timestamp($2::double precision)"
+	if (!axis_db_conn_exec(run->conn, "SELECT id, path, finished_at < to_timestamp($2::double precision),"
+	        " state = 'done' OR coalesce(reason IN ('second_copy', 'deleted'), false)"
 	        " FROM book_import_item WHERE root_id = $1::bigint AND tidy ORDER BY id LIMIT 500", 2, params, &rows, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(rows) == 0)
 		return TRUE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
-		g_autofree gchar *at = g_strdup(axis_db_result_get_text(rows, i, 1));
-		gchar *slash;
+		const gchar *path = axis_db_result_get_text(rows, i, 1);
+		const gchar *slash = strrchr(path, '/');
+		gchar *key;
 
-		while ((slash = strrchr(at, '/')) != NULL) {
-			*slash = '\0';
-			if (!g_hash_table_contains(seen, at)) {
-				gchar *key = g_strdup(at);
+		if (slash == NULL)
+			continue;
+		key = g_strndup(path, (gsize)(slash - path));
+		if (!g_hash_table_contains(seen, key)) {
+			g_hash_table_add(seen, key);
+			g_ptr_array_add(order, key);
+		} else {
+			gchar *had = g_hash_table_lookup(seen, key);
 
-				g_hash_table_add(seen, key);
-				g_ptr_array_add(order, key);
-			}
+			g_free(key);
+			key = had;
 		}
+		if (row_bool(rows, i, 3))
+			g_hash_table_add(by_axis, key);
 	}
 	g_ptr_array_sort(order, deepest_first);
 	for (i = 0; i < order->len; i++) {
@@ -4275,22 +4653,18 @@ tidy_run(
 			g_hash_table_add(later, g_strdup(path));
 			continue;
 		}
-		if (!tidy_folder(run, folder, guard, top, path, &again, error))
+		if (!tidy_folder(run, folder, guard, top, path, g_hash_table_contains(by_axis, path), &again, error))
 			return FALSE;
 		if (again || run->stopped)
 			g_hash_table_add(later, g_strdup(path));
 	}
-	/* The rows whose folders are all seen to, or that waited a day. */
+	/* The rows whose folder is seen to, or that waited a day. */
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
-		g_autofree gchar *at = g_strdup(axis_db_result_get_text(rows, i, 1));
-		gboolean all = TRUE;
-		gchar *slash;
+		const gchar *path = axis_db_result_get_text(rows, i, 1);
+		const gchar *slash = strrchr(path, '/');
+		g_autofree gchar *at = slash != NULL ? g_strndup(path, (gsize)(slash - path)) : NULL;
 
-		while (all && (slash = strrchr(at, '/')) != NULL) {
-			*slash = '\0';
-			all = !g_hash_table_contains(later, at);
-		}
-		if (all || row_bool(rows, i, 2))
+		if (at == NULL || !g_hash_table_contains(later, at) || row_bool(rows, i, 2))
 			g_string_append_printf(done, "%s%s", done->len > 1 ? "," : "", axis_db_result_get_text(rows, i, 0));
 	}
 	g_string_append_c(done, '}');
@@ -4299,32 +4673,41 @@ tidy_run(
 		" WHERE root_id = $1::bigint AND id = ANY ($2::bigint[])", 2, params, NULL, error);
 }
 
-/* The folders that held nothing for a day, found by the look, that no move
- * of Axis's emptied (a person emptied it, or made it and put nothing in
- * it): removed, and those above them that hold nothing then. */
-static void
+/* The folders found holding nothing by the look that held files it listed,
+ * all gone, and held nothing for a day (a person emptied it): removed, and
+ * those above them that hold nothing then.  A folder that never held a file
+ * the look listed (one a person made and left empty, a mount point whose
+ * disk is away) stays. */
+static gboolean
 empty_folders_run(
 	Run              *run,
 	const Folder     *folder,
 	AxisVolumeGuard  *guard,
-	GPtrArray        *empty
+	GPtrArray        *empty,
+	GError          **error
 ){
 	gint64 day = (gint64)EMPTY_FOLDER_DAY_S * G_USEC_PER_SEC;
 	guint i;
 
 	for (i = 0; empty != NULL && i < empty->len; i++) {
 		const AxisImportWatchEntry *entry = g_ptr_array_index(empty, i);
+		gboolean listed = FALSE;
 
 		if (entry->kind != AXIS_IMPORT_WATCH_EMPTY || run->now - entry->values.ctime_ns / 1000 < day)
 			continue;
-		remove_empty_up(run, folder, guard, entry->path, entry->values.ino, day);
+		if (!held_listed(run, folder, entry->path, &listed, error))
+			return FALSE;
+		if (listed)
+			remove_empty_up(run, folder, guard, entry->path, entry->values.ino, day);
 	}
+	return TRUE;
 }
 
 /* The folder's clean-up, after its files were taken as far as they go: the
  * removals a stop cut short settled (always, for a person's too), then, with
  * "Clean up after filing" on, the second copies, what is left of the books
- * filed, and the folders that held nothing for a day. */
+ * filed or removed, and the folders a person emptied a day ago of files the
+ * look listed. */
 static gboolean
 cleanup_run(
 	Run        *run,
@@ -4348,7 +4731,7 @@ cleanup_run(
 		ok = second_copies_run(run, folder, guard, top, error) &&
 			(run->stopped || tidy_run(run, folder, guard, top, error));
 	if (ok && folder->cleanup && !run->stopped)
-		empty_folders_run(run, folder, guard, empty);
+		ok = empty_folders_run(run, folder, guard, empty, error);
 	close(top);
 	return ok;
 }
@@ -4494,11 +4877,113 @@ by_book_and_format(
 	return x->id < y->id ? -1 : x->id > y->id ? 1 : 0;
 }
 
+/* The folder of the stored @path ("" at the top), and its name without the
+ * format's ending, in lower case: what tells two formats of one download
+ * apart from other books at the top of the import folder. */
+static void
+place_parts(
+	const gchar  *path,
+	gchar       **dir,
+	gchar       **stem
+){
+	const gchar *slash = strrchr(path, '/');
+	g_autofree gchar *lower = g_ascii_strdown(slash != NULL ? slash + 1 : path, -1);
+	gchar *dot;
+
+	*dir = slash != NULL ? g_strndup(path, (gsize)(slash - path)) : g_strdup("");
+	if (g_str_has_suffix(lower, ".kepub.epub"))
+		lower[strlen(lower) - strlen(".kepub.epub")] = '\0';
+	else if ((dot = strrchr(lower, '.')) != NULL && dot != lower)
+		*dot = '\0';
+	*stem = g_steal_pointer(&lower);
+}
+
+/* The key of a file that settles in the folder, by which the files ready to
+ * be moved beside it wait: its folder, or at the top its name without its
+ * ending. */
+static gchar *
+settle_key(const gchar *path)
+{
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *stem = NULL;
+
+	place_parts(path, &dir, &stem);
+	return dir[0] != '\0' ? g_strdup_printf("d:%s", dir) : g_strdup_printf("t:%s", stem);
+}
+
+/* What keeps the files of the run whose book is known from being moved now,
+ * so that the best format of a book is the one filed: a file of the same
+ * folder (at the top, of the same name but its ending) that still settles
+ * or is still to be identified (*@settling, by settle_key()), and, for each
+ * book, the best rank in the folder's profile of a file of it that is not
+ * filed yet and is not of the run (*@pending, by the book's id, the rank +
+ * 1). */
+static gboolean
+place_holds(
+	Run          *run,
+	const Folder *folder,
+	const gchar  *ids,
+	GHashTable   *settling,
+	GHashTable   *pending,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *root = int_text(folder->root_id);
+	g_autofree gchar *now = us_text(run->now);
+	const gchar *params[3];
+	guint i;
+
+	params[0] = root;
+	params[1] = ids;
+	params[2] = now;
+	if (!axis_db_conn_exec(run->conn, "SELECT path, state, format, coalesce(book_id, 0) FROM book_import_item"
+	        " WHERE root_id = $1::bigint AND kind = 'book' AND NOT id = ANY ($2::bigint[])"
+	        " AND (state IN ('settling', 'checking') OR (state = 'identifying' AND book_id IS NULL"
+	        "  AND (next_try_at IS NULL OR next_try_at <= to_timestamp($3::double precision)))"
+	        "  OR (book_id IN (SELECT book_id FROM book_import_item WHERE id = ANY ($2::bigint[]))"
+	        "  AND state IN ('identifying', 'placing', 'waiting')))"
+	        " ORDER BY path, id LIMIT 2000", 3, params, &result, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *path = axis_db_result_get_text(result, i, 0);
+		const gchar *state = axis_db_result_get_text(result, i, 1);
+		const gchar *format_name = axis_db_result_get_text(result, i, 2);
+		gint64 book_id = row_int(result, i, 3);
+
+		if (book_id <= 0 && (strcmp(state, "identifying") == 0 || strcmp(state, "settling") == 0 ||
+		    strcmp(state, "checking") == 0)) {
+			g_hash_table_add(settling, settle_key(path));
+		} else if (book_id > 0) {
+			AxisBookFormat format = AXIS_BOOK_FORMAT_NONE;
+			guint rank;
+			gpointer had;
+
+			if (format_name != NULL)
+				(void)axis_book_format_from_name(format_name, &format);
+			rank = format_rank(folder, format);
+			if (rank == G_MAXUINT)
+				continue;
+			had = g_hash_table_lookup(pending, &book_id);
+			if (had == NULL || GPOINTER_TO_UINT(had) > rank + 1) {
+				gint64 *key = g_new(gint64, 1);
+
+				*key = book_id;
+				g_hash_table_replace(pending, key, GUINT_TO_POINTER(rank + 1));
+			}
+		}
+	}
+	return TRUE;
+}
+
 /* The files of the run whose book is known, moved: of several files of one
  * book, the one whose format comes first in the folder's format profile
  * first (EPUB before AZW3, MOBI and PDF in the built-in profiles), so that
- * it is the one filed and the others are second copies.  A file a run did
- * not reach waits for the next. */
+ * it is the one filed and the others are second copies.  A file waits (and
+ * is ready again on the next run) while another file of its folder still
+ * settles or is still to be identified, while a file of its book of a
+ * better format waits or is still to be moved, and, in the run, once the
+ * best one of its book was not filed.  A file a run did not reach waits for
+ * the next. */
 static gboolean
 place_ready(
 	Run     *run,
@@ -4509,9 +4994,13 @@ place_ready(
 	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func((GDestroyNotify)item_free);
 	g_autoptr(GString) ids = g_string_new("{");
 	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GHashTable) settling = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GHashTable) pending = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, NULL);
 	g_autofree gchar *root = int_text(folder->root_id);
 	const gchar *params[2];
 	RankBy by;
+	gint64 held_book = 0;
+	guint held_rank = 0;
 	guint moved = 0;
 	guint i;
 
@@ -4527,19 +5016,42 @@ place_ready(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 		g_ptr_array_add(items, item_of(result, i));
+	if (!place_holds(run, folder, ids->str, settling, pending, error))
+		return FALSE;
 	by.folder = folder;
 	g_ptr_array_sort_with_data(items, by_book_and_format, &by);
 	for (i = 0; i < items->len; i++) {
 		Item *item = g_ptr_array_index(items, i);
 		g_autoptr(GError) failed = NULL;
+		g_autoptr(Item) after = NULL;
+		g_autofree gchar *key = settle_key(item->path);
+		guint rank = format_rank(folder, item->format);
+		gpointer better = g_hash_table_lookup(pending, &item->book_id);
 
 		if (run->cancellable != NULL && g_cancellable_is_cancelled(run->cancellable))
 			break;
 		if (moved > 0 && g_get_monotonic_time() >= run->deadline)
 			break;
+		/* A file beside it still settles: the best format may be that one. */
+		if (g_hash_table_contains(settling, key))
+			continue;
+		/* A better format of its book is not filed: it goes first. */
+		if (better != NULL && rank > GPOINTER_TO_UINT(better) - 1)
+			continue;
+		/* In the run, the best format of its book was not filed. */
+		if (held_book == item->book_id && rank > held_rank)
+			continue;
 		if (!place(run, folder, item, FALSE, &failed) && !item_failed(run, item->id, failed, error))
 			return FALSE;
 		moved++;
+		if (held_book == item->book_id)
+			continue;
+		if (!item_load(run, item->id, &after, error))
+			return FALSE;
+		if (after == NULL || (strcmp(after->state, "done") != 0 && strcmp(after->state, "duplicate") != 0)) {
+			held_book = item->book_id;
+			held_rank = rank;
+		}
 	}
 	return TRUE;
 }
@@ -5069,15 +5581,17 @@ axis_books_import_item_retry(
 
 gboolean
 axis_books_import_items_delete(
-	AxisBooks               *self,
-	gint64                   root_id,
-	const gint64            *item_ids,
-	guint                    n_items,
-	const gchar             *reason,
-	const gchar             *user,
-	AxisBooksImportDeleted  *deleted,
-	GError                 **error
+	AxisBooks                   *self,
+	gint64                       root_id,
+	const gint64                *item_ids,
+	const AxisImportWatchValues *shown,
+	guint                        n_items,
+	const gchar                 *reason,
+	const gchar                 *user,
+	AxisBooksImportDeleted      *deleted,
+	GError                     **error
 ){
+	g_autoptr(GHashTable) shown_of = g_hash_table_new(g_int64_hash, g_int64_equal);
 	g_autoptr(AxisDbResult) folders = NULL;
 	g_autoptr(AxisDbResult) owners = NULL;
 	g_autoptr(AxisDbResult) rows = NULL;
@@ -5096,10 +5610,12 @@ axis_books_import_items_delete(
 	g_return_val_if_fail(self != NULL && deleted != NULL, FALSE);
 
 	memset(deleted, 0, sizeof(*deleted));
-	if (item_ids == NULL || n_items == 0 || n_items > AXIS_BOOKS_IMPORT_MAX_WAITING)
+	if (item_ids == NULL || shown == NULL || n_items == 0 || n_items > AXIS_BOOKS_IMPORT_MAX_WAITING)
 		return invalid(error, "Choose the files to delete.");
-	for (i = 0; i < n_items; i++)
+	for (i = 0; i < n_items; i++) {
 		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i == 0 ? "" : ",", item_ids[i]);
+		g_hash_table_insert(shown_of, (gpointer)&item_ids[i], (gpointer)&shown[i]);
+	}
 	g_string_append_c(ids, '}');
 	memset(&run, 0, sizeof(run));
 	memset(&report, 0, sizeof(report));
@@ -5155,6 +5671,7 @@ axis_books_import_items_delete(
 	for (i = 0; ok && i < axis_db_result_get_n_rows(rows) && !run.stopped; i++) {
 		g_autoptr(Item) item = item_of(rows, i);
 		g_autofree gchar *why = NULL;
+		const AxisImportWatchValues *was = g_hash_table_lookup(shown_of, &item->id);
 		RemovalOutcome outcome;
 		Removal r;
 
@@ -5166,23 +5683,34 @@ axis_books_import_items_delete(
 			deleted->not_waiting++;
 			continue;
 		}
+		/* Only the file the page showed: a row that the look found another
+		 * file at, or a file that changed, since, stays. */
+		if (was == NULL || !axis_import_watch_values_equal(was, &item->values)) {
+			deleted->changed++;
+			continue;
+		}
 		memset(&r, 0, sizeof(r));
 		r.kind = "person";
 		r.item_id = item->id;
 		r.path = item->path;
-		r.values = item->values;
+		r.values = *was;
 		r.user = user;
-		ok = remove_file(&run, folder, guard, top, &r, &outcome, &why, error);
+		ok = remove_file(&run, folder, guard, top, &r, &outcome, &why, NULL, error);
 		if (!ok)
 			break;
 		switch (outcome) {
 		case REMOVAL_DONE:
 			deleted->removed++;
 			break;
-		case REMOVAL_CHANGED:
+		case REMOVAL_FILE_CHANGED:
 			/* Not the file the page showed: read again. */
 			deleted->changed++;
 			ok = item_resettle(&run, item, NULL, error);
+			break;
+		case REMOVAL_ROW_CHANGED:
+		case REMOVAL_VERDICT:
+			/* Axis changed its row meanwhile (or removes it now): left. */
+			deleted->changed++;
 			break;
 		case REMOVAL_GONE:
 			deleted->gone++;
@@ -5201,6 +5729,12 @@ axis_books_import_items_delete(
 	if (ok && n_items == 1 && deleted->not_waiting == 1) {
 		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "That file no longer waits in an "
 			"import folder.");
+		ok = FALSE;
+	}
+	if (ok && n_items == 1 && deleted->changed == 1) {
+		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID, "The file at that name is not the one "
+			"the page showed any more (it changed, or another file has its name now). Axis left it, and reads it "
+			"again: look at it on the Import folder page, and delete it from there if you still want to.");
 		ok = FALSE;
 	}
 	if (top >= 0)
@@ -5328,7 +5862,8 @@ axis_books_import_item_choose(
 static const gchar *
 notice_why(
 	const gchar *state,
-	const gchar *reason
+	const gchar *reason,
+	gboolean     cleanup
 ){
 	if (strcmp(state, "held") == 0)
 		return "Axis could not finish or undo a move that did not end, and keeps the file where the page says: "
@@ -5338,8 +5873,14 @@ notice_why(
 			"yourself";
 	if (g_strcmp0(reason, "failed") == 0)
 		return "Axis could not handle it, and tries again in an hour";
+	if (strcmp(state, "duplicate") == 0 && g_strcmp0(reason, "better_format") == 0)
+		return "it is a better format than its book's file, and Axis never replaces a book's file by itself, so it "
+			"stays there: delete it if you do not want it, or dismiss it";
+	if (strcmp(state, "duplicate") == 0 && cleanup)
+		return "it is a second copy of a book that has a file: Axis moves it to the recycle folder of its disk, and "
+			"the page says so if it cannot";
 	if (strcmp(state, "duplicate") == 0)
-		return "its book already has a file, so it stays there";
+		return "its book already has a file, and Clean up after filing is off for this folder, so it stays there";
 	if (strcmp(state, "refused") == 0)
 		return "Axis refused it (locked, broken, too large or small, or a format the profile does not take), so "
 			"it stays there";
@@ -5383,8 +5924,9 @@ axis_books_import_folder_attention(
 	/* (A number of the reading's own, never anything of a file.) */
 	g_autofree gchar *sql = g_strdup_printf(
 		"SELECT i.id, i.path, r.name, i.state, i.reason, (extract(epoch FROM i.updated_at) * 1000000)::bigint,"
-		" (extract(epoch FROM coalesce(i.waiting_since, i.updated_at)) * 1000000)::bigint"
+		" (extract(epoch FROM coalesce(i.waiting_since, i.updated_at)) * 1000000)::bigint, coalesce(f.cleanup, true)"
 		" FROM book_import_item i JOIN library_root r ON r.id = i.root_id"
+		" LEFT JOIN book_import_folder f ON f.root_id = i.root_id"
 		" WHERE i.kind = 'book' AND i.notice_group IS NULL AND " NEEDS_PERSON
 		" ORDER BY i.id LIMIT 1000", day_ago);
 	/* The files a look found more than three of: one notice for those of
@@ -5410,7 +5952,8 @@ axis_books_import_folder_attention(
 		AxisAttentionItem *item;
 
 		tail = g_strdup_printf(" in the import folder %s waits for you: %s.", axis_db_result_get_text(result, i, 2),
-			notice_why(axis_db_result_get_text(result, i, 3), axis_db_result_get_text(result, i, 4)));
+			notice_why(axis_db_result_get_text(result, i, 3), axis_db_result_get_text(result, i, 4),
+			row_bool(result, i, 7)));
 		item = axis_attention_item_new("books.import_folder", subject, AXIS_ATTENTION_WAITING, 1,
 			row_int(result, i, 5));
 		axis_attention_item_say(item, "The file ", shown, tail);

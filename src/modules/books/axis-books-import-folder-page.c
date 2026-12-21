@@ -9,12 +9,14 @@
  * person with the reason and what can be done (Choose the book, Try again,
  * Delete this file, Dismiss), a Delete for each kind of reason that more
  * than one file waits for, the files moved in the last hour, the files moved
- * to the recycle folder in the last day, and what was passed by.  Every row
+ * to the recycle folder that it still keeps, and what was passed by.  Every row
  * has the id item-<id>, which the notice books.import_folder links to; every
  * folder folder-<root id>, which the Storage pages link to.  A delete is
  * asked on a page of its own that says which files go, that they go to the
  * recycle folder of their disk and for how long, and that nothing in the
- * library changes; Dismiss leaves the file where it is.
+ * library changes, and posts the five values of each file it showed: a file
+ * that is not that one any more stays.  Dismiss leaves the file where it
+ * is.
  */
 
 #include "modules/books/axis-books-import-folder.h"
@@ -185,13 +187,13 @@ done_notice(HtmxRequest *request)
 		text = "Deleted: Axis moved the file to the recycle folder of its disk, and lists it under Moved to the "
 			"recycle folder.";
 	else if (g_strcmp0(done, "deleted-some") == 0)
-		text = "Axis moved some of the files to the recycle folder of their disk. The others changed since the page "
-			"showed them, are no longer there, no longer wait for you, or their disk refused: those that are still "
-			"there stay, and Axis looks at them again.";
+		text = "Axis moved some of the files to the recycle folder of their disk. The others are not the files the "
+			"page showed any more (they changed, or another file has the name now), are no longer there, no longer "
+			"wait for you, or their disk refused: those that are still there stay, and Axis looks at them again.";
 	else if (g_strcmp0(done, "not-deleted") == 0)
-		return axis_web_storage_text("notice notice-warning", "Not deleted: the file changed since the page showed "
-			"it, is no longer there, or its disk refused. A file that is still there stays, and Axis looks at it "
-			"again.");
+		return axis_web_storage_text("notice notice-warning", "Not deleted: the files are not the ones the page "
+			"showed any more (they changed, or another file has the name now), are no longer there, or their disk "
+			"refused. A file that is still there stays, and Axis looks at it again.");
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
 }
 
@@ -211,6 +213,7 @@ static const ReasonWords reason_words[] = {
 	{ "too_large", "file larger than the profile takes", "files larger than the profile takes" },
 	{ "format_not_taken", "file of a format the profile does not take", "files of a format the profile does not take" },
 	{ "has_file", "second copy of a book that has a file", "second copies of books that have a file" },
+	{ "better_format", "better format than its book's file", "better formats than their books' files" },
 	{ "no_book", "file that fits no book", "files that fit no book" },
 	{ "several", "file that more than one book fits", "files that more than one book fits" },
 	{ "isbn_differs", "file whose ISBN is another book's", "files whose ISBN is another book's" },
@@ -275,8 +278,10 @@ recycle_words(
 			"the disk's top", many ? "they are" : "it is");
 	return g_strdup_printf("Axis moves %s into the recycle folder of the disk (%s/" AXIS_VOLUME_RECYCLE_DIR "), under "
 		"%s path in the import folder, and deletes %s from there %s. Until then you can take %s back from there "
-		"yourself.", many ? "them" : "it", volume_path != NULL ? volume_path : "the disk's top", many ? "their" : "its",
-		many ? "them" : "it", when, many ? "them" : "it");
+		"yourself: put %s somewhere other than the import folder, since with Clean up after filing on, Axis removes "
+		"a second copy put back there again.", many ? "them" : "it", volume_path != NULL ? volume_path :
+		"the disk's top", many ? "their" : "its", many ? "them" : "it", when, many ? "them" : "it", many ? "them" :
+		"it");
 }
 
 /* ── The page's data ────────────────────────────────────────────── */
@@ -351,7 +356,7 @@ page_run(
 	        " coalesce((extract(epoch FROM c.remove_after) * 1000000)::bigint, 0), v.path"
 	        " FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id"
 	        " JOIN library_root r ON r.id = m.root_id JOIN volume v ON v.id = c.volume_id"
-	        " WHERE m.created_at > now() - interval '1 day' ORDER BY m.id DESC LIMIT 200", 0, NULL, &work->removed,
+	        " WHERE c.state IN ('moving', 'kept') ORDER BY m.id DESC LIMIT 200", 0, NULL, &work->removed,
 	        &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT r.id, r.name, v.name FROM library_root r JOIN volume v"
 	        " ON v.id = r.volume_id WHERE r.media_type = 'books' AND r.mode = 'keep' ORDER BY r.name, r.id", 0, NULL,
@@ -490,16 +495,21 @@ folder_card(
 	ADD(form, axis_web_storage_checkbox_full(add_box, "Add books that Books does not have yet", "add_books", FALSE,
 		row_bool(f, row, 10)));
 	ADD(form, axis_web_storage_checkbox_full(cleanup_box, "Clean up after filing", "cleanup", FALSE, cleanup));
-	cleanup_help = g_strdup_printf("Once a book's file is filed, Axis moves a second copy of the same book (another "
-		"format of it, or the same file again) to the recycle folder, and keeps the format the profile names first "
-		"when one drop holds several. When no book file is left in a folder below this one, Axis moves the small "
-		"files that go with a book left there (images, .opf, .nfo, .txt, .url, .sfv, .md5, .nzb and .torrent files, "
-		"Thumbs.db, .DS_Store and desktop.ini, each 20 MiB at most) to the recycle folder too, then removes the "
-		"folder once it is empty, and each folder above it that is empty then, never this folder itself. A folder "
-		"that has been empty for a day goes the same way. The recycle folder is .axis-recycle at the top of the "
-		"disk, and Axis deletes each file from there %s. What always stays: a file that waits for you, settles or "
-		"was dismissed, an archive, a file Axis does not know, a larger file, and the folders that hold any of "
-		"them.", when);
+	cleanup_help = g_strdup_printf("Once a book's file is filed, Axis moves a second copy of the same book (the same "
+		"file again, or a format the profile names after the filed one) to the recycle folder, wherever it is in "
+		"this folder, and files the format the profile names first when one drop holds several. A second copy of a "
+		"better format than the filed file waits for you, since Axis never replaces a book's file by itself. When "
+		"no book file is left in the folder that held a filed or removed book, Axis moves the small files that go "
+		"with a book from that folder and the folders below it (images, .opf, .nfo, .url, .sfv, .md5, .nzb and "
+		".torrent files, .txt files of 64 KiB at most, Thumbs.db, .DS_Store, desktop.ini and a Mac's ._ files, each "
+		"20 MiB at most) to the recycle folder too, then removes the folders it emptied, and each folder above them "
+		"that is empty then, never this folder itself. Axis leaves a folder as it is while anything in it is still "
+		"being written or changed within the settle time. Covers and other small files at the top of this folder, "
+		"and in a folder above a book's folder, stay. A folder whose book files are gone, and that has been empty "
+		"for a day, is removed; an empty folder that never held a book file stays. The recycle folder is "
+		".axis-recycle at the top of the disk, and Axis deletes each file from there %s. What always stays: a file "
+		"that waits for you, settles or was dismissed, an archive, a file Axis does not know, a larger file, and "
+		"the folders that hold any of them.", when);
 	ADD(form, axis_web_storage_text("help", cleanup_help));
 	ADD(form, submit_button("Save", "button-primary"));
 	ADD(card, form);
@@ -834,9 +844,11 @@ page_done(
 		guint n = axis_db_result_get_n_rows(work->removed);
 
 		htmx_element_set_id(HTMX_ELEMENT(card), "recycled");
-		ADD(card, axis_web_storage_text("help", "In the last day: second copies of books that have a file, the small "
-			"files left beside a filed book, and the files deleted here. Each waits in the recycle folder of its disk "
-			"until Axis deletes it from there."));
+		ADD(card, axis_web_storage_text("help", "What Axis moved out of the import folders and still keeps in the "
+			"recycle folder of their disks: second copies of books that have a file, the small files left with a filed "
+			"book, and the files deleted here. Axis deletes each one from there at the time shown. Until then you can "
+			"take one back yourself: put it somewhere other than the import folder, since with Clean up after filing "
+			"on, Axis removes a second copy put back there again."));
 		for (i = 0; i < n; i++) {
 			AxisDbResult *r = work->removed;
 			const gchar *kind = axis_db_result_get_text(r, i, 3);
@@ -1252,6 +1264,43 @@ handle_choose_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 /* The most files one delete takes (the page lists at most this many). */
 #define MAX_DELETE AXIS_BOOKS_IMPORT_MAX_WAITING
+/* The most bytes a file's id and five values take in a post. */
+#define DELETE_FILE_BYTES 128
+
+/* "dev:ino:size:mtime:ctime", the five values of a file as the page showed
+ * them, from @files' row @row (columns 5 to 9). */
+static gchar *
+shown_values(
+	AxisDbResult *files,
+	guint         row
+){
+	return g_strdup_printf("%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%"
+		G_GINT64_FORMAT, row_int(files, row, 5), row_int(files, row, 6), row_int(files, row, 7),
+		row_int(files, row, 8), row_int(files, row, 9));
+}
+
+/* The five values of @parts[0] to @parts[4], as shown_values() wrote them. */
+static gboolean
+values_of(
+	gchar *const          *parts,
+	AxisImportWatchValues *values
+){
+	gint64 n[5];
+	guint i;
+
+	for (i = 0; i < 5; i++) {
+		if (parts[i] == NULL || parts[i][0] == '\0' || strlen(parts[i]) > 20 ||
+		    !g_ascii_string_to_signed(parts[i], 10, G_MININT64, G_MAXINT64, &n[i], NULL))
+			return FALSE;
+	}
+	memset(values, 0, sizeof(*values));
+	values->dev = (guint64)n[0];
+	values->ino = (guint64)n[1];
+	values->size = (guint64)n[2];
+	values->mtime_ns = n[3];
+	values->ctime_ns = n[4];
+	return TRUE;
+}
 
 typedef struct
 {
@@ -1259,10 +1308,11 @@ typedef struct
 	gint64                  root_id;	/* the import folder */
 	gchar                  *reason;	/* the files', for the files of one reason */
 	GArray                 *ids;	/* gint64: the files a post deletes */
+	GArray                 *shown;	/* AxisImportWatchValues: each one's five values as the page showed them */
 	gchar                  *user;
 	gboolean                post;
 	AxisDbResult           *folder;	/* name, volume path, cleanup */
-	AxisDbResult           *files;	/* id, root_id, path, format, size */
+	AxisDbResult           *files;	/* id, root_id, path, format, size, dev, inode, size, mtime, ctime */
 	gint64                  retention_s;
 	AxisBooksImportDeleted  deleted;
 	GError                 *error;
@@ -1275,6 +1325,7 @@ delete_work_free(gpointer data)
 
 	g_free(work->reason);
 	g_clear_pointer(&work->ids, g_array_unref);
+	g_clear_pointer(&work->shown, g_array_unref);
 	g_free(work->user);
 	g_clear_pointer(&work->folder, axis_db_result_free);
 	g_clear_pointer(&work->files, axis_db_result_free);
@@ -1296,7 +1347,8 @@ delete_run(
 	work->retention_s = axis_books_import_folder_retention(self);
 	if (work->post) {
 		(void)axis_books_import_items_delete(self, work->root_id, (const gint64 *)(gpointer)work->ids->data,
-			work->ids->len, work->reason, work->user, &work->deleted, &work->error);
+			(const AxisImportWatchValues *)(gpointer)work->shown->data, work->ids->len, work->reason, work->user,
+			&work->deleted, &work->error);
 		return;
 	}
 	/* A file that waits for a person, and its folder; or the files of one
@@ -1304,8 +1356,8 @@ delete_run(
 	params[0] = id;
 	params[1] = root;
 	params[2] = work->reason;
-	if (!axis_db_pool_exec(self->pool, "SELECT i.id, i.root_id, i.path, i.format, i.size_bytes"
-	        " FROM book_import_item i WHERE i.kind = 'book' AND i.state IN ('waiting', 'duplicate', 'refused')"
+	if (!axis_db_pool_exec(self->pool, "SELECT i.id, i.root_id, i.path, i.format, i.size_bytes, i.dev, i.inode,"
+	        " i.size_bytes, i.mtime_ns, i.ctime_ns FROM book_import_item i WHERE i.kind = 'book' AND i.state IN ('waiting', 'duplicate', 'refused')"
 	        " AND i.claim_name IS NULL AND (CASE WHEN $1::bigint > 0 THEN i.id = $1::bigint"
 	        "  ELSE i.root_id = $2::bigint AND i.reason = $3 END) ORDER BY i.path, i.id LIMIT 1000", 3, params,
 	        &work->files, &work->error))
@@ -1357,7 +1409,13 @@ delete_page(
 		g_autofree gchar *line = g_strdup_printf("%s (%s)", shown, size);
 
 		ADD(list, htmx_li_new_with_text(line));
-		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i == 0 ? "" : ",", row_int(files, i, 0));
+		/* (Each with the five values of the file shown: a file that is not
+		 * that one when the delete comes stays.) */
+		{
+			g_autofree gchar *values = shown_values(files, i);
+
+			g_string_append_printf(ids, "%s%" G_GINT64_FORMAT ":%s", i == 0 ? "" : ",", row_int(files, i, 0), values);
+		}
 	}
 	ADD(card, list);
 	ADD(card, axis_web_storage_text(work->retention_s > 0 ? NULL : "notice notice-warning", where));
@@ -1367,17 +1425,23 @@ delete_page(
 		"blocked from coming back if you put it here again."));
 	if (cleanup)
 		ADD(card, axis_web_storage_text("help", "Clean up after filing is on for this folder: once no book file is "
-			"left in a folder below it, the covers and other small files that go with a book left there go to the "
-			"recycle folder too, and the folder is removed once it is empty."));
+			"left in the folder that held a deleted file (below the top of the import folder), the covers and other "
+			"small files that go with a book left in it go to the recycle folder too, and the folder is removed once "
+			"it is empty."));
 	ADD(content, card);
 	{
 		HtmxInput *hidden = htmx_input_new(HTMX_INPUT_HIDDEN);
 
 		if (work->id > 0) {
 			g_autofree gchar *root = g_strdup_printf("%" G_GINT64_FORMAT, work->root_id);
+			g_autofree gchar *values = shown_values(files, 0);
+			HtmxInput *file = htmx_input_new(HTMX_INPUT_HIDDEN);
 
 			htmx_input_set_name(hidden, "folder");
 			htmx_input_set_value(hidden, root);
+			htmx_input_set_name(file, "file");
+			htmx_input_set_value(file, values);
+			ADD(form, file);
 		} else {
 			HtmxInput *reason = htmx_input_new(HTMX_INPUT_HIDDEN);
 
@@ -1445,6 +1509,7 @@ start_delete(
 	work->post = htmx_request_get_method(request) == HTMX_METHOD_POST;
 	work->user = g_strdup(axis_web_request_get_username(request));
 	work->ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	work->shown = g_array_new(FALSE, FALSE, sizeof(AxisImportWatchValues));
 	if (id <= 0) {
 		delete_work_free(work);
 		return axis_web_error_respond(request, 404, "Not found", "There is no such file or folder.");
@@ -1452,8 +1517,15 @@ start_delete(
 	if (one) {
 		work->id = id;
 		if (work->post) {
+			const gchar *file = htmx_request_get_form_value(request, "file");
+			g_auto(GStrv) parts = file != NULL && strlen(file) <= DELETE_FILE_BYTES ? g_strsplit(file, ":", 6) : NULL;
+			AxisImportWatchValues values;
+
 			work->root_id = number_of(htmx_request_get_form_value(request, "folder"));
-			g_array_append_val(work->ids, id);
+			if (parts != NULL && g_strv_length(parts) == 5 && values_of(parts, &values)) {
+				g_array_append_val(work->ids, id);
+				g_array_append_val(work->shown, values);
+			}
 		}
 	} else {
 		const gchar *reason = work->post ? htmx_request_get_form_value(request, "reason") :
@@ -1467,17 +1539,22 @@ start_delete(
 		work->reason = g_strdup(reason);
 		if (work->post) {
 			const gchar *items = htmx_request_get_form_value(request, "items");
-			g_auto(GStrv) parts = items != NULL && strlen(items) <= 32 * MAX_DELETE ? g_strsplit(items, ",", -1) : NULL;
+			g_auto(GStrv) parts = items != NULL && strlen(items) <= DELETE_FILE_BYTES * MAX_DELETE ?
+				g_strsplit(items, ",", -1) : NULL;
 			guint i;
 
+			/* Each "id:dev:ino:size:mtime:ctime". */
 			for (i = 0; parts != NULL && parts[i] != NULL && work->ids->len <= MAX_DELETE; i++) {
-				gint64 one_id = number_of(parts[i]);
+				g_auto(GStrv) fields = g_strsplit(parts[i], ":", 7);
+				gint64 one_id = g_strv_length(fields) == 6 ? number_of(fields[0]) : -1;
+				AxisImportWatchValues values;
 
-				if (one_id <= 0) {
+				if (one_id <= 0 || !values_of(fields + 1, &values)) {
 					g_array_set_size(work->ids, 0);
 					break;
 				}
 				g_array_append_val(work->ids, one_id);
+				g_array_append_val(work->shown, values);
 			}
 		}
 	}
