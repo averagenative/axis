@@ -519,6 +519,22 @@ converted file expect what the conversion makes, so a file that does not
 come out so is rejected and its original kept. A run's list is made when it
 is planned: plan a new run after you change the setting.
 
+## Re-encode audio to Vorbis, as compress_video does
+
+A profile copies every audio track untouched unless you choose otherwise.
+On a remux with many dubbed tracks, the audio can be most of the converted
+file. To make it smaller, edit the profile and choose **re-encode every
+track to Vorbis (quality 4, as compress_video)** under **Audio**. Each kept
+track is then re-encoded to Vorbis at quality 4 (`-q:a 4`), with its
+channels kept; a track with more than eight channels is copied. It is for
+Matroska (mkv) profiles only, and no built-in profile uses it, so nothing
+changes unless a profile chooses it. Combine it with **Keep audio
+languages** to drop dubs as well.
+
+Vorbis is lossy: lossless tracks such as TrueHD or DTS-HD MA are no longer
+lossless, and some players cannot play Vorbis directly, so a media server
+converts it for them while it plays.
+
 ## Replace originals in a folder no media server maps
 
 A replacement needs the playback verdict of the file's library folder to be

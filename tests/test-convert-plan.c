@@ -2650,6 +2650,61 @@ test_any_picture(void)
 	}
 }
 
+/* Vorbis audio: every kept track re-encoded at quality 4 with its channels;
+ * the validator takes that quality only. */
+static void
+test_vorbis_plan(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = film();
+	g_autoptr(AxisConvertPlan) plan = NULL;
+	g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+	AxisProfileDefinition space;
+	guint audio = 0;
+	guint i;
+
+	builtin("space_saver", &space);
+	space.audio = AXIS_AUDIO_VORBIS;
+	space.stereo_bitrate = 0;
+	plan = build(&space, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+	for (i = 0; i < plan->streams->len; i++) {
+		const AxisConvertStream *s = g_ptr_array_index(plan->streams, i);
+
+		if (s->kind != AXIS_STREAM_AUDIO)
+			continue;
+		audio++;
+		g_assert_cmpint(s->action, ==, AXIS_CONVERT_VORBIS);
+		g_assert_cmpstr(s->codec, ==, "vorbis");
+		g_assert_cmpint(s->channels, >, 0);
+	}
+	g_assert_cmpuint(audio, ==, 2);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_nonnull(strstr(line, "-c:1 libvorbis -q:1 4"));
+		g_assert_nonnull(strstr(line, "-c:2 libvorbis -q:2 4"));
+	}
+	/* Another quality is not the builder's. */
+	for (i = 0; plan->args[i] != NULL; i++)
+		g_ptr_array_add(args, g_strdup(i > 0 && strcmp(plan->args[i - 1], "-q:1") == 0 ? "9" : plan->args[i]));
+	g_ptr_array_add(args, NULL);
+	g_assert_false(axis_convert_args_valid((const gchar *const *)args->pdata, info, NULL));
+	/* Copy, as before, is untouched by it. */
+	{
+		g_autoptr(AxisConvertPlan) copied = NULL;
+		AxisProfileDefinition plain;
+
+		builtin("space_saver", &plain);
+		copied = build(&plain, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+		for (i = 0; i < copied->streams->len; i++) {
+			const AxisConvertStream *s = g_ptr_array_index(copied->streams, i);
+
+			if (s->kind == AXIS_STREAM_AUDIO)
+				g_assert_cmpint(s->action, ==, AXIS_CONVERT_COPY);
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2687,6 +2742,7 @@ main(int argc, char **argv)
 	g_test_add_func("/convert/caps/order", test_capability_order);
 	g_test_add_func("/convert/refusal-names", test_refusal_names);
 	g_test_add_func("/convert/any-picture", test_any_picture);
+	g_test_add_func("/convert/vorbis", test_vorbis_plan);
 
 	return g_test_run();
 }

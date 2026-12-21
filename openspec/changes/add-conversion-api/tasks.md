@@ -26,6 +26,13 @@
 - [x] 2b.5 Tests: `/estimate/any-picture`, `/convert/any-picture`.
 - [ ] 2b.6 A real Dolby Vision file converted, checked and played.
 
+## 2c. Vorbis audio, as compress_video (owner's request, 2026-12-20)
+
+- [x] 2c.1 A fourth audio choice of a video profile, `vorbis`: every kept track re-encoded to Vorbis at quality 4 with its channels (more than eight: copied); Matroska only; no built-in profile has it, so nothing changes unless a profile chooses it.
+- [x] 2c.2 The estimate (each kept track at about 56 kbit/s a channel), the plan (`-c libvorbis -q 4`), the validator (that quality only), the verifier's words, the profile form.
+- [x] 2c.3 Tests: `/profile/vorbis-audio`, `/convert/vorbis`.
+- [ ] 2c.4 A real file converted with it, checked and played.
+
 ## 3. Documentation
 
 - [x] 3.1 `docs/35-drive-axis-from-an-agent-or-script.md`: the walk-through from a built-in profile to a standing run, with the Verified note.

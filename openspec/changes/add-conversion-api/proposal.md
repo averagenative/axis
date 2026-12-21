@@ -16,6 +16,8 @@ Setting it up on a real installation found a gap that is not the API's: a librar
 
 - **Convert by size alone** (the owner's request, 2026-12-20): a setting, `convert.any_picture`, off by default, under which Dolby Vision is converted to its base layer, HDR10+ to HDR10, unclassified HDR by its transfer, and a scan type not known as progressive. Dolby Vision profile 5, HDR that cannot be told, interlaced pictures and hard-linked files stay left out. With the setting off, nothing changes.
 
+- **Vorbis audio** (the owner's request, 2026-12-20): a fourth audio choice of a video profile, re-encoding every kept track to Vorbis at quality 4 as `compress_video` does. No built-in profile has it.
+
 What stays out: deleting anything, changing settings or workers, assigning profiles, the per-run limits, cancelling or pausing a run, setting a trial aside, single-file conversions, and listing a library's files.
 
 ## Capabilities

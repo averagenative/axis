@@ -828,6 +828,7 @@ check_copied(
 	guint other = 0;
 	guint attachments = 0;
 	guint stereo = 0;
+	guint vorbis = 0;
 	guint texts = 0;
 	guint i;
 	GString *said;
@@ -849,6 +850,8 @@ check_copied(
 			other++;
 		else if (s->action == AXIS_CONVERT_STEREO)
 			stereo++;
+		else if (s->action == AXIS_CONVERT_VORBIS)
+			vorbis++;
 		else if (s->action == AXIS_CONVERT_TO_TEXT)
 			texts++;
 	}
@@ -931,14 +934,17 @@ check_copied(
 				attachments == 1 ? "" : "s");
 		g_string_append_c(said, '.');
 	}
-	if (stereo + texts > 0) {
+	if (stereo + vorbis + texts > 0) {
 		g_string_append(said, " Made anew, so compared by the streams, the length and a clean decode only, not bit "
 			"for bit: ");
 		if (stereo > 0)
 			g_string_append_printf(said, "%u stereo sound track%s", stereo, stereo == 1 ? "" : "s");
+		if (vorbis > 0)
+			g_string_append_printf(said, "%s%u sound track%s re-encoded to Vorbis", stereo > 0 ? ", " : "", vorbis,
+				vorbis == 1 ? "" : "s");
 		if (texts > 0)
 			g_string_append_printf(said, "%s%u subtitle track%s in the container's own text format",
-				stereo > 0 ? ", " : "", texts, texts == 1 ? "" : "s");
+				stereo + vorbis > 0 ? ", " : "", texts, texts == 1 ? "" : "s");
 		g_string_append_c(said, '.');
 	}
 	*detail = g_string_free(said, FALSE);

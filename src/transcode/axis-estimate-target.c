@@ -379,6 +379,10 @@ axis_estimate_target_describe(const AxisEstimateTarget *target)
 			g_string_append_printf(text, "Audio: a stereo AAC track at %d kbit/s first (unless the first "
 				"track is one), the original kept after it. ", target->audio_bitrate / 1000);
 			break;
+		case AXIS_AUDIO_VORBIS:
+			g_string_append_printf(text, "Audio: every track re-encoded to Vorbis at quality %d, its channels "
+				"kept. ", AXIS_AUDIO_VORBIS_QUALITY);
+			break;
 		default:
 			g_string_append(text, "Audio: every track copied, never re-encoded. ");
 			break;

@@ -915,6 +915,14 @@ axis_convert_plan_build(
 				continue;
 			if (stereo_moved && s == stereo_source)
 				continue;
+			/* Vorbis: re-encoded with its channels, unless it has more
+			 * than Vorbis carries, or none known (then copied). */
+			if (def->audio == AXIS_AUDIO_VORBIS && s->channels > 0 && s->channels <= AXIS_AUDIO_VORBIS_MAX_CHANNELS &&
+			    g_strcmp0(s->codec, "vorbis") != 0) {
+				out = add_stream(plan, s, AXIS_CONVERT_VORBIS, "vorbis");
+				out->channels = s->channels;
+				continue;
+			}
 			out = add_stream(plan, s, AXIS_CONVERT_COPY, s->codec);
 			out->channels = s->channels > 0 ? s->channels : -1;
 		}
@@ -1034,6 +1042,11 @@ axis_convert_plan_build(
 			arg_stream(args, "-ac", s->position, "2");
 			g_ptr_array_add(args, g_strdup_printf("-metadata:s:%u", s->position));
 			g_ptr_array_add(args, g_strdup("title="));
+			blank_statistics(args, s->position);
+			break;
+		case AXIS_CONVERT_VORBIS:
+			arg_stream(args, "-c", s->position, "libvorbis");
+			arg_stream_number(args, "-q", s->position, AXIS_AUDIO_VORBIS_QUALITY);
 			blank_statistics(args, s->position);
 			break;
 		case AXIS_CONVERT_TO_TEXT:

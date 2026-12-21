@@ -459,6 +459,32 @@ video_reason(
 		}
 	}
 
+	/* Vorbis: each kept track is written anew, at about its channels' cost
+	 * at quality 4, in place of its measured size in the rest.  A track whose
+	 * size is not known, or that has more channels than Vorbis carries, is
+	 * counted as kept as it is (the plan copies one of the latter). */
+	if (target->audio == AXIS_AUDIO_VORBIS) {
+		for (i = 0; i < info->streams->len; i++) {
+			const AxisMediaStream *s = g_ptr_array_index(info->streams, i);
+			gdouble bytes;
+			gdouble made;
+
+			if (s->kind != AXIS_STREAM_AUDIO || dropped(target, s) || s->channels <= 0 ||
+			    s->channels > AXIS_AUDIO_VORBIS_MAX_CHANNELS)
+				continue;
+			bytes = stream_bytes(s, shape.seconds);
+			if (bytes < 0)
+				continue;
+			made = (gdouble)AXIS_AUDIO_VORBIS_BITS_PER_CHANNEL * s->channels * shape.seconds / 8.0;
+			if (made >= bytes)
+				continue;
+			residual = MAX(residual - bytes, 0.0);
+			added_low += made * 0.8;
+			added_mid += made;
+			added_high += made * 1.3;
+		}
+	}
+
 	/* The new container's own overhead: a small fixed fraction of what is
 	 * written anew (the source's is in the rest of the file already). */
 	set_size(result, part.low + added_low + residual,

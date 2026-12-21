@@ -180,7 +180,7 @@ static const gchar *const audio_codecs[] = { "flac", "opus", "aac", "mp3", NULL 
 static const gchar *const depths[] = { "8", "10", NULL };
 static const gchar *const hdr_choices[] = { "skip", "keep", NULL };
 static const gchar *const encoder_choices[] = { "", "software", "nvenc", "vaapi", NULL };
-static const gchar *const audio_choices[] = { "copy", "copy_add_stereo", "stereo_first", NULL };
+static const gchar *const audio_choices[] = { "copy", "copy_add_stereo", "stereo_first", "vorbis", NULL };
 static const gchar *const subtitle_choices[] = { "copy", "text_only", NULL };
 static const gchar *const container_choices[] = { "mkv", "mp4", NULL };
 static const gchar *const resolution_choices[] = { "", "sd", "720p", "1080p", "2160p", "other", NULL };
@@ -311,8 +311,9 @@ form_read(
 				form_error(form, crf_field, "Fill the conditions from the top, without empty rows between them.");
 		}
 		at = form_choice(request, form, "audio", audio_choices);
-		def->audio = at == 1 ? AXIS_AUDIO_COPY_ADD_STEREO : at == 2 ? AXIS_AUDIO_STEREO_FIRST : AXIS_AUDIO_COPY;
-		if (def->audio != AXIS_AUDIO_COPY)
+		def->audio = at == 1 ? AXIS_AUDIO_COPY_ADD_STEREO : at == 2 ? AXIS_AUDIO_STEREO_FIRST : at == 3 ?
+			AXIS_AUDIO_VORBIS : AXIS_AUDIO_COPY;
+		if (def->audio == AXIS_AUDIO_COPY_ADD_STEREO || def->audio == AXIS_AUDIO_STEREO_FIRST)
 			def->stereo_bitrate = (gint)(form_int(request, form, "stereo_kbps", FALSE) * 1000);
 		else
 			field_text(request, form, "stereo_kbps");
@@ -428,7 +429,7 @@ form_from(
 			SET(crf, "%d", r->crf);
 		}
 		SET("audio", "%s", audio_choices[def->audio == AXIS_AUDIO_COPY_ADD_STEREO ? 1 :
-			def->audio == AXIS_AUDIO_STEREO_FIRST ? 2 : 0]);
+			def->audio == AXIS_AUDIO_STEREO_FIRST ? 2 : def->audio == AXIS_AUDIO_VORBIS ? 3 : 0]);
 		if (def->stereo_bitrate > 0)
 			SET("stereo_kbps", "%d", def->stereo_bitrate / 1000);
 		for (i = 0; i < def->n_languages; i++)
@@ -592,7 +593,8 @@ edit_form(
 ){
 	static const gchar *const encoder_labels[] = { "(none)", "software (x265, x264)", "NVIDIA NVENC", "VA-API", NULL };
 	static const gchar *const audio_labels[] = {
-		"copy every track", "copy, and add a stereo AAC track", "a stereo AAC track first, the original after", NULL
+		"copy every track", "copy, and add a stereo AAC track", "a stereo AAC track first, the original after",
+		"re-encode every track to Vorbis (quality 4, as compress_video)", NULL
 	};
 	static const gchar *const resolution_labels[] = { "(any)", "SD", "720p", "1080p", "2160p", "other", NULL };
 	g_autofree gchar *action = g_strdup_printf("/profiles/%s/edit", rev->slug);
