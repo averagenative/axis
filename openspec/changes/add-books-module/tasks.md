@@ -610,33 +610,49 @@ The review of pull request 145 (design.md, section 7, "Cleaning up after filing:
 
 Build:
 
-- [ ] 6.1 Migration `books_series`: `meta_book_series`, `meta_book_series_member`, `book_follow`.
-- [ ] 6.2 Follow and unfollow a series; the refresh of follows within `books.provider_budget`; "Only main books"; the Series page.
-- [ ] 6.3 The guide page "Follow a book series".
-- [ ] 6.4 "Send to <device> when it arrives" on a followed series, each person's own, off by default, for the books filed after the choice (stage 2b, task 10.10).
+- [x] 6.1 Migration `books_series`: `meta_book_series`, `meta_book_series_member`, `book_follow`. (2026-12-19: built; the two series tables came with stage 1's metadata, so `books_series` adds `book_follow`, `book_follow_work` (what each follow met, took or left out, and why), `book.follow_id` and the history's kinds `followed` and `unfollowed`; design.md, "Stage 4 and 5 as built".)
+- [x] 6.2 Follow and unfollow a series; the refresh of follows within `books.provider_budget`; "Only main books"; the Series page. (2026-12-19: built; followed from a book's page or the Series page, the job `books.refresh-follows` every hour for the follows that are due (`books.refresh_follows`, a day), the notice after three failed reads in a row; design.md, "Stage 4 and 5 as built".)
+- [x] 6.3 The guide page "Follow a book series". (2026-12-19: built; `docs/35-follow-a-book-series.md`.)
+- [ ] 6.4 "Send to <device> when it arrives" on a followed series, each person's own, off by default, for the books filed after the choice (stage 2b, task 10.10). (Waits for task 10.10, the wish of a book's page, which is not built.)
 
-Tests, `books`:
+Tests, `books`, in `tests/test-web-books.c`:
 
-- [ ] 6.10 `/books/series/four`: A series of four.
-- [ ] 6.11 `/books/series/published-later`: A book published later.
-- [ ] 6.12 `/books/kindle/send-when-it-arrives-series`: From a followed series.
+- [x] 6.10 `/books/series/four`: A series of four.
+- [x] 6.11 `/books/series/published-later`: A book published later.
+- [ ] 6.12 `/books/kindle/send-when-it-arrives-series`: From a followed series. (Waits for task 10.10, with task 6.4.)
 
 Tests, `metadata`:
 
-- [ ] 6.20 `/meta/hardcover/refresh-share-spent`: The refresh's share is spent.
+- [x] 6.20 `/meta/hardcover/refresh-share-spent`: The refresh's share is spent. (In `tests/test-meta-hardcover.c`.)
+
+The review of pull request 143 (design.md, "Stage 4 and 5 as built", the review's list):
+
+- [x] 6.21 `/books/follow/end-keeps`, in `tests/test-web-books.c`: Stop following with "Also remove the books it added that have no file" keeps a book with a search queued and a book that another follow met, and removes a book only when nothing of it is anywhere, checked and removed in one transaction under the claim's lock; another follow's list says of a book a person removed that it was removed, and why.
+- [x] 6.22 `/books/follow/start-cut-short`, in `tests/test-web-books.c`: A start of "All books" whose first add fails keeps the follow with the person's choice and says so; the refresh then adds exactly the ticked books without asking Hardcover again.
+- [x] 6.23 `/books/follow/failed-reads`, in `tests/test-web-books.c`: A series answer with no book Axis keeps, and an author's list with no work while the follow met some, are failed reads that mark nothing gone and say that Hardcover may have merged it; the fuzz seed `series-no-book` holds the answer that made the fuzz check abort.
+- [x] 6.24 `/books/follow/failed-reads`: Three runs while Axis is signed out of Hardcover are no notice of any follow; a failure that is the follow's own is counted.
+- [x] 6.25 `/books/follow/weighed-again`, in `tests/test-web-books.c`: A novella skipped at 2.5 is added once Hardcover gives it a whole place.
+- [x] 6.26 `/books/follow/weighed-again`: A new book of the author's listed with no date when the follow begins waits for its date, and is added once it is dated after the follow began.
+- [x] 6.27 `/books/follow/not-again`, in `tests/test-web-books.c`: A book a person removed is not added by a follow begun anew, which says why.
+- [x] 6.28 `/books/follow/not-again`: A work Hardcover lists under a new key that is the same book as one Axis manages is not added a second time, and its reason names that book.
+- [x] 6.29 `/meta/hardcover/author-list-cut`, in `tests/test-meta-hardcover.c`: An author's list of one full page is whole; one still full at the tenth page, or a page answered twice, is cut.
+- [x] 6.30 `/books/follow/not-again`: An add for a follow that has ended adds nothing (the add locks the follow, which a refresh racing Stop following meets).
+- [x] 6.31 `/meta/hardcover/refresh-share-waits`, in `tests/test-meta-hardcover.c`: A follow that needs more of the share than is left waits for the next UTC day, and the follows behind it are read when there is share again.
+- [x] 6.32 `/web/books/follow-run-and-pages`, in `tests/test-web-books.c`: A run of the refresh keeps to its time and leaves the rest to the next run; past 200 follows, the Series page lists the others by name, each linking to its own page; a form's answer for a follow that is gone links to the page of its kind.
+- [x] 6.33 The help of `books.provider_budget` and the Series and Authors pages say that the share caps the refresh only; the notice and the follow's problem say that Hardcover may have merged a series or an author, and that following that one and stopping this one is the way out (in 6.23 and `/books/series/published-later`).
 
 ## 7. Stage 5: authors (simple, after stage 4)
 
 Build:
 
-- [ ] 7.1 Follow an author, "only new books" or "all books" with the review list; the Authors page.
-- [ ] 7.2 The guide page "Follow an author".
-- [ ] 7.3 "Send to <device> when it arrives" on a followed author, as for a series (task 6.4), with its test in `/books/kindle/send-when-it-arrives-series`.
+- [x] 7.1 Follow an author, "only new books" or "all books" with the review list; the Authors page. (2026-12-19: built; the review is a page that a form post answers, and its own form adds what is left ticked; design.md, "Stage 4 and 5 as built".)
+- [x] 7.2 The guide page "Follow an author". (2026-12-19: built; `docs/36-follow-an-author.md`.)
+- [ ] 7.3 "Send to <device> when it arrives" on a followed author, as for a series (task 6.4), with its test in `/books/kindle/send-when-it-arrives-series`. (Waits for task 10.10, as task 6.4 does.)
 
-Tests, `books`:
+Tests, `books`, in `tests/test-web-books.c`:
 
-- [ ] 7.10 `/books/author/only-new`: Only new books.
-- [ ] 7.11 `/web/books/author-all-reviewed`: All books, reviewed.
+- [x] 7.10 `/books/author/only-new`: Only new books.
+- [x] 7.11 `/web/books/author-all-reviewed`: All books, reviewed.
 
 ## 8. Stage 6: direct sources (hard)
 

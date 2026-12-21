@@ -326,6 +326,9 @@ static const AxisMetaProviderInfo openlibrary_info = {
 	AXIS_META_OPENLIBRARY_CONTACT_SETTING,
 	AXIS_META_OPENLIBRARY_RATE_ANONYMOUS,
 	/* No sign-in. */
+	NULL,
+	/* No series' or authors' works. */
+	NULL,
 	NULL
 };
 

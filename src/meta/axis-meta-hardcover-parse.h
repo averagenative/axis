@@ -25,6 +25,7 @@
 
 #include <glib.h>
 
+#include "meta/axis-meta-book.h"
 #include "meta/axis-meta-model.h"
 
 G_BEGIN_DECLS
@@ -99,6 +100,38 @@ axis_meta_hardcover_parse_isbn(
 	const gchar  *text,
 	gsize         length,
 	gint64       *book_id,
+	GError      **error
+);
+
+/* (add-books-module, stage 4.)  The answer {"data": {"book_series": [...]}}
+ * to the works of the series @key (assumption 13): each entry a place
+ * (position, details, compilation), the series (id, name,
+ * primary_books_count) and the book (a brief record).  Every entry must be
+ * of the series @key.  A book merged into another, or of no title, is left
+ * out; a book listed twice is read once.  No entry at all, or none with a
+ * book that is kept, fails with %AXIS_META_ERROR_NOT_FOUND, so that a
+ * series is never read as empty. */
+gboolean
+axis_meta_hardcover_parse_series(
+	const gchar          *text,
+	gsize                 length,
+	const gchar          *key,
+	AxisMetaSeriesList  **list,
+	GError              **error
+);
+
+/* (Stage 5.)  The answer {"data": {"contributions": [...]}} to a page of an
+ * author's books (assumption 14): each entry the contribution's role and
+ * the book, a brief record with its editions' ids and languages.  The works
+ * the author wrote (no role, or "Author"), each once, in the answer's order;
+ * *@entries: how many entries the answer had (a full page has more after
+ * it). */
+gboolean
+axis_meta_hardcover_parse_author_works(
+	const gchar  *text,
+	gsize         length,
+	GPtrArray   **titles,
+	guint        *entries,
 	GError      **error
 );
 

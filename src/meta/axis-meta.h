@@ -451,6 +451,9 @@ typedef enum
  * @budget_reset_us: when the day renews (real time), 0 if not known
  * @budget_from_provider: the figures are the provider's own (its RateLimit
  *   headers); otherwise Axis counted its own requests since midnight UTC
+ * @share_used: of today's requests, how many were asked with a share (the
+ *   refresh of follows, axis_meta_fetch_series_works()), counted by Axis
+ *   since midnight UTC
  *
  * Never a token, a device code or anything the provider could use as one.
  */
@@ -468,6 +471,7 @@ typedef struct
 	gint64               budget_used;
 	gint64               budget_reset_us;
 	gboolean             budget_from_provider;
+	gint64               share_used;
 } AxisMetaSigninStatus;
 
 /* The sign-in of the provider @name (reads the store). */
@@ -480,6 +484,15 @@ axis_meta_signin_get_status(
 
 void
 axis_meta_signin_status_clear(AxisMetaSigninStatus *status);
+
+/* Of today's requests to the provider @name, how many were asked with a
+ * share (the refresh of follows), as AxisMetaSigninStatus.share_used, read
+ * from memory only; 0 for a provider with no sign-in. */
+gint64
+axis_meta_signin_share_used(
+	AxisMeta    *self,
+	const gchar *name
+);
 
 /**
  * axis_meta_signin_start:
@@ -915,6 +928,71 @@ guint
 axis_meta_provider_lists(
 	const AxisMetaProviderInfo *info,
 	AxisMetaKind                kind
+);
+
+/**
+ * axis_meta_fetch_series_works:
+ * @provider: a provider's name ("hardcover")
+ * @key: the provider's own key of the series
+ * @share: for the refresh of follows, the most questions of the provider's
+ *   day that the questions asked with a share may take together
+ *   (books.provider_budget); 0 for a question a person asked, which has no
+ *   share and is held to the day's budget alone
+ * @cancellable: (nullable): the job's
+ * @series_id: (out): the series as stored (meta_book_series)
+ *
+ * (add-books-module, stage 4.)  Asks the provider here and now, on the
+ * caller's thread, for the works of its series @key (one question), stores
+ * each as a brief record, and stores the series' members as the answer
+ * lists them: a work it no longer lists is no longer a member, unless the
+ * answer was cut at the most Axis asks for.  Fails with
+ * %AXIS_META_ERROR_INVALID when the provider has no series' works, with
+ * %AXIS_META_ERROR_RATE_LIMITED when @share or the day is used up (nothing
+ * is sent then), and otherwise as the provider's functions fail.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_meta_fetch_series_works(
+	AxisMeta      *self,
+	const gchar   *provider,
+	const gchar   *key,
+	gint64         share,
+	GCancellable  *cancellable,
+	gint64        *series_id,
+	GError       **error
+);
+
+/**
+ * axis_meta_fetch_author_works:
+ * @provider: a provider's name ("hardcover")
+ * @key: the provider's own key of the author
+ * @share: as for axis_meta_fetch_series_works()
+ * @cancellable: (nullable): the job's
+ * @title_ids: (out) (transfer full) (element-type gint64): the works the
+ *   author wrote, as stored, each once, in the provider's order (the newest
+ *   first)
+ * @complete: (out) (optional): the whole list was read: a page that was not
+ *   full ended it.  A full page at the most pages Axis reads, or a page
+ *   after the first that adds no work not listed before, cuts it.
+ *
+ * (Stage 5.)  Asks the provider, page by page (a question each), for the
+ * works its author @key wrote, and stores each as a brief record with the
+ * languages of its editions.  Fails as axis_meta_fetch_series_works(); a
+ * failure after the first page fails the whole.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_meta_fetch_author_works(
+	AxisMeta      *self,
+	const gchar   *provider,
+	const gchar   *key,
+	gint64         share,
+	GCancellable  *cancellable,
+	GArray       **title_ids,
+	gboolean      *complete,
+	GError       **error
 );
 
 /**

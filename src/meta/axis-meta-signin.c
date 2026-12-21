@@ -104,6 +104,7 @@ struct _AxisMetaSignin
 	gint64        day_reset_us;	/* (lock) real time, or 0 */
 	gint64        day_number;	/* (lock) the UTC day of day_count */
 	gint64        day_count;	/* (lock) queries sent that day */
+	gint64        share_count;	/* (lock) of them, asked with a share (the refresh of follows) */
 };
 
 typedef struct _AxisMetaSignin AxisMetaSignin;
@@ -382,6 +383,7 @@ roll_day(AxisMetaSignin *s)
 	if (today != s->day_number) {
 		s->day_number = today;
 		s->day_count = 0;
+		s->share_count = 0;
 	}
 	if (s->day_reset_us != 0 && now >= s->day_reset_us) {
 		/* The provider's day renewed: what it said is old. */
@@ -840,6 +842,8 @@ query_once(
 	g_mutex_lock(&s->lock);
 	roll_day(s);
 	s->day_count++;
+	if (fetch->share_limit > 0)
+		s->share_count++;
 	g_mutex_unlock(&s->lock);
 	ok = axis_http_post_graphql(&config, document, variables, n_variables, body, &response, &local);
 	axis_meta_secret_free(auth);
@@ -917,6 +921,18 @@ axis_meta_fetch_graphql(
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED,
 			"%s's %" G_GINT64_FORMAT " questions for today are used up; it is asked again after %s",
 			provider->info->label, limit, when);
+		return FALSE;
+	}
+	/* The refresh of follows keeps to its share, so that a person's
+	 * searches and adds keep the rest of the day (add-books-module). */
+	if (fetch->share_limit > 0 && s->share_count >= fetch->share_limit) {
+		g_autofree gchar *when = time_text((s->day_number + 1) * 86400 * G_USEC_PER_SEC);
+		gint64 share = fetch->share_limit;
+
+		g_mutex_unlock(&s->lock);
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED,
+			"the refresh of follows has used its %" G_GINT64_FORMAT " questions of %s for today; it goes on after %s",
+			share, provider->info->label, when);
 		return FALSE;
 	}
 	g_mutex_unlock(&s->lock);
@@ -1392,6 +1408,7 @@ axis_meta_signin_get_status(
 	g_mutex_lock(&s->lock);
 	budget_of(s, provider->info, &status->budget_limit, &status->budget_used, &status->budget_reset_us,
 		&status->budget_from_provider);
+	status->share_used = s->share_count;
 	status->problem = g_strdup(s->problem);
 	g_mutex_unlock(&s->lock);
 	if (client == NULL)
@@ -1433,6 +1450,25 @@ axis_meta_signin_get_status(
 			axis_db_result_get_int64(result, 0, 1, &status->ended_us);
 		}
 	}
+}
+
+gint64
+axis_meta_signin_share_used(
+	AxisMeta    *self,
+	const gchar *name
+){
+	AxisMetaProviderEntry *provider;
+	gint64 used;
+
+	g_return_val_if_fail(self != NULL, 0);
+
+	if ((provider = signin_entry(self, name, NULL)) == NULL)
+		return 0;
+	g_mutex_lock(&provider->signin->lock);
+	roll_day(provider->signin);
+	used = provider->signin->share_count;
+	g_mutex_unlock(&provider->signin->lock);
+	return used;
 }
 
 void

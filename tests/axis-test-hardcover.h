@@ -67,6 +67,12 @@ struct _AxisTestHardcover
 	gboolean              slow_down;	/* the next poll is answered slow_down */
 	gboolean              elsewhere;	/* the device answer's addresses are on another host */
 	gboolean              ratelimit;	/* RateLimit headers on every answer */
+	gboolean              later;	/* the series' and the author's later lists (a fourth book) */
+	gchar                *series_body;	/* (nullable) the answer for the series 7100001 instead */
+	gchar                *author_body;	/* (nullable) the answer for the first page of 8100001 instead */
+	guint                 author_pages;	/* the author 8100002 ("Bea Sample"): this many full pages of
+					 * 100 made-up works each, then an empty one */
+	gboolean              author_repeat;	/* each of those pages lists the same 100 works */
 	gint64                day_remaining;	/* for the headers */
 	AxisTestHardcoverMode renew_mode;
 	AxisTestHardcoverMode query_mode;
@@ -88,6 +94,24 @@ struct _AxisTestHardcover
 
 AxisTestHardcover *
 axis_test_hardcover_new(void);
+
+/* The text of the stand-in's answer file @name, with each @from in it
+ * replaced by @to (pairs, %NULL-terminated), for series_body and
+ * author_body. */
+gchar *
+axis_test_hardcover_fixture_text(
+	const gchar *name,
+	...
+) G_GNUC_NULL_TERMINATED;
+
+/* Sets series_body (or author_body: @author) under the lock; %NULL
+ * answers the files again. */
+void
+axis_test_hardcover_set_body(
+	AxisTestHardcover *self,
+	gboolean           author,
+	const gchar       *body
+);
 
 void
 axis_test_hardcover_free(AxisTestHardcover *self);

@@ -79,6 +79,12 @@
 #define PROBE_IMPORT_GROUP "SELECT r.name, 'settled' FROM book_import_item i JOIN library_root r" \
 	" ON r.id = i.root_id WHERE i.id = $1::bigint"
 
+/* A followed series or author of the Books module (stages 4 and 5), by
+ * the follow's id: its name, and its kind with "failing" while its reads at
+ * Hardcover fail, else "ok" ("series:ok", "author:failing"). */
+#define PROBE_FOLLOW "SELECT name, kind || CASE WHEN failures > 0 THEN ':failing' ELSE ':ok' END" \
+	" FROM book_follow WHERE id = $1::bigint"
+
 /* A book of the Books module, by its id, and what became of its latest
  * hand-over to an ingest folder (stage 2): "taken", "taken_back", "handed",
  * "not_taken", or "other" for none. */
@@ -357,6 +363,25 @@ books_handover(
 	if (state_is(end, "taken_back"))
 		return say("The file of %s was taken back into the recycle folder.", book);
 	return say("The file of %s no longer waits in an ingest folder.", book);
+}
+
+/* A followed series or author whose reads failed (stages 4 and 5): read
+ * again, or no longer followed. */
+static gchar *
+books_follow(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	gboolean found = end->probed && !end->gone && end->state != NULL;
+	const gchar *what = found && g_str_has_prefix(end->state, "series:") ? "followed series" :
+		found && g_str_has_prefix(end->state, "author:") ? "followed author" : "followed series or author";
+	g_autofree gchar *follow = thing(end, what, alone);
+
+	if (end->probed && end->gone)
+		return say("%s is no longer followed.", follow);
+	if (found && g_str_has_suffix(end->state, ":ok"))
+		return say("Axis read %s at Hardcover again.", follow);
+	return say("%s no longer needs attention.", follow);
 }
 
 /* A file of an import folder that waited for a person (stage 3): filed,
@@ -912,6 +937,8 @@ static const Kind catalogue[] = {
 	{ { "books.converter", "the books", NULL, ALONE }, NULL,
 	  "Axis's book converter works again, or no conversion waits for it now%s.",
 	  "Axis no longer checks whether its book converter works", NULL, NULL },
+	{ { "books.follow", "the books", PROBE_FOLLOW, NAMED }, books_follow, NULL,
+	  "Axis no longer checks whether %s can be read at Hardcover", "followed series or author", NULL },
 	{ { "books.handover", "the books", PROBE_HANDOVER, NAMED }, books_handover, NULL,
 	  "Axis no longer checks whether the file it handed over for %s was taken", "book", NULL },
 	{ { "books.import_folder", "the books", PROBE_IMPORT_ITEM, NAMED }, books_import_folder, NULL,

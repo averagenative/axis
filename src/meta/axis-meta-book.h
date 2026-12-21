@@ -189,6 +189,38 @@ void
 axis_meta_book_series_free(AxisMetaBookSeries *series);
 
 /**
+ * AxisMetaSeriesList:
+ * @series: the series itself: its key, name and count of works (@position
+ *   and @main unused)
+ * @titles: (element-type AxisMetaTitle): the works the provider lists in
+ *   it, brief records, each once, in its order (by place, the most read
+ *   first at a place)
+ * @places: (element-type AxisMetaBookSeries): parallel to @titles, each
+ *   work's place: its @position and whether it is a main book (@main); a
+ *   whole-number place given to a work before it is not a main one
+ * @cut: the provider's answer stopped at the most Axis asks for, so that a
+ *   work stored as a member and not listed now may still be one
+ *
+ * (add-books-module, stage 4.)  A series with its works, as the follow of
+ * a series reads it.
+ */
+typedef struct
+{
+	AxisMetaBookSeries *series;
+	GPtrArray          *titles;
+	GPtrArray          *places;
+	gboolean            cut;
+} AxisMetaSeriesList;
+
+AxisMetaSeriesList *
+axis_meta_series_list_new(void);
+
+void
+axis_meta_series_list_free(AxisMetaSeriesList *list);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMetaSeriesList, axis_meta_series_list_free)
+
+/**
  * axis_meta_book_position_of:
  * @number: a place as a number (a provider's float), at least 0 and at most
  *   %AXIS_META_BOOK_MAX_POSITION

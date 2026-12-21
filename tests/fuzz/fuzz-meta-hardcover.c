@@ -7,7 +7,8 @@
  * The first byte chooses what is read ('0' a work, '1' a search's ids, '2'
  * the books of a search, '3' an ISBN's book, '4' the device answer, '5' the
  * token answer, '6' an error answer's start, '7' the two RateLimit headers,
- * the first line the policy); the rest is the input.  Whatever it is, the
+ * the first line the policy, '8' a series' books, '9' a page of an author's
+ * works); the rest is the input.  Whatever it is, the
  * reader returns without crashing or allocating without bound, and what it
  * returns passes the checks the store applies before anything is kept:
  * axis_meta_title_check() and axis_meta_book_check() for every work.  A
@@ -26,6 +27,7 @@
 
 #include "meta/axis-meta-book.h"
 #include "meta/axis-meta-hardcover-parse.h"
+#include "meta/axis-meta-model.h"
 #include "meta/axis-meta-oauth-parse.h"
 #include "meta/axis-meta-provider.h"
 
@@ -58,7 +60,9 @@ check_title(
 	    !axis_meta_title_check(title, AXIS_META_HARDCOVER_NAME, NULL) ||
 	    !axis_meta_book_check(title->book, AXIS_META_HARDCOVER_NAME, NULL))
 		abort();
-	if (!axis_meta_hardcover_id_valid(title->provider_id) || title->poster_ref != NULL)
+	/* A cover is kept only from Hardcover's image host, as a path. */
+	if (!axis_meta_hardcover_id_valid(title->provider_id) ||
+	    (title->poster_ref != NULL && !axis_meta_image_ref_valid(title->poster_ref)))
 		abort();
 	for (i = 0; title->book->series != NULL && i < title->book->series->len; i++) {
 		const AxisMetaBookSeries *series = g_ptr_array_index(title->book->series, i);
@@ -247,6 +251,68 @@ check_tokens(
 		abort();
 }
 
+/* A series' books (a followed series): every one a brief work, none
+ * twice, the series the one asked for, a main one at a whole place. */
+static void
+check_series(
+	const gchar *text,
+	gsize        length
+){
+	AxisMetaSeriesList *list = NULL;
+	GError *error = NULL;
+	guint i;
+
+	if (!axis_meta_hardcover_parse_series(text, length, "7100001", &list, &error)) {
+		if (list != NULL)
+			abort();
+		check_failure(error, TRUE);
+		return;
+	}
+	if (error != NULL || list == NULL || list->series == NULL || list->series->name == NULL ||
+	    list->titles->len != list->places->len || list->titles->len == 0)
+		abort();
+	for (i = 0; i < list->titles->len; i++) {
+		const AxisMetaTitle *title = g_ptr_array_index(list->titles, i);
+		const AxisMetaBookSeries *place = g_ptr_array_index(list->places, i);
+		guint j;
+
+		check_title(title, FALSE);
+		if ((place->position != NULL && !axis_meta_book_position_valid(place->position)) ||
+		    (place->main && (place->position == NULL || !axis_meta_book_position_whole(place->position))))
+			abort();
+		for (j = 0; j < i; j++) {
+			if (strcmp(((const AxisMetaTitle *)g_ptr_array_index(list->titles, j))->provider_id,
+			        title->provider_id) == 0)
+				abort();
+		}
+	}
+	axis_meta_series_list_free(list);
+}
+
+/* A page of an author's works (a followed author). */
+static void
+check_author_works(
+	const gchar *text,
+	gsize        length
+){
+	GPtrArray *titles = NULL;
+	GError *error = NULL;
+	guint entries = 0;
+	guint i;
+
+	if (!axis_meta_hardcover_parse_author_works(text, length, &titles, &entries, &error)) {
+		if (titles != NULL)
+			abort();
+		check_failure(error, FALSE);
+		return;
+	}
+	if (error != NULL || titles == NULL || titles->len > entries)
+		abort();
+	for (i = 0; i < titles->len; i++)
+		check_title(g_ptr_array_index(titles, i), FALSE);
+	g_ptr_array_unref(titles);
+}
+
 static void
 check_error(
 	const gchar *data,
@@ -317,6 +383,12 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		break;
 	case '7':
 		check_limits(text, length);
+		break;
+	case '8':
+		check_series(text, length);
+		break;
+	case '9':
+		check_author_works(text, length);
 		break;
 	default:
 		break;
