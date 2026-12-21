@@ -215,6 +215,21 @@ axis_meta_fetch_set_found(
 );
 
 /**
+ * axis_meta_fetch_note_left_out:
+ * @fetch: the handle the provider's function was given
+ * @works: how many works an answer held that the provider's reader left
+ *   out (of a shape it does not read)
+ *
+ * What a list of works the provider gives (a series', an author's) lacks:
+ * the list is then not whole, and nothing stored is taken as gone from it.
+ */
+void
+axis_meta_fetch_note_left_out(
+	AxisMetaFetch *fetch,
+	guint          works
+);
+
+/**
  * AxisMetaSigninInfo:
  * @client_setting: the key of a setting (any module's) whose value, when
  *   not empty, is the id of the provider's public client that Axis signs in

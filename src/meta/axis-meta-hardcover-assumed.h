@@ -81,7 +81,10 @@
  * longer good (one renewal and one more try), 403 {"error":
  * "insufficient_scope", "scope": ...} and 403 {"errors":
  * ["request_exceeds_capacity"], "message": ...}, 429 with Retry-After; a 2xx
- * with "errors" is a question Hardcover does not take.  ASSUMED. */
+ * with "errors" is a question Hardcover did not answer: Hasura's
+ * extensions.code "validation-failed" or "parse-failed" (and GraphQL's own)
+ * that the question no longer fits the schema, any other code ("unexpected",
+ * "postgres-error") Hardcover's own trouble, tried again later.  ASSUMED. */
 
 /* 9. search(query:, query_type: "Book", per_page:, page:) answers
  * {"ids": [...], "results": {...}} with the books' ids in order, as
@@ -117,7 +120,10 @@
  * isbn_13, isbn_10, asin, title, edition_format, reading_format_id,
  * release_date, language {code2, code3}, publisher {name}}.  ASSUMED from
  * the schema pages; the query keeps within the depth of 3 the roadmap names
- * below each top-level field (book -> book_series -> series). */
+ * below each top-level field (book -> book_series -> series).  Every field
+ * but the ids may be null (Hasura's columns can be), a null compilation
+ * read as not one.  An entry of a list of another shape is left out with
+ * its reason, the rest of the answer read (add-books-module, task 15.1). */
 #define AXIS_META_HARDCOVER_EDITIONS 100
 
 /* 11. reading_format_id: 1 printed, 2 audio, 3 both (read as printed), 4

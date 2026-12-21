@@ -1,0 +1,11 @@
+{
+ "errors": [
+  {
+   "message": "database query error",
+   "extensions": {
+    "path": "$",
+    "code": "postgres-error"
+   }
+  }
+ ]
+}

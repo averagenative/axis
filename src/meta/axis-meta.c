@@ -644,6 +644,9 @@ axis_meta_provider_status(
 	axis_meta_fetch_login_status(self, entry, status);
 	g_mutex_lock(&entry->token_lock);
 	status->unreadable_us = entry->unreadable_us;
+	status->unreadable_why = g_strdup(entry->unreadable_why);
+	status->unreadable_runs = entry->unreadable_runs;
+	status->readable_us = entry->readable_us;
 	g_mutex_unlock(&entry->token_lock);
 	if (entry->signin != NULL)
 		axis_meta_signin_fill_status(self, entry, status);
@@ -696,6 +699,7 @@ axis_meta_provider_status_clear(AxisMetaProviderStatus *status)
 	g_clear_pointer(&status->test_text, g_free);
 	g_clear_pointer(&status->key_given_by, g_free);
 	g_clear_pointer(&status->pin_given_by, g_free);
+	g_clear_pointer(&status->unreadable_why, g_free);
 }
 
 gboolean
@@ -784,6 +788,7 @@ axis_meta_search_answer_clear(AxisMetaSearchAnswer *answer)
 		return;
 	g_clear_pointer(&answer->titles, g_ptr_array_unref);
 	g_clear_pointer(&answer->problem, g_free);
+	g_clear_pointer(&answer->unreadable, g_free);
 	memset(answer, 0, sizeof(*answer));
 }
 
@@ -930,6 +935,8 @@ lookup_answer(
 	} else if (wait_ms > 0) {
 		answer->saved = TRUE;
 		answer->problem = problem_text(asked);
+		if (g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE))
+			answer->unreadable = axis_meta_fetch_unreadable_why(asked, entry->info);
 	}
 	answer->stale = found && stale(answer->fetched_us, answer->titles->len == 0 ? freshness.negative :
 		freshness.search);

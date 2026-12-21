@@ -55,8 +55,13 @@ typedef struct
 	gboolean                    test_ok;	/* (token_lock) */
 	gint64                      test_us;	/* (token_lock) real time */
 	/* When the provider's last answer to a search, a title or a lookup could
-	 * not be read; 0 when the last one could (token_lock). */
+	 * not be read; 0 when the last one could (token_lock).  Beside it: why
+	 * (cleaned, short), how many such answers in a row, with none readable
+	 * between, and when its last readable one came. */
 	gint64                      unreadable_us;	/* (token_lock) real time */
+	gchar                      *unreadable_why;	/* (token_lock) nullable */
+	guint                       unreadable_runs;	/* (token_lock) */
+	gint64                      readable_us;	/* (token_lock) real time, 0: none since the start */
 	/* A provider a person signs in to (info->signin): its refresh token's
 	 * setting (SECRET, internal) and its sign-in (axis-meta-signin.c). */
 	const gchar                *refresh_setting;	/* interned, nullable */
@@ -156,6 +161,10 @@ struct _AxisMetaFetch
 	 * with a share may take together (the refresh of follows, stages 4 and
 	 * 5); 0 for a person's question, which has no share. */
 	gint64                 share_limit;
+	/* Works the provider's answers held that its reader left out
+	 * (axis_meta_fetch_note_left_out()): a list of works is then not
+	 * whole. */
+	guint                  left_out;
 };
 
 /* Wipes and frees a provider's token state (axis-meta.c's entry_free()). */
@@ -264,11 +273,24 @@ axis_meta_fetch_user_agent(
 	const AxisMetaProviderEntry *provider
 );
 
-/* Marks @provider's answers readable or not (AxisMetaProviderStatus.unreadable_us). */
+/* Marks @provider's answers readable, or not (@why: the error, an
+ * %AXIS_META_ERROR_UNREADABLE), for AxisMetaProviderStatus.unreadable_us,
+ * .unreadable_why, .unreadable_runs and .readable_us. */
 void
 axis_meta_fetch_mark_readable(
 	AxisMetaProviderEntry *provider,
-	gboolean               readable
+	gboolean               readable,
+	const GError          *why
+);
+
+/* The reason of an %AXIS_META_ERROR_UNREADABLE @error in short, safe to
+ * show: its message without "<label>'s answer cannot be read: " or "the
+ * answer cannot be used: " before it, cleaned and cut to
+ * %AXIS_META_UNREADABLE_WHY_MAX_CHARS. */
+gchar *
+axis_meta_fetch_unreadable_why(
+	const GError                *error,
+	const AxisMetaProviderInfo  *info
 );
 
 /* ── Signing in (axis-meta-signin.c) ────────────────────────────── */

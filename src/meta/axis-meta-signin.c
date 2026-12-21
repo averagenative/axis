@@ -58,6 +58,7 @@
 
 #include <string.h>
 
+#include "meta/axis-meta-json.h"
 #include "meta/axis-meta-limit.h"
 #include "meta/axis-meta-oauth-parse.h"
 
@@ -850,6 +851,23 @@ query_once(
 	note_limits(fetch, &response);
 	*status = response.status;
 	if (ok) {
+		gsize length = 0;
+		const gchar *data = g_bytes_get_data(*body, &length);
+
+		/* A 2xx whose "errors" say the question was not answered: one that
+		 * no longer fits the schema cannot be read; any other is the
+		 * provider not answering, a failure for the back-off as a 5xx is
+		 * (add-books-module, design.md, "Reading Hardcover's answers"). */
+		if (!axis_meta_json_graphql_answered(info->label, data, length, &local)) {
+			if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE))
+				axis_meta_limiter_failed(provider->limiter, local->message);
+			else
+				axis_meta_limiter_answered(provider->limiter);
+			g_clear_pointer(body, g_bytes_unref);
+			g_propagate_error(error, g_steal_pointer(&local));
+			axis_http_response_clear(&response);
+			return FALSE;
+		}
 		axis_meta_limiter_answered(provider->limiter);
 		axis_http_response_clear(&response);
 		return TRUE;

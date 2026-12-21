@@ -351,8 +351,17 @@ axis_meta_provider_find(
  *   the day renews
  * @unreadable_us: when its last answer to a search, a title or a lookup
  *   could not be read (real time); 0 when the last one could
+ * @unreadable_why: (nullable): why that answer could not be read, in short
+ *   and safe to show (at most %AXIS_META_UNREADABLE_WHY_MAX_CHARS); %NULL
+ *   when the last one could
+ * @unreadable_runs: how many of its answers in a row could not be read,
+ *   with none that could between; 0 when the last one could
+ * @readable_us: when its last answer that could be read came (real time);
+ *   0 when none came since the daemon started
  *
- * axis_meta_provider_ready() says whether it can be asked.
+ * axis_meta_provider_ready() says whether it can be asked.  An answer that
+ * did not come (a time-out, a 5xx, a GraphQL error that is not about the
+ * question's shape) changes none of the last four.
  */
 typedef struct
 {
@@ -373,7 +382,13 @@ typedef struct
 	gboolean                    signed_in;
 	gboolean                    day_spent;
 	gint64                      unreadable_us;
+	gchar                      *unreadable_why;
+	guint                       unreadable_runs;
+	gint64                      readable_us;
 } AxisMetaProviderStatus;
+
+/* The most characters of AxisMetaProviderStatus.unreadable_why. */
+#define AXIS_META_UNREADABLE_WHY_MAX_CHARS 300
 
 void
 axis_meta_provider_status(
@@ -661,6 +676,9 @@ axis_meta_title_period(
  * @total: how many results the provider counts for the whole search, all
  *   pages; -1 when it does not say (a search of books says it)
  * @more: the provider has a page after this one (a search of books)
+ * @unreadable: (nullable): with @saved, the provider did answer, but its
+ *   answer could not be read: why, in short and safe to show (as
+ *   AxisMetaProviderStatus.unreadable_why); %NULL when it did not answer
  */
 typedef struct
 {
@@ -672,6 +690,7 @@ typedef struct
 	gchar                      *problem;
 	gint64                      total;
 	gboolean                    more;
+	gchar                      *unreadable;
 } AxisMetaSearchAnswer;
 
 /* The last page of a search of books that is asked for (of a film or a

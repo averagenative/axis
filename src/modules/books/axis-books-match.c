@@ -118,12 +118,18 @@ trim_name(const gchar *text)
 	return g_strndup(start, n);
 }
 
+/* The words that say a group is a note of the edition (edition_note()):
+ * no name of a series either. */
+static const gchar *const edition_words[] = { "bonus", "edition", "unabridged", "abridged", "excerpt", "preview",
+	"sample", "annotated", "illustrated", "anniversary", "deluxe", "expanded", NULL };
+
 /* Whether the group @inside (the text between a title's trailing brackets)
  * names a series: one of the words "series", "trilogy", "duology", "cycle",
  * "saga", "chronicles", "sequence", "quartet"; or a name with a position
  * ("Saltmere 3", "Saltmere #3", "Saltmere Bk 3"); or a year alone ("2019").
  * A position alone ("Book 3", "#3", "Part 2", "Vol 1", "3") stays: it tells
- * one volume of a title from another, which are two books. */
+ * one volume of a title from another, which are two books; so does one
+ * with the words of an edition's note only ("Deluxe Edition, Part 2"). */
 static gboolean
 names_position(const gchar *inside)
 {
@@ -159,16 +165,76 @@ names_position(const gchar *inside)
 			return TRUE;
 		if ((tokens[i][0] == '#' && g_ascii_isdigit(tokens[i][1])) || g_ascii_isdigit(tokens[i][0]))
 			position = TRUE;
-		else if (!g_strv_contains(marks, tokens[i]))
+		else if (!g_strv_contains(marks, tokens[i]) && !g_strv_contains(edition_words, tokens[i]))
 			name = TRUE;
 	}
 	return position && name;
 }
 
+/* The words of @inside, folded to lower case: letters and digits (and
+ * any byte past ASCII) run together, all else parts them. */
+static GStrv
+note_words(const gchar *inside)
+{
+	g_autoptr(GPtrArray) words = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *lower = g_ascii_strdown(inside, -1);
+	const gchar *p = lower;
+
+	while (*p != '\0') {
+		const gchar *start;
+
+		while (*p != '\0' && !g_ascii_isalnum(*p) && (guchar)*p < 0x80 && *p != '#')
+			p++;
+		start = p;
+		while (*p != '\0' && (g_ascii_isalnum(*p) || (guchar)*p >= 0x80 || (p == start && *p == '#')))
+			p++;
+		if (p > start)
+			g_ptr_array_add(words, g_strndup(start, (gsize)(p - start)));
+	}
+	g_ptr_array_add(words, NULL);
+	return (GStrv)g_ptr_array_free(g_steal_pointer(&words), FALSE);
+}
+
+/* Whether the group @inside (the text between a title's trailing brackets)
+ * is only a note of the edition: it starts with "with", "includes",
+ * "including", "plus" or "featuring" ("with bonus short story ..."), or holds
+ * one of the words "bonus", "edition", "unabridged", "abridged", "tie-in",
+ * "excerpt", "preview", "sample", "annotated", "illustrated", "anniversary",
+ * "deluxe", "expanded" ("Movie Tie-in Edition").  An omnibus or a box set is
+ * another book than the one it gathers, and a volume ("Deluxe Edition, Part
+ * 2") one of several: those stay. */
+static gboolean
+edition_note(const gchar *inside)
+{
+	static const gchar *const leads[] = { "with", "includes", "including", "plus", "featuring", NULL };
+	static const gchar *const marks[] = { "book", "bk", "vol", "volume", "part", NULL };
+	g_auto(GStrv) words = note_words(inside);
+	gboolean note;
+	guint i;
+
+	if (words[0] == NULL)
+		return FALSE;
+	note = g_strv_contains(leads, words[0]);
+	for (i = 0; words[i] != NULL; i++) {
+		const gchar *next = words[i + 1];
+
+		if (strcmp(words[i], "omnibus") == 0 || strcmp(words[i], "boxset") == 0 ||
+		    ((strcmp(words[i], "box") == 0 || strcmp(words[i], "boxed") == 0) && g_strcmp0(next, "set") == 0))
+			return FALSE;
+		if ((words[i][0] == '#' && g_ascii_isdigit(words[i][1])) ||
+		    (g_strv_contains(marks, words[i]) && next != NULL && g_ascii_isdigit(next[0])))
+			return FALSE;
+		if (g_strv_contains(edition_words, words[i]) || (strcmp(words[i], "tie") == 0 && g_strcmp0(next, "in") == 0))
+			note = TRUE;
+	}
+	return note;
+}
+
 /* @title without the trailing bracketed groups (up to three) that name a
- * position or a series: "Grey (Saltmere Cycle, Book 3)" is "Grey".  A group
- * that names none ("Grey (Director's Cut)") stays, and so does a title that
- * would be left empty. */
+ * position or a series, or are only a note of the edition: "Grey (Saltmere
+ * Cycle, Book 3)" and "Grey (Movie Tie-in Edition)" are "Grey".  A group
+ * that is neither ("Grey (Director's Cut)", "Grey (Part 2)", "Grey (Omnibus
+ * Edition)") stays, and so does a title that would be left empty. */
 static gchar *
 without_series_tail(const gchar *title)
 {
@@ -189,7 +255,7 @@ without_series_tail(const gchar *title)
 		if (start == NULL)
 			break;
 		inside = g_strndup(start + 1, (gsize)(text + n - 1 - (start + 1)));
-		if (!names_position(inside))
+		if (!names_position(inside) && !edition_note(inside))
 			break;
 		rest = g_strstrip(g_strndup(text, (gsize)(start - text)));
 		if (rest[0] == '\0')
@@ -266,17 +332,22 @@ is_label(const gchar *text)
 
 /* @title (taken) without a last subtitle that is only a publisher's label:
  * "Grey: A Novel" is "Grey", which a provider's search finds where it does
- * not find the whole. */
+ * not find the whole; and then without the trailing groups that a series
+ * or an edition's note left before the label ("Grey (with bonus short story
+ * Other): A Novel" is "Grey"). */
 static gchar *
 without_label(gchar *title)
 {
 	gchar *colon = strrchr(title, ':');
+	gchar *bare;
 
-	if (colon != NULL && colon != title && is_label(colon + 1)) {
-		*colon = '\0';
-		g_strchomp(title);
-	}
-	return title;
+	if (colon == NULL || colon == title || !is_label(colon + 1))
+		return title;
+	*colon = '\0';
+	g_strchomp(title);
+	bare = without_series_tail(title);
+	g_free(title);
+	return bare;
 }
 
 gchar *
@@ -325,7 +396,14 @@ title_parts(
 		*head = g_strdup(*whole);
 		return;
 	}
-	*head = part_key(title, (gssize)(colon - title));
+	/* The part before the colon without the groups of a series or an
+	 * edition's note at its end ("Grey (Deluxe Edition): A Novel"). */
+	{
+		g_autofree gchar *before = g_strndup(title, (gsize)(colon - title));
+		g_autofree gchar *bare = without_series_tail(before);
+
+		*head = part_key(bare, -1);
+	}
 	*subtitle = part_key(colon + 1, -1);
 	/* A publisher's label ("A Novel") is no subtitle. */
 	if (*subtitle != NULL && is_label(colon + 1))
@@ -350,12 +428,13 @@ axis_books_title_fits(
 	 * One"). */
 	if (whole != NULL && other_whole != NULL && strcmp(whole, other_whole) == 0)
 		return TRUE;
-	/* The same title before a subtitle: a subtitle missing on one side
-	 * fits; two different subtitles never do ("Saga: Book One" is not
-	 * "Saga: Book Two"). */
+	/* The same title before a subtitle: a subtitle missing on one side, or
+	 * the same on both ("Saga (Deluxe Edition): Book One"), fits; two
+	 * different subtitles never do ("Saga: Book One" is not "Saga: Book
+	 * Two"). */
 	if (head == NULL || other_head == NULL || strcmp(head, other_head) != 0)
 		return FALSE;
-	return subtitle == NULL || other_subtitle == NULL;
+	return subtitle == NULL || other_subtitle == NULL || strcmp(subtitle, other_subtitle) == 0;
 }
 
 /* Whether @word is an initial ("K.", "K") or a suffix of a name. */
@@ -462,6 +541,19 @@ fitting(
 	return TRUE;
 }
 
+/* Notes, in @unreadable (nullable), why the provider's latest answer that
+ * the file waits for could not be read; %NULL when it did not answer. */
+static void
+note_unreadable(
+	gchar                      **unreadable,
+	const AxisMetaSearchAnswer  *answer
+){
+	if (unreadable == NULL)
+		return;
+	g_free(*unreadable);
+	*unreadable = g_strdup(answer->unreadable);
+}
+
 /* A search of @title and @author at @provider: the works that fit. */
 static gboolean
 search(
@@ -472,6 +564,7 @@ search(
 	const gchar                *author,
 	GArray                     *fit,
 	gboolean                   *answered,
+	gchar                     **unreadable,
 	GError                    **error
 ){
 	g_autofree gchar *text = g_strdup_printf("%s %s", title, author);
@@ -491,6 +584,8 @@ search(
 		return FALSE;
 	}
 	*answered = !(answer.saved && answer.fetched_us == 0);
+	if (!*answered)
+		note_unreadable(unreadable, &answer);
 	ok = !*answered || fitting(conn, &answer, title, author, fit, error);
 	axis_meta_search_answer_clear(&answer);
 	return ok;
@@ -550,6 +645,7 @@ by_isbn(
 	gint64                     *title_id,
 	gboolean                   *fits,
 	gboolean                   *answered,
+	gchar                     **unreadable,
 	GError                    **error
 ){
 	g_autoptr(GError) local = NULL;
@@ -577,6 +673,8 @@ by_isbn(
 		return FALSE;
 	}
 	*answered = !(answer.saved && answer.fetched_us == 0);
+	if (!*answered)
+		note_unreadable(unreadable, &answer);
 	for (i = 0; answer.titles != NULL && i < answer.titles->len; i++) {
 		const AxisMetaTitle *t = g_ptr_array_index(answer.titles, i);
 
@@ -765,6 +863,74 @@ axis_books_match(
 	AxisBooksMatchHow          *how,
 	GError                    **error
 ){
+	return axis_books_match_full(self, conn, provider, said, title_id, fit, found, how, NULL, error);
+}
+
+/* The reason in @why (taken) given out when the file is left for no answer
+ * (@found), and freed otherwise. */
+static void
+give_unreadable(
+	AxisBooksFound   found,
+	gchar           *why,
+	gchar          **unreadable
+){
+	if (unreadable != NULL && found == AXIS_BOOKS_FOUND_NO_ANSWER) {
+		*unreadable = why;
+		return;
+	}
+	g_free(why);
+}
+
+static gboolean
+match(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	gint64                     *title_id,
+	GArray                     *fit,
+	AxisBooksFound             *found,
+	AxisBooksMatchHow          *how,
+	gchar                     **unreadable,
+	GError                    **error
+);
+
+gboolean
+axis_books_match_full(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	gint64                     *title_id,
+	GArray                     *fit,
+	AxisBooksFound             *found,
+	AxisBooksMatchHow          *how,
+	gchar                     **unreadable,
+	GError                    **error
+){
+	gchar *why = NULL;
+	gboolean ok;
+
+	if (unreadable != NULL)
+		*unreadable = NULL;
+	ok = match(self, conn, provider, said, title_id, fit, found, how, &why, error);
+	give_unreadable(ok ? *found : AXIS_BOOKS_FOUND_NONE, why, unreadable);
+	return ok;
+}
+
+static gboolean
+match(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	gint64                     *title_id,
+	GArray                     *fit,
+	AxisBooksFound             *found,
+	AxisBooksMatchHow          *how,
+	gchar                     **unreadable,
+	GError                    **error
+){
 	g_autofree gchar *author = axis_books_first_author(said->authors);
 	g_autofree gchar *cleaned = axis_books_clean_title(said->title, said->authors);
 	g_autofree gchar *dir_author = NULL;
@@ -783,7 +949,7 @@ axis_books_match(
 	by_folders = folders_fit(said, dir_author, dir_title);
 	/* 1. An ISBN the file gives, when its work is the one the file says. */
 	if (said->isbn != NULL) {
-		if (!by_isbn(self, conn, provider, said, &isbn_work, &fits, &answered, error))
+		if (!by_isbn(self, conn, provider, said, &isbn_work, &fits, &answered, unreadable, error))
 			return FALSE;
 		if (isbn_work > 0 && fits) {
 			*title_id = isbn_work;
@@ -822,7 +988,8 @@ axis_books_match(
 	/* 3. Its title and authors (the folder's author when it names none: the
 	 * title that has to fit is still the file's own). */
 	if (said->title != NULL && (author != NULL || dir_author != NULL)) {
-		if (!search(self, conn, provider, cleaned, author != NULL ? author : dir_author, fit, &answered, error))
+		if (!search(self, conn, provider, cleaned, author != NULL ? author : dir_author, fit, &answered, unreadable,
+		        error))
 			return FALSE;
 		if (!answered) {
 			*found = AXIS_BOOKS_FOUND_NO_ANSWER;
@@ -835,7 +1002,7 @@ axis_books_match(
 	if (fit->len == 0 && by_folders) {
 		g_autofree gchar *dir_clean = axis_books_clean_title(dir_title, dir_author);
 
-		if (!search(self, conn, provider, dir_clean, dir_author, fit, &answered, error))
+		if (!search(self, conn, provider, dir_clean, dir_author, fit, &answered, unreadable, error))
 			return FALSE;
 		if (!answered) {
 			*found = AXIS_BOOKS_FOUND_NO_ANSWER;
@@ -864,7 +1031,7 @@ axis_books_match(
 	} else if (dir_author != NULL && dir_title != NULL && !by_folders) {
 		/* Its folders name another book than it says it is: offered, never
 		 * taken (a provider that does not answer now only offers nothing). */
-		if (!search(self, conn, provider, dir_title, dir_author, fit, &answered, error))
+		if (!search(self, conn, provider, dir_title, dir_author, fit, &answered, NULL, error))
 			return FALSE;
 		if (!answered)
 			g_array_set_size(fit, 0);

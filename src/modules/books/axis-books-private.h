@@ -232,6 +232,29 @@ axis_books_match(
 	GError                    **error
 );
 
+/**
+ * axis_books_match_full:
+ * @unreadable: (out) (nullable) (optional): with %AXIS_BOOKS_FOUND_NO_ANSWER,
+ *   when the provider did answer but its answer could not be read: why, in
+ *   short and safe to show (AxisMetaSearchAnswer.unreadable); else %NULL
+ *
+ * axis_books_match(), telling a provider that did not answer from one whose
+ * answer could not be read.
+ */
+gboolean
+axis_books_match_full(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	gint64                     *title_id,
+	GArray                     *fit,
+	AxisBooksFound             *found,
+	AxisBooksMatchHow          *how,
+	gchar                     **unreadable,
+	GError                    **error
+);
+
 /* Whether @other is the title @title, each folded without a leading
  * article ("The Diamond Age" is "Diamond Age"): the whole titles alike, or
  * the same title before a subtitle that one of them lacks.  Two different

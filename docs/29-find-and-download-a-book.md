@@ -614,11 +614,49 @@ Open **System**, then **Sources**, then **Book details**. The page says:
   cover of a book that Hardcover has none for.
 - Whether Axis is signed in to Hardcover, since when, and how many of the
   day's questions it used.
-- Whether Hardcover's answers could not be read, and when.
+- When Hardcover last gave an answer that Axis could read, in UTC.
+- If Axis couldn't read Hardcover's last answer: when, why, and how many
+  answers in a row Axis couldn't read.
 - Whether a contact address for Open Library is set.
 
 Every page that shows a book's details or cover names the provider that
 gave them.
+
+### When Axis can't read Hardcover's answers
+
+Axis reads each of Hardcover's answers strictly, and keeps nothing it can't
+read. When one book, edition or series place in an answer has a shape that
+Axis doesn't read, Axis leaves that one out and uses the rest of the
+answer. The system log has one line for such an answer: how many entries
+Axis left out, why it left out the first, and the first one's Hardcover
+id.
+
+Axis can't read an answer when the answer as a whole has another shape:
+it isn't JSON, it has no data, a list is missing, or none of a list's
+entries can be read. Axis then shows the details it stored before, and the
+**Hardcover** card says when that happened and why.
+
+One such answer among good ones is no notice. After three answers in a row
+that Axis can't read, **Needs attention** lists "Hardcover's answers cannot
+be read" with the reason. The next answer that Axis can read ends it.
+
+When Hardcover says that Axis's question no longer fits its catalog, the
+card and the notice also say that a newer version of Axis may be needed.
+When Hardcover answers with an error of its own, such as a timeout or a
+database error, Axis counts that as no answer: it tries again later, as
+when Hardcover is down, and the answers aren't marked as unreadable.
+
+### How Axis matches a title
+
+When Axis looks a file's title up, it leaves out a last bracket that only
+notes the edition, as it leaves out a series and a publisher's label such
+as "A Novel". For example, Axis looks up "The Lanternwright (with bonus
+short story The Copperfen Gate): A Novel" as "The Lanternwright". A note of
+the edition starts with "with", "includes", "including", "plus" or
+"featuring", or holds a word such as "bonus", "edition", "unabridged",
+"tie-in", "excerpt", "illustrated", "anniversary" or "deluxe". A bracket
+that names an omnibus, a box set or a volume, such as "(Omnibus Edition)"
+or "(Part 2)", stays, because those are other books.
 
 ## The checklist on the dashboard
 
@@ -636,7 +674,8 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "No books provider can answer now" | Axis can't use Open Library, for example because the module was switched off while the page was open. | Open **Book details**, which says why. |
 | "Hardcover did not answer (...), so Open Library answered instead." | Hardcover refused, didn't answer in time, or Axis used the day's questions. | Open **Book details**, which says why. |
 | "Hardcover sign-in is not available" | This build of Axis has no Hardcover client id, and none is set in **Settings**. | Set **Hardcover client id** in the **Books** card of **Settings**, or use a build that has one. |
-| "Hardcover's answers cannot be read" in **Needs attention** | Hardcover answered in a shape that this version of Axis doesn't read. Axis keeps the details it stored before and shows them. | Update Axis. |
+| "Hardcover's answers cannot be read" in **Needs attention** | Three of Hardcover's answers in a row had a shape that Axis doesn't read. The notice gives the reason. Axis keeps the details it stored before and shows them. | Open **Book details** to read when and why. If the notice says that a newer version of Axis may be needed, update Axis. Otherwise, wait: the next answer that Axis can read ends the notice. |
+| "Hardcover's answer about this file could not be read: ..." on a file of the import folder | Hardcover answered about the file, and Axis couldn't read the answer. | Nothing. Axis tries again later, as when Hardcover doesn't answer. |
 | "The sign-in was declined at Hardcover." | Someone declined Axis at Hardcover. | Start the sign-in again. |
 | "... knows no book with the ISBN ..." | Open Library has no edition with that ISBN. | Check the digits, or search by the title or the author. |
 | "Axis manages that book already." | The book is in Books, perhaps found by another edition's ISBN. | Follow **Open the book**. |
@@ -705,6 +744,14 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   Open Library and at Hardcover, and a cover from Hardcover's image host,
   are covered by the test suite with stand-ins
   (`tests/test-meta-hardcover.c`).
+- Hardcover's answers with a book, an edition or a series place of another
+  shape, a question that no longer fits, an error of Hardcover's own, the
+  notice after three answers in a row and the **Hardcover** card are
+  covered by the test suite on 2026-12-21 with a stand-in Hardcover
+  (`tests/test-meta-hardcover.c` and its fuzz target). A title with a note
+  of its edition is covered by `tests/test-identify-books.c` and
+  `tests/test-meta-hardcover.c`, and the import folder's reason by
+  `tests/test-books-import-folder.c`.
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,

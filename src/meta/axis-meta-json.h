@@ -78,6 +78,55 @@ axis_meta_json_date(
 gint
 axis_meta_json_year_of(const gchar *date);
 
+/* ── A GraphQL answer's errors ──────────────────────────────────── */
+
+/* The start of the reason of an answer refused because Axis's question no
+ * longer fits the provider's schema: "Axis's question no longer fits
+ * <label>: <its message>". */
+#define AXIS_META_GRAPHQL_SCHEMA_WHY "Axis's question no longer fits "
+
+/* The most characters of a provider's own message that are kept. */
+#define AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS 200
+
+/**
+ * axis_meta_json_graphql_refused:
+ * @label: the provider's name for people
+ * @root: the answer's top object
+ *
+ * Whether a GraphQL answer says the question was not answered: a list
+ * "errors" that is not empty (null or an empty list is none).  Its first
+ * error decides, by its message and its extensions.code: a code that says
+ * the question does not fit the schema (GraphQL's or Hasura's
+ * "validation-failed" and "parse-failed", and "not-supported") fails with
+ * %AXIS_META_ERROR_UNREADABLE, "<label>'s answer cannot be read: Axis's
+ * question no longer fits <label>: <message>"; any other error (a time-out,
+ * a database error, throttling, no code at all) is the provider not
+ * answering, %AXIS_META_ERROR_UNAVAILABLE, as a 5xx is.  A list of errors
+ * that cannot be read is %AXIS_META_ERROR_UNREADABLE.  The message kept is
+ * cleaned (valid UTF-8, no control characters) and cut to
+ * %AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS; the code to letters, digits and "-".
+ *
+ * Returns: %TRUE when it has errors (*@error then says what they mean)
+ */
+gboolean
+axis_meta_json_graphql_refused(
+	const gchar         *label,
+	const AxisJsonNode  *root,
+	GError             **error
+);
+
+/* The same for an answer as it came: %FALSE, with *@error, when it is JSON
+ * whose top object has errors (axis_meta_json_graphql_refused()); %TRUE for
+ * any other answer, which its reader reads (an answer that is not JSON is
+ * the reader's to refuse).  Parses only an answer that holds "errors". */
+gboolean
+axis_meta_json_graphql_answered(
+	const gchar  *label,
+	const gchar  *data,
+	gsize         length,
+	GError      **error
+);
+
 G_END_DECLS
 
 #endif /* AXIS_META_JSON_H */

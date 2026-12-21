@@ -72,9 +72,13 @@ complete scan, as it does for movies and series.
    only doesn't matter, and an author written "Example, Ann" is Ann Example.
    These don't matter either: a subtitle that's only a label, such as
    "A Novel" or "A Memoir"; a series in brackets at the end, such as
-   "(Saltmere Cycle, Book 3)" or "[Saltmere 3]"; the author's name and a
-   dash at the start of the title, as in "Example, Ann - The Lanternwright";
-   a stray ";" or "," after an author's name; and hyphens in a name.
+   "(Saltmere Cycle, Book 3)" or "[Saltmere 3]"; a note of the edition in
+   brackets at the end, such as "(with bonus short story The Copperfen
+   Gate)" or "(Movie Tie-in Edition)"; the author's name and a dash at the
+   start of the title, as in "Example, Ann - The Lanternwright"; a stray
+   ";" or "," after an author's name; and hyphens in a name. A bracket that
+   names an omnibus, a box set or a volume, such as "(Omnibus Edition)" or
+   "(Part 2)", does matter: those are other books.
 
    Axis uses the names of a file's folders only for a file filed as
    `Author/Title/` at the top of the Books folder. A loose file, one at the

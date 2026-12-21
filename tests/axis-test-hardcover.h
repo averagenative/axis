@@ -50,7 +50,10 @@ typedef enum
 	AXIS_TEST_HARDCOVER_BUSY,	/* 429 with Retry-After: 1 */
 	AXIS_TEST_HARDCOVER_BROKEN,	/* 500, after rotating the token (a renewal) */
 	AXIS_TEST_HARDCOVER_OTHER_SHAPE,	/* a work of another shape (a query) */
-	AXIS_TEST_HARDCOVER_CAPACITY	/* 403 request_exceeds_capacity (a query) */
+	AXIS_TEST_HARDCOVER_CAPACITY,	/* 403 request_exceeds_capacity (a query) */
+	AXIS_TEST_HARDCOVER_BOOK_OTHER_SHAPE,	/* a search's books with one of another shape (a query) */
+	AXIS_TEST_HARDCOVER_QUESTION_OLD,	/* 200 with a "validation-failed" error, to any query */
+	AXIS_TEST_HARDCOVER_GRAPHQL_BUSY	/* 200 with a "postgres-error" error, to any query */
 } AxisTestHardcoverMode;
 
 typedef struct _AxisTestHardcover AxisTestHardcover;

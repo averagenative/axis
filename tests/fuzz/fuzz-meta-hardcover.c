@@ -12,9 +12,13 @@
  * reader returns without crashing or allocating without bound, and what it
  * returns passes the checks the store applies before anything is kept:
  * axis_meta_title_check() and axis_meta_book_check() for every work.  A
- * failure of a GraphQL answer is always %AXIS_META_ERROR_UNREADABLE (or
- * %AXIS_META_ERROR_NOT_FOUND for a work that is not there) and returns
- * nothing.  A sign-in's answer read is within the limits the sign-in keeps
+ * failure of a GraphQL answer is always %AXIS_META_ERROR_UNREADABLE,
+ * %AXIS_META_ERROR_UNAVAILABLE (an answer with a GraphQL error that is not
+ * about the question's shape), or %AXIS_META_ERROR_NOT_FOUND for a work that
+ * is not there, and returns nothing, with nothing left out.  What a reader
+ * left out of an answer it read is told within bounds: a count and the
+ * first reason, valid UTF-8, short and free of control characters, and the
+ * works among them no more than the count.  A sign-in's answer read is within the limits the sign-in keeps
  * (a code a person can type, https addresses, tokens of printable
  * characters that differ); one not read leaves nothing behind.
  */
@@ -38,15 +42,43 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 static const gint64 search_ids[] = { 9100003, 9100001, 9100004, 9100099 };
 
+/* A failure: one of the errors a reader gives, a message of bounded
+ * clean text, and nothing left out told. */
 static void
 check_failure(
-	GError   *error,
-	gboolean  may_be_missing
+	GError                   *error,
+	gboolean                  may_be_missing,
+	AxisMetaHardcoverLeftOut *left
 ){
 	if (error == NULL || error->domain != AXIS_META_ERROR ||
-	    (error->code != AXIS_META_ERROR_UNREADABLE && !(may_be_missing && error->code == AXIS_META_ERROR_NOT_FOUND)))
+	    (error->code != AXIS_META_ERROR_UNREADABLE && error->code != AXIS_META_ERROR_UNAVAILABLE &&
+	     !(may_be_missing && error->code == AXIS_META_ERROR_NOT_FOUND)) ||
+	    error->message == NULL || !g_utf8_validate(error->message, -1, NULL) || strlen(error->message) > 2000)
 		abort();
 	g_error_free(error);
+	axis_meta_hardcover_left_out_clear(left);
+}
+
+/* What a reader left out: a count, the first reason when there is one,
+ * and no more works than entries. */
+static void
+check_left_out(AxisMetaHardcoverLeftOut *left)
+{
+	const gchar *p;
+
+	if (left->works > left->count || (left->count > 0) != (left->why != NULL) || left->id < 0)
+		abort();
+	if (left->why != NULL) {
+		if (!g_utf8_validate(left->why, -1, NULL) || strlen(left->why) > 2000 || left->why[0] == '\0')
+			abort();
+		for (p = left->why; *p != '\0'; p++) {
+			if ((guchar)*p < 0x20 || *p == 0x7f)
+				abort();
+		}
+	}
+	axis_meta_hardcover_left_out_clear(left);
+	if (left->count != 0 || left->why != NULL)
+		abort();
 }
 
 static void
@@ -78,18 +110,20 @@ check_work(
 	const gchar *text,
 	gsize        length
 ){
+	AxisMetaHardcoverLeftOut left = { 0 };
 	AxisMetaTitle *title = NULL;
 	GError *error = NULL;
 	gint64 canonical = -1;
 
-	if (!axis_meta_hardcover_parse_work(text, length, ASKED, &title, &canonical, &error)) {
-		if (title != NULL)
+	if (!axis_meta_hardcover_parse_work(text, length, ASKED, &title, &canonical, &left, &error)) {
+		if (title != NULL || left.count != 0)
 			abort();
-		check_failure(error, TRUE);
+		check_failure(error, TRUE, &left);
 		return;
 	}
-	if (error != NULL || canonical < 0 || canonical == 9100003)
+	if (error != NULL || canonical < 0 || canonical == 9100003 || left.works != 0)
 		abort();
+	check_left_out(&left);
 	check_title(title, TRUE);
 	if (strcmp(title->provider_id, ASKED) != 0)
 		abort();
@@ -101,20 +135,22 @@ check_search(
 	const gchar *text,
 	gsize        length
 ){
+	AxisMetaHardcoverLeftOut left = { 0 };
 	GArray *ids = NULL;
 	GError *error = NULL;
 	gint64 found = -2;
 	guint i;
 	guint j;
 
-	if (!axis_meta_hardcover_parse_search(text, length, &ids, &found, &error)) {
-		if (ids != NULL)
+	if (!axis_meta_hardcover_parse_search(text, length, &ids, &found, &left, &error)) {
+		if (ids != NULL || left.count != 0)
 			abort();
-		check_failure(error, FALSE);
+		check_failure(error, FALSE, &left);
 		return;
 	}
 	if (error != NULL || ids == NULL || ids->len > AXIS_META_MAX_RESULTS || found < -1 || found > 1000000000)
 		abort();
+	check_left_out(&left);
 	for (i = 0; i < ids->len; i++) {
 		gint64 id = g_array_index(ids, gint64, i);
 
@@ -133,19 +169,21 @@ check_books(
 	const gchar *text,
 	gsize        length
 ){
+	AxisMetaHardcoverLeftOut left = { 0 };
 	GArray *ids = g_array_new(FALSE, FALSE, sizeof(gint64));
 	GPtrArray *titles = NULL;
 	GError *error = NULL;
 	guint i;
 
 	g_array_append_vals(ids, search_ids, G_N_ELEMENTS(search_ids));
-	if (!axis_meta_hardcover_parse_books(text, length, ids, &titles, &error)) {
-		if (titles != NULL)
+	if (!axis_meta_hardcover_parse_books(text, length, ids, &titles, &left, &error)) {
+		if (titles != NULL || left.count != 0)
 			abort();
-		check_failure(error, FALSE);
+		check_failure(error, FALSE, &left);
 	} else {
-		if (error != NULL || titles == NULL || titles->len > ids->len)
+		if (error != NULL || titles == NULL || titles->len > ids->len || left.works != left.count)
 			abort();
+		check_left_out(&left);
 		for (i = 0; i < titles->len; i++) {
 			const AxisMetaTitle *title = g_ptr_array_index(titles, i);
 			gint64 id;
@@ -165,15 +203,19 @@ check_isbn(
 	const gchar *text,
 	gsize        length
 ){
+	AxisMetaHardcoverLeftOut left = { 0 };
 	GError *error = NULL;
 	gint64 book = -1;
 
-	if (!axis_meta_hardcover_parse_isbn(text, length, &book, &error)) {
-		check_failure(error, FALSE);
+	if (!axis_meta_hardcover_parse_isbn(text, length, &book, &left, &error)) {
+		if (book != 0 || left.count != 0)
+			abort();
+		check_failure(error, FALSE, &left);
 		return;
 	}
-	if (error != NULL || book < 0)
+	if (error != NULL || book < 0 || left.works != 0)
 		abort();
+	check_left_out(&left);
 }
 
 static gboolean
@@ -258,19 +300,22 @@ check_series(
 	const gchar *text,
 	gsize        length
 ){
+	AxisMetaHardcoverLeftOut left = { 0 };
 	AxisMetaSeriesList *list = NULL;
 	GError *error = NULL;
 	guint i;
 
-	if (!axis_meta_hardcover_parse_series(text, length, "7100001", &list, &error)) {
+	if (!axis_meta_hardcover_parse_series(text, length, "7100001", &list, &left, &error)) {
 		if (list != NULL)
 			abort();
-		check_failure(error, TRUE);
+		check_failure(error, TRUE, &left);
 		return;
 	}
+	/* A list that left a work out is cut: nothing is taken out by it. */
 	if (error != NULL || list == NULL || list->series == NULL || list->series->name == NULL ||
-	    list->titles->len != list->places->len || list->titles->len == 0)
+	    list->titles->len != list->places->len || list->titles->len == 0 || (left.works > 0 && !list->cut))
 		abort();
+	check_left_out(&left);
 	for (i = 0; i < list->titles->len; i++) {
 		const AxisMetaTitle *title = g_ptr_array_index(list->titles, i);
 		const AxisMetaBookSeries *place = g_ptr_array_index(list->places, i);
@@ -295,19 +340,21 @@ check_author_works(
 	const gchar *text,
 	gsize        length
 ){
+	AxisMetaHardcoverLeftOut left = { 0 };
 	GPtrArray *titles = NULL;
 	GError *error = NULL;
 	guint entries = 0;
 	guint i;
 
-	if (!axis_meta_hardcover_parse_author_works(text, length, &titles, &entries, &error)) {
-		if (titles != NULL)
+	if (!axis_meta_hardcover_parse_author_works(text, length, &titles, &entries, &left, &error)) {
+		if (titles != NULL || left.count != 0)
 			abort();
-		check_failure(error, FALSE);
+		check_failure(error, FALSE, &left);
 		return;
 	}
-	if (error != NULL || titles == NULL || titles->len > entries)
+	if (error != NULL || titles == NULL || titles->len + left.works > entries)
 		abort();
+	check_left_out(&left);
 	for (i = 0; i < titles->len; i++)
 		check_title(g_ptr_array_index(titles, i), FALSE);
 	g_ptr_array_unref(titles);

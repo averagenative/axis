@@ -1,0 +1,147 @@
+0{
+ "data": {
+  "books_by_pk": {
+   "id": 9100003,
+   "title": "The Copperfen Gate",
+   "subtitle": "A Saltmere Tale",
+   "release_date": "2021-04-06",
+   "release_year": "2021",
+   "compilation": false,
+   "is_partial_book": false,
+   "canonical_id": null,
+   "image": {
+    "url": "https://assets.hardcover.app/editions/6100003/made-up-copperfen-cover.jpg"
+   },
+   "contributions": [
+    {
+     "contribution": null,
+     "author": {
+      "id": 8100001,
+      "name": "Ann Example"
+     }
+    },
+    {
+     "contribution": "Translator",
+     "author": {
+      "id": 8100002,
+      "name": "Bea Sample"
+     }
+    },
+    {
+     "contribution": "Foreword",
+     "author": {
+      "id": 8100003,
+      "name": "Cal Placeholder"
+     }
+    }
+   ],
+   "description": "A made-up third tale of the Saltmere Cycle.",
+   "book_series": [
+    {
+     "position": 3,
+     "details": "3",
+     "compilation": false,
+     "featured": true,
+     "series": {
+      "id": 7100001,
+      "name": "Saltmere Cycle",
+      "primary_books_count": 5
+     }
+    },
+    {
+     "position": null,
+     "details": null,
+     "compilation": false,
+     "featured": false,
+     "series": {
+      "id": 7100002,
+      "name": "Made-up Harbour Tales",
+      "primary_books_count": null
+     }
+    }
+   ],
+   "editions": [
+    {
+     "id": 6100003,
+     "isbn_13": "9780000000033",
+     "isbn_10": "0000000035",
+     "asin": null,
+     "title": "The Copperfen Gate",
+     "edition_format": "Paperback",
+     "reading_format_id": 1,
+     "release_date": "2021-04-06",
+     "language": {
+      "code2": "en",
+      "code3": "eng"
+     },
+     "publisher": {
+      "name": "Made-up House"
+     }
+    },
+    {
+     "id": 6100004,
+     "isbn_13": "9780000000040",
+     "isbn_10": null,
+     "asin": "B000000002",
+     "title": "The Copperfen Gate",
+     "edition_format": "Kindle Edition",
+     "reading_format_id": 4,
+     "release_date": "2021-04-06",
+     "language": {
+      "code2": "en",
+      "code3": "eng"
+     },
+     "publisher": {
+      "name": "Made-up House"
+     }
+    },
+    {
+     "id": 6100005,
+     "isbn_13": null,
+     "isbn_10": null,
+     "asin": null,
+     "title": "The Copperfen Gate",
+     "edition_format": "Audiobook",
+     "reading_format_id": 2,
+     "release_date": null,
+     "language": null,
+     "publisher": null
+    },
+    {
+     "id": 6100006,
+     "isbn_13": null,
+     "isbn_10": null,
+     "asin": null,
+     "title": "La Porte de Copperfen",
+     "edition_format": "Paperback",
+     "reading_format_id": 1,
+     "release_date": "2022-09-01",
+     "language": {
+      "code2": "fr",
+      "code3": "fre"
+     },
+     "publisher": {
+      "name": "Made-up Maison"
+     }
+    },
+    {
+     "id": 6100007,
+     "isbn_13": "9780000000033",
+     "isbn_10": null,
+     "asin": null,
+     "title": "The Copperfen Gate",
+     "edition_format": "Paperback",
+     "reading_format_id": 3,
+     "release_date": null,
+     "language": {
+      "code2": "en",
+      "code3": "eng"
+     },
+     "publisher": {
+      "name": "Made-up House"
+     }
+    }
+   ]
+  }
+ }
+}

@@ -1088,6 +1088,55 @@ unavailable(
 	answer->body = g_bytes_new_static("down", 4);
 }
 
+/* An answer of another shape than Axis reads. */
+static void
+other_shape(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	answer->status = 200;
+	answer->content_type = g_strdup("application/json");
+	answer->body = g_bytes_new_static("{\"docs\": 7}", 11);
+}
+
+/* add-books-module, task 15.16.  A provider that answers in a shape Axis
+ * does not read leaves the file identifying, tried again on the same
+ * back-off as one that does not answer, and its reason says that the
+ * answer about the file could not be read, and why. */
+static void
+test_provider_unreadable(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 's');
+	g_autofree gchar *dropped = inbox_path(fx, "tidewater.epub");
+	guint asked;
+
+	axis_test_plex_clear_routes(fx->ol->api);
+	axis_test_plex_set_handler(fx->ol->api, other_shape, NULL);
+	put(dropped, epub->data, epub->len);
+	settle(fx);
+	expect_q(fx, "identifying provider 1 true", "SELECT state || ' ' || reason || ' ' || tries || ' ' ||"
+		" (next_try_at IS NOT NULL)"
+		" FROM book_import_item");
+	expect_q(fx, "Open Library's answer about this file could not be read: it has no list of results; Axis tries "
+		"again later.", "SELECT reason_text FROM book_import_item");
+	g_assert_true(exists(dropped));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+	/* Not asked again before its time; then asked again. */
+	asked = axis_test_plex_n_requests(fx->ol->api);
+	run(fx);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->ol->api), ==, asked);
+	later(fx, 310);
+	run(fx);
+	expect_q(fx, "identifying 2", "SELECT state || ' ' || tries FROM book_import_item");
+	/* An answer that does not come: the reason says so. */
+	axis_test_plex_set_handler(fx->ol->api, unavailable, NULL);
+	later(fx, 910);
+	run(fx);
+	expect_q(fx, "identifying 3 Open Library did not answer; Axis tries again later.", "SELECT state || ' ' || tries"
+		" || ' ' || reason_text FROM book_import_item");
+}
+
 /* 5.35: A provider that cannot be reached leaves the file identifying,
  * tried again, never matched by a guess, with no notice until a day. */
 static void
@@ -2822,6 +2871,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/archive-left", Fixture, NULL, test_archive_left);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/other-disk", Fixture, NULL, test_other_disk);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/provider-down", Fixture, NULL, test_provider_down);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/provider-unreadable", Fixture, NULL, test_provider_unreadable);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/add-books-off", Fixture, NULL, test_add_books_off);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/read-only", Fixture, NULL, test_read_only);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/restart-in-each-state", Fixture, NULL, test_restart_in_each_state);

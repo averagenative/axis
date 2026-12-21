@@ -326,6 +326,14 @@ handle_query(
 	case AXIS_TEST_HARDCOVER_BROKEN:
 		answer_json(answer, 500, g_bytes_new_static("{}", 2));
 		return;
+	case AXIS_TEST_HARDCOVER_QUESTION_OLD:
+		answer_file(answer, 200, "errors.json");
+		add_headers(self, answer, FALSE);
+		return;
+	case AXIS_TEST_HARDCOVER_GRAPHQL_BUSY:
+		answer_file(answer, 200, "graphql-busy.json");
+		add_headers(self, answer, FALSE);
+		return;
 	default:
 		break;
 	}
@@ -372,7 +380,8 @@ handle_query(
 		else
 			name = g_strdup("search.json");
 	} else if (strstr(body, "books(where") != NULL) {
-		name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" : "books.json");
+		name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" :
+			self->query_mode == AXIS_TEST_HARDCOVER_BOOK_OTHER_SHAPE ? "books-other-shape.json" : "books.json");
 	} else if (strstr(body, "editions(where") != NULL) {
 		g_autofree gchar *isbn = variable(body, "isbn13");
 

@@ -1164,8 +1164,9 @@ test_duplicates_by_title_author(Fixture *fx, gconstpointer data)
 
 /* A title fits another folded whole, or when only one of them has a
  * subtitle; two different subtitles never fit.  A leading article on one
- * side only is no matter, and one author written "Last, First" is "First
- * Last". */
+ * side only is no matter, nor is a trailing group that names a series or is
+ * only a note of the edition (add-books-module, task 15.15), and one author
+ * written "Last, First" is "First Last". */
 static void
 test_title_fits(void)
 {
@@ -1190,7 +1191,15 @@ test_title_fits(void)
 		{ "Grey", "Grey (Saltmere Bk 3)" },
 		{ "Grey (Saltmere, #3)", "Grey" },
 		/* A year alone is no part of the title. */
-		{ "Grey (2019)", "Grey" }
+		{ "Grey (2019)", "Grey" },
+		/* Nor is a note of the edition (task 15.15). */
+		{ "The Lanternwright (with bonus short story The Copperfen Gate)", "The Lanternwright" },
+		{ "The Lanternwright (with bonus short story The Copperfen Gate): A Novel", "The Lanternwright" },
+		{ "The Lanternwright (Movie Tie-in Edition)", "The Lanternwright" },
+		{ "The Lanternwright", "The Lanternwright [Unabridged]" },
+		{ "The Lanternwright (Includes an Excerpt of Embers)", "The Lanternwright" },
+		{ "The Lanternwright (10th Anniversary Edition) (Saltmere Cycle, Book 1)", "The Lanternwright" },
+		{ "Grey (Deluxe Edition): Ashes", "Grey: Ashes" }
 	};
 	static const gchar *const differ[][2] = {
 		{ "The Lanternwright: Ashes", "The Lanternwright: Embers" },
@@ -1209,7 +1218,14 @@ test_title_fits(void)
 		{ "Ember Road: Book One", "Ember Road: Book One: Notes" },
 		{ "Ember Road", "Harbor of Echoes" },
 		{ "The", "A" },
-		{ "Quiet Orchard", "Quiet Orchards" }
+		{ "Quiet Orchard", "Quiet Orchards" },
+		/* An omnibus or a box set is another book; a volume one of several. */
+		{ "The Lanternwright (Omnibus Edition)", "The Lanternwright" },
+		{ "The Lanternwright (Deluxe Box Set)", "The Lanternwright" },
+		{ "Grey (Part 2)", "Grey" },
+		{ "Grey (Deluxe Edition, Part 2)", "Grey" },
+		{ "Grey (with Notes) (Part 2)", "Grey" },
+		{ "Grey (Deluxe Edition): Ashes", "Grey: Embers" }
 	};
 	static const gchar *const authors[][2] = {
 		{ "Example, Ann", "Ann Example" },
@@ -1267,7 +1283,15 @@ test_title_fits(void)
 			{ "The Lanternwright: A Novel", "Ann Example", "The Lanternwright" },
 			{ "Grey: Ashes: a thriller (Saltmere Cycle #3)", "Ann Example", "Grey: Ashes" },
 			{ "The Lanternwright: Embers", "Ann Example", "The Lanternwright: Embers" },
-			{ "A Novel", "Ann Example", "A Novel" }
+			{ "A Novel", "Ann Example", "A Novel" },
+			/* A note of the edition is left out too, before a label as well. */
+			{ "The Lanternwright (with bonus short story The Copperfen Gate): A Novel", "Example, Ann",
+			  "The Lanternwright" },
+			{ "The Lanternwright (Movie Tie-in Edition)", "Ann Example", "The Lanternwright" },
+			{ "Grey (Saltmere Cycle, Book 3): A Novel", "Ann Example", "Grey" },
+			{ "The Lanternwright (Omnibus Edition)", "Ann Example", "The Lanternwright (Omnibus Edition)" },
+			{ "Grey (Part 2)", "Ann Example", "Grey (Part 2)" },
+			{ "(Deluxe Edition)", "Ann Example", "(Deluxe Edition)" }
 		};
 
 		for (i = 0; i < G_N_ELEMENTS(cleaned); i++) {

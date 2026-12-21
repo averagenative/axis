@@ -3,15 +3,27 @@
 ## ADDED Requirements
 
 ### Requirement: Hardcover provider
-When the Books module is on, the daemon SHALL provide Hardcover as the primary provider of books: search by title, author or ISBN, a work's full record with its authors by role, its editions and its series with positions, a series with its works, and an author's works, read through Hardcover's GraphQL API at its own address. It SHALL be asked only for books. Its answers SHALL be read strictly: an answer that does not have the shape Axis reads SHALL fail, leave the stored records unchanged, and be a notice that Hardcover's answers cannot be read.
+When the Books module is on, the daemon SHALL provide Hardcover as the primary provider of books: search by title, author or ISBN, a work's full record with its authors by role, its editions and its series with positions, a series with its works, and an author's works, read through Hardcover's GraphQL API at its own address. It SHALL be asked only for books. Its answers SHALL be read strictly. An entry of a list (a book, an edition, a place in a series, an id) that does not have the shape Axis reads, or that Axis does not keep, SHALL be left out with its reason, and the rest of the answer SHALL be used; a list of works with an entry left out SHALL count as not whole, so that nothing stored is taken as gone from it. An answer whose frame cannot be read (not JSON, no data, a list missing where one must be, or a list none of whose entries can be read) SHALL fail and leave the stored records unchanged. A GraphQL error whose code says that Axis's question no longer fits Hardcover's schema SHALL be such an answer; any other GraphQL error SHALL be no answer, tried again later and counted as a failure for the back-off. Each answer that cannot be read SHALL be logged once, at warning, with the question's kind and the reason; each answer read with entries left out SHALL be logged once with how many, the first reason and its Hardcover id; neither SHALL hold a token. The provider's status SHALL keep the reason of the last answer that could not be read, how many such answers came in a row, and when the last answer that could be read came. Only three answers in a row that cannot be read, with none read between, SHALL be a notice that Hardcover's answers cannot be read; it SHALL give the reason in short, and say that a newer version of Axis may be needed only when the question no longer fits. An answer read SHALL end it.
 
 #### Scenario: A work with its series
 - **WHEN** the work "The Copperfen Gate" by Ann Example is fetched and Hardcover gives it at position 3 of "Saltmere Cycle"
 - **THEN** the work, its authors, its editions with their ISBNs and its place in the series are stored, and its page shows "Saltmere Cycle, book 3"
 
 #### Scenario: An answer of another shape
-- **WHEN** Hardcover answers a work's request with a field of another type than Axis reads
-- **THEN** the request fails, the stored work is shown with its age, and "Needs attention" says that Hardcover's answers cannot be read, linking to the Book details page
+- **WHEN** Hardcover answers a work's request with a field of the work of another type than Axis reads
+- **THEN** the request fails, the stored work is shown with its age, and the Book details page says when Hardcover last gave an answer Axis could read and when and why the last one could not be read, and that one such answer is not a notice yet
+- **WHEN** two more answers in a row cannot be read
+- **THEN** "Needs attention" says that Hardcover's answers cannot be read and why, linking to the Book details page, and does not say that a newer version of Axis may be needed; the next answer read ends it
+
+#### Scenario: A book of another shape in a list
+- **WHEN** Hardcover answers a search with three books, one of which has its "compilation" as text
+- **THEN** that book is left out and logged with its reason and id, the search is read with the two others, Hardcover's answers stay readable, and a file that fits one of the two is identified
+
+#### Scenario: A question that no longer fits, and an error of Hardcover's own
+- **WHEN** Hardcover answers three questions in a row with a "validation-failed" error
+- **THEN** each answer cannot be read, and the notice says that Axis's question no longer fits Hardcover and that a newer version of Axis may be needed
+- **WHEN** Hardcover then answers with a "postgres-error" error
+- **THEN** the question is not answered and is tried again later, it counts as a failure for the back-off, and the answers are not marked as unreadable
 
 ### Requirement: A cover from Hardcover is fetched by Axis from Hardcover's image host only
 While Axis is signed in to Hardcover, the daemon SHALL read a work's cover from the address Hardcover gives for its image only when that address is HTTPS on Hardcover's image host (`assets.hardcover.app`), with no user, port, query or fragment, and with a plain path. Any other address SHALL be ignored, and Open Library's cover SHALL then be the work's cover, as before. Axis SHALL fetch the image itself into its artwork cache, without Hardcover's token and without following a redirect, and SHALL show it only from its own copy, on pages for people signed in to Axis. A cover of Open Library's already stored for a work SHALL NOT be replaced by Hardcover's. While Axis is not signed in to Hardcover, no cover SHALL be fetched from Hardcover.

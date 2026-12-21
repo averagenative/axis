@@ -752,3 +752,28 @@ What is attacked:
 How it ends:
 
 - [ ] 12.9 A report among the documents of this repository, with made-up values only: what was attacked and how, each finding with its input, what was not attacked, and the fix and the test of each finding. No release carries Books while a finding that touches a person's files or a secret is open.
+
+## 15. Reading Hardcover's answers, and a title's note of its edition (simple, after stages 4 and 5)
+
+`design.md`, "Reading Hardcover's answers" and "A note of the edition". On 2026-12-20 a running installation showed "Hardcover's answers cannot be read" for two days: one ebook's search answer was refused whole, the reason was never logged, the import folder said "Hardcover did not answer" and tried again 13 times, each time raising the notice again, and the file's ISBN, which named the right work, was refused because the title kept its bracketed bonus story. No migration.
+
+Build:
+
+- [x] 15.1 The reader leaves out an entry of a list that is not of the shape Axis reads, or that Axis does not keep (a book of a search, a place and an edition of a work, a place of a series, a book and an edition of an author's books, an id of a search, an edition of an ISBN), with its reason and its Hardcover id, and uses the rest; only an answer whose frame cannot be read, or a list none of whose entries can be read, fails. A work is read with all its people or not at all. A list of works with one left out is not whole: a series' list is cut and an author's list is not complete, so nothing is marked gone. A book's `compilation` may be null (assumption 10) (`src/meta/axis-meta-hardcover-parse.c`).
+- [x] 15.2 A GraphQL error: the first error's message (cleaned, at most 200 characters) and `extensions.code`. A code that says the question no longer fits the schema (`validation-failed`, `parse-failed` and the like) is an answer that cannot be read, "Axis's question no longer fits Hardcover: ..."; any other is no answer, `AXIS_META_ERROR_UNAVAILABLE`, a failure for the back-off (`src/meta/axis-meta-json.c`, `src/meta/axis-meta-signin.c`).
+- [x] 15.3 One log line for each answer: a warning for one that cannot be read, with the question's kind and why; a line of information for one read with entries left out, with how many, why the first was and its Hardcover id. No token in either (`src/meta/axis-meta-hardcover.c`).
+- [x] 15.4 The provider keeps, in memory, the reason of its last answer that could not be read, how many such answers came in a row, and when its last readable answer came; `AxisMetaProviderStatus` gives them, and a search's answer gives the reason when the provider answered but its answer could not be read (`src/meta/axis-meta-fetch.c`, `src/meta/axis-meta.c`).
+- [x] 15.5 The notice "Hardcover's answers cannot be read" only after three such answers in a row, with the reason in short; "a newer version of Axis may be needed" only when the question no longer fits. The **Hardcover** card of Book details says when Hardcover last gave an answer Axis could read, and when and why the last answer could not be read (`src/modules/books/axis-books-web.c`).
+- [x] 15.6 A trailing bracket that is only a note of the edition is left out when titles are matched and when the provider is asked, as a series is; an omnibus, a box set and a volume stay (`src/modules/books/axis-books-match.c`).
+- [x] 15.7 The import folder's reason for an answer that could not be read: "Hardcover's answer about this file could not be read: ...; Axis tries again later", on the same back-off (`src/modules/books/axis-books-import-folder.c`).
+- [x] 15.8 The fuzz target allows the new error and checks what is left out; seeds for a book, a place and an edition of another shape and for both kinds of GraphQL error; the stand-in Hardcover's fixtures and modes; the guide pages.
+
+Tests, `metadata` and `books`:
+
+- [x] 15.10 `/meta/hardcover/parse/left-out`: Entries of another shape left out of each list, with their reasons; a list none of whose entries can be read fails.
+- [x] 15.11 `/meta/hardcover/parse/graphql-errors`: A question that no longer fits is unreadable; a database error, a timeout and an error without a code are no answer; a long message with a control character is cut and cleaned.
+- [x] 15.12 `/meta/hardcover/other-shape`: One and two answers in a row that cannot be read are no notice, and the card says so; the third is; an answer read ends it.
+- [x] 15.13 `/meta/hardcover/question-old`: Three "validation-failed" answers make the notice with "a newer version of Axis may be needed"; a "postgres-error" answer is a failure for the back-off and leaves the count as it was.
+- [x] 15.14 `/meta/hardcover/book-left-out`: A search's books with one of another shape read with the two others, logged once, Hardcover still readable, and a file that fits one identified; a file whose title carries a note of its edition identified by its ISBN.
+- [x] 15.15 `/books/match/title-fits`: Notes of the edition fit; an omnibus, a box set and a volume do not.
+- [x] 15.16 `/books/import-folder/provider-unreadable`: The reason of a file whose answer could not be read, and its back-off.

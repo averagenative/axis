@@ -5,7 +5,7 @@
    "title": "The Copperfen Gate",
    "subtitle": "A Saltmere Tale",
    "release_date": "2021-04-06",
-   "release_year": 2021,
+   "release_year": "2021",
    "compilation": false,
    "is_partial_book": false,
    "canonical_id": null,
@@ -38,7 +38,7 @@
    "description": "A made-up third tale of the Saltmere Cycle.",
    "book_series": [
     {
-     "position": "three",
+     "position": 3,
      "details": "3",
      "compilation": false,
      "featured": true,
@@ -46,6 +46,17 @@
       "id": 7100001,
       "name": "Saltmere Cycle",
       "primary_books_count": 5
+     }
+    },
+    {
+     "position": null,
+     "details": null,
+     "compilation": false,
+     "featured": false,
+     "series": {
+      "id": 7100002,
+      "name": "Made-up Harbour Tales",
+      "primary_books_count": null
      }
     }
    ],

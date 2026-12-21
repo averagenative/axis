@@ -521,6 +521,7 @@ axis_meta_fetch_clear_provider(AxisMetaProviderEntry *provider)
 	drop_token(provider);
 	g_clear_pointer(&provider->refused, g_free);
 	g_clear_pointer(&provider->test_text, g_free);
+	g_clear_pointer(&provider->unreadable_why, g_free);
 	g_mutex_clear(&provider->token_lock);
 	g_cond_clear(&provider->login_done);
 }
@@ -852,6 +853,16 @@ axis_meta_fetch_set_found(
 
 	fetch->found_total = total >= 0 ? total : -1;
 	fetch->found_more = more;
+}
+
+void
+axis_meta_fetch_note_left_out(
+	AxisMetaFetch *fetch,
+	guint          works
+){
+	g_return_if_fail(fetch != NULL);
+
+	fetch->left_out = MIN((guint64)fetch->left_out + works, (guint64)G_MAXUINT);
 }
 
 /* ── Questions ──────────────────────────────────────────────────── */
@@ -1322,19 +1333,53 @@ run_ask(
 	return ok;
 }
 
+gchar *
+axis_meta_fetch_unreadable_why(
+	const GError                *error,
+	const AxisMetaProviderInfo  *info
+){
+	static const gchar used[] = "the answer cannot be used: ";
+	g_autofree gchar *own = NULL;
+	const gchar *why;
+
+	if (error == NULL || error->message == NULL)
+		return g_strdup("it is not of the shape Axis reads");
+	why = error->message;
+	own = info != NULL ? g_strdup_printf("%s's answer cannot be read: ", info->label) : NULL;
+	if (own != NULL && g_str_has_prefix(why, own))
+		why += strlen(own);
+	else if (g_str_has_prefix(why, used))
+		why += sizeof(used) - 1;
+	return axis_library_text_clean(why, AXIS_META_UNREADABLE_WHY_MAX_CHARS);
+}
+
 void
 axis_meta_fetch_mark_readable(
 	AxisMetaProviderEntry *provider,
-	gboolean               readable
+	gboolean               readable,
+	const GError          *why
 ){
+	gchar *text = readable ? NULL : axis_meta_fetch_unreadable_why(why, provider->info);
+
 	g_mutex_lock(&provider->token_lock);
-	provider->unreadable_us = readable ? 0 : g_get_real_time();
+	g_free(provider->unreadable_why);
+	provider->unreadable_why = text;
+	if (readable) {
+		provider->unreadable_us = 0;
+		provider->unreadable_runs = 0;
+		provider->readable_us = g_get_real_time();
+	} else {
+		provider->unreadable_us = g_get_real_time();
+		if (provider->unreadable_runs < G_MAXUINT)
+			provider->unreadable_runs++;
+	}
 	g_mutex_unlock(&provider->token_lock);
 }
 
 /* Runs @pending, and remembers whether the provider's answer to a search, a
- * title or a lookup could be read (AxisMetaProviderStatus.unreadable_us, the
- * notice that its answers cannot be read). */
+ * title or a lookup could be read (AxisMetaProviderStatus.unreadable_us and
+ * the rest, the notice that its answers cannot be read).  An answer that did
+ * not come changes neither. */
 static gboolean
 run(
 	AxisMeta        *self,
@@ -1349,9 +1394,9 @@ run(
 	if (pending->ask == AXIS_META_ASK_SEARCH || pending->ask == AXIS_META_ASK_FIND ||
 	    pending->ask == AXIS_META_ASK_TITLE) {
 		if (ok)
-			axis_meta_fetch_mark_readable(pending->provider, TRUE);
+			axis_meta_fetch_mark_readable(pending->provider, TRUE, NULL);
 		else if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE))
-			axis_meta_fetch_mark_readable(pending->provider, FALSE);
+			axis_meta_fetch_mark_readable(pending->provider, FALSE, local);
 	}
 	if (local != NULL)
 		g_propagate_error(error, local);
@@ -1733,6 +1778,9 @@ axis_meta_fetch_series_works(
 			"no series");
 		return FALSE;
 	}
+	/* A work its reader left out may be a member: none is taken out. */
+	if (fetch.left_out > 0)
+		list->cut = TRUE;
 	for (i = 0; i < list->titles->len; i++) {
 		if (!axis_meta_title_check(g_ptr_array_index(list->titles, i), entry->info->name, &problem)) {
 			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: %s", problem);
@@ -1828,8 +1876,9 @@ axis_meta_fetch_author_works(
 		/* A page is fetched within the background's time, each one. */
 		fetch.deadline_us = g_get_monotonic_time() + (gint64)background_ms(self) * 1000;
 		if (!more) {
+			/* Whole, unless its reader left a work out of a page. */
 			if (complete != NULL)
-				*complete = TRUE;
+				*complete = fetch.left_out == 0;
 			break;
 		}
 		/* At most AXIS_META_FOLLOW_MAX_PAGES pages of one author; and no
