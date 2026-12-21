@@ -5214,6 +5214,29 @@ test_encoder_crash_pauses(Fixture *fx, gconstpointer data)
 	axis_secret_free(g_steal_pointer(&shed));
 }
 
+/* An encoder that writes more than the cap on its standard output (as
+ * -progress does over an encode of hours) is not stopped for it. */
+static void
+test_encoder_long_progress(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	flag = g_build_filename(fx->t->dir, "fail-how", NULL);
+	ffmpeg = axis_test_failing_ffmpeg(fx->t->dir, flag);
+	w = start_worker_with(fx, ffmpeg);
+	axis_test_storage_write(flag, "chatty");
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "verifying");
+	stop_worker(fx, w);
+}
+
 /* ── The checks measured on a worker (verify-on-worker) ─────────── */
 
 /* Claims work of @kind as the worker of @token: %NULL when there is none. */
@@ -7378,6 +7401,7 @@ main(int argc, char **argv)
 	ADD("mount-without-identity", test_mount_without_identity);
 	ADD("claim-reads-source", test_claim_reads_source);
 	ADD("encoder-crash-pauses", test_encoder_crash_pauses);
+	ADD("encoder-long-progress", test_encoder_long_progress);
 	ADD("checks-on-worker", test_checks_on_worker);
 	ADD("checks-not-of-this-file", test_checks_not_of_this_file);
 	ADD("checks-refused", test_checks_refused);
