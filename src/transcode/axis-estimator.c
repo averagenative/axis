@@ -117,6 +117,15 @@ axis_estimator_get_string(
 	return value;
 }
 
+gboolean
+axis_estimator_get_boolean(
+	AxisEstimator *self,
+	const gchar   *key,
+	gboolean       fallback
+){
+	return declared(self, key) ? axis_settings_get_boolean(self->settings, key) : fallback;
+}
+
 void
 axis_estimator_get_config(
 	AxisEstimator      *self,
@@ -128,11 +137,7 @@ axis_estimator_get_config(
 	encoder = axis_estimator_get_string(self, AXIS_ESTIMATE_SETTING_ENCODER, "software");
 	if (!axis_encoder_family_from_string(encoder, &config->encoder))
 		config->encoder = AXIS_ENCODER_SOFTWARE;
-	{
-		g_autofree gchar *any = axis_estimator_get_string(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, "false");
-
-		config->any_picture = g_strcmp0(any, "true") == 0;
-	}
+	config->any_picture = axis_estimator_get_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
 }
 
 gchar *
