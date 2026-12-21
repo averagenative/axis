@@ -1,4 +1,4 @@
--- 20261219143116_books_series.sql - the follows of the Books module: a
+-- 20261221172952_books_series.sql - the follows of the Books module: a
 -- followed series, a followed author, and what each did with every work it
 -- met
 -- SPDX-License-Identifier: AGPL-3.0-or-later
@@ -112,5 +112,5 @@ ALTER TABLE book_event ADD CONSTRAINT book_event_kind CHECK (kind IN ('added', '
 	'skipped', 'grabbed', 'not_sent', 'failed', 'blocklisted', 'unblocked', 'removal', 'completed', 'abandoned',
 	'attention', 'imported', 'import_blocked', 'import_waiting', 'import_action', 'upgraded', 'hand_link',
 	'handed_over', 'handover_taken', 'handover_not_taken', 'taken_back', 'converted', 'convert_failed',
-	'identified', 'unlinked', 'in_calibre', 'handover_imported', 'followed', 'unfollowed')) NOT VALID;
+	'identified', 'unlinked', 'in_calibre', 'handover_imported', 'copy_removed', 'followed', 'unfollowed')) NOT VALID;
 ALTER TABLE book_event VALIDATE CONSTRAINT book_event_kind;
