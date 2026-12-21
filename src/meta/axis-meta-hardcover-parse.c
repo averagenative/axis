@@ -930,6 +930,13 @@ axis_meta_hardcover_parse_series(
 		g_ptr_array_add(result->titles, title);
 		g_ptr_array_add(result->places, place);
 	}
+	/* Entries none of which is a book Axis keeps (each with no book, or a
+	 * book merged into another or with no title) are no list of the series:
+	 * read as one, they would take every member out of it. */
+	if (result->titles->len == 0) {
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND, "%s lists no book in that series", LABEL);
+		return FALSE;
+	}
 	*out = g_steal_pointer(&result);
 	return TRUE;
 }

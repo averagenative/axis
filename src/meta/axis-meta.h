@@ -485,6 +485,15 @@ axis_meta_signin_get_status(
 void
 axis_meta_signin_status_clear(AxisMetaSigninStatus *status);
 
+/* Of today's requests to the provider @name, how many were asked with a
+ * share (the refresh of follows), as AxisMetaSigninStatus.share_used, read
+ * from memory only; 0 for a provider with no sign-in. */
+gint64
+axis_meta_signin_share_used(
+	AxisMeta    *self,
+	const gchar *name
+);
+
 /**
  * axis_meta_signin_start:
  *
@@ -963,8 +972,9 @@ axis_meta_fetch_series_works(
  * @title_ids: (out) (transfer full) (element-type gint64): the works the
  *   author wrote, as stored, each once, in the provider's order (the newest
  *   first)
- * @complete: (out) (optional): every page was read (none was cut at the most
- *   pages Axis reads)
+ * @complete: (out) (optional): the whole list was read: a page that was not
+ *   full ended it.  A full page at the most pages Axis reads, or a page
+ *   after the first that adds no work not listed before, cuts it.
  *
  * (Stage 5.)  Asks the provider, page by page (a question each), for the
  * works its author @key wrote, and stores each as a brief record with the

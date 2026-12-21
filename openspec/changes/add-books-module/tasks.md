@@ -590,6 +590,22 @@ Tests, `metadata`:
 
 - [x] 6.20 `/meta/hardcover/refresh-share-spent`: The refresh's share is spent. (In `tests/test-meta-hardcover.c`.)
 
+The review of pull request 143 (design.md, "Stage 4 and 5 as built", the review's list):
+
+- [x] 6.21 `/books/follow/end-keeps`, in `tests/test-web-books.c`: Stop following with "Also remove the books it added that have no file" keeps a book with a search queued and a book that another follow met, and removes a book only when nothing of it is anywhere, checked and removed in one transaction under the claim's lock; another follow's list says of a book a person removed that it was removed, and why.
+- [x] 6.22 `/books/follow/start-cut-short`, in `tests/test-web-books.c`: A start of "All books" whose first add fails keeps the follow with the person's choice and says so; the refresh then adds exactly the ticked books without asking Hardcover again.
+- [x] 6.23 `/books/follow/failed-reads`, in `tests/test-web-books.c`: A series answer with no book Axis keeps, and an author's list with no work while the follow met some, are failed reads that mark nothing gone and say that Hardcover may have merged it; the fuzz seed `series-no-book` holds the answer that made the fuzz check abort.
+- [x] 6.24 `/books/follow/failed-reads`: Three runs while Axis is signed out of Hardcover are no notice of any follow; a failure that is the follow's own is counted.
+- [x] 6.25 `/books/follow/weighed-again`, in `tests/test-web-books.c`: A novella skipped at 2.5 is added once Hardcover gives it a whole place.
+- [x] 6.26 `/books/follow/weighed-again`: A new book of the author's listed with no date when the follow begins waits for its date, and is added once it is dated after the follow began.
+- [x] 6.27 `/books/follow/not-again`, in `tests/test-web-books.c`: A book a person removed is not added by a follow begun anew, which says why.
+- [x] 6.28 `/books/follow/not-again`: A work Hardcover lists under a new key that is the same book as one Axis manages is not added a second time, and its reason names that book.
+- [x] 6.29 `/meta/hardcover/author-list-cut`, in `tests/test-meta-hardcover.c`: An author's list of one full page is whole; one still full at the tenth page, or a page answered twice, is cut.
+- [x] 6.30 `/books/follow/not-again`: An add for a follow that has ended adds nothing (the add locks the follow, which a refresh racing Stop following meets).
+- [x] 6.31 `/meta/hardcover/refresh-share-waits`, in `tests/test-meta-hardcover.c`: A follow that needs more of the share than is left waits for the next UTC day, and the follows behind it are read when there is share again.
+- [x] 6.32 `/web/books/follow-run-and-pages`, in `tests/test-web-books.c`: A run of the refresh keeps to its time and leaves the rest to the next run; past 200 follows, the Series page lists the others by name, each linking to its own page; a form's answer for a follow that is gone links to the page of its kind.
+- [x] 6.33 The help of `books.provider_budget` and the Series and Authors pages say that the share caps the refresh only; the notice and the follow's problem say that Hardcover may have merged a series or an author, and that following that one and stopping this one is the way out (in 6.23 and `/books/series/published-later`).
+
 ## 7. Stage 5: authors (simple, after stage 4)
 
 Build:

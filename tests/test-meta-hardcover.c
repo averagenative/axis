@@ -2012,6 +2012,142 @@ test_refresh_share_spent(Fixture *fx, gconstpointer data)
 	(void)data;
 }
 
+static void
+set_author_pages(
+	Fixture  *fx,
+	guint     pages,
+	gboolean  repeat
+){
+	g_mutex_lock(&fx->hc->lock);
+	fx->hc->author_pages = pages;
+	fx->hc->author_repeat = repeat;
+	g_mutex_unlock(&fx->hc->lock);
+}
+
+/*
+ * An author's list is read whole only when a page that is not full ends
+ * it: a list of exactly one full page asks once more and is whole; a list
+ * still full at the tenth page, or a page that brings no work not read
+ * already, is cut, and is said so (complete %FALSE), so that the module
+ * marks no work gone by it.
+ */
+static void
+test_author_list_cut(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gboolean complete = TRUE;
+	guint sent;
+
+	sign_in(fx);
+	/* One full page, then an empty one: whole. */
+	set_author_pages(fx, 1, FALSE);
+	sent = requests_to_hardcover(fx);
+	{
+		g_autoptr(GArray) works = NULL;
+
+		g_assert_true(axis_meta_fetch_author_works(fx->meta, AXIS_META_HARDCOVER_NAME, "8100002", 0, NULL, &works,
+			&complete, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(works->len, ==, 100);
+		g_assert_true(complete);
+		g_assert_cmpuint(requests_to_hardcover(fx), ==, sent + 2);
+	}
+	/* Still full at the tenth page: cut, not whole. */
+	set_author_pages(fx, 12, FALSE);
+	sent = requests_to_hardcover(fx);
+	{
+		g_autoptr(GArray) works = NULL;
+
+		g_assert_true(axis_meta_fetch_author_works(fx->meta, AXIS_META_HARDCOVER_NAME, "8100002", 0, NULL, &works,
+			&complete, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(works->len, ==, 1000);
+		g_assert_false(complete);
+		g_assert_cmpuint(requests_to_hardcover(fx), ==, sent + 10);
+	}
+	/* The same full page again: Axis stops at once, not whole. */
+	set_author_pages(fx, 5, TRUE);
+	sent = requests_to_hardcover(fx);
+	{
+		g_autoptr(GArray) works = NULL;
+
+		g_assert_true(axis_meta_fetch_author_works(fx->meta, AXIS_META_HARDCOVER_NAME, "8100002", 0, NULL, &works,
+			&complete, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(works->len, ==, 100);
+		g_assert_false(complete);
+		g_assert_cmpuint(requests_to_hardcover(fx), ==, sent + 2);
+	}
+	(void)data;
+}
+
+/*
+ * A follow that needs more of the day's share than is left waits for the
+ * next UTC day instead of staying first in line: the follows behind it are
+ * read before it when there is share again.
+ */
+static void
+test_refresh_share_waits(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisBooksFollowsReport report;
+	AxisBooksFollowSpec spec;
+	gint64 series = 0;
+	gint64 follow = 0;
+	guint added = 0;
+
+	sign_in(fx);
+	set_author_pages(fx, 1, FALSE);
+	{
+		g_autoptr(GArray) works = NULL;
+
+		g_assert_true(axis_meta_fetch_author_works(fx->meta, AXIS_META_HARDCOVER_NAME, "8100002", 0, NULL, &works,
+			NULL, &error));
+		g_assert_no_error(error);
+	}
+	g_assert_true(axis_meta_fetch_series_works(fx->meta, AXIS_META_HARDCOVER_NAME, "7100001", 0, NULL, &series,
+		&error));
+	g_assert_no_error(error);
+	memset(&spec, 0, sizeof(spec));
+	spec.kind = AXIS_BOOKS_FOLLOW_AUTHOR;
+	spec.target_id = query_int(fx, "SELECT author_id FROM meta_book_author_key WHERE value = '8100002'");
+	g_assert_true(axis_books_follow_start(fx->books, &spec, "root", &follow, &added, &error));
+	g_assert_no_error(error);
+	spec.kind = AXIS_BOOKS_FOLLOW_SERIES;
+	spec.target_id = series;
+	spec.main_only = TRUE;
+	g_assert_true(axis_books_follow_start(fx->books, &spec, "root", &follow, &added, &error));
+	g_assert_no_error(error);
+
+	/* A share of three; the author, first in line, now lists five full
+	 * pages: it asks three, and waits for the next UTC day. */
+	g_assert_true(axis_settings_set(fx->settings, "books.provider_budget", "3", &error));
+	g_assert_no_error(error);
+	set_author_pages(fx, 5, FALSE);
+	axis_test_db_exec(fx->t->db, "UPDATE book_follow SET next_refresh_at = now() - CASE kind WHEN 'author' THEN"
+		" interval '2 minutes' ELSE interval '1 minute' END");
+	g_assert_true(axis_books_follows_refresh(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.refreshed, ==, 0);
+	g_assert_cmpuint(report.waiting, ==, 2);
+	g_assert_cmpuint(report.failed, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'author' AND next_refresh_at ="
+		" (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC' AND failures = 0"),
+		==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'series' AND next_refresh_at <="
+		" now()"), ==, 1);
+
+	/* With share again, the series behind it is read; the author waits. */
+	g_assert_true(axis_settings_set(fx->settings, "books.provider_budget", "10", &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_books_follows_refresh(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'series' AND next_refresh_at >"
+		" now()"), ==, 1);
+	(void)data;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2034,5 +2170,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/budget", Fixture, NULL, test_budget);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-ends", Fixture, NULL, test_signin_ends);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refresh-share-spent", Fixture, NULL, test_refresh_share_spent);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/author-list-cut", Fixture, NULL, test_author_list_cut);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refresh-share-waits", Fixture, NULL, test_refresh_share_waits);
 	return g_test_run();
 }

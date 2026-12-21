@@ -3,8 +3,8 @@
 This page shows you how to follow a book series, so that Axis adds each
 book of the series that it doesn't manage yet, now and whenever Hardcover
 lists a new one. It also shows you why Axis leaves a book of the series out,
-how the daily refresh shares Hardcover's questions with your own searches,
-and how to stop following. The example series is "Saltmere Cycle" by Ann
+how much of Hardcover's day the daily refresh may use, and how to stop
+following. The example series is "Saltmere Cycle" by Ann
 Example. Allow about 10 minutes.
 
 Following adds books to **Books** as **Add** does, each with the follow's
@@ -57,10 +57,10 @@ You need:
      [Which books Axis adds](#which-books-axis-adds).
 4. Select **Follow this series**.
 
-Axis asks Hardcover for the series' books, adds each one that it takes, and
-opens the **Series** page at the follow. The follow's card lists every book
-of the series with its place, its state, and why Axis didn't take it. For
-example:
+Axis asks Hardcover for the series' books, keeps the follow with your
+choices, adds each book that it takes, and opens the follow's own page. Its
+card lists every book of the series with its place, its state, and why
+Axis didn't take it. For example:
 
 | Place | Book | State | Why it is not taken |
 | --- | --- | --- | --- |
@@ -71,8 +71,19 @@ example:
 | 3 | The Copperfen Gate (2021) | Wanted | |
 
 A book that the follow added says so on its page, in the **Added by** line:
-"The follow of the series Saltmere Cycle". Its history says "Added by the
-follow of the series Saltmere Cycle."
+"The follow of the series Saltmere Cycle", with a link to the follow's
+page. Its history says "Added by the follow of the series Saltmere Cycle."
+
+The **Series** page shows the cards of up to 200 followed series. Past 200,
+it lists the others by name in **More followed series**, each with a link
+to its own page.
+
+If a book can't be added while Axis follows the series, for example because
+the database was busy, Axis says "Followed, but not all of its books could
+be added yet" and links to the follow. The follow is kept with your
+choices, and its card says that its start isn't finished. Axis finishes the
+start as you chose it at the next read of the follow, or when you select
+**Read it again now**.
 
 ## Which books Axis adds
 
@@ -91,8 +102,18 @@ Axis never adds a book twice, and never changes a book that it manages:
 
 - A book that Axis already manages is listed with its state, and keeps its
   profile, folder and **Monitored** setting.
-- A book that you remove from **Books** isn't added again by the follow.
+- A book that you remove from **Books** isn't added again by any follow,
+  also one that you begin later. The card says **Removed from Books**, or
+  **Not taken** with the reason.
+- A book with the same title and author as a book that Axis manages, or as
+  one that you removed, isn't added. Hardcover sometimes lists one book
+  twice, for example after it merges two records under a new key. The card
+  says **Not taken** and names the other book.
 - A book that you stop monitoring stays stopped.
+
+A book that Axis left out for a reason that can change, such as its place
+in the series, is weighed again at each read. When Hardcover gives a
+novella at 2.5 a whole number of its own, such as 5, Axis adds it.
 
 A book whose first publication is after today is added as **Not out yet**.
 Axis searches for it once it's out.
@@ -115,13 +136,21 @@ shortest is 6 hours.
 Hardcover answers each account at most 5,000 questions a day on its free
 plan. Reading a series is one question. The refresh of followed series and
 authors asks at most **Hardcover questions a day for followed series and
-authors** (2,000 by default) of them a day, counted from midnight UTC, so
-that your own searches and adds keep the rest. The **Series** page says how
-many the refresh asked today.
+authors** (2,000 by default) a day, counted from midnight UTC. The setting
+caps the refresh only. It doesn't keep the rest of the day for your own
+searches, adds and follows, which aren't held to it, so keep it well below
+the 5,000. The **Series** page says how many questions the refresh asked
+today.
 
 When the refresh has used its share, the series that are left wait, and
-Axis reads them after midnight UTC. Your own searches, adds, follows and
-**Read it again now** still ask Hardcover until the day's 5,000 are used.
+Axis reads them after midnight UTC. A follow that needs more questions than
+were left, such as an author with many pages of books, waits for the next
+UTC day and doesn't hold up the others. Your own searches, adds, follows
+and **Read it again now** still ask Hardcover until the day's 5,000 are
+used.
+
+Each hourly run of the refresh reads follows for at most a minute. The
+follows that are left are read by the next run.
 
 Axis counts the refresh's share in its memory. A restart of Axis starts that
 count again.
@@ -140,8 +169,19 @@ quarter of the refresh's interval, at least an hour later. The card's
 **Problem** line says what went wrong. After three failed reads in a row,
 **Needs attention** says "The followed series Saltmere Cycle could not be
 read at Hardcover 3 times in a row", with what Hardcover answered, and links
-to the follow's card. The notice ends at the next good read. See
+to the follow's page. The notice ends at the next good read. See
 [See what needs your attention](19-see-what-needs-your-attention.md).
+
+A failure that is Hardcover's for every follow, such as Axis signed out,
+Hardcover switched off in Axis, or Hardcover down, isn't counted toward
+that notice, because the **Book details** page already says it once. The
+card's **Last read** line still says what went wrong. A failure is counted
+when it's the follow's own: Hardcover doesn't list the series any more, or
+it fails for this series while it answers the other follows.
+
+A failed read changes nothing that the follow recorded. When Hardcover
+lists no book in the series any more, the problem says that Hardcover may
+have merged the series into another.
 
 ## Stop following a series
 
@@ -150,9 +190,14 @@ to the follow's card. The notice ends at the next good read. See
    - Leave **Also remove the books it added that have no file** unticked
      to keep every book that the follow added.
    - Tick it to also remove each book that the follow added and that has
-     nothing anywhere: no file in a Books folder, none in a Calibre library,
-     none handed over, and no download under way. The other books stay.
+     nothing anywhere: no file of it in any state, none in a Calibre
+     library, none handed over, and no download, search or import under
+     way. A book that another follow also lists stays, and so do the other
+     books.
 3. Select **Stop following**.
+
+Axis checks each book and removes it in one step, so that a download that
+starts at that moment keeps its book.
 
 Nothing on a disk is deleted either way. A book that you added yourself,
 or that Axis managed before the follow, always stays. The history of
@@ -165,10 +210,12 @@ or that Axis managed before the follow, always stays. The history of
 | The book's page has no **Follow** line | The book has no series that Hardcover gave, or you aren't an administrator. A book that Open Library found first keeps Open Library's details. | Sign Axis in to Hardcover, then add a book of the series that **Find** shows from Hardcover. |
 | "Hardcover does not know this series by a key, so it cannot be followed." | Axis knows the series only from Open Library. | Sign Axis in to Hardcover, and find a book of the series again. |
 | "Following needs Axis signed in to Hardcover" on the **Series** page | Axis isn't signed in to Hardcover. Nothing new is added. | [Sign Axis in to Hardcover](29-find-and-download-a-book.md#sign-axis-in-to-hardcover). |
-| "You follow this series already." | The series has a follow. | Open its card on the **Series** page. |
+| "You follow this series already." | The series has a follow. | Select **Open the follow**. |
+| "Hardcover lists no book in the series Saltmere Cycle now. It may have merged the series into another" | Hardcover lists no book under the series' key. It may have merged the series into another one. | Find a book of the series again. If Hardcover now lists it in another series, follow that series and stop following this one. |
 | A novella or an omnibus isn't added | **Only main books** is ticked. | Stop following, and follow again with **Only main books** unticked. The books stay. |
 | A new book is listed at Hardcover but not added | The refresh hasn't read the series yet, or has used its share for the day. | Select **Read it again now**. |
-| A book that you removed isn't added back | Axis never adds again a book that you removed. | Add it from **Add**. |
+| A book that you removed isn't added back | No follow adds again a book that you removed. | Add it from **Add**. |
+| "Axis already manages a book of the same title by the same author" | Hardcover lists the book under a second key. | Nothing. If it's a different book, add it from **Add**. |
 
 ## What Axis doesn't do yet
 
@@ -192,5 +239,20 @@ or that Axis managed before the follow, always stays. The history of
   reads are covered by `/books/series/published-later`.
 - The refresh's share of Hardcover's day, the series that wait for the next
   day, and a person's search still answered are covered by
-  `/meta/hardcover/refresh-share-spent` (`tests/test-meta-hardcover.c`).
+  `/meta/hardcover/refresh-share-spent` (`tests/test-meta-hardcover.c`). A
+  follow that needs more than the share left waiting for the next UTC day
+  while the series behind it are read is covered by
+  `/meta/hardcover/refresh-share-waits`.
+- **Stop following** with the box ticked keeping a book with a search
+  queued and a book that another follow lists, and a removed book shown as
+  removed, are covered by `/books/follow/end-keeps`. A start cut short and
+  finished as chosen is covered by `/books/follow/start-cut-short`. Failed
+  reads that change nothing, the merge wording, and a signed-out Axis that
+  is no notice are covered by `/books/follow/failed-reads`. A novella given
+  a whole number added at the next read is covered by
+  `/books/follow/weighed-again`. A removed book not added by a new follow,
+  a book listed twice not added twice, and an add for an ended follow are
+  covered by `/books/follow/not-again`. The minute a run may take, the list
+  past 200 follows, and the follow's own page are covered by
+  `/web/books/follow-run-and-pages`.
 - Not run against the real Hardcover, and not tried in a browser.

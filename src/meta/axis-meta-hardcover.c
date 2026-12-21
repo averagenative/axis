@@ -456,7 +456,9 @@ hc_author_works(
 	if (!ask(fetch, author_works_query, variables, 2, &body, &data, &length, error) ||
 	    !axis_meta_hardcover_parse_author_works(data, length, titles, &entries, error))
 		return FALSE;
-	*more = entries >= AXIS_META_HARDCOVER_AUTHOR_PAGE && page < AXIS_META_HARDCOVER_AUTHOR_PAGES;
+	/* A full page may have more after it, the last page Axis reads too:
+	 * the caller then knows the list was cut. */
+	*more = entries >= AXIS_META_HARDCOVER_AUTHOR_PAGE;
 	return TRUE;
 }
 

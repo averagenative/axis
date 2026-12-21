@@ -1446,6 +1446,25 @@ axis_meta_signin_get_status(
 	}
 }
 
+gint64
+axis_meta_signin_share_used(
+	AxisMeta    *self,
+	const gchar *name
+){
+	AxisMetaProviderEntry *provider;
+	gint64 used;
+
+	g_return_val_if_fail(self != NULL, 0);
+
+	if ((provider = signin_entry(self, name, NULL)) == NULL)
+		return 0;
+	g_mutex_lock(&provider->signin->lock);
+	roll_day(provider->signin);
+	used = provider->signin->share_count;
+	g_mutex_unlock(&provider->signin->lock);
+	return used;
+}
+
 void
 axis_meta_signin_status_clear(AxisMetaSigninStatus *status)
 {

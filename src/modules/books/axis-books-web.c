@@ -1261,7 +1261,7 @@ follow_line(
 	HtmxNode *line = HTMX_NODE(htmx_p_new());
 
 	if (target->follow_id != 0) {
-		g_autofree gchar *href = g_strdup_printf("%s#follow-%" G_GINT64_FORMAT, path, target->follow_id);
+		g_autofree gchar *href = g_strdup_printf(AXIS_BOOKS_FOLLOW_PATH "/%" G_GINT64_FORMAT, target->follow_id);
 		g_autofree gchar *text = g_strdup_printf("%sfollowed. ", before);
 
 		ADD(lines, words_with_link(line, text, href, "Open its follow", "."));
@@ -1294,9 +1294,7 @@ follow_facts(
 	guint i;
 
 	if (work->follows.added_by != NULL) {
-		g_autofree gchar *href = g_strdup_printf("%s#follow-%" G_GINT64_FORMAT,
-			work->follows.added_by_kind == AXIS_BOOKS_FOLLOW_SERIES ? AXIS_BOOKS_SERIES_PATH : AXIS_BOOKS_AUTHORS_PATH,
-			work->follows.added_by_id);
+		g_autofree gchar *href = g_strdup_printf(AXIS_BOOKS_FOLLOW_PATH "/%" G_GINT64_FORMAT, work->follows.added_by_id);
 		g_autofree gchar *text = g_strdup_printf("The follow of %s. ", work->follows.added_by);
 
 		axis_web_browser_fact_node(facts, "Added by", words_with_link(HTMX_NODE(htmx_span_new()), text, href,

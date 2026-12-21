@@ -15,20 +15,33 @@
  *    library folder; with "Only main books" off, every work of it.  Every
  *    work it met is a row of book_follow_work, with what it did and why, so
  *    that it never adds a book twice and never adds again a book a person
- *    removed or stopped.
+ *    removed or stopped.  A work left out for a reason that may change (it
+ *    is skipped, or waits for its date) is weighed again at each read; what
+ *    was taken, managed already, first published before the follow, or left
+ *    unticked by a person is final.  No follow adds a work that a person
+ *    removed from Books, nor one that is the same book (by its title and
+ *    author) as a book Axis manages or one a person removed.
  *  - An author: "Only new books" adds nothing at once; "All books" adds
  *    what a person left ticked in the review (axis_books_author_review()).
  *    After that both add, as a refresh finds them, the author's works first
- *    published after the follow, in a language the profile takes (or, with
- *    a profile that takes any, the author's own language), that are neither
- *    a compilation, a part of a book, a summary or a guide, nor in the
- *    library already.
- *  - The refresh (the job books.refresh-follows, every hour) reads each
- *    follow once a day (books.refresh_follows), the least recently read
- *    first, and asks Hardcover with a share of its day
- *    (books.provider_budget): when the share is used up the follows left
- *    wait for the next day, and a person's searches and adds keep the rest.
- *    A follow whose refresh failed three times in a row is a notice.
+ *    published on or after the day of the follow, in a language the profile
+ *    takes (or, with a profile that takes any, the author's own language),
+ *    that are neither a compilation, a part of a book, a summary or a
+ *    guide, nor in the library already.  A work whose date does not yet say
+ *    whether it is before or after that day waits for it.
+ *  - A follow is kept, with the person's choice, before its start adds
+ *    anything: a start cut short (an error, a restart) is finished as
+ *    chosen by the next refresh, Read it again now, or following again.
+ *  - The refresh (the job books.refresh-follows, every hour, for at most a
+ *    minute a run) reads each follow once a day (books.refresh_follows),
+ *    the least recently read first, and asks Hardcover within a share of its
+ *    day (books.provider_budget), which caps the refresh only: when the
+ *    share is used up the follows left wait for the next day, and one that
+ *    needed more than was left waits for the next UTC day without holding
+ *    up the others.  A follow whose own read failed three times in a row
+ *    (its series or author not found, or a failure while Hardcover answered
+ *    other follows) is a notice that links to its page; a failure that is
+ *    Hardcover's for every follow (no sign-in, switched off, down) is not.
  *  - A work the provider no longer lists stays managed; its page says so.
  *    Removing a follow removes no book, unless the person ticks "Also
  *    remove the books it added that have no file".
@@ -49,6 +62,10 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_FOLLOWS_SCHEDULE        "books.refresh-follows"
 #define AXIS_BOOKS_FOLLOWS_INTERVAL_S      3600
 
+/* The longest a run of the refresh reads follows; the follows left are
+ * read by the next run. */
+#define AXIS_BOOKS_FOLLOWS_RUN_BUDGET_S    60
+
 /* The share of Hardcover's day for the refresh of follows, and how often a
  * follow is read again. */
 #define AXIS_BOOKS_SETTING_PROVIDER_BUDGET "books.provider_budget"
@@ -57,11 +74,18 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_SERIES_PATH             "/books/series"
 #define AXIS_BOOKS_AUTHORS_PATH            "/books/authors"
 
+/* A follow's own page: /books/follows/<id>, where its notice and its books'
+ * pages link. */
+#define AXIS_BOOKS_FOLLOW_PATH             "/books/follows"
+
 /* Refreshes that failed in a row before the follow is a notice. */
 #define AXIS_BOOKS_FOLLOW_NOTICE_AFTER     3
 
-/* The most follows of one kind a page lists, and works of a follow. */
+/* The most follows of one kind the Series or Authors page shows with
+ * their books (the others are listed by name, each linking to its own
+ * page), the most it lists at all, and the works of a follow shown. */
 #define AXIS_BOOKS_FOLLOWS_SHOWN           200
+#define AXIS_BOOKS_FOLLOWS_LISTED          10000
 #define AXIS_BOOKS_FOLLOW_WORKS_SHOWN      500
 
 typedef enum
@@ -102,12 +126,16 @@ typedef struct
  * @added: (out): how many books it added now
  *
  * A person follows: Hardcover is asked now (a person's question, outside the
- * refresh's share), the follow is kept, and what it takes is added.  Fails
- * with %AXIS_BOOKS_ERROR_EXISTS when it is followed already,
+ * refresh's share), the follow is kept with the person's choice in one
+ * transaction, and what it takes is added.  Fails with
+ * %AXIS_BOOKS_ERROR_EXISTS when it is followed already,
  * %AXIS_BOOKS_ERROR_INVALID when Hardcover has no key of it or a choice is
  * not one there is, and as the metadata layer fails (not signed in, the
  * day's budget used up, an answer that cannot be read): nothing is kept
- * then.
+ * then.  A failure while its books are added leaves the follow kept
+ * (*@follow_id set), its start to be finished as chosen by the next
+ * refresh, Read it again now, or following it again, which then finishes
+ * it instead of failing as followed already.
  */
 gboolean
 axis_books_follow_start(
@@ -121,9 +149,10 @@ axis_books_follow_start(
 
 /**
  * axis_books_follow_remove:
- * @remove_books: also remove the books it added that have no file (none in
- *   a Books folder, none in a Calibre library, none handed over, and no
- *   download in flight)
+ * @remove_books: also remove the books it added that have nothing anywhere
+ *   (axis_books_remove_bare(): no file in any state, none in a Calibre
+ *   library, nothing handed over, no download, search or import under way)
+ *   and that no other follow met
  * @removed: (out) (optional): how many books were removed
  *
  * Ends a follow.  The books it added stay managed unless @remove_books.
@@ -155,10 +184,11 @@ typedef struct
 	guint failed;		/* follows whose read failed */
 	guint added;		/* books added */
 	guint waiting;		/* follows due that wait for the next day's share */
+	guint left;		/* follows due left to the next run (its time used up) */
 } AxisBooksFollowsReport;
 
 /* The job's work: the follows that are due, the least recently read
- * first, within the share of the provider's day. */
+ * first, within the share of the provider's day and the run's time. */
 gboolean
 axis_books_follows_refresh(
 	AxisBooks               *self,
@@ -166,6 +196,11 @@ axis_books_follows_refresh(
 	AxisBooksFollowsReport  *report,
 	GError                 **error
 );
+
+/* For a test: the run's time in microseconds instead of
+ * AXIS_BOOKS_FOLLOWS_RUN_BUDGET_S (a negative value: that). */
+void
+axis_books_follows_test_budget(gint64 budget_us);
 
 /**
  * AxisBooksFollowWork:
@@ -177,9 +212,10 @@ axis_books_follows_refresh(
  * @position: (nullable) (a series) its place
  * @book_id: the managed book of it, 0 for none
  * @state: (nullable) what the follow did: "added", "managed", "skipped",
- *   "before"; %NULL in a review
+ *   "before", "unticked", "waiting"; %NULL in a review
  * @reason: (nullable) why it is left out (unticked in a review)
  * @gone: the provider no longer lists it
+ * @removed: a person removed its book from Books, and none is managed now
  * @book_state: the managed book's state, when @book_id
  */
 typedef struct
@@ -193,6 +229,7 @@ typedef struct
 	gchar         *state;
 	gchar         *reason;
 	gboolean       gone;
+	gboolean       removed;
 	AxisBookState  book_state;
 } AxisBooksFollowWork;
 
@@ -241,20 +278,34 @@ typedef struct
 	gint64               next_us;
 	gint                 failures;
 	gchar               *last_error;
-	GPtrArray           *works;	/* AxisBooksFollowWork: a series' in order, an author's newest first */
+	gboolean             started;	/* its start finished */
+	GPtrArray           *works;	/* AxisBooksFollowWork: a series' in order, an author's newest first; %NULL
+					 * for a follow listed by name only */
 	guint                earlier;	/* (an author) works from before the follow, not listed in @works */
 } AxisBooksFollowInfo;
 
 void
 axis_books_follow_info_free(AxisBooksFollowInfo *info);
 
-/* The follows of @kind, by name, each with its works. */
+/* The follows of @kind, by name: the first AXIS_BOOKS_FOLLOWS_SHOWN each
+ * with its works, the others (up to AXIS_BOOKS_FOLLOWS_LISTED) with none
+ * (@works %NULL). */
 gboolean
 axis_books_follows_list(
 	AxisBooks            *self,
 	AxisBooksFollowKind   kind,
 	GPtrArray           **follows,
 	GError              **error
+);
+
+/* The follow @id with its works, for its own page; *@info %NULL when there
+ * is none. */
+gboolean
+axis_books_follow_get(
+	AxisBooks             *self,
+	gint64                 id,
+	AxisBooksFollowInfo  **info,
+	GError               **error
 );
 
 /**

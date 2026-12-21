@@ -57,14 +57,19 @@ When you follow an author, you choose one of these:
 4. Select **Only new books**, then **Follow this author**.
 
 Axis asks Hardcover for the author's books, notes them, and adds none. The
-**Authors** page opens at the follow. When Hardcover lists a new book of
-hers, such as "The Saltmere Reckoning", first published in 2090, the next
-refresh adds it as **Not out yet**. Its page says "The follow of the author
-Ann Example" in its **Added by** line.
+follow's own page opens. When Hardcover lists a new book of hers, such as
+"The Saltmere Reckoning", first published in 2090, the next refresh adds it
+as **Not out yet**. Its page says "The follow of the author Ann Example" in
+its **Added by** line, with a link to the follow's page.
 
 A book that Hardcover lists only after you follow, but that was first
 published before that day, isn't added. The follow's card counts these as
 earlier books.
+
+A book that Hardcover lists without a date yet, or with only the year of
+the day you followed, waits for its date. The card says **Waiting for its
+date**. Axis adds it once Hardcover dates it on or after the day you
+followed.
 
 ## Follow an author with all books
 
@@ -88,9 +93,14 @@ earlier books.
    unticked. A book that Axis already manages can't be ticked.
 4. Select **Follow and add the ticked books**.
 
-Axis adds the ticked books and follows the author. A book that you left
-unticked isn't added later. After that, Axis adds each new book of hers, as
-**Only new books** does.
+Axis keeps the follow with your list, then adds the ticked books. A book
+that you left unticked isn't added later; the card says **Left unticked**.
+After that, Axis adds each new book of hers, as **Only new books** does.
+
+If a ticked book can't be added at once, Axis says "Followed, but not all
+of its books could be added yet". It adds exactly the books that you
+ticked at the next read of the follow, or when you select **Read it again
+now**, without asking Hardcover for the list again.
 
 ## Why Axis leaves a book out
 
@@ -107,14 +117,17 @@ Axis leaves out a book of the author, and says why, when:
   languages, Axis takes those. When it names none, Axis takes the author's
   own language: the one that most of the author's books are in. A book
   whose editions are all in another language is likely a translation.
+- You removed it from **Books**, or it has the same title and author as a
+  book that Axis manages or one that you removed.
 
 Axis takes a book whose language Hardcover doesn't say. Axis counts only
 the books that the author wrote, not the ones they translated or wrote a
 foreword for.
 
 Axis never adds a book twice, and never changes a book that it manages. A
-book that you remove from **Books** isn't added again, and a book that you
-stop monitoring stays stopped.
+book that you remove from **Books** isn't added again by any follow, and a
+book that you stop monitoring stays stopped. A book left out for a reason
+that can change, such as its language, is weighed again at each read.
 
 ## When Hardcover lists a new book
 
@@ -123,9 +136,11 @@ series. To read the author again at once, select **Read it again now** on
 the follow's card. Reading an author is one question to Hardcover for each
 100 of their books.
 
-The refresh shares Hardcover's questions with your own searches, and a
-failed read is said on the card and, after three in a row, in **Needs
-attention**, as for a series. See
+The refresh keeps to its share of Hardcover's day, and a failed read is said
+on the card and, after three in a row, in **Needs attention**, as for a
+series. When Hardcover lists no book of the author any more, though it
+listed some before, the read fails and changes nothing, and the problem says
+that Hardcover may have merged the author into another. See
 [How the refresh shares Hardcover's questions](35-follow-a-book-series.md#how-the-refresh-shares-hardcovers-questions)
 and [When a read fails](35-follow-a-book-series.md#when-a-read-fails).
 
@@ -134,8 +149,10 @@ and [When a read fails](35-follow-a-book-series.md#when-a-read-fails).
 1. Open **Media**, then **Books**, then **Authors**.
 2. In the author's card, leave **Also remove the books it added that have
    no file** unticked to keep every book that the follow added, or tick it
-   to remove each one that has no file, none in a Calibre library, none
-   handed over and no download under way.
+   to remove each one that has nothing anywhere: no file of it in any
+   state, none in a Calibre library, none handed over, and no download,
+   search or import under way. A book that another follow also lists
+   stays.
 3. Select **Stop following**.
 
 Nothing on a disk is deleted either way.
@@ -149,13 +166,15 @@ Nothing on a disk is deleted either way.
 | A book in the author's own language is unticked as a translation | Most of the author's books that Hardcover knows are in another language. | Tick it in the list, or add it from **Add**. |
 | "A book ticked is not one of the author's that the list showed." | The list was changed after Axis made it, or is too old. | Start the follow again from the author's book. |
 | An old book of the author isn't added | **Only new books** adds only books first published from the day you followed. | Add it from **Add**. |
+| "Hardcover lists no book of the author Ann Example now, though it listed some before. It may have merged the author into another" | Hardcover lists no book under the author's key. | Find a book of the author again. If Hardcover now lists it under another author, follow that author and stop following this one. |
 
 ## What Axis doesn't do yet
 
 - **Send to Kindle when it arrives** on a followed author isn't built.
 - A follow's format profile, library folder and choice of books can't be
   changed. Stop following and follow again: the books stay.
-- Axis reads at most 1,000 books of an author.
+- Axis reads at most 1,000 books of an author. For an author with more,
+  the list is cut, and Axis marks no book as no longer listed by it.
 - An author whom only Open Library knows can't be followed.
 
 ## Verified
@@ -170,4 +189,12 @@ Nothing on a disk is deleted either way.
   be ticked, nothing added before you confirm, a book the list didn't show
   refused, a viewer refused, and only the ticked books added, are covered
   by `/web/books/author-all-reviewed`.
+- A start cut short and finished with exactly the ticked books is covered
+  by `/books/follow/start-cut-short`. A book listed with no date that waits
+  for it and is added once dated is covered by
+  `/books/follow/weighed-again`. An author with no book any more read as a
+  failed read that changes nothing is covered by
+  `/books/follow/failed-reads`. A list cut at 1,000 books, or by a page
+  answered twice, read as not whole is covered by
+  `/meta/hardcover/author-list-cut` (`tests/test-meta-hardcover.c`).
 - Not run against the real Hardcover, and not tried in a browser.

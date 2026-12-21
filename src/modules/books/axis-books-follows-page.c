@@ -6,11 +6,14 @@
  * (add-books-module, stages 4 and 5, design.md section 8, tasks 6.2 and
  * 7.1.)  /books/series and /books/authors list the follows of their kind,
  * each with its books and their states, and what each left out and why
- * (each follow has the id follow-<id>, which its notice links to); then the
- * series (or authors) of the books Axis manages that no follow follows,
- * with "Follow this series" ("Follow this author").  Following, reading a
+ * (the first AXIS_BOOKS_FOLLOWS_SHOWN; the others by name, each linking to
+ * its own page); then the series (or authors) of the books Axis manages
+ * that no follow follows, with "Follow this series" ("Follow this author").
+ * Each follow has a page of its own, /books/follows/<id>, where its notice,
+ * its books' pages and the answers of its forms link.  Following, reading a
  * follow again and ending one are an administrator's, as adding a book is:
  *
+ *   GET  /books/follows/<id>                the follow's own page
  *   GET  /books/series/follow?series=<id>   the form: profile, folder,
  *                                           "Only main books"
  *   POST /books/series/follow
@@ -146,6 +149,19 @@ path_of(AxisBooksFollowKind kind)
 	return kind == AXIS_BOOKS_FOLLOW_SERIES ? AXIS_BOOKS_SERIES_PATH : AXIS_BOOKS_AUTHORS_PATH;
 }
 
+static const gchar *
+page_label(AxisBooksFollowKind kind)
+{
+	return kind == AXIS_BOOKS_FOLLOW_SERIES ? "Open the Series page" : "Open the Authors page";
+}
+
+/* The follow's own page. */
+static gchar *
+follow_href(gint64 id)
+{
+	return g_strdup_printf(AXIS_BOOKS_FOLLOW_PATH "/%" G_GINT64_FORMAT, id);
+}
+
 /* A select of the profiles, @chosen marked (0: the first). */
 static HtmxNode *
 profile_field(
@@ -253,8 +269,8 @@ hardcover_line(const AxisMetaSigninStatus *status)
 	{
 		g_autofree gchar *text = g_strdup_printf("Today the refresh of follows has asked Hardcover %" G_GINT64_FORMAT
 			" questions, of the %" G_GINT64_FORMAT " Axis has asked of its day. The share of the refresh is a setting "
-			"of Books (\"Hardcover questions a day for followed series and authors\"); the rest of the day stays for "
-			"your searches and adds.", status->share_used, status->budget_used);
+			"of Books (\"Hardcover questions a day for followed series and authors\"): it caps the refresh only, and "
+			"your own searches, adds and follows are not held to it.", status->share_used, status->budget_used);
 
 		return axis_web_storage_text("help", text);
 	}
@@ -305,15 +321,32 @@ state_words(const AxisBooksFollowWork *book)
 
 	if (book->book_id != 0)
 		state = axis_book_state_label(book->book_state);
-	else if (g_strcmp0(book->state, "added") == 0)
-		state = "Removed from Books since";
+	else if (book->removed || g_strcmp0(book->state, "added") == 0 || g_strcmp0(book->state, "managed") == 0)
+		state = "Removed from Books";
 	else if (book->state == NULL)
 		state = "Not read yet";
+	else if (g_strcmp0(book->state, "waiting") == 0)
+		state = "Waiting for its date";
+	else if (g_strcmp0(book->state, "unticked") == 0)
+		state = "Left unticked";
 	else
 		state = "Not taken";
 	if (book->gone)
 		return g_strdup_printf("%s; Hardcover no longer lists it here", state);
 	return g_strdup(state);
+}
+
+/* Why a work the follow has no book of is not taken. */
+static const gchar *
+why_words(const AxisBooksFollowWork *book)
+{
+	if (book->reason != NULL && g_strcmp0(book->state, "added") != 0 && g_strcmp0(book->state, "managed") != 0)
+		return book->reason;
+	if (book->removed || g_strcmp0(book->state, "added") == 0 || g_strcmp0(book->state, "managed") == 0)
+		return "A person removed it from Books, and no follow adds it again. To have it again, add it from Add.";
+	if (g_strcmp0(book->state, "unticked") == 0)
+		return "You left it unticked when the follow began.";
+	return "";
 }
 
 static HtmxNode *
@@ -368,7 +401,7 @@ works_table(const AxisBooksFollowInfo *info)
 		if (!series)
 			ADD(row, htmx_td_new_with_text(year));
 		ADD(row, htmx_td_new_with_text(state));
-		ADD(row, htmx_td_new_with_text(book->book_id == 0 && book->reason != NULL ? book->reason : ""));
+		ADD(row, htmx_td_new_with_text(book->book_id != 0 ? "" : why_words(book)));
 		ADD(body, row);
 	}
 	ADD(table, body);
@@ -384,6 +417,7 @@ follow_card(
 	HtmxNode *card = axis_web_storage_card(info->name);
 	HtmxNode *facts = axis_web_browser_facts_new();
 	g_autofree gchar *id = g_strdup_printf("follow-%" G_GINT64_FORMAT, info->id);
+	g_autofree gchar *kind = g_strdup(info->kind == AXIS_BOOKS_FOLLOW_SERIES ? "series" : "author");
 	g_autofree gchar *followed = axis_web_storage_format_time(info->followed_us, "");
 	g_autofree gchar *read = axis_web_storage_format_time(info->refreshed_us, "Not yet");
 	g_autofree gchar *next = axis_web_storage_format_time(info->next_us, "");
@@ -395,8 +429,8 @@ follow_card(
 			"series, not a compilation" : "Every book of the series, novellas and compilations too");
 	else
 		axis_web_browser_fact(facts, "Takes", info->all ? "All books (the ones left ticked when it began), then each "
-			"book first published after the follow began" : "Only new books: each book first published after the "
-			"follow began");
+			"book first published on or after the day the follow began" : "Only new books: each book first published "
+			"on or after the day the follow began");
 	axis_web_browser_fact(facts, "Format profile", info->profile != NULL ? info->profile : "?");
 	axis_web_browser_fact(facts, "Library folder", info->root != NULL ? info->root : "None yet");
 	if (info->followed_by != NULL) {
@@ -408,13 +442,23 @@ follow_card(
 	}
 	axis_web_browser_fact(facts, "Read at Hardcover", read);
 	axis_web_browser_fact(facts, "Read again", next);
+	if (!info->started)
+		axis_web_browser_fact(facts, "Start", "Not finished: Axis adds the books as they were chosen when the follow "
+			"began, at its next read or when you choose Read it again now.");
 	if (info->failures > 0) {
 		g_autofree gchar *text = g_strdup_printf("The last %d read%s failed: %s", info->failures,
 			info->failures == 1 ? "" : "s", info->last_error != NULL ? info->last_error : "Hardcover did not answer.");
 
 		axis_web_browser_fact(facts, "Problem", text);
+	} else if (info->last_error != NULL) {
+		g_autofree gchar *text = g_strdup_printf("The last read failed: %s Not counted as a problem of this follow: it "
+			"may be Hardcover's for every follow, which the Book details page says.", info->last_error);
+
+		axis_web_browser_fact(facts, "Last read", text);
 	}
 	ADD(card, facts);
+	if (info->works == NULL)
+		return card;
 	if (info->works->len == 0)
 		ADD(card, axis_web_storage_text(NULL, series ? "Hardcover lists no book of it yet." :
 			"No book of the author's is new since the follow began."));
@@ -434,11 +478,14 @@ follow_card(
 		HtmxForm *again = post_form(request, refresh);
 		HtmxForm *stop = post_form(request, remove);
 
+		ADD(again, hidden("kind", kind));
 		ADD(again, submit_button("Read it again now", NULL));
 		ADD(card, again);
 		ADD(card, axis_web_storage_text("help", "Stop following keeps every book the follow added in Books. Tick the "
-			"box to remove, as well, each book it added that has no file: none in a Books folder, none in a Calibre "
-			"library, none handed over and no download under way. Nothing on disk is deleted either way."));
+			"box to remove, as well, each book it added that has nothing anywhere: no file of it in any state, none in "
+			"a Calibre library, none handed over, and no download, search or import under way. A book that another "
+			"follow also lists stays. Nothing on disk is deleted either way."));
+		ADD(stop, hidden("kind", kind));
 		ADD(stop, axis_web_storage_checkbox_full(box, "Also remove the books it added that have no file", "books", FALSE,
 			FALSE));
 		ADD(stop, submit_button("Stop following", "button-danger"));
@@ -494,6 +541,34 @@ candidates_card(
 	return card;
 }
 
+/* The follows past the first AXIS_BOOKS_FOLLOWS_SHOWN, by name, each
+ * linking to its own page. */
+static HtmxNode *
+more_card(PageWork *work)
+{
+	gboolean series = work->kind == AXIS_BOOKS_FOLLOW_SERIES;
+	HtmxNode *card = axis_web_storage_card(series ? "More followed series" : "More followed authors");
+	HtmxUl *list = htmx_ul_new();
+	g_autofree gchar *text = g_strdup_printf("The page shows the books of the first %d follows, by name. Each of "
+		"these opens on a page of its own.", AXIS_BOOKS_FOLLOWS_SHOWN);
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "more-follows");
+	ADD(card, axis_web_storage_text("help", text));
+	for (i = AXIS_BOOKS_FOLLOWS_SHOWN; i < work->follows->len; i++) {
+		const AxisBooksFollowInfo *info = g_ptr_array_index(work->follows, i);
+		g_autofree gchar *href = follow_href(info->id);
+		HtmxLi *item = htmx_li_new();
+
+		ADD(item, axis_web_browser_link(href, info->name));
+		if (info->failures >= AXIS_BOOKS_FOLLOW_NOTICE_AFTER)
+			ADD(item, span_text(": its reads fail"));
+		ADD(list, item);
+	}
+	ADD(card, list);
+	return card;
+}
+
 static HtmxResponse *
 page_done(
 	AxisBooks   *self,
@@ -534,8 +609,14 @@ page_done(
 		ADD(content, axis_web_storage_text("no-results", series ? "You follow no series yet. Open a book of one and "
 			"choose Follow this series, or choose one below." : "You follow no author yet. Open a book of theirs and "
 			"choose Follow this author, or choose one below."));
-	for (i = 0; i < work->follows->len; i++)
-		ADD(content, follow_card(request, work, g_ptr_array_index(work->follows, i)));
+	for (i = 0; i < work->follows->len; i++) {
+		const AxisBooksFollowInfo *info = g_ptr_array_index(work->follows, i);
+
+		if (info->works != NULL)
+			ADD(content, follow_card(request, work, info));
+	}
+	if (work->follows->len > AXIS_BOOKS_FOLLOWS_SHOWN)
+		ADD(content, more_card(work));
 	ADD(content, candidates_card(work));
 	return axis_web_page_respond(request, series ? "Series" : "Authors", HTMX_NODE(content));
 }
@@ -565,6 +646,97 @@ handle_authors(HtmxRequest *request, GHashTable *params, gpointer user_data)
 {
 	(void)params;
 	return start_page(request, user_data, AXIS_BOOKS_FOLLOW_AUTHOR);
+}
+
+/* ── A follow's own page ────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64                id;
+	gboolean              admin;
+	AxisBooksFollowInfo  *info;
+	AxisMetaSigninStatus  status;
+	GError               *error;
+} OneWork;
+
+static void
+one_work_free(gpointer data)
+{
+	OneWork *work = data;
+
+	axis_books_follow_info_free(work->info);
+	axis_meta_signin_status_clear(&work->status);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+one_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	OneWork *work = data;
+
+	axis_meta_signin_get_status(self->meta, AXIS_META_HARDCOVER_NAME, &work->status);
+	(void)axis_books_follow_get(self, work->id, &work->info, &work->error);
+}
+
+static HtmxResponse *
+one_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	OneWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	const gchar *done = htmx_request_get_query_param(request, "done");
+	g_autofree gchar *heading = NULL;
+	PageWork page;
+	HtmxHeading *h1;
+	gboolean series;
+
+	(void)self;
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	if (work->info == NULL)
+		return axis_web_error_respond_link(request, 404, "Not found", "There is no such follow: it may have been "
+			"stopped. The Series and Authors pages list the follows there are.", AXIS_BOOKS_SERIES_PATH,
+			"Open the Series page");
+	series = work->info->kind == AXIS_BOOKS_FOLLOW_SERIES;
+	heading = g_strdup_printf(series ? "The followed series %s" : "The followed author %s", work->info->name);
+	h1 = htmx_h1_new();
+	htmx_node_set_text_content(HTMX_NODE(h1), heading);
+	ADD(content, h1);
+	ADD(content, line_with_link(NULL, series ? "A followed series, with its books and what Axis took of them. All the "
+		"follows of series are on the " : "A followed author, with their books and what Axis took of them. All the "
+		"follows of authors are on the ", path_of(work->info->kind), series ? "Series page" : "Authors page", "."));
+	if (g_strcmp0(done, "followed") == 0)
+		ADD(content, axis_web_storage_text("notice notice-ok", "Followed. The list below says which books Axis "
+			"added, and why it left any out."));
+	else if (g_strcmp0(done, "read") == 0)
+		ADD(content, axis_web_storage_text("notice notice-ok", "Read again at Hardcover. Any new book is in the list "
+			"below."));
+	ADD(content, hardcover_line(&work->status));
+	memset(&page, 0, sizeof(page));
+	page.kind = work->info->kind;
+	page.admin = work->admin;
+	ADD(content, follow_card(request, &page, work->info));
+	return axis_web_page_respond(request, heading, HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_follow_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	gint64 id = number_of(params != NULL ? g_hash_table_lookup(params, "id") : NULL);
+	OneWork *work;
+
+	if (id <= 0)
+		return axis_web_error_respond_link(request, 404, "Not found", "There is no such follow.",
+			AXIS_BOOKS_SERIES_PATH, "Open the Series page");
+	work = g_new0(OneWork, 1);
+	work->id = id;
+	work->admin = axis_web_request_is_admin(request);
+	return axis_books_web_dispatch(user_data, request, one_run, one_done, work, one_work_free);
 }
 
 /* ── The form that follows ──────────────────────────────────────── */
@@ -627,12 +799,10 @@ form_done(
 		return axis_web_error_respond_link(request, 404, "Not found", series ? "There is no such series." :
 			"There is no such author.", path_of(work->kind), series ? "Open the Series page" : "Open the Authors page");
 	if (work->target->follow_id != 0) {
-		g_autofree gchar *href = g_strdup_printf("%s#follow-%" G_GINT64_FORMAT, path_of(work->kind),
-			work->target->follow_id);
+		g_autofree gchar *href = follow_href(work->target->follow_id);
 
 		return axis_web_error_respond_link(request, 409, "Followed already", series ? "You follow this series "
-			"already." : "You follow this author already.", href, series ? "Open its follow on the Series page" :
-			"Open the follow on the Authors page");
+			"already." : "You follow this author already.", href, "Open the follow");
 	}
 	if (work->target->key == NULL)
 		return axis_web_error_respond_link(request, 400, "Cannot be followed", series ? "Hardcover does not know "
@@ -871,17 +1041,30 @@ start_done(
 	gpointer     data
 ){
 	StartWork *work = data;
-	g_autofree gchar *place = NULL;
+	g_autofree gchar *path = NULL;
 
 	(void)self;
+	/* Followed, its start not finished: the follow is kept with the
+	 * choice, and finishes it later. */
+	if (work->error != NULL && work->follow_id != 0) {
+		g_autofree gchar *href = follow_href(work->follow_id);
+		g_autofree gchar *text = g_strdup_printf("Followed, but not all of its books could be added yet: %s%s Axis "
+			"finishes the start as you chose it at the next read of the follow, or when you choose Read it again now "
+			"on its page.", work->error->message, g_str_has_suffix(work->error->message, ".") ? "" : ".");
+
+		axis_web_storage_audit(request, "%s %" G_GINT64_FORMAT " followed (follow %" G_GINT64_FORMAT ", start not "
+			"finished)", work->spec.kind == AXIS_BOOKS_FOLLOW_SERIES ? "series" : "author", work->spec.target_id,
+			work->follow_id);
+		return axis_web_error_respond_link(request, 503, "Followed, not finished", text, href, "Open the follow");
+	}
 	if (work->error != NULL)
 		return follow_error(request, work->spec.kind, work->error);
 	if (work->review)
 		return review_page(request, work);
 	axis_web_storage_audit(request, "%s %" G_GINT64_FORMAT " followed (follow %" G_GINT64_FORMAT ", %u books added)",
 		work->spec.kind == AXIS_BOOKS_FOLLOW_SERIES ? "series" : "author", work->spec.target_id, work->follow_id, work->added);
-	place = g_strdup_printf("follow-%" G_GINT64_FORMAT, work->follow_id);
-	return axis_web_place_redirect(request, path_of(work->spec.kind), "followed", place);
+	path = follow_href(work->follow_id);
+	return axis_web_place_redirect(request, path, "followed", NULL);
 }
 
 /* The ids of the form's fields named @prefix<id> with the value "yes";
@@ -1023,13 +1206,15 @@ act_done(
 
 	(void)self;
 	if (work->error != NULL) {
+		/* Gone (stopped meanwhile): the page of its kind, as the form
+		 * said it. */
 		if (work->error->domain == AXIS_BOOKS_ERROR && work->error->code == AXIS_BOOKS_ERROR_NOT_FOUND)
-			return axis_web_error_respond_link(request, 404, "Not found", "There is no such follow.",
-				AXIS_BOOKS_SERIES_PATH, "Open the Series page");
+			return axis_web_error_respond_link(request, 404, "Not found", "There is no such follow: it may have been "
+				"stopped.", path_of(work->kind), page_label(work->kind));
 		if (work->error->domain == AXIS_META_ERROR || work->error->domain == AXIS_BOOKS_ERROR) {
 			g_autofree gchar *text = g_strdup_printf("Not read: %s%s", work->error->message,
 				g_str_has_suffix(work->error->message, ".") ? "" : ".");
-			g_autofree gchar *href = g_strdup_printf("%s#follow-%" G_GINT64_FORMAT, path_of(work->kind), work->id);
+			g_autofree gchar *href = follow_href(work->id);
 
 			return axis_web_error_respond_link(request, 503, "Not read", text, href, "Back to the follow");
 		}
@@ -1040,8 +1225,8 @@ act_done(
 			work->count);
 		return axis_web_place_redirect(request, path_of(work->kind), "unfollowed", NULL);
 	}
-	place = g_strdup_printf("follow-%" G_GINT64_FORMAT, work->id);
-	return axis_web_place_redirect(request, path_of(work->kind), "read", place);
+	place = follow_href(work->id);
+	return axis_web_place_redirect(request, place, "read", NULL);
 }
 
 static HtmxResponse *
@@ -1058,6 +1243,9 @@ start_act(
 		return axis_web_error_respond(request, 404, "Not found", "There is no such follow.");
 	work = g_new0(ActWork, 1);
 	work->id = id;
+	/* The kind the form says, for an answer when the follow is gone. */
+	work->kind = g_strcmp0(htmx_request_get_form_value(request, "kind"), "author") == 0 ? AXIS_BOOKS_FOLLOW_AUTHOR :
+		AXIS_BOOKS_FOLLOW_SERIES;
 	work->remove = remove;
 	work->books = remove && axis_web_storage_form_yes(request, "books");
 	work->user = g_strdup(axis_web_request_get_username(request));
@@ -1091,6 +1279,8 @@ axis_books_follows_register(
 		handle_follow_series, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_AUTHORS_PATH "/follow", AXIS_WEB_ROUTE_ADMIN,
 		handle_follow_author, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_BOOKS_FOLLOW_PATH "/:id", AXIS_WEB_ROUTE_DEFAULT,
+		handle_follow_page, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/follows/:id/refresh", AXIS_WEB_ROUTE_ADMIN, handle_refresh,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/follows/:id/remove", AXIS_WEB_ROUTE_ADMIN, handle_remove, self);

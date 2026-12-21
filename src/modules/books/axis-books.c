@@ -125,8 +125,9 @@ static const AxisSettingInfo settings_table[] = {
 	  "of your own. The sign-in itself is on the Book details page.", 0, "", 0, 200, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_PROVIDER_BUDGET, AXIS_SETTING_INTEGER, "Hardcover questions a day for followed series and authors",
 	  "The refresh of the series and authors you follow asks Hardcover at most this many questions a UTC day; the "
-	  "follows left wait for the next day. The rest of Hardcover's day (5,000 questions on its free plan) stays for "
-	  "your own searches and adds. Reading a series is one question, and a page of 100 of an author's books is one.",
+	  "follows left wait for the next day. It caps the refresh only: nothing is kept back for your own searches, "
+	  "adds and follows, which are not held to it, so keep it well below Hardcover's day (5,000 questions on its "
+	  "free plan). Reading a series is one question, and a page of 100 of an author's books is one.",
 	  0, "2000", 1, 5000, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_REFRESH_FOLLOWS, AXIS_SETTING_DURATION, "Read each followed series and author again every",
 	  "How often Axis asks Hardcover whether a followed series or author has a new book. A book it finds is added "
@@ -1475,9 +1476,10 @@ axis_books_add(
 	g_autofree gchar *label = NULL;
 	g_autofree gchar *text = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(AxisDbResult) followed = NULL;
 	g_autoptr(GError) local = NULL;
 	AxisMetaTitleAnswer answer;
-	const gchar *params[6];
+	const gchar *params[7];
 	gint64 profile_id = add->profile_id;
 	AxisDbConn *conn;
 	gboolean ok;
@@ -1527,10 +1529,28 @@ stored:
 	title = g_strdup_printf("%" G_GINT64_FORMAT, add->title_id);
 	params[0] = title;
 	ok = axis_db_conn_begin(conn, error) && check_choices(self, conn, &profile_id, add->root_id, error);
+	/* A follow's book: the follow is locked until the book and its record
+	 * are kept, so that a follow that ends meanwhile either waits for them
+	 * or has ended before, and then adds nothing. */
+	if (ok && add->follow_id != 0) {
+		const gchar *one[1];
+
+		follow = g_strdup_printf("%" G_GINT64_FORMAT, add->follow_id);
+		one[0] = follow;
+		ok = axis_db_conn_exec(conn, "SELECT kind FROM book_follow WHERE id = $1::bigint FOR SHARE", 1, one,
+			&followed, error);
+		if (ok && axis_db_result_get_n_rows(followed) == 0) {
+			axis_db_conn_rollback(conn, NULL);
+			axis_db_pool_release(self->pool, conn);
+			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "the follow has ended");
+			return FALSE;
+		}
+	}
 	if (ok) {
 		profile = g_strdup_printf("%" G_GINT64_FORMAT, profile_id);
 		root = g_strdup_printf("%" G_GINT64_FORMAT, add->root_id);
-		follow = g_strdup_printf("%" G_GINT64_FORMAT, add->follow_id);
+		if (follow == NULL)
+			follow = g_strdup("0");
 		params[1] = profile;
 		params[2] = root;
 		params[3] = add->monitored ? "true" : "false";
@@ -1538,10 +1558,10 @@ stored:
 			user : NULL;
 		params[5] = follow;
 		/* A follow's book is added as its kind ('series', 'author'). */
+		params[6] = followed != NULL ? axis_db_result_get_text(followed, 0, 0) : "hand";
 		ok = axis_db_conn_exec(conn, "INSERT INTO book (title_id, profile_id, root_id, monitored, added_by, follow_id,"
-			" added_how) SELECT $1::bigint, $2::bigint, nullif($3::bigint, 0), $4::boolean, $5, f.id,"
-			" coalesce(f.kind, 'hand') FROM (SELECT 1) one LEFT JOIN book_follow f ON f.id = $6::bigint"
-			" ON CONFLICT (title_id) DO NOTHING RETURNING id", 6, params, &result, error);
+			" added_how) VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), $4::boolean, $5,"
+			" nullif($6::bigint, 0), $7) ON CONFLICT (title_id) DO NOTHING RETURNING id", 7, params, &result, error);
 	}
 	if (ok && axis_db_result_get_n_rows(result) == 0) {
 		g_autoptr(AxisDbResult) existing = NULL;
@@ -1563,6 +1583,16 @@ stored:
 		text = add->how != NULL ? g_strdup(add->how) : g_strdup_printf("Added%s.", add->monitored ? "" :
 			", not monitored");
 		ok = axis_books_store_event(conn, *book_id, add->title_id, label, "added", text, user, 0, 0, error);
+	}
+	/* The follow's record of the work, with the book (stages 4 and 5). */
+	if (ok && add->follow_id != 0) {
+		const gchar *two[2];
+
+		two[0] = follow;
+		two[1] = title;
+		ok = axis_db_conn_exec(conn, "INSERT INTO book_follow_work (follow_id, title_id, state) VALUES ($1::bigint,"
+			" $2::bigint, 'added') ON CONFLICT (follow_id, title_id) DO UPDATE SET state = 'added', reason = NULL", 2,
+			two, NULL, error);
 	}
 	/* Its files identification found on disk are its now (stage 3). */
 	if (ok) {
@@ -1706,6 +1736,64 @@ axis_books_remove(
 		axis_db_conn_commit(conn, error);
 	if (!ok)
 		axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(self->pool, conn);
+	return ok;
+}
+
+gboolean
+axis_books_remove_bare(
+	AxisBooks    *self,
+	gint64        book_id,
+	const gchar  *user,
+	const gchar  *text,
+	gboolean     *removed,
+	GError      **error
+){
+	g_autofree gchar *book = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
+	g_autofree gchar *label = NULL;
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[1];
+	gboolean bare = FALSE;
+	gint64 title_id = 0;
+	AxisDbConn *conn;
+	gboolean ok;
+
+	*removed = FALSE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = book;
+	/* The lock a grab's claim takes (axis_acquire_store_lock()), then what
+	 * the book has, read under it. */
+	ok = axis_db_conn_begin(conn, error) &&
+		axis_db_conn_exec(conn, "SELECT id FROM book WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) &&
+		axis_db_conn_exec(conn, "SELECT b.title_id,"
+			" NOT EXISTS (SELECT 1 FROM book_file f WHERE f.book_id = b.id)"
+			" AND NOT EXISTS (SELECT 1 FROM book_handover h WHERE h.book_id = b.id)"
+			" AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.book_id = b.id AND g.closed_at IS NULL)"
+			" AND NOT EXISTS (SELECT 1 FROM job j WHERE j.dedupe_key = '" AXIS_BOOKS_SEARCH_KEY_PREFIX "' || b.id::text"
+			"  AND j.state IN ('queued', 'running'))"
+			" AND NOT EXISTS (SELECT 1 FROM import i WHERE i.module = '" AXIS_BOOKS_MODULE_ID "' AND i.owner_id = b.id"
+			"  AND i.state IN ('waiting', 'running', 'blocked'))"
+			" AND NOT EXISTS (SELECT 1 FROM book_import_item ii WHERE ii.book_id = b.id"
+			"  AND ii.state NOT IN ('done', 'dismissed', 'gone'))"
+			" AND NOT EXISTS (SELECT 1 FROM book_calibre_book cb WHERE cb.title_id = b.title_id"
+			"  AND cb.match_state = 'matched')"
+			" FROM book b WHERE b.id = $1::bigint", 1, params, &result, error);
+	if (ok && axis_db_result_get_n_rows(result) == 1) {
+		axis_db_result_get_int64(result, 0, 0, &title_id);
+		axis_db_result_get_boolean(result, 0, 1, &bare);
+	}
+	if (ok && bare) {
+		label = axis_books_label_of(conn, title_id, error);
+		ok = label != NULL &&
+			axis_books_store_event(conn, book_id, title_id, label, "removed", text, user, 0, 0, error) &&
+			axis_db_conn_exec(conn, "DELETE FROM book WHERE id = $1::bigint", 1, params, NULL, error) &&
+			axis_db_conn_commit(conn, error);
+		if (ok)
+			*removed = TRUE;
+	}
+	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
 }

@@ -47,7 +47,7 @@ An administrator SHALL sign Axis in to Hardcover on the Book details page by the
 - **THEN** nothing more is sent to Hardcover, Open Library answers the searches, and "Needs attention" says to sign in to Hardcover again, linking to the Book details page
 
 ### Requirement: Hardcover's limits are kept
-Requests to Hardcover SHALL keep to 60 a minute with bursts of at most 10, and to the daily budget of the account (5,000 by default). The refresh of followed series and authors SHALL use at most `books.provider_budget` (2,000) of the day, leaving the rest to a person's searches and adds. A `Retry-After` answer SHALL be obeyed as for any provider.
+Requests to Hardcover SHALL keep to 60 a minute with bursts of at most 10, and to the daily budget of the account (5,000 by default). The refresh of followed series and authors SHALL use at most `books.provider_budget` (2,000) of the day; the cap holds the refresh only, and a person's searches, adds and follows are not held to it. A `Retry-After` answer SHALL be obeyed as for any provider.
 
 #### Scenario: The refresh's share is spent
 - **WHEN** the refresh of follows has used 2,000 requests today

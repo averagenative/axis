@@ -343,10 +343,14 @@ column	book_follow.main_only	type=boolean	null=no	default=true	identity=	generat
 column	book_follow.mode	type=text	null=yes	default=	identity=	generated=
 column	book_follow.name	type=text	null=no	default=	identity=	generated=
 column	book_follow.next_refresh_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_follow.pending_listed	type=bigint[]	null=yes	default=	identity=	generated=
+column	book_follow.pending_picked	type=bigint[]	null=yes	default=	identity=	generated=
 column	book_follow.profile_id	type=bigint	null=no	default=	identity=	generated=
 column	book_follow.refreshed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_follow.root_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_follow.series_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_follow.started_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_follow.tried_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_follow_work.follow_id	type=bigint	null=no	default=	identity=	generated=
 column	book_follow_work.gone_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_follow_work.reason	type=text	null=yes	default=	identity=	generated=
@@ -2397,6 +2401,7 @@ constraint	book_file.book_file_unique	type=unique	columns=file_id	nulls=distinct
 constraint	book_follow.book_follow_author_id_fkey	type=foreign key	columns=author_id	references=meta_book_author (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_follow.book_follow_failures	type=check	definition=CHECK failures >= 0 AND failures <= 100000	deferrable=no	valid=yes
 constraint	book_follow.book_follow_kind	type=check	definition=CHECK kind = 'series'::text AND series_id IS NOT NULL AND author_id IS NULL AND mode IS NULL OR kind = 'author'::text AND author_id IS NOT NULL AND series_id IS NULL AND mode = ANY ARRAY['new'::text, 'all'::text]	deferrable=no	valid=yes
+constraint	book_follow.book_follow_pending	type=check	definition=CHECK pending_listed IS NULL AND pending_picked IS NULL OR kind = 'author'::text AND mode = 'all'::text AND started_at IS NULL AND pending_listed IS NOT NULL AND pending_picked IS NOT NULL AND cardinalitypending_listed <= 1000 AND cardinalitypending_picked <= 1000	deferrable=no	valid=yes
 constraint	book_follow.book_follow_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_follow.book_follow_profile_id_fkey	type=foreign key	columns=profile_id	references=book_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	book_follow.book_follow_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2405,7 +2410,7 @@ constraint	book_follow.book_follow_texts	type=check	definition=CHECK char_length
 constraint	book_follow_work.book_follow_work_follow_id_fkey	type=foreign key	columns=follow_id	references=book_follow (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_follow_work.book_follow_work_pkey	type=primary key	columns=follow_id, title_id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_follow_work.book_follow_work_reason	type=check	definition=CHECK reason IS NULL OR char_lengthreason >= 1 AND char_lengthreason <= 1000	deferrable=no	valid=yes
-constraint	book_follow_work.book_follow_work_state	type=check	definition=CHECK state = ANY ARRAY['added'::text, 'managed'::text, 'skipped'::text, 'before'::text]	deferrable=no	valid=yes
+constraint	book_follow_work.book_follow_work_state	type=check	definition=CHECK state = ANY ARRAY['added'::text, 'managed'::text, 'skipped'::text, 'before'::text, 'unticked'::text, 'waiting'::text]	deferrable=no	valid=yes
 constraint	book_follow_work.book_follow_work_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_candidate_id_fkey	type=foreign key	columns=candidate_id	references=book_candidate (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes

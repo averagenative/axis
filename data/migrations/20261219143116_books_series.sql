@@ -14,13 +14,25 @@
 --    whether only main books are taken, the format profile and the library
 --    folder of the books it adds, who followed it and when, and its refresh:
 --    when it was last read, when it is read next, and the failures in a row
---    with the last one's words (three in a row are a notice).
+--    with the last one's words (three in a row are a notice), and when the
+--    last read failed at all (tried_at; a failure that may be Hardcover's
+--    for every follow counts only when another follow was read in the same
+--    run of the refresh).
+--    When its start finished (started_at), NULL until every book that the
+--    start took is added; for "All books" the works the review listed and
+--    those the person left ticked (pending_listed, pending_picked) are kept
+--    with it until then, so that a start cut short by an error or a restart
+--    is finished as the person chose.
 --  - book_follow_work: what a follow did with each work it met, so that it
---    never adds a book twice and never adds again a book a person removed
---    or stopped: 'added' (it added the book), 'managed' (Axis managed the
---    work already), 'skipped' (left out, with the reason), 'before' (an
---    author's work from before the follow, or one a person left unticked in
---    the review), and when the provider stopped listing it (gone_at).
+--    never adds a book twice and never changes a book a person stopped (a
+--    book a person removed is known by its history's 'removed' line, which
+--    outlives the follow): 'added' (it added the book), 'managed' (Axis managed the
+--    work already), 'before' (an author's work first published before the
+--    follow began), 'unticked' (one a person left unticked in the review of
+--    "All books"), each final; 'skipped' (left out, with the reason) and
+--    'waiting' (an author's work whose first publication is not yet known
+--    to be before or after the follow's day), which each read weighs again;
+--    and when the provider stopped listing it (gone_at).
 --  - book.follow_id: the follow that added the book; NULL for one added
 --    otherwise, or whose follow was removed.
 --  - book_event.kind: 'followed' and 'unfollowed', a follow's own lines of
@@ -50,7 +62,11 @@ CREATE TABLE book_follow (
 	next_refresh_at timestamptz NOT NULL DEFAULT now(),
 	failures        integer     NOT NULL DEFAULT 0,
 	failed_at       timestamptz,
+	tried_at        timestamptz,
 	last_error      text,
+	started_at      timestamptz,
+	pending_listed  bigint[],
+	pending_picked  bigint[],
 
 	CONSTRAINT book_follow_kind CHECK ((kind = 'series' AND series_id IS NOT NULL AND author_id IS NULL
 		AND mode IS NULL) OR (kind = 'author' AND author_id IS NOT NULL AND series_id IS NULL
@@ -58,7 +74,11 @@ CREATE TABLE book_follow (
 	CONSTRAINT book_follow_texts CHECK (char_length(name) BETWEEN 1 AND 500
 		AND (followed_by IS NULL OR char_length(followed_by) BETWEEN 1 AND 200)
 		AND (last_error IS NULL OR char_length(last_error) BETWEEN 1 AND 1000)),
-	CONSTRAINT book_follow_failures CHECK (failures BETWEEN 0 AND 100000)
+	CONSTRAINT book_follow_failures CHECK (failures BETWEEN 0 AND 100000),
+	CONSTRAINT book_follow_pending CHECK ((pending_listed IS NULL AND pending_picked IS NULL)
+		OR (kind = 'author' AND mode = 'all' AND started_at IS NULL AND pending_listed IS NOT NULL
+		AND pending_picked IS NOT NULL AND cardinality(pending_listed) <= 1000
+		AND cardinality(pending_picked) <= 1000))
 );
 
 CREATE UNIQUE INDEX book_follow_series ON book_follow (series_id) WHERE series_id IS NOT NULL;
@@ -76,7 +96,8 @@ CREATE TABLE book_follow_work (
 	gone_at   timestamptz,
 
 	PRIMARY KEY (follow_id, title_id),
-	CONSTRAINT book_follow_work_state CHECK (state IN ('added', 'managed', 'skipped', 'before')),
+	CONSTRAINT book_follow_work_state CHECK (state IN ('added', 'managed', 'skipped', 'before', 'unticked',
+		'waiting')),
 	CONSTRAINT book_follow_work_reason CHECK (reason IS NULL OR char_length(reason) BETWEEN 1 AND 1000)
 );
 

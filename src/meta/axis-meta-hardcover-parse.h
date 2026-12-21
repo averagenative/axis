@@ -108,8 +108,9 @@ axis_meta_hardcover_parse_isbn(
  * (position, details, compilation), the series (id, name,
  * primary_books_count) and the book (a brief record).  Every entry must be
  * of the series @key.  A book merged into another, or of no title, is left
- * out; a book listed twice is read once.  No entry at all fails with
- * %AXIS_META_ERROR_NOT_FOUND, so that a series is never read as empty. */
+ * out; a book listed twice is read once.  No entry at all, or none with a
+ * book that is kept, fails with %AXIS_META_ERROR_NOT_FOUND, so that a
+ * series is never read as empty. */
 gboolean
 axis_meta_hardcover_parse_series(
 	const gchar          *text,

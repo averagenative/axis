@@ -1798,10 +1798,14 @@ axis_meta_fetch_author_works(
 		return FALSE;
 	}
 	/* Every page first, then the store: a failure after the first page
-	 * stores nothing. */
+	 * stores nothing.  The list is whole only when a page that is not full
+	 * ends it: a full page at the most pages Axis reads, or a page after
+	 * the first that adds no work not listed before (a provider that
+	 * answers the same page again), cuts it. */
 	for (page = 1; more; page++) {
 		g_autoptr(GPtrArray) titles = NULL;
 		g_autofree gchar *problem = NULL;
+		guint before = all->len;
 
 		more = FALSE;
 		if (!entry->info->author_works(entry->info, &fetch, key, page, &titles, &more, error))
@@ -1823,10 +1827,14 @@ axis_meta_fetch_author_works(
 		}
 		/* A page is fetched within the background's time, each one. */
 		fetch.deadline_us = g_get_monotonic_time() + (gint64)background_ms(self) * 1000;
-		if (!more && complete != NULL)
-			*complete = TRUE;
-		/* At most AXIS_META_FOLLOW_MAX_PAGES pages of one author. */
-		if (more && page >= AXIS_META_FOLLOW_MAX_PAGES)
+		if (!more) {
+			if (complete != NULL)
+				*complete = TRUE;
+			break;
+		}
+		/* At most AXIS_META_FOLLOW_MAX_PAGES pages of one author; and no
+		 * page again that brought nothing new. */
+		if (page >= AXIS_META_FOLLOW_MAX_PAGES || (page > 1 && all->len == before))
 			break;
 	}
 	conn = axis_db_pool_acquire(self->pool, &local);
