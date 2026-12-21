@@ -29,6 +29,10 @@ void axis_api_op_plan_conversion_run(AxisApiCall *call);
 void axis_api_op_get_conversion_run(AxisApiCall *call);
 void axis_api_op_start_conversion_run(AxisApiCall *call);
 void axis_api_op_resume_conversion_work(AxisApiCall *call);
+void axis_api_op_pause_conversion_run(AxisApiCall *call);
+void axis_api_op_cancel_conversion_run(AxisApiCall *call);
+void axis_api_op_list_conversion_settings(AxisApiCall *call);
+void axis_api_op_set_conversion_setting(AxisApiCall *call);
 
 /* Answers with a document that is not checked against a schema: the
  * OpenAPI description alone, which is written from the table. */

@@ -219,7 +219,57 @@ static const AxisApiSchema resume_schema = {
 	"ResumeAnswer", "Conversion work goes on.", resume_members
 };
 
+static const gchar *const setting_type_words[] = {
+	"boolean", "integer", "decimal", "text", "choice", "list", "duration", "byte-size", NULL
+};
+
+static const AxisApiMember setting_members[] = {
+	{ "key", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "The setting's key, such as convert.prove_trials." },
+	{ "label", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "Its name on the Settings page." },
+	{ "help", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "What it does." },
+	{ "type", AXIS_API_TYPE_WORD, 0, setting_type_words, TRUE, NULL, 0, "What kind of value it takes." },
+	{ "value", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "The value in effect, written as the Settings page "
+		"takes it." },
+	{ "default", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "Its default, written the same way." },
+	{ "set", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "A value is stored; false: the default is in effect." },
+	{ "choices", AXIS_API_TYPE_ARRAY, 0, NULL, FALSE, NULL, AXIS_API_TYPE_STRING, "For a choice, the values it "
+		"takes; empty otherwise." },
+	{ NULL }
+};
+
+static const AxisApiSchema setting_schema = {
+	"ConversionSetting", "A conversion setting. Secrets are never listed.", setting_members
+};
+
+static const AxisApiMember setting_list_members[] = {
+	{ "items", AXIS_API_TYPE_ARRAY, 0, NULL, FALSE, &setting_schema, AXIS_API_TYPE_OBJECT, "The conversion "
+		"settings." },
+	{ NULL }
+};
+
+static const AxisApiSchema setting_list_schema = {
+	"ConversionSettingList", "The conversion settings (convert.*).", setting_list_members
+};
+
+static const AxisApiMember setting_answer_members[] = {
+	{ "setting", AXIS_API_TYPE_OBJECT, 0, NULL, FALSE, &setting_schema, 0, "The setting as it is now." },
+	{ NULL }
+};
+
+static const AxisApiSchema setting_answer_schema = {
+	"ConversionSettingAnswer", "One conversion setting.", setting_answer_members
+};
+
 /* ── Parameters ──────────────────────────────────────────────── */
+
+static const AxisApiParam set_setting_params[] = {
+	{ "key", AXIS_API_IN_BODY, AXIS_API_TYPE_STRING, TRUE, 1, 64, NULL, 0, NULL, "A conversion setting's key "
+		"(convert.*), as list_conversion_settings gives it. Any other key is refused." },
+	{ "value", AXIS_API_IN_BODY, AXIS_API_TYPE_STRING, TRUE, 0, 500, NULL, 0, NULL, "The new value, written as the "
+		"Settings page takes it (true or false, a number, one of the choices). It is checked by the setting's own "
+		"rules." },
+	{ NULL }
+};
 
 static const AxisApiParam list_profiles_params[] = {
 	{ "archived", AXIS_API_IN_QUERY, AXIS_API_TYPE_BOOLEAN, FALSE, 0, 0, NULL, 0, NULL, "Include archived "
@@ -341,6 +391,11 @@ static const AxisApiErrorUse run_errors[] = {
 	{ 409, "exists", "The same run is planned already; id names it." },
 	{ 409, "refused", "A rule refuses it, such as a standing run with a version that is not proven." },
 	{ 409, "state", "The run is not in a state that allows it." },
+	{ 0, NULL, NULL }
+};
+
+static const AxisApiErrorUse setting_errors[] = {
+	{ 404, "not-found", "No conversion setting of that key." },
 	{ 0, NULL, NULL }
 };
 
@@ -551,4 +606,69 @@ static const AxisApiErrorUse resume_errors[] = {
 		"{\"was_held\": true}", \
 		"get_conversion_run, to watch a run.", \
 		axis_api_op_resume_conversion_work \
+	}, \
+	{ \
+		"pause_conversion_run", AXIS_API_POST, "/api/v1/conversion-runs/{run_id}/pause", AXIS_API_SCOPE_ACT, \
+		CONVERSIONS_AREA, \
+		"Pause a running conversion run.", \
+		"Nothing more is asked of the workers for it; what is being converted or checked finishes. " \
+		"start_conversion_run resumes it.", \
+		"changes conversion runs", run_path_params, 200, &run_answer_schema, run_errors, \
+		"{}", "/api/v1/conversion-runs/5/pause", \
+		"{\"run\": {\"id\": 5, \"profile\": \"movies-hevc\", \"version\": 2, \"proven\": true, " \
+		"\"scope\": \"movies\", \"state\": \"paused\", \"outcome\": \"replace\", \"standing\": true, " \
+		"\"units\": 31, \"files\": 31, \"waiting\": 20, \"list_text\": null, " \
+		"\"pause_text\": \"Paused by alice via API (home-agent).\", \"wait_text\": null, " \
+		"\"created_at\": \"2031-03-02T09:05:00Z\", \"started_at\": \"2031-03-02T09:10:00Z\", " \
+		"\"finished_at\": null, \"page\": \"/conversions/runs/5\"}}", \
+		"start_conversion_run to resume it.", \
+		axis_api_op_pause_conversion_run \
+	}, \
+	{ \
+		"cancel_conversion_run", AXIS_API_POST, "/api/v1/conversion-runs/{run_id}/cancel", AXIS_API_SCOPE_ACT, \
+		CONVERSIONS_AREA, \
+		"Cancel a conversion run.", \
+		"A ready, running or paused run ends: what waits for a worker or is being converted is cancelled, and " \
+		"its output removed; what is being checked or put in place finishes. Originals already replaced stay " \
+		"replaced.", \
+		"changes conversion runs", run_path_params, 200, &run_answer_schema, run_errors, \
+		"{}", "/api/v1/conversion-runs/5/cancel", \
+		"{\"run\": {\"id\": 5, \"profile\": \"movies-hevc\", \"version\": 2, \"proven\": true, " \
+		"\"scope\": \"movies\", \"state\": \"cancelled\", \"outcome\": \"trial\", \"standing\": false, " \
+		"\"units\": 3, \"files\": 3, \"waiting\": 0, \"list_text\": null, \"pause_text\": null, " \
+		"\"wait_text\": null, \"created_at\": \"2031-03-02T09:05:00Z\", " \
+		"\"started_at\": \"2031-03-02T09:10:00Z\", \"finished_at\": \"2031-03-02T11:00:00Z\", " \
+		"\"page\": \"/conversions/runs/5\"}}", \
+		"plan_conversion_run, for another run.", \
+		axis_api_op_cancel_conversion_run \
+	}, \
+	{ \
+		"list_conversion_settings", AXIS_API_GET, "/api/v1/conversion-settings", AXIS_API_SCOPE_READ, \
+		CONVERSIONS_AREA, \
+		"List the conversion settings.", \
+		"Every conversion setting (convert.*) with its value, its default and what it takes, as the Settings " \
+		"page shows them. Secrets are never listed.", \
+		"reads", NULL, 200, &setting_list_schema, NULL, \
+		"", "/api/v1/conversion-settings", \
+		"{\"items\": [{\"key\": \"convert.prove_trials\", " \
+		"\"label\": \"Passed trials needed to prove a conversion profile version\", \"help\": null, " \
+		"\"type\": \"integer\", \"value\": \"3\", \"default\": \"3\", \"set\": false, " \
+		"\"choices\": []}]}", \
+		"set_conversion_setting.", \
+		axis_api_op_list_conversion_settings \
+	}, \
+	{ \
+		"set_conversion_setting", AXIS_API_POST, "/api/v1/conversion-settings", AXIS_API_SCOPE_ACT, \
+		CONVERSIONS_AREA, \
+		"Change a conversion setting.", \
+		"Sets one conversion setting (convert.*), checked by the setting's own rules as on the Settings page. " \
+		"No other setting can be changed through the API.", \
+		"changes settings", set_setting_params, 200, &setting_answer_schema, setting_errors, \
+		"{\"key\": \"convert.prove_trials\", \"value\": \"1\"}", "/api/v1/conversion-settings", \
+		"{\"setting\": {\"key\": \"convert.prove_trials\", " \
+		"\"label\": \"Passed trials needed to prove a conversion profile version\", \"help\": null, " \
+		"\"type\": \"integer\", \"value\": \"1\", \"default\": \"3\", \"set\": true, " \
+		"\"choices\": []}}", \
+		"list_conversion_settings.", \
+		axis_api_op_set_conversion_setting \
 	}

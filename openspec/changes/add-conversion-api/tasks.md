@@ -33,6 +33,12 @@
 - [x] 2c.3 Tests: `/profile/vorbis-audio`, `/convert/vorbis`.
 - [ ] 2c.4 A real file converted with it, checked and played.
 
+## 2d. Runs and settings (owner's request, 2026-12-20)
+
+- [x] 2d.1 `pause_conversion_run`, `cancel_conversion_run`: the run page's engine functions.
+- [x] 2d.2 `list_conversion_settings`, `set_conversion_setting`: the conversion settings (`convert.*`) only, never a secret, checked by the setting's own rules (`axis_settings_set()`); an audit line. A list setting cannot be given (a value is one line).
+- [x] 2d.3 Tests: `/api/conversions/settings`; the reference regenerated.
+
 ## 3. Documentation
 
 - [x] 3.1 `docs/35-drive-axis-from-an-agent-or-script.md`: the walk-through from a built-in profile to a standing run, with the Verified note.

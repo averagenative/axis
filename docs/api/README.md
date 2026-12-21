@@ -30,3 +30,7 @@ How to make a token and drive Axis from an agent or a script is in the guide: [L
 | [get_conversion_run](get_conversion_run.md) | `GET /api/v1/conversion-runs/{run_id}` | `read` | Read a conversion run. |
 | [start_conversion_run](start_conversion_run.md) | `POST /api/v1/conversion-runs/{run_id}/start` | `act` | Start or resume a conversion run. |
 | [resume_conversion_work](resume_conversion_work.md) | `POST /api/v1/conversion-work/resume` | `act` | Resume conversion work. |
+| [pause_conversion_run](pause_conversion_run.md) | `POST /api/v1/conversion-runs/{run_id}/pause` | `act` | Pause a running conversion run. |
+| [cancel_conversion_run](cancel_conversion_run.md) | `POST /api/v1/conversion-runs/{run_id}/cancel` | `act` | Cancel a conversion run. |
+| [list_conversion_settings](list_conversion_settings.md) | `GET /api/v1/conversion-settings` | `read` | List the conversion settings. |
+| [set_conversion_setting](set_conversion_setting.md) | `POST /api/v1/conversion-settings` | `act` | Change a conversion setting. |

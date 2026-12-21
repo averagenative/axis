@@ -22,6 +22,8 @@
 #include <string.h>
 
 #include "compat/axis-compat.h"
+#include "core/axis-error.h"
+#include "core/axis-settings.h"
 #include "compat/axis-compat-report.h"
 #include "transcode/axis-conversion.h"
 #include "transcode/axis-conversion-run.h"
@@ -846,6 +848,166 @@ axis_api_op_start_conversion_run(AxisApiCall *call)
 		return;
 	}
 	answer_run(call, run_id);
+}
+
+static void
+pause_or_cancel(
+	AxisApiCall *call,
+	gboolean     cancel
+){
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	gint64 run_id = axis_api_call_integer(call, "run_id", 0);
+	g_autoptr(GError) error = NULL;
+	gboolean ok;
+
+	if (engine->runs == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	ok = cancel ? axis_conversion_runs_cancel(engine->runs, run_id, axis_api_call_actor(call), &error) :
+	              axis_conversion_runs_pause(engine->runs, run_id, axis_api_call_actor(call), &error);
+	if (!ok) {
+		engine_error(call, error);
+		return;
+	}
+	answer_run(call, run_id);
+}
+
+void
+axis_api_op_pause_conversion_run(AxisApiCall *call)
+{
+	pause_or_cancel(call, FALSE);
+}
+
+void
+axis_api_op_cancel_conversion_run(AxisApiCall *call)
+{
+	pause_or_cancel(call, TRUE);
+}
+
+/* ── The conversion settings ──────────────────────────────────── */
+
+static const gchar *
+type_word(AxisSettingType type)
+{
+	switch (type) {
+	case AXIS_SETTING_BOOLEAN:
+		return "boolean";
+	case AXIS_SETTING_INTEGER:
+		return "integer";
+	case AXIS_SETTING_DECIMAL:
+		return "decimal";
+	case AXIS_SETTING_CHOICE:
+		return "choice";
+	case AXIS_SETTING_STRING_LIST:
+		return "list";
+	case AXIS_SETTING_DURATION:
+		return "duration";
+	case AXIS_SETTING_BYTE_SIZE:
+		return "byte-size";
+	default:
+		return "text";
+	}
+}
+
+/* The conversion settings' declaration of @key, or NULL (and secrets are
+ * none of the API's). */
+static const AxisSettingInfo *
+conversion_setting(const gchar *key)
+{
+	const AxisSettingInfo *table = axis_conversions_get_setting_table();
+	guint i;
+
+	for (i = 0; key != NULL && table[i].key != NULL; i++) {
+		if (strcmp(table[i].key, key) == 0)
+			return (table[i].flags & AXIS_SETTING_SECRET) != 0 ? NULL : &table[i];
+	}
+	return NULL;
+}
+
+static void
+build_setting(
+	JsonBuilder           *b,
+	AxisSettings          *settings,
+	const AxisSettingInfo *info
+){
+	g_autofree gchar *value = axis_settings_format(settings, info->key);
+	g_autofree gchar *fallback = axis_settings_format_default(settings, info->key);
+	guint i;
+
+	json_builder_begin_object(b);
+	add_text(b, "key", info->key);
+	add_text(b, "label", info->label);
+	add_text(b, "help", info->help);
+	add_text(b, "type", type_word(info->type));
+	add_text(b, "value", value != NULL ? value : "");
+	add_text(b, "default", fallback != NULL ? fallback : "");
+	add_bool(b, "set", axis_settings_is_set(settings, info->key));
+	json_builder_set_member_name(b, "choices");
+	json_builder_begin_array(b);
+	for (i = 0; info->type == AXIS_SETTING_CHOICE && info->choices != NULL && info->choices[i] != NULL; i++)
+		json_builder_add_string_value(b, info->choices[i]);
+	json_builder_end_array(b);
+	json_builder_end_object(b);
+}
+
+void
+axis_api_op_list_conversion_settings(AxisApiCall *call)
+{
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	const AxisSettingInfo *table = axis_conversions_get_setting_table();
+	g_autoptr(JsonBuilder) b = json_builder_new();
+	guint i;
+
+	if (engine->settings == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "items");
+	json_builder_begin_array(b);
+	for (i = 0; table[i].key != NULL; i++) {
+		if ((table[i].flags & AXIS_SETTING_SECRET) == 0)
+			build_setting(b, engine->settings, &table[i]);
+	}
+	json_builder_end_array(b);
+	json_builder_end_object(b);
+	axis_api_call_answer(call, json_builder_get_root(b));
+}
+
+void
+axis_api_op_set_conversion_setting(AxisApiCall *call)
+{
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	const gchar *key = axis_api_call_string(call, "key");
+	const gchar *value = axis_api_call_string(call, "value");
+	const AxisSettingInfo *info = conversion_setting(key);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonBuilder) b = json_builder_new();
+
+	if (engine->settings == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	if (info == NULL) {
+		axis_api_call_error(call, 404, "not-found", "There is no conversion setting of that key.", "key");
+		return;
+	}
+	axis_api_call_set_target(call, info->key);
+	/* The settings' own check: the same as the Settings page's. */
+	if (!axis_settings_set(engine->settings, info->key, value != NULL ? value : "", &error)) {
+		if (error != NULL && error->domain == AXIS_ERROR && error->code == AXIS_ERROR_SETTING)
+			axis_api_call_error(call, 400, "invalid", error->message, "value");
+		else
+			axis_api_call_busy(call, error);
+		return;
+	}
+	g_message("audit: setting %s changed by %s", info->key, axis_api_call_actor(call));
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "setting");
+	build_setting(b, engine->settings, info);
+	json_builder_end_object(b);
+	axis_api_call_answer(call, json_builder_get_root(b));
 }
 
 /* ── The work ─────────────────────────────────────────────────── */

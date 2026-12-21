@@ -30,6 +30,8 @@
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
 #include "axis-test-web.h"
+#include "core/axis-settings.h"
+#include "transcode/axis-conversion.h"
 #include "web/axis-password.h"
 #include "web/axis-secret.h"
 #include "web/axis-user-store.h"
@@ -42,6 +44,7 @@ typedef struct
 	AxisDbPool    *pool;
 	AxisWebAuth   *auth;
 	AxisApiTokens *tokens;
+	AxisSettings  *settings;
 	AxisApi       *api;
 	HtmxServer    *server;
 	SoupSession   *session;
@@ -137,10 +140,18 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->token = make_token(fx, fx->alice, "alice", "home-agent", TRUE, &fx->token_id);
 	fx->reader = make_token(fx, fx->alice, "alice", "home-reader", FALSE, NULL);
 
+	fx->settings = axis_settings_new();
+	g_assert_true(axis_settings_add_table(fx->settings, AXIS_CONVERSION_MODULE_ID, axis_conversions_get_setting_table(),
+		&error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
+	g_assert_no_error(error);
+
 	memset(&engine, 0, sizeof(engine));
 	engine.pool = fx->pool;
 	engine.tokens = fx->tokens;
 	engine.auth = fx->auth;
+	engine.settings = fx->settings;
 	fx->api = axis_api_new(&engine);
 	fx->server = htmx_server_new();
 	axis_api_install(fx->api, fx->server, 0);
@@ -165,6 +176,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_secret_free(fx->token);
 	axis_secret_free(fx->reader);
 	axis_api_tokens_free(fx->tokens);
+	axis_settings_unref(fx->settings);
 	axis_web_auth_free(fx->auth);
 	axis_db_pool_free(fx->pool);
 	axis_test_db_free(fx->db);
@@ -699,6 +711,51 @@ test_served(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* The conversion settings: listed, changed by their own rules, and no
+ * other setting reachable. */
+static void
+test_conversion_settings(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+	g_autoptr(JsonNode) node = NULL;
+	g_autofree gchar *problem = NULL;
+
+	SKIP_WITHOUT_DB(fx);
+	reply = call(fx, "GET", "/api/v1/conversion-settings", fx->reader, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	node = json_of(reply.body);
+	g_assert_true(axis_api_check_answer(axis_api_operation_by_id("list_conversion_settings")->answer, node, &problem));
+	g_assert_nonnull(strstr(reply.body, "\"convert.any_picture\""));
+	axis_test_reply_clear(&reply);
+
+	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
+		"{\"key\": \"convert.prove_trials\", \"value\": \"1\"}", NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_settings_get_integer(fx->settings, "convert.prove_trials"), ==, 1);
+	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
+		"{\"key\": \"convert.any_picture\", \"value\": \"true\"}", NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_get_boolean(fx->settings, "convert.any_picture"));
+	/* Out of its bounds: refused by the setting's own rules. */
+	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
+		"{\"key\": \"convert.prove_trials\", \"value\": \"0\"}", NULL);
+	assert_error(&reply, 400, "invalid");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(axis_settings_get_integer(fx->settings, "convert.prove_trials"), ==, 1);
+	/* No setting outside the conversions'. */
+	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
+		"{\"key\": \"server.trusted_proxies\", \"value\": \"0.0.0.0/0\"}", NULL);
+	assert_error(&reply, 404, "not-found");
+	axis_test_reply_clear(&reply);
+	/* A read token may not change one. */
+	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->reader,
+		"{\"key\": \"convert.prove_trials\", \"value\": \"2\"}", NULL);
+	assert_error(&reply, 403, "scope");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(
 	int   argc,
@@ -728,6 +785,7 @@ main(
 	ADD("/api/gate/strict-input", test_strict_input);
 	ADD("/api/act/recorded", test_act_recorded);
 	ADD("/api/describe/served", test_served);
+	ADD("/api/conversions/settings", test_conversion_settings);
 #undef ADD
 
 	return g_test_run();

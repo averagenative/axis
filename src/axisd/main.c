@@ -1949,6 +1949,7 @@ serve(
 		engine.conversions = conversions;
 		engine.runs = axis_web_conversions_get_runs(conversions_ui);
 		engine.compat = compat;
+		engine.settings = settings;
 		api = axis_api_new(&engine);
 		axis_api_set_serving(api, api_serving, gate);
 		api_server = htmx_server_new();

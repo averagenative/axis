@@ -79,6 +79,7 @@ typedef struct
 	gpointer        conversions;	/* AxisConversions * */
 	gpointer        runs;		/* AxisConversionRuns * */
 	gpointer        compat;		/* AxisCompat * */
+	gpointer        settings;	/* AxisSettings *: the conversion settings */
 } AxisApiEngine;
 
 /**
