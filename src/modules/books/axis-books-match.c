@@ -100,6 +100,207 @@ part_key(
 	return key;
 }
 
+/* @text without leading and trailing white space and the separators ";",
+ * "," and "&" (Calibre leaves them after an author's name). */
+static gchar *
+trim_name(const gchar *text)
+{
+	g_autofree gchar *copy = g_strdup(text != NULL ? text : "");
+	gchar *start = copy;
+	gsize n;
+
+	while (*start == ';' || *start == ',' || *start == '&' || g_ascii_isspace(*start))
+		start++;
+	n = strlen(start);
+	while (n > 0 && (start[n - 1] == ';' || start[n - 1] == ',' || start[n - 1] == '&' ||
+	        g_ascii_isspace(start[n - 1])))
+		n--;
+	return g_strndup(start, n);
+}
+
+/* Whether the group @inside (the text between a title's trailing brackets)
+ * names a series: one of the words "series", "trilogy", "duology", "cycle",
+ * "saga", "chronicles", "sequence", "quartet"; or a name with a position
+ * ("Saltmere 3", "Saltmere #3", "Saltmere Bk 3"); or a year alone ("2019").
+ * A position alone ("Book 3", "#3", "Part 2", "Vol 1", "3") stays: it tells
+ * one volume of a title from another, which are two books. */
+static gboolean
+names_position(const gchar *inside)
+{
+	static const gchar *const words[] = { "series", "trilogy", "duology", "cycle", "saga", "chronicles", "sequence",
+		"quartet", NULL };
+	static const gchar *const marks[] = { "book", "bk", "vol", "volume", "part", "of", NULL };
+	g_autofree gchar *lower = g_ascii_strdown(inside, -1);
+	g_auto(GStrv) tokens = NULL;
+	gboolean position = FALSE;
+	gboolean name = FALSE;
+	guint n;
+	guint i;
+
+	for (i = 0; lower[i] != '\0'; i++) {
+		if (lower[i] == ',' || lower[i] == ';' || lower[i] == '.' || lower[i] == ':' || lower[i] == '-')
+			lower[i] = ' ';
+	}
+	tokens = g_strsplit_set(lower, " \t", -1);
+	n = 0;
+	for (i = 0; tokens[i] != NULL; i++) {
+		if (tokens[i][0] != '\0')
+			tokens[n++] = tokens[i];
+		else
+			g_free(tokens[i]);
+	}
+	tokens[n] = NULL;
+	/* A year alone: four digits from 1400 to 2199. */
+	if (n == 1 && strlen(tokens[0]) == 4 && strspn(tokens[0], "0123456789") == 4 &&
+	        (tokens[0][0] == '1' ? tokens[0][1] >= '4' : tokens[0][0] == '2' && tokens[0][1] <= '1'))
+		return TRUE;
+	for (i = 0; i < n; i++) {
+		if (g_strv_contains(words, tokens[i]))
+			return TRUE;
+		if ((tokens[i][0] == '#' && g_ascii_isdigit(tokens[i][1])) || g_ascii_isdigit(tokens[i][0]))
+			position = TRUE;
+		else if (!g_strv_contains(marks, tokens[i]))
+			name = TRUE;
+	}
+	return position && name;
+}
+
+/* @title without the trailing bracketed groups (up to three) that name a
+ * position or a series: "Grey (Saltmere Cycle, Book 3)" is "Grey".  A group
+ * that names none ("Grey (Director's Cut)") stays, and so does a title that
+ * would be left empty. */
+static gchar *
+without_series_tail(const gchar *title)
+{
+	g_autofree gchar *text = g_strstrip(g_strdup(title));
+	guint round;
+
+	for (round = 0; round < 3; round++) {
+		gsize n = strlen(text);
+		gchar close = n > 0 ? text[n - 1] : '\0';
+		gchar open = close == ')' ? '(' : close == ']' ? '[' : '\0';
+		gchar *start;
+		g_autofree gchar *inside = NULL;
+		g_autofree gchar *rest = NULL;
+
+		if (open == '\0')
+			break;
+		start = strrchr(text, open);
+		if (start == NULL)
+			break;
+		inside = g_strndup(start + 1, (gsize)(text + n - 1 - (start + 1)));
+		if (!names_position(inside))
+			break;
+		rest = g_strstrip(g_strndup(text, (gsize)(start - text)));
+		if (rest[0] == '\0')
+			break;
+		g_free(text);
+		text = g_steal_pointer(&rest);
+	}
+	return g_steal_pointer(&text);
+}
+
+/* @name folded for comparing: hyphens ignored ("Bo Se-ri" is "Bo Seri"). */
+gchar *
+axis_books_name_words(const gchar *name)
+{
+	g_autoptr(GString) plain = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = name != NULL ? name : ""; *p != '\0'; p = g_utf8_next_char(p)) {
+		gunichar c = g_utf8_get_char(p);
+
+		if (c != '-' && c != 0x2010 && c != 0x2011)
+			g_string_append_unichar(plain, c);
+	}
+	return axis_meta_book_words(plain->str);
+}
+
+/* Whether @prefix names one of @authors, "Last, First" or "First Last". */
+static gboolean
+prefix_is_author(
+	const gchar *prefix,
+	const gchar *authors
+){
+	g_autofree gchar *prefix_natural = axis_books_author_natural(prefix);
+	g_autofree gchar *prefix_words = axis_books_name_words(prefix_natural);
+	g_auto(GStrv) segments = NULL;
+	guint i;
+
+	if (prefix_words == NULL)
+		return FALSE;
+	segments = g_strsplit_set(authors, ";&", -1);
+	for (i = 0; segments[i] != NULL; i++) {
+		g_autofree gchar *segment = trim_name(segments[i]);
+		g_autofree gchar *natural = axis_books_author_natural(segment);
+		g_autofree gchar *words = axis_books_name_words(natural);
+		g_auto(GStrv) pieces = NULL;
+		guint k;
+
+		if (words != NULL && strcmp(words, prefix_words) == 0)
+			return TRUE;
+		/* "Ann Example, Bob Other": names joined by commas. */
+		pieces = g_strsplit(segment, ",", -1);
+		for (k = 0; strcmp(natural, segment) == 0 && g_strv_length(pieces) > 1 && pieces[k] != NULL; k++) {
+			g_autofree gchar *piece = trim_name(pieces[k]);
+			g_autofree gchar *piece_words = axis_books_name_words(piece);
+
+			if (piece_words != NULL && strcmp(piece_words, prefix_words) == 0)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* Whether @text, a subtitle, is only a publisher's label: "A Novel", "A
+ * Novella", "A Thriller", "A Memoir", "A Mystery" or "A Romance". */
+static gboolean
+is_label(const gchar *text)
+{
+	static const gchar *const labels[] = { "anovel", "anovella", "athriller", "amemoir", "amystery", "aromance",
+		NULL };
+	g_autofree gchar *raw = axis_release_title_key(text);
+
+	return raw != NULL && g_strv_contains(labels, raw);
+}
+
+/* @title (taken) without a last subtitle that is only a publisher's label:
+ * "Grey: A Novel" is "Grey", which a provider's search finds where it does
+ * not find the whole. */
+static gchar *
+without_label(gchar *title)
+{
+	gchar *colon = strrchr(title, ':');
+
+	if (colon != NULL && colon != title && is_label(colon + 1)) {
+		*colon = '\0';
+		g_strchomp(title);
+	}
+	return title;
+}
+
+gchar *
+axis_books_clean_title(
+	const gchar *title,
+	const gchar *authors
+){
+	g_autofree gchar *tail = NULL;
+	const gchar *dash;
+
+	if (title == NULL)
+		return NULL;
+	tail = without_series_tail(title);
+	dash = strstr(tail, " - ");
+	if (authors != NULL && dash != NULL && dash != tail && dash[3] != '\0') {
+		g_autofree gchar *prefix = g_strstrip(g_strndup(tail, (gsize)(dash - tail)));
+		g_autofree gchar *rest = g_strstrip(g_strdup(dash + 3));
+
+		if (rest[0] != '\0' && prefix_is_author(prefix, authors))
+			return without_label(g_steal_pointer(&rest));
+	}
+	return without_label(g_steal_pointer(&tail));
+}
+
 /* A title's keys: the whole, the part before its first colon (the whole
  * when it has none) and the part after it (its subtitle, %NULL for none),
  * each folded without a leading article. */
@@ -110,13 +311,15 @@ title_parts(
 	gchar       **head,
 	gchar       **subtitle
 ){
-	const gchar *colon = title != NULL ? strchr(title, ':') : NULL;
+	g_autofree gchar *own = title != NULL ? without_series_tail(title) : NULL;
+	const gchar *colon = own != NULL ? strchr(own, ':') : NULL;
 
 	*whole = NULL;
 	*head = NULL;
 	*subtitle = NULL;
-	if (title == NULL)
+	if (own == NULL)
 		return;
+	title = own;
 	*whole = part_key(title, -1);
 	if (colon == NULL || colon == title) {
 		*head = g_strdup(*whole);
@@ -124,6 +327,9 @@ title_parts(
 	}
 	*head = part_key(title, (gssize)(colon - title));
 	*subtitle = part_key(colon + 1, -1);
+	/* A publisher's label ("A Novel") is no subtitle. */
+	if (*subtitle != NULL && is_label(colon + 1))
+		g_clear_pointer(subtitle, g_free);
 }
 
 gboolean
@@ -307,6 +513,7 @@ work_fits_file(
 	g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(AxisDbResult) stored = NULL;
 	g_autofree gchar *title_text = int_text(title_id);
+	g_autofree gchar *cleaned = axis_books_clean_title(said->title, said->authors);
 	const gchar *title = extra != NULL ? extra->title : NULL;
 	const gchar *params[1];
 
@@ -319,7 +526,7 @@ work_fits_file(
 			return FALSE;
 		title = axis_db_result_get_n_rows(stored) == 1 ? axis_db_result_get_text(stored, 0, 0) : NULL;
 	}
-	if (title == NULL || !axis_books_title_fits(said->title, title)) {
+	if (title == NULL || !axis_books_title_fits(cleaned, title)) {
 		*fits = FALSE;
 		return TRUE;
 	}
@@ -486,17 +693,32 @@ axis_books_folder_names(
 gchar *
 axis_books_first_author(const gchar *authors)
 {
+	g_autofree gchar *rest = NULL;
+	g_autofree gchar *segment = NULL;
 	g_autofree gchar *natural = NULL;
 	const gchar *comma;
+	gsize n;
 
 	if (authors == NULL)
 		return NULL;
+	/* Names joined by ";" or "&" are several authors; the first is the one
+	 * (stray separators around a name are no matter). */
+	rest = trim_name(authors);
+	for (n = 0; rest[n] != '\0' && rest[n] != ';' && rest[n] != '&'; n++)
+		;
+	{
+		g_autofree gchar *cut = g_strndup(rest, n);
+
+		segment = trim_name(cut);
+	}
+	if (segment[0] == '\0')
+		return NULL;
 	/* One author written "Last, First" is that author, not two. */
-	natural = axis_books_author_natural(authors);
-	if (strcmp(natural, authors) != 0)
+	natural = axis_books_author_natural(segment);
+	if (strcmp(natural, segment) != 0)
 		return g_steal_pointer(&natural);
-	comma = strchr(authors, ',');
-	return comma != NULL ? g_strstrip(g_strndup(authors, (gsize)(comma - authors))) : g_strdup(authors);
+	comma = strchr(segment, ',');
+	return comma != NULL ? g_strstrip(g_strndup(segment, (gsize)(comma - segment))) : g_strdup(segment);
 }
 
 gchar *
@@ -520,11 +742,14 @@ folders_fit(
 	const gchar         *dir_author,
 	const gchar         *dir_title
 ){
+	g_autofree gchar *cleaned = NULL;
+
 	if (dir_author == NULL || dir_title == NULL)
 		return FALSE;
 	if (said->title == NULL)
 		return TRUE;
-	return axis_books_title_fits(said->title, dir_title) &&
+	cleaned = axis_books_clean_title(said->title, said->authors);
+	return axis_books_title_fits(cleaned, dir_title) &&
 		(said->authors == NULL || author_fits(said->authors, dir_author));
 }
 
@@ -541,6 +766,7 @@ axis_books_match(
 	GError                    **error
 ){
 	g_autofree gchar *author = axis_books_first_author(said->authors);
+	g_autofree gchar *cleaned = axis_books_clean_title(said->title, said->authors);
 	g_autofree gchar *dir_author = NULL;
 	g_autofree gchar *dir_title = NULL;
 	gboolean answered = TRUE;
@@ -596,7 +822,7 @@ axis_books_match(
 	/* 3. Its title and authors (the folder's author when it names none: the
 	 * title that has to fit is still the file's own). */
 	if (said->title != NULL && (author != NULL || dir_author != NULL)) {
-		if (!search(self, conn, provider, said->title, author != NULL ? author : dir_author, fit, &answered, error))
+		if (!search(self, conn, provider, cleaned, author != NULL ? author : dir_author, fit, &answered, error))
 			return FALSE;
 		if (!answered) {
 			*found = AXIS_BOOKS_FOUND_NO_ANSWER;
@@ -607,7 +833,9 @@ axis_books_match(
 	}
 	/* 4. The folder's names, after the file's own words, when they are its. */
 	if (fit->len == 0 && by_folders) {
-		if (!search(self, conn, provider, dir_title, dir_author, fit, &answered, error))
+		g_autofree gchar *dir_clean = axis_books_clean_title(dir_title, dir_author);
+
+		if (!search(self, conn, provider, dir_clean, dir_author, fit, &answered, error))
 			return FALSE;
 		if (!answered) {
 			*found = AXIS_BOOKS_FOUND_NO_ANSWER;

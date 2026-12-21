@@ -242,6 +242,21 @@ axis_books_title_fits(
 	const gchar *other
 );
 
+/* @title as it is matched: without the trailing bracketed groups that name
+ * a position or a series ("Grey (Saltmere Cycle #3)") and, when it begins with
+ * one of @authors (nullable) and " - ", without that prefix ("Example, Ann -
+ * Grey"); then without a last subtitle that is only a publisher's label
+ * ("Grey: A Novel").  The same title when none holds; free with g_free(). */
+gchar *
+axis_books_clean_title(
+	const gchar *title,
+	const gchar *authors
+);
+
+/* @name folded, hyphens ignored ("Bo Se-ri" is "Bo Seri"). */
+gchar *
+axis_books_name_words(const gchar *name);
+
 /* The names of the folders a file is in: "Author/Title/file" or
  * "Author - Title/file"; %NULL each otherwise. */
 void
