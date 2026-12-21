@@ -14,8 +14,8 @@
 # TIMES: how long each program took on a GitHub runner
 # (tests/test-times.txt, read as tests/shard.sh reads it; a program it does
 # not name gets the ten minutes).  Twice, because the runs of one day differ
-# by a third at most, and twice the longest program (tests/test-conversion.c,
-# 14 minutes) still ends within the 45 minutes of a shard's job.  The times
+# by a third at most, and twice the longest program (tests/test-import.c,
+# 15 minutes) still ends within the 45 minutes of a shard's job.  The times
 # are a runner's, slower than a developer's machine, so the limit is looser
 # there, never tighter.  (AXIS_TEST_TIME_SLACK does not scale it: that
 # stretches targets written for a developer's machine to a runner, and these

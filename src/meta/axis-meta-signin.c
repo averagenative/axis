@@ -1395,6 +1395,7 @@ axis_meta_signin_get_status(
 	g_autofree gchar *client = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	gboolean held;
+	gboolean recorded;
 
 	memset(status, 0, sizeof(*status));
 	g_return_if_fail(self != NULL);
@@ -1422,8 +1423,13 @@ axis_meta_signin_get_status(
 		        " FROM meta_signin WHERE provider = $1", 1, params, &result, NULL))
 			g_clear_pointer(&result, axis_db_result_free);
 	}
+	/* A sign-in approved a moment ago holds its refresh token before its
+	 * row says since when (signed_in() stores the one, then records the
+	 * other): until then, and while its poller has not ended, it is still
+	 * waiting, so that "signed in" is never said without its time. */
+	recorded = result != NULL && axis_db_result_get_n_rows(result) > 0 && !axis_db_result_is_null(result, 0, 0);
 	g_mutex_lock(&s->lock);
-	if (s->device_code != NULL && !held) {
+	if (s->device_code != NULL && (!held || !recorded)) {
 		status->state = AXIS_META_SIGNIN_WAITING;
 		status->user_code = g_strdup(s->user_code);
 		status->link = g_strdup(s->link);
