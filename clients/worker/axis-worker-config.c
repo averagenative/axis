@@ -44,6 +44,7 @@ static const struct
 	{ "max_jobs", "AXIS_WORKER_MAX_JOBS" },
 	{ "encoder_families", "AXIS_WORKER_ENCODER_FAMILIES" },
 	{ "ffmpeg_threads", "AXIS_WORKER_FFMPEG_THREADS" },
+	{ "encode_memory", "AXIS_WORKER_ENCODE_MEMORY" },
 	{ "decode_on_gpu", "AXIS_WORKER_DECODE_ON_GPU" },
 	{ "ffmpeg", "AXIS_WORKER_FFMPEG" },
 	{ "ffprobe", "AXIS_WORKER_FFPROBE" },
@@ -775,6 +776,7 @@ axis_worker_config_load(
 	raw.from = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	raw.lists = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_strfreev);
 	config->max_jobs = 1;
+	config->encode_memory_gib = AXIS_WORKER_ENCODE_MEMORY_DEFAULT;
 	config->request_timeout_ms = 30000;
 	config->volume_check_ms = 60000;
 	config->log_level = AXIS_LOG_LEVEL_INFO;
@@ -806,6 +808,12 @@ axis_worker_config_load(
 	}
 	if ((text = raw_get(&raw, "max_jobs")) != NULL && !parse_uint(text, 1, 16, &config->max_jobs)) {
 		fail(error, "%s is not a number from 1 to 16", raw_from(&raw, "max_jobs"));
+		goto out;
+	}
+	if ((text = raw_get(&raw, "encode_memory")) != NULL &&
+	    !parse_uint(text, 1, AXIS_WORKER_ENCODE_MEMORY_MAX, &config->encode_memory_gib)) {
+		fail(error, "%s is not a number of GiB from 1 to %d", raw_from(&raw, "encode_memory"),
+			AXIS_WORKER_ENCODE_MEMORY_MAX);
 		goto out;
 	}
 	if ((text = raw_get(&raw, "ffmpeg_threads")) != NULL &&
@@ -907,12 +915,13 @@ axis_worker_config_describe(const AxisWorkerConfig *self)
 		gchar *text = g_strdup_printf("url=%s ca_file=%s scratch=%s state=%s volumes=%s "
 			"volumes_without_file_identity=%s max_jobs=%u "
 			"encoder_families=%s ffmpeg_threads=%u decode_on_gpu=%s ffmpeg=%s ffprobe=%s request_timeout=%us "
-			"volume_check_interval=%ums log_level=%s sandbox=%s",
+			"volume_check_interval=%ums log_level=%s sandbox=%s encode_memory=%uGiB",
 			self->url, self->ca_file != NULL ? self->ca_file : "(system)", self->scratch, self->state, volumes,
 			no_identity, self->max_jobs, families->str, self->ffmpeg_threads, self->decode_on_gpu ? "true" : "false",
 			self->ffmpeg != NULL ? self->ffmpeg[0] : "?",
 			self->ffprobe != NULL ? self->ffprobe[0] : "?", self->request_timeout_ms / 1000, self->volume_check_ms,
-			axis_log_level_to_string(self->log_level), axis_sandbox_mode_to_string(self->sandbox));
+			axis_log_level_to_string(self->log_level), axis_sandbox_mode_to_string(self->sandbox),
+			self->encode_memory_gib);
 
 		g_string_free(families, TRUE);
 		return text;

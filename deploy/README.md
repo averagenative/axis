@@ -1056,6 +1056,11 @@ Axis sends:
   too. ffmpeg decodes a stream it cannot decode there on the processor, and
   when ffmpeg fails while the GPU decodes, the worker converts the file again
   at once with the processor decoding. A crash pauses the worker as before.
+- `AXIS_WORKER_ENCODE_MEMORY` (`encode_memory`), 1 to 256: the memory, in
+  GiB, each ffmpeg that encodes may reserve (its address space). 8 by
+  default, too little for a 4K encode with x265 on many threads, which then
+  fails with "memory allocation failure". The worker that Axis runs on its
+  own server takes it from the environment of `axisd`.
 
 Which encoder families a conversion tries first is a setting of Axis, not
 of the worker: **Order of encoder families** (`convert.encoder_order`),

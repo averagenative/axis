@@ -37,6 +37,10 @@
  *   max_jobs               1..16 (default 1)
  *   encoder_families       which encoders may be run: software, nvenc,
  *                          vaapi (default all three)
+ *   encode_memory          1..256: the address space, in GiB, each ffmpeg
+ *                          that encodes or samples may take (default 8).
+ *                          A 4K encode with x265 on many threads can need
+ *                          more than the default
  *   ffmpeg_threads         1..64: at most this many threads for each of
  *                          ffmpeg's decoder, its filters and a software
  *                          encoder, in conversions and in the checks
@@ -96,6 +100,10 @@
 
 G_BEGIN_DECLS
 
+/* encode_memory (AXIS_WORKER_ENCODE_MEMORY), in GiB. */
+#define AXIS_WORKER_ENCODE_MEMORY_DEFAULT 8
+#define AXIS_WORKER_ENCODE_MEMORY_MAX     256
+
 #define AXIS_WORKER_CONFIG_MAX_FILE_SIZE (64 * 1024)
 #define AXIS_WORKER_CONFIG_MAX_VOLUMES   64
 
@@ -116,6 +124,7 @@ typedef struct
 	guint         max_jobs;
 	guint         skip_families;	/* AXIS_CONVERT_FAMILY_BIT of the families not allowed */
 	guint         ffmpeg_threads;	/* 0: ffmpeg's own choice */
+	guint         encode_memory_gib;	/* RLIMIT_AS of an encode or a sample, in GiB */
 	gboolean      decode_on_gpu;
 	gchar       **ffmpeg;
 	gchar       **ffprobe;

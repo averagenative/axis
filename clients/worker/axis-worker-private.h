@@ -60,6 +60,7 @@ struct _AxisWorkerRunJob
 	gchar           *scratch;	/* its own directory, made private */
 	GPtrArray       *mounts;	/* AxisWorkerMount: where its volumes were proved */
 	gchar          **ffmpeg;
+	guint64          encode_memory;	/* the RLIMIT_AS of an encode or a sample (encode_memory) */
 	gchar          **ffprobe;
 	guint            skip_families;
 	guint            ffmpeg_threads;	/* the configuration's: 0, ffmpeg's own choice */
