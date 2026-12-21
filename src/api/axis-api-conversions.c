@@ -842,6 +842,38 @@ axis_api_op_start_conversion_run(AxisApiCall *call)
 			"check. Send confirm_replace as true to say that you understand.", "confirm_replace");
 		return;
 	}
+	/* A paused run is resumed, as its page's Resume does, with the outcome
+	 * it was started with: another outcome is refused, so that a resume
+	 * never turns trials into replacements unasked. */
+	{
+		AxisConversionRunInfo *info = NULL;
+		gboolean paused;
+
+		if (!axis_conversion_runs_get(engine->runs, run_id, &info, &error)) {
+			engine_error(call, error);
+			return;
+		}
+		if (info == NULL) {
+			axis_api_call_error(call, 404, "not-found", "There is no such conversion run.", "run_id");
+			return;
+		}
+		paused = g_strcmp0(info->state, "paused") == 0;
+		if (paused && g_strcmp0(info->outcome, replace ? "replace" : "trial") != 0) {
+			axis_conversion_run_info_free(info);
+			axis_api_call_error(call, 409, "state", "The paused run was started with the other outcome; resume it "
+				"with that one.", "outcome");
+			return;
+		}
+		axis_conversion_run_info_free(info);
+		if (paused) {
+			if (!axis_conversion_runs_resume(engine->runs, run_id, axis_api_call_actor(call), &error)) {
+				engine_error(call, error);
+				return;
+			}
+			answer_run(call, run_id);
+			return;
+		}
+	}
 	if (!axis_conversion_runs_start(engine->runs, run_id, replace ? AXIS_CONVERSION_REPLACE : AXIS_CONVERSION_TRIAL,
 	        replace, axis_api_call_actor(call), &error)) {
 		engine_error(call, error);
