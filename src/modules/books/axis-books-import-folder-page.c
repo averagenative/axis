@@ -5,18 +5,23 @@
  * (add-books-module, stage 3, design.md section 7.)  /books/import-folder,
  * for administrators: each import folder with its settings (where its books
  * are filed, the format profile of the books it adds, whether it adds
- * books), the files that wait for a person with the reason and what can be
- * done (Choose the book, Try again, Dismiss), the files moved in the last
- * hour, and what was passed by.  Every row has the id item-<id>, which the
- * notice books.import_folder links to; every folder folder-<root id>, which
- * the Storage pages link to.  Nothing on this page deletes a file: Dismiss
- * leaves the file where it is, and the page says so.
+ * books, whether it cleans up after filing), the files that wait for a
+ * person with the reason and what can be done (Choose the book, Try again,
+ * Delete this file, Dismiss), a Delete for each kind of reason that more
+ * than one file waits for, the files moved in the last hour, the files moved
+ * to the recycle folder in the last day, and what was passed by.  Every row
+ * has the id item-<id>, which the notice books.import_folder links to; every
+ * folder folder-<root id>, which the Storage pages link to.  A delete is
+ * asked on a page of its own that says which files go, that they go to the
+ * recycle folder of their disk and for how long, and that nothing in the
+ * library changes; Dismiss leaves the file where it is.
  */
 
 #include "modules/books/axis-books-import-folder.h"
 
 #include <string.h>
 
+#include "import/axis-import.h"
 #include "library/axis-library-name.h"
 #include "meta/axis-meta-book.h"
 #include "modules/books/axis-books-private.h"
@@ -24,6 +29,7 @@
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-text.h"
 
 #define ADD axis_web_storage_add
 
@@ -175,7 +181,102 @@ done_notice(HtmxRequest *request)
 		text = "Axis looks at the file again within a minute.";
 	else if (g_strcmp0(done, "chosen") == 0)
 		text = "The book is chosen. Axis files the file within a minute, and lists it under Moved in the last hour.";
+	else if (g_strcmp0(done, "deleted") == 0)
+		text = "Deleted: Axis moved the file to the recycle folder of its disk, and lists it under Moved to the "
+			"recycle folder.";
+	else if (g_strcmp0(done, "deleted-some") == 0)
+		text = "Axis moved some of the files to the recycle folder of their disk. The others changed since the page "
+			"showed them, are no longer there, no longer wait for you, or their disk refused: those that are still "
+			"there stay, and Axis looks at them again.";
+	else if (g_strcmp0(done, "not-deleted") == 0)
+		return axis_web_storage_text("notice notice-warning", "Not deleted: the file changed since the page showed "
+			"it, is no longer there, or its disk refused. A file that is still there stays, and Axis looks at it "
+			"again.");
 	return text != NULL ? axis_web_storage_text("notice notice-ok", text) : NULL;
+}
+
+/* What files waiting for one reason are called: "locked files". */
+typedef struct
+{
+	const gchar *reason;
+	const gchar *one;
+	const gchar *many;
+} ReasonWords;
+
+static const ReasonWords reason_words[] = {
+	{ "locked", "locked file", "locked files" },
+	{ "broken", "broken file", "broken files" },
+	{ "not_format", "file that is not what its name says", "files that are not what their names say" },
+	{ "too_small", "file too small to be a book", "files too small to be a book" },
+	{ "too_large", "file larger than the profile takes", "files larger than the profile takes" },
+	{ "format_not_taken", "file of a format the profile does not take", "files of a format the profile does not take" },
+	{ "has_file", "second copy of a book that has a file", "second copies of books that have a file" },
+	{ "no_book", "file that fits no book", "files that fit no book" },
+	{ "several", "file that more than one book fits", "files that more than one book fits" },
+	{ "isbn_differs", "file whose ISBN is another book's", "files whose ISBN is another book's" },
+	{ "folder_differs", "file whose folders name another book", "files whose folders name another book" },
+	{ "not_added", "file of a book that Books does not have", "files of books that Books does not have" },
+	{ "no_destination", "file with no folder to be filed into", "files with no folder to be filed into" },
+	{ "too_many", "file not read yet", "files not read yet" },
+	{ "cannot_move", "file that Axis cannot move", "files that Axis cannot move" },
+	{ "changed", "file that changed while Axis moved it", "files that changed while Axis moved them" },
+	{ "copy_differs", "file whose copy was not the same", "files whose copies were not the same" },
+	{ "copy_failed", "file Axis could not copy", "files Axis could not copy" },
+	{ "dest_unwritable", "file with no folder in the library", "files with no folder in the library" },
+	{ "name_taken", "file whose name is taken in the library", "files whose names are taken in the library" },
+	{ "lost", "file Axis lost track of", "files Axis lost track of" },
+	{ "failed", "file Axis could not handle", "files Axis could not handle" },
+};
+
+/* "3 locked files", "1 second copy of a book that has a file". */
+static gchar *
+reason_count(
+	const gchar *reason,
+	guint        n
+){
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(reason_words); i++) {
+		if (g_strcmp0(reason, reason_words[i].reason) == 0)
+			return axis_web_count(n, reason_words[i].one, reason_words[i].many);
+	}
+	return axis_web_count(n, "file that waits for you", "files that wait for you");
+}
+
+/* A reason as a page takes it: a code of letters and underscores. */
+static gboolean
+reason_valid(const gchar *reason)
+{
+	const gchar *p;
+
+	if (reason == NULL || reason[0] == '\0' || strlen(reason) > 40)
+		return FALSE;
+	for (p = reason; *p != '\0'; p++) {
+		if (!(g_ascii_islower(*p) || *p == '_'))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Where the recycle folder is, and how long it keeps a file: the words of
+ * a page that deletes. */
+static gchar *
+recycle_words(
+	const gchar *volume_path,
+	gint64       retention_s,
+	gboolean     many
+){
+	g_autofree gchar *when = axis_import_retention_words(retention_s);
+
+	if (retention_s <= 0)
+		return g_strdup_printf("Axis moves %s into the recycle folder of the disk (%s/" AXIS_VOLUME_RECYCLE_DIR "), "
+			"which keeps nothing now (import.recycle_retention is 0): %s deleted for good at the next clean-up, "
+			"within the hour, and cannot be brought back.", many ? "them" : "it", volume_path != NULL ? volume_path :
+			"the disk's top", many ? "they are" : "it is");
+	return g_strdup_printf("Axis moves %s into the recycle folder of the disk (%s/" AXIS_VOLUME_RECYCLE_DIR "), under "
+		"%s path in the import folder, and deletes %s from there %s. Until then you can take %s back from there "
+		"yourself.", many ? "them" : "it", volume_path != NULL ? volume_path : "the disk's top", many ? "their" : "its",
+		many ? "them" : "it", when, many ? "them" : "it");
 }
 
 /* ── The page's data ────────────────────────────────────────────── */
@@ -185,8 +286,10 @@ typedef struct
 	AxisDbResult *folders;
 	AxisDbResult *items;
 	AxisDbResult *moved;
+	AxisDbResult *removed;
 	AxisDbResult *dests;
 	AxisDbResult *profiles;
+	gint64        retention_s;
 	GError       *error;
 } PageWork;
 
@@ -198,6 +301,7 @@ page_work_free(gpointer data)
 	g_clear_pointer(&work->folders, axis_db_result_free);
 	g_clear_pointer(&work->items, axis_db_result_free);
 	g_clear_pointer(&work->moved, axis_db_result_free);
+	g_clear_pointer(&work->removed, axis_db_result_free);
 	g_clear_pointer(&work->dests, axis_db_result_free);
 	g_clear_pointer(&work->profiles, axis_db_result_free);
 	g_clear_error(&work->error);
@@ -211,6 +315,7 @@ page_run(
 ){
 	PageWork *work = data;
 
+	work->retention_s = axis_books_import_folder_retention(self);
 	/* (The settings rows of folders added since the job's last run.) */
 	if (!axis_db_pool_exec(self->pool, "INSERT INTO book_import_folder (root_id, dest_root_id, profile_id)"
 	        " SELECT r.id, CASE WHEN (SELECT count(*) FROM library_root k WHERE k.media_type = 'books'"
@@ -221,7 +326,7 @@ page_run(
 	    !axis_db_pool_exec(self->pool, "SELECT r.id, r.name, r.rel_path, v.name, coalesce(f.dest_root_id, 0),"
 	        " d.name, dv.name, d.volume_id IS DISTINCT FROM r.volume_id, coalesce(f.profile_id, 0), p.name,"
 	        " f.add_books, f.settling, f.others, f.lease_ok IS NOT DISTINCT FROM false, f.look_problem,"
-	        " coalesce((extract(epoch FROM f.looked_at) * 1000000)::bigint, 0), d.mode = 'keep'"
+	        " coalesce((extract(epoch FROM f.looked_at) * 1000000)::bigint, 0), d.mode = 'keep', f.cleanup, v.path"
 	        " FROM library_root r JOIN volume v ON v.id = r.volume_id JOIN book_import_folder f ON f.root_id = r.id"
 	        " LEFT JOIN library_root d ON d.id = f.dest_root_id LEFT JOIN volume dv ON dv.id = d.volume_id"
 	        " LEFT JOIN book_profile p ON p.id = f.profile_id"
@@ -242,6 +347,12 @@ page_run(
 	        " LEFT JOIN library_root d ON d.id = i.dest_root_id"
 	        " WHERE i.state = 'done' AND i.finished_at > now() - interval '1 hour' ORDER BY i.finished_at DESC, i.id DESC"
 	        " LIMIT 200", 0, NULL, &work->moved, &work->error) ||
+	    !axis_db_pool_exec(self->pool, "SELECT m.id, r.name, m.path, m.kind, m.by_user, c.recycle_path, c.state,"
+	        " coalesce((extract(epoch FROM c.remove_after) * 1000000)::bigint, 0), v.path"
+	        " FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id"
+	        " JOIN library_root r ON r.id = m.root_id JOIN volume v ON v.id = c.volume_id"
+	        " WHERE m.created_at > now() - interval '1 day' ORDER BY m.id DESC LIMIT 200", 0, NULL, &work->removed,
+	        &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT r.id, r.name, v.name FROM library_root r JOIN volume v"
 	        " ON v.id = r.volume_id WHERE r.media_type = 'books' AND r.mode = 'keep' ORDER BY r.name, r.id", 0, NULL,
 	        &work->dests, &work->error) ||
@@ -329,16 +440,28 @@ folder_card(
 	g_autofree gchar *dest_select = g_strdup_printf("folder-%" G_GINT64_FORMAT "-dest", root_id);
 	g_autofree gchar *profile_select = g_strdup_printf("folder-%" G_GINT64_FORMAT "-profile", root_id);
 	g_autofree gchar *add_box = g_strdup_printf("folder-%" G_GINT64_FORMAT "-add", root_id);
+	g_autofree gchar *cleanup_box = g_strdup_printf("folder-%" G_GINT64_FORMAT "-cleanup", root_id);
+	g_autofree gchar *when = axis_import_retention_words(work->retention_s);
+	g_autofree gchar *cleanup_help = NULL;
 	HtmxNode *card = axis_web_storage_card(axis_db_result_get_text(f, row, 1));
 	HtmxForm *form = post_form(request, action);
 	gint64 looked = row_int(f, row, 15);
+	gboolean cleanup = row_bool(f, row, 17);
 
 	htmx_element_set_id(HTMX_ELEMENT(card), card_id);
 	ADD(card, axis_web_storage_text("help", where));
-	does = g_strdup_printf("Put book files here, or folders of them. Axis takes each file once it stops changing, "
+	does = cleanup ? g_strdup_printf("Put book files here, or folders of them. Axis takes each file once it stops "
+		"changing, checks it, finds its book, and moves it into %s. Once a book is filed, Axis cleans up after it: "
+		"a second copy of the book, and the covers and other small files left in its folder, go to the recycle "
+		"folder of the disk, and a folder left empty is removed. A file that it cannot match, and a locked or broken "
+		"file, stay here, and Axis lists them on this page.", dest_ok ? axis_db_result_get_text(f, row, 5) :
+		"the folder chosen below") :
+		g_strdup_printf("Put book files here, or folders of them. Axis takes each file once it stops changing, "
 		"checks it, finds its book, and moves it into %s. A file that it cannot match, a second file of a book, and "
-		"a locked or broken file stay here, and Axis lists them on this page. Axis never deletes anything here, and "
-		"never removes a folder.", dest_ok ? axis_db_result_get_text(f, row, 5) : "the folder chosen below");
+		"a locked or broken file stay here, and Axis lists them on this page. With Clean up after filing off, Axis "
+		"moves nothing else out of this folder, and removes no folder: only a file you delete on this page goes, "
+		"to the recycle folder of the disk.", dest_ok ? axis_db_result_get_text(f, row, 5) :
+		"the folder chosen below");
 	ADD(card, axis_web_storage_text(NULL, does));
 	if (!dest_ok)
 		ADD(card, axis_web_storage_text("notice notice-warning", "Choose where this folder's books are filed: until "
@@ -347,10 +470,10 @@ folder_card(
 		ADD(card, axis_web_storage_text("help", "The folder's disk is not the destination's, so Axis copies each "
 			"file, checks the copy, and then removes the file here."));
 	{
-		g_autofree gchar *when = axis_web_storage_format_time(looked, "not yet");
+		g_autofree gchar *looked_text = axis_web_storage_format_time(looked, "not yet");
 		g_autofree gchar *status = g_strdup_printf("Last looked at: %s. Files settling (waiting to stop changing): "
-			"%" G_GINT64_FORMAT ". Other files left here, such as covers and .opf files: %" G_GINT64_FORMAT ".",
-			when, row_int(f, row, 11), row_int(f, row, 12));
+			"%" G_GINT64_FORMAT ". Other files here that are not books, such as covers and .opf files: %"
+			G_GINT64_FORMAT ".", looked_text, row_int(f, row, 11), row_int(f, row, 12));
 
 		ADD(card, axis_web_storage_text("help", status));
 	}
@@ -366,6 +489,18 @@ folder_card(
 		NULL, row_int(f, row, 8), "It also says which formats and sizes Axis takes from this folder."));
 	ADD(form, axis_web_storage_checkbox_full(add_box, "Add books that Books does not have yet", "add_books", FALSE,
 		row_bool(f, row, 10)));
+	ADD(form, axis_web_storage_checkbox_full(cleanup_box, "Clean up after filing", "cleanup", FALSE, cleanup));
+	cleanup_help = g_strdup_printf("Once a book's file is filed, Axis moves a second copy of the same book (another "
+		"format of it, or the same file again) to the recycle folder, and keeps the format the profile names first "
+		"when one drop holds several. When no book file is left in a folder below this one, Axis moves the small "
+		"files that go with a book left there (images, .opf, .nfo, .txt, .url, .sfv, .md5, .nzb and .torrent files, "
+		"Thumbs.db, .DS_Store and desktop.ini, each 20 MiB at most) to the recycle folder too, then removes the "
+		"folder once it is empty, and each folder above it that is empty then, never this folder itself. A folder "
+		"that has been empty for a day goes the same way. The recycle folder is .axis-recycle at the top of the "
+		"disk, and Axis deletes each file from there %s. What always stays: a file that waits for you, settles or "
+		"was dismissed, an archive, a file Axis does not know, a larger file, and the folders that hold any of "
+		"them.", when);
+	ADD(form, axis_web_storage_text("help", cleanup_help));
 	ADD(form, submit_button("Save", "button-primary"));
 	ADD(card, form);
 	return card;
@@ -466,6 +601,11 @@ item_row(
 	g_autofree gchar *retry = g_strdup_printf("%s/retry", base);
 	g_autofree gchar *dismiss = g_strdup_printf("%s/dismiss", base);
 	g_autofree gchar *choose = g_strdup_printf("%s/choose", base);
+	g_autofree gchar *delete_href = g_strdup_printf("%s/delete", base);
+	/* A file that waits for a person can be deleted: moved to the recycle
+	 * folder. */
+	gboolean deletable = book && (g_strcmp0(state, "waiting") == 0 || g_strcmp0(state, "duplicate") == 0 ||
+		g_strcmp0(state, "refused") == 0) && axis_db_result_get_text(items, row, 16) == NULL;
 	HtmxDiv *node = htmx_div_new();
 	HtmxDiv *actions;
 	AxisBookFormat fmt = AXIS_BOOK_FORMAT_NONE;
@@ -519,10 +659,64 @@ item_row(
 		ADD(actions, axis_web_browser_link(choose, "Choose the book"));
 	if (book && g_strcmp0(reason, "too_many") != 0)
 		ADD(actions, button_form(request, retry, "Try again", "button-small"));
+	if (deletable)
+		ADD(actions, axis_web_browser_link(delete_href, "Delete this file"));
 	ADD(actions, button_form(request, dismiss, "Dismiss", "button-small"));
 	ADD(node, actions);
-	ADD(node, axis_web_storage_text("help", "Dismiss leaves the file where it is: Axis deletes nothing, and does not "
-		"look at the file again while it stays as it is."));
+	ADD(node, axis_web_storage_text("help", deletable ? "Dismiss leaves the file where it is, and Axis does not look "
+		"at it again while it stays as it is. Delete this file asks first, then moves the file to the recycle folder "
+		"of its disk." : "Dismiss leaves the file where it is, and Axis does not look at it again while it stays as it "
+		"is."));
+	return HTMX_NODE(node);
+}
+
+/* One Delete for each kind of reason that more than one file of a folder
+ * waits for: "Delete the 3 locked files". */
+static HtmxNode *
+bulk_deletes(PageWork *work)
+{
+	AxisDbResult *items = work->items;
+	g_autoptr(GHashTable) counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GPtrArray) order = g_ptr_array_new_with_free_func(g_free);
+	HtmxDiv *node = NULL;
+	guint i;
+
+	for (i = 0; i < axis_db_result_get_n_rows(items); i++) {
+		const gchar *state = axis_db_result_get_text(items, i, 5);
+		const gchar *reason = axis_db_result_get_text(items, i, 6);
+		gchar *key;
+		gpointer n;
+
+		if (g_strcmp0(axis_db_result_get_text(items, i, 4), "book") != 0 || !reason_valid(reason) ||
+		    axis_db_result_get_text(items, i, 16) != NULL || (g_strcmp0(state, "waiting") != 0 &&
+		    g_strcmp0(state, "duplicate") != 0 && g_strcmp0(state, "refused") != 0))
+			continue;
+		key = g_strdup_printf("%" G_GINT64_FORMAT " %s", row_int(items, i, 1), reason);
+		n = g_hash_table_lookup(counts, key);
+		if (n == NULL)
+			g_ptr_array_add(order, g_strdup(key));
+		g_hash_table_replace(counts, key, GUINT_TO_POINTER(GPOINTER_TO_UINT(n) + 1));
+	}
+	for (i = 0; i < order->len; i++) {
+		const gchar *key = g_ptr_array_index(order, i);
+		guint n = GPOINTER_TO_UINT(g_hash_table_lookup(counts, key));
+		const gchar *reason = strchr(key, ' ') + 1;
+		g_autofree gchar *what = NULL;
+		g_autofree gchar *label = NULL;
+		g_autofree gchar *href = NULL;
+
+		if (n < 2)
+			continue;
+		if (node == NULL) {
+			node = htmx_div_new();
+			htmx_element_add_class(HTMX_ELEMENT(node), "inline-form");
+		}
+		what = reason_count(reason, n);
+		label = g_strdup_printf("Delete the %s", what);
+		href = g_strdup_printf(AXIS_BOOKS_IMPORT_FOLDER_PATH "/folders/%.*s/delete?reason=%s",
+			(gint)(strchr(key, ' ') - key), key, reason);
+		ADD(node, axis_web_browser_link(href, label));
+	}
 	return HTMX_NODE(node);
 }
 
@@ -581,6 +775,15 @@ page_done(
 		if (n_waiting >= AXIS_BOOKS_IMPORT_MAX_WAITING)
 			ADD(card, axis_web_storage_text("notice notice-warning", "1,000 files wait for you: Axis lists new files "
 				"without reading them until fewer wait."));
+		{
+			HtmxNode *bulk = bulk_deletes(work);
+
+			if (bulk != NULL) {
+				ADD(card, axis_web_storage_text("help", "Delete all the files that wait for one reason, in one go: each "
+					"button asks first, and lists the files."));
+				ADD(card, bulk);
+			}
+		}
 		for (i = 0; i < n_items; i++) {
 			if (g_strcmp0(axis_db_result_get_text(work->items, i, 4), "book") == 0)
 				ADD(card, item_row(request, work, i));
@@ -623,6 +826,39 @@ page_done(
 				ADD(line, axis_web_browser_link(href, "Open the book"));
 			}
 			ADD(card, line);
+		}
+		ADD(content, card);
+	}
+	if (axis_db_result_get_n_rows(work->removed) > 0) {
+		HtmxNode *card = axis_web_storage_card("Moved to the recycle folder");
+		guint n = axis_db_result_get_n_rows(work->removed);
+
+		htmx_element_set_id(HTMX_ELEMENT(card), "recycled");
+		ADD(card, axis_web_storage_text("help", "In the last day: second copies of books that have a file, the small "
+			"files left beside a filed book, and the files deleted here. Each waits in the recycle folder of its disk "
+			"until Axis deletes it from there."));
+		for (i = 0; i < n; i++) {
+			AxisDbResult *r = work->removed;
+			const gchar *kind = axis_db_result_get_text(r, i, 3);
+			const gchar *state = axis_db_result_get_text(r, i, 6);
+			g_autofree gchar *shown = shown_path(axis_db_result_get_text(r, i, 2));
+			g_autofree gchar *where = axis_db_result_get_text(r, i, 5) != NULL ?
+				shown_path(axis_db_result_get_text(r, i, 5)) : NULL;
+			g_autofree gchar *until = axis_web_storage_format_time(row_int(r, i, 7), "soon");
+			g_autofree gchar *why = g_strcmp0(kind, "person") == 0 ? g_strdup_printf("deleted by %s",
+				axis_db_result_get_text(r, i, 4) != NULL ? axis_db_result_get_text(r, i, 4) : "a person") :
+				g_strdup(g_strcmp0(kind, "second_copy") == 0 ? "a second copy" : "left beside a filed book");
+			g_autofree gchar *text = NULL;
+
+			if (g_strcmp0(state, "kept") == 0)
+				text = g_strdup_printf("%s, from %s (%s): in %s/%s until %s.", shown, axis_db_result_get_text(r, i, 1),
+					why, axis_db_result_get_text(r, i, 8), where != NULL ? where : AXIS_VOLUME_RECYCLE_DIR, until);
+			else if (g_strcmp0(state, "moving") == 0)
+				text = g_strdup_printf("%s, from %s (%s): being moved.", shown, axis_db_result_get_text(r, i, 1), why);
+			else
+				text = g_strdup_printf("%s, from %s (%s): deleted from the recycle folder.", shown,
+					axis_db_result_get_text(r, i, 1), why);
+			ADD(card, axis_web_storage_text(NULL, text));
 		}
 		ADD(content, card);
 	}
@@ -762,6 +998,7 @@ start_word(
 		work->settings.dest_root_id = number_of(htmx_request_get_form_value(request, "dest"));
 		work->settings.profile_id = number_of(htmx_request_get_form_value(request, "profile"));
 		work->settings.add_books = axis_web_storage_form_yes(request, "add_books");
+		work->settings.cleanup = axis_web_storage_form_yes(request, "cleanup");
 		if (work->settings.dest_root_id < 0 || work->settings.profile_id < 0) {
 			word_work_free(work);
 			return axis_web_error_respond(request, 400, "Not saved", "Choose a folder and a format profile.");
@@ -1011,6 +1248,258 @@ handle_choose_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return axis_books_web_dispatch(user_data, request, choose_run, choose_done, work, choose_work_free);
 }
 
+/* ── Delete ─────────────────────────────────────────────────────── */
+
+/* The most files one delete takes (the page lists at most this many). */
+#define MAX_DELETE AXIS_BOOKS_IMPORT_MAX_WAITING
+
+typedef struct
+{
+	gint64                  id;	/* the file, or 0 for the files of one reason */
+	gint64                  root_id;	/* the import folder */
+	gchar                  *reason;	/* the files', for the files of one reason */
+	GArray                 *ids;	/* gint64: the files a post deletes */
+	gchar                  *user;
+	gboolean                post;
+	AxisDbResult           *folder;	/* name, volume path, cleanup */
+	AxisDbResult           *files;	/* id, root_id, path, format, size */
+	gint64                  retention_s;
+	AxisBooksImportDeleted  deleted;
+	GError                 *error;
+} DeleteWork;
+
+static void
+delete_work_free(gpointer data)
+{
+	DeleteWork *work = data;
+
+	g_free(work->reason);
+	g_clear_pointer(&work->ids, g_array_unref);
+	g_free(work->user);
+	g_clear_pointer(&work->folder, axis_db_result_free);
+	g_clear_pointer(&work->files, axis_db_result_free);
+	axis_books_import_deleted_clear(&work->deleted);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+delete_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	DeleteWork *work = data;
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, work->id);
+	g_autofree gchar *root = g_strdup_printf("%" G_GINT64_FORMAT, work->root_id);
+	const gchar *params[3];
+
+	work->retention_s = axis_books_import_folder_retention(self);
+	if (work->post) {
+		(void)axis_books_import_items_delete(self, work->root_id, (const gint64 *)(gpointer)work->ids->data,
+			work->ids->len, work->reason, work->user, &work->deleted, &work->error);
+		return;
+	}
+	/* A file that waits for a person, and its folder; or the files of one
+	 * folder that wait for one reason. */
+	params[0] = id;
+	params[1] = root;
+	params[2] = work->reason;
+	if (!axis_db_pool_exec(self->pool, "SELECT i.id, i.root_id, i.path, i.format, i.size_bytes"
+	        " FROM book_import_item i WHERE i.kind = 'book' AND i.state IN ('waiting', 'duplicate', 'refused')"
+	        " AND i.claim_name IS NULL AND (CASE WHEN $1::bigint > 0 THEN i.id = $1::bigint"
+	        "  ELSE i.root_id = $2::bigint AND i.reason = $3 END) ORDER BY i.path, i.id LIMIT 1000", 3, params,
+	        &work->files, &work->error))
+		return;
+	if (axis_db_result_get_n_rows(work->files) > 0)
+		work->root_id = row_int(work->files, 0, 1);
+	g_free(root);
+	root = g_strdup_printf("%" G_GINT64_FORMAT, work->root_id);
+	params[0] = root;
+	(void)axis_db_pool_exec(self->pool, "SELECT r.name, v.path, f.cleanup FROM library_root r"
+		" JOIN volume v ON v.id = r.volume_id JOIN book_import_folder f ON f.root_id = r.id"
+		" WHERE r.id = $1::bigint AND r.media_type = 'books' AND r.mode = 'import'", 1, params, &work->folder,
+		&work->error);
+}
+
+/* The page that asks: which files go, where to, for how long, and that
+ * nothing in the library changes. */
+static HtmxResponse *
+delete_page(
+	HtmxRequest *request,
+	DeleteWork  *work
+){
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autoptr(GString) ids = g_string_new(NULL);
+	AxisDbResult *files = work->files;
+	guint n = axis_db_result_get_n_rows(files);
+	const gchar *folder = axis_db_result_get_text(work->folder, 0, 0);
+	gboolean cleanup = row_bool(work->folder, 0, 2);
+	g_autofree gchar *what = work->id > 0 ? g_strdup("this file") : reason_count(work->reason, n);
+	g_autofree gchar *title = g_strdup_printf("Delete %s%s", work->id > 0 ? "" : "the ", what);
+	g_autofree gchar *count = axis_web_count(n, "file", "files");
+	g_autofree gchar *heading_text = g_strdup_printf("What is deleted: %s of the import folder %s", count, folder);
+	g_autofree gchar *where = recycle_words(axis_db_result_get_text(work->folder, 0, 1), work->retention_s, n > 1);
+	g_autofree gchar *action = work->id > 0 ?
+		g_strdup_printf(AXIS_BOOKS_IMPORT_FOLDER_PATH "/%" G_GINT64_FORMAT "/delete", work->id) :
+		g_strdup_printf(AXIS_BOOKS_IMPORT_FOLDER_PATH "/folders/%" G_GINT64_FORMAT "/delete", work->root_id);
+	g_autofree gchar *back = work->id > 0 ? g_strdup_printf(AXIS_BOOKS_IMPORT_FOLDER_PATH "#item-%" G_GINT64_FORMAT,
+		work->id) : g_strdup(AXIS_BOOKS_IMPORT_FOLDER_PATH "#waiting");
+	g_autofree gchar *button = g_strdup_printf("Delete %s%s", work->id > 0 ? "" : "the ", what);
+	HtmxNode *card = axis_web_storage_card(heading_text);
+	HtmxUl *list = htmx_ul_new();
+	HtmxForm *form = post_form(request, action);
+	guint i;
+
+	ADD(content, heading(1, title));
+	for (i = 0; i < n; i++) {
+		g_autofree gchar *shown = shown_path(axis_db_result_get_text(files, i, 2));
+		g_autofree gchar *size = g_format_size_full((guint64)row_int(files, i, 4), G_FORMAT_SIZE_IEC_UNITS);
+		g_autofree gchar *line = g_strdup_printf("%s (%s)", shown, size);
+
+		ADD(list, htmx_li_new_with_text(line));
+		g_string_append_printf(ids, "%s%" G_GINT64_FORMAT, i == 0 ? "" : ",", row_int(files, i, 0));
+	}
+	ADD(card, list);
+	ADD(card, axis_web_storage_text(work->retention_s > 0 ? NULL : "notice notice-warning", where));
+	ADD(card, axis_web_storage_text(NULL, n > 1 ? "Nothing in your library changes: no book, book file or history "
+		"of a book is touched, and these files are not blocked from coming back if you put them here again." :
+		"Nothing in your library changes: no book, book file or history of a book is touched, and the file is not "
+		"blocked from coming back if you put it here again."));
+	if (cleanup)
+		ADD(card, axis_web_storage_text("help", "Clean up after filing is on for this folder: once no book file is "
+			"left in a folder below it, the covers and other small files that go with a book left there go to the "
+			"recycle folder too, and the folder is removed once it is empty."));
+	ADD(content, card);
+	{
+		HtmxInput *hidden = htmx_input_new(HTMX_INPUT_HIDDEN);
+
+		if (work->id > 0) {
+			g_autofree gchar *root = g_strdup_printf("%" G_GINT64_FORMAT, work->root_id);
+
+			htmx_input_set_name(hidden, "folder");
+			htmx_input_set_value(hidden, root);
+		} else {
+			HtmxInput *reason = htmx_input_new(HTMX_INPUT_HIDDEN);
+
+			htmx_input_set_name(reason, "reason");
+			htmx_input_set_value(reason, work->reason);
+			ADD(form, reason);
+			htmx_input_set_name(hidden, "items");
+			htmx_input_set_value(hidden, ids->str);
+		}
+		ADD(form, hidden);
+	}
+	ADD(form, submit_button(button, "button-danger"));
+	ADD(form, axis_web_browser_link(back, n == 1 ? "Keep it" : "Keep them"));
+	ADD(content, form);
+	return axis_web_page_respond(request, title, HTMX_NODE(content));
+}
+
+static HtmxResponse *
+delete_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	DeleteWork *work = data;
+	const AxisBooksImportDeleted *d = &work->deleted;
+
+	(void)self;
+	if (work->error != NULL) {
+		g_autofree gchar *message = NULL;
+
+		if (work->error->domain != AXIS_BOOKS_ERROR)
+			return axis_web_internal_error(request, work->error);
+		message = g_strdup_printf("%c%s%s", g_ascii_toupper(work->error->message[0]), work->error->message + 1,
+			g_str_has_suffix(work->error->message, ".") ? "" : ".");
+		return axis_web_error_respond_link(request, work->error->code == AXIS_BOOKS_ERROR_NOT_FOUND ? 404 : 400,
+			"Not deleted", message, AXIS_BOOKS_IMPORT_FOLDER_PATH, "Open the Import folder page");
+	}
+	if (!work->post) {
+		if (axis_db_result_get_n_rows(work->folder) != 1 || axis_db_result_get_n_rows(work->files) == 0)
+			return axis_web_error_respond_link(request, 404, "Not found", work->id > 0 ? "That file no longer waits in "
+				"an import folder." : "No file waits for that reason in that import folder now.",
+				AXIS_BOOKS_IMPORT_FOLDER_PATH, "Open the Import folder page");
+		return delete_page(request, work);
+	}
+	axis_web_storage_audit(request, "import folder %" G_GINT64_FORMAT ": %u file(s) moved to the recycle folder, %u "
+		"left", work->root_id, d->removed, d->changed + d->gone + d->not_waiting + d->failed);
+	if (d->removed > 0 && d->changed + d->gone + d->not_waiting + d->failed == 0)
+		return axis_web_place_redirect(request, AXIS_BOOKS_IMPORT_FOLDER_PATH, "deleted", "recycled");
+	if (d->removed > 0)
+		return axis_web_place_redirect(request, AXIS_BOOKS_IMPORT_FOLDER_PATH, "deleted-some", "waiting");
+	return axis_web_place_redirect(request, AXIS_BOOKS_IMPORT_FOLDER_PATH, "not-deleted", "waiting");
+}
+
+/* GET: the page that asks; POST: the delete. */
+static HtmxResponse *
+start_delete(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data,
+	gboolean     one
+){
+	DeleteWork *work = g_new0(DeleteWork, 1);
+	gint64 id = param_of(params, "id");
+
+	work->post = htmx_request_get_method(request) == HTMX_METHOD_POST;
+	work->user = g_strdup(axis_web_request_get_username(request));
+	work->ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	if (id <= 0) {
+		delete_work_free(work);
+		return axis_web_error_respond(request, 404, "Not found", "There is no such file or folder.");
+	}
+	if (one) {
+		work->id = id;
+		if (work->post) {
+			work->root_id = number_of(htmx_request_get_form_value(request, "folder"));
+			g_array_append_val(work->ids, id);
+		}
+	} else {
+		const gchar *reason = work->post ? htmx_request_get_form_value(request, "reason") :
+			htmx_request_get_query_param(request, "reason");
+
+		work->root_id = id;
+		if (!reason_valid(reason)) {
+			delete_work_free(work);
+			return axis_web_error_respond(request, 400, "Not deleted", "Choose the files to delete.");
+		}
+		work->reason = g_strdup(reason);
+		if (work->post) {
+			const gchar *items = htmx_request_get_form_value(request, "items");
+			g_auto(GStrv) parts = items != NULL && strlen(items) <= 32 * MAX_DELETE ? g_strsplit(items, ",", -1) : NULL;
+			guint i;
+
+			for (i = 0; parts != NULL && parts[i] != NULL && work->ids->len <= MAX_DELETE; i++) {
+				gint64 one_id = number_of(parts[i]);
+
+				if (one_id <= 0) {
+					g_array_set_size(work->ids, 0);
+					break;
+				}
+				g_array_append_val(work->ids, one_id);
+			}
+		}
+	}
+	if (work->post && (work->root_id <= 0 || work->ids->len == 0 || work->ids->len > MAX_DELETE)) {
+		delete_work_free(work);
+		return axis_web_error_respond(request, 400, "Not deleted", "Choose the files to delete.");
+	}
+	return axis_books_web_dispatch(user_data, request, delete_run, delete_done, work, delete_work_free);
+}
+
+static HtmxResponse *
+handle_delete(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_delete(request, params, user_data, TRUE);
+}
+
+static HtmxResponse *
+handle_delete_reason(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	return start_delete(request, params, user_data, FALSE);
+}
+
 void
 axis_books_import_folder_register(
 	AxisBooks *self,
@@ -1023,6 +1512,14 @@ axis_books_import_folder_register(
 		handle_dismiss, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IMPORT_FOLDER_PATH "/:id/retry", AXIS_WEB_ROUTE_ADMIN,
 		handle_retry, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_BOOKS_IMPORT_FOLDER_PATH "/:id/delete", AXIS_WEB_ROUTE_ADMIN,
+		handle_delete, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IMPORT_FOLDER_PATH "/:id/delete", AXIS_WEB_ROUTE_ADMIN,
+		handle_delete, self);
+	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_BOOKS_IMPORT_FOLDER_PATH "/folders/:id/delete", AXIS_WEB_ROUTE_ADMIN,
+		handle_delete_reason, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IMPORT_FOLDER_PATH "/folders/:id/delete",
+		AXIS_WEB_ROUTE_ADMIN, handle_delete_reason, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_BOOKS_IMPORT_FOLDER_PATH "/:id/choose", AXIS_WEB_ROUTE_ADMIN,
 		handle_choose_page, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IMPORT_FOLDER_PATH "/:id/choose", AXIS_WEB_ROUTE_ADMIN,

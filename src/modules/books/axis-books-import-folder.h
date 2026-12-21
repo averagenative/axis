@@ -51,6 +51,10 @@ G_BEGIN_DECLS
  * @worked: files checked, identified or moved (or taken up after a stop)
  * @failed: files and folders whose handling failed, each recorded on its
  *   row or on its folder's card, the run going on with the rest
+ * @removed: files moved into the recycle folder by the clean-up (second
+ *   copies, and the small files left beside a filed book), and removals a
+ *   stop cut short that were finished
+ * @folders_removed: folders removed because they held nothing
  */
 typedef struct
 {
@@ -60,11 +64,15 @@ typedef struct
 	guint waiting;
 	guint worked;
 	guint failed;
+	guint removed;
+	guint folders_removed;
 } AxisBooksImportFolderReport;
 
 /* One run of the job: every import folder looked at once, the files moved
  * that were left half moved, those that settled checked, identified and
- * filed until AXIS_BOOKS_IMPORT_RUN_BUDGET_S is spent, and the rows of the
+ * filed until AXIS_BOOKS_IMPORT_RUN_BUDGET_S is spent (of several files of
+ * one book, the format the folder's profile names first), the folder
+ * cleaned up after filing when its setting says so, and the rows of the
  * files gone, done or dismissed long ago removed.  A file or a folder whose
  * handling fails is recorded so, and the run goes on with the rest: it
  * fails only when the database cannot be used at all. */
@@ -95,12 +103,16 @@ axis_books_import_folder_listed(AxisBooks *self);
  * @profile_id: the format profile of the books it adds; 0 for the built-in
  *   "Ebook, any format"
  * @add_books: whether it adds the books Books does not have yet
+ * @cleanup: "Clean up after filing": second copies of a book that has a
+ *   file, the small files left beside a filed book and folders left empty
+ *   go to the recycle folder of the disk (folders are removed)
  */
 typedef struct
 {
 	gint64   dest_root_id;
 	gint64   profile_id;
 	gboolean add_books;
+	gboolean cleanup;
 } AxisBooksImportFolderSettings;
 
 /* An import folder's settings.  Refused with %AXIS_BOOKS_ERROR_INVALID, in
@@ -151,6 +163,55 @@ axis_books_import_item_retry(
 	GError      **error
 );
 
+/**
+ * AxisBooksImportDeleted:
+ * @removed: files moved into the recycle folder
+ * @changed: files that were not the ones the page showed any more (another
+ *   file at the name, or one that changed): left, and read again
+ * @gone: files no longer at their names
+ * @not_waiting: files that no longer waited for a person (filed, dismissed,
+ *   being moved): left as they are
+ * @failed: files the disk refused to move: left
+ * @problem: (nullable): why the first of those was refused
+ */
+typedef struct
+{
+	guint  removed;
+	guint  changed;
+	guint  gone;
+	guint  not_waiting;
+	guint  failed;
+	gchar *problem;
+} AxisBooksImportDeleted;
+
+void
+axis_books_import_deleted_clear(AxisBooksImportDeleted *deleted);
+
+/* A person's Delete this file, for each of @item_ids (files of the import
+ * folder @root_id that wait for a person): moved into the recycle folder of
+ * the folder's disk, as the clean-up moves a file (the file the page showed,
+ * by its five values, never through a link), and deleted from there after
+ * import.recycle_retention.  With @reason, a file that waits for another
+ * reason now stays.  Refused with %AXIS_BOOKS_ERROR_NOT_FOUND, and nothing
+ * moved, when any of them is not a file of that folder; with
+ * %AXIS_BOOKS_ERROR_INVALID when the disk cannot be written to. */
+gboolean
+axis_books_import_items_delete(
+	AxisBooks               *self,
+	gint64                   root_id,
+	const gint64            *item_ids,
+	guint                    n_items,
+	const gchar             *reason,
+	const gchar             *user,
+	AxisBooksImportDeleted  *deleted,
+	GError                 **error
+);
+
+/* How long the recycle folder keeps what the import folders move into it
+ * (import.recycle_retention), in seconds. */
+gint64
+axis_books_import_folder_retention(AxisBooks *self);
+
 /* At the module's start and stop: the inotify hint (main thread). */
 void
 axis_books_import_folder_started(AxisBooks *self);
@@ -199,8 +260,11 @@ axis_books_import_folder_test_claim_errno(gint err);
  * after it, "place" after the claimed file was found the same, "copy"
  * before a copy to another disk, "placed" when the file has its name in
  * the destination, before the record, and "recorded" after it, before the
- * claimed file of a copy is removed.  %FALSE stops the run there, as if
- * the daemon died (what was not committed is not). */
+ * claimed file of a copy is removed; of the clean-up, "remove" when a
+ * file's move to the recycle folder is recorded, before it is made, and
+ * "removed" after it, before its record is finished (the item, or 0 for a
+ * small file left beside a book).  %FALSE stops the run there, as if the
+ * daemon died (what was not committed is not). */
 typedef gboolean (*AxisBooksImportFolderTestHook)(const gchar *stage, gint64 item_id, gpointer data);
 
 void

@@ -130,6 +130,9 @@ axis_import_watch_lease(gint fd);
  *   look, by the folder's own path, and what is at that name is not
  *   examined (a name of bytes that are not UTF-8 is stored four bytes for
  *   each, so a deep path of such names passes the bound)
+ * @AXIS_IMPORT_WATCH_EMPTY: a folder below the top that holds no name at all
+ *   (not even one beginning with a dot), listed in
+ *   #AxisImportWatchResult.empty only
  */
 typedef enum
 {
@@ -137,7 +140,8 @@ typedef enum
 	AXIS_IMPORT_WATCH_LINK,
 	AXIS_IMPORT_WATCH_NOT_FILE,
 	AXIS_IMPORT_WATCH_TOO_DEEP,
-	AXIS_IMPORT_WATCH_TOO_LONG
+	AXIS_IMPORT_WATCH_TOO_LONG,
+	AXIS_IMPORT_WATCH_EMPTY
 } AxisImportWatchKind;
 
 /**
@@ -145,9 +149,11 @@ typedef enum
  * @kind: what it is
  * @path: its path below the folder's top, in the stored form of
  *   library/axis-library-name.h
- * @name: its name's bytes (for a folder listed as too long, its stored name)
+ * @name: its name's bytes (for a folder listed as too long, or empty, its
+ *   stored name)
  * @depth: how many folders it is below the top (0: at the top)
- * @values: its five values (for a file; zeros but @ino and @dev for the rest)
+ * @values: its five values (for a file and an empty folder; zeros but @ino
+ *   and @dev for the rest)
  */
 typedef struct
 {
@@ -192,6 +198,10 @@ typedef struct
  * @reached_end: this look went on to the folder's end
  * @clean: every folder of it could be read
  * @problem: (nullable): why not, the first folder's
+ * @empty: (element-type AxisImportWatchEntry): the folders below the top
+ *   that this look read whole and found holding no name at all
+ *   (%AXIS_IMPORT_WATCH_EMPTY, with the folder's five values: its change
+ *   time is when a name in it last came or went)
  */
 typedef struct
 {
@@ -201,6 +211,7 @@ typedef struct
 	gboolean   reached_end;
 	gboolean   clean;
 	gchar     *problem;
+	GPtrArray *empty;
 } AxisImportWatchResult;
 
 void
