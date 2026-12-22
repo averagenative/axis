@@ -1,0 +1,15 @@
+-- 20261222040157_books_match_rules.sql - by which rules a file of the Books
+-- import folder was matched, so that better rules look at it once more
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+--
+-- (add-books-module, section 16.)
+--
+--  - book_import_item.match_rules: the version of the rules of matching
+--    (AXIS_BOOKS_MATCH_RULES) by which the file stopped for a person; 0 for
+--    a file that stopped before this column.  A file that waits because no
+--    one book fitted it, by a version older than the program's, is matched
+--    once more by the next run of its folder.
+--
+-- Safe on a live database: a column with a constant default, which rewrites
+-- no row, under a lock of the table for an instant.
+ALTER TABLE book_import_item ADD COLUMN match_rules integer NOT NULL DEFAULT 0;

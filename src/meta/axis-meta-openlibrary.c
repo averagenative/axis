@@ -329,7 +329,8 @@ static const AxisMetaProviderInfo openlibrary_info = {
 	NULL,
 	/* No series' or authors' works. */
 	NULL,
-	NULL
+	NULL,
+	FALSE
 };
 
 const AxisMetaProviderInfo *

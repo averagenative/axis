@@ -444,6 +444,7 @@ column	book_import_item.import_id	type=bigint	null=yes	default=	identity=	genera
 column	book_import_item.inode	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.kind	type=text	null=no	default=	identity=	generated=
 column	book_import_item.looks_still	type=integer	null=no	default=1	identity=	generated=
+column	book_import_item.match_rules	type=integer	null=no	default=0	identity=	generated=
 column	book_import_item.mtime_ns	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.next_try_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_import_item.notice_group	type=bigint	null=yes	default=	identity=	generated=

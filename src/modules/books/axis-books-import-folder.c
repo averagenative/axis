@@ -608,7 +608,8 @@ item_stop_with(
 	return axis_db_conn_exec(run->conn, unchosen ? "UPDATE book_import_item SET state = $2, reason = $3,"
 		" reason_text = $4, token = CASE WHEN claim_name IS NULL THEN NULL ELSE token END, step = NULL,"
 		" dest_temp = NULL, waiting_since = coalesce(waiting_since, now()),"
-		" copy_judged = ($2 = 'duplicate' AND $5::boolean), updated_at = now()"
+		" copy_judged = ($2 = 'duplicate' AND $5::boolean), match_rules = " G_STRINGIFY(AXIS_BOOKS_MATCH_RULES) ","
+		" updated_at = now()"
 		" WHERE id = $1::bigint AND state NOT IN ('done', 'dismissed', 'gone', 'held') AND book_id IS NULL" :
 		"UPDATE book_import_item SET state = $2, reason = $3, reason_text = $4,"
 		" token = CASE WHEN claim_name IS NULL THEN NULL ELSE token END, step = NULL, dest_temp = NULL,"
@@ -1814,8 +1815,9 @@ identify(
 			"authors fit, or its folders' names: choose its book.", error);
 	case AXIS_BOOKS_FOUND_SEVERAL:
 		return set_candidates(run, item, fit, error) &&
-			item_stop_unchosen(run, item, "waiting", "several", "More than one book fits this file: choose the one it is.",
-				error);
+			item_stop_unchosen(run, item, "waiting", "several", fit->len == 1 ? "The one book that fits this file is "
+				"another form of it (a comic, a play or a guide): choose the book it is." :
+				"More than one book fits this file: choose the one it is.", error);
 	case AXIS_BOOKS_FOUND_ISBN_DIFFERS: {
 		g_autofree gchar *isbn_label = label_of(run, g_array_index(fit, gint64, 0));
 		g_autofree gchar *says = said_label(item);
@@ -5226,6 +5228,16 @@ folder_run(
 				return FALSE;
 			}
 		}
+	}
+	/* Files that wait for a person because no one book fitted them, by older
+	 * rules of matching than Axis has now: matched once more. */
+	if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'identifying', reason = NULL,"
+	        " reason_text = NULL, tries = 0, next_try_at = NULL, candidates = NULL, updated_at = now()"
+	        " WHERE root_id = $1::bigint AND kind = 'book' AND state = 'waiting' AND claim_name IS NULL"
+	        " AND book_id IS NULL AND reason IN ('no_book', 'several', 'isbn_differs', 'folder_differs')"
+	        " AND match_rules < " G_STRINGIFY(AXIS_BOOKS_MATCH_RULES), 1, params, NULL, error)) {
+		close(top);
+		return FALSE;
 	}
 	/* Files past the bound of those that wait, read as room is made. */
 	if (!count_waiting(run, folder, &waiting, error)) {

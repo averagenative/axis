@@ -1838,11 +1838,12 @@ test_question_old(Fixture *fx, gconstpointer data)
 	assert_lacks(board, "Hardcover's answers cannot be read");
 }
 
-/* The work Axis's matcher finds for a file that says @title by @authors,
- * with @isbn (nullable), asking Hardcover. */
+/* The work Axis's matcher finds for the file at @path (nullable) that says
+ * @title by @authors, with @isbn (nullable), asking Hardcover. */
 static AxisBooksFound
-match_file(
+match_file_at(
 	Fixture           *fx,
+	const gchar       *path,
 	const gchar       *title,
 	const gchar       *authors,
 	const gchar       *isbn,
@@ -1860,11 +1861,24 @@ match_file(
 	said.title = title;
 	said.authors = authors;
 	said.isbn = isbn;
+	said.path = path;
 	g_assert_true(axis_books_match(fx->books, conn, axis_meta_provider_at(fx->meta, 0), &said, work, fit, &found, how,
 		&error));
 	g_assert_no_error(error);
 	axis_db_pool_release(fx->t->pool, conn);
 	return found;
+}
+
+static AxisBooksFound
+match_file(
+	Fixture           *fx,
+	const gchar       *title,
+	const gchar       *authors,
+	const gchar       *isbn,
+	gint64            *work,
+	AxisBooksMatchHow *how
+){
+	return match_file_at(fx, NULL, title, authors, isbn, work, how);
 }
 
 /*
@@ -2056,6 +2070,112 @@ test_edition_note_works(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(match_file(fx, "Grey (Deluxe Edition, Book Two)", "Ann Example", NULL, &work, &how), ==,
 		AXIS_BOOKS_FOUND_NONE);
 	axis_test_hardcover_set_answer(fx->hc, TRUE, NULL);
+	(void)data;
+}
+
+/* A book of a search's answer: @id, titled @title, by Ann Example. */
+#define BOOK_BY_ANN(id, title) \
+	"{\"id\": " id ", \"title\": \"" title "\", \"subtitle\": null, \"release_date\": \"2021-04-06\", " \
+	"\"release_year\": 2021, \"compilation\": false, \"is_partial_book\": false, \"canonical_id\": null, " \
+	"\"image\": null, \"contributions\": [{\"contribution\": null, \"author\": {\"id\": 8100001, \"name\": " \
+	"\"Ann Example\"}}]}"
+
+static gint64
+work_of(
+	Fixture     *fx,
+	const gchar *key
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM meta_title WHERE provider = 'hardcover' AND provider_id ="
+		" '%s'", key);
+
+	return query_int(fx, sql);
+}
+
+/*
+ * add-books-module, task 16.10.  Hardcover lists a book twice and beside it
+ * a volume of it: the file is the entry with exactly its title, the most
+ * read (the first).  A file whose only work is a comic of the book is not
+ * filed as the comic.
+ */
+static void
+test_match_twins(Fixture *fx, gconstpointer data)
+{
+	AxisBooksMatchHow how = AXIS_BOOKS_BY_NONE;
+	gint64 work = 0;
+
+	sign_in(fx);
+	axis_test_hardcover_set_answer(fx->hc, TRUE, "{\"data\": {\"books\": [" BOOK_BY_ANN("9100001", "Grey Harbor") ", "
+		BOOK_BY_ANN("9100003", "Grey Harbor") ", " BOOK_BY_ANN("9100004", "Grey Harbor: Volume 1") "]}}");
+	g_assert_cmpint(match_file(fx, "Grey Harbor", "Example, Ann", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(how, ==, AXIS_BOOKS_BY_TITLE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100003"));
+	g_assert_cmpint(match_file(fx, "Grey Harbor: Volume 1", "Example, Ann", NULL, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100004"));
+
+	axis_test_hardcover_set_answer(fx->hc, TRUE, "{\"data\": {\"books\": [" BOOK_BY_ANN("9100003",
+		"Ember Road: The Graphic Novel") "]}}");
+	g_assert_cmpint(match_file(fx, "Ember Road", "Example, Ann", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_SEVERAL);
+	g_assert_cmpint(match_file(fx, "Ember Road: The Graphic Novel", "Example, Ann", NULL, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ONE);
+	axis_test_hardcover_set_answer(fx->hc, TRUE, NULL);
+	(void)data;
+}
+
+/*
+ * add-books-module, tasks 16.11 and 16.12.  What a file says, read
+ * otherwise: a series before its title, its author misspelt, its title and
+ * author swapped, no author, and an ISBN of another book.  The file's own
+ * name is the witness.
+ */
+static void
+test_match_otherwise(Fixture *fx, gconstpointer data)
+{
+	static const gchar gate[] = AXIS_TEST_HARDCOVER_GATE_ISBN;
+	AxisBooksMatchHow how = AXIS_BOOKS_BY_NONE;
+	gint64 work = 0;
+
+	sign_in(fx);
+	/* A series before the title: by the ISBN, and without one. */
+	g_assert_cmpint(match_file(fx, "Saltmere 2 - The Copperfen Gate", "Example, Ann", gate, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(how, ==, AXIS_BOOKS_BY_ISBN);
+	g_assert_cmpint(work, ==, work_of(fx, "9100003"));
+	g_assert_cmpint(match_file(fx, "Saltmere 2 - The Copperfen Gate", "Example, Ann", NULL, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(how, ==, AXIS_BOOKS_BY_TITLE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100003"));
+
+	/* An author misspelt inside the file, and not in its name. */
+	g_assert_cmpint(match_file(fx, "The Copperfen Gate", "Exmaple, Ann", gate, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ISBN_DIFFERS);
+	g_assert_cmpint(match_file_at(fx, "List/014 The Copperfen Gate - Ann Example.epub", "The Copperfen Gate",
+		"Exmaple, Ann", gate, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(how, ==, AXIS_BOOKS_BY_ISBN);
+
+	/* The title and the author swapped; of another person, no book. */
+	g_assert_cmpint(match_file(fx, "Ann Example", "The Copperfen Gate", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100003"));
+	g_assert_cmpint(match_file(fx, "2004 - Example, Ann", "The Copperfen Gate [html]", NULL, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(match_file(fx, "Bo Example", "The Copperfen Gate", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_NONE);
+
+	/* No author: the one the file's own name gives beside the title. */
+	g_assert_cmpint(match_file(fx, "The Copperfen Gate", "Unknown", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_NONE);
+	g_assert_cmpint(match_file_at(fx, "List/008 The Copperfen Gate - Ann Example.epub", "The Copperfen Gate", "Unknown",
+		NULL, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100003"));
+
+	/* The ISBN of another book: a person chooses, unless the file's own
+	 * name says what the file does. */
+	g_assert_cmpint(match_file(fx, "The Saltmere Ledger", "Ann Example", gate, &work, &how), ==,
+		AXIS_BOOKS_FOUND_ISBN_DIFFERS);
+	g_assert_cmpint(match_file_at(fx, "List/The Copperfen Gate - Ann Example.epub", "The Saltmere Ledger",
+		"Ann Example", gate, &work, &how), ==, AXIS_BOOKS_FOUND_ISBN_DIFFERS);
+	g_assert_cmpint(match_file_at(fx, "List/007 The Saltmere Ledger - Ann Example.epub", "The Saltmere Ledger",
+		"Ann Example", gate, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(how, ==, AXIS_BOOKS_BY_TITLE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100001"));
 	(void)data;
 }
 
@@ -3002,6 +3122,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/book-left-out", Fixture, NULL, test_book_left_out);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/partly-no-fit", Fixture, NULL, test_partly_no_fit);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/edition-note-works", Fixture, NULL, test_edition_note_works);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-twins", Fixture, NULL, test_match_twins);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-otherwise", Fixture, NULL, test_match_otherwise);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-in-errors", Fixture, NULL, test_signin_in_errors);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signed-in", Fixture, NULL, test_signed_in);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refused", Fixture, NULL, test_refused);

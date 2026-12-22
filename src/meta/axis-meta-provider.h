@@ -376,6 +376,8 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  *   provider's author @key wrote, as brief records with their editions'
  *   languages; *@more when a page after it may have more (stage 5: the
  *   follow of an author)
+ * @most_read_first: its @search gives the titles that most people have
+ *   first, so that of two entries of one book the first is the one to take
  *
  * The fields for books (add-books-module): a provider whose @kinds hold
  * %AXIS_META_KIND_BOOK has @search, @title and @image_path; its @title
@@ -446,6 +448,8 @@ struct _AxisMetaProviderInfo
 	                         AxisMetaSeriesList **list, GError **error);
 	gboolean (*author_works)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *key, guint page,
 	                         GPtrArray **titles, gboolean *more, GError **error);
+
+	gboolean     most_read_first;
 };
 
 /* A contact address that may go in a User-Agent: 3 to 100 printable ASCII
