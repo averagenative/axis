@@ -637,7 +637,7 @@ Axis SHALL ask a direct source and fetch from it only over HTTPS, only at the ho
 - **THEN** it is not asked for an hour, no browser or solver is started, and "Needs attention" has a notice that names it and links to its row on Book sources
 
 ### Requirement: A source whose host moves takes it from a setting
-The host of a source whose domains move SHALL be a setting with no default: the definitions of Library Genesis and of Anna's Archive's download for members leave their hosts so, and the project names no address of theirs. While that setting is empty, the source SHALL NOT be switched on, and its row on Book sources SHALL say to set the host. An answer that is not of the shape that the source's definition reads SHALL NOT be taken for "nothing found": the source SHALL rest for an hour, its row SHALL say that the host it names does not answer as the source does and may be parked or seized, and a notice SHALL link to the row. Axis SHALL NOT look for another host by itself.
+The host of a source whose domains move SHALL be a setting with no default: the definition of Library Genesis leaves its host so, and the project names no address of it. While that setting is empty, the source SHALL NOT be switched on, and its row on Book sources SHALL say to set the host. An answer that is not of the shape that the source's definition reads SHALL NOT be taken for "nothing found": the source SHALL rest for an hour, its row SHALL say that the host it names does not answer as the source does and may be parked or seized, and a notice SHALL link to the row. Axis SHALL NOT look for another host by itself.
 
 #### Scenario: No host
 - **WHEN** an administrator switches on Library Genesis while its host is not set
@@ -648,59 +648,78 @@ The host of a source whose domains move SHALL be a setting with no default: the 
 - **THEN** the search is not recorded as "nothing found", the source is not asked for an hour, and its row says that `books-mirror.example` does not answer as Library Genesis does and may be parked or seized
 
 ### Requirement: Library Genesis is searched by plain requests and lists each file's MD5
-The definition of Library Genesis SHALL search it by plain HTTPS requests by title, author and ISBN, and SHALL read from each result the file's MD5, format, size, language, title and authors, and its ISBN where the result gives one. A result SHALL be a release of the book, judged by its profile as any release. When the definition of Anna's Archive's download for members is on and its quota has downloads left, the release SHALL be fetched through it by the MD5; otherwise from Library Genesis's own download pages. Either way the fetched file SHALL be checked against the MD5 that Library Genesis listed.
-
-#### Scenario: Through the download for members
-- **WHEN** Library Genesis lists an EPUB of "The Saltmere Ledger" by Ann Example with its MD5, and the download for members is on with downloads left
-- **THEN** the release is fetched through the download for members by that MD5, and the file is kept only when its MD5 is the one listed
+The definition of Library Genesis SHALL search it by plain HTTPS requests by title, author and ISBN, and SHALL read from each result the file's MD5, format, size, language, title and authors, and its ISBN where the result gives one. A result SHALL be a release of the book, judged by its profile as any release. The release SHALL be fetched from Library Genesis's own download pages, and the fetched file SHALL be checked against the MD5 that Library Genesis listed.
 
 #### Scenario: From Library Genesis
-- **WHEN** the same release is grabbed while the download for members is off
-- **THEN** the file is fetched from Library Genesis's download pages, and checked against the listed MD5
+- **WHEN** Library Genesis lists an EPUB of "The Saltmere Ledger" by Ann Example with its MD5, and the release is grabbed
+- **THEN** the file is fetched from Library Genesis's download pages, and kept only when its MD5 is the one listed
 
-### Requirement: Anna's Archive's download for members keeps to the member's quota
-The definition of Anna's Archive's download for members SHALL ask its interface for members for a file by the file's MD5 and the member's key, and SHALL NOT search Anna's Archive. The key SHALL be a secret setting, sent only to the host set for the source, and SHALL NOT appear in a page, a log line, a job's payload or an error message. Axis SHALL read the quota from each answer (the downloads left, and a day) and show it on the source's row with when it was read. When none is left, Axis SHALL ask no more until the quota renews, and the source's releases SHALL wait. An answer that the key is not a member's SHALL stop the source. An answer that the file is unknown SHALL refuse that release only. The address that an answer gives SHALL be fetched over HTTPS only, at a public address, without a redirect, and with no key, cookie or header of Axis's but the User-Agent.
+### Requirement: The IRC source is in its channel only while it has something to do
+While the IRC source is on, Axis SHALL connect to its network and join its channel only when a search or a file waits for it, or when an administrator tries the connection, and SHALL leave when nothing has been in hand or waiting for 10 minutes. The network and the channel SHALL be settings, by default IRCHighway and `#ebooks`. The nickname SHALL be a setting without a default: the source SHALL NOT be switched on without one, and Axis SHALL keep it from one connection to the next. The connection SHALL use TLS with the network's certificate checked, unless an administrator switched the check off. A connection that fails or is lost SHALL be made again after a pause that grows with each failure, while something waits, and only when the network was not reached for an hour while something waits SHALL that be a notice. The source SHALL listen on no port, and one connection to the network SHALL be the most it has.
 
-#### Scenario: The quota is shown
-- **WHEN** a fetch through the download for members succeeds, and the answer says 23 downloads left of 25 a day
-- **THEN** the source's row says 23 of 25 left today and when that was read, and no page, log line, job or error message holds the key
+#### Scenario: Connected for a search
+- **WHEN** the IRC source is on with a nickname, and an administrator searches by hand for a book
+- **THEN** Axis makes one TLS connection to the network, joins the channel under that nickname, asks for the book, and leaves once nothing has waited for 10 minutes
 
-#### Scenario: None left
-- **WHEN** the interface answers that no downloads are left
-- **THEN** no more requests are sent to it until the quota renews, its releases are listed as waiting for the member's quota, and "Needs attention" has one notice that links to its row on Book sources
-
-#### Scenario: Not a member
-- **WHEN** the interface answers that the key is not a member's
-- **THEN** the source stops, and "Needs attention" says that the key is not a member's key, linking to the source's row, which says that a paid membership is needed and links to the account page that shows the key
-
-### Requirement: IRC is a source with one standing connection
-While the IRC source is on, Axis SHALL keep one connection to its network and join its channel: by default IRCHighway and `#ebooks`, both settings, under a nickname that is a setting whose default is made up and names no person and no installation. The connection SHALL use TLS where the network offers it, with its certificate checked, and the source's row SHALL say when it does not. A lost connection SHALL be made again by itself after a pause that grows with each failure, and the source's row SHALL show the connection's state and since when. Only a connection that stays down for an hour SHALL be a notice. The source SHALL listen on no port.
-
-#### Scenario: Connected with its defaults
-- **WHEN** an administrator switches the IRC source on with its defaults
-- **THEN** Axis holds one TLS connection to IRCHighway, joined to `#ebooks` under a made-up nickname, and the source's row says that it is connected and since when
+#### Scenario: Without a nickname
+- **WHEN** an administrator switches the IRC source on without a nickname
+- **THEN** it stays off, and its row on Book sources says to choose one
 
 #### Scenario: The connection drops
-- **WHEN** the network closes the connection
+- **WHEN** the network closes the connection while a search waits
 - **THEN** Axis connects again by itself after a pause that grows with each failure, and no notice is made
 
 #### Scenario: It stays down
-- **WHEN** Axis cannot connect to the network for an hour
+- **WHEN** Axis cannot connect to the network for an hour while a book waits for it
 - **THEN** "Needs attention" has a notice that names the IRC source and links to its row on Book sources
 
-### Requirement: IRC searches are queued and answered in the background
-A search of the IRC source SHALL be queued, and no page SHALL wait for it. Searches SHALL be sent one at a time, spaced as the source's settings say, within the channel's rules. The search bot's list SHALL be received, unpacked and read within bounds in the background, each file's name read by the book name reader and matched to the wanted book by the rule for a book's release, and each match judged by the book's profile. The bot that holds a chosen file SHALL be asked for it once. The manual search on a book's page SHALL show the releases of the other sources at once, and IRC's beside them as they arrive, each with its verdict, without a script of the page's own.
+#### Scenario: Axis stops in the middle
+- **WHEN** the daemon stops after a bot was asked for a file, and starts again
+- **THEN** the request is held against neither the bot nor the release, and the bot is asked once more
 
-#### Scenario: Spaced
-- **WHEN** thirty books are queued for a search of the IRC source
-- **THEN** their searches are sent one at a time, no two closer together than the setting says, and no page waits for them
+### Requirement: The IRC source says what it is and stops when it is refused
+Axis SHALL answer a request for its version with its own name and version, at a bounded rate, and SHALL offer no setting that changes the answer. It SHALL answer the network's `PING` and nothing else: no person, no service, no invitation, no other request about the client. It SHALL NOT log or store what others say in the channel. When it is kicked from the channel, banned from the channel or the network, or refused the right to speak or to join, the source SHALL stop, send nothing more, show the reason, and be a notice, until a person acts. Axis SHALL NOT come back by itself, and SHALL NOT change its nickname or its answer to come back.
+
+#### Scenario: Asked for its version
+- **WHEN** a member of the channel asks Axis's client for its version, its time and its owner's name
+- **THEN** the answer to the first is Axis and its version, and the other two are not answered
+
+#### Scenario: Removed from the channel
+- **WHEN** an operator removes Axis from the channel with the reason "no scripts please"
+- **THEN** Axis leaves the network and sends nothing more, the source's row shows the reason, and "Needs attention" has a notice that links to the row
+
+### Requirement: IRC searches are queued and answered in the background
+A search of the IRC source SHALL be queued, and no page SHALL wait for it. The search bot's list SHALL be received, unpacked and read within bounds in the background, each file's name read by the book name reader and matched to the wanted book by the rule for a book's release, and each match judged by the book's profile. Files of one name and format that several bots hold SHALL be one release. The manual search on a book's page SHALL show the releases of the other sources at once, and IRC's beside them as they arrive, each with its verdict, without a script of the page's own. A list that arrives for a wanted book SHALL have the book searched for once more, so that its best release is grabbed when nothing else was.
 
 #### Scenario: Results as they arrive
 - **WHEN** an administrator searches by hand on the page of "The Saltmere Ledger"
 - **THEN** the releases of the indexers and the HTTPS sources are shown at once, and IRC's releases join them on the same page when the search bot's list arrives, each with its verdict
 
+#### Scenario: Several bots with one file
+- **WHEN** the list has "Ann Example - The Saltmere Ledger.epub" at three bots
+- **THEN** the search lists one release of IRC, held by three bots
+
+### Requirement: The IRC source keeps to the channel's pace
+Axis SHALL send at most one message a minute to the channel, at most 30 searches and 30 requests for a file a UTC day, and at most half of the searches for the scheduler. An administrator SHALL be able to lower the daily numbers and not to raise them. A list, and an answer that nothing was found, SHALL be kept for 30 days and SHALL answer every search of the book in that time; a person may ask the channel again from a day after. The scheduler SHALL ask the channel only for a book for which the other sources answered with nothing acceptable, SHALL ask no more for a book after three searches that brought no file, and SHALL ask at most three times a day while its last ten searches brought no file.
+
+#### Scenario: Spaced
+- **WHEN** thirty books are queued for a search of the IRC source
+- **THEN** no two messages are sent to the channel less than a minute apart, the scheduler's searches past the day's number wait for the next day, and no page waits for them
+
+#### Scenario: Not asked twice
+- **WHEN** a book whose list came a week ago is searched for again, by the scheduler or by hand
+- **THEN** the kept list answers, and nothing is sent to the channel
+
+#### Scenario: A book that the channel does not have
+- **WHEN** three searches of the scheduler for one book brought no file
+- **THEN** the scheduler does not ask the channel for that book again, and an administrator still can
+
+#### Scenario: Another source has it
+- **WHEN** an indexer has an acceptable release of a wanted book
+- **THEN** the scheduler's search takes it, and the channel is not asked
+
 ### Requirement: A file is taken over DCC only as Axis asked for it
-Axis SHALL take a DCC offer only for a file that it asked for: from the nickname it asked, of the name it asked for, of about the size expected and within the profile's largest size, and within a set time after the request. Any other offer SHALL be ignored: no answer, no connection, nothing written. Axis SHALL only connect outward to take a file: an offer that needs Axis to listen (passive DCC) SHALL be refused, and so SHALL an offer whose address is not public or whose port is below 1024. A transfer SHALL be ended when it goes beyond the offer's size or stalls, and the partial file removed. A transfer that breaks SHALL be tried again a bounded number of times, each by one new request, resumed from the bytes received when the bot offers the same file again, and the bot SHALL NOT be asked twice while it holds a request. The received file SHALL go through the checks of any direct download and the import's check from inside. A ZIP SHALL be unpacked within the bounds of the EPUB reader, and another kind of archive SHALL NOT be unpacked.
+Axis SHALL take a DCC offer only for a file that it asked for: from the nickname it asked, of the name it asked for, between half and twice the size listed when one was, within the profile's largest size, and within a set time after the request. Any other offer SHALL be ignored: no answer, no connection, nothing written. Axis SHALL only connect outward to take a file: an offer that needs Axis to listen (passive DCC) SHALL be refused, and so SHALL an offer whose address is not public or whose port is below 1024. Axis SHALL read no more than the size offered, and SHALL end a transfer that stalls. A bot SHALL NOT be asked twice while it holds a request. A transfer that breaks SHALL be asked for once more at the same bot, from its start, and then at another bot that lists the file. The received file SHALL go through the checks of any direct download and the import's check from inside, and an EPUB SHALL be opened once before it is handed to the import. A file that a list names as an archive SHALL NOT be a release.
 
 #### Scenario: An offer not asked for
 - **WHEN** a nickname that Axis did not ask offers it a file, or the bot it asked offers a file of another name
@@ -708,26 +727,41 @@ Axis SHALL take a DCC offer only for a file that it asked for: from the nickname
 
 #### Scenario: A passive offer
 - **WHEN** the bot asked offers the file with passive DCC
-- **THEN** Axis refuses it and listens on no port, and the source's row says that the bot offered passive DCC only
+- **THEN** Axis refuses it and listens on no port, the source's row says that the bot offered passive DCC, and another bot that lists the file is asked
 
 #### Scenario: An address that is not public
 - **WHEN** an offer names a private or loopback address, or a port below 1024
-- **THEN** Axis does not connect, and the release is refused with the reason
+- **THEN** Axis does not connect, and another bot that lists the file is asked
 
 #### Scenario: Larger than it said
-- **WHEN** a transfer goes on past the size that its offer stated
-- **THEN** the transfer is ended, the partial file is removed, and the release is put on the blocklist
+- **WHEN** a bot goes on sending past the size that its offer stated
+- **THEN** nothing past that size is read or written, and an EPUB that is then not whole is not handed to the import
 
 #### Scenario: A transfer that breaks
-- **WHEN** a transfer stops halfway, and the bot offers the same file again after Axis asks once more
-- **THEN** Axis resumes from the bytes it has when the bot accepts, starts over when it does not, and at no time holds two requests for the file at the bot
+- **WHEN** a transfer stops halfway
+- **THEN** the partial file is removed, the same bot is asked once more, and at no time does it hold two requests
 
 #### Scenario: An archive
-- **WHEN** the file received is a ZIP that holds one EPUB, or a RAR
-- **THEN** the EPUB is taken out within bounds and checked as any book, and the RAR is refused as an archive that Axis does not open
+- **WHEN** a list names "Ann Example - The Saltmere Ledger (epub).rar" and the same name as a ZIP
+- **THEN** neither is listed as a release
+
+### Requirement: A bot's failure is not held against a release
+A bot that does not answer, offers what Axis refuses, or breaks off SHALL be held responsible for that alone: it SHALL not be asked for a while, and the other bots SHALL be. A release of the IRC source SHALL be put on the blocklist only when every bot that lists its file gave one that is no book of the kind listed. When no bot is left to ask, the release SHALL wait, on no blocklist, and the next best release SHALL be taken. A failure of Axis's own, and a source that is refused or not reached, SHALL be held against no bot and no release. When nobody in the channel answers three requests in a row, the source SHALL rest for a day.
+
+#### Scenario: A silent bot
+- **WHEN** the bot that was asked says nothing for 10 minutes, and another bot lists the same file
+- **THEN** the other bot is asked, the silent one is not asked for anything for a day, and the release is not on the blocklist
+
+#### Scenario: No book at any bot
+- **WHEN** the two bots that list a file each gave one that is not a book's
+- **THEN** the release is on the book's blocklist with the reason
+
+#### Scenario: Nobody answers
+- **WHEN** three requests in a row, at different bots, get no word and no offer
+- **THEN** the source rests for a day, its row says that nobody in the channel answers, and nothing is on the blocklist
 
 ### Requirement: Book notices name one thing and link to it
-Each notice of the Books module SHALL name its one book, folder or source and link to the page where it is acted on: a book that needs attention to the book's page, a hand-over not taken to the book's page, a direct source that refuses, whose key is refused, whose quota or daily limit is spent or whose host does not answer as the source does to its row on Book sources, the IRC source down for an hour to its row on Book sources, a followed series or author whose refresh failed three times in a row to its page, a conversion that crashed, took too long or wrote too much to the book's page, and a file in an import folder that needs a person to its row on the Import folder page. A book added by a follow SHALL NOT be a notice.
+Each notice of the Books module SHALL name its one book, folder or source and link to the page where it is acted on: a book that needs attention to the book's page, a hand-over not taken to the book's page, a direct source that refuses, whose key is refused, whose quota or daily limit is spent or whose host does not answer as the source does to its row on Book sources, the IRC source that was not reached for an hour while something waits for it, or that was refused, to its row on Book sources, a followed series or author whose refresh failed three times in a row to its page, a conversion that crashed, took too long or wrote too much to the book's page, and a file in an import folder that needs a person to its row on the Import folder page. A book added by a follow SHALL NOT be a notice.
 
 #### Scenario: A blocked import
 - **WHEN** a book's import is blocked

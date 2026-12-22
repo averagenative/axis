@@ -16,7 +16,7 @@ The work is in ten stages (1 to 7; 2b, which the owner added on 2026-12-15 right
 | 7 | 3, with the import folder | 5 | **(review)** |
 | 8 | 4 | 6 | |
 | 9 | 5 | 7 | |
-| 10 | 6, Library Genesis and the download for members first | 8 | **(review)** |
+| 10 | 6, Library Genesis first | 8 | **(review)** |
 | 11 | 6b, IRC | 11 | **(review)** of its design before any code, and of its code. |
 | 12 | 7 | 9 | **(review)** |
 
@@ -656,7 +656,7 @@ Tests, `books`, in `tests/test-web-books.c`:
 
 ## 8. Stage 6: direct sources (hard)
 
-Library Genesis and Anna's Archive's download for members come first, then Project Gutenberg and Standard Ebooks (question 3, revisited). IRC is stage 6b, section 11. Axis passes no browser challenge in any way: no task here or later bundles, runs, automates or imitates a browser, or calls a challenge solver.
+Library Genesis comes first, then Project Gutenberg and Standard Ebooks (question 3, revisited). Anna's Archive shut down on 2026-12-16, so its download for members is dropped: its tasks below are closed as dropped (`design.md`, section 5, "Anna's Archive for members: dropped"). IRC is stage 6b, section 11. Axis passes no browser challenge in any way: no task here or later bundles, runs, automates or imitates a browser, or calls a challenge solver.
 
 Build, first pull request:
 
@@ -668,17 +668,17 @@ Build, first pull request:
 
 Before the second pull request (needs the owner):
 
-- [ ] 8.30 One request to Anna's Archive's interface for members with the owner's key, made only on the owner's word, to settle: whether the interface is behind the browser challenge, the shape of its answer today (the source read is from 2023), and on which hosts its download addresses are. Its answer is kept as a recording of its shape only, with made-up values. If the interface is behind the challenge, task 8.32 is dropped and `design.md` says so.
+- [x] 8.30 One request to Anna's Archive's interface for members with the owner's key, on the owner's word. Made on 2026-12-22: its host answered 404 with a page, and its front page is a farewell (the site shut down on 2026-12-16). So the download for members is dropped.
 
 Build, second pull request:
 
 - [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal.
-- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) and the download for members (8.32) first, then Project Gutenberg and Standard Ebooks, which may come in a third pull request.
+- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, then Project Gutenberg and Standard Ebooks, which may come in a third pull request.
 - [ ] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, a quota or a daily limit spent. The first pull request stores the words of each on the source and shows them in the book's search; a notice needs the page to link to.
 - [ ] 8.7 The guide page "Get books from a direct source", and the review by someone who did not write it.
-- [ ] 8.31 The definition of Library Genesis: its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the fetch through the download for members while it is on with downloads left; the file checked against the listed MD5; the host a setting with no default.
-- [ ] 8.32 The definition of Anna's Archive's download for members, by the shape that 8.30 found: by MD5 and key only, never a search; the key a secret setting sent only to the host set; the quota read and shown; 403, 404 and 429 as `design.md` says; the download address fetched under the rules of `design.md`; the host a setting with no default.
-- [ ] 8.33 Where to get it, on Book sources: the key's field of the download for members links to the account page at the host set that shows a member's key, and says that a paid membership is needed; with no host set, it says to set the host first.
+- [ ] 8.31 The definition of Library Genesis: its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the file checked against the listed MD5; the host a setting with no default.
+- [x] 8.32 Dropped on 2026-12-22: the definition of Anna's Archive's download for members.
+- [x] 8.33 Dropped on 2026-12-22: where to get a member's key, on Book sources.
 
 Tests, `books`:
 
@@ -689,11 +689,11 @@ Tests, `books`:
 - [ ] 8.14 `/books/sources/challenge`: A challenge. Built for the source: it is not asked for an hour, and says why. Open until the notice of task 8.9 is there to test.
 - [ ] 8.15 `/books/sources/no-host`: No host.
 - [x] 8.16 `/books/sources/parked-host`: A parked host, with a made-up source; the words are tested where the row will read them.
-- [ ] 8.17 `/books/sources/libgen-through-members`: Through the download for members.
+- [x] 8.17 Dropped on 2026-12-22: `/books/sources/libgen-through-members`.
 - [ ] 8.18 `/books/sources/libgen-own-pages`: From Library Genesis.
-- [ ] 8.19 `/books/sources/members-quota`: The quota is shown (the key in no page, log line, job or error message).
-- [ ] 8.40 `/books/sources/members-none-left`: None left.
-- [ ] 8.41 `/books/sources/members-not-a-member`: Not a member.
+- [x] 8.19 Dropped on 2026-12-22: `/books/sources/members-quota`.
+- [x] 8.40 Dropped on 2026-12-22: `/books/sources/members-none-left`.
+- [x] 8.41 Dropped on 2026-12-22: `/books/sources/members-not-a-member`.
 
 Tests, `downloaders`:
 
@@ -709,61 +709,82 @@ Tests, `outbound-binding`:
 
 Tests, `web-shell`:
 
-- [ ] 8.42 `/web/books/sources-members-key-where`: A member's key.
+- [x] 8.42 Dropped on 2026-12-22: `/web/books/sources-members-key-where`.
 
 ## 11. Stage 6b: IRC (hard, after stage 6)
 
-Numbered 11 so that the tasks of the other stages keep their numbers. IRC is a direct source built into Axis (`design.md`, section 5, "IRC (stage 6b)"). Nothing is built before its design pass is written and reviewed. Nobody connects to an IRC network for this stage before the code is reviewed; the tests use a stand-in server and stand-in bots.
+Numbered 11 so that the tasks of the other stages keep their numbers. IRC is a direct source built into Axis (`design.md`, section 5b). Nothing is built before its design is reviewed. Nobody connects to an IRC network for this stage before the code is reviewed; the tests use a stand-in server and stand-in bots. The code comes in two pull requests: first what reads the lines, the offers and the lists of strangers, which changes nothing that Axis does and is reviewed as readers of hostile input; then the source, reviewed for who is asked, how often, and who is blamed.
 
 Design, before any code:
 
-- [ ] 11.1 The design pass of the IRC source, answering conservatively, in `design.md` or a change of its own: the settings (network, TLS port, channel, the made-up nickname); the standing connection, its reconnection and its state; the channel's rules and pace, read from the network's and the channel's own words; the search bot's list and its bounds; which DCC offers Axis takes (asked for, from the bot asked, of the name and about the size expected, within a time window); passive and active DCC, and that Axis only connects outward and never listens (or, if that proves impossible, what is needed instead, for the owner's decision); the bounds of size and time; resume and retry without asking twice; ZIP within bounds and no other archive; what a client must answer on the network; the traffic kind and the outbound binding; the place of the code in the tree; the spec requirements and scenarios that the decisions of 2026-12-15 did not already write.
-- [ ] 11.2 The design reviewed by someone who did not write it, and the findings answered in the design, before 11.3 starts.
+- [x] 11.1 The design pass of the IRC source, in `design.md`, section 5b.
+- [ ] 11.2 The design reviewed by someone who did not write it, and the findings answered in the design, before 11.3 starts. The owner's word on questions F1 to F9, or their defaults.
 
-Build:
+Build, first pull request (readers and the connection helper):
 
-- [ ] 11.3 The IRC client: one standing connection while the source is on, TLS with the certificate checked where the network offers it, the channel joined, the nickname, the reconnection with a growing pause, the state on the source's row, the notice after an hour down, no port listened on; the book sources' traffic kind and the binding on its socket before connect. Fuzz target `tests/fuzz/fuzz-irc-line.c`, with seeds of every line it reads and lines that are too long.
-- [ ] 11.4 The searches: queued, one at a time, spaced; the search bot's list received by DCC, unpacked and read within bounds; each name read by the book name reader, matched and judged; the request to the holding bot, once; the manual search's part that shows IRC's releases as they arrive, without a script of the page's own; the scheduler's use of IRC as `design.md` assumes. Fuzz target `tests/fuzz/fuzz-irc-list.c`. Migration `books_irc`.
-- [ ] 11.5 DCC: offers taken only as asked; passive offers, addresses that are not public and ports below 1024 refused; the transfer into the built-in direct client's work area, bound, within its size and time; resume and retry, never asking twice; the checks of a direct download and the import's check from inside; a ZIP unpacked within the EPUB reader's bounds, and no other archive. Fuzz target `tests/fuzz/fuzz-irc-dcc.c`, with seeds of every offer form it reads.
-- [ ] 11.6 The IRC source's row on Book sources: the switch with its terms note, the network, channel, nickname and TLS settings, the connection's state, and where to get it (the network and its page, the channel, where its rules are read).
-- [ ] 11.7 The guide page "Get books from IRC", with its **Verified** note; the stage's known limits in `openspec/project.md`, among them that the import unpacks a ZIP for books from IRC (the Import part says today that an archive is never unpacked) and that not every outbound connection is made by the HTTP client; IRCHighway's host in `NAMED_HOSTS`; the review of the code by someone who did not write it, with its findings fixed and tested.
+- [ ] 11.3 `axis_outbound_connect()` in `src/core/axis-outbound-connect.c`, unless task 10.16 built it before: a TCP connection that the HTTP client does not make, for a host name or an address, asynchronous and with a blocking form for the mail client; the binding asked on the socket before it connects; public addresses only when asked so; TLS 1.2 or later, with the certificate checked unless told otherwise; no proxy; `axis_outbound_connect_set_testing()`.
+- [ ] 11.4 `src/irc/axis-irc-line.[ch]`: a line's sender, command and parameters, a CTCP request, a DCC offer read from its end, the writer of a line. Fuzz targets `tests/fuzz/fuzz-irc-line.c` and `tests/fuzz/fuzz-irc-dcc.c`, with a seed of every form in `design.md`, of lines that are too long, and of offers with quoted names, names with spaces, port 0, IPv6 and numbers past their range.
+- [ ] 11.5 `src/import/axis-book-zip.[ch]`: the ZIP reader moved out of `axis-book-epub.c`, with the EPUB reader's bounds, tests and fuzz seeds unchanged. `src/modules/books/axis-books-irc-list.[ch]`: the list's ZIP or text, its lines by the grammar, the releases they make. Fuzz target `tests/fuzz/fuzz-irc-list.c`, with a seed of every form of line and of a ZIP that breaks each bound.
 
-Tests, `books`:
+Build, second pull request (the source; after task 8.5, whose page it joins):
 
-- [ ] 11.10 `/books/irc/connected`: Connected with its defaults.
-- [ ] 11.11 `/books/irc/reconnect`: The connection drops.
-- [ ] 11.12 `/books/irc/stays-down`: It stays down.
-- [ ] 11.13 `/books/irc/searches-spaced`: Spaced.
-- [ ] 11.14 `/web/books/irc-results-arrive`: Results as they arrive.
-- [ ] 11.15 `/books/irc/offer-not-asked`: An offer not asked for.
-- [ ] 11.16 `/books/irc/passive-offer`: A passive offer.
-- [ ] 11.17 `/books/irc/address-not-public`: An address that is not public.
-- [ ] 11.18 `/books/irc/larger-than-said`: Larger than it said.
-- [ ] 11.19 `/books/irc/broken-transfer`: A transfer that breaks.
-- [ ] 11.20 `/books/irc/archive`: An archive.
+- [ ] 11.6 Migration `books_irc`, as `design.md` gives it, and the engine's three places that must know the kind `irc`; the settings, the revision, the limits, the rests, the tidy.
+- [ ] 11.7 The visit: the job `books.irc` on its queue, the session, what Axis answers and what it never answers, the pauses, the stop until a person acts, Try the connection, and what a restart does at each step.
+- [ ] 11.8 The searches: when the scheduler may ask, the question, the pace, the offer of a list, the kept lists, the releases made of them, `AxisIndexerSearchPart.later`, the cause `arrived`.
+- [ ] 11.9 The files: which bot is asked, the request, the offer, the transfer through the direct client's steps (split out of `fetch_file()`), the EPUB opened once, whose fault a failure is, and the next bot.
+- [ ] 11.40 The row on Book sources, IRC's part of the manual search, the download's line and the notices, with the words of `design.md`; no script on a page.
+- [ ] 11.41 The guide page "Get books from IRC" with its **Verified** note, the pages of the guide that list what Books does, the upgrade note on `database.pool_size`, and the known limits in `openspec/project.md` (among them that not every outbound connection is made by the HTTP client, and that a book in an archive is not taken from IRC). The network's host in `NAMED_HOSTS`.
+- [ ] 11.42 Each pull request reviewed by someone who did not write it, with its findings fixed and tested.
 
-Tests, `outbound-binding`:
+After the review, with the owner:
 
-- [ ] 11.30 `/outbound/book-sources/irc-interface-down`: IRC while the interface is down.
+- [ ] 11.43 The channel's operators told about Axis by a person, and their answer written into `design.md` (question F1).
+- [ ] 11.44 The live test of `design.md`, section 5b, at most seven messages, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values.
 
-Tests, `web-shell`:
+Tests of the readers, in `tests/test-irc.c`:
 
-- [ ] 11.31 `/web/books/irc-where`: An IRC network.
+- [ ] 11.10 `/irc/line/...`: Every form of a line that Axis reads; one past 512 bytes is dropped up to its end; what is written has no control character, whatever it is given.
+- [ ] 11.11 `/irc/offer/...`: A name in quotation marks, with spaces, with `_` for spaces; a number of 32 bits and past it; a passive offer; a size of 0 and one that is missing.
+- [ ] 11.12 `/irc/list/lines`: The six forms of line in `design.md`, a file name's `- ` and `_ ` for a colon, a size in each unit; and what is dropped: an archive, audio, no format, not UTF-8, a control character, 351 bytes.
+- [ ] 11.13 `/irc/list/bounds`: 17 entries, 16 MiB inflated, 20,001 lines, 2,001 kept lines, a ZIP cut short, a ZIP without a text file, a plain text file.
+- [ ] 11.14 `/irc/list/releases`: Several bots with one file are one release, a bot is in it once, and its name and key are the same from another list.
 
-## 9. Stage 7: requests for books (hard)
+Tests of the visit, in `tests/test-books-irc.c`:
 
-Build:
+- [ ] 11.15 `/books/irc/visit`: Connected for a search. `PING` before the welcome, the join, the wait before the first message, `QUIT` after the quiet time; no connection while nothing waits.
+- [ ] 11.16 `/books/irc/answers`: `VERSION` is answered with Axis's name, to one nickname once a minute; `TIME`, a person's message, an invitation and `DCC CHAT` are not answered, and are in no log.
+- [ ] 11.17 `/books/irc/nickname/...`: In use, in use three times, refused, changed by the network.
+- [ ] 11.18 `/books/irc/refused/...`: A kick, a ban from the channel, a ban from the network, an `ERROR` before the welcome three times in a row, and a second "cannot speak": nothing is sent after it until a person acts.
+- [ ] 11.19 `/books/irc/reconnect`: The connection drops. The pauses grow, and a rest that a person must end is not ended by them.
+- [ ] 11.20 `/books/irc/not-reached-for-an-hour`: It stays down. A notice while something waits, and none while nothing does.
+- [ ] 11.21 `/books/irc/restart/...`: Axis stops at each step of the table in `design.md`: nothing is asked twice in a visit, a list is there with its search or not at all, and a lost request is nobody's fault.
+- [ ] 11.22 `/books/irc/switched-off/...`: Off, or with another channel, while a search is in hand, while a file comes, and right before a message: nothing more is sent, and a file that was coming gets no name.
+- [ ] 11.23 `/books/irc/certificate`: One that cannot be verified: nothing is sent, the row says so, and with the check off Axis connects.
 
-- [ ] 9.1 Migration `books_requests`: the kind `book`, `book_id`, the switch and the limit on `app_user`.
-- [ ] 9.2 `src/requests/`: the kind, the quota, the defaults for requested books, the approval through the module's add, the derived state; `axis_requests_new()` takes the module.
-- [ ] 9.3 The portal API's operations take `book`; the portal's Books tab, its search and its book page.
-- [ ] 9.4 The guide page "Let other people ask for titles" gains books; the review by someone who did not write it.
+Tests of the searches, in `tests/test-books-irc.c`:
 
-Tests, `requests`:
+- [ ] 11.24 `/books/irc/pace/...`: Spaced. Thirty books: a minute between any two messages, 15 of the scheduler's searches a day, room left for a person's, and a clock that was ahead holds nothing up.
+- [ ] 11.25 `/books/irc/not-asked-twice`: A kept list, and a kept "nothing", answer for 30 days; two clicks are one search; after three searches without a file the scheduler asks no more, and a person can.
+- [ ] 11.26 `/books/irc/scheduler`: Not asked when another source has an acceptable release, nor when no source answered; asked when they found nothing; the scheduler's share shrinks while its last ten brought no file.
+- [ ] 11.27 `/books/irc/list-offer/...`: A list that answers an earlier question, one from a stranger without a mark, one too large, "nothing found", and "denied" and its second try.
+- [ ] 11.28 `/books/irc/list-arrives`: The list's releases are judged as any, the best is grabbed when nothing else was, and not when the book has a grab by then.
+- [ ] 11.29 `/books/irc/nobody-answers`: Three requests without a word have the source rest for a day.
 
-- [ ] 9.10 `/requests/decide/book-approved`: A book asked for and approved.
-- [ ] 9.11 `/portal/books/series-not-offered`: A series is not offered.
-- [ ] 9.12 `/requests/model/books-module-off`: The module is off.
+Tests of the files, in `tests/test-books-irc.c`:
+
+- [ ] 11.30 `/outbound/book-sources/irc-interface-down`: IRC while the interface is down: neither the network nor a bot is connected to, and no release is blamed.
+- [ ] 11.31 `/books/irc/file`: The line is sent as listed, the file is received, counted, checked, named and imported.
+- [ ] 11.32 `/books/irc/offer-not-asked/...`: An offer not asked for: from another nickname, of another name, after its time: no answer, no connection, nothing written.
+- [ ] 11.33 `/books/irc/bad-offer/...`: A passive offer; an address that is not public; a low port: no connection, and the next bot is asked.
+- [ ] 11.34 `/books/irc/larger-than-said`: Larger than it said: nothing past the offered size is read, and an EPUB that is cut short is found before the import.
+- [ ] 11.35 `/books/irc/broken-transfer/...`: A transfer that breaks, stalls or takes too long: the same bot once more, from the start, then the next.
+- [ ] 11.36 `/books/irc/blame/...`: Every row of the two tables of faults in `design.md`: the blocklist holds a release only when every bot gave a file that is no book; silent bots, a mute and a failing disk put nothing there.
+- [ ] 11.37 `/books/irc/bot-rests/...`: A silent bot is not asked for a day, for any file, and the others are; one bot has one request in hand, four bots four; a bot is asked for one file three times in 30 days.
+
+Tests, `web-shell`, in `tests/test-web-books.c`:
+
+- [ ] 11.38 `/web/books/irc-results-arrive`: Results as they arrive: the others at once, IRC's part asks for itself while a list is awaited, each of its sentences, and the list with IRC's releases when it came.
+- [ ] 11.39 `/web/books/irc-where`: An IRC network: the row without a nickname, with each state, with what everyone in the channel sees, the link to the network's rules, the topic; only for administrators; the notices and where they link.
 
 ## 12. The adversarial check of the whole module (hard, before the release that carries Books, and again after stages 6, 6b and 7)
 
