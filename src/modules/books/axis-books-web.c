@@ -217,6 +217,24 @@ book_href(gint64 id)
 	return g_strdup_printf("/books/%" G_GINT64_FORMAT, id);
 }
 
+/* The state of a book that Axis manages, for the corner of a cover: a mark as a
+ * movie's, solid over the picture, and the way to the book's page. */
+static HtmxNode *
+state_mark_link(const AxisBookFacts *book)
+{
+	AxisBookState state = axis_book_derive(book, NULL);
+	g_autofree gchar *href = book_href(book->id);
+	g_autofree gchar *css = g_strdup_printf("film-mark-%s", axis_book_state_name(state));
+	g_autofree gchar *words = g_strdup_printf("%s in Books, %s: open it", book->title, axis_book_state_label(state));
+	HtmxA *mark = htmx_a_new_with_href(href);
+
+	htmx_element_add_class(HTMX_ELEMENT(mark), "film-mark");
+	htmx_element_add_class(HTMX_ELEMENT(mark), css);
+	htmx_element_set_attribute(HTMX_ELEMENT(mark), "aria-label", words);
+	htmx_node_set_text_content(HTMX_NODE(mark), axis_book_state_label(state));
+	return HTMX_NODE(mark);
+}
+
 /* A whole number of a form or a query (1 to 18 digits); 0 for none. */
 static gint64
 number_of(const gchar *text)
@@ -1855,15 +1873,13 @@ add_done(
 			const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
 			const gchar *poster = work->posters != NULL && i < work->posters->len ?
 				g_ptr_array_index(work->posters, i) : NULL;
-			const gint64 *book = work->books != NULL && title->id > 0 ?
+			const AxisBookFacts *book = work->books != NULL && title->id > 0 ?
 				g_hash_table_lookup(work->books, &title->id) : NULL;
 			HtmxNode *corner;
 
 			if (book != NULL) {
-				/* Managed already: its page, never a second Add. */
-				g_autofree gchar *href = book_href(*book);
-
-				corner = axis_web_browser_link(href, "In Books: open it");
+				/* Managed already: its state and its page, never a second Add. */
+				corner = state_mark_link(book);
 			} else if (title->id > 0) {
 				g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, title->id);
 				g_autofree gchar *aria = g_strdup_printf("Add %s", title->title);
@@ -3137,7 +3153,7 @@ signin_source(
 
 /* ── A book's card and title page elsewhere ─────────────────────── */
 
-/* The books of the titles shown: title id -> book id. */
+/* The books of the titles shown: title id -> AxisBookFacts. */
 static gpointer
 actions_collect(
 	const GPtrArray    *titles,
@@ -3174,17 +3190,14 @@ actions_render(
 	gpointer             user_data
 ){
 	GHashTable *books = figures;
-	const gint64 *book;
+	const AxisBookFacts *book;
 
 	if (books == NULL || title->kind != AXIS_META_KIND_BOOK || title->id <= 0 ||
 	    (place != AXIS_WEB_ACTION_CARD && place != AXIS_WEB_ACTION_PAGE))
 		return NULL;
 	book = g_hash_table_lookup(books, &title->id);
-	if (book != NULL) {
-		g_autofree gchar *href = book_href(*book);
-
-		return axis_web_browser_link(href, "In Books: open it");
-	}
+	if (book != NULL)
+		return state_mark_link(book);
 	if (!axis_web_request_is_admin(request))
 		return NULL;
 	{

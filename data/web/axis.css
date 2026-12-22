@@ -4150,6 +4150,27 @@ a:focus-visible .chart-bar {
 	max-width: 100%;
 }
 
+/* A book's own states, and its mark as the way to its page. */
+.film-mark-handed_over {
+	border-color: var(--ok);
+	color: var(--ok);
+}
+
+.film-mark-not_out_yet,
+.film-mark-not_monitored {
+	border-color: var(--control-border);
+	color: var(--text-muted);
+}
+
+a.film-mark {
+	text-decoration: none;
+}
+
+a.film-mark:hover {
+	border-color: var(--link);
+	text-decoration: underline;
+}
+
 /* A Library folder of a films or series root that is not identified: as
  * quiet as a film not out yet, with the room its words need; a link to its
  * unit on the Identify page where it has one. */
