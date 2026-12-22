@@ -495,6 +495,33 @@ axis_meta_language_valid(const gchar *language)
 	return TRUE;
 }
 
+const gchar *
+axis_meta_language_name(const gchar *code)
+{
+	static const gchar *const names[][2] = {
+		{ "en", "English" }, { "fr", "French" }, { "de", "German" }, { "it", "Italian" }, { "es", "Spanish" },
+		{ "pt", "Portuguese" }, { "ru", "Russian" }, { "ja", "Japanese" }, { "ko", "Korean" }, { "zh", "Chinese" },
+		{ "cn", "Cantonese" }, { "hi", "Hindi" }, { "ar", "Arabic" }, { "tr", "Turkish" }, { "pl", "Polish" },
+		{ "nl", "Dutch" }, { "sv", "Swedish" }, { "da", "Danish" }, { "no", "Norwegian" }, { "fi", "Finnish" },
+		{ "th", "Thai" }, { "cs", "Czech" }, { "el", "Greek" }, { "he", "Hebrew" }, { "hu", "Hungarian" },
+		{ "id", "Indonesian" }, { "is", "Icelandic" }, { "ro", "Romanian" }, { "uk", "Ukrainian" },
+		{ "vi", "Vietnamese" }, { "fa", "Persian" }, { "bn", "Bengali" }, { "ta", "Tamil" }, { "te", "Telugu" },
+		{ "ml", "Malayalam" }, { "mr", "Marathi" }, { "ur", "Urdu" }, { "ms", "Malay" }, { "tl", "Tagalog" },
+		{ "bg", "Bulgarian" }, { "sr", "Serbian" }, { "hr", "Croatian" }, { "sk", "Slovak" }, { "sl", "Slovenian" },
+		{ "lt", "Lithuanian" }, { "lv", "Latvian" }, { "et", "Estonian" }, { "ca", "Catalan" }, { "eu", "Basque" },
+		{ "gl", "Galician" }, { "af", "Afrikaans" }, { "sw", "Swahili" }, { "la", "Latin" }, { "ga", "Irish" },
+		{ "cy", "Welsh" }, { "kn", "Kannada" }, { "pa", "Punjabi" }, { "ka", "Georgian" }, { "hy", "Armenian" },
+		{ "xx", "No spoken language" }
+	};
+	guint i;
+
+	for (i = 0; code != NULL && i < G_N_ELEMENTS(names); i++) {
+		if (strcmp(names[i][0], code) == 0)
+			return names[i][1];
+	}
+	return NULL;
+}
+
 /* ── Checking a whole answer ────────────────────────────────────── */
 
 static gboolean

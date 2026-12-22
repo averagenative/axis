@@ -343,6 +343,15 @@ files: read them in the portal's folder. See
    the TV tab it is empty. Axis searches for a movie by its own rule, which in
    rare cases waits longer than the list does: see [Find a movie that is out
    to buy or stream](04-find-and-download-a-movie.md#find-a-movie-that-is-out-to-buy-or-stream).
+   The lists show the titles in the languages that your browser asks for, by
+   the original language of each title, so a film that is a hit in another
+   country does not fill them. Below the list, **Show every language** shows
+   every title, and **Show only my languages** brings the filter back. The
+   choice stays while you move between the tabs and the pages, and starts
+   again at your browser's languages on your next visit. If your browser asks
+   for no language that the portal can use, there is no filter and no link. If
+   the filter leaves a list empty, the page says so and offers **Show every
+   language**. Search and a title's page are not filtered.
 3. Open the title. The page shows its state, as in [Ask for a
    movie](#ask-for-a-movie-users). A movie that is not out yet also says so
    before you ask, and from when Axis looks for it, for example "Not out to
@@ -549,6 +558,10 @@ ask for the title either.
 
 ## Verified
 
+- The portal's lists in the viewer's languages, read from the browser's
+  `Accept-Language` header, are covered by the test suite and by one minute of fuzzing, with a
+  stand-in for Axis and made-up titles. They have not been tried in a real
+  browser.
 - The requests model and its pages are covered by the test suite, under the
   sanitizers: asking, seasons, limits, followers, decisions, automatic
   approval, the states, who can read and change a request, and the two

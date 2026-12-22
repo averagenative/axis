@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "core/axis-accept-language.h"
 #include "core/axis-proxy.h"
 #include "probe/axis-probe-json.h"
 
@@ -58,7 +59,7 @@ static const OpMembers op_members[AXIS_PORTAL_N_OPS] = {
 	/* logout */   { { "proof", NULL }, 0 },
 	/* whoami */   { { "proof", NULL }, 0 },
 	/* search */   { { "query", "proof", "kind", "page", NULL }, 1 },
-	/* browse */   { { "list", "kind", "proof", "page", NULL }, 2 },
+	/* browse */   { { "list", "kind", "proof", "page", "languages", NULL }, 2 },
 	/* title */    { { "id", "proof", NULL }, 1 },
 	/* art */      { { "id", "proof", NULL }, 1 },
 	/* request */  { { "id", "kind", "proof", "seasons", NULL }, 2 },
@@ -210,6 +211,34 @@ seasons_member(
 	return TRUE;
 }
 
+/* "languages": one to five codes of two or three lower-case letters, each
+ * once. */
+static gboolean
+languages_member(
+	AxisPortalRequest  *request,
+	const AxisJsonNode *root
+){
+	const AxisJsonNode *node = axis_json_member(root, "languages");
+	guint n = axis_json_length(node);
+	g_autoptr(GPtrArray) codes = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	if (axis_json_type(node) != AXIS_JSON_ARRAY || n < 1 || n > AXIS_ACCEPT_LANGUAGE_MAX)
+		return refuse(request, "the languages are not one to five codes");
+	for (i = 0; i < n; i++) {
+		const gchar *code = axis_json_string(axis_json_element(node, i));
+
+		if (!axis_accept_language_code_valid(code))
+			return refuse(request, "a language is not a code of two or three lower-case letters");
+		g_ptr_array_add(codes, g_strdup(code));
+	}
+	g_ptr_array_add(codes, NULL);
+	if (!axis_accept_language_codes_valid((const gchar *const *)codes->pdata))
+		return refuse(request, "a language is listed twice");
+	request->languages = (gchar **)g_ptr_array_free(g_steal_pointer(&codes), FALSE);
+	return TRUE;
+}
+
 /* The members of @root are the operation's: none it does not define, none
  * twice, every required one there. */
 static gboolean
@@ -315,6 +344,10 @@ read_members(
 		request->list = g_strdup(text);
 		if (!kind_member(request, root))
 			return FALSE;
+		/* (discover-language.)  Optional: a portal of before sends none, and
+		 * the lists are then not filtered. */
+		if (axis_json_member(root, "languages") != NULL && !languages_member(request, root))
+			return FALSE;
 		break;
 	case AXIS_PORTAL_TITLE:
 	case AXIS_PORTAL_ART:
@@ -372,6 +405,7 @@ clear_members(AxisPortalRequest *request)
 	g_clear_pointer(&request->query, g_free);
 	g_clear_pointer(&request->list, g_free);
 	g_clear_pointer(&request->request, g_free);
+	g_clear_pointer(&request->languages, g_strfreev);
 	request->has_kind = FALSE;
 	request->kind = 0;
 	request->page = 1;

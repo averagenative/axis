@@ -14,6 +14,8 @@
 
 #include <string.h>
 
+#include "core/axis-accept-language.h"
+
 /* The most entries a page asks for. */
 #define MAX_LIMIT 100
 
@@ -190,6 +192,7 @@ typedef struct
 	gchar *hide_unreleased;	/* "true" or "false" */
 	gchar *film_days;	/* movies.released_after when films wait for it, else -1 */
 	gchar *today;		/* "YYYY-MM-DD", UTC, as the Movies module has it */
+	gchar *languages;	/* "{en,fr}", or %NULL for any: lists of the provider only */
 } Filters;
 
 static void
@@ -198,6 +201,7 @@ filters_clear(Filters *f)
 	g_free(f->hide_unreleased);
 	g_free(f->film_days);
 	g_free(f->today);
+	g_free(f->languages);
 	g_free(f->genre);
 	g_free(f->year_from);
 	g_free(f->year_to);
@@ -225,17 +229,19 @@ read_list_rows(
 		" AND ($7::integer = 0 OR e.rating >= $7::integer)"
 		" AND NOT EXISTS (SELECT 1 FROM discover_dismissed d WHERE d.title_id = e.title_id)"
 		" AND (NOT $8::boolean OR NOT EXISTS (SELECT 1 FROM (%s) AS h WHERE h.id = e.title_id))"
-		UNRELEASED_OK("$11", "$12", "$13") ")"
+		UNRELEASED_OK("$11", "$12", "$13")
+		" AND ($14::text[] IS NULL OR t.original_language IS NULL OR t.original_language = ANY ($14::text[])))"
 		" SELECT c.n, p.title_id, coalesce(p.rating, -1), p.votes FROM (SELECT count(*) AS n FROM m) AS c"
 		" LEFT JOIN LATERAL (SELECT * FROM m ORDER BY m.position LIMIT $9::integer OFFSET $10::integer) AS p ON true"
 		" ORDER BY p.position", have);
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[13];
+	const gchar *params[14];
 	guint i;
 
 	params[0] = key[0];
 	params[1] = key[1];
 	params[2] = key[2];
+	params[13] = f->languages;
 	params[10] = f->hide_unreleased;
 	params[11] = f->film_days;
 	params[12] = f->today;
@@ -246,7 +252,7 @@ read_list_rows(
 	params[7] = query->hide_have ? "true" : "false";
 	params[8] = f->limit;
 	params[9] = f->offset;
-	if (!axis_db_conn_exec(conn, sql, 13, params, &result, error))
+	if (!axis_db_conn_exec(conn, sql, 14, params, &result, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		gint64 n = 0;
@@ -467,6 +473,8 @@ axis_discover_read(
 		return invalid(error, "that is not a year");
 	if (query->min_rating < 0 || query->min_rating > 100 || query->genre < 0)
 		return invalid(error, "that is not a filter of a list");
+	if (query->languages != NULL && !axis_accept_language_codes_valid(query->languages))
+		return invalid(error, "that is not a list of languages");
 	page->provider = axis_discover_provider(self, query->kind, &page->ready);
 	if (page->provider == NULL)
 		return TRUE;
@@ -487,6 +495,12 @@ axis_discover_read(
 	filters.hide_unreleased = g_strdup(query->hide_unreleased ? "true" : "false");
 	filters.film_days = axis_discover_int_text((gint)film_wait_days(self));
 	filters.today = today_text();
+	if (query->languages != NULL) {
+		g_autofree gchar *joined = g_strjoinv(",", (gchar **)query->languages);
+
+		/* Codes of lower-case letters only (checked above): nothing to quote. */
+		filters.languages = g_strdup_printf("{%s}", joined);
+	}
 
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL) {
@@ -644,6 +658,48 @@ axis_discover_genres(
 		genre->id = (gint)id;
 		genre->name = g_strdup(axis_db_result_get_text(result, i, 1));
 		g_ptr_array_add(*genres, genre);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_discover_languages(
+	AxisDiscover  *self,
+	AxisMetaKind   kind,
+	AxisMetaList   list,
+	GPtrArray    **codes,
+	GError       **error
+){
+	const AxisMetaProviderInfo *provider = axis_discover_provider(self, kind, NULL);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[3];
+	AxisDbConn *conn;
+	guint i;
+
+	*codes = g_ptr_array_new_with_free_func(g_free);
+	if (provider == NULL || list == AXIS_META_LIST_RECOMMENDED)
+		return TRUE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	params[0] = provider->name;
+	params[1] = axis_meta_kind_to_string(kind);
+	params[2] = axis_meta_list_to_string(list);
+	if (!axis_db_conn_exec(conn, "SELECT t.original_language FROM discover_list l"
+	        " JOIN discover_entry e ON e.list_id = l.id JOIN meta_title t ON t.id = e.title_id"
+	        " WHERE l.provider = $1 AND l.kind = $2 AND l.list = $3 AND l.seed_title_id IS NULL"
+	        " AND t.original_language IS NOT NULL"
+	        " GROUP BY t.original_language ORDER BY count(*) DESC, t.original_language", 3, params, &result,
+	        error)) {
+		axis_db_pool_release(self->pool, conn);
+		return FALSE;
+	}
+	axis_db_pool_release(self->pool, conn);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		const gchar *code = axis_db_result_get_text(result, i, 0);
+
+		if (axis_accept_language_code_valid(code))
+			g_ptr_array_add(*codes, g_strdup(code));
 	}
 	return TRUE;
 }

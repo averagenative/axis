@@ -41,6 +41,7 @@
 #include "../../clients/portal/axis-portal-form.h"
 #include "../../clients/portal/axis-portal-wire.h"
 #include "api/axis-portal-proto.h"
+#include "core/axis-accept-language.h"
 #include "core/axis-proxy.h"
 #include "web/axis-web-auth-input.h"
 
@@ -65,6 +66,34 @@ taken(
 		abort();
 	axis_portal_wire_free(body);
 	return request;
+}
+
+/* (discover-language.)  The input as an Accept-Language header: at most five
+ * codes of two or three lower-case letters, each once, whatever the header
+ * is; and they go to the daemon as a body that its own reader takes whole,
+ * with the same codes, or do not go at all. */
+static void
+check_languages(const gchar *header)
+{
+	gchar **codes = axis_accept_language_parse(header);
+	AxisPortalRequest *request;
+	guint i;
+
+	if (codes == NULL)
+		return;
+	if (!axis_accept_language_codes_valid((const gchar *const *)codes))
+		abort();
+	request = taken(AXIS_PORTAL_BROWSE, axis_portal_wire_browse(PROOF, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1,
+		(const gchar *const *)codes));
+	if (request == NULL || request->languages == NULL ||
+	    g_strv_length(request->languages) != g_strv_length(codes))
+		abort();
+	for (i = 0; codes[i] != NULL; i++) {
+		if (strcmp(request->languages[i], codes[i]) != 0)
+			abort();
+	}
+	axis_portal_request_free(request);
+	g_strfreev(codes);
 }
 
 static void
@@ -207,7 +236,7 @@ check_form(
 		const gchar *list = axis_portal_form_get(form, "list");
 		const gchar *next = axis_portal_form_get(form, "next");
 		AxisPortalRequest *request = taken(AXIS_PORTAL_BROWSE, axis_portal_wire_browse(PROOF, list,
-			AXIS_PORTAL_KIND_IS_MOVIE, 1));
+			AXIS_PORTAL_KIND_IS_MOVIE, 1, NULL));
 
 		if (request != NULL) {
 			if (!axis_portal_wire_is_list(list) || strcmp(request->list, list) != 0)
@@ -346,6 +375,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 	/* As the other things a browser sends. */
 	check_browser(text);
+	/* As the languages it asks for. */
+	check_languages(text);
 
 	/* As a path (up to its first NUL, as a path arrives). */
 	check_route(text);
