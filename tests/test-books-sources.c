@@ -1052,10 +1052,11 @@ test_daily_limit(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "UPDATE book SET monitored = false");
 	assert_no_notice(fx);
 	axis_test_db_exec(fx->t->db, "UPDATE book SET monitored = true");
-	/* Searched for again no later than the next day begins, and it does not
-	 * count as a search that found nothing. */
-	next = axis_test_sources_q(fx, "SELECT next_search_at <= (date_trunc('day', now() AT TIME ZONE 'UTC') + interval"
-		" '1 day 1 minute') AT TIME ZONE 'UTC' AND searches_unfound = 0 FROM book");
+	/* Searched for again no later than the next day begins (or in an hour, the
+	 * soonest there is: the last hour of a day), and it does not count as a
+	 * search that found nothing. */
+	next = axis_test_sources_q(fx, "SELECT next_search_at <= greatest((date_trunc('day', now() AT TIME ZONE 'UTC') + interval"
+		" '1 day 1 minute') AT TIME ZONE 'UTC', now() + interval '1 hour') AND searches_unfound = 0 FROM book");
 	g_assert_cmpstr(next, ==, "t");
 	/* Nor does a person's grab of it fetch anything. */
 	{

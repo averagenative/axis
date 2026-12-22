@@ -377,7 +377,8 @@ test_answers(Fixture *fx, gconstpointer data)
 	tune(fx, &wait);
 	be_asked(fx);
 	for (i = 0; i < G_N_ELEMENTS(unanswered); i++) {
-		g_autofree gchar *line = g_strdup_printf(":Keeper!keeper@staff.example.org %s", unanswered[i]);
+		/* (Each from another: one answer to a nickname would hide the next.) */
+		g_autofree gchar *line = g_strdup_printf(":Nosy%u!n@home.example.org %s", i, unanswered[i]);
 
 		axis_test_irc_say(fx->irc, line);
 	}
@@ -405,10 +406,9 @@ test_answers(Fixture *fx, gconstpointer data)
 	lines = axis_test_irc_lines(fx->irc);
 	g_assert_cmpuint(axis_test_irc_count(fx->irc, ""), ==, 4 + 1 + 10 + 1);
 	g_assert_null(strstr(lines, "marmalade"));
+	g_assert_null(strstr(lines, "Nosy"));
 	assert_not_logged("marmalade");
 	assert_q(fx, "0", "SELECT count(*) FROM book_irc WHERE said IS NOT NULL");
-	/* Seconds later, by the clock of a minute that is over: it is answered
-	 * again. */
 }
 
 /* Spec: Nickname in use, in use three times, refused, and changed by the
