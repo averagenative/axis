@@ -877,30 +877,40 @@ test_changed_meanwhile(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 }
 
-/* Without any folder whose disk could take the file, or with storage read-only,
+/* With storage read-only, or without any folder whose disk could take the file,
  * nothing is asked of the source, and nothing is held against the release or a
- * client. */
+ * client.  (A book without a folder is not searched for: the folders go between
+ * the search and a person's grab.) */
 static void
 test_no_place(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GBytes) file = axis_test_sources_epub();
 	gint64 book = shelf(fx, file, "application/epub+zip", "epub", 0, "");
-	g_autofree gchar *text = NULL;
 	g_autoptr(GError) error = NULL;
 
 	if (GPOINTER_TO_UINT(data) == 0) {
+		AxisAcquireGrabResult result;
+		gint64 candidate;
+
+		g_assert_cmpstr(axis_test_sources_search(fx, book, "list").outcome, ==, "listed");
+		candidate = number(fx, "SELECT id FROM book_candidate WHERE protocol = 'direct' ORDER BY id LIMIT 1");
 		g_assert_true(axis_storage_remove_root(fx->t->storage, fx->downloads_root, &error));
 		g_assert_no_error(error);
 		g_assert_true(axis_storage_remove_root(fx->t->storage, fx->books_root, &error));
+		g_assert_no_error(error);
+		g_assert_false(axis_books_grab_by_hand(fx->books, book, candidate, NULL, "root", NULL, &result, &error));
+		g_assert_nonnull(strstr(error->message, "the book's library folder is not online"));
 	} else {
+		g_autofree gchar *text = NULL;
+
 		g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
 		while (g_main_context_iteration(NULL, FALSE))
 			;
+		g_assert_no_error(error);
+		g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "indexer_error");
+		text = axis_test_sources_q(fx, "SELECT outcome_text FROM book_search ORDER BY id DESC LIMIT 1");
+		g_assert_nonnull(strstr(text, "Storage is read-only"));
 	}
-	g_assert_no_error(error);
-	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "indexer_error");
-	text = axis_test_sources_q(fx, "SELECT outcome_text FROM book_search ORDER BY id DESC LIMIT 1");
-	g_assert_nonnull(strstr(text, GPOINTER_TO_UINT(data) == 0 ? "There is no disk to fetch the file to" : "Storage is read-only"));
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
 	assert_q(fx, "SELECT count(*) FROM book_source_fetch", "0");
 	g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 0);
