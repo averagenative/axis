@@ -12,6 +12,7 @@
 #include <glib.h>
 #include <string.h>
 
+#include "import/axis-book-file.h"
 #include "import/axis-book-zip-write.h"
 #include "irc/axis-irc-line.h"
 #include "modules/books/axis-books-irc-list.h"
@@ -204,7 +205,9 @@ static void
 test_line_write(void)
 {
 	static const gchar *const no_text[] = { "a\r\nQUIT", "a\nQUIT", "a\rQUIT", "\001VERSION\001", "a\002b", "a\tb", "a\x7f",
-		"a\xc2\x85" "b", "a\xe9", NULL };
+		"a\xc2\x85" "b", "a\xe9", "a" "\xe2\x80\xae" "b", "a" "\xe2\x81\xa6" "b", "a" "\xe2\x80\x8b" "b",
+		"a" "\xc2\xad" "b", "a" "\xef\xbb\xbf", "a" "\xe2\x80\xa8" "b", "a" "\xe2\x80\xa9" "b",
+		"a" "\xef\xbf\xb9" "b", "a" "\xf3\xa0\x81\xa2" "b", "a" "\xe2\x80\x8d" "b", NULL };
 	static const gchar *const no_param[] = { "", ":x", "#a b", "#a\r\nQUIT", "#a\xff", "\001", NULL };
 	static const gchar *const no_command[] = { "", "PRIV MSG", "PRIVMSG\r\nQUIT", "N0TICE", "ABCDEFGHIJKLMNOPQRSTU", NULL };
 	const gchar *many[AXIS_IRC_MAX_PARAMS + 2];
@@ -407,6 +410,11 @@ test_offer_size(void)
 	assert_bad("The Ledger.epub 16909060", AXIS_IRC_OFFER_FORM, "The Ledger.epub");
 	assert_bad("The Ledger.epub", AXIS_IRC_OFFER_FORM, "The Ledger.epub");
 	assert_bad("\"The Ledger.epub\" 16909060 5000 77 42", AXIS_IRC_OFFER_FORM, "The Ledger.epub");
+	/* A size that is no whole number is the bot's, without quotation marks
+	 * as with them: not another file's name. */
+	assert_bad("The Ledger.epub 16909060 5000 1.5", AXIS_IRC_OFFER_SIZE, "The Ledger.epub");
+	assert_bad("\"The Ledger.epub\" 16909060 5000 1.5", AXIS_IRC_OFFER_SIZE, "The Ledger.epub");
+	assert_bad("The Ledger.epub 16909060 5.0 77", AXIS_IRC_OFFER_PORT, "The Ledger.epub");
 }
 
 /* What is no offer: another CTCP message, one that was cut off, and one
@@ -428,6 +436,23 @@ test_offer_none(void)
 		g_assert_cmpstr(offer.name, ==, "");
 	}
 	g_assert_false(axis_irc_offer_parse(NULL, &offer));
+
+	/* A message of more than 512 bytes is no offer, and its name is not
+	 * copied into a buffer that holds 512. */
+	{
+		g_autofree gchar *name = g_strnfill(605, 'a');
+		g_autofree gchar *over = g_strdup_printf("\001DCC SEND %s.epub 16909060 5000 77\001", name);
+		/* The text after "DCC " is 512 bytes at most: "SEND " and the rest around the
+		 * name are 22 of them. */
+		g_autofree gchar *fits = g_strdup_printf("\001DCC SEND %.*s 16909060 5000 77\001", 511 - 22, name);
+		g_autofree gchar *edge = g_strdup_printf("\001DCC SEND %.*s 16909060 5000 77\001", 512 - 22, name);
+
+		g_assert_false(axis_irc_offer_parse(over, &offer));
+		g_assert_cmpstr(offer.name, ==, "");
+		g_assert_true(axis_irc_offer_parse(fits, &offer));
+		g_assert_cmpint(offer.state, ==, AXIS_IRC_OFFER_GOOD);
+		g_assert_false(axis_irc_offer_parse(edge, &offer));
+	}
 }
 
 /* ── The list's lines ───────────────────────────────────────────── */
@@ -510,6 +535,9 @@ test_list_lines(void)
 	assert_end(" ::INFO:: 1GB", "1073741824");
 	assert_end(" ::INFO:: 0.25 G", "268435456");
 	assert_end("::INFO::1KB", "1024");
+	/* Six digits after the point are read, seven are not; nine before it. */
+	assert_end(" ::INFO:: 1.000001MB", "1048577");
+	assert_end(" ::INFO:: 999999999B", "999999999");
 	/* White space at the end goes. */
 	assert_end("  ", "0");
 	assert_end("\r", "0");
@@ -517,6 +545,19 @@ test_list_lines(void)
 	/* An identifier's length: 8 to 40 digits. */
 	assert_file("!CopperBot 01234567 | " EXAMPLE ".epub", "CopperBot|" EXAMPLE "|epub|0");
 	assert_file("!CopperBot 0123456 | " EXAMPLE ".epub", "CopperBot|0123456 | " EXAMPLE "|epub|0");
+	/* 40 digits are an identifier, 41 are the name's own; the same between two
+	 * "%"; 22 characters are the long one, 21 and 23 are not, nor 22 with a
+	 * character that is none of its. */
+	assert_file("!CopperBot 0123456789abcdef0123456789abcdef01234567 | " EXAMPLE ".epub", "CopperBot|" EXAMPLE "|epub|0");
+	assert_file("!CopperBot 0123456789abcdef0123456789abcdef012345678 | " EXAMPLE ".epub",
+		"CopperBot|0123456789abcdef0123456789abcdef012345678 | " EXAMPLE "|epub|0");
+	assert_file("!GateServ %0123456789abcdef0123456789abcdef01234567% " EXAMPLE ".epub", "GateServ|" EXAMPLE "|epub|0");
+	assert_file("!GateServ %0123456789abcdef0123456789abcdef012345678% " EXAMPLE ".epub",
+		"GateServ|%0123456789abcdef0123456789abcdef012345678% " EXAMPLE "|epub|0");
+	assert_file("!GateServ %0123456% " EXAMPLE ".epub", "GateServ|%0123456% " EXAMPLE "|epub|0");
+	assert_file("!HarbourBot AbCdEfGhIjKlMnOpQrStU - " EXAMPLE " (EPUB) 5 MB", "dropped");
+	assert_file("!HarbourBot AbCdEfGhIjKlMnOpQrStUvW - " EXAMPLE " (EPUB) 5 MB", "dropped");
+	assert_file("!HarbourBot AbCdEfGhIjKlMnOpQrSt=v - " EXAMPLE " (EPUB) 5 MB", "dropped");
 	/* A bot of 30 characters, and one of a nickname's odd ones. */
 	assert_file("!a23456789012345678901234567890 Saltmere.epub", "a23456789012345678901234567890|Saltmere|epub|0");
 	assert_file("![Shelf]`_^{|}\\- Saltmere.epub", "[Shelf]`_^{|}\\-|Saltmere|epub|0");
@@ -539,12 +580,21 @@ test_list_dropped(void)
 		/* Not UTF-8, and a control character. */
 		"!ShelfBot Caf\xe9 Saltmere.epub", "!ShelfBot Salt\tmere.epub", "!ShelfBot Salt\001mere.epub",
 		"!ShelfBot Salt\x7fmere.epub", "!ShelfBot Salt\xc2\x85mere.epub", "!ShelfBot Salt\rmere.epub",
+		/* A character that is not seen: a direction mark and isolate, a zero-width
+		 * space and joiner, a soft hyphen, a byte order mark, a line and a
+		 * paragraph separator, an annotation mark, tag letters. */
+		"!ShelfBot Salt\xe2\x80\xae" "mere.epub", "!ShelfBot Salt\xe2\x81\xa6" "mere.epub",
+		"!ShelfBot Salt\xe2\x80\x8b" "mere.epub", "!ShelfBot Salt\xe2\x80\x8d" "mere.epub",
+		"!ShelfBot Salt\xc2\xad" "mere.epub", "!ShelfBot Salt\xef\xbb\xbf" "mere.epub",
+		"!ShelfBot Salt\xe2\x80\xa8" "mere.epub", "!ShelfBot Salt\xe2\x80\xa9" "mere.epub",
+		"!ShelfBot Salt\xef\xbf\xb9" "mere.epub", "!ShelfBot Salt\xf3\xa0\x81\xa2\xf3\xa0\x81\xb5" "mere.epub",
+		"!Shelf\xe2\x80\x8b" "Bot Saltmere.epub",
 		/* A name that has fewer than three letters and digits to compare. */
 		"!ShelfBot It.epub", "!ShelfBot \xd0\x9a\xd0\xbd\xd0\xb8\xd0\xb3\xd0\xb0 2.epub", NULL
 	};
 	static const gchar *const ends[] = {
 		" ::INFO::", " ::INFO:: ", " ::INFO:: 5", " ::INFO:: MB", " ::INFO:: 5 TB", " ::INFO:: 5mb", " ::INFO:: 5  MB",
-		" ::INFO:: .5MB", " ::INFO:: 5.MB", " ::INFO:: 1,5MB", " ::INFO:: -5MB", " ::INFO:: 0MB", " ::INFO:: 1234567890KB",
+		" ::INFO:: .5MB", " ::INFO:: 5.MB", " ::INFO:: 1.1234567MB", " ::INFO:: 1.99999999999999999999999999MB", " ::INFO:: 1,5MB", " ::INFO:: -5MB", " ::INFO:: 0MB", " ::INFO:: 1234567890KB",
 		" ::INFO:: buy at shop.example.com", " ::INFO:: 5MB buy at shop.example.com", " ::INFO:: buy 5MB",
 		" ::INFO:: 5MB ::INFO:: 5MB", " ::INFO:: 5MB ::HASH::", " ::INFO:: 5MB ::HASH:: 0123456",
 		" ::INFO:: 5MB ::HASH:: 01234567 and more", " ::INFO:: 5MB ::HASH:: not a hash at all",
@@ -781,6 +831,25 @@ test_list_bounds(void)
 	parts[3].name = "../first.txt";
 	assert_zip(parts, 16, "it is a ZIP archive that cannot be read");
 
+	/* The bound of entries is compared with the directory's total before a
+	 * name is read: 17 entries that are all one name, which a directory read
+	 * would call broken, are still "more than 16 files". */
+	for (i = 0; i < 17; i++) {
+		parts[i].name = "list.txt";
+		parts[i].data = text;
+		parts[i].length = strlen(text);
+	}
+	assert_zip(parts, 17, "it is a ZIP archive of more than 16 files");
+	assert_zip(parts, 16, "it is a ZIP archive that cannot be read");
+	/* A text of no bytes in a ZIP is no answer, as it is none outside one. */
+	parts[0].name = "list.txt";
+	parts[0].data = "";
+	parts[0].length = 0;
+	assert_zip(parts, 1, "its text is empty");
+	parts[0].data = "\n";
+	parts[0].length = 1;
+	assert_zip(parts, 1, "1/0");
+
 	/* 4 MiB as received, 16 MiB inflated, whatever the directory says. */
 	memset(big, 'x', AXIS_BOOKS_IRC_LIST_MAX_BYTES + 1);
 	assert_list((const guint8 *)big, AXIS_BOOKS_IRC_LIST_MAX_BYTES, "1/0");
@@ -833,6 +902,66 @@ test_list_bounds(void)
 	assert_list((const guint8 *)"", 0, "it is empty");
 	assert_list((const guint8 *)"PK\005\006", 4, "it is a ZIP archive that cannot be read");
 	assert_list((const guint8 *)"\n", 1, "1/0");
+}
+
+/* Spec: a list that is a ZIP of 10,000 names of one hash is refused at once,
+ * before its names are worked through ("Aa" and "B@" have one hash, so
+ * the names of 14 such pairs have one, 16,384 of them) */
+static void
+test_list_colliding_names(void)
+{
+	static const guint n = AXIS_BOOK_FILE_MAX_ENTRIES;
+	ZipPart *parts = g_new0(ZipPart, n);
+	g_autofree gchar *head = g_strnfill(100, 'x');
+	gchar **names = g_new0(gchar *, n);
+	gint64 start;
+	guint i;
+	guint bit;
+
+	for (i = 0; i < n; i++) {
+		GString *name = g_string_new(head);
+
+		for (bit = 0; bit < 14; bit++)
+			g_string_append(name, (i >> bit) & 1 ? "B@" : "Aa");
+		names[i] = g_string_free(name, FALSE);
+		parts[i].name = names[i];
+		parts[i].data = "";
+	}
+	{
+		g_autoptr(GByteArray) zip = zip_of(parts, n);
+
+		g_assert_cmpuint(zip->len, <, AXIS_BOOKS_IRC_LIST_MAX_BYTES);
+		g_assert_cmpuint(zip->len, >, 2 * 1024 * 1024);
+		start = g_get_monotonic_time();
+		assert_list(zip->data, zip->len, "it is a ZIP archive of more than 16 files");
+		/* (A directory that was read first took 10 seconds with a table of
+		 * hashes: 2 are allowed for a slow machine.) */
+		g_assert_cmpint(g_get_monotonic_time() - start, <, 2 * G_USEC_PER_SEC);
+	}
+	for (i = 0; i < n; i++)
+		g_free(names[i]);
+	g_free(names);
+	g_free(parts);
+}
+
+/* Spec: a name as the line writes it, for the words of a bot's notice that
+ * quotes the file */
+static void
+test_list_listed(void)
+{
+	static const gchar line[] = "!ShelfBot Ann Example - Sorry_ A Saltmere Story.epub  ::INFO:: 1.3MB";
+	g_autoptr(AxisBooksIrcFile) file = axis_books_irc_file_new(line, strlen(line));
+
+	g_assert_nonnull(file);
+	g_assert_cmpstr(file->name, ==, "Ann Example - Sorry: A Saltmere Story");
+	g_assert_cmpstr(file->listed, ==, "Ann Example - Sorry_ A Saltmere Story");
+	g_assert_nonnull(strstr(line, file->listed));
+	g_assert_cmpstr(file->listed, !=, file->name);
+	{
+		g_autofree gchar *key = axis_books_irc_key(file->listed, -1);
+
+		g_assert_cmpstr(key, ==, file->key);
+	}
 }
 
 /* The seeds of the list's fuzz target are what their names say. */
@@ -1035,6 +1164,31 @@ test_list_releases_bounds(void)
 	g_assert_cmpuint(strlen(file_at(release, 0)->line), ==, AXIS_BOOKS_IRC_LINE_MAX_BYTES);
 	g_string_free(lines, TRUE);
 
+	/* More lines than are kept, or more bytes, are not read here either, even
+	 * when it was not the reader of a list that made them: a line after the
+	 * 2,000th, or after 512 KiB, makes no release. */
+	{
+		GString *count = g_string_new(NULL);
+		GString *size = g_string_new(NULL);
+		g_autofree gchar *fill = g_strnfill(300, 'a');
+		g_autoptr(GPtrArray) by_count = NULL;
+		g_autoptr(GPtrArray) by_size = NULL;
+
+		for (i = 0; i < AXIS_BOOKS_IRC_LIST_MAX_KEPT; i++)
+			g_string_append(count, "!ShelfBot Saltmere.epub\n");
+		g_string_append(count, "!ShelfBot Another Saltmere.epub\n");
+		by_count = axis_books_irc_releases_new(count->str);
+		g_assert_cmpuint(by_count->len, ==, 1);
+		for (i = 0; size->len <= AXIS_BOOKS_IRC_LIST_MAX_STORED; i++)
+			g_string_append_printf(size, "!ShelfBot %s.epub\n", fill);
+		g_string_append(size, "!ShelfBot Another Saltmere.epub\n");
+		g_assert_cmpuint(i, <, AXIS_BOOKS_IRC_LIST_MAX_KEPT);
+		by_size = axis_books_irc_releases_new(size->str);
+		g_assert_cmpuint(by_size->len, ==, 1);
+		g_string_free(count, TRUE);
+		g_string_free(size, TRUE);
+	}
+
 	/* Letters with accents are left out of the key and not changed. */
 	accents = axis_books_irc_releases_new("!ShelfBot Ann Example - Caf\xc3\xa9 Saltmere.epub\n"
 		"!CopperBot Ann Example - Caf_ Saltmere.epub\n!GateServ Ann Example - Cafe Saltmere.epub\n");
@@ -1178,6 +1332,8 @@ main(int argc, char **argv)
 	g_test_add_func("/irc/list/lines", test_list_lines);
 	g_test_add_func("/irc/list/dropped", test_list_dropped);
 	g_test_add_func("/irc/list/bounds", test_list_bounds);
+	g_test_add_func("/irc/list/colliding-names", test_list_colliding_names);
+	g_test_add_func("/irc/list/listed", test_list_listed);
 	g_test_add_func("/irc/list/seeds", test_list_seeds);
 	g_test_add_func("/irc/list/as-it-came", test_list_as_it_came);
 	g_test_add_func("/irc/list/key", test_key);

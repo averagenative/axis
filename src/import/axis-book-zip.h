@@ -10,7 +10,10 @@
  *
  * axis_book_zip_open() reads the central directory at the end: every
  * entry's name checked (no absolute name, no ".." component, no name
- * twice), at most AXIS_BOOK_FILE_MAX_ENTRIES entries in a directory of at
+ * twice), at most AXIS_BOOK_FILE_MAX_ENTRIES entries (and no more than the
+ * caller takes, which is compared before the directory is read; the names
+ * are kept in a tree ordered by strcmp(), since a hash of names that a
+ * stranger chooses can be made to collide) in a directory of at
  * most AXIS_BOOK_FILE_MAX_DIRECTORY bytes; no ZIP64, no archive in parts; the
  * archive begins at byte 0 with a local file header.
  *
@@ -35,6 +38,10 @@
 #include "import/axis-book-file.h"
 
 G_BEGIN_DECLS
+
+/* The problem of a directory that states more entries than its caller takes,
+ * to be told apart from a broken one. */
+#define AXIS_BOOK_ZIP_TOO_MANY "its ZIP directory has more entries than are read"
 
 /* Where a file's bytes are read from. */
 typedef struct
@@ -82,11 +89,13 @@ typedef struct
 typedef struct
 {
 	GPtrArray  *entries;	/* AxisBookZipEntry, in the directory's order */
-	GHashTable *by_name;	/* (borrowed) */
+	GTree      *by_name;	/* name -> AxisBookZipEntry (borrowed); ordered by strcmp() */
 } AxisBookZip;
 
 /**
  * axis_book_zip_open:
+ * @max_entries: the most entries that the caller takes; a directory that
+ *   states more is refused (with %AXIS_BOOK_ZIP_TOO_MANY) before it is read
  * @zip: (out caller-allocates): its directory; clear it whatever is returned
  * @problem: (out): why not
  *
@@ -96,6 +105,7 @@ typedef struct
 AxisBookFileState
 axis_book_zip_open(
 	const AxisBookSource  *src,
+	guint                  max_entries,
 	AxisBookZip           *zip,
 	const gchar          **problem
 );

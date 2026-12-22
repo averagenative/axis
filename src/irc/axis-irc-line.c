@@ -59,6 +59,15 @@ axis_irc_line_take(
 /* ── Reading a line ─────────────────────────────────────────────── */
 
 gboolean
+axis_irc_char_hidden(gunichar c)
+{
+	GUnicodeType type = g_unichar_type(c);
+
+	return type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_LINE_SEPARATOR ||
+		type == G_UNICODE_PARAGRAPH_SEPARATOR;
+}
+
+gboolean
 axis_irc_nick_valid(
 	const gchar *nick,
 	gsize        length
@@ -190,7 +199,7 @@ axis_irc_line_parse(
 
 /* ── Writing a line ─────────────────────────────────────────────── */
 
-/* Whether @text may be sent: UTF-8 without a control character. */
+/* Whether @text may be sent: UTF-8 without a character that is not seen. */
 static gboolean
 sendable(const gchar *text)
 {
@@ -199,7 +208,7 @@ sendable(const gchar *text)
 	if (!g_utf8_validate(text, -1, NULL))
 		return FALSE;
 	for (p = text; *p != '\0'; p = g_utf8_next_char(p)) {
-		if (g_unichar_iscntrl(g_utf8_get_char(p)))
+		if (axis_irc_char_hidden(g_utf8_get_char(p)))
 			return FALSE;
 	}
 	return TRUE;
@@ -328,14 +337,18 @@ plain_number(
 }
 
 /* Whether @word can be one of the parts that follow an offer's name, and no
- * word of the name: a number, with or without a sign, or an address written
- * another way than an offer writes it. */
+ * word of the name: a number, with or without a sign, one with a point (a
+ * size that a bot writes as "1.5"), or an address written another way than an
+ * offer writes it.  So an offer whose part is wrong is the bot's offer, and
+ * not another file's. */
 static gboolean
 is_part(const gchar *word)
 {
 	const gchar *digits = word[0] == '-' ? word + 1 : word;
 
 	if (digits[0] != '\0' && strspn(digits, "0123456789") == strlen(digits))
+		return TRUE;
+	if (strspn(digits, "0123456789.") == strlen(digits) && strpbrk(digits, "0123456789") != NULL)
 		return TRUE;
 	return g_hostname_is_ip_address(word) || (word[0] == '[' && strchr(word, ':') != NULL);
 }

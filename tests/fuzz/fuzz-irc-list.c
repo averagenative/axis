@@ -12,7 +12,7 @@
  *  - at most 20,000 lines are read, 2,000 are kept, in 512 KiB;
  *  - each line kept fits book_irc_request's checks (design.md, section 5b,
  *    "What is stored"): 5 to 350 bytes, "!" in front, UTF-8 without a control
- *    character, and a bot of 1 to 30 characters of a nickname; it is one
+ *    character, a format character or a line or paragraph separator, and a bot of 1 to 30 characters of a nickname; it is one
  *    message that the writer of a line takes for the longest channel; and
  *    its end is nothing, a size, or a size and a hash;
  *  - the lines kept, read again as a list, are kept again, all of them;
@@ -21,8 +21,16 @@
  *    their columns, its name ends in the format and the checksum, and its
  *    key is "id:" and 64 digits, no two alike.
  *
+ * The longest input is 1 MiB (fuzz-irc-list.options): a ZIP of 10,000 names
+ * and its directory fit in it, which the seeds alone (the largest is 26 KB,
+ * and libFuzzer takes the largest seed as its longest input) would not.  It
+ * cannot find a ZIP of 4 MiB, the largest that is read, and it does not time
+ * the names that make a hash collide: the bound of 16 entries is compared
+ * before the directory is read, and tests/test-irc.c holds that with a time
+ * bound.
+ *
  * Seeds (tests/fuzz/corpus/fuzz-irc-list, made by
- * tests/tools/make-irc-list-seeds.py): every form of line in one text, the
+ * tests/tools/make-irc-seeds.py): every form of line in one text, the
  * same in a ZIP, stored and deflated, ZIPs that break each bound, and the
  * lines that are dropped.
  */
@@ -57,8 +65,8 @@ check_text(
 	if (text[0] == '\0' || !g_utf8_validate(text, -1, NULL) || g_utf8_strlen(text, -1) > max)
 		FAIL("a text that does not fit its column");
 	for (p = text; *p != '\0'; p = g_utf8_next_char(p)) {
-		if (g_unichar_iscntrl(g_utf8_get_char(p)))
-			FAIL("a text with a control character");
+		if (axis_irc_char_hidden(g_utf8_get_char(p)))
+			FAIL("a text with a character that is not seen");
 	}
 }
 
@@ -109,6 +117,10 @@ check_file(const AxisBooksIrcFile *file)
 	key = axis_books_irc_key(file->name, -1);
 	if (strcmp(key, file->key) != 0 || strlen(key) < AXIS_BOOKS_IRC_KEY_MIN)
 		FAIL("a key that is not the name's");
+	g_free(key);
+	key = axis_books_irc_key(file->listed, -1);
+	if (strcmp(key, file->key) != 0 || !g_utf8_validate(file->listed, -1, NULL) || strstr(file->line, file->listed) == NULL)
+		FAIL("a name as listed that is not the line's, or has another key");
 }
 
 static void

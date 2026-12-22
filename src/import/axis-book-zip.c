@@ -120,7 +120,7 @@ zip_entry_free(AxisBookZipEntry *entry)
 void
 axis_book_zip_clear(AxisBookZip *zip)
 {
-	g_clear_pointer(&zip->by_name, g_hash_table_unref);
+	g_clear_pointer(&zip->by_name, g_tree_unref);
 	g_clear_pointer(&zip->entries, g_ptr_array_unref);
 }
 
@@ -146,11 +146,12 @@ axis_book_zip_name_inside(
 	return TRUE;
 }
 
-/* The directory of the ZIP @src: %AXIS_BOOK_FILE_OK, or why not with
- * *@problem. */
+/* The directory of the ZIP @src, of at most @max_entries entries: %AXIS_BOOK_FILE_OK,
+ * or why not with *@problem. */
 AxisBookFileState
 axis_book_zip_open(
 	const AxisBookSource  *src,
+	guint                  max_entries,
 	AxisBookZip           *zip,
 	const gchar          **problem
 ){
@@ -204,13 +205,21 @@ axis_book_zip_open(
 		*problem = "its ZIP directory is out of bounds";
 		return AXIS_BOOK_FILE_UNREADABLE;
 	}
+	/* Before the directory is read: what the caller does not take is never
+	 * worked through. */
+	if (total > max_entries) {
+		*problem = AXIS_BOOK_ZIP_TOO_MANY;
+		return AXIS_BOOK_FILE_UNREADABLE;
+	}
 	dir = g_malloc(MAX(dir_size, 1));
 	if (!read_exact(src, dir_at, dir, dir_size)) {
 		*problem = "its ZIP directory could not be read";
 		return AXIS_BOOK_FILE_UNREADABLE;
 	}
 	zip->entries = g_ptr_array_new_with_free_func((GDestroyNotify)zip_entry_free);
-	zip->by_name = g_hash_table_new(g_str_hash, g_str_equal);
+	/* Ordered by strcmp, not hashed: a stranger chooses the names, and a hash
+	 * that they make collide costs seconds. */
+	zip->by_name = g_tree_new((GCompareFunc)strcmp);
 	p = 0;
 	for (i = 0; i < total; i++) {
 		AxisBookZipEntry *entry;
@@ -242,11 +251,11 @@ axis_book_zip_open(
 		entry->offset = le32(dir + p + 42);
 		entry->index = zip->entries->len;
 		g_ptr_array_add(zip->entries, entry);
-		if (g_hash_table_contains(zip->by_name, entry->name)) {
+		if (g_tree_lookup(zip->by_name, entry->name) != NULL) {
 			*problem = "two of its entries have one name";
 			return AXIS_BOOK_FILE_UNREADABLE;
 		}
-		g_hash_table_insert(zip->by_name, entry->name, entry);
+		g_tree_insert(zip->by_name, entry->name, entry);
 		if ((guint64)entry->offset + 30 > src->size || (guint64)entry->packed > src->size) {
 			*problem = "an entry of its ZIP directory points outside the file";
 			return AXIS_BOOK_FILE_UNREADABLE;

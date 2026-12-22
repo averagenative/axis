@@ -236,7 +236,7 @@ struct _AxisBookEpub
 	gboolean       package_decoded;	/* it was decoded from ISO-8859-1 or windows-1252 */
 	gboolean       structure_read;
 	GPtrArray     *items;	/* AxisBookEpubItem */
-	GHashTable    *item_by_name;	/* entry's name (borrowed) -> index + 1 */
+	GTree         *item_by_name;	/* entry's name (borrowed) -> index + 1 */
 	GArray        *spine;	/* AxisBookEpubSpine */
 	gint           nav;
 	gint           ncx;
@@ -273,7 +273,7 @@ axis_book_epub_unref(AxisBookEpub *self)
 	axis_book_zip_clear(&self->zip);
 	g_free(self->package_name);
 	g_free(self->package);
-	g_clear_pointer(&self->item_by_name, g_hash_table_unref);
+	g_clear_pointer(&self->item_by_name, g_tree_unref);
 	g_clear_pointer(&self->items, g_ptr_array_unref);
 	g_clear_pointer(&self->spine, g_array_unref);
 	g_free(self);
@@ -303,7 +303,7 @@ axis_book_epub_open(
 	self->refs = 1;
 	self->nav = -1;
 	self->ncx = -1;
-	state = axis_book_zip_open(src, &self->zip, problem);
+	state = axis_book_zip_open(src, AXIS_BOOK_FILE_MAX_ENTRIES, &self->zip, problem);
 	if (state != AXIS_BOOK_FILE_OK)
 		return state;
 	/* Its "mimetype" says what it is, wherever it is in the directory and
@@ -311,7 +311,7 @@ axis_book_epub_open(
 	 * name); the archive still begins at byte 0 with a local file header, and
 	 * the directory names an entry that begins there, so that no byte comes
 	 * before the first entry. */
-	entry = g_hash_table_lookup(self->zip.by_name, "mimetype");
+	entry = g_tree_lookup(self->zip.by_name, "mimetype");
 	if (entry == NULL) {
 		*problem = "it has no entry named \"mimetype\": it is a ZIP archive, not an EPUB";
 		return AXIS_BOOK_FILE_NOT_FORMAT;
@@ -362,7 +362,7 @@ axis_book_epub_open(
 			return state;
 	}
 	/* Where its package document is. */
-	entry = g_hash_table_lookup(self->zip.by_name, "META-INF/container.xml");
+	entry = g_tree_lookup(self->zip.by_name, "META-INF/container.xml");
 	if (entry == NULL) {
 		*problem = "it has no META-INF/container.xml, which names its package document";
 		return AXIS_BOOK_FILE_UNREADABLE;
@@ -377,7 +377,7 @@ axis_book_epub_open(
 		state = AXIS_BOOK_FILE_UNREADABLE;
 		*problem = "its package document's name leads out of the archive";
 	}
-	if (state == AXIS_BOOK_FILE_OK && (entry = g_hash_table_lookup(self->zip.by_name, self->package_name)) == NULL) {
+	if (state == AXIS_BOOK_FILE_OK && (entry = g_tree_lookup(self->zip.by_name, self->package_name)) == NULL) {
 		state = AXIS_BOOK_FILE_UNREADABLE;
 		*problem = "the package document its META-INF/container.xml names is not in it";
 	}
@@ -540,7 +540,7 @@ axis_book_epub_read_structure(
 ){
 	AxisXmlLimits limits = axis_book_epub_xml_limits(self->package_length);
 	g_autoptr(AxisXmlReader) reader = axis_xml_reader_new(self->package, self->package_length, &limits);
-	g_autoptr(GHashTable) by_id = g_hash_table_new(g_str_hash, g_str_equal);	/* borrowed -> index + 1 */
+	g_autoptr(GTree) by_id = g_tree_new((GCompareFunc)strcmp);	/* borrowed -> index + 1 */
 	g_autoptr(GPtrArray) idrefs = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GArray) linear = g_array_new(FALSE, FALSE, sizeof(gboolean));
 	g_autoptr(GString) text = g_string_new(NULL);
@@ -554,7 +554,7 @@ axis_book_epub_read_structure(
 	if (self->structure_read)
 		return AXIS_BOOK_FILE_OK;
 	self->items = g_ptr_array_new_with_free_func((GDestroyNotify)item_free);
-	self->item_by_name = g_hash_table_new(g_str_hash, g_str_equal);
+	self->item_by_name = g_tree_new((GCompareFunc)strcmp);
 	self->spine = g_array_new(FALSE, FALSE, sizeof(AxisBookEpubSpine));
 	while ((event = axis_xml_reader_next(reader)) != AXIS_XML_DONE && event != AXIS_XML_ERROR) {
 		guint depth = axis_xml_reader_depth(reader);
@@ -594,7 +594,7 @@ axis_book_epub_read_structure(
 			AxisBookEpubItem *item;
 			const gchar *hash;
 
-			if (id == NULL || href == NULL || g_hash_table_contains(by_id, id))
+			if (id == NULL || href == NULL || g_tree_lookup(by_id, id) != NULL)
 				continue;
 			if (self->items->len >= AXIS_BOOK_EPUB_MAX_MANIFEST) {
 				*problem = "its manifest has more items than Axis reads";
@@ -611,15 +611,15 @@ axis_book_epub_read_structure(
 			if (strchr(href, ':') == NULL && strchr(href, '?') == NULL && !g_str_has_prefix(href, "//") &&
 			    axis_book_epub_resolve(self->package_name, href, hash != NULL ? (gsize)(hash - href) : strlen(href),
 			        &item->name)) {
-				const AxisBookZipEntry *entry = g_hash_table_lookup(self->zip.by_name, item->name);
+				const AxisBookZipEntry *entry = g_tree_lookup(self->zip.by_name, item->name);
 
 				if (entry != NULL)
 					item->entry = (gint)entry->index;
 			}
 			g_ptr_array_add(self->items, item);
-			g_hash_table_insert(by_id, item->id, GUINT_TO_POINTER(self->items->len));
-			if (item->name != NULL && !g_hash_table_contains(self->item_by_name, item->name))
-				g_hash_table_insert(self->item_by_name, item->name, GUINT_TO_POINTER(self->items->len));
+			g_tree_insert(by_id, item->id, GUINT_TO_POINTER(self->items->len));
+			if (item->name != NULL && g_tree_lookup(self->item_by_name, item->name) == NULL)
+				g_tree_insert(self->item_by_name, item->name, GUINT_TO_POINTER(self->items->len));
 			if (self->nav < 0 && has_word(item->properties, "nav"))
 				self->nav = (gint)self->items->len - 1;
 		} else if (spine > 0 && depth == spine + 1 && strcmp(local, "itemref") == 0) {
@@ -647,7 +647,7 @@ axis_book_epub_read_structure(
 		return AXIS_BOOK_FILE_UNREADABLE;
 	}
 	for (i = 0; i < idrefs->len; i++) {
-		guint index = GPOINTER_TO_UINT(g_hash_table_lookup(by_id, g_ptr_array_index(idrefs, i)));
+		guint index = GPOINTER_TO_UINT(g_tree_lookup(by_id, g_ptr_array_index(idrefs, i)));
 		AxisBookEpubSpine one;
 
 		if (index == 0)
@@ -657,7 +657,7 @@ axis_book_epub_read_structure(
 		g_array_append_val(self->spine, one);
 	}
 	if (toc != NULL) {
-		guint index = GPOINTER_TO_UINT(g_hash_table_lookup(by_id, toc));
+		guint index = GPOINTER_TO_UINT(g_tree_lookup(by_id, toc));
 
 		if (index > 0)
 			self->ncx = (gint)index - 1;
@@ -689,7 +689,7 @@ axis_book_epub_find_item(
 ){
 	if (self->item_by_name == NULL || name == NULL)
 		return -1;
-	return (gint)GPOINTER_TO_UINT(g_hash_table_lookup(self->item_by_name, name)) - 1;
+	return (gint)GPOINTER_TO_UINT(g_tree_lookup(self->item_by_name, name)) - 1;
 }
 
 guint

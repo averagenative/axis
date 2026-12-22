@@ -281,7 +281,7 @@ plain_line(Part line)
 	    !g_utf8_validate(line.at, (gssize)line.length, NULL))
 		return FALSE;
 	for (p = line.at; p < line.at + line.length; p = g_utf8_next_char(p)) {
-		if (g_unichar_iscntrl(g_utf8_get_char(p)))
+		if (axis_irc_char_hidden(g_utf8_get_char(p)))
 			return FALSE;
 	}
 	return TRUE;
@@ -324,6 +324,7 @@ axis_books_irc_file_new(
 	if (strlen(file->key) < AXIS_BOOKS_IRC_KEY_MIN)
 		return NULL;
 	file->name = read_colons(name);
+	file->listed = g_strndup(name.at, name.length);
 	file->bot = g_strndup(bot.at, bot.length);
 	file->line = g_strndup(whole.at, whole.length);
 	return g_steal_pointer(&file);
@@ -337,6 +338,7 @@ axis_books_irc_file_free(AxisBooksIrcFile *file)
 	g_free(file->bot);
 	g_free(file->line);
 	g_free(file->name);
+	g_free(file->listed);
 	g_free(file->key);
 	g_free(file);
 }
@@ -412,10 +414,10 @@ read_zip(
 	guint i;
 
 	axis_book_source_init_memory(&src, bytes, length);
-	if (axis_book_zip_open(&src.source, &zip, &why) != AXIS_BOOK_FILE_OK)
-		return "it is a ZIP archive that cannot be read";
-	if (zip.entries->len > AXIS_BOOKS_IRC_LIST_MAX_ENTRIES)
-		return "it is a ZIP archive of more than 16 files";
+	/* The bound goes in: a directory of 10,000 names is not worked through to be refused. */
+	if (axis_book_zip_open(&src.source, AXIS_BOOKS_IRC_LIST_MAX_ENTRIES, &zip, &why) != AXIS_BOOK_FILE_OK)
+		return g_strcmp0(why, AXIS_BOOK_ZIP_TOO_MANY) == 0 ? "it is a ZIP archive of more than 16 files" :
+			"it is a ZIP archive that cannot be read";
 	for (i = 0; i < zip.entries->len; i++) {
 		const AxisBookZipEntry *entry = g_ptr_array_index(zip.entries, i);
 		gsize n = strlen(entry->name);
@@ -427,6 +429,9 @@ read_zip(
 		if (axis_book_zip_read(&src.source, entry, AXIS_BOOKS_IRC_LIST_MAX_TEXT, text, text_length, &why) !=
 		    AXIS_BOOK_FILE_OK)
 			return "the text in its ZIP archive cannot be read";
+		/* (A text that is empty is no answer, in a ZIP as outside one.) */
+		if (*text_length == 0)
+			return "its text is empty";
 		return NULL;
 	}
 	return "it is a ZIP archive without a text file";

@@ -120,6 +120,13 @@ axis_irc_line_parse(
 	AxisIrcLine *line
 );
 
+/* Whether @c is text that is not seen and may not be written to a channel or
+ * kept from a list: a control character, a format character (a direction
+ * mark, a zero-width joiner, a soft hyphen, a byte order mark, a tag letter)
+ * or a line or paragraph separator. */
+gboolean
+axis_irc_char_hidden(gunichar c);
+
 /* Whether @nick is a nickname: 1 to %AXIS_IRC_NICK_MAX letters, digits and
  * "_ ` ^ { } | \ [ ] -".  A bot's name in a list is judged by it too. */
 gboolean

@@ -83,6 +83,9 @@ axis_books_irc_key(
  *   character, at most %AXIS_BOOKS_IRC_LINE_MAX_BYTES bytes
  * @name: the file's name, without its ending, with "Ledger- A" and
  *   "Ledger_ A" read as "Ledger: A"
+ * @listed: the same name as the line writes it, its colons as they are: what
+ *   a bot's notice quotes ("Ledger_ A Novel", where @name has "Ledger: A
+ *   Novel"), so that a notice's own words are found by it and not by @name
  * @key: axis_books_irc_key() of @name, at least %AXIS_BOOKS_IRC_KEY_MIN
  *   characters
  * @format: its format, never %AXIS_BOOK_FORMAT_NONE
@@ -93,6 +96,7 @@ typedef struct
 	gchar          *bot;
 	gchar          *line;
 	gchar          *name;
+	gchar          *listed;
 	gchar          *key;
 	AxisBookFormat  format;
 	gint64          size;
