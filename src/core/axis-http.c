@@ -420,12 +420,14 @@ may_connect(GSocketAddress *address)
 
 /* ── The outbound binding ───────────────────────────────────────── */
 
-static AxisOutboundDestination
-destination_of(GInetAddress *inet)
+AxisOutboundDestination
+axis_http_address_destination(GInetAddress *address)
 {
-	if (is_loopback(inet))
+	g_return_val_if_fail(G_IS_INET_ADDRESS(address), AXIS_OUTBOUND_TO_PUBLIC);
+
+	if (is_loopback(address))
 		return AXIS_OUTBOUND_TO_LOOPBACK;
-	return axis_http_address_is_public(inet) ? AXIS_OUTBOUND_TO_PUBLIC : AXIS_OUTBOUND_TO_LOCAL;
+	return axis_http_address_is_public(address) ? AXIS_OUTBOUND_TO_PUBLIC : AXIS_OUTBOUND_TO_LOCAL;
 }
 
 /*
@@ -450,6 +452,7 @@ on_bind_event(
 	AxisOutboundScope scope;
 	AxisOutboundState state;
 	AxisOutboundVerdict verdict;
+	AxisOutboundDestination destination;
 	GSocketAddress *address = NULL;
 	GSocket *socket;
 	g_autofree gchar *problem = NULL;
@@ -473,16 +476,14 @@ on_bind_event(
 	}
 	axis_outbound_get_config(&target, &scope);
 	family = g_socket_get_family(socket) == G_SOCKET_FAMILY_IPV6 ? AF_INET6 : AF_INET;
-	if (!axis_outbound_applies(&target, scope, run->config->traffic,
-	                           destination_of(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))))) {
-		g_object_unref(address);
+	destination = axis_http_address_destination(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address)));
+	g_object_unref(address);
+	if (!axis_outbound_applies(&target, scope, run->config->traffic, destination)) {
 		run->let_through++;
 		return;
 	}
 	axis_outbound_read(&state);
-	verdict = axis_outbound_decide(&target, scope, run->config->traffic,
-		destination_of(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))), family, &state, &problem);
-	g_object_unref(address);
+	verdict = axis_outbound_decide(&target, scope, run->config->traffic, destination, family, &state, &problem);
 	switch (verdict) {
 	case AXIS_OUTBOUND_PASS:
 		run->let_through++;
@@ -530,7 +531,7 @@ on_bind_starting(
 	axis_outbound_get_config(&target, &scope);
 	if (address != NULL && G_IS_INET_SOCKET_ADDRESS(address))
 		applies = axis_outbound_applies(&target, scope, run->config->traffic,
-			destination_of(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))));
+			axis_http_address_destination(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))));
 	if (applies && run->bound == 0)
 		fail(run, AXIS_HTTP_ERROR_CONNECT, "the connection to %s was not tied to the outbound interface; refused, "
 			"and nothing was sent", run->peer);

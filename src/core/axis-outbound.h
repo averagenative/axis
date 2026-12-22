@@ -5,9 +5,10 @@
  *
  * outbound.bind (AXIS_OUTBOUND_BIND, core/axis-outbound-parse.h) names an
  * interface ("tun0") or a local address it holds ("10.8.0.2").  Every
- * outbound connection of the daemon is made by core/axis-http.c, which asks
- * here, as each TCP connection is about to be made (after its socket is
- * created, before connect()), what to do with it:
+ * outbound connection of the daemon is made by core/axis-http.c or, when it
+ * is not HTTP, by core/axis-outbound-connect.c.  Both ask here, as each TCP
+ * connection is about to be made (after its socket is created, before
+ * connect()), what to do with it:
  *
  *  - Whether the binding applies (axis_outbound_applies()): never to a
  *    loopback address; with scope "internet" (the default), to the indexers'
@@ -110,7 +111,8 @@ typedef enum
 /* The largest value of AxisOutboundTraffic. */
 #define AXIS_OUTBOUND_TRAFFIC_LAST AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE
 
-/* Where a connection goes, as core/axis-http.c judges its address. */
+/* Where a connection goes, as axis_http_address_destination() judges its
+ * address (core/axis-http.h). */
 typedef enum
 {
 	AXIS_OUTBOUND_TO_LOOPBACK,	/* this machine: 127.0.0.0/8, ::1 */
