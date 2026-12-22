@@ -844,8 +844,8 @@ notice_of(
 
 			*tail = g_strdup_printf("%s %u %s for it.", said, waiting, waiting == 1 ? "book waits" : "books wait");
 			*newest = until / G_USEC_PER_SEC;
-		/* Its own kind: a person who dismissed this still sees a challenge. */
-		*used = TRUE;
+			/* Its own kind: a person who dismissed this still sees a challenge. */
+			*used = TRUE;
 		}
 	}
 	return TRUE;
