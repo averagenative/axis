@@ -8,11 +8,13 @@
  */
 
 #include "modules/books/axis-books-source-private.h"
+#include "modules/books/axis-books-calibre.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
 
 #include "core/axis-outbound.h"
+#include "indexer/axis-indexer-shipped.h"
 
 /* A time column as microseconds since 1970; "infinity" (until a person
  * acts) and none as 0. */
@@ -219,6 +221,7 @@ axis_books_source_free(AxisBooksSource *source)
 	if (source->key != NULL)
 		memset(source->key, 0, strlen(source->key));
 	g_free(source->key);
+	g_free(source->last_rest);
 	g_free(source->rest_reason);
 	g_free(source->refusal);
 	g_free(source->installed_by);
@@ -234,11 +237,14 @@ limit_of(
 	return set >= 0 && set < (gint64)own ? (guint)set : own;
 }
 
-gboolean
-axis_books_source_load(
+/* axis_books_source_load(), which waits for the database no longer than
+ * @deadline_ms when that is not 0 (@param is then %NULL). */
+static gboolean
+source_load(
 	AxisBooks    *books,
 	const gchar  *where,
 	const gchar  *param,
+	guint         deadline_ms,
 	GPtrArray   **sources,
 	GError      **error
 ){
@@ -253,14 +259,16 @@ axis_books_source_load(
 		" (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = 'search' AND u.used_at >= " TODAY
 		"  AND u.used_at <= now()),"
 		" (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = 'fetch' AND u.used_at >= " TODAY
-		"  AND u.used_at <= now()), s.revision"
+		"  AND u.used_at <= now()), s.revision, s.rest_reason, (SELECT count(*) FROM book_source_fetch f"
+		"  WHERE f.source_id = s.id AND f.state IN ('queued', 'fetching'))"
 		" FROM book_source s WHERE ", where, " ORDER BY lower(s.name), s.id", NULL);
 	const gchar *params[1];
 	guint i;
 
 	*sources = NULL;
 	params[0] = param;
-	if (!axis_db_pool_exec(books->pool, sql, param != NULL ? 1 : 0, param != NULL ? params : NULL, &rows, error))
+	if (deadline_ms > 0 ? !axis_db_pool_query_bounded(books->pool, sql, deadline_ms, &rows, error) :
+	    !axis_db_pool_exec(books->pool, sql, param != NULL ? 1 : 0, param != NULL ? params : NULL, &rows, error))
 		return FALSE;
 	*sources = g_ptr_array_new_with_free_func((GDestroyNotify)axis_books_source_free);
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
@@ -303,9 +311,22 @@ axis_books_source_load(
 		source->searches_today = (guint)row_int(rows, i, 26, 0);
 		source->fetches_today = (guint)row_int(rows, i, 27, 0);
 		source->revision = (gint)row_int(rows, i, 28, 0);
+		source->last_rest = g_strdup(axis_db_result_get_text(rows, i, 29));
+		source->fetching = (guint)row_int(rows, i, 30, 0);
 		g_ptr_array_add(*sources, source);
 	}
 	return TRUE;
+}
+
+gboolean
+axis_books_source_load(
+	AxisBooks    *books,
+	const gchar  *where,
+	const gchar  *param,
+	GPtrArray   **sources,
+	GError      **error
+){
+	return source_load(books, where, param, 0, sources, error);
 }
 
 /* One source, or %NULL with *@error unset when there is none. */
@@ -356,6 +377,15 @@ axis_books_source_interface_problem(void)
 	return axis_outbound_describe_problem(&target, &state);
 }
 
+/* "1 file", "5 searches". */
+static gchar *
+count_of(
+	guint     n,
+	gboolean  fetch
+){
+	return g_strdup_printf("%u %s", n, fetch ? (n == 1 ? "file" : "files") : (n == 1 ? "search" : "searches"));
+}
+
 /* What keeps a source from being switched on, or (nothing) %NULL. */
 static gchar *
 not_set_up(const AxisBooksSource *source)
@@ -402,9 +432,10 @@ axis_books_source_ready(
 	if (fetch ? source->fetches_today >= source->fetches_day : source->searches_today >= source->searches_day) {
 		g_autofree gchar *when = axis_books_source_when_text(source->day_ends_us);
 
+		g_autofree gchar *count = count_of(fetch ? source->fetches_day : source->searches_day, fetch);
+
 		*until_us = source->day_ends_us;
-		*why = g_strdup_printf("%s has given its %u %s of the day: it is asked again from %s.", source->name,
-			fetch ? source->fetches_day : source->searches_day, fetch ? "files" : "searches", when);
+		*why = g_strdup_printf("%s has given its %s of the day: it is asked again from %s.", source->name, count, when);
 		return FALSE;
 	}
 	problem = axis_books_source_interface_problem();
@@ -431,6 +462,81 @@ axis_books_source_site(
 	site->cancellable = cancellable;
 }
 
+/* ── The definitions that Axis ships ────────────────────────────── */
+
+#define SHIPPED_DIR "/axis/book-sources/"
+
+typedef struct
+{
+	gchar         *text;
+	AxisDefSource *def;
+} Shipped;
+
+/* Every one, by its file's name; read once, and kept for the process. */
+static const GPtrArray *
+shipped_all(void)
+{
+	static gsize loaded = 0;
+	static GPtrArray *all;
+
+	if (g_once_init_enter(&loaded)) {
+		GResource *resource = axis_indexer_shipped_resource();
+		g_auto(GStrv) children = g_resource_enumerate_children(resource, SHIPPED_DIR, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+		guint i;
+
+		all = g_ptr_array_new();
+		for (i = 0; children != NULL && children[i] != NULL; i++) {
+			g_autofree gchar *path = g_strconcat(SHIPPED_DIR, children[i], NULL);
+			g_autofree gchar *file = NULL;
+			g_autoptr(GBytes) bytes = g_resource_lookup_data(resource, path, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+			g_autoptr(AxisDefSource) def = NULL;
+			gconstpointer data;
+			gsize length = 0;
+			Shipped *one;
+
+			if (bytes == NULL)
+				continue;
+			data = g_bytes_get_data(bytes, &length);
+			def = axis_def_source_load(data, length, NULL);
+			file = def != NULL ? g_strconcat(def->def->id, ".yml", NULL) : NULL;
+			/* (The tests make sure that none is.) */
+			if (def == NULL || !axis_def_usable(def->def) || def->def->version < 1 || strcmp(file, children[i]) != 0) {
+				g_warning("books: the definition %s that Axis ships is left out: it cannot be used", children[i]);
+				continue;
+			}
+			one = g_new0(Shipped, 1);
+			one->text = g_strndup(data, length);
+			one->def = g_steal_pointer(&def);
+			g_ptr_array_add(all, one);
+		}
+		g_once_init_leave(&loaded, 1);
+	}
+	return all;
+}
+
+static const Shipped *
+shipped_find(const gchar *definition_id)
+{
+	const GPtrArray *all = shipped_all();
+	guint i;
+
+	for (i = 0; definition_id != NULL && i < all->len; i++) {
+		const Shipped *one = g_ptr_array_index(all, i);
+
+		if (strcmp(one->def->def->id, definition_id) == 0)
+			return one;
+	}
+	return NULL;
+}
+
+const gchar *
+axis_books_sources_shipped_text(const gchar *definition_id)
+{
+	const Shipped *one = shipped_find(definition_id);
+
+	return one != NULL ? one->text : NULL;
+}
+
 /* ── For the pages ──────────────────────────────────────────────── */
 
 void
@@ -440,11 +546,14 @@ axis_books_source_info_free(AxisBooksSourceInfo *info)
 		return;
 	g_free(info->definition_id);
 	g_free(info->name);
+	g_free(info->description);
 	g_free(info->problem);
 	g_free(info->terms_address);
 	g_free(info->terms_says);
 	g_free(info->hosts);
 	g_free(info->host);
+	g_free(info->host_help);
+	g_free(info->needs);
 	g_free(info->key_label);
 	g_free(info->key_address);
 	g_free(info->enabled_by);
@@ -477,6 +586,7 @@ info_of(const AxisBooksSource *source)
 	info->version = source->version;
 	info->problem = g_strdup(source->problem);
 	info->usable = source->problem == NULL;
+	info->read = source->def != NULL;
 	info->enabled = source->enabled;
 	info->enabled_by = g_strdup(source->enabled_by);
 	info->enabled_us = source->enabled_us;
@@ -489,6 +599,14 @@ info_of(const AxisBooksSource *source)
 	info->wait_s = source->wait_s;
 	info->searches_today = source->searches_today;
 	info->fetches_today = source->fetches_today;
+	info->fetching = source->fetching;
+	info->needs = not_set_up(source);
+	{
+		const Shipped *shipped = shipped_find(source->definition_id);
+
+		info->shipped_version = shipped != NULL ? shipped->def->def->version : 0;
+		info->newer = info->shipped_version > source->version;
+	}
 	info->quota_left = source->quota_left;
 	info->quota_day = source->quota_day;
 	info->quota_read_us = source->quota_read_us;
@@ -496,22 +614,33 @@ info_of(const AxisBooksSource *source)
 	info->refused_us = source->refused_us;
 	info->installed_by = g_strdup(source->installed_by);
 	info->installed_us = source->installed_us;
+	info->revision = source->revision;
 	if (source->def != NULL) {
 		AxisDefSourceSite site;
 		g_autoptr(GPtrArray) hosts = NULL;
 
 		axis_books_source_site(source, NULL, &site);
 		hosts = axis_def_source_site_hosts(&site);
+		info->description = g_strdup(source->def->def->description);
 		info->kind = source->def->kind;
 		info->terms = source->def->terms;
+		info->needs_word = axis_books_source_terms_need_word(source->def->terms);
 		info->terms_address = page_address(hosts, source->def->terms_address);
 		info->terms_says = g_strdup(source->def->terms_says);
 		info->host_setting = source->def->host_setting;
+		info->host_help = g_strdup(source->def->host_help);
+		info->own.searches_minute = source->def->searches_minute;
+		info->own.searches_day = source->def->searches_day;
+		info->own.fetches_minute = source->def->fetches_minute;
+		info->own.fetches_day = source->def->fetches_day;
+		info->own.wait_s = (gint)source->def->wait_s;
+		info->longest_wait_s = axis_def_source_longest_wait(source->def);
 		info->takes_key = source->def->takes_key;
 		info->key_label = g_strdup(source->def->key_label);
 		info->key_address = page_address(hosts, source->def->key_page);
 		info->key_paid = source->def->key_paid;
 		info->takes_md5 = source->def->takes_md5;
+		info->search_requests = source->def->def->paths != NULL ? source->def->def->paths->len : 1;
 		g_ptr_array_add(hosts, NULL);
 		info->hosts = g_strjoinv(", ", (gchar **)hosts->pdata);
 	}
@@ -544,6 +673,46 @@ axis_books_sources_list(
 }
 
 gboolean
+axis_books_sources_list_shipped(
+	AxisBooks  *books,
+	GPtrArray **sources,
+	GError    **error
+){
+	const GPtrArray *all = shipped_all();
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autoptr(GHashTable) installed = g_hash_table_new(g_str_hash, g_str_equal);
+	guint i;
+
+	*sources = NULL;
+	if (!axis_db_pool_exec(books->pool, "SELECT definition_id FROM book_source", 0, NULL, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
+		g_hash_table_add(installed, (gpointer)axis_db_result_get_text(rows, i, 0));
+	*sources = g_ptr_array_new_with_free_func((GDestroyNotify)axis_books_source_info_free);
+	for (i = 0; i < all->len; i++) {
+		const Shipped *one = g_ptr_array_index(all, i);
+		AxisBooksSource source;
+
+		if (g_hash_table_contains(installed, one->def->def->id))
+			continue;
+		/* (As a row of it would be, all of it borrowed.) */
+		memset(&source, 0, sizeof(source));
+		source.definition_id = one->def->def->id;
+		source.name = one->def->def->name;
+		source.version = one->def->def->version;
+		source.def = one->def;
+		source.searches_minute = one->def->searches_minute;
+		source.searches_day = one->def->searches_day;
+		source.fetches_minute = one->def->fetches_minute;
+		source.fetches_day = one->def->fetches_day;
+		source.wait_s = one->def->wait_s;
+		source.quota_left = source.quota_day = -1;
+		g_ptr_array_add(*sources, info_of(&source));
+	}
+	return TRUE;
+}
+
+gboolean
 axis_books_sources_get(
 	AxisBooks            *books,
 	gint64                id,
@@ -556,6 +725,171 @@ axis_books_sources_get(
 	if (!load_known(books, id, &source, error))
 		return FALSE;
 	*info = info_of(source);
+	return TRUE;
+}
+
+/* ── The notices ────────────────────────────────────────────────── */
+
+/* A book that is wanted: monitored, with no file, nothing in flight, not
+ * handed over and in no Calibre library that Axis reads; "q" is its last
+ * search. */
+#define WANTED_SQL \
+	" FROM book b JOIN LATERAL (SELECT x.id, x.finished_at, x.outcome FROM book_search x WHERE x.book_id = b.id" \
+	"  AND x.cause <> 'list' AND x.finished_at IS NOT NULL ORDER BY x.id DESC LIMIT 1) q ON true" \
+	" WHERE b.monitored AND NOT EXISTS (SELECT 1 FROM book_grab g WHERE g.book_id = b.id AND g.closed_at IS NULL)" \
+	" AND NOT EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id WHERE f.book_id = b.id" \
+	"  AND lf.state = 'present')" \
+	" AND NOT EXISTS (SELECT 1 FROM book_handover h WHERE h.book_id = b.id AND h.state IN ('handed', 'not_taken', 'taken'))" \
+	" AND NOT " AXIS_BOOKS_IN_CALIBRE_SQL("b")
+
+/* How many wanted books wait for @source's next file (what their profile
+ * accepts is there alone, and it cannot give it), or for its next search (they
+ * were searched for since it was asked last today, and it was not asked for
+ * them today). */
+static gboolean
+count_waiting(
+	AxisBooks              *books,
+	const AxisBooksSource  *source,
+	gboolean                fetch,
+	guint                   deadline_ms,
+	guint                  *n,
+	GError                **error
+){
+	g_autofree gchar *sql = fetch ? g_strdup_printf("SELECT count(*)" WANTED_SQL " AND q.outcome = 'waiting' AND EXISTS"
+		" (SELECT 1 FROM book_candidate c JOIN book_source s ON s.name = c.indexer WHERE c.search_id = q.id AND s.id = %"
+		G_GINT64_FORMAT " AND c.protocol = 'direct' AND c.reasons @> '[{\"c\": \"" AXIS_ACQUIRE_REASON_SOURCE_WAITS
+		"\"}]')", source->id) : g_strdup_printf("SELECT count(*)" WANTED_SQL " AND q.outcome NOT IN ('grabbed', 'in_flight')"
+		" AND q.finished_at > (SELECT max(u.used_at) FROM book_source_use u WHERE u.source_id = %" G_GINT64_FORMAT
+		"  AND u.kind = 'search' AND u.used_at <= now())"
+		" AND NOT EXISTS (SELECT 1 FROM book_source_use u WHERE u.source_id = %" G_GINT64_FORMAT " AND u.kind = 'search'"
+		"  AND u.book_id = b.id AND u.used_at >= " TODAY " AND u.used_at <= now())", source->id, source->id);
+	g_autoptr(AxisDbResult) row = NULL;
+
+	*n = 0;
+	if (!axis_db_pool_query_bounded(books->pool, sql, deadline_ms, &row, error))
+		return FALSE;
+	*n = (guint)row_int(row, 0, 0, 0);
+	return TRUE;
+}
+
+/* " has no downloads left." of "Public Shelf has no downloads left.": said
+ * after the source's name. */
+static gchar *
+after_name(
+	const AxisBooksSource *source,
+	const gchar           *text
+){
+	gsize n = strlen(source->name);
+
+	return g_str_has_prefix(text, source->name) && text[n] == ' ' ? g_strdup(text + n) : g_strdup_printf(": %s", text);
+}
+
+/* What a person should know of @source, after its name; %NULL for nothing.
+ * *@newest tells one occurrence from the next. */
+static gboolean
+notice_of(
+	AxisBooks              *books,
+	const AxisBooksSource  *source,
+	guint                   deadline_ms,
+	gchar                 **tail,
+	gboolean               *person,
+	gint64                 *newest,
+	gboolean               *used,
+	GError                **error
+){
+	const gchar *rest = source->last_rest != NULL ? source->last_rest : "";
+	gboolean files = source->fetches_today >= source->fetches_day;
+	gboolean searches = !source->def->takes_md5 && source->searches_today >= source->searches_day;
+	gboolean quota = g_strcmp0(source->rest_reason, "quota") == 0;
+	guint waiting = 0;
+
+	*tail = NULL;
+	*person = FALSE;
+	*newest = source->revision;
+	*used = FALSE;
+	if (strcmp(rest, "key") == 0) {
+		g_autofree gchar *said = after_name(source, source->refusal != NULL ? source->refusal : "It refused its key.");
+
+		*person = TRUE;
+		*tail = g_strdup_printf("%s Nothing is asked of it until you set its key again.", said);
+		return TRUE;
+	}
+	/* Until it answers again, and not for the hour of its rest alone: nothing
+	 * says that it is mended. */
+	if (strcmp(rest, "challenge") == 0 || strcmp(rest, "not_itself") == 0) {
+		g_autofree gchar *said = after_name(source, source->refusal != NULL ? source->refusal : "It refused.");
+		g_autofree gchar *when = source->rest_reason != NULL ? axis_books_source_when_text(source->rest_until_us) : NULL;
+
+		*tail = when != NULL ? g_strdup_printf("%s Axis does not ask it again before %s.", said, when) :
+			g_strdup_printf("%s The next search asks it again.", said);
+		return TRUE;
+	}
+	/* What is used up comes back by itself: a notice only while a book waits
+	 * for it. */
+	if (quota || files || searches) {
+		g_autofree gchar *why = NULL;
+		gint64 until = 0;
+
+		if ((quota || files) && !count_waiting(books, source, TRUE, deadline_ms, &waiting, error))
+			return FALSE;
+		if (waiting == 0 && !quota && searches) {
+			files = FALSE;
+			if (!count_waiting(books, source, FALSE, deadline_ms, &waiting, error))
+				return FALSE;
+		}
+		if (waiting == 0 || axis_books_source_ready(source, quota || files, &why, &until))
+			return TRUE;
+		{
+			g_autofree gchar *said = after_name(source, why);
+
+			*tail = g_strdup_printf("%s %u %s for it.", said, waiting, waiting == 1 ? "book waits" : "books wait");
+			*newest = until / G_USEC_PER_SEC;
+			/* Its own kind: a person who dismissed this still sees a challenge. */
+			*used = TRUE;
+		}
+	}
+	return TRUE;
+}
+
+gboolean
+axis_books_sources_attention(
+	AxisBooks                   *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
+){
+	g_autoptr(GPtrArray) sources = NULL;
+	guint i;
+
+	if (!source_load(self, "s.enabled", NULL, reading->deadline_ms, &sources, error))
+		return FALSE;
+	for (i = 0; i < sources->len; i++) {
+		const AxisBooksSource *source = g_ptr_array_index(sources, i);
+		g_autofree gchar *subject = int_text(source->id);
+		g_autofree gchar *href = g_strdup_printf(AXIS_BOOKS_SOURCES_PATH "#source-%s", subject);
+		g_autofree gchar *tail = NULL;
+		AxisAttentionItem *item;
+		gboolean used = FALSE;
+		gboolean person = FALSE;
+		gint64 newest = 0;
+
+		if (source->problem != NULL)
+			continue;
+		if (!notice_of(self, source, reading->deadline_ms, &tail, &person, &newest, &used, error))
+			return FALSE;
+		if (tail == NULL)
+			continue;
+		/* (What is used up has a kind of its own: dismissing it hides nothing else.) */
+		if (used)
+			item = axis_attention_item_new("books.source_used", subject, AXIS_ATTENTION_LOOK, 1, newest);
+		else
+			item = axis_attention_item_new("books.source", subject, person ? AXIS_ATTENTION_WAITING : AXIS_ATTENTION_LOOK, 1,
+				newest);
+		axis_attention_item_say(item, "The book source ", source->name, tail);
+		axis_attention_item_link(item, href, "Open Book sources");
+		item->since_us = source->last_rest != NULL ? source->refused_us : 0;
+		g_ptr_array_add(items, item);
+	}
 	return TRUE;
 }
 
@@ -609,6 +943,19 @@ axis_books_sources_install(
 	problem = axis_def_problem(def->def);
 	if (problem != NULL)
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "This definition cannot be used by this version of Axis: %s", problem);
+	/* (In any case: ids that differ in it alone would be taken for one.) */
+	if (g_ascii_strncasecmp(def->def->id, AXIS_BOOKS_SOURCE_OWN_PREFIX, strlen(AXIS_BOOKS_SOURCE_OWN_PREFIX)) == 0)
+		return fail(error, AXIS_BOOKS_ERROR_INVALID, "Its id, %s, begins with \"" AXIS_BOOKS_SOURCE_OWN_PREFIX "\", which is "
+			"kept for the sources that are built into Axis. Give the definition another id.", def->def->id);
+	/* The same for the id of a definition that Axis ships: another text could
+	 * take its place, and Axis's own would no longer be offered. */
+	if (g_ascii_strncasecmp(def->def->id, AXIS_BOOKS_SOURCE_SHIPPED_PREFIX, strlen(AXIS_BOOKS_SOURCE_SHIPPED_PREFIX)) == 0) {
+		const gchar *shipped = axis_books_sources_shipped_text(def->def->id);
+
+		if (shipped == NULL || strlen(shipped) != length || memcmp(shipped, data, length) != 0)
+			return fail(error, AXIS_BOOKS_ERROR_INVALID, "Its id, %s, begins with \"" AXIS_BOOKS_SOURCE_SHIPPED_PREFIX "\", "
+				"which is kept for the definitions that come with Axis. Give the definition another id.", def->def->id);
+	}
 	text = g_strndup(data, length);
 	version = int_text(def->def->version);
 	most = int_text(AXIS_BOOKS_MAX_SOURCES);
@@ -676,6 +1023,49 @@ change(
 	return axis_db_result_get_n_rows(row) > 0 || fail(error, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such direct source");
 }
 
+/* What a person who looked at revision @revision of a source (-1: no look) is
+ * told when it is not that now: another host, or another definition. */
+static gboolean
+changed_since(
+	const AxisBooksSource  *source,
+	GError                **error
+){
+	return fail(error, AXIS_BOOKS_ERROR_REFUSED, "%s was changed since you opened this page: it has another host or another "
+		"definition. Look at its card again, and then try again.", source->name);
+}
+
+/* As change(), for what was set from a page that showed @revision (-1: none
+ * did): the row is changed only while it is that. */
+static gboolean
+change_at(
+	AxisBooks              *books,
+	const AxisBooksSource  *source,
+	gint64                  revision,
+	const gchar            *sql,
+	guint                   n,
+	const gchar *const     *params,
+	GError                **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+
+	if (!axis_db_pool_exec(books->pool, sql, n, params, &row, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(row) > 0)
+		return TRUE;
+	/* Gone, or not what was looked at. */
+	if (revision >= 0) {
+		g_autofree gchar *text = int_text(source->id);
+		g_autoptr(AxisDbResult) there = NULL;
+		const gchar *one[1] = { text };
+
+		if (!axis_db_pool_exec(books->pool, "SELECT 1 FROM book_source WHERE id = $1::bigint", 1, one, &there, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(there) > 0)
+			return changed_since(source, error);
+	}
+	return fail(error, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such direct source");
+}
+
 gboolean
 axis_books_sources_remove(
 	AxisBooks  *books,
@@ -693,21 +1083,25 @@ gboolean
 axis_books_sources_set_host(
 	AxisBooks    *books,
 	gint64        id,
+	gint64        revision,
 	const gchar  *host,
 	GError      **error
 ){
 	g_autoptr(AxisBooksSource) source = NULL;
 	g_autofree gchar *text = int_text(id);
+	g_autofree gchar *looked = revision >= 0 ? int_text(revision) : NULL;
 	g_autofree gchar *clean = NULL;
 	g_autofree gchar *why = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
-	const gchar *params[2];
+	const gchar *params[3];
 	gboolean other = FALSE;
 	AxisDbConn *conn;
 	gboolean ok;
 
 	if (!load_known(books, id, &source, error))
 		return FALSE;
+	if (revision >= 0 && revision != source->revision)
+		return changed_since(source, error);
 	if (source->def == NULL || !source->def->host_setting)
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "The hosts of %s are in its definition, and not a setting.",
 			source->name);
@@ -718,18 +1112,22 @@ axis_books_sources_set_host(
 	}
 	params[0] = text;
 	params[1] = clean;
+	params[2] = looked;
 	conn = axis_db_pool_acquire(books->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	/* A new host has done nothing yet: a rest ends, but for a refused key. */
+	/* A new host has done nothing yet: a rest ends, but for a refused key.  The
+	 * same host again changes nothing: a rest that the site asked for goes on. */
 	ok = axis_db_conn_begin(conn, error) &&
 		axis_db_conn_exec(conn, "WITH was AS (SELECT id, host IS DISTINCT FROM $2::text AS other FROM book_source"
-			" WHERE id = $1::bigint FOR UPDATE)"
+			" WHERE id = $1::bigint AND ($3::integer IS NULL OR revision = $3::integer) FOR UPDATE)"
 			" UPDATE book_source s SET host = $2, enabled = s.enabled AND $2::text IS NOT NULL,"
 			" revision = s.revision + CASE WHEN was.other THEN 1 ELSE 0 END,"
-			" rest_until = CASE WHEN s.rest_reason = 'key' THEN s.rest_until END,"
-			" rest_reason = CASE WHEN s.rest_reason = 'key' THEN s.rest_reason END, refusal = NULL, refused_at = NULL,"
-			" updated_at = now() FROM was WHERE s.id = was.id RETURNING was.other", 2, params, &row, error);
+			" rest_until = CASE WHEN s.rest_reason = 'key' OR NOT was.other THEN s.rest_until END,"
+			" rest_reason = CASE WHEN s.rest_reason = 'key' OR NOT was.other THEN s.rest_reason END,"
+			" refusal = CASE WHEN was.other THEN NULL ELSE s.refusal END,"
+			" refused_at = CASE WHEN was.other THEN NULL ELSE s.refused_at END,"
+			" updated_at = now() FROM was WHERE s.id = was.id RETURNING was.other", 3, params, &row, error);
 	if (ok && axis_db_result_get_n_rows(row) > 0)
 		axis_db_result_get_boolean(row, 0, 0, &other);
 	ok = ok && (!other || forget_found(conn, text, error)) && axis_db_conn_commit(conn, error);
@@ -737,6 +1135,8 @@ axis_books_sources_set_host(
 	axis_db_pool_release(books->pool, conn);
 	if (!ok)
 		return FALSE;
+	if (axis_db_result_get_n_rows(row) == 0 && revision >= 0)
+		return changed_since(source, error);
 	return axis_db_result_get_n_rows(row) > 0 || fail(error, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such direct source");
 }
 
@@ -744,16 +1144,20 @@ gboolean
 axis_books_sources_set_key(
 	AxisBooks    *books,
 	gint64        id,
+	gint64        revision,
 	const gchar  *key,
 	GError      **error
 ){
 	g_autoptr(AxisBooksSource) source = NULL;
 	g_autofree gchar *text = int_text(id);
-	const gchar *params[2];
+	g_autofree gchar *looked = revision >= 0 ? int_text(revision) : NULL;
+	const gchar *params[3];
 	const gchar *p;
 
 	if (!load_known(books, id, &source, error))
 		return FALSE;
+	if (revision >= 0 && revision != source->revision)
+		return changed_since(source, error);
 	if (source->def == NULL || !source->def->takes_key)
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "%s takes no key.", source->name);
 	if (key != NULL && key[0] == '\0')
@@ -767,27 +1171,30 @@ axis_books_sources_set_key(
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "That is too short to be a key.");
 	params[0] = text;
 	params[1] = key;
-	return change(books, "UPDATE book_source SET secret = $2, enabled = enabled AND $2::text IS NOT NULL,"
+	params[2] = looked;
+	return change_at(books, source, revision, "UPDATE book_source SET secret = $2, enabled = enabled AND $2::text IS NOT NULL,"
 		" rest_until = CASE WHEN rest_reason IS DISTINCT FROM 'key' THEN rest_until END,"
 		" rest_reason = CASE WHEN rest_reason IS DISTINCT FROM 'key' THEN rest_reason END, updated_at = now()"
-		" WHERE id = $1::bigint RETURNING id", 2, params, error);
+		" WHERE id = $1::bigint AND ($3::integer IS NULL OR revision = $3::integer) RETURNING id", 3, params, error);
 }
 
 gboolean
 axis_books_sources_set_limits(
 	AxisBooks                    *books,
 	gint64                        id,
+	gint64                        revision,
 	const AxisBooksSourceLimits  *limits,
 	GError                      **error
 ){
 	g_autoptr(AxisBooksSource) source = NULL;
 	g_autofree gchar *text = int_text(id);
+	g_autofree gchar *looked = revision >= 0 ? int_text(revision) : NULL;
 	g_autofree gchar *searches_minute = int_text(limits->searches_minute);
 	g_autofree gchar *searches_day = int_text(limits->searches_day);
 	g_autofree gchar *fetches_minute = int_text(limits->fetches_minute);
 	g_autofree gchar *fetches_day = int_text(limits->fetches_day);
 	g_autofree gchar *wait = int_text(limits->wait_s);
-	const gchar *params[6];
+	const gchar *params[7];
 
 	if (limits->searches_minute > AXIS_DEF_SOURCE_MAX_MINUTE || limits->fetches_minute > AXIS_DEF_SOURCE_MAX_MINUTE ||
 	    limits->searches_day > AXIS_DEF_SOURCE_MAX_DAY || limits->fetches_day > AXIS_DEF_SOURCE_MAX_DAY ||
@@ -796,6 +1203,8 @@ axis_books_sources_set_limits(
 			AXIS_DEF_SOURCE_MAX_MINUTE, AXIS_DEF_SOURCE_MAX_DAY, AXIS_DEF_SOURCE_MAX_WAIT_S);
 	if (!load_known(books, id, &source, error))
 		return FALSE;
+	if (revision >= 0 && revision != source->revision)
+		return changed_since(source, error);
 	if (source->def != NULL && limits->wait_s > (gint)axis_def_source_longest_wait(source->def))
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "A search of %s makes %u requests, which may wait for each other for at "
 			"most %d seconds in all: set at most %u seconds between two requests.", source->name, source->def->def->paths->len,
@@ -806,10 +1215,17 @@ axis_books_sources_set_limits(
 	params[3] = fetches_minute;
 	params[4] = fetches_day;
 	params[5] = wait;
-	return change(books, "UPDATE book_source SET searches_minute = nullif($2::integer, 0),"
+	params[6] = looked;
+	return change_at(books, source, revision, "UPDATE book_source SET searches_minute = nullif($2::integer, 0),"
 		" searches_day = nullif($3::integer, 0), fetches_minute = nullif($4::integer, 0),"
 		" fetches_day = nullif($5::integer, 0), wait_s = nullif($6::integer, -1), updated_at = now()"
-		" WHERE id = $1::bigint RETURNING id", 6, params, error);
+		" WHERE id = $1::bigint AND ($7::integer IS NULL OR revision = $7::integer) RETURNING id", 7, params, error);
+}
+
+gboolean
+axis_books_source_terms_need_word(AxisDefSourceTerms terms)
+{
+	return terms == AXIS_DEF_SOURCE_NOT_PERMITTED || terms == AXIS_DEF_SOURCE_NOT_STATED;
 }
 
 gboolean
@@ -837,9 +1253,11 @@ axis_books_sources_set_enabled(
 	if (why != NULL)
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "%s", why);
 	/* A second confirmation, which names it. */
-	if (source->def->terms == AXIS_DEF_SOURCE_NOT_PERMITTED && g_strcmp0(confirmed, source->name) != 0)
-		return fail(error, AXIS_BOOKS_ERROR_REFUSED, "The terms of %s do not permit automated clients. It is switched on "
-			"only when you confirm it by its name.", source->name);
+	if (axis_books_source_terms_need_word(source->def->terms) && g_strcmp0(confirmed, source->name) != 0)
+		return fail(error, AXIS_BOOKS_ERROR_REFUSED, source->def->terms == AXIS_DEF_SOURCE_NOT_PERMITTED ? "The terms of %s "
+			"do not permit automated clients. It is switched on only when you confirm it by its name." : "The terms of %s "
+			"do not say whether automated clients are permitted. It is switched on only when you confirm it by its name.",
+			source->name);
 	params[1] = user;
 	revision = int_text(source->revision);
 	params[2] = revision;
@@ -905,7 +1323,6 @@ reserve_once(
 ){
 	g_autofree gchar *id = int_text(source->id);
 	g_autofree gchar *book = book_id > 0 ? int_text(book_id) : NULL;
-	g_autofree gchar *a_day = int_text(fetch ? source->fetches_day : source->searches_day);
 	const gchar *kind = fetch ? "fetch" : "search";
 	g_autoptr(AxisDbResult) held = NULL;
 	g_autoptr(AxisDbResult) used = NULL;
@@ -937,9 +1354,9 @@ reserve_once(
 		/* Nothing is counted. */
 	} else if (row_int(used, 0, 0, 0) >= (gint64)(fetch ? source->fetches_day : source->searches_day)) {
 		g_autofree gchar *when = axis_books_source_when_text(source->day_ends_us);
+		g_autofree gchar *count = count_of(fetch ? source->fetches_day : source->searches_day, fetch);
 
-		*why = g_strdup_printf("%s has given its %s %s of the day: it is asked again from %s.", source->name, a_day,
-			fetch ? "files" : "searches", when);
+		*why = g_strdup_printf("%s has given its %s of the day: it is asked again from %s.", source->name, count, when);
 	} else if (row_int(used, 0, 1, 0) >= (gint64)(fetch ? source->fetches_minute : source->searches_minute)) {
 		*wait_ms = CLAMP(row_int(used, 0, 2, 1000), 100, 60000);
 	} else {
@@ -984,9 +1401,9 @@ axis_books_source_reserve(
 			return TRUE;
 		if (patience_ms != NULL && wait_ms > *patience_ms) {
 			g_autofree gchar *when = moment_text(g_get_real_time() + wait_ms * 1000);
+			g_autofree gchar *count = count_of(fetch ? source->fetches_minute : source->searches_minute, fetch);
 
-			*why = g_strdup_printf("%s has given its %u %s of this minute: it is asked again from %s.", source->name,
-				fetch ? source->fetches_minute : source->searches_minute, fetch ? "files" : "searches", when);
+			*why = g_strdup_printf("%s has given its %s of this minute: it is asked again from %s.", source->name, count, when);
 			return TRUE;
 		}
 		if (!axis_books_source_sleep(cancellable, wait_ms))
@@ -1092,11 +1509,13 @@ axis_books_source_ask(
 	config.origin = &origin;
 	config.traffic = AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE;
 	config.public_only = TRUE;
-	config.no_redirect = ask->bare;
+	config.no_redirect = ask->bare || ask->redirect;
 	/* It says what it is, and never that it is a browser. */
 	config.user_agent = "Axis";
 	config.accept = ask->bare ? "" : "*/*";
-	config.peer = source->name;
+	/* An address that the source gave is a place of its own: what is said of it
+	 * is not said of the host that a person set. */
+	config.peer = ask->bare ? ask->host : source->name;
 	config.secret_name = "key";
 	/* Never sent by this: it is blanked out of what is said. */
 	config.token = source->key;
@@ -1104,9 +1523,7 @@ axis_books_source_ask(
 	config.max_bytes = ask->max_bytes;
 	config.take = ask->take;
 	config.take_data = ask->take_data;
-	config.timeout_ms = ask->file ? (tuning.file_ms > 0 ? tuning.file_ms : AXIS_BOOKS_SOURCE_FILE_MS) :
-		tuning.page_ms > 0 ? tuning.page_ms : AXIS_BOOKS_SOURCE_PAGE_MS;
-	config.idle_ms = tuning.idle_ms > 0 ? tuning.idle_ms : AXIS_BOOKS_SOURCE_IDLE_MS;
+	axis_books_source_deadlines(ask->what, &tuning, &config.timeout_ms, &config.idle_ms);
 	ok = axis_http_get_full(&config, ask->path, NULL, body, response, error);
 	axis_http_origin_clear(&origin);
 	return ok;
@@ -1147,6 +1564,15 @@ not_itself(
 ){
 	return g_strdup_printf("%s does not answer as %s does, and may be parked or seized.%s", host, source->name,
 		source->def->host_setting ? " Set another host for it." : "");
+}
+
+/* What an answer to a search means: it asks for no file, so there is none
+ * that could be unknown, whatever the definition says of such an answer to a
+ * fetch. */
+static AxisDefMeaning
+search_means(AxisDefMeaning means)
+{
+	return means == AXIS_DEF_MEANS_FILE_UNKNOWN ? AXIS_DEF_MEANS_NOTHING : means;
 }
 
 /* The words of a meaning that the definition gives an answer. */
@@ -1226,10 +1652,12 @@ axis_books_source_fault_of(
 	const gchar             *host,
 	const AxisHttpResponse  *response,
 	const GError            *failure,
-	gboolean                 search,
+	AxisBooksAskFor          what,
 	gboolean                 reached,
+	gboolean                 bare,
 	AxisBooksSourceFault    *fault
 ){
+	gboolean search = what == AXIS_BOOKS_ASK_SEARCH;
 	AxisDefSourceSite site;
 	g_autofree gchar *said = axis_http_scrub(failure->message, source->key, 300);
 	guint status = g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS) ? response->status : 0;
@@ -1241,18 +1669,38 @@ axis_books_source_fault_of(
 	}
 	if (status > 0) {
 		g_autofree gchar *start = response->refusal != NULL ? g_utf8_make_valid(response->refusal, -1) : NULL;
+		AxisDefMeaning means = axis_def_source_meaning(&site, status, start);
 
-		if (fault_of_meaning(source, axis_def_source_meaning(&site, status, start), fault))
+		if (search)
+			means = search_means(means);
+		if (fault_of_meaning(source, means, fault))
 			return;
 	}
 	if (status == 429 || (status == 503 && response->retry_after_s >= 0)) {
 		fault_set(fault, "asked", CLAMP(response->retry_after_s >= 0 ? response->retry_after_s : AXIS_BOOKS_SOURCE_REST_S, 60,
 			86400), g_strdup_printf("%s asked Axis to wait (it answered %u).", source->name, status));
-	} else if (!search && (status == 404 || status == 410)) {
+	} else if (search && (status == 404 || status == 410)) {
+		/* The page that every search asks for is not there: another site's. */
+		fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
+	} else if (status == 404 || status == 410) {
 		fault_set(fault, RELEASE_FAULT, g_strdup_printf("%s does not have the file (it answered %u).", source->name,
 			status));
 	} else if (status > 0) {
-		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, g_strdup_printf("%s answered %u.", source->name, status));
+		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, bare ? g_strdup_printf("%s sent Axis to %s for the file, which "
+			"answered %u.", source->name, host, status) : g_strdup_printf("%s answered %u.", source->name, status));
+		fault->counts = TRUE;
+	} else if (g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_REDIRECT) && bare && !search) {
+		/* The file server of the source's own choosing sends it on: that is its
+		 * doing, and no other release would fare better. */
+		g_autoptr(GUri) uri = response->location != NULL ? g_uri_parse(response->location, G_URI_FLAGS_PARSE_RELAXED, NULL) :
+			NULL;
+		g_autofree gchar *other = uri != NULL && g_uri_get_host(uri) != NULL ?
+			axis_def_source_host_clean(g_uri_get_host(uri), NULL) : NULL;
+
+		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, other != NULL ? g_strdup_printf("%s sent Axis to %s for the "
+			"file, which sends it on to %s. Axis does not follow that, and nothing was fetched from there.", source->name, host,
+			other) : g_strdup_printf("%s sent Axis to %s for the file, which sends it on elsewhere. Axis does not follow "
+			"that, and nothing was fetched from there.", source->name, host));
 		fault->counts = TRUE;
 	} else if (g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_REDIRECT)) {
 		g_autoptr(GUri) uri = response->location != NULL ? g_uri_parse(response->location, G_URI_FLAGS_PARSE_RELAXED, NULL) :
@@ -1267,10 +1715,12 @@ axis_books_source_fault_of(
 				"Nothing was fetched from there.", source->name, other) : g_strdup_printf("%s leads elsewhere, which Axis does "
 				"not follow. Nothing was fetched from there.", source->name));
 	} else if (g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_TOO_LARGE)) {
-		if (search)
-			fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
-		else
+		if (what == AXIS_BOOKS_ASK_FILE) {
 			fault_set(fault, RELEASE_FAULT, g_strdup("The file is larger than the format profile takes."));
+		} else {
+			fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
+			fault->counts = !search;
+		}
 	} else {
 		g_autofree gchar *down = axis_books_source_interface_problem();
 
@@ -1285,11 +1735,46 @@ axis_books_source_fault_of(
 		/* An answer that broke off, or none to a request that it got, says
 		 * something of what was asked for; a source that could not be reached
 		 * at all says nothing. */
-		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, g_strdup_printf(response->status > 0 ?
+		g_autofree gchar *named = bare ? g_strdup_printf("%s sent Axis to %s for the file, ", source->name, host) : NULL;
+
+		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, named != NULL ? g_strdup_printf(response->status > 0 ?
+			"%sand its answer broke off: %s%s" : "%swhich could not be reached: %s%s", named, said,
+			g_str_has_suffix(said, ".") ? "" : ".") : g_strdup_printf(response->status > 0 ?
 			"The answer of %s broke off: %s%s" : "%s could not be reached: %s%s", source->name, said,
 			g_str_has_suffix(said, ".") ? "" : "."));
 		fault->counts = reached || response->sent || response->status > 0;
 	}
+}
+
+void
+axis_books_source_fault_of_address(
+	const AxisBooksSource  *source,
+	const gchar            *elsewhere,
+	const gchar            *problem,
+	AxisBooksSourceFault   *fault
+){
+	/* (What the source's own host answered: not what a person set.) */
+	fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, elsewhere != NULL ? g_strdup_printf("%s leads to %s, which is not "
+		"one of its hosts. Nothing was fetched from there.", source->name, elsewhere) : g_strdup_printf("%s answered, and %s.",
+		source->name, problem != NULL ? problem : "its answer gave an address of the file that cannot be used"));
+	fault->counts = TRUE;
+}
+
+void
+axis_books_source_deadlines(
+	AxisBooksAskFor                what,
+	const AxisBooksSourceTuning   *tuning,
+	guint                         *timeout_ms,
+	guint                         *idle_ms
+){
+	if (what == AXIS_BOOKS_ASK_FILE)
+		*timeout_ms = tuning->file_ms > 0 ? tuning->file_ms : AXIS_BOOKS_SOURCE_FILE_MS;
+	else
+		*timeout_ms = tuning->page_ms > 0 ? tuning->page_ms : what == AXIS_BOOKS_ASK_SEARCH ? AXIS_BOOKS_SOURCE_SEARCH_MS :
+			AXIS_BOOKS_SOURCE_STEP_MS;
+	/* A page may take the whole of its time to begin; a file's server may be
+	 * silent for a while only. */
+	*idle_ms = tuning->idle_ms > 0 ? tuning->idle_ms : what == AXIS_BOOKS_ASK_FILE ? AXIS_BOOKS_SOURCE_IDLE_MS : *timeout_ms;
 }
 
 gboolean
@@ -1321,6 +1806,22 @@ axis_books_source_note(
 		" UPDATE book_source s SET rest_reason = $2::text, rest_until = rest.until, refusal = $4, refused_at = now(),"
 		" updated_at = now() FROM rest WHERE s.id = $1::bigint AND s.revision = $5::integer"
 		" AND (s.rest_until IS NULL OR s.rest_until <= now() OR s.rest_until < rest.until)", 5, params, NULL, error);
+}
+
+gboolean
+axis_books_source_note_answer(
+	AxisBooks              *books,
+	const AxisBooksSource  *source,
+	GError                **error
+){
+	g_autofree gchar *id = int_text(source->id);
+	g_autofree gchar *revision = int_text(source->revision);
+	const gchar *params[2];
+
+	params[0] = id;
+	params[1] = revision;
+	return axis_db_pool_exec(books->pool, "UPDATE book_source SET rest_reason = NULL, rest_until = NULL"
+		" WHERE id = $1::bigint AND revision = $2::integer AND rest_until <= now()", 2, params, NULL, error);
 }
 
 gboolean
@@ -1630,6 +2131,7 @@ store_results(
 ){
 	g_autofree gchar *id = int_text(source->id);
 	g_autofree gchar *use = int_text(use_id);
+	g_autoptr(GHashTable) kept = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_autoptr(AxisDbResult) held = NULL;
 	AxisDbConn *conn = axis_db_pool_acquire(books->pool, error);
 	const gchar *lock[1];
@@ -1654,6 +2156,10 @@ store_results(
 		const gchar *params[15];
 
 		if (!axis_books_source_take_result(result))
+			continue;
+		/* (Two requests of one search, by words and by ISBN, find a file
+		 * twice.) */
+		if (!g_hash_table_add(kept, g_strdup(file_key)))
 			continue;
 		tail = g_strdup_printf("%.40s %.8s", source->definition_id, strchr(file_key, ':') + 1);
 		name = axis_def_source_result_name(result, tail);
@@ -1915,6 +2421,7 @@ ask_source(
 		const gchar *host = g_ptr_array_index(hosts, 0);
 
 		memset(&ask, 0, sizeof(ask));
+		ask.what = AXIS_BOOKS_ASK_SEARCH;
 		ask.host = host;
 		ask.path = axis_def_source_search_path(search, i);
 		ask.max_bytes = AXIS_HTTP_DEFAULT_MAX_BYTES;
@@ -1937,14 +2444,14 @@ ask_source(
 				g_propagate_error(error, g_steal_pointer(&failure));
 				return FALSE;
 			}
-			axis_books_source_fault_of(source, host, &response, failure, TRUE, i > 0, &fault);
+			axis_books_source_fault_of(source, host, &response, failure, AXIS_BOOKS_ASK_SEARCH, i > 0, FALSE, &fault);
 			bad = TRUE;
 		} else {
 			verdict = axis_def_source_search_read(search, i, g_bytes_get_data(body, NULL), g_bytes_get_size(body), results,
 				&means, &why);
 			if (why != NULL)
 				g_debug("books: %s: %s", source->name, why);
-			bad = axis_books_source_fault_of_answer(source, host, verdict, means, &fault);
+			bad = axis_books_source_fault_of_answer(source, host, verdict, search_means(means), &fault);
 		}
 		axis_http_response_clear(&response);
 	}

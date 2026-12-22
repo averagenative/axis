@@ -1151,6 +1151,72 @@ test_check_command(void)
 	g_rmdir(saved);
 }
 
+/* The definition of a direct source of books is read as one, and Axis says
+ * whether it can use it, or why not: nothing is asked of any site. */
+static void
+test_check_book_source(void)
+{
+	AxisDefCheckOptions options;
+	g_autoptr(GString) out = g_string_new(NULL);
+	g_autofree gchar *saved = g_dir_make_tmp("axis-check-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(saved, "mine.yml", NULL);
+	g_autoptr(GBytes) shipped = g_resource_lookup_data(axis_indexer_shipped_resource(),
+		"/axis/book-sources/axis-library-genesis.yml", G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+	g_autofree gchar *text = g_strndup(g_bytes_get_data(shipped, NULL), g_bytes_get_size(shipped));
+	g_autofree gchar *renamed = NULL;
+	g_autofree gchar *encoded = NULL;
+	g_auto(GStrv) parts = g_strsplit(text, "\nid: axis-library-genesis\n", 2);
+	gint status;
+
+	memset(&options, 0, sizeof(options));
+	/* The one that comes with Axis, by its id. */
+	options.definition = "axis-library-genesis";
+	status = axis_indexer_def_check_run(&options, out);
+	g_assert_cmpint(status, ==, 0);
+	g_assert_nonnull(strstr(out->str, "Built in: axis-library-genesis\n"));
+	g_assert_nonnull(strstr(out->str, "Direct source of books: Library Genesis (id axis-library-genesis, version "));
+	g_assert_nonnull(strstr(out->str, "Host: set by the person who installs it\n"));
+	g_assert_nonnull(strstr(out->str, "A search makes 2 requests.\n"));
+	g_assert_nonnull(strstr(out->str, "Axis can use it: install it on the Book sources page. Nothing was asked of any site."));
+	g_assert_null(strstr(out->str, "It is not an indexer definition"));
+
+	/* A copy to try, under an id of its own, and the same under one that is
+	 * Axis's. */
+	g_assert_nonnull(parts[1]);
+	renamed = g_strconcat(parts[0], "\nid: my-library\n", parts[1], NULL);
+	options.definition = path;
+	g_assert_true(g_file_set_contents(path, renamed, -1, NULL));
+	g_string_truncate(out, 0);
+	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 0);
+	g_assert_nonnull(strstr(out->str, "File: "));
+	g_assert_nonnull(strstr(out->str, "Axis can use it"));
+	g_free(renamed);
+	renamed = g_strconcat(parts[0], "\nid: axis-my-library\n", parts[1], NULL);
+	g_assert_true(g_file_set_contents(path, renamed, -1, NULL));
+	g_string_truncate(out, 0);
+	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 1);
+	g_assert_nonnull(strstr(out->str, "does not install it"));
+	g_assert_nonnull(strstr(out->str, "begins with \"axis-\""));
+	g_assert_nonnull(strstr(out->str, "Give it another id"));
+	/* Its own text is as it is shipped. */
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+	g_string_truncate(out, 0);
+	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 0);
+
+	/* What Axis cannot use, and what is no definition of a source. */
+	encoded = g_strconcat(parts[0], "\nid: my-library\nencoding: windows-1251\n", parts[1], NULL);
+	g_assert_true(g_file_set_contents(path, encoded, -1, NULL));
+	g_string_truncate(out, 0);
+	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 1);
+	g_assert_nonnull(strstr(out->str, "Axis cannot use it: "));
+	g_assert_true(g_file_set_contents(path, "source: books\nid: a\n", -1, NULL));
+	g_string_truncate(out, 0);
+	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 1);
+	g_assert_nonnull(strstr(out->str, "Not the definition of a direct source of books: "));
+	g_unlink(path);
+	g_rmdir(saved);
+}
+
 /* 6.1: the daemon's own option, with no configuration, no database */
 static void
 test_check_option(void)
@@ -1283,6 +1349,7 @@ main(int argc, char **argv)
 	g_test_add_func("/builtin/shipped", test_shipped);
 	g_test_add_func("/builtin/check-command", test_check_command);
 	g_test_add_func("/builtin/check-option", test_check_option);
+	g_test_add_func("/builtin/check-book-source", test_check_book_source);
 #define ADD(path, func) AXIS_TEST_ADD_DB_CASE("/builtin/" path, Fixture, NULL, func)
 	ADD("rows-at-start", test_rows_at_start);
 	ADD("limetorrents", test_limetorrents);

@@ -33,6 +33,7 @@
 #include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-read.h"
+#include "modules/books/axis-books-source.h"
 
 #include <string.h>
 
@@ -3022,7 +3023,9 @@ books_source(
 	    !axis_books_convert_attention(self, reading, items, error) ||
 	    /* The files of the import folders that wait for a person (stage 3). */
 	    !axis_books_import_folder_attention(self, reading, items, error) ||
-	    !axis_books_follows_attention(self, reading, items, error))
+	    !axis_books_follows_attention(self, reading, items, error) ||
+	    /* The direct sources that refuse, or are not themselves (stage 6). */
+	    !axis_books_sources_attention(self, reading, items, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *title = axis_db_result_get_text(result, i, 1);
@@ -3298,6 +3301,7 @@ axis_books_web_register(
 	axis_books_calibre_register(self, web);
 	axis_books_duplicates_register(self, web);
 	axis_books_follows_register(self, web);
+	axis_books_sources_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);

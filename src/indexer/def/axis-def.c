@@ -1224,9 +1224,13 @@ clean_text(
 	for (p = text != NULL ? text : ""; *p != '\0' && n < max; p = g_utf8_next_char(p), n++) {
 		gunichar c = g_utf8_get_char(p);
 
-		if (c < 0x20 || c == 0x7f)
+		/* A control is a space.  What only steers the direction of the text or hides
+		 * in it is dropped, as the names of profiles, plugins and files are of
+		 * Axis. */
+		if (g_unichar_iscntrl(c) || g_unichar_type(c) == G_UNICODE_LINE_SEPARATOR ||
+		    g_unichar_type(c) == G_UNICODE_PARAGRAPH_SEPARATOR)
 			g_string_append_c(out, ' ');
-		else
+		else if (g_unichar_type(c) != G_UNICODE_FORMAT)
 			g_string_append_unichar(out, c);
 	}
 	return g_strstrip(g_string_free(out, FALSE));

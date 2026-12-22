@@ -5,13 +5,15 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The input is a definition, then a line "%%%%", then an answer (of the
- * search, and of each fetch step).  Whatever it is, the code returns
- * without crashing or allocating without bound, and:
+ * search, and of each fetch step; a step that expects a redirect is given what
+ * follows "Location: " in it, when it has that).  Whatever it is, the code
+ * returns without crashing or allocating without bound, and:
  *
  *  - a definition is read or refused with a reason, never both, and is
  *    usable exactly when it names no need;
- *  - its limits, hosts and steps are within their bounds, and a last step
- *    reads nothing;
+ *  - its limits, hosts and steps are within their bounds, a last step reads
+ *    nothing, and a redirect is expected of the step before it alone, which
+ *    reads nothing either and whose address the last step asks;
  *  - every request is for a host the source may reach, except the file's
  *    own address when the definition says so, and is a plain path;
  *  - a result has a title, something that tells its file from another at
@@ -33,6 +35,7 @@
 
 #define KEY "k3y-of-a-member-77"
 #define SEPARATOR "%%%%"
+#define LOCATION "Location: "
 #define NOW_US (G_GINT64_CONSTANT(1790000000) * G_USEC_PER_SEC)
 
 int
@@ -117,8 +120,14 @@ check_source(const AxisDefSource *source)
 
 		if ((last && step->reads->len > 0) || (step->any_host && !last) || (step->path == NULL) == (step->address == NULL))
 			fail(__LINE__);
-		if (!last && step->expect == NULL)
+		if (!last && (step->expect == NULL) != (step->redirect != NULL))
 			fail(__LINE__);
+		if (step->redirect != NULL) {
+			const AxisDefSourceStep *next = i + 2 == source->steps->len ? g_ptr_array_index(source->steps, i + 1) : NULL;
+
+			if (next == NULL || g_strcmp0(next->address, step->redirect) != 0 || step->reads->len > 0)
+				fail(__LINE__);
+		}
 	}
 }
 
@@ -130,7 +139,7 @@ check_host(
 	g_autoptr(GPtrArray) hosts = axis_def_source_site_hosts(site);
 	guint i;
 
-	if (request->bare && !request->file)
+	if ((request->bare && !request->file) || (request->redirect && request->file))
 		fail(__LINE__);
 	for (i = 0; i < hosts->len; i++) {
 		if (strcmp(g_ptr_array_index(hosts, i), request->host) == 0)
@@ -173,6 +182,12 @@ run_fetch(
 	g_autoptr(AxisDefSourceFetch) fetch = axis_def_source_fetch_new(site, fields, &problem);
 	guint steps = 0;
 
+	const gchar *at = length > 0 ? g_strstr_len(body, (gssize)length, LOCATION) : NULL;
+	g_autofree gchar *location = at != NULL ? g_strndup(at + strlen(LOCATION), length - (gsize)(at - body) -
+		strlen(LOCATION)) : NULL;
+
+	if (location != NULL)
+		location[strcspn(location, "\r\n")] = '\0';
 	check_said(problem);
 	while (fetch != NULL) {
 		AxisDefSourceRequest request;
@@ -181,6 +196,7 @@ run_fetch(
 		AxisDefMeaning means;
 		AxisDefVerdict verdict;
 		gboolean file;
+		gboolean redirect;
 		gint64 left;
 		gint64 day;
 
@@ -195,15 +211,27 @@ run_fetch(
 		check_path(request.path);
 		check_host(site, &request);
 		file = request.file;
+		redirect = request.redirect;
 		axis_def_source_request_clear(&request);
 		if (file)
 			return;
+		if (axis_def_source_fetch_redirected(fetch, location, &why)) {
+			if (!redirect || location == NULL)
+				fail(__LINE__);
+			continue;
+		}
+		if (why == NULL)
+			fail(__LINE__);
+		g_clear_pointer(&why, g_free);
 		verdict = axis_def_source_fetch_read(fetch, body, length, &means, &why);
 		check_said(why);
 		axis_def_source_fetch_quota(fetch, &left, &day);
 		if (left < -1 || left > 1000000 || day < -1 || day > 1000000)
 			fail(__LINE__);
 		if (verdict != AXIS_DEF_ANSWER_READ && why == NULL)
+			fail(__LINE__);
+		/* (What came in place of a redirect is never read.) */
+		if (redirect && verdict == AXIS_DEF_ANSWER_READ)
 			fail(__LINE__);
 		if (verdict != AXIS_DEF_ANSWER_READ || means != AXIS_DEF_MEANS_NOTHING)
 			return;

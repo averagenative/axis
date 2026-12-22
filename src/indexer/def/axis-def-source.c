@@ -17,6 +17,10 @@
  * no address that a definition writes out can be on it. */
 #define NO_HOST "host.invalid"
 
+/* How much of an answer that came in place of a redirect is looked at: it may
+ * be anything, a whole book too. */
+#define LOOK_BYTES (64 * 1024)
+
 #define HOUR_S 3600
 
 /* ── Freeing ────────────────────────────────────────────────────── */
@@ -36,6 +40,7 @@ step_free(AxisDefSourceStep *step)
 	g_free(step->host);
 	g_free(step->path);
 	g_free(step->address);
+	g_free(step->redirect);
 	g_free(step->expect);
 	g_ptr_array_unref(step->inputs);
 	g_ptr_array_unref(step->reads);
@@ -51,6 +56,7 @@ axis_def_source_free(AxisDefSource *source)
 	g_free(source->terms_address);
 	g_free(source->terms_says);
 	g_ptr_array_unref(source->hosts);
+	g_free(source->host_help);
 	g_free(source->key_label);
 	g_free(source->key_page);
 	g_ptr_array_unref(source->steps);
@@ -87,6 +93,7 @@ axis_def_source_request_clear(AxisDefSourceRequest *request)
 	g_clear_pointer(&request->path, g_free);
 	request->file = FALSE;
 	request->bare = FALSE;
+	request->redirect = FALSE;
 }
 
 /* ── Words ──────────────────────────────────────────────────────── */
@@ -206,7 +213,8 @@ axis_def_source_host_clean(
 	return port != 0 && port != 443 ? g_strdup_printf("%s:%u", name, (guint)port) : g_steal_pointer(&name);
 bad:
 	if (problem != NULL)
-		*problem = g_strdup("is a host's name alone, such as books.example.org, without https:// and without a path");
+		*problem = g_strdup("cannot be used: a name is made of letters, digits, dots and dashes, has a dot in it, and may "
+			"end with a port, such as books.example.org");
 	return NULL;
 }
 
@@ -254,9 +262,12 @@ read_hosts(
 ){
 	const AxisYamlNode *hosts = axis_yaml_get(root, "hosts");
 	const AxisYamlNode *host = axis_yaml_get(root, "host");
+	const gchar *help = axis_yaml_text(axis_yaml_get(root, "host-help"));
 	AxisDef *def = source->def;
 	guint i;
 
+	if (help != NULL)
+		source->host_help = axis_def_clean_text(help, 500);
 	if (host != NULL) {
 		if (g_strcmp0(axis_yaml_text(host), "setting") == 0 && hosts == NULL)
 			source->host_setting = TRUE;
@@ -442,9 +453,10 @@ read_steps(
 	AxisDefSource      *source,
 	const AxisYamlNode *fetch
 ){
-	static const gchar *const keys[] = { "host", "path", "address", "any-host", "inputs", "response", "expect", "read",
-		NULL };
+	static const gchar *const keys[] = { "host", "path", "address", "any-host", "redirect", "inputs", "response", "expect",
+		"read", NULL };
 	g_autoptr(GHashTable) known = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	const gchar *redirect = NULL;	/* the step before's */
 	AxisDef *def = source->def;
 	guint n = axis_yaml_length(fetch);
 	gboolean key_read = FALSE;
@@ -474,6 +486,7 @@ read_steps(
 		step->address = g_strdup(axis_yaml_text(axis_yaml_get(item, "address")));
 		step->inputs = axis_def_read_pairs(def, axis_yaml_get(item, "inputs"));
 		step->expect = g_strdup(axis_yaml_text(axis_yaml_get(item, "expect")));
+		step->redirect = g_strdup(axis_yaml_text(axis_yaml_get(item, "redirect")));
 		(void)axis_yaml_get_bool(axis_yaml_get(item, "any-host"), &step->any_host);
 		axis_def_read_response(def, axis_yaml_get(item, "response"), &step->response);
 		if (axis_yaml_get(item, "host") != NULL) {
@@ -496,12 +509,23 @@ read_steps(
 		if (step->any_host && key_read)
 			axis_def_add_need(def, TRUE, "it reads the key into an address that may leave its hosts, which Axis does not do");
 		key_read = key_read || names_key(read);
+		/* Where a redirect leads is the file's address and no other's. */
+		if (axis_yaml_get(item, "redirect") != NULL && (i + 2 != n || !name_ok(step->redirect)))
+			axis_def_add_need(def, FALSE, "a redirect that the fetch step before the last expects, with a name in small "
+				"letters");
+		if (redirect != NULL && g_strcmp0(step->address, redirect) != 0)
+			axis_def_add_need(def, FALSE, "a last fetch step that asks the address which the redirect before it leads to");
+		redirect = step->redirect;
 		axis_def_check_one_template(def, step->path);
 		for (k = 0; k < step->inputs->len; k++)
 			axis_def_check_one_template(def, ((const AxisDefPair *)g_ptr_array_index(step->inputs, k))->value);
 		if (last) {
 			if (read != NULL || step->expect != NULL || axis_yaml_get(item, "response") != NULL)
 				axis_def_add_need(def, FALSE, "a last fetch step that answers the file and reads nothing");
+		} else if (step->redirect != NULL) {
+			if (read != NULL || step->expect != NULL || axis_yaml_get(item, "response") != NULL)
+				axis_def_add_need(def, FALSE, "a fetch step that expects a redirect and reads nothing else");
+			g_hash_table_add(known, g_strdup(step->redirect));
 		} else {
 			if (step->expect == NULL || step->expect[0] == '\0')
 				axis_def_add_need(def, FALSE, "what every answer of a fetch step has (expect)");
@@ -525,13 +549,30 @@ read_steps(
 	}
 }
 
+/* The first step that reads its answer, or %NULL. */
+static const AxisDefSourceStep *
+first_reading(const AxisDefSource *source)
+{
+	guint i;
+
+	for (i = 0; i + 1 < source->steps->len; i++) {
+		const AxisDefSourceStep *step = g_ptr_array_index(source->steps, i);
+
+		if (step->redirect == NULL)
+			return step;
+	}
+	return NULL;
+}
+
 /* How the answers of a source are read: as its first step that reads one,
  * or its search. */
 static AxisDefResponse
 answers_form(const AxisDefSource *source)
 {
-	if (source->steps->len > 1)
-		return ((const AxisDefSourceStep *)g_ptr_array_index(source->steps, 0))->response;
+	const AxisDefSourceStep *step = first_reading(source);
+
+	if (step != NULL)
+		return step->response;
 	if (source->def->paths->len > 0)
 		return ((const AxisDefPath *)g_ptr_array_index(source->def->paths, 0))->response;
 	return AXIS_DEF_HTML;
@@ -591,7 +632,7 @@ read_quota(
 	if (quota == NULL)
 		return;
 	axis_def_check_keys(def, quota, keys, "quota");
-	if (axis_yaml_get(quota, "left") == NULL || source->steps->len < 2) {
+	if (axis_yaml_get(quota, "left") == NULL || first_reading(source) == NULL) {
 		axis_def_add_need(def, FALSE, "quota.left, read from the answer of a fetch step before the file");
 		return;
 	}
@@ -603,6 +644,16 @@ read_quota(
 	}
 }
 
+gboolean
+axis_def_source_is_books(
+	const gchar  *data,
+	gsize         length
+){
+	g_autoptr(AxisYamlNode) root = length <= AXIS_DEF_MAX_BYTES ? axis_yaml_parse(data, length, NULL) : NULL;
+
+	return root != NULL && root->kind == AXIS_YAML_MAP && g_strcmp0(axis_yaml_text(axis_yaml_get(root, "source")), "books") == 0;
+}
+
 AxisDefSource *
 axis_def_source_load(
 	const gchar  *data,
@@ -610,7 +661,7 @@ axis_def_source_load(
 	gchar       **problem
 ){
 	static const gchar *const keys[] = { "id", "name", "description", "version", "source", "kind", "encoding", "terms",
-		"hosts", "host", "limits", "key", "search", "takes", "fetch", "answers", "quota", NULL };
+		"hosts", "host", "host-help", "limits", "key", "search", "takes", "fetch", "answers", "quota", NULL };
 	static const gchar *const kinds[] = { "public-domain", "members", "other", NULL };
 	g_autoptr(AxisYamlNode) root = NULL;
 	g_autofree gchar *why = NULL;
@@ -885,11 +936,17 @@ hex_of(
 	return g_ascii_strdown(text, -1);
 }
 
-/* The first ISBN of a field that may list several. */
+/* The ISBN of a field that may list several: the one that was asked for when
+ * it is among them (a site that lists the print edition's and the ebook's
+ * answered for the one), else the first. */
 static gchar *
-isbn_of(const gchar *text)
-{
+isbn_of(
+	const gchar *text,
+	const gchar *asked
+){
 	g_auto(GStrv) parts = NULL;
+	g_autofree gchar *want = asked != NULL && asked[0] != '\0' ? axis_indexer_isbn13_of(asked) : NULL;
+	gchar *first = NULL;
 	guint i;
 
 	if (text == NULL)
@@ -898,10 +955,18 @@ isbn_of(const gchar *text)
 	for (i = 0; parts[i] != NULL; i++) {
 		gchar *isbn = parts[i][0] != '\0' ? axis_indexer_isbn13_of(parts[i]) : NULL;
 
-		if (isbn != NULL)
+		if (isbn == NULL)
+			continue;
+		if (want == NULL || strcmp(isbn, want) == 0) {
+			g_free(first);
 			return isbn;
+		}
+		if (first == NULL)
+			first = isbn;
+		else
+			g_free(isbn);
 	}
-	return NULL;
+	return first;
 }
 
 static gint
@@ -980,7 +1045,7 @@ take_row(
 	result->sha1 = g_steal_pointer(&sha1);
 	result->sha256 = g_steal_pointer(&sha256);
 	result->id = g_strdup(id);
-	result->isbn = isbn_of(axis_def_search_result(search, "isbn"));
+	result->isbn = isbn_of(axis_def_search_result(search, "isbn"), self->isbn);
 	result->fields = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	axis_def_search_results(search, result->fields);
 	g_hash_table_iter_init(&iter, result->fields);
@@ -1222,6 +1287,39 @@ path_plain(const gchar *path)
 	return TRUE;
 }
 
+/* Whether @key is in @path, as it is or encoded. */
+static gboolean
+has_key(
+	const gchar *path,
+	const gchar *key
+){
+	g_autofree gchar *plain = NULL;
+
+	if (key == NULL || key[0] == '\0')
+		return FALSE;
+	if (strstr(path, key) != NULL)
+		return TRUE;
+	plain = g_uri_unescape_string(path, NULL);
+	return plain != NULL && strstr(plain, key) != NULL;
+}
+
+/* Whether @key is in @host, in any case of letters: a name is asked of a
+ * resolver, and shown in the handshake. */
+static gboolean
+host_has_key(
+	const gchar *host,
+	const gchar *key
+){
+	g_autofree gchar *low_host = NULL;
+	g_autofree gchar *low_key = NULL;
+
+	if (key == NULL || key[0] == '\0')
+		return FALSE;
+	low_host = g_ascii_strdown(host, -1);
+	low_key = g_ascii_strdown(key, -1);
+	return strstr(low_host, low_key) != NULL;
+}
+
 /* The address @value that an answer gave, resolved against what was asked,
  * as a host and a path. */
 static gboolean
@@ -1277,6 +1375,11 @@ address_read(
 		set_problem(problem, "its answer gave an address of the file that cannot be used");
 		return FALSE;
 	}
+	/* The key is for the source's hosts, also when an answer gives it back. */
+	if (!listed(hosts, host) && (has_key(request->path, fetch->site.key) || host_has_key(host, fetch->site.key))) {
+		set_problem(problem, "its answer gave an address elsewhere with the key in it, which Axis does not send there");
+		return FALSE;
+	}
 	request->host = g_steal_pointer(&host);
 	request->bare = step->any_host;
 	return TRUE;
@@ -1329,12 +1432,58 @@ axis_def_source_fetch_next(
 		}
 	}
 	request->file = fetch->next + 1 == source->steps->len;
+	request->redirect = step->redirect != NULL;
 	if (fetch->url != NULL)
 		memset(fetch->url, 0, strlen(fetch->url));
 	g_free(fetch->url);
 	fetch->url = g_strconcat("https://", request->host, request->path, NULL);
 	fetch->next++;
 	return TRUE;
+}
+
+gboolean
+axis_def_source_fetch_redirected(
+	AxisDefSourceFetch  *fetch,
+	const gchar         *location,
+	gchar              **problem
+){
+	const AxisDefSource *source = fetch->site.source;
+	const AxisDefSourceStep *step = fetch->next > 0 && fetch->next < source->steps->len ?
+		g_ptr_array_index(source->steps, fetch->next - 1) : NULL;
+
+	if (problem != NULL)
+		*problem = NULL;
+	if (step == NULL || step->redirect == NULL) {
+		set_problem(problem, "no redirect is expected of it");
+		return FALSE;
+	}
+	if (location == NULL || location[0] == '\0' || strlen(location) > AXIS_HTTP_MAX_PATH_BYTES) {
+		set_problem(problem, "its redirect does not say where it leads");
+		return FALSE;
+	}
+	g_hash_table_replace(fetch->vars, g_strconcat("Step.", step->redirect, NULL), g_strdup(location));
+	return TRUE;
+}
+
+/* What came where the definition expects a redirect. */
+static AxisDefVerdict
+no_redirect(
+	const AxisDefSourceSite  *site,
+	const gchar              *body,
+	gsize                     length,
+	AxisDefMeaning           *means,
+	gchar                   **problem
+){
+	gsize looked = MIN(length, LOOK_BYTES);
+	g_autofree gchar *start = g_utf8_make_valid(body != NULL ? body : "", body != NULL ? (gssize)looked : 0);
+
+	if (axis_def_is_challenge(start)) {
+		set_problem(problem, AXIS_DEF_CHALLENGE_PROBLEM);
+		return AXIS_DEF_ANSWER_CHALLENGE;
+	}
+	*means = axis_def_source_meaning(site, 200, start);
+	set_problem(problem, AXIS_DEF_DRIFT_PROBLEM ": it answered where its definition expects a redirect");
+	return AXIS_DEF_ANSWER_DRIFT;
 }
 
 AxisDefVerdict
@@ -1365,6 +1514,8 @@ axis_def_source_fetch_read(
 		return AXIS_DEF_ANSWER_REFUSED;
 	}
 	step = g_ptr_array_index(source->steps, fetch->next - 1);
+	if (step->redirect != NULL)
+		return no_redirect(&fetch->site, body, length, means, problem);
 	if (!open_site(&fetch->site, step->host != NULL ? step->host : g_ptr_array_index(hosts, 0), &origin, &place, problem))
 		return AXIS_DEF_ANSWER_REFUSED;
 	reader = axis_def_reader_new(&place, fetch->vars, problem);

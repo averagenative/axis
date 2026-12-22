@@ -895,8 +895,8 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ NULL, NULL, NULL, 0 }
 };
 
-/* Media -> Books, after Movies and TV.  Series and Authors (stages 4 and 5)
- * come between Wanted and History, Book sources (stage 6) last. */
+/* Media -> Books, after Movies and TV: Series and Authors (stages 4 and 5)
+ * between Wanted and History, Book sources (stage 6) last. */
 static const AxisNavEntry nav_entries[] = {
 	{ "All", "/books", 150, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
 	{ "Wanted", "/books/wanted", 155, AXIS_NAV_GROUP_MEDIA, FALSE, "Books", 0 },
@@ -908,6 +908,7 @@ static const AxisNavEntry nav_entries[] = {
 	/* While a Calibre library exists (nav_shown()). */
 	{ "Calibre library", AXIS_BOOKS_CALIBRE_PATH, 176, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Format profiles", "/books/profiles", 180, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
+	{ "Book sources", AXIS_BOOKS_SOURCES_PATH, 185, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Book details", "/books/details", 35, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
@@ -949,7 +950,8 @@ axis_books_get_module(void)
 			"download client, follows it until it has arrived, checks the book's file from inside and files it in "
 			"the book's library folder as Author/Title, or hands it to the ingest folder of a library application "
 			"such as Calibre-Web-Automated in one step and watches until that application takes it. A followed "
-			"series or author adds its books, and each new one that Hardcover lists.";
+			"series or author adds its books, and each new one that Hardcover lists. Axis can also search a site for "
+			"books and fetch them from it itself, once an administrator switches it on under Book sources.";
 		info.settings = axis_books_setting_table();
 		info.flags = AXIS_MODULE_DISABLED_BY_DEFAULT;
 		info.depends_on = depends;

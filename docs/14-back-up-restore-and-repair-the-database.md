@@ -23,7 +23,7 @@ The following table says what you lose without a backup, and what Axis can rebui
 | What | Rebuilt without a backup? |
 | --- | --- |
 | Accounts, sessions, and settings | No. You create them again. |
-| Indexers, download clients, path maps, and workers | No. You add them again, with their keys and passwords. |
+| Indexers, download clients, the direct sources of books with their hosts, path maps, and workers | No. You add them again, with their keys and passwords. |
 | Movies, series and books you added, the book series and authors you follow, quality profiles and format profiles, and blocklists | No. The files stay on your disks. |
 | Identification reviews, conversion profiles, and the trials that proved them | No. |
 | Which plugins are on and approved, their settings, and what they kept | No. The plugins' files and your scripts are in their own folder, and a database backup does not hold them. A backup holds the events of the last 24 hours that were delivered to plugins, with the titles, paths, names and login addresses they carry, and the last 7 days of scripts' runs with what they wrote. |

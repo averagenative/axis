@@ -151,9 +151,12 @@ WEB_OBJECT    := $(OBJDIR)/gen/axis-web-resource.o
 # The site definitions Axis ships (add-builtin-torrent-indexers), compiled
 # into the binary as a third GResource: data/definitions/axis-*.yml, each a
 # definition in the format the engine runs (src/indexer/def/).  Generating
-# the list is where their names are checked.
+# the list is where their names are checked.  With them, the definitions of
+# the direct sources of books that Axis ships (add-books-module, stage 6):
+# data/definitions/books/axis-*.yml.
 DEFINITION_DIR    := data/definitions
 DEFINITION_FILES  := $(sort $(wildcard $(DEFINITION_DIR)/*.yml))
+BOOK_SOURCE_FILES := $(sort $(wildcard $(DEFINITION_DIR)/books/*.yml))
 DEFINITION_XML    := $(OUTDIR)/axis-definitions.gresource.xml
 DEFINITION_C      := $(OUTDIR)/axis-definitions-resource.c
 DEFINITION_H      := $(OUTDIR)/axis-definitions-resource.h

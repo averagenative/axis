@@ -996,10 +996,10 @@ fetch_file(
 	sink.sha1 = g_checksum_new(G_CHECKSUM_SHA1);
 	sink.sha256 = g_checksum_new(G_CHECKSUM_SHA256);
 	memset(&ask, 0, sizeof(ask));
+	ask.what = AXIS_BOOKS_ASK_FILE;
 	ask.host = request->host;
 	ask.path = request->path;
 	ask.bare = request->bare;
-	ask.file = TRUE;
 	ask.max_bytes = (gsize)f->max_bytes;
 	ask.take = sink_take;
 	ask.take_data = &sink;
@@ -1041,7 +1041,8 @@ fetch_file(
 		way = WAY_BROKEN;
 	} else {
 		axis_books_source_fault_clear(&f->fault);
-		axis_books_source_fault_of(source, request->host, &response, failure, FALSE, reached, &f->fault);
+		axis_books_source_fault_of(source, request->host, &response, failure, AXIS_BOOKS_ASK_FILE, reached, request->bare,
+			&f->fault);
 	}
 	close(sink.fd);
 	/* A file that did not pass goes: nothing else has it. */
@@ -1069,6 +1070,7 @@ fetch_through(
 	AxisDefSourceSite site;
 	gint64 use_id = 0;
 	gboolean reached = FALSE;
+	gboolean redirected = FALSE;
 	Way way = WAY_FAILED;
 
 	axis_books_source_fault_clear(&f->fault);
@@ -1096,6 +1098,13 @@ fetch_through(
 		gint64 day = -1;
 
 		if (!axis_def_source_fetch_next(steps, &request, &elsewhere, &problem)) {
+			/* An address that the source's own redirect gave and that cannot be used
+			 * is its doing, whatever release is asked for. */
+			if (redirected) {
+				axis_books_source_fault_clear(&f->fault);
+				axis_books_source_fault_of_address(source, elsewhere, problem, &f->fault);
+				break;
+			}
 			fault_release(f, elsewhere != NULL ? g_strdup_printf("%s leads to %s, which is not one of its hosts. Nothing was "
 				"fetched from there.", source->name, elsewhere) : g_strdup_printf("%s cannot give it: %s.", source->name,
 				problem != NULL ? problem : "its definition has no way to it"));
@@ -1107,11 +1116,27 @@ fetch_through(
 			break;
 		}
 		memset(&ask, 0, sizeof(ask));
+		ask.what = AXIS_BOOKS_ASK_STEP;
 		ask.host = request.host;
 		ask.path = request.path;
+		ask.redirect = request.redirect;
 		ask.max_bytes = AXIS_HTTP_DEFAULT_MAX_BYTES;
 		if (!axis_books_source_ask(f->books, source, &ask, f->cancellable, &body, &response, &failure)) {
-			if (was_cancelled(failure)) {
+			/* The redirect that the definition expects: where it leads is the
+			 * last step's to ask, and nothing was sent there. */
+			if (request.redirect && g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_REDIRECT) &&
+			    axis_def_source_fetch_redirected(steps, response.location, &problem)) {
+				axis_http_response_clear(&response);
+				axis_def_source_request_clear(&request);
+				reached = TRUE;
+				redirected = TRUE;
+				continue;
+			}
+			if (request.redirect && g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_REDIRECT)) {
+				/* One that says nothing that can be used. */
+				(void)axis_books_source_fault_of_answer(source, request.host, AXIS_DEF_ANSWER_DRIFT, AXIS_DEF_MEANS_NOTHING,
+					&f->fault);
+			} else if (was_cancelled(failure)) {
 				way = WAY_STOPPED;
 			} else if (g_error_matches(failure, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED)) {
 				fault_source(f, g_strdup(failure->message));
@@ -1119,7 +1144,8 @@ fetch_through(
 				g_propagate_error(error, g_steal_pointer(&failure));
 				way = WAY_BROKEN;
 			} else {
-				axis_books_source_fault_of(source, request.host, &response, failure, FALSE, reached, &f->fault);
+				axis_books_source_fault_of(source, request.host, &response, failure, AXIS_BOOKS_ASK_STEP, reached, FALSE,
+					&f->fault);
 			}
 			axis_http_response_clear(&response);
 			axis_def_source_request_clear(&request);
@@ -1142,7 +1168,8 @@ fetch_through(
 		fault_source(f, g_strdup_printf("%s cannot give it: %s.", source->name, why != NULL ? why :
 			"its definition cannot be used"));
 	/* What the source did, for its row. */
-	if (way == WAY_FAILED && !axis_books_source_note(f->books, source, &f->fault, error))
+	if ((way == WAY_FAILED && !axis_books_source_note(f->books, source, &f->fault, error)) ||
+	    (way == WAY_DONE && !axis_books_source_note_answer(f->books, source, error)))
 		return WAY_BROKEN;
 	return way;
 }

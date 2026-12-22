@@ -32,6 +32,7 @@
 #ifndef AXIS_INDEXER_SHIPPED_H
 #define AXIS_INDEXER_SHIPPED_H
 
+#include <gio/gio.h>
 #include <glib.h>
 
 G_BEGIN_DECLS
@@ -61,6 +62,12 @@ typedef struct
 	gsize  length;
 	gchar *sha256;
 } AxisIndexerShipped;
+
+/* The resource with the definitions that Axis ships: these, and under
+ * "/axis/book-sources/" those of the direct sources of books
+ * (modules/books/axis-books-source.h).  Static, valid for the process. */
+GResource *
+axis_indexer_shipped_resource(void);
 
 /* How many there are, and each (sorted by id); static, valid for the
  * process.  One that does not read as a usable definition with a version is
