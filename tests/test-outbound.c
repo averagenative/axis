@@ -710,7 +710,9 @@ typedef enum
 {
 	STAND_PLAIN,	/* reads "hello", says "welcome" */
 	STAND_TLS,	/* the same, within TLS */
-	STAND_SILENT	/* takes the connection and says nothing */
+	STAND_SILENT,	/* takes the connection and says nothing */
+	STAND_SLOW,	/* reads "hello", waits delay_ms, says "welcome" */
+	STAND_WATCH	/* takes the connection, says nothing, and notes when the client closes it */
 } StandMode;
 
 /* A server on loopback, in a thread of its own. */
@@ -724,6 +726,8 @@ typedef struct
 	GCancellable *stop;
 	GThread      *thread;
 	gint          connections;	/* (atomic) */
+	guint         delay_ms;	/* STAND_SLOW */
+	gint          closed;	/* (atomic) connections that the client closed: STAND_WATCH */
 	GString      *got;	/* what was sent to it: read once it is stopped */
 } Stand;
 
@@ -753,6 +757,12 @@ stand_serve(
 	if (n <= 0)
 		return;
 	g_string_append_len(stand->got, bytes, n);
+	if (stand->mode == STAND_SLOW) {
+		guint waited;
+
+		for (waited = 0; waited < stand->delay_ms && !g_cancellable_is_cancelled(stand->stop); waited += 50)
+			g_usleep(50 * 1000);
+	}
 	(void)g_output_stream_write_all(g_io_stream_get_output_stream(stream), "welcome", 7, NULL, stand->stop, NULL);
 	(void)g_io_stream_close(stream, stand->stop, NULL);
 }
@@ -769,6 +779,17 @@ stand_run(gpointer data)
 		if (client == NULL)
 			return NULL;
 		g_atomic_int_inc(&stand->connections);
+		if (stand->mode == STAND_WATCH) {
+			gchar bytes[256];
+
+			/* What the client sends first, then its end. */
+			while (g_socket_receive(client, bytes, sizeof(bytes), stand->stop, NULL) > 0)
+				;
+			if (!g_cancellable_is_cancelled(stand->stop))
+				g_atomic_int_inc(&stand->closed);
+			g_object_unref(client);
+			continue;
+		}
 		if (stand->mode == STAND_SILENT) {
 			g_ptr_array_add(held, client);
 			continue;
@@ -1354,6 +1375,172 @@ test_connect_first(void)
 	g_assert_cmpint(stand_free(other, NULL), ==, 1);
 	g_assert_cmpint(stand_free(stand, NULL), ==, 2);
 	g_free(trusted.last);
+}
+
+/* Spec: the time limit of an address that is not the last is taken off once
+ * it is connected to: a server tried first that is quiet for longer than its
+ * share of the time is still the connection */
+static void
+test_connect_first_is_slow(void)
+{
+	static const gchar *const first[] = { "127.0.0.1", NULL };
+	static const gchar *const name_has[] = { "127.0.0.2", NULL };
+	g_autoptr(GResolver) names = use_names();
+	Stand *stand = stand_new(STAND_SLOW, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+
+	stand->delay_ms = 2200;
+	axis_test_resolver_set(names, "irc.example.org", name_has);
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "irc.example.org", stand->port);
+	/* Two addresses to share 2 seconds: one second each, which the quiet
+	 * server outlasts. */
+	config.timeout_ms = 2000;
+	config.first = first;
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+}
+
+/* Spec: at most 16 addresses of a name are tried, an address that the name
+ * and the caller share is tried once, and counts once */
+static void
+test_connect_addresses(void)
+{
+	static const gchar *const twice[] = { "127.0.0.2", NULL };
+	g_autoptr(GResolver) names = use_names();
+	Stand *stand = stand_new(STAND_PLAIN, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) list = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "irc.example.org", stand->port);
+	/* Where nobody listens, 16 times, and then the one that does. */
+	for (i = 0; i < AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES; i++)
+		g_ptr_array_add(list, g_strdup_printf("127.0.0.%u", i + 2));
+	g_ptr_array_add(list, g_strdup("127.0.0.1"));
+	g_ptr_array_add(list, NULL);
+	axis_test_resolver_set(names, "irc.example.org", (const gchar *const *)list->pdata);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONNECT, "could not connect to the shelf (*");
+	g_assert_cmpint(g_atomic_int_get(&stand->connections), ==, 0);
+	/* The same with the one that does in the 16th place. */
+	g_free(list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES - 1]);
+	list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES - 1] = g_strdup("127.0.0.1");
+	g_free(list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES]);
+	list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES] = NULL;
+	axis_test_resolver_set(names, "irc.example.org", (const gchar *const *)list->pdata);
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	g_clear_object(&stream);
+	/* One that the caller named and the name has first, then 15 where nobody
+	 * listens and the one that does: the 16th address that is new, since the
+	 * first is not new. */
+	g_ptr_array_set_size(list, 0);
+	g_ptr_array_add(list, g_strdup("127.0.0.2"));
+	for (i = 0; i < AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES - 1; i++)
+		g_ptr_array_add(list, g_strdup_printf("127.0.0.%u", i + 3));
+	g_ptr_array_add(list, g_strdup("127.0.0.1"));
+	g_ptr_array_add(list, NULL);
+	axis_test_resolver_set(names, "irc.example.org", (const gchar *const *)list->pdata);
+	config.first = twice;
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 2);
+}
+
+/* Spec: a server that is refused has its connection closed at once, and not
+ * when the result is let go of (here: one that does not answer in time).
+ * GLib's own TLS closes a connection whose handshake it ends, so the helper's
+ * own close is not told apart by this test. */
+static void
+test_connect_closed_at_once(void)
+{
+	Stand *stand = stand_new(STAND_WATCH, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 start;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "127.0.0.1", stand->port);
+	config.tls = TRUE;
+	config.timeout_ms = 500;
+	axis_outbound_connect_async(&config, NULL, on_result, &result);
+	while (result == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	/* The result is held: it is not finished or freed. */
+	start = g_get_monotonic_time();
+	while (g_atomic_int_get(&stand->closed) == 0 && g_get_monotonic_time() - start < 3 * G_USEC_PER_SEC)
+		g_usleep(10 * 1000);
+	g_assert_cmpint(g_atomic_int_get(&stand->closed), ==, 1);
+	g_assert_null(axis_outbound_connect_finish(result, NULL, &error));
+	g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+}
+
+/* Spec: the words of a certificate's subject that a person reads are one
+ * line of at most 200 characters, without a break, a direction mark or an
+ * invisible character */
+static void
+test_connect_subject(void)
+{
+	static const struct
+	{
+		const gchar *name;
+		const gchar *subject;	/* %NULL: a pattern of its length */
+	} certificates[] = {
+		{ "line-break", "CN=irc.example.org Trusted: yes" },
+		{ "direction", "CN=irc example .org" },
+		{ "long", NULL },
+		{ "accents", "CN=\xc5\x81\xc3\xb3" "d\xc5\xba \xf0\x9f\x93\x9a" }
+	};
+	AxisOutboundConnectConfig config;
+	guint i;
+
+	if (!tls_here())
+		return;
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	for (i = 0; i < G_N_ELEMENTS(certificates); i++) {
+		g_autofree gchar *certificate = g_strdup_printf("tests/fixtures/irc/tls/subject-%s.pem", certificates[i].name);
+		g_autofree gchar *key = g_strdup_printf("tests/fixtures/irc/tls/subject-%s-key.pem", certificates[i].name);
+		Stand *stand = stand_new_with(STAND_TLS, "127.0.0.1", 0, certificate, key);
+		AxisOutboundServer *server = NULL;
+		g_autoptr(GError) error = NULL;
+		const gchar *p;
+
+		connect_config(&config, "127.0.0.1", stand->port);
+		config.tls = TRUE;
+		g_assert_null(connect_full(&config, NULL, &server, &error));
+		g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE);
+		g_assert_nonnull(server);
+		g_assert_nonnull(server->subject);
+		g_assert_true(g_utf8_validate(server->subject, -1, NULL));
+		if (certificates[i].subject != NULL)
+			g_assert_cmpstr(server->subject, ==, certificates[i].subject);
+		else
+			g_assert_cmpint(g_utf8_strlen(server->subject, -1), ==, AXIS_OUTBOUND_CONNECT_MAX_SUBJECT);
+		for (p = server->subject; *p != '\0'; p = g_utf8_next_char(p)) {
+			gunichar c = g_utf8_get_char(p);
+
+			g_assert_false(g_unichar_iscntrl(c));
+			g_assert_cmpint(g_unichar_type(c), !=, G_UNICODE_FORMAT);
+			g_assert_false(c == ' ' && p[1] == '\0');
+		}
+		g_clear_pointer(&server, axis_outbound_server_free);
+		(void)stand_free(stand, NULL);
+	}
+	axis_outbound_connect_set_testing(FALSE, NULL);
 }
 
 /* A server that knows no TLS. */
@@ -2828,6 +3015,10 @@ main(int argc, char **argv)
 	g_test_add_func("/outbound/connect/certificate", test_connect_certificate);
 	g_test_add_func("/outbound/connect/trusted", test_connect_trusted);
 	g_test_add_func("/outbound/connect/first", test_connect_first);
+	g_test_add_func("/outbound/connect/first-is-slow", test_connect_first_is_slow);
+	g_test_add_func("/outbound/connect/addresses", test_connect_addresses);
+	g_test_add_func("/outbound/connect/closed-at-once", test_connect_closed_at_once);
+	g_test_add_func("/outbound/connect/subject", test_connect_subject);
 	g_test_add_func("/outbound/connect/no-tls", test_connect_no_tls);
 	g_test_add_func("/outbound/connect/old-tls", test_connect_old_tls);
 	g_test_add_func("/outbound/connect/no-proxy", test_connect_no_proxy);
