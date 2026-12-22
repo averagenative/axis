@@ -850,3 +850,4 @@ Tests, `books` and `metadata`:
 - [x] 16.11 `/meta/hardcover/match-otherwise`: A series before the title with and without an ISBN, an author misspelt inside the file, a title and an author swapped, and no author; each without its witness waits.
 - [x] 16.12 `/meta/hardcover/match-otherwise`: The ISBN of another book is set aside only when the file's name says what the file does.
 - [x] 16.13 `/books/import-folder/newer-rules`: A file stopped by older rules is matched once more, one by the rules of now is not, and one dismissed is left alone.
+- [x] 16.14 `/books/match/cut-text`: A text kept for a Calibre library or a book file (`axis_books_cut_text()`) is cut to its bound, and one shorter than the bound is read no further than its end (`src/modules/books/axis-books-calibre.c`, `axis-books-identify.c`).

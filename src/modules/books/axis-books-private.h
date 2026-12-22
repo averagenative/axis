@@ -339,6 +339,14 @@ axis_books_clean_title(
 gchar *
 axis_books_bare_title(const gchar *title);
 
+/* @text, made valid UTF-8, of at most @max characters; %NULL for %NULL.
+ * (g_utf8_substring() reads past the end of a shorter text.) */
+gchar *
+axis_books_cut_text(
+	const gchar *text,
+	glong        max
+);
+
 /* @name folded, hyphens ignored ("Bo Se-ri" is "Bo Seri"). */
 gchar *
 axis_books_name_words(const gchar *name);

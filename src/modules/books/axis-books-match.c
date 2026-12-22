@@ -31,6 +31,21 @@ int_text(gint64 value)
 	return g_strdup_printf("%" G_GINT64_FORMAT, value);
 }
 
+gchar *
+axis_books_cut_text(
+	const gchar *text,
+	glong        max
+){
+	g_autofree gchar *valid = NULL;
+
+	if (text == NULL)
+		return NULL;
+	valid = g_utf8_make_valid(text, -1);
+	if (g_utf8_strlen(valid, -1) <= max)
+		return g_steal_pointer(&valid);
+	return g_utf8_substring(valid, 0, max);
+}
+
 /* The family names of the authors of the work @title_id that the store
  * keeps, and those of @extra's credits (nullable: an answer's work). */
 static gboolean
