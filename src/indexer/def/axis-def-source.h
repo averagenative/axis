@@ -48,6 +48,9 @@
  *     - {field: error, has: no downloads left, means: quota-spent}
  *   quota: {left: account.left, day: account.a_day, renews: 24}
  *
+ * A source whose host is a setting may say in "host-help" how a person finds
+ * it (no address in it: the page shows it beside the field).
+ *
  *  - The fields of a result that Axis reads are title (needed), authors,
  *    year, language, format, size, md5, sha1, sha256, isbn and id; every
  *    field, of 32 at most, is there for the fetch steps as .Result.<name>.
@@ -65,6 +68,12 @@
  *    Such an address must be on a listed host, unless the step says
  *    "any-host: true", which the last step alone may.  The last step answers
  *    the file, and reads nothing.
+ *  - The step before the last may say that its answer is a redirect
+ *    ("redirect: file"), and nothing else.  The redirect is not followed: the
+ *    address in its Location is the last step's ("address: file"), under the
+ *    rules of any address that an answer gave.  An answer that is no redirect
+ *    is then not the source's.  Everywhere else a redirect to another host
+ *    stays refused.
  *  - With "takes: md5" the source is never searched: its steps take the MD5
  *    (.Result.md5) of a file that another source's result listed.
  *  - Every search and every step that reads says what each of its answers
@@ -193,6 +202,9 @@ typedef struct
  * @any_host: that address may be on a host that is not listed (the last
  *   step only)
  * @inputs: (element-type AxisDefPair)
+ * @redirect: (nullable): its answer is a redirect, whose address is that of
+ *   the last step, which names it so (the step before the last only; it has no
+ *   @expect and reads nothing)
  * @response: how its answer is read
  * @expect: (nullable): what every answer of it has
  * @reads: (element-type AxisDefBlock): what is read of its answer, as
@@ -205,6 +217,7 @@ typedef struct
 	gchar           *path;
 	gchar           *address;
 	gboolean         any_host;
+	gchar           *redirect;
 	GPtrArray       *inputs;
 	AxisDefResponse  response;
 	gchar           *expect;
@@ -219,6 +232,8 @@ typedef struct
  * @hosts: (element-type utf8): the hosts it may reach ("name" or
  *   "name:port", lower case); empty when its host is a setting
  * @host_setting: its host is a setting with no default
+ * @host_help: (nullable): how a person finds the host to set, in the
+ *   definition's words
  * @searches_minute, @searches_day, @fetches_minute, @fetches_day, @wait_s:
  *   its limits
  * @takes_key: it takes a key, a secret sent only to its hosts
@@ -242,6 +257,7 @@ typedef struct
 	gchar              *terms_says;
 	GPtrArray          *hosts;
 	gboolean            host_setting;
+	gchar              *host_help;
 	guint               searches_minute;
 	guint               searches_day;
 	guint               fetches_minute;
@@ -453,6 +469,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisDefSourceFetch, axis_def_source_fetch_free)
  * @file: it answers the file (the last step)
  * @bare: the address came from an answer and may be on any host: nothing of
  *   Axis's is sent there, and no redirect is followed
+ * @redirect: its answer is to be a redirect, which is not followed:
+ *   axis_def_source_fetch_redirected() takes where it leads, and
+ *   axis_def_source_fetch_read() anything else
  */
 typedef struct
 {
@@ -460,6 +479,7 @@ typedef struct
 	gchar    *path;
 	gboolean  file;
 	gboolean  bare;
+	gboolean  redirect;
 } AxisDefSourceRequest;
 
 void
@@ -481,9 +501,26 @@ axis_def_source_fetch_next(
 	gchar                **problem
 );
 
+/**
+ * axis_def_source_fetch_redirected:
+ * @location: (nullable): the Location of the answer, as it was written
+ *
+ * Takes where the redirect that the step asked last expects leads: the last
+ * step's address, which axis_def_source_fetch_next() judges as any that an
+ * answer gave.  %FALSE when there is none, or the step expects no redirect.
+ */
+gboolean
+axis_def_source_fetch_redirected(
+	AxisDefSourceFetch  *fetch,
+	const gchar         *location,
+	gchar              **problem
+);
+
 /* Reads the answer of the step asked last, one that is not the file:
  * %AXIS_DEF_ANSWER_READ when the next may be asked; otherwise @means and
- * @problem say why not. */
+ * @problem say why not.  An answer to a step that expects a redirect is never
+ * read: it is a browser challenge, what the definition says of it, or not the
+ * source's. */
 AxisDefVerdict
 axis_def_source_fetch_read(
 	AxisDefSourceFetch  *fetch,

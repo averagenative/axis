@@ -1,0 +1,20 @@
+id: bookindex
+name: Book Index
+source: books
+kind: other
+terms: {automated: not-stated}
+host: setting
+host-help: The part between https:// and the next slash.
+takes: md5
+fetch:
+  - path: /page
+    inputs: {md5: "{{ .Result.md5 }}"}
+    expect: "table#main"
+    read: {get: {selector: "table#main a", attribute: href}}
+  - {address: get, redirect: file}
+  - {address: file, any-host: true}
+answers:
+  - {field: "p.none", means: file-unknown}
+%%%%
+<html><body><table id="main"><tr><td><a href="get?md5=0123456789abcdef0123456789abcdef&amp;key=AB">GET</a></td></tr></table></body></html>
+Location: https://files7.example.net/d/a%2Fb.epub?s=1
