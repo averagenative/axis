@@ -15,6 +15,7 @@
 #include "axis-portal-view.h"
 #include "axis-portal-wire.h"
 #include "api/axis-portal-proto.h"
+#include "core/axis-accept-language.h"
 #include "core/axis-proxy.h"
 #include "core/axis-proxy-resolver.h"
 #include "web/axis-access-log.h"
@@ -493,6 +494,7 @@ typedef struct
 	gchar           *device;	/* the device value in the device cookie, of the right form: secret */
 	gchar           *device_seal;	/* and its seal, as the cookie has it: secret */
 	gchar           *user_agent;	/* printable, cut */
+	gchar          **languages;	/* the browser's, as the header gave them (the main page only): nullable */
 	AxisPortalForm  *query;
 	AxisPortalForm  *form;
 	SoupServerMessage *message;	/* a reference: for what access.log says of who */
@@ -513,6 +515,7 @@ visit_clear(Visit *visit)
 	axis_secret_free(visit->device);
 	axis_secret_free(visit->device_seal);
 	g_free(visit->user_agent);
+	g_strfreev(visit->languages);
 	axis_portal_form_free(visit->query);
 	axis_portal_form_free(visit->form);
 	g_clear_object(&visit->message);
@@ -1307,6 +1310,7 @@ struct _Page
 	const gchar      *notice;
 	gchar            *next;		/* login: where to go afterwards */
 	gboolean          remembered;	/* login: of a remembered browser (not held to its address) */
+	gboolean          every_language;	/* the main page: "language=all" was asked for */
 };
 
 static AxisPortalFrame
@@ -1616,7 +1620,8 @@ step_titles(
 		page_finish(page, html_response(200, axis_portal_view_search(&frame, page->query, page->search_kind, titles)));
 	else
 		page_finish(page, html_response(200, axis_portal_view_home(&frame, page->hello, page->kind, page->list,
-			titles)));
+			titles, page->visit.languages == NULL ? AXIS_PORTAL_LANGUAGES_NONE : page->every_language ?
+			AXIS_PORTAL_LANGUAGES_EVERY : AXIS_PORTAL_LANGUAGES_YOURS)));
 }
 
 static void
@@ -1655,11 +1660,13 @@ step_hello(
 	if (page->list == NULL && page->hello->lists[0] != NULL)
 		page->list = g_strdup(page->hello->lists[0]);
 	if ((!page->hello->movies && !page->hello->series) || page->list == NULL) {
-		page_finish(page, html_response(200, axis_portal_view_home(&frame, page->hello, page->kind, NULL, NULL)));
+		page_finish(page, html_response(200, axis_portal_view_home(&frame, page->hello, page->kind, NULL, NULL, AXIS_PORTAL_LANGUAGES_NONE)));
 		return;
 	}
+	/* The browser's languages go with the question, unless the person chose
+	 * every language; nothing else of the header does. */
 	page_call(page, AXIS_PORTAL_BROWSE, axis_portal_wire_browse(page->visit.proof, page->list, page->kind,
-		page->number), step_titles);
+		page->number, page->every_language ? NULL : (const gchar *const *)page->visit.languages), step_titles);
 }
 
 /* A request was made: the browser is sent to the title's page (post,
@@ -2357,6 +2364,8 @@ handle_session(
 	page->query = g_steal_pointer(&query);
 	page->search_kind = search_kind;
 	page->number = (guint)number;
+	page->every_language = visit->route == AXIS_PORTAL_ROUTE_HOME &&
+		g_strcmp0(axis_portal_form_get(visit->query, "language"), "all") == 0;
 	page->ask = ask;
 	page->n_picked = n_picked;
 	if (n_picked > 0)
@@ -2648,6 +2657,12 @@ serve(
 		response = bad_request();
 		goto out;
 	}
+	/* The one thing the main page reads of what the browser says it reads:
+	 * its languages, bounded and strictly (axis_accept_language_parse()), as
+	 * at most five codes.  The header itself is kept nowhere, logged nowhere
+	 * and sent nowhere. */
+	if (visit.route == AXIS_PORTAL_ROUTE_HOME && !visit.post)
+		visit.languages = axis_accept_language_parse(header_of(request, "Accept-Language"));
 	if (visit.post) {
 		GBytes *body = htmx_request_get_body_bytes(request);
 		const gchar *data = NULL;

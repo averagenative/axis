@@ -19,7 +19,8 @@ G_DEFINE_QUARK(axis-discover-error-quark, axis_discover_error)
 static const AxisSettingInfo setting_table[] = {
 	{ AXIS_DISCOVER_SETTING_PAGES, AXIS_SETTING_INTEGER, "Pages kept of each Discover list",
 	  "How many pages of 20 titles of each Discover list Axis keeps. More pages give the filters more to choose "
-	  "from, and cost one request to TMDb each time a list is fetched.", 0, "3", 1, AXIS_DISCOVER_MAX_PAGES, 0, 0,
+	  "from, and cost one request to TMDb each time a list is fetched. Five is the most; the lists are filtered by "
+	  "language, so a list of five pages leaves a viewer who reads one language with enough to choose from.", 0, "5", 1, AXIS_DISCOVER_MAX_PAGES, 0, 0,
 	  NULL },
 	{ AXIS_DISCOVER_SETTING_REFRESH_AFTER, AXIS_SETTING_DURATION, "Fetch the lists again after",
 	  "How old a Discover list may get before Axis asks TMDb for it again. The Discover pages show the lists Axis "
