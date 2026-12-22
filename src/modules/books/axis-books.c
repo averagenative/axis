@@ -22,6 +22,7 @@
 #include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
+#include "modules/books/axis-books-irc.h"
 #include "modules/books/axis-books-source.h"
 #include "modules/books/axis-books-read.h"
 #include "download/axis-download.h"
@@ -726,6 +727,16 @@ fetch_handler(
 	return axis_books_sources_run_fetch(user_data, context, error);
 }
 
+/* One visit to the channel of the IRC source (axis-books-irc-visit.c). */
+static gboolean
+irc_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	return axis_books_irc_run(user_data, context, error);
+}
+
 static gboolean
 schedule_handler(
 	AxisJobContext  *context,
@@ -881,6 +892,9 @@ static const AxisJobHandlerInfo handlers[] = {
 	/* On a queue of its own: a fetch waits for its source's limits. */
 	{ AXIS_BOOKS_FETCH_KIND, AXIS_BOOKS_FETCH_QUEUE, AXIS_BOOKS_FETCH_MAX_ATTEMPTS, fetch_handler,
 	  "Fetching a book from a direct source", AXIS_JOB_CLASS_WORK },
+	/* On a queue of its own: a visit may wait for hours in a bot's queue. */
+	{ AXIS_BOOKS_IRC_KIND, AXIS_BOOKS_IRC_QUEUE, AXIS_BOOKS_IRC_MAX_ATTEMPTS, irc_handler,
+	  "Asking for books in the IRC channel", AXIS_JOB_CLASS_WORK },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 
