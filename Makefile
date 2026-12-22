@@ -337,7 +337,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/quality/axis-quality-profile.c $(SRCDIR)/quality/axis-quality-builtin.c \
                     $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/quality/axis-quality-wait.c \
                     $(SRCDIR)/import/axis-import-name.c $(SRCDIR)/import/axis-book-file.c \
-                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-chapter.c \
+                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-zip.c $(SRCDIR)/import/axis-book-chapter.c \
                     $(SRCDIR)/import/axis-book-image.c $(SRCDIR)/import/axis-book-zip-write.c \
                     $(SRCDIR)/import/axis-book-normalise.c $(SRCDIR)/import/axis-book-shown-whole.c \
                     $(SRCDIR)/indexer/axis-indexer-xml-mend.c \
@@ -740,7 +740,7 @@ NORMALISE_DIR    := clients/book-normalise
 # The normaliser's Axis sources, compiled again for the helper (the
 # readers of section 6d, unchanged, and the mending mode's entry).
 NORMALISE_SOURCES = $(sort $(wildcard $(NORMALISE_DIR)/*.c)) $(SRCDIR)/import/axis-book-normalise.c \
-                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-chapter.c \
+                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-zip.c $(SRCDIR)/import/axis-book-chapter.c \
                     $(SRCDIR)/import/axis-book-image.c $(SRCDIR)/import/axis-book-file.c \
                     $(SRCDIR)/indexer/axis-indexer-xml.c $(SRCDIR)/indexer/axis-indexer-xml-mend.c \
                     $(SRCDIR)/import/axis-book-zip-write.c $(SRCDIR)/import/axis-book-shown-whole.c
