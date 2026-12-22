@@ -1392,8 +1392,8 @@ test_new_account_switches(Fixture *fx, gconstpointer data)
 	 * the form, naming them, with the way there. */
 	{
 		const gchar *card = strstr(reply.body, "id=\"new-accounts\"");
-		const gchar *table = card != NULL ? strstr(card, "request-people") : NULL;
-		g_autofree gchar *part = card != NULL && table != NULL ? g_strndup(card, (gsize)(table - card)) : NULL;
+		const gchar *end = card != NULL ? strstr(card, "</form>") : NULL;
+		g_autofree gchar *part = card != NULL && end != NULL ? g_strndup(card, (gsize)(end - card)) : NULL;
 
 		g_assert_nonnull(part);
 		assert_contains(part, "Automatic approval is on for new accounts, but the library folder for requested "
@@ -1423,7 +1423,28 @@ test_people(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/requests/people");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "robin");
-	assert_contains(reply.body, "Approve their movie requests automatically");
+	/* A person is one row: each kind's limit, empty with what everyone may
+	 * ask for shown in it, and its switch, all of the form in the row. */
+	{
+		g_autofree gchar *anchor = g_strdup_printf("id=\"person-%" G_GINT64_FORMAT "\"", fx->r->robin);
+		g_autofree gchar *form = g_strdup_printf("form=\"person-%" G_GINT64_FORMAT "-form\"", fx->r->robin);
+		g_autofree gchar *form_id = g_strdup_printf("id=\"person-%" G_GINT64_FORMAT "-form\"", fx->r->robin);
+		const gchar *row = strstr(reply.body, anchor);
+		const gchar *end = row != NULL ? strstr(row, "</tr>") : NULL;
+		g_autofree gchar *part = row != NULL && end != NULL ? g_strndup(row, (gsize)(end - row)) : NULL;
+		g_auto(GStrv) controls = NULL;
+
+		g_assert_nonnull(part);
+		controls = g_strsplit(part, form, -1);
+		g_assert_cmpuint(g_strv_length(controls), ==, 5);
+		assert_contains(part, form_id);
+		assert_contains(part, "aria-label=\"Movies a week for robin\"");
+		assert_contains(part, "aria-label=\"Seasons a week for robin\"");
+		assert_contains(part, "aria-label=\"Approve robin's movie requests automatically\"");
+		assert_contains(part, "placeholder=\"5\"");
+	}
+	/* An administrator has nothing to set: named under the table, no row. */
+	assert_contains(reply.body, "Administrators add titles directly and are not limited: ");
 	assert_lacks(reply.body, "checked");
 	assert_lacks(reply.body, "Requester");
 	/* No defaults yet: the page says that nothing is approved automatically. */
