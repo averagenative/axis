@@ -82,9 +82,11 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_MAX_SOURCES        32
 
 /* How long a source rests after a challenge, an answer that is not its own
- * or none; and how long what its search found is kept, and reused by the
- * same book's next search. */
+ * or none, and after one that was only too slow, which a site that is slow at
+ * times gives every so often; and how long what its search found is kept, and
+ * reused by the same book's next search. */
 #define AXIS_BOOKS_SOURCE_REST_S      3600
+#define AXIS_BOOKS_SOURCE_SLOW_S      600
 #define AXIS_BOOKS_SOURCE_KEEP_S      86400
 #define AXIS_BOOKS_SOURCE_REUSE_S     900
 

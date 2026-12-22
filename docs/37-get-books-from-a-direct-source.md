@@ -176,7 +176,7 @@ has arrived is imported as ever, and the books that you have stay.
 | "Its host is not set." | Axis has no default host for the source, because its addresses change. | [Find the host](#set-up-library-genesis), and save it. |
 | "books.example.org does not answer as Library Genesis does, and may be parked or seized. Set another host for it." | The host answered with a page that isn't the source's: its owner lost it, a court took it, or it's another kind of site. | Open the host in your browser. If the site moved, save its new host. If it works there, its address must have `/index.php?req=` in it after a search. |
 | "Library Genesis answered with a browser challenge, which Axis does not pass." | The host asks its visitors to prove that they use a browser. Axis never passes such a challenge, and no setting makes it. | Use a host of the source that doesn't ask, or switch the source off. |
-| "Library Genesis could not be reached: ..." | The host is down, slow, or your provider blocks it. | Nothing: Axis tries again after an hour. If it stays so, open the host in your browser, and set another one. |
+| "Library Genesis could not be reached: ..." | The host is down, slow, or your provider blocks it. | Nothing: Axis tries again after an hour, or after 10 minutes when it was too slow. If it stays so, open the host in your browser, and set another one. |
 | "Library Genesis asked Axis to wait" | The source asked for a pause. | Nothing. Axis asks again when the time is up. |
 | "Library Genesis has given its 25 files of the day" | Axis reached the most files that it fetches from the source in a day. | Nothing. The book waits, and Axis searches for it again when the day ends, at 00:00 UTC. Another indexer's release is taken meanwhile if there is one. |
 | A book's release says "it waits: ..." | The source can't give the file now, or gave an error for it a while ago. | Nothing. The text says from when Axis tries again. Once the source is asked again, **Grab this one** in a **Manual search** tries without waiting for the day to end. |
@@ -193,8 +193,9 @@ and links to its card. The notice goes when the source answers again, or when
 you set another host, switch it off or remove it. When its files or searches of
 the day are used up, there is a notice only while a book waits for it.
 
-Axis leaves a source that failed alone for an hour, or for as long as the source
-asked, and never takes a wrong answer for "nothing found".
+Axis leaves a source that failed alone for an hour, for 10 minutes when it was
+only too slow to answer, or for as long as the source asked. It never takes a
+wrong answer for "nothing found".
 
 ## What Axis doesn't do yet
 

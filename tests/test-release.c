@@ -1822,6 +1822,48 @@ test_book_series_number(void)
 	g_assert_cmpint(after->format, ==, AXIS_BOOK_FORMAT_MOBI);
 }
 
+/* A hyphen without spaces: about a series in brackets it separates; beside the
+ * author who is looked for it does too; in a word it does not. */
+static void
+test_book_tight_hyphens(void)
+{
+	static const struct {
+		const gchar *name;
+		const gchar *wanted;	/* the author looked for, or none */
+		const gchar *author;
+		const gchar *title;
+		gint         number;
+	} cases[] = {
+		{ "Ann Example-[Saltmere Cycle 08]-The Copperfen Gate [azw3 epub mobi]", NULL, "Ann Example", "The Copperfen Gate", 8 },
+		{ "Ann Example-[Saltmere Cycle 08]-The Copperfen Gate [azw3 epub mobi]", "Ann Example", "Ann Example",
+			"The Copperfen Gate", 8 },
+		{ "Ann Example -[Saltmere Cycle 08]- The Copperfen Gate", NULL, "Ann Example", "The Copperfen Gate", 8 },
+		{ "Ann Example - [Saltmere Cycle 08] - The Copperfen Gate", NULL, "Ann Example", "The Copperfen Gate", 8 },
+		{ "Ann.Example-The.Copperfen.Gate.2021.RETAIL.EPUB", "Ann Example", "Ann Example", "The Copperfen Gate", -1 },
+		{ "ann.example-The.Copperfen.Gate.2021.RETAIL.EPUB", "Ann Example", "ann example", "The Copperfen Gate", -1 },
+		{ "A.N.Example-The.Copperfen.Gate.EPUB", "A. N. Example", "A N Example", "The Copperfen Gate", -1 },
+		{ "The.Copperfen.Gate-Ann.Example[EPUB][EBOOK]", "Ann Example", "The Copperfen Gate", "Ann Example", -1 },
+		{ "The Copperfen Gate-Ann Example (epub)", "Ann Example", "The Copperfen Gate", "Ann Example", -1 },
+		/* Without the author, and beside another, it is a word's. */
+		{ "The.Lantern-Bearers.EPUB", "Ann Example", NULL, "The Lantern-Bearers", -1 },
+		{ "Ann Example - The Lantern-Bearers (epub)", "Ann Example", "Ann Example", "The Lantern-Bearers", -1 },
+		{ "Ann Example-Smith - The Copperfen Gate", "Ann Example-Smith", "Ann Example-Smith", "The Copperfen Gate", -1 },
+		{ "The Copperfen Gate-Ann Examples (epub)", "Ann Example", NULL, "The Copperfen Gate-Ann Examples", -1 },
+		{ "Ann Example-", "Ann Example", NULL, "Ann Example", -1 },
+		{ "-Ann Example", "Ann Example", NULL, "Ann Example", -1 },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(AxisReleaseBook) book = axis_release_book_parse_for(cases[i].name, cases[i].wanted);
+		g_autofree gchar *said = axis_release_book_describe(book);
+
+		if (g_strcmp0(book->author, cases[i].author) != 0 || g_strcmp0(book->title, cases[i].title) != 0 ||
+		    book->series_number != cases[i].number)
+			g_error("%s is read as: %s", cases[i].name, said);
+	}
+}
+
 static void
 test_book_pack(void)
 {
@@ -1966,6 +2008,7 @@ main(int argc, char **argv)
 	g_test_add_func("/release/states/season-shapes", test_season_shapes);
 	g_test_add_func("/release/book/author-title-year-format", test_book_author_title_year_format);
 	g_test_add_func("/release/book/series-number", test_book_series_number);
+	g_test_add_func("/release/book/tight-hyphens", test_book_tight_hyphens);
 	g_test_add_func("/release/book/pack", test_book_pack);
 	g_test_add_func("/release/book/no-author-part", test_book_no_author_part);
 	g_test_add_func("/release/book/summary", test_book_summary);
