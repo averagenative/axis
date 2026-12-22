@@ -869,6 +869,9 @@ read_search(
 	def->allow_empty_inputs = bool_of(axis_yaml_get(search, "allowEmptyInputs"), FALSE);
 	g_ptr_array_unref(def->headers);
 	def->headers = read_pairs(def, axis_yaml_get(search, "headers"), TRUE);
+	/* (A direct source's requests send Axis's own headers and no others.) */
+	if (source && axis_yaml_get(search, "headers") != NULL)
+		add_need(def, FALSE, "request headers of its own (search.headers)");
 	for (i = 0; i < def->headers->len; i++) {
 		const AxisDefPair *header = g_ptr_array_index(def->headers, i);
 		g_autofree gchar *lower = g_ascii_strdown(header->name, -1);
@@ -925,7 +928,7 @@ read_search(
 		for (i = 0; row_filters != NULL && i < axis_yaml_length(row_filters); i++) {
 			const gchar *name = axis_yaml_text(axis_yaml_get(axis_yaml_at(row_filters, i), "name"));
 
-			if (g_strcmp0(name, "andmatch") == 0) {
+			if (g_strcmp0(name, "andmatch") == 0 && !source) {
 				def->rows_andmatch = TRUE;
 			} else if (g_strcmp0(name, "strdump") != 0) {
 				g_autofree gchar *what = g_strdup_printf("the row filter %.40s", name != NULL ? name : "(unnamed)");

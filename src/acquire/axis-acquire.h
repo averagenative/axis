@@ -1120,7 +1120,8 @@ typedef struct
 } AxisAcquireOwnJudge;
 
 /* The code of the reason of a release that its direct source cannot give
- * now, and will: its limit for the day is reached, or the source rests. */
+ * now, and may later: its limit for the day is reached, the source rests, or
+ * the file was asked for a while ago and did not come. */
 #define AXIS_ACQUIRE_REASON_SOURCE_WAITS "source_waits"
 
 /**

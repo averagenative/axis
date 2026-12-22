@@ -114,11 +114,15 @@ The check of an EPUB SHALL take its `mimetype` entry at any place in the ZIP's d
 - **THEN** the import is blocked as a file Axis cannot read, with the reason
 
 ### Requirement: A book kept by Axis is filed as Author/Title
-In a Books folder whose hand-over is "Keep the book here", a book's file SHALL be placed through the volume write layer at `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name, the title without its subtitle, each made safe for a file name. Two managed works of one author with the same title SHALL each have their first year after the title. A file SHALL never be placed over another file.
+In a Books folder whose hand-over is "Keep the book here", a book's file SHALL be placed through the volume write layer at `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name, the title with its subtitle, each made safe for a file name. A subtitle that is only a publisher's label, such as "A Novel", SHALL be left out. Two managed works of one author whose titles make the same name SHALL each have their first year after the title. A file SHALL never be placed over another file.
 
 #### Scenario: Filed
 - **WHEN** the EPUB of "The Saltmere Ledger: A Novel" by Ann Example is imported into the folder `/books`
 - **THEN** it is at `/books/Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub`, and the book is In library
+
+#### Scenario: Two books of one title with two subtitles
+- **WHEN** "Saltmere: Ashes" and "Saltmere: Embers" by Ann Example, both of 2021, are imported into the folder `/books`
+- **THEN** their folders are `/books/Ann Example/Saltmere - Ashes` and `/books/Ann Example/Saltmere - Embers`, with no year
 
 #### Scenario: A name that is taken
 - **WHEN** a file of another name already holds that path
@@ -622,7 +626,7 @@ A direct source SHALL be a definition that Axis reads as data, or the IRC source
 - **THEN** Book sources shows who switched it on and when, and the next book search asks it
 
 ### Requirement: A direct source is asked and fetched only within its definition
-Axis SHALL ask a direct source and fetch from it only over HTTPS, only at the hosts its definition lists (or, for a last step that the definition marks so, at the address that the source's answer gave), refusing a private or reserved address at connect time and any redirect to another host, and only within its limits (searches and fetches per minute and per day, counted from rows for the day). A fetched file SHALL be larger than 10 KiB and no larger than the profile's limit, of a content type and a first bytes that a book format has, and of the checksum that the source stated when it stated one; any other SHALL be discarded and the release put on the blocklist. An answer that is a browser challenge SHALL stop the source's use for an hour and be a notice. Axis SHALL NOT solve a challenge or a captcha, SHALL NOT automate, run or imitate a browser to pass one, SHALL bundle no browser, and SHALL call no challenge solver.
+Axis SHALL ask a direct source and fetch from it only over HTTPS, only at the hosts its definition lists (or, for a last step that the definition marks so, at the address that the source's answer gave), refusing a private or reserved address at connect time and any redirect to another host, and only within its limits (searches and fetches per minute and per day, counted from rows for the day). A fetched file SHALL be larger than 10 KiB and no larger than the profile's limit, of first bytes that a book format has, whatever type the source says it is, and of the checksum that the source stated when it stated one; any other SHALL be discarded and the release put on the blocklist. A page or a message that comes in place of the file (HTML, XML or JSON) SHALL be read for what the definition says of such an answer and for a browser challenge, and SHALL otherwise be an answer that is not the source's. A source that is switched off, removed, or given another host or definition SHALL be asked nothing more, by a search or a fetch in hand too, and what it found before SHALL NOT be used. A book's search SHALL NOT wait longer than 30 seconds for its turn at a source: it SHALL pass the source over with the reason and the time. An answer that is a browser challenge SHALL stop the source's use for an hour and be a notice. Axis SHALL NOT solve a challenge or a captcha, SHALL NOT automate, run or imitate a browser to pass one, SHALL bundle no browser, and SHALL call no challenge solver.
 
 #### Scenario: Another host
 - **WHEN** a source's fetch step leads to a host its definition does not list
@@ -635,6 +639,18 @@ Axis SHALL ask a direct source and fetch from it only over HTTPS, only at the ho
 #### Scenario: A challenge
 - **WHEN** a source answers a search with a browser challenge
 - **THEN** it is not asked for an hour, no browser or solver is started, and "Needs attention" has a notice that names it and links to its row on Book sources
+
+#### Scenario: Switched off during a fetch
+- **WHEN** an administrator switches "Public Shelf" off between two steps of a fetch
+- **THEN** the next step is not asked, the fetch fails saying that the source was switched off or removed meanwhile, and the release is not on the blocklist
+
+#### Scenario: Another host after a search
+- **WHEN** a search found a release at the host set for a source, and an administrator then sets another host
+- **THEN** the release cannot be grabbed any more, and the next search asks the new host
+
+#### Scenario: A turn that comes too late
+- **WHEN** a source's searches for the minute are used up for another 50 seconds, and a book is searched for
+- **THEN** the source is passed over, the search says from when it is asked again, and the searches that wait behind it go on
 
 ### Requirement: A source whose host moves takes it from a setting
 The host of a source whose domains move SHALL be a setting with no default: the definition of Library Genesis leaves its host so, and the project names no address of it. While that setting is empty, the source SHALL NOT be switched on, and its row on Book sources SHALL say to set the host. An answer that is not of the shape that the source's definition reads SHALL NOT be taken for "nothing found": the source SHALL rest for an hour, its row SHALL say that the host it names does not answer as the source does and may be parked or seized, and a notice SHALL link to the row. Axis SHALL NOT look for another host by itself.

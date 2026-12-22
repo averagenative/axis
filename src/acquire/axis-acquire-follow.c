@@ -838,9 +838,10 @@ handle_problems(
 		/* A YouTube video a person picked (youtube-episode) is no indexer's
 		 * release: a fetch that failed (YouTube's refusal, a pause, the
 		 * network) says nothing against the video, and nothing a search could
-		 * find would match its name.  Nor does the failure of a direct source
-		 * for its own reason (it rests, its quota is spent) say anything against
-		 * the release.  Neither goes on a blocklist. */
+		 * find would match its name.  Nor does the failure of a direct source's
+		 * file for a reason that is not the release's (the source rests, its
+		 * quota is spent, Axis's own disk failed) say anything against it.
+		 * Neither goes on a blocklist. */
 		if (not_its_fault)
 			failure.block_reason = NULL;
 		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, FALSE,

@@ -13,23 +13,35 @@
  *     sent (the book's own disk when it has one), and is proven through the
  *     write guard before anything is asked of the source.  The file goes
  *     into ".axis-work/direct-<id>", a folder of the fetch's own.
- *  2. The way: when the release's MD5 is known and a source that fetches by
- *     it is on and can now, through that one first; then through the source
- *     that listed it.  Each way is one use of its source, counted.
+ *  2. The ways: when the release's MD5 is known, each source that fetches by
+ *     it and is on; then the source that listed it.  Each way is one use of
+ *     its source, counted.  One that failed by the release's fault within
+ *     seven days is not taken again.
  *  3. The steps of the definition, each a request within the source's wait,
  *     the last one answering the file, which is written under a temporary
- *     name while its first bytes, its type, its size and its checksums are
- *     looked at.
- *  4. The file gets its name, and the download is completed at the folder:
- *     the book's import takes it from there.  The folder is removed once the
- *     download is done with (axis_books_sources_tidy()).
+ *     name while its first bytes, its size and its checksums are looked at.
+ *  4. The file gets its name, when the source is still on and unchanged, and
+ *     the download is completed at the folder: the book's import takes it
+ *     from there.  The folder is removed once the download is done with
+ *     (axis_books_sources_tidy()).
  *
- * What fails says whose fault it is.  A file that is not the one listed, too
- * small, too large, no book by its type or its first bytes, unknown to the
- * source, or behind another host, is the release's: it goes on the book's
- * blocklist.  A source that rests, does not answer or has nothing left
- * today, and a disk that cannot take the file, is not: the release goes on
- * no blocklist.
+ * What fails says whose fault it is, for each way (book_source_way) and for
+ * the fetch as a whole (book_source_fetch):
+ *
+ *  - The release's: a file that is not the one listed, too small, too large,
+ *    no book by its first bytes, unknown to the source, or behind another
+ *    host; and the third failure at the same source within seven days that
+ *    counts.  When every way says so, the release goes on the book's
+ *    blocklist.
+ *  - The source's, which counts when it concerns this file: an error, an
+ *    answer without its part, a page in place of the file, a file that broke
+ *    off.  A rest, a quota, a key, a source that is not reached, switched off
+ *    or changed does not count.
+ *  - Axis's own ("here"): no disk to write to, a write that failed, the
+ *    outbound interface down.  No way is tried after it.
+ *
+ * With either of the last two the release goes on no blocklist, and waits
+ * (axis-books-source.h).
  */
 
 #include "modules/books/axis-books-source-private.h"
@@ -51,8 +63,8 @@
 #include "storage/axis-volume-guard.h"
 #include "storage/axis-volume-write.h"
 
-/* A file that broke off this many times in a week is given up on. */
-#define MAX_BROKEN 3
+/* How much of a page that came in place of a file is read. */
+#define PAGE_BYTES (64 * 1024)
 
 /* How often a fetch's progress is written. */
 #define PROGRESS_US (2 * G_USEC_PER_SEC)
@@ -317,8 +329,9 @@ kind_add(
 		goto broken;
 	ok = axis_db_conn_begin(db, &local) &&
 		axis_db_conn_exec(db, "INSERT INTO book_source_fetch (source_id, source_name, release_name, format, size_bytes,"
-			" max_bytes, md5, sha1, sha256, fields, volume_id) SELECT r.source_id, s.name, $4::text, r.format, r.size_bytes,"
-			" $2::bigint, r.md5, r.sha1, r.sha256, r.fields, $3::bigint FROM book_source_release r"
+			" max_bytes, md5, sha1, sha256, fields, volume_id, revision, file_key) SELECT r.source_id, s.name, $4::text,"
+			" r.format, r.size_bytes, $2::bigint, r.md5, r.sha1, r.sha256, r.fields, $3::bigint, s.revision, r.file_key"
+			" FROM book_source_release r"
 			" JOIN book_source s ON s.id = r.source_id WHERE r.id = $1::bigint RETURNING id", 4, params, &made, &local);
 	if (ok && axis_db_result_get_n_rows(made) == 0) {
 		g_set_error_literal(&local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED, "its search has expired: search "
@@ -364,14 +377,14 @@ broken:
 }
 
 /* Fetches whose job is neither queued nor running: nothing will finish
- * them. */
+ * them.  That is Axis's own doing. */
 static void
 fail_orphans(AxisBooks *books)
 {
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(GError) error = NULL;
 
-	if (!axis_db_pool_exec(books->pool, "UPDATE book_source_fetch f SET state = 'failed', fault = 'source',"
+	if (!axis_db_pool_exec(books->pool, "UPDATE book_source_fetch f SET state = 'failed', fault = 'here',"
 	        " message = 'Axis stopped while it was fetching the file.', finished_at = now(), updated_at = now()"
 	        " WHERE f.state IN ('queued', 'fetching') AND NOT EXISTS (SELECT 1 FROM job j WHERE j.id = f.job_id"
 	        " AND j.state IN ('queued', 'running')) RETURNING f.id", 0, NULL, &rows, &error))
@@ -398,7 +411,7 @@ kind_list(
 	*items = NULL;
 	fail_orphans(books);
 	if (!axis_db_pool_exec(books->pool, "SELECT id, release_name, state, size_bytes, done_bytes, message,"
-	        " coalesce(fault = 'source', false), coalesce(volume_id, 0), folder FROM book_source_fetch"
+	        " coalesce(fault IN ('source', 'here'), false), coalesce(volume_id, 0), folder FROM book_source_fetch"
 	        " WHERE state <> 'removed' AND (state IN ('queued', 'fetching') OR folder"
 	        " OR updated_at > now() - interval '1 day') ORDER BY id DESC LIMIT 1000", 0, NULL, &rows, &local)) {
 		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_UNREACHABLE,
@@ -574,9 +587,11 @@ typedef struct
 	gint64               id;
 	gchar               *id_text;
 	gchar               *job_text;
-	gchar               *release_name;
 	gint64               source_id;	/* 0: removed since */
 	gchar               *source_name;
+	gint64               revision;	/* of the source, when it listed the file */
+	AxisBooksSource     *own;	/* it, as the fetch began; borrowed */
+	gchar               *file_key;
 	AxisBookFormat       format;	/* as the source states it */
 	gint64               size_bytes;	/* -1: not stated */
 	gint64               max_bytes;
@@ -604,7 +619,7 @@ fetch_clear(Fetch *f)
 	g_clear_pointer(&f->fields, g_hash_table_unref);
 	g_free(f->id_text);
 	g_free(f->job_text);
-	g_free(f->release_name);
+	g_free(f->file_key);
 	g_free(f->source_name);
 	g_free(f->md5);
 	g_free(f->sha1);
@@ -613,10 +628,10 @@ fetch_clear(Fetch *f)
 	axis_books_source_fault_clear(&f->fault);
 }
 
-/* The fetch failed for a reason that is nobody's but the disk's or the
- * moment's: held against neither the release nor the source. */
+/* The source's reason that says nothing of this file, and has it rest no
+ * more than it does: it rests already, or is not what it was. */
 static void
-fault_here(
+fault_source(
 	Fetch *f,
 	gchar *text
 ){
@@ -624,12 +639,22 @@ fault_here(
 	f->fault.text = text;
 }
 
+/* Axis's own: its disk, its outbound interface. */
+static void
+fault_here(
+	Fetch *f,
+	gchar *text
+){
+	fault_source(f, text);
+	f->fault.here = TRUE;
+}
+
 static void
 fault_release(
 	Fetch *f,
 	gchar *text
 ){
-	fault_here(f, text);
+	fault_source(f, text);
 	f->fault.release = TRUE;
 }
 
@@ -649,13 +674,13 @@ claim(
 	params[1] = f->job_text;
 	if (!axis_db_pool_exec(f->books->pool, "UPDATE book_source_fetch SET state = 'fetching', done_bytes = 0,"
 	        " message = NULL, folder = true, updated_at = now() WHERE id = $1::bigint AND job_id = $2::bigint"
-	        " AND state IN ('queued', 'fetching') RETURNING release_name, coalesce(source_id, 0), source_name, format,"
-	        " size_bytes, max_bytes, md5, sha1, sha256, fields::text, coalesce(volume_id, 0)", 2, params, &row, error))
+	        " AND state IN ('queued', 'fetching') RETURNING file_key, coalesce(source_id, 0), source_name, format,"
+	        " size_bytes, max_bytes, md5, sha1, sha256, fields::text, coalesce(volume_id, 0), revision", 2, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)
 		return TRUE;
 	*mine = TRUE;
-	f->release_name = g_strdup(axis_db_result_get_text(row, 0, 0));
+	f->file_key = g_strdup(axis_db_result_get_text(row, 0, 0));
 	f->source_id = row_int(row, 0, 1, 0);
 	f->source_name = g_strdup(axis_db_result_get_text(row, 0, 2));
 	(void)axis_book_format_from_name(axis_db_result_get_text(row, 0, 3) != NULL ? axis_db_result_get_text(row, 0, 3) :
@@ -667,6 +692,7 @@ claim(
 	f->sha256 = g_strdup(axis_db_result_get_text(row, 0, 8));
 	f->fields = axis_books_source_fields_read(axis_db_result_get_text(row, 0, 9));
 	f->volume_id = row_int(row, 0, 10, 0);
+	f->revision = row_int(row, 0, 11, 0);
 	return TRUE;
 }
 
@@ -724,49 +750,54 @@ typedef struct
 	GChecksum              *sha256;
 	gint64                  bytes;
 	gint64                  noted_us;
-	gboolean                challenge;
+	GByteArray             *page;	/* nullable: a page came instead, its start */
 	gchar                  *problem;	/* the release's fault */
 	gchar                  *disk_problem;
 } Sink;
 
-/* Whether a server's word for the file's type is one a book's file has. */
+/* Whether what came is a page or a message (HTML, XML or JSON), by its
+ * first bytes or by its server's word for it. */
 static gboolean
-type_ok(const gchar *type)
-{
-	static const gchar *const types[] = { "application/octet-stream", "binary/octet-stream", "application/epub+zip",
-		"application/epub", "application/kepub+zip", "application/zip", "application/x-zip-compressed",
-		"application/x-zip", "application/x-mobipocket-ebook", "application/vnd.amazon.ebook",
-		"application/vnd.amazon.mobi8-ebook", "application/x-mobi8-ebook", "application/mobi", "application/pdf",
-		"application/x-pdf", "application/download", "application/x-download", "application/force-download", NULL };
-	guint i;
+is_page(
+	const gchar  *type,
+	const guint8 *bytes,
+	gsize         length
+){
+	static const gchar *const types[] = { "text/html", "application/xhtml+xml", "text/xml", "application/xml",
+		"application/json", "text/json", NULL };
+	gsize at = length >= 3 && memcmp(bytes, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
+	guint8 mark;
 
-	if (type == NULL)
+	if (type != NULL && (g_strv_contains(types, type) || g_str_has_suffix(type, "+json") || g_str_has_suffix(type, "+xml")))
 		return TRUE;
-	for (i = 0; types[i] != NULL; i++) {
-		if (strcmp(types[i], type) == 0)
-			return TRUE;
-	}
-	return FALSE;
+	while (at < length && g_ascii_isspace(bytes[at]))
+		at++;
+	mark = at < length ? bytes[at++] : 0;
+	if (mark == '<')
+		return at < length && (g_ascii_isalpha(bytes[at]) || bytes[at] == '!' || bytes[at] == '?');
+	if (mark != '{' && mark != '[')
+		return FALSE;
+	/* (Not every file that begins so is JSON: RTF does too.) */
+	while (at < length && g_ascii_isspace(bytes[at]))
+		at++;
+	return at < length && strchr(mark == '{' ? "\"}" : "\"{[]-0123456789", bytes[at]) != NULL && bytes[at] != 0;
 }
 
-/* The look at a file's type and its first bytes. */
+/* The look at a file's first bytes, which decide; the type that its server
+ * says it has refuses nothing. */
 static gboolean
 sink_look(Sink *sink)
 {
-	const gchar *type = sink->response->content_type;
-
 	sink->looked = TRUE;
-	if (!type_ok(type)) {
-		g_autofree gchar *start = g_utf8_make_valid((const gchar *)sink->first, (gssize)sink->n_first);
-
-		if (axis_def_is_challenge(start)) {
-			sink->challenge = TRUE;
-			return FALSE;
-		}
-	}
 	sink->format = axis_book_file_first_bytes(sink->first, sink->n_first, sink->f->format);
-	if (type_ok(type) && sink->format != AXIS_BOOK_FORMAT_NONE)
+	if (sink->format != AXIS_BOOK_FORMAT_NONE)
 		return TRUE;
+	if (is_page(sink->response->content_type, sink->first, sink->n_first)) {
+		/* Its start is read for what it says. */
+		sink->page = g_byte_array_new();
+		g_byte_array_append(sink->page, sink->first, (guint)sink->n_first);
+		return TRUE;
+	}
 	if (sink->f->format != AXIS_BOOK_FORMAT_NONE)
 		sink->problem = g_strdup_printf("What %s gave does not begin as %s does.", sink->source,
 			axis_book_format_label(sink->f->format));
@@ -783,27 +814,32 @@ sink_take(
 ){
 	Sink *sink = user_data;
 	gsize written = 0;
+	gsize n = 0;
 	gint64 now;
 
 	if (sink->n_first < sizeof(sink->first)) {
-		gsize n = MIN(length, sizeof(sink->first) - sink->n_first);
-
+		n = MIN(length, sizeof(sink->first) - sink->n_first);
 		memcpy(sink->first + sink->n_first, data, n);
 		sink->n_first += n;
 	}
 	if (!sink->looked && sink->n_first == sizeof(sink->first) && !sink_look(sink))
 		return FALSE;
+	if (sink->page != NULL) {
+		/* (The first @n bytes are in it.) */
+		g_byte_array_append(sink->page, data + n, (guint)MIN(length - n, PAGE_BYTES - sink->page->len));
+		return sink->page->len < PAGE_BYTES;
+	}
 	while (written < length) {
-		gssize n = write(sink->fd, data + written, length - written);
+		gssize wrote = write(sink->fd, data + written, length - written);
 
-		if (n < 0 && errno == EINTR)
+		if (wrote < 0 && errno == EINTR)
 			continue;
-		if (n <= 0) {
+		if (wrote <= 0) {
 			sink->disk_problem = g_strdup_printf("The file could not be written to the disk %s: %s.", sink->f->disk,
-				n < 0 ? g_strerror(errno) : "nothing was taken");
+				wrote < 0 ? g_strerror(errno) : "nothing was taken");
 			return FALSE;
 		}
-		written += (gsize)n;
+		written += (gsize)wrote;
 	}
 	g_checksum_update(sink->md5, data, (gssize)length);
 	g_checksum_update(sink->sha1, data, (gssize)length);
@@ -835,8 +871,6 @@ sink_check(Sink *sink)
 	Fetch *f = sink->f;
 	gboolean summed = f->md5 != NULL || f->sha1 != NULL || f->sha256 != NULL;
 
-	if (!sink->looked && !sink_look(sink))
-		return FALSE;
 	if (sink->bytes < AXIS_BOOKS_FETCH_MIN_BYTES) {
 		g_autofree gchar *size = axis_size_format((guint64)sink->bytes);
 
@@ -889,6 +923,7 @@ typedef enum
 {
 	WAY_DONE,	/* the file is there, under its name */
 	WAY_FAILED,	/* the fetch's fault says why */
+	WAY_HELD,	/* it could not be tried now; the fault says why */
 	WAY_STOPPED,	/* the job or the daemon stops */
 	WAY_BROKEN	/* the database failed */
 } Way;
@@ -900,12 +935,36 @@ was_cancelled(const GError *error)
 		g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
 }
 
-/* The last step: the file, written, checked and named. */
+/* Whether the source that gives the file, and the one that listed it, are
+ * still on and unchanged; if not, the fault says so.  %FALSE only for a
+ * database error. */
+static gboolean
+still_both(
+	Fetch                  *f,
+	const AxisBooksSource  *source,
+	gboolean               *still,
+	GError                **error
+){
+	g_autofree gchar *why = NULL;
+
+	*still = FALSE;
+	if (!axis_books_source_still(f->books, source, &why, error) ||
+	    (why == NULL && source->id != f->own->id && !axis_books_source_still(f->books, f->own, &why, error)))
+		return FALSE;
+	*still = why == NULL;
+	if (why != NULL)
+		fault_source(f, g_steal_pointer(&why));
+	return TRUE;
+}
+
+/* The last step: the file, written, checked and named.  @reached: the
+ * source answered a step before it. */
 static Way
 fetch_file(
 	Fetch                       *f,
 	const AxisBooksSource       *source,
 	const AxisDefSourceRequest  *request,
+	gboolean                     reached,
 	GError                     **error
 ){
 	g_autofree gchar *temp = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%" G_GUINT64_FORMAT,
@@ -945,31 +1004,44 @@ fetch_file(
 	ask.take = sink_take;
 	ask.take_data = &sink;
 	got = axis_books_source_ask(f->books, source, &ask, f->cancellable, &empty, &response, &failure);
-	if (got && sink_check(&sink)) {
-		g_autofree gchar *name = final_name(f, sink.format);
+	/* (A short one, all of which is there now.) */
+	if (got && !sink.looked)
+		(void)sink_look(&sink);
+	if (!got && was_cancelled(failure)) {
+		way = WAY_STOPPED;
+	} else if (sink.page != NULL) {
+		g_autofree gchar *text = g_utf8_make_valid((const gchar *)sink.page->data, (gssize)sink.page->len);
 
-		if (fsync(sink.fd) != 0 || !axis_volume_write_publish(f->guard, f->dir, temp, (guint64)st.st_ino, name, &failure)) {
+		axis_books_source_fault_clear(&f->fault);
+		axis_books_source_fault_of_page(source, request->host, request->bare, text, &f->fault);
+	} else if (got && sink.problem == NULL && sink_check(&sink)) {
+		g_autofree gchar *name = final_name(f, sink.format);
+		gboolean still = FALSE;
+
+		if (!still_both(f, source, &still, error)) {
+			way = WAY_BROKEN;
+		} else if (!still) {
+			/* (The fault says so.) */
+		} else if (fsync(sink.fd) != 0 || !axis_volume_write_publish(f->guard, f->dir, temp, (guint64)st.st_ino, name,
+		           &failure)) {
 			fault_here(f, g_strdup_printf("The file could not be kept on the disk %s: %s", f->disk, failure != NULL ?
 				failure->message : g_strerror(errno)));
 		} else {
 			f->format = sink.format;
 			way = WAY_DONE;
 		}
-	} else if (sink.challenge) {
-		(void)axis_books_source_fault_of_answer(source, request->host, AXIS_DEF_ANSWER_CHALLENGE, AXIS_DEF_MEANS_NOTHING,
-			&f->fault);
 	} else if (sink.problem != NULL) {
 		fault_release(f, g_steal_pointer(&sink.problem));
 	} else if (sink.disk_problem != NULL) {
 		fault_here(f, g_steal_pointer(&sink.disk_problem));
-	} else if (was_cancelled(failure)) {
-		way = WAY_STOPPED;
+	} else if (g_error_matches(failure, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED)) {
+		fault_source(f, g_strdup(failure->message));
 	} else if (failure != NULL && failure->domain != AXIS_HTTP_ERROR) {
 		g_propagate_error(error, g_steal_pointer(&failure));
 		way = WAY_BROKEN;
 	} else {
 		axis_books_source_fault_clear(&f->fault);
-		axis_books_source_fault_of(source, request->host, &response, failure, FALSE, &f->fault);
+		axis_books_source_fault_of(source, request->host, &response, failure, FALSE, reached, &f->fault);
 	}
 	close(sink.fd);
 	/* A file that did not pass goes: nothing else has it. */
@@ -978,6 +1050,7 @@ fetch_file(
 	g_checksum_free(sink.md5);
 	g_checksum_free(sink.sha1);
 	g_checksum_free(sink.sha256);
+	g_clear_pointer(&sink.page, g_byte_array_unref);
 	g_free(sink.problem);
 	g_free(sink.disk_problem);
 	axis_http_response_clear(&response);
@@ -994,22 +1067,17 @@ fetch_through(
 	g_autoptr(AxisDefSourceFetch) steps = NULL;
 	g_autofree gchar *why = NULL;
 	AxisDefSourceSite site;
-	gint64 until = 0;
 	gint64 use_id = 0;
+	gboolean reached = FALSE;
 	Way way = WAY_FAILED;
 
 	axis_books_source_fault_clear(&f->fault);
 	f->got = 0;
-	if (!axis_books_source_ready(source, TRUE, &why, &until)) {
-		/* (It says why already: nothing new to keep of it.) */
-		fault_here(f, g_steal_pointer(&why));
-		return WAY_FAILED;
-	}
-	if (!axis_books_source_reserve(f->books, source, TRUE, 0, f->cancellable, &use_id, &why, error))
+	if (!axis_books_source_reserve(f->books, source, TRUE, 0, NULL, f->cancellable, &use_id, &why, error))
 		return g_cancellable_is_cancelled(f->cancellable) ? WAY_STOPPED : WAY_BROKEN;
 	if (why != NULL) {
-		fault_here(f, g_steal_pointer(&why));
-		return WAY_FAILED;
+		fault_source(f, g_steal_pointer(&why));
+		return WAY_HELD;
 	}
 	axis_books_source_site(source, f->cancellable, &site);
 	steps = axis_def_source_fetch_new(&site, f->fields, &why);
@@ -1034,7 +1102,7 @@ fetch_through(
 			return WAY_FAILED;
 		}
 		if (request.file) {
-			way = fetch_file(f, source, &request, error);
+			way = fetch_file(f, source, &request, reached, error);
 			axis_def_source_request_clear(&request);
 			break;
 		}
@@ -1045,17 +1113,20 @@ fetch_through(
 		if (!axis_books_source_ask(f->books, source, &ask, f->cancellable, &body, &response, &failure)) {
 			if (was_cancelled(failure)) {
 				way = WAY_STOPPED;
+			} else if (g_error_matches(failure, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED)) {
+				fault_source(f, g_strdup(failure->message));
 			} else if (failure->domain != AXIS_HTTP_ERROR) {
 				g_propagate_error(error, g_steal_pointer(&failure));
 				way = WAY_BROKEN;
 			} else {
-				axis_books_source_fault_of(source, request.host, &response, failure, FALSE, &f->fault);
+				axis_books_source_fault_of(source, request.host, &response, failure, FALSE, reached, &f->fault);
 			}
 			axis_http_response_clear(&response);
 			axis_def_source_request_clear(&request);
 			break;
 		}
 		axis_http_response_clear(&response);
+		reached = TRUE;
 		verdict = axis_def_source_fetch_read(steps, g_bytes_get_data(body, NULL), g_bytes_get_size(body), &means, &problem);
 		if (problem != NULL)
 			g_debug("books: %s: %s", source->name, problem);
@@ -1068,38 +1139,128 @@ fetch_through(
 			break;
 	}
 	if (steps == NULL)
-		fault_here(f, g_strdup_printf("%s cannot give it: %s.", source->name, why != NULL ? why :
+		fault_source(f, g_strdup_printf("%s cannot give it: %s.", source->name, why != NULL ? why :
 			"its definition cannot be used"));
-	/* What the source did, for its row; and that it answers again. */
-	if (way == WAY_FAILED && !axis_books_source_note(f->books, source->id, &f->fault, error))
+	/* What the source did, for its row. */
+	if (way == WAY_FAILED && !axis_books_source_note(f->books, source, &f->fault, error))
 		return WAY_BROKEN;
 	return way;
 }
 
-/* A file that breaks off again and again is held against the release after
- * all, so that it is not tried for ever. */
-static void
-count_broken(Fetch *f)
-{
+/* Settles whose fault the way through @source that just failed is, and
+ * keeps it: the third failure there that counts, within seven days, is the
+ * release's, so that it is not tried for ever. */
+static gboolean
+judge_way(
+	Fetch                  *f,
+	const AxisBooksSource  *source,
+	GError                **error
+){
+	g_autofree gchar *id = int_text(source->id);
+	g_autofree gchar *revision = int_text(source->revision);
+	g_autofree gchar *life = int_text(AXIS_BOOKS_SOURCE_BLAME_S);
+	g_autofree gchar *text = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
-	const gchar *params[1];
-	gint64 before = 0;
+	const gchar *params[7];
 
-	if (f->fault.release || f->got == 0)
-		return;
-	params[0] = f->id_text;
-	if (!axis_db_pool_exec(f->books->pool, "SELECT count(*) FROM book_source_fetch o JOIN book_source_fetch f"
-	        " ON f.id = $1::bigint WHERE o.id <> f.id AND o.source_id = f.source_id AND o.release_name = f.release_name"
-	        " AND o.state = 'failed' AND o.fault = 'source' AND o.done_bytes > 0"
-	        " AND o.updated_at > now() - interval '7 days'", 1, params, &row, NULL))
-		return;
-	before = row_int(row, 0, 0, 0);
-	if (before + 1 >= MAX_BROKEN) {
-		g_autofree gchar *text = g_steal_pointer(&f->fault.text);
+	params[0] = id;
+	params[1] = f->file_key;
+	params[2] = revision;
+	params[3] = life;
+	if (!f->fault.release && f->fault.counts) {
+		if (!axis_db_pool_exec(f->books->pool, "SELECT count(*) FROM book_source_way WHERE source_id = $1::bigint"
+		        " AND file_key = $2 AND revision = $3::integer AND counted AND ended_at > now() - $4::integer *"
+		        " interval '1 second' AND ended_at <= now()", 4, params, &row, error))
+			return FALSE;
+		if (row_int(row, 0, 0, 0) + 1 >= AXIS_BOOKS_SOURCE_MAX_COUNTED) {
+			g_autofree gchar *last = g_steal_pointer(&f->fault.text);
 
-		f->fault.text = g_strdup_printf("%s The file broke off %d times.", text, MAX_BROKEN);
-		f->fault.release = TRUE;
+			f->fault.text = g_strdup_printf("%s This release has now failed %d times at %s within a week, so Axis gives "
+				"up on it.", last, AXIS_BOOKS_SOURCE_MAX_COUNTED, source->name);
+			f->fault.release = TRUE;
+			f->fault.counts = FALSE;
+		}
 	}
+	text = axis_download_text_clean(f->fault.text, AXIS_DOWNLOAD_MESSAGE_MAX_CHARS);
+	params[3] = f->id_text;
+	params[4] = f->fault.release ? "release" : "source";
+	params[5] = f->fault.counts ? "true" : "false";
+	params[6] = text != NULL ? text : "It could not be fetched.";
+	/* (Nothing is kept of a source that was removed meanwhile.) */
+	return axis_db_pool_exec(f->books->pool, "INSERT INTO book_source_way (fetch_id, source_id, revision, file_key, fault,"
+		" counted, message) SELECT $4::bigint, s.id, $3::integer, $2::text, $5::text, $6::boolean, $7::text"
+		" FROM book_source s WHERE s.id = $1::bigint", 7, params, NULL, error);
+}
+
+/* Goes the ways to the file, one after the other, until one gives it.  When
+ * none does, the fetch's fault is made of theirs: the release's only when
+ * every way was gone, now or within seven days, and each says so; the
+ * source's when one could not be gone, or failed for its own reason, and that
+ * one is named first, since the release waits for it. */
+static Way
+go_ways(
+	Fetch                      *f,
+	const AxisBooksSourceWays  *ways,
+	GError                    **error
+){
+	g_autoptr(GString) waits = g_string_new(NULL);
+	g_autoptr(GString) refused = g_string_new(NULL);
+	gboolean counts = FALSE;
+	guint i;
+
+	for (i = 0; i < ways->ways->len; i++) {
+		const AxisBooksSourceWay *one = g_ptr_array_index(ways->ways, i);
+		GString *said;
+		Way way = WAY_HELD;
+
+		if (!axis_books_source_ways_count(ways, i, f->file_key))
+			continue;
+		if (one->ready)
+			way = fetch_through(f, one->source, error);
+		else
+			fault_source(f, g_strdup(one->why));
+		if (way != WAY_FAILED && way != WAY_HELD)
+			return way;
+		/* Axis's own disk would fail the next way too. */
+		if (f->fault.here)
+			return WAY_FAILED;
+		if (way == WAY_FAILED && !judge_way(f, one->source, error))
+			return WAY_BROKEN;
+		counts = counts || f->fault.counts;
+		said = f->fault.release ? refused : waits;
+		g_string_append_printf(said, "%s%s", said->len > 0 ? " " : "", f->fault.text);
+	}
+	if (waits->len == 0) {
+		fault_release(f, g_strdup(refused->str));
+		return WAY_FAILED;
+	}
+	fault_source(f, g_strdup_printf("%s%s%s", waits->str, refused->len > 0 ? " " : "", refused->str));
+	f->fault.counts = counts;
+	return WAY_FAILED;
+}
+
+/* The source that listed the file, when it is still on and what it was
+ * then; if not, *@own is %NULL and the fault says so. */
+static gboolean
+load_own(
+	Fetch            *f,
+	GPtrArray       **sources,
+	GError          **error
+){
+	g_autofree gchar *id = int_text(f->source_id);
+	AxisBooksSource *own;
+
+	if (!axis_books_source_load(f->books, "s.id = $1::bigint", id, sources, error))
+		return FALSE;
+	own = (*sources)->len > 0 ? g_ptr_array_index(*sources, 0) : NULL;
+	if (own != NULL && own->revision != f->revision)
+		fault_source(f, g_strdup_printf("%s was changed since it listed this release: it has another host or another "
+			"definition. The next search asks it anew.", own->name));
+	else if (own == NULL || !own->enabled)
+		fault_source(f, g_strdup_printf("%s was switched off or removed meanwhile.", f->source_name));
+	else
+		f->own = own;
+	return TRUE;
 }
 
 /* How it ended, on its row, while it is still this job's. */
@@ -1111,19 +1272,20 @@ record(
 ){
 	g_autofree gchar *done = int_text(f->got);
 	g_autofree gchar *text = fetched ? NULL : axis_download_text_clean(f->fault.text, AXIS_DOWNLOAD_MESSAGE_MAX_CHARS);
-	const gchar *params[7];
+	const gchar *params[8];
 
 	params[0] = f->id_text;
 	params[1] = f->job_text;
 	params[2] = fetched ? "fetched" : "failed";
 	params[3] = done;
 	params[4] = fetched ? NULL : text != NULL ? text : "The file could not be fetched.";
-	params[5] = fetched ? NULL : f->fault.release ? "release" : "source";
+	params[5] = fetched ? NULL : f->fault.release ? "release" : f->fault.here ? "here" : "source";
 	params[6] = fetched && f->format != AXIS_BOOK_FORMAT_NONE ? axis_book_format_name(f->format) : NULL;
+	params[7] = !fetched && !f->fault.release && !f->fault.here && f->fault.counts ? "true" : "false";
 	return axis_db_pool_exec(f->books->pool, "UPDATE book_source_fetch SET state = $3, done_bytes = $4::bigint,"
 		" size_bytes = CASE WHEN $3 = 'fetched' THEN $4::bigint ELSE size_bytes END, message = $5, fault = $6,"
-		" format = coalesce($7, format), finished_at = now(), updated_at = now()"
-		" WHERE id = $1::bigint AND job_id = $2::bigint AND state = 'fetching'", 7, params, NULL, error);
+		" format = coalesce($7, format), counted = $8::boolean, finished_at = now(), updated_at = now()"
+		" WHERE id = $1::bigint AND job_id = $2::bigint AND state = 'fetching'", 8, params, NULL, error);
 }
 
 /* The downloads layer looks at the built-in client now, not at its next
@@ -1146,8 +1308,9 @@ axis_books_sources_run_fetch(
 	GError         **error
 ){
 	JsonObject *payload = axis_job_context_get_payload(context);
-	g_autoptr(AxisBooksSource) by_md5 = NULL;
-	g_autoptr(GPtrArray) own = NULL;
+	g_autoptr(GPtrArray) sources = NULL;
+	g_autoptr(AxisBooksSourceWays) ways = NULL;
+	g_autofree gchar *down = NULL;
 	AxisBooksSourceLink link;
 	Way way = WAY_FAILED;
 	gboolean mine = FALSE;
@@ -1177,22 +1340,14 @@ axis_books_sources_run_fetch(
 	}
 	axis_books_source_link(books, axis_job_context_get_cancellable(context), &link);
 	f.cancellable = link.both;
-	if (prepare(&f)) {
-		if (f.md5 != NULL && !axis_books_source_by_md5(books, &by_md5, error))
-			way = WAY_BROKEN;
-		else if (by_md5 != NULL)
-			way = fetch_through(&f, by_md5, error);
-		/* Its own source, when there was no other way or that one failed. */
-		if (way == WAY_FAILED) {
-			g_autofree gchar *id = int_text(f.source_id);
-
-			if (!axis_books_source_load(books, "s.id = $1::bigint", id, &own, error))
-				way = WAY_BROKEN;
-			else if (own->len > 0)
-				way = fetch_through(&f, g_ptr_array_index(own, 0), error);
-			else
-				fault_here(&f, g_strdup_printf("%s is not installed any more.", f.source_name));
-		}
+	down = axis_books_source_interface_problem();
+	if (down != NULL)
+		fault_here(&f, g_strdup_printf("Nothing was sent to %s: %s.", f.source_name, down));
+	else if (!load_own(&f, &sources, error))
+		way = WAY_BROKEN;
+	else if (f.own != NULL && prepare(&f)) {
+		ways = axis_books_source_ways_new(books, f.own, f.file_key, 0, error);
+		way = ways != NULL ? go_ways(&f, ways, error) : WAY_BROKEN;
 	}
 	axis_books_source_unlink(&link);
 
@@ -1210,10 +1365,8 @@ axis_books_sources_run_fetch(
 		fetch_clear(&f);
 		return FALSE;
 	}
-	if (way == WAY_FAILED) {
-		count_broken(&f);
+	if (way == WAY_FAILED)
 		g_message("books: a file could not be fetched from the direct source %s: %s", f.source_name, f.fault.text);
-	}
 	ok = record(&f, way == WAY_DONE, error);
 	if (ok && way != WAY_DONE)
 		(void)remove_folder(books, f.id, f.volume_id);

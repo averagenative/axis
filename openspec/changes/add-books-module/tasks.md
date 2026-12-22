@@ -701,11 +701,30 @@ Tests, `downloaders`:
 - [x] 8.21 `/download/direct/checksum-differs`: A checksum that differs.
 - [x] 8.22 `/web/downloads/direct-not-configured`: Not a configured client.
 - [x] 8.23 `/acquire/clients/direct-not-torrent`: A torrent client is not a direct client.
-- [x] 8.25 `/download/direct/source-fault/...`: The source is at fault (a challenge, an answer that is not its own, a failure, no answer).
+- [x] 8.25 `/download/direct/source-fault/...`: The source is at fault (a challenge, an answer that is not its own, a failure, a refusal, a wait it asks for, no answer), and how long the release waits after each.
+- [x] 8.26 `/download/direct/third-failure/...`: A file that fails again and again.
+- [x] 8.27 `/download/direct/here/...`: Axis is at fault (a disk that takes no file, the outbound interface down).
+- [x] 8.28 `/books/sources/by-md5/once`: Two ways to a file, in `tests/test-books-sources.c`.
 
 Tests, `outbound-binding`:
 
 - [x] 8.24 `/outbound/book-sources/direct-interface-down`: A direct source while the interface is down (in `tests/test-books-sources.c`; that the connection itself is refused is `/outbound/namespace/book-source-down` in `tests/test-outbound.c`).
+
+The review of pull request 150 (design.md, "Stage 6 as built, first part", the review's list), in `tests/test-download-direct.c` for `/download/direct/` and in `tests/test-books-sources.c` for the rest:
+
+- [x] 8.50 `/download/direct/third-failure/...` and `/download/direct/next-best`: A failure that concerns the file counts, with bytes or without: the release waits a day, the next best is taken, a person can still grab it, and the third in seven days is its fault.
+- [x] 8.51 `/books/sources/by-md5/once`, `/both-fail` and `/one-rests`: Each way's verdict is kept with its source; one that failed by the release's fault is not asked again, the release waits for the other, and the blocklist takes it only when both say so.
+- [x] 8.52 `/download/direct/here/disk` and `/interface`: Axis's own failure is held against no release and no source, and has every direct release wait an hour or until a file is fetched.
+- [x] 8.53 `/books/sources/lasting-name`, `/definition/refused` and `/definition/search`: A release is named by a checksum that the source states or by its `id`; a definition with neither is refused, and a result with neither is left out.
+- [x] 8.54 `/download/direct/changed-meanwhile/...` and `/books/sources/search-meanwhile/off`: A source switched off, removed or changed is asked nothing more, and a file that was coming gets no name.
+- [x] 8.55 `/books/sources/patience/...`, `/books/sources/clock` and `/definition/bounds`: A search waits at most half a minute for its turn, a definition at most 60 seconds in all, and a clock that was ahead holds nothing up.
+- [x] 8.56 `/download/direct/page-in-place/...`: A page in place of the file is read for what the definition says, then for a challenge, and else counts as an answer that is not the source's.
+- [x] 8.57 `/books/sources/new-revision/...` and `/books/sources/search-meanwhile/definition`: What an old host or definition found is deleted, and a fetch made for it fails without counting.
+- [x] 8.58 `/books/sources/longest-rest` and `/longest-rest/quota`: A shorter rest never replaces a longer one, and none replaces one without an end.
+- [x] 8.59 `/books/sources/definition/bounds`: More than 32 fields are refused.
+- [x] 8.60 `/download/direct/type-ignored/...`: The type refuses nothing.
+- [x] 8.61 `/books/sources/definition/refused`: Request headers and the row filter `andmatch` are refused.
+- [x] 8.62 `/books/sources/key/other-hosts` and `/definition/refused`: The key goes when the definition's hosts differ, and may be in no row, no field and no address that leads anywhere.
 
 Tests, `web-shell`:
 
@@ -882,3 +901,14 @@ Tests, `books` and `metadata`:
 - [x] 16.12 `/meta/hardcover/match-otherwise`: The ISBN of another book is set aside only when the file's name says what the file does.
 - [x] 16.13 `/books/import-folder/newer-rules`: A file stopped by older rules is matched once more, one by the rules of now is not, and one dismissed is left alone.
 - [x] 16.14 `/books/match/cut-text`: A text kept for a Calibre library or a book file (`axis_books_cut_text()`) is cut to its bound, and one shorter than the bound is read no further than its end (`src/modules/books/axis-books-calibre.c`, `axis-books-identify.c`).
+
+## 17. A book's names keep its subtitle (simple, after section 16)
+
+The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("Decisions for the owner"): without the subtitle, the books of a series that share a title differed only by a year, or not at all.
+
+- [x] 17.1 A book's folder and file are named with its subtitle, but for a last one that is only a publisher's label; a name that is cut ends after a word; two books of one author have their year only when their titles make the same name (`name_parts()` in `src/modules/books/axis-books-import.c`, used by the import and by the import folder). A file filed before keeps its name.
+- [x] 17.2 The guide 29, `design.md` and the spec.
+
+Tests, `books`:
+
+- [x] 17.3 `/books/import/names-keep-the-subtitle`: Two books of one title with two subtitles, a publisher's label, a long title, and two titles that make one name.

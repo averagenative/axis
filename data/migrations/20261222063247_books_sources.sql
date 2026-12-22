@@ -15,25 +15,35 @@
 --    lower than the definition's, the quota last read and when, and why and
 --    until when it rests (a browser challenge, an answer that is not the
 --    source's, no answer, a wait it asked for, its quota spent, its key
---    refused).
+--    refused).  Its revision goes up when its host or its definition's text
+--    changes: what was found or failed before is then no longer its.
 --  - book_source_use: one row for each search and each fetch, so that a
 --    limit a minute and a day is counted from rows and survives a restart.
 --    Rows older than eight days are removed as new ones are written.
 --  - book_source_release: what a search found, kept for a day: what the book's
 --    search shows and a grab refers to.  "fields" is what the source gave of
---    the file, which its fetch steps use.
+--    the file, which its fetch steps use; "file_key" is what tells the file
+--    from another at every search (a checksum that the source states, or a
+--    checksum of its own lasting name of the file).
 --  - book_source_fetch: one fetch of a file, which the built-in client
 --    lists: its state and progress, what the file must be, the volume whose
 --    work area it is written into (.axis-work/direct-<id>), and, when it
---    failed, whether the release or the source is at fault.
+--    failed, whether the release, the source or Axis itself is at fault, and
+--    whether the failure counts against the release.
+--  - book_source_way: how each way to the file that a fetch took failed (a
+--    source that takes its MD5, then the source that listed it).  The third
+--    failure of a file at a source that counts, within seven days, is the
+--    release's; a way that failed by the release's fault is not taken again
+--    for that file for seven days.
 --  - download.protocol, import.protocol, book_grab.protocol and
 --    book_candidate.protocol gain 'direct'.
---  - download.failure gains 'source': a direct source that did not give the
---    file for a reason that is not the file's (it rests, its quota is spent,
---    it did not answer).  Such a release goes on no blocklist, and
---    plugin_grab_facts() says so of a book's grab ("blocklist").
+--  - download.failure gains 'source': a file of a direct source that was not
+--    fetched for a reason that is not the release's (the source rests, its
+--    quota is spent, it did not answer; Axis's own disk failed).  Such a
+--    release goes on no blocklist, and plugin_grab_facts() says so of a
+--    book's grab ("blocklist").
 --
--- Safe on a live database: the four tables are new and empty.  Each check
+-- Safe on a live database: the five tables are new and empty.  Each check
 -- that changes is dropped and added again NOT VALID, then validated: it
 -- allows everything the old one did, so no row can fail it.  The migration
 -- runs in one transaction, so download, import, book_grab and
@@ -98,6 +108,8 @@ CREATE TABLE book_source (
 	-- it takes one: a secret.
 	host             text,
 	secret           text,
+	-- Up by one when its host or its definition's text changes.
+	revision         integer     NOT NULL DEFAULT 1,
 	-- Its limits where an administrator set them (the lower of the two holds).
 	searches_minute  integer,
 	searches_day     integer,
@@ -125,6 +137,7 @@ CREATE TABLE book_source (
 		definition_id ~ '^[A-Za-z0-9._-]{1,64}$'
 		AND char_length(name) BETWEEN 1 AND 60 AND name !~ '[\x01-\x1f\x7f]'
 		AND version BETWEEN 0 AND 1000000
+		AND revision > 0
 		AND octet_length(definition) BETWEEN 1 AND 262144
 		AND (enabled_by IS NULL OR char_length(enabled_by) BETWEEN 1 AND 200)
 		AND (installed_by IS NULL OR char_length(installed_by) BETWEEN 1 AND 200)
@@ -136,7 +149,7 @@ CREATE TABLE book_source (
 		AND (searches_day IS NULL OR searches_day BETWEEN 1 AND 10000)
 		AND (fetches_minute IS NULL OR fetches_minute BETWEEN 1 AND 60)
 		AND (fetches_day IS NULL OR fetches_day BETWEEN 1 AND 10000)
-		AND (wait_s IS NULL OR wait_s BETWEEN 0 AND 600)
+		AND (wait_s IS NULL OR wait_s BETWEEN 0 AND 60)
 		AND (quota_left IS NULL OR quota_left >= 0)
 		AND (quota_day IS NULL OR quota_day >= 0)),
 	CONSTRAINT book_source_rest CHECK ((rest_reason IS NULL) = (rest_until IS NULL)
@@ -175,6 +188,7 @@ CREATE TABLE book_source_release (
 	sha1        text,
 	sha256      text,
 	isbn        text,
+	file_key    text        NOT NULL,
 	fields      jsonb       NOT NULL DEFAULT '{}',
 	found_at    timestamptz NOT NULL DEFAULT now(),
 
@@ -189,6 +203,7 @@ CREATE TABLE book_source_release (
 		AND (sha1 IS NULL OR sha1 ~ '^[0-9a-f]{40}$')
 		AND (sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$')
 		AND (isbn IS NULL OR isbn ~ '^97[89][0-9]{10}$')
+		AND file_key ~ '^(md5|sha1|sha256|id):[0-9a-f]{32,64}$'
 		AND jsonb_typeof(fields) = 'object')
 );
 
@@ -201,7 +216,10 @@ CREATE TABLE book_source_fetch (
 	-- The source, and its name for a page once it is removed.
 	source_id    bigint      REFERENCES book_source (id) ON DELETE SET NULL,
 	source_name  text        NOT NULL,
+	-- The source's revision when it listed the release.
+	revision     integer     NOT NULL,
 	release_name text        NOT NULL,
+	file_key     text        NOT NULL,
 	-- What the file must be.
 	format       text,
 	size_bytes   bigint,
@@ -217,9 +235,11 @@ CREATE TABLE book_source_fetch (
 	volume_id    bigint      REFERENCES volume (id) ON DELETE SET NULL,
 	folder       boolean     NOT NULL DEFAULT false,
 	done_bytes   bigint,
-	-- Why it failed, in words, and whose fault it is.
+	-- Why it failed, in words, whose fault it is ('here': Axis's own disk or
+	-- outbound interface), and whether the source's counts against the release.
 	message      text,
 	fault        text,
+	counted      boolean     NOT NULL DEFAULT false,
 	created_at   timestamptz NOT NULL DEFAULT now(),
 	updated_at   timestamptz NOT NULL DEFAULT now(),
 	finished_at  timestamptz,
@@ -231,23 +251,50 @@ CREATE TABLE book_source_fetch (
 		AND (format IS NULL OR format IN ('epub', 'kepub', 'azw3', 'azw', 'mobi', 'pdf'))
 		AND (size_bytes IS NULL OR size_bytes >= 0)
 		AND max_bytes > 0
+		AND revision > 0
+		AND file_key ~ '^(md5|sha1|sha256|id):[0-9a-f]{32,64}$'
 		AND (md5 IS NULL OR md5 ~ '^[0-9a-f]{32}$')
 		AND (sha1 IS NULL OR sha1 ~ '^[0-9a-f]{40}$')
 		AND (sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$')
 		AND jsonb_typeof(fields) = 'object'
 		AND (done_bytes IS NULL OR done_bytes >= 0)
 		AND (message IS NULL OR char_length(message) BETWEEN 1 AND 300)
-		AND (fault IS NULL OR fault IN ('release', 'source'))
-		AND ((state = 'failed') = (fault IS NOT NULL)))
+		AND (fault IS NULL OR fault IN ('release', 'source', 'here'))
+		AND ((state = 'failed') = (fault IS NOT NULL))
+		AND (NOT counted OR fault IS NOT DISTINCT FROM 'source'))
 );
 
-CREATE INDEX book_source_fetch_source ON book_source_fetch (source_id) WHERE source_id IS NOT NULL;
+-- (With the file's key: the last fetch of a release that is listed again.)
+CREATE INDEX book_source_fetch_source ON book_source_fetch (source_id, file_key, finished_at) WHERE source_id IS NOT NULL;
 CREATE INDEX book_source_fetch_volume ON book_source_fetch (volume_id) WHERE volume_id IS NOT NULL;
 CREATE INDEX book_source_fetch_open ON book_source_fetch (updated_at) WHERE state IN ('queued', 'fetching') OR folder;
 CREATE INDEX book_source_fetch_age ON book_source_fetch (updated_at);
 
+CREATE TABLE book_source_way (
+	id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	fetch_id   bigint      NOT NULL REFERENCES book_source_fetch (id) ON DELETE CASCADE,
+	-- The source that was asked, and its revision then.
+	source_id  bigint      NOT NULL REFERENCES book_source (id) ON DELETE CASCADE,
+	revision   integer     NOT NULL,
+	file_key   text        NOT NULL,
+	fault      text        NOT NULL,
+	counted    boolean     NOT NULL DEFAULT false,
+	message    text        NOT NULL,
+	ended_at   timestamptz NOT NULL DEFAULT now(),
+
+	CONSTRAINT book_source_way_form CHECK (
+		revision > 0
+		AND file_key ~ '^(md5|sha1|sha256|id):[0-9a-f]{32,64}$'
+		AND fault IN ('release', 'source')
+		AND (NOT counted OR fault = 'source')
+		AND char_length(message) BETWEEN 1 AND 300)
+);
+
+CREATE INDEX book_source_way_fetch ON book_source_way (fetch_id);
+CREATE INDEX book_source_way_file ON book_source_way (source_id, file_key, ended_at);
+
 -- As 20261216154032_books_import.sql: of a book's download that failed for
--- its direct source's reason, no blocklist.
+-- a reason that is not the release's, no blocklist.
 CREATE OR REPLACE FUNCTION plugin_grab_facts(p_module text, p_grab bigint, p_at timestamptz, p_failed boolean)
 	RETURNS jsonb
 	LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$

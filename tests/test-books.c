@@ -4414,7 +4414,110 @@ test_names_windows_can_show(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	axis_db_pool_release(fx->t->pool, conn);
 	g_assert_cmpstr(author, ==, "Ann Example");
-	g_assert_cmpstr(title, ==, "Who Keeps _the_ _Lantern__ _ A_B");
+	g_assert_cmpstr(title, ==, "Who Keeps _the_ _Lantern__ _ A_B - Notes");
+	(void)data;
+}
+
+/* The title's part of @book's names, with its title and its year set to
+ * @title and @year. */
+static gchar *
+named(
+	Fixture     *fx,
+	gint64       book,
+	const gchar *title,
+	gint         year
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *author = NULL;
+	gchar *part = NULL;
+	AxisDbConn *conn;
+
+	g_free(q(fx, "UPDATE meta_title SET title = '%s', year = %d WHERE id = (SELECT title_id FROM book WHERE id = %"
+		G_GINT64_FORMAT ") RETURNING id", title, year, book));
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_nonnull(conn);
+	g_assert_true(axis_books_file_place(conn, book, &author, &part, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	g_assert_cmpstr(author, ==, "Ann Example");
+	return part;
+}
+
+/* A book's names keep its subtitle, but for one that is only a publisher's
+ * label; two books of one author have their year only when their whole names
+ * are the same; a name that is cut ends after a word. */
+static void
+test_names_keep_the_subtitle(Fixture *fx, gconstpointer data)
+{
+	static const struct {
+		const gchar *title;
+		const gchar *name;
+	} cases[] = {
+		{ "2107: A Lantern Voyage", "2107 - A Lantern Voyage" },
+		{ "Saltmere: The House of Copperfen", "Saltmere - The House of Copperfen" },
+		{ "Saltmere: Book Two: Ashes", "Saltmere - Book Two - Ashes" },
+		{ "The Saltmere Ledger", "The Saltmere Ledger" },
+		{ "The Saltmere Ledger: A Novel", "The Saltmere Ledger" },
+		{ "The Saltmere Ledger: a novel", "The Saltmere Ledger" },
+		{ "Saltmere: Ashes: A Novel", "Saltmere - Ashes" },
+		{ "The Saltmere Ledger: A Novel Way to Keep Accounts", "The Saltmere Ledger - A Novel Way to Keep Accounts" },
+		{ ": A Novel", "- A Novel" },
+		{ "The Lantern Year: How the Keepers of Forty Harbours Learned to Read the Weather, the Tides and One Another",
+			"The Lantern Year - How the Keepers of Forty Harbours Learned to Read the Weather, the Tides and One" },
+	};
+	gint64 book;
+	gint64 other;
+	guint i;
+
+	switch_on(fx);
+	book = add_with_folder(fx, find_isbn(fx, AXIS_TEST_BOOKS_PAPERBACK));
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *name = named(fx, book, cases[i].title, 2019);
+
+		g_assert_cmpstr(name, ==, cases[i].name);
+		g_assert_cmpuint(strlen(name), <=, 100);
+	}
+
+	/* Another book of the same author. */
+	g_free(q(fx, "WITH t AS (INSERT INTO meta_title (kind, title, provider, provider_id, year) VALUES"
+		" ('book', 'Saltmere: Embers', 'openlibrary', 'OL9000078W', 2021)"
+		" RETURNING id), c AS (INSERT INTO meta_book_credit (title_id, author_id, role, position)"
+		" SELECT t.id, c.author_id, c.role, c.position FROM t, meta_book_credit c JOIN book b ON b.title_id = c.title_id"
+		" WHERE b.id = %" G_GINT64_FORMAT " RETURNING 1) INSERT INTO book (title_id, profile_id, root_id)"
+		" SELECT t.id, b.profile_id, b.root_id FROM t, book b WHERE b.id = %" G_GINT64_FORMAT " RETURNING id", book, book));
+	other = query_int(fx, "SELECT max(id) FROM book");
+	g_assert_cmpint(other, !=, book);
+	{
+		static const struct {
+			const gchar *title;
+			const gchar *other_title;
+			const gchar *name;
+			const gchar *other_name;
+		} pairs[] = {
+			/* One series, two subtitles: two names, without a year. */
+			{ "Saltmere: Ashes", "Saltmere: Embers", "Saltmere - Ashes", "Saltmere - Embers" },
+			{ "Saltmere", "Saltmere: Embers", "Saltmere", "Saltmere - Embers" },
+			/* The same name: both have their year. */
+			{ "Saltmere: Embers", "saltmere: embers", "Saltmere - Embers (2019)", "saltmere - embers (2021)" },
+			{ "Saltmere", "Saltmere: A Novel", "Saltmere (2019)", "Saltmere (2021)" },
+			/* Long names with one beginning are cut to one name, and keep their year. */
+			{ "The Lantern Year: How the Keepers of Forty Harbours Learned to Read the Weather, the Tides and One Another",
+				"The Lantern Year: How the Keepers of Forty Harbours Learned to Read the Weather, the Tides and One Stranger",
+				"The Lantern Year - How the Keepers of Forty Harbours Learned to Read the Weather (2019)",
+				"The Lantern Year - How the Keepers of Forty Harbours Learned to Read the Weather (2021)" },
+		};
+
+		for (i = 0; i < G_N_ELEMENTS(pairs); i++) {
+			g_autofree gchar *first = NULL;
+			g_autofree gchar *second = NULL;
+
+			g_free(named(fx, other, pairs[i].other_title, 2021));
+			first = named(fx, book, pairs[i].title, 2019);
+			second = named(fx, other, pairs[i].other_title, 2021);
+			g_assert_cmpstr(first, ==, pairs[i].name);
+			g_assert_cmpstr(second, ==, pairs[i].other_name);
+		}
+	}
 	(void)data;
 }
 
@@ -4479,6 +4582,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/handover/work-area", Fixture, NULL, test_handover_work_area);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/delete-keeps-a-file", Fixture, NULL, test_delete_keeps_a_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import/names-windows-can-show", Fixture, NULL, test_names_windows_can_show);
+	AXIS_TEST_ADD_DB_CASE("/books/import/names-keep-the-subtitle", Fixture, NULL, test_names_keep_the_subtitle);
 	g_test_add_func("/books/handover/other-filesystem", test_handover_other_filesystem);
 	return g_test_run();
 }

@@ -27,9 +27,9 @@ search:
     size: {selector: size, optional: true}
     md5: {selector: md5, optional: true}
     isbn: {selector: isbn, optional: true}
-    ref: {selector: id}
+    id: {selector: id}
 fetch:
-  - path: "/file/{{ .Result.ref }}"
+  - path: "/file/{{ .Result.id }}"
     response: {type: json}
     expect: results
     read: {link: {selector: link}}

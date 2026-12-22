@@ -327,6 +327,12 @@ axis_books_clean_title(
 	const gchar *authors
 );
 
+/* @title without a last subtitle that is only a publisher's label ("Grey: A
+ * Novel" is "Grey"), as a book's folder and file are named: any other
+ * subtitle stays.  Free with g_free(). */
+gchar *
+axis_books_without_label(const gchar *title);
+
 /* A file's title @title (as axis_books_clean_title() gives it) without the
  * trailing bracketed groups that are only a note of its edition, at its end
  * and before its first colon: "Grey (with bonus short story The Copperfen

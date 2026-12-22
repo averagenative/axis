@@ -423,6 +423,16 @@ is_label(const gchar *text)
 	return raw != NULL && g_strv_contains(labels, raw);
 }
 
+gchar *
+axis_books_without_label(const gchar *title)
+{
+	const gchar *colon = title != NULL ? strrchr(title, ':') : NULL;
+
+	if (colon == NULL || colon == title || !is_label(colon + 1))
+		return g_strdup(title);
+	return g_strchomp(g_strndup(title, (gsize)(colon - title)));
+}
+
 /* @title (taken) without a last subtitle that is only a publisher's label:
  * "Grey: A Novel" is "Grey", which a provider's search finds where it does
  * not find the whole; and then without the trailing groups that a series

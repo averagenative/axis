@@ -144,9 +144,11 @@ no_work(
 	return TRUE;
 }
 
-void
-axis_test_sources_start_queue(AxisTestSources *fx)
-{
+static void
+start_queue(
+	AxisTestSources *fx,
+	gboolean         searches
+){
 	const AxisModuleInfo *module = axis_books_get_module();
 	g_autoptr(GError) error = NULL;
 	guint i;
@@ -156,7 +158,7 @@ axis_test_sources_start_queue(AxisTestSources *fx)
 	for (i = 0; module->job_handlers[i].kind != NULL; i++) {
 		AxisJobHandlerInfo info = module->job_handlers[i];
 
-		if (strcmp(info.kind, AXIS_BOOKS_SEARCH_KIND) == 0)
+		if (!searches && strcmp(info.kind, AXIS_BOOKS_SEARCH_KIND) == 0)
 			info.handler = no_work;
 		g_assert_true(axis_job_registry_add(fx->job_registry, &info, fx->books, &error));
 	}
@@ -172,6 +174,18 @@ axis_test_sources_start_queue(AxisTestSources *fx)
 	axis_job_queue_set_poll_interval(fx->queue, 50);
 	g_assert_true(axis_job_queue_start(fx->queue, &error));
 	g_assert_no_error(error);
+}
+
+void
+axis_test_sources_start_queue(AxisTestSources *fx)
+{
+	start_queue(fx, FALSE);
+}
+
+void
+axis_test_sources_start_queue_searching(AxisTestSources *fx)
+{
+	start_queue(fx, TRUE);
 }
 
 void
@@ -220,6 +234,7 @@ axis_test_sources_definition(
 		"    format: {selector: format, optional: true}\n"
 		"    size: {selector: size, optional: true}\n"
 		"    md5: {selector: md5, optional: true}\n"
+		"    id: {selector: id}\n"
 		"    ref: {selector: id}\n"
 		"fetch:\n"
 		"  - path: '/file/{{ .Result.ref }}'\n"
@@ -393,6 +408,24 @@ axis_test_sources_q(
 	sql = g_strdup_vprintf(format, args);
 	va_end(args);
 	return axis_test_db_query(fx->t->db, sql);
+}
+
+void
+axis_test_sources_later(
+	AxisTestSources *fx,
+	gint64           seconds
+){
+	static const gchar *const columns[][2] = { { "book_source", "rest_until" }, { "book_source", "next_request_at" },
+		{ "book_source_use", "used_at" }, { "book_source_release", "found_at" }, { "book_source_fetch", "finished_at" },
+		{ "book_source_way", "ended_at" } };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(columns); i++) {
+		g_autofree gchar *sql = g_strdup_printf("UPDATE %s SET %s = %s - %" G_GINT64_FORMAT " * interval '1 second'"
+			" WHERE isfinite(%s)", columns[i][0], columns[i][1], columns[i][1], seconds, columns[i][1]);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
 }
 
 void

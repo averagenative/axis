@@ -38,7 +38,7 @@ test-book-read 6
 test-books 504
 test-books-convert 99
 test-books-import-folder 443
-test-books-sources 200
+test-books-sources 350
 test-compat-db 91
 test-compat-jellyfin 0
 test-compat-jellyfin-db 62
@@ -73,7 +73,7 @@ test-discover 46
 test-discover-unit 0
 test-download 77
 test-download-deluge 145
-test-download-direct 240
+test-download-direct 430
 test-download-qbittorrent 292
 test-download-sabnzbd 138
 test-download-words 0

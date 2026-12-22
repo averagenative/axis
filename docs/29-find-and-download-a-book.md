@@ -518,7 +518,10 @@ Axis files the book in its library folder as
 `<Author>/<Title>/<Title> - <Author>.<ext>`:
 
 - The author is the first author as the details provider gives the name.
-- The title is the book's title without its subtitle.
+- The title is the book's title with its subtitle, and the colon between
+  them becomes ` - `, as in a movie's name. A subtitle that's only a
+  publisher's label, such as "A Novel" or "A Memoir", is left out.
+- A title longer than 100 bytes is cut after a word.
 - Characters that a file name can't hold are replaced, as for a movie. In
   the author and the title, each of `<`, `>`, `"`, `|`, `?` and `*` is also
   replaced with `_`, as Calibre names its folders, so that Windows shows
@@ -532,6 +535,8 @@ Axis files the book in its library folder as
 For example, the EPUB of "The Saltmere Ledger: A Novel" by Ann Example, in
 the library folder `/books`, is filed at
 `/books/Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub`.
+The EPUB of "Saltmere: The House of Copperfen" is filed at
+`/books/Ann Example/Saltmere - The House of Copperfen/Saltmere - The House of Copperfen - Ann Example.epub`.
 
 Axis takes the file as it takes a movie's file. By default it moves it: a
 rename when the download is on the same disk, otherwise a copy that is
