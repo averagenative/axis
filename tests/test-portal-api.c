@@ -1638,9 +1638,12 @@ test_account_changes(Fixture *fx, gconstpointer data)
 	reply = axis_test_web_request(fx->session, fx->port, "GET", "/admin/users", admin, NULL, NULL);
 	assert_status(&reply, 200);
 	{
-		g_autofree gchar *field = g_strdup_printf("id=\"role-user-password-%" G_GINT64_FORMAT "\"", fx->vic);
+		g_autofree gchar *field = g_strdup_printf("id=\"role-password-%" G_GINT64_FORMAT "\"", fx->vic);
+		/* And the way to what vic may ask for, on the row. */
+		g_autofree gchar *limits = g_strdup_printf("href=\"/requests/people#person-%" G_GINT64_FORMAT "\"", fx->vic);
 
 		assert_holds(reply.body, field);
+		assert_holds(reply.body, limits);
 	}
 	axis_test_reply_clear(&reply);
 	{
