@@ -233,6 +233,8 @@ The catalogue is the metadata layer's and holds what the providers said. The man
 | `book_profile` | A format profile: a name, the accepted formats in order, the accepted languages, the largest size, whether a retail release is preferred within a place, words that a name must not have. Built-in: "Ebook, EPUB first" (EPUB, AZW3, MOBI) and "Ebook, any format" (EPUB, AZW3, MOBI, PDF). |
 | `book_source` | Stage 6: an installed direct source: its definition (or, for IRC, its kind), on or off, who switched it on and when, its settings (its host when the definition leaves it to a setting, a member key when the definition takes one, kept as a secret setting), its limits as set, the quota last read and when, its last refusal and why. |
 | `book_source_use` | Stage 6: one row for each search and each fetch of a direct source, so that a daily limit is counted from rows and survives a restart. |
+| `book_source_release` | Stage 6: what a search of a direct source found, kept for a day: the release's name, what the source said of the file (format, size, checksums, ISBN) and the fields that its fetch steps use. |
+| `book_source_fetch` | Stage 6: one fetch of a file, which the built-in client lists: its state and progress, what the file must be, the volume it is written on, and, when it failed, whether the release or the source is at fault. |
 
 The acquire layer works on tables that each owner keeps, of the shape of the movies' (`0023_movies.sql`), so the module has its own: `book_search`, `book_candidate`, `book_grab`, `book_blocklist` and `book_event`, with the protocol `direct` allowed in stage 6. Downloads, imports and their files are the shared tables, with the module named on each row, as for the other modules.
 
@@ -2528,7 +2530,7 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 3 | `books_match_rules` | `book_import_item.match_rules` (section 16 of the tasks). |
 | 4 | `books_series` | `book_follow` (the series tables came in 1a). |
 | 5 | None expected | The author mode is a column `book_follow` has from stage 4. |
-| 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`. |
+| 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`, `book_source_release`, `book_source_fetch`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`; the kind `source` in the check of `download.failure`, and `plugin_grab_facts()` with it. |
 | 6b | `books_irc` | Expected: the IRC source's requests (a search or a file, the bot asked, the name, the size expected, when asked, when offered, the bytes received, the tries). Its design pass decides. |
 | 7 | `books_requests` | The kind `book` and `book_id` on `request`; the switch and the limit for books on `app_user`. |
 
@@ -2725,6 +2727,26 @@ The review of the pull request found these, each answered in the same pull reque
 - An author's list cut at the tenth page, or a page answered twice, read as whole (6.29).
 - A refresh racing "Stop following" added the book as one added by hand: the add locks the follow (6.30).
 - A follow that needed more than the share left stood first in line every day, a run had no time limit, follows past 200 could not be reached, a gone follow's answer always linked to the Series page, the share's help said that the rest of the day stays for a person, and the notice did not say that a series may have been merged: 6.31 to 6.33.
+
+### Stage 6 as built, first part
+
+The definition format, the protocol `direct`, the built-in client, the ordered list and the traffic kind (tasks 8.1 to 8.4 and 8.8), with their tests. No page, no notice and no definition of a real site: nothing in Axis installs a source yet, so nothing about a book's search, grab or import changes. The definition is read and run by `src/indexer/def/axis-def-source.c`, on the engine of site definitions; the sources, their limits and their rests are in `src/modules/books/axis-books-source.c`, and the built-in client with its fetch in `axis-books-source-fetch.c`; the migration is `20261222063247_books_sources`. The tests use a made-up "Public Shelf" on 127.0.0.1, and nothing was run against a real site. Where it differs from section 5, or settles what it leaves open:
+
+- **Two more tables.** What a search found (`book_source_release`) and each fetch (`book_source_fetch`) are rows of their own. The client is given a reference to the row (`book-<id>`) and never an address, so no address or key is in a download, a job or a log line.
+- **The name of a release** is made from what the source said ("Ann Example - The Saltmere Ledger (2021) [en] (epub)"), and ends with the source's id and the start of the file's MD5, or of a checksum of its fields. Two files of one book are then two releases, and the blocklist holds the one that failed.
+- **Whose fault a failure is.** A file that is not the one listed, not a book's or unknown to the source is the release's fault, and goes on the blocklist. A challenge, an answer that is not the source's, a server error, no answer, a wait that the source asked for, a quota that is spent and a key that is refused are the source's: the download fails with the kind `source`, the release goes on no blocklist, and it waits until the source is asked again. A file that breaks off is the source's fault twice and the release's the third time within a week, so that it is not tried for ever.
+- **More rests than the challenge's.** A source that cannot be reached or answers with a server error rests for an hour too. A 429, or a `Retry-After`, is followed. A key that is refused stops the source until a person acts.
+- **The size** that a source states is often rounded. With a stated checksum, the checksum decides; without one, the file must be between half and twice the stated size.
+- **Redirects.** Every redirect to another host is refused, to a listed one too. A step reaches a second listed host by naming it. Only a last step marked `any-host` takes an address at a host that is not listed, at a public address, with no redirect followed and no key sent.
+- **An answer needs its mark.** A definition says for its search, and for each step that reads an answer, what an answer of the source has (`expect`). One without it is not usable, because a parked page could pass for "nothing found".
+- **The engine knows no book format.** It hands over the format and the language in the source's words. The Books module leaves out a result whose format is no ebook's, and settles the language.
+- **The folder** of a fetch is `.axis-work/direct-<id>` on the volume of a downloads folder, the book's own disk first. Without a downloads folder on a disk that Axis can write, the grab is refused with the reason, and the source is not asked for the file.
+- **Limits** are counted from the rows for a UTC day. An administrator's own limit can only be stricter than the definition's. The same search of a book within 15 minutes uses what the last one found.
+- **A definition installed again** with another text switches its source off, because its terms may have changed.
+- **The ordered list is Books' alone.** `books.protocol` takes the six orders of Usenet, torrent and direct, or none. The two that it held before keep their meaning, with direct last. Movies and TV keep the one preferred kind: they have two kinds to choose from.
+- **A queue of its own.** The fetches run on the queue `books.fetch`, one at a time, so that a slow source holds up nothing else. The daemon then needs one more database connection, whether a source is on or not: an installation that sets `database.pool_size` to the least that the last version needed is told at start to raise it, before any migration runs.
+- **The fetch by another source's MD5** (`takes: md5`, and the choice of the member's route while its quota lasts) and the storage of a key are built and tested with made-up definitions, since the format needs them. The definitions of tasks 8.31 and 8.32 are not.
+- **Not built: the notices** (task 8.9). They link to the source's row on Book sources, which comes with the next pull request. Until then the reason is on the source and in the book's search.
 
 ## What Readarr teaches
 

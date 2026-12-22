@@ -660,11 +660,11 @@ Library Genesis and Anna's Archive's download for members come first, then Proje
 
 Build, first pull request:
 
-- [ ] 8.1 The definition format of a direct source, read by the definition engine within its bounds, with the fetch steps, a host left to a setting with no default, the meanings of answers (a key refused, a quota spent, a file unknown), a quota read from an answer, and a step that takes a file's MD5 from another source's result; a fuzz target `tests/fuzz/fuzz-book-source.c`.
-- [ ] 8.2 The protocol `direct` (Migration `books_sources`: `book_source` with its host and its quota last read, `book_source_use`, and the protocol in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`); a second built-in kind; a built-in kind's own folder as a property of the kind, not a YouTube branch; `axis_acquire_read_clients()` counting a built-in client apart.
-- [ ] 8.3 The fetch: HTTPS only, listed hosts only, no private address, no redirect to another host, the limits from rows, the temporary name, the checks, the challenge rest; an answer not of the definition's shape reported as a host that may be parked or seized, never as "nothing found".
-- [ ] 8.4 The preferred kind of source as an ordered list of three.
-- [ ] 8.8 The book sources' traffic kind in `src/core/axis-outbound.h`, bound as an indexer's under the scope "internet", and listed on the Outbound network page.
+- [x] 8.1 The definition format of a direct source, read by the definition engine within its bounds, with the fetch steps, a host left to a setting with no default, the meanings of answers (a key refused, a quota spent, a file unknown), a quota read from an answer, and a step that takes a file's MD5 from another source's result; a fuzz target `tests/fuzz/fuzz-book-source.c`.
+- [x] 8.2 The protocol `direct` (Migration `books_sources`: `book_source` with its host and its quota last read, `book_source_use`, and the protocol in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`); a second built-in kind; a built-in kind's own folder as a property of the kind, not a YouTube branch; `axis_acquire_read_clients()` counting a built-in client apart.
+- [x] 8.3 The fetch: HTTPS only, listed hosts only, no private address, no redirect to another host, the limits from rows, the temporary name, the checks, the challenge rest; an answer not of the definition's shape reported as a host that may be parked or seized, never as "nothing found". What was built differently from the design is in `design.md`, "Stage 6 as built, first part".
+- [x] 8.4 The preferred kind of source as an ordered list of three.
+- [x] 8.8 The book sources' traffic kind in `src/core/axis-outbound.h`, bound as an indexer's under the scope "internet", and listed on the Outbound network page.
 
 Before the second pull request (needs the owner):
 
@@ -674,6 +674,7 @@ Build, second pull request:
 
 - [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal.
 - [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) and the download for members (8.32) first, then Project Gutenberg and Standard Ebooks, which may come in a third pull request.
+- [ ] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, a quota or a daily limit spent. The first pull request stores the words of each on the source and shows them in the book's search; a notice needs the page to link to.
 - [ ] 8.7 The guide page "Get books from a direct source", and the review by someone who did not write it.
 - [ ] 8.31 The definition of Library Genesis: its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the fetch through the download for members while it is on with downloads left; the file checked against the listed MD5; the host a setting with no default.
 - [ ] 8.32 The definition of Anna's Archive's download for members, by the shape that 8.30 found: by MD5 and key only, never a search; the key a secret setting sent only to the host set; the quota read and shown; 403, 404 and 429 as `design.md` says; the download address fetched under the rules of `design.md`; the host a setting with no default.
@@ -683,11 +684,11 @@ Tests, `books`:
 
 - [ ] 8.10 `/books/sources/installed-off`: Installed and off.
 - [ ] 8.11 `/web/books/sources-switched-on`: Switched on.
-- [ ] 8.12 `/books/sources/another-host`: Another host.
-- [ ] 8.13 `/books/sources/daily-limit`: The daily limit.
-- [ ] 8.14 `/books/sources/challenge`: A challenge.
+- [x] 8.12 `/books/sources/another-host`: Another host.
+- [x] 8.13 `/books/sources/daily-limit`: The daily limit.
+- [ ] 8.14 `/books/sources/challenge`: A challenge. Built for the source: it is not asked for an hour, and says why. Open until the notice of task 8.9 is there to test.
 - [ ] 8.15 `/books/sources/no-host`: No host.
-- [ ] 8.16 `/books/sources/parked-host`: A parked host.
+- [x] 8.16 `/books/sources/parked-host`: A parked host, with a made-up source; the words are tested where the row will read them.
 - [ ] 8.17 `/books/sources/libgen-through-members`: Through the download for members.
 - [ ] 8.18 `/books/sources/libgen-own-pages`: From Library Genesis.
 - [ ] 8.19 `/books/sources/members-quota`: The quota is shown (the key in no page, log line, job or error message).
@@ -696,14 +697,15 @@ Tests, `books`:
 
 Tests, `downloaders`:
 
-- [ ] 8.20 `/download/direct/fetched-checked`: Fetched and checked.
-- [ ] 8.21 `/download/direct/checksum-differs`: A checksum that differs.
-- [ ] 8.22 `/web/downloads/direct-not-configured`: Not a configured client.
-- [ ] 8.23 `/acquire/clients/direct-not-torrent`: A torrent client is not a direct client.
+- [x] 8.20 `/download/direct/fetched-checked`: Fetched and checked.
+- [x] 8.21 `/download/direct/checksum-differs`: A checksum that differs.
+- [x] 8.22 `/web/downloads/direct-not-configured`: Not a configured client.
+- [x] 8.23 `/acquire/clients/direct-not-torrent`: A torrent client is not a direct client.
+- [x] 8.25 `/download/direct/source-fault/...`: The source is at fault (a challenge, an answer that is not its own, a failure, no answer).
 
 Tests, `outbound-binding`:
 
-- [ ] 8.24 `/outbound/book-sources/direct-interface-down`: A direct source while the interface is down.
+- [x] 8.24 `/outbound/book-sources/direct-interface-down`: A direct source while the interface is down (in `tests/test-books-sources.c`; that the connection itself is refused is `/outbound/namespace/book-source-down` in `tests/test-outbound.c`).
 
 Tests, `web-shell`:
 
