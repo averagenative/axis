@@ -202,7 +202,7 @@ test_checksum_differs(Fixture *fx, gconstpointer data)
 	/* The next search does not take it again; the source is asked as ever. */
 	axis_test_db_exec(fx->t->db, "UPDATE book_source_use SET used_at = now() - interval '1 hour'");
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "exhausted");
-	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'", "none");
 }
 
 /* What a file must be: by its first bytes and its size, whatever it was
@@ -240,7 +240,7 @@ test_not_a_book(Fixture *fx, gconstpointer data)
 		g_error("case %u: expected \"%s\", got: %s", n, cases[n].words, message);
 	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", "release false");
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", "1");
-	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'", "none");
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 }
 
@@ -311,7 +311,7 @@ test_page_in_place(Fixture *fx, gconstpointer data)
 	if (message == NULL || strstr(message, cases[n].words) == NULL)
 		g_error("case %u: expected \"%s\", got: %s", n, cases[n].words, message);
 	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", cases[n].fault);
-	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", cases[n].rest);
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'", cases[n].rest);
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", n == 5 ? "1" : "0");
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 }
@@ -406,7 +406,7 @@ test_redirect(Fixture *fx, gconstpointer data)
 	if (n == 2)
 		assert_lacks(message, "Set another host");
 	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", cases[n].fault);
-	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", cases[n].rest);
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'", cases[n].rest);
 	/* (The source's own doing is no release's fault.) */
 	if (g_str_has_prefix(cases[n].fault, "source"))
 		assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
@@ -459,7 +459,7 @@ test_step_too_large(Fixture *fx, gconstpointer data)
 	axis_test_sources_settle(fx);
 	assert_q(fx, "SELECT fault || ' ' || counted || ' ' || (message LIKE '%does not answer as Public Shelf does%') FROM"
 		" book_source_fetch", "source true true");
-	assert_q(fx, "SELECT rest_reason FROM book_source", "not_itself");
+	assert_q(fx, "SELECT rest_reason FROM book_source WHERE kind <> 'irc'", "not_itself");
 }
 
 /* One larger than the format profile takes is not fetched to its end. */
@@ -494,7 +494,7 @@ test_unknown_file(Fixture *fx, gconstpointer data)
 	axis_test_sources_settle(fx);
 	assert_q(fx, "SELECT fault || ': ' || message FROM book_source_fetch", "release: Public Shelf does not have the file.");
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", "1");
-	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'", "none");
 }
 
 /* The latest reasons that a release of a direct source was not taken for. */
@@ -556,7 +556,7 @@ test_source_fault(Fixture *fx, gconstpointer data)
 	/* The way's verdict is kept, with its source. */
 	assert_q(fx, "SELECT s.name || ' ' || w.fault || ' ' || w.counted FROM book_source_way w JOIN book_source s"
 		" ON s.id = w.source_id", cases[n].counted ? "Public Shelf source true" : "Public Shelf source false");
-	assert_q(fx, "SELECT rest_reason FROM book_source", cases[n].rest);
+	assert_q(fx, "SELECT rest_reason FROM book_source WHERE kind <> 'irc'", cases[n].rest);
 	assert_q(fx, "SELECT failure FROM download", "source");
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
 	assert_q(fx, "SELECT close_reason FROM book_grab", "failed");
@@ -566,7 +566,7 @@ test_source_fault(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 	/* The release waits for the source, and then for itself. */
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
-	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second' WHERE kind <> 'irc'");
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
 	why = reasons(fx);
 	assert_has(why, cases[n].words);
@@ -615,7 +615,7 @@ test_next_best(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_books_grab_by_hand(fx->books, book, candidate, NULL, "root", NULL, &grabbed, &error));
 	assert_has(error->message, "Public Shelf answered 500. It is not asked again before ");
 	g_clear_error(&error);
-	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second' WHERE kind <> 'irc'");
 	if (GPOINTER_TO_UINT(data) == 1) {
 		/* By hand: held by the source alone, and not by the failure. */
 		g_assert_true(axis_books_grab_by_hand(fx->books, book, candidate, NULL, "root", NULL, &grabbed, &error));
@@ -748,7 +748,7 @@ test_here(Fixture *fx, gconstpointer data)
 	assert_q(fx, "SELECT failure FROM download", "source");
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
 	assert_q(fx, "SELECT count(*) FROM book_source_way", "0");
-	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'", "none");
 	if (!disk)
 		g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 0);
 	/* Every release waits, not only the one that failed. */
@@ -850,7 +850,7 @@ test_changed_meanwhile(Fixture *fx, gconstpointer data)
 	else
 		axis_test_plex_route_full(fx->site, "/files/s1", 200, "application/epub+zip", file, NULL);
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
-	axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = NULL");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = NULL WHERE kind <> 'irc'");
 	axis_test_sources_start_queue(fx);
 	if (!at_file) {
 		gint64 end = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;

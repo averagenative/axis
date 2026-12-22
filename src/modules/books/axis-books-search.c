@@ -43,6 +43,7 @@
  */
 
 #include "modules/books/axis-books-private.h"
+#include "modules/books/axis-books-irc.h"
 #include "modules/books/axis-books-source.h"
 
 #include <string.h>
@@ -81,6 +82,7 @@ typedef struct
 	AxisBooks           *self;
 	gint64               book_id;
 	gint64               title_id;
+	gboolean             by_hand;	/* a manual search, or a grab by hand */
 	gchar               *title;
 	gchar               *author;	/* nullable: its first author */
 	/* Its format profile. */
@@ -410,6 +412,7 @@ load(
 	}
 	book = g_new0(Book, 1);
 	book->self = self;
+	book->by_hand = target->by_hand;
 	axis_db_result_get_int64(row, 0, 0, &book->book_id);
 	axis_db_result_get_int64(row, 0, 1, &book->title_id);
 	book->title = g_strdup(axis_db_result_get_text(row, 0, 2));
@@ -1343,8 +1346,8 @@ sources_search(
 	Book *book = want->data;
 
 	g_clear_pointer(&book->direct, g_hash_table_unref);
-	return axis_books_sources_search(data, book->book_id, request->title, request->author, book->isbn, cancellable, result,
-		&book->direct, error);
+	return axis_books_sources_search(data, book->book_id, request->title, request->author, book->isbn, book->by_hand,
+		cancellable, result, &book->direct, error);
 }
 
 static gboolean
@@ -1432,6 +1435,7 @@ static gboolean
 count_search(
 	AxisBooks                     *self,
 	gint64                         book_id,
+	gboolean                       arrived,
 	const AxisAcquireSearchReport *report,
 	GError                       **error
 ){
@@ -1451,6 +1455,9 @@ count_search(
 	fruitless = strcmp(report->outcome, "nothing_found") == 0 || strcmp(report->outcome, "none_acceptable") == 0 ||
 		strcmp(report->outcome, "exhausted") == 0;
 	if (!fruitless && strcmp(report->outcome, "grabbed") != 0)
+		return TRUE;
+	/* One more look at what the last search began is none of the twenty. */
+	if (fruitless && arrived)
 		return TRUE;
 	text = g_strdup_printf("Searched %d times without an acceptable release: an ebook is often posted once or not "
 		"at all. A manual search lists what the indexers have, with why each was refused; another format profile "
@@ -1518,7 +1525,14 @@ axis_books_run_search(
 	if (!axis_acquire_run_search(self->acquire, &target, cause, user, cancellable, &report, error))
 		return FALSE;
 	/* A person's look counts for nothing; every other search does. */
-	if (g_strcmp0(cause, "list") != 0 && !count_search(self, book_id, &report, error))
+	if (g_strcmp0(cause, "list") != 0 && !count_search(self, book_id, g_strcmp0(cause, "arrived") == 0, &report, error))
+		return FALSE;
+	/* When something answered, and had nothing acceptable, the channel is asked
+	 * later (IRC, stage 6b).  A search that its own list asked for never does. */
+	if (g_strcmp0(cause, "list") != 0 && g_strcmp0(cause, "arrived") != 0 && report.searched &&
+	    (g_strcmp0(report.outcome, "nothing_found") == 0 || g_strcmp0(report.outcome, "none_acceptable") == 0 ||
+	     g_strcmp0(report.outcome, "exhausted") == 0) &&
+	    !axis_books_irc_ask(self, book_id, g_strcmp0(cause, "manual") == 0, FALSE, FALSE, NULL, NULL, error))
 		return FALSE;
 	if (report_out != NULL)
 		*report_out = report;

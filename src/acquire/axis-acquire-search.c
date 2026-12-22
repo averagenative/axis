@@ -1358,13 +1358,16 @@ finish_search(
 	if (g_strcmp0(s->cause, "list") != 0) {
 		g_autoptr(GArray) steps = wait_steps(s);
 
-		ok = ok && axis_acquire_pace_steps(s->self, conn, s->want->pace_ids, steps, outcome, error);
+		ok = ok && (g_strcmp0(s->cause, "arrived") == 0 ?
+			axis_acquire_pace_arrived(s->self, conn, s->want->pace_ids, steps, outcome, error) :
+			axis_acquire_pace_steps(s->self, conn, s->want->pace_ids, steps, outcome, error));
 	}
 	ok = ok && axis_acquire_eventf(s->self, conn, s->want->owner_id, s->want, "searched", s->user, s->search_id, grab_id,
 		error, "%s%s%s%s", g_strcmp0(s->cause, "scheduled") == 0 ? "Scheduled search. " :
 		g_strcmp0(s->cause, "retry") == 0 ? "Search for the next best. " : g_strcmp0(s->cause, "added") == 0 ?
 		"Search on adding. " : g_strcmp0(s->cause, "profile") == 0 ? "Search after the quality profile changed. " :
 		g_strcmp0(s->cause, "list") == 0 ? "Manual search. " :
+		g_strcmp0(s->cause, "arrived") == 0 ? "Search after a source's list came. " :
 		"", s->how != NULL && s->how->len > 0 ? s->how->str : "",
 		s->how != NULL && s->how->len > 0 ? ". " : "", text != NULL ? text : outcome);
 	for (i = 0; ok && s->deferred != NULL && i < s->deferred->len; i++) {
@@ -1757,6 +1760,7 @@ ask_own_sources(
 ){
 	AxisIndexerSearchResult *result = NULL;
 	gboolean answered = FALSE;
+	gboolean later = FALSE;
 	guint i;
 
 	if (s->self->info->sources == NULL || !s->clients.direct)
@@ -1778,8 +1782,17 @@ ask_own_sources(
 		} else if (part->problem != NULL) {
 			g_string_append_printf(s->source_errors, "%s%s: %s", s->source_errors->len > 0 ? "; " : "", part->name,
 				part->problem);
+		} else if (part->later) {
+			g_string_append_printf(s->how, "%s%s, a direct source that answers later", s->how->len > 0 ? "; " : "",
+				part->name);
+			later = TRUE;
 		}
 	}
+	/* One that answers later is an answer without releases when nothing else
+	 * was there to ask.  When something was, and failed, the search has failed:
+	 * that says nothing of what is searched for. */
+	if (later && s->results->len == 0 && s->source_errors->len == 0)
+		answered = TRUE;
 	/* (One that was not asked, or did not answer, is no answer: a search that
 	 * nothing answered is not "nothing found".) */
 	if (answered)

@@ -215,7 +215,7 @@ refused_for(
 static gint64
 only_source(Fixture *fx)
 {
-	g_autofree gchar *id = axis_test_sources_q(&fx->s, "SELECT id FROM book_source");
+	g_autofree gchar *id = axis_test_sources_q(&fx->s, "SELECT id FROM book_source WHERE kind <> 'irc'");
 
 	g_assert_nonnull(id);
 	return g_ascii_strtoll(id, NULL, 10);
@@ -340,7 +340,7 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	assert_has(offered, "Not set");
 	assert_has(offered, "Its definition comes with Axis. Installed, it is off: you then set its host, and switch it on.");
 	assert_lacks(offered, "/on\"");
-	n = axis_test_sources_q(&fx->s, "SELECT count(*) FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT count(*) FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "0");
 
 	refused(fx, PAGE "/shipped", "definition=axis-other", 404, "There is no such book source");
@@ -372,7 +372,7 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	}
 	assert_has(saved, "The host is saved: books-mirror.example.");
 	g_free(n);
-	n = axis_test_sources_q(&fx->s, "SELECT host FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT host FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "books-mirror.example");
 	/* (Axis asks over https in any case.) */
 	act(fx, id, "host", "host=http%3A%2F%2Fbooks-mirror.example", "host");
@@ -388,7 +388,7 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	refused_for(fx, id, "on", "confirm=yes&name=Library+Genesis&revision=1", "Library Genesis was changed since you opened this "
 		"page");
 	g_free(n);
-	n = axis_test_sources_q(&fx->s, "SELECT enabled FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT enabled FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "f");
 	act(fx, id, "on", "confirm=yes&name=Library+Genesis&revision=2", "on");
 	on = page_as(fx, fx->admin, PAGE);
@@ -396,7 +396,7 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	/* Emptied, it is off again. */
 	act(fx, id, "host", "host=", "host-none");
 	g_free(n);
-	n = axis_test_sources_q(&fx->s, "SELECT enabled FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT enabled FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "f");
 }
 
@@ -418,7 +418,8 @@ test_newer(Fixture *fx, gconstpointer data)
 
 	/* (A file may not take the id of a shipped definition: the row is made older.) */
 	{
-		g_autofree gchar *sql = g_strdup_printf("UPDATE book_source SET definition = $axis$%s$axis$, version = 0", older);
+		g_autofree gchar *sql = g_strdup_printf("UPDATE book_source SET definition = $axis$%s$axis$, version = 0"
+			" WHERE kind <> 'irc'", older);
 
 		axis_test_db_exec(fx->s.t->db, sql);
 	}
@@ -476,7 +477,7 @@ test_from_file(Fixture *fx, gconstpointer data)
 			assert_has(plain, i == 0 ? "is kept for the sources that are built into Axis" : bad[i].words);
 		axis_test_reply_clear(&reply);
 	}
-	n = axis_test_sources_q(&fx->s, "SELECT count(*) FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT count(*) FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "0");
 	reply = upload(fx, text);
 	g_assert_cmpuint(reply.status, ==, 303);
@@ -513,11 +514,11 @@ test_key(Fixture *fx, gconstpointer data)
 	assert_has(set, "href=\"https://books-mirror.example/account/\"");
 	assert_has(set, "It comes with a paid membership.");
 	refused_for(fx, id, "key", "key=", "Type the key, or use the button that removes it.");
-	kept = axis_test_sources_q(&fx->s, "SELECT secret FROM book_source");
+	kept = axis_test_sources_q(&fx->s, "SELECT secret FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(kept, ==, KEY);
 	act(fx, id, "on", "", "on");
 	act(fx, id, "key", "remove=yes", "key-removed");
-	removed = axis_test_sources_q(&fx->s, "SELECT (secret IS NULL) || ' ' || enabled FROM book_source");
+	removed = axis_test_sources_q(&fx->s, "SELECT (secret IS NULL) || ' ' || enabled FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(removed, ==, "true false");
 }
 
@@ -546,7 +547,7 @@ test_limits(Fixture *fx, gconstpointer data)
 	assert_has(page, "4 seconds between two requests, at least");
 	/* What is the definition's own stays the definition's. */
 	row = axis_test_sources_q(&fx->s, "SELECT coalesce(searches_day::text, '-') || ' ' || fetches_day || ' ' || wait_s"
-		" FROM book_source");
+		" FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(row, ==, "- 3 4");
 }
 
@@ -587,7 +588,7 @@ test_notice(Fixture *fx, gconstpointer data)
 	reply = post_as(fx, fx->admin, remove, "confirm=yes");
 	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, PAGE "?done=removed");
 	axis_test_reply_clear(&reply);
-	n = axis_test_sources_q(&fx->s, "SELECT count(*) FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT count(*) FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "0");
 	axis_test_web_read_attention(fx->web);
 	after = page_as(fx, fx->admin, "/attention");
@@ -626,7 +627,8 @@ test_stale_forms(Fixture *fx, gconstpointer data)
 	refused_for(fx, id, "host", "host=third-mirror.example&revision=2", "Public Shelf was changed since you opened this page");
 	refused_for(fx, id, "limits", "searches_day=1&searches_minute=1&fetches_day=1&fetches_minute=1&wait=0&revision=2",
 		"Public Shelf was changed since you opened this page");
-	kept = axis_test_sources_q(&fx->s, "SELECT secret || ' ' || host || ' ' || coalesce(searches_day::text, '-') FROM book_source");
+	kept = axis_test_sources_q(&fx->s, "SELECT secret || ' ' || host || ' ' || coalesce(searches_day::text, '-') FROM book_source"
+		" WHERE kind <> 'irc'");
 	g_assert_cmpstr(kept, ==, KEY " other-mirror.example -");
 	act(fx, id, "limits", "searches_day=1&searches_minute=1&fetches_day=1&fetches_minute=1&wait=0&revision=3", "limits");
 }
@@ -642,7 +644,7 @@ test_unreadable(Fixture *fx, gconstpointer data)
 
 	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source (definition_id, name, version, definition, enabled)"
 		" VALUES ('broken', 'Broken Shelf', 1, 'not a definition: [', false)");
-	id = axis_test_sources_q(&fx->s, "SELECT 'source-' || id FROM book_source");
+	id = axis_test_sources_q(&fx->s, "SELECT 'source-' || id FROM book_source WHERE kind <> 'irc'");
 	page = page_as(fx, fx->admin, PAGE);
 	card = card_of(page, id);
 	assert_has(card, "Broken Shelf");
@@ -692,9 +694,11 @@ test_fetching_count(Fixture *fx, gconstpointer data)
 		assert_has(c, "Axis is fetching no file from it now.");
 	}
 	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_fetch (source_id, source_name, revision, release_name, file_key,"
-		" max_bytes, state) SELECT id, name, revision, 'a', 'md5:00000000000000000000000000000001', 100, 'queued' FROM book_source");
+		" max_bytes, state) SELECT id, name, revision, 'a', 'md5:00000000000000000000000000000001', 100, 'queued' FROM book_source"
+		" WHERE kind <> 'irc'");
 	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_fetch (source_id, source_name, revision, release_name, file_key,"
-		" max_bytes, state) SELECT id, name, revision, 'b', 'md5:00000000000000000000000000000002', 100, 'fetched' FROM book_source");
+		" max_bytes, state) SELECT id, name, revision, 'b', 'md5:00000000000000000000000000000002', 100, 'fetched' FROM book_source"
+		" WHERE kind <> 'irc'");
 	one = page_as(fx, fx->admin, PAGE);
 	{
 		g_autofree gchar *c = card_of(one, card_id);
@@ -702,7 +706,8 @@ test_fetching_count(Fixture *fx, gconstpointer data)
 		assert_has(c, "Axis is fetching 1 file from it now, or is about to.");
 	}
 	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_fetch (source_id, source_name, revision, release_name, file_key,"
-		" max_bytes, state) SELECT id, name, revision, 'c', 'md5:00000000000000000000000000000003', 100, 'fetching' FROM book_source");
+		" max_bytes, state) SELECT id, name, revision, 'c', 'md5:00000000000000000000000000000003', 100, 'fetching' FROM book_source"
+		" WHERE kind <> 'irc'");
 	two = page_as(fx, fx->admin, PAGE);
 	{
 		g_autofree gchar *c = card_of(two, card_id);
@@ -735,7 +740,7 @@ test_forms_need_a_token(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&plain);
 		axis_test_reply_clear(&wrong);
 	}
-	n = axis_test_sources_q(&fx->s, "SELECT count(*) || ' ' || bool_or(enabled) FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT count(*) || ' ' || bool_or(enabled) FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "1 false");
 }
 
@@ -766,7 +771,8 @@ test_viewer(Fixture *fx, gconstpointer data)
 			g_error("%s: %u", path, reply.status);
 		axis_test_reply_clear(&reply);
 	}
-	n = axis_test_sources_q(&fx->s, "SELECT string_agg(definition_id || ' ' || enabled, ',') FROM book_source");
+	n = axis_test_sources_q(&fx->s, "SELECT string_agg(definition_id || ' ' || enabled, ',') FROM book_source"
+		" WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "publicshelf false");
 }
 
