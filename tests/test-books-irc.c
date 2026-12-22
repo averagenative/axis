@@ -3,7 +3,7 @@
  * the lists that it keeps, what is left when no visit runs, and its files
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * (add-books-module, tasks 11.15 to 11.29 and 11.46.)  The network is a
+ * (add-books-module, tasks 11.15 to 11.37 and 11.46.)  The network is a
  * stand-in on loopback (axis-test-irc.h), which keeps every line that Axis
  * sent with its time, so that a test says what was not sent.  Every wait of a
  * visit is shortened by a tuning, and what is counted in hours and days in the
@@ -13,7 +13,10 @@
 
 #include <gio/gio.h>
 #include <glib.h>
+#include <glib/gstdio.h>
+#include <signal.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #include "axis-test-case.h"
 #include "axis-test-epub.h"
@@ -192,6 +195,12 @@ AXIS_TEST_DB_CASES(Fixture, fx->s.t != NULL)
 	g_autofree gchar *got_ = axis_test_sources_q(&(fx)->s, __VA_ARGS__); \
 	g_assert_cmpstr(got_, ==, want); \
 } while (0)
+
+static gchar *
+int_text(gint64 value)
+{
+	return g_strdup_printf("%" G_GINT64_FORMAT, value);
+}
 
 /* What the minute does. */
 static void
@@ -1784,6 +1793,719 @@ test_settle_unwanted(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── The files ──────────────────────────────────────────────────── */
+
+#define FILE_NAME NAME ".epub"
+
+/* A list that answers the book's question, as if it had come a moment ago. */
+static void
+keep_list(
+	Fixture     *fx,
+	const gchar *lines
+){
+	g_auto(GStrv) parts = g_strsplit(lines, "'", -1);
+	g_autofree gchar *quoted = g_strjoinv("''", parts);
+	guint n = 0;
+	const gchar *p;
+	g_autofree gchar *sql = NULL;
+
+	for (p = lines; *p != '\0'; p++)
+		n += *p == '\n';
+	sql = g_strdup_printf("INSERT INTO book_irc_search (source_id, revision, book_id, question, question_key, person, state, tries,"
+		" ended_at, list, n_lines, n_kept) SELECT s.id, s.revision, b.id, '" QUESTION "', 'thesaltmereledgerexample', true,"
+		" 'listed', 1, now() - interval '1 second', '%s', %u, %u FROM book_source s, book b WHERE s.kind = 'irc'", quoted, n, n);
+	axis_test_db_exec(fx->s.t->db, sql);
+}
+
+/* The book, a list in which @bots (a space between) have its file, of the
+ * size that @file is, and the file grabbed: it waits for the visit. */
+static void
+be_grabbed(
+	Fixture     *fx,
+	GBytes      *file,
+	const gchar *bots
+){
+	g_auto(GStrv) names = g_strsplit(bots, " ", -1);
+	g_autoptr(GString) lines = g_string_new(NULL);
+	guint i;
+
+	be_real(fx);
+	for (i = 0; names[i] != NULL; i++)
+		g_string_append_printf(lines, "!%s " FILE_NAME "  ::INFO:: %.2fKB\n", names[i], (gdouble)g_bytes_get_size(file) / 1024.0);
+	keep_list(fx, lines->str);
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "grabbed");
+	assert_q(fx, "queued", "SELECT state FROM book_source_fetch");
+}
+
+/* @nick gives @file when it is asked, as @change (nullable) says. */
+static void
+bot_gives(
+	Fixture                *fx,
+	const gchar            *nick,
+	GBytes                 *file,
+	guint                   times,
+	const AxisTestIrcOffer *change
+){
+	AxisTestIrcOffer offer = { NULL, NULL, NULL, 0, NULL, 0, 0, FALSE, 0 };
+	g_autofree gchar *match = g_strdup_printf("PRIVMSG #shelf :!%s ", nick);
+
+	if (change != NULL)
+		offer = *change;
+	offer.nick = nick;
+	if (offer.name == NULL)
+		offer.name = "Ann_Example_-_The_Saltmere_Ledger.epub";
+	if (offer.file == NULL)
+		offer.file = file;
+	axis_test_irc_offers(fx->irc, match, times, &offer);
+}
+
+/* What was asked of whom, and what came of it: "shelfbot taken, ...". */
+#define REQUESTS "SELECT string_agg(bot || ' ' || coalesce(outcome, state), ', ' ORDER BY id) FROM book_irc_request"
+#define FETCH    "SELECT state || ' ' || coalesce(fault, '-') || ' ' || counted FROM book_source_fetch ORDER BY id LIMIT 1"
+
+/* Nothing of IRC's is on a blocklist, and nothing of its is left on the
+ * disk's work area. */
+static void
+assert_clean(Fixture *fx)
+{
+	g_autofree gchar *path = g_build_filename(fx->s.disk, AXIS_VOLUME_WORK_DIR, NULL);
+	g_autoptr(GDir) dir = g_dir_open(path, 0, NULL);
+
+	assert_q(fx, "0", "SELECT count(*) FROM book_blocklist");
+	assert_q(fx, "0", "SELECT count(*) FROM book_source_way");
+	if (dir != NULL)
+		g_assert_cmpstr(g_dir_read_name(dir), ==, NULL);
+	g_assert_cmpuint(axis_test_irc_file_received(fx->irc), ==, 0);
+}
+
+/* Spec: From a bot to the library: the line is sent as listed, the file is
+ * received, counted, checked, named from its title and authors and imported,
+ * and nothing is sent on the connection to the bot. */
+static void
+test_file(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *filed = NULL;
+	g_autofree gchar *import = NULL;
+	AxisImportReport report;
+	AxisTestIrcOffer offer = { "ShelfBot", FILE_NAME, file, 0, NULL, 0, 0, FALSE, 0 };
+
+	be_grabbed(fx, file, "ShelfBot LanternServ");
+	/* It has no job of its own, and waits for the visit, which the grab
+	 * queued. */
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.fetch'");
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	assert_q(fx, "direct IRC", "SELECT protocol || ' ' || indexer FROM book_grab");
+	start(fx);
+	line = g_strdup_printf("PRIVMSG #shelf :!ShelfBot " FILE_NAME "  ::INFO:: %.2fKB", (gdouble)g_bytes_get_size(file) / 1024.0);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, line, WAIT));
+	/* The download says who was asked, and when. */
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT message LIKE 'Asked ShelfBot at __:__ UTC. A bot may keep a request"
+		" in its queue for a while.' AND state = 'queued' FROM download", "t", WAIT));
+	axis_test_irc_say(fx->irc, ":ShelfBot!s@bots.example.org NOTICE %n :You are number 1 in the queue");
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT spoke FROM book_irc_request", "t", WAIT));
+	axis_test_irc_offer_now(fx->irc, &offer);
+	axis_test_sources_settle(&fx->s);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 1);
+	g_assert_cmpuint(axis_test_irc_file_connections(fx->irc), ==, 1);
+	g_assert_cmpuint(axis_test_irc_file_received(fx->irc), ==, 0);
+	assert_q(fx, "shelfbot taken", REQUESTS);
+	assert_q(fx, "fetch", "SELECT string_agg(kind, ',') FROM book_source_use WHERE kind <> 'kept'");
+	assert_q(fx, "fetched true epub true", "SELECT state || ' ' || folder || ' ' || format || ' ' || (done_bytes = size_bytes)"
+		" FROM book_source_fetch");
+	folder = axis_test_sources_q(&fx->s, "SELECT rel_path FROM download WHERE state = 'completed'");
+	path = g_build_filename(fx->s.disk, folder, "The Saltmere Ledger - Ann Example.epub", NULL);
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	import = axis_test_sources_q(&fx->s, "SELECT id FROM import WHERE module = 'books' AND state = 'waiting'");
+	memset(&report, 0, sizeof(report));
+	axis_import_run(fx->s.import, g_ascii_strtoll(import, NULL, 10), NULL, &report, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(report.state, ==, "imported");
+	filed = g_build_filename(fx->s.disk, "books", "Ann Example", "The Saltmere Ledger",
+		"The Saltmere Ledger - Ann Example.epub", NULL);
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+	axis_test_sources_settle(&fx->s);
+	assert_clean(fx);
+}
+
+/* From nothing acceptable to a filed book without a person: the scheduler's
+ * search, the channel's list, the search that it asks for, the grab and the
+ * file. */
+static void
+test_by_itself(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+
+	be_real(fx);
+	bot_lists(fx, "!GateServ " NAME " (Retail).epub\r\n!ShelfBot " NAME ".pdf ::INFO:: 4MB");
+	{
+		AxisTestIrcOffer change = { NULL, NAME " (Retail).epub", NULL, 0, NULL, 0, 0, FALSE, 0 };
+
+		bot_gives(fx, "GateServ", file, 0, &change);
+	}
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "nothing_found");
+	later(fx, 3600);
+	axis_test_sources_start_queue_searching(&fx->s);
+	minute(fx);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state FROM book_source_fetch", "fetched", WAIT));
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 2);
+	assert_q(fx, "arrived grabbed", "SELECT cause || ' ' || outcome FROM book_search ORDER BY id DESC LIMIT 1");
+	assert_q(fx, "gateserv taken", REQUESTS);
+}
+
+/* Offers that nobody asked for. */
+static const AxisTestIrcOffer unasked[] = {
+	{ "LanternServ", FILE_NAME, NULL, 0, NULL, 0, 0, FALSE, 0 },
+	{ "ShelfBot", "Ann Example - Copper Lanterns.epub", NULL, 0, NULL, 0, 0, FALSE, 0 },
+	{ "ShelfBot", NAME ".mobi", NULL, 0, NULL, 0, 0, FALSE, 0 },
+	{ "ShelfBot", LIST, NULL, 0, NULL, 0, 0, FALSE, 0 },
+	{ "Keeper", "../../" FILE_NAME, NULL, 0, NULL, 0, 0, FALSE, 0 }
+};
+
+/* Spec: An offer not asked for: from another nickname, and of another name: no
+ * answer, no connection, nothing written, and the request stays in hand; and
+ * one after its time. */
+static void
+test_offer_not_asked(Fixture *fx, gconstpointer data)
+{
+	guint which = GPOINTER_TO_UINT(data);
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisBooksIrcTuning wait;
+	guint sent;
+
+	be_grabbed(fx, file, "ShelfBot");
+	if (which == G_N_ELEMENTS(unasked)) {
+		fast(&wait);
+		wait.silent = 150;
+		wait.quiet = 60000;
+		tune(fx, &wait);
+	}
+	start(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PRIVMSG", WAIT));
+	if (which == G_N_ELEMENTS(unasked)) {
+		AxisTestIrcOffer late = { "ShelfBot", FILE_NAME, file, 0, NULL, 0, 0, FALSE, 0 };
+
+		g_assert_true(axis_test_wait_query(fx->s.t->db, REQUESTS, "shelfbot silent", WAIT));
+		axis_test_irc_offer_now(fx->irc, &late);
+	} else {
+		AxisTestIrcOffer offer = unasked[which];
+
+		offer.file = file;
+		axis_test_irc_offer_now(fx->irc, &offer);
+	}
+	sent = axis_test_irc_count(fx->irc, "");
+	axis_test_irc_say(fx->irc, "PING :the-end");
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end", WAIT));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, ""), ==, sent + 1);
+	g_assert_cmpuint(axis_test_irc_file_connections(fx->irc), ==, 0);
+	assert_q(fx, "f", "SELECT folder FROM book_source_fetch");
+	assert_clean(fx);
+	if (which < G_N_ELEMENTS(unasked)) {
+		AxisTestIrcOffer good = { "ShelfBot", FILE_NAME, file, 0, NULL, 0, 0, FALSE, 0 };
+
+		assert_q(fx, "shelfbot asked", REQUESTS);
+		axis_test_irc_offer_now(fx->irc, &good);
+		axis_test_sources_settle(&fx->s);
+		assert_q(fx, "shelfbot taken", REQUESTS);
+	}
+}
+
+/* An offer that Axis refuses, how the request ends, and what the row says. */
+typedef struct
+{
+	AxisTestIrcOffer  change;
+	const gchar      *outcome;
+	const gchar      *says;
+} BadOffer;
+
+static const BadOffer bad_offers[] = {
+	{ { NULL, NULL, NULL, 0, NULL, -1, 0, FALSE, 0 }, "bad_offer", "*passive offer*" },
+	{ { NULL, NULL, NULL, 0, "167772161", 5000, 0, FALSE, 0 }, "bad_offer",
+	  "ShelfBot offered the file at an address that is not public." },
+	{ { NULL, NULL, NULL, 0, "2001:db8::7", 5000, 0, FALSE, 0 }, "bad_offer", "ShelfBot offered the file in a way that*" },
+	{ { NULL, NULL, NULL, 0, NULL, 80, 0, FALSE, 0 }, "bad_offer", "ShelfBot offered the file in a way that*" },
+	{ { NULL, NULL, NULL, -1, NULL, 0, 0, FALSE, 0 }, "bad_offer", "ShelfBot offered the file in a way that*" },
+	{ { NULL, NULL, NULL, 4000000, NULL, 0, 0, FALSE, 0 }, "bad_file", "ShelfBot offered a file that is not of about*" },
+	{ { NULL, NULL, NULL, G_GINT64_CONSTANT(4000000000), NULL, 0, 0, FALSE, 0 }, "bad_file",
+	  "ShelfBot offered a file that is larger than the format profile takes." }
+};
+
+/* Spec: A passive offer, an address that is not public or is no number of 32
+ * bits, a low port: no connection, and the next bot is asked. */
+static void
+test_bad_offer(Fixture *fx, gconstpointer data)
+{
+	const BadOffer *one = &bad_offers[GPOINTER_TO_UINT(data)];
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autofree gchar *want = g_strdup_printf("shelfbot %s, lanternserv taken", one->outcome);
+	g_autofree gchar *says = NULL;
+
+	be_grabbed(fx, file, "ShelfBot LanternServ");
+	bot_gives(fx, "ShelfBot", file, 0, &one->change);
+	bot_gives(fx, "LanternServ", file, 0, NULL);
+	start(fx);
+	axis_test_sources_settle(&fx->s);
+	visit_over(fx);
+	assert_q(fx, want, REQUESTS);
+	/* (One connection: to the bot that was asked next.) */
+	g_assert_cmpuint(axis_test_irc_file_connections(fx->irc), ==, 1);
+	says = axis_test_sources_q(&fx->s, "SELECT message FROM book_irc_request ORDER BY id LIMIT 1");
+	if (!g_pattern_match_simple(one->says, says))
+		g_error("the row says \"%s\"", says);
+	assert_q(fx, "0", "SELECT count(*) FROM book_blocklist");
+	g_assert_cmpuint(axis_test_irc_file_received(fx->irc), ==, 0);
+}
+
+/* Spec: Larger than it said: nothing past the offered size is read, and an EPUB
+ * that is cut short is found before the import. */
+static void
+test_larger_than_said(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	gint64 size = (gint64)g_bytes_get_size(file);
+	AxisTestIrcOffer more = { NULL, NULL, NULL, 0, NULL, 0, 0, FALSE, 500000 };
+	AxisTestIrcOffer cut = { NULL, NULL, NULL, 0, NULL, 0, 0, FALSE, 0 };
+
+	/* The first says less than it gives; the second goes on past what it
+	 * said. */
+	cut.size = size * 2 / 3;
+	be_grabbed(fx, file, "ShelfBot LanternServ");
+	bot_gives(fx, "ShelfBot", file, 0, &cut);
+	bot_gives(fx, "LanternServ", file, 0, &more);
+	start(fx);
+	axis_test_sources_settle(&fx->s);
+	visit_over(fx);
+	assert_q(fx, "shelfbot bad_file, lanternserv taken", REQUESTS);
+	assert_q(fx, "t", "SELECT message LIKE 'The file that ShelfBot gave cannot be read as EPUB: %%' FROM book_irc_request ORDER BY id"
+		" LIMIT 1");
+	{
+		g_autofree gchar *want = int_text(size);
+
+		assert_q(fx, want, "SELECT size_bytes FROM book_source_fetch");
+	}
+	assert_q(fx, "completed", "SELECT state FROM download");
+}
+
+/* Spec: A transfer that breaks, stalls or takes too long: the same bot once
+ * more, five minutes later, from the start, and then the next. */
+static void
+test_broken_transfer(Fixture *fx, gconstpointer data)
+{
+	guint which = GPOINTER_TO_UINT(data);
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisTestIrcOffer change = { NULL, NULL, NULL, 0, NULL, 0, 12000, which > 0, 0 };
+	AxisBooksIrcTuning wait;
+
+	fast(&wait);
+	if (which == 1)
+		wait.idle = 200;
+	if (which == 2)
+		wait.file = 300;
+	wait.quiet = 60000;
+	tune(fx, &wait);
+	/* (A port where nobody listens any more.) */
+	if (which == 3)
+		change.port = 1;
+	be_grabbed(fx, file, "ShelfBot LanternServ");
+	if (which == 3) {
+		g_autoptr(GSocketListener) listener = g_socket_listener_new();
+		guint16 port = g_socket_listener_add_any_inet_port(listener, NULL, NULL);
+
+		g_socket_listener_close(listener);
+		change.port = port;
+	}
+	bot_gives(fx, "ShelfBot", file, 0, &change);
+	bot_gives(fx, "LanternServ", file, 0, NULL);
+	start(fx);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, REQUESTS, "shelfbot broke", WAIT));
+	assert_q(fx, "queued", "SELECT state FROM book_source_fetch");
+	/* What came of it is gone, and nobody is asked before its time. */
+	assert_clean(fx);
+	axis_test_pump_for(300);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 1);
+	later(fx, 300);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, REQUESTS, "shelfbot broke, shelfbot broke, lanternserv taken", WAIT));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 3);
+	assert_q(fx, "0", "SELECT count(*) FROM book_blocklist");
+}
+
+/* Spec: every row of the two tables of faults: nothing from IRC is ever on the
+ * blocklist. */
+typedef enum
+{
+	BLAME_LOCKED,	/* every bot gives a file that a DRM locks */
+	BLAME_NO_BOOK,	/* what is none, too small, and of another format */
+	BLAME_SILENT,	/* nobody says anything */
+	BLAME_FOUR,	/* four requests, and a fifth bot is not asked */
+	BLAME_MUTE,	/* the channel does not take the message */
+	BLAME_DISK,	/* the disk takes no file */
+	BLAME_AWAY,	/* no bot of the list is in the channel */
+	BLAME_NO_ROOM	/* the disk is gone before anyone is asked */
+} Blame;
+
+static void
+test_blame(Fixture *fx, gconstpointer data)
+{
+	Blame which = GPOINTER_TO_UINT(data);
+	static const gchar other[] = "Nothing here begins as a book does, nor as a page.";
+	g_autoptr(GBytes) good = axis_test_sources_epub();
+	g_autoptr(GBytes) locked = NULL;
+	g_autoptr(GBytes) text = NULL;
+	g_autoptr(GBytes) small = g_bytes_new_from_bytes(good, 0, 9000);
+	g_autoptr(GBytes) page = NULL;
+	AxisBooksIrcTuning wait;
+	struct rlimit was;
+	struct rlimit now;
+
+	{
+		g_autoptr(GString) filler = g_string_new(NULL);
+		AxisTestEpubPart part;
+		guint i;
+
+		for (i = 0; i < 400; i++)
+			g_string_append_printf(filler, "<p>Line %u of a ledger that is locked.</p>", i);
+		memset(&part, 0, sizeof(part));
+		part.name = "OEBPS/one.xhtml";
+		part.media_type = "application/xhtml+xml";
+		part.spine = TRUE;
+		part.data = filler->str;
+		locked = g_byte_array_free_to_bytes(axis_test_epub_build("The Saltmere Ledger", NULL, &part, 1, "META-INF/rights.xml"));
+		text = g_bytes_new(other, strlen(other));
+		g_string_prepend(filler, "<!DOCTYPE html><html><body>");
+		page = g_bytes_new(filler->str, filler->len);
+	}
+	fast(&wait);
+	if (which == BLAME_SILENT || which == BLAME_FOUR)
+		wait.silent = 150;
+	tune(fx, &wait);
+	be_grabbed(fx, which == BLAME_LOCKED ? locked : which == BLAME_NO_BOOK ? page : good, which == BLAME_FOUR ?
+		"ShelfBot LanternServ CopperBot GateServ MillBot" : which == BLAME_NO_BOOK ? "ShelfBot LanternServ CopperBot" :
+		"ShelfBot LanternServ");
+	switch (which) {
+	case BLAME_LOCKED:
+		bot_gives(fx, "ShelfBot", locked, 0, NULL);
+		bot_gives(fx, "LanternServ", locked, 0, NULL);
+		break;
+	case BLAME_NO_BOOK:
+		bot_gives(fx, "ShelfBot", page, 0, NULL);
+		bot_gives(fx, "LanternServ", text, 0, NULL);
+		bot_gives(fx, "CopperBot", small, 0, NULL);
+		break;
+	case BLAME_MUTE:
+		axis_test_irc_on(fx->irc, "PRIVMSG", ":" AXIS_TEST_IRC_SERVER " 404 %n #shelf :Cannot send to channel");
+		break;
+	case BLAME_AWAY:
+		axis_test_irc_names(fx->irc, "+MillBot LanternServ @Keeper");
+		break;
+	default:
+		bot_gives(fx, "ShelfBot", good, which == BLAME_DISK ? 0 : 1, NULL);
+		if (which == BLAME_SILENT || which == BLAME_FOUR)
+			axis_test_irc_forget(fx->irc);
+		break;
+	}
+	g_assert_cmpint(getrlimit(RLIMIT_FSIZE, &was), ==, 0);
+	if (which == BLAME_DISK) {
+		signal(SIGXFSZ, SIG_IGN);
+		now = was;
+		now.rlim_cur = 20000;
+		g_assert_cmpint(setrlimit(RLIMIT_FSIZE, &now), ==, 0);
+	}
+	if (which == BLAME_NO_ROOM) {
+		g_autofree gchar *marker = g_build_filename(fx->s.disk, ".axis-volume", NULL);
+
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+		g_assert_cmpint(g_remove(marker), ==, 0);
+	}
+	start(fx);
+	axis_test_sources_settle(&fx->s);
+	setrlimit(RLIMIT_FSIZE, &was);
+	visit_over(fx);
+	switch (which) {
+	case BLAME_LOCKED:
+		assert_q(fx, "shelfbot bad_file, lanternserv bad_file", REQUESTS);
+		assert_q(fx, "failed source true", FETCH);
+		assert_q(fx, "No bot is left to ask. The file that ShelfBot gave is locked by DRM. The file that LanternServ gave is locked by"
+			" DRM.", "SELECT message FROM book_source_fetch");
+		break;
+	case BLAME_NO_BOOK:
+		assert_q(fx, "shelfbot bad_file, lanternserv bad_file, copperbot bad_file", REQUESTS);
+		assert_q(fx, "failed source true", FETCH);
+		break;
+	case BLAME_SILENT:
+		assert_q(fx, "shelfbot silent, lanternserv silent", REQUESTS);
+		assert_q(fx, "failed source true", FETCH);
+		/* Two silent bots, and not the source, rest. */
+		assert_q(fx, "t", "SELECT rest_reason IS NULL FROM book_source WHERE kind = 'irc'");
+		break;
+	case BLAME_FOUR:
+		assert_q(fx, "shelfbot silent, lanternserv silent, copperbot silent, gateserv silent", REQUESTS);
+		assert_q(fx, "failed source true", FETCH);
+		assert_q(fx, "t", "SELECT rest_reason IS NULL FROM book_source WHERE kind = 'irc'");
+		break;
+	case BLAME_MUTE:
+		assert_q(fx, "shelfbot lost", REQUESTS);
+		assert_q(fx, "failed source false", FETCH);
+		assert_q(fx, "refused", "SELECT rest_reason FROM book_source WHERE kind = 'irc'");
+		break;
+	case BLAME_AWAY:
+		assert_q(fx, NULL, REQUESTS);
+		assert_q(fx, "failed source true", FETCH);
+		g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 0);
+		break;
+	case BLAME_NO_ROOM:
+		assert_q(fx, NULL, REQUESTS);
+		assert_q(fx, "failed here false", FETCH);
+		g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 0);
+		return;
+	default:
+		assert_q(fx, "shelfbot stopped", REQUESTS);
+		assert_q(fx, "failed here false", FETCH);
+		break;
+	}
+	assert_q(fx, "source", "SELECT failure FROM download ORDER BY id LIMIT 1");
+	assert_clean(fx);
+	/* The release waits, with the reason, and is not ruled out. */
+	if (which == BLAME_MUTE)
+		return;
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "waiting");
+	assert_q(fx, "t", "SELECT reasons::text LIKE '%%source_waits%%' AND NOT blocklisted FROM book_candidate ORDER BY id DESC LIMIT 1");
+}
+
+/* What the bots did with earlier requests of a file: "bot outcome age_s",
+ * and whether each may be asked now for this file and for another. */
+static void
+test_bot_rests(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *past[4];	/* "outcome days file" */
+		gboolean     this_file;
+		gboolean     another;
+	} cases[] = {
+		{ { NULL }, TRUE, TRUE },
+		{ { "silent 0.9 a" }, FALSE, FALSE },
+		{ { "silent 1.1 a" }, TRUE, TRUE },
+		{ { "not_given 0.5 a" }, FALSE, FALSE },
+		{ { "bad_offer 0.5 b" }, FALSE, FALSE },
+		{ { "broke 0.5 a" }, TRUE, TRUE },
+		{ { "broke 0.6 a", "broke 0.5 a" }, FALSE, FALSE },
+		{ { "broke 0.6 a", "lost 0.55 a", "broke 0.5 b" }, FALSE, FALSE },
+		{ { "broke 2 a", "taken 1.5 b", "broke 0.5 a" }, TRUE, TRUE },
+		/* A file that was no book, for 30 days, and no other file. */
+		{ { "bad_file 29 a" }, FALSE, TRUE },
+		{ { "bad_file 31 a" }, TRUE, TRUE },
+		{ { "bad_file 0.1 a" }, FALSE, TRUE },
+		/* Three times within 30 days, those that were lost not counted. */
+		{ { "taken 20 a", "broke 10 a", "taken 5 a" }, FALSE, TRUE },
+		{ { "taken 31 a", "broke 10 a", "taken 5 a" }, TRUE, TRUE },
+		{ { "lost 20 a", "lost 10 a", "lost 5 a", "lost 1 a" }, TRUE, TRUE },
+		{ { "silent 0.5 a", "lost 0.4 a" }, FALSE, FALSE }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(AxisBooksIrcBots) bots = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *a = g_strnfill(64, 'a');
+		g_autofree gchar *b = g_strnfill(64, 'b');
+		g_autofree gchar *this_file = g_strconcat("id:", a, NULL);
+		g_autofree gchar *another = g_strconcat("id:", b, NULL);
+		gint64 until = 0;
+		guint k;
+
+		axis_test_db_exec(fx->s.t->db, "DELETE FROM book_source_fetch");
+		for (k = 0; k < G_N_ELEMENTS(cases[i].past) && cases[i].past[k] != NULL; k++) {
+			g_autofree gchar *fetch = add_fetch(fx, "removed");
+			g_auto(GStrv) words = g_strsplit(cases[i].past[k], " ", 3);
+			g_autofree gchar *sql = g_strdup_printf("INSERT INTO book_irc_request (source_id, fetch_id, file_key, bot, line, state,"
+				" outcome, ended_at) SELECT source_id, id, 'id:' || repeat('%s', 64), 'shelfbot', '!ShelfBot a.epub', 'ended', '%s',"
+				" now() - %s * interval '1 day' FROM book_source_fetch WHERE id = %s", words[2], words[0], words[1], fetch);
+
+			axis_test_db_exec(fx->s.t->db, sql);
+		}
+		bots = axis_books_irc_bots_new(fx->s.books, fx->source, &error);
+		g_assert_no_error(error);
+		g_test_message("case %u", i);
+		g_assert_cmpint(axis_books_irc_bot_may(bots, "ShelfBot", this_file, &until), ==, cases[i].this_file);
+		g_assert_cmpint(until > 0, ==, !cases[i].this_file);
+		g_assert_cmpint(axis_books_irc_bot_may(bots, "ShelfBot", another, NULL), ==, cases[i].another);
+		/* It is that bot's alone. */
+		g_assert_true(axis_books_irc_bot_may(bots, "LanternServ", this_file, NULL));
+	}
+}
+
+/* Spec: a bot that says "sorry" or "denied" is not waited for, and one that
+ * names the file in it is not taken for one that does; one that holds a
+ * request is waited for, for a while. */
+static void
+test_bot_says_no(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisBooksIrcTuning wait;
+
+	fast(&wait);
+	wait.silent = 300;
+	wait.held = 900;
+	tune(fx, &wait);
+	be_grabbed(fx, file, "ShelfBot LanternServ CopperBot");
+	axis_test_irc_on(fx->irc, ":!ShelfBot", ":ShelfBot!s@bots.example.org NOTICE %n :\00304Sorry\003, I do not have " FILE_NAME);
+	/* It holds the request, and never offers. */
+	axis_test_irc_on(fx->irc, ":!LanternServ", ":LanternServ!s@bots.example.org PRIVMSG %n :You are number 7 in the queue");
+	bot_gives(fx, "CopperBot", file, 0, NULL);
+	start(fx);
+	axis_test_sources_settle(&fx->s);
+	visit_over(fx);
+	assert_q(fx, "shelfbot not_given, lanternserv not_given, copperbot taken", REQUESTS);
+	assert_q(fx, "ShelfBot does not give the file. LanternServ offered nothing within two hours.", "SELECT string_agg(message, ' '"
+		" ORDER BY id) FROM book_irc_request");
+	/* (It was waited for while it held the request, and the first was not.) */
+	g_assert_cmpint(axis_test_irc_when(fx->irc, 1, "PRIVMSG") - axis_test_irc_when(fx->irc, 0, "PRIVMSG"), <, 800 * 1000);
+	g_assert_cmpint(axis_test_irc_when(fx->irc, 2, "PRIVMSG") - axis_test_irc_when(fx->irc, 1, "PRIVMSG"), >=, 880 * 1000);
+	assert_q(fx, "0", "SELECT count(*) FROM book_blocklist");
+}
+
+/* Spec: one bot has one request in hand, four bots four, and no fifth. */
+static void
+test_in_hand(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const bots[] = { "ShelfBot", "ShelfBot", "LanternServ", "CopperBot", "GateServ", "MillBot" };
+	AxisBooksIrcTuning wait;
+	guint i;
+
+	fast(&wait);
+	wait.silent = wait.held = 60000;
+	tune(fx, &wait);
+	for (i = 0; i < G_N_ELEMENTS(bots); i++) {
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO book_source_fetch (source_id, source_name, revision, release_name,"
+			" file_key, max_bytes, size_bytes, volume_id, fields) SELECT id, name, revision, 'Ledger %u (epub) [irc aaaaaaaa]', 'id:' ||"
+			" lpad('%u', 64, 'a'), 1000000, 40000, %" G_GINT64_FORMAT ", '{\"line1\": \"!%s Ann Example - Ledger %u.epub\"}'"
+			" FROM book_source WHERE kind = 'irc'", i, i, fx->s.volume_id, bots[i], i);
+
+		axis_test_db_exec(fx->s.t->db, sql);
+	}
+	start(fx);
+	minute(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 4, "PRIVMSG", WAIT));
+	axis_test_pump_for(400);
+	assert_q(fx, "copperbot asked, gateserv asked, lanternserv asked, shelfbot asked", "SELECT string_agg(bot || ' ' || state, ', '"
+		" ORDER BY bot) FROM book_irc_request");
+	assert_spaced(fx, 4, 100);
+	/* A place is free when one says no, and the second file of the first bot is
+	 * asked for when that is it. */
+	axis_test_irc_say(fx->irc, ":GateServ!s@bots.example.org NOTICE %n :Denied");
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, ":!MillBot", WAIT));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, ":!ShelfBot"), ==, 1);
+	assert_q(fx, "4", "SELECT count(*) FROM book_irc_request WHERE state <> 'ended'");
+}
+
+/* Spec: the bots with a mark alone are asked, and who is there is asked again
+ * before one is chosen. */
+static void
+test_names(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisBooksIrcTuning wait;
+
+	/* (What was read at the start is old when the first bot is chosen.) */
+	fast(&wait);
+	wait.names = 200;
+	wait.first = 400;
+	tune(fx, &wait);
+	axis_test_irc_names(fx->irc, "ShelfBot CopperBot @Keeper");
+	be_grabbed(fx, file, "ShelfBot LanternServ CopperBot");
+	/* It comes while Axis is there. */
+	axis_test_irc_on_first(fx->irc, 1, "NAMES", ":" AXIS_TEST_IRC_SERVER " 353 %n = #shelf :%n ShelfBot\n"
+		":" AXIS_TEST_IRC_SERVER " 353 %n = #shelf :%LanternServ CopperBot @Keeper\n"
+		":" AXIS_TEST_IRC_SERVER " 366 %n #shelf :End of /NAMES list.");
+	bot_gives(fx, "LanternServ", file, 0, NULL);
+	start(fx);
+	axis_test_sources_settle(&fx->s);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "NAMES #shelf"), >=, 1);
+	assert_q(fx, "lanternserv taken", REQUESTS);
+}
+
+/* Spec: what a restart does with a file; and a file that was coming when the
+ * source was switched off, changed, or its download removed gets no name. */
+typedef enum
+{
+	MEANWHILE_STOPPED,	/* Axis stops while a bot has the request */
+	MEANWHILE_STOPPED_COMING,	/* and while the file comes */
+	MEANWHILE_OFF,
+	MEANWHILE_CHANGED,
+	MEANWHILE_REMOVED
+} Meanwhile;
+
+static void
+test_meanwhile(Fixture *fx, gconstpointer data)
+{
+	Meanwhile which = GPOINTER_TO_UINT(data);
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisTestIrcOffer slow = { NULL, NULL, NULL, 0, NULL, 0, 12000, TRUE, 0 };
+	gint64 began;
+
+	be_grabbed(fx, file, "ShelfBot LanternServ");
+	if (which != MEANWHILE_STOPPED)
+		bot_gives(fx, "ShelfBot", file, 1, &slow);
+	start(fx);
+	if (which == MEANWHILE_STOPPED) {
+		g_assert_true(axis_test_irc_wait(fx->irc, 1, "PRIVMSG", WAIT));
+	} else {
+		g_assert_true(axis_test_wait_query(fx->s.t->db, REQUESTS, "shelfbot taking", WAIT));
+		assert_q(fx, "fetching true", "SELECT state || ' ' || folder FROM book_source_fetch");
+	}
+	bot_gives(fx, "ShelfBot", file, 0, NULL);
+	began = g_get_monotonic_time();
+	switch (which) {
+	case MEANWHILE_STOPPED:
+	case MEANWHILE_STOPPED_COMING:
+		axis_test_sources_stop_queue(&fx->s);
+		assert_q(fx, "shelfbot lost", REQUESTS);
+		assert_q(fx, "queued - false", FETCH);
+		assert_clean(fx);
+		/* Held against nobody: the same bot is asked once more. */
+		start(fx);
+		minute(fx);
+		axis_test_sources_settle(&fx->s);
+		visit_over(fx);
+		assert_q(fx, "shelfbot lost, shelfbot taken", REQUESTS);
+		return;
+	case MEANWHILE_OFF:
+		switch_to(fx, FALSE);
+		break;
+	case MEANWHILE_CHANGED:
+		set(fx, NULL, NULL, "#another", NULL);
+		break;
+	default: {
+		g_autofree gchar *id = axis_test_sources_q(&fx->s, "SELECT id FROM download");
+		g_autoptr(GError) error = NULL;
+
+		axis_downloads_remove(fx->s.downloads, g_ascii_strtoll(id, NULL, 10), TRUE, &error);
+		g_assert_no_error(error);
+		g_assert_true(axis_test_wait_query(fx->s.t->db, REQUESTS, "shelfbot stopped", WAIT));
+		assert_q(fx, "removed - false", FETCH);
+		break;
+	}
+	}
+	visit_over(fx);
+	/* Within a look, here a few hundredths of a second. */
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 10 * G_USEC_PER_SEC);
+	if (which != MEANWHILE_REMOVED) {
+		axis_test_sources_settle(&fx->s);
+		assert_q(fx, "failed source false", FETCH);
+		assert_q(fx, "source", "SELECT failure FROM download ORDER BY id LIMIT 1");
+	}
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 1);
+	minute(fx);
+	assert_clean(fx);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1856,6 +2578,43 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/settle/handed-over", test_settle_unwanted, GUINT_TO_POINTER(3));
 	ADD_CASE("/books/irc/settle/not-monitored", test_settle_unwanted, GUINT_TO_POINTER(4));
 
+	ADD_CASE("/books/irc/file", test_file, NULL);
+	ADD_CASE("/books/irc/by-itself", test_by_itself, NULL);
+	ADD_CASE("/books/irc/offer-not-asked/another-nickname", test_offer_not_asked, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/offer-not-asked/another-name", test_offer_not_asked, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/offer-not-asked/another-format", test_offer_not_asked, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/offer-not-asked/a-list", test_offer_not_asked, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/offer-not-asked/a-path", test_offer_not_asked, GUINT_TO_POINTER(4));
+	ADD_CASE("/books/irc/offer-not-asked/after-its-time", test_offer_not_asked, GUINT_TO_POINTER(5));
+	ADD_CASE("/books/irc/bad-offer/passive", test_bad_offer, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/bad-offer/private-address", test_bad_offer, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/bad-offer/ipv6", test_bad_offer, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/bad-offer/low-port", test_bad_offer, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/bad-offer/no-size", test_bad_offer, GUINT_TO_POINTER(4));
+	ADD_CASE("/books/irc/bad-offer/another-size", test_bad_offer, GUINT_TO_POINTER(5));
+	ADD_CASE("/books/irc/bad-offer/too-large", test_bad_offer, GUINT_TO_POINTER(6));
+	ADD_CASE("/books/irc/larger-than-said", test_larger_than_said, NULL);
+	ADD_CASE("/books/irc/broken-transfer/breaks", test_broken_transfer, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/broken-transfer/stalls", test_broken_transfer, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/broken-transfer/too-long", test_broken_transfer, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/broken-transfer/not-reached", test_broken_transfer, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/blame/locked", test_blame, GUINT_TO_POINTER(BLAME_LOCKED));
+	ADD_CASE("/books/irc/blame/no-book", test_blame, GUINT_TO_POINTER(BLAME_NO_BOOK));
+	ADD_CASE("/books/irc/blame/silent", test_blame, GUINT_TO_POINTER(BLAME_SILENT));
+	ADD_CASE("/books/irc/blame/four-requests", test_blame, GUINT_TO_POINTER(BLAME_FOUR));
+	ADD_CASE("/books/irc/blame/mute", test_blame, GUINT_TO_POINTER(BLAME_MUTE));
+	ADD_CASE("/books/irc/blame/disk", test_blame, GUINT_TO_POINTER(BLAME_DISK));
+	ADD_CASE("/books/irc/blame/away", test_blame, GUINT_TO_POINTER(BLAME_AWAY));
+	ADD_CASE("/books/irc/blame/no-disk", test_blame, GUINT_TO_POINTER(BLAME_NO_ROOM));
+	ADD_CASE("/books/irc/bot-rests/which", test_bot_rests, NULL);
+	ADD_CASE("/books/irc/bot-rests/says-no", test_bot_says_no, NULL);
+	ADD_CASE("/books/irc/bot-rests/in-hand", test_in_hand, NULL);
+	ADD_CASE("/books/irc/bot-rests/names", test_names, NULL);
+	ADD_CASE("/books/irc/restart/request", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_STOPPED));
+	ADD_CASE("/books/irc/restart/file", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_STOPPED_COMING));
+	ADD_CASE("/books/irc/switched-off/file", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_OFF));
+	ADD_CASE("/books/irc/switched-off/file-another-channel", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_CHANGED));
+	ADD_CASE("/books/irc/switched-off/download-removed", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_REMOVED));
 
 	return g_test_run();
 }
