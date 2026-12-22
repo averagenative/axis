@@ -313,7 +313,7 @@ axis_books_query_author(const gchar *author);
 /* The version of the rules by which a file is matched, raised by one with
  * each change that lets a file fit a book it did not: a file of the import
  * folder that waits for a person by older rules is matched once more. */
-#define AXIS_BOOKS_MATCH_RULES 2
+#define AXIS_BOOKS_MATCH_RULES 3
 
 /* @title as it is matched: without the trailing bracketed groups that name
  * a position or a series ("Grey (Saltmere Cycle #3)") and, when it begins with

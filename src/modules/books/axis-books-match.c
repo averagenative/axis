@@ -961,7 +961,9 @@ settle(
 		axis_db_result_get_boolean(work, 0, 2, &partial);
 		axis_db_result_get_boolean(work, 0, 3, &has);
 		subtitle = axis_db_result_get_text(work, 0, 1);
-		if (partial || (subtitle != NULL && subtitle[0] != '\0' && only_volume(subtitle)))
+		/* (A subtitle that only notes the edition, "30th Anniversary
+		 * Edition", tells no volume.) */
+		if (partial || (subtitle != NULL && subtitle[0] != '\0' && only_volume(subtitle) && !edition_note(subtitle)))
 			continue;
 		if (!axis_db_conn_exec(conn, "SELECT a.name FROM meta_book_credit c JOIN meta_book_author a"
 		        " ON a.id = c.author_id WHERE c.title_id = $1::bigint AND c.role = 'author' ORDER BY c.position"
