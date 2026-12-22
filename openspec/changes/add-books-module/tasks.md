@@ -672,25 +672,25 @@ Before the second pull request (needs the owner):
 
 Build, second pull request:
 
-- [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal. Install refuses an id that begins with `axis.`, which is the IRC source's.
-- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, then Project Gutenberg and Standard Ebooks, which may come in a third pull request.
-- [ ] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, a quota or a daily limit spent. The first pull request stores the words of each on the source and shows them in the book's search; a notice needs the page to link to.
-- [ ] 8.7 The guide page "Get books from a direct source", and the review by someone who did not write it.
-- [ ] 8.31 The definition of Library Genesis: its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the file checked against the listed MD5; the host a setting with no default.
+- [x] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal. Install refuses an id that begins with `axis.`, which is the IRC source's. What was built differently is in `design.md`, "Stage 6 as built, second part".
+- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, which is built, then Project Gutenberg and Standard Ebooks, which come in a third pull request.
+- [x] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, and, while a book waits for it, a quota or a daily limit spent.
+- [ ] 8.7 The guide page "Get books from a direct source" (`docs/37-get-books-from-a-direct-source.md`, written), and the review by someone who did not write it (open).
+- [x] 8.31 The definition of Library Genesis (`data/definitions/books/axis-library-genesis.yml`): its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the file checked against the listed MD5; the host a setting with no default.
 - [x] 8.32 Dropped on 2026-12-22: the definition of Anna's Archive's download for members.
 - [x] 8.33 Dropped on 2026-12-22: where to get a member's key, on Book sources.
 
 Tests, `books`:
 
-- [ ] 8.10 `/books/sources/installed-off`: Installed and off.
-- [ ] 8.11 `/web/books/sources-switched-on`: Switched on.
+- [x] 8.10 `/books/sources/installed-off`: Installed and off.
+- [x] 8.11 `/web/books/sources-switched-on`: Switched on (`tests/test-web-books-sources.c`).
 - [x] 8.12 `/books/sources/another-host`: Another host.
 - [x] 8.13 `/books/sources/daily-limit`: The daily limit.
-- [ ] 8.14 `/books/sources/challenge`: A challenge. Built for the source: it is not asked for an hour, and says why. Open until the notice of task 8.9 is there to test.
-- [ ] 8.15 `/books/sources/no-host`: No host.
+- [x] 8.14 `/books/sources/challenge`, and `/web/books/sources-notice` for the page and the link: A challenge, with its notice.
+- [x] 8.15 `/books/sources/no-host`, and `/web/books/sources-library-genesis` for the page: No host.
 - [x] 8.16 `/books/sources/parked-host`: A parked host, with a made-up source; the words are tested where the row will read them.
 - [x] 8.17 Dropped on 2026-12-22: `/books/sources/libgen-through-members`.
-- [ ] 8.18 `/books/sources/libgen-own-pages`: From Library Genesis.
+- [x] 8.18 `/books/sources/libgen-own-pages`: From Library Genesis, with pages of its shape made up (`tests/fixtures/sources`).
 - [x] 8.19 Dropped on 2026-12-22: `/books/sources/members-quota`.
 - [x] 8.40 Dropped on 2026-12-22: `/books/sources/members-none-left`.
 - [x] 8.41 Dropped on 2026-12-22: `/books/sources/members-not-a-member`.
@@ -725,6 +725,17 @@ The review of pull request 150 (design.md, "Stage 6 as built, first part", the r
 - [x] 8.60 `/download/direct/type-ignored/...`: The type refuses nothing.
 - [x] 8.61 `/books/sources/definition/refused`: Request headers and the row filter `andmatch` are refused.
 - [x] 8.62 `/books/sources/key/other-hosts` and `/definition/refused`: The key goes when the definition's hosts differ, and may be in no row, no field and no address that leads anywhere.
+
+The second pull request (design.md, "Stage 6 as built, second part"):
+
+- [x] 8.70 `/books/sources/definition/redirect`, `/definition/refused` and `/download/direct/redirect/...`: A step that expects a redirect: where it may lead, what never gets the key, and what is wrong with one; fuzzed with the other steps.
+- [x] 8.71 `/books/sources/parked-host/not-found`: A search that a host answers with 404 is a host that does not answer as the source does.
+- [x] 8.72 `/books/sources/own-ids`: Install refuses an id that begins with `axis.`.
+- [x] 8.73 `/books/sources/switch-needs`: A source whose terms do not say whether automated clients are permitted is switched on only when it is confirmed by its name, as one whose terms do not permit them is.
+- [x] 8.74 `/books/sources/daily-limit` and `/daily-limit/searches`, `/key/quota-spent`: What is used up is a notice only while a book waits for it.
+- [x] 8.75 `/books/sources/libgen-search` and `/books/sources/shipped`: What the definition of Library Genesis asks and reads, what it takes for "nothing found", and that it names no address.
+- [x] 8.76 `/download/direct/too-large/page`: A page on the way to a file that is too large is not the source's, and says nothing of the file's size.
+- [x] 8.77 `/web/books/sources-from-file`, `/sources-key`, `/sources-limits`, `/sources-newer` and `/sources-viewer`: The rest of the page.
 
 Tests, `web-shell`:
 
