@@ -313,7 +313,16 @@ typedef struct _AxisDownloadKindInfo AxisDownloadKindInfo;
  *   already (the kind put it there), so its download is recorded as imported
  *   the moment tracking sees it finished, never as completed: it is not one
  *   waiting to be imported.  Its label is a client's name no administrator
- *   can give a client of their own.  Last in the structure
+ *   can give a client of their own.
+ * @own_folder: (nullable): a built-in kind whose finished downloads wait for
+ *   an import: the folder of Axis's own in which each is left, in a folder
+ *   of its own directly in it (".axis-youtube", ".axis-work").  An import
+ *   takes a download from there though the folder is inside a library
+ *   folder, and the kind removes the download's folder afterwards
+ * @own_prefix: (nullable): how the name of a download's folder in
+ *   @own_folder begins ("direct-"); %NULL: any name
+ * @own_in_root: @own_folder is at the top of the title's library folder; it
+ *   is at the top of the volume otherwise.  Last in the structure
  */
 struct _AxisDownloadKindInfo
 {
@@ -344,6 +353,10 @@ struct _AxisDownloadKindInfo
 	                 AxisDownloadItem **item, GError **error);
 
 	gboolean builtin;
+
+	const gchar *own_folder;
+	const gchar *own_prefix;
+	gboolean     own_in_root;
 };
 
 G_END_DECLS

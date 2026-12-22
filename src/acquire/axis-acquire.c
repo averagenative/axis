@@ -1305,16 +1305,14 @@ axis_acquire_pace_steps(
 
 gboolean
 axis_acquire_read_clients(
-	AxisAcquire  *self,
-	gboolean     *usenet,
-	gboolean     *torrent,
-	GError      **error
+	AxisAcquire         *self,
+	AxisAcquireClients  *found,
+	GError             **error
 ){
 	g_autoptr(GPtrArray) clients = NULL;
 	guint i;
 
-	*usenet = FALSE;
-	*torrent = FALSE;
+	memset(found, 0, sizeof(*found));
 	if (!axis_downloads_list_clients(self->downloads, &clients, error))
 		return FALSE;
 	for (i = 0; i < clients->len; i++) {
@@ -1323,10 +1321,90 @@ axis_acquire_read_clients(
 
 		if (!client->enabled || kind == NULL || client->state == AXIS_DOWNLOAD_CLIENT_REFUSED)
 			continue;
+		/* (A built-in kind's client is not one of these: it takes neither.) */
 		if (kind->protocol == AXIS_DOWNLOAD_USENET)
-			*usenet = TRUE;
-		else
-			*torrent = TRUE;
+			found->usenet = TRUE;
+		else if (kind->protocol == AXIS_DOWNLOAD_TORRENT)
+			found->torrent = TRUE;
 	}
+	/* The module's own sources, fetched from by Axis itself. */
+	if (self->info->sources != NULL && !self->info->sources->usable(self->data, &found->direct, error))
+		return FALSE;
 	return TRUE;
+}
+
+gboolean
+axis_acquire_clients_take(
+	const AxisAcquireClients *clients,
+	AxisDownloadProtocol      protocol
+){
+	switch (protocol) {
+	case AXIS_DOWNLOAD_USENET:
+		return clients->usenet;
+	case AXIS_DOWNLOAD_TORRENT:
+		return clients->torrent;
+	case AXIS_DOWNLOAD_DIRECT:
+		return clients->direct;
+	default:
+		return FALSE;
+	}
+}
+
+/* ── The order of the kinds of source ───────────────────────────── */
+
+gboolean
+axis_acquire_kind_order_read(
+	const gchar          *text,
+	AxisAcquireKindOrder *order
+){
+	static const AxisDownloadProtocol all[AXIS_ACQUIRE_N_KINDS] = {
+		AXIS_DOWNLOAD_USENET, AXIS_DOWNLOAD_TORRENT, AXIS_DOWNLOAD_DIRECT
+	};
+	g_auto(GStrv) parts = NULL;
+	guint i;
+	guint k;
+
+	memset(order, 0, sizeof(*order));
+	if (text == NULL)
+		return FALSE;
+	if (strcmp(text, "any") == 0)
+		return TRUE;
+	parts = g_strsplit(text, "-", AXIS_ACQUIRE_N_KINDS + 1);
+	for (i = 0; parts[i] != NULL; i++) {
+		AxisDownloadProtocol kind = AXIS_DOWNLOAD_YOUTUBE;
+		gboolean known = axis_download_protocol_from_string(parts[i], &kind) && kind != AXIS_DOWNLOAD_YOUTUBE &&
+			order->n < AXIS_ACQUIRE_N_KINDS;
+
+		for (k = 0; k < order->n; k++)
+			known = known && order->kinds[k] != kind;
+		if (!known) {
+			memset(order, 0, sizeof(*order));
+			return FALSE;
+		}
+		order->kinds[order->n++] = kind;
+	}
+	/* What it leaves out follows, in the order of @all. */
+	for (i = 0; i < AXIS_ACQUIRE_N_KINDS && order->n > 0; i++) {
+		gboolean named = FALSE;
+
+		for (k = 0; k < order->n; k++)
+			named = named || order->kinds[k] == all[i];
+		if (!named)
+			order->kinds[order->n++] = all[i];
+	}
+	return order->n > 0;
+}
+
+guint
+axis_acquire_kind_order_rank(
+	const AxisAcquireKindOrder *order,
+	AxisDownloadProtocol        protocol
+){
+	guint i;
+
+	for (i = 0; i < order->n; i++) {
+		if (order->kinds[i] == protocol)
+			return AXIS_ACQUIRE_N_KINDS - i;
+	}
+	return 0;
 }

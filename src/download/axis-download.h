@@ -145,6 +145,14 @@ axis_downloads_add_kind(
 	GError                     **error
 );
 
+/* Forgets a kind added before, for a module that is freed before the layer
+ * is.  Main thread, when nothing of the kind is in hand any more. */
+void
+axis_downloads_drop_kind(
+	AxisDownloads               *self,
+	const AxisDownloadKindInfo  *info
+);
+
 guint
 axis_downloads_n_kinds(AxisDownloads *self);
 
@@ -441,6 +449,26 @@ axis_downloads_builtin_client(
 	GError        **error
 );
 
+/**
+ * axis_downloads_own_place:
+ * @protocol: a download's
+ * @root_rel: (nullable): the title's library folder on the volume the
+ *   download is on, %NULL when it is on another one
+ * @rel_path: the download's place on its volume
+ *
+ * Whether @rel_path is where the built-in kind that takes @protocol leaves a
+ * finished download: a folder of its own directly in the kind's folder
+ * (AxisDownloadKindInfo.own_folder).  Read from the paths alone; the place
+ * is reached through the volume guard as any download's is.
+ */
+gboolean
+axis_downloads_own_place(
+	AxisDownloads         *self,
+	AxisDownloadProtocol   protocol,
+	const gchar           *root_rel,
+	const gchar           *rel_path
+);
+
 /* ── Downloads ──────────────────────────────────────────────────── */
 
 /**
@@ -457,7 +485,9 @@ axis_downloads_builtin_client(
  * @module: (nullable): the module that asked ("movies")
  * @address: (nullable): an address, instead of a file or a magnet link, for
  *   a protocol a built-in kind takes (%AXIS_DOWNLOAD_YOUTUBE: a video's
- *   address); it goes to that kind's one client, whatever @client_id says
+ *   address; %AXIS_DOWNLOAD_DIRECT: the source's own name of the release,
+ *   axis_download_direct_ref_valid()); it goes to that kind's one client,
+ *   whatever @client_id says
  *
  * A release to send: exactly one of @file, @magnet and @address.
  */

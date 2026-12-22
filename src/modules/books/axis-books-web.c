@@ -969,8 +969,7 @@ releases_card(
 			from = g_strdup_printf("%s, %d seeder%s", c->indexer != NULL ? c->indexer : "Torrent", c->seeders,
 				c->seeders == 1 ? "" : "s");
 		else
-			from = g_strdup(c->indexer != NULL ? c->indexer : c->protocol == AXIS_DOWNLOAD_USENET ? "Usenet" :
-				"Torrent");
+			from = g_strdup(c->indexer != NULL ? c->indexer : axis_download_protocol_label(c->protocol));
 		if (c->blocklisted)
 			g_string_append(verdict, "On the blocklist. ");
 		if (c->accepted)

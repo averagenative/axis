@@ -2010,6 +2010,15 @@ axis_volume_write_import_claim_name_valid(const gchar *name)
 }
 
 gboolean
+axis_volume_write_direct_name_valid(const gchar *name)
+{
+	const gchar *p = NULL;
+
+	return name != NULL && g_str_has_prefix(name, AXIS_VOLUME_DIRECT_PREFIX) &&
+		number_of(name + strlen(AXIS_VOLUME_DIRECT_PREFIX), 19, &p) && *p == '\0';
+}
+
+gboolean
 axis_volume_write_work_name_valid(const gchar *name)
 {
 	const gchar *p = NULL;
@@ -2125,6 +2134,29 @@ axis_volume_write_import_place(
 	if (!library_name_valid(final_name) || !axis_volume_write_import_claim_name_valid(claim_name))
 		return invalid(error, "A name to place is not allowed.");
 	return rename_checked(guard, work, claim_name, ino, dir, final_name, error);
+}
+
+gint
+axis_volume_write_direct_create(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	GError          **error
+){
+	gint fd;
+
+	if (!may_write(guard, dir, error))
+		return -1;
+	if (!axis_volume_write_temp_name_valid(temp_name)) {
+		invalid(error, "Only a temporary name of Axis's can be written.");
+		return -1;
+	}
+	fd = openat(dir, temp_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		system_error(error, errno, "Cannot make the file in the work area");
+		return -1;
+	}
+	return fd;
 }
 
 gint

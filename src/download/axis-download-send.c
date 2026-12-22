@@ -364,6 +364,10 @@ axis_downloads_add(
 		 * kind's own check, in its add(). */
 		if (request->file != NULL || request->magnet != NULL || !axis_download_address_valid(request->address))
 			return invalid(error, "A YouTube download is a video's https address.");
+	} else if (request->protocol == AXIS_DOWNLOAD_DIRECT) {
+		/* The source's own name of the release, which its kind looks up. */
+		if (request->file != NULL || request->magnet != NULL || !axis_download_direct_ref_valid(request->address))
+			return invalid(error, "A download from a direct source is named by the source, and by nothing else.");
 	} else if (request->address != NULL) {
 		return invalid(error, "An address is not a Usenet or torrent release.");
 	} else if ((request->file == NULL) == (request->magnet == NULL)) {

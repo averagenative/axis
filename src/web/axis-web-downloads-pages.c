@@ -888,6 +888,19 @@ fragment_response(HtmxNode *node)
 	return (HtmxResponse *)g_steal_pointer(&response);
 }
 
+/* Whether one of @downloads is a direct source's. */
+static gboolean
+any_direct(GPtrArray *downloads)
+{
+	guint i;
+
+	for (i = 0; downloads != NULL && i < downloads->len; i++) {
+		if (((const AxisDownloadInfo *)g_ptr_array_index(downloads, i))->protocol == AXIS_DOWNLOAD_DIRECT)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static HtmxResponse *
 page_done(
 	AxisWebDownloads *self,
@@ -917,10 +930,14 @@ page_done(
 	if (message != NULL)
 		ADD(content, axis_web_auth_notice(is_error, message));
 	if (work->clients != NULL && work->clients->len == 0) {
-		/* With YouTube downloads listed below, "no client" would be wrong:
-		 * said of the kinds an administrator sets up, and what these are. */
+		/* With YouTube downloads or a direct source's listed below, "no client"
+		 * would be wrong: said of the kinds an administrator sets up, and what
+		 * these are. */
 		gboolean builtin = axis_web_downloads_any_builtin(work->active) || axis_web_downloads_any_builtin(work->recent);
-		const gchar *words = builtin ?
+		gboolean direct = any_direct(work->active) || any_direct(work->recent);
+		const gchar *words = direct ?
+			"No download client for Usenet or torrents is set up yet. The downloads here are ones that Axis fetches "
+			"itself: books from a direct source, or YouTube videos. " : builtin ?
 			"No download client for Usenet or torrents is set up yet. The downloads here are YouTube videos, which "
 			"Axis downloads itself. " : "No download client is set up yet. ";
 		g_autofree gchar *for_others = g_strconcat(words, "Ask an administrator to add one.", NULL);
@@ -1026,9 +1043,10 @@ remove_run(
 
 		/* Axis's own downloader has no client to ask: removing a YouTube
 		 * download takes the folder a video fetched for an episode was left
-		 * in, as the page says (youtube-episode). */
+		 * in, as the page says (youtube-episode), and removing a direct
+		 * source's the folder its file waits in. */
 		if (!delete_data && axis_downloads_get(self->downloads, work->id, &info, NULL) &&
-		    info->protocol == AXIS_DOWNLOAD_YOUTUBE)
+		    axis_download_protocol_is_builtin(info->protocol))
 			delete_data = TRUE;
 		axis_downloads_remove_full(self->downloads, work->id, delete_data, &work->left, &work->error);
 	}
@@ -1062,6 +1080,9 @@ remove_page(
 			"Removing a YouTube download that is still running stops it and deletes what was downloaded so far. A video "
 			"fetched for an episode whose import has not taken it yet is deleted with its folder. A video that is in "
 			"the library already stays there." :
+			info->protocol == AXIS_DOWNLOAD_DIRECT ?
+			"Removing a download from a direct source stops it and deletes what was fetched so far, or the file that "
+			"waits for its import. A book that is in the library already stays there." :
 			info->protocol == AXIS_DOWNLOAD_USENET ?
 			"A Usenet download is usually removed with its files once they are in the library." :
 			"A torrent left in the client keeps seeding; removing its files stops that and deletes them at the "
@@ -1079,7 +1100,7 @@ remove_page(
 		ADD(form, axis_web_auth_hidden("leave", "yes"));
 	}
 	/* Axis's own downloader keeps nothing of a download that is stopped. */
-	if (info->protocol != AXIS_DOWNLOAD_YOUTUBE && left == NULL)
+	if (!axis_download_protocol_is_builtin(info->protocol) && left == NULL)
 		ADD(form, axis_web_storage_checkbox("remove-data", "Also delete its files at the client", "delete_data", FALSE));
 	ADD(form, axis_web_storage_checkbox("remove-confirm", confirm, "confirm", TRUE));
 	/* In a row of actions, the button keeps its own width. */

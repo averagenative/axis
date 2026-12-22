@@ -93,14 +93,34 @@ axis_acquire_candidate_from_row(
 	guint         row
 );
 
-/* Which protocols an enabled client takes (one that refused its secret is
- * not counted). */
+/**
+ * AxisAcquireClients:
+ * @usenet, @torrent: a configured client that is switched on takes it (one
+ *   that refused its secret is not counted)
+ * @direct: the module has a direct source that is on, whose files the
+ *   built-in client fetches; no configured client, and never counted as one
+ *
+ * What a release of each protocol can be sent to now.
+ */
+typedef struct
+{
+	gboolean usenet;
+	gboolean torrent;
+	gboolean direct;
+} AxisAcquireClients;
+
 gboolean
 axis_acquire_read_clients(
-	AxisAcquire  *self,
-	gboolean     *usenet,
-	gboolean     *torrent,
-	GError      **error
+	AxisAcquire         *self,
+	AxisAcquireClients  *clients,
+	GError             **error
+);
+
+/* Whether a release of @protocol can be sent to something of @clients. */
+gboolean
+axis_acquire_clients_take(
+	const AxisAcquireClients *clients,
+	AxisDownloadProtocol      protocol
 );
 
 /* The module's hand_preview() into @preview, then whether the release is

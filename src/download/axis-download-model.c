@@ -11,8 +11,8 @@
 
 /* ── Names of things ────────────────────────────────────────────── */
 
-static const gchar *const protocol_names[] = { "usenet", "torrent", "youtube", NULL };
-static const gchar *const protocol_labels[] = { "Usenet", "Torrent", "YouTube", NULL };
+static const gchar *const protocol_names[] = { "usenet", "torrent", "youtube", "direct", NULL };
+static const gchar *const protocol_labels[] = { "Usenet", "Torrent", "YouTube", "Direct", NULL };
 
 static const gchar *const state_names[] = {
 	"sending", "queued", "downloading", "paused", "completed", "failed", "gone", "removed", "imported", NULL
@@ -58,7 +58,7 @@ name_of(
 const gchar *
 axis_download_protocol_to_string(AxisDownloadProtocol protocol)
 {
-	return name_of(protocol_names, 3, (gint)protocol);
+	return name_of(protocol_names, 4, (gint)protocol);
 }
 
 gboolean
@@ -80,6 +80,19 @@ axis_download_address_valid(const gchar *text)
 }
 
 gboolean
+axis_download_protocol_is_builtin(AxisDownloadProtocol protocol)
+{
+	return protocol == AXIS_DOWNLOAD_YOUTUBE || protocol == AXIS_DOWNLOAD_DIRECT;
+}
+
+gboolean
+axis_download_direct_ref_valid(const gchar *text)
+{
+	return text != NULL && text[0] != '\0' && strlen(text) <= 64 &&
+		strspn(text, "abcdefghijklmnopqrstuvwxyz0123456789:-") == strlen(text);
+}
+
+gboolean
 axis_download_protocol_from_string(
 	const gchar          *text,
 	AxisDownloadProtocol *protocol
@@ -95,7 +108,7 @@ axis_download_protocol_from_string(
 const gchar *
 axis_download_protocol_label(AxisDownloadProtocol protocol)
 {
-	return name_of(protocol_labels, 3, (gint)protocol);
+	return name_of(protocol_labels, 4, (gint)protocol);
 }
 
 const gchar *

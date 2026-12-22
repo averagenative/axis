@@ -940,7 +940,10 @@ typedef enum
  * @score: the preference score
  * @revision: 0 the original; 1 a proper, repack or rerip (or v2); 2 a second
  *   one (REAL.PROPER, v3) and so on
- * @preferred: of the preferred protocol (always %FALSE without one)
+ * @preferred: how much its kind of source is preferred: 0 without a
+ *   preference or for a kind that is not in it, else higher first (with one
+ *   preferred kind, 1 for that kind; with an ordered list of three, 3 for
+ *   its first)
  * @protocol: compared within a protocol only
  * @availability: torrent: the seeders' band (0: none, 1: 1 to 4, 2: 5 to
  *   19, 3: 20 to 99, 4: 100 or more; -1 not known), higher first; Usenet:
@@ -957,7 +960,7 @@ typedef struct
 	guint                tier;
 	gint                 score;
 	gint                 revision;
-	gboolean             preferred;
+	guint                preferred;
 	AxisDownloadProtocol protocol;
 	gint                 availability;
 	gint64               size;

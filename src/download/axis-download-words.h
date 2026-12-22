@@ -23,10 +23,12 @@ G_BEGIN_DECLS
  * one, or is encrypted), "unpack" (could not be unpacked), "space" (the
  * client could not write, or a file is too large), "refused" (the client
  * refused it), "aborted" (the client stopped it), "fetch" (the client could
- * not fetch the release file), "files" (the client lost its files) and
- * "other" (any other reason, or none). */
+ * not fetch the release file), "files" (the client lost its files),
+ * "source" (a direct source that did not give the file for its own reason,
+ * which its built-in kind says: AxisDownloadItem.source_fault) and "other"
+ * (any other reason, or none). */
 #define AXIS_DOWNLOAD_FAILURE_KINDS \
-	"incomplete retention repair password unpack space refused aborted fetch files other"
+	"incomplete retention repair password unpack space refused aborted fetch files source other"
 
 /* @text, a client's reason for a failure (nullable), as Axis says it: a
  * plain sentence for a text Axis knows, and otherwise @text with every

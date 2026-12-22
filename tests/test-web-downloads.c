@@ -7,7 +7,8 @@
  *
  * Spec scenarios: (downloaders) Administrators only; Test; Live progress;
  * Client secrets stay with their client (in no page, log line or job row);
- * (web-shell) No client; Active download.  Task 5.7.
+ * (web-shell) No client; Active download.  Task 5.7.  And of the direct
+ * sources of Books: Not a configured client.
  *
  * With AXIS_TEST_DOWNLOAD_PAGES set to a directory, the pages are also
  * saved there, for looking at in a browser.
@@ -1501,6 +1502,112 @@ test_secrets_in_no_page_log_or_job(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── The built-in client of the direct sources ──────────────────── */
+
+static gboolean
+direct_test(
+	const AxisDownloadKindInfo *self,
+	AxisDownloadConn           *conn,
+	const gchar                *category,
+	AxisDownloadTestResult     *result,
+	GError                    **error
+){
+	return TRUE;
+}
+
+static gboolean
+direct_add(
+	const AxisDownloadKindInfo *self,
+	AxisDownloadConn           *conn,
+	const AxisDownloadRelease  *release,
+	const gchar                *category,
+	AxisDownloadPriority        priority,
+	gchar                     **client_ref,
+	GError                    **error
+){
+	*client_ref = g_strdup("41");
+	return TRUE;
+}
+
+static gboolean
+direct_list(
+	const AxisDownloadKindInfo *self,
+	AxisDownloadConn           *conn,
+	const gchar                *category,
+	GPtrArray                 **items,
+	GError                    **error
+){
+	*items = g_ptr_array_new_with_free_func((GDestroyNotify)axis_download_item_free);
+	return TRUE;
+}
+
+static gboolean
+direct_remove(
+	const AxisDownloadKindInfo *self,
+	AxisDownloadConn           *conn,
+	const gchar                *client_ref,
+	gboolean                    delete_data,
+	GError                    **error
+){
+	return delete_data;
+}
+
+/*
+ * Spec (downloaders): Not a configured client.  The built-in client of the
+ * direct sources exists and no other is set up: the Download clients page
+ * lists none and offers none of its kind, the count is 0, and the Downloads
+ * page says what its download is, and what removing it does.
+ */
+static void
+test_direct_not_configured(Fixture *fx, gconstpointer data)
+{
+	static const AxisDownloadKindInfo direct = { .name = "direct", .label = "Direct sources",
+		.protocol = AXIS_DOWNLOAD_DIRECT, .test = direct_test, .add = direct_add, .list = direct_list,
+		.remove = direct_remove, .builtin = TRUE, .own_folder = ".axis-work", .own_prefix = "direct-" };
+	g_autoptr(GError) error = NULL;
+	AxisDownloadRequest request;
+	AxisTestReply clients;
+	AxisTestReply add;
+	AxisTestReply downloads;
+	AxisTestReply removal;
+	g_autofree gchar *remove = NULL;
+	gint64 client = 0;
+	gint64 id = 0;
+	guint count = 99;
+
+	g_assert_true(axis_downloads_add_kind(fx->downloads, &direct, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_downloads_builtin_client(fx->downloads, "direct", &client, &error));
+	g_assert_cmpint(client, >, 0);
+	g_assert_true(axis_downloads_count_clients(fx->downloads, &count, &error));
+	g_assert_cmpuint(count, ==, 0);
+	clients = get_as(fx, fx->admin, "/downloads/clients");
+	g_assert_cmpuint(clients.status, ==, 200);
+	g_assert_null(strstr(clients.body, "Direct sources"));
+	axis_test_reply_clear(&clients);
+	add = get_as(fx, fx->admin, "/downloads/clients/new");
+	g_assert_null(strstr(add.body, "value=\"direct\""));
+	axis_test_reply_clear(&add);
+
+	memset(&request, 0, sizeof(request));
+	request.protocol = AXIS_DOWNLOAD_DIRECT;
+	request.address = "book-7";
+	request.release_name = "Ann Example - The Saltmere Ledger (epub)";
+	g_assert_true(axis_downloads_add(fx->downloads, &request, &id, &error));
+	g_assert_no_error(error);
+	downloads = get_as(fx, fx->admin, "/downloads");
+	g_assert_nonnull(strstr(downloads.body, "No download client for Usenet or torrents is set up yet."));
+	g_assert_nonnull(strstr(downloads.body, "books from a direct source"));
+	g_assert_nonnull(strstr(downloads.body, "The Saltmere Ledger"));
+	axis_test_reply_clear(&downloads);
+	remove = g_strdup_printf("/downloads/remove/%" G_GINT64_FORMAT, id);
+	removal = get_as(fx, fx->admin, remove);
+	g_assert_nonnull(strstr(removal.body, "Removing a download from a direct source stops it"));
+	g_assert_null(strstr(removal.body, "Also delete its files at the client"));
+	axis_test_reply_clear(&removal);
+	axis_downloads_drop_kind(fx->downloads, &direct);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1521,6 +1628,7 @@ main(int argc, char **argv)
 	ADD("downloads/partial-for-long", test_partial_for_long_on_the_page);
 	ADD("downloads/remove", test_remove_with_confirmation);
 	ADD("downloads/remove-gone", test_remove_a_download_already_gone);
+	AXIS_TEST_ADD_DB_CASE("/web/downloads/direct-not-configured", Fixture, NULL, test_direct_not_configured);
 	AXIS_TEST_ADD_DB_CASE("/web-downloads/downloads/remove-in-library", Fixture, NULL, test_remove_in_a_library_folder);
 	AXIS_TEST_ADD_DB_CASE("/web-downloads/downloads/remove-in-library-forged", Fixture, "forged",
 		test_remove_in_a_library_folder);

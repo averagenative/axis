@@ -706,6 +706,7 @@ static const struct
 	{ "aborted", "stopped by the download client" },
 	{ "fetch", "could not be fetched" },
 	{ "files", "lost at the download client" },
+	{ "source", "for its source's own reason" },
 	{ "other", "for another reason" }
 };
 

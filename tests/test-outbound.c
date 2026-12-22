@@ -353,7 +353,7 @@ test_applies(void)
 	AxisOutboundTarget on = target_of("tun0");
 	static const AxisOutboundTraffic internet[] = {
 		AXIS_OUTBOUND_TRAFFIC_UNNAMED, AXIS_OUTBOUND_TRAFFIC_INDEXER, AXIS_OUTBOUND_TRAFFIC_METADATA,
-		AXIS_OUTBOUND_TRAFFIC_DEFINITIONS, AXIS_OUTBOUND_TRAFFIC_PLUGIN
+		AXIS_OUTBOUND_TRAFFIC_DEFINITIONS, AXIS_OUTBOUND_TRAFFIC_PLUGIN, AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE
 	};
 	static const AxisOutboundTraffic local[] = {
 		AXIS_OUTBOUND_TRAFFIC_DOWNLOAD_CLIENT, AXIS_OUTBOUND_TRAFFIC_MEDIA_SERVER, AXIS_OUTBOUND_TRAFFIC_ARR
@@ -667,9 +667,9 @@ test_sources(void)
 	}
 	/* Indexers, metadata, download clients, the media servers' reads,
 	 * Jellyfin's rescan, the reading of a Radarr or Sonarr, the fetch of
-	 * indexer definitions from Jackett's repository, what plugins send, and
-	 * a metadata provider's sign-in. */
-	g_assert_cmpuint(configs, ==, 9);
+	 * indexer definitions from Jackett's repository, what plugins send, a
+	 * metadata provider's sign-in, and a direct source of books. */
+	g_assert_cmpuint(configs, ==, 10);
 }
 
 /* ── In a private network namespace ─────────────────────────────── */
@@ -1201,6 +1201,42 @@ test_namespace_down(void)
 	in_namespace(run_down);
 }
 
+/* Spec: A direct source while the interface is down.  As a direct source of
+ * books is asked (https, public addresses alone): refused before connect(),
+ * and nothing leaves. */
+static void
+run_book_source(void)
+{
+	World world;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) body = NULL;
+	AxisHttpOrigin origin;
+	AxisHttpConfig config;
+
+	world_make(&world, VPN_DOWN, FALSE, FALSE);
+	drop_capabilities();
+	bind_to("tun0", AXIS_OUTBOUND_SCOPE_INTERNET);
+	g_assert_true(axis_http_origin_parse("https://" PUBLIC_V4, &origin, NULL));
+	memset(&config, 0, sizeof(config));
+	config.origin = &origin;
+	config.peer = "Public Shelf";
+	config.timeout_ms = 10000;
+	config.traffic = AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE;
+	config.public_only = TRUE;
+	g_assert_false(axis_http_get(&config, "/", NULL, &body, &error));
+	g_assert_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONNECT);
+	g_assert_cmpstr(error->message, ==, "the outbound interface tun0 is down; nothing was sent to Public Shelf");
+	assert_nothing(world.lan, "the default route (tun1)");
+	assert_nothing(world.vpn, "tun0");
+	axis_http_origin_clear(&origin);
+}
+
+static void
+test_namespace_book_source(void)
+{
+	in_namespace(run_book_source);
+}
+
 static void
 test_namespace_missing(void)
 {
@@ -1578,6 +1614,7 @@ main(int argc, char **argv)
 	g_test_add_func("/outbound/request-refused", test_request_refused);
 	g_test_add_func("/outbound/sources", test_sources);
 	g_test_add_func("/outbound/namespace/down", test_namespace_down);
+	g_test_add_func("/outbound/namespace/book-source-down", test_namespace_book_source);
 	g_test_add_func("/outbound/namespace/missing", test_namespace_missing);
 	g_test_add_func("/outbound/namespace/no-address", test_namespace_no_address);
 	g_test_add_func("/outbound/namespace/up", test_namespace_up);

@@ -35,6 +35,7 @@ struct _AxisBooks
 	gint          import_folders;	/* atomic: import folders at the last count, -1 unknown (stage 3) */
 	gint          started;		/* atomic: the module is on (identification's look at a file, stage 3) */
 	gint          calibre_libraries;	/* atomic: Calibre libraries at the last count, -1 unknown (stage 3) */
+	struct _AxisBooksSources *sources;	/* owned: the direct sources (axis-books-source.c, stage 6) */
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
