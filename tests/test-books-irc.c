@@ -1878,6 +1878,38 @@ assert_clean(Fixture *fx)
 	g_assert_cmpuint(axis_test_irc_file_received(fx->irc), ==, 0);
 }
 
+/* The other sources go on as they are while IRC is on: of two equal releases
+ * IRC's is the last, though its name is the first; the one from the shelf is
+ * fetched over HTTP as ever, by its own job; and nobody in the channel is
+ * asked. */
+static void
+test_beside_others(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(fx->s.host, 20, NULL);
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub",
+		(gint64)g_bytes_get_size(file), NULL);
+	g_autofree gchar *line = g_strdup_printf("!ShelfBot " FILE_NAME "  ::INFO:: %.2fKB\n", (gdouble)g_bytes_get_size(file) /
+		1024.0);
+
+	be_real(fx);
+	(void)axis_test_sources_install(&fx->s, text, TRUE);
+	axis_test_sources_lists(&fx->s, result);
+	axis_test_sources_gives(&fx->s, "s1", file, "application/epub+zip");
+	keep_list(fx, line);
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "grabbed");
+	assert_q(fx, "IRC,Public Shelf", "SELECT string_agg(s.name, ',' ORDER BY s.name) FROM book_source_release r JOIN book_source s"
+		" ON s.id = r.source_id");
+	assert_q(fx, "direct Public Shelf", "SELECT protocol || ' ' || indexer FROM book_grab");
+	assert_q(fx, "1 0", "SELECT count(*) FILTER (WHERE kind = 'books.fetch') || ' ' || count(*) FILTER (WHERE kind = 'books.irc')"
+		" FROM job");
+	start(fx);
+	axis_test_sources_settle(&fx->s);
+	assert_q(fx, "fetched - false", FETCH);
+	g_assert_cmpuint(axis_test_plex_count(fx->s.site, "/files/s1"), ==, 1);
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 0);
+}
+
 /* Spec: From a bot to the library: the line is sent as listed, the file is
  * received, counted, checked, named from its title and authors and imported,
  * and nothing is sent on the connection to the bot. */
@@ -2579,6 +2611,7 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/settle/not-monitored", test_settle_unwanted, GUINT_TO_POINTER(4));
 
 	ADD_CASE("/books/irc/file", test_file, NULL);
+	ADD_CASE("/books/irc/beside-others", test_beside_others, NULL);
 	ADD_CASE("/books/irc/by-itself", test_by_itself, NULL);
 	ADD_CASE("/books/irc/offer-not-asked/another-nickname", test_offer_not_asked, GUINT_TO_POINTER(0));
 	ADD_CASE("/books/irc/offer-not-asked/another-name", test_offer_not_asked, GUINT_TO_POINTER(1));

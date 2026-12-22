@@ -102,6 +102,9 @@ typedef struct
  *   (axis_web_activity_state())
  * @blocklist: (nullable): where the owner's blocklist is listed (a path on
  *   this site, with its anchor), for a row that is on it
+ * @where: (element-type utf8) (nullable): what is said in place of a release's
+ *   indexer ("IRC, 4 bots"), one per candidate (entries nullable)
+ * @more: (nullable): what the module's @more() draws, free with @more_free
  *
  * What a module reads for the page.
  */
@@ -117,6 +120,9 @@ typedef struct
 	gboolean               running;
 	gchar                 *state;
 	gchar                 *blocklist;
+	GPtrArray             *where;
+	gpointer               more;
+	GDestroyNotify         more_free;
 } AxisWebManualRead;
 
 void
@@ -154,6 +160,9 @@ axis_web_manual_read_clear(AxisWebManualRead *read);
  * @block: (nullable) (worker thread) Block this release
  *   (axis_acquire_block_candidate()); without it no row offers it, and the
  *   route answers 404
+ * @more: (nullable) (main loop) what the page shows above the results, from
+ *   what @read left in @more of what it read: a source that answers later (a
+ *   book's IRC source); %NULL for nothing
  * @module: the module's id ("movies"), whose count of titles that need
  *   attention follows a grab or a block made here at once
  *   (axis_web_attention_titles_changed())
@@ -185,6 +194,7 @@ typedef struct
 	/* Nullable: a module whose releases its own profile judges (a book's
 	 * format profile): the words of its qualities and of its profile. */
 	const AxisAcquireOwnJudge *own;
+	HtmxNode *(*more)(HtmxRequest *request, const AxisWebManualTarget *target, const AxisWebManualRead *read);
 } AxisWebManualInfo;
 
 /* Registers the routes (from the module's register_routes: they carry its

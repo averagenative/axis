@@ -2719,7 +2719,8 @@ static const AxisWebManualInfo manual_info = {
 	manual_force_grab,
 	manual_block,
 	AXIS_TV_MODULE_ID,
-	NULL	/* own: the quality profile judges */
+	NULL,	/* own: the quality profile judges */
+	NULL	/* more: every source answers in the search */
 };
 
 /* ── Block and search again (web/axis-web-block.c) ──────────────── */

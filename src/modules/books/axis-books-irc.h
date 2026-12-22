@@ -857,10 +857,103 @@ axis_books_irc_run(
 	GError         **error
 );
 
-/* ── The page and the notices (axis-books-irc-page.c) ───────────── */
+/* ── The pages and the notices (axis-books-irc-page.c) ──────────── */
 
-/* The place of IRC on Book sources. */
+/* The place of IRC on Book sources, and there the addresses of its forms:
+ * "/settings", "/on", "/off", "/try", "/trust" and "/untrust", which
+ * axis-books-source-page.c answers, and "/state", the part of its card that
+ * follows a visit. */
 #define AXIS_BOOKS_IRC_PLACE "irc"
+#define AXIS_BOOKS_IRC_PATH  AXIS_BOOKS_SOURCES_PATH "/irc"
+
+/* What the card shows, read by a worker thread. */
+typedef struct _AxisBooksIrcCard AxisBooksIrcCard;
+
+gboolean
+axis_books_irc_card_read(
+	AxisBooks         *books,
+	AxisBooksIrcCard **card,
+	GError           **error
+);
+
+void
+axis_books_irc_card_free(AxisBooksIrcCard *card);
+
+/* The card, on the main loop; @typed (nullable) is what a person typed for the
+ * settings that were refused, which stays in its fields. */
+HtmxNode *
+axis_books_irc_card_node(
+	HtmxRequest                 *request,
+	const AxisBooksIrcCard      *card,
+	const AxisBooksIrcSettings  *typed
+);
+
+/* The routes that are IRC's alone: the state of its card, and its part of a
+ * book's manual search (GET and POST /books/:id/irc). */
+void
+axis_books_irc_register(
+	AxisBooks *self,
+	AxisWeb   *web
+);
+
+/**
+ * AxisBooksIrcLook:
+ * @part: where the channel's answer stands
+ * @list_id: the book's last manual search that has ended, 0 for none
+ * @running: one is queued or runs
+ *
+ * What the manual search's page shows of IRC, read by a worker thread.
+ */
+typedef struct
+{
+	AxisBooksIrcPart part;
+	gint64           list_id;
+	gboolean         running;
+} AxisBooksIrcLook;
+
+void
+axis_books_irc_look_free(AxisBooksIrcLook *look);
+
+gboolean
+axis_books_irc_look_read(
+	AxisBooks         *books,
+	gint64             book_id,
+	AxisBooksIrcLook **look,
+	GError           **error
+);
+
+/* IRC's part of the manual search's page, which asks for itself while an
+ * answer is awaited, and draws the list anew when the search with it has
+ * ended: that is another one than @seen, the last that the page knows of.
+ * %NULL while the source is off. */
+HtmxNode *
+axis_books_irc_look_node(
+	HtmxRequest             *request,
+	gint64                   book_id,
+	const AxisBooksIrcLook  *look,
+	gint64                   seen
+);
+
+/* "IRC, 4 bots" for each of @candidates (element-type AxisAcquireCandidate)
+ * that is IRC's, else %NULL (element-type utf8), free with
+ * g_ptr_array_unref(); %NULL when none is. */
+gboolean
+axis_books_irc_where(
+	AxisBooks        *books,
+	const GPtrArray  *candidates,
+	GPtrArray       **where,
+	GError          **error
+);
+
+/* IRC's notices, for "Needs attention": it was not reached for an hour while
+ * something waits for it, or it has stopped until a person acts. */
+gboolean
+axis_books_irc_attention(
+	AxisBooks                   *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
+);
 
 G_END_DECLS
 
