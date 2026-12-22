@@ -15,6 +15,12 @@
  * the whole name; then the parts between " - " are the author, a series
  * with its number, and the title, or the name is "Title by Author", or a
  * title alone.  Each step is linear in the name.
+ *
+ * A hyphen without spaces about it is a character of a word ("The
+ * Lantern-Bearers"), but for two that say themselves that they separate: those
+ * about a series in brackets ("Ann Example-[Saltmere Cycle 03]-Ashes"), and one
+ * that touches the author who is looked for, which only the caller knows
+ * (axis_release_book_parse_for(): "Ann.Example-Ashes", "Ashes-Ann Example").
  */
 
 #include "release/axis-release-book.h"
@@ -434,6 +440,24 @@ whole_part(
 	return (b == 0 || text->str[b - 1] == '-') && (a == text->len || text->str[a] == '-');
 }
 
+/* Puts spaces about the hyphen at @at of @text, where it has none: the
+ * number of characters added before and with it. */
+static gsize
+space_hyphen(
+	GString *text,
+	gsize    at
+){
+	gsize added = 0;
+
+	if (at > 0 && text->str[at - 1] != ' ') {
+		g_string_insert_c(text, (gssize)at, ' ');
+		added++;
+	}
+	if (at + added + 1 < text->len && text->str[at + added + 1] != ' ')
+		g_string_insert_c(text, (gssize)(at + added + 1), ' ');
+	return added;
+}
+
 /* What is in brackets: read, and taken out of @text (a part of its own
  * stays, without its brackets). */
 static void
@@ -442,6 +466,7 @@ read_brackets(
 	GString         *text
 ){
 	const Patterns *p = patterns();
+	gboolean spaced = FALSE;
 	gsize i = 0;
 
 	while (i < text->len) {
@@ -469,9 +494,22 @@ read_brackets(
 			all_marks(book, content, length, TRUE);
 		} else if (whole_part(text, i, (gsize)(end - text->str) + 1)) {
 			/* "Author - [Saltmere Cycle 03] - Title": a part. */
+			gsize before = text->len;
+
 			g_string_erase(text, i + length + 1, 1);
 			g_string_erase(text, i, 1);
-			i += length;
+			/* A series between hyphens without spaces: they separate it.  (A
+			 * name has one.) */
+			if (!spaced && read_series(p->series, content, &name, &number)) {
+				spaced = TRUE;
+				if (i + length < text->len && text->str[i + length] == '-')
+					space_hyphen(text, i + length);
+				if (i > 0 && text->str[i - 1] == '-')
+					space_hyphen(text, i - 1);
+			}
+			g_clear_pointer(&name, g_free);
+			i += length + (text->len + 2 - before);
+			i = MIN(i, text->len);
 			continue;
 		} else if (g_regex_match(p->pack, content, 0, NULL) || g_regex_match(p->study, content, 0, NULL) ||
 		           g_regex_match(p->audio, content, 0, NULL)) {
@@ -669,11 +707,60 @@ read_parts(
 	book->title = join_parts(parts, 1);
 }
 
+/* A hyphen without spaces that touches @author, at the start of @text or at the
+ * end of a part of it, separates: spaces are put about it.  @author is compared
+ * as it is and without its dots ("T. R. Example"), whatever the case. */
+static void
+space_author(
+	GString     *text,
+	const gchar *author
+){
+	g_autoptr(GString) plain = g_string_new(NULL);
+	const gchar *forms[2];
+	const gchar *p;
+	guint i;
+
+	for (p = author; *p != '\0'; p++) {
+		if (*p != '.')
+			g_string_append_c(plain, *p);
+	}
+	forms[0] = author;
+	forms[1] = plain->str;
+	for (i = 0; i < G_N_ELEMENTS(forms); i++) {
+		gsize length = strlen(forms[i]);
+		gsize at;
+
+		if (length < 3 || length >= text->len)
+			continue;
+		if (g_ascii_strncasecmp(text->str, forms[i], length) == 0 && text->str[length] == '-' &&
+		    text->str[length + 1] != ' ' && text->str[length + 1] != '\0') {
+			space_hyphen(text, length);
+			return;
+		}
+		for (at = 2; at + length <= text->len; at++) {
+			if (text->str[at - 1] != '-' || text->str[at - 2] == ' ' ||
+			    g_ascii_strncasecmp(text->str + at, forms[i], length) != 0 ||
+			    (text->str[at + length] != '\0' && strchr(" [({-", text->str[at + length]) == NULL))
+				continue;
+			space_hyphen(text, at - 1);
+			return;
+		}
+	}
+}
+
 /* ── Reading ────────────────────────────────────────────────────── */
 
 AxisReleaseBook *
 axis_release_book_parse(const gchar *name)
 {
+	return axis_release_book_parse_for(name, NULL);
+}
+
+AxisReleaseBook *
+axis_release_book_parse_for(
+	const gchar *name,
+	const gchar *author
+){
 	AxisReleaseBook *book = g_new0(AxisReleaseBook, 1);
 	g_autoptr(GString) text = NULL;
 	const gchar *at;
@@ -706,6 +793,8 @@ axis_release_book_parse(const gchar *name)
 		read_whole_marks(book, text, name);
 		return book;
 	}
+	if (author != NULL)
+		space_author(text, author);
 	read_brackets(book, text);
 	read_trailing(book, text);
 	read_whole_marks(book, text, name);

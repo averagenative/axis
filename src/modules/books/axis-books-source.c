@@ -1765,7 +1765,8 @@ axis_books_source_fault_of(
 		 * at all says nothing. */
 		g_autofree gchar *named = bare ? g_strdup_printf("%s sent Axis to %s for the file, ", source->name, host) : NULL;
 
-		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, named != NULL ? g_strdup_printf(response->status > 0 ?
+		fault_set(fault, "no_answer", g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_TIMEOUT) ?
+			AXIS_BOOKS_SOURCE_SLOW_S : AXIS_BOOKS_SOURCE_REST_S, named != NULL ? g_strdup_printf(response->status > 0 ?
 			"%sand its answer broke off: %s%s" : "%swhich could not be reached: %s%s", named, said,
 			g_str_has_suffix(said, ".") ? "" : ".") : g_strdup_printf(response->status > 0 ?
 			"The answer of %s broke off: %s%s" : "%s could not be reached: %s%s", source->name, said,

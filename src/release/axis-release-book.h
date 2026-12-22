@@ -129,6 +129,24 @@ typedef struct
 AxisReleaseBook *
 axis_release_book_parse(const gchar *name);
 
+/**
+ * axis_release_book_parse_for:
+ * @name: (nullable): a release name
+ * @author: (nullable): the first author of the book that is looked for
+ *
+ * As axis_release_book_parse(), and a hyphen without spaces that touches
+ * @author in @name is read as the one between the author and the title
+ * ("Ann.Example-Ashes.EPUB", "Ashes-Ann Example [epub]"): without the author
+ * nothing tells it from the hyphen of a word.
+ *
+ * Returns: (transfer full): what the name says (never %NULL; see @refused)
+ */
+AxisReleaseBook *
+axis_release_book_parse_for(
+	const gchar *name,
+	const gchar *author
+);
+
 void
 axis_release_book_free(AxisReleaseBook *book);
 

@@ -165,6 +165,29 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (!same(book, again))
 		FAIL("two readings of the same name differ");
 	axis_release_book_free(again);
+	/* As the search reads it, which knows the author looked for: a name that
+	 * is one, and what comes before its first hyphen. */
+	{
+		const gchar *hyphen = strchr(name, '-');
+		g_autofree gchar *first = hyphen != NULL ? g_strndup(name, (gsize)(hyphen - name)) : g_strdup("Ann Example");
+		const gchar *authors[] = { "Ann Example", first };
+
+		for (k = 0; k < G_N_ELEMENTS(authors); k++) {
+			AxisReleaseBook *one;
+
+			start = g_get_monotonic_time();
+			one = axis_release_book_parse_for(name, authors[k]);
+			if (g_get_monotonic_time() - start > BOUND_US)
+				FAIL("reading for an author took too long");
+			if ((one->refused != NULL) != (book->refused != NULL))
+				FAIL("a name is refused for one author and not for another");
+			/* (Spaces may be put about three hyphens.) */
+			check_text(one->author, size + 6);
+			check_text(one->title, size + 6);
+			check_text(one->series, size + 6);
+			axis_release_book_free(one);
+		}
+	}
 	axis_release_book_free(book);
 	g_free(name);
 	return 0;
