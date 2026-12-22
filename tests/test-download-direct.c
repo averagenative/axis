@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Spec scenarios (downloaders): Fetched and checked; A checksum that
- * differs; A torrent client is not a direct client.  And around them: what
- * a file must be, whose fault a failure is, a fetch that is removed, cut
- * short or taken up again, the folder in the work area, and that no other
- * client gets a release of a direct source.  The source is "Public Shelf"
- * of tests/axis-test-sources.h, on loopback.
+ * differs; A torrent client is not a direct client; The source is at fault;
+ * A file that fails again and again; Axis is at fault.  And around them:
+ * what a file must be, whose fault a failure is and how long the release
+ * waits for it, a fetch that is removed, cut short or taken up again, a
+ * source that is switched off or changed during one, the folder in the work
+ * area, and that no other client gets a release of a direct source.  The
+ * source is "Public Shelf" of tests/axis-test-sources.h, on loopback.
  */
 
 #ifndef _GNU_SOURCE
@@ -17,12 +19,15 @@
 
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <signal.h>
 #include <string.h>
+#include <sys/resource.h>
 
 #include "axis-test-case.h"
 #include "axis-test-download.h"
 #include "axis-test-jobs.h"
 #include "axis-test-sources.h"
+#include "core/axis-outbound.h"
 #include "import/axis-book-file.h"
 #include "storage/axis-volume-write.h"
 
@@ -199,32 +204,31 @@ test_checksum_differs(Fixture *fx, gconstpointer data)
 	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
 }
 
-/* What a file must be: by its type, its first bytes and its size, whatever
- * it was listed as.  Each is the release's fault. */
+/* What a file must be: by its first bytes and its size, whatever it was
+ * listed as and whatever type it is said to have.  Each is the release's
+ * fault. */
 static void
 test_not_a_book(Fixture *fx, gconstpointer data)
 {
-	static const gchar page[] = "<html><body>Please sign in to download this file.</body></html>";
+	static const gchar other[] = "Nothing here begins as a book does, nor as a page.";
 	static const struct
 	{
 		const gchar *type;
 		const gchar *format;
 		const gchar *words;
 	} cases[] = {
-		{ "text/html", "epub", "What Public Shelf gave does not begin as EPUB does." },
-		{ "application/octet-stream", "epub", "What Public Shelf gave does not begin as EPUB does." },
+		{ "application/epub+zip", "epub", "What Public Shelf gave does not begin as EPUB does." },
 		{ "application/epub+zip", "mobi", "What Public Shelf gave does not begin as MOBI does." },
-		{ "image/png", "epub", "What Public Shelf gave does not begin as EPUB does." },
 		{ "application/epub+zip", "epub", "What Public Shelf gave is too small to be a book" },
 		{ "application/epub+zip", "epub", "The file the source gave is not the one it listed. It is" }
 	};
 	guint n = GPOINTER_TO_UINT(data);
 	g_autoptr(GBytes) epub = axis_test_sources_epub();
-	g_autoptr(GBytes) html = g_bytes_new_static(page, strlen(page));
+	g_autoptr(GBytes) text = g_bytes_new_static(other, strlen(other));
 	g_autoptr(GBytes) small = g_bytes_new_from_bytes(epub, 0, 9000);
-	GBytes *file = n < 2 ? html : n == 4 ? small : epub;
+	GBytes *file = n == 0 ? text : n == 2 ? small : epub;
 	/* (A profile that takes a MOBI file, listed as one.) */
-	gint64 book = shelf(fx, file, cases[n].type, cases[n].format, n == 5 ? 400000 : 40000, NULL);
+	gint64 book = shelf(fx, file, cases[n].type, cases[n].format, n == 3 ? 400000 : 40000, NULL);
 	g_autofree gchar *message = NULL;
 
 	axis_test_sources_start_queue(fx);
@@ -233,8 +237,81 @@ test_not_a_book(Fixture *fx, gconstpointer data)
 	message = axis_test_sources_q(fx, "SELECT message FROM book_source_fetch");
 	if (message == NULL || !g_str_has_prefix(message, cases[n].words))
 		g_error("case %u: expected \"%s\", got: %s", n, cases[n].words, message);
-	assert_q(fx, "SELECT fault FROM book_source_fetch", "release");
+	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", "release false");
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", "1");
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
+}
+
+/* The type that a file is said to have refuses nothing: its first bytes, and
+ * the checksum that was stated, say that it is the right one. */
+static void
+test_type_ignored(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const types[] = { "text/plain", "text/html", "image/png" };
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	gint64 book = shelf(fx, file, types[GPOINTER_TO_UINT(data)], "epub", 0, "");
+
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	assert_q(fx, "SELECT state FROM book_source_fetch", "fetched");
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
+}
+
+/*
+ * A page, or a message, in place of the file, by its first bytes or by its
+ * type: what the definition says of such an answer first, then a browser
+ * challenge, and else an answer that is not the source's, which counts
+ * against the release but is not its fault yet.
+ */
+static void
+test_page_in_place(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *type;
+		const gchar *text;
+		const gchar *fault;	/* and whether it counts */
+		const gchar *rest;
+		const gchar *words;
+	} cases[] = {
+		{ "text/html", "<html><body><h1>This domain has been seized</h1></body></html>", "source true", "not_itself",
+		  "A page came in place of the file. 127.0.0.1:" },
+		{ "application/octet-stream", "\xef\xbb\xbf\n <!DOCTYPE html><html><body>Please sign in.</body></html>",
+		  "source true", "not_itself", "does not answer as Public Shelf does, and may be parked or seized." },
+		{ "application/octet-stream", "{\"status\": \"for sale\"}", "source true", "not_itself", "A page came in place" },
+		{ "application/atom+xml", "no markup at all", "source true", "not_itself", "A page came in place" },
+		{ "application/json", "{\"error\": \"No downloads left today\"}", "source false", "quota",
+		  "Public Shelf has no downloads left." },
+		{ "text/plain", "{\"error\": \"No such file\"}", "release false", "none", "Public Shelf does not have the file." },
+		{ "text/html", "<html><head><title>Just a moment...</title></head></html>", "source false", "challenge",
+		  "answered with a browser challenge" }
+	};
+	guint n = GPOINTER_TO_UINT(data);
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, "  - {field: error, has: no downloads left, means: "
+		"quota-spent}\n  - {field: error, is: no such file, means: file-unknown}\n");
+	/* (Longer than the first look, with what it says at its end.) */
+	g_autofree gchar *filler = g_strnfill(3000, ' ');
+	g_autofree gchar *body = n == 4 ? g_strdup_printf("{\"note\": \"%s\", %s", filler, cases[n].text + 1) :
+		g_strdup(cases[n].text);
+	g_autoptr(GBytes) page = g_bytes_new(body, strlen(body));
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	g_autofree gchar *message = NULL;
+	gint64 book = axis_test_sources_book(fx);
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	axis_test_sources_gives(fx, "s1", page, cases[n].type);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	message = axis_test_sources_q(fx, "SELECT message FROM book_source_fetch");
+	if (message == NULL || strstr(message, cases[n].words) == NULL)
+		g_error("case %u: expected \"%s\", got: %s", n, cases[n].words, message);
+	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", cases[n].fault);
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", cases[n].rest);
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", n == 5 ? "1" : "0");
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 }
 
@@ -273,75 +350,88 @@ test_unknown_file(Fixture *fx, gconstpointer data)
 	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
 }
 
+/* The latest reasons that a release of a direct source was not taken for. */
+static gchar *
+reasons(Fixture *fx)
+{
+	return axis_test_sources_q(fx, "SELECT reasons::text FROM book_candidate WHERE protocol = 'direct' AND NOT accepted"
+		" ORDER BY search_id DESC, id LIMIT 1");
+}
+
+static void
+assert_has(
+	const gchar *text,
+	const gchar *words
+){
+	if (text == NULL || strstr(text, words) == NULL)
+		g_error("\"%s\" is not in: %s", words, text != NULL ? text : "(nothing)");
+}
+
+/* The stand-in answers the first step for "s1" with @status and @text. */
+static void
+first_step(
+	Fixture            *fx,
+	guint               status,
+	const gchar        *text,
+	const gchar *const *headers
+){
+	g_autoptr(GBytes) body = g_bytes_new(text, strlen(text));
+
+	axis_test_plex_route_full(fx->site, "/file/s1", status, status == 200 ? "application/json" : "text/plain", body,
+		headers);
+}
+
 /*
- * What is the source's fault: a challenge in place of the file, an answer
- * that is not its own, one that fails or does not come.  The source rests,
- * the release is on no blocklist, and waits.
+ * Spec (downloaders): The source is at fault.  A challenge in place of the
+ * file, an answer that is not its own, one that fails or does not come.  The
+ * source rests, the release is on no blocklist, and waits: a day when the
+ * failure concerned its file, else an hour.
  */
 static void
 test_source_fault(Fixture *fx, gconstpointer data)
 {
+	static const gchar *const wait[] = { "Retry-After", "120", NULL };
 	static const struct
 	{
+		guint        status;
+		const gchar *body;
 		const gchar *rest;
+		gboolean     counted;
 		const gchar *words;
 	} cases[] = {
-		{ "challenge", "answered with a browser challenge, which Axis does not pass" },
-		{ "not_itself", "does not answer as Public Shelf does, and may be parked or seized" },
-		{ "no_answer", "Public Shelf answered 500" },
-		{ "no_answer", "Public Shelf could not be reached" }
+		{ 200, "<html><head><title>Just a moment...</title></head><body></body></html>", "challenge", FALSE,
+		  "answered with a browser challenge, which Axis does not pass" },
+		{ 200, "{\"sold\": true}", "not_itself", TRUE, "does not answer as Public Shelf does, and may be parked or seized" },
+		{ 500, "no", "no_answer", TRUE, "Public Shelf answered 500" },
+		{ 403, "no", "no_answer", TRUE, "Public Shelf answered 403" },
+		{ 429, "", "asked", FALSE, "asked Axis to wait (it answered 429)" },
+		{ 0, "", "no_answer", FALSE, "Public Shelf could not be reached" }
 	};
-	static const gchar challenge[] = "<html><head><title>Just a moment...</title></head><body></body></html>";
 	guint n = GPOINTER_TO_UINT(data);
-	g_autoptr(GBytes) file = axis_test_sources_epub();
-	g_autoptr(GBytes) page = g_bytes_new_static(challenge, strlen(challenge));
-	g_autoptr(GBytes) other = g_bytes_new_static("{\"sold\": true}", 14);
-	gint64 book = shelf(fx, file, "application/epub+zip", "epub", 0, "");
+	gint64 hold = cases[n].counted ? 86400 : 3600;
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
 	g_autofree gchar *message = NULL;
 	g_autofree gchar *facts = NULL;
+	g_autofree gchar *why = NULL;
+	gint64 book = axis_test_sources_book(fx);
 
-	if (n == 0)
-		axis_test_plex_clear_routes(fx->site);
-	switch (n) {
-	case 0: {
-		g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
-
-		axis_test_sources_lists(fx, result);
-		axis_test_sources_gives(fx, "s1", page, "text/html");
-		break;
-	}
-	case 1:
-		axis_test_plex_clear_routes(fx->site);
-		{
-			g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000,
-				NULL);
-
-			axis_test_sources_lists(fx, result);
-			axis_test_plex_route_full(fx->site, "/file/s1", 200, "application/json", other, NULL);
-		}
-		break;
-	case 2:
-		axis_test_plex_clear_routes(fx->site);
-		{
-			g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000,
-				NULL);
-
-			axis_test_sources_lists(fx, result);
-			axis_test_plex_route_full(fx->site, "/file/s1", 500, "text/plain", other, NULL);
-		}
-		break;
-	default:
-		break;
-	}
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	first_step(fx, cases[n].status > 0 ? cases[n].status : 200, cases[n].body, n == 4 ? wait : NULL);
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
 	/* It is gone when the fetch asks it. */
-	if (n == 3)
+	if (cases[n].status == 0)
 		g_clear_pointer(&fx->site, axis_test_plex_free);
 	axis_test_sources_start_queue(fx);
 	axis_test_sources_settle(fx);
 	message = axis_test_sources_q(fx, "SELECT fault || ': ' || message FROM book_source_fetch");
 	if (message == NULL || strstr(message, cases[n].words) == NULL || !g_str_has_prefix(message, "source: "))
 		g_error("case %u: expected \"%s\", got: %s", n, cases[n].words, message);
+	assert_q(fx, "SELECT counted::text FROM book_source_fetch", cases[n].counted ? "true" : "false");
+	/* The way's verdict is kept, with its source. */
+	assert_q(fx, "SELECT s.name || ' ' || w.fault || ' ' || w.counted FROM book_source_way w JOIN book_source s"
+		" ON s.id = w.source_id", cases[n].counted ? "Public Shelf source true" : "Public Shelf source false");
 	assert_q(fx, "SELECT rest_reason FROM book_source", cases[n].rest);
 	assert_q(fx, "SELECT failure FROM download", "source");
 	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
@@ -350,43 +440,311 @@ test_source_fault(Fixture *fx, gconstpointer data)
 	facts = axis_test_sources_q(fx, "SELECT plugin_grab_facts('books', id, now(), true)->>'blocklist' FROM book_grab");
 	g_assert_cmpstr(facts, ==, "false");
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
-	/* The release waits for the source. */
+	/* The release waits for the source, and then for itself. */
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'");
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
+	why = reasons(fx);
+	assert_has(why, cases[n].words);
+	assert_has(why, "This release is not tried again before ");
 	assert_q(fx, "SELECT count(*) FROM book_source_fetch", "1");
+	if (cases[n].status == 0)
+		return;
+	/* (It is listed anew once what a search found is old.) */
+	axis_test_sources_later(fx, hold - 120);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
+	axis_test_sources_later(fx, 180);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	assert_q(fx, "SELECT count(*) FROM book_source_fetch", "2");
 }
 
-/* A file that breaks off is the source's fault twice, and then the
- * release's, so that it is not tried for ever. */
+/*
+ * One file that its source cannot give takes nothing else out of service:
+ * the next search takes the next best, and a person can still ask for the
+ * first.
+ */
 static void
-test_breaks_off(Fixture *fx, gconstpointer data)
+test_next_best(Fixture *fx, gconstpointer data)
 {
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, NULL);
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autofree gchar *first = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	g_autofree gchar *second = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s2", "epub", 41000, NULL);
+	g_autofree gchar *both = g_strconcat(first, ", ", second, NULL);
+	g_autoptr(GError) error = NULL;
+	AxisAcquireGrabResult grabbed;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 candidate;
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, both);
+	axis_test_sources_gives(fx, "s2", file, "application/epub+zip");
+	first_step(fx, 500, "no", NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	assert_q(fx, "SELECT fields->>'ref' || ' ' || fault FROM book_source_fetch", "s1 source");
+	/* The source rests: a person's grab is refused with its reason. */
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "list").outcome, ==, "listed");
+	candidate = number(fx, "SELECT c.id FROM book_candidate c JOIN book_source_release r ON r.id = c.release_id"
+		" WHERE r.fields->>'ref' = 's1' ORDER BY c.id DESC LIMIT 1");
+	g_assert_false(axis_books_grab_by_hand(fx->books, book, candidate, NULL, "root", NULL, &grabbed, &error));
+	assert_has(error->message, "Public Shelf answered 500. It is not asked again before ");
+	g_clear_error(&error);
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'");
+	if (GPOINTER_TO_UINT(data) == 1) {
+		/* By hand: held by the source alone, and not by the failure. */
+		g_assert_true(axis_books_grab_by_hand(fx->books, book, candidate, NULL, "root", NULL, &grabbed, &error));
+		g_assert_no_error(error);
+		axis_test_sources_settle(fx);
+		g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 2);
+		return;
+	}
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	assert_q(fx, "SELECT fields->>'ref' || ' ' || state FROM book_source_fetch ORDER BY id DESC LIMIT 1", "s2 fetched");
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 1);
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
+}
+
+/*
+ * Spec (downloaders): A file that fails again and again.  A file that the
+ * source fails to give is the source's fault twice, and the third time
+ * within seven days the release's, whether bytes came or not, so that it is
+ * not tried for ever.
+ */
+static void
+test_third_failure(Fixture *fx, gconstpointer data)
+{
+	guint n = GPOINTER_TO_UINT(data);
 	g_autoptr(GBytes) file = axis_test_sources_epub();
 	g_autoptr(GBytes) part = g_bytes_new_from_bytes(file, 0, 12000);
 	const gchar *headers[] = { "Content-Length", "999999", NULL };
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	g_autofree gchar *message = NULL;
+	gint64 book = axis_test_sources_book(fx);
 	guint i;
-	gint64 book = shelf(fx, file, "application/epub+zip", "epub", 0, "");
 
-	axis_test_plex_clear_routes(fx->site);
-	{
-		g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
-		g_autoptr(GBytes) link = g_bytes_new_static("{\"link\": \"/files/s1\"}", 21);
-
-		axis_test_sources_lists(fx, result);
-		axis_test_plex_route_full(fx->site, "/file/s1", 200, "application/json", link, NULL);
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	if (n == 0) {
+		first_step(fx, 200, "{\"link\": \"/files/s1\"}", NULL);
 		axis_test_plex_route_full(fx->site, "/files/s1", 200, "application/epub+zip", part, headers);
+	} else if (n == 1) {
+		first_step(fx, 500, "no", NULL);
+	} else {
+		first_step(fx, 200, "{\"note\": \"this file has no link\"}", NULL);
 	}
 	axis_test_sources_start_queue(fx);
+	/* One of eight days ago counts no more. */
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", "source true");
+	axis_test_sources_later(fx, 8 * 86400);
 	for (i = 1; i <= 3; i++) {
-		g_autofree gchar *fault = NULL;
-
-		axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'"
-			" WHERE rest_until IS NOT NULL");
 		g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
 		axis_test_sources_settle(fx);
-		fault = axis_test_sources_q(fx, "SELECT fault FROM book_source_fetch ORDER BY id DESC LIMIT 1");
-		g_assert_cmpstr(fault, ==, i < 3 ? "source" : "release");
+		assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch ORDER BY id DESC LIMIT 1", i < 3 ? "source true" :
+			"release false");
 		assert_q(fx, "SELECT count(*) FROM book_blocklist", i < 3 ? "0" : "1");
+		axis_test_sources_later(fx, 86400 + 60);
 	}
+	message = axis_test_sources_q(fx, "SELECT message FROM book_source_fetch ORDER BY id DESC LIMIT 1");
+	assert_has(message, n == 0 ? "The answer of Public Shelf broke off" : n == 1 ? "Public Shelf answered 500." :
+		"does not answer as Public Shelf does");
+	assert_has(message, "This release has now failed 3 times at Public Shelf within a week, so Axis gives up on it.");
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "exhausted");
+}
+
+/* A file larger than Axis lets this process write, for a disk that fails. */
+static GBytes *
+large_file(void)
+{
+	gsize n = 400000;
+	guint8 *bytes = g_malloc(n);
+	gsize i;
+
+	for (i = 0; i < n; i++)
+		bytes[i] = (guint8)(i * 7);
+	memcpy(bytes, "PK\x03\x04", 4);
+	return g_bytes_new_take(bytes, n);
+}
+
+/*
+ * Spec (downloaders): Axis is at fault.  A disk that takes no file, an
+ * outbound interface that is down: nothing is held against a release or a
+ * source, however often it happens; no direct release is taken for an hour,
+ * whichever it is, and a person's grab is not held.  A file that was fetched
+ * since ends the wait.
+ */
+static void
+test_here(Fixture *fx, gconstpointer data)
+{
+	gboolean disk = GPOINTER_TO_UINT(data) == 0;
+	g_autoptr(GBytes) file = large_file();
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 50, NULL);
+	g_autofree gchar *why = NULL;
+	g_autoptr(GString) all = g_string_new(NULL);
+	g_autoptr(GError) error = NULL;
+	AxisAcquireGrabResult grabbed;
+	AxisOutboundTarget target;
+	struct rlimit was;
+	struct rlimit now;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 candidate;
+	guint i;
+
+	for (i = 1; i <= 3; i++) {
+		g_autofree gchar *ref = g_strdup_printf("s%u", i);
+		g_autofree gchar *one = axis_test_sources_result("The Saltmere Ledger", "Ann Example", ref, "epub", 400000, NULL);
+
+		g_string_append_printf(all, "%s%s", i > 1 ? ", " : "", one);
+		axis_test_sources_gives(fx, ref, file, "application/epub+zip");
+	}
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, all->str);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	g_assert_cmpint(getrlimit(RLIMIT_FSIZE, &was), ==, 0);
+	if (disk) {
+		signal(SIGXFSZ, SIG_IGN);
+		now = was;
+		now.rlim_cur = 200000;
+		g_assert_cmpint(setrlimit(RLIMIT_FSIZE, &now), ==, 0);
+	} else {
+		g_assert_true(axis_outbound_target_parse("axisnone0", &target, NULL));
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "outbound connections: *");
+		axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
+	}
+	axis_test_sources_start_queue(fx);
+	axis_test_sources_settle(fx);
+	setrlimit(RLIMIT_FSIZE, &was);
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", "here false");
+	assert_q(fx, "SELECT failure FROM download", "source");
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
+	assert_q(fx, "SELECT count(*) FROM book_source_way", "0");
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+	if (!disk)
+		g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 0);
+	/* Every release waits, not only the one that failed. */
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
+	assert_q(fx, "SELECT count(*) FILTER (WHERE reasons::text LIKE '%source_waits%') || ' ' || count(*) FILTER (WHERE"
+		" reasons::text LIKE '%No file is fetched from a direct source before %') FROM book_candidate"
+		" WHERE search_id = (SELECT max(id) FROM book_search) AND NOT accepted", "3 2");
+	why = reasons(fx);
+	assert_has(why, disk ? "The file could not be written to the disk Disk one" : "Nothing was sent to Public Shelf: the "
+		"outbound interface axisnone0 does not exist.");
+	axis_test_sources_later(fx, 3500);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
+	/* By hand, another of them: it is fetched, and that ends the wait. */
+	candidate = number(fx, "SELECT c.id FROM book_candidate c JOIN book_source_release r ON r.id = c.release_id"
+		" WHERE c.search_id = (SELECT max(id) FROM book_search) AND r.fields->>'ref' = 's3'");
+	g_assert_true(axis_books_grab_by_hand(fx->books, book, candidate, NULL, "root", NULL, &grabbed, &error));
+	g_assert_no_error(error);
+	axis_test_sources_settle(fx);
+	assert_q(fx, "SELECT fields->>'ref' || ' ' || state FROM book_source_fetch ORDER BY id DESC LIMIT 1", "s3 fetched");
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "list").outcome, ==, "listed");
+	/* (The one that failed waits its own hour.) */
+	assert_q(fx, "SELECT string_agg(r.fields->>'ref', ' ' ORDER BY r.id) FROM book_candidate c JOIN book_source_release r"
+		" ON r.id = c.release_id WHERE c.search_id = (SELECT max(id) FROM book_search) AND c.reasons::text LIKE"
+		" '%source_waits%'", "s1");
+}
+
+/* ── A source that changes during a fetch ───────────────────────── */
+
+typedef struct
+{
+	Fixture *fx;
+	gint64   source;
+	guint    how;	/* 0 removed, 1 switched off, 2 another definition */
+	GBytes  *file;
+} Change;
+
+static void
+change_source(const Change *change)
+{
+	g_autoptr(GError) error = NULL;
+
+	if (change->how == 0) {
+		axis_books_sources_remove(change->fx->books, change->source, &error);
+	} else if (change->how == 1) {
+		axis_books_sources_set_enabled(change->fx->books, change->source, FALSE, NULL, "root", &error);
+	} else {
+		g_autofree gchar *text = axis_test_sources_definition(change->fx->host, 19, NULL);
+
+		axis_test_sources_install(change->fx, text, TRUE);
+	}
+	g_assert_no_error(error);
+}
+
+/* Gives the file, and has the source changed before the first byte of it. */
+static void
+give_and_change(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	const Change *change = user_data;
+
+	answer->status = 404;
+	if (strcmp(request->path, "/files/s1") != 0)
+		return;
+	change_source(change);
+	answer->status = 200;
+	answer->content_type = g_strdup("application/epub+zip");
+	answer->body = g_bytes_ref(change->file);
+}
+
+/*
+ * Switched off, removed or given another definition while a fetch is in
+ * hand: the fetch fails, for no fault of the release.  Between two steps
+ * nothing more is asked; while the file comes, it gets no name.
+ */
+static void
+test_changed_meanwhile(Fixture *fx, gconstpointer data)
+{
+	guint n = GPOINTER_TO_UINT(data);
+	gboolean at_file = n >= 3;
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autofree gchar *base = axis_test_sources_definition(fx->host, 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(base, "  wait: 0\n", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], at_file ? "  wait: 0\n" : "  wait: 2\n", parts[1], NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	g_autofree gchar *message = NULL;
+	Change change;
+	gint64 book = axis_test_sources_book(fx);
+
+	change.fx = fx;
+	change.how = n % 3;
+	change.file = file;
+	change.source = axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	first_step(fx, 200, "{\"link\": \"/files/s1\"}", NULL);
+	if (at_file)
+		axis_test_plex_set_handler(fx->site, give_and_change, &change);
+	else
+		axis_test_plex_route_full(fx->site, "/files/s1", 200, "application/epub+zip", file, NULL);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = NULL");
+	axis_test_sources_start_queue(fx);
+	if (!at_file) {
+		gint64 end = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+		while (axis_test_plex_count(fx->site, "/file/s1") == 0 && g_get_monotonic_time() < end)
+			g_usleep(10000);
+		change_source(&change);
+	}
+	axis_test_sources_settle(fx);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/files/s1"), ==, at_file ? 1 : 0);
+	message = axis_test_sources_q(fx, "SELECT state || ' ' || fault || ' ' || counted || ': ' || message FROM"
+		" book_source_fetch");
+	g_assert_cmpstr(message, ==, change.how < 2 ? "failed source false: Public Shelf was switched off or removed "
+		"meanwhile." : "failed source false: Public Shelf was changed meanwhile: it has another host or another definition.");
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
+	assert_q(fx, "SELECT failure FROM download", "source");
+	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 }
 
 /* Without a downloads folder, or with storage read-only, nothing is asked of
@@ -468,7 +826,7 @@ test_cut_short(Fixture *fx, gconstpointer data)
 		}
 		axis_test_sources_settle(fx);
 		assert_q(fx, "SELECT state || ' ' || fault || ': ' || message FROM book_source_fetch",
-			"failed source: Axis stopped while it was fetching the file.");
+			"failed here: Axis stopped while it was fetching the file.");
 		assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
 		return;
 	}
@@ -633,19 +991,41 @@ main(int argc, char **argv)
 	g_test_add_func("/book-file/download-first-bytes", test_first_bytes);
 	ADD_DB("/download/direct/fetched-checked", test_fetched_checked, NULL);
 	ADD_DB("/download/direct/checksum-differs", test_checksum_differs, NULL);
-	ADD_DB("/download/direct/not-a-book/page", test_not_a_book, NULL);
-	ADD_DB("/download/direct/not-a-book/page-as-file", test_not_a_book, GUINT_TO_POINTER(1));
-	ADD_DB("/download/direct/not-a-book/other-format", test_not_a_book, GUINT_TO_POINTER(2));
-	ADD_DB("/download/direct/not-a-book/type", test_not_a_book, GUINT_TO_POINTER(3));
-	ADD_DB("/download/direct/not-a-book/small", test_not_a_book, GUINT_TO_POINTER(4));
-	ADD_DB("/download/direct/not-a-book/other-size", test_not_a_book, GUINT_TO_POINTER(5));
+	ADD_DB("/download/direct/not-a-book/text", test_not_a_book, NULL);
+	ADD_DB("/download/direct/not-a-book/other-format", test_not_a_book, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/not-a-book/small", test_not_a_book, GUINT_TO_POINTER(2));
+	ADD_DB("/download/direct/not-a-book/other-size", test_not_a_book, GUINT_TO_POINTER(3));
+	ADD_DB("/download/direct/type-ignored/text", test_type_ignored, NULL);
+	ADD_DB("/download/direct/type-ignored/page", test_type_ignored, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/type-ignored/picture", test_type_ignored, GUINT_TO_POINTER(2));
+	ADD_DB("/download/direct/page-in-place/html", test_page_in_place, NULL);
+	ADD_DB("/download/direct/page-in-place/html-bytes", test_page_in_place, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/page-in-place/json-bytes", test_page_in_place, GUINT_TO_POINTER(2));
+	ADD_DB("/download/direct/page-in-place/xml-type", test_page_in_place, GUINT_TO_POINTER(3));
+	ADD_DB("/download/direct/page-in-place/quota", test_page_in_place, GUINT_TO_POINTER(4));
+	ADD_DB("/download/direct/page-in-place/unknown", test_page_in_place, GUINT_TO_POINTER(5));
+	ADD_DB("/download/direct/page-in-place/challenge", test_page_in_place, GUINT_TO_POINTER(6));
 	ADD_DB("/download/direct/too-large", test_too_large, NULL);
 	ADD_DB("/download/direct/unknown-file", test_unknown_file, NULL);
 	ADD_DB("/download/direct/source-fault/challenge", test_source_fault, NULL);
 	ADD_DB("/download/direct/source-fault/not-itself", test_source_fault, GUINT_TO_POINTER(1));
 	ADD_DB("/download/direct/source-fault/fails", test_source_fault, GUINT_TO_POINTER(2));
-	ADD_DB("/download/direct/source-fault/no-answer", test_source_fault, GUINT_TO_POINTER(3));
-	ADD_DB("/download/direct/breaks-off", test_breaks_off, NULL);
+	ADD_DB("/download/direct/source-fault/forbids", test_source_fault, GUINT_TO_POINTER(3));
+	ADD_DB("/download/direct/source-fault/asks-to-wait", test_source_fault, GUINT_TO_POINTER(4));
+	ADD_DB("/download/direct/source-fault/no-answer", test_source_fault, GUINT_TO_POINTER(5));
+	ADD_DB("/download/direct/next-best", test_next_best, NULL);
+	ADD_DB("/download/direct/next-best/by-hand", test_next_best, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/third-failure/breaks-off", test_third_failure, NULL);
+	ADD_DB("/download/direct/third-failure/fails", test_third_failure, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/third-failure/no-link", test_third_failure, GUINT_TO_POINTER(2));
+	ADD_DB("/download/direct/here/disk", test_here, NULL);
+	ADD_DB("/download/direct/here/interface", test_here, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/changed-meanwhile/removed", test_changed_meanwhile, NULL);
+	ADD_DB("/download/direct/changed-meanwhile/off", test_changed_meanwhile, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/changed-meanwhile/definition", test_changed_meanwhile, GUINT_TO_POINTER(2));
+	ADD_DB("/download/direct/changed-meanwhile/file/removed", test_changed_meanwhile, GUINT_TO_POINTER(3));
+	ADD_DB("/download/direct/changed-meanwhile/file/off", test_changed_meanwhile, GUINT_TO_POINTER(4));
+	ADD_DB("/download/direct/changed-meanwhile/file/definition", test_changed_meanwhile, GUINT_TO_POINTER(5));
 	ADD_DB("/download/direct/no-place/folder", test_no_place, NULL);
 	ADD_DB("/download/direct/no-place/read-only", test_no_place, GUINT_TO_POINTER(1));
 	ADD_DB("/download/direct/removed/waiting", test_removed, NULL);

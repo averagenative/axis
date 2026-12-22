@@ -37,6 +37,7 @@ typedef struct
 	gint64         enabled_us;
 	gchar         *host;	/* nullable */
 	gchar         *key;	/* nullable, a secret */
+	gint           revision;	/* of its host and its definition's text, together */
 	guint          searches_minute;
 	guint          searches_day;
 	guint          fetches_minute;
@@ -93,12 +94,14 @@ axis_books_source_site(
 
 /**
  * axis_books_source_reserve:
+ * @patience_ms: (inout) (nullable): how long it may wait for its turn, less
+ *   what it waited; %NULL: as long as it takes
  * @use_id: (out): the row of the use
  * @why: (out): why it may not be used now, when it may not
  *
  * One use of @source, counted: a search or (@fetch) a file for @book_id.
- * Waits while its limit a minute is reached; its limit a day refuses.
- * %FALSE only for a database error or cancellation.
+ * Waits while its limit a minute is reached, but no longer than @patience_ms;
+ * its limit a day refuses.  %FALSE only for a database error or cancellation.
  */
 gboolean
 axis_books_source_reserve(
@@ -106,6 +109,7 @@ axis_books_source_reserve(
 	AxisBooksSource  *source,
 	gboolean          fetch,
 	gint64            book_id,
+	gint64           *patience_ms,
 	GCancellable     *cancellable,
 	gint64           *use_id,
 	gchar           **why,
@@ -119,6 +123,7 @@ axis_books_source_reserve(
  * @max_bytes: the most taken
  * @take, @take_data: (nullable): takes a file's body
  * @file: the file's deadlines, not a page's
+ * @patience_ms: (nullable): as axis_books_source_reserve()'s
  *
  * One request to a source.
  */
@@ -131,10 +136,15 @@ typedef struct
 	gsize             max_bytes;
 	AxisHttpTakeFunc  take;
 	gpointer          take_data;
+	gint64           *patience_ms;
 } AxisBooksSourceAsk;
 
-/* Makes one request, no sooner than the source's wait after the last one.
- * On failure *@error is the HTTP client's. */
+/* Makes one request, no sooner than the source's wait after the last one,
+ * and only while the source is on and is what @source was loaded as.  On
+ * failure *@error is the HTTP client's, or %AXIS_BOOKS_ERROR_REFUSED with a
+ * sentence when nothing was sent: the source was switched off, removed or
+ * changed meanwhile, or its turn comes later than the patience lasts.  Any
+ * other is the database's. */
 gboolean
 axis_books_source_ask(
 	AxisBooks                 *books,
@@ -146,9 +156,23 @@ axis_books_source_ask(
 	GError                   **error
 );
 
+/* Whether @source is on and still what it was loaded as: *@why, a sentence,
+ * when it is not. */
+gboolean
+axis_books_source_still(
+	AxisBooks              *books,
+	const AxisBooksSource  *source,
+	gchar                 **why,
+	GError                **error
+);
+
 /**
  * AxisBooksSourceFault:
  * @release: the release is at fault, not the source
+ * @here: neither is: Axis's own disk or outbound interface
+ * @counts: with neither of the two: a failure of the source that concerns
+ *   this file (a server error, an answer that lacks its part, a page in place
+ *   of the file, a file that broke off), which counts against the release
  * @reason: (nullable) (static): the source rests for it (book_source's
  *   rest_reason)
  * @rest_s: for how long, 0 until a person acts
@@ -159,6 +183,8 @@ axis_books_source_ask(
 typedef struct
 {
 	gboolean     release;
+	gboolean     here;
+	gboolean     counts;
 	const gchar *reason;
 	gint64       rest_s;
 	gchar       *text;
@@ -168,7 +194,9 @@ void
 axis_books_source_fault_clear(AxisBooksSourceFault *fault);
 
 /* What a request that failed means: for a @search a redirect elsewhere is a
- * host that is not the source's; for a file it is the release's. */
+ * host that is not the source's; for a file it is the release's.  @reached:
+ * the source answered another request of the same fetch, so that a
+ * connection that fails now says something of this file. */
 void
 axis_books_source_fault_of(
 	const AxisBooksSource   *source,
@@ -176,6 +204,7 @@ axis_books_source_fault_of(
 	const AxisHttpResponse  *response,
 	const GError            *failure,
 	gboolean                 search,
+	gboolean                 reached,
 	AxisBooksSourceFault    *fault
 );
 
@@ -190,12 +219,25 @@ axis_books_source_fault_of_answer(
 	AxisBooksSourceFault   *fault
 );
 
+/* What a page that came in place of a file means, by its start @text: what
+ * the definition says of such an answer, a browser challenge, or an answer
+ * that is not the source's.  @bare: from an address that the source gave. */
+void
+axis_books_source_fault_of_page(
+	const AxisBooksSource  *source,
+	const gchar            *host,
+	gboolean                bare,
+	const gchar            *text,
+	AxisBooksSourceFault   *fault
+);
+
 /* Has @source rest for @fault, when it says so, and keeps its words as the
- * source's last refusal. */
+ * source's last refusal; but never in place of a rest in force that lasts as
+ * long or longer, nor for a host or a definition it no longer has. */
 gboolean
 axis_books_source_note(
 	AxisBooks                   *books,
-	gint64                       source_id,
+	const AxisBooksSource       *source,
 	const AxisBooksSourceFault  *fault,
 	GError                     **error
 );
@@ -253,13 +295,82 @@ axis_books_source_fields_text(GHashTable *fields);
 GHashTable *
 axis_books_source_fields_read(const gchar *text);
 
-/* A source that fetches by an MD5 and can now, or %NULL: how a file whose
- * MD5 another source listed is had first. */
-gboolean
-axis_books_source_by_md5(
+/* The outbound interface's problem, a sentence fragment, when it keeps Axis
+ * from sending anything to a source; or %NULL. */
+gchar *
+axis_books_source_interface_problem(void);
+
+/* "2026-12-23 00:00 UTC" */
+gchar *
+axis_books_source_when_text(gint64 us);
+
+/**
+ * AxisBooksSourceWay:
+ * @source: borrowed
+ * @ready: a file can be asked of it now; if not, @why and @until_us
+ *   (axis_books_source_ready())
+ */
+typedef struct
+{
+	AxisBooksSource *source;
+	gboolean         ready;
+	gchar           *why;
+	gint64           until_us;
+} AxisBooksSourceWay;
+
+/**
+ * AxisBooksSourceWays:
+ * @desks: (element-type AxisBooksSource): the sources that fetch by an MD5
+ *   and are on
+ * @ways: (element-type AxisBooksSourceWay): those, for a file whose MD5 is
+ *   known, and last the source that listed it
+ * @failed: (element-type utf8 utf8): "<source> <file key>" of each way that
+ *   failed by the release's fault within %AXIS_BOOKS_SOURCE_BLAME_S
+ *
+ * How the files that one source listed can be had now.
+ */
+typedef struct
+{
+	GPtrArray  *desks;
+	GPtrArray  *ways;
+	GHashTable *failed;
+} AxisBooksSourceWays;
+
+/* The ways to the files that @own (borrowed) listed: to @file_key, or to all
+ * those of the search @use_id. */
+AxisBooksSourceWays *
+axis_books_source_ways_new(
 	AxisBooks        *books,
-	AxisBooksSource **source,
+	AxisBooksSource  *own,
+	const gchar      *file_key,
+	gint64            use_id,
 	GError          **error
+);
+
+void
+axis_books_source_ways_free(AxisBooksSourceWays *ways);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBooksSourceWays, axis_books_source_ways_free)
+
+/* Whether @way is one for @file_key: not for a file without an MD5 when it
+ * takes one, and not one that failed by the release's fault, unless every
+ * way did (the release is then the blocklist's to hold, and one that a person
+ * took off it is asked for again). */
+gboolean
+axis_books_source_ways_count(
+	const AxisBooksSourceWays *ways,
+	guint                      way,
+	const gchar               *file_key
+);
+
+/* Whether one of its ways can give @file_key now; if not, what it waits for:
+ * the way that can first. */
+gboolean
+axis_books_source_ways_ready(
+	const AxisBooksSourceWays  *ways,
+	const gchar                *file_key,
+	const gchar               **why,
+	gint64                     *until_us
 );
 
 /* Settles what a source said of @result in Axis's words: its format's name,

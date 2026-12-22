@@ -81,6 +81,11 @@ axis_test_sources_teardown(AxisTestSources *fx);
 void
 axis_test_sources_start_queue(AxisTestSources *fx);
 
+/* The same, which also does the searches that a failure queues, as the
+ * daemon does. */
+void
+axis_test_sources_start_queue_searching(AxisTestSources *fx);
+
 void
 axis_test_sources_stop_queue(AxisTestSources *fx);
 
@@ -163,6 +168,14 @@ axis_test_sources_q(
 	const gchar     *format,
 	...
 ) G_GNUC_PRINTF(2, 3);
+
+/* @seconds go by for the sources: their rests, their uses, what their
+ * searches found and how their fetches ended are that much older. */
+void
+axis_test_sources_later(
+	AxisTestSources *fx,
+	gint64           seconds
+);
 
 /* Waits until every fetch has ended, and has the downloads layer and the
  * module follow it. */

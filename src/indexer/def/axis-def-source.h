@@ -36,9 +36,9 @@
  *       title: {selector: title}
  *       authors: {selector: author}
  *       md5: {selector: md5, optional: true}
- *       ref: {selector: id}
+ *       id: {selector: id}
  *   fetch:
- *     - path: "/file/{{ .Result.ref }}"
+ *     - path: "/file/{{ .Result.id }}"
  *       response: {type: json}
  *       expect: link
  *       read: {link: {selector: link}}
@@ -49,8 +49,17 @@
  *   quota: {left: account.left, day: account.a_day, renews: 24}
  *
  *  - The fields of a result that Axis reads are title (needed), authors,
- *    year, language, format, size, md5, sha1, sha256 and isbn; every field
- *    is there for the fetch steps as .Result.<name>.
+ *    year, language, format, size, md5, sha1, sha256, isbn and id; every
+ *    field, of 32 at most, is there for the fetch steps as .Result.<name>.
+ *  - What tells one file of the source from another, at every search, is its
+ *    checksum (md5, sha1 or sha256) or its "id", the source's own lasting name
+ *    of it.  A search has a field for one of these at least, and a result that
+ *    gives none is left out.
+ *  - A search sends no header of its own, has no row filter andmatch, and
+ *    puts the key (.Config.key) into no row and no field: what a search finds
+ *    is stored and shown.
+ *  - The wait is at most 60 seconds, and a search waits at most 60 seconds in
+ *    all between its own requests.
  *  - A step asks a path of a listed host (the first, or the one its "host"
  *    names), or the address that an earlier step read ("address: link").
  *    Such an address must be on a listed host, unless the step says
@@ -87,8 +96,8 @@ G_BEGIN_DECLS
 #define AXIS_DEF_SOURCE_MAX_READS    16
 #define AXIS_DEF_SOURCE_MAX_ANSWERS  16
 
-/* The most results of one answer kept, the fields kept of each, and the
- * longest value of one, in bytes. */
+/* The most results of one answer kept, the fields a search may have, and the
+ * longest value of one that is kept, in bytes. */
 #define AXIS_DEF_SOURCE_MAX_RESULTS  200
 #define AXIS_DEF_SOURCE_MAX_FIELDS   32
 #define AXIS_DEF_SOURCE_MAX_VALUE    2048
@@ -101,7 +110,10 @@ G_BEGIN_DECLS
 #define AXIS_DEF_SOURCE_WAIT_S          2
 #define AXIS_DEF_SOURCE_MAX_MINUTE      60
 #define AXIS_DEF_SOURCE_MAX_DAY         10000
-#define AXIS_DEF_SOURCE_MAX_WAIT_S      600
+#define AXIS_DEF_SOURCE_MAX_WAIT_S      60
+
+/* How long the requests of one search may wait for each other, in all. */
+#define AXIS_DEF_SOURCE_MAX_SLEEP_S     60
 
 typedef enum
 {
@@ -267,6 +279,20 @@ axis_def_source_free(AxisDefSource *source);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisDefSource, axis_def_source_free)
 
+/* The longest wait between two requests with which a search of @source keeps
+ * to %AXIS_DEF_SOURCE_MAX_SLEEP_S, in seconds: its own is no longer, and an
+ * administrator's may not be. */
+guint
+axis_def_source_longest_wait(const AxisDefSource *source);
+
+/* Whether @a and @b reach the same hosts: the same list in any order, or
+ * both the one that a setting names. */
+gboolean
+axis_def_source_same_hosts(
+	const AxisDefSource *a,
+	const AxisDefSource *b
+);
+
 /* A host as it is kept ("Shelf.Example.org" -> "shelf.example.org",
  * "name:port" with a port): letters, digits, dots and dashes, of at least
  * two labels, or an IPv4 address (which is refused where it is connected
@@ -289,6 +315,8 @@ axis_def_source_host_clean(
  * @size_bytes: -1 when not stated
  * @md5, @sha1, @sha256: (nullable): the file's checksums, lower-case hex
  * @isbn: (nullable): an ISBN-13
+ * @id: (nullable): the source's own lasting name of the file; never %NULL
+ *   when the three checksums are
  * @fields: (element-type utf8 utf8): every field, for the fetch steps
  *
  * One result of a source's search, checked and cut.
@@ -305,6 +333,7 @@ typedef struct
 	gchar      *sha1;
 	gchar      *sha256;
 	gchar      *isbn;
+	gchar      *id;
 	GHashTable *fields;
 } AxisDefSourceResult;
 

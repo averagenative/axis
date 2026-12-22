@@ -272,10 +272,10 @@ typedef enum
  *   client's completed download is (youtube-episode: a YouTube video fetched
  *   for an episode).  Without it a built-in kind's finished download is one
  *   its kind put in the library itself, and is imported in the same step
- * @source_fault: a built-in kind's failed download that failed for its
- *   source's reason and not its own (a direct source that rests, or did not
- *   answer): its failure is the kind "source", and its release goes on no
- *   blocklist
+ * @source_fault: a built-in kind's failed download that failed for a reason
+ *   that is not the release's (a direct source that rests or did not answer,
+ *   or Axis's own disk that took no file): its failure is the kind "source",
+ *   and its release goes on no blocklist
  * @unreadable: (nullable): why the client's entry cannot be used, when its
  *   identifier (@client_ref) can still be read: a kind returns such an entry
  *   instead of leaving it out, so that the layer knows which download it is

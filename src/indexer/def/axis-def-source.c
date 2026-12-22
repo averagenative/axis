@@ -73,6 +73,7 @@ axis_def_source_result_free(AxisDefSourceResult *result)
 	g_free(result->sha1);
 	g_free(result->sha256);
 	g_free(result->isbn);
+	g_free(result->id);
 	g_clear_pointer(&result->fields, g_hash_table_unref);
 	g_free(result);
 }
@@ -308,6 +309,64 @@ read_limits(
 		AXIS_DEF_SOURCE_WAIT_S, "limits.wait");
 }
 
+guint
+axis_def_source_longest_wait(const AxisDefSource *source)
+{
+	guint paths = source->def->paths->len;
+
+	return paths > 1 ? MIN(AXIS_DEF_SOURCE_MAX_SLEEP_S / (paths - 1), AXIS_DEF_SOURCE_MAX_WAIT_S) : AXIS_DEF_SOURCE_MAX_WAIT_S;
+}
+
+/* Whether a text or a key at or under @node names the source's key. */
+static gboolean
+names_key(const AxisYamlNode *node)
+{
+	const gchar *text = axis_yaml_text(node);
+	guint i;
+
+	if (text != NULL)
+		return strstr(text, ".Config.key") != NULL;
+	for (i = 0; i < axis_yaml_length(node); i++) {
+		const gchar *key = node->kind == AXIS_YAML_MAP ? axis_yaml_key_at(node, i) : NULL;
+
+		if ((key != NULL && strstr(key, ".Config.key") != NULL) || names_key(axis_yaml_at(node, i)))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* What a direct source's search has beyond an indexer's: a field that tells
+ * its files apart at every search, no more fields than are kept, the key in
+ * none of them, and an end in good time. */
+static void
+check_search(
+	AxisDefSource      *source,
+	const AxisYamlNode *search
+){
+	static const gchar *const lasting[] = { "id", "md5", "sha1", "sha256" };
+	AxisDef *def = source->def;
+	gboolean told = FALSE;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(lasting); i++)
+		told = told || axis_def_field(def, lasting[i]) != NULL;
+	if (!told)
+		axis_def_add_need(def, FALSE, "a search field that names the file for good: \"id\", or its md5, sha1 or sha256");
+	if (axis_yaml_length(axis_yaml_get(search, "fields")) > AXIS_DEF_SOURCE_MAX_FIELDS) {
+		g_autofree gchar *need = g_strdup_printf("fewer search fields (at most %d)", AXIS_DEF_SOURCE_MAX_FIELDS);
+
+		axis_def_add_need(def, FALSE, need);
+	}
+	if (names_key(axis_yaml_get(search, "rows")) || names_key(axis_yaml_get(search, "fields")))
+		axis_def_add_need(def, TRUE, "it puts the key into what its search finds, which Axis does not do");
+	if (source->wait_s > axis_def_source_longest_wait(source)) {
+		g_autofree gchar *need = g_strdup_printf("a search that waits at most %d seconds in all between its own requests",
+			AXIS_DEF_SOURCE_MAX_SLEEP_S);
+
+		axis_def_add_need(def, FALSE, need);
+	}
+}
+
 static void
 read_key(
 	AxisDefSource      *source,
@@ -358,6 +417,26 @@ has_host(
 	return FALSE;
 }
 
+gboolean
+axis_def_source_same_hosts(
+	const AxisDefSource *a,
+	const AxisDefSource *b
+){
+	guint i;
+
+	if (a->host_setting != b->host_setting)
+		return FALSE;
+	for (i = 0; i < a->hosts->len; i++) {
+		if (!has_host(b, g_ptr_array_index(a->hosts, i)))
+			return FALSE;
+	}
+	for (i = 0; i < b->hosts->len; i++) {
+		if (!has_host(a, g_ptr_array_index(b->hosts, i)))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 static void
 read_steps(
 	AxisDefSource      *source,
@@ -368,6 +447,7 @@ read_steps(
 	g_autoptr(GHashTable) known = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	AxisDef *def = source->def;
 	guint n = axis_yaml_length(fetch);
+	gboolean key_read = FALSE;
 	guint i;
 	guint k;
 
@@ -412,6 +492,10 @@ read_steps(
 		if (step->any_host && (step->address == NULL || !last))
 			axis_def_add_need(def, TRUE, "it leaves its hosts for something else than the file whose address an answer "
 				"gave, which Axis does not do");
+		/* (Such an address may be anyone's: the key is not read into it.) */
+		if (step->any_host && key_read)
+			axis_def_add_need(def, TRUE, "it reads the key into an address that may leave its hosts, which Axis does not do");
+		key_read = key_read || names_key(read);
 		axis_def_check_one_template(def, step->path);
 		for (k = 0; k < step->inputs->len; k++)
 			axis_def_check_one_template(def, ((const AxisDefPair *)g_ptr_array_index(step->inputs, k))->value);
@@ -594,6 +678,7 @@ axis_def_source_load(
 		axis_def_add_need(def, FALSE, "a search, or \"takes: md5\"");
 	} else {
 		axis_def_read_source_search(def, axis_yaml_get(root, "search"));
+		check_search(source, axis_yaml_get(root, "search"));
 	}
 	read_steps(source, axis_yaml_get(root, "fetch"));
 	read_answers(source, axis_yaml_get(root, "answers"));
@@ -861,6 +946,10 @@ take_row(
 	AxisDefSourceSearch *self = data;
 	g_autofree gchar *title = axis_indexer_text_clean(axis_def_search_result(search, "title"),
 		AXIS_INDEXER_NAME_MAX_CHARS);
+	g_autofree gchar *md5 = hex_of(axis_def_search_result(search, "md5"), 32);
+	g_autofree gchar *sha1 = hex_of(axis_def_search_result(search, "sha1"), 40);
+	g_autofree gchar *sha256 = hex_of(axis_def_search_result(search, "sha256"), 64);
+	const gchar *id = axis_def_search_result(search, "id");
 	AxisDefSourceResult *result;
 	GHashTableIter iter;
 	gpointer value;
@@ -869,6 +958,13 @@ take_row(
 		*why = "a title";
 		return FALSE;
 	}
+	if (id != NULL && strlen(id) > AXIS_DEF_SOURCE_MAX_VALUE)
+		id = NULL;
+	/* Nothing would tell it from another file at the next search: left out,
+	 * on purpose and not as a sign that the site changed (a field that must be
+	 * there and is not is one, and never comes this far). */
+	if (md5 == NULL && sha1 == NULL && sha256 == NULL && id == NULL)
+		return FALSE;
 	if (self->results->len >= AXIS_DEF_SOURCE_MAX_RESULTS)
 		return FALSE;
 	result = g_new0(AxisDefSourceResult, 1);
@@ -880,15 +976,16 @@ take_row(
 	result->size_bytes = axis_def_parse_size(axis_def_search_result(search, "size"));
 	if (result->size_bytes <= 0)
 		result->size_bytes = -1;
-	result->md5 = hex_of(axis_def_search_result(search, "md5"), 32);
-	result->sha1 = hex_of(axis_def_search_result(search, "sha1"), 40);
-	result->sha256 = hex_of(axis_def_search_result(search, "sha256"), 64);
+	result->md5 = g_steal_pointer(&md5);
+	result->sha1 = g_steal_pointer(&sha1);
+	result->sha256 = g_steal_pointer(&sha256);
+	result->id = g_strdup(id);
 	result->isbn = isbn_of(axis_def_search_result(search, "isbn"));
 	result->fields = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	axis_def_search_results(search, result->fields);
 	g_hash_table_iter_init(&iter, result->fields);
 	while (g_hash_table_iter_next(&iter, NULL, &value)) {
-		if (strlen(value) > AXIS_DEF_SOURCE_MAX_VALUE || g_hash_table_size(result->fields) > AXIS_DEF_SOURCE_MAX_FIELDS)
+		if (strlen(value) > AXIS_DEF_SOURCE_MAX_VALUE)
 			g_hash_table_iter_remove(&iter);
 	}
 	/* The MD5 as it was checked, for a source that takes it. */

@@ -24,9 +24,19 @@
  *  - A browser challenge is never passed: the source rests for an hour and
  *    says so.  So does one whose answer is not of the shape its definition
  *    reads (its host may be parked or seized), and one that does not answer
- *    a fetch; none of these is ever "nothing found", nor held against the
- *    release.  A key refused stops it until its key is set again, and a
- *    quota spent until it renews.
+ *    a fetch; none of these is ever "nothing found".  A key refused stops it
+ *    until its key is set again, and a quota spent until it renews.  A rest
+ *    never takes the place of a longer one.
+ *  - A fetch fails by one of three faults: the release's, which puts it on
+ *    the blocklist; the source's; or Axis's own (its disk, its outbound
+ *    interface).  A failure of the source that concerns the file (an error, an
+ *    answer that lacks its part, a page in place of the file, a file that
+ *    broke off) counts: the release waits a day, and the third at the same
+ *    source within seven days is the release's fault.  After any other the
+ *    release waits an hour, and after one of Axis's own every direct release
+ *    does.  A search lists it as waiting; a person may still grab it.
+ *  - Whatever was found, or failed, at a host or by a definition that the
+ *    source no longer has is no longer its: its revision goes up with either.
  *  - A file is fetched by the second built-in download client, into a folder
  *    of its own in the work area of the volume of a downloads folder
  *    (".axis-work/direct-<id>"), under a temporary name.  It gets its name
@@ -68,6 +78,18 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_SOURCE_REST_S      3600
 #define AXIS_BOOKS_SOURCE_KEEP_S      86400
 #define AXIS_BOOKS_SOURCE_REUSE_S     900
+
+/* How long a release waits after a failure that counts against it, and after
+ * another that was not its fault; how many that count are its fault, and
+ * within what time (as long as a way that failed by its fault is remembered). */
+#define AXIS_BOOKS_SOURCE_COUNTED_S   86400
+#define AXIS_BOOKS_SOURCE_HOLD_S      3600
+#define AXIS_BOOKS_SOURCE_MAX_COUNTED 3
+#define AXIS_BOOKS_SOURCE_BLAME_S     (7 * 86400)
+
+/* How long a book's search waits for its turn at a source before it passes
+ * it over: other searches, movies' and series' too, wait for it. */
+#define AXIS_BOOKS_SOURCE_PATIENCE_MS 30000
 
 /* The smallest file that can be a book, and the largest taken for a profile
  * that has no limit. */
@@ -225,7 +247,9 @@ axis_books_sources_get(
  * Installs a definition, or replaces the installed one of the same id with
  * it.  An installed source is off: replacing its definition with another
  * text switches it off, since what was confirmed is not what it says now;
- * its host, its key and its limits stay.  Fails with
+ * its host and its limits stay, and so does its key unless the hosts that it
+ * would be sent to are other ones (the hosts listed, or listed against a
+ * setting).  What it found before is forgotten.  Fails with
  * %AXIS_BOOKS_ERROR_INVALID when it is not a definition, or not one this
  * version of Axis can use, saying why.
  */
@@ -240,7 +264,7 @@ axis_books_sources_install(
 );
 
 /* Removes a source, its key and what it found; a fetch of it in hand
- * fails. */
+ * fails, as one does when the source is switched off or changed. */
 gboolean
 axis_books_sources_remove(
 	AxisBooks  *books,
@@ -250,7 +274,9 @@ axis_books_sources_remove(
 
 /* Sets the host of a source whose definition leaves it to a setting
  * (axis_def_source_host_clean()); "" or %NULL empties it, which switches the
- * source off.  A new host is asked at once: a rest ends. */
+ * source off.  A new host is asked at once: a rest ends, and what was found
+ * at the old one is forgotten.  The key stays: the administrator typed the
+ * host. */
 gboolean
 axis_books_sources_set_host(
 	AxisBooks    *books,
@@ -274,7 +300,9 @@ axis_books_sources_set_key(
  * AxisBooksSourceLimits:
  *
  * Limits an administrator sets, 0 for the definition's own (@wait_s: -1).
- * One above the definition's holds the definition's.
+ * One above the definition's holds the definition's.  A longer wait is
+ * refused past the one with which a search still ends in good time
+ * (axis_def_source_longest_wait()).
  */
 typedef struct
 {
@@ -321,8 +349,9 @@ axis_books_sources_set_enabled(
  * @title, @authors, @format, @language: as the source states them
  *   (@authors, @language nullable; the language as an ISO 639-1 code where
  *   Axis knows it)
- * @waits: (nullable): why its file cannot be fetched now
- * @waits_until_us: with @waits: from when it can
+ * @waits: (nullable): why its file is not fetched now: no source can give it,
+ *   or it failed a while ago
+ * @waits_until_us: with @waits: from when it is, 0 when that is not known
  *
  * What a direct source says of a release, by its id.
  */
@@ -352,8 +381,9 @@ axis_books_sources_usable(
  *   sources say of each release
  *
  * Asks every source that is on, one after the other, within its limits; one
- * that rests, or whose limit for the day is reached, is passed over with the
- * reason.  %FALSE only for a database error or cancellation.
+ * that rests, whose limit for the day is reached, or whose turn would come
+ * later than %AXIS_BOOKS_SOURCE_PATIENCE_MS, is passed over with the reason.
+ * %FALSE only for a database error or cancellation.
  */
 gboolean
 axis_books_sources_search(
@@ -368,7 +398,9 @@ axis_books_sources_search(
 	GError                   **error
 );
 
-/* AxisAcquireOwnSources.reference() and live(). */
+/* AxisAcquireOwnSources.reference() and live().  A reference is refused for
+ * what the sources say, and not for a wait after a failure: a search keeps to
+ * that, and a person who grabs the release does not have to. */
 gboolean
 axis_books_sources_reference(
 	AxisBooks  *books,

@@ -9,7 +9,9 @@
  * one whose host is a setting not before it is set, one whose terms do not
  * permit automated clients only when it is named; the order of the kinds of
  * source; a key and a quota; a file fetched by the MD5 another source
- * listed.  "Public Shelf" is made up, and its server is a stand-in on
+ * listed, and whose fault it is when neither has it; the name of a release;
+ * how long a search waits for its turn; a source whose host or definition
+ * changed.  "Public Shelf" is made up, and its server is a stand-in on
  * loopback (tests/axis-test-sources.h).
  */
 
@@ -136,7 +138,23 @@ test_definition_refused(void)
 		{ "means: file-unknown", "means: nothing", "answers that mean" },
 		{ "version: 1", "version: 1\nlogin: {path: /in}", "the definition key login" },
 		{ "    ref: {selector: id}\n", "    ref: {selector: id}\n    x: {selector: a, filters: [{name: rot13}]}\n",
-		  "the filter rot13" }
+		  "the filter rot13" },
+		/* Nothing tells its files apart at every search. */
+		{ "    md5: {selector: md5, optional: true}\n    id: {selector: id}\n", "", "names the file for good: \"id\"" },
+		{ "wait: 0", "wait: 61", "limits.wait that is a whole number from 0 to 60" },
+		{ "  wait: 0\nsearch:\n  paths:\n", "  wait: 31\nsearch:\n  paths:\n    - {path: /a.json, response: {type: json}}\n"
+		  "    - {path: /b.json, response: {type: json}}\n", "waits at most 60 seconds in all" },
+		/* What a direct source's search has no use for, or never does. */
+		{ "search:\n", "search:\n  headers: {accept: [text/html]}\n", "request headers of its own (search.headers)" },
+		{ "expect: results}", "expect: results, filters: [{name: andmatch}]}", "the row filter andmatch" },
+		{ "    title: {selector: title}\n", "    title: {selector: title, filters: [{name: append, args: ' {{ .Config.key }}'}]}\n",
+		  "It puts the key into what its search finds, which Axis does not do" },
+		{ "    ref: {selector: id}\n", "    ref: {selector: id}\n    x: {text: '{{ if .Config.key }}a{{ end }}'}\n",
+		  "It puts the key into what its search finds" },
+		{ "expect: results}", "expect: 'results{{ .Config.key }}'}", "It puts the key into what its search finds" },
+		{ "    read: {link: {selector: link}}\n  - address: link\n", "    read: {link: {selector: link, filters: [{name: append,"
+		  " args: '{{ .Config.key }}'}]}}\n  - {address: link, any-host: true}\n", "It reads the key into an address that may "
+		  "leave its hosts" }
 	};
 	g_autofree gchar *text = axis_test_sources_definition("shelf.example.org", 20, NULL);
 	guint i;
@@ -153,6 +171,87 @@ test_definition_refused(void)
 		source = load(changed, &needs);
 		if (needs == NULL || strstr(needs, cases[i].words) == NULL)
 			g_error("case %u: expected \"%s\", got: %s", i, cases[i].words, needs != NULL ? needs : "usable");
+	}
+}
+
+/* What a definition may just have: 32 fields of a result, a name of the file
+ * or a checksum alone, the longest waits; and one field more. */
+static void
+test_definition_bounds(void)
+{
+	static const struct
+	{
+		const gchar *from;
+		const gchar *to;
+	} good[] = {
+		{ "    md5: {selector: md5, optional: true}\n    id: {selector: id}\n", "    sha1: {selector: sum, optional: true}\n" },
+		{ "    md5: {selector: md5, optional: true}\n", "" },
+		{ "wait: 0", "wait: 60" },
+		{ "  wait: 0\nsearch:\n  paths:\n", "  wait: 30\nsearch:\n  paths:\n    - {path: /a.json, response: {type: json}}\n"
+		  "    - {path: /b.json, response: {type: json}}\n" }
+	};
+	g_autofree gchar *text = axis_test_sources_definition("shelf.example.org", 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(text, "    ref: {selector: id}\n", 2);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(good); i++) {
+		g_auto(GStrv) at = g_strsplit(text, good[i].from, 2);
+		g_autofree gchar *changed = g_strconcat(at[0], good[i].to, at[1], NULL);
+		g_autofree gchar *needs = NULL;
+		g_autoptr(AxisDefSource) source = load(changed, &needs);
+
+		if (needs != NULL)
+			g_error("case %u: %s", i, needs);
+	}
+	/* (The definition has eight of its own.) */
+	for (i = 24; i <= 25; i++) {
+		GString *more = g_string_new(parts[0]);
+		g_autofree gchar *needs = NULL;
+		g_autoptr(AxisDefSource) source = NULL;
+		guint k;
+
+		g_string_append(more, "    ref: {selector: id}\n");
+		for (k = 0; k < i; k++)
+			g_string_append_printf(more, "    f%u: {text: x}\n", k);
+		g_string_append(more, parts[1]);
+		source = load(more->str, &needs);
+		g_string_free(more, TRUE);
+		if (i == 24)
+			g_assert_cmpstr(needs, ==, NULL);
+		else
+			assert_has(needs, "fewer search fields (at most 32)");
+	}
+}
+
+/* The seeds of the fuzz target are what they are meant to be: a definition
+ * that is refused is run no further. */
+static void
+test_definition_seeds(void)
+{
+	static const struct
+	{
+		const gchar *name;
+		const gchar *needs;	/* NULL: usable */
+	} seeds[] = {
+		{ "html-setting-md5", NULL }, { "json-steps", NULL }, { "members-any-host", NULL }, { "names-by-id", NULL },
+		{ "key-kept-in", "It puts the key into what its search finds, which Axis does not do; it reads the key into an address "
+		  "that may leave its hosts, which Axis does not do; it also needs request headers of its own (search.headers), the "
+		  "row filter andmatch." }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(seeds); i++) {
+		g_autofree gchar *path = g_build_filename("tests/fuzz/corpus/fuzz-book-source", seeds[i].name, NULL);
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *needs = NULL;
+		g_autoptr(AxisDefSource) source = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_file_get_contents(path, &text, NULL, &error);
+		g_assert_no_error(error);
+		*strstr(text, "%%%%") = '\0';
+		source = load(text, &needs);
+		g_assert_cmpstr(needs, ==, seeds[i].needs);
 	}
 }
 
@@ -193,6 +292,8 @@ test_definition_search(void)
 		" \"format\": \"EPUB\", \"size\": \"1.5 MB\", \"md5\": \"0123456789ABCDEF0123456789abcdef\", \"id\": \"s 1\"},"
 		"{\"title\": \"The Saltmere Ledger\", \"format\": \"cbz\", \"id\": \"s2\"},"
 		"{\"title\": \"Another\", \"format\": \"pdf\", \"md5\": \"nonsense\", \"id\": \"s3\"}]}";
+	static const gchar nameless[] = "{\"results\": [{\"title\": \"One\", \"md5\": \"nonsense\", \"id\": \"\"},"
+		" {\"title\": \"Two\", \"id\": \"\"}, {\"title\": \"Three\", \"id\": \"s4\"}]}";
 	g_autofree gchar *text = axis_test_sources_definition(NULL, 20, NULL);
 	g_autofree gchar *needs = NULL;
 	g_autofree gchar *problem = NULL;
@@ -239,6 +340,16 @@ test_definition_search(void)
 	/* One that states no checksum of the right form states none. */
 	g_assert_cmpstr(((const AxisDefSourceResult *)g_ptr_array_index(results, 2))->title, ==, "Another");
 	g_assert_null(((const AxisDefSourceResult *)g_ptr_array_index(results, 2))->md5);
+
+	g_assert_cmpstr(((const AxisDefSourceResult *)g_ptr_array_index(results, 2))->id, ==, "s3");
+
+	/* One with neither a checksum nor the source's name of it is left out,
+	 * and that is no sign that the site changed. */
+	g_ptr_array_set_size(results, 0);
+	g_assert_cmpint(axis_def_source_search_read(search, 0, nameless, strlen(nameless), results, &means, &problem), ==,
+		AXIS_DEF_ANSWER_READ);
+	g_assert_cmpuint(results->len, ==, 1);
+	g_assert_cmpstr(((const AxisDefSourceResult *)g_ptr_array_index(results, 0))->title, ==, "Three");
 
 	/* Nothing found, and three answers that are not that. */
 	g_ptr_array_set_size(results, 0);
@@ -498,6 +609,47 @@ test_switch_needs(Fixture *fx, gconstpointer data)
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
 }
 
+/* The key was given for the hosts that the definition names: another list of
+ * them, or a list in place of a setting, takes it away; other changes, and a
+ * host that an administrator types, do not. */
+static void
+test_key_and_hosts(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *hosts;	/* NULL: a setting */
+		gboolean     kept;
+	} steps[] = {
+		{ "members.example.org", TRUE }, { "members.example.org', 'files.example.org", FALSE },
+		{ "files.example.org', 'members.example.org", TRUE }, { "files.example.org", FALSE }, { NULL, FALSE }, { NULL, TRUE },
+		{ "files.example.org", FALSE }
+	};
+	g_autofree gchar *first = axis_test_sources_definition("members.example.org", 20, "key: {label: Key}\n");
+	gint64 id = axis_test_sources_install(fx, first, FALSE);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(steps); i++) {
+		g_autofree gchar *text = axis_test_sources_definition(steps[i].hosts, 30 + i, "key: {label: Key}\n");
+		g_autoptr(AxisBooksSourceInfo) info = NULL;
+
+		g_assert_true(axis_books_sources_set_key(fx->books, id, KEY, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(axis_test_sources_install(fx, text, FALSE), ==, id);
+		info = axis_test_sources_info(fx, id);
+		if (info->key_set != steps[i].kept)
+			g_error("step %u: the key was %s", i, info->key_set ? "kept" : "taken away");
+		if (steps[i].hosts == NULL && steps[i].kept) {
+			g_autoptr(AxisBooksSourceInfo) typed = NULL;
+
+			g_assert_true(axis_books_sources_set_host(fx->books, id, "books-mirror.example", &error));
+			typed = axis_test_sources_info(fx, id);
+			g_assert_true(typed->key_set);
+		}
+	}
+	refused(fx, id, NULL, AXIS_BOOKS_ERROR_INVALID, "It needs a key");
+}
+
 /* ── Its limits ─────────────────────────────────────────────────── */
 
 /* A shelf that lists "The Saltmere Ledger" as an EPUB, and gives it. */
@@ -617,12 +769,219 @@ test_pace(Fixture *fx, gconstpointer data)
 	/* Two searches more, a second apart. */
 	axis_test_db_exec(fx->t->db, "UPDATE book_source_use SET used_at = now() - interval '2 hours', answered = false");
 	axis_test_plex_reset_requests(fx->site);
+	begun = g_get_monotonic_time();
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "list").outcome, ==, "listed");
 	axis_test_db_exec(fx->t->db, "UPDATE book_source_use SET used_at = now() - interval '2 hours', answered = false");
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "list").outcome, ==, "listed");
 	times = axis_test_plex_request_times(fx->site);
 	g_assert_cmpuint(times->len, ==, 2);
-	g_assert_cmpint(g_array_index(times, gint64, 1) - g_array_index(times, gint64, 0), >, 900000);
+	/* (From the start: how long each takes to arrive is the machine's.) */
+	g_assert_cmpint(g_array_index(times, gint64, 1) - begun, >=, G_USEC_PER_SEC);
+}
+
+/*
+ * A search does not hold up the others that wait for it: a turn that comes
+ * later than half a minute from now passes the source over, with the reason
+ * and the time, and does not count as a search of it.
+ */
+static void
+test_patience(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	AxisBooksSourceLimits limits;
+	gint64 book;
+	gint64 id = shelf(fx, 20, &book);
+	gint64 begun;
+
+	memset(&limits, 0, sizeof(limits));
+	limits.searches_minute = 1;
+	limits.wait_s = 60;
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_no_error(error);
+	begun = g_get_monotonic_time();
+	if (GPOINTER_TO_UINT(data) == 0) {
+		/* The limit a minute, reached 10 seconds ago. */
+		axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind, used_at) SELECT id, 'search', now() -"
+			" interval '10 seconds' FROM book_source");
+	} else {
+		/* The wait, begun 10 seconds ago by something else's request. */
+		axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '50 seconds'");
+	}
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "indexer_error");
+	g_assert_cmpint(g_get_monotonic_time() - begun, <, 20 * G_USEC_PER_SEC);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
+	text = axis_test_sources_q(fx, "SELECT outcome_text FROM book_search ORDER BY id DESC LIMIT 1");
+	assert_has(text, GPOINTER_TO_UINT(data) == 0 ? "Public Shelf: has given its 1 searches of this minute: it is asked again "
+		"from 20" : "Public Shelf: is asked one request every 60 seconds, and its next turn is at 20");
+	{
+		g_autofree gchar *uses = axis_test_sources_q(fx, "SELECT count(*) FROM book_source_use");
+
+		g_assert_cmpstr(uses, ==, GPOINTER_TO_UINT(data) == 0 ? "1" : "0");
+	}
+	/* A wait with which a search could not end in good time is refused. */
+	limits.wait_s = 61;
+	g_assert_false(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+}
+
+typedef struct
+{
+	Fixture *fx;
+	gint64   source;
+} Switch;
+
+/* Once the search of it is counted, and so waits for its turn. */
+static gpointer
+switch_off_soon(gpointer user_data)
+{
+	const Switch *what = user_data;
+	g_autoptr(GError) error = NULL;
+	guint searches = 0;
+	guint i;
+
+	for (i = 0; searches == 0 && i < 3000; i++) {
+		AxisBooksSourceInfo *info = NULL;
+
+		g_usleep(10000);
+		g_assert_true(axis_books_sources_get(what->fx->books, what->source, &info, &error));
+		searches = info->searches_today;
+		axis_books_source_info_free(info);
+	}
+	g_assert_true(axis_books_sources_set_enabled(what->fx->books, what->source, FALSE, NULL, "root", &error));
+	g_assert_no_error(error);
+	return NULL;
+}
+
+/* Answers a search once the source has another definition. */
+static void
+answer_changed(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	const Switch *what = user_data;
+	g_autofree gchar *newer = axis_test_sources_definition(what->fx->host, 19, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	g_autofree gchar *text = g_strdup_printf("{\"results\": [%s]}", result);
+
+	axis_test_sources_install(what->fx, newer, TRUE);
+	answer->status = 200;
+	answer->content_type = g_strdup("application/json");
+	answer->body = g_bytes_new(text, strlen(text));
+}
+
+/* A source that is switched off while a search waits for its turn is not
+ * asked, and what an old definition found is not kept for the new one. */
+static void
+test_search_meanwhile(Fixture *fx, gconstpointer data)
+{
+	gboolean off = GPOINTER_TO_UINT(data) == 0;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *kept = NULL;
+	AxisBooksSourceLimits limits;
+	g_autoptr(GError) error = NULL;
+	Switch what;
+	GThread *thread = NULL;
+	gint64 book;
+
+	what.fx = fx;
+	what.source = shelf(fx, 20, &book);
+	if (off) {
+		memset(&limits, 0, sizeof(limits));
+		limits.wait_s = 15;
+		g_assert_true(axis_books_sources_set_limits(fx->books, what.source, &limits, &error));
+		axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '15 seconds'");
+		thread = g_thread_new("switch", switch_off_soon, &what);
+	} else {
+		axis_test_plex_clear_routes(fx->site);
+		axis_test_plex_set_handler(fx->site, answer_changed, &what);
+	}
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "indexer_error");
+	if (thread != NULL)
+		g_thread_join(thread);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, off ? 0 : 1);
+	text = axis_test_sources_q(fx, "SELECT outcome_text FROM book_search ORDER BY id DESC LIMIT 1");
+	assert_has(text, off ? "Public Shelf: was switched off or removed meanwhile" : "Public Shelf: was changed meanwhile: it has "
+		"another host or another definition");
+	kept = axis_test_sources_q(fx, "SELECT (SELECT count(*) FROM book_source_release) || ' ' || count(*) FILTER (WHERE answered)"
+		" FROM book_source_use");
+	g_assert_cmpstr(kept, ==, "0 0");
+}
+
+/* What a search's own requests wait for each other is beside that: a search
+ * of three paths keeps the wait between them, and an administrator's longer
+ * wait is held to what still ends in good time. */
+static void
+test_own_waits(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *base = axis_test_sources_definition(fx->host, 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(base, "  wait: 0\nsearch:\n  paths:\n", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "  wait: 1\nsearch:\n  paths:\n"
+		"    - {path: /a.json, response: {type: json}}\n    - {path: /b.json, response: {type: json}}\n", parts[1], NULL);
+	static const gchar none[] = "{\"results\": []}";
+	g_autoptr(GBytes) body = g_bytes_new_static(none, strlen(none));
+	g_autoptr(GArray) times = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisBooksSourceLimits limits;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 id = axis_test_sources_install(fx, text, TRUE);
+	gint64 begun;
+
+	axis_test_sources_lists(fx, "");
+	axis_test_plex_route_full(fx->site, "/a.json", 200, "application/json", body, NULL);
+	axis_test_plex_route_full(fx->site, "/b.json", 200, "application/json", body, NULL);
+	begun = g_get_monotonic_time();
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "nothing_found");
+	times = axis_test_plex_request_times(fx->site);
+	g_assert_cmpuint(times->len, ==, 3);
+	/* (From the start: how long each takes to arrive is the machine's.) */
+	g_assert_cmpint(g_array_index(times, gint64, 1) - begun, >=, G_USEC_PER_SEC);
+	g_assert_cmpint(g_array_index(times, gint64, 2) - begun, >=, 2 * G_USEC_PER_SEC);
+	memset(&limits, 0, sizeof(limits));
+	limits.wait_s = 31;
+	g_assert_false(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	assert_has(error->message, "A search of Public Shelf makes 3 requests, which may wait for each other for at most 60 "
+		"seconds in all: set at most 30 seconds between two requests.");
+	g_clear_error(&error);
+	limits.wait_s = 30;
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_no_error(error);
+}
+
+/* A clock that was ahead and was corrected holds nothing up: the moment of
+ * the next request is no further away than the wait, and uses dated in the
+ * future count for neither limit. */
+static void
+test_clock(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisBooksSourceInfo) info = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *next = NULL;
+	AxisBooksSourceLimits limits;
+	gint64 book;
+	gint64 id = shelf(fx, 1, &book);
+	gint64 begun;
+
+	memset(&limits, 0, sizeof(limits));
+	limits.searches_minute = 1;
+	limits.searches_day = 1;
+	limits.wait_s = 2;
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '3 years'");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind, used_at, book_id, answered) SELECT s.id, k,"
+		" now() + interval '3 years', b.id, true FROM book_source s, book b, unnest(ARRAY['search', 'fetch']) k");
+	info = axis_test_sources_info(fx, id);
+	g_assert_cmpuint(info->searches_today, ==, 0);
+	g_assert_cmpuint(info->fetches_today, ==, 0);
+	g_assert_cmpstr(info->trouble, ==, NULL);
+	begun = g_get_monotonic_time();
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "list").outcome, ==, "listed");
+	g_assert_cmpint(g_get_monotonic_time() - begun, >, 1900000);
+	g_assert_cmpint(g_get_monotonic_time() - begun, <, 20 * G_USEC_PER_SEC);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/search.json"), ==, 1);
+	next = axis_test_sources_q(fx, "SELECT next_request_at <= now() + interval '2 seconds' FROM book_source");
+	g_assert_cmpstr(next, ==, "t");
 }
 
 /* ── A rest ─────────────────────────────────────────────────────── */
@@ -752,6 +1111,88 @@ test_asked_to_wait(Fixture *fx, gconstpointer data)
 	info = axis_test_sources_info(fx, id);
 	assert_has(info->trouble, "asked Axis to wait (it answered 429)");
 	g_assert_cmpint(info->trouble_until_us, >, g_get_real_time() + G_GINT64_CONSTANT(115) * 60 * G_USEC_PER_SEC);
+}
+
+/* A rest in force gives way to a longer one alone, and one without an end to
+ * nothing but a person's act; nor does an answer of the host that a source had
+ * before say anything of the one it has now. */
+static void
+test_longest_rest(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *reason;
+		gint64       rest_s;	/* 0: without an end */
+		const gchar *then;
+	} steps[] = {
+		{ "asked", 7200, "asked" }, { "challenge", 3600, "asked" }, { "quota", 64800, "quota" }, { "no_answer", 3600, "quota" },
+		{ "key", 0, "key" }, { "quota", 64800, "key" }, { "key", 0, "key" }
+	};
+	g_autofree gchar *text = axis_test_sources_definition(NULL, 20, "key: {label: Key}\n");
+	g_autoptr(GPtrArray) sources = NULL;
+	g_autoptr(GPtrArray) again = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *rest = NULL;
+	AxisBooksSourceFault fault;
+	gint64 id = axis_test_sources_install(fx, text, FALSE);
+	guint i;
+
+	g_assert_true(axis_books_sources_set_host(fx->books, id, "books-mirror.example", &error));
+	g_assert_true(axis_books_source_load(fx->books, "true", NULL, &sources, &error));
+	for (i = 0; i < G_N_ELEMENTS(steps); i++) {
+		g_autofree gchar *now = NULL;
+		g_autofree gchar *expected = g_strdup_printf("%s It said %s.", steps[i].then, steps[i].then);
+
+		memset(&fault, 0, sizeof(fault));
+		fault.reason = steps[i].reason;
+		fault.rest_s = steps[i].rest_s;
+		fault.text = g_strdup_printf("It said %s.", steps[i].reason);
+		g_assert_true(axis_books_source_note(fx->books, g_ptr_array_index(sources, 0), &fault, &error));
+		axis_books_source_fault_clear(&fault);
+		now = axis_test_sources_q(fx, "SELECT rest_reason || ' ' || refusal FROM book_source");
+		g_assert_cmpstr(now, ==, expected);
+	}
+	/* Its key set again, and another host: what the old one said is late. */
+	g_assert_true(axis_books_sources_set_key(fx->books, id, KEY, &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, "other-mirror.example", &error));
+	memset(&fault, 0, sizeof(fault));
+	fault.reason = "not_itself";
+	fault.rest_s = 3600;
+	fault.text = g_strdup("It may be parked.");
+	g_assert_true(axis_books_source_note(fx->books, g_ptr_array_index(sources, 0), &fault, &error));
+	rest = axis_test_sources_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source");
+	g_assert_cmpstr(rest, ==, "none");
+	g_assert_true(axis_books_source_load(fx->books, "true", NULL, &again, &error));
+	g_assert_true(axis_books_source_note(fx->books, g_ptr_array_index(again, 0), &fault, &error));
+	axis_books_source_fault_clear(&fault);
+	g_free(rest);
+	rest = axis_test_sources_q(fx, "SELECT rest_reason FROM book_source");
+	g_assert_cmpstr(rest, ==, "not_itself");
+}
+
+/* The last download of the day was given, and then the file does not come:
+ * the source rests until its quota renews, not for the hour of the second. */
+static void
+test_quota_then_fails(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, "quota: {left: account.left, renews: 18}\n");
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	static const gchar last[] = "{\"link\": \"/files/s1\", \"account\": {\"left\": 0}}";
+	g_autoptr(GBytes) link = g_bytes_new_static(last, strlen(last));
+	g_autoptr(GBytes) none = g_bytes_new_static("", 0);
+	g_autofree gchar *rest = NULL;
+	gint64 book = axis_test_sources_book(fx);
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	axis_test_plex_route_full(fx->site, "/file/s1", 200, "application/json", link, NULL);
+	axis_test_plex_route_full(fx->site, "/files/s1", 502, "text/plain", none, NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	rest = axis_test_sources_q(fx, "SELECT rest_reason || ' ' || quota_left || ' ' || (rest_until > now() + interval '17 hours')"
+		" || ' ' || refusal FROM book_source");
+	g_assert_cmpstr(rest, ==, "quota 0 true Public Shelf has no downloads left.");
 }
 
 /* A host at an address that is not public is not asked. */
@@ -1056,6 +1497,293 @@ test_by_md5(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── Two ways to a file ─────────────────────────────────────────── */
+
+/* The definition of "Member Desk", which fetches by an MD5 at the stand-in
+ * and allows @fetches a day. */
+static gchar *
+desk_definition(
+	Fixture *fx,
+	guint    fetches
+){
+	return g_strdup_printf("id: memberdesk\nname: Member Desk\nsource: books\nkind: members\n"
+		"terms: {automated: route, address: /faq}\nhosts: ['%s']\nlimits: {wait: 0, fetches: {minute: 60, day: %u}}\n"
+		"takes: md5\nfetch:\n"
+		"  - path: /api/fast.json\n    inputs: {md5: '{{ .Result.md5 }}'}\n    response: {type: json}\n"
+		"    expect: download_url\n    read: {url: {selector: download_url}}\n"
+		"  - {address: url, any-host: true}\n"
+		"answers:\n  - {status: 404, means: file-unknown}\n", fx->host, fetches);
+}
+
+static void
+desk_answers(
+	Fixture     *fx,
+	guint        status,
+	const gchar *text
+){
+	g_autoptr(GBytes) body = g_bytes_new(text, strlen(text));
+
+	axis_test_plex_route_full(fx->site, "/api/fast.json", status, "application/json", body, NULL);
+}
+
+static void
+assert_q(
+	Fixture     *fx,
+	const gchar *sql,
+	const gchar *expected
+){
+	g_autofree gchar *got = axis_test_db_query(fx->t->db, sql);
+
+	if (g_strcmp0(got, expected) != 0)
+		g_error("%s\n  gave: %s\n  expected: %s", sql, got != NULL ? got : "(null)", expected);
+}
+
+/*
+ * A source that takes an MD5 does not have the file, and the one that listed
+ * it has given its files of the day.  The searches run by themselves, as in
+ * the daemon: the first source is asked once and not once more, nothing is
+ * blocklisted, and the release waits for the source that it can still come
+ * from, which is the one that is named.
+ */
+static void
+test_md5_once(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *desk = desk_definition(fx, 25);
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 1, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000,
+		"00000000000000000000000000000001");
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *reasons = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireGrabResult grabbed;
+	g_autofree gchar *candidate = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	guint i;
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source");
+	axis_test_sources_install(fx, desk, TRUE);
+	axis_test_sources_lists(fx, result);
+	desk_answers(fx, 404, "{}");
+	axis_test_sources_start_queue_searching(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	for (i = 0; i < 12; i++) {
+		axis_test_sources_settle(fx);
+		g_assert_true(axis_test_wait_query(fx->t->db, "SELECT count(*) FROM job WHERE kind = '" AXIS_BOOKS_SEARCH_KIND "'"
+			" AND (state = 'running' OR (state = 'queued' AND run_at <= now()))", "0", 30000));
+	}
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/api/fast.json"), ==, 1);
+	assert_q(fx, "SELECT count(*) FROM book_source_fetch", "1");
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
+	/* The search that the failure queued ran, and waits. */
+	assert_q(fx, "SELECT cause || ' ' || outcome FROM book_search ORDER BY id DESC LIMIT 1", "retry waiting");
+	message = axis_test_sources_q(fx, "SELECT fault || ' ' || counted || ': ' || message FROM book_source_fetch");
+	if (!g_str_has_prefix(message, "source false: Public Shelf has given its 1 files of the day: it is asked again from ") ||
+	    !g_str_has_suffix(message, " UTC. Member Desk does not have the file."))
+		g_error("the fetch said: %s", message);
+	assert_q(fx, "SELECT s.name || ' ' || w.fault || ': ' || w.message FROM book_source_way w JOIN book_source s"
+		" ON s.id = w.source_id", "Member Desk release: Member Desk does not have the file.");
+	reasons = axis_test_sources_q(fx, "SELECT reasons::text FROM book_candidate ORDER BY id DESC LIMIT 1");
+	assert_has(reasons, "it waits: Public Shelf has given its 1 files of the day");
+	/* An hour later, and by hand: that way is still no way to this file. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_source_fetch SET finished_at = finished_at - interval '2 hours'");
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
+	candidate = axis_test_sources_q(fx, "SELECT id FROM book_candidate ORDER BY id DESC LIMIT 1");
+	g_assert_false(axis_books_grab_by_hand(fx->books, book, g_ascii_strtoll(candidate, NULL, 10), NULL, "root", NULL, &grabbed,
+		&error));
+	assert_has(error->message, "Public Shelf has given its 1 files of the day");
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/api/fast.json"), ==, 1);
+	/* The next day it comes from the source that listed it alone. */
+	axis_test_sources_later(fx, 86400);
+	axis_test_db_exec(fx->t->db, "UPDATE book_source_use SET used_at = now() - interval '25 hours' WHERE kind = 'fetch'");
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/api/fast.json"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 1);
+	/* It has not got it either: every way was gone, and each says so. */
+	assert_q(fx, "SELECT fault || ': ' || message FROM book_source_fetch ORDER BY id DESC LIMIT 1", "release: Public Shelf does "
+		"not have the file.");
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "1");
+}
+
+/*
+ * Whose fault it is when a file has two ways: the release's only when each
+ * says so.  While one could not be gone, the release waits for that one, and
+ * what the other said is remembered.
+ */
+static void
+test_md5_both(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *desk = desk_definition(fx, 25);
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *reasons = NULL;
+	gboolean rests = GPOINTER_TO_UINT(data) == 1;
+	gint64 book;
+
+	/* The listing source gives another file than the one it listed. */
+	(void)shelf(fx, 20, &book);
+	axis_test_plex_clear_routes(fx->site);
+	{
+		g_autoptr(GBytes) file = axis_test_sources_epub();
+		g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000,
+			"00000000000000000000000000000001");
+
+		axis_test_sources_lists(fx, result);
+		axis_test_sources_gives(fx, "s1", file, "application/epub+zip");
+	}
+	axis_test_sources_install(fx, desk, TRUE);
+	desk_answers(fx, 404, "{}");
+	if (rests)
+		axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_reason = 'challenge', rest_until = now() + interval"
+			" '2 hours', refusal = 'Member Desk answered with a browser challenge, which Axis does not pass.'"
+			" WHERE name = 'Member Desk'");
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	message = axis_test_sources_q(fx, "SELECT fault || ': ' || message FROM book_source_fetch");
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/files/s1"), ==, 1);
+	if (!rests) {
+		g_assert_cmpstr(message, ==, "release: Member Desk does not have the file. The file the source gave is not the one it "
+			"listed.");
+		assert_q(fx, "SELECT string_agg(s.name || ' ' || w.fault, ', ' ORDER BY w.id) FROM book_source_way w JOIN book_source s"
+			" ON s.id = w.source_id", "Member Desk release, Public Shelf release");
+		assert_q(fx, "SELECT count(*) FROM book_blocklist", "1");
+		return;
+	}
+	g_assert_true(g_str_has_prefix(message, "source: Member Desk answered with a browser challenge"));
+	g_assert_true(g_str_has_suffix(message, " UTC. The file the source gave is not the one it listed."));
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source_fetch SET finished_at = finished_at - interval '61 minutes'");
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
+	reasons = axis_test_sources_q(fx, "SELECT reasons::text FROM book_candidate ORDER BY id DESC LIMIT 1");
+	assert_has(reasons, "it waits: Member Desk answered with a browser challenge");
+	/* It is asked again: it alone, since the other way is known to fail. */
+	axis_test_sources_later(fx, 3 * 3600);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/api/fast.json"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/files/s1"), ==, 1);
+	assert_q(fx, "SELECT fault FROM book_source_fetch ORDER BY id DESC LIMIT 1", "release");
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "1");
+}
+
+/* ── The name of a release, and what is no longer the source's ──── */
+
+/* What a source says of a file may change from search to search: the release
+ * keeps its name, and the blocklist its hold. */
+static void
+test_lasting_name(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *base = axis_test_sources_definition(fx->host, 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(base, "    ref: {selector: id}\n", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "    ref: {selector: id}\n    hits: {selector: hits, optional: true}\n",
+		parts[1], NULL);
+	static const gchar bytes[] = "Nothing here begins as a book does.";
+	g_autoptr(GBytes) file = g_bytes_new_static(bytes, strlen(bytes));
+	g_autofree gchar *name = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	guint i;
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_gives(fx, "s1", file, "application/epub+zip");
+	axis_test_sources_start_queue(fx);
+	for (i = 1; i <= 2; i++) {
+		g_autofree gchar *result = g_strdup_printf("{\"results\": [{\"title\": \"The Saltmere Ledger\", \"author\":"
+			" \"Ann Example\", \"format\": \"epub\", \"size\": 40000, \"id\": \"s1\", \"hits\": %u}]}", 100 + i);
+		g_autoptr(GBytes) body = g_bytes_new(result, strlen(result));
+
+		axis_test_plex_set_handler(fx->site, NULL, NULL);
+		axis_test_plex_clear_routes(fx->site);
+		axis_test_plex_route_full(fx->site, "/search.json", 200, "application/json", body, NULL);
+		axis_test_sources_gives(fx, "s1", file, "application/epub+zip");
+		g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, i == 1 ? "grabbed" : "exhausted");
+		axis_test_sources_settle(fx);
+		axis_test_sources_later(fx, 3600);
+	}
+	assert_q(fx, "SELECT count(DISTINCT name) || ' ' || count(*) FROM book_source_release", "1 2");
+	name = axis_test_sources_q(fx, "SELECT DISTINCT name FROM book_source_release");
+	/* (Of the source's own name of it, "s1".) */
+	{
+		g_autofree gchar *sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, "s1", -1);
+		g_autofree gchar *expected = g_strdup_printf("Ann Example - The Saltmere Ledger (epub) [publicshelf %.8s]", sum);
+
+		g_assert_cmpstr(name, ==, expected);
+	}
+	assert_q(fx, "SELECT count(*) FROM book_blocklist", "1");
+}
+
+/*
+ * What a source found at a host, or by a definition, that it no longer has is
+ * forgotten: the next search asks anew, what was listed cannot be grabbed,
+ * and a fetch that waits fails for no fault of the release, with nothing
+ * asked at the new host.
+ */
+static void
+test_new_revision(Fixture *fx, gconstpointer data)
+{
+	guint n = GPOINTER_TO_UINT(data);
+	gboolean host = n < 2;
+	gboolean queued = n % 2 == 1;
+	g_autofree gchar *text = axis_test_sources_definition(NULL, 20, NULL);
+	g_autofree gchar *newer = axis_test_sources_definition(NULL, 19, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	AxisTestPlex *other = axis_test_plex_new_tls("tests/fixtures/compat/tls/cert.pem", "tests/fixtures/compat/tls/key.pem");
+	g_autofree gchar *moved = g_strdup_printf("127.0.0.1:%u", axis_test_plex_port(other));
+	g_autoptr(GError) error = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 id = axis_test_sources_install(fx, text, FALSE);
+	guint asked;
+
+	g_assert_true(axis_books_sources_set_host(fx->books, id, fx->host, &error));
+	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
+	g_assert_no_error(error);
+	axis_test_sources_lists(fx, result);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, queued ? "scheduled" : "list").outcome, ==, queued ? "grabbed" :
+		"listed");
+	/* The same host, or the same text, again changes nothing. */
+	g_assert_true(axis_books_sources_set_host(fx->books, id, fx->host, &error));
+	axis_test_sources_install(fx, text, TRUE);
+	assert_q(fx, "SELECT count(*) FROM book_source_release", "1");
+	if (host)
+		g_assert_true(axis_books_sources_set_host(fx->books, id, moved, &error));
+	else
+		axis_test_sources_install(fx, newer, TRUE);
+	g_assert_no_error(error);
+	assert_q(fx, "SELECT count(*) FROM book_source_release", "0");
+	asked = axis_test_plex_n_requests(fx->site);
+	if (queued) {
+		axis_test_sources_start_queue(fx);
+		axis_test_sources_settle(fx);
+		assert_q(fx, "SELECT fault || ' ' || counted || ': ' || message FROM book_source_fetch", "source false: Public Shelf was "
+			"changed since it listed this release: it has another host or another definition. The next search asks it anew.");
+		assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
+		assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, asked);
+		g_assert_cmpuint(axis_test_plex_n_requests(other), ==, 0);
+	} else {
+		g_autofree gchar *candidate = axis_test_sources_q(fx, "SELECT id FROM book_candidate");
+		AxisAcquireGrabResult grabbed;
+
+		g_assert_false(axis_books_grab_by_hand(fx->books, book, g_ascii_strtoll(candidate, NULL, 10), NULL, "root", NULL,
+			&grabbed, &error));
+		g_assert_cmpint(grabbed, ==, AXIS_ACQUIRE_GRAB_EXPIRED);
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, asked);
+	}
+	/* The next search is not answered from the last one. */
+	if (host) {
+		g_autofree gchar *listed = g_strdup_printf("{\"results\": [%s]}", result);
+		g_autoptr(GBytes) body = g_bytes_new(listed, strlen(listed));
+
+		axis_test_plex_route_full(other, "/search.json", 200, "application/json", body, NULL);
+	}
+	/* (And the failure at the old one holds nothing back at the new.) */
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	g_assert_cmpuint(axis_test_plex_count(host ? other : fx->site, "/search.json"), ==, host ? 1 : 2);
+	if (fx->queue != NULL)
+		axis_test_sources_settle(fx);
+	axis_test_plex_free(other);
+}
+
 AXIS_TEST_SOURCES_MAIN
 
 int
@@ -1065,6 +1793,8 @@ main(int argc, char **argv)
 
 	g_test_add_func("/books/sources/definition/read", test_definition);
 	g_test_add_func("/books/sources/definition/refused", test_definition_refused);
+	g_test_add_func("/books/sources/definition/bounds", test_definition_bounds);
+	g_test_add_func("/books/sources/definition/seeds", test_definition_seeds);
 	g_test_add_func("/books/sources/definition/hosts", test_hosts);
 	g_test_add_func("/books/sources/definition/search", test_definition_search);
 	g_test_add_func("/books/sources/definition/fetch", test_definition_fetch);
@@ -1072,10 +1802,19 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/order-setting", test_order_setting, NULL);
 	ADD_DB("/books/sources/switch", test_switch, NULL);
 	ADD_DB("/books/sources/switch-needs", test_switch_needs, NULL);
+	ADD_DB("/books/sources/key/other-hosts", test_key_and_hosts, NULL);
 	ADD_DB("/books/sources/another-host", test_another_host, NULL);
 	ADD_DB("/books/sources/another-host/redirect", test_another_host, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/daily-limit", test_daily_limit, NULL);
 	ADD_DB("/books/sources/pace", test_pace, NULL);
+	ADD_DB("/books/sources/patience/minute", test_patience, NULL);
+	ADD_DB("/books/sources/patience/turn", test_patience, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/patience/own-requests", test_own_waits, NULL);
+	ADD_DB("/books/sources/search-meanwhile/off", test_search_meanwhile, NULL);
+	ADD_DB("/books/sources/search-meanwhile/definition", test_search_meanwhile, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/clock", test_clock, NULL);
+	ADD_DB("/books/sources/longest-rest", test_longest_rest, NULL);
+	ADD_DB("/books/sources/longest-rest/quota", test_quota_then_fails, NULL);
 	ADD_DB("/books/sources/challenge", test_challenge, NULL);
 	ADD_DB("/books/sources/challenge/refusal", test_challenge, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/parked-host", test_parked_host, NULL);
@@ -1091,6 +1830,14 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/key/refused", test_key_and_quota, GUINT_TO_POINTER(2));
 	ADD_DB("/books/sources/by-md5", test_by_md5, NULL);
 	ADD_DB("/books/sources/by-md5/falls-back", test_by_md5, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/by-md5/once", test_md5_once, NULL);
+	ADD_DB("/books/sources/by-md5/both-fail", test_md5_both, NULL);
+	ADD_DB("/books/sources/by-md5/one-rests", test_md5_both, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/lasting-name", test_lasting_name, NULL);
+	ADD_DB("/books/sources/new-revision/host", test_new_revision, NULL);
+	ADD_DB("/books/sources/new-revision/host/queued", test_new_revision, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/new-revision/definition", test_new_revision, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/new-revision/definition/queued", test_new_revision, GUINT_TO_POINTER(3));
 
 	return g_test_run();
 }

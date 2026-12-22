@@ -308,7 +308,7 @@ kind:
 | `aborted` | The client stopped working on it |
 | `fetch` | The client could not fetch the release file |
 | `files` | The client lost its files |
-| `source` | A direct source of books did not give the file for its own reason, such as a rest or a quota that is spent. The release goes on no blocklist |
+| `source` | The file of a direct source of books was not fetched for a reason that is not the release's: the source rests, its quota is spent or it did not answer, or Axis could not write the file to its disk. The release goes on no blocklist |
 | `other` | Any other reason, or none. `error` has the client's own words |
 
 ## Events: grabs

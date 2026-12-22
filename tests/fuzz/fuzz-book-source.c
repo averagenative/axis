@@ -14,9 +14,12 @@
  *    reads nothing;
  *  - every request is for a host the source may reach, except the file's
  *    own address when the definition says so, and is a plain path;
- *  - a result has a title, and its checksums, year and ISBN are of their
- *    forms;
- *  - no problem said holds the source's key.
+ *  - a result has a title, something that tells its file from another at
+ *    every search, no more fields than a search may have, and checksums, a
+ *    year and an ISBN of their forms;
+ *  - a search of a usable definition ends in good time;
+ *  - no problem said holds the source's key, nor does a result, nor a request
+ *    to a host that is not the source's.
  */
 
 #include <glib.h>
@@ -96,8 +99,16 @@ check_source(const AxisDefSource *source)
 		if (g_strcmp0(again, g_ptr_array_index(source->hosts, i)) != 0)
 			fail(__LINE__);
 	}
+	if (!axis_def_source_same_hosts(source, source))
+		fail(__LINE__);
 	if (!axis_def_usable(source->def))
 		return;
+	if (source->wait_s > axis_def_source_longest_wait(source) || (source->def->paths->len > 1 &&
+	    (source->def->paths->len - 1) * source->wait_s > AXIS_DEF_SOURCE_MAX_SLEEP_S))
+		fail(__LINE__);
+	if (!source->takes_md5 && axis_def_field(source->def, "id") == NULL && axis_def_field(source->def, "md5") == NULL &&
+	    axis_def_field(source->def, "sha1") == NULL && axis_def_field(source->def, "sha256") == NULL)
+		fail(__LINE__);
 	if (source->steps->len == 0 || (source->host_setting ? source->hosts->len != 0 : source->hosts->len == 0))
 		fail(__LINE__);
 	for (i = 0; i < source->steps->len; i++) {
@@ -121,13 +132,34 @@ check_host(
 
 	if (request->bare && !request->file)
 		fail(__LINE__);
-	if (request->bare)
-		return;
 	for (i = 0; i < hosts->len; i++) {
 		if (strcmp(g_ptr_array_index(hosts, i), request->host) == 0)
 			return;
 	}
-	fail(__LINE__);
+	/* (Of the source's own hosts, one may be asked with its key.) */
+	if (!request->bare || strstr(request->path, KEY) != NULL)
+		fail(__LINE__);
+}
+
+/* What a result says is stored and shown. */
+static void
+check_fields(const AxisDefSourceResult *result)
+{
+	GHashTableIter iter;
+	gpointer value;
+
+	/* (Its MD5 is always there, for a source that takes one.) */
+	if (g_hash_table_size(result->fields) > AXIS_DEF_SOURCE_MAX_FIELDS + 1)
+		fail(__LINE__);
+	if (result->id == NULL && result->md5 == NULL && result->sha1 == NULL && result->sha256 == NULL)
+		fail(__LINE__);
+	if (result->id != NULL && (result->id[0] == '\0' || strlen(result->id) > AXIS_DEF_SOURCE_MAX_VALUE))
+		fail(__LINE__);
+	g_hash_table_iter_init(&iter, result->fields);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		if (strlen(value) > AXIS_DEF_SOURCE_MAX_VALUE || strstr(value, KEY) != NULL)
+			fail(__LINE__);
+	}
 }
 
 static void
@@ -244,9 +276,11 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 		if (result->title == NULL || result->title[0] == '\0' || !hex(result->md5, 32) || !hex(result->sha1, 40) ||
 		    !hex(result->sha256, 64) || (result->isbn != NULL && strlen(result->isbn) != 13) || result->year < 0 ||
-		    result->year > 2200 || g_hash_table_size(result->fields) > AXIS_DEF_SOURCE_MAX_FIELDS + 1)
+		    result->year > 2200)
 			fail(__LINE__);
-		if (!g_utf8_validate(name, -1, NULL) || g_utf8_strlen(name, -1) > AXIS_INDEXER_NAME_MAX_CHARS)
+		check_fields(result);
+		if (!g_utf8_validate(name, -1, NULL) || g_utf8_strlen(name, -1) > AXIS_INDEXER_NAME_MAX_CHARS ||
+		    strstr(name, KEY) != NULL)
 			fail(__LINE__);
 	}
 	if (results->len > 0) {

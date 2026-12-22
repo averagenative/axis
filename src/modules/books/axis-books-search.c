@@ -1018,7 +1018,8 @@ own_decide(
 		axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_PROFILE, "retention", text);
 	}
 	/* A direct source that cannot give its file now (its limit for the day,
-	 * a rest): the release waits, whatever else it is. */
+	 * a rest), or whose file failed a while ago for a reason that is not the
+	 * release's: the release waits, whatever else it is. */
 	if (release->protocol == AXIS_DOWNLOAD_DIRECT && book->direct != NULL) {
 		const AxisBooksSourceFacts *stated = g_hash_table_lookup(book->direct, &release->id);
 
