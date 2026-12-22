@@ -1162,7 +1162,7 @@ axis_books_find_titles(
 	gboolean ok;
 	guint i;
 
-	*books = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	*books = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, (GDestroyNotify)axis_book_facts_free);
 	if (title_ids == NULL || title_ids->len == 0)
 		return TRUE;
 	for (i = 0; i < title_ids->len; i++)
@@ -1174,20 +1174,18 @@ axis_books_find_titles(
 		return FALSE;
 	}
 	params[0] = list->str;
-	ok = axis_db_conn_exec(conn, "SELECT title_id, id FROM book WHERE title_id = ANY ($1::bigint[])", 1, params,
-		&result, error);
+	ok = axis_db_conn_exec(conn, FACTS_COLUMNS " WHERE b.title_id = ANY ($1::bigint[])", 1, params, &result, error);
 	axis_db_pool_release(self->pool, conn);
 	if (!ok) {
 		g_clear_pointer(books, g_hash_table_unref);
 		return FALSE;
 	}
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisBookFacts *facts = facts_from_row(result, i);
 		gint64 *title = g_new0(gint64, 1);
-		gint64 *book = g_new0(gint64, 1);
 
-		axis_db_result_get_int64(result, i, 0, title);
-		axis_db_result_get_int64(result, i, 1, book);
-		g_hash_table_insert(*books, title, book);
+		*title = facts->title_id;
+		g_hash_table_insert(*books, title, facts);
 	}
 	return TRUE;
 }

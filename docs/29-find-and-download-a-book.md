@@ -214,8 +214,9 @@ the details provider knows, with their ISBNs. Axis keeps them to recognize
 a file of the book later. It never looks for one edition. A book that
 Hardcover and Open Library both know is one book in Axis.
 
-If the book is in Books already, its card says **In Books: open it**
-instead of **Add**, and adding it again is refused with a link to it.
+If the book is in Books already, its card shows the book's state, such as
+**Wanted** or **In library**, instead of **Add**. Select the state to open
+the book. Adding the book again is refused with a link to it.
 
 You can also find a book with the search box at the top of any page:
 choose **Books** in **Search in**. An administrator sees **Add to Books** on

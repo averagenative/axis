@@ -681,10 +681,13 @@ test_attribution(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, link);
 	}
 	axis_test_reply_clear(&reply);
-	/* Found again: In Books, not a second Add. */
+	/* Found again: its state, which is the way to its page, not a second
+	 * Add. */
 	reply = get_as(fx, fx->admin, "/books/add?q=saltmere");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "In Books: open it");
+	assert_contains(reply.body, "class=\"film-mark film-mark-wanted\"");
+	assert_contains(reply.body, "aria-label=\"The Saltmere Ledger in Books, Wanted: open it\"");
+	assert_contains(reply.body, ">Wanted</a>");
 	assert_lacks(reply.body, "aria-label=\"Add The Saltmere Ledger\"");
 	axis_test_reply_clear(&reply);
 
@@ -831,7 +834,9 @@ test_three_media_types(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "<option selected=\"selected\" value=\"book\">Books</option>");
 	assert_contains(reply.body, "<h1>Search movies, TV and books</h1>");
 	assert_contains(reply.body, "The Saltmere Ledger");
-	assert_contains(reply.body, "In Books: open it");
+	assert_contains(reply.body, "class=\"film-mark film-mark-wanted\"");
+	assert_contains(reply.body, "aria-label=\"The Saltmere Ledger in Books, Wanted: open it\"");
+	assert_contains(reply.body, ">Wanted</a>");
 	assert_csp_clean(reply.body);
 	save_page("search.html", reply.body);
 	axis_test_reply_clear(&reply);

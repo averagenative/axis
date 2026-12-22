@@ -619,7 +619,7 @@ axis_books_list(
 );
 
 /* The books of the stored works @title_ids: a table of title id (gint64 *)
- * to book id (gint64 *). */
+ * to its book (AxisBookFacts *). */
 gboolean
 axis_books_find_titles(
 	AxisBooks    *self,
