@@ -772,7 +772,7 @@ handle_problems(
 		6 * 3600));
 	g_autofree gchar *sql = axis_acquire_sql(self, "SELECT g.id, g.%O, d.state, d.client_ref IS NOT NULL,"
 		" d.message, d.client_name, " US("coalesce(d.progress_at, d.sent_at, d.created_at)") ","
-		" d.protocol = 'youtube' FROM %G g"
+		" d.protocol = 'youtube' OR coalesce(d.failure = 'source', false) FROM %G g"
 		" JOIN download d ON d.id = g.download_id"
 		" WHERE g.closed_at IS NULL AND g.completed_at IS NULL"
 		" AND (d.state IN ('failed', 'gone', 'removed') OR (d.state IN " LIVE_STATES " AND d.stalled"
@@ -794,13 +794,13 @@ handle_problems(
 		AxisAcquireFailure failure;
 		gboolean has_ref = FALSE;
 		gboolean handled = FALSE;
-		gboolean youtube = FALSE;
+		gboolean not_its_fault = FALSE;
 		gboolean ok;
 
 		if (client == NULL)
 			client = "the download client";
 		axis_db_result_get_boolean(rows, i, 3, &has_ref);
-		axis_db_result_get_boolean(rows, i, 7, &youtube);
+		axis_db_result_get_boolean(rows, i, 7, &not_its_fault);
 		memset(&failure, 0, sizeof(failure));
 		if (g_strcmp0(state, "failed") == 0 && !has_ref) {
 			failure.close_reason = "not_taken";
@@ -838,8 +838,11 @@ handle_problems(
 		/* A YouTube video a person picked (youtube-episode) is no indexer's
 		 * release: a fetch that failed (YouTube's refusal, a pause, the
 		 * network) says nothing against the video, and nothing a search could
-		 * find would match its name.  It goes on no blocklist. */
-		if (youtube)
+		 * find would match its name.  Nor does the failure of a direct source's
+		 * file for a reason that is not the release's (the source rests, its
+		 * quota is spent, Axis's own disk failed) say anything against it.
+		 * Neither goes on a blocklist. */
+		if (not_its_fault)
 			failure.block_reason = NULL;
 		ok = axis_acquire_handle_failure(self, row_int(rows, i, 1), row_int(rows, i, 0), &failure, NULL, FALSE,
 			&handled, report, error);

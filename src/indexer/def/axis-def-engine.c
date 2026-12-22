@@ -10,6 +10,7 @@
 #include "indexer/axis-indexer-sites-parse.h"
 #include "indexer/def/axis-def-filter.h"
 #include "indexer/def/axis-def-html.h"
+#include "indexer/def/axis-def-private.h"
 #include "indexer/def/axis-def-regex.h"
 #include "indexer/def/axis-def-select.h"
 #include "indexer/def/axis-def-template.h"
@@ -43,6 +44,8 @@ struct _AxisDefSearch
 	GHashTable         *templates;	/* text -> AxisTemplate * */
 	AxisDefTrace       *trace;	/* nullable, borrowed */
 	gboolean            books;	/* a book's search: only a book's category is kept */
+	AxisDefRowFunc      row_func;	/* nullable: a direct source's, which takes each row */
+	gpointer            row_data;
 };
 
 static void
@@ -441,6 +444,10 @@ setup_vars(
 		set_var(search, name, setting->value);
 	}
 	set_var(search, "Config.sitelink", link);
+	if (search->site.key != NULL)
+		set_var(search, "Config.key", search->site.key);
+	if (search->site.isbn != NULL)
+		set_var(search, "Query.ISBN", search->site.isbn);
 	if (now != NULL) {
 		set_number(search, "Today.Year", g_date_time_get_year(now), TRUE);
 		set_number(search, "Today.Month", g_date_time_get_month(now), TRUE);
@@ -1443,6 +1450,21 @@ keep_row(
 
 	if (why != NULL)
 		*why = NULL;
+	/* A direct source's row is its own layer's to take. */
+	if (search->row_func != NULL) {
+		const gchar *lacks = NULL;
+
+		if (search->row_func(search, search->row_data, &lacks)) {
+			sink->kept++;
+			return FATE_KEPT;
+		}
+		sink->outcome->n_skipped++;
+		if (lacks != NULL)
+			sink_lost(sink, lacks);
+		else
+			sink->left_out++;
+		return FATE_UNUSABLE;
+	}
 	if (name == NULL) {
 		sink->outcome->n_skipped++;
 		sink_lost(sink, "a title");
@@ -2324,4 +2346,206 @@ axis_def_read_download(
 		"does not fetch" : "the release's page has no download the definition can read (the site may have "
 		"changed its page)");
 	return FALSE;
+}
+
+/* ── Direct sources (axis-def-private.h) ────────────────────────── */
+
+void
+axis_def_search_set_row_func(
+	AxisDefSearch  *search,
+	AxisDefRowFunc  func,
+	gpointer        data
+){
+	search->row_func = func;
+	search->row_data = data;
+}
+
+const gchar *
+axis_def_search_result(
+	AxisDefSearch *search,
+	const gchar   *name
+){
+	return result(search, name);
+}
+
+void
+axis_def_search_results(
+	AxisDefSearch *search,
+	GHashTable    *values
+){
+	GHashTableIter iter;
+	gpointer key;
+	gpointer value;
+
+	g_hash_table_iter_init(&iter, search->vars.values);
+	while (g_hash_table_iter_next(&iter, &key, &value)) {
+		if (g_str_has_prefix(key, "Result."))
+			g_hash_table_replace(values, g_strdup((const gchar *)key + strlen("Result.")), g_strdup(value));
+	}
+}
+
+AxisDefSearch *
+axis_def_reader_new(
+	const AxisDefSite  *site,
+	GHashTable         *vars,
+	gchar             **problem
+){
+	AxisIndexerRequest request;
+	AxisDefSearch *reader;
+
+	if (problem != NULL)
+		*problem = NULL;
+	/* A search of nothing, for the variables (sitelink, the key, today). */
+	axis_indexer_request_init(&request, AXIS_INDEXER_QUERY_TEXT);
+	reader = g_new0(AxisDefSearch, 1);
+	reader->site = *site;
+	reader->vars.cancellable = site->cancellable;
+	reader->regex = axis_def_regex_cache_new(AXIS_DEF_REGEX_BUDGET_US);
+	reader->selectors = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)axis_selector_free);
+	reader->templates = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)axis_template_free);
+	if (!setup_vars(reader, &request, problem)) {
+		axis_def_search_free(reader);
+		return NULL;
+	}
+	if (vars != NULL) {
+		GHashTableIter iter;
+		gpointer key;
+		gpointer value;
+
+		g_hash_table_iter_init(&iter, vars);
+		while (g_hash_table_iter_next(&iter, &key, &value))
+			set_var(reader, key, value);
+	}
+	return reader;
+}
+
+void
+axis_def_reader_set(
+	AxisDefSearch *reader,
+	const gchar   *name,
+	const gchar   *value
+){
+	set_var(reader, name, value);
+}
+
+gchar *
+axis_def_reader_path(
+	AxisDefSearch    *reader,
+	const gchar      *path,
+	const GPtrArray  *inputs,
+	gchar           **problem
+){
+	g_autofree gchar *rendered = render(reader, path, escape_path_value, problem);
+	g_autofree gchar *encoded = NULL;
+	g_autofree gchar *on = NULL;
+	g_autoptr(GString) query = g_string_new(NULL);
+	gchar *whole;
+	guint i;
+
+	if (rendered == NULL)
+		return NULL;
+	encoded = encode_marked(rendered, reader->site.def->encoding);
+	on = path_on_origin(&reader->site, encoded);
+	if (on == NULL) {
+		set_problem(problem, "the definition asks an address that is not its source's, so nothing was asked");
+		return NULL;
+	}
+	for (i = 0; inputs != NULL && i < inputs->len; i++) {
+		const AxisDefPair *input = g_ptr_array_index(inputs, i);
+		g_autofree gchar *value = render(reader, input->value, NULL, problem);
+
+		if (value == NULL)
+			return NULL;
+		if (value[0] != '\0')
+			add_input(query, "&", input->name, value, reader->site.def->encoding);
+	}
+	whole = query->len > 0 ? g_strdup_printf("%s%c%s", on, strchr(on, '?') != NULL ? '&' : '?', query->str) :
+		g_steal_pointer(&on);
+	if (!axis_indexer_path_ok(whole, "")) {
+		g_free(whole);
+		set_problem(problem, "the definition builds a request that is not a valid path, so nothing was asked");
+		return NULL;
+	}
+	return whole;
+}
+
+AxisDefVerdict
+axis_def_reader_values(
+	AxisDefSearch    *reader,
+	AxisDefResponse   response,
+	const gchar      *body,
+	gsize             length,
+	const gchar      *expect,
+	const GPtrArray  *blocks,
+	gchar           **values,
+	gchar           **problem
+){
+	g_autoptr(AxisHtmlDoc) page = NULL;
+	g_autoptr(AxisJsonDoc) json = NULL;
+	g_autofree gchar *text = NULL;
+	const AxisJsonNode *root = NULL;
+	AxisSelectBudget budget;
+	Row row;
+	guint i;
+
+	if (problem != NULL)
+		*problem = NULL;
+	for (i = 0; i < blocks->len; i++)
+		values[i] = NULL;
+	if (length > AXIS_HTML_MAX_BYTES) {
+		set_problem(problem, "the answer is larger than the limit");
+		return AXIS_DEF_ANSWER_REFUSED;
+	}
+	text = from_site(body != NULL ? body : "", body != NULL ? length : 0, reader->site.def->encoding);
+	if ((response != AXIS_DEF_JSON || text[strspn(text, " \t\r\n")] == '<') && axis_def_is_challenge(text)) {
+		set_problem(problem, AXIS_DEF_CHALLENGE_PROBLEM);
+		return AXIS_DEF_ANSWER_CHALLENGE;
+	}
+	memset(&row, 0, sizeof(row));
+	memset(&budget, 0, sizeof(budget));
+	budget.max_steps = AXIS_DEF_SELECT_STEPS;
+	if (response == AXIS_DEF_JSON) {
+		json = axis_json_parse(text, strlen(text), NULL);
+		root = json != NULL ? axis_json_doc_get_root(json) : NULL;
+		row.json = root;
+	} else {
+		page = axis_html_parse(text, strlen(text), response == AXIS_DEF_XML, NULL);
+		row.element = page != NULL ? axis_html_doc_root(page) : NULL;
+	}
+	if (row.json == NULL && row.element == NULL) {
+		set_problem(problem, AXIS_DEF_DRIFT_PROBLEM ": the answer is not what its definition reads");
+		return AXIS_DEF_ANSWER_DRIFT;
+	}
+	if (expect != NULL) {
+		gboolean found = FALSE;
+
+		if (row.json != NULL) {
+			g_autofree gchar *path = render(reader, expect, NULL, problem);
+
+			found = path != NULL && json_at(root, root, path) != NULL;
+		} else {
+			AxisSelector *selector = selector_of(reader, expect, problem);
+
+			found = selector != NULL && axis_selector_first(selector, row.element, &budget) != NULL;
+		}
+		if (!found) {
+			if (problem != NULL)
+				g_clear_pointer(problem, g_free);
+			set_problem(problem, AXIS_DEF_DRIFT_PROBLEM ": the part every answer of the site has is missing");
+			return AXIS_DEF_ANSWER_DRIFT;
+		}
+	}
+	for (i = 0; i < blocks->len; i++) {
+		g_autofree gchar *why = NULL;
+
+		if (block_value(reader, g_ptr_array_index(blocks, i), &row, root, &budget, &values[i], &why) != READ_OK)
+			g_clear_pointer(&values[i], g_free);
+		if (budget.exhausted || axis_def_regex_cache_exhausted(reader->regex)) {
+			for (i = 0; i < blocks->len; i++)
+				g_clear_pointer(&values[i], g_free);
+			set_problem(problem, "reading it took more steps than the limit");
+			return AXIS_DEF_ANSWER_REFUSED;
+		}
+	}
+	return AXIS_DEF_ANSWER_READ;
 }

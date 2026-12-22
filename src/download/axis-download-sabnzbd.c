@@ -936,7 +936,8 @@ sabnzbd_category_folder(
 static const AxisDownloadKindInfo sabnzbd_kind = {
 	AXIS_DOWNLOAD_SABNZBD_NAME, "SABnzbd", AXIS_DOWNLOAD_USENET, "API key", "Category",
 	"SABnzbd's own address, such as http://sabnzbd:8080. If it is served under a path, put that in the base path.",
-	sabnzbd_test, sabnzbd_add, sabnzbd_list, sabnzbd_remove, NULL, NULL, sabnzbd_category_folder, NULL, FALSE
+	sabnzbd_test, sabnzbd_add, sabnzbd_list, sabnzbd_remove, NULL, NULL, sabnzbd_category_folder, NULL, FALSE, NULL,
+	NULL, FALSE
 };
 
 const AxisDownloadKindInfo *

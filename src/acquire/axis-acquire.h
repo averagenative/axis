@@ -1020,9 +1020,52 @@ axis_acquire_hand_preview_free(AxisAcquireHandPreview *preview);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquireHandPreview, axis_acquire_hand_preview_free)
 
+/* The kinds of source that a module's order of preference can hold. */
+#define AXIS_ACQUIRE_N_KINDS 3
+
+/**
+ * AxisAcquireKindOrder:
+ * @n: how many kinds it names, 0 for no preference
+ * @kinds: the kinds in their order, the preferred first
+ *
+ * The preferred kind of source as an ordered list (add-books-module, stage
+ * 6): a tie-break between releases that the profile ranks equal, and nothing
+ * more.  A kind that it does not name comes after those it does.
+ */
+typedef struct
+{
+	guint                n;
+	AxisDownloadProtocol kinds[AXIS_ACQUIRE_N_KINDS];
+} AxisAcquireKindOrder;
+
+/**
+ * axis_acquire_kind_order_read:
+ * @text: (nullable): the value of a module's setting: "any" (no
+ *   preference), or the kinds in their order with "-" between them
+ *   ("usenet-direct-torrent"); "usenet" and "torrent" alone, which a setting
+ *   of one preferred kind holds, are that kind and then the other of the
+ *   two, "direct" is that kind, then Usenet and torrents
+ * @order: (out): the order; every kind once, or none
+ *
+ * Returns: %FALSE (and no preference) for anything else
+ */
+gboolean
+axis_acquire_kind_order_read(
+	const gchar          *text,
+	AxisAcquireKindOrder *order
+);
+
+/* The key of a release of @protocol in @order (AxisQualityKeys.preferred):
+ * higher first, 0 for a kind it does not name. */
+guint
+axis_acquire_kind_order_rank(
+	const AxisAcquireKindOrder *order,
+	AxisDownloadProtocol        protocol
+);
+
 /**
  * AxisAcquireOwnContext:
- * @protocol: the module's preferred kind of source
+ * @order: the module's preferred kinds of source, in their order
  * @retention_days: the module's Usenet retention, 0 for none
  * @now_us: the time of the decision (the database's clock)
  *
@@ -1030,9 +1073,9 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisAcquireHandPreview, axis_acquire_hand_preview_
  */
 typedef struct
 {
-	AxisQualityProtocolPreference protocol;
-	gint                          retention_days;
-	gint64                        now_us;
+	AxisAcquireKindOrder order;
+	gint                 retention_days;
+	gint64               now_us;
 } AxisAcquireOwnContext;
 
 /**
@@ -1046,7 +1089,9 @@ typedef struct
  *   -1 for none), @match_text and @data; @parsed stays %NULL
  * @decide: in place of the quality layer's decision: the verdict of the
  *   module's own profile for @considered, the @index-th release, with its
- *   reasons and its ranking keys (axis_quality_verdict_new())
+ *   reasons and its ranking keys (axis_quality_verdict_new()).  A release
+ *   that a direct source of the module's cannot give now has the reason
+ *   %AXIS_ACQUIRE_REASON_SOURCE_WAITS and the moment it can (wait_until_us)
  * @quality: the word a release's quality is stored as (static, at most 40
  *   bytes): the candidate's and the grab's quality column
  * @label: a stored @quality in words, for a sentence (static)
@@ -1073,6 +1118,43 @@ typedef struct
 	gchar       *(*versus)(gpointer data, const AxisAcquireConsidered *best, const AxisAcquireConsidered *next);
 	gint         (*order)(const gchar *quality);
 } AxisAcquireOwnJudge;
+
+/* The code of the reason of a release that its direct source cannot give
+ * now, and may later: its limit for the day is reached, the source rests, or
+ * the file was asked for a while ago and did not come. */
+#define AXIS_ACQUIRE_REASON_SOURCE_WAITS "source_waits"
+
+/**
+ * AxisAcquireOwnSources:
+ * @usable: whether one of them can be asked at all: %FALSE when none is
+ *   switched on, and nothing about a search is then other than without them
+ * @search: asks every one that is on for @request, after the indexers.
+ *   *@result (transfer full) has a part for each source, asked or not, and
+ *   the releases found: of the protocol %AXIS_DOWNLOAD_DIRECT, each with the
+ *   module's own id of it, no source_id and no indexer_id, and the source's
+ *   name as its indexer's.  %FALSE only for a database error or cancellation
+ * @reference: what the built-in client is sent for the release @release_id
+ *   (AxisDownloadRequest.address): *@reference, or %NULL with *@problem and
+ *   *@expired set when the module has it no more, or its source cannot give
+ *   it now
+ * @live: of the release ids @ids (gint64), those that can still be had, as
+ *   gint64 * keys of *@live
+ *
+ * A module's own sources of releases beside the indexers, which Axis
+ * searches and fetches from itself (a book's direct sources).  Their
+ * releases go through the module's own reading and decision and every other
+ * step as an indexer's do; their file is fetched by a built-in download
+ * client.
+ */
+typedef struct
+{
+	gboolean (*usable)(gpointer data, gboolean *usable, GError **error);
+	gboolean (*search)(gpointer data, AxisAcquireWant *want, const AxisIndexerRequest *request,
+	                   GCancellable *cancellable, AxisIndexerSearchResult **result, GError **error);
+	gboolean (*reference)(gpointer data, gint64 release_id, gchar **reference, gboolean *expired, gchar **problem,
+	                      GError **error);
+	gboolean (*live)(gpointer data, const GArray *ids, GHashTable **live, GError **error);
+} AxisAcquireOwnSources;
 
 /**
  * AxisAcquireOwnerInfo:
@@ -1218,9 +1300,11 @@ typedef struct
 	const gchar *search_kept_sql;
 	/* (nullable) The module's own reading and decision of its releases (see
 	 * AxisAcquireOwnJudge); %NULL for films and series, whose names the
-	 * shared code reads and whose releases the quality layer decides.  The
-	 * last member. */
+	 * shared code reads and whose releases the quality layer decides. */
 	const AxisAcquireOwnJudge *own;
+	/* (nullable) The module's own sources of releases, only with @own.  The
+	 * last member. */
+	const AxisAcquireOwnSources *sources;
 } AxisAcquireOwnerInfo;
 
 /* ── The layer ──────────────────────────────────────────────────── */

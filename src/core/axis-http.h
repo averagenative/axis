@@ -77,6 +77,13 @@
  * caller's own extra headers, and for a download client's session its
  * cookies and the POST body with its content type; nothing else.
  *
+ *  - A direct source of books (add-books-module, stage 6) is asked with a
+ *    config whose @public_only is set: https only, the certificate verified
+ *    whatever else the config says, and every connection made to a public
+ *    address, checked as a release's followed redirect is, or not made.  Its
+ *    file may be handed to the caller in pieces (@take) in place of being
+ *    kept in memory.
+ *
  * Blocking: call from a worker thread (a job).  A private main context is
  * used, so the caller's loop is not touched.
  */
@@ -129,6 +136,18 @@ GQuark
 axis_http_error_quark(void);
 
 /**
+ * AxisHttpTakeFunc:
+ * @data: (array length=length): the next piece of a 2xx answer's body
+ *
+ * Takes one piece of a body.  Returns %FALSE to end the request there.
+ */
+typedef gboolean (*AxisHttpTakeFunc)(
+	const guint8 *data,
+	gsize         length,
+	gpointer      user_data
+);
+
+/**
  * AxisHttpConfig:
  * @origin: where the requests go; borrowed
  * @auth_header: (nullable): the name of the request header that carries the
@@ -148,7 +167,8 @@ axis_http_error_quark(void);
  * @secret_name: (nullable): what the messages call the secret, such as
  *   "key"; %NULL is "token"
  * @user_agent: (nullable): the fixed User-Agent; %NULL is "axisd"
- * @accept: (nullable): the Accept header; %NULL is "application/json"
+ * @accept: (nullable): the Accept header; %NULL is "application/json", and
+ *   "" none at all
  * @traffic: what the connection is for, which decides whether outbound.bind
  *   applies to it (core/axis-outbound.h); 0 is
  *   %AXIS_OUTBOUND_TRAFFIC_UNNAMED, which is bound as an indexer's is, so a
@@ -161,6 +181,18 @@ axis_http_error_quark(void);
  *   matches any host under name (not name itself).  A redirect to any other
  *   host is refused as ever.  Declared by the caller, never taken from an
  *   answer; borrowed
+ * @public_only: for axis_http_get_full() alone: @origin must be https, its
+ *   certificate must verify (@accept_untrusted_certificate is not allowed),
+ *   and each connection is made to a public address or not at all
+ *   (axis_http_address_is_public(), judged as it is made).  Of an answer of
+ *   400 to 599 the first bytes are in AxisHttpResponse.refusal
+ * @no_redirect: with @public_only: no redirect is followed, not even one to
+ *   the same origin
+ * @take: (nullable): with @public_only: takes a 2xx answer's body in pieces,
+ *   at most @max_bytes in all; the body returned is then empty
+ * @take_data: (closure take)
+ * @idle_ms: with @public_only: how long the server may send nothing, 0 for
+ *   as long as the whole request may take
  *
  * Fields added later are at the end: a config made with memset() to zero
  * and the fields it needs behaves as before.
@@ -181,6 +213,11 @@ typedef struct
 	const gchar          *accept;
 	AxisOutboundTraffic   traffic;
 	const gchar *const   *redirect_hosts;
+	gboolean              public_only;
+	gboolean              no_redirect;
+	AxisHttpTakeFunc      take;
+	gpointer              take_data;
+	guint                 idle_ms;
 } AxisHttpConfig;
 
 /**

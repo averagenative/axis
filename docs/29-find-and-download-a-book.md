@@ -293,7 +293,7 @@ These settings are in the **Books** card under **System**, then
 | **Shortest time between two searches of a book** | 6 hours | Where the doubling starts. |
 | **Longest time between two searches of a book** | 7 days | Where the doubling stops. |
 | **Give up on a stalled book download after** | 6 hours | A download that hasn't grown for this long is put on the blocklist, removed, and the next best release is sought. |
-| **Prefer book releases from** | Either | Between two releases the profile ranks equal, the one from this kind of indexer goes first. |
+| **Prefer book releases from** | No preference | Between two releases the profile ranks equal, the one from the kind of source that comes first in this order goes first. **Direct** is a source that Axis fetches the file from itself. With none switched on, only the order of Usenet and torrent matters. |
 | **Usenet retention for book searches, in days** | 0 | How long your Usenet provider keeps articles. An older Usenet release is refused. 0 means not known. |
 
 ## Read why Axis chose a release
@@ -359,7 +359,7 @@ The profile ranks the releases it accepts:
 1. By the place of their format in the profile. Under **Ebook, EPUB
    first**, an EPUB comes before an AZW3, and an AZW3 before a MOBI.
 2. A retail release first, when the profile prefers one.
-3. The kind of source set in **Prefer book releases from**.
+3. The order of the kinds of source set in **Prefer book releases from**.
 4. The most seeders, for a torrent, or the youngest post, for Usenet.
 5. The newest.
 

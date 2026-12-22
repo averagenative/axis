@@ -166,6 +166,30 @@ axis_book_file_read_opf(
 	GPtrArray     *identifiers
 );
 
+/* How many bytes of a file axis_book_file_first_bytes() looks at. */
+#define AXIS_BOOK_FILE_FIRST_BYTES 1024
+
+/**
+ * axis_book_file_first_bytes:
+ * @bytes: the file's first %AXIS_BOOK_FILE_FIRST_BYTES bytes, or all of it
+ * @stated: the format it is said to have, %AXIS_BOOK_FORMAT_NONE for none
+ *
+ * What its first bytes say it can be, for a file that is not on a disk yet (a
+ * direct source's): a ZIP's local header is an EPUB (or KEPUB), whatever its
+ * first entry is; a Palm database of the type BOOKMOBI is of the MOBI
+ * family; "%PDF-" a PDF.  Nothing more is read: the import's check from
+ * inside follows.
+ *
+ * Returns: @stated when the bytes can be that format, the format they show
+ *   when none is stated, and %AXIS_BOOK_FORMAT_NONE for anything else
+ */
+AxisBookFormat
+axis_book_file_first_bytes(
+	const guint8   *bytes,
+	gsize           length,
+	AxisBookFormat  stated
+);
+
 /* The format a file's name states by its extension: ".epub" (".kepub.epub"
  * is KEPUB), ".kepub", ".azw3", ".azw", ".mobi", ".pdf", in any case;
  * %AXIS_BOOK_FORMAT_NONE for any other name.  @name is bytes. */

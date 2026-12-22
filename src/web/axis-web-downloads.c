@@ -331,8 +331,8 @@ axis_web_downloads_any_builtin(GPtrArray *downloads)
 	for (i = 0; downloads != NULL && i < downloads->len; i++) {
 		const AxisDownloadInfo *info = g_ptr_array_index(downloads, i);
 
-		/* The one built-in kind's protocol (axis_downloads_add_kind()). */
-		if (info->protocol == AXIS_DOWNLOAD_YOUTUBE)
+		/* A built-in kind's protocol (axis_downloads_add_kind()). */
+		if (axis_download_protocol_is_builtin(info->protocol))
 			return TRUE;
 	}
 	return FALSE;

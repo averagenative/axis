@@ -648,6 +648,7 @@ choices_bar(const Work *work)
 	g_autoptr(GPtrArray) indexers = g_ptr_array_new();
 	gboolean usenet = FALSE;
 	gboolean torrent = FALSE;
+	gboolean direct = FALSE;
 	guint i;
 
 	htmx_element_add_class(HTMX_ELEMENT(bar), "list-choices");
@@ -665,6 +666,7 @@ choices_bar(const Work *work)
 
 		usenet = usenet || c->protocol == AXIS_DOWNLOAD_USENET;
 		torrent = torrent || c->protocol == AXIS_DOWNLOAD_TORRENT;
+		direct = direct || c->protocol == AXIS_DOWNLOAD_DIRECT;
 		for (k = 0; c->indexer != NULL && k < indexers->len && !seen; k++)
 			seen = strcmp(g_ptr_array_index(indexers, k), c->indexer) == 0;
 		if (c->indexer != NULL && !seen)
@@ -683,15 +685,19 @@ choices_bar(const Work *work)
 		}
 		ADD(bar, from);
 	}
-	if ((usenet && torrent) || work->protocol != NULL) {
+	if ((guint)usenet + (guint)torrent + (guint)direct > 1 || work->protocol != NULL) {
 		HtmxNode *kind = links_group("Kind");
 		g_autofree gchar *any = href_of(work, work->sort, work->indexer, NULL);
 		g_autofree gchar *nzb = href_of(work, work->sort, work->indexer, "usenet");
 		g_autofree gchar *tor = href_of(work, work->sort, work->indexer, "torrent");
+		g_autofree gchar *own = href_of(work, work->sort, work->indexer, "direct");
 
 		ADD(kind, choice_link(any, "Any", work->protocol == NULL));
 		ADD(kind, choice_link(nzb, "Usenet", g_strcmp0(work->protocol, "usenet") == 0));
 		ADD(kind, choice_link(tor, "Torrent", g_strcmp0(work->protocol, "torrent") == 0));
+		/* (Only where a direct source has listed something.) */
+		if (direct || g_strcmp0(work->protocol, "direct") == 0)
+			ADD(kind, choice_link(own, "Direct", g_strcmp0(work->protocol, "direct") == 0));
 		ADD(bar, kind);
 	}
 	return HTMX_NODE(bar);
@@ -946,7 +952,7 @@ release_row(
 	if (c->protocol == AXIS_DOWNLOAD_TORRENT && c->seeders >= 0)
 		where = g_strdup_printf("Torrent, %d %s", c->seeders, c->seeders == 1 ? "seeder" : "seeders");
 	else
-		where = g_strdup(c->protocol == AXIS_DOWNLOAD_TORRENT ? "Torrent" : "Usenet");
+		where = g_strdup(axis_download_protocol_label(c->protocol));
 	{
 		HtmxTd *cell = htmx_td_new();
 		HtmxSpan *indexer = htmx_span_new();
@@ -1322,7 +1328,7 @@ handle_page(
 		work->indexer = g_strdup(indexer);
 	protocol = htmx_request_get_query_param(request, "protocol");
 	work->protocol = g_strcmp0(protocol, "usenet") == 0 ? "usenet" : g_strcmp0(protocol, "torrent") == 0 ?
-		"torrent" : NULL;
+		"torrent" : g_strcmp0(protocol, "direct") == 0 ? "direct" : NULL;
 	work->run = page_run;
 	work->done = page_done;
 	return dispatch(work);

@@ -378,13 +378,15 @@ fixture_category_folder(
 static const AxisDownloadKindInfo torrent_kind = {
 	"fixture", "Fixture", AXIS_DOWNLOAD_TORRENT, "Password", "Category",
 	"The fixture client's own address (tests only).",
-	fixture_test, fixture_add, fixture_list, fixture_remove, NULL, NULL, fixture_category_folder, fixture_find, FALSE
+	fixture_test, fixture_add, fixture_list, fixture_remove, NULL, NULL, fixture_category_folder, fixture_find, FALSE,
+	NULL, NULL, FALSE
 };
 
 static const AxisDownloadKindInfo usenet_kind = {
 	"fixturenzb", "Fixture (Usenet)", AXIS_DOWNLOAD_USENET, "Password", "Category",
 	"The fixture client's own address (tests only).",
-	fixture_test, fixture_add, fixture_list, fixture_remove, NULL, NULL, fixture_category_folder, fixture_find, FALSE
+	fixture_test, fixture_add, fixture_list, fixture_remove, NULL, NULL, fixture_category_folder, fixture_find, FALSE,
+	NULL, NULL, FALSE
 };
 
 const AxisDownloadKindInfo *

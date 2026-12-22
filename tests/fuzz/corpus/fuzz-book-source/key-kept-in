@@ -1,0 +1,22 @@
+id: keyshelf
+name: Key Shelf
+source: books
+kind: members
+terms: {automated: route, address: https://keys.example.org/terms}
+hosts: [keys.example.org]
+key: {label: Key}
+search:
+  path: "/search?q={{ .Keywords }}&key={{ .Config.key }}"
+  headers: {cookie: ["key={{ .Config.key }}"]}
+  rows: {selector: tr, expect: table, filters: [{name: andmatch}]}
+  fields:
+    title: {selector: a, filters: [{name: append, args: " {{ .Config.key }}"}]}
+    id: {selector: a, attribute: href}
+fetch:
+  - path: "/file"
+    inputs: {id: "{{ .Result.id }}", key: "{{ .Config.key }}"}
+    expect: a
+    read: {link: {selector: a, attribute: href, filters: [{name: append, args: "?k={{ .Config.key }}"}]}}
+  - {address: link, any-host: true}
+%%%%
+<table><tr><td><a href="https://elsewhere.example.net/1.epub">The Saltmere Ledger</a></td></tr></table>

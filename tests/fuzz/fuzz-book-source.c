@@ -1,0 +1,296 @@
+/*
+ * fuzz-book-source.c - libFuzzer target for the definition of a direct
+ * source of books (indexer/def/axis-def-source.h): reading and judging it,
+ * the requests it builds, and what it reads of an answer
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The input is a definition, then a line "%%%%", then an answer (of the
+ * search, and of each fetch step).  Whatever it is, the code returns
+ * without crashing or allocating without bound, and:
+ *
+ *  - a definition is read or refused with a reason, never both, and is
+ *    usable exactly when it names no need;
+ *  - its limits, hosts and steps are within their bounds, and a last step
+ *    reads nothing;
+ *  - every request is for a host the source may reach, except the file's
+ *    own address when the definition says so, and is a plain path;
+ *  - a result has a title, something that tells its file from another at
+ *    every search, no more fields than a search may have, and checksums, a
+ *    year and an ISBN of their forms;
+ *  - a search of a usable definition ends in good time;
+ *  - no problem said holds the source's key, nor does a result, nor a request
+ *    to a host that is not the source's.
+ */
+
+#include <glib.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "indexer/def/axis-def-source.h"
+
+#define KEY "k3y-of-a-member-77"
+#define SEPARATOR "%%%%"
+#define NOW_US (G_GINT64_CONSTANT(1790000000) * G_USEC_PER_SEC)
+
+int
+LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+
+static void
+fail(int line)
+{
+	fprintf(stderr, "fuzz-book-source: the check at line %d failed\n", line);
+	abort();
+}
+
+static void
+check_said(const gchar *problem)
+{
+	if (problem == NULL)
+		return;
+	if (!g_utf8_validate(problem, -1, NULL) || strstr(problem, KEY) != NULL)
+		fail(__LINE__);
+}
+
+static void
+check_path(const gchar *path)
+{
+	const gchar *p;
+
+	if (path == NULL || path[0] != '/' || path[1] == '/' || strlen(path) > AXIS_HTTP_MAX_PATH_BYTES)
+		fail(__LINE__);
+	for (p = path; *p != '\0'; p++) {
+		if ((guchar)*p <= 0x20 || (guchar)*p >= 0x7f || *p == '#' || *p == '\\')
+			fail(__LINE__);
+	}
+}
+
+static gboolean
+hex(
+	const gchar *text,
+	gsize        digits
+){
+	return text == NULL || (strlen(text) == digits && strspn(text, "0123456789abcdef") == digits);
+}
+
+static void
+check_source(const AxisDefSource *source)
+{
+	g_autofree gchar *problem = axis_def_problem(source->def);
+	guint i;
+
+	if (axis_def_usable(source->def) != (problem == NULL))
+		fail(__LINE__);
+	check_said(problem);
+	if (source->hosts->len > AXIS_DEF_SOURCE_MAX_HOSTS || source->steps->len > AXIS_DEF_SOURCE_MAX_STEPS ||
+	    source->answers->len > AXIS_DEF_SOURCE_MAX_ANSWERS)
+		fail(__LINE__);
+	if (source->searches_minute < 1 || source->searches_minute > AXIS_DEF_SOURCE_MAX_MINUTE ||
+	    source->fetches_minute < 1 || source->fetches_minute > AXIS_DEF_SOURCE_MAX_MINUTE ||
+	    source->searches_day < 1 || source->searches_day > AXIS_DEF_SOURCE_MAX_DAY ||
+	    source->fetches_day < 1 || source->fetches_day > AXIS_DEF_SOURCE_MAX_DAY ||
+	    source->wait_s > AXIS_DEF_SOURCE_MAX_WAIT_S)
+		fail(__LINE__);
+	for (i = 0; i < source->hosts->len; i++) {
+		g_autofree gchar *again = axis_def_source_host_clean(g_ptr_array_index(source->hosts, i), NULL);
+
+		if (g_strcmp0(again, g_ptr_array_index(source->hosts, i)) != 0)
+			fail(__LINE__);
+	}
+	if (!axis_def_source_same_hosts(source, source))
+		fail(__LINE__);
+	if (!axis_def_usable(source->def))
+		return;
+	if (source->wait_s > axis_def_source_longest_wait(source) || (source->def->paths->len > 1 &&
+	    (source->def->paths->len - 1) * source->wait_s > AXIS_DEF_SOURCE_MAX_SLEEP_S))
+		fail(__LINE__);
+	if (!source->takes_md5 && axis_def_field(source->def, "id") == NULL && axis_def_field(source->def, "md5") == NULL &&
+	    axis_def_field(source->def, "sha1") == NULL && axis_def_field(source->def, "sha256") == NULL)
+		fail(__LINE__);
+	if (source->steps->len == 0 || (source->host_setting ? source->hosts->len != 0 : source->hosts->len == 0))
+		fail(__LINE__);
+	for (i = 0; i < source->steps->len; i++) {
+		const AxisDefSourceStep *step = g_ptr_array_index(source->steps, i);
+		gboolean last = i + 1 == source->steps->len;
+
+		if ((last && step->reads->len > 0) || (step->any_host && !last) || (step->path == NULL) == (step->address == NULL))
+			fail(__LINE__);
+		if (!last && step->expect == NULL)
+			fail(__LINE__);
+	}
+}
+
+static void
+check_host(
+	const AxisDefSourceSite    *site,
+	const AxisDefSourceRequest *request
+){
+	g_autoptr(GPtrArray) hosts = axis_def_source_site_hosts(site);
+	guint i;
+
+	if (request->bare && !request->file)
+		fail(__LINE__);
+	for (i = 0; i < hosts->len; i++) {
+		if (strcmp(g_ptr_array_index(hosts, i), request->host) == 0)
+			return;
+	}
+	/* (Of the source's own hosts, one may be asked with its key.) */
+	if (!request->bare || strstr(request->path, KEY) != NULL)
+		fail(__LINE__);
+}
+
+/* What a result says is stored and shown. */
+static void
+check_fields(const AxisDefSourceResult *result)
+{
+	GHashTableIter iter;
+	gpointer value;
+
+	/* (Its MD5 is always there, for a source that takes one.) */
+	if (g_hash_table_size(result->fields) > AXIS_DEF_SOURCE_MAX_FIELDS + 1)
+		fail(__LINE__);
+	if (result->id == NULL && result->md5 == NULL && result->sha1 == NULL && result->sha256 == NULL)
+		fail(__LINE__);
+	if (result->id != NULL && (result->id[0] == '\0' || strlen(result->id) > AXIS_DEF_SOURCE_MAX_VALUE))
+		fail(__LINE__);
+	g_hash_table_iter_init(&iter, result->fields);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		if (strlen(value) > AXIS_DEF_SOURCE_MAX_VALUE || strstr(value, KEY) != NULL)
+			fail(__LINE__);
+	}
+}
+
+static void
+run_fetch(
+	const AxisDefSourceSite *site,
+	GHashTable              *fields,
+	const gchar             *body,
+	gsize                    length
+){
+	g_autofree gchar *problem = NULL;
+	g_autoptr(AxisDefSourceFetch) fetch = axis_def_source_fetch_new(site, fields, &problem);
+	guint steps = 0;
+
+	check_said(problem);
+	while (fetch != NULL) {
+		AxisDefSourceRequest request;
+		g_autofree gchar *elsewhere = NULL;
+		g_autofree gchar *why = NULL;
+		AxisDefMeaning means;
+		AxisDefVerdict verdict;
+		gboolean file;
+		gint64 left;
+		gint64 day;
+
+		if (!axis_def_source_fetch_next(fetch, &request, &elsewhere, &why)) {
+			if (why == NULL)
+				fail(__LINE__);
+			check_said(why);
+			return;
+		}
+		if (++steps > AXIS_DEF_SOURCE_MAX_STEPS)
+			fail(__LINE__);
+		check_path(request.path);
+		check_host(site, &request);
+		file = request.file;
+		axis_def_source_request_clear(&request);
+		if (file)
+			return;
+		verdict = axis_def_source_fetch_read(fetch, body, length, &means, &why);
+		check_said(why);
+		axis_def_source_fetch_quota(fetch, &left, &day);
+		if (left < -1 || left > 1000000 || day < -1 || day > 1000000)
+			fail(__LINE__);
+		if (verdict != AXIS_DEF_ANSWER_READ && why == NULL)
+			fail(__LINE__);
+		if (verdict != AXIS_DEF_ANSWER_READ || means != AXIS_DEF_MEANS_NOTHING)
+			return;
+	}
+}
+
+int
+LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+	const gchar *text = (const gchar *)data;
+	const gchar *at = size > 0 ? g_strstr_len(text, (gssize)size, "\n" SEPARATOR "\n") : NULL;
+	gsize def_length = at != NULL ? (gsize)(at - text) + 1 : size;
+	const gchar *body = at != NULL ? at + strlen(SEPARATOR) + 2 : "";
+	gsize length = at != NULL ? size - (gsize)(body - text) : 0;
+	g_autofree gchar *problem = NULL;
+	g_autoptr(AxisDefSource) source = NULL;
+	g_autoptr(GPtrArray) results = NULL;
+	AxisDefSourceSite site;
+	guint i;
+
+	if (size > AXIS_DEF_MAX_BYTES + 16)
+		return 0;
+	/* (An input that writes the key out may see it said back.) */
+	if (size > 0 && g_strstr_len(text, (gssize)size, KEY) != NULL)
+		return 0;
+	source = axis_def_source_load(text, def_length, &problem);
+	if ((source == NULL) != (problem != NULL))
+		fail(__LINE__);
+	check_said(problem);
+	if (source == NULL)
+		return 0;
+	check_source(source);
+	if (!axis_def_usable(source->def))
+		return 0;
+	memset(&site, 0, sizeof(site));
+	site.source = source;
+	site.host = "mirror.example.org";
+	site.key = KEY;
+	site.now_us = NOW_US;
+	{
+		g_autofree gchar *start = g_utf8_make_valid(body, (gssize)MIN(length, 512));
+
+		(void)axis_def_source_meaning(&site, 403, start);
+		(void)axis_def_source_meaning(&site, 429, NULL);
+	}
+	results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_def_source_result_free);
+	if (!source->takes_md5) {
+		g_autofree gchar *why = NULL;
+		g_autoptr(AxisDefSourceSearch) search = axis_def_source_search_new(&site, "The Saltmere Ledger", "Ann Example",
+			"9780000000026", &why);
+
+		check_said(why);
+		for (i = 0; search != NULL && i < axis_def_source_search_n_requests(search); i++) {
+			g_autofree gchar *said = NULL;
+			AxisDefMeaning means;
+			guint before = results->len;
+
+			check_path(axis_def_source_search_path(search, i));
+			if (axis_def_source_search_read(search, i, body, length, results, &means, &said) != AXIS_DEF_ANSWER_READ &&
+			    (said == NULL || results->len != before))
+				fail(__LINE__);
+			check_said(said);
+		}
+	}
+	if (results->len > AXIS_DEF_SOURCE_MAX_RESULTS)
+		fail(__LINE__);
+	for (i = 0; i < results->len; i++) {
+		const AxisDefSourceResult *result = g_ptr_array_index(results, i);
+		g_autofree gchar *name = axis_def_source_result_name(result, "publicshelf 1a2b3c4d");
+
+		if (result->title == NULL || result->title[0] == '\0' || !hex(result->md5, 32) || !hex(result->sha1, 40) ||
+		    !hex(result->sha256, 64) || (result->isbn != NULL && strlen(result->isbn) != 13) || result->year < 0 ||
+		    result->year > 2200)
+			fail(__LINE__);
+		check_fields(result);
+		if (!g_utf8_validate(name, -1, NULL) || g_utf8_strlen(name, -1) > AXIS_INDEXER_NAME_MAX_CHARS ||
+		    strstr(name, KEY) != NULL)
+			fail(__LINE__);
+	}
+	if (results->len > 0) {
+		run_fetch(&site, ((const AxisDefSourceResult *)g_ptr_array_index(results, 0))->fields, body, length);
+	} else {
+		g_autoptr(GHashTable) fields = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+
+		g_hash_table_insert(fields, g_strdup("md5"), g_strdup("0123456789abcdef0123456789abcdef"));
+		g_hash_table_insert(fields, g_strdup("ref"), g_strdup("a b/../c?d#e"));
+		run_fetch(&site, fields, body, length);
+	}
+	return 0;
+}

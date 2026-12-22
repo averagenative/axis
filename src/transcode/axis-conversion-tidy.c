@@ -1452,6 +1452,10 @@ accounted(
 	        /* A person's file claimed from an import folder while it is moved,
 	         * or whose claim a move left (stage 3): its item's. */
 	        " UNION ALL SELECT 1 FROM book_import_item m WHERE m.volume_id = $1::bigint AND m.claim_name = $2"
+	        /* The folder a direct source's file is fetched into, which the
+	         * fetch's own tidy removes (stage 6). */
+	        " UNION ALL SELECT 1 FROM book_source_fetch d WHERE d.volume_id = $1::bigint AND d.folder"
+	        "  AND 'direct-' || d.id::text = $2"
 	        " LIMIT 1", 2, params, &result, error))
 		return FALSE;
 	*yes = axis_db_result_get_n_rows(result) > 0;

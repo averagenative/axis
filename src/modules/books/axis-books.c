@@ -22,6 +22,7 @@
 #include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
+#include "modules/books/axis-books-source.h"
 #include "modules/books/axis-books-read.h"
 #include "download/axis-download.h"
 #include "indexer/axis-indexer.h"
@@ -91,10 +92,15 @@ client_validate(
 	return TRUE;
 }
 
-static const gchar *const protocol_choices[] = { "any", "usenet", "torrent", NULL };
+/* The kinds of source in their order (axis_acquire_kind_order_read()).
+ * "usenet" and "torrent" are what the setting held when it named one kind. */
+static const gchar *const protocol_choices[] = { "any", "usenet", "torrent", "usenet-direct-torrent",
+	"torrent-direct-usenet", "direct", "direct-torrent-usenet", NULL };
 
 /* The words the Settings page shows for the values above, in the same order. */
-static const gchar *const protocol_labels[] = { "Either", "Usenet", "Torrent", NULL };
+static const gchar *const protocol_labels[] = { "No preference", "Usenet, then torrent, then direct",
+	"Torrent, then Usenet, then direct", "Usenet, then direct, then torrent", "Torrent, then direct, then Usenet",
+	"Direct, then Usenet, then torrent", "Direct, then torrent, then Usenet", NULL };
 
 static const AxisSettingInfo settings_table[] = {
 	{ AXIS_BOOKS_SETTING_PER_RUN, AXIS_SETTING_INTEGER, "Book searches per 15-minute run",
@@ -112,7 +118,8 @@ static const AxisSettingInfo settings_table[] = {
 	  "6h", 600, 30 * 86400, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_PROTOCOL, AXIS_SETTING_CHOICE, "Prefer book releases from",
 	  "Between two releases the format profile ranks equal (the same format, both retail or neither), the one from "
-	  "this kind of indexer goes first.", 0, "any", 0, 0, 0, 0, protocol_choices },
+	  "the kind of source that comes first here is taken. Direct is a direct source, which Axis fetches from itself; "
+	  "without one, only the order of the other two matters.", 0, "any", 0, 0, 0, 0, protocol_choices },
 	{ AXIS_BOOKS_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for book searches, in days",
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
@@ -483,6 +490,7 @@ axis_books_new(
 	self->storage = axis_storage_ref(storage);
 	self->reader = axis_books_reader_new();
 	self->convert = axis_books_convert_new();
+	self->sources = axis_books_sources_new(self, downloads);
 	/* Not counted yet: listed. */
 	self->import_folders = -1;
 	self->calibre_libraries = -1;
@@ -515,6 +523,7 @@ axis_books_unref(AxisBooks *self)
 	if (self == NULL || !g_atomic_int_dec_and_test(&self->refs))
 		return;
 	g_clear_pointer(&self->acquire, axis_acquire_free);
+	axis_books_sources_free(self->sources);
 	g_clear_pointer(&self->preview, axis_web_preview_unref);
 	axis_books_reader_free(self->reader);
 	axis_books_convert_free(self->convert);
@@ -532,6 +541,7 @@ axis_books_stop(AxisBooks *self)
 		return;
 	self->stopping = TRUE;
 	axis_books_read_stop(self);
+	axis_books_sources_stop(self);
 	while (self->pending > 0)
 		g_main_context_iteration(NULL, TRUE);
 }
@@ -607,6 +617,7 @@ start(
 	axis_books_convert_started(self);
 	/* The import folders' hint (stage 3). */
 	axis_books_import_folder_started(self);
+	axis_books_sources_started(self);
 	return TRUE;
 }
 
@@ -618,6 +629,8 @@ stop(gpointer user_data)
 	g_atomic_int_set(&self->started, 0);
 	axis_meta_set_kind_enabled(self->meta, AXIS_META_KIND_BOOK, FALSE);
 	axis_books_import_folder_stopped(self);
+	/* Requests to a direct source end with the module. */
+	axis_books_sources_stop(self);
 }
 
 static void
@@ -701,7 +714,16 @@ follow_handler(
 	if (report.failed + report.settled + report.completed > 0)
 		g_info("books: %u grabs dealt with after a failure, %u claims settled, %u completions recorded, %u searches "
 			"for the next best", report.failed, report.settled, report.completed, report.retries);
-	return TRUE;
+	return axis_books_sources_tidy(user_data, error);
+}
+
+static gboolean
+fetch_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	return axis_books_sources_run_fetch(user_data, context, error);
 }
 
 static gboolean
@@ -856,6 +878,9 @@ static const AxisJobHandlerInfo handlers[] = {
 	  "Reading the Calibre libraries", AXIS_JOB_CLASS_UPKEEP },
 	{ AXIS_BOOKS_FOLLOWS_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, follows_handler,
 	  "Looking for new books of the followed series and authors", AXIS_JOB_CLASS_UPKEEP },
+	/* On a queue of its own: a fetch waits for its source's limits. */
+	{ AXIS_BOOKS_FETCH_KIND, AXIS_BOOKS_FETCH_QUEUE, AXIS_BOOKS_FETCH_MAX_ATTEMPTS, fetch_handler,
+	  "Fetching a book from a direct source", AXIS_JOB_CLASS_WORK },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
 };
 

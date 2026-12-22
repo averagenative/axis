@@ -142,3 +142,4 @@
 20261221015731_books_import_cleanup.sql
 20261221172952_books_series.sql
 20261222040157_books_match_rules.sql
+20261222063247_books_sources.sql

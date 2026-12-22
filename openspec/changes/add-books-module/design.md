@@ -231,8 +231,11 @@ The catalogue is the metadata layer's and holds what the providers said. The man
 | `book_file` | A book's file: the book, the library file (the file index's row) or, for a hand-over, none, the edition it was matched to when one was, the format, the language, the size, the SHA-256, what the file said of itself (title, authors, ISBN, language), and how it came (import, identification, by hand). |
 | `book_handover` | One hand-over to an ingest folder: the book, the import, the folder, the name written, the size, the inode, the SHA-256, when it was written, when it was seen taken, and its state (`handed`, `taken`, `not taken`, `taken back`). |
 | `book_profile` | A format profile: a name, the accepted formats in order, the accepted languages, the largest size, whether a retail release is preferred within a place, words that a name must not have. Built-in: "Ebook, EPUB first" (EPUB, AZW3, MOBI) and "Ebook, any format" (EPUB, AZW3, MOBI, PDF). |
-| `book_source` | Stage 6: an installed direct source: its definition (or, for IRC, its kind), on or off, who switched it on and when, its settings (its host when the definition leaves it to a setting, a member key when the definition takes one, kept as a secret setting), its limits as set, the quota last read and when, its last refusal and why. |
+| `book_source` | Stage 6: an installed direct source: its definition (or, for IRC, its kind), on or off, who switched it on and when, its settings (its host when the definition leaves it to a setting, a member key when the definition takes one, kept as a secret setting), its limits as set, the quota last read and when, its last refusal and why, and a revision that goes up when its host or its definition changes. |
 | `book_source_use` | Stage 6: one row for each search and each fetch of a direct source, so that a daily limit is counted from rows and survives a restart. |
+| `book_source_release` | Stage 6: what a search of a direct source found, kept for a day: the release's name, what the source said of the file (format, size, checksums, ISBN) and the fields that its fetch steps use. |
+| `book_source_fetch` | Stage 6: one fetch of a file, which the built-in client lists: its state and progress, what the file must be, the volume it is written on, and, when it failed, whether the release, the source or Axis itself is at fault and whether that counts against the release. |
+| `book_source_way` | Stage 6: how each way to the file that a fetch took failed: the source asked, whose fault it was, whether it counts, and the words. |
 
 The acquire layer works on tables that each owner keeps, of the shape of the movies' (`0023_movies.sql`), so the module has its own: `book_search`, `book_candidate`, `book_grab`, `book_blocklist` and `book_event`, with the protocol `direct` allowed in stage 6. Downloads, imports and their files are the shared tables, with the module named on each row, as for the other modules.
 
@@ -2528,7 +2531,7 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 3 | `books_match_rules` | `book_import_item.match_rules` (section 16 of the tasks). |
 | 4 | `books_series` | `book_follow` (the series tables came in 1a). |
 | 5 | None expected | The author mode is a column `book_follow` has from stage 4. |
-| 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`. |
+| 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`, `book_source_release`, `book_source_fetch`, `book_source_way`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`; the kind `source` in the check of `download.failure`, and `plugin_grab_facts()` with it. |
 | 6b | `books_irc` | Expected: the IRC source's requests (a search or a file, the bot asked, the name, the size expected, when asked, when offered, the bytes received, the tries). Its design pass decides. |
 | 7 | `books_requests` | The kind `book` and `book_id` on `request`; the switch and the limit for books on `app_user`. |
 
@@ -2725,6 +2728,51 @@ The review of the pull request found these, each answered in the same pull reque
 - An author's list cut at the tenth page, or a page answered twice, read as whole (6.29).
 - A refresh racing "Stop following" added the book as one added by hand: the add locks the follow (6.30).
 - A follow that needed more than the share left stood first in line every day, a run had no time limit, follows past 200 could not be reached, a gone follow's answer always linked to the Series page, the share's help said that the rest of the day stays for a person, and the notice did not say that a series may have been merged: 6.31 to 6.33.
+
+### Stage 6 as built, first part
+
+The definition format, the protocol `direct`, the built-in client, the ordered list and the traffic kind (tasks 8.1 to 8.4 and 8.8), with their tests. No page, no notice and no definition of a real site: nothing in Axis installs a source yet, so nothing about a book's search, grab or import changes. The definition is read and run by `src/indexer/def/axis-def-source.c`, on the engine of site definitions; the sources, their limits and their rests are in `src/modules/books/axis-books-source.c`, and the built-in client with its fetch in `axis-books-source-fetch.c`; the migration is `20261222063247_books_sources`. The tests use a made-up "Public Shelf" on 127.0.0.1, and nothing was run against a real site. Where it differs from section 5, or settles what it leaves open:
+
+- **Three more tables.** What a search found (`book_source_release`), each fetch (`book_source_fetch`) and how each way of it failed (`book_source_way`) are rows of their own. The client is given a reference to the row (`book-<id>`) and never an address, so no address or key is in a download, a job or a log line.
+- **The name of a release** is made from what the source said ("Ann Example - The Saltmere Ledger (2021) [en] (epub)"), and ends with the source's id and the start of a checksum that the source states of the file (MD5, SHA-1 or SHA-256). A source that states none gives a field `id`, its own lasting name of the file, and the name ends with the start of a checksum of that. Two files of one book are then two releases, and the blocklist holds the one that failed. A definition whose search reads neither an `id` nor a checksum is refused, and a result that has neither is left out.
+- **Whose fault a failure is.** A fetch fails by one of three faults:
+  - *The release's.* The file is not the one listed, is no book's, is too small or too large, is unknown to the source, or is at another host. The release goes on the blocklist.
+  - *The source's.* Some of these failures concern the file and count against the release: a server error or a 403 that the definition gives no meaning, an answer without its expected part, a page in place of the file, and an answer that broke off or never came after the source was reached. The others do not count: a challenge, a quota, a key, a wait that the source asked for, a source that was switched off or changed, and one that could not be reached at all.
+  - *Axis's own* (`here`). Its disk took no file, there is no work area, or the outbound interface is down.
+
+  With either of the last two, the download fails with the kind `source`, and the release goes on no blocklist. The third failure that counts, of one file at one source within seven days, is the release's fault, and says so.
+- **How long a release waits.** After a failure that counts, the release waits a day. After any other failure that was not its fault, it waits an hour. After a failure of Axis's own, every direct release waits an hour, unless a file was fetched since. The search lists such a release as waiting, with the reason and the time, and takes the next best one. A person who grabs it by hand is held by the source alone.
+- **Two ways to one file.** A file whose MD5 is known is asked for at each source that takes an MD5, then at the source that listed it. How each way failed is kept with its source. A way that failed by the release's fault is not taken again for that file for seven days, unless every way did. The fetch is the release's fault only when every way was taken and each says so. When one could not be taken, the release waits for that one, and the message names it first.
+- **A page in place of the file.** When what comes is HTML, XML or JSON, by its first bytes or its type, what the definition says of such an answer is applied to its start, then the look for a browser challenge. Anything else counts as an answer that is not the source's. The type alone refuses nothing: the first bytes decide.
+- **More rests than the challenge's.** A source that cannot be reached or answers with a server error rests for an hour too. A 429, or a `Retry-After`, is followed. A key that is refused stops the source until a person acts. A shorter rest never takes the place of a longer one in force, and only a person ends a rest without an end.
+- **The size** that a source states is often rounded. With a stated checksum, the checksum decides; without one, the file must be between half and twice the stated size.
+- **Redirects.** Every redirect to another host is refused, to a listed one too. A step reaches a second listed host by naming it. Only a last step marked `any-host` takes an address at a host that is not listed, at a public address, with no redirect followed and no key sent.
+- **An answer needs its mark.** A definition says for its search, and for each step that reads an answer, what an answer of the source has (`expect`). One without it is not usable, because a parked page could pass for "nothing found".
+- **The engine knows no book format.** It hands over the format and the language in the source's words. The Books module leaves out a result whose format is no ebook's, and settles the language.
+- **The folder** of a fetch is `.axis-work/direct-<id>` on the volume of a downloads folder, the book's own disk first. Without a downloads folder on a disk that Axis can write, the grab is refused with the reason, and the source is not asked for the file.
+- **Limits** are counted from the rows for a UTC day. An administrator's own limit can only be stricter than the definition's. The same search of a book within 15 minutes uses what the last one found. A use dated in the future, from a clock that was ahead, counts for no limit.
+- **The wait** between two requests is at most 60 seconds, and the requests of one search may wait for each other for at most 60 seconds in all; a definition past that is refused. A turn is taken when it comes, and never stored further ahead than the wait. A search shares its queue with those of movies and series, so it waits at most 30 seconds for others to be done with a source, and then passes the source over with the reason and the time.
+- **A source that changes.** Its revision goes up when its host or its definition's text changes. What it found before is then deleted, and a fetch made for the old revision fails without counting. A source that is switched off, removed or changed during a search or a fetch is asked nothing more, and a file that was coming gets no name.
+- **A definition installed again** with another text switches its source off, because its terms may have changed. When its hosts differ (another list, or a list in place of a setting), the stored key is removed too: it was given for the old ones. A host that an administrator types keeps the key.
+- **What a definition may not have.** More than 32 fields of a result, request headers of its own, and the row filter `andmatch` are refused, since they would have no effect or lose fields. So is the key in the rows or the fields of the search, because what a search finds is stored and shown. The key in an address that the last step may follow to any host is refused as well.
+- **The ordered list is Books' alone.** `books.protocol` takes the six orders of Usenet, torrent and direct, or none. The two that it held before keep their meaning, with direct last. Movies and TV keep the one preferred kind: they have two kinds to choose from.
+- **A queue of its own.** The fetches run on the queue `books.fetch`, one at a time, so that a slow source holds up nothing else. The daemon then needs one more database connection, whether a source is on or not: an installation that sets `database.pool_size` to the least that the last version needed is told at start to raise it, before any migration runs.
+- **The fetch by another source's MD5** (`takes: md5`, and the choice of the member's route while its quota lasts) and the storage of a key are built and tested with made-up definitions, since the format needs them. The definitions of tasks 8.31 and 8.32 are not.
+- **Not built: the notices** (task 8.9). They link to the source's row on Book sources, which comes with the next pull request. Until then the reason is on the source and in the book's search.
+
+The review of the pull request found these, each answered in the same pull request (tasks 8.50 to 8.62):
+
+- One file that a source answered with an error took the whole source out of service, again and again, because nothing counted against the release: failures that concern the file count (8.50).
+- A source that takes an MD5 and did not have the file was asked for it until its allowance for the day was spent, because the other way's limit replaced its answer: each way's verdict is kept (8.51).
+- A disk that failed put good releases on the blocklist: Axis's own failures are a fault of their own (8.52).
+- The name of a release without a checksum changed with any field, so the blocklist never held it (8.53).
+- A source that was switched off or removed went on being asked by a fetch in hand (8.54).
+- A long wait, or a clock that had been ahead, held up the searches of movies and series (8.55).
+- A page in place of the file put every release of a parked host on the blocklist (8.56).
+- What the old host or definition had found was used with the new one (8.57).
+- A short rest replaced a longer one (8.58).
+- A definition with too many fields lost some at random (8.59), the right file was refused for its type (8.60), and headers and a row filter were read and had no effect (8.61).
+- The key stayed when the hosts changed, and a definition could show it in a release's name (8.62).
 
 ## What Readarr teaches
 

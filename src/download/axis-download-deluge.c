@@ -1101,7 +1101,8 @@ static const AxisDownloadKindInfo deluge_kind = {
 	AXIS_DOWNLOAD_DELUGE_NAME, "Deluge", AXIS_DOWNLOAD_TORRENT, "Web password", "Label (lower case)",
 	"Deluge's web interface address, such as http://deluge:8112. If it is served under a path, put that in the base "
 	"path. Deluge ignores the priority set here.",
-	deluge_test, deluge_add, deluge_list, deluge_remove, NULL, NULL, deluge_category_folder, deluge_find, FALSE
+	deluge_test, deluge_add, deluge_list, deluge_remove, NULL, NULL, deluge_category_folder, deluge_find, FALSE, NULL, NULL,
+	FALSE
 };
 
 const AxisDownloadKindInfo *

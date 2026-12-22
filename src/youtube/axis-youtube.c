@@ -512,6 +512,9 @@ axis_youtube_new(
 	self->kind.remove = kind_remove;
 	self->kind.data = self;
 	self->kind.builtin = TRUE;
+	/* A video fetched for an episode waits for the series' import there. */
+	self->kind.own_folder = AXIS_YOUTUBE_STAGING_DIR;
+	self->kind.own_in_root = TRUE;
 	if (!axis_downloads_add_kind(downloads, &self->kind, error)) {
 		axis_youtube_free(self);
 		return NULL;

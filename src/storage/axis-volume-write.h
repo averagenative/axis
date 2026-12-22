@@ -102,6 +102,15 @@ axis_volume_write_book_convert_name_valid(const gchar *name);
 gboolean
 axis_volume_write_import_claim_name_valid(const gchar *name);
 
+/* Whether @name is a folder that a direct source's file is fetched into, in
+ * the work area (add-books-module, stage 6): "direct-<fetch id>", the id 1
+ * to 19 digits without a leading zero. */
+gboolean
+axis_volume_write_direct_name_valid(const gchar *name);
+
+/* How such a folder's name begins. */
+#define AXIS_VOLUME_DIRECT_PREFIX "direct-"
+
 /* Whether @name is AXIS_VOLUME_TEMP_PREFIX followed by 1 to 20 digits. */
 gboolean
 axis_volume_write_temp_name_valid(const gchar *name);
@@ -409,6 +418,28 @@ axis_volume_write_copy_temp(
 	AxisVolumeSourceId  *copied,
 	gchar              **checksum,
 	GError             **error
+);
+
+/**
+ * axis_volume_write_direct_create:
+ * @dir: a direct source's folder in the work area
+ *   (axis_volume_write_direct_name_valid()), on the guard's filesystem
+ * @temp_name: a temporary name
+ *   (axis_volume_write_temp_name_valid())
+ *
+ * (add-books-module, stage 6.)  Makes a new, empty file for a direct
+ * source's file to be fetched into, never over an existing name; it gets
+ * its final name in the same folder with axis_volume_write_publish(), once
+ * its checks have passed.
+ *
+ * Returns: the file, open for writing, or -1 with @error
+ */
+gint
+axis_volume_write_direct_create(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	GError          **error
 );
 
 /**

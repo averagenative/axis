@@ -1161,7 +1161,8 @@ static const AxisDownloadKindInfo qbittorrent_kind = {
 	AXIS_DOWNLOAD_QBITTORRENT_NAME, "qBittorrent", AXIS_DOWNLOAD_TORRENT, "Password", "Category",
 	"qBittorrent's web interface address, such as http://qbittorrent:8080. If it is served under a path, put that in "
 	"the base path. qBittorrent ignores the priority set here.",
-	qbit_test, qbit_add, qbit_list, qbit_remove, NULL, "User name", qbit_category_folder, qbit_find, FALSE
+	qbit_test, qbit_add, qbit_list, qbit_remove, NULL, "User name", qbit_category_folder, qbit_find, FALSE,
+	NULL, NULL, FALSE
 };
 
 const AxisDownloadKindInfo *

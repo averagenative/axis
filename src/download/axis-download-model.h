@@ -40,13 +40,22 @@ G_BEGIN_DECLS
  *   client (Deluge)
  * @AXIS_DOWNLOAD_YOUTUBE: a video's address, for the built-in client that
  *   runs yt-dlp (youtube/axis-youtube.h).  No indexer has releases of it
+ * @AXIS_DOWNLOAD_DIRECT: a release of a direct source, which Axis fetches
+ *   itself through a built-in client (add-books-module, stage 6:
+ *   modules/books/axis-books-source.h).  No indexer has releases of it
  */
 typedef enum
 {
 	AXIS_DOWNLOAD_USENET,
 	AXIS_DOWNLOAD_TORRENT,
-	AXIS_DOWNLOAD_YOUTUBE
+	AXIS_DOWNLOAD_YOUTUBE,
+	AXIS_DOWNLOAD_DIRECT
 } AxisDownloadProtocol;
+
+/* Whether @protocol is one that only a built-in client takes
+ * (AxisDownloadKindInfo.builtin): there is no client program to ask. */
+gboolean
+axis_download_protocol_is_builtin(AxisDownloadProtocol protocol);
 
 /* The longest address of a release that is one, in bytes. */
 #define AXIS_DOWNLOAD_ADDRESS_MAX        2048
@@ -58,7 +67,13 @@ typedef enum
 gboolean
 axis_download_address_valid(const gchar *text);
 
-/* "usenet", "torrent", "youtube" */
+/* Whether @text can be a direct source's own name of a release
+ * (%AXIS_DOWNLOAD_DIRECT): 1 to 64 small letters, digits, ':' and '-'.  It is
+ * no address: the built-in client looks up what to fetch by it. */
+gboolean
+axis_download_direct_ref_valid(const gchar *text);
+
+/* "usenet", "torrent", "youtube", "direct" */
 const gchar *
 axis_download_protocol_to_string(AxisDownloadProtocol protocol);
 
@@ -68,7 +83,7 @@ axis_download_protocol_from_string(
 	AxisDownloadProtocol *protocol
 );
 
-/* "Usenet", "Torrent", "YouTube" */
+/* "Usenet", "Torrent", "YouTube", "Direct" */
 const gchar *
 axis_download_protocol_label(AxisDownloadProtocol protocol);
 
@@ -257,6 +272,10 @@ typedef enum
  *   client's completed download is (youtube-episode: a YouTube video fetched
  *   for an episode).  Without it a built-in kind's finished download is one
  *   its kind put in the library itself, and is imported in the same step
+ * @source_fault: a built-in kind's failed download that failed for a reason
+ *   that is not the release's (a direct source that rests or did not answer,
+ *   or Axis's own disk that took no file): its failure is the kind "source",
+ *   and its release goes on no blocklist
  * @unreadable: (nullable): why the client's entry cannot be used, when its
  *   identifier (@client_ref) can still be read: a kind returns such an entry
  *   instead of leaving it out, so that the layer knows which download it is
@@ -287,6 +306,7 @@ typedef struct
 	gchar                 *own_name;
 	gchar                 *unreadable;
 	gboolean               awaits_import;
+	gboolean               source_fault;
 } AxisDownloadItem;
 
 AxisDownloadItem *
