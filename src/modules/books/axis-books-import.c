@@ -15,7 +15,7 @@
  *  - resolve(): the grab that sent the download (never its name); the
  *    formats of the book's profile, best first; its names, "<Author>/
  *    <Title>/<Title> - <Author>.<ext>" with the first author as the provider
- *    gives it and the title without its subtitle, each made safe by the
+ *    gives it and the title with its subtitle, each made safe by the
  *    import's character rule, and "<Title> (<Year>)" for both of two managed
  *    works of one author with one title; its file in the library, if any.
  *  - book_judge(): the matching rule of the search (axis-books-search.c):
@@ -126,9 +126,9 @@ windows_safe(gchar *name)
 }
 
 /* @text made a name by the import's character rule, without the characters
- * Windows cannot show, at most @max bytes (cut on a character), never
- * empty: @fallback then.  Only a book filed now is named so: a file filed
- * before keeps its name. */
+ * Windows cannot show, at most @max bytes (cut after a word when one ends in
+ * the second half, else on a character), never empty: @fallback then.  Only
+ * a book filed now is named so: a file filed before keeps its name. */
 static gchar *
 name_part(
 	const gchar *text,
@@ -151,7 +151,14 @@ name_part(
 		}
 		{
 			g_autofree gchar *cut = g_strndup(clean, (gsize)(end - clean));
+			gchar *space = *end != ' ' ? strrchr(cut, ' ') : NULL;
+			gsize n;
 
+			if (space != NULL && (gsize)(space - cut) >= max / 2)
+				*space = '\0';
+			/* (No name ends in the dash or the comma that joined what was cut.) */
+			for (n = strlen(cut); n > 0 && strchr(" -,;", cut[n - 1]) != NULL; n--)
+				cut[n - 1] = '\0';
 			g_free(clean);
 			/* (Again: a cut may leave a trailing space or dot.) */
 			clean = axis_import_name_clean(cut, -1);
@@ -162,19 +169,59 @@ name_part(
 	return g_steal_pointer(&clean);
 }
 
-/* The work's title without its subtitle: what precedes a colon, when
- * something does. */
-static gchar *
-title_head(const gchar *title)
-{
-	const gchar *colon = strchr(title, ':');
-	g_autofree gchar *head = NULL;
+/* The author's and the title's part of a book's names: its first author
+ * (@author, nullable, of the id @author_id) and its whole title @title, its
+ * subtitle with it, but for a last one that is only a publisher's label ("A
+ * Novel").  When another managed work of the same first author has the same
+ * title's part, both have their year. */
+static gboolean
+name_parts(
+	AxisDbConn   *conn,
+	gint64        book_id,
+	const gchar  *title,
+	gint64        year,
+	const gchar  *author,
+	gint64        author_id,
+	gchar       **author_part,
+	gchar       **title_part,
+	GError      **error
+){
+	g_autofree gchar *whole = axis_books_without_label(title);
+	g_autofree gchar *name = name_part(whole, TITLE_NAME_MAX, "Untitled");
 
-	if (colon == NULL || colon == title)
-		return g_strdup(title);
-	head = g_strndup(title, (gsize)(colon - title));
-	g_strstrip(head);
-	return head[0] != '\0' ? g_steal_pointer(&head) : g_strdup(title);
+	if (author != NULL && year > 0) {
+		g_autofree gchar *book_text = int_text(book_id);
+		g_autofree gchar *author_text = int_text(author_id);
+		g_autofree gchar *key = g_utf8_casefold(name, -1);
+		g_autoptr(AxisDbResult) others = NULL;
+		const gchar *params[] = { book_text, author_text };
+		guint i;
+
+		if (!axis_db_conn_exec(conn, "SELECT t.title FROM book b JOIN meta_title t ON t.id = b.title_id"
+		        " WHERE b.id <> $1::bigint AND (SELECT c.author_id FROM meta_book_credit c WHERE c.title_id = t.id"
+		        "  AND c.role = 'author' ORDER BY c.position LIMIT 1) = $2::bigint", 2, params, &others, error))
+			return FALSE;
+		for (i = 0; i < axis_db_result_get_n_rows(others); i++) {
+			g_autofree gchar *other = axis_books_without_label(axis_db_result_get_text(others, i, 0));
+			g_autofree gchar *other_name = name_part(other, TITLE_NAME_MAX, "Untitled");
+			g_autofree gchar *other_key = g_utf8_casefold(other_name, -1);
+
+			if (g_str_equal(key, other_key)) {
+				g_autofree gchar *with_year = NULL;
+
+				/* (Cut first, so that the year of a long title is never cut off.) */
+				g_free(name);
+				name = name_part(whole, TITLE_NAME_MAX - 16, "Untitled");
+				with_year = g_strdup_printf("%s (%" G_GINT64_FORMAT ")", name, year);
+				g_free(name);
+				name = g_steal_pointer(&with_year);
+				break;
+			}
+		}
+	}
+	*author_part = name_part(author, AUTHOR_NAME_MAX, "Unknown author");
+	*title_part = g_steal_pointer(&name);
+	return TRUE;
 }
 
 gboolean
@@ -187,11 +234,7 @@ axis_books_file_place(
 ){
 	g_autofree gchar *book_text = int_text(book_id);
 	g_autoptr(AxisDbResult) book = NULL;
-	g_autoptr(AxisDbResult) twins = NULL;
-	g_autofree gchar *head = NULL;
-	const gchar *first_author;
-	const gchar *params[3];
-	gint64 year;
+	const gchar *params[1];
 
 	*author_part = NULL;
 	*title_part = NULL;
@@ -206,29 +249,8 @@ axis_books_file_place(
 		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such book");
 		return FALSE;
 	}
-	head = title_head(axis_db_result_get_text(book, 0, 0));
-	year = row_int(book, 0, 1);
-	first_author = axis_db_result_get_text(book, 0, 2);
-	/* Another managed work of the same first author with the same title
-	 * (without its subtitle): both have their year, as resolve() names them. */
-	if (first_author != NULL && year > 0) {
-		params[1] = head;
-		params[2] = axis_db_result_get_text(book, 0, 3);
-		if (!axis_db_conn_exec(conn, "SELECT 1 FROM book b JOIN meta_title t ON t.id = b.title_id"
-		        " WHERE b.id <> $1::bigint AND lower(btrim(split_part(t.title, ':', 1))) = lower($2)"
-		        " AND (SELECT c.author_id FROM meta_book_credit c WHERE c.title_id = t.id AND c.role = 'author'"
-		        "  ORDER BY c.position LIMIT 1) = $3::bigint LIMIT 1", 3, params, &twins, error))
-			return FALSE;
-		if (axis_db_result_get_n_rows(twins) > 0) {
-			gchar *with_year = g_strdup_printf("%s (%" G_GINT64_FORMAT ")", head, year);
-
-			g_free(head);
-			head = with_year;
-		}
-	}
-	*author_part = name_part(first_author, AUTHOR_NAME_MAX, "Unknown author");
-	*title_part = name_part(head, TITLE_NAME_MAX, "Untitled");
-	return TRUE;
+	return name_parts(conn, book_id, axis_db_result_get_text(book, 0, 0), row_int(book, 0, 1),
+		axis_db_result_get_text(book, 0, 2), row_int(book, 0, 3), author_part, title_part, error);
 }
 
 static gboolean
@@ -246,13 +268,11 @@ resolve(
 	g_autoptr(AxisDbResult) book = NULL;
 	g_autoptr(AxisDbResult) authors = NULL;
 	g_autoptr(AxisDbResult) editions = NULL;
-	g_autoptr(AxisDbResult) twins = NULL;
 	g_autoptr(AxisDbResult) files = NULL;
 	g_autoptr(AxisImportTarget) target = NULL;
 	g_autofree gchar *download = int_text(download_id);
 	g_autofree gchar *book_text = NULL;
 	g_autofree gchar *title_text = NULL;
-	g_autofree gchar *head = NULL;
 	g_autofree gchar *author_part = NULL;
 	g_autofree gchar *title_part = NULL;
 	g_auto(GStrv) formats = NULL;
@@ -366,29 +386,10 @@ resolve(
 	check->shown = first_author != NULL ? g_strdup_printf("\"%s\" by %s", target->title, first_author) :
 		g_strdup_printf("\"%s\"", target->title);
 
-	/* Its names.  Another managed work of the same first author with the
-	 * same title (without its subtitle): both have their year. */
-	head = title_head(target->title);
-	if (first_author != NULL && target->year > 0) {
-		g_autofree gchar *author_id = int_text(row_int(authors, 0, 1));
-
-		params[0] = book_text;
-		params[1] = head;
-		params[2] = author_id;
-		if (!axis_db_conn_exec(conn, "SELECT 1 FROM book b JOIN meta_title t ON t.id = b.title_id"
-		        " WHERE b.id <> $1::bigint AND lower(btrim(split_part(t.title, ':', 1))) = lower($2)"
-		        " AND (SELECT c.author_id FROM meta_book_credit c WHERE c.title_id = t.id AND c.role = 'author'"
-		        "  ORDER BY c.position LIMIT 1) = $3::bigint LIMIT 1", 3, params, &twins, error))
-			return FALSE;
-		if (axis_db_result_get_n_rows(twins) > 0) {
-			g_autofree gchar *with_year = g_strdup_printf("%s (%d)", head, target->year);
-
-			g_free(head);
-			head = g_steal_pointer(&with_year);
-		}
-	}
-	author_part = name_part(first_author, AUTHOR_NAME_MAX, "Unknown author");
-	title_part = name_part(head, TITLE_NAME_MAX, "Untitled");
+	/* Its names. */
+	if (!name_parts(conn, book_id, target->title, target->year, first_author,
+	        first_author != NULL ? row_int(authors, 0, 1) : 0, &author_part, &title_part, error))
+		return FALSE;
 	target->book_author = g_strdup(author_part);
 	target->book_title = g_strdup(title_part);
 	target->book_stem = g_strdup_printf("%s - %s", title_part, author_part);

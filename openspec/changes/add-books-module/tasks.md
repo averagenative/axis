@@ -851,3 +851,14 @@ Tests, `books` and `metadata`:
 - [x] 16.12 `/meta/hardcover/match-otherwise`: The ISBN of another book is set aside only when the file's name says what the file does.
 - [x] 16.13 `/books/import-folder/newer-rules`: A file stopped by older rules is matched once more, one by the rules of now is not, and one dismissed is left alone.
 - [x] 16.14 `/books/match/cut-text`: A text kept for a Calibre library or a book file (`axis_books_cut_text()`) is cut to its bound, and one shorter than the bound is read no further than its end (`src/modules/books/axis-books-calibre.c`, `axis-books-identify.c`).
+
+## 17. A book's names keep its subtitle (simple, after section 16)
+
+The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("Decisions for the owner"): without the subtitle, the books of a series that share a title differed only by a year, or not at all.
+
+- [x] 17.1 A book's folder and file are named with its subtitle, but for a last one that is only a publisher's label; a name that is cut ends after a word; two books of one author have their year only when their titles make the same name (`name_parts()` in `src/modules/books/axis-books-import.c`, used by the import and by the import folder). A file filed before keeps its name.
+- [x] 17.2 The guide 29, `design.md` and the spec.
+
+Tests, `books`:
+
+- [x] 17.3 `/books/import/names-keep-the-subtitle`: Two books of one title with two subtitles, a publisher's label, a long title, and two titles that make one name.

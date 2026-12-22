@@ -404,7 +404,7 @@ A finished book's download goes through the shared import, with the module's dec
 3. **Judge it.** The file's format must be one its name states (`.epub` is an EPUB). Its title and authors, where it gives them, must fit the work by the matching rule above, and its language a language of the profile; an ISBN it gives must be an edition of the work or unknown to the provider. A contradiction blocks the import with what the file says and what the book is, and "Import anyway" is the person's (the existing "import-all-anyway" rule).
 4. **Place it,** as the folder's mode says.
 
-**Keep the book here.** The file is placed through the volume write layer, moved or hardlinked by `import.take_files` as any import, as `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name as the provider gives it, the title without its subtitle, each made safe for a file name as the import makes a film's. Two works of one author with the same title get the first year after the title in both names: `<Title> (<Year>)`. A file is never placed over another.
+**Keep the book here.** The file is placed through the volume write layer, moved or hardlinked by `import.take_files` as any import, as `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name as the provider gives it, the title with its subtitle (but for one that is only a publisher's label, such as "A Novel"), each made safe for a file name as the import makes a film's, so that a colon is ` - `. Two works of one author whose titles make the same name get the first year after the title in both names: `<Title> (<Year>)`. A file is never placed over another.
 
 **Hand it to Calibre-Web-Automated.** What Calibre-Web-Automated does with its ingest folder, read in its documents and source on 2026-12-15:
 
@@ -2812,7 +2812,7 @@ Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 a
 
 The questions that change the design are "Decisions for the owner" below. Smaller ones, with what is assumed:
 
-1. **The name of a book's folder.** Assumed: `Author/Title/Title - Author.ext`, the first author only, the title without its subtitle. A series and its number are not in the name.
+1. **The name of a book's folder.** Assumed: `Author/Title/Title - Author.ext`, the first author only, the title without its subtitle. A series and its number are not in the name. Changed by the owner on 2026-12-22: the title with its subtitle, since without it the books of a series that share a title ("Saltmere: Ashes" and "Saltmere: Embers") differed only by a year, or not at all when they came out in one year.
 2. **Positions such as `2.5`.** Assumed: not a main book, so a series follow leaves it unless "Only main books" is off.
 3. **A book with two authors.** Assumed: filed under the first, as the provider orders them.
 4. **PDF.** Assumed: accepted only by "Ebook, any format".

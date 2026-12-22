@@ -114,11 +114,15 @@ The check of an EPUB SHALL take its `mimetype` entry at any place in the ZIP's d
 - **THEN** the import is blocked as a file Axis cannot read, with the reason
 
 ### Requirement: A book kept by Axis is filed as Author/Title
-In a Books folder whose hand-over is "Keep the book here", a book's file SHALL be placed through the volume write layer at `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name, the title without its subtitle, each made safe for a file name. Two managed works of one author with the same title SHALL each have their first year after the title. A file SHALL never be placed over another file.
+In a Books folder whose hand-over is "Keep the book here", a book's file SHALL be placed through the volume write layer at `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name, the title with its subtitle, each made safe for a file name. A subtitle that is only a publisher's label, such as "A Novel", SHALL be left out. Two managed works of one author whose titles make the same name SHALL each have their first year after the title. A file SHALL never be placed over another file.
 
 #### Scenario: Filed
 - **WHEN** the EPUB of "The Saltmere Ledger: A Novel" by Ann Example is imported into the folder `/books`
 - **THEN** it is at `/books/Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub`, and the book is In library
+
+#### Scenario: Two books of one title with two subtitles
+- **WHEN** "Saltmere: Ashes" and "Saltmere: Embers" by Ann Example, both of 2021, are imported into the folder `/books`
+- **THEN** their folders are `/books/Ann Example/Saltmere - Ashes` and `/books/Ann Example/Saltmere - Embers`, with no year
 
 #### Scenario: A name that is taken
 - **WHEN** a file of another name already holds that path
