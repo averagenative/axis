@@ -1056,6 +1056,8 @@ test_by_md5(Fixture *fx, gconstpointer data)
 	}
 }
 
+AXIS_TEST_SOURCES_MAIN
+
 int
 main(int argc, char **argv)
 {

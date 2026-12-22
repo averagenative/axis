@@ -30,6 +30,19 @@
 
 G_BEGIN_DECLS
 
+/* The stand-in's TLS server leaks the error of a handshake that fails, in
+ * libsoup 3.6 (3.8 frees it): the library's leak, not Axis's, in the two
+ * forms that tests/test-http.c describes at its own suppression.  A test
+ * that refuses the stand-in's certificate provokes it.  Once in a test
+ * program that uses this. */
+#define AXIS_TEST_SOURCES_MAIN \
+	extern const char *__lsan_default_suppressions(void); \
+	const char * \
+	__lsan_default_suppressions(void) \
+	{ \
+		return "leak:libgiognutls.so\nleak:drain_after_disconnect\n"; \
+	}
+
 typedef struct
 {
 	AxisTestLibrary      *t;	/* NULL: no database */

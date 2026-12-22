@@ -622,6 +622,8 @@ test_first_bytes(void)
 	g_assert_cmpint(axis_book_file_first_bytes((const guint8 *)"", 0, AXIS_BOOK_FORMAT_NONE), ==, AXIS_BOOK_FORMAT_NONE);
 }
 
+AXIS_TEST_SOURCES_MAIN
+
 int
 main(int argc, char **argv)
 {
