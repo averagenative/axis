@@ -580,7 +580,9 @@ static const AxisMetaProviderInfo hardcover_info = {
 	0,
 	&hardcover_signin,
 	hc_series_works,
-	hc_author_works
+	hc_author_works,
+	/* (Its question asks for "users_count:desc".) */
+	TRUE
 };
 
 const AxisMetaProviderInfo *

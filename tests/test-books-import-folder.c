@@ -43,6 +43,7 @@
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
 #include "modules/books/axis-books-import-folder.h"
+#include "modules/books/axis-books-private.h"
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 #include "storage/axis-volume-write.h"
@@ -1482,8 +1483,9 @@ test_bounds(Fixture *fx, gconstpointer data)
 	/* 1,000 waiting: a new file is listed, not read, until fewer wait. */
 	/* (Rows of files that a look never sees: kept, as if seen.) */
 	axis_test_db_exec(fx->t->db, "INSERT INTO book_import_item (root_id, volume_id, path, kind, format, state, reason,"
-		" waiting_since, seen_pass) SELECT r.id, r.volume_id, 'waits-' || g, 'book', 'epub', 'waiting', 'no_book',"
-		" now(), 1000000000 FROM library_root r, generate_series(1, 1000) g WHERE r.mode = 'import'");
+		" waiting_since, seen_pass, match_rules) SELECT r.id, r.volume_id, 'waits-' || g, 'book', 'epub', 'waiting',"
+		" 'no_book', now(), 1000000000, " G_STRINGIFY(AXIS_BOOKS_MATCH_RULES) " FROM library_root r,"
+		" generate_series(1, 1000) g WHERE r.mode = 'import'");
 	put(more, epub->data, epub->len);
 	run(fx);
 	expect_state(fx, "more.epub", "waiting too_many");
@@ -1746,6 +1748,39 @@ test_isbn_differs(Fixture *fx, gconstpointer data)
 	expect_state(fx, "saltmere.epub", "done");
 	g_assert_true(same_bytes(filed, right->data, right->len));
 	expect_state(fx, "lantern-hours.epub", "waiting isbn_differs");
+}
+
+/* Task 16.13: a file that waits because no one book fitted it is matched
+ * once more when Axis has newer rules of matching than those it stopped by,
+ * and not again after that; one that a person dismissed is left alone. */
+static void
+test_newer_rules(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) wrong = axis_test_books_epub("Lantern Hours", "Dee Nobody", AXIS_TEST_BOOKS_EBOOK, NULL,
+		12000, 'C');
+	g_autofree gchar *dropped = inbox_path(fx, "lantern-hours.epub");
+
+	put(dropped, wrong->data, wrong->len);
+	settle(fx);
+	expect_state(fx, "lantern-hours.epub", "waiting isbn_differs");
+	g_assert_cmpint(n(fx, "SELECT match_rules FROM book_import_item"), ==, AXIS_BOOKS_MATCH_RULES);
+
+	/* By the rules of now: left as it is. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET reason_text = 'As it was.'");
+	run(fx);
+	expect_text(fx, "lantern-hours.epub", "As it was.");
+
+	/* By older ones: matched once more. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET match_rules = 0");
+	run(fx);
+	expect_state(fx, "lantern-hours.epub", "waiting isbn_differs");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE reason_text = 'As it was.'"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT match_rules FROM book_import_item"), ==, AXIS_BOOKS_MATCH_RULES);
+
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET match_rules = 0, state = 'dismissed', finished_at = now()");
+	run(fx);
+	expect_state(fx, "lantern-hours.epub", "dismissed isbn_differs");
+	g_assert_true(exists(dropped));
 }
 
 /* R2 and item 4: a file that Axis cannot move out of its folder waits once,
@@ -4243,6 +4278,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/storage/import-folder/kind-refused", Fixture, NULL, test_kind_refused);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/folder-names-differ", Fixture, NULL, test_folder_names_differ);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/isbn-differs", Fixture, NULL, test_isbn_differs);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/newer-rules", Fixture, NULL, test_newer_rules);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/cannot-move", Fixture, NULL, test_cannot_move);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/claim-held", Fixture, NULL, test_claim_held);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/cursor-order", Fixture, NULL, test_cursor_order);

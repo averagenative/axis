@@ -1194,7 +1194,10 @@ test_title_fits(void)
 		{ "Grey (Saltmere, #3)", "Grey" },
 		{ "Grey (Saltmere Cycle, Book 3): Ashes", "Grey: Ashes" },
 		/* A year alone is no part of the title. */
-		{ "Grey (2019)", "Grey" }
+		{ "Grey (2019)", "Grey" },
+		/* An article written last, and a position joined to its series. */
+		{ "Quiet Orchard, The", "The Quiet Orchard" },
+		{ "Grey (Saltmere3)", "Grey" }
 	};
 	static const gchar *const differ[][2] = {
 		{ "The Lanternwright: Ashes", "The Lanternwright: Embers" },
@@ -1207,6 +1210,8 @@ test_title_fits(void)
 		{ "Grey (No. 2)", "Grey" },
 		{ "Grey (Book 3 of 5)", "Grey" },
 		{ "Grey (19)", "Grey" },
+		{ "Grey (Vol2)", "Grey" },
+		{ "Grey (v2)", "Grey" },
 		{ "Grey: Ashes (Saltmere Cycle, Book 3)", "Grey: Embers" },
 		{ "Grey (Saltmere Cycle, Book 3)", "Silver" },
 		{ "Ember Road: Book One", "Ember Road: Book Two" },
@@ -1230,6 +1235,8 @@ test_title_fits(void)
 		{ "The Lanternwright (10th Anniversary Edition) (Saltmere Cycle, Book 1)", "The Lanternwright" },
 		{ "Grey (25th Anniversary Edition)", "Grey" },
 		{ "Grey (2019 Edition)", "Grey" },
+		{ "Grey (Complete & Uncut)", "Grey" },
+		{ "Grey [html]", "Grey" },
 		{ "Grey (Deluxe Edition): Ashes", "Grey: Ashes" },
 		{ "Grey (Movie Tie-in Edition)", "Grey (Movie Tie-in Edition)" }
 	};
@@ -1379,6 +1386,95 @@ test_title_fits(void)
 		g_assert_true(axis_books_names_family(families, "Bo Se ri"));
 		g_assert_false(axis_books_names_family(families, "Bo Sample"));
 	}
+}
+
+/* What tells a file's own title from the series and the names around it
+ * (add-books-module, tasks 16.1 to 16.4). */
+static void
+test_title_around(void)
+{
+	static const gchar *const ends[][2] = {
+		{ "Saltmere 7 - Grey", "Grey" },
+		{ "Ember - 01 - Mr.Grey", "The Mr Grey" },
+		{ "Saltmere: Tides Trilogy: The Quiet Orchard", "Quiet Orchard" },
+		{ "Saltmere: Tides Trilogy: The Quiet Orchard", "Tides Trilogy: The Quiet Orchard" }
+	};
+	static const gchar *const never[][2] = {
+		{ "Grey", "Grey" },
+		{ "Saltmere: Book Two", "Book Two" },
+		{ "Saltmere: Part III", "Part III" },
+		{ "Grey: A Novel", "A Novel" },
+		{ "Saltmere Omnibus: Grey", "Grey" },
+		{ "Saltmere Box Set - Grey", "Grey" },
+		{ "Saltmere 7 - Grey", "Silver" },
+		{ "Grey and the Quiet Orchard", "Quiet Orchard" }
+	};
+	static const gchar *const after[][2] = {
+		{ "Saltmere 2 - Grey", "Grey" },
+		{ "Ann Vale - 04 - Grey", "Grey" },
+		{ "Saltmere Trilogy: Grey", "Grey" },
+		{ "Saltmere - Grey", NULL },
+		{ "Grey: Ashes", NULL },
+		{ "Saltmere 2: A Novel", NULL },
+		{ "Grey", NULL }
+	};
+	static const gchar *const names[][3] = {
+		{ "List/008 Grey Harbor - Ann Example.epub", "Grey Harbor", "Ann Example" },
+		{ "List/Ann Example - [SALTMERE 03] - Quiet Orchard, The.mobi", "The Quiet Orchard", "Ann Example" },
+		{ "Ann Example - 1999 - Grey Harbor.epub", "Grey Harbor", "Ann Example" },
+		{ "1912 - Ann Example.epub", "1912", NULL },
+		{ "Grey Harbor.epub", "Grey Harbor", NULL },
+		{ "Ann Example - Silver.epub", "Grey Harbor", NULL },
+		{ "Ann Example - Bo Sample - Grey Harbor.epub", "Grey Harbor", NULL }
+	};
+	static const gchar *const swapped[][2] = {
+		{ "Ann Example", "Ann Example" },
+		{ "Example, Ann", "Ann Example" },
+		{ "2004 - Ann Example", "Ann Example" },
+		{ "Grey", NULL },
+		{ "Saltmere 2 - Grey", NULL },
+		{ "The Very Long Name of a Book", NULL }
+	};
+	static const gchar *const asked[][2] = {
+		{ "D. E. F. Sample", "D.E.F. Sample" },
+		{ "D.E. Sample", "D.E. Sample" },
+		{ "Cy K. Placeholder", "Cy K. Placeholder" },
+		{ "Ann Example", "Ann Example" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(ends); i++) {
+		if (!axis_books_title_ends_with(ends[i][0], ends[i][1]))
+			g_error("\"%s\" does not end with \"%s\"", ends[i][0], ends[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(never); i++) {
+		if (axis_books_title_ends_with(never[i][0], never[i][1]))
+			g_error("\"%s\" ends with \"%s\"", never[i][0], never[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(after); i++) {
+		g_autofree gchar *got = axis_books_title_after_series(after[i][0]);
+
+		g_assert_cmpstr(got, ==, after[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		g_autofree gchar *got = axis_books_name_author(names[i][0], names[i][1]);
+
+		g_assert_cmpstr(got, ==, names[i][2]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(swapped); i++) {
+		g_autofree gchar *got = axis_books_swapped_author(swapped[i][0]);
+
+		g_assert_cmpstr(got, ==, swapped[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(asked); i++) {
+		g_autofree gchar *got = axis_books_query_author(asked[i][0]);
+
+		g_assert_cmpstr(got, ==, asked[i][1]);
+	}
+	g_assert_true(axis_books_no_author(NULL));
+	g_assert_true(axis_books_no_author("Unknown"));
+	g_assert_true(axis_books_no_author("Various Authors"));
+	g_assert_false(axis_books_no_author("Ann Example"));
 }
 
 /* From the import folder's first run on a real library: a file whose title
@@ -1698,6 +1794,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/by-isbn", Fixture, NULL, test_duplicates_by_isbn);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/by-title-author", Fixture, NULL, test_duplicates_by_title_author);
 	g_test_add_func("/books/match/title-fits", test_title_fits);
+	g_test_add_func("/books/match/title-around", test_title_around);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/article-and-last-first", Fixture, NULL, test_article_and_last_first);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/provider-silent", Fixture, NULL, test_provider_silent);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/siblings", Fixture, NULL, test_duplicates_siblings);

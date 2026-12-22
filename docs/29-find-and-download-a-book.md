@@ -683,6 +683,23 @@ These brackets also stay, because they can name another book:
   or "(Deluxe Edition 2)". A year, as in "(2019 Edition)", and an
   anniversary, as in "(25th Anniversary Edition)", aren't numbers here.
 
+When no book fits the title that way, Axis reads the file otherwise:
+
+- **A series in front of the title.** "Saltmere 2 - Grey" and "Saltmere
+  Trilogy: Grey" are looked up as "Grey".
+- **The title and the author swapped.** A file that says it is "Ann
+  Example" by "Grey" is looked up as "Grey" by Ann Example. Axis takes only
+  a book with exactly that title by an author of exactly that name.
+- **No author.** When the file says "Unknown" or nothing, Axis takes the
+  author that the file's name gives beside the title, as in `008 Grey
+  Harbor - Ann Example.epub`.
+
+An ISBN that the file gives settles more: its book is the file's when one
+of the two titles ends with the other after a series, as "Saltmere 7 -
+Grey" does with "Grey", and when the author, misspelled inside the file, is
+right in the file's name. A volume alone, such as "Book Two", settles
+nothing.
+
 ## The checklist on the dashboard
 
 While the Books module is on and no library folder for books exists, the

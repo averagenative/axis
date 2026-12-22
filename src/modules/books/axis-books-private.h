@@ -272,6 +272,49 @@ axis_books_title_fits(
 	const gchar *other
 );
 
+/* Whether what @title holds after one of its " - " or ":" fits @other
+ * ("Saltmere 7 - Grey" and "Saltmere: Tides: Grey" end with "Grey"); never
+ * a volume alone ("Saltmere: Book Two") or a book of an omnibus.  Said of
+ * a file whose ISBN names the work already. */
+gboolean
+axis_books_title_ends_with(
+	const gchar *title,
+	const gchar *other
+);
+
+/* What @title holds after a series with a position that starts it: "Grey"
+ * of "Saltmere 2 - Grey" and "Saltmere Trilogy: Grey"; %NULL for none. */
+gchar *
+axis_books_title_after_series(const gchar *title);
+
+/* Whether @authors (nullable) names nobody: "Unknown", "Various". */
+gboolean
+axis_books_no_author(const gchar *authors);
+
+/* The author that the name of the file at @path gives beside @title: "Ann
+ * Example" of "008 Grey - Ann Example.epub" for "Grey"; %NULL when the name
+ * does not hold the title, or more than one other part. */
+gchar *
+axis_books_name_author(
+	const gchar *path,
+	const gchar *title
+);
+
+/* The person's name that a file gives as its title, "First Last" ("2004 -
+ * Example, Ann" is "Ann Example"); %NULL when it is no name's form. */
+gchar *
+axis_books_swapped_author(const gchar *title);
+
+/* @author as a provider is asked for it: "J.R.R. Placeholder" for "J. R. R.
+ * Placeholder". */
+gchar *
+axis_books_query_author(const gchar *author);
+
+/* The version of the rules by which a file is matched, raised by one with
+ * each change that lets a file fit a book it did not: a file of the import
+ * folder that waits for a person by older rules is matched once more. */
+#define AXIS_BOOKS_MATCH_RULES 2
+
 /* @title as it is matched: without the trailing bracketed groups that name
  * a position or a series ("Grey (Saltmere Cycle #3)") and, when it begins with
  * one of @authors (nullable) and " - ", without that prefix ("Example, Ann -

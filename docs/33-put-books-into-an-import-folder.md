@@ -142,10 +142,20 @@ aren't books. Axis takes them away only when it cleans up after a book. See
    nothing of the read.
 2. **Finds its book**: by the ISBN that the file gives, then by its title
    and first author at the details provider, then by the names of its
-   folders (`Author/Title/file` or `Author - Title/file`). Exactly one work
-   must fit; Axis never guesses. What the file says of itself comes first:
+   folders (`Author/Title/file` or `Author - Title/file`). One work must
+   fit, or stand out from the others that do. What the file says of itself
+   comes first:
    - Axis trusts an ISBN only when its book fits the file's own title and
-     authors. When it doesn't, the file waits for you with both books.
+     authors. When it doesn't, the file waits for you with both books,
+     unless one other book has exactly the file's title and author and the
+     file's name says the same.
+   - When Hardcover lists a book twice, or lists its volumes, radio plays
+     and comics beside it, Axis takes the entry with exactly the file's
+     title and author. Of two such entries, Axis takes the one that Books
+     has already, otherwise the one that most people read.
+   - Axis also reads a title with its series in front, such as "Saltmere 2 -
+     Grey", and a file that has its title and author swapped. See
+     [How Axis matches a title](29-find-and-download-a-book.md#how-axis-matches-a-title).
    - Axis uses the folders' names only when the file gives no title, or
      when the names fit the file's title. A PDF often gives no title, so
      it's found by its folders' names. A file whose title Axis doesn't find,
@@ -300,7 +310,9 @@ says of itself, and what you can do:
 - **File it as this book** is beside each book that fits, when more than
   one fits, or beside the one book that waits to be added.
 - **Try again** looks at the file again: checked again when it was
-  refused, otherwise looked for again.
+  refused, otherwise looked for again. When a new version of Axis matches
+  titles better, Axis looks for each file that waits for its book once more
+  by itself.
 - **Delete this file** opens a page that says which file goes, that it
   goes to the recycle folder of the disk and for how long, and that
   nothing in your library changes. Select **Delete this file** there to
@@ -374,7 +386,8 @@ file without reading it, until fewer wait.
 | --- | --- | --- |
 | "Choose where this folder's books are filed" on the folder's card | No Books folder that Axis keeps is chosen. | Choose one in **Where its books are filed**, and select **Save**. |
 | "Axis found no book that this file's ISBN, title and authors fit, or its folders' names" | The details provider knows no work that fits. | Select **Choose the book**, or put the file into a folder named `Author/Title`. |
-| "More than one book fits this file" | The title and author fit more than one work. | Select **File it as this book** beside the right one. |
+| "More than one book fits this file" | The title and author fit more than one work, and none stands out. | Select **File it as this book** beside the right one. |
+| "The one book that fits this file is another form of it" | The details provider lists only a comic, a play or a guide of the book. | Select **File it as this book** if the file is that, otherwise **Choose the book**. |
 | "... which Books does not have, and this import folder does not add books" | **Add books that Books does not have yet** is cleared. | Select **File it as this book**, or select the option and **Try again**. |
 | "... which this folder added to Books once and which was removed since" | You removed the book that the folder added for this file. | Select **File it as this book** to add it again, or **Dismiss**. |
 | "This book already has a file" | The book has a file. Axis gives a book one file and never replaces it. **Clean up after filing** is cleared, or Axis couldn't move the file. | Select **Delete this file**, or **Dismiss** it. |

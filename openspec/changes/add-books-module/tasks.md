@@ -827,3 +827,26 @@ Tests:
 - [x] 15.27 `/meta/hardcover/parse/left-out`: A series whose entries left out leave no book cannot be read; one with no book kept and nothing left out lists none.
 - [x] 15.28 `/meta/hardcover/parse/graphql-errors` and `/meta/hardcover/signin-in-errors`: The codes of a refused sign-in are told from the schema's and Hardcover's own trouble; with the stand-in answering a refused token with "invalid-jwt", an expired token is renewed once with no back-off, a token refused just after its renewal fails the question with no back-off, and a refused renewal loses the sign-in.
 - [x] 15.29 `/meta/hardcover/question-old`: A "postgres-error" answer fails its question, is not stored, starts no back-off, and the next question is asked at once.
+
+## 16. A clean candidate among several, and a file read otherwise (simple, after section 15)
+
+`design.md`, "A clean candidate among several, and a file read otherwise". On 2026-12-21 the owner saw 113 files waiting in the import folder, most of them with the right book first among those offered.
+
+Build:
+
+- [x] 16.1 A title's article written last ("Quiet Orchard, The"), a position joined to its series ("(Saltmere3)"), "(Complete & Uncut)" and a bracket that names a file's form ("[html]") are no matter (`src/modules/books/axis-books-match.c`).
+- [x] 16.2 `axis_books_title_ends_with()` and `axis_books_title_after_series()`: a title after its series; never a volume alone or a book of an omnibus.
+- [x] 16.3 `axis_books_no_author()`, `axis_books_name_author()` and `axis_books_swapped_author()`: a file with no author, and one whose title and author are swapped.
+- [x] 16.4 `axis_books_query_author()`: initials written together in what a provider is asked.
+- [x] 16.5 Of several works the one with exactly the file's title and author; of two, the one Books manages, else the first where the provider gives the most read first (`AxisMetaProviderInfo.most_read_first`). A comic, a play or a guide alone is offered, never taken.
+- [x] 16.6 The ISBN's work also by a title after its series and by an author the file's name gives; an ISBN of another book set aside when the title, the author and the file's name agree on one work.
+- [x] 16.7 `AXIS_BOOKS_MATCH_RULES` and `book_import_item.match_rules` (migration `books_match_rules`): a file that waits by older rules is matched once more by the next run.
+- [x] 16.8 The guides 29 and 33.
+
+Tests, `books` and `metadata`:
+
+- [x] 16.9 `/books/match/title-fits` and `/books/match/title-around`: The rules of 16.1 to 16.4, each with what it must not take.
+- [x] 16.10 `/meta/hardcover/match-twins`: Of a book listed twice and its volume, the first with exactly the title; a volume by its own title; a comic alone is not taken for the book.
+- [x] 16.11 `/meta/hardcover/match-otherwise`: A series before the title with and without an ISBN, an author misspelt inside the file, a title and an author swapped, and no author; each without its witness waits.
+- [x] 16.12 `/meta/hardcover/match-otherwise`: The ISBN of another book is set aside only when the file's name says what the file does.
+- [x] 16.13 `/books/import-folder/newer-rules`: A file stopped by older rules is matched once more, one by the rules of now is not, and one dismissed is left alone.

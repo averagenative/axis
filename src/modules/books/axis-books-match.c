@@ -10,8 +10,9 @@
  * to a work, in this order: an ISBN of an edition of the work (the store's,
  * else the provider's), when the work is the one the file says it is; then
  * another identifier the store knows; then its title and authors, which
- * only one work may fit; then its folders' names, when they are the file's
- * own.  Built for the import folder (axis-books-import-folder.c), taken out
+ * only one work may fit, or one that has exactly its title and author; then
+ * its folders' names, when they are the file's own.  The file's own name is
+ * a witness of what it says, never a source of a title.  Built for the import folder (axis-books-import-folder.c), taken out
  * of it for identification and the Calibre library without a change of
  * rule ("Hold and ask": a clean candidate only, never a guess).
  */
@@ -92,9 +93,22 @@ part_key(
 	const gchar *text,
 	gssize       length
 ){
-	g_autofree gchar *part = length < 0 ? g_strdup(text) : g_strndup(text, (gsize)length);
-	gchar *key = axis_release_title_key(without_article(part));
+	static const gchar *const articles[] = { ", the", ", an", ", a" };
+	g_autofree gchar *part = g_strchomp(length < 0 ? g_strdup(text) : g_strndup(text, (gsize)length));
+	gsize n = strlen(part);
+	gchar *key;
+	guint i;
 
+	/* "Quiet Orchard, The" is "Quiet Orchard". */
+	for (i = 0; i < G_N_ELEMENTS(articles); i++) {
+		gsize a = strlen(articles[i]);
+
+		if (n > a && g_ascii_strcasecmp(part + n - a, articles[i]) == 0) {
+			part[n - a] = '\0';
+			break;
+		}
+	}
+	key = axis_release_title_key(without_article(part));
 	if (key != NULL && key[0] == '\0')
 		g_clear_pointer(&key, g_free);
 	return key;
@@ -122,12 +136,13 @@ trim_name(const gchar *text)
  * no name of a series either.  A sample, an excerpt or a preview is not
  * one: it is another book than the whole. */
 static const gchar *const edition_words[] = { "bonus", "edition", "unabridged", "abridged", "annotated",
-	"illustrated", "anniversary", "deluxe", "expanded", NULL };
+	"illustrated", "anniversary", "deluxe", "expanded", "uncut", NULL };
 
 /* Whether the group @inside (the text between a title's trailing brackets)
  * names a series: one of the words "series", "trilogy", "duology", "cycle",
  * "saga", "chronicles", "sequence", "quartet"; or a name with a position
- * ("Saltmere 3", "Saltmere #3", "Saltmere Bk 3"); or a year alone ("2019").
+ * ("Saltmere 3", "Saltmere3", "Saltmere #3", "Saltmere Bk 3"); or a year
+ * alone ("2019").
  * A position alone ("Book 3", "#3", "No. 3", "Part 2", "Vol 1", "3")
  * stays: it tells one volume of a title from another, which are two books;
  * so does one with the words of an edition's note only ("Deluxe Edition,
@@ -165,9 +180,18 @@ names_position(const gchar *inside)
 	for (i = 0; i < n; i++) {
 		if (g_strv_contains(words, tokens[i]))
 			return TRUE;
+		/* "Saltmere3" is a name with its position; "vol2" is a position. */
+		gsize letters = strcspn(tokens[i], "0123456789");
+		gsize digits = strspn(tokens[i] + letters, "0123456789");
+
 		if ((tokens[i][0] == '#' && g_ascii_isdigit(tokens[i][1])) || g_ascii_isdigit(tokens[i][0]))
 			position = TRUE;
-		else if (!g_strv_contains(marks, tokens[i]) && !g_strv_contains(edition_words, tokens[i]))
+		else if (letters > 0 && digits > 0 && tokens[i][letters + digits] == '\0') {
+			g_autofree gchar *word = g_strndup(tokens[i], letters);
+
+			position = TRUE;
+			name = name || (letters > 2 && !g_strv_contains(marks, word) && !g_strv_contains(edition_words, word));
+		} else if (!g_strv_contains(marks, tokens[i]) && !g_strv_contains(edition_words, tokens[i]))
 			name = TRUE;
 	}
 	return position && name;
@@ -228,7 +252,8 @@ edition_number(
  * Whether the group @inside (the text between a title's trailing brackets)
  * is only a note of the edition: it holds one of the words "bonus",
  * "edition", "unabridged", "abridged", "tie-in", "annotated", "illustrated",
- * "anniversary", "deluxe" or "expanded" ("Movie Tie-in Edition"); or it
+ * "anniversary", "deluxe", "expanded" or "uncut" ("Movie Tie-in Edition"); or
+ * it is one word that names a file's form ("html", "retail"); or it
  * starts with "with", "plus", "featuring", "includes" or "including" and
  * holds a word of what comes with a book ("with bonus short story ...",
  * "Includes an Excerpt of ...", not "With Love").  An omnibus or a box set
@@ -244,6 +269,8 @@ edition_note(const gchar *inside)
 	static const gchar *const extras[] = { "bonus", "story", "stories", "novella", "novellas", "excerpt", "preview",
 		"extra", "extras", "content", "material", "chapter", "chapters", "afterword", "foreword", "introduction",
 		"essay", "essays", "interview", NULL };
+	static const gchar *const forms[] = { "html", "epub", "mobi", "azw", "azw3", "pdf", "lit", "rtf", "txt", "ebook",
+		"kindle", "retail", "ocr", NULL };
 	g_auto(GStrv) words = note_words(inside);
 	gboolean lead;
 	gboolean note = FALSE;
@@ -252,6 +279,8 @@ edition_note(const gchar *inside)
 
 	if (words[0] == NULL)
 		return FALSE;
+	if (words[1] == NULL && g_strv_contains(forms, words[0]))
+		return TRUE;
 	lead = g_strv_contains(leads, words[0]);
 	for (i = 0; words[i] != NULL; i++) {
 		const gchar *next = words[i + 1];
@@ -507,6 +536,124 @@ axis_books_title_fits(
 	return subtitle == NULL || other_subtitle == NULL || strcmp(subtitle, other_subtitle) == 0;
 }
 
+/* Whether @text says only which volume or edition of a title it is ("Book
+ * Two", "Part 2", "03", "Volume III", "Deluxe Edition"): no title of its
+ * own. */
+static gboolean
+only_volume(const gchar *text)
+{
+	static const gchar *const numbers[] = { "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+		"ten", "eleven", "twelve", "first", "second", "third", "fourth", "fifth", "last", "the", "a", "of", "and",
+		NULL };
+	g_auto(GStrv) words = note_words(text);
+	guint i;
+
+	for (i = 0; words[i] != NULL; i++) {
+		if (!position_mark(words[i]) && !g_ascii_isdigit(words[i][0]) && !g_strv_contains(numbers, words[i]) &&
+		    !g_strv_contains(edition_words, words[i]) && words[i][strspn(words[i], "ivx")] != '\0')
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/* Whether @text says that it gathers several books ("Omnibus", "Box Set",
+ * "Collection"). */
+static gboolean
+gathers(const gchar *text)
+{
+	static const gchar *const gathered[] = { "omnibus", "boxset", "boxed", "collection", "collected", "complete", NULL };
+	g_auto(GStrv) words = note_words(text);
+	guint i;
+
+	for (i = 0; words[i] != NULL; i++) {
+		if (g_strv_contains(gathered, words[i]) || (strcmp(words[i], "box") == 0 && g_strcmp0(words[i + 1], "set") == 0))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* What @text holds after the separator at @p (" - " or ":"), trimmed;
+ * %NULL when @p is at none, or nothing stands on one side of it. */
+static gchar *
+after_separator(
+	const gchar *text,
+	const gchar *p
+){
+	gsize skip = g_str_has_prefix(p, " - ") ? 3 : *p == ':' ? 1 : 0;
+	gchar *rest;
+
+	if (skip == 0 || p == text)
+		return NULL;
+	rest = g_strstrip(g_strdup(p + skip));
+	if (rest[0] == '\0')
+		g_clear_pointer(&rest, g_free);
+	return rest;
+}
+
+gboolean
+axis_books_title_ends_with(
+	const gchar *title,
+	const gchar *other
+){
+	const gchar *p;
+
+	if (title == NULL || other == NULL)
+		return FALSE;
+	for (p = title; *p != '\0'; p++) {
+		g_autofree gchar *rest = after_separator(title, p);
+		g_autofree gchar *before = NULL;
+
+		if (rest == NULL || is_label(rest) || only_volume(rest))
+			continue;
+		before = g_strndup(title, (gsize)(p - title));
+		if (gathers(before))
+			return FALSE;
+		if (axis_books_title_fits(rest, other))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+gchar *
+axis_books_title_after_series(const gchar *title)
+{
+	const gchar *p;
+
+	if (title == NULL)
+		return NULL;
+	for (p = title + strlen(title); p-- > title; ) {
+		g_autofree gchar *rest = after_separator(title, p);
+		g_autofree gchar *before = NULL;
+
+		if (rest == NULL || is_label(rest) || only_volume(rest))
+			continue;
+		before = g_strndup(title, (gsize)(p - title));
+		if (names_position(before) && !gathers(before))
+			return g_steal_pointer(&rest);
+	}
+	return NULL;
+}
+
+/* Whether the work's title @work names another form of the book than the
+ * file's title @title does: a comic, a radio play, a guide. */
+static gboolean
+other_form(
+	const gchar *work,
+	const gchar *title
+){
+	static const gchar *const forms[] = { "graphic novel", "dramatis", "dramatiz", "adaptation", "screenplay",
+		"study guide", "bbc radio", "full-cast", "full cast" };
+	g_autofree gchar *a = g_utf8_casefold(work, -1);
+	g_autofree gchar *b = g_utf8_casefold(title, -1);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(forms); i++) {
+		if (strstr(a, forms[i]) != NULL && strstr(b, forms[i]) == NULL)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* Whether @word is an initial ("K.", "K") or a suffix of a name. */
 static gboolean
 short_word(const gchar *word)
@@ -564,6 +711,144 @@ axis_books_author_natural(const gchar *name)
 	return g_strdup_printf("%s %s", given, last);
 }
 
+gboolean
+axis_books_no_author(const gchar *authors)
+{
+	static const gchar *const none[] = { "unknown", "unknown author", "various", "various authors", "author", "n a",
+		"none", NULL };
+	g_autofree gchar *words = authors != NULL ? axis_meta_book_words(authors) : NULL;
+
+	return words == NULL || words[0] == '\0' || g_strv_contains(none, words);
+}
+
+/* The file's own name, without its folders and its ending; %NULL for none. */
+static gchar *
+name_of(const gchar *path)
+{
+	const gchar *base = path != NULL ? strrchr(path, '/') : NULL;
+	gchar *name;
+	gchar *dot;
+
+	base = base != NULL ? base + 1 : path;
+	if (base == NULL || base[0] == '\0')
+		return NULL;
+	name = axis_library_name_display(base);
+	dot = name != NULL ? strrchr(name, '.') : NULL;
+	if (dot != NULL && dot != name && strlen(dot) <= 6 && strchr(dot, ' ') == NULL)
+		*dot = '\0';
+	return name;
+}
+
+/* @text without a number that starts it ("008 Grey" is "Grey"). */
+static const gchar *
+without_number(const gchar *text)
+{
+	const gchar *p = text + strspn(text, "0123456789");
+
+	if (p == text || (*p != ' ' && *p != '.'))
+		return text;
+	p += strspn(p, " .");
+	return *p != '\0' ? p : text;
+}
+
+gchar *
+axis_books_name_author(
+	const gchar *path,
+	const gchar *title
+){
+	g_autofree gchar *name = name_of(path);
+	g_autofree gchar *author = NULL;
+	g_auto(GStrv) parts = NULL;
+	gboolean titled = FALSE;
+	guint i;
+
+	if (name == NULL || title == NULL)
+		return NULL;
+	parts = g_strsplit(name, " - ", -1);
+	for (i = 0; parts[i] != NULL; i++) {
+		const gchar *part = g_strstrip(parts[i]);
+
+		/* A place in a list or a year, and a series in brackets. */
+		if (part[strspn(part, "0123456789. ")] == '\0' || (part[0] == '[' && g_str_has_suffix(part, "]")))
+			continue;
+		if (!titled && (axis_books_title_fits(title, part) || axis_books_title_fits(title, without_number(part)))) {
+			titled = TRUE;
+			continue;
+		}
+		/* Two parts that are not the title: neither is told from the
+		 * other. */
+		if (author != NULL)
+			return NULL;
+		author = g_strdup(part);
+	}
+	if (!titled || author == NULL || strpbrk(author, "0123456789") != NULL)
+		return NULL;
+	return g_steal_pointer(&author);
+}
+
+/* Whether the file's own name says what the file does: it holds the title
+ * @title (one of four letters or more) and the family name of @author. */
+static gboolean
+name_agrees(
+	const gchar *path,
+	const gchar *title,
+	const gchar *author
+){
+	g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *name = name_of(path);
+	g_autofree gchar *name_key = name != NULL ? axis_release_title_key(name) : NULL;
+	g_autofree gchar *title_key = title != NULL ? part_key(title, -1) : NULL;
+
+	if (name_key == NULL || title_key == NULL || strlen(title_key) < 4 || strstr(name_key, title_key) == NULL)
+		return FALSE;
+	axis_books_add_family(families, author);
+	return families->len > 0 && axis_books_names_family(families, name);
+}
+
+gchar *
+axis_books_swapped_author(const gchar *title)
+{
+	g_autofree gchar *name = NULL;
+	gchar *natural;
+	const gchar *start;
+	guint words = 0;
+	const gchar *p;
+
+	if (title == NULL)
+		return NULL;
+	/* "2004 - Ann Example": a year or a number before the name. */
+	start = title + strspn(title, "0123456789");
+	start = start != title && g_str_has_prefix(start, " - ") ? start + 3 : title;
+	name = trim_name(start);
+	/* A person's name: two to five words, and no digit or colon. */
+	if (strpbrk(name, "0123456789:") != NULL)
+		return NULL;
+	for (p = name; *p != '\0'; p++)
+		words += *p != ' ' && (p == name || p[-1] == ' ');
+	if (words < 2 || words > 5)
+		return NULL;
+	natural = axis_books_author_natural(name);
+	return natural;
+}
+
+/* @author as a provider is asked for it: initials written together, "J. R.
+ * R. Placeholder" as "J.R.R. Placeholder", which a provider's search finds
+ * where it does not find the first. */
+gchar *
+axis_books_query_author(const gchar *author)
+{
+	g_autoptr(GString) text = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = author != NULL ? author : ""; *p != '\0'; p++) {
+		if (*p == ' ' && p - author >= 2 && p[-1] == '.' && g_ascii_isalpha(p[-2]) &&
+		    (p - author == 2 || p[-3] == ' ' || p[-3] == '.') && g_ascii_isalpha(p[1]) && p[2] == '.')
+			continue;
+		g_string_append_c(text, *p);
+	}
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
 /* Whether the family name of @author is a word of @authors. */
 static gboolean
 author_fits(
@@ -608,6 +893,96 @@ fitting(
 		if (k == fit->len)
 			g_array_append_val(fit, t->id);
 	}
+	return TRUE;
+}
+
+/*
+ * The one of @fit that is the file's beyond doubt, in *@chosen (0 for
+ * none): its whole title is @title (or @title without a note of its
+ * edition), and @author is one of its authors, not only a contributor (by
+ * the family name; with @whole_name, by the whole name).  A provider often
+ * lists a work twice, and lists beside it its volumes, its plays and its
+ * comics, whose titles say more.  Of several such works, when @provider
+ * gives the most read first (AxisMetaProviderInfo.most_read_first), it is
+ * the one Axis manages, else the first; otherwise none is (they may be two
+ * books, and a person chooses).
+ * *@only_other: the only work of @fit is a comic, a play or a guide of the
+ * book, which the file does not say it is.
+ */
+static gboolean
+settle(
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const gchar                *title,
+	const gchar                *author,
+	gboolean                    whole_name,
+	const GArray               *fit,
+	gint64                     *chosen,
+	gboolean                   *only_other,
+	GError                    **error
+){
+	g_autofree gchar *bare = axis_books_bare_title(title);
+	g_autofree gchar *whole = title != NULL ? part_key(title, -1) : NULL;
+	g_autofree gchar *whole_bare = bare != NULL ? part_key(bare, -1) : NULL;
+	g_autofree gchar *author_words = axis_books_name_words(author);
+	gboolean managed = FALSE;
+	guint exact = 0;
+	guint i;
+
+	*chosen = 0;
+	*only_other = FALSE;
+	for (i = 0; i < fit->len && !managed; i++) {
+		g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
+		g_autoptr(AxisDbResult) work = NULL;
+		g_autoptr(AxisDbResult) credits = NULL;
+		gint64 id = g_array_index(fit, gint64, i);
+		g_autofree gchar *id_text = int_text(id);
+		g_autofree gchar *cleaned = NULL;
+		g_autofree gchar *key = NULL;
+		const gchar *params[1];
+		const gchar *subtitle;
+		gboolean partial = FALSE;
+		gboolean by = FALSE;
+		gboolean has = FALSE;
+		guint k;
+
+		params[0] = id_text;
+		if (!axis_db_conn_exec(conn, "SELECT t.title, t.subtitle, t.partial_book, EXISTS (SELECT 1 FROM book b"
+		        " WHERE b.title_id = t.id) FROM meta_title t WHERE t.id = $1::bigint", 1, params, &work, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(work) != 1)
+			continue;
+		cleaned = axis_books_clean_title(axis_db_result_get_text(work, 0, 0), NULL);
+		if (fit->len == 1 && title != NULL && other_form(cleaned, title))
+			*only_other = TRUE;
+		key = part_key(cleaned, -1);
+		if (key == NULL || (g_strcmp0(key, whole) != 0 && g_strcmp0(key, whole_bare) != 0))
+			continue;
+		axis_db_result_get_boolean(work, 0, 2, &partial);
+		axis_db_result_get_boolean(work, 0, 3, &has);
+		subtitle = axis_db_result_get_text(work, 0, 1);
+		if (partial || (subtitle != NULL && subtitle[0] != '\0' && only_volume(subtitle)))
+			continue;
+		if (!axis_db_conn_exec(conn, "SELECT a.name FROM meta_book_credit c JOIN meta_book_author a"
+		        " ON a.id = c.author_id WHERE c.title_id = $1::bigint AND c.role = 'author' ORDER BY c.position"
+		        " LIMIT 20", 1, params, &credits, error))
+			return FALSE;
+		for (k = 0; k < axis_db_result_get_n_rows(credits); k++) {
+			const gchar *name = axis_db_result_get_text(credits, k, 0);
+			g_autofree gchar *words = axis_books_name_words(name);
+
+			axis_books_add_family(families, name);
+			by = by || (words != NULL && g_strcmp0(words, author_words) == 0);
+		}
+		if (!by && (whole_name || !axis_books_names_family(families, author)))
+			continue;
+		exact++;
+		if (*chosen == 0 || has)
+			*chosen = id;
+		managed = has && provider->most_read_first;
+	}
+	if (exact > 1 && !provider->most_read_first)
+		*chosen = 0;
 	return TRUE;
 }
 
@@ -656,7 +1031,8 @@ search(
 	gchar                     **problem,
 	GError                    **error
 ){
-	g_autofree gchar *text = g_strdup_printf("%s %s", title, author);
+	g_autofree gchar *asked = axis_books_query_author(author);
+	g_autofree gchar *text = g_strdup_printf("%s %s", title, asked);
 	g_autoptr(GError) local = NULL;
 	AxisMetaSearchAnswer answer;
 	guint before = fit->len;
@@ -726,11 +1102,13 @@ search_file(
 	return TRUE;
 }
 
-/* Whether the work @title_id (with @extra, nullable: the answer's work) is
- * the one the file says it is: its title fits the file's own title, and,
+/* Whether the work @title_id (with @extra, nullable: the answer's work),
+ * which an identifier the file gives names, is the one the file says it is:
+ * its title fits the file's own title, or what one of the two holds after
+ * its series ("Saltmere 7 - Grey", "Saltmere: Grey") fits the other; and,
  * when both name authors, a family name of the work's is a word of the
- * file's.  A file that gives no title of its own has nothing to say
- * against it. */
+ * file's, or of the file's own name (an author misspelt inside the file).
+ * A file that gives no title of its own has nothing to say against it. */
 static gboolean
 work_fits_file(
 	AxisDbConn           *conn,
@@ -759,7 +1137,8 @@ work_fits_file(
 	}
 	/* The file's title as it writes it, else without a note of its
 	 * edition; the work's own title is never cut. */
-	if (title == NULL || (!axis_books_title_fits(cleaned, title) && !axis_books_title_fits(bare, title))) {
+	if (title == NULL || (!axis_books_title_fits(cleaned, title) && !axis_books_title_fits(bare, title) &&
+	        !axis_books_title_ends_with(bare, title) && !axis_books_title_ends_with(title, bare))) {
 		*fits = FALSE;
 		return TRUE;
 	}
@@ -768,6 +1147,11 @@ work_fits_file(
 	if (!work_families(conn, title_id, extra, families, error))
 		return FALSE;
 	*fits = families->len == 0 || axis_books_names_family(families, said->authors);
+	if (!*fits) {
+		g_autofree gchar *name = name_of(said->path);
+
+		*fits = name != NULL && axis_books_names_family(families, name);
+	}
 	return TRUE;
 }
 
@@ -1070,6 +1454,99 @@ axis_books_match_full(
 	return ok;
 }
 
+/* The title that starts the ISBN's work and the file's alike: the ISBN's
+ * work may be a longer or a differently written form of the file's ("Grey
+ * and Other Stories", "Grey 3"), which a person tells apart. */
+static gboolean
+starts_alike(
+	AxisDbConn   *conn,
+	gint64        title_id,
+	const gchar  *title,
+	gboolean     *alike,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) work = NULL;
+	g_autofree gchar *id = int_text(title_id);
+	g_autofree gchar *key = title != NULL ? part_key(title, -1) : NULL;
+	g_autofree gchar *work_key = NULL;
+	const gchar *params[1];
+
+	*alike = TRUE;
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT title FROM meta_title WHERE id = $1::bigint", 1, params, &work, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(work) != 1 || key == NULL)
+		return TRUE;
+	work_key = part_key(axis_db_result_get_text(work, 0, 0), -1);
+	*alike = work_key == NULL || strncmp(work_key, key, MIN(strlen(key), 8)) == 0;
+	return TRUE;
+}
+
+/* When nothing fits the file's title and author as it gives them: its title
+ * without the series that starts it ("Saltmere 2 - Grey" is "Grey"), and
+ * then the two swapped, for a file that gives its author as its title
+ * ("Ann Example" by "Grey"): taken only for a work with exactly that title
+ * by an author of exactly that name.  *@title and *@by: what then fits
+ * (%NULL: as the file gives it).  An answer to one of these that cannot be
+ * read finds nothing: the file's own words were answered, and a person may
+ * choose; a provider that does not answer at all is asked again later. */
+static gboolean
+search_otherwise(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	const gchar                *cleaned,
+	const gchar                *author,
+	GArray                     *fit,
+	gchar                     **title,
+	gchar                     **by,
+	gboolean                   *answered,
+	GError                    **error
+){
+	g_autofree gchar *unread = NULL;
+	g_autofree gchar *after = axis_books_title_after_series(cleaned);
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *swapped = NULL;
+	gint64 chosen = 0;
+	gboolean only_other = FALSE;
+
+	if (after != NULL && author != NULL) {
+		if (!search_file(self, conn, provider, after, author, fit, answered, &unread, error))
+			return FALSE;
+		*answered = *answered || unread != NULL;
+		if (!*answered)
+			return TRUE;
+		if (fit->len > 0) {
+			*title = g_steal_pointer(&after);
+			return TRUE;
+		}
+	}
+	name = !axis_books_no_author(said->authors) ? axis_books_swapped_author(said->title) : NULL;
+	if (name == NULL)
+		return TRUE;
+	{
+		g_autofree gchar *whole = axis_books_clean_title(said->authors, NULL);
+
+		swapped = axis_books_bare_title(whole);
+	}
+	g_clear_pointer(&unread, g_free);
+	if (!search_file(self, conn, provider, swapped, name, fit, answered, &unread, error))
+		return FALSE;
+	*answered = *answered || unread != NULL;
+	if (!*answered)
+		return TRUE;
+	if (!settle(conn, provider, swapped, name, TRUE, fit, &chosen, &only_other, error))
+		return FALSE;
+	g_array_set_size(fit, 0);
+	if (chosen > 0) {
+		g_array_append_val(fit, chosen);
+		*title = g_steal_pointer(&swapped);
+		*by = g_steal_pointer(&name);
+	}
+	return TRUE;
+}
+
 static gboolean
 match(
 	AxisBooks                  *self,
@@ -1083,14 +1560,18 @@ match(
 	gchar                     **problem,
 	GError                    **error
 ){
-	g_autofree gchar *author = axis_books_first_author(said->authors);
+	g_autofree gchar *author = !axis_books_no_author(said->authors) ? axis_books_first_author(said->authors) : NULL;
 	g_autofree gchar *cleaned = axis_books_clean_title(said->title, said->authors);
 	g_autofree gchar *dir_author = NULL;
 	g_autofree gchar *dir_title = NULL;
+	g_autofree gchar *fit_title = NULL;
+	g_autofree gchar *fit_author = NULL;
 	gboolean answered = TRUE;
 	gboolean by_folders;
 	gboolean fits = FALSE;
+	gboolean only_other = FALSE;
 	gint64 isbn_work = 0;
+	gint64 chosen = 0;
 	guint k;
 
 	*title_id = 0;
@@ -1099,6 +1580,10 @@ match(
 	if (said->use_folders)
 		axis_books_folder_names(said->path, &dir_author, &dir_title);
 	by_folders = folders_fit(said, dir_author, dir_title);
+	/* A file that names no author ("Unknown"): the one its own name gives
+	 * beside its title ("008 Grey - Ann Example.epub"). */
+	if (author == NULL)
+		author = axis_books_name_author(said->path, cleaned);
 	/* 1. An ISBN the file gives, when its work is the one the file says. */
 	if (said->isbn != NULL) {
 		if (!by_isbn(self, conn, provider, said, &isbn_work, &fits, &answered, problem, error))
@@ -1137,18 +1622,27 @@ match(
 		}
 		return TRUE;
 	}
-	/* 3. Its title and authors (the folder's author when it names none: the
-	 * title that has to fit is still the file's own). */
-	if (said->title != NULL && (author != NULL || dir_author != NULL)) {
-		if (!search_file(self, conn, provider, cleaned, author != NULL ? author : dir_author, fit, &answered,
-		        problem, error))
+	/* 3. Its title and authors (the author its name or its folder gives when
+	 * it names none: the title that has to fit is still the file's own). */
+	if (author == NULL)
+		author = g_strdup(dir_author);
+	if (said->title != NULL) {
+		if (author != NULL && !search_file(self, conn, provider, cleaned, author, fit, &answered, problem, error))
+			return FALSE;
+		if (answered && fit->len == 0 &&
+		    !search_otherwise(self, conn, provider, said, cleaned, author, fit, &fit_title, &fit_author, &answered,
+		        error))
 			return FALSE;
 		if (!answered) {
 			*found = AXIS_BOOKS_FOUND_NO_ANSWER;
 			return TRUE;
 		}
-		if (fit->len > 0)
+		if (fit->len > 0) {
 			*how = AXIS_BOOKS_BY_TITLE;
+			if (!settle(conn, provider, fit_title != NULL ? fit_title : cleaned, fit_author != NULL ? fit_author :
+			        author, FALSE, fit, &chosen, &only_other, error))
+				return FALSE;
+		}
 	}
 	/* 4. The folder's names, after the file's own words, when they are its. */
 	if (fit->len == 0 && by_folders) {
@@ -1160,12 +1654,32 @@ match(
 			*found = AXIS_BOOKS_FOUND_NO_ANSWER;
 			return TRUE;
 		}
-		if (fit->len > 0)
+		if (fit->len > 0) {
 			*how = said->title != NULL ? AXIS_BOOKS_BY_TITLE : AXIS_BOOKS_BY_FOLDERS;
+			if (!settle(conn, provider, dir_clean, dir_author, FALSE, fit, &chosen, &only_other, error))
+				return FALSE;
+		}
 	}
-	/* An ISBN of another book than the file says: a person chooses, the
-	 * ISBN's work first among what fits. */
+	/* An ISBN of another book than the file says.  Its work is the file's
+	 * after all when it is the one that the title and the author, read
+	 * otherwise, are.  Else the ISBN is another printing's or a mistake when
+	 * one work has exactly the file's title and author, the file's own name
+	 * says the same, and the ISBN's work does not start alike.  Otherwise a
+	 * person chooses, the ISBN's work first among what fits. */
 	if (isbn_work > 0) {
+		const gchar *title = fit_title != NULL ? fit_title : cleaned;
+		gboolean alike = TRUE;
+
+		if (chosen > 0 && chosen != isbn_work &&
+		    name_agrees(said->path, title, fit_author != NULL ? fit_author : author) &&
+		    !starts_alike(conn, isbn_work, title, &alike, error))
+			return FALSE;
+		if (chosen > 0 && (chosen == isbn_work || !alike)) {
+			*title_id = chosen;
+			*found = AXIS_BOOKS_FOUND_ONE;
+			*how = chosen == isbn_work ? AXIS_BOOKS_BY_ISBN : AXIS_BOOKS_BY_TITLE;
+			return TRUE;
+		}
 		for (k = 0; k < fit->len && g_array_index(fit, gint64, k) != isbn_work; k++)
 			;
 		if (k < fit->len)
@@ -1175,10 +1689,10 @@ match(
 		*how = AXIS_BOOKS_BY_NONE;
 		return TRUE;
 	}
-	if (fit->len == 1) {
-		*title_id = g_array_index(fit, gint64, 0);
+	if (chosen > 0 || (fit->len == 1 && !only_other)) {
+		*title_id = chosen > 0 ? chosen : g_array_index(fit, gint64, 0);
 		*found = AXIS_BOOKS_FOUND_ONE;
-	} else if (fit->len > 1) {
+	} else if (fit->len > 0) {
 		*found = AXIS_BOOKS_FOUND_SEVERAL;
 	} else if (dir_author != NULL && dir_title != NULL && !by_folders) {
 		/* Its folders name another book than it says it is: offered, never
