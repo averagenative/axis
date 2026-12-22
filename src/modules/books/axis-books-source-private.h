@@ -45,9 +45,11 @@ typedef struct
 	guint          wait_s;
 	guint          searches_today;
 	guint          fetches_today;
+	guint          fetching;	/* files being fetched, or that wait to be */
 	gint64         quota_left;	/* -1: none read */
 	gint64         quota_day;
 	gint64         quota_read_us;
+	gchar         *last_rest;	/* nullable: why it rests, or rested and has not answered since */
 	gchar         *rest_reason;	/* nullable: it rests now */
 	gint64         rest_until_us;	/* 0: until a person acts */
 	gchar         *refusal;
@@ -62,6 +64,14 @@ void
 axis_books_source_free(AxisBooksSource *source);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBooksSource, axis_books_source_free)
+
+/* Has @source rest no more once its rest is over: it answered again. */
+gboolean
+axis_books_source_note_answer(
+	AxisBooks              *books,
+	const AxisBooksSource  *source,
+	GError                **error
+);
 
 /* The sources of @where (a condition on s with $1), by name. */
 gboolean
@@ -117,22 +127,41 @@ axis_books_source_reserve(
 );
 
 /**
+ * AxisBooksAskFor:
+ * @AXIS_BOOKS_ASK_SEARCH: a search's page
+ * @AXIS_BOOKS_ASK_STEP: a step before the file: a page, or a redirect
+ * @AXIS_BOOKS_ASK_FILE: the file
+ *
+ * What a request asks a source for: how long it may take, and what its
+ * failure says.
+ */
+typedef enum
+{
+	AXIS_BOOKS_ASK_SEARCH,
+	AXIS_BOOKS_ASK_STEP,
+	AXIS_BOOKS_ASK_FILE
+} AxisBooksAskFor;
+
+/**
  * AxisBooksSourceAsk:
+ * @what: what for
  * @host, @path: what to ask, over https
  * @bare: the address an answer gave: no redirect followed, no header sent
+ * @redirect: a redirect is expected: it is not followed, and fails the
+ *   request with %AXIS_HTTP_ERROR_REDIRECT and its address in the response
  * @max_bytes: the most taken
  * @take, @take_data: (nullable): takes a file's body
- * @file: the file's deadlines, not a page's
  * @patience_ms: (nullable): as axis_books_source_reserve()'s
  *
  * One request to a source.
  */
 typedef struct
 {
+	AxisBooksAskFor   what;
 	const gchar      *host;
 	const gchar      *path;
 	gboolean          bare;
-	gboolean          file;
+	gboolean          redirect;
 	gsize             max_bytes;
 	AxisHttpTakeFunc  take;
 	gpointer          take_data;
@@ -193,19 +222,45 @@ typedef struct
 void
 axis_books_source_fault_clear(AxisBooksSourceFault *fault);
 
-/* What a request that failed means: for a @search a redirect elsewhere is a
- * host that is not the source's; for a file it is the release's.  @reached:
- * the source answered another request of the same fetch, so that a
- * connection that fails now says something of this file. */
+/* What a request that failed means: for a search a redirect elsewhere, or a
+ * page that is not there, is a host that is not the source's; for a file it is
+ * the release's.  @reached: the source answered another request of the same
+ * fetch, so that a connection that fails now says something of this file.
+ * @bare: @host is an address that the source gave, which a person cannot set:
+ * the words name it as the place that the source sent Axis to, and a redirect
+ * from it is the source's fault. */
 void
 axis_books_source_fault_of(
 	const AxisBooksSource   *source,
 	const gchar             *host,
 	const AxisHttpResponse  *response,
 	const GError            *failure,
-	gboolean                 search,
+	AxisBooksAskFor          what,
 	gboolean                 reached,
+	gboolean                 bare,
 	AxisBooksSourceFault    *fault
+);
+
+/* A redirect that the definition expects, and that gives no address that can
+ * be used (@problem says why, @elsewhere names the host that is not one of the
+ * source's, when that is it): the source's own answer, which counts against
+ * the release and rests the source. */
+void
+axis_books_source_fault_of_address(
+	const AxisBooksSource  *source,
+	const gchar            *elsewhere,
+	const gchar            *problem,
+	AxisBooksSourceFault   *fault
+);
+
+/* How long a request of @what may take in all, and how long its server may
+ * send nothing: a page has the whole of its time to begin, a file does not. */
+void
+axis_books_source_deadlines(
+	AxisBooksAskFor                what,
+	const AxisBooksSourceTuning   *tuning,
+	guint                         *timeout_ms,
+	guint                         *idle_ms
 );
 
 /* What an answer that was not read, or that means something, means.

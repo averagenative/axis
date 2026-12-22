@@ -210,7 +210,9 @@ $(WEB_H): $(WEB_XML)
 # every build and rewritten only when it changes.  A file whose name is not
 # axis-<letters, digits and '-'>.yml stops the build here: its id must be
 # the same (a test checks that), and the "axis-" prefix is what tells a
-# built-in definition from one an administrator installs.
+# built-in definition from one an administrator installs.  The direct sources
+# of books (data/definitions/books), whose files are of another form, are
+# under a prefix of their own.
 $(DEFINITION_XML): FORCE | $(OUTDIR)
 	$(Q)( \
 		n=0; \
@@ -232,11 +234,21 @@ $(DEFINITION_XML): FORCE | $(OUTDIR)
 			exit 1; \
 		fi; \
 		echo '  </gresource>'; \
+		echo '  <gresource prefix="/axis/book-sources">'; \
+		for f in $(BOOK_SOURCE_FILES); do \
+			base=$${f##*/}; \
+			if ! printf '%s\n' "$$base" | grep -Eqx 'axis-[a-z0-9][a-z0-9-]{0,40}\.yml'; then \
+				echo "$$f: bad definition file name: expected axis-NAME.yml, NAME of lower-case letters, digits and '-'" >&2; \
+				exit 1; \
+			fi; \
+			echo "    <file alias=\"$$base\">books/$$base</file>"; \
+		done; \
+		echo '  </gresource>'; \
 		echo '</gresources>'; \
 	) > $@.tmp || { rm -f $@.tmp; exit 1; }
 	$(Q)if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv $@.tmp $@; echo "  GEN     $@"; fi
 
-$(DEFINITION_C): $(DEFINITION_XML) $(DEFINITION_FILES)
+$(DEFINITION_C): $(DEFINITION_XML) $(DEFINITION_FILES) $(BOOK_SOURCE_FILES)
 	$(ECHO) "  GEN     $@"
 	$(Q)$(GLIB_COMPILE_RESOURCES) --sourcedir=$(DEFINITION_DIR) --generate-source \
 		--c-name axis_definitions --manual-register --target=$@ $<

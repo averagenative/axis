@@ -151,9 +151,12 @@ WEB_OBJECT    := $(OBJDIR)/gen/axis-web-resource.o
 # The site definitions Axis ships (add-builtin-torrent-indexers), compiled
 # into the binary as a third GResource: data/definitions/axis-*.yml, each a
 # definition in the format the engine runs (src/indexer/def/).  Generating
-# the list is where their names are checked.
+# the list is where their names are checked.  With them, the definitions of
+# the direct sources of books that Axis ships (add-books-module, stage 6):
+# data/definitions/books/axis-*.yml.
 DEFINITION_DIR    := data/definitions
 DEFINITION_FILES  := $(sort $(wildcard $(DEFINITION_DIR)/*.yml))
+BOOK_SOURCE_FILES := $(sort $(wildcard $(DEFINITION_DIR)/books/*.yml))
 DEFINITION_XML    := $(OUTDIR)/axis-definitions.gresource.xml
 DEFINITION_C      := $(OUTDIR)/axis-definitions-resource.c
 DEFINITION_H      := $(OUTDIR)/axis-definitions-resource.h
@@ -242,6 +245,7 @@ AXIS_WORKER    := $(OUTDIR)/axis-worker
 # A file joins the list here, by name.  Everything of clients/portal/ but
 # main.c is libaxis-portal.a, so that the tests run the portal's own code.
 PORTAL_SHARED_SOURCES := \
+	$(SRCDIR)/core/axis-accept-language.c \
 	$(SRCDIR)/core/axis-proxy.c \
 	$(SRCDIR)/core/axis-proxy-resolver.c \
 	$(SRCDIR)/core/axis-setting-units.c \
@@ -284,7 +288,7 @@ FUZZ_SOURCES     := $(sort $(wildcard $(TESTDIR)/fuzz/fuzz-*.c))
 FUZZ_BINS        := $(patsubst $(TESTDIR)/fuzz/%.c,$(FUZZ_OUTDIR)/%,$(FUZZ_SOURCES))
 FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-path.c \
                     $(SRCDIR)/web/axis-web-preview-parse.c \
-                    $(SRCDIR)/core/axis-proxy.c $(SRCDIR)/web/axis-web-auth-input.c \
+                    $(SRCDIR)/core/axis-proxy.c $(SRCDIR)/core/axis-accept-language.c $(SRCDIR)/web/axis-web-auth-input.c \
                     $(SRCDIR)/core/axis-outbound-parse.c $(SRCDIR)/core/axis-outbound.c \
                     $(SRCDIR)/web/axis-web-hub-topic.c $(SRCDIR)/core/axis-setting-units.c \
                     $(SRCDIR)/storage/axis-volume-marker-parse.c $(SRCDIR)/storage/axis-storage-path.c \

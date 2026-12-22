@@ -1,0 +1,15 @@
+id: memberdesk
+name: Member Desk
+source: books
+kind: members
+terms: {address: /faq, automated: route}
+hosts: [desk.example.org]
+key: {label: Key}
+takes: md5
+fetch:
+  - {path: "/get/{{ .Result.md5 }}", inputs: {key: "{{ .Config.key }}"}, redirect: file}
+  - {address: file, any-host: true}
+answers:
+  - {status: 403, means: key-refused}
+%%%%
+Location: ?again=1

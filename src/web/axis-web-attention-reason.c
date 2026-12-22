@@ -85,6 +85,12 @@
 #define PROBE_FOLLOW "SELECT name, kind || CASE WHEN failures > 0 THEN ':failing' ELSE ':ok' END" \
 	" FROM book_follow WHERE id = $1::bigint"
 
+/* A direct source of the Books module (stage 6), by its row's id: its name,
+ * and "off" when it is switched off, "ok" while it does not rest, else
+ * "other". */
+#define PROBE_BOOK_SOURCE "SELECT name, CASE WHEN NOT enabled THEN 'off' WHEN rest_reason IS NULL THEN 'ok' ELSE 'other'" \
+	" END FROM book_source WHERE id = $1::bigint"
+
 /* A book of the Books module, by its id, and what became of its latest
  * hand-over to an ingest folder (stage 2): "taken", "taken_back", "handed",
  * "not_taken", or "other" for none. */
@@ -382,6 +388,43 @@ books_follow(
 	if (found && g_str_has_suffix(end->state, ":ok"))
 		return say("Axis read %s at Hardcover again.", follow);
 	return say("%s no longer needs attention.", follow);
+}
+
+/* A direct source of Books that answered with a challenge, refused its key or
+ * was not itself (stage 6): it answered again, a person changed it, or it was
+ * switched off or removed. */
+static gchar *
+books_direct_source(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *source = thing(end, "book source", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed.", source);
+	if (state_is(end, "off"))
+		return say("%s is switched off.", source);
+	if (state_is(end, "ok"))
+		return say("Axis can ask %s again.", source);
+	return say("%s no longer needs attention.", source);
+}
+
+/* A direct source of Books whose files or searches of the day were used up
+ * while a book waited for it (stage 6): its day began, or no book waits any
+ * more.  Its own kind, so that a person who dismissed this does not lose the
+ * notice of a challenge. */
+static gchar *
+books_direct_source_used(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *source = thing(end, "book source", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed.", source);
+	if (state_is(end, "off"))
+		return say("%s is switched off.", source);
+	return say("Axis can ask %s again, or no book waits for it now.", source);
 }
 
 /* A file of an import folder that waited for a person (stage 3): filed,
@@ -948,6 +991,10 @@ static const Kind catalogue[] = {
 	{ { "books.signin", "the books provider's sign-in", NULL, ALONE }, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.",
 	  "Axis no longer checks its sign-in to Hardcover", NULL, NULL },
+	{ { "books.source", "the books", PROBE_BOOK_SOURCE, NAMED }, books_direct_source, NULL,
+	  "Axis no longer checks whether %s answers", "book source", NULL },
+	{ { "books.source_used", "the books", PROBE_BOOK_SOURCE, NAMED }, books_direct_source_used, NULL,
+	  "Axis no longer checks whether %s has files left today", "book source", NULL },
 	{ { "books.unreadable", "the books provider's sign-in", NULL, ALONE }, NULL,
 	  "Axis can read Hardcover's answers again.",
 	  "Axis no longer checks whether it can read Hardcover's answers", NULL, NULL },

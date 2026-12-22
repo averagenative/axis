@@ -741,6 +741,112 @@ test_read_filters(Fixture *fx, gconstpointer data)
 #undef EXPECT
 }
 
+/* Spec (discover-language, discover): The language of the viewer. */
+static void
+test_read_languages(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const english[] = { "en", NULL };
+	static const gchar *const french_or_japanese[] = { "fr", "ja", NULL };
+	static const gchar *const nowhere[] = { "zz", NULL };
+	static const gchar *const bad_case[] = { "EN", NULL };
+	static const gchar *const twice[] = { "en", "en", NULL };
+	static const gchar *const six[] = { "aa", "bb", "cc", "dd", "ee", "ff", NULL };
+	AxisDiscoverQuery query;
+	AxisDiscoverPage page;
+	g_autoptr(GPtrArray) codes = NULL;
+	g_autofree gchar *ids = NULL;
+	g_autoptr(GError) error = NULL;
+
+	run(fx);
+	/* Nine stored titles on the list: 9003 is French, 9005 has no language
+	 * known, 9009 is made Japanese here; the rest are English. */
+	axis_test_db_exec(fx->db, "UPDATE meta_title SET original_language = NULL WHERE id = ("
+		"SELECT title_id FROM meta_external_id WHERE kind = 'film' AND scheme = 'tmdb' AND value = '9005')");
+	axis_test_db_exec(fx->db, "UPDATE meta_title SET original_language = 'ja' WHERE id = ("
+		"SELECT title_id FROM meta_external_id WHERE kind = 'film' AND scheme = 'tmdb' AND value = '9009')");
+
+#define EXPECT(expected) do { \
+		g_clear_pointer(&ids, g_free); \
+		ids = ids_with(fx, &query); \
+		g_assert_cmpstr(ids, ==, (expected)); \
+	} while (0)
+
+	query_init(&query, AXIS_META_KIND_FILM, AXIS_META_LIST_POPULAR);
+	EXPECT("9001 9002 9003 9005 9004 9008 9009");
+	/* English: the French and the Japanese go, the one with no language
+	 * known stays. */
+	query.languages = english;
+	EXPECT("9001 9002 9005 9004 9008");
+	query.languages = french_or_japanese;
+	EXPECT("9003 9005 9009");
+	/* A language that no title has: the titles with none known still show. */
+	query.languages = nowhere;
+	EXPECT("9005");
+
+	/* Paging and the counts are of what is shown. */
+	query.languages = english;
+	query.limit = 2;
+	read_page(fx, &query, &page);
+	g_assert_cmpuint(page.items->len, ==, 2);
+	g_assert_cmpuint(page.total, ==, 5);
+	g_assert_cmpuint(page.size, ==, 7);
+	axis_discover_page_clear(&page);
+	query.offset = 4;
+	EXPECT("9008");
+	query.offset = 2;
+	EXPECT("9005 9004");
+	query.offset = 40;
+	read_page(fx, &query, &page);
+	g_assert_cmpuint(page.items->len, ==, 0);
+	g_assert_cmpuint(page.total, ==, 5);
+	axis_discover_page_clear(&page);
+	query.offset = 0;
+	query.limit = 20;
+	/* Beside the other filters. */
+	query.genre = 18;
+	EXPECT("9001 9005 9004");
+	query.genre = 0;
+	query.min_rating = 70;
+	EXPECT("9001 9008");
+	query.min_rating = 0;
+#undef EXPECT
+
+	/* The languages the stored list has, the most titles first. */
+	g_assert_true(axis_discover_languages(fx->discover, AXIS_META_KIND_FILM, AXIS_META_LIST_POPULAR, &codes, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(codes->len, ==, 3);
+	g_assert_cmpstr(g_ptr_array_index(codes, 0), ==, "en");
+	g_assert_cmpstr(g_ptr_array_index(codes, 1), ==, "fr");
+	g_assert_cmpstr(g_ptr_array_index(codes, 2), ==, "ja");
+
+	/* What is not a list of codes is refused. */
+	query.languages = bad_case;
+	g_assert_false(axis_discover_read(fx->discover, &query, &page, &error));
+	g_assert_error(error, AXIS_DISCOVER_ERROR, AXIS_DISCOVER_ERROR_INVALID);
+	axis_discover_page_clear(&page);
+	g_clear_error(&error);
+	query.languages = twice;
+	g_assert_false(axis_discover_read(fx->discover, &query, &page, &error));
+	axis_discover_page_clear(&page);
+	g_clear_error(&error);
+	query.languages = six;
+	g_assert_false(axis_discover_read(fx->discover, &query, &page, &error));
+	axis_discover_page_clear(&page);
+}
+
+/* Spec (discover-language, discover): A list of five pages by default. */
+static void
+test_pages_default(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_cmpuint(axis_discover_pages(fx->discover), ==, 5);
+	/* An installation that set its own number keeps it. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_DISCOVER_SETTING_PAGES, "2", &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_discover_pages(fx->discover), ==, 2);
+}
+
 static void
 test_read_refused(Fixture *fx, gconstpointer data)
 {
@@ -874,6 +980,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/discover/recommended/off", Fixture, NULL, test_recommendations_off);
 	AXIS_TEST_ADD_DB_CASE("/discover/recommended/per-run", Fixture, NULL, test_recommendations_per_run);
 	AXIS_TEST_ADD_DB_CASE("/discover/read/filters", Fixture, NULL, test_read_filters);
+	AXIS_TEST_ADD_DB_CASE("/discover/read/languages", Fixture, NULL, test_read_languages);
+	AXIS_TEST_ADD_DB_CASE("/discover/refresh/pages-default", Fixture, NULL, test_pages_default);
 	AXIS_TEST_ADD_DB_CASE("/discover/read/refused", Fixture, NULL, test_read_refused);
 	AXIS_TEST_ADD_DB_CASE("/discover/read/genres", Fixture, NULL, test_genres);
 	AXIS_TEST_ADD_DB_CASE("/discover/dismissed/marked", Fixture, NULL, test_dismissed);

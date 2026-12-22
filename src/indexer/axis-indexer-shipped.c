@@ -34,6 +34,18 @@ by_id(
 	return strcmp(x->def_id, y->def_id);
 }
 
+GResource *
+axis_indexer_shipped_resource(void)
+{
+	static gsize registered = 0;
+
+	if (g_once_init_enter(&registered)) {
+		axis_definitions_register_resource();
+		g_once_init_leave(&registered, 1);
+	}
+	return axis_definitions_get_resource();
+}
+
 /* Every file of the resource that reads as a usable definition with a
  * version and the id its name gives. */
 static GPtrArray *
@@ -44,8 +56,7 @@ load_all(void)
 	g_auto(GStrv) children = NULL;
 	guint i;
 
-	axis_definitions_register_resource();
-	resource = axis_definitions_get_resource();
+	resource = axis_indexer_shipped_resource();
 	children = g_resource_enumerate_children(resource, RESOURCE_DIR, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
 	for (i = 0; children != NULL && children[i] != NULL; i++) {
 		g_autofree gchar *path = g_strconcat(RESOURCE_DIR, children[i], NULL);

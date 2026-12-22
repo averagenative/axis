@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "api/axis-portal-proto.h"
+#include "core/axis-accept-language.h"
 #include "probe/axis-probe-json.h"
 
 /* The largest time an answer may carry: the last second of the year 9999. */
@@ -1156,10 +1157,14 @@ axis_portal_wire_browse(
 	const gchar    *proof,
 	const gchar    *list,
 	AxisPortalKind  kind,
-	guint           page
+	guint           page,
+	const gchar *const *languages
 ){
 	GString *out;
+	guint i;
 
+	if (languages != NULL && !axis_accept_language_codes_valid(languages))
+		return NULL;
 	if (!axis_portal_wire_is_list(list) || (kind != AXIS_PORTAL_KIND_IS_MOVIE && kind != AXIS_PORTAL_KIND_IS_SERIES) ||
 	    page < 1 || page > AXIS_PORTAL_MAX_PAGE)
 		return NULL;
@@ -1168,8 +1173,15 @@ axis_portal_wire_browse(
 		return NULL;
 	g_string_append(out, ",\"list\":");
 	w_text(out, list);
-	g_string_append_printf(out, ",\"kind\":\"%s\",\"page\":%u}", kind == AXIS_PORTAL_KIND_IS_SERIES ? "series" : "movie",
+	g_string_append_printf(out, ",\"kind\":\"%s\",\"page\":%u", kind == AXIS_PORTAL_KIND_IS_SERIES ? "series" : "movie",
 		page);
+	if (languages != NULL) {
+		g_string_append(out, ",\"languages\":[");
+		for (i = 0; languages[i] != NULL; i++)
+			g_string_append_printf(out, "%s\"%s\"", i > 0 ? "," : "", languages[i]);
+		g_string_append_c(out, ']');
+	}
+	g_string_append_c(out, '}');
 	return g_string_free(out, FALSE);
 }
 

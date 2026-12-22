@@ -931,6 +931,7 @@ typedef struct
 	gboolean             new_movies;
 	gboolean             new_series;
 	gint64               seasons_limit;
+	AxisRequestWindow    window;
 	GError              *error;
 } PageWork;
 
@@ -1800,6 +1801,7 @@ people_run(
 
 	work->movies_limit = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MOVIES, 5);
 	work->seasons_limit = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_SEASONS, 5);
+	work->window = axis_requests_window(self);
 	work->new_movies = self->settings != NULL &&
 		axis_settings_lookup(self->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_MOVIES, NULL) != NULL &&
 		axis_settings_get_boolean(self->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_MOVIES);
@@ -1822,8 +1824,7 @@ tick(
 	HtmxInput *input = htmx_input_new(HTMX_INPUT_CHECKBOX);
 	HtmxLabel *label = htmx_label_new_for(id);
 
-	htmx_element_add_class(HTMX_ELEMENT(field), "field");
-	htmx_element_add_class(HTMX_ELEMENT(field), "field-checkbox");
+	htmx_element_add_class(HTMX_ELEMENT(field), "field-check");
 	htmx_element_set_id(HTMX_ELEMENT(input), id);
 	htmx_input_set_name(input, name);
 	htmx_input_set_value(input, "yes");
@@ -1835,19 +1836,81 @@ tick(
 	return HTMX_NODE(field);
 }
 
+/* One kind's cell in a person's row, on one line: how many may be asked for
+ * (empty: what everyone may, which the empty box shows), and whether they are
+ * approved without waiting.  Both belong to the form in the row's last cell,
+ * @form_id. */
+static HtmxTd *
+person_kind_cell(
+	const AxisRequestPerson *person,
+	AxisRequestKind          kind,
+	const gchar             *form_id,
+	const gchar             *window,
+	gint64                   usual
+){
+	gboolean movies = kind == AXIS_REQUEST_MOVIE;
+	gint own = movies ? person->movies_limit : person->seasons_limit;
+	g_autofree gchar *limit_id = g_strdup_printf("person-%" G_GINT64_FORMAT "-%s-limit", person->id,
+		movies ? "movies" : "seasons");
+	g_autofree gchar *auto_id = g_strdup_printf("person-%" G_GINT64_FORMAT "-auto-%s", person->id,
+		movies ? "movies" : "series");
+	g_autofree gchar *limit_words = g_strdup_printf("%s a %s for %s", movies ? "Movies" : "Seasons", window,
+		person->username);
+	g_autofree gchar *auto_words = g_strdup_printf("Approve %s's %s requests automatically", person->username,
+		movies ? "movie" : "series");
+	g_autofree gchar *usual_text = g_strdup_printf("%" G_GINT64_FORMAT, usual);
+	g_autofree gchar *own_text = own >= 0 ? g_strdup_printf("%d", own) : NULL;
+	HtmxTd *cell = htmx_td_new();
+	HtmxDiv *line = htmx_div_new();
+	HtmxInput *limit = htmx_input_new(HTMX_INPUT_NUMBER);
+	HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
+	HtmxLabel *label = htmx_label_new_for(auto_id);
+
+	htmx_element_add_class(HTMX_ELEMENT(line), "limit-line");
+	htmx_element_set_id(HTMX_ELEMENT(limit), limit_id);
+	htmx_input_set_name(limit, movies ? "movies_limit" : "seasons_limit");
+	htmx_element_set_attribute(HTMX_ELEMENT(limit), "form", form_id);
+	htmx_element_set_attribute(HTMX_ELEMENT(limit), "min", "0");
+	htmx_element_set_attribute(HTMX_ELEMENT(limit), "max", "1000");
+	htmx_element_set_attribute(HTMX_ELEMENT(limit), "aria-label", limit_words);
+	htmx_input_set_placeholder(limit, usual_text);
+	if (own_text != NULL)
+		htmx_input_set_value(limit, own_text);
+	htmx_element_set_id(HTMX_ELEMENT(box), auto_id);
+	htmx_input_set_name(box, movies ? "auto_movies" : "auto_series");
+	htmx_input_set_value(box, "yes");
+	htmx_element_set_attribute(HTMX_ELEMENT(box), "form", form_id);
+	htmx_element_set_attribute(HTMX_ELEMENT(box), "aria-label", auto_words);
+	if (movies ? person->auto_movies : person->auto_series)
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "checked", "checked");
+	htmx_node_set_text_content(HTMX_NODE(label), "Approve automatically");
+	ADD(line, limit);
+	ADD(line, box);
+	ADD(line, label);
+	ADD(cell, line);
+	return cell;
+}
+
 static HtmxResponse *
 people_done(
 	AxisRequests *self,
 	HtmxRequest  *request,
 	gpointer      data
 ){
-	static const AxisWebColumn columns[] = {
+	PageWork *work = data;
+	const gchar *window = work->window == AXIS_REQUEST_WINDOW_DAY ? "day" :
+		work->window == AXIS_REQUEST_WINDOW_MONTH ? "month" : "week";
+	g_autofree gchar *movies_heading = g_strdup_printf("Movies a %s", window);
+	g_autofree gchar *seasons_heading = g_strdup_printf("Seasons a %s", window);
+	const AxisWebColumn columns[] = {
 		{ "Person", AXIS_WEB_COL_NAME },
 		{ "Role", AXIS_WEB_COL_TEXT },
-		{ "Requests", AXIS_WEB_COL_CONTROLS },
+		{ movies_heading, AXIS_WEB_COL_WIDE },
+		{ seasons_heading, AXIS_WEB_COL_WIDE },
+		{ "Actions", AXIS_WEB_COL_ACTIONS },
 		{ NULL, 0 }
 	};
-	PageWork *work = data;
+	g_autoptr(GString) admins = g_string_new(NULL);
 	g_autoptr(HtmxDiv) content = NULL;
 	g_autoptr(HtmxHeading) heading = NULL;
 	g_autofree gchar *usual = NULL;
@@ -1865,7 +1928,8 @@ people_done(
 	htmx_node_set_text_content(HTMX_NODE(heading), "People who ask");
 	htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(heading));
 	ADD(content, axis_web_page_intro("For each person: whether their requests are approved without waiting for "
-		"you, and how many they may make. Both switches are off for a new account, unless you switch them on for new accounts below."));
+		"you, and how many they may make. Both switches are off for a new account, unless you switch them on for new "
+		"accounts at the end of this page."));
 	back = htmx_a_new_with_href("/requests");
 	htmx_node_set_text_content(HTMX_NODE(back), "All requests");
 	ADD(content, back);
@@ -1881,17 +1945,68 @@ people_done(
 		ADD(content, warning);
 		ADD(content, set);
 	}
+	card = axis_web_storage_card("Automatic approval and limits");
+	usual = g_strdup_printf("Leave a limit empty for the one that everyone has: %" G_GINT64_FORMAT " movies and %" G_GINT64_FORMAT
+		" seasons a %s (Settings, Requests). 0 means the person cannot ask for that kind. An automatic approval uses the "
+		"default folder and profile, and never goes past the person's limit.", work->movies_limit, work->seasons_limit, window);
+	ADD(card, text("help", usual));
+	table = axis_web_table_new("request-people", columns);
+	body = htmx_tbody_new();
+	for (i = 0; i < work->people->len; i++) {
+		const AxisRequestPerson *person = g_ptr_array_index(work->people, i);
+		g_autofree gchar *row_id = g_strdup_printf("person-%" G_GINT64_FORMAT, person->id);
+		g_autofree gchar *action = g_strdup_printf("/requests/people/%" G_GINT64_FORMAT, person->id);
+		g_autofree gchar *form_id = g_strdup_printf("%s-form", row_id);
+		HtmxTr *row;
+		HtmxTd *first;
+		HtmxTd *save;
+		HtmxNode *form;
+
+		/* (Nothing to set for them: one sentence says so for all.) */
+		if (person->admin) {
+			g_string_append_printf(admins, "%s%s", admins->len > 0 ? ", " : "", person->username);
+			continue;
+		}
+		row = htmx_tr_new();
+		first = htmx_td_new();
+		save = htmx_td_new();
+		form = axis_web_auth_post_form(request, action);
+		htmx_element_set_id(HTMX_ELEMENT(row), row_id);
+		htmx_node_set_text_content(HTMX_NODE(first), person->username);
+		axis_web_notice_put(&notice, HTMX_NODE(first), row_id);
+		/* Said at the person whose switch is on and cannot work yet. */
+		if (!person->disabled)
+			add_auto_missing(HTMX_NODE(first), &work->defaults, person->auto_movies, person->auto_series, "this person");
+		ADD(row, first);
+		ADD(row, cell(person->requester ? (person->disabled ? "Requester, disabled" : "Requester") :
+			person->disabled ? "User, disabled" : "User"));
+		ADD(row, person_kind_cell(person, AXIS_REQUEST_MOVIE, form_id, window, work->movies_limit));
+		ADD(row, person_kind_cell(person, AXIS_REQUEST_SERIES, form_id, window, work->seasons_limit));
+		htmx_element_set_id(HTMX_ELEMENT(form), form_id);
+		ADD(form, axis_web_auth_button("Save", "button-small"));
+		ADD(save, form);
+		ADD(row, save);
+		ADD(body, row);
+	}
+	ADD(table, body);
+	ADD(card, table);
+	if (admins->len > 0) {
+		g_autofree gchar *words = g_strdup_printf("Administrators add titles directly and are not limited: %s.", admins->str);
+
+		ADD(card, text("help", words));
+	}
+	ADD(content, card);
 	{
 		HtmxNode *newcard = axis_web_storage_card("New accounts");
 		HtmxNode *newform = axis_web_auth_post_form(request, "/requests/people/new-accounts");
 
 		htmx_element_set_id(HTMX_ELEMENT(newcard), "new-accounts");
 		ADD(newcard, text("help", "A new account starts with these two switches as they are when it is made. "
-			"Changing them changes nothing for accounts that exist: change those below. Automatic approval still "
+			"Changing them changes nothing for accounts that exist: change those above. Automatic approval still "
 			"needs the default library folder and quality profile, and is still bounded by the person's limit and "
 			"by \"Most seasons approved automatically in one request\" (Settings, Requests)."));
 		add_auto_missing(newcard, &work->defaults, work->new_movies, work->new_series, "new accounts");
-		htmx_element_add_class(HTMX_ELEMENT(newform), "form");
+		htmx_element_add_class(HTMX_ELEMENT(newform), "tick-line");
 		ADD(newform, tick("new-auto-movies", "new_auto_movies",
 			"Approve movie requests automatically for new accounts", work->new_movies));
 		ADD(newform, tick("new-auto-series", "new_auto_series",
@@ -1900,62 +2015,6 @@ people_done(
 		ADD(newcard, newform);
 		ADD(content, newcard);
 	}
-	card = axis_web_storage_card("Automatic approval and limits");
-	usual = g_strdup_printf("An empty limit is the installation's: %" G_GINT64_FORMAT " movies and %" G_GINT64_FORMAT
-		" seasons in each window (Settings, Requests). 0 means the person cannot ask for that kind. An automatic "
-		"approval uses the default folder and profile, and never more than the person's limit.", work->movies_limit,
-		work->seasons_limit);
-	ADD(card, text("help", usual));
-	table = axis_web_table_new("request-people", columns);
-	body = htmx_tbody_new();
-	for (i = 0; i < work->people->len; i++) {
-		const AxisRequestPerson *person = g_ptr_array_index(work->people, i);
-		g_autofree gchar *row_id = g_strdup_printf("person-%" G_GINT64_FORMAT, person->id);
-		g_autofree gchar *action = g_strdup_printf("/requests/people/%" G_GINT64_FORMAT, person->id);
-		g_autofree gchar *movies_id = g_strdup_printf("%s-auto-movies", row_id);
-		g_autofree gchar *series_id = g_strdup_printf("%s-auto-series", row_id);
-		g_autofree gchar *movies_limit_id = g_strdup_printf("%s-movies-limit", row_id);
-		g_autofree gchar *seasons_limit_id = g_strdup_printf("%s-seasons-limit", row_id);
-		g_autofree gchar *movies_limit = person->movies_limit >= 0 ? g_strdup_printf("%d", person->movies_limit) : NULL;
-		g_autofree gchar *seasons_limit = person->seasons_limit >= 0 ? g_strdup_printf("%d", person->seasons_limit) :
-			NULL;
-		HtmxTr *row = htmx_tr_new();
-		HtmxTd *first = htmx_td_new();
-		HtmxTd *controls = htmx_td_new();
-
-		htmx_element_set_id(HTMX_ELEMENT(row), row_id);
-		htmx_node_set_text_content(HTMX_NODE(first), person->username);
-		axis_web_notice_put(&notice, HTMX_NODE(first), row_id);
-		ADD(row, first);
-		ADD(row, cell(person->admin ? "Administrator" : person->requester ? (person->disabled ? "Requester, disabled" :
-			"Requester") : person->disabled ? "User, disabled" : "User"));
-		if (person->admin) {
-			ADD(controls, text("help", "An administrator adds titles directly and is not limited."));
-		} else {
-			HtmxNode *form = axis_web_auth_post_form(request, action);
-
-			/* Said at the switch that is on and cannot work yet. */
-			if (!person->disabled)
-				add_auto_missing(HTMX_NODE(controls), &work->defaults, person->auto_movies, person->auto_series,
-					"this person");
-			htmx_element_add_class(HTMX_ELEMENT(form), "form");
-			ADD(form, tick(movies_id, "auto_movies", "Approve their movie requests automatically",
-				person->auto_movies));
-			ADD(form, tick(series_id, "auto_series", "Approve their series requests automatically",
-				person->auto_series));
-			ADD(form, axis_web_storage_text_field(movies_limit_id, "Movie requests in each window", "movies_limit",
-				movies_limit, "The installation's", NULL));
-			ADD(form, axis_web_storage_text_field(seasons_limit_id, "Season requests in each window", "seasons_limit",
-				seasons_limit, "The installation's", NULL));
-			ADD(form, axis_web_auth_button("Save", "button-small"));
-			ADD(controls, form);
-		}
-		ADD(row, controls);
-		ADD(body, row);
-	}
-	ADD(table, body);
-	ADD(card, table);
-	ADD(content, card);
 	axis_web_notice_end(&notice);
 	axis_web_table_apply_roles(HTMX_NODE(content));
 	return axis_web_page_respond(request, "People who ask", HTMX_NODE(content));

@@ -179,17 +179,21 @@ stop monitoring) stays as you left it.
 ## Set limits and automatic approval for a person (administrators)
 
 1. Open **Media**, then **Requests**. In the **Defaults** card, select
-   **People: automatic approval and limits**. The **Users** page has the same
-   link.
+   **People: automatic approval and limits**. Or open **System**, then
+   **Users**, and select **Request limits** on the person's row.
 2. On the person's row, set any of the following and select **Save**:
 
-   - **Approve their movie requests automatically** and **Approve their
-     series requests automatically**. Both are off for a new account unless
-     you change that (see the next procedure). With a switch on, that person's requests of that kind are approved when they
-     are made, with the default folder and profile.
-   - **Movie requests in each window** and **Season requests in each
-     window**. Leave a field empty to use the limit for everyone. Enter 0 so
-     that the person cannot ask for that kind.
+   - **Movies a week** and **Seasons a week**: how many the person may ask
+     for. The heading says a day or a month when you chose that window. Leave
+     a field empty to use the limit for everyone, which the empty field
+     shows. Enter 0 so that the person cannot ask for that kind.
+   - **Approve automatically**, once for movies and once for series. Both are
+     off for a new account unless you change that (see the next procedure).
+     With a switch on, that person's requests of that kind are approved when
+     they are made, with the default folder and profile.
+
+   Administrators have no row, because they add titles directly and are not
+   limited.
 
 An automatic approval is bounded. The person's limit still applies. A series
 request that lists more than three seasons waits for you. A request also
@@ -211,7 +215,7 @@ card:
   are not counted.
 
 To have new accounts start with automatic approval, use the **New accounts**
-card at the top of the same page:
+card at the end of the same page:
 
 1. Select **Approve movie requests automatically for new accounts**,
    **Approve series requests automatically for new accounts**, or both, and
@@ -343,6 +347,15 @@ files: read them in the portal's folder. See
    the TV tab it is empty. Axis searches for a movie by its own rule, which in
    rare cases waits longer than the list does: see [Find a movie that is out
    to buy or stream](04-find-and-download-a-movie.md#find-a-movie-that-is-out-to-buy-or-stream).
+   The lists show the titles in the languages that your browser asks for, by
+   the original language of each title, so a film that is a hit in another
+   country does not fill them. Below the list, **Show every language** shows
+   every title, and **Show only my languages** brings the filter back. The
+   choice stays while you move between the tabs and the pages, and starts
+   again at your browser's languages on your next visit. If your browser asks
+   for no language that the portal can use, there is no filter and no link. If
+   the filter leaves a list empty, the page says so and offers **Show every
+   language**. Search and a title's page are not filtered.
 3. Open the title. The page shows its state, as in [Ask for a
    movie](#ask-for-a-movie-users). A movie that is not out yet also says so
    before you ask, and from when Axis looks for it, for example "Not out to
@@ -431,15 +444,14 @@ release names and no downloads.
 A requester's password needs at least 12 characters and must not contain the
 username. Axis refuses a password that breaks the rule and states the rule.
 
-To change an account's role, use **Change role to user**, **Change role to
-administrator** or **Change role to requester** in the account's row. A
-change of role ends every session of that account at once, in Axis and in
+To change an account's role, select **Change** on the account's row, and use
+**Change role to user**, **Change role to administrator** or **Change role to
+requester**. A change of role ends every session of that account at once, in Axis and in
 the portal. If you change your own role, you are logged out. Axis refuses to
 make the only enabled administrator a requester.
 
-To give a requester another role, type a new password in the field beside
-**Change role to user** or **Change role to administrator**, and the same
-password again in **Password again**. The person typed
+To give a requester another role, choose it beside **Change role**, type a new
+password, and the same password again in **Password again**. The person typed
 the old password into the portal, so it must not open Axis's own pages: Axis
 refuses the change without a new password, or with the one the account has
 now. The new password follows the rule of the new role (at least 10
@@ -549,6 +561,10 @@ ask for the title either.
 
 ## Verified
 
+- The portal's lists in the viewer's languages, read from the browser's
+  `Accept-Language` header, are covered by the test suite and by one minute of fuzzing, with a
+  stand-in for Axis and made-up titles. They have not been tried in a real
+  browser.
 - The requests model and its pages are covered by the test suite, under the
   sanitizers: asking, seasons, limits, followers, decisions, automatic
   approval, the states, who can read and change a request, and the two

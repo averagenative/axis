@@ -10,8 +10,8 @@
  *  - A source is off until an administrator switches it on, which records
  *    who and when.  One whose host is a setting is not switched on while the
  *    host is not set, nor one that takes a key without its key, nor one
- *    whose terms do not permit automated clients without a confirmation that
- *    names it.  While it is off nothing is asked of it; with none on, a
+ *    whose terms do not permit automated clients, or do not say, without a
+ *    confirmation that names it.  While it is off nothing is asked of it; with none on, a
  *    book's search, its grabs and its imports are as they are without
  *    direct sources.
  *  - Every request goes through core/axis-http.h as the traffic kind of book
@@ -58,6 +58,8 @@
 #include "indexer/def/axis-def-source.h"
 #include "jobs/axis-job-context.h"
 #include "modules/books/axis-books.h"
+#include "web/axis-web.h"
+#include "web/axis-web-attention.h"
 
 G_BEGIN_DECLS
 
@@ -68,6 +70,13 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_FETCH_KIND         "books.fetch"
 #define AXIS_BOOKS_FETCH_QUEUE        "books.fetch"
 #define AXIS_BOOKS_FETCH_MAX_ATTEMPTS 3
+
+/* What the id of a source that is built into Axis begins with (IRC's, stage
+ * 6b): no definition is installed under such an id.  What the id of a
+ * definition that Axis ships begins with: a file is installed under such an
+ * id only when its text is the shipped one, in any case of letters. */
+#define AXIS_BOOKS_SOURCE_OWN_PREFIX  "axis."
+#define AXIS_BOOKS_SOURCE_SHIPPED_PREFIX "axis-"
 
 /* At most this many sources are installed. */
 #define AXIS_BOOKS_MAX_SOURCES        32
@@ -96,8 +105,14 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_FETCH_MIN_BYTES    10240
 #define AXIS_BOOKS_FETCH_MAX_BYTES    (300 * 1024 * 1024)
 
-/* A page's deadline; a file's, and how long its server may send nothing. */
-#define AXIS_BOOKS_SOURCE_PAGE_MS     30000
+/* The deadline of a search's page, and of a page or a redirect on the way to a
+ * file: a site of this kind has taken more than 40 seconds for a download page.
+ * A search is held shorter: the searches of movies and series wait behind it,
+ * and behind a fetch waits nothing but the next fetch.  Then a file's, and how
+ * long its server may send nothing: that bounds a file alone, a page may take
+ * the whole of its own deadline to begin. */
+#define AXIS_BOOKS_SOURCE_SEARCH_MS   30000
+#define AXIS_BOOKS_SOURCE_STEP_MS     120000
 #define AXIS_BOOKS_SOURCE_FILE_MS     (30 * 60 * 1000)
 #define AXIS_BOOKS_SOURCE_IDLE_MS     60000
 
@@ -147,25 +162,52 @@ axis_books_sources_set_tuning(
 /* ── The installed sources ──────────────────────────────────────── */
 
 /**
+ * AxisBooksSourceLimits:
+ *
+ * Limits an administrator sets, 0 for the definition's own (@wait_s: -1).
+ * One above the definition's holds the definition's.  A longer wait is
+ * refused past the one with which a search still ends in good time
+ * (axis_def_source_longest_wait()).
+ */
+typedef struct
+{
+	guint searches_minute;
+	guint searches_day;
+	guint fetches_minute;
+	guint fetches_day;
+	gint  wait_s;
+} AxisBooksSourceLimits;
+
+/**
  * AxisBooksSourceInfo:
- * @id: its row
- * @definition_id, @name, @version: its definition's
+ * @id: its row; 0 for a source that Axis ships and that is not installed
+ * @definition_id, @name, @version, @description: its definition's
+ *   (@description nullable)
+ * @shipped_version: the version of the definition that this Axis ships of it,
+ *   0 when it ships none; @newer: that one is later than the installed one
  * @usable, @problem: whether this version of Axis can use the definition,
  *   and (nullable) why not
  * @kind, @terms, @terms_address, @terms_says: what it is, and its terms;
  *   the last two (nullable); a terms address that is a path is on the host
  *   that was set, and %NULL while none is
  * @hosts: the hosts it may reach, ", " between them ("" when none is set)
- * @host_setting: its host is a setting, @host (nullable) what it is set to
+ * @host_setting: its host is a setting, @host (nullable) what it is set to,
+ *   @host_help (nullable) how a person finds it
+ * @needs: (nullable): what keeps it from being switched on, a sentence or two
+ * @needs_word: it is switched on only with its name confirmed
  * @takes_key: it takes a key; @key_set: one is stored (never what it is);
  *   @key_label, @key_address: (nullable): what it is called, and the page of
  *   the source where a person finds theirs; @key_paid: a paid membership is
  *   needed for it
  * @takes_md5: it is not searched, and fetches what other sources list
+ * @search_requests: how many requests one search of it makes
  * @enabled, @enabled_by, @enabled_us: switched on, and by whom and when
  * @searches_minute, @searches_day, @fetches_minute, @fetches_day, @wait_s:
  *   its limits in force
+ * @own: the definition's own, which are the most an administrator can set
+ *   (the least for the wait, whose longest is @longest_wait_s)
  * @searches_today, @fetches_today: its use this UTC day
+ * @fetching: how many of its files are being fetched, or wait to be
  * @quota_left, @quota_day, @quota_read_us: the quota last read (-1 and 0
  *   when none was)
  * @trouble: (nullable): why it is not asked now although it is on, a
@@ -173,6 +215,9 @@ axis_books_sources_set_tuning(
  * @trouble_until_us: until when, 0 for until a person acts
  * @refusal, @refused_us: (nullable): its last refusal, and when
  * @installed_by, @installed_us: who installed it, and when
+ * @read: its definition could be read, so that its kind, its terms and the
+ *   rest that comes of them are known
+ * @revision: up by one with another host or another text of its definition
  */
 typedef struct
 {
@@ -180,7 +225,11 @@ typedef struct
 	gchar              *definition_id;
 	gchar              *name;
 	gint                version;
+	gchar              *description;
+	gint                shipped_version;
+	gboolean            newer;
 	gboolean            usable;
+	gboolean            read;
 	gchar              *problem;
 	AxisDefSourceKind   kind;
 	AxisDefSourceTerms  terms;
@@ -189,12 +238,16 @@ typedef struct
 	gchar              *hosts;
 	gboolean            host_setting;
 	gchar              *host;
+	gchar              *host_help;
+	gchar              *needs;
+	gboolean            needs_word;
 	gboolean            takes_key;
 	gboolean            key_set;
 	gchar              *key_label;
 	gchar              *key_address;
 	gboolean            key_paid;
 	gboolean            takes_md5;
+	guint               search_requests;
 	gboolean            enabled;
 	gchar              *enabled_by;
 	gint64              enabled_us;
@@ -203,8 +256,11 @@ typedef struct
 	guint               fetches_minute;
 	guint               fetches_day;
 	guint               wait_s;
+	AxisBooksSourceLimits own;
+	guint               longest_wait_s;
 	guint               searches_today;
 	guint               fetches_today;
+	guint               fetching;
 	gint64              quota_left;
 	gint64              quota_day;
 	gint64              quota_read_us;
@@ -214,6 +270,7 @@ typedef struct
 	gint64              refused_us;
 	gchar              *installed_by;
 	gint64              installed_us;
+	gint                revision;
 } AxisBooksSourceInfo;
 
 void
@@ -228,6 +285,21 @@ axis_books_sources_list(
 	GPtrArray **sources,
 	GError    **error
 );
+
+/* The definitions that Axis ships and that are not installed, by name
+ * (element-type AxisBooksSourceInfo): each with what its definition says, and
+ * nothing more. */
+gboolean
+axis_books_sources_list_shipped(
+	AxisBooks  *books,
+	GPtrArray **sources,
+	GError    **error
+);
+
+/* The text of the definition @definition_id that Axis ships, for
+ * axis_books_sources_install(); %NULL for none.  Static. */
+const gchar *
+axis_books_sources_shipped_text(const gchar *definition_id);
 
 /* Fails with %AXIS_BOOKS_ERROR_NOT_FOUND. */
 gboolean
@@ -250,8 +322,10 @@ axis_books_sources_get(
  * its host and its limits stay, and so does its key unless the hosts that it
  * would be sent to are other ones (the hosts listed, or listed against a
  * setting).  What it found before is forgotten.  Fails with
- * %AXIS_BOOKS_ERROR_INVALID when it is not a definition, or not one this
- * version of Axis can use, saying why.
+ * %AXIS_BOOKS_ERROR_INVALID when it is not a definition, not one this
+ * version of Axis can use, or one whose id begins with
+ * %AXIS_BOOKS_SOURCE_OWN_PREFIX, or with %AXIS_BOOKS_SOURCE_SHIPPED_PREFIX
+ * and is not the text that Axis ships under that id, saying why.
  */
 gboolean
 axis_books_sources_install(
@@ -275,12 +349,18 @@ axis_books_sources_remove(
 /* Sets the host of a source whose definition leaves it to a setting
  * (axis_def_source_host_clean()); "" or %NULL empties it, which switches the
  * source off.  A new host is asked at once: a rest ends, and what was found
- * at the old one is forgotten.  The key stays: the administrator typed the
- * host. */
+ * at the old one is forgotten.  The same host again changes nothing of that.
+ * The key stays: the administrator typed the host.
+ *
+ * @revision: the source's revision as the person saw it (-1: none looked):
+ * of another one, nothing is set and %AXIS_BOOKS_ERROR_REFUSED says that the
+ * source was changed meanwhile.  The same of axis_books_sources_set_key() and
+ * axis_books_sources_set_limits(). */
 gboolean
 axis_books_sources_set_host(
 	AxisBooks    *books,
 	gint64        id,
+	gint64        revision,
 	const gchar  *host,
 	GError      **error
 );
@@ -292,31 +372,16 @@ gboolean
 axis_books_sources_set_key(
 	AxisBooks    *books,
 	gint64        id,
+	gint64        revision,
 	const gchar  *key,
 	GError      **error
 );
-
-/**
- * AxisBooksSourceLimits:
- *
- * Limits an administrator sets, 0 for the definition's own (@wait_s: -1).
- * One above the definition's holds the definition's.  A longer wait is
- * refused past the one with which a search still ends in good time
- * (axis_def_source_longest_wait()).
- */
-typedef struct
-{
-	guint searches_minute;
-	guint searches_day;
-	guint fetches_minute;
-	guint fetches_day;
-	gint  wait_s;
-} AxisBooksSourceLimits;
 
 gboolean
 axis_books_sources_set_limits(
 	AxisBooks                    *books,
 	gint64                        id,
+	gint64                        revision,
 	const AxisBooksSourceLimits  *limits,
 	GError                      **error
 );
@@ -324,7 +389,8 @@ axis_books_sources_set_limits(
 /**
  * axis_books_sources_set_enabled:
  * @confirmed: (nullable): the source's name as a person confirmed it: needed
- *   to switch on a source whose terms do not permit automated clients
+ *   to switch on a source whose terms do not permit automated clients, or do
+ *   not say (axis_books_source_terms_need_word())
  * @user: (nullable): who
  *
  * Switches a source on, recording who and when, or off.  Fails with
@@ -341,6 +407,11 @@ axis_books_sources_set_enabled(
 	const gchar  *user,
 	GError      **error
 );
+
+/* Whether a source of such terms is switched on only with its name
+ * confirmed. */
+gboolean
+axis_books_source_terms_need_word(AxisDefSourceTerms terms);
 
 /* ── A book's search, and a release (axis-books-search.c) ───────── */
 
@@ -438,6 +509,34 @@ gboolean
 axis_books_sources_tidy(
 	AxisBooks  *books,
 	GError    **error
+);
+
+/* ── The page and the notices (axis-books-source-page.c) ────────── */
+
+/* Book sources, for administrators; a source's place on it is
+ * "source-<id>". */
+#define AXIS_BOOKS_SOURCES_PATH "/books/sources"
+
+void
+axis_books_sources_register(
+	AxisBooks *self,
+	AxisWeb   *web
+);
+
+/*
+ * The sources that need a person, for "Needs attention": one that is on and
+ * refused its key, answered with a browser challenge, or whose host does not
+ * answer as it does, until it answers again (or is switched off, removed or
+ * changed); and one whose files or searches of the day, or whose quota, are
+ * used up, while a book waits for it.  One notice for each source, which links
+ * to its place on the page.
+ */
+gboolean
+axis_books_sources_attention(
+	AxisBooks                   *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
 );
 
 G_END_DECLS

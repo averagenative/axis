@@ -37,6 +37,9 @@ To search for books and download them, you also need:
   [Connect indexers and download clients](03-connect-indexers-and-download-clients.md).
   Axis asks for books only the indexers whose capabilities list book
   categories (7000, Books, and its children except magazines and comics).
+  Or a direct source, which needs neither: Axis searches a site and
+  fetches the files from it itself. See
+  [Get books from a direct source](37-get-books-from-a-direct-source.md).
 - A library folder for books. A book can wait without one, but Axis
   searches for a book only once it has one. When you add the first
   library folder for Books, every book that has no folder takes it, and
@@ -266,6 +269,10 @@ author and a title is asked for both. Any other is asked for the words
 "author title", then "title author" when that finds nothing. A search for a
 movie or a series never takes a book.
 
+After the indexers, Axis asks the direct sources that are switched on under
+**Book sources**. Their releases are weighed with the indexers'. See
+[Get books from a direct source](37-get-books-from-a-direct-source.md).
+
 On a book's page, the **Releases** card has two buttons for an
 administrator:
 
@@ -293,7 +300,7 @@ These settings are in the **Books** card under **System**, then
 | **Shortest time between two searches of a book** | 6 hours | Where the doubling starts. |
 | **Longest time between two searches of a book** | 7 days | Where the doubling stops. |
 | **Give up on a stalled book download after** | 6 hours | A download that hasn't grown for this long is put on the blocklist, removed, and the next best release is sought. |
-| **Prefer book releases from** | No preference | Between two releases the profile ranks equal, the one from the kind of source that comes first in this order goes first. **Direct** is a source that Axis fetches the file from itself. With none switched on, only the order of Usenet and torrent matters. |
+| **Prefer book releases from** | No preference | Between two releases the profile ranks equal, the one from the kind of source that comes first in this order goes first. **Direct** is a [direct source](37-get-books-from-a-direct-source.md), which Axis fetches the file from itself. With none switched on, only the order of Usenet and torrent matters. |
 | **Usenet retention for book searches, in days** | 0 | How long your Usenet provider keeps articles. An older Usenet release is refused. 0 means not known. |
 
 ## Read why Axis chose a release
@@ -732,7 +739,7 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "There are no more results." | You opened a page after the last one. | Select **First**. |
 | A book reads **Wanted** with "it has no library folder" | Axis searches for a book only once it has a library folder. | Choose one in the book's **Settings**, or add one under **Storage**. |
 | "Not searched yet." under **Releases** | The scheduler hasn't reached the book yet. | Wait up to 15 minutes, or select **Search now**. |
-| Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. |
+| Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. Or set up a [direct source](37-get-books-from-a-direct-source.md). |
 | Every release is refused | The profile takes none of them, or none is certainly the book. | Read each release's verdict under **Releases**. Try **Ebook, any format**, or grab one from a **Manual search**. |
 | **Needs attention**: "Searched 20 times without an acceptable release" | An ebook is often posted once or not at all. | Run a **Manual search**, or change the format profile, which starts the count over. |
 | A book stays **To import** | Its import waits: for example, **Read-only storage** is on, the disk is offline, or an earlier import of the book is blocked. | Open **Imports**, which says why it waits. Dismiss an earlier blocked import of the book. |

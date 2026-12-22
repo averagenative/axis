@@ -372,8 +372,18 @@ axis_portal_wire_proof(const gchar *proof);
 gchar *
 axis_portal_wire_search(const gchar *proof, const gchar *query, gint kind, guint page);
 
+/* @languages: (nullable): the browser's languages, one to five codes of two
+ * or three lower-case letters, as axis_accept_language_parse() gives them;
+ * %NULL says none, and the body then has no such member.  %NULL is returned
+ * for any other value. */
 gchar *
-axis_portal_wire_browse(const gchar *proof, const gchar *list, AxisPortalKind kind, guint page);
+axis_portal_wire_browse(
+	const gchar        *proof,
+	const gchar        *list,
+	AxisPortalKind      kind,
+	guint               page,
+	const gchar *const *languages
+);
 
 /* title, art */
 gchar *

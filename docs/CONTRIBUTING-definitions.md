@@ -178,3 +178,85 @@ breaks them:
   checks the hashes of what you commit, whichever way you made it.
 - The steps under "Send the repair to the repository" have not been
   followed end to end by a contributor.
+
+## Definitions of direct sources
+
+A direct source of books ([Get books from a direct
+source](37-get-books-from-a-direct-source.md)) has a definition of another
+form. It is read by the same reader and searched by the same engine, with the
+same selectors, filters and templates, and it adds what an indexer has no use
+for: its terms, its hosts, its limits, and the steps that fetch a file. The
+comment at the top of `src/indexer/def/axis-def-source.h` describes every key.
+The ones that Axis ships are in `data/definitions/books/`.
+
+```yaml
+id: publicshelf
+name: Public Shelf
+version: 1
+source: books
+kind: public-domain            # or members, other
+terms:
+  address: https://shelf.example.org/terms
+  automated: permitted         # or route, not-stated, not-permitted
+  says: Programs may read the catalogue, two seconds apart.
+hosts: [shelf.example.org]     # or "host: setting", with "host-help"
+limits:
+  searches: {minute: 6, day: 200}
+  fetches: {minute: 2, day: 20}
+  wait: 2
+search:
+  paths:
+    - path: /search.json
+      response: {type: json}
+      inputs: {title: "{{ .Query.Title }}", isbn: "{{ .Query.ISBN }}"}
+  rows: {selector: results, expect: results}
+  fields:
+    title: {selector: title}
+    authors: {selector: author, optional: true}
+    format: {selector: format, optional: true}
+    md5: {selector: md5}
+fetch:
+  - path: "/file/{{ .Result.md5 }}"
+    response: {type: json}
+    expect: link
+    read: {link: {selector: link}}
+  - address: link
+```
+
+When you write or repair one:
+
+- **Say what every answer has.** `expect` is required for the search and for
+  each step that reads a page. An answer without it is reported as a host that
+  isn't the source's, and never as "nothing found".
+- **Name each file for good.** The search needs a field that tells a file from
+  every other at every search: its `md5`, `sha1` or `sha256`, or the source's
+  own lasting name of it as `id`.
+- **Stay on the source's hosts.** Every request goes to a host in `hosts`, or to
+  the one that the administrator sets, over HTTPS. Two things may leave them,
+  and only when the definition says so. The last step may ask an address that
+  an answer gave with `any-host: true`. The step before it may expect a redirect
+  with `redirect: file`, which gives the last step that address
+  (`address: file`). Axis sends nothing of its own there but its User-Agent.
+- **Don't name the address of a source whose hosts move.** Write
+  `host: setting`, and say in `host-help` how a person finds it.
+- **State the limits that the source publishes.** When it publishes none, choose
+  ones that fit one person's use.
+- **An id that begins with `axis.` or `axis-` is refused.** `axis.` is kept for
+  the sources that are built into Axis, and `axis-` for the definitions that
+  come with it, in any case of letters. The one exception is the shipped text
+  itself, which installs from its card. To try a changed copy of a shipped
+  definition, give it another id, such as `my-library-genesis`.
+- **Say what the site says when it has no such file.** Under `answers`, a line
+  such as `{field: "div.alert-danger", has: file not found, means:
+  file-unknown}` makes that answer the release's trouble and not the
+  source's: the release goes on the blocklist, and the source doesn't rest.
+  Without it, Axis takes the page for one that isn't the source's.
+- **Check it before you install it.** `axisd --check-definition FILE` reads a
+  file that has `source: books` as the definition of a direct source, and says
+  whether Axis can use it, or why not, and whether the Book sources page
+  installs it under its id. It asks no site. Give it the id of a definition
+  that comes with Axis, such as `axis-library-genesis`, to read that one.
+
+A page saved from such a source holds real titles and addresses. Don't commit
+it. Write a fixture of the same shape by hand, as
+`tests/fixtures/sources/README.md` describes.

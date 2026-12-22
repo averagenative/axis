@@ -1,0 +1,111 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+	<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+	<title>Library Genesis</title>
+<style>
+#tablelibgen td { margin: 0; }
+</style>
+<script data-cfasync="false" async type="text/javascript" src="//ads.example.net/r/1"></script>
+</head>
+<body>
+<nav class="navbar navbar-expand-md navbar-dark bg-secondary  mb-1">
+   <a class="navbar-brand" href="/index.php">
+    <img src="/img/logo.png"  height="30" alt="">
+  </a>
+  <ul class="navbar-nav mr-auto">
+      <li class="nav-item active">
+        <a class="nav-link" href="/community/">FORUM <span class="sr-only">(current)</span></a>
+      </li>
+  </ul>
+</nav>
+<form class="card p-2 needs-validation" novalidate id="formlibgen" action="index.php" enctype="multipart/form-data" METHOD="GET">
+<input autofocus type="text" class="form-control" placeholder="Input value" name="req" value="Ann Example The Saltmere Ledger" required>
+<input type="checkbox" checked class="column-input" id="topl" name="topics[]" value="l" >
+<label class="column-label" for="topl">Libgen</label>
+</form><ul class="nav nav-tabs "><li class="nav-item">
+    <a class="nav-link active " href="/index.php?req=Ann+Example+The+Saltmere+Ledger&res=50&curtab=f">Files <span class="badge badge-primary">10</span></a>
+  </li><li class="nav-item">
+    <a class="nav-link " href="/index.php?req=Ann+Example+The+Saltmere+Ledger&res=50&curtab=e">Editions <span class="badge badge-primary">3</span></a>
+  </li><li class="nav-item">
+    <a class="nav-link " href="/index.php?req=Ann+Example+The+Saltmere+Ledger&res=50&curtab=a">Authors <span class="badge badge-primary">0</span></a>
+  </li><li class="navbar-right"><a class="nav-link" href="/json.php?object=f&ids=1001,1002"><font color="black">JSON</font></a></li>
+ </ul><div class="paginator" id="paginator_example_top"></div><script type="text/javascript">paginator_example_top = new Paginator("paginator_example_top", 1, 25, 1, "/index.php?page=" );</script><table class="table  table-striped" id="tablelibgen"><thead><tr>
+
+<th scope="col" class="first_col"><nobr>
+ID <a href="/index.php?order=f_id&ordermode=asc">&#8597</a> 
+Title <a href="/index.php?order=title&ordermode=asc">&#8597</a> 
+Series <a href="/index.php?order=series&ordermode=asc">&#8597</a></nobr></th>
+<th scope="col"><nobr>Author(s) <a href="/index.php?order=author&ordermode=asc">&#8597</a></nobr></th>
+<th scope="col"><nobr>Publisher <a href="/index.php?order=publisher&ordermode=asc">&#8597</a></nobr></th>
+<th scope="col"><nobr>Year <a href="/index.php?order=year&ordermode=asc">&#8597</a></nobr></th>
+<th scope="col">Language</th>
+<th scope="col">Pages</th>
+<th scope="col"><nobr>Size  <a href="/index.php?order=filesize&ordermode=asc">&#8597</a></nobr></th>
+<th scope="col"><nobr>Ext. <a href="/index.php?order=extension&ordermode=asc">&#8597</a></nobr></th>
+<th scope="col">Mirrors</th>
+</tr></thead><tbody><tr>
+
+<td><a data-toggle="tooltip" data-placement="right" data-html="true" title="Add/Edit : 2026-01-02/2026-01-02; ID: 1001<br>Ann Example - The Saltmere Ledger (Lantern House)" href="edition.php?id=2001">The Saltmere Ledger <i></i></a><br><a data-toggle="tooltip" data-placement="right" data-html="true" href="edition.php?id=2001"><i></i><font color="green">9780000000026; 0000000019</font></a> 
+<nobr><span class="badge badge-primary"><a data-toggle="tooltip" data-placement="bottom" data-html="true" title="Book">b</a></span> 
+<span class="badge badge-secondary"">f 1000001</span></nobr>
+
+</td>
+<td>Ann Example; Bo Sample</td>
+<td>Lantern House</td>
+<td><nobr>2019 July</nobr></td>
+<td>English</td>
+<td>0</td>
+<td><nobr><a href="/file.php?id=1001">@SIZE@</a></nobr></td>
+<td>epub</td>
+<td><a data-toggle="tooltip" data-placement="bottom" data-html="true" title="libgen" href="/ads.php?md5=@MD5@"><span class="badge badge-primary">1</span></a> <a data-toggle="tooltip" data-placement="bottom" data-html="true" title="Another index" href="https://mirror-two.example.net/book/@MD5@?utm_source=one"><span class="badge badge-primary">2</span></a> </td>
+</tr><tr>
+
+<td><b><a href="series.php?id=31">Saltmere Cycle   </a><a data-toggle="tooltip" data-placement="right" data-html="true" title="Add/Edit : 2026-01-03/2026-01-03; ID: 1002" href="edition.php?id=2002"><i> #2</i></a></b><br><a data-toggle="tooltip" data-placement="right" data-html="true" title="Add/Edit : 2026-01-03/2026-01-03; ID: 1002" href="edition.php?id=2002">The Saltmere Tides <i></i></a> 
+<nobr><span class="badge badge-primary"><a data-toggle="tooltip" data-placement="bottom" data-html="true" title="Book">b</a></span> 
+<span class="badge badge-secondary"">f 1000002</span></nobr>
+
+</td>
+<td>Ann Example</td>
+<td><a href="publisher.php?id=7">Lantern House</a></td>
+<td><nobr>2021</nobr></td>
+<td>English</td>
+<td>312</td>
+<td><nobr><a href="/file.php?id=1002">2 MB</a></nobr></td>
+<td>pdf</td>
+<td><a data-toggle="tooltip" data-placement="bottom" data-html="true" title="libgen" href="/ads.php?md5=1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A"><span class="badge badge-primary">1</span></a> </td>
+</tr><tr>
+
+<td><a data-toggle="tooltip" data-placement="right" data-html="true" title="Add/Edit : 2026-01-04/2026-01-04; ID: 1003" href="edition.php?id=2001">The Saltmere Ledger <i></i></a> 
+<nobr><span class="badge badge-secondary"">f 1000003</span></nobr>
+
+</td>
+<td>0</td>
+<td><nobr><a href="/file.php?id=1003">540 kB</a></nobr></td>
+<td>mobi</td>
+<td><a data-toggle="tooltip" data-placement="bottom" data-html="true" title="libgen" href="/ads.php?md5=2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"><span class="badge badge-primary">1</span></a> </td>
+</tr><tr>
+
+<td><b><a href="series.php?id=32">Saltmere   </a><a data-toggle="tooltip" data-placement="right" data-html="true" title="Add/Edit : 2019-02-11/2022-08-21; ID: 1004<br>Saltmere v01 001 (1973)" href="edition.php?id=2004"><i> #1</i></a></b> 
+<nobr><span class="badge badge-primary"><a data-toggle="tooltip" data-placement="bottom" data-html="true" title="Comics issue">c</a></span> 
+<span class="badge badge-secondary"">c 1000004</span></nobr>
+<font size=1 color="gray"><br>Saltmere v01 001 (1973) <br><b>1988x3056px 72dpi</b></font>
+</td>
+<td>Example A</td>
+<td><a href="publisher.php?id=8">Harbor Comics</a></td>
+<td><nobr>1973</nobr></td>
+<td>English</td>
+<td>21</td>
+<td><nobr><a href="/file.php?id=1004">49 MB</a></nobr></td>
+<td>cbr</td>
+<td><a data-toggle="tooltip" data-placement="bottom" data-html="true" title="libgen" href="/get.php?md5=3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"><span class="badge badge-primary">Libgen</span></a> </td>
+</tr></tbody>
+</table><table>
+<tr>
+<td><script>
+	atOptions = { 'key' : '4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d', 'format' : 'iframe' };
+</script></td>
+</tr>
+</table>
+</body>
+</html>
