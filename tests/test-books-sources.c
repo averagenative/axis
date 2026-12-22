@@ -1608,6 +1608,47 @@ test_asked_to_wait(Fixture *fx, gconstpointer data)
 	assert_no_notice(fx);
 }
 
+/* An answer that was only too slow has the source rest for ten minutes, one that
+ * broke off or a host that is not reached for an hour. */
+static void
+test_slow_is_no_hour(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		AxisHttpError code;
+		guint         status;	/* 200: it began to answer */
+		gint64        rest_s;
+	} cases[] = {
+		{ AXIS_HTTP_ERROR_TIMEOUT, 200, 600 }, { AXIS_HTTP_ERROR_TIMEOUT, 0, 600 },
+		{ AXIS_HTTP_ERROR_FAILED, 200, 3600 }, { AXIS_HTTP_ERROR_FAILED, 0, 3600 }
+	};
+	static const AxisBooksAskFor asked[] = { AXIS_BOOKS_ASK_SEARCH, AXIS_BOOKS_ASK_STEP, AXIS_BOOKS_ASK_FILE };
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, NULL);
+	g_autoptr(GPtrArray) sources = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+	guint k;
+
+	(void)axis_test_sources_install(fx, text, TRUE);
+	g_assert_true(axis_books_source_load(fx->books, "true", NULL, &sources, &error));
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		for (k = 0; k < G_N_ELEMENTS(asked); k++) {
+			g_autoptr(GError) failure = g_error_new_literal(AXIS_HTTP_ERROR, (gint)cases[i].code, "it said so");
+			AxisHttpResponse response;
+			AxisBooksSourceFault fault;
+
+			memset(&response, 0, sizeof(response));
+			memset(&fault, 0, sizeof(fault));
+			response.status = cases[i].status;
+			axis_books_source_fault_of(g_ptr_array_index(sources, 0), fx->host, &response, failure, asked[k], FALSE, FALSE,
+				&fault);
+			g_assert_cmpstr(fault.reason, ==, "no_answer");
+			g_assert_cmpint(fault.rest_s, ==, cases[i].rest_s);
+			axis_books_source_fault_clear(&fault);
+		}
+	}
+}
+
 /* A rest in force gives way to a longer one alone, and one without an end to
  * nothing but a person's act; nor does an answer of the host that a source had
  * before say anything of the one it has now. */
@@ -2693,6 +2734,7 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/search-meanwhile/off", test_search_meanwhile, NULL);
 	ADD_DB("/books/sources/search-meanwhile/definition", test_search_meanwhile, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/clock", test_clock, NULL);
+	ADD_DB("/books/sources/slow-is-no-hour", test_slow_is_no_hour, NULL);
 	ADD_DB("/books/sources/longest-rest", test_longest_rest, NULL);
 	ADD_DB("/books/sources/longest-rest/quota", test_quota_then_fails, NULL);
 	ADD_DB("/books/sources/challenge", test_challenge, NULL);

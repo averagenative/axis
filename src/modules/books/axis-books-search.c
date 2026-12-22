@@ -763,7 +763,7 @@ own_read(
 	Fit fit;
 	guint i;
 
-	read->name = axis_release_book_parse(release->name);
+	read->name = axis_release_book_parse_for(release->name, book->author);
 	read->place = -1;
 	c->data = read;
 	c->data_free = (GDestroyNotify)read_free;

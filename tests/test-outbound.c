@@ -2994,6 +2994,23 @@ test_connect_through(void)
 	in_namespace(run_connect_through);
 }
 
+/*
+ * glib-networking of GLib 2.8x leaks the error of a read that is stopped inside
+ * a TLS handshake ("Operation was cancelled", 40 bytes).  The stand-in's thread
+ * is stopped so in /outbound/connect/old-tls when Axis has refused the server
+ * and the handshake is still in hand: seen once, on a runner.  Naming the
+ * stand-in's own function covers its reads alone, and nothing of what
+ * axis_outbound_connect() makes or is given.
+ */
+const char *
+__lsan_default_suppressions(void);
+
+const char *
+__lsan_default_suppressions(void)
+{
+	return "leak:stand_serve\n";
+}
+
 int
 main(int argc, char **argv)
 {
