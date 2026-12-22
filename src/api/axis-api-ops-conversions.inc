@@ -443,7 +443,7 @@ static const AxisApiParam run_units_params[] = {
 
 static const AxisApiParam run_files_params[] = {
 	{ "run_id", AXIS_API_IN_PATH, AXIS_API_TYPE_ID, TRUE, 0, 0, NULL, 0, NULL, "The run's number." },
-	{ "position", AXIS_API_IN_PATH, AXIS_API_TYPE_INTEGER, TRUE, 1, G_MAXINT32, NULL, 0, NULL, "The unit's "
+	{ "position", AXIS_API_IN_PATH, AXIS_API_TYPE_ID, TRUE, 0, 0, NULL, 0, NULL, "The unit's "
 		"position." },
 	{ "after", AXIS_API_IN_QUERY, AXIS_API_TYPE_INTEGER, FALSE, 0, G_MAXINT32, NULL, 0, NULL, "The file position "
 		"the page starts after; 0 unless given." },

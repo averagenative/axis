@@ -20,7 +20,7 @@ A unit's files a page at a time, such as a series' episodes, with what became of
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
 | `run_id` | path | identifier | yes | The run's number. |
-| `position` | path | integer (1 to 2147483647) | yes | The unit's position. |
+| `position` | path | identifier | yes | The unit's position. |
 | `after` | query | integer (0 to 2147483647) | no | The file position the page starts after; 0 unless given. |
 | `limit` | query | integer (1 to 500) | no | Files at most; 100 unless given. |
 
