@@ -3,7 +3,7 @@
  * the lists that it keeps, what is left when no visit runs, and its files
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * (add-books-module, tasks 11.15 to 11.23.)  The network is a
+ * (add-books-module, tasks 11.15 to 11.29 and 11.46.)  The network is a
  * stand-in on loopback (axis-test-irc.h), which keeps every line that Axis
  * sent with its time, so that a test says what was not sent.  Every wait of a
  * visit is shortened by a tuning, and what is counted in hours and days in the
@@ -252,6 +252,15 @@ ask(
 	axis_books_irc_ask(fx->s.books, book, person, person, FALSE, &asked, NULL, &error);
 	g_assert_no_error(error);
 	return asked;
+}
+
+/* A person's look at what there is for the book: its search is run here. */
+static AxisAcquireSearchReport
+look_for(
+	Fixture     *fx,
+	const gchar *cause
+){
+	return axis_test_sources_search(&fx->s, fx->book, cause);
 }
 
 /* The search bot answers the question with a list of @lines. */
@@ -1049,6 +1058,732 @@ test_settings(Fixture *fx, gconstpointer data)
 	assert_q(fx, "1", "SELECT count(*) FROM book_source WHERE kind = 'irc'");
 }
 
+/* ── The searches ───────────────────────────────────────────────── */
+
+#define SAYS_NOTHING ":search!s@bots.example.org NOTICE %n :Sorry, your search returned 0 matches"
+
+static void
+be_real(Fixture *fx)
+{
+	/* "The Saltmere Ledger" as the metadata's stand-in knows it: a search of it
+	 * runs whole. */
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM meta_title");
+	fx->book = axis_test_sources_book(&fx->s);
+}
+
+/* Messages to the channel, spaced: the times between two of them. */
+static void
+assert_spaced(
+	Fixture *fx,
+	guint    n,
+	guint    ms
+){
+	guint i;
+
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG #"), ==, n);
+	/* (When they came, so nearly.) */
+	for (i = 1; i < n; i++)
+		g_assert_cmpint(axis_test_irc_when(fx->irc, i, "PRIVMSG #") - axis_test_irc_when(fx->irc, i - 1, "PRIVMSG #"), >=,
+			(gint64)ms * 900);
+}
+
+/* Spec: Spaced: thirty books. */
+static void
+test_pace_spaced(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	axis_test_irc_on(fx->irc, ASKS, SAYS_NOTHING);
+	for (i = 0; i < 30; i++) {
+		g_autofree gchar *title = g_strdup_printf("Lantern Number %u", i + 100);
+
+		g_assert_cmpint(ask(fx, add_book(fx, title, "Bo Sample"), FALSE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	}
+	start(fx);
+	minute(fx);
+	visit_over(fx);
+	/* Fewer than half of the day's: 22 of 45, and the others wait. */
+	assert_spaced(fx, 22, 100);
+	assert_q(fx, "8", "SELECT count(*) FROM book_irc_search WHERE state = 'waiting'");
+	minute(fx);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 1);
+	/* The rest is for people, up to the 45th; and the 46th is not asked. */
+	for (i = 0; i < 24; i++) {
+		g_autofree gchar *title = g_strdup_printf("Copper Gate %u", i + 100);
+
+		g_assert_cmpint(ask(fx, add_book(fx, title, "Ann Example"), TRUE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	}
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT count(*) FROM book_source_use WHERE kind = 'search'", "45", WAIT));
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "Copper Gate"), ==, 23);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG #"), ==, 45);
+	{
+		g_autofree gchar *why = NULL;
+		g_autoptr(GError) error = NULL;
+		AxisBooksIrcAsked asked = AXIS_BOOKS_IRC_ASKED_WAITS;
+
+		axis_books_irc_ask(fx->s.books, fx->book, TRUE, TRUE, FALSE, &asked, &why, &error);
+		g_assert_no_error(error);
+		g_assert_cmpint(asked, ==, AXIS_BOOKS_IRC_ASKED_NOT);
+		g_assert_cmpstr(why, ==, "The 45 searches of today are used up. The next is possible from 00:00 UTC.");
+	}
+	/* The next day what waited goes. */
+	later(fx, 86400);
+	minute(fx);
+	visit_over(fx);
+	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search WHERE state = 'waiting'");
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG #"), ==, 45 + 9);
+}
+
+/* Spec: a clock that was ahead holds nothing up; and the minute between two
+ * messages holds from one visit to the next. */
+static void
+test_pace_clock(Fixture *fx, gconstpointer data)
+{
+	AxisBooksIrcTuning wait;
+
+	axis_test_irc_on(fx->irc, ASKS, SAYS_NOTHING);
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_source SET next_request_at = now() + interval '3 years'");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind, used_at) SELECT s.id, k, now() + interval"
+		" '3 years' FROM book_source s, unnest(ARRAY['search', 'fetch']) k, generate_series(1, 50)");
+	be_asked(fx);
+	visit_over(fx);
+	/* Two seconds later is no minute, whatever visit it is. */
+	fast(&wait);
+	wait.turn = 60000;
+	tune(fx, &wait);
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_source SET next_request_at = now() + interval '58 seconds'");
+	ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE);
+	g_assert_true(axis_test_irc_wait(fx->irc, 2, "JOIN", WAIT));
+	axis_test_pump_for(400);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG #"), ==, 1);
+	later(fx, 60);
+	g_assert_true(axis_test_irc_wait(fx->irc, 2, "PRIVMSG #", WAIT));
+}
+
+/* Spec: Not asked twice: a kept list, and a kept "nothing", answer for 30
+ * days; and three searches of a book are enough. */
+static void
+test_not_asked_twice(Fixture *fx, gconstpointer data)
+{
+	gboolean nothing = data != NULL;
+	AxisBooksIrcAsked asked = AXIS_BOOKS_IRC_ASKED_NOT;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (nothing)
+		axis_test_irc_on(fx->irc, ASKS, SAYS_NOTHING);
+	else
+		bot_lists(fx, "!ShelfBot " NAME ".epub");
+	/* Two clicks are one search. */
+	ask(fx, fx->book, TRUE);
+	ask(fx, fx->book, TRUE);
+	ask(fx, fx->book, FALSE);
+	assert_q(fx, "1 true true true", "SELECT count(*) || ' ' || bool_and(person) || ' ' || bool_and(for_list) || ' ' ||"
+		" bool_and(for_grab) FROM book_irc_search");
+	start(fx);
+	visit_over(fx);
+	assert_q(fx, nothing ? "nothing" : "listed", "SELECT state FROM book_irc_search");
+	for (i = 0; i < 2; i++) {
+		g_assert_cmpint(ask(fx, fx->book, TRUE), ==, AXIS_BOOKS_IRC_ASKED_KEPT);
+		g_assert_cmpint(ask(fx, fx->book, FALSE), ==, AXIS_BOOKS_IRC_ASKED_KEPT);
+		later(fx, i == 0 ? 7 * 86400 : 22 * 86400);
+	}
+	minute(fx);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 1);
+	/* After 30 days it is asked again, by the scheduler too: three times in
+	 * all, and then a person still can. */
+	for (i = 0; i < 2; i++) {
+		later(fx, 31 * 86400);
+		g_assert_cmpint(ask(fx, fx->book, FALSE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+		later(fx, 3600);
+		minute(fx);
+		visit_over(fx);
+		g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, i + 2);
+	}
+	/* (The list that is old is gone, and its row is not.) */
+	assert_q(fx, "3 1", "SELECT count(*) || ' ' || count(*) FILTER (WHERE list IS NOT NULL OR state = 'nothing' AND ended_at >"
+		" now() - interval '30 days') FROM book_irc_search");
+	later(fx, 31 * 86400);
+	g_assert_cmpint(ask(fx, fx->book, FALSE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+	g_assert_cmpint(ask(fx, fx->book, TRUE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 4);
+
+	/* Ask the channel again: from a day after the last answer. */
+	axis_books_irc_ask(fx->s.books, fx->book, TRUE, TRUE, TRUE, &asked, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(asked, ==, AXIS_BOOKS_IRC_ASKED_KEPT);
+	later(fx, 86400);
+	axis_books_irc_ask(fx->s.books, fx->book, TRUE, TRUE, TRUE, &asked, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(asked, ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 5);
+	/* The row stays for a year. */
+	later(fx, 366 * 86400);
+	minute(fx);
+	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search");
+}
+
+/* Spec: two books of one author with one question have a row each, and the
+ * second uses the answer of the first without a message. */
+static void
+test_one_question(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) list = axis_test_irc_list("!ShelfBot Ann Example - Saltmere- Ashes.epub\r\n"
+		"!ShelfBot Ann Example - Saltmere- Embers.epub");
+	AxisTestIrcOffer offer = { "search", "SearchBot_results_for_Saltmere_Example.txt.zip", list, 0, NULL, 0, 0, FALSE, 0 };
+	gint64 ashes = add_book(fx, "Saltmere: Ashes", "Ann Example");
+	gint64 embers = add_book(fx, "Saltmere: Embers", "Ann Example");
+
+	axis_test_irc_offers(fx->irc, ASKS, 0, &offer);
+	g_assert_cmpint(ask(fx, ashes, TRUE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	g_assert_cmpint(ask(fx, embers, TRUE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	assert_q(fx, "2 Saltmere Example", "SELECT count(*) || ' ' || min(question) FROM book_irc_search");
+	start(fx);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 1);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, ASKS "Saltmere Example"), ==, 1);
+	assert_q(fx, "listed 1 2,listed 0 2", "SELECT string_agg(state || ' ' || tries || ' ' || n_kept, ',' ORDER BY id)"
+		" FROM book_irc_search");
+	/* Each book has its search. */
+	assert_q(fx, "2", "SELECT count(DISTINCT dedupe_key) FROM job WHERE kind = 'books.search'");
+	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search WHERE for_list OR for_grab");
+	/* And the kept list is there for both. */
+	g_assert_cmpint(ask(fx, embers, FALSE), ==, AXIS_BOOKS_IRC_ASKED_KEPT);
+}
+
+/* Spec: when the scheduler asks: not when another source has an acceptable
+ * release, nor when no source answered; and when they found nothing. */
+static void
+test_scheduler(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(fx->s.host, 20, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	gint64 books[4];
+	guint i;
+
+	be_real(fx);
+	(void)axis_test_sources_install(&fx->s, text, TRUE);
+	/* The shelf does not answer: that says nothing about the book. */
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "indexer_error");
+	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search");
+	/* It has nothing: the channel is asked later, and not at once. */
+	axis_test_sources_later(&fx->s, 7200);
+	axis_test_sources_lists(&fx->s, "");
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "nothing_found");
+	assert_q(fx, "waiting false false true", "SELECT state || ' ' || person || ' ' || for_list || ' ' || for_grab"
+		" FROM book_irc_search");
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	assert_q(fx, "t", "SELECT how LIKE '%%IRC, a direct source that answers later%%' FROM book_search ORDER BY id DESC LIMIT 1");
+	minute(fx);
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	/* Search now is a person's, and asks at once: it goes ahead. */
+	g_assert_cmpstr(look_for(fx, "manual").outcome, ==, "nothing_found");
+	assert_q(fx, "1 true", "SELECT count(*) || ' ' || bool_and(person) FROM book_irc_search");
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM job WHERE kind = 'books.irc'");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_irc_search");
+	/* It has the book: it is taken, and nobody in the channel is asked. */
+	axis_test_sources_later(&fx->s, 7200);
+	axis_test_sources_lists(&fx->s, result);
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "grabbed");
+	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search");
+
+	/* Five of the scheduler's begin a visit, or one that has waited for an
+	 * hour. */
+	for (i = 0; i < G_N_ELEMENTS(books); i++) {
+		g_autofree gchar *title = g_strdup_printf("Lantern Number %u", i + 100);
+
+		books[i] = add_book(fx, title, "Bo Sample");
+		ask(fx, books[i], FALSE);
+	}
+	minute(fx);
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	ask(fx, add_book(fx, "The Fifth Lantern", "Bo Sample"), FALSE);
+	minute(fx);
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM job WHERE kind = 'books.irc'");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_irc_search WHERE id > (SELECT min(id) FROM book_irc_search)");
+	minute(fx);
+	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	later(fx, 3600);
+	minute(fx);
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+}
+
+/* With IRC alone switched on, a search that finds nothing is one that found
+ * nothing, and not one that could not be made. */
+static void
+test_scheduler_alone(Fixture *fx, gconstpointer data)
+{
+	be_real(fx);
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "nothing_found");
+	assert_q(fx, "1", "SELECT count(*) FROM book_irc_search");
+	assert_q(fx, "1", "SELECT searches_unfound FROM book");
+	/* A manual search asks the channel at once, and lists the others'. */
+	g_assert_cmpstr(look_for(fx, "list").outcome, ==, "listed");
+	assert_q(fx, "1 true true true", "SELECT count(*) || ' ' || bool_and(person) || ' ' || bool_and(for_list) || ' ' ||"
+		" bool_and(for_grab) FROM book_irc_search");
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	/* While the source is off, a search is as it is without it. */
+	switch_to(fx, FALSE);
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_irc_search");
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "no_client");
+	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search");
+}
+
+/* Who offers a list, and which one. */
+typedef struct
+{
+	const gchar *nick;
+	const gchar *name;
+	gint64       size;	/* 0: as it is */
+	const gchar *list_bot;
+	gboolean     taken;
+	const gchar *offered_by;	/* what the row says then */
+	const gchar *state;	/* of the search, and its tries */
+} ListOffer;
+
+static const ListOffer list_offers[] = {
+	{ "search", "SearchBot_results_for_copper_lanterns_sample.txt.zip", 0, NULL, FALSE, NULL, "asked 1" },
+	{ "ShelfBot", LIST, 0, NULL, FALSE, "ShelfBot", "asked 1" },
+	{ "Passer", LIST, 0, NULL, FALSE, NULL, "asked 1" },
+	{ "Nobody", LIST, 0, NULL, FALSE, NULL, "asked 1" },
+	{ "ListServ", LIST, 0, "ListServ", TRUE, NULL, "listed 1" },
+	{ "SEARCH", LIST, 0, NULL, TRUE, NULL, "listed 1" },
+	{ "search", LIST, 4 * 1024 * 1024 + 1, NULL, FALSE, NULL, "waiting 1" }
+};
+
+/* Spec: A list from a stranger, one for an earlier question, one from the
+ * List bot, and one that is too large. */
+static void
+test_list_offer(Fixture *fx, gconstpointer data)
+{
+	const ListOffer *one = &list_offers[GPOINTER_TO_UINT(data)];
+	g_autoptr(GBytes) list = axis_test_irc_list("!ShelfBot " NAME ".epub");
+	AxisTestIrcOffer offer = { one->nick, one->name, list, one->size, NULL, 0, 0, FALSE, 0 };
+
+	if (one->list_bot != NULL)
+		set(fx, NULL, NULL, NULL, one->list_bot);
+	axis_test_irc_offers(fx->irc, ASKS, 1, &offer);
+	be_asked(fx);
+	if (strncmp(one->state, "asked", 5) == 0) {
+		/* (What was said before it was read.) */
+		axis_test_irc_say(fx->irc, "PING :the-end");
+		g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end", WAIT));
+	}
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state || ' ' || tries FROM book_irc_search", one->state, WAIT));
+	g_assert_cmpuint(axis_test_irc_file_connections(fx->irc), ==, one->taken ? 1 : 0);
+	g_assert_cmpuint(axis_test_irc_file_received(fx->irc), ==, 0);
+	assert_q(fx, one->offered_by, "SELECT offered_by FROM book_irc");
+	if (g_str_has_prefix(one->state, "waiting"))
+		assert_q(fx, "15 The search bot offered a list that Axis does not take: it is larger than 4 MiB.",
+			"SELECT round(extract(epoch FROM not_before - now()) / 60) || ' ' || message FROM book_irc_search");
+	/* It was dropped, and the bot's own is taken still. */
+	if (strncmp(one->state, "asked", 5) == 0) {
+		AxisTestIrcOffer good = { "search", LIST, list, 0, NULL, 0, 0, FALSE, 0 };
+
+		axis_test_irc_offer_now(fx->irc, &good);
+		g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state FROM book_irc_search", "listed", WAIT));
+	}
+	/* Named as the list bot, it is not said to be a stranger any more. */
+	if (one->offered_by != NULL) {
+		set(fx, NULL, NULL, NULL, one->offered_by);
+		assert_q(fx, NULL, "SELECT offered_by FROM book_irc");
+	}
+}
+
+/* Spec: the words of the bots, without the question that they quote. */
+static void
+test_list_words(Fixture *fx, gconstpointer data)
+{
+	gint64 sorry = add_book(fx, "Sorry We're Closed", "Bo Sample");
+	g_autoptr(GBytes) list = axis_test_irc_list("!ShelfBot Bo Sample - Sorry We're Closed.epub");
+	AxisTestIrcOffer offer = { "search", "SearchBot_results_for_Sorry_We_re_Closed_Sample.txt.zip", list, 0, NULL, 0, 0, FALSE, 0 };
+	AxisBooksIrcTuning wait;
+
+	fast(&wait);
+	wait.quiet = 60000;
+	tune(fx, &wait);
+	/* The bot repeats a title that has its own words, and answers late to
+	 * another question. */
+	start(fx);
+	ask(fx, sorry, TRUE);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, ASKS "Sorry We're Closed Sample", WAIT));
+	axis_test_irc_say(fx->irc, ":search!s@bots.example.org NOTICE %n :\00304Your search for \002\"Sorry We're Closed Sample\"\002 "
+		"has been accepted.");
+	axis_test_irc_say(fx->irc, ":search!s@bots.example.org NOTICE %n :Sorry, your search for \"Too Many Lanterns Sample\" returned 0 "
+		"matches");
+	axis_test_irc_say(fx->irc, "PING :the-end");
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end", WAIT));
+	assert_q(fx, "asked", "SELECT state FROM book_irc_search");
+	axis_test_irc_offer_now(fx->irc, &offer);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state FROM book_irc_search", "listed", WAIT));
+	/* The last words are kept, clean, with whose they are. */
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT said_by || ': ' || said FROM book_irc",
+		"search: Sorry, your search for \"Too Many Lanterns Sample\" returned 0 matches", WAIT));
+
+	/* Not now: a quarter of an hour, and then once more. */
+	axis_test_irc_on_first(fx->irc, 1, ASKED, ":search!s@bots.example.org NOTICE %n :Search denied. Take your earlier list first.");
+	ask(fx, fx->book, TRUE);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state || ' ' || tries || ' ' || round(extract(epoch FROM not_before -"
+		" now()) / 60) FROM book_irc_search ORDER BY id DESC LIMIT 1", "waiting 1 15", WAIT));
+	bot_lists(fx, "!ShelfBot " NAME ".epub");
+	later(fx, 900);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state || ' ' || tries FROM book_irc_search ORDER BY id DESC LIMIT 1",
+		"listed 2", WAIT));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, ASKED), ==, 2);
+	/* Nothing was found: an answer, kept as a list is. */
+	axis_test_irc_on(fx->irc, ASKS "Copper", SAYS_NOTHING);
+	ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state FROM book_irc_search ORDER BY id DESC LIMIT 1", "nothing", WAIT));
+}
+
+/* Spec: a list that does not come in 10 minutes, whatever the bot said: an
+ * hour later once more, three times, then failed; and one that does not arrive
+ * whole, or cannot be read. */
+static void
+test_list_lost(Fixture *fx, gconstpointer data)
+{
+	guint which = GPOINTER_TO_UINT(data);
+	g_autoptr(GBytes) list = axis_test_irc_list("!ShelfBot " NAME ".epub");
+	g_autoptr(GBytes) broken = g_bytes_new_static("PK\003\004 is no list", 16);
+	AxisTestIrcOffer offer = { "search", LIST, which == 3 ? broken : list, 0, NULL, 0, 40, which == 1, 0 };
+	AxisBooksIrcTuning wait;
+	const gchar *minutes = which == 0 || which == 1 ? "60" : "15";
+	guint i;
+
+	if (which == 3)
+		offer.stop_after = 0;
+	fast(&wait);
+	wait.list = 400;
+	tune(fx, &wait);
+	/* It hears, and gives nothing; stalls; breaks off; or gives what is none. */
+	axis_test_irc_on(fx->irc, ASKS, ":search!s@bots.example.org NOTICE %n :Your search has been accepted");
+	if (which > 0)
+		axis_test_irc_offers(fx->irc, ASKS, 0, &offer);
+	start(fx);
+	ask(fx, fx->book, TRUE);
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *want = i < 2 ? g_strdup_printf("waiting %u %s", i + 1, minutes) : g_strdup_printf("failed 3 %s",
+			minutes);
+
+		visit_over(fx);
+		assert_q(fx, want, "SELECT state || ' ' || tries || ' ' || round(extract(epoch FROM not_before - now()) / 60)"
+			" FROM book_irc_search");
+		/* The bot spoke: it is not silent, and the source does not rest. */
+		assert_q(fx, "0 true", "SELECT i.silent || ' ' || (s.rest_reason IS NULL) FROM book_irc i JOIN book_source s"
+			" ON s.id = i.source_id");
+		later(fx, 3600);
+		minute(fx);
+	}
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 3);
+	assert_q(fx, "1", "SELECT count(*) FROM book_event WHERE text LIKE 'IRC was asked for it three times%%'");
+}
+
+/* Spec: Nobody answers: three searches in a row to which the search bot says
+ * nothing, and the source rests for a day. */
+static void
+test_nobody_answers(Fixture *fx, gconstpointer data)
+{
+	AxisBooksIrcTuning wait;
+	guint i;
+
+	fast(&wait);
+	wait.list = 200;
+	tune(fx, &wait);
+	/* One that says nothing, one that is answered, and the count begins again. */
+	axis_test_irc_on(fx->irc, ASKS "Answered", SAYS_NOTHING);
+	for (i = 0; i < 6; i++) {
+		g_autofree gchar *title = i == 1 ? g_strdup("Answered Lantern") : g_strdup_printf("Lantern Number %u", i + 100);
+
+		ask(fx, add_book(fx, title, "Bo Sample"), TRUE);
+	}
+	start(fx);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 5);
+	assert_q(fx, "no_answer 24 The search bot did not answer the last three searches.", "SELECT rest_reason || ' ' ||"
+		" round(extract(epoch FROM rest_until - now()) / 3600) || ' ' || refusal FROM book_source WHERE kind = 'irc'");
+	/* A person is told so, and nothing more is written. */
+	{
+		g_autofree gchar *why = NULL;
+		g_autoptr(GError) error = NULL;
+		AxisBooksIrcAsked asked = AXIS_BOOKS_IRC_ASKED_WAITS;
+
+		axis_books_irc_ask(fx->s.books, fx->book, TRUE, TRUE, FALSE, &asked, &why, &error);
+		g_assert_no_error(error);
+		g_assert_cmpint(asked, ==, AXIS_BOOKS_IRC_ASKED_NOT);
+		g_assert_cmpstr(why, ==, "The search bot did not answer the last three searches. See Book sources.");
+	}
+	/* The searches wait, and go on when the day is over. */
+	axis_test_irc_on(fx->irc, ASKS, SAYS_NOTHING);
+	later(fx, 86400);
+	minute(fx);
+	visit_over(fx);
+	assert_q(fx, "6", "SELECT count(*) FROM book_irc_search WHERE state = 'nothing'");
+}
+
+/* Spec: The list arrives: its releases are judged as any, and the book's
+ * search is made once more; also when one of it runs as it arrives. */
+static void
+test_list_arrives(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GString) lines = g_string_new("!ShelfBot " NAME " (Retail).epub  ::INFO:: 1.3MB\r\n"
+		"!LanternServ " NAME " (Retail).epub  ::INFO:: 1.31MB\r\n"
+		"!ShelfBot Bo Sample - Copper Lanterns.epub  ::INFO:: 1.3MB\r\n"
+		"!ShelfBot " NAME ".rar ::INFO:: 5MB\r\n");
+	g_autofree gchar *longest = g_strnfill(350 - 10 - 5 - (gsize)strlen(NAME) - 3, 'x');
+
+	be_real(fx);
+	/* A line of 350 bytes makes a release whose row passes the checks. */
+	g_string_append_printf(lines, "!ShelfBot " NAME " - %s.epub\r\n", longest);
+	bot_lists(fx, lines->str);
+	g_assert_cmpstr(look_for(fx, "list").outcome, ==, "listed");
+	assert_q(fx, "0", "SELECT count(*) FROM book_candidate");
+	/* The same search runs as the list arrives, and has read IRC's part. */
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO job (kind, queue, max_attempts, state, dedupe_key, payload, lease_token,"
+		" lease_expires_at, started_at, attempts) SELECT 'books.search', 'other', 2, 'running', 'books.search:' || id || ':list',"
+		" '{}', gen_random_uuid(), now() + interval '1 hour', now(), 1 FROM book");
+	start(fx);
+	visit_over(fx);
+	assert_q(fx, "listed true 4", "SELECT state || ' ' || for_list || ' ' || n_kept FROM book_irc_search");
+	minute(fx);
+	assert_q(fx, "t", "SELECT for_list FROM book_irc_search");
+	/* It has ended: the search is made. */
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM job WHERE dedupe_key LIKE 'books.search:%:list'");
+	minute(fx);
+	assert_q(fx, "f", "SELECT for_list FROM book_irc_search");
+	assert_q(fx, "list", "SELECT payload->>'cause' FROM job WHERE kind = 'books.search' ORDER BY id DESC LIMIT 1");
+
+	/* What it lists, judged by the profile. */
+	g_assert_cmpstr(look_for(fx, "list").outcome, ==, "listed");
+	assert_q(fx, "3 1 IRC direct", "SELECT count(*) || ' ' || count(*) FILTER (WHERE accepted) || ' ' || min(indexer) || ' ' ||"
+		" min(protocol) FROM book_candidate WHERE search_id = (SELECT max(id) FROM book_search)");
+	assert_q(fx, NAME " (Retail) (epub)", "SELECT split_part(name, ' [irc ', 1) FROM book_candidate WHERE accepted");
+	assert_q(fx, "300", "SELECT max(char_length(name)) FROM book_source_release");
+	/* Several bots are one release, and a use of the kind that counts for no
+	 * limit. */
+	assert_q(fx, "2", "SELECT count(*) FROM book_source_release r, jsonb_object_keys(r.fields) k WHERE k LIKE 'line%%'"
+		" AND r.name LIKE '%%(Retail)%%'");
+	assert_q(fx, "search 1,kept 1", "SELECT string_agg(kind || ' ' || n, ',' ORDER BY kind DESC) FROM (SELECT kind, count(*) AS n"
+		" FROM book_source_use GROUP BY kind) k");
+}
+
+/* Spec: "arrived" brings a book's next search forward and never back, and is
+ * none of the twenty; and the book that has a grab by then is not searched. */
+static void
+test_arrived(Fixture *fx, gconstpointer data)
+{
+	be_real(fx);
+	bot_lists(fx, "!ShelfBot Bo Sample - Copper Lanterns.epub");
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "nothing_found");
+	start(fx);
+	later(fx, 3600);
+	minute(fx);
+	visit_over(fx);
+	assert_q(fx, "arrived", "SELECT payload->>'cause' FROM job WHERE kind = 'books.search' ORDER BY id DESC LIMIT 1");
+	axis_test_db_exec(fx->s.t->db, "UPDATE book SET next_search_at = date_trunc('day', now()) + interval '3 days', search_floor_s ="
+		" 7200, searches_unfound = 4");
+	/* Nothing acceptable in it: nothing moves, and the channel is not asked for
+	 * what it has answered. */
+	g_assert_cmpstr(look_for(fx, "arrived").outcome, ==, "none_acceptable");
+	assert_q(fx, "true 7200 4", "SELECT (next_search_at = date_trunc('day', now()) + interval '3 days') || ' ' || search_floor_s"
+		" || ' ' || searches_unfound FROM book");
+	assert_q(fx, "t", "SELECT text LIKE 'Search after a source''s list came. %%' FROM book_event WHERE kind = 'searched'"
+		" ORDER BY id DESC LIMIT 1");
+	/* One that waits for a source brings it forward: here the day's files are
+	 * used up. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc_search SET list = '!ShelfBot " NAME ".epub' || chr(10), n_kept = 1");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source,"
+		" generate_series(1, 45) WHERE kind = 'irc'");
+	g_assert_cmpstr(look_for(fx, "arrived").outcome, ==, "waiting");
+	assert_q(fx, "t", "SELECT next_search_at <= greatest(date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day',"
+		" (now() AT TIME ZONE 'UTC') + interval '61 minutes') AT TIME ZONE 'UTC' FROM book");
+	/* Later than it is due already: it stays due. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book SET next_search_at = NULL");
+	g_assert_cmpstr(look_for(fx, "arrived").outcome, ==, "waiting");
+	assert_q(fx, NULL, "SELECT next_search_at FROM book");
+	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search WHERE state = 'waiting'");
+}
+
+/* ── What is left when no visit runs ────────────────────────────── */
+
+/* A fetch of a file from IRC that waits; its id. */
+static gchar *
+add_fetch(
+	Fixture     *fx,
+	const gchar *state
+){
+	return axis_test_sources_q(&fx->s, "INSERT INTO book_source_fetch (source_id, source_name, revision, release_name, file_key,"
+		" max_bytes, state, fields) SELECT id, name, revision, 'Ann Example - The Saltmere Ledger (epub) [irc aaaaaaaa]',"
+		" 'id:' || repeat('a', 64), 1000000, '%s', '{\"line1\": \"!ShelfBot Ann Example - The Saltmere Ledger.epub\"}'"
+		" FROM book_source WHERE kind = 'irc' RETURNING id", state);
+}
+
+typedef struct
+{
+	const gchar *sql;	/* nullable */
+	const gchar *fetch;	/* what became of it: state, fault, counted */
+	const gchar *says;	/* nullable */
+	const gchar *search;	/* what became of a search that waited */
+} Settled;
+
+static const Settled settled[] = {
+	{ "UPDATE book_source SET enabled = false WHERE kind = 'irc'", "failed source false", "IRC was switched off meanwhile.",
+	  "failed" },
+	{ "UPDATE book_source SET revision = revision + 1 WHERE kind = 'irc'", "failed source false", "IRC was changed since it listed "
+	  "this release: it has another network, channel or search bot. The next search asks it anew.", "failed" },
+	{ "UPDATE book_source SET rest_reason = 'refused', rest_until = 'infinity', refusal = 'Removed.' WHERE kind = 'irc'",
+	  "failed source false", "Removed. Nothing is sent until you act.", "failed" },
+	{ "UPDATE book_source SET rest_reason = 'certificate', rest_until = 'infinity', refusal = 'Not known.' WHERE kind = 'irc'",
+	  "failed source false", "Not known. Nothing is sent until you act.", "waiting" },
+	{ "UPDATE book_source SET rest_reason = 'no_answer', rest_until = now() + interval '30 minutes', refusal = 'No answer.'"
+	  " WHERE kind = 'irc'", "failed source false", NULL, "waiting" },
+	/* A quarter of an hour is waited out. */
+	{ "UPDATE book_source SET rest_reason = 'no_answer', rest_until = now() + interval '14 minutes', refusal = 'No answer.'"
+	  " WHERE kind = 'irc'", "queued - false", NULL, "waiting" },
+	{ "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source, generate_series(1, 45)"
+	  " WHERE kind = 'irc'", "failed source false", NULL, "waiting" },
+	{ "UPDATE book_source_fetch SET created_at = now() - interval '25 hours'", "failed source false",
+	  "No bot of the channel gave the file within a day.", "waiting" },
+	/* The outbound interface is down. */
+	{ NULL, "failed here false", "Nothing was sent to IRC: the outbound interface axisnone0 does not exist.", "waiting" }
+};
+
+/* Spec: a fetch waits and no visit runs, and the source cannot give it any
+ * more: it fails with the right fault, and nothing is on a blocklist. */
+static void
+test_settle(Fixture *fx, gconstpointer data)
+{
+	const Settled *one = &settled[GPOINTER_TO_UINT(data)];
+	g_autofree gchar *id = add_fetch(fx, "queued");
+	AxisOutboundTarget target;
+
+	ask(fx, fx->book, TRUE);
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM job WHERE kind = 'books.irc'");
+	if (one->sql != NULL) {
+		axis_test_db_exec(fx->s.t->db, one->sql);
+	} else {
+		g_autofree gchar *problem = NULL;
+
+		g_assert_true(axis_outbound_target_parse("axisnone0", &target, &problem));
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "outbound connections: *");
+		axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
+	}
+	minute(fx);
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	assert_q(fx, one->fetch, "SELECT state || ' ' || coalesce(fault, '-') || ' ' || counted FROM book_source_fetch WHERE id = %s", id);
+	if (one->says != NULL)
+		assert_q(fx, one->says, "SELECT message FROM book_source_fetch WHERE id = %s", id);
+	assert_q(fx, one->search, "SELECT state FROM book_irc_search");
+	assert_q(fx, "0", "SELECT count(*) FROM book_blocklist");
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 0);
+}
+
+/* Spec: IRC while the outbound interface is down: no visit begins, nothing is
+ * held against anybody, and the search goes when it is up again.  (That the
+ * connections themselves are refused is
+ * /outbound/book-sources/irc-interface-down in test-outbound.c.) */
+static void
+test_interface_down(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *problem = NULL;
+	AxisOutboundTarget target;
+
+	axis_test_irc_on(fx->irc, ASKS, SAYS_NOTHING);
+	g_assert_true(axis_outbound_target_parse("axisnone0", &target, &problem));
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "outbound connections: *");
+	axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_INTERNET);
+	start(fx);
+	/* A click queues a visit, which finds that nothing can be sent; and no
+	 * minute queues another. */
+	g_assert_cmpint(ask(fx, fx->book, TRUE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	visit_over(fx);
+	minute(fx);
+	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 0);
+	assert_q(fx, "waiting 0", "SELECT state || ' ' || tries FROM book_irc_search");
+	assert_q(fx, "0 true", "SELECT i.failures || ' ' || (s.rest_reason IS NULL) FROM book_irc i JOIN book_source s"
+		" ON s.id = i.source_id");
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	minute(fx);
+	visit_over(fx);
+	assert_q(fx, "nothing", "SELECT state FROM book_irc_search");
+}
+
+/* Spec: a row left asked, or in hand, by a crash, with the source off. */
+static void
+test_settle_left(Fixture *fx, gconstpointer data)
+{
+	gboolean off = data != NULL;
+	g_autofree gchar *id = add_fetch(fx, "fetching");
+
+	ask(fx, fx->book, TRUE);
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM job WHERE kind = 'books.irc'");
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc_search SET state = 'asked', asked_at = now(), tries = 1");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_irc_request (source_id, fetch_id, file_key, bot, line, state, offered_at,"
+		" size_bytes) SELECT source_id, id, file_key, 'shelfbot', fields->>'line1', 'taking', now(), 100 FROM book_source_fetch");
+	if (off)
+		switch_to(fx, FALSE);
+	minute(fx);
+	assert_q(fx, "ended lost", "SELECT state || ' ' || outcome FROM book_irc_request");
+	assert_q(fx, off ? "failed source" : "queued -", "SELECT state || ' ' || coalesce(fault, '-') FROM book_source_fetch");
+	assert_q(fx, off ? "failed" : "waiting", "SELECT state FROM book_irc_search");
+	/* It is held against nobody. */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(AxisBooksIrcBots) bots = axis_books_irc_bots_new(fx->s.books, fx->source, &error);
+
+		g_assert_no_error(error);
+		g_assert_true(axis_books_irc_bot_may(bots, "ShelfBot",
+			"id:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", NULL));
+	}
+}
+
+/* What a book has that wants no search any more. */
+static const gchar *const unwanted[] = {
+	"DELETE FROM book",
+	"INSERT INTO book_grab (book_id, release_name, protocol, name_key) SELECT id, 'x', 'torrent', 'x' FROM book",
+	"WITH f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,"
+	" inode, nlink, pinned, pinned_links, pinned_downloads, first_seen_generation, last_seen_generation, changed_generation)"
+	" SELECT b.root_id, r.volume_id, 'a.epub', 'book', 1000, 1, 0, 1, 0, 7001, 1, false, false, false, 1, 1, 1 FROM book b"
+	" JOIN library_root r ON r.id = b.root_id RETURNING id) INSERT INTO book_file (book_id, file_id, format, size_bytes, came)"
+	" SELECT b.id, f.id, 'epub', 1000, 'hand' FROM book b, f",
+	"INSERT INTO book_handover (book_id, root_id, volume_id, folder, folder_name, name, format, size_bytes, inode, sha256)"
+	" SELECT b.id, b.root_id, r.volume_id, 'ingest', 'Ingest', 'a.epub', 'epub', 1000, 1, repeat('a', 64) FROM book b"
+	" JOIN library_root r ON r.id = b.root_id",
+	"UPDATE book SET monitored = false"
+};
+
+/* Spec: A search whose book is gone, has a file, a hand-over or an open grab,
+ * or is not monitored, ends without a message. */
+static void
+test_settle_unwanted(Fixture *fx, gconstpointer data)
+{
+	guint which = GPOINTER_TO_UINT(data);
+
+	ask(fx, fx->book, FALSE);
+	later(fx, 3600);
+	axis_test_db_exec(fx->s.t->db, unwanted[which]);
+	start(fx);
+	minute(fx);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 0);
+	assert_q(fx, "failed 0", "SELECT state || ' ' || tries FROM book_irc_search");
+	/* And none is written for one that has it. */
+	if (which > 0) {
+		g_assert_cmpint(ask(fx, fx->book, FALSE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+		/* A person may still look for a book that is not monitored. */
+		g_assert_cmpint(ask(fx, fx->book, TRUE), ==, which == 4 ? AXIS_BOOKS_IRC_ASKED_WAITS : AXIS_BOOKS_IRC_ASKED_NOT);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1081,6 +1816,45 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/certificate/trusted-first", test_trusted_first, NULL);
 	ADD_CASE("/books/irc/settings", test_settings, NULL);
 
+	ADD_CASE("/books/irc/pace/spaced", test_pace_spaced, NULL);
+	ADD_CASE("/books/irc/pace/clock", test_pace_clock, NULL);
+	ADD_CASE("/books/irc/not-asked-twice/list", test_not_asked_twice, NULL);
+	ADD_CASE("/books/irc/not-asked-twice/nothing", test_not_asked_twice, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/not-asked-twice/one-question", test_one_question, NULL);
+	ADD_CASE("/books/irc/scheduler/others", test_scheduler, NULL);
+	ADD_CASE("/books/irc/scheduler/alone", test_scheduler_alone, NULL);
+	ADD_CASE("/books/irc/list-offer/earlier-question", test_list_offer, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/list-offer/stranger-with-a-mark", test_list_offer, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/list-offer/stranger", test_list_offer, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/list-offer/not-in-the-channel", test_list_offer, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/list-offer/list-bot", test_list_offer, GUINT_TO_POINTER(4));
+	ADD_CASE("/books/irc/list-offer/other-letters", test_list_offer, GUINT_TO_POINTER(5));
+	ADD_CASE("/books/irc/list-offer/too-large", test_list_offer, GUINT_TO_POINTER(6));
+	ADD_CASE("/books/irc/list-offer/words", test_list_words, NULL);
+	ADD_CASE("/books/irc/list-offer/none-in-time", test_list_lost, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/list-offer/stalls", test_list_lost, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/list-offer/breaks-off", test_list_lost, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/list-offer/no-list", test_list_lost, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/list-arrives/judged", test_list_arrives, NULL);
+	ADD_CASE("/books/irc/list-arrives/arrived", test_arrived, NULL);
+	ADD_CASE("/books/irc/nobody-answers", test_nobody_answers, NULL);
+	ADD_CASE("/books/irc/settle/off", test_settle, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/settle/changed", test_settle, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/settle/refused", test_settle, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/settle/certificate", test_settle, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/settle/long-rest", test_settle, GUINT_TO_POINTER(4));
+	ADD_CASE("/books/irc/settle/short-rest", test_settle, GUINT_TO_POINTER(5));
+	ADD_CASE("/books/irc/settle/day-spent", test_settle, GUINT_TO_POINTER(6));
+	ADD_CASE("/books/irc/settle/a-day", test_settle, GUINT_TO_POINTER(7));
+	ADD_CASE("/books/irc/settle/interface-down", test_settle, GUINT_TO_POINTER(8));
+	ADD_CASE("/books/irc/interface-down", test_interface_down, NULL);
+	ADD_CASE("/books/irc/settle/left", test_settle_left, NULL);
+	ADD_CASE("/books/irc/settle/left-and-off", test_settle_left, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/settle/book-gone", test_settle_unwanted, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/settle/open-grab", test_settle_unwanted, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/settle/has-a-file", test_settle_unwanted, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/settle/handed-over", test_settle_unwanted, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/settle/not-monitored", test_settle_unwanted, GUINT_TO_POINTER(4));
 
 
 	return g_test_run();
