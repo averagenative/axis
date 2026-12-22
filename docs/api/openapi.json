@@ -3024,6 +3024,597 @@
         }
       }
     },
+    "/api/v1/conversion-runs/{run_id}/units" : {
+      "get" : {
+        "operationId" : "list_conversion_run_units",
+        "summary" : "List a conversion run's movies and series.",
+        "description" : "The run's list a page at a time, as its page shows it: each movie or series with its position, its files, and what became of them. Movies and series taken out stay listed, marked.",
+        "tags" : [
+          "Conversions"
+        ],
+        "security" : [
+          {
+            "token" : [
+              "read"
+            ]
+          }
+        ],
+        "x-axis-scope" : "read",
+        "x-axis-effects" : "reads",
+        "x-axis-next" : "list_conversion_run_files for a series' episodes; take_out_of_conversion_run.",
+        "parameters" : [
+          {
+            "name" : "run_id",
+            "in" : "path",
+            "required" : true,
+            "description" : "The run's number.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 1,
+              "maximum" : 9007199254740991
+            }
+          },
+          {
+            "name" : "after",
+            "in" : "query",
+            "required" : false,
+            "description" : "The position the page starts after; 0 unless given.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 0,
+              "maximum" : 2147483647
+            }
+          },
+          {
+            "name" : "limit",
+            "in" : "query",
+            "required" : false,
+            "description" : "Units at most; 100 unless given.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 1,
+              "maximum" : 500
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "A page of a run's list.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ConversionRunUnitList"
+                },
+                "example" : {
+                  "items" : [
+                    {
+                      "position" : 1,
+                      "kind" : "movie",
+                      "title" : "Copper Road",
+                      "year" : 2002,
+                      "library_folder" : "Movies",
+                      "path" : "Copper Road (2002)",
+                      "files" : 1,
+                      "size" : 19000000000,
+                      "estimate" : 2400000000,
+                      "taken_out" : false,
+                      "beyond_cap" : false,
+                      "waiting" : 1,
+                      "asked" : 0,
+                      "done" : 0,
+                      "skipped" : 0,
+                      "failed" : 0
+                    }
+                  ],
+                  "more" : false
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "`invalid`: A value of the wrong type, out of its bounds, missing, or given twice. `token-in-address`: The request's address holds an API token. That token is revoked. `unknown-member`: A parameter or member this operation does not define.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "`token-expired`: The token's time is over. `unauthorized`: No token, a token that is not an API token, a revoked one, or one whose maker may not act now.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "`browser`: The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). `portal-address`: The request comes from, or for, one of the request portal's addresses.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "`not-found`: No such operation, or no such object. `not-found`: No such run or profile.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405" : {
+            "description" : "`method`: A method the path does not take.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429" : {
+            "description" : "`throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500" : {
+            "description" : "`internal`: A fault of Axis; the log has it.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversion-runs/{run_id}/units/{position}/files" : {
+      "get" : {
+        "operationId" : "list_conversion_run_files",
+        "summary" : "List the files of a movie or series in a conversion run.",
+        "description" : "A unit's files a page at a time, such as a series' episodes, with what became of each.",
+        "tags" : [
+          "Conversions"
+        ],
+        "security" : [
+          {
+            "token" : [
+              "read"
+            ]
+          }
+        ],
+        "x-axis-scope" : "read",
+        "x-axis-effects" : "reads",
+        "x-axis-next" : "take_out_of_conversion_run with file_ids.",
+        "parameters" : [
+          {
+            "name" : "run_id",
+            "in" : "path",
+            "required" : true,
+            "description" : "The run's number.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 1,
+              "maximum" : 9007199254740991
+            }
+          },
+          {
+            "name" : "position",
+            "in" : "path",
+            "required" : true,
+            "description" : "The unit's position.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 1,
+              "maximum" : 2147483647
+            }
+          },
+          {
+            "name" : "after",
+            "in" : "query",
+            "required" : false,
+            "description" : "The file position the page starts after; 0 unless given.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 0,
+              "maximum" : 2147483647
+            }
+          },
+          {
+            "name" : "limit",
+            "in" : "query",
+            "required" : false,
+            "description" : "Files at most; 100 unless given.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 1,
+              "maximum" : 500
+            }
+          }
+        ],
+        "responses" : {
+          "200" : {
+            "description" : "A page of a unit's files.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ConversionRunFileList"
+                },
+                "example" : {
+                  "items" : [
+                    {
+                      "id" : 4012,
+                      "position" : 3,
+                      "path" : "Lanterns/Season 01/Lanterns - S01E04.mkv",
+                      "season" : 1,
+                      "episode" : 4,
+                      "size" : 480000000,
+                      "estimate" : 190000000,
+                      "state" : "waiting",
+                      "conversion_id" : null,
+                      "reason" : null
+                    }
+                  ],
+                  "more" : false
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "`invalid`: A value of the wrong type, out of its bounds, missing, or given twice. `token-in-address`: The request's address holds an API token. That token is revoked. `unknown-member`: A parameter or member this operation does not define.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "`token-expired`: The token's time is over. `unauthorized`: No token, a token that is not an API token, a revoked one, or one whose maker may not act now.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "`browser`: The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). `portal-address`: The request comes from, or for, one of the request portal's addresses.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "`not-found`: No such operation, or no such object. `not-found`: No such run or profile.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405" : {
+            "description" : "`method`: A method the path does not take.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429" : {
+            "description" : "`throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500" : {
+            "description" : "`internal`: A fault of Axis; the log has it.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/conversion-runs/{run_id}/take-out" : {
+      "post" : {
+        "operationId" : "take_out_of_conversion_run",
+        "summary" : "Take movies, series or files out of a conversion run.",
+        "description" : "As Take out of the run on the run's page: what is taken out is never converted by this run. Name units or file_ids to take out, or keep_units to keep only those and take out every other. Only files that wait can be taken out; what is being converted or done stays.",
+        "tags" : [
+          "Conversions"
+        ],
+        "security" : [
+          {
+            "token" : [
+              "act"
+            ]
+          }
+        ],
+        "x-axis-scope" : "act",
+        "x-axis-effects" : "changes conversion runs",
+        "x-axis-next" : "list_conversion_run_units to see what is left, then start_conversion_run.",
+        "parameters" : [
+          {
+            "name" : "run_id",
+            "in" : "path",
+            "required" : true,
+            "description" : "The run: ready, running, idle or paused.",
+            "schema" : {
+              "type" : "integer",
+              "minimum" : 1,
+              "maximum" : 9007199254740991
+            }
+          }
+        ],
+        "requestBody" : {
+          "required" : true,
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "object",
+                "additionalProperties" : false,
+                "required" : [],
+                "properties" : {
+                  "units" : {
+                    "type" : "array",
+                    "items" : {
+                      "type" : "integer"
+                    },
+                    "description" : "Positions of movies or series to take out: every file of each that waits.",
+                    "minItems" : 1,
+                    "maxItems" : 1000
+                  },
+                  "file_ids" : {
+                    "type" : "array",
+                    "items" : {
+                      "type" : "integer",
+                      "minimum" : 1,
+                      "maximum" : 9007199254740991
+                    },
+                    "description" : "Files to take out, such as single episodes: each must still wait.",
+                    "minItems" : 1,
+                    "maxItems" : 1000
+                  },
+                  "keep_units" : {
+                    "type" : "array",
+                    "items" : {
+                      "type" : "integer"
+                    },
+                    "description" : "Positions of the only movies or series to keep: every other one is taken out. Not with units. Each must be in the list, or nothing is taken out.",
+                    "minItems" : 1,
+                    "maxItems" : 1000
+                  }
+                }
+              },
+              "example" : {
+                "keep_units" : [
+                  3,
+                  7
+                ]
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "description" : "One conversion run.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ConversionRunAnswer"
+                },
+                "example" : {
+                  "run" : {
+                    "id" : 5,
+                    "profile" : "movies-hevc",
+                    "version" : 2,
+                    "proven" : true,
+                    "scope" : "movies",
+                    "state" : "ready",
+                    "outcome" : null,
+                    "standing" : false,
+                    "units" : 2,
+                    "files" : 2,
+                    "waiting" : 2,
+                    "list_text" : null,
+                    "pause_text" : null,
+                    "wait_text" : null,
+                    "created_at" : "2031-03-02T09:05:00Z",
+                    "started_at" : null,
+                    "finished_at" : null,
+                    "page" : "/conversions/runs/5"
+                  }
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "`invalid`: Nothing named, or units with keep_units. `invalid`: A value of the wrong type, out of its bounds, missing, or given twice. `token-in-address`: The request's address holds an API token. That token is revoked. `unknown-member`: A parameter or member this operation does not define.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "`token-expired`: The token's time is over. `unauthorized`: No token, a token that is not an API token, a revoked one, or one whose maker may not act now.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403" : {
+            "description" : "`browser`: The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). `portal-address`: The request comes from, or for, one of the request portal's addresses. `scope`: The token may read only.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "`not-found`: No such operation, or no such object. `not-found`: No such run, movie, series or file in it.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405" : {
+            "description" : "`method`: A method the path does not take.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "`state`: The run is not in a state that allows it, or a file named no longer waits.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413" : {
+            "description" : "`too-large`: The body is over 16 KiB.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415" : {
+            "description" : "`content-type`: The body is not application/json.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429" : {
+            "description" : "`throttled`: Too many wrong tokens from this address. `token-limit`: The token's budget for a minute is spent.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500" : {
+            "description" : "`internal`: A fault of Axis; the log has it.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "`busy`: The daemon does not hold its database, or the API's queue is full.",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/conversion-settings" : {
       "get" : {
         "operationId" : "list_conversion_settings",
@@ -3478,6 +4069,228 @@
         "properties" : {
           "run" : {
             "$ref" : "#/components/schemas/ConversionRun"
+          }
+        }
+      },
+      "ConversionRunFile" : {
+        "type" : "object",
+        "description" : "A file of a run's list.",
+        "additionalProperties" : false,
+        "required" : [
+          "id",
+          "position",
+          "path",
+          "season",
+          "episode",
+          "size",
+          "estimate",
+          "state",
+          "conversion_id",
+          "reason"
+        ],
+        "properties" : {
+          "id" : {
+            "type" : "integer",
+            "minimum" : 1,
+            "maximum" : 9007199254740991,
+            "description" : "The file's entry in the run: what take_out_of_conversion_run's file_ids take."
+          },
+          "position" : {
+            "type" : "integer",
+            "description" : "Its place in the run's list."
+          },
+          "path" : {
+            "type" : "string",
+            "description" : "The file within its library folder."
+          },
+          "season" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "description" : "An episode's season."
+          },
+          "episode" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "description" : "An episode's number."
+          },
+          "size" : {
+            "type" : "integer",
+            "description" : "Its size in bytes."
+          },
+          "estimate" : {
+            "type" : "integer",
+            "description" : "Its estimated size after, in bytes."
+          },
+          "state" : {
+            "type" : "string",
+            "x-axis-list" : "open",
+            "description" : "waiting, asked, done, skipped, failed or removed (taken out)."
+          },
+          "conversion_id" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "minimum" : 1,
+            "maximum" : 9007199254740991,
+            "description" : "Its conversion, once asked for."
+          },
+          "reason" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "Why it was skipped, failed or taken out, in Axis's words."
+          }
+        }
+      },
+      "ConversionRunFileList" : {
+        "type" : "object",
+        "description" : "A page of a unit's files.",
+        "additionalProperties" : false,
+        "required" : [
+          "items",
+          "more"
+        ],
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ConversionRunFile"
+            },
+            "description" : "The unit's files in list order, after the position given."
+          },
+          "more" : {
+            "type" : "boolean",
+            "description" : "Others follow: ask again with after set to the last position."
+          }
+        }
+      },
+      "ConversionRunUnit" : {
+        "type" : "object",
+        "description" : "A movie or series of a run's list.",
+        "additionalProperties" : false,
+        "required" : [
+          "position",
+          "kind",
+          "title",
+          "year",
+          "library_folder",
+          "path",
+          "files",
+          "size",
+          "estimate",
+          "taken_out",
+          "beyond_cap",
+          "waiting",
+          "asked",
+          "done",
+          "skipped",
+          "failed"
+        ],
+        "properties" : {
+          "position" : {
+            "type" : "integer",
+            "description" : "Its place in the run's list: what take_out_of_conversion_run's units and keep_units take, and list_conversion_run_files' path."
+          },
+          "kind" : {
+            "type" : "string",
+            "x-axis-list" : "open",
+            "description" : "What the unit is: a movie, a series, or a file of no title."
+          },
+          "title" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "The movie's or series' title, when the unit is one."
+          },
+          "year" : {
+            "type" : [
+              "integer",
+              "null"
+            ],
+            "description" : "Its year, when known."
+          },
+          "library_folder" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "The library folder's name."
+          },
+          "path" : {
+            "type" : [
+              "string",
+              "null"
+            ],
+            "description" : "Its folder or file within the library folder."
+          },
+          "files" : {
+            "type" : "integer",
+            "description" : "Its files in the list."
+          },
+          "size" : {
+            "type" : "integer",
+            "description" : "Their size in bytes."
+          },
+          "estimate" : {
+            "type" : "integer",
+            "description" : "Their estimated size after, in bytes."
+          },
+          "taken_out" : {
+            "type" : "boolean",
+            "description" : "It was taken out of the run."
+          },
+          "beyond_cap" : {
+            "type" : "boolean",
+            "description" : "It is past the run's limits."
+          },
+          "waiting" : {
+            "type" : "integer",
+            "description" : "Its files that wait: only those can be taken out."
+          },
+          "asked" : {
+            "type" : "integer",
+            "description" : "Its files being converted."
+          },
+          "done" : {
+            "type" : "integer",
+            "description" : "Its files converted."
+          },
+          "skipped" : {
+            "type" : "integer",
+            "description" : "Its files skipped."
+          },
+          "failed" : {
+            "type" : "integer",
+            "description" : "Its files that failed."
+          }
+        }
+      },
+      "ConversionRunUnitList" : {
+        "type" : "object",
+        "description" : "A page of a run's list.",
+        "additionalProperties" : false,
+        "required" : [
+          "items",
+          "more"
+        ],
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ConversionRunUnit"
+            },
+            "description" : "Units in list order, after the position given."
+          },
+          "more" : {
+            "type" : "boolean",
+            "description" : "Others follow: ask again with after set to the last position."
           }
         }
       },

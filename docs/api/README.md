@@ -32,5 +32,8 @@ How to make a token and drive Axis from an agent or a script is in the guide: [L
 | [resume_conversion_work](resume_conversion_work.md) | `POST /api/v1/conversion-work/resume` | `act` | Resume conversion work. |
 | [pause_conversion_run](pause_conversion_run.md) | `POST /api/v1/conversion-runs/{run_id}/pause` | `act` | Pause a running conversion run. |
 | [cancel_conversion_run](cancel_conversion_run.md) | `POST /api/v1/conversion-runs/{run_id}/cancel` | `act` | Cancel a conversion run. |
+| [list_conversion_run_units](list_conversion_run_units.md) | `GET /api/v1/conversion-runs/{run_id}/units` | `read` | List a conversion run's movies and series. |
+| [list_conversion_run_files](list_conversion_run_files.md) | `GET /api/v1/conversion-runs/{run_id}/units/{position}/files` | `read` | List the files of a movie or series in a conversion run. |
+| [take_out_of_conversion_run](take_out_of_conversion_run.md) | `POST /api/v1/conversion-runs/{run_id}/take-out` | `act` | Take movies, series or files out of a conversion run. |
 | [list_conversion_settings](list_conversion_settings.md) | `GET /api/v1/conversion-settings` | `read` | List the conversion settings. |
 | [set_conversion_setting](set_conversion_setting.md) | `POST /api/v1/conversion-settings` | `act` | Change a conversion setting. |

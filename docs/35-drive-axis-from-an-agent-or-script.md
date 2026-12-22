@@ -97,6 +97,20 @@ parameters and answers.
      --data '{"outcome": "trial"}' http://axis.example.com:7802/api/v1/conversion-runs/5/start
    ```
 
+   To convert only some of what the run lists, read its list and take the
+   rest out before you start it. Each movie or series has a `position`; a
+   series' episodes have an `id` each. `keep_units` keeps only the
+   positions named and takes out every other one (a position that is not
+   in the list takes out nothing); `units` takes out those named;
+   `file_ids` takes out single files, such as one episode.
+
+   ```sh
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" http://axis.example.com:7802/api/v1/conversion-runs/5/units
+   curl -sS -H "Authorization: Bearer $AXIS_TOKEN" http://axis.example.com:7802/api/v1/conversion-runs/5/units/2/files
+   curl -sS -X POST -H "Authorization: Bearer $AXIS_TOKEN" -H "Content-Type: application/json" \
+     --data '{"keep_units": [3, 7]}' http://axis.example.com:7802/api/v1/conversion-runs/5/take-out
+   ```
+
 5. Conversion work waits after every restart of Axis until it is resumed.
    Resume it:
 

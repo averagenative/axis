@@ -38,6 +38,8 @@
 - [x] 2d.1 `pause_conversion_run`, `cancel_conversion_run`: the run page's engine functions.
 - [x] 2d.2 `list_conversion_settings`, `set_conversion_setting`: the conversion settings (`convert.*`) only, never a secret, checked by the setting's own rules (`axis_settings_set()`); an audit line. A list setting cannot be given (a value is one line).
 - [x] 2d.3 Tests: `/api/conversions/settings`; the reference regenerated.
+- [x] 2d.4 `list_conversion_run_units`, `list_conversion_run_files`, `take_out_of_conversion_run` (owner's request, 2026-12-22): a run's list read a page at a time, and movies, series or single episodes taken out with the run page's own engine functions; `keep_units` keeps only those named, and a position not in the list takes out nothing.
+- [x] 2d.5 Tests: `/web/conversion-runs/api-take-out`; the reference regenerated.
 
 ## 3. Documentation
 

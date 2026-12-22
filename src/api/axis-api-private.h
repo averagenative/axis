@@ -31,6 +31,9 @@ void axis_api_op_start_conversion_run(AxisApiCall *call);
 void axis_api_op_resume_conversion_work(AxisApiCall *call);
 void axis_api_op_pause_conversion_run(AxisApiCall *call);
 void axis_api_op_cancel_conversion_run(AxisApiCall *call);
+void axis_api_op_list_conversion_run_units(AxisApiCall *call);
+void axis_api_op_list_conversion_run_files(AxisApiCall *call);
+void axis_api_op_take_out_of_conversion_run(AxisApiCall *call);
 void axis_api_op_list_conversion_settings(AxisApiCall *call);
 void axis_api_op_set_conversion_setting(AxisApiCall *call);
 

@@ -209,6 +209,79 @@ static const AxisApiSchema run_answer_schema = {
 	"ConversionRunAnswer", "One conversion run.", run_answer_members
 };
 
+static const AxisApiMember run_unit_members[] = {
+	{ "position", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its place in the run's list: what "
+		"take_out_of_conversion_run's units and keep_units take, and list_conversion_run_files' path." },
+	{ "kind", AXIS_API_TYPE_WORD, 0, NULL, TRUE, NULL, 0, "What the unit is: a movie, a series, or a file of no title." },
+	{ "title", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "The movie's or series' title, when "
+		"the unit is one." },
+	{ "year", AXIS_API_TYPE_INTEGER, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Its year, when known." },
+	{ "library_folder", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "The library folder's name." },
+	{ "path", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Its folder or file within the library "
+		"folder." },
+	{ "files", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its files in the list." },
+	{ "size", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Their size in bytes." },
+	{ "estimate", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Their estimated size after, in bytes." },
+	{ "taken_out", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "It was taken out of the run." },
+	{ "beyond_cap", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "It is past the run's limits." },
+	{ "waiting", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its files that wait: only those can be taken "
+		"out." },
+	{ "asked", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its files being converted." },
+	{ "done", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its files converted." },
+	{ "skipped", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its files skipped." },
+	{ "failed", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its files that failed." },
+	{ NULL }
+};
+
+static const AxisApiSchema run_unit_schema = {
+	"ConversionRunUnit", "A movie or series of a run's list.", run_unit_members
+};
+
+static const AxisApiMember run_unit_list_members[] = {
+	{ "items", AXIS_API_TYPE_ARRAY, 0, NULL, FALSE, &run_unit_schema, AXIS_API_TYPE_OBJECT, "Units in list order, "
+		"after the position given." },
+	{ "more", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "Others follow: ask again with after set to the last "
+		"position." },
+	{ NULL }
+};
+
+static const AxisApiSchema run_unit_list_schema = {
+	"ConversionRunUnitList", "A page of a run's list.", run_unit_list_members
+};
+
+static const AxisApiMember run_file_members[] = {
+	{ "id", AXIS_API_TYPE_ID, 0, NULL, FALSE, NULL, 0, "The file's entry in the run: what "
+		"take_out_of_conversion_run's file_ids take." },
+	{ "position", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its place in the run's list." },
+	{ "path", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "The file within its library folder." },
+	{ "season", AXIS_API_TYPE_INTEGER, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "An episode's season." },
+	{ "episode", AXIS_API_TYPE_INTEGER, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "An episode's number." },
+	{ "size", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its size in bytes." },
+	{ "estimate", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its estimated size after, in bytes." },
+	{ "state", AXIS_API_TYPE_WORD, 0, NULL, TRUE, NULL, 0, "waiting, asked, done, skipped, failed or removed (taken "
+		"out)." },
+	{ "conversion_id", AXIS_API_TYPE_ID, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Its conversion, once asked for." },
+	{ "reason", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Why it was skipped, failed or taken "
+		"out, in Axis's words." },
+	{ NULL }
+};
+
+static const AxisApiSchema run_file_schema = {
+	"ConversionRunFile", "A file of a run's list.", run_file_members
+};
+
+static const AxisApiMember run_file_list_members[] = {
+	{ "items", AXIS_API_TYPE_ARRAY, 0, NULL, FALSE, &run_file_schema, AXIS_API_TYPE_OBJECT, "The unit's files in "
+		"list order, after the position given." },
+	{ "more", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "Others follow: ask again with after set to the last "
+		"position." },
+	{ NULL }
+};
+
+static const AxisApiSchema run_file_list_schema = {
+	"ConversionRunFileList", "A page of a unit's files.", run_file_list_members
+};
+
 static const AxisApiMember resume_members[] = {
 	{ "was_held", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "The work was held (after a restart, or paused by "
 		"hand) until now." },
@@ -359,6 +432,39 @@ static const AxisApiParam start_run_params[] = {
 	{ NULL }
 };
 
+static const AxisApiParam run_units_params[] = {
+	{ "run_id", AXIS_API_IN_PATH, AXIS_API_TYPE_ID, TRUE, 0, 0, NULL, 0, NULL, "The run's number." },
+	{ "after", AXIS_API_IN_QUERY, AXIS_API_TYPE_INTEGER, FALSE, 0, G_MAXINT32, NULL, 0, NULL, "The position the page "
+		"starts after; 0 unless given." },
+	{ "limit", AXIS_API_IN_QUERY, AXIS_API_TYPE_INTEGER, FALSE, 1, 500, NULL, 0, NULL, "Units at most; 100 unless "
+		"given." },
+	{ NULL }
+};
+
+static const AxisApiParam run_files_params[] = {
+	{ "run_id", AXIS_API_IN_PATH, AXIS_API_TYPE_ID, TRUE, 0, 0, NULL, 0, NULL, "The run's number." },
+	{ "position", AXIS_API_IN_PATH, AXIS_API_TYPE_INTEGER, TRUE, 1, G_MAXINT32, NULL, 0, NULL, "The unit's "
+		"position." },
+	{ "after", AXIS_API_IN_QUERY, AXIS_API_TYPE_INTEGER, FALSE, 0, G_MAXINT32, NULL, 0, NULL, "The file position "
+		"the page starts after; 0 unless given." },
+	{ "limit", AXIS_API_IN_QUERY, AXIS_API_TYPE_INTEGER, FALSE, 1, 500, NULL, 0, NULL, "Files at most; 100 unless "
+		"given." },
+	{ NULL }
+};
+
+static const AxisApiParam take_out_params[] = {
+	{ "run_id", AXIS_API_IN_PATH, AXIS_API_TYPE_ID, TRUE, 0, 0, NULL, 0, NULL, "The run: ready, running, idle or "
+		"paused." },
+	{ "units", AXIS_API_IN_BODY, AXIS_API_TYPE_ARRAY, FALSE, 1, 1000, NULL, AXIS_API_TYPE_INTEGER, NULL, "Positions "
+		"of movies or series to take out: every file of each that waits." },
+	{ "file_ids", AXIS_API_IN_BODY, AXIS_API_TYPE_ARRAY, FALSE, 1, 1000, NULL, AXIS_API_TYPE_ID, NULL, "Files to "
+		"take out, such as single episodes: each must still wait." },
+	{ "keep_units", AXIS_API_IN_BODY, AXIS_API_TYPE_ARRAY, FALSE, 1, 1000, NULL, AXIS_API_TYPE_INTEGER, NULL,
+		"Positions of the only movies or series to keep: every other one is taken out. Not with units. Each must "
+		"be in the list, or nothing is taken out." },
+	{ NULL }
+};
+
 /* ── Errors ──────────────────────────────────────────────────── */
 
 static const AxisApiErrorUse profile_errors[] = {
@@ -391,6 +497,13 @@ static const AxisApiErrorUse run_errors[] = {
 	{ 409, "exists", "The same run is planned already; id names it." },
 	{ 409, "refused", "A rule refuses it, such as a standing run with a version that is not proven." },
 	{ 409, "state", "The run is not in a state that allows it." },
+	{ 0, NULL, NULL }
+};
+
+static const AxisApiErrorUse take_out_errors[] = {
+	{ 400, "invalid", "Nothing named, or units with keep_units." },
+	{ 404, "not-found", "No such run, movie, series or file in it." },
+	{ 409, "state", "The run is not in a state that allows it, or a file named no longer waits." },
 	{ 0, NULL, NULL }
 };
 
@@ -641,6 +754,51 @@ static const AxisApiErrorUse resume_errors[] = {
 		"\"page\": \"/conversions/runs/5\"}}", \
 		"plan_conversion_run, for another run.", \
 		axis_api_op_cancel_conversion_run \
+	}, \
+	{ \
+		"list_conversion_run_units", AXIS_API_GET, "/api/v1/conversion-runs/{run_id}/units", AXIS_API_SCOPE_READ, \
+		CONVERSIONS_AREA, \
+		"List a conversion run's movies and series.", \
+		"The run's list a page at a time, as its page shows it: each movie or series with its position, its " \
+		"files, and what became of them. Movies and series taken out stay listed, marked.", \
+		"reads", run_units_params, 200, &run_unit_list_schema, run_errors, \
+		"after=0&limit=100", "/api/v1/conversion-runs/5/units", \
+		"{\"items\": [{\"position\": 1, \"kind\": \"movie\", \"title\": \"Copper Road\", \"year\": 2002, " \
+		"\"library_folder\": \"Movies\", \"path\": \"Copper Road (2002)\", \"files\": 1, \"size\": 19000000000, " \
+		"\"estimate\": 2400000000, \"taken_out\": false, \"beyond_cap\": false, \"waiting\": 1, \"asked\": 0, " \
+		"\"done\": 0, \"skipped\": 0, \"failed\": 0}], \"more\": false}", \
+		"list_conversion_run_files for a series' episodes; take_out_of_conversion_run.", \
+		axis_api_op_list_conversion_run_units \
+	}, \
+	{ \
+		"list_conversion_run_files", AXIS_API_GET, "/api/v1/conversion-runs/{run_id}/units/{position}/files", \
+		AXIS_API_SCOPE_READ, CONVERSIONS_AREA, \
+		"List the files of a movie or series in a conversion run.", \
+		"A unit's files a page at a time, such as a series' episodes, with what became of each.", \
+		"reads", run_files_params, 200, &run_file_list_schema, run_errors, \
+		"after=0&limit=100", "/api/v1/conversion-runs/5/units/2/files", \
+		"{\"items\": [{\"id\": 4012, \"position\": 3, \"path\": \"Lanterns/Season 01/Lanterns - S01E04.mkv\", " \
+		"\"season\": 1, \"episode\": 4, \"size\": 480000000, \"estimate\": 190000000, \"state\": \"waiting\", " \
+		"\"conversion_id\": null, \"reason\": null}], \"more\": false}", \
+		"take_out_of_conversion_run with file_ids.", \
+		axis_api_op_list_conversion_run_files \
+	}, \
+	{ \
+		"take_out_of_conversion_run", AXIS_API_POST, "/api/v1/conversion-runs/{run_id}/take-out", \
+		AXIS_API_SCOPE_ACT, CONVERSIONS_AREA, \
+		"Take movies, series or files out of a conversion run.", \
+		"As Take out of the run on the run's page: what is taken out is never converted by this run. Name " \
+		"units or file_ids to take out, or keep_units to keep only those and take out every other. Only files " \
+		"that wait can be taken out; what is being converted or done stays.", \
+		"changes conversion runs", take_out_params, 200, &run_answer_schema, take_out_errors, \
+		"{\"keep_units\": [3, 7]}", "/api/v1/conversion-runs/5/take-out", \
+		"{\"run\": {\"id\": 5, \"profile\": \"movies-hevc\", \"version\": 2, \"proven\": true, " \
+		"\"scope\": \"movies\", \"state\": \"ready\", \"outcome\": null, \"standing\": false, \"units\": 2, " \
+		"\"files\": 2, \"waiting\": 2, \"list_text\": null, \"pause_text\": null, \"wait_text\": null, " \
+		"\"created_at\": \"2031-03-02T09:05:00Z\", \"started_at\": null, \"finished_at\": null, " \
+		"\"page\": \"/conversions/runs/5\"}}", \
+		"list_conversion_run_units to see what is left, then start_conversion_run.", \
+		axis_api_op_take_out_of_conversion_run \
 	}, \
 	{ \
 		"list_conversion_settings", AXIS_API_GET, "/api/v1/conversion-settings", AXIS_API_SCOPE_READ, \

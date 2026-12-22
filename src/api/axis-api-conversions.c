@@ -917,6 +917,288 @@ axis_api_op_cancel_conversion_run(AxisApiCall *call)
 	pause_or_cancel(call, TRUE);
 }
 
+/* ── A run's list, and taking out of it ───────────────────────── */
+
+/* 404 answered, FALSE, when there is no run @run_id. */
+static gboolean
+run_exists(
+	AxisApiCall *call,
+	gint64       run_id
+){
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	g_autoptr(GError) error = NULL;
+	AxisConversionRunInfo *info = NULL;
+
+	if (!axis_conversion_runs_get(engine->runs, run_id, &info, &error)) {
+		engine_error(call, error);
+		return FALSE;
+	}
+	if (info == NULL) {
+		axis_api_call_error(call, 404, "not-found", "There is no such conversion run.", "run_id");
+		return FALSE;
+	}
+	axis_conversion_run_info_free(info);
+	return TRUE;
+}
+
+static void
+add_int_or_null(
+	JsonBuilder *b,
+	const gchar *name,
+	gint64       value,
+	gboolean     known
+){
+	json_builder_set_member_name(b, name);
+	if (known)
+		json_builder_add_int_value(b, value);
+	else
+		json_builder_add_null_value(b);
+}
+
+void
+axis_api_op_list_conversion_run_units(AxisApiCall *call)
+{
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	gint64 run_id = axis_api_call_integer(call, "run_id", 0);
+	g_autoptr(GPtrArray) units = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonBuilder) b = json_builder_new();
+	gboolean more = FALSE;
+	guint i;
+
+	if (engine->runs == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	if (!run_exists(call, run_id))
+		return;
+	if (!axis_conversion_runs_units(engine->runs, run_id, (gint)axis_api_call_integer(call, "after", 0),
+	        (guint)axis_api_call_integer(call, "limit", 100), &units, &more, &error)) {
+		engine_error(call, error);
+		return;
+	}
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "items");
+	json_builder_begin_array(b);
+	for (i = 0; i < units->len; i++) {
+		const AxisConversionRunUnit *u = g_ptr_array_index(units, i);
+
+		json_builder_begin_object(b);
+		add_int(b, "position", u->position);
+		add_text(b, "kind", u->kind);
+		add_text(b, "title", u->title);
+		add_int_or_null(b, "year", u->year, u->year > 0);
+		add_text(b, "library_folder", u->root_name);
+		add_text(b, "path", u->rel_path);
+		add_int(b, "files", u->files);
+		add_int(b, "size", u->bytes);
+		add_int(b, "estimate", u->mid);
+		add_bool(b, "taken_out", u->removed);
+		add_bool(b, "beyond_cap", u->beyond_cap);
+		add_int(b, "waiting", u->waiting);
+		add_int(b, "asked", u->asked);
+		add_int(b, "done", u->done);
+		add_int(b, "skipped", u->skipped);
+		add_int(b, "failed", u->failed);
+		json_builder_end_object(b);
+	}
+	json_builder_end_array(b);
+	add_bool(b, "more", more);
+	json_builder_end_object(b);
+	axis_api_call_answer(call, json_builder_get_root(b));
+}
+
+void
+axis_api_op_list_conversion_run_files(AxisApiCall *call)
+{
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	gint64 run_id = axis_api_call_integer(call, "run_id", 0);
+	gint position = (gint)axis_api_call_integer(call, "position", 0);
+	g_autoptr(GPtrArray) entries = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonBuilder) b = json_builder_new();
+	AxisConversionRunUnit *unit = NULL;
+	gboolean more = FALSE;
+	guint i;
+
+	if (engine->runs == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	if (!run_exists(call, run_id))
+		return;
+	if (!axis_conversion_runs_unit(engine->runs, run_id, position, &unit, &error)) {
+		engine_error(call, error);
+		return;
+	}
+	if (unit == NULL) {
+		axis_api_call_error(call, 404, "not-found", "There is no such movie or series in this run.", "position");
+		return;
+	}
+	axis_conversion_run_unit_free(unit);
+	if (!axis_conversion_runs_entries(engine->runs, run_id, position, (gint)axis_api_call_integer(call, "after", 0),
+	        (guint)axis_api_call_integer(call, "limit", 100), &entries, &more, &error)) {
+		engine_error(call, error);
+		return;
+	}
+	json_builder_begin_object(b);
+	json_builder_set_member_name(b, "items");
+	json_builder_begin_array(b);
+	for (i = 0; i < entries->len; i++) {
+		const AxisConversionRunEntry *e = g_ptr_array_index(entries, i);
+
+		json_builder_begin_object(b);
+		add_int(b, "id", e->id);
+		add_int(b, "position", e->position);
+		add_text(b, "path", e->rel_path != NULL ? e->rel_path : "");
+		add_int_or_null(b, "season", e->season_number, e->season_number >= 0);
+		add_int_or_null(b, "episode", e->episode_number, e->season_number >= 0 && e->episode_number >= 0);
+		add_int(b, "size", e->size);
+		add_int(b, "estimate", e->mid);
+		add_text(b, "state", e->state);
+		add_int_or_null(b, "conversion_id", e->conversion_id, e->conversion_id > 0);
+		add_text(b, "reason", e->reason_text != NULL && e->reason_text[0] != '\0' ? e->reason_text : NULL);
+		json_builder_end_object(b);
+	}
+	json_builder_end_array(b);
+	add_bool(b, "more", more);
+	json_builder_end_object(b);
+	axis_api_call_answer(call, json_builder_get_root(b));
+}
+
+static gboolean
+ids_hold(
+	GArray *ids,
+	gint64  value
+){
+	guint i;
+
+	for (i = 0; ids != NULL && i < ids->len; i++) {
+		if (g_array_index(ids, gint64, i) == value)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Every unit of the run, in list order (AxisConversionRunUnit). */
+static gboolean
+all_units(
+	AxisConversionRuns  *runs,
+	gint64               run_id,
+	GPtrArray          **out,
+	GError             **error
+){
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_unit_free);
+	gint after = 0;
+	gboolean more = TRUE;
+
+	while (more) {
+		g_autoptr(GPtrArray) page = NULL;
+		guint i;
+
+		more = FALSE;
+		if (!axis_conversion_runs_units(runs, run_id, after, 500, &page, &more, error))
+			return FALSE;
+		for (i = 0; i < page->len; i++) {
+			AxisConversionRunUnit *u = g_ptr_array_index(page, i);
+
+			after = MAX(after, u->position);
+		}
+		/* The page's units move to the whole list. */
+		g_ptr_array_set_free_func(page, NULL);
+		for (i = 0; i < page->len; i++)
+			g_ptr_array_add(all, g_ptr_array_index(page, i));
+		if (page->len == 0)
+			break;
+	}
+	*out = g_steal_pointer(&all);
+	return TRUE;
+}
+
+void
+axis_api_op_take_out_of_conversion_run(AxisApiCall *call)
+{
+	const AxisApiEngine *engine = axis_api_call_engine(call);
+	gint64 run_id = axis_api_call_integer(call, "run_id", 0);
+	GArray *units = axis_api_call_ids(call, "units");
+	GArray *files = axis_api_call_ids(call, "file_ids");
+	GArray *keep = axis_api_call_ids(call, "keep_units");
+	const gchar *actor = axis_api_call_actor(call);
+	g_autoptr(GPtrArray) list = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (engine->runs == NULL) {
+		axis_api_call_busy(call, NULL);
+		return;
+	}
+	if ((units == NULL || units->len == 0) && (files == NULL || files->len == 0) && (keep == NULL || keep->len == 0)) {
+		axis_api_call_error(call, 400, "invalid", "Name units, file_ids or keep_units.", NULL);
+		return;
+	}
+	if (units != NULL && units->len > 0 && keep != NULL && keep->len > 0) {
+		axis_api_call_error(call, 400, "invalid", "units and keep_units are not given together.", "keep_units");
+		return;
+	}
+	if (!run_exists(call, run_id))
+		return;
+	{
+		g_autofree gchar *target = g_strdup_printf("conversion run %" G_GINT64_FORMAT, run_id);
+
+		axis_api_call_set_target(call, target);
+	}
+	if (!all_units(engine->runs, run_id, &list, &error)) {
+		engine_error(call, error);
+		return;
+	}
+	/* Every position named must be in the list before anything is taken
+	 * out: a mistyped keep_units must never empty the run. */
+	for (i = 0; units != NULL && i < units->len; i++) {
+		gint64 want = g_array_index(units, gint64, i);
+		gboolean found = FALSE;
+		guint j;
+
+		for (j = 0; j < list->len && !found; j++)
+			found = ((AxisConversionRunUnit *)g_ptr_array_index(list, j))->position == want;
+		if (!found) {
+			axis_api_call_error(call, 404, "not-found", "A position named in units is not in the run's list.",
+				"units");
+			return;
+		}
+	}
+	for (i = 0; keep != NULL && i < keep->len; i++) {
+		gint64 want = g_array_index(keep, gint64, i);
+		gboolean found = FALSE;
+		guint j;
+
+		for (j = 0; j < list->len && !found; j++)
+			found = ((AxisConversionRunUnit *)g_ptr_array_index(list, j))->position == want;
+		if (!found) {
+			axis_api_call_error(call, 404, "not-found", "A position named in keep_units is not in the run's list; "
+				"nothing was taken out.", "keep_units");
+			return;
+		}
+	}
+	for (i = 0; files != NULL && i < files->len; i++) {
+		if (!axis_conversion_runs_remove_entry(engine->runs, run_id, g_array_index(files, gint64, i), actor, &error)) {
+			engine_error(call, error);
+			return;
+		}
+	}
+	for (i = 0; i < list->len; i++) {
+		const AxisConversionRunUnit *u = g_ptr_array_index(list, i);
+		gboolean out = keep != NULL && keep->len > 0 ? !ids_hold(keep, u->position) : ids_hold(units, u->position);
+
+		if (!out || u->removed)
+			continue;
+		if (!axis_conversion_runs_remove_unit(engine->runs, run_id, u->position, actor, &error)) {
+			engine_error(call, error);
+			return;
+		}
+	}
+	answer_run(call, run_id);
+}
+
 /* ── The conversion settings ──────────────────────────────────── */
 
 static const gchar *
