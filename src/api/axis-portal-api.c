@@ -1300,6 +1300,8 @@ op_browse(Work *work)
 	    axis_requests_kind_on(self->requests, (AxisRequestKind)work->req->kind)) {
 		query.kind = kind;
 		query.list = list;
+		/* The viewer's languages, when the portal sent them (checked again by the reader). */
+		query.languages = (const gchar *const *)work->req->languages;
 		query.offset = (work->req->page - 1) * AXIS_PORTAL_TITLES_A_PAGE;
 		query.limit = AXIS_PORTAL_TITLES_A_PAGE;
 		called = TRUE;

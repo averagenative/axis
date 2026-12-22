@@ -14,8 +14,10 @@
 #include "web/axis-web-discover.h"
 
 #include <json-glib/json-glib.h>
+#include <libsoup/soup.h>
 #include <string.h>
 
+#include "core/axis-accept-language.h"
 #include "jobs/axis-job-registry.h"
 #include "web/axis-web-auth-input.h"
 #include "web/axis-web-auth-private.h"
@@ -311,6 +313,8 @@ typedef struct
 	gint          rating;	/* whole points: 5 to 8, 0 for any */
 	gboolean      hide;
 	gboolean      unreleased;	/* hide what has not come out yet */
+	gchar         language[4];	/* "" for the browser's own, "all", or a code */
+	gchar       **browser;	/* the languages the browser asks for (Accept-Language), nullable */
 	guint         page;
 	gchar        *done;
 	gint64        added;	/* the title an Add added, its card gone from a "hide" list; 0 for none */
@@ -352,6 +356,17 @@ wanted_from(
 	want->rating = param_int(request, "rating", 1, 9);
 	want->hide = g_strcmp0(htmx_request_get_query_param(request, "hide"), "yes") == 0;
 	want->unreleased = g_strcmp0(htmx_request_get_query_param(request, "unreleased"), "yes") == 0;
+	{
+		const gchar *language = htmx_request_get_query_param(request, "language");
+		SoupServerMessage *message = htmx_request_get_message(request);
+		const gchar *header = message != NULL ?
+			soup_message_headers_get_one(soup_server_message_get_request_headers(message), "Accept-Language") : NULL;
+
+		if (g_strcmp0(language, "all") == 0 || axis_accept_language_code_valid(language))
+			g_strlcpy(want->language, language, sizeof(want->language));
+		/* Bounded and strict, and kept nowhere but here: at most five codes. */
+		want->browser = axis_accept_language_parse(header);
+	}
 	want->page = MAX(1, param_int(request, "page", 1, MAX_PAGE));
 	if (done != NULL && done_message(done) != NULL)
 		want->done = g_strdup(done);
@@ -362,7 +377,7 @@ static gboolean
 filtered(const Wanted *want)
 {
 	return want->genre != 0 || want->year_from != 0 || want->year_to != 0 || want->rating != 0 || want->hide ||
-		want->unreleased;
+		want->unreleased || want->language[0] != '\0';
 }
 
 /* The address of @list (its page @page) with @want's filters, or without. */
@@ -389,6 +404,8 @@ list_url(
 			g_string_append(url, "&hide=yes");
 		if (want->unreleased)
 			g_string_append(url, "&unreleased=yes");
+		if (want->language[0] != '\0')
+			g_string_append_printf(url, "&language=%s", want->language);
 	}
 	if (page > 1)
 		g_string_append_printf(url, "&page=%u", page);
@@ -407,6 +424,9 @@ typedef struct
 	gint64             refresh_after;
 	AxisDiscoverPage   page;
 	GPtrArray         *genres;	/* AxisMetaGenre */
+	GPtrArray         *languages;	/* the original languages the stored list holds (codes) */
+	const gchar       *one[2];	/* the language that was chosen, for @shown */
+	const gchar *const *shown;	/* the languages the list is of, or %NULL for every one */
 	GPtrArray         *titles;	/* AxisMetaTitle *, borrowed from the page's items */
 	gchar            **posters;	/* one per item, nullable each */
 	AxisWebActionRun  *actions;
@@ -429,6 +449,8 @@ list_work_free(gpointer data)
 	axis_web_actions_run_free(work->actions);
 	g_clear_pointer(&work->titles, g_ptr_array_unref);
 	g_clear_pointer(&work->genres, g_ptr_array_unref);
+	g_clear_pointer(&work->languages, g_ptr_array_unref);
+	g_strfreev(work->want.browser);
 	axis_discover_page_clear(&work->page);
 	g_free(work->want.done);
 	g_free(work->added_text);
@@ -551,6 +573,17 @@ list_run(
 	query.min_rating = work->want.rating * 10;
 	query.hide_have = work->want.hide;
 	query.hide_unreleased = work->want.unreleased;
+	/* The languages of the list: the one chosen, or the browser's own, or
+	 * every one.  Recommendations are not filtered by it. */
+	if (strcmp(work->want.language, "all") == 0 || work->want.list == AXIS_META_LIST_RECOMMENDED) {
+		work->shown = NULL;
+	} else if (work->want.language[0] != '\0') {
+		work->one[0] = work->want.language;
+		work->shown = work->one;
+	} else {
+		work->shown = (const gchar *const *)work->want.browser;
+	}
+	query.languages = work->shown;
 	query.offset = (work->want.page - 1) * PAGE_SIZE;
 	query.limit = PAGE_SIZE;
 	if (work->n_lists == 0) {
@@ -560,7 +593,8 @@ list_run(
 	} else if (!axis_discover_read(self->discover, &query, &work->page, &work->error)) {
 		return;
 	}
-	if (!axis_discover_genres(self->discover, kind, &work->genres, &work->error))
+	if (!axis_discover_genres(self->discover, kind, &work->genres, &work->error) ||
+	    !axis_discover_languages(self->discover, kind, work->want.list, &work->languages, &work->error))
 		return;
 	added_text_read(self, work);
 
@@ -642,6 +676,85 @@ year_input(
 	return HTMX_NODE(input);
 }
 
+/* The name of a language code, or the code. */
+static const gchar *
+language_label(const gchar *code)
+{
+	const gchar *name = axis_meta_language_name(code);
+
+	return name != NULL ? name : code;
+}
+
+static gint
+language_by_name(
+	gconstpointer a,
+	gconstpointer b
+){
+	const gchar *x = *(const gchar *const *)a;
+	const gchar *y = *(const gchar *const *)b;
+	gint order = g_ascii_strcasecmp(language_label(x), language_label(y));
+
+	return order != 0 ? order : strcmp(x, y);
+}
+
+/* "Original language": the browser's own (the default), every language, and
+ * each other language that the stored list has, by name. */
+static HtmxNode *
+language_select(const ListWork *work)
+{
+	HtmxSelect *select = htmx_select_new_with_name("language");
+	const gchar *const *browser = (const gchar *const *)work->want.browser;
+	g_autoptr(GPtrArray) others = g_ptr_array_new();
+	const gchar *chosen = work->want.language;
+	gboolean chosen_listed = FALSE;
+	guint i;
+
+	if (browser != NULL) {
+		g_autoptr(GString) names = g_string_new(NULL);
+		g_autofree gchar *text = NULL;
+		HtmxOption *option;
+
+		for (i = 0; browser[i] != NULL; i++)
+			g_string_append_printf(names, "%s%s", i > 0 ? ", " : "", language_label(browser[i]));
+		text = g_strdup_printf("%s (your browser's)", names->str);
+		option = htmx_option_new_with_value("", text);
+		htmx_option_set_selected(option, chosen[0] == '\0');
+		ADD(select, option);
+	}
+	{
+		HtmxOption *option = htmx_option_new_with_value(browser != NULL ? "all" : "", "Every language");
+
+		htmx_option_set_selected(option, browser != NULL ? strcmp(chosen, "all") == 0 :
+			(chosen[0] == '\0' || strcmp(chosen, "all") == 0));
+		ADD(select, option);
+	}
+	for (i = 0; work->languages != NULL && i < work->languages->len; i++) {
+		const gchar *code = g_ptr_array_index(work->languages, i);
+
+		if (browser != NULL && g_strv_contains(browser, code))
+			continue;
+		g_ptr_array_add(others, (gpointer)code);
+	}
+	/* A language that was asked for in the address and is not in the list. */
+	for (i = 0; i < others->len; i++) {
+		if (strcmp(g_ptr_array_index(others, i), chosen) == 0)
+			chosen_listed = TRUE;
+	}
+	if (chosen[0] != '\0' && strcmp(chosen, "all") != 0 && !chosen_listed &&
+	    !(browser != NULL && g_strv_contains(browser, chosen)))
+		g_ptr_array_add(others, (gpointer)chosen);
+	g_ptr_array_sort(others, language_by_name);
+	for (i = 0; i < others->len; i++) {
+		const gchar *code = g_ptr_array_index(others, i);
+		HtmxOption *option = htmx_option_new_with_value(code, language_label(code));
+
+		htmx_option_set_selected(option, strcmp(chosen, code) == 0);
+		ADD(select, option);
+	}
+	/* A browser's own language that was asked for by its code. */
+	return HTMX_NODE(select);
+}
+
 /* The filters: a plain GET form of this page. */
 static HtmxNode *
 filters_form(const ListWork *work)
@@ -684,6 +797,8 @@ filters_form(const ListWork *work)
 		}
 	}
 	ADD(form, labelled("discover-rating", "Rating", HTMX_NODE(rating)));
+	if (work->want.list != AXIS_META_LIST_RECOMMENDED)
+		ADD(form, labelled("discover-language", "Original language", language_select(work)));
 	if (work->want.list != AXIS_META_LIST_RECOMMENDED) {
 		HtmxDiv *check = htmx_div_new();
 		HtmxInput *box = htmx_input_new(HTMX_INPUT_CHECKBOX);
@@ -983,6 +1098,7 @@ count_line(const ListWork *work)
 	g_autofree gchar *text = NULL;
 	const gchar *film = work->want.kind == AXIS_META_KIND_FILM ? "movie" : "series";
 	const gchar *films = work->want.kind == AXIS_META_KIND_FILM ? "movies" : "series";
+	gboolean unfiltered = FALSE;
 
 	if (!page->stored)
 		text = g_strdup("Axis has not fetched this list yet. It tries again within the hour.");
@@ -992,7 +1108,17 @@ count_line(const ListWork *work)
 	else if (work->want.unreleased && work->want.list == AXIS_META_LIST_UPCOMING)
 		text = g_strdup_printf("No %s is left: this list is of titles that are not out yet, and Hide unreleased hides "
 			"them. Clear the filters to see the list.", film);
-	else if (filtered(&work->want))
+	else if (work->shown != NULL) {
+		g_autoptr(GString) names = g_string_new(NULL);
+		guint i;
+
+		for (i = 0; work->shown[i] != NULL; i++)
+			g_string_append_printf(names, "%s%s", i > 0 ? ", " : "", language_label(work->shown[i]));
+		text = g_strdup_printf("No %s of this list matches these filters in the original language %s%s, among the "
+			"%u %s of this list that Axis keeps. ", film, names->str, work->want.language[0] == '\0' ?
+			" (your browser's)" : "", page->size, page->size == 1 ? film : films);
+		unfiltered = TRUE;
+	} else if (filtered(&work->want))
 		text = g_strdup_printf("No %s matches these filters among the %u %s of this list that Axis keeps. Change the "
 			"filters, or clear them.", film, page->size, page->size == 1 ? film : films);
 	else
@@ -1006,6 +1132,22 @@ count_line(const ListWork *work)
 		htmx_node_set_text_content(HTMX_NODE(words), text);
 		ADD(empty, words);
 		ADD(empty, axis_web_browser_link(first, "Go to the first page"));
+		return HTMX_NODE(empty);
+	}
+	if (unfiltered) {
+		/* The language is why: one link to every language, and the rest
+		 * of the filters as they are. */
+		HtmxP *empty = htmx_p_new();
+		HtmxSpan *words = htmx_span_new();
+		Wanted every = work->want;
+		g_autofree gchar *href = NULL;
+
+		g_strlcpy(every.language, "all", sizeof(every.language));
+		href = list_url(&every, every.list, 1, TRUE);
+		htmx_element_add_class(HTMX_ELEMENT(empty), "no-results");
+		htmx_node_set_text_content(HTMX_NODE(words), text);
+		ADD(empty, words);
+		ADD(empty, axis_web_browser_link(href, "Show every language"));
 		return HTMX_NODE(empty);
 	}
 	return axis_web_storage_text("no-results", text);

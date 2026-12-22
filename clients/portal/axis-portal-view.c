@@ -484,9 +484,11 @@ axis_portal_view_home(
 	const AxisPortalHello  *hello,
 	AxisPortalKind          kind,
 	const gchar            *list,
-	const AxisPortalTitles *titles
+	const AxisPortalTitles *titles,
+	AxisPortalLanguages     languages
 ){
 	GString *out = g_string_new(NULL);
+	const gchar *every = languages == AXIS_PORTAL_LANGUAGES_EVERY ? "&amp;language=all" : "";
 	guint i;
 
 	page_begin(out, "Browse", frame);
@@ -497,11 +499,11 @@ axis_portal_view_home(
 	}
 	g_string_append(out, "<nav class=\"tabs\">");
 	if (hello->movies)
-		g_string_append_printf(out, "<a%s href=\"/?kind=movie\">Movies</a>",
-			kind == AXIS_PORTAL_KIND_IS_MOVIE ? " class=\"here\"" : "");
+		g_string_append_printf(out, "<a%s href=\"/?kind=movie%s\">Movies</a>",
+			kind == AXIS_PORTAL_KIND_IS_MOVIE ? " class=\"here\"" : "", every);
 	if (hello->series)
-		g_string_append_printf(out, "<a%s href=\"/?kind=series\">TV</a>",
-			kind == AXIS_PORTAL_KIND_IS_SERIES ? " class=\"here\"" : "");
+		g_string_append_printf(out, "<a%s href=\"/?kind=series%s\">TV</a>",
+			kind == AXIS_PORTAL_KIND_IS_SERIES ? " class=\"here\"" : "", every);
 	g_string_append(out, "</nav>");
 	if (hello->lists[0] == NULL || list == NULL) {
 		element(out, "p", "notice", "There are no lists to browse yet. Search for a title by its name.");
@@ -518,12 +520,20 @@ axis_portal_view_home(
 		g_string_append_printf(out, "<a%s href=\"/?kind=%s&amp;list=", strcmp(hello->lists[i], list) == 0 ?
 			" class=\"here\"" : "", kind_word(kind));
 		axis_portal_view_escape(out, hello->lists[i]);
-		g_string_append(out, "\">");
+		g_string_append_printf(out, "%s\">", every);
 		axis_portal_view_escape(out, label);
 		g_string_append(out, "</a>");
 	}
 	g_string_append(out, "</nav>");
-	if (titles == NULL || titles->titles->len == 0) {
+	if (languages == AXIS_PORTAL_LANGUAGES_YOURS && (titles == NULL || titles->titles->len == 0)) {
+		/* The filter may be why: say so, and offer the way out. */
+		g_string_append(out, "<p class=\"notice\">This list holds no title in the languages your browser asks for. "
+			"<a href=\"/?kind=");
+		g_string_append(out, kind_word(kind));
+		g_string_append(out, "&amp;list=");
+		axis_portal_view_escape(out, list);
+		g_string_append(out, "&amp;language=all\">Show every language</a></p>");
+	} else if (titles == NULL || titles->titles->len == 0) {
 		element(out, "p", "notice", "This list holds nothing at the moment.");
 	} else {
 		cards(out, titles);
@@ -531,15 +541,27 @@ axis_portal_view_home(
 		if (titles->page > 1) {
 			g_string_append_printf(out, "<a href=\"/?kind=%s&amp;list=", kind_word(kind));
 			axis_portal_view_escape(out, list);
-			g_string_append_printf(out, "&amp;page=%u\">Earlier</a>", titles->page - 1);
+			g_string_append_printf(out, "&amp;page=%u%s\">Earlier</a>", titles->page - 1, every);
 		}
 		/* No link to a page that the portal would refuse. */
 		if (titles->more && titles->page < AXIS_PORTAL_MAX_PAGE) {
 			g_string_append_printf(out, "<a href=\"/?kind=%s&amp;list=", kind_word(kind));
 			axis_portal_view_escape(out, list);
-			g_string_append_printf(out, "&amp;page=%u\">More</a>", titles->page + 1);
+			g_string_append_printf(out, "&amp;page=%u%s\">More</a>", titles->page + 1, every);
 		}
 		g_string_append(out, "</nav>");
+	}
+	if (languages != AXIS_PORTAL_LANGUAGES_NONE &&
+	    !(languages == AXIS_PORTAL_LANGUAGES_YOURS && (titles == NULL || titles->titles->len == 0))) {
+		/* The choice, a link and no script: from the browser's languages to
+		 * every language, and back. */
+		g_string_append_printf(out, "<p class=\"language-choice\">%s <a href=\"/?kind=%s&amp;list=",
+			languages == AXIS_PORTAL_LANGUAGES_YOURS ?
+				"These titles are in the languages your browser asks for." : "These titles are in every language.",
+			kind_word(kind));
+		axis_portal_view_escape(out, list);
+		g_string_append(out, languages == AXIS_PORTAL_LANGUAGES_YOURS ?
+			"&amp;language=all\">Show every language</a></p>" : "\">Show only my languages</a></p>");
 	}
 	return page_end(out);
 }

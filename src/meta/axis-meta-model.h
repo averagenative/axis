@@ -493,6 +493,11 @@ axis_meta_country_valid(const gchar *country);
 gboolean
 axis_meta_language_valid(const gchar *language);
 
+/* The English name of a language code the provider gives ("en" is
+ * "English"), or %NULL for a code that has none here. */
+const gchar *
+axis_meta_language_name(const gchar *code);
+
 /**
  * axis_meta_title_check:
  * @title: an answer

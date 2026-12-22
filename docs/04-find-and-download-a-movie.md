@@ -142,6 +142,62 @@ says **Not available yet**:
 To search for such a movie now, open its page and, under **Settings for this
 movie**, set **Search from** to **In cinemas**.
 
+### Choose the languages of a Discover list
+
+TMDb ranks **Popular** and the other lists by popularity in the whole world,
+so a film that is a hit in one country can stand near the top for people who
+will never watch it. Axis therefore shows each list of TMDb in the languages
+that your browser asks for. A title counts by its original language, not by
+the language of the title that you read.
+
+1. Open **Media**, then **Discover**, and select a list such as **Popular**.
+2. Read the **Original language** box in the filters. It is set to your
+   browser's languages, for example **English (your browser's)**. A browser
+   that asks for English, then French, shows **English, French (your
+   browser's)**.
+3. To see other titles, choose **Every language** or one language by its name,
+   and select **Apply the filters**. The box offers the languages that the
+   stored list holds, so a language that has no title on the list is not
+   there.
+
+The list tabs, the page links and the way back after **Add to Movies** or
+**Hide from Discover** keep your choice. Axis does not remember it for your
+next visit: the box starts again at your browser's languages. The line
+"Showing 1 to 20 of 45 movies." counts the titles that are shown. A title
+whose original language TMDb does not give is always shown.
+
+The filter applies to the lists that TMDb gives: **Popular**, **Trending this
+week**, **Released**, **In cinemas** (**On the air** for series), **Coming
+soon** and **Top rated**. It does not apply to **Recommended for you**, to
+search, or to a title's own page.
+
+If your browser asks for no language that Axis can use, there is no filter and
+the box offers **Every language** only. If the filter leaves a list empty, the
+page says which language it filtered by and offers **Show every language**.
+
+Axis keeps five pages of each list, 100 titles, because the filter leaves
+fewer. Open **Settings** and find **Pages kept of each Discover list** to
+change that. An installation that changed the number keeps its own. Each page
+costs one request to TMDb each time Axis fetches a list, and Axis fetches a
+list again once it is 12 hours old by default.
+
+### Get lists for your country
+
+Two settings decide what the lists hold for you:
+
+- **Region (TMDb)**, in **Settings** under **Movie and TV details**, names the
+  country. It is two capital letters, and `US` by default. Axis sends it with
+  the movie lists, except **Trending this week**: it decides what is in
+  cinemas, what is coming soon and what came out to buy, rent or stream in
+  that country. The lists of series have no country.
+- **Language (TMDb)**, in the same card, is the language that titles and
+  summaries are written in. It does not choose which titles are listed.
+
+Popularity itself is worldwide: TMDb has no list of what is popular in one
+country. That is why Axis filters the lists by the original language of each
+title, as the previous section says. Together, the region and the language
+give a feed for a viewer in one country.
+
 ### Know when a movie counts as released
 
 With **Search from** set to **Released**, the default, Axis searches for a
@@ -1016,6 +1072,10 @@ itself.
 
 ## Verified
 
+- The language filter of the **Discover** lists, its box **Original language**,
+  and the five pages kept by default have run in the tests only, with made-up
+  titles and a stand-in for TMDb. They have not been seen in a browser yet, and
+  the lists have not been asked of the real TMDb with them.
 - The search that asks each kind at once, a search of one kind that does not
   wait for the others, and the **Books** section of **All** that arrives
   after the movies and TV have run in the tests only, with made-up titles

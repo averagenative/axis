@@ -76,15 +76,25 @@ axis_portal_view_message(
 	const gchar           *text
 );
 
+/* Whether the lists of the main page are of the browser's languages. */
+typedef enum
+{
+	AXIS_PORTAL_LANGUAGES_NONE,	/* the browser named none that can be used: no choice is offered */
+	AXIS_PORTAL_LANGUAGES_YOURS,	/* the lists are of the browser's languages */
+	AXIS_PORTAL_LANGUAGES_EVERY	/* the person chose every language */
+} AxisPortalLanguages;
+
 /* The lists to browse.  @list: the list shown (one of @hello's), or %NULL
- * when there is none; @titles: its titles, or %NULL. */
+ * when there is none; @titles: its titles, or %NULL; @languages: which
+ * languages they are of, for the link that changes it. */
 gchar *
 axis_portal_view_home(
 	const AxisPortalFrame  *frame,
 	const AxisPortalHello  *hello,
 	AxisPortalKind          kind,
 	const gchar            *list,
-	const AxisPortalTitles *titles
+	const AxisPortalTitles *titles,
+	AxisPortalLanguages     languages
 );
 
 /* The search page.  @query: (nullable) what was looked for; @kind: -1 for

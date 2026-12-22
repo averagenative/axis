@@ -113,6 +113,9 @@ axis_portal_op_needs_proof(AxisPortalOp op);
  * @page: 1 when the body gives none; a search's at most
  *   %AXIS_PORTAL_SEARCH_MAX_PAGE
  * @list: browse
+ * @languages: browse (optional): %NULL-ended codes of two or three lower-case
+ *   letters, one to five, each once; %NULL when the body gives none (a
+ *   portal of before, or a browser that asked for none): not filtered
  * @id: a title: title, art, request
  * @seasons: request, for a series: AXIS_PORTAL_SEASONS_*; -1 for a movie
  * @picked, @n_picked: the numbers of AXIS_PORTAL_SEASONS_PICKED, each once
@@ -134,6 +137,7 @@ typedef struct
 	gint          kind;
 	guint         page;
 	gchar        *list;
+	gchar       **languages;
 	gint64        id;
 	gint          seasons;
 	gint          picked[AXIS_PORTAL_MAX_SEASONS];

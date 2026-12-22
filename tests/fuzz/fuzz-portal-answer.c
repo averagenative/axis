@@ -230,7 +230,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				abort();
 		}
 		check_page(axis_portal_view_home(&frame, hello, hello->movies ? AXIS_PORTAL_KIND_IS_MOVIE :
-			AXIS_PORTAL_KIND_IS_SERIES, hello->lists[0], NULL));
+			AXIS_PORTAL_KIND_IS_SERIES, hello->lists[0], NULL, AXIS_PORTAL_LANGUAGES_YOURS));
 		break;
 	}
 	case 1: {
@@ -282,10 +282,14 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		hello.movies = TRUE;
 		hello.series = TRUE;
 		hello.lists = lists;
-		if (search)
+		if (search) {
 			check_page(axis_portal_view_search(&frame, "what \"was\" <typed>", -1, titles));
-		else
-			check_page(axis_portal_view_home(&frame, &hello, AXIS_PORTAL_KIND_IS_MOVIE, "popular", titles));
+		} else {
+			check_page(axis_portal_view_home(&frame, &hello, AXIS_PORTAL_KIND_IS_MOVIE, "popular", titles,
+				AXIS_PORTAL_LANGUAGES_YOURS));
+			check_page(axis_portal_view_home(&frame, &hello, AXIS_PORTAL_KIND_IS_MOVIE, "popular", titles,
+				AXIS_PORTAL_LANGUAGES_EVERY));
+		}
 		break;
 	}
 	case 5: {

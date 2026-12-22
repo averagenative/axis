@@ -1946,6 +1946,49 @@ test_answers(Fixture *fx, gconstpointer data)
 		g_assert_cmpuint(axis_test_plex_n_requests(fx->r->fa->api), ==, asked);
 	}
 
+	/* (discover-language) The viewer's languages: optional (a portal of
+	 * before sends none and the lists are unfiltered), and when given, one to
+	 * five codes of two or three lower-case letters, each once; a body that
+	 * breaks that is refused whole, as a member the operation does not define
+	 * is. */
+	{
+		static const gchar *const good[] = {
+			"[\"en\"]", "[\"en\",\"fr\",\"fil\"]", "[\"aa\",\"bb\",\"cc\",\"dd\",\"ee\"]", NULL
+		};
+		static const gchar *const bad[] = {
+			"[]", "[\"EN\"]", "[\"e\"]", "[\"engl\"]", "[\"en\",\"en\"]", "[\"e1\"]", "[\"\"]", "\"en\"", "7",
+			"null", "{}", "[1]", "[[\"en\"]]", "[\"aa\",\"bb\",\"cc\",\"dd\",\"ee\",\"ff\"]", "[\"en\",\"fr\"",
+			"[\"en\\u0000\"]", "[\"en\\n\"]", NULL
+		};
+		guint i;
+
+		for (i = 0; good[i] != NULL; i++) {
+			g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\",\"list\":\"popular\",\"kind\":\"movie\","
+				"\"languages\":%s}", robin, good[i]);
+			g_autofree gchar *answer = expect(fx, "browse", body, 200);
+			g_autoptr(JsonObject) object = object_of(answer);
+			g_autofree gchar *members = members_of(object);
+
+			g_assert_cmpstr(members, ==, "more,page,titles");
+		}
+		for (i = 0; bad[i] != NULL; i++) {
+			g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\",\"list\":\"popular\",\"kind\":\"movie\","
+				"\"languages\":%s}", robin, bad[i]);
+
+			g_free(expect(fx, "browse", body, 422));
+		}
+		/* Twice, and on an operation that has none. */
+		{
+			g_autofree gchar *twice = g_strdup_printf("{\"proof\":\"%s\",\"list\":\"popular\",\"kind\":\"movie\","
+				"\"languages\":[\"en\"],\"languages\":[\"fr\"]}", robin);
+			g_autofree gchar *search = g_strdup_printf("{\"proof\":\"%s\",\"query\":\"lantern\","
+				"\"languages\":[\"en\"]}", robin);
+
+			g_free(expect(fx, "browse", twice, 422));
+			g_free(expect(fx, "search", search, 422));
+		}
+	}
+
 	/* A title, and a series with its seasons. */
 	harbour = series(fx, AXIS_TEST_REQUESTS_HARBOUR);
 	{

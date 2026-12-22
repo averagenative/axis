@@ -1091,7 +1091,7 @@ test_wire_bodies(void)
 	bodies[n].op = AXIS_PORTAL_SEARCH;
 	bodies[n++].body = axis_portal_wire_search(proof, "harbour", 1, 2);
 	bodies[n].op = AXIS_PORTAL_BROWSE;
-	bodies[n++].body = axis_portal_wire_browse(proof, "top_rated", AXIS_PORTAL_KIND_IS_SERIES, 3);
+	bodies[n++].body = axis_portal_wire_browse(proof, "top_rated", AXIS_PORTAL_KIND_IS_SERIES, 3, NULL);
 	bodies[n].op = AXIS_PORTAL_TITLE;
 	bodies[n++].body = axis_portal_wire_title(proof, 7);
 	bodies[n].op = AXIS_PORTAL_REQUEST;
@@ -1124,9 +1124,37 @@ test_wire_bodies(void)
 	g_assert_null(axis_portal_wire_search(proof, "lantern", -1, 3));
 	g_assert_null(axis_portal_wire_search(proof, "lantern", 2, 1));
 	g_assert_null(axis_portal_wire_search(proof, "\xff\xfe", -1, 1));
-	g_assert_null(axis_portal_wire_browse(proof, "Popular", AXIS_PORTAL_KIND_IS_MOVIE, 1));
-	g_assert_null(axis_portal_wire_browse(proof, "popular\",\"kind\":\"x", AXIS_PORTAL_KIND_IS_MOVIE, 1));
-	g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 0));
+	g_assert_null(axis_portal_wire_browse(proof, "Popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, NULL));
+	g_assert_null(axis_portal_wire_browse(proof, "popular\",\"kind\":\"x", AXIS_PORTAL_KIND_IS_MOVIE, 1, NULL));
+	g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 0, NULL));
+	{
+		/* (discover-language) The languages go as a member the daemon's
+		 * reader takes whole; anything that is not one to five codes of two
+		 * or three lower-case letters, each once, is not sent. */
+		const gchar *const good[] = { "en", "fil", NULL };
+		const gchar *const upper[] = { "EN", NULL };
+		const gchar *const four[] = { "engl", NULL };
+		const gchar *const quote[] = { "e\"", NULL };
+		const gchar *const twice[] = { "en", "en", NULL };
+		const gchar *const six[] = { "aa", "bb", "cc", "dd", "ee", "ff", NULL };
+		const gchar *const none[] = { NULL };
+		g_autoptr(AxisPortalRequest) parsed = NULL;
+		gchar *body = axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, good);
+
+		g_assert_nonnull(body);
+		parsed = axis_portal_request_parse(AXIS_PORTAL_BROWSE, body, strlen(body), NULL);
+		g_assert_nonnull(parsed);
+		g_assert_true(parsed->valid);
+		g_assert_cmpuint(g_strv_length(parsed->languages), ==, 2);
+		g_assert_cmpstr(parsed->languages[1], ==, "fil");
+		axis_portal_wire_free(body);
+		g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, upper));
+		g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, four));
+		g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, quote));
+		g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, twice));
+		g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, six));
+		g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, none));
+	}
 	g_assert_null(axis_portal_wire_request(proof, 7, AXIS_PORTAL_KIND_IS_SERIES, AXIS_PORTAL_ASK_PICKED, NULL, 0));
 	g_assert_null(axis_portal_wire_request(proof, 7, AXIS_PORTAL_KIND_IS_SERIES, AXIS_PORTAL_ASK_PICKED, twice, 2));
 	g_assert_null(axis_portal_wire_request(proof, 7, (AxisPortalKind)5, AXIS_PORTAL_ASK_ALL, NULL, 0));
@@ -1921,6 +1949,120 @@ test_list_names(Fixture *fx, gconstpointer data)
 		asked = asked || (strcmp(call->op, "browse") == 0 && strstr(call->body, "\"list\":\"released\"") != NULL);
 	}
 	g_assert_true(asked);
+}
+
+/* The main page for a browser that sends @language (NULL: none). */
+static AxisTestReply
+home_in(
+	Fixture     *fx,
+	const gchar *cookie,
+	const gchar *language,
+	const gchar *path
+){
+	const gchar *const more[] = { "Accept-Language", language, NULL };
+
+	return send_from(fx, "GET", path, cookie, NULL, NULL, language != NULL ? more : NULL);
+}
+
+/* Spec (portal, discover-language): The lists are of the viewer's languages
+ * -- the portal reads the browser's Accept-Language itself, bounded and
+ * strictly, sends the daemon at most five codes, and offers a link to every
+ * language and back; nothing of the header is logged or sent as it came. */
+static void
+test_languages(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *cookie = login_robin(fx);
+	AxisTestReply reply;
+	g_autoptr(GString) long_header = g_string_new("en");
+	guint i;
+
+	script(fx, "hello", 200, "{\"protocol\":1,\"kinds\":[\"movie\",\"series\"],\"lists\":[\"popular\","
+		"\"top_rated\"],\"show_names\":true}");
+	script(fx, "browse", 200, "{\"titles\":[" TITLE_MOVIE "],\"page\":1,\"more\":true}");
+
+	/* No header: no member, no choice offered. */
+	reply = home_in(fx, cookie, NULL, "/");
+	assert_status(&reply, 200);
+	assert_lacks(last_call(fx, "browse")->body, "languages");
+	assert_lacks(reply.body, "Show every language");
+	axis_test_reply_clear(&reply);
+
+	/* The usual header: the primary parts, in order, and the way out. */
+	reply = home_in(fx, cookie, "en-US,en;q=0.9,fr;q=0.8", "/");
+	assert_status(&reply, 200);
+	assert_has(last_call(fx, "browse")->body, "\"languages\":[\"en\",\"fr\"]");
+	assert_has(reply.body, "These titles are in the languages your browser asks for.");
+	assert_has(reply.body, "<a href=\"/?kind=movie&amp;list=popular&amp;language=all\">Show every language</a>");
+	assert_has(reply.body, "href=\"/?kind=movie&amp;list=popular&amp;page=2\">More</a>");
+	axis_test_reply_clear(&reply);
+
+	/* Every language: no member, the choice is kept by the tabs and the
+	 * paging, and there is a way back. */
+	reply = home_in(fx, cookie, "en-US,en;q=0.9", "/?language=all");
+	assert_status(&reply, 200);
+	assert_lacks(last_call(fx, "browse")->body, "languages");
+	assert_has(reply.body, "These titles are in every language.");
+	assert_has(reply.body, "<a href=\"/?kind=movie&amp;list=popular\">Show only my languages</a>");
+	assert_has(reply.body, "href=\"/?kind=movie&amp;list=top_rated&amp;language=all\"");
+	assert_has(reply.body, "href=\"/?kind=series&amp;language=all\"");
+	assert_has(reply.body, "href=\"/?kind=movie&amp;list=popular&amp;page=2&amp;language=all\">More</a>");
+	axis_test_reply_clear(&reply);
+	/* Anything but "all" is no choice. */
+	reply = home_in(fx, cookie, "en", "/?language=fr");
+	assert_status(&reply, 200);
+	assert_has(last_call(fx, "browse")->body, "\"languages\":[\"en\"]");
+	axis_test_reply_clear(&reply);
+
+	/* Hostile headers send nothing: "*", junk, weights of nothing, a control
+	 * character that a client could still send, an oversized value. */
+	for (i = 0; i < 600; i++)
+		g_string_append(long_header, ",en");
+	{
+		const gchar *const hostile[] = { "*", "*;q=0", "en;q=0", "123, a, abcdefghijkl", "en_US", "\xc3\xa9n",
+			"zh-", long_header->str, NULL };
+
+		for (i = 0; hostile[i] != NULL; i++) {
+			reply = home_in(fx, cookie, hostile[i], "/");
+			assert_status(&reply, 200);
+			assert_lacks(last_call(fx, "browse")->body, "languages");
+			assert_lacks(reply.body, "Show every language");
+			axis_test_reply_clear(&reply);
+		}
+	}
+	/* At most five, each of two or three lower-case letters, each once. */
+	reply = home_in(fx, cookie, "EN-gb, fr-CA;q=0.9, de, es, it, pt, ru, EN;q=0.1, zh-Hant-TW", "/");
+	assert_status(&reply, 200);
+	assert_has(last_call(fx, "browse")->body, "\"languages\":[\"en\",\"de\",\"es\",\"it\",\"pt\"]");
+	axis_test_reply_clear(&reply);
+	reply = home_in(fx, cookie, "zh-Hant-TW", "/");
+	assert_status(&reply, 200);
+	assert_has(last_call(fx, "browse")->body, "\"languages\":[\"zh\"]");
+	axis_test_reply_clear(&reply);
+
+	/* A list that the filter leaves empty says so and offers every language. */
+	script(fx, "browse", 200, "{\"titles\":[],\"page\":1,\"more\":false}");
+	reply = home_in(fx, cookie, "en", "/");
+	assert_status(&reply, 200);
+	assert_has(reply.body, "This list holds no title in the languages your browser asks for.");
+	assert_has(reply.body, "href=\"/?kind=movie&amp;list=popular&amp;language=all\">Show every language</a>");
+	axis_test_reply_clear(&reply);
+	reply = home_in(fx, cookie, NULL, "/");
+	assert_has(reply.body, "This list holds nothing at the moment.");
+	axis_test_reply_clear(&reply);
+
+	/* Nothing of the header is logged, and no other call carries it. */
+	reply = home_in(fx, cookie, "qz-Lanternorchard, en;q=0.4", "/");
+	axis_test_reply_clear(&reply);
+	assert_lacks(log_text->str, "Lanternorchard");
+	for (i = 0; i < fx->calls->len; i++) {
+		const Call *call = g_ptr_array_index(fx->calls, i);
+
+		assert_lacks(call->body, "Lanternorchard");
+		assert_lacks(call->headers, "Lanternorchard");
+		assert_lacks(call->headers, "Accept-Language");
+		if (strstr(call->body, "languages") != NULL)
+			g_assert_cmpstr(call->op, ==, "browse");
+	}
 }
 
 /* Spec (portal): Headers -- every answer carries the engine interface's
@@ -4539,6 +4681,7 @@ main(int argc, char **argv)
 	ADD("/portal/pages/state-and-form", MODE_PROXY, test_state_and_form);
 	ADD("/portal/pages/provider-text", MODE_PROXY, test_provider_text);
 	ADD("/portal/pages/list-names", MODE_PROXY, test_list_names);
+	ADD("/portal/pages/languages", MODE_PROXY, test_languages);
 	ADD("/portal/pages/failure-plain-words", MODE_PROXY, test_failure_words);
 	ADD("/portal/pages/engine-paths", MODE_PROXY, test_engine_paths);
 	ADD("/portal/pages/way-back", MODE_PROXY, test_way_back);

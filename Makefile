@@ -242,6 +242,7 @@ AXIS_WORKER    := $(OUTDIR)/axis-worker
 # A file joins the list here, by name.  Everything of clients/portal/ but
 # main.c is libaxis-portal.a, so that the tests run the portal's own code.
 PORTAL_SHARED_SOURCES := \
+	$(SRCDIR)/core/axis-accept-language.c \
 	$(SRCDIR)/core/axis-proxy.c \
 	$(SRCDIR)/core/axis-proxy-resolver.c \
 	$(SRCDIR)/core/axis-setting-units.c \
@@ -284,7 +285,7 @@ FUZZ_SOURCES     := $(sort $(wildcard $(TESTDIR)/fuzz/fuzz-*.c))
 FUZZ_BINS        := $(patsubst $(TESTDIR)/fuzz/%.c,$(FUZZ_OUTDIR)/%,$(FUZZ_SOURCES))
 FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-path.c \
                     $(SRCDIR)/web/axis-web-preview-parse.c \
-                    $(SRCDIR)/core/axis-proxy.c $(SRCDIR)/web/axis-web-auth-input.c \
+                    $(SRCDIR)/core/axis-proxy.c $(SRCDIR)/core/axis-accept-language.c $(SRCDIR)/web/axis-web-auth-input.c \
                     $(SRCDIR)/core/axis-outbound-parse.c $(SRCDIR)/core/axis-outbound.c \
                     $(SRCDIR)/web/axis-web-hub-topic.c $(SRCDIR)/core/axis-setting-units.c \
                     $(SRCDIR)/storage/axis-volume-marker-parse.c $(SRCDIR)/storage/axis-storage-path.c \
