@@ -9,7 +9,8 @@
  * what a file must be, whose fault a failure is and how long the release
  * waits for it, a fetch that is removed, cut short or taken up again, a
  * source that is switched off or changed during one, the folder in the work
- * area, and that no other client gets a release of a direct source.  The
+ * area, a file behind a redirect that its source's definition expects, and
+ * that no other client gets a release of a direct source.  The
  * source is "Public Shelf" of tests/axis-test-sources.h, on loopback.
  */
 
@@ -315,6 +316,133 @@ test_page_in_place(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 }
 
+static void
+assert_has(
+	const gchar *text,
+	const gchar *words
+){
+	if (text == NULL || strstr(text, words) == NULL)
+		g_error("\"%s\" is not in: %s", words, text != NULL ? text : "(nothing)");
+}
+
+/* The stand-in answers the first step for "s1" with @status and @text. */
+static void
+first_step(
+	Fixture            *fx,
+	guint               status,
+	const gchar        *text,
+	const gchar *const *headers
+){
+	g_autoptr(GBytes) body = g_bytes_new(text, strlen(text));
+
+	axis_test_plex_route_full(fx->site, "/file/s1", status, status == 200 ? "application/json" : "text/plain", body,
+		headers);
+}
+
+/*
+ * A step that expects a redirect (its file comes from a file server of
+ * another name): what is wrong with one is judged as any other wrong answer.
+ * That it is followed, and what the file server gets, is
+ * /books/sources/libgen-own-pages in tests/test-books-sources.c; that a
+ * redirect which no step expects stays refused, /books/sources/another-host.
+ */
+static void
+test_redirect(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		guint        status;
+		const gchar *location;	/* nullable */
+		const gchar *body;
+		const gchar *fault;	/* and whether it counts */
+		const gchar *rest;
+		const gchar *words;
+	} cases[] = {
+		{ 307, NULL, "", "source true", "not_itself", "does not answer as Public Shelf does, and may be parked or seized." },
+		{ 307, "http://files7.example.net/d/1.epub", "", "release false", "none", "its answer gave an address of the file that "
+		  "is not https" },
+		/* No address of a home network is asked, whoever names it. */
+		{ 307, "https://10.0.0.1/d/1.epub", "", "source true", "no_answer", "is not at a public address" },
+		{ 200, NULL, "<html><head><title>Just a moment...</title></head></html>", "source false", "challenge",
+		  "answered with a browser challenge" },
+		{ 404, NULL, "no", "release false", "none", "Public Shelf does not have the file." },
+		{ 500, NULL, "no", "source true", "no_answer", "Public Shelf answered 500." }
+	};
+	guint n = GPOINTER_TO_UINT(data);
+	g_autofree gchar *plain = axis_test_sources_definition(fx->host, 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(plain, "  - address: link\n", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "  - {address: link, redirect: file}\n  - {address: file, any-host: true}\n",
+		parts[1], NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	const gchar *headers[] = { "Location", cases[n].location, NULL };
+	g_autoptr(GBytes) body = g_bytes_new_static(cases[n].body, strlen(cases[n].body));
+	g_autofree gchar *message = NULL;
+	gint64 book = axis_test_sources_book(fx);
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	first_step(fx, 200, "{\"link\": \"/get/s1\"}", NULL);
+	axis_test_plex_route_full(fx->site, "/get/s1", cases[n].status, "text/html", body, cases[n].location != NULL ? headers :
+		NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	message = axis_test_sources_q(fx, "SELECT message FROM book_source_fetch");
+	assert_has(message, cases[n].words);
+	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", cases[n].fault);
+	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", cases[n].rest);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/get/s1"), ==, 1);
+	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
+}
+
+/* One that leads to the source's own host is not followed by the request
+ * either: the file is asked for as any address that an answer gave. */
+static void
+test_redirect_own_host(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *plain = axis_test_sources_definition(fx->host, 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(plain, "  - address: link\n", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "  - {address: link, redirect: file}\n  - address: file\n", parts[1], NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	const gchar *headers[] = { "Location", "../kept/s1.epub?t=1", NULL };
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autoptr(GBytes) nothing = g_bytes_new_static("", 0);
+	gint64 book = axis_test_sources_book(fx);
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	first_step(fx, 200, "{\"link\": \"/get/s1\"}", NULL);
+	axis_test_plex_route_full(fx->site, "/get/s1", 302, "text/html", nothing, headers);
+	axis_test_plex_route_full(fx->site, "/kept/s1.epub", 200, "application/epub+zip", file, NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	assert_q(fx, "SELECT state || ' ' || coalesce(message, '-') FROM book_source_fetch", "fetched -");
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/get/s1"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/kept/s1.epub"), ==, 1);
+}
+
+/* A page on the way to the file that is larger than any page of a source's is
+ * not the source's, and says nothing of the file's size. */
+static void
+test_step_too_large(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	g_autofree gchar *large = g_strnfill(5 * 1024 * 1024, ' ');
+	gint64 book = axis_test_sources_book(fx);
+
+	axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	first_step(fx, 200, large, NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	assert_q(fx, "SELECT fault || ' ' || counted || ' ' || (message LIKE '%does not answer as Public Shelf does%') FROM"
+		" book_source_fetch", "source true true");
+	assert_q(fx, "SELECT rest_reason FROM book_source", "not_itself");
+}
+
 /* One larger than the format profile takes is not fetched to its end. */
 static void
 test_too_large(Fixture *fx, gconstpointer data)
@@ -356,29 +484,6 @@ reasons(Fixture *fx)
 {
 	return axis_test_sources_q(fx, "SELECT reasons::text FROM book_candidate WHERE protocol = 'direct' AND NOT accepted"
 		" ORDER BY search_id DESC, id LIMIT 1");
-}
-
-static void
-assert_has(
-	const gchar *text,
-	const gchar *words
-){
-	if (text == NULL || strstr(text, words) == NULL)
-		g_error("\"%s\" is not in: %s", words, text != NULL ? text : "(nothing)");
-}
-
-/* The stand-in answers the first step for "s1" with @status and @text. */
-static void
-first_step(
-	Fixture            *fx,
-	guint               status,
-	const gchar        *text,
-	const gchar *const *headers
-){
-	g_autoptr(GBytes) body = g_bytes_new(text, strlen(text));
-
-	axis_test_plex_route_full(fx->site, "/file/s1", status, status == 200 ? "application/json" : "text/plain", body,
-		headers);
 }
 
 /*
@@ -1005,7 +1110,15 @@ main(int argc, char **argv)
 	ADD_DB("/download/direct/page-in-place/quota", test_page_in_place, GUINT_TO_POINTER(4));
 	ADD_DB("/download/direct/page-in-place/unknown", test_page_in_place, GUINT_TO_POINTER(5));
 	ADD_DB("/download/direct/page-in-place/challenge", test_page_in_place, GUINT_TO_POINTER(6));
+	ADD_DB("/download/direct/redirect/own-host", test_redirect_own_host, NULL);
+	ADD_DB("/download/direct/redirect/nowhere", test_redirect, NULL);
+	ADD_DB("/download/direct/redirect/not-https", test_redirect, GUINT_TO_POINTER(1));
+	ADD_DB("/download/direct/redirect/private-address", test_redirect, GUINT_TO_POINTER(2));
+	ADD_DB("/download/direct/redirect/challenge", test_redirect, GUINT_TO_POINTER(3));
+	ADD_DB("/download/direct/redirect/unknown-file", test_redirect, GUINT_TO_POINTER(4));
+	ADD_DB("/download/direct/redirect/fails", test_redirect, GUINT_TO_POINTER(5));
 	ADD_DB("/download/direct/too-large", test_too_large, NULL);
+	ADD_DB("/download/direct/too-large/page", test_step_too_large, NULL);
 	ADD_DB("/download/direct/unknown-file", test_unknown_file, NULL);
 	ADD_DB("/download/direct/source-fault/challenge", test_source_fault, NULL);
 	ADD_DB("/download/direct/source-fault/not-itself", test_source_fault, GUINT_TO_POINTER(1));

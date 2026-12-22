@@ -1,0 +1,130 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Library Genesis, a direct source of books that Axis ships (add-books-module,
+# stage 6), written for Axis from how a site of this kind answered on
+# 2026-12-22.  The form is described in src/indexer/def/axis-def-source.h.
+# The project names no address of the site: its host is a setting.
+#
+# Library Genesis is several sites of different forms.  This reads the form
+# whose search is /index.php?req=WORDS and whose download page is
+# /ads.php?md5=MD5.
+#
+#  - The search answers plain requests with a page whose table #tablelibgen
+#    has a row for each file, of 9 cells: title, authors, publisher, year,
+#    language, pages, size, extension, mirrors.  The file's MD5 is in the
+#    links of the last cell.  Other programs' notes tell of rows of 5 cells
+#    too (title, pages, size, extension, mirrors) for a further file of the
+#    row above, so authors, year and language are read from a row of 9 alone,
+#    and the last three cells are counted from the end.
+#  - A title that is part of a series has the series in bold before it.  A row
+#    that has nothing but the series and a number is read by that.
+#  - How a search that finds nothing looks was not seen.  Two forms are taken
+#    for one: the table without a row, and the tab "Files" with the count 0
+#    (which the selector writes as a 0 with no other digit).
+#  - The site searches comics, articles, magazines and standards too.  Its own
+#    form's "topics[]" leaves them out: l is non-fiction, f is fiction, and r
+#    is fiction in Russian.
+#  - All words must be in a book's title, series, authors, year, publisher or
+#    ISBN.  The search asks twice: by author and title, and by ISBN, or by the
+#    title alone when the book has none.
+#  - The download page has one link, get.php?md5=...&key=..., whose key the
+#    site makes anew for each page; it is no secret of a person.  That address
+#    answers with a redirect (307) to a file server of another name, which
+#    changes: so the last step takes its address from the redirect, and may
+#    leave the host that is set.
+#  - Axis sends no Referer, and the site answered the same with one and
+#    without.  Other programs' notes say that it once answered the download
+#    page with an empty page when none was sent.  Were it to do so again, every
+#    fetch would end with "does not answer as Library Genesis does", and the
+#    engine would have to learn to send the source's own address as Referer to
+#    the source's own host (never to the file server).
+#  - The site is slow at times: a page took more than 40 seconds.
+#
+# To repair it, raise the version.
+id: axis-library-genesis
+version: 1
+name: Library Genesis
+description: "A large index of books that its users upload. Axis searches it by author, title and ISBN, and keeps a file only when it has the checksum that the index lists for it."
+source: books
+kind: other
+terms:
+  automated: not-stated
+  says: "The project found no terms of use on it. Most of its books are under copyright, and courts in several countries have acted against it."
+host: setting
+host-help: "Library Genesis is several sites, and their addresses change. Open the one that you use in your browser and search it for any book. When the address of the results has /index.php?req= in it, Axis can read that site: copy the part between https:// and the next slash. An encyclopedia's article on Library Genesis usually names the addresses in use. Beware of sites that only look like it."
+limits:
+  # None is published.  These are what a household's own use could be; a run
+  # of the scheduler's five searches fits in a minute.
+  searches: {minute: 5, day: 200}
+  fetches: {minute: 1, day: 25}
+  wait: 5
+
+search:
+  keywordsfilters:
+    # "Saltmere: Ashes & Embers" to its words; an apostrophe and a hyphen
+    # inside a word stay.
+    - name: re_replace
+      args: ["[^\\p{L}\\p{M}\\p{N}'\\x{2019}-]+", " "]
+    - name: re_replace
+      args: ["(^|\\s)['\\x{2019}-]+(?=\\s|$)", " "]
+  paths:
+    - path: "/index.php?req={{ .Keywords }}&res=50&topics%5B%5D=l&topics%5B%5D=f&topics%5B%5D=r"
+    - path: "/index.php?req={{ if .Query.ISBN }}{{ .Query.ISBN }}{{ else }}{{ .Query.Title }}{{ end }}&res=50&topics%5B%5D=l&topics%5B%5D=f&topics%5B%5D=r"
+  rows:
+    selector: 'table#tablelibgen > tbody > tr:has(td:last-child a[href*="md5="])'
+    expect: 'table#tablelibgen, a.nav-link[href*="curtab=f"] > span.badge:contains("0"):not(:contains("1")):not(:contains("2")):not(:contains("3")):not(:contains("4")):not(:contains("5")):not(:contains("6")):not(:contains("7")):not(:contains("8")):not(:contains("9"))'
+  fields:
+    name:
+      selector: 'td:first-child > a[href^="edition.php"]'
+      optional: true
+    series:
+      # "Saltmere Cycle #2"
+      selector: "td:first-child > b"
+      optional: true
+    title:
+      text: "{{ if .Result.name }}{{ .Result.name }}{{ else }}{{ .Result.series }}{{ end }}"
+    authors:
+      selector: "td:nth-child(2):nth-last-child(8)"
+      optional: true
+    year:
+      # "2019", "2019 July"
+      selector: "td:nth-child(4):nth-last-child(6)"
+      optional: true
+    language:
+      selector: "td:nth-child(5):nth-last-child(5)"
+      optional: true
+    size:
+      # "676 kB"
+      selector: "td:nth-last-child(3)"
+      optional: true
+    format:
+      selector: "td:nth-last-child(2)"
+      optional: true
+    md5:
+      selector: 'td:last-child a[href*="md5="]'
+      attribute: href
+      filters:
+        - name: regexp
+          args: "md5=([0-9a-fA-F]{32})"
+    isbn:
+      # Beside the title, where the index knows one: "9780000000019;
+      # 0000000019".
+      selector: "td:first-child"
+      optional: true
+      filters:
+        - name: regexp
+          args: "(?<![0-9])(97[89][0-9]{10}|[0-9]{9}[0-9Xx])(?![0-9Xx])"
+
+fetch:
+  - path: /ads.php
+    inputs: {md5: "{{ .Result.md5 }}"}
+    expect: 'a[href*="get.php"][href*="key="]'
+    read:
+      get:
+        selector: 'a[href*="get.php"][href*="key="]'
+        attribute: href
+  - address: get
+    redirect: file
+  - address: file
+    any-host: true
