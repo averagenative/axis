@@ -677,6 +677,10 @@ While the IRC source is on, Axis SHALL connect to its network and join its chann
 - **WHEN** the daemon stops after a bot was asked for a file, and starts again
 - **THEN** the request is held against neither the bot nor the release, and the bot is asked once more
 
+#### Scenario: Switched off while a file waits
+- **WHEN** an administrator switches the IRC source off while the download of one of its files waits for a bot, and no visit runs
+- **THEN** the download fails within a minute as the source's fault, and the release is not on the blocklist
+
 ### Requirement: The IRC source says what it is and stops when it is refused
 Axis SHALL answer a request for its version with its own name and version, at a bounded rate, and SHALL offer no setting that changes the answer. It SHALL answer the network's `PING` and nothing else: no person, no service, no invitation, no other request about the client. It SHALL NOT log or store what others say in the channel. When it is kicked from the channel, banned from the channel or the network, or refused the right to speak or to join, the source SHALL stop, send nothing more, show the reason, and be a notice, until a person acts. Axis SHALL NOT come back by itself, and SHALL NOT change its nickname or its answer to come back.
 
@@ -689,29 +693,33 @@ Axis SHALL answer a request for its version with its own name and version, at a 
 - **THEN** Axis leaves the network and sends nothing more, the source's row shows the reason, and "Needs attention" has a notice that links to the row
 
 ### Requirement: IRC searches are queued and answered in the background
-A search of the IRC source SHALL be queued, and no page SHALL wait for it. The search bot's list SHALL be received, unpacked and read within bounds in the background, each file's name read by the book name reader and matched to the wanted book by the rule for a book's release, and each match judged by the book's profile. Files of one name and format that several bots hold SHALL be one release. The manual search on a book's page SHALL show the releases of the other sources at once, and IRC's beside them as they arrive, each with its verdict, without a script of the page's own. A list that arrives for a wanted book SHALL have the book searched for once more, so that its best release is grabbed when nothing else was.
+A search of the IRC source SHALL be queued, and no page SHALL wait for it. The search bot's list SHALL be received, unpacked and read within bounds in the background, each file's name read by the book name reader and matched to the wanted book by the rule for a book's release, and each match judged by the book's profile. Files of one name and format that several bots hold SHALL be one release. The manual search on a book's page SHALL show the releases of the other sources at once, and IRC's beside them as they arrive, each with its verdict, without a script of the page's own. A list SHALL be taken only from the search bot and from one other nickname that an administrator names, and a fitting offer from anyone else SHALL NOT be taken. A list that arrives for a wanted book SHALL have the book searched for once more, also when a search of that book runs as it arrives, so that its best release is grabbed when nothing else was.
 
 #### Scenario: Results as they arrive
 - **WHEN** an administrator searches by hand on the page of "The Saltmere Ledger"
 - **THEN** the releases of the indexers and the HTTPS sources are shown at once, and IRC's releases join them on the same page when the search bot's list arrives, each with its verdict
+
+#### Scenario: A list from a stranger
+- **WHEN** a member of the channel who is neither the search bot nor the named nickname offers a list that fits the question
+- **THEN** Axis does not take it, and the source's row says who offered it
 
 #### Scenario: Several bots with one file
 - **WHEN** the list has "Ann Example - The Saltmere Ledger.epub" at three bots
 - **THEN** the search lists one release of IRC, held by three bots
 
 ### Requirement: The IRC source keeps to the channel's pace
-Axis SHALL send at most one message a minute to the channel, at most 30 searches and 30 requests for a file a UTC day, and at most half of the searches for the scheduler. An administrator SHALL be able to lower the daily numbers and not to raise them. A list, and an answer that nothing was found, SHALL be kept for 30 days and SHALL answer every search of the book in that time; a person may ask the channel again from a day after. The scheduler SHALL ask the channel only for a book for which the other sources answered with nothing acceptable, SHALL ask no more for a book after three searches that brought no file, and SHALL ask at most three times a day while its last ten searches brought no file.
+Axis SHALL send at most one message a minute to the channel, at most 30 searches and 30 requests for a file a UTC day, and the scheduler SHALL ask only while fewer than half of the day's searches are used. An administrator SHALL be able to lower the daily numbers and not to raise them. A list, and an answer that nothing was found, SHALL be kept for 30 days and SHALL answer every search of the book in that time; a person may ask the channel again from a day after. The scheduler SHALL ask the channel only for a book for which the other sources answered with nothing acceptable, and SHALL ask no more for a book after three searches of it.
 
 #### Scenario: Spaced
 - **WHEN** thirty books are queued for a search of the IRC source
-- **THEN** no two messages are sent to the channel less than a minute apart, the scheduler's searches past the day's number wait for the next day, and no page waits for them
+- **THEN** no two messages are sent to the channel less than a minute apart, the scheduler's searches past half of the day's number wait for the next day, and no page waits for them
 
 #### Scenario: Not asked twice
 - **WHEN** a book whose list came a week ago is searched for again, by the scheduler or by hand
 - **THEN** the kept list answers, and nothing is sent to the channel
 
 #### Scenario: A book that the channel does not have
-- **WHEN** three searches of the scheduler for one book brought no file
+- **WHEN** three searches of the scheduler for one book were answered
 - **THEN** the scheduler does not ask the channel for that book again, and an administrator still can
 
 #### Scenario: Another source has it
@@ -719,7 +727,7 @@ Axis SHALL send at most one message a minute to the channel, at most 30 searches
 - **THEN** the scheduler's search takes it, and the channel is not asked
 
 ### Requirement: A file is taken over DCC only as Axis asked for it
-Axis SHALL take a DCC offer only for a file that it asked for: from the nickname it asked, of the name it asked for, between half and twice the size listed when one was, within the profile's largest size, and within a set time after the request. Any other offer SHALL be ignored: no answer, no connection, nothing written. Axis SHALL only connect outward to take a file: an offer that needs Axis to listen (passive DCC) SHALL be refused, and so SHALL an offer whose address is not public or whose port is below 1024. Axis SHALL read no more than the size offered, and SHALL end a transfer that stalls. A bot SHALL NOT be asked twice while it holds a request. A transfer that breaks SHALL be asked for once more at the same bot, from its start, and then at another bot that lists the file. The received file SHALL go through the checks of any direct download and the import's check from inside, and an EPUB SHALL be opened once before it is handed to the import. A file that a list names as an archive SHALL NOT be a release.
+Axis SHALL take a DCC offer only for a file that it asked for: from the nickname it asked, of the name it asked for, between half and twice the size listed when one was, within the profile's largest size, and within a set time after the request. Any other offer SHALL be ignored: no answer, no connection, nothing written. Axis SHALL only connect outward to take a file: an offer that needs Axis to listen (passive DCC) SHALL be refused, and so SHALL an offer whose address is not public or whose port is below 1024. Axis SHALL read no more than the size offered, SHALL send nothing on the connection, and SHALL end a transfer that stalls. A bot SHALL NOT be asked twice while it holds a request. A transfer that breaks SHALL be asked for once more at the same bot, from its start, and then at another bot that lists the file. The received file SHALL go through the checks of any direct download and the import's check from inside, and SHALL be read once by the reader of its format before it is handed to the import, a file that a DRM locks being a bad file. A file that a list names as an archive SHALL NOT be a release.
 
 #### Scenario: An offer not asked for
 - **WHEN** a nickname that Axis did not ask offers it a file, or the bot it asked offers a file of another name
@@ -730,7 +738,7 @@ Axis SHALL take a DCC offer only for a file that it asked for: from the nickname
 - **THEN** Axis refuses it and listens on no port, the source's row says that the bot offered passive DCC, and another bot that lists the file is asked
 
 #### Scenario: An address that is not public
-- **WHEN** an offer names a private or loopback address, or a port below 1024
+- **WHEN** an offer names a private or loopback address, an IPv6 address, or a port below 1024
 - **THEN** Axis does not connect, and another bot that lists the file is asked
 
 #### Scenario: Larger than it said
@@ -746,19 +754,19 @@ Axis SHALL take a DCC offer only for a file that it asked for: from the nickname
 - **THEN** neither is listed as a release
 
 ### Requirement: A bot's failure is not held against a release
-A bot that does not answer, offers what Axis refuses, or breaks off SHALL be held responsible for that alone: it SHALL not be asked for a while, and the other bots SHALL be. A release of the IRC source SHALL be put on the blocklist only when every bot that lists its file gave one that is no book of the kind listed. When no bot is left to ask, the release SHALL wait, on no blocklist, and the next best release SHALL be taken. A failure of Axis's own, and a source that is refused or not reached, SHALL be held against no bot and no release. When nobody in the channel answers three requests in a row, the source SHALL rest for a day.
+A bot that does not answer, offers what Axis refuses, gives a file that is no book, or breaks off SHALL be held responsible for that alone: it SHALL not be asked for a while, and the other bots SHALL be. A fetch from the IRC source SHALL NOT end as the release's fault, and the source SHALL write nothing to the blocklist. When no bot is left to ask, the release SHALL wait, and the next best release SHALL be taken. A failure of Axis's own, and a source that is refused or not reached, SHALL be held against no bot and no release. When the search bot says nothing to three searches in a row, the source SHALL rest for a day.
 
 #### Scenario: A silent bot
 - **WHEN** the bot that was asked says nothing for 10 minutes, and another bot lists the same file
 - **THEN** the other bot is asked, the silent one is not asked for anything for a day, and the release is not on the blocklist
 
 #### Scenario: No book at any bot
-- **WHEN** the two bots that list a file each gave one that is not a book's
-- **THEN** the release is on the book's blocklist with the reason
+- **WHEN** the two bots that list a file each gave one that is not a book's, or one locked by DRM
+- **THEN** each bot is not asked for that file for 30 days, the release waits, and nothing is on the book's blocklist
 
 #### Scenario: Nobody answers
-- **WHEN** three requests in a row, at different bots, get no word and no offer
-- **THEN** the source rests for a day, its row says that nobody in the channel answers, and nothing is on the blocklist
+- **WHEN** the search bot says nothing to three searches in a row
+- **THEN** the source rests for a day, its row says that the search bot does not answer, and nothing is on the blocklist
 
 ### Requirement: Book notices name one thing and link to it
 Each notice of the Books module SHALL name its one book, folder or source and link to the page where it is acted on: a book that needs attention to the book's page, a hand-over not taken to the book's page, a direct source that refuses, whose key is refused, whose quota or daily limit is spent or whose host does not answer as the source does to its row on Book sources, the IRC source that was not reached for an hour while something waits for it, or that was refused, to its row on Book sources, a followed series or author whose refresh failed three times in a row to its page, a conversion that crashed, took too long or wrote too much to the book's page, and a file in an import folder that needs a person to its row on the Import folder page. A book added by a follow SHALL NOT be a notice.

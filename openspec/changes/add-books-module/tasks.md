@@ -672,7 +672,7 @@ Before the second pull request (needs the owner):
 
 Build, second pull request:
 
-- [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal.
+- [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal. Install refuses an id that begins with `axis.`, which is the IRC source's.
 - [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, then Project Gutenberg and Standard Ebooks, which may come in a third pull request.
 - [ ] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, a quota or a daily limit spent. The first pull request stores the words of each on the source and shows them in the book's search; a notice needs the page to link to.
 - [ ] 8.7 The guide page "Get books from a direct source", and the review by someone who did not write it.
@@ -718,7 +718,7 @@ Numbered 11 so that the tasks of the other stages keep their numbers. IRC is a d
 Design, before any code:
 
 - [x] 11.1 The design pass of the IRC source, in `design.md`, section 5b.
-- [ ] 11.2 The design reviewed by someone who did not write it, and the findings answered in the design, before 11.3 starts. The owner's word on questions F1 to F9, or their defaults.
+- [ ] 11.2 The design reviewed by someone who did not write it, and the findings answered in the design, before 11.3 starts. The review was done on 2026-12-22 and its findings are answered in the design. Still to come: the owner's word on questions F1 to F9, or their defaults. Nobody connects to the network before F1 is answered.
 
 Build, first pull request (readers and the connection helper):
 
@@ -728,10 +728,10 @@ Build, first pull request (readers and the connection helper):
 
 Build, second pull request (the source; after task 8.5, whose page it joins):
 
-- [ ] 11.6 Migration `books_irc`, as `design.md` gives it, and the engine's three places that must know the kind `irc`; the settings, the revision, the limits, the rests, the tidy.
-- [ ] 11.7 The visit: the job `books.irc` on its queue, the session, what Axis answers and what it never answers, the pauses, the stop until a person acts, Try the connection, and what a restart does at each step.
-- [ ] 11.8 The searches: when the scheduler may ask, the question, the pace, the offer of a list, the kept lists, the releases made of them, `AxisIndexerSearchPart.later`, the cause `arrived`.
-- [ ] 11.9 The files: which bot is asked, the request, the offer, the transfer through the direct client's steps (split out of `fetch_file()`), the EPUB opened once, whose fault a failure is, and the next bot.
+- [ ] 11.6 Migration `books_irc`, as `design.md` gives it, and every place of the engine that must know the kind `irc` (the list is in `design.md`, "What is stored", with the cause `arrived`'s places in the shared layer, and the order that puts IRC last); the settings, the revision, the limits, the rests, the tidy. In the pull request of task 8.5: Install refuses an id that begins with `axis.`.
+- [ ] 11.7 The visit: the job `books.irc` on its queue, the session, what Axis answers and what it never answers, the pauses, the stop until a person acts, a person's stop of the job, Try the connection, settle (rows left in hand, fetches and open searches, whatever the state of the source), and what a restart does at each step.
+- [ ] 11.8 The searches: when the scheduler may ask, the question and its key, one question for several books, the pace, the offer of a list and the List bot, the words of the bots without the quoted question, the kept lists, the releases made of them (their name, title and authors cut to their columns), `AxisIndexerSearchPart.later`, the cause `arrived`.
+- [ ] 11.9 The files: which bot is asked, the request, the offer, the transfer through the direct client's steps (split out of `fetch_file()`), the file read once by the reader of its format, which bot's fault a failure is (never the release's), the next bot, and the volume's guard let go while the fetch waits and taken again when the offer comes.
 - [ ] 11.40 The row on Book sources, IRC's part of the manual search, the download's line and the notices, with the words of `design.md`; no script on a page.
 - [ ] 11.41 The guide page "Get books from IRC" with its **Verified** note, the pages of the guide that list what Books does, the upgrade note on `database.pool_size`, and the known limits in `openspec/project.md` (among them that not every outbound connection is made by the HTTP client, and that a book in an archive is not taken from IRC). The network's host in `NAMED_HOSTS`.
 - [ ] 11.42 Each pull request reviewed by someone who did not write it, with its findings fixed and tested.
@@ -744,47 +744,55 @@ After the review, with the owner:
 Tests of the readers, in `tests/test-irc.c`:
 
 - [ ] 11.10 `/irc/line/...`: Every form of a line that Axis reads; one past 512 bytes is dropped up to its end; what is written has no control character, whatever it is given.
-- [ ] 11.11 `/irc/offer/...`: A name in quotation marks, with spaces, with `_` for spaces; a number of 32 bits and past it; a passive offer; a size of 0 and one that is missing.
-- [ ] 11.12 `/irc/list/lines`: The six forms of line in `design.md`, a file name's `- ` and `_ ` for a colon, a size in each unit; and what is dropped: an archive, audio, no format, not UTF-8, a control character, 351 bytes.
+- [ ] 11.11 `/irc/offer/...`: A name in quotation marks, with spaces, with `_` for spaces; a number of 32 bits and past it; an IPv6 address, which is a bad offer; a passive offer; a size of 0 and one that is missing.
+- [ ] 11.12 `/irc/list/lines`: The six forms of line in `design.md`, a file name's `- ` and `_ ` for a colon, a size in each unit; and what is dropped: an archive, audio, no format, not UTF-8, a control character, 351 bytes, and a sentence after `::INFO::` or `::HASH::`.
 - [ ] 11.13 `/irc/list/bounds`: 17 entries, 16 MiB inflated, 20,001 lines, 2,001 kept lines, a ZIP cut short, a ZIP without a text file, a plain text file.
-- [ ] 11.14 `/irc/list/releases`: Several bots with one file are one release, a bot is in it once, and its name and key are the same from another list.
+- [ ] 11.14 `/irc/list/releases`: Several bots with one file are one release, a bot is in it once, and its name and key are the same from another list; letters with accents are left out of the key and not changed.
+
+Tests of the connection helper, in `tests/test-outbound.c`, in the first pull request:
+
+- [ ] 11.45 `/outbound/connect/...`: A connection is bound before it connects, and refused while the interface is down; an address that is not public is refused after a name was looked up; the next address of a name is tried; a certificate that does not verify; no proxy is taken from the environment.
 
 Tests of the visit, in `tests/test-books-irc.c`:
 
 - [ ] 11.15 `/books/irc/visit`: Connected for a search. `PING` before the welcome, the join, the wait before the first message, `QUIT` after the quiet time; no connection while nothing waits.
 - [ ] 11.16 `/books/irc/answers`: `VERSION` is answered with Axis's name, to one nickname once a minute; `TIME`, a person's message, an invitation and `DCC CHAT` are not answered, and are in no log.
 - [ ] 11.17 `/books/irc/nickname/...`: In use, in use three times, refused, changed by the network.
-- [ ] 11.18 `/books/irc/refused/...`: A kick, a ban from the channel, a ban from the network, an `ERROR` before the welcome three times in a row, and a second "cannot speak": nothing is sent after it until a person acts.
+- [ ] 11.18 `/books/irc/refused/...`: A kick, a ban from the channel, a ban from the network, an `ERROR` before the welcome three times in a row (30 minutes apart), and a second "cannot speak": nothing is sent after it until a person acts.
 - [ ] 11.19 `/books/irc/reconnect`: The connection drops. The pauses grow, and a rest that a person must end is not ended by them.
-- [ ] 11.20 `/books/irc/not-reached-for-an-hour`: It stays down. A notice while something waits, and none while nothing does.
+- [ ] 11.20 `/books/irc/not-reached-for-an-hour`: It stays down. A notice while something waits, and none while nothing does. While the source rests, no job is queued a minute; a person's stop of the job rests the source for an hour, and Try the connection ends the rest.
 - [ ] 11.21 `/books/irc/restart/...`: Axis stops at each step of the table in `design.md`: nothing is asked twice in a visit, a list is there with its search or not at all, and a lost request is nobody's fault.
 - [ ] 11.22 `/books/irc/switched-off/...`: Off, or with another channel, while a search is in hand, while a file comes, and right before a message: nothing more is sent, and a file that was coming gets no name.
 - [ ] 11.23 `/books/irc/certificate`: One that cannot be verified: nothing is sent, the row says so, and with the check off Axis connects.
 
 Tests of the searches, in `tests/test-books-irc.c`:
 
-- [ ] 11.24 `/books/irc/pace/...`: Spaced. Thirty books: a minute between any two messages, 15 of the scheduler's searches a day, room left for a person's, and a clock that was ahead holds nothing up.
-- [ ] 11.25 `/books/irc/not-asked-twice`: A kept list, and a kept "nothing", answer for 30 days; two clicks are one search; after three searches without a file the scheduler asks no more, and a person can.
-- [ ] 11.26 `/books/irc/scheduler`: Not asked when another source has an acceptable release, nor when no source answered; asked when they found nothing; the scheduler's share shrinks while its last ten brought no file.
-- [ ] 11.27 `/books/irc/list-offer/...`: A list that answers an earlier question, one from a stranger without a mark, one too large, "nothing found", and "denied" and its second try.
-- [ ] 11.28 `/books/irc/list-arrives`: The list's releases are judged as any, the best is grabbed when nothing else was, and not when the book has a grab by then.
-- [ ] 11.29 `/books/irc/nobody-answers`: Three requests without a word have the source rest for a day.
+- [ ] 11.24 `/books/irc/pace/...`: Spaced. Thirty books: a minute between any two messages, the scheduler asking only while fewer than half of the day's searches are used, room left for a person's, a second line after a 404 counted, and a clock that was ahead holds nothing up.
+- [ ] 11.25 `/books/irc/not-asked-twice`: A kept list, and a kept "nothing", answer for 30 days; two clicks are one search; two books of one author with one question have a row each, and the second uses the answer of the first without a message; after three searches the scheduler asks no more, and a person can.
+- [ ] 11.26 `/books/irc/scheduler`: Not asked when another source has an acceptable release, nor when no source answered; asked when they found nothing.
+- [ ] 11.27 `/books/irc/list-offer/...`: A list that answers an earlier question, one from a stranger with a mark and one without, one from the List bot, one too large, "nothing found", and "denied" and its second try; a title with "Sorry", "Too Many" or "Denied" in a notice that quotes it; a list that does not come in 10 minutes, and the search sent again an hour later, three times, then failed.
+- [ ] 11.28 `/books/irc/list-arrives`: The list's releases are judged as any, the best is grabbed when nothing else was, and not when the book has a grab by then; a list that arrives while the same book's search runs is judged by the next try; a line of 350 bytes makes a release whose row passes the database's checks; `arrived` brings a book's next search forward and never back.
+- [ ] 11.29 `/books/irc/nobody-answers`: Three searches in a row to which the search bot says nothing have the source rest for a day; silent file bots do not.
+
+Tests of the settle pass, in `tests/test-books-irc.c`:
+
+- [ ] 11.46 `/books/irc/settle/...`: A fetch waits and no visit runs, and the source is switched off, changed, refused, rests, or its interface goes down: the fetch fails with the right fault and nothing is on the blocklist. A row left `asked` or in hand by a crash, with the source off, is settled. A search whose book is gone, has a file, a hand-over or an open grab, or is not monitored ends without a message.
 
 Tests of the files, in `tests/test-books-irc.c`:
 
-- [ ] 11.30 `/outbound/book-sources/irc-interface-down`: IRC while the interface is down: neither the network nor a bot is connected to, and no release is blamed.
-- [ ] 11.31 `/books/irc/file`: The line is sent as listed, the file is received, counted, checked, named and imported.
+- [ ] 11.30 (in `tests/test-outbound.c`) `/outbound/book-sources/irc-interface-down`: IRC while the interface is down: neither the network nor a bot is connected to, and no release is blamed.
+- [ ] 11.31 `/books/irc/file`: The line is sent as listed, the file is received, counted, checked, named from its title and authors, imported, and nothing is sent on the DCC connection.
 - [ ] 11.32 `/books/irc/offer-not-asked/...`: An offer not asked for: from another nickname, of another name, after its time: no answer, no connection, nothing written.
-- [ ] 11.33 `/books/irc/bad-offer/...`: A passive offer; an address that is not public; a low port: no connection, and the next bot is asked.
+- [ ] 11.33 `/books/irc/bad-offer/...`: A passive offer; an address that is not public or is not a number of 32 bits; a low port: no connection, and the next bot is asked.
 - [ ] 11.34 `/books/irc/larger-than-said`: Larger than it said: nothing past the offered size is read, and an EPUB that is cut short is found before the import.
 - [ ] 11.35 `/books/irc/broken-transfer/...`: A transfer that breaks, stalls or takes too long: the same bot once more, from the start, then the next.
-- [ ] 11.36 `/books/irc/blame/...`: Every row of the two tables of faults in `design.md`: the blocklist holds a release only when every bot gave a file that is no book; silent bots, a mute and a failing disk put nothing there.
-- [ ] 11.37 `/books/irc/bot-rests/...`: A silent bot is not asked for a day, for any file, and the others are; one bot has one request in hand, four bots four; a bot is asked for one file three times in 30 days.
+- [ ] 11.36 `/books/irc/blame/...`: Every row of the two tables of faults in `design.md`: nothing from IRC is ever on the blocklist, whether every bot gave a bad file (DRM included), silent bots, a mute or a failing disk.
+- [ ] 11.37 `/books/irc/bot-rests/...`: A bot whose last request failed is not asked for a day, for any file, and the others are; a bot with no mark, and one that says "sorry" or "denied", are not waited for; one bot has one request in hand, four bots four; a bot is asked for one file three times in 30 days.
 
 Tests, `web-shell`, in `tests/test-web-books.c`:
 
 - [ ] 11.38 `/web/books/irc-results-arrive`: Results as they arrive: the others at once, IRC's part asks for itself while a list is awaited, each of its sentences, and the list with IRC's releases when it came.
-- [ ] 11.39 `/web/books/irc-where`: An IRC network: the row without a nickname, with each state, with what everyone in the channel sees, the link to the network's rules, the topic; only for administrators; the notices and where they link.
+- [ ] 11.39 `/web/books/irc-where`: An IRC network: the row without a nickname, with each state (a nickname that offered a list and was not taken among them), with what everyone in the channel sees, the link to the network's rules, the topic; only for administrators; the notices and where they link.
 
 ## 12. The adversarial check of the whole module (hard, before the release that carries Books, and again after stages 6, 6b and 7)
 
