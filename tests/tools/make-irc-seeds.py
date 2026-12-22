@@ -6,10 +6,11 @@
 #   python3 -I tests/tools/make-irc-seeds.py --check   checks that what is
 #                                                      committed is what it writes
 #
-# Writes the seed corpora of fuzz-irc-line, fuzz-irc-dcc and fuzz-irc-list
-# (add-books-module, design.md section 5b; tasks 11.4 and 11.5) from the
-# made-up text below: the server's lines that the design names, every form
-# of an offer and of a list's line, and the hostile forms of each.
+# Writes the seed corpora of fuzz-irc-line, fuzz-irc-dcc, fuzz-irc-list,
+# fuzz-irc-visit and fuzz-irc-notice (add-books-module, design.md section 5b;
+# tasks 11.4, 11.5, 11.7 and 11.8) from the made-up text below: the server's
+# lines that the design names, every form of an offer, of a list's line, of a
+# channel's names and of a bot's notice, and the hostile forms of each.
 #
 # Every title, author, nickname and host is made up; nothing was recorded
 # from a channel.  The same run writes the same bytes: the ZIPs and their
@@ -198,10 +199,70 @@ def list_seeds():
     }
 
 
+# ── Messages and names ─────────────────────────────────────────────
+
+def visit_seeds():
+    return {
+        "colours": b"\x0304Your search for \x02\"saltmere ledger example\"\x02\x03 returned \x0312,0112\x0f matches",
+        "colour-before-digits": b"\x03" b"04" b"12 matches, \x034,12 and \x03,5 and \x03123",
+        "hex-colour": b"\x04ff0000Sorry\x04, no match \x0400ff00,000000for it",
+        "every-code": b"\x02b\x02 \x0fo\x0f \x11m\x11 \x16r\x16 \x1di\x1d \x1es\x1e \x1fu\x1f",
+        "only-codes": b"\x02\x03\x0f\x1f\x0304\x0304,12",
+        "white-space": b"  Search \t accepted \xc2\xa0 now \xe2\x80\xa8 ",
+        "not-seen": b"so\xe2\x80\x8brry \xe2\x80\xaeyrros\xe2\x80\xac \xef\xbb\xbfx \xc2\xad",
+        "not-utf-8": b"caf\xe9 \xff\xfe \x03" b"4\xe9",
+        "topic": b"\x02#shelf\x02 | Search with @search | \x0304Be patient\x03 | Rules: www.example.org/rules",
+        "names": b"saltmere_reader +ShelfBot +LanternServ @Keeper %Warden &Steward ~Founder !Owner",
+        "names-many-marks": b"~&@%+Founder @+Keeper ++ShelfBot @ + ~&",
+        "names-with-hosts": b"@Keeper!keeper@staff.example.org +ShelfBot!shelf@bots.example.org",
+        "names-odd": b"+[a]\\`_^{|}- +Shelf.Bot +caf\xe9 " + b"+" + b"a" * 30 + b" +" + b"a" * 31 + b"  +Last ",
+    }
+
+
+# ── Notices ────────────────────────────────────────────────────────
+
+def notice_seeds():
+    line = b"!ShelfBot Ann Example - The Saltmere Ledger.epub  ::INFO:: 1.3MB"
+
+    def one(notice, title=b"The Saltmere Ledger: A Novel", family=b"Example", file=line):
+        return b"\n".join((title, family, file, notice))
+
+    question = b"The Saltmere Ledger Example"
+    return {
+        "accepted": one(b"Your search for \"" + question + b"\" has been accepted. Searching..."),
+        "found": one(b"\x0304Your search for \"@search " + question + b"\" returned \x0212\x02 matches"),
+        "found-nothing": one(b"Sorry, your search for \"" + question + b"\" returned 0 matches"),
+        "found-nothing-bare": one(b"No matches for " + question.lower() + b"."),
+        "denied": one(b"Search denied. You have an earlier list to collect."),
+        "too-many": one(b"Sorry, too many searches are running. Try again later."),
+        "earlier-question": one(b"Sorry, your search for \"copper lanterns sample\" returned 0 matches"),
+        "earlier-question-alike": one(b"Sorry, your search for \"search for copper\" returned 0 matches", b"Search For", b""),
+        "single-quotes": one(b"Sorry, no match for 'copper lanterns sample'"),
+        "curly-quotes": one(b"Your search for \xe2\x80\x9c" + question + b"\xe2\x80\x9d has been accepted"),
+        "title-sorry": one(b"Your search for \"Sorry We're Closed Sample\" has been accepted", b"Sorry, We're Closed",
+                           b"Sample"),
+        "title-denied": one(b"Your search for Access Denied Sample has been accepted", b"Access Denied", b"Sample"),
+        "title-too-many": one(b"Your search for \"Too Many Lanterns Sa...\" has been accepted", b"Too Many Lanterns",
+                              b"Sample"),
+        "title-accents": one(b"Your search for \"Caf_ Saltmere Sample\" returned 3 matches", b"Caf\xc3\xa9 Saltmere",
+                             b"Sample"),
+        "title-long": one(b"accepted", b"A Very Long Ledger of Every Harbour " * 6, b"Example-Sample"),
+        "title-apostrophes": one(b"accepted", b"'Tis the Keeper's 'Ledger'", b"O\xe2\x80\x99Example"),
+        "title-one-word": one(b"accepted", b"Embers", b""),
+        "title-short": one(b"accepted", b"It", b""),
+        "file-queued": one(b"You are number 2 in the queue. Sending: Ann_Example_-_The_Saltmere_Ledger.epub"),
+        "file-refused": one(b"Sorry, I do not have Ann Example - The Saltmere Ledger.epub"),
+        "file-another": one(b"Access denied, please try another server"),
+        "file-named-sorry": one(b"Sending you Ann Example - Sorry_ Denied.epub", file=b"!ShelfBot Ann Example - Sorry_ "
+                                b"Denied.epub"),
+    }
+
+
 def files():
     out = {}
     for target, seeds in (("fuzz-irc-line", line_seeds()), ("fuzz-irc-dcc", dcc_seeds()),
-                          ("fuzz-irc-list", list_seeds())):
+                          ("fuzz-irc-list", list_seeds()), ("fuzz-irc-visit", visit_seeds()),
+                          ("fuzz-irc-notice", notice_seeds())):
         for name, data in seeds.items():
             out[os.path.join(CORPUS, target, name)] = data
     return out
