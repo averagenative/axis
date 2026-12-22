@@ -328,7 +328,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/indexer/def/axis-def-filter.c $(SRCDIR)/indexer/def/axis-def-html.c \
                     $(SRCDIR)/indexer/def/axis-def-regex.c $(SRCDIR)/indexer/def/axis-def-select.c \
                     $(SRCDIR)/indexer/def/axis-def-template.c $(SRCDIR)/indexer/def/axis-def-yaml.c \
-                    $(SRCDIR)/indexer/def/axis-def-trace.c \
+                    $(SRCDIR)/indexer/def/axis-def-trace.c $(SRCDIR)/indexer/def/axis-def-source.c \
                     $(SRCDIR)/release/axis-release.c $(SRCDIR)/release/axis-release-tables.c \
                     $(SRCDIR)/release/axis-release-parse.c $(SRCDIR)/release/axis-release-match.c \
                     $(SRCDIR)/release/axis-release-episodes.c $(SRCDIR)/release/axis-release-after.c \

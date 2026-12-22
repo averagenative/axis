@@ -16,6 +16,7 @@
 
 #include "core/axis-http-origin.h"
 #include "indexer/def/axis-def-filter.h"
+#include "indexer/def/axis-def-private.h"
 #include "indexer/def/axis-def-regex.h"
 #include "indexer/def/axis-def-select.h"
 #include "indexer/def/axis-def-template.h"
@@ -842,10 +843,13 @@ read_paths(
 	}
 }
 
+/* With @source a direct source's (axis-def-source.h): its rows need no
+ * torrent's download, and must say what every answer has. */
 static void
 read_search(
 	AxisDef            *def,
-	const AxisYamlNode *search
+	const AxisYamlNode *search,
+	gboolean            source
 ){
 	static const gchar *const keys[] = { "path", "paths", "allowEmptyInputs", "inputs", "headers", "keywordsfilters",
 		"error", "preprocessingfilters", "rows", "fields", NULL };
@@ -942,9 +946,11 @@ read_search(
 	}
 	if (axis_def_field(def, "title") == NULL)
 		add_need(def, FALSE, "a title field");
-	if (axis_def_field(def, "download") == NULL && axis_def_field(def, "magnet") == NULL &&
+	if (!source && axis_def_field(def, "download") == NULL && axis_def_field(def, "magnet") == NULL &&
 	    axis_def_field(def, "infohash") == NULL)
 		add_need(def, FALSE, "a download, magnet or info-hash field");
+	if (source && (def->rows_expect == NULL || def->rows_expect[0] == '\0'))
+		add_need(def, FALSE, "a rows.expect that names what every answer has, with results or without");
 }
 
 static void
@@ -1322,11 +1328,147 @@ axis_def_load(
 	}
 	read_caps(def, axis_yaml_get(root, "caps"));
 	read_settings(def, axis_yaml_get(root, "settings"));
-	read_search(def, axis_yaml_get(root, "search"));
+	read_search(def, axis_yaml_get(root, "search"), FALSE);
 	if (axis_yaml_get(root, "download") != NULL)
 		read_download(def, axis_yaml_get(root, "download"));
 	check_all(def);
 	return def;
+}
+
+/* ── For a direct source's definition (axis-def-private.h) ──────── */
+
+AxisDef *
+axis_def_new_empty(void)
+{
+	return def_new();
+}
+
+void
+axis_def_block_free(AxisDefBlock *block)
+{
+	block_free(block);
+}
+
+void
+axis_def_pair_free(AxisDefPair *pair)
+{
+	pair_free(pair);
+}
+
+void
+axis_def_add_need(
+	AxisDef     *def,
+	gboolean     never,
+	const gchar *what
+){
+	add_need(def, never, what);
+}
+
+void
+axis_def_check_keys(
+	AxisDef            *def,
+	const AxisYamlNode *map,
+	const gchar *const *known,
+	const gchar        *where
+){
+	if (map != NULL)
+		check_keys(def, map, known, where);
+}
+
+AxisDefBlock *
+axis_def_read_block(
+	AxisDef            *def,
+	const gchar        *name,
+	const AxisYamlNode *node,
+	const gchar        *where
+){
+	return read_block(def, name, node, where);
+}
+
+GPtrArray *
+axis_def_read_pairs(
+	AxisDef            *def,
+	const AxisYamlNode *node
+){
+	return read_pairs(def, node, FALSE);
+}
+
+void
+axis_def_read_response(
+	AxisDef            *def,
+	const AxisYamlNode *node,
+	AxisDefResponse    *response
+){
+	response_of(def, node, response);
+}
+
+void
+axis_def_read_source_search(
+	AxisDef            *def,
+	const AxisYamlNode *search
+){
+	read_search(def, search, TRUE);
+}
+
+void
+axis_def_check_whole(AxisDef *def)
+{
+	check_all(def);
+}
+
+void
+axis_def_check_one_block(
+	AxisDef            *def,
+	const AxisDefBlock *block,
+	AxisDefResponse     response
+){
+	AxisTemplateVars *vars = judge_vars(def);
+	g_autoptr(AxisDefRegexCache) regex = axis_def_regex_cache_new(AXIS_DEF_REGEX_BUDGET_US);
+
+	check_block(def, block, response, vars, regex);
+	judge_vars_free(vars);
+}
+
+void
+axis_def_check_one_template(
+	AxisDef     *def,
+	const gchar *text
+){
+	if (text != NULL)
+		check_template(def, text);
+}
+
+void
+axis_def_check_one_selector(
+	AxisDef         *def,
+	const gchar     *text,
+	AxisDefResponse  response
+){
+	AxisTemplateVars *vars;
+	g_autoptr(AxisDefRegexCache) regex = NULL;
+
+	if (response == AXIS_DEF_JSON) {
+		check_json_path(def, text);
+		return;
+	}
+	vars = judge_vars(def);
+	regex = axis_def_regex_cache_new(AXIS_DEF_REGEX_BUDGET_US);
+	check_selector(def, text, vars, regex);
+	judge_vars_free(vars);
+}
+
+gboolean
+axis_def_id_valid(const gchar *id)
+{
+	return id_ok(id);
+}
+
+gchar *
+axis_def_clean_text(
+	const gchar *text,
+	guint        max
+){
+	return clean_text(text, max);
 }
 
 /* ── Lookups ────────────────────────────────────────────────────── */

@@ -1,0 +1,10 @@
+id: badsource
+name: Bad Source
+source: books
+kind: other
+terms: {automated: not-permitted, address: https://bad.example.org/t}
+hosts: [bad.example.org]
+search: {path: "https://other.example.org/s", rows: {selector: a, expect: b}, fields: {title: {selector: a}}}
+fetch: [{path: "/x", host: other.example.org}]
+%%%%
+<title>Just a moment...</title>
