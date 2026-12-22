@@ -38,7 +38,8 @@ The title's page says what the last search found, under its state. For a
 book, see [Troubleshooting](29-find-and-download-a-book.md#troubleshooting)
 on the books page: Axis asks only indexers that offer books, and the direct
 sources that are switched on. When one of those doesn't answer, see
-[Get books from a direct source](37-get-books-from-a-direct-source.md#troubleshooting).
+[Get books from a direct source](37-get-books-from-a-direct-source.md#troubleshooting),
+or, for the IRC channel, [Get books from IRC](38-get-books-from-irc.md#troubleshooting).
 
 | What you see | Why | What to read |
 | --- | --- | --- |

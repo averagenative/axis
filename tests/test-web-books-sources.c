@@ -1005,6 +1005,15 @@ test_irc_where(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_irc_search (source_id, revision, question, question_key, person, state, tries,"
 		" ended_at, list, n_lines, n_kept) SELECT id, revision, 'Saltmere Example', 'saltmereexample', true, 'listed', 1, now(),"
 		" 'x', 120, 97 FROM book_source WHERE kind = 'irc'");
+	/* What a bot offered that Axis refuses is on the card (spec: A passive
+	 * offer); what Axis gave up itself is not. */
+	axis_test_db_exec(fx->s.t->db, "WITH f AS (INSERT INTO book_source_fetch (source_id, source_name, revision, release_name,"
+		" file_key, max_bytes, state, fault, message, finished_at) SELECT id, name, revision, 'Ann Example - The Saltmere Ledger',"
+		" 'id:' || repeat('b', 64), 1000000, 'failed', 'source', 'No bot is left to ask.', now() FROM book_source WHERE kind = 'irc'"
+		" RETURNING id, source_id, file_key) INSERT INTO book_irc_request (source_id,"
+		" fetch_id, file_key, bot, line, state, ended_at, outcome, message) SELECT source_id, id, file_key, 'bot' || o.n, '!bot a.epub',"
+		" 'ended', now() + o.n * interval '1 second', o.outcome, o.message FROM f, (VALUES (1, 'bad_offer', 'ShelfBot offered <b>it</b>'),"
+		" (2, 'stopped', 'The file was not wanted any more.')) o(n, outcome, message)");
 	{
 		g_autofree gchar *said = irc_card(fx);
 
@@ -1013,6 +1022,9 @@ test_irc_where(Fixture *fx, gconstpointer data)
 		assert_has(said, "LanternServ offered a list for the last question, and Axis did not take it. If it is the channel&#39;s second "
 			"list bot, enter it as List bot.");
 		assert_has(said, "120 lines, 97 kept (20");
+		assert_has(said, "The last file that a bot did not give");
+		assert_has(said, "ShelfBot offered &lt;b&gt;it&lt;/b&gt; (20");
+		assert_lacks(said, "was not wanted any more");
 		assert_has(said, "Not in the channel: nothing waits. Last there on 20");
 	}
 	irc_act(fx, "off", "", "irc-off");

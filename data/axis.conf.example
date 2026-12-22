@@ -253,11 +253,13 @@ level = info
 # one book at a time in sandboxed helpers; keep it at 1.
 # Fetching a book's file from a direct source runs on "books.fetch"; it has
 # nothing to do while no direct source is switched on.  Keep it at 1.
+# Asking an IRC channel for books runs on "books.irc", which has nothing to do
+# while IRC is switched off.  Keep it at 1: Axis is in the channel once.
 # The database pool needs at least the total plus 2 connections: with the
 # defaults (maintenance:1, scan:1, probe:1, sample:1, compat:1, metadata:1,
 # downloads:1, searches:1, convert:1, youtube:1, books.convert:1,
-# books.fetch:1) that is 12 plus 2, and with scan:2 and probe:2 as below, 14
-# plus 2.  Without a pool_size Axis makes the pool that and 4 more by
+# books.fetch:1, books.irc:1) that is 13 plus 2, and with scan:2 and probe:2 as
+# below, 15 plus 2.  Without a pool_size Axis makes the pool that and 4 more by
 # itself.  With one, set it to at least the total plus 2 (plus 4 is
 # recommended): a pool_size chosen for an earlier version, whose queues were
 # fewer, can be too small now, and axisd then says so at start and changes

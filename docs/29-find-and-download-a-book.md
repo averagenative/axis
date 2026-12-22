@@ -39,7 +39,8 @@ To search for books and download them, you also need:
   categories (7000, Books, and its children except magazines and comics).
   Or a direct source, which needs neither: Axis searches a site and
   fetches the files from it itself. See
-  [Get books from a direct source](37-get-books-from-a-direct-source.md).
+  [Get books from a direct source](37-get-books-from-a-direct-source.md) and
+  [Get books from IRC](38-get-books-from-irc.md).
 - A library folder for books. A book can wait without one, but Axis
   searches for a book only once it has one. When you add the first
   library folder for Books, every book that has no folder takes it, and
@@ -272,7 +273,10 @@ movie or a series never takes a book.
 
 After the indexers, Axis asks the direct sources that are switched on under
 **Book sources**. Their releases are weighed with the indexers'. See
-[Get books from a direct source](37-get-books-from-a-direct-source.md).
+[Get books from a direct source](37-get-books-from-a-direct-source.md). An IRC
+channel answers later than the others: Axis asks it only when the others had
+nothing, or when you search by hand, and looks at the book again when the
+answer comes. See [Get books from IRC](38-get-books-from-irc.md).
 
 On a book's page, the **Releases** card has two buttons for an
 administrator:
@@ -740,7 +744,7 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "There are no more results." | You opened a page after the last one. | Select **First**. |
 | A book reads **Wanted** with "it has no library folder" | Axis searches for a book only once it has a library folder. | Choose one in the book's **Settings**, or add one under **Storage**. |
 | "Not searched yet." under **Releases** | The scheduler hasn't reached the book yet. | Wait up to 15 minutes, or select **Search now**. |
-| Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. Or set up a [direct source](37-get-books-from-a-direct-source.md). |
+| Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. Or set up a [direct source](37-get-books-from-a-direct-source.md) or [IRC](38-get-books-from-irc.md). |
 | Every release is refused | The profile takes none of them, or none is certainly the book. | Read each release's verdict under **Releases**. Try **Ebook, any format**, or grab one from a **Manual search**. |
 | **Needs attention**: "Searched 20 times without an acceptable release" | An ebook is often posted once or not at all. | Run a **Manual search**, or change the format profile, which starts the count over. |
 | A book stays **To import** | Its import waits: for example, **Read-only storage** is on, the disk is offline, or an earlier import of the book is blocked. | Open **Imports**, which says why it waits. Dismiss an earlier blocked import of the book. |

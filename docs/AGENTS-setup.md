@@ -93,6 +93,7 @@ After that, each of these is optional and has its own page:
 | Find and download ebooks, hand them to Calibre-Web-Automated, or read them in the browser | [Find and download a book](29-find-and-download-a-book.md), [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md), [Read or download a book](31-read-or-download-a-book.md) |
 | Have Axis add every book of a series, or each new book of an author | [Follow a book series](35-follow-a-book-series.md), [Follow an author](36-follow-an-author.md); both need Axis signed in to Hardcover |
 | Have Axis search a site such as Library Genesis for ebooks, and fetch them from it itself | [Get books from a direct source](37-get-books-from-a-direct-source.md); the person gives the site's address and switches it on themselves |
+| Have Axis ask an IRC channel for ebooks | [Get books from IRC](38-get-books-from-irc.md); the person chooses the nickname, switches it on, and decides about each server that Axis doesn't know |
 | Move from Radarr and Sonarr | [Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md) |
 | Let other people ask for titles, with or without the request portal | [Let other people ask for titles](20-let-other-people-ask-for-titles.md) |
 | Get notices in Matrix, Discord, ntfy or Gotify | [Get notices outside Axis](26-get-notices-outside-axis.md) |
@@ -116,6 +117,11 @@ After that, each of these is optional and has its own page:
   switch one on because it would find more. What its terms and the law allow
   is the person's to answer for. Axis has no address of Library Genesis:
   don't look for one or suggest one. The person gives it.
+- **IRC is the person's decision, and more so.** Everyone in the channel sees
+  the nickname and the titles, and programs have been banned there. Don't choose
+  the nickname, switch IRC on, or trust a server for the person. When Axis was
+  removed or banned, don't select **Try the connection**: tell the person, who
+  asks the channel's operators.
 - **Requests need defaults.** A request is approved automatically only when a
   default library folder and quality profile are set for its kind. Until then
   every request waits for an administrator. Set the defaults before the first

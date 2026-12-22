@@ -148,6 +148,9 @@ NAMED_HOSTS = (
     "trash-guides.info",
     # The one site the YouTube downloader takes addresses of (add-youtube-downloader).
     "youtube.com", "youtu.be",
+    # The IRC network where Axis's IRC source of books goes unless it is set
+    # otherwise, and its rules (add-books-module 5b).
+    "irchighway.net",
     # Standards and schemas.
     "newznab.com", "newznab.readthedocs.io", "torznab.com", "torznab.github.io", "newzbin.com", "w3.org",
     "purl.org", "htmx.org", "gnu.org", "fsf.org", "openssh.com",

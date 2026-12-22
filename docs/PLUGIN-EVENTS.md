@@ -110,7 +110,7 @@ always set; one that does not apply is empty.
 | `AXIS_DOWNLOAD_ID` | the download's id |
 | `AXIS_RELEASE` | the release's name |
 | `AXIS_CLIENT_REF` | what the client calls the download |
-| `AXIS_PROTOCOL` | `usenet`, `torrent`, `youtube` (a video that Axis fetches) or `direct` (a book that Axis fetches from a direct source) |
+| `AXIS_PROTOCOL` | `usenet`, `torrent`, `youtube` (a video that Axis fetches) or `direct` (a book that Axis fetches from a direct source, IRC among them) |
 | `AXIS_DONE_BYTES` | bytes done |
 | `AXIS_PERCENT` | percent done |
 | `AXIS_DOWNLOAD_PATH` | where the download is |

@@ -3436,6 +3436,36 @@ What reads the lines, the offers and the lists of strangers, and the connection 
 
 `axis_outbound_connect()` begins TLS with the connection. The mail client's STARTTLS, which begins it later, is left to task 10.16.
 
+### Stage 6b as built, second part
+
+The source itself (tasks 11.6 to 11.9, 11.40 and 11.41): the migration `20261222222105_books_irc.sql`, the visit (`axis-books-irc-visit.c`), what is kept and settled (`axis-books-irc.c`), the words of the bots (`axis-books-irc-words.c`), the card, the manual search's part and the notices (`axis-books-irc-page.c`), and the guide page `docs/38-get-books-from-irc.md`. No real network was used. The stand-in is `tests/axis-test-irc.c`: a server, a channel, a search bot and bots with files on 127.0.0.1, which keeps every line it was sent with its time. What differs from section 5b, or was open there:
+
+- **Four more columns of `book_irc`.** `refusals` counts the times in a row that the network turned Axis away before its welcome, and `silent` the searches in a row that the search bot said nothing to: both must outlast a restart. `offered_by` and `offered_at` keep who offered a list that Axis did not take, for the card.
+- **What settle ends.** A waiting search ends when its book no longer wants it. One that was sent ends only when the source is off, changed or refused, since its list serves for 30 days whatever became of the book.
+- **A day that is spent, and a fetch that waited for a day,** fail only a fetch with no request in hand. Else the 45th request of a day would be given up at the next look.
+- **A pause is a rest.** A connection that fails or is lost ends the job, and the source rests (`no_answer`) for the pause of the table; the minute's look begins the next visit. No job sleeps through a pause. A search that was lost with the connection waits 15 minutes before it is sent again, as one that the bot did not take.
+- **`VERSION`** is answered when it is asked of the whole channel too, and before the join, since networks ask at the welcome. One nickname gets one answer a minute, and all together ten.
+- **Leaving after a refusal.** After a kick Axis sends `QUIT` and nothing else, and after an `ERROR` nothing. A `KILL`, and a `PART` that the server sends in Axis's name, count as a removal.
+- **A list that cannot be taken.** An offer of the right list by the search bot that is passive, bad or too large ends the question as not answered, and it is sent again after 15 minutes, three times in all.
+- **The bots' words.** "Denied" and "too many" are looked for before "sorry". A word that is in the question or in the file's name counts only when the notice quoted that question and it was taken out once. A notice that quotes another question is about another question.
+- **`AxisIndexerSearchPart.later`** counts as an answer only when nothing else was asked and failed. With an indexer that is down, a search is still one that could not be made, and is tried again soon.
+- **What ends a stop.** Try the connection, another network, and for a certificate Trust this server. Another nickname, channel or search bot does not: a new nickname after a ban would be a way around it.
+- **When nothing is written for a person.** No search is queued when the book has a file, a hand-over or a grab in hand, or is in a Calibre library; when the day is used up; or when the source rests for more than an hour. The page says which. A shorter rest is waited out.
+- **The scheduler's three searches of a book** count every search of it that was answered, a person's too. A request that was lost counts among a fetch's four, and not among a bot's three for a file.
+- **A flood of words.** What is said to Axis is stored once for each line that Axis sent, and who offered a list once for each nickname, so that nobody can have the database written at their pace.
+- **A nickname that the network changed** is said on the card from `book_source.refusal`, without a rest.
+- **Beside the 32 sources.** IRC is not in `axis_books_sources_list()`, does not count among the 32 that can be installed, and cannot be removed. Its settings are changed only by `axis_books_irc_set()`.
+- **The file is read once more** by the reader of its format through a descriptor of its own, on the name that it has in the work area, before it gets its final one.
+- **Fewer states of a file on the card.** What the last bot that gave no file did ("offered the file in a way that Axis does not take") is one line of the card, "The last file that a bot did not give", and is in the download's message. A request that Axis gave up itself is not shown.
+- **Times** on the card and in the manual search have their date always ("2026-12-22 14:05 UTC"), where section 5b's examples leave it out for today.
+- **The manual search's part** asks for itself while a search waits, is in hand, or has come and is not judged yet. When the search with the list has ended, it has the list drawn anew once, sorted and filtered as it was, and then asks no more. Every user who may open the page sees it; "Ask the channel again" is for administrators, and from a day after an answer.
+- **The notices** have one kind, `books.irc`. A stop is "Waiting for you", and a network not reached for an hour "Worth a look". The second needs that Axis was not in the channel since, and that a search or a file waits.
+- **Not told of a file's queue position.** What a bot says to a request is on the card as the last words said to Axis, and not in the download's line.
+
+`design.md` says that files are taken by "IPv4 as a number of 32 bits" only, that DCC RESUME is not used, and that no nickname is registered. That stands, and is in the guide under what Axis does not do yet.
+
+The tests that section 11 of `tasks.md` names "Tests, `web-shell`" are in `tests/test-web-books-sources.c`, beside those of the page that the card is on, and the notices' test is there too (`/web/books/irc-notice`). The live test (task 11.44) is still to come.
+
 ### Stage 6 as built, second part
 
 The Book sources page, the notices, the definition of Library Genesis and the guide page (tasks 8.5, 8.7, 8.9 and 8.31). No migration. The page is `src/modules/books/axis-books-source-page.c`; the definition is `data/definitions/books/axis-library-genesis.yml`, compiled into the daemon beside the definitions of indexers. What the plan left open, or was built otherwise:

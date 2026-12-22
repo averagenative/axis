@@ -35,6 +35,8 @@ struct _AxisBooksIrcCard
 	gint64                 list_us;	/* the last list, 0 for none */
 	guint                  n_lines;
 	guint                  n_kept;
+	gchar                 *failed;	/* nullable: how the last file that a bot did not give failed */
+	gint64                 failed_us;
 };
 
 static gint64
@@ -56,6 +58,7 @@ axis_books_irc_card_free(AxisBooksIrcCard *card)
 	axis_books_irc_free(card->irc);
 	axis_books_irc_visit_info_clear(&card->visit);
 	g_free(card->down);
+	g_free(card->failed);
 	g_free(card);
 }
 
@@ -70,6 +73,7 @@ axis_books_irc_card_read(
 	g_autoptr(AxisBooksIrcCard) card = g_new0(AxisBooksIrcCard, 1);
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autoptr(AxisDbResult) list = NULL;
+	g_autoptr(AxisDbResult) file = NULL;
 
 	*card_out = NULL;
 	if (!axis_books_irc_load(books, &card->irc, error) ||
@@ -82,7 +86,11 @@ axis_books_irc_card_read(
 	        " (SELECT count(*) FROM job WHERE kind = '" AXIS_BOOKS_IRC_KIND "' AND state IN ('queued', 'running'))", 0, NULL, &row,
 	        error) ||
 	    !axis_db_pool_exec(books->pool, "SELECT (extract(epoch FROM ended_at) * 1000000)::bigint, n_lines, n_kept"
-	        " FROM book_irc_search WHERE state = 'listed' AND tries > 0 ORDER BY ended_at DESC LIMIT 1", 0, NULL, &list, error))
+	        " FROM book_irc_search WHERE state = 'listed' AND tries > 0 ORDER BY ended_at DESC LIMIT 1", 0, NULL, &list, error) ||
+	    /* (A bot's fault only: not one that Axis gave up itself.) */
+	    !axis_db_pool_exec(books->pool, "SELECT (extract(epoch FROM ended_at) * 1000000)::bigint, message FROM book_irc_request"
+	        " WHERE outcome IN ('bad_file', 'silent', 'not_given', 'bad_offer', 'broke') AND message IS NOT NULL"
+	        " ORDER BY ended_at DESC LIMIT 1", 0, NULL, &file, error))
 		return FALSE;
 	axis_books_irc_visit_info(books, &card->visit);
 	card->down = axis_books_source_interface_problem();
@@ -94,6 +102,10 @@ axis_books_irc_card_read(
 		card->list_us = number_at(list, 0);
 		card->n_lines = (guint)number_at(list, 1);
 		card->n_kept = (guint)number_at(list, 2);
+	}
+	if (axis_db_result_get_n_rows(file) > 0) {
+		card->failed_us = number_at(file, 0);
+		card->failed = g_strdup(axis_db_result_get_text(file, 0, 1));
 	}
 	*card_out = g_steal_pointer(&card);
 	return TRUE;
@@ -455,6 +467,12 @@ facts_of(const AxisBooksIrcCard *card)
 			card->n_kept, when);
 
 		axis_web_browser_fact(facts, "The last list", list);
+	}
+	if (card->failed != NULL) {
+		g_autofree gchar *when = axis_books_source_when_text(card->failed_us);
+		g_autofree gchar *failed = g_strdup_printf("%s (%s)", card->failed, when);
+
+		axis_web_browser_fact(facts, "The last file that a bot did not give", failed);
 	}
 	return facts;
 }
