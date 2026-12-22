@@ -679,7 +679,7 @@ The definition of Library Genesis SHALL search it by plain HTTPS requests by tit
 - **THEN** the file is fetched from Library Genesis's download pages, and kept only when its MD5 is the one listed
 
 ### Requirement: The IRC source is in its channel only while it has something to do
-While the IRC source is on, Axis SHALL connect to its network and join its channel only when a search or a file waits for it, or when an administrator tries the connection, and SHALL leave when nothing has been in hand or waiting for 10 minutes. The network and the channel SHALL be settings, by default IRCHighway and `#ebooks`. The nickname SHALL be a setting without a default: the source SHALL NOT be switched on without one, and Axis SHALL keep it from one connection to the next. The connection SHALL use TLS with the network's certificate checked, unless an administrator switched the check off. A connection that fails or is lost SHALL be made again after a pause that grows with each failure, while something waits, and only when the network was not reached for an hour while something waits SHALL that be a notice. The source SHALL listen on no port, and one connection to the network SHALL be the most it has.
+While the IRC source is on, Axis SHALL connect to its network and join its channel only when a search or a file waits for it, or when an administrator tries the connection, and SHALL leave when nothing has been in hand or waiting for 10 minutes. The network and the channel SHALL be settings, by default IRCHighway and `#ebooks`. The nickname SHALL be a setting without a default: the source SHALL NOT be switched on without one, and Axis SHALL keep it from one connection to the next. The connection SHALL use TLS, and Axis SHALL send nothing to a server unless its certificate verifies in the usual way or the SHA-256 of that certificate is one that an administrator has trusted. No setting SHALL turn that check off. At any other certificate Axis SHALL close the connection, and the source SHALL rest until a person acts and SHALL show the server's address and the certificate's name, end date and SHA-256, with a button that trusts it and words that say that Axis cannot tell whether it is genuine. At most 16 certificates SHALL be trusted, each shown with its address, when and by whom it was trusted, and a way to remove it; another network SHALL forget them. Axis SHALL connect to the addresses of the trusted ones first. A connection that fails or is lost SHALL be made again after a pause that grows with each failure, while something waits, and only when the network was not reached for an hour while something waits SHALL that be a notice. The source SHALL listen on no port, and one connection to the network SHALL be the most it has.
 
 #### Scenario: Connected for a search
 - **WHEN** the IRC source is on with a nickname, and an administrator searches by hand for a book
@@ -696,6 +696,10 @@ While the IRC source is on, Axis SHALL connect to its network and join its chann
 #### Scenario: It stays down
 - **WHEN** Axis cannot connect to the network for an hour while a book waits for it
 - **THEN** "Needs attention" has a notice that names the IRC source and links to its row on Book sources
+
+#### Scenario: A server that is not known
+- **WHEN** the network's host name leads to a server whose certificate does not verify and was not trusted
+- **THEN** Axis closes the connection before it says its nickname, asks for nothing more, and the source's row shows the server with the button Trust this server
 
 #### Scenario: Axis stops in the middle
 - **WHEN** the daemon stops after a bot was asked for a file, and starts again
@@ -732,7 +736,7 @@ A search of the IRC source SHALL be queued, and no page SHALL wait for it. The s
 - **THEN** the search lists one release of IRC, held by three bots
 
 ### Requirement: The IRC source keeps to the channel's pace
-Axis SHALL send at most one message a minute to the channel, at most 30 searches and 30 requests for a file a UTC day, and the scheduler SHALL ask only while fewer than half of the day's searches are used. An administrator SHALL be able to lower the daily numbers and not to raise them. A list, and an answer that nothing was found, SHALL be kept for 30 days and SHALL answer every search of the book in that time; a person may ask the channel again from a day after. The scheduler SHALL ask the channel only for a book for which the other sources answered with nothing acceptable, and SHALL ask no more for a book after three searches of it.
+Axis SHALL send at most one message a minute to the channel, at most 45 searches and 45 requests for a file a UTC day, and the scheduler SHALL ask only while fewer than half of the day's searches, rounded down, are used. An administrator SHALL be able to lower the daily numbers and not to raise them. A list, and an answer that nothing was found, SHALL be kept for 30 days and SHALL answer every search of the book in that time; a person may ask the channel again from a day after. The scheduler SHALL ask the channel only for a book for which the other sources answered with nothing acceptable, and SHALL ask no more for a book after three searches of it.
 
 #### Scenario: Spaced
 - **WHEN** thirty books are queued for a search of the IRC source

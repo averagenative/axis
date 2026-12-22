@@ -25,7 +25,14 @@ if [ -f "$src/$name.dict" ]; then
 	dict=-dict=$src/$name.dict
 fi
 
+# A target may ask for libFuzzer's options, such as a longer input than its
+# largest seed: tests/fuzz/fuzz-NAME.options, one line, no comments.
+opts=
+if [ -f "$src/$name.options" ]; then
+	opts=$(cat "$src/$name.options")
+fi
+
 # shellcheck disable=SC2086
-exec "$bin" -max_total_time="$seconds" -print_final_stats=1 $dict \
+exec "$bin" -max_total_time="$seconds" -print_final_stats=1 $dict $opts \
 	-artifact_prefix="$out/artifacts/$name-" \
 	"$out/corpus/$name" "$src/corpus/$name"

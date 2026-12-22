@@ -341,7 +341,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/quality/axis-quality-profile.c $(SRCDIR)/quality/axis-quality-builtin.c \
                     $(SRCDIR)/quality/axis-quality-decide.c $(SRCDIR)/quality/axis-quality-wait.c \
                     $(SRCDIR)/import/axis-import-name.c $(SRCDIR)/import/axis-book-file.c \
-                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-chapter.c \
+                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-zip.c $(SRCDIR)/import/axis-book-chapter.c \
                     $(SRCDIR)/import/axis-book-image.c $(SRCDIR)/import/axis-book-zip-write.c \
                     $(SRCDIR)/import/axis-book-normalise.c $(SRCDIR)/import/axis-book-shown-whole.c \
                     $(SRCDIR)/indexer/axis-indexer-xml-mend.c \
@@ -350,7 +350,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \
                     $(PORTAL_DIR)/axis-portal-wire.c $(PORTAL_DIR)/axis-portal-form.c \
                     $(PORTAL_DIR)/axis-portal-view.c $(SRCDIR)/plugin/axis-plugin-text.c \
-                    $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/web/axis-matrix-parse.c
+                    $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/web/axis-matrix-parse.c \
+                    $(SRCDIR)/irc/axis-irc-line.c $(SRCDIR)/modules/books/axis-books-irc-list.c
 FUZZ_HEADERS     = $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
                    $(sort $(wildcard $(PORTAL_DIR)/*.h)) $(sort $(wildcard $(PLUGIN_DIR)/*.c)) \
                    $(TESTDIR)/fuzz/fuzz-plugin-host.h
@@ -744,7 +745,7 @@ NORMALISE_DIR    := clients/book-normalise
 # The normaliser's Axis sources, compiled again for the helper (the
 # readers of section 6d, unchanged, and the mending mode's entry).
 NORMALISE_SOURCES = $(sort $(wildcard $(NORMALISE_DIR)/*.c)) $(SRCDIR)/import/axis-book-normalise.c \
-                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-chapter.c \
+                    $(SRCDIR)/import/axis-book-epub.c $(SRCDIR)/import/axis-book-zip.c $(SRCDIR)/import/axis-book-chapter.c \
                     $(SRCDIR)/import/axis-book-image.c $(SRCDIR)/import/axis-book-file.c \
                     $(SRCDIR)/indexer/axis-indexer-xml.c $(SRCDIR)/indexer/axis-indexer-xml-mend.c \
                     $(SRCDIR)/import/axis-book-zip-write.c $(SRCDIR)/import/axis-book-shown-whole.c
@@ -1067,6 +1068,7 @@ check-made-up:
 	$(Q)python3 -I $(TESTDIR)/tools/make-hardcover-fixtures.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/make-mobi-seeds.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/make-raw-epub-seeds.py --check
+	$(Q)python3 -I $(TESTDIR)/tools/make-irc-seeds.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py
 
 # The documents and the program agree on whether the request portal has been

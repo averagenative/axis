@@ -398,6 +398,11 @@ axis_http_fetch_release(
 gboolean
 axis_http_address_is_public(GInetAddress *address);
 
+/* Where a connection to @address goes, for outbound.bind
+ * (axis_outbound_applies()): this machine, a local network or the internet. */
+AxisOutboundDestination
+axis_http_address_destination(GInetAddress *address);
+
 /**
  * axis_http_set_offsite_testing:
  * @allow_loopback: let a loopback address (127.0.0.0/8, ::1, and the same

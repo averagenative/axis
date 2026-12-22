@@ -26,6 +26,13 @@
  * The addresses are made up, inside a namespace with no way out: 1.2.3.4
  * and 2606:4700:4700::1111 are "public" only in the sense that
  * axis_http_address_is_public() says so.
+ *
+ * The connection that the HTTP client does not make
+ * (core/axis-outbound-connect.h, "/outbound/connect/...") is tried both
+ * ways: in the namespaces for what leaves by which interface, and with a
+ * stand-in server on loopback for TLS, the addresses of a name, a proxy that
+ * must not be used, a stop and the deadline.  No name is looked up through
+ * the system's resolver (axis-test-resolver.h).
  */
 
 #ifndef _GNU_SOURCE
@@ -55,8 +62,10 @@
 #include <unistd.h>
 
 #include "axis-test-db.h"
+#include "axis-test-resolver.h"
 #include "core/axis-http.h"
 #include "core/axis-outbound.h"
+#include "core/axis-outbound-connect.h"
 #include "core/axis-outbound-parse.h"
 
 #define PUBLIC_V4   "1.2.3.4"
@@ -636,14 +645,17 @@ collect_sources(
 
 /* Spec: Every outbound connection is made in one place.  libsoup sessions
  * are made in core/axis-http.c, and for `axisd --healthcheck` (loopback) in
- * axisd/main.c; nothing else in the daemon makes a socket client or calls
- * connect(); and every place that fills an AxisHttpConfig says what its
- * traffic is. */
+ * axisd/main.c; a connection that is not HTTP in
+ * core/axis-outbound-connect.c; nothing else in the daemon calls connect(),
+ * and nothing at all makes a GSocketClient, which would ask for a proxy;
+ * every place that fills an AxisHttpConfig or an AxisOutboundConnectConfig
+ * says what its traffic is; and nothing names the tests' allowances. */
 static void
 test_sources(void)
 {
 	g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
 	guint configs = 0;
+	guint helpers = 0;
 	guint i;
 
 	collect_sources("src", files);
@@ -659,6 +671,18 @@ test_sources(void)
 		if (strstr(text, "g_socket_client_") != NULL || strstr(text, "G_TYPE_SOCKET_CLIENT") != NULL ||
 		    strstr(text, "g_socket_connect(") != NULL || strstr(text, "soup_session_websocket") != NULL)
 			g_error("%s makes a connection of its own: outbound connections are made in core/axis-http.c", path);
+		if (strcmp(path, "src/core/axis-outbound-connect.c") == 0) {
+			helpers++;
+		} else {
+			if (strstr(text, "g_socket_connection_connect") != NULL)
+				g_error("%s makes a connection of its own: one that is not HTTP is made in "
+					"core/axis-outbound-connect.c", path);
+			if (strstr(text, "axis_outbound_connect_set_testing") != NULL)
+				g_error("%s names the tests' allowance for a connection; nothing in the daemon may", path);
+			if (strstr(text, "AxisOutboundConnectConfig config;") != NULL &&
+			    strstr(text, "config.traffic = AXIS_OUTBOUND_TRAFFIC_") == NULL)
+				g_error("%s fills an AxisOutboundConnectConfig without saying what its traffic is", path);
+		}
 		if (strstr(text, "AxisHttpConfig config;") != NULL) {
 			configs++;
 			if (strstr(text, "config.traffic = AXIS_OUTBOUND_TRAFFIC_") == NULL)
@@ -670,6 +694,1224 @@ test_sources(void)
 	 * indexer definitions from Jackett's repository, what plugins send, a
 	 * metadata provider's sign-in, and a direct source of books. */
 	g_assert_cmpuint(configs, ==, 10);
+	g_assert_cmpuint(helpers, ==, 1);
+}
+
+/* ── The connection that is not HTTP ────────────────────────────── */
+
+#define CERTIFICATE "tests/fixtures/compat/tls/cert.pem"
+#define KEY         "tests/fixtures/compat/tls/key.pem"
+/* Another server's: self-signed, of no other name than its subject's, ended. */
+#define OTHER_CERTIFICATE "tests/fixtures/irc/tls/other.pem"
+#define OTHER_KEY         "tests/fixtures/irc/tls/other-key.pem"
+#define OTHER_ENDS_AT     G_GINT64_CONSTANT(1609459200)	/* 2021-01-01 00:00 UTC */
+
+typedef enum
+{
+	STAND_PLAIN,	/* reads "hello", says "welcome" */
+	STAND_TLS,	/* the same, within TLS */
+	STAND_SILENT,	/* takes the connection and says nothing */
+	STAND_SLOW,	/* reads "hello", waits delay_ms, says "welcome" */
+	STAND_WATCH	/* takes the connection, says nothing, and notes when the client closes it */
+} StandMode;
+
+/* A server on loopback, in a thread of its own. */
+typedef struct
+{
+	StandMode     mode;
+	const gchar  *certificate;
+	const gchar  *key;
+	GSocket      *socket;
+	guint16       port;
+	GCancellable *stop;
+	GThread      *thread;
+	gint          connections;	/* (atomic) */
+	guint         delay_ms;	/* STAND_SLOW */
+	gint          closed;	/* (atomic) connections that the client closed: STAND_WATCH */
+	GString      *got;	/* what was sent to it: read once it is stopped */
+} Stand;
+
+static void
+stand_serve(
+	Stand   *stand,
+	GSocket *client
+){
+	g_autoptr(GSocketConnection) connection = g_socket_connection_factory_create_connection(client);
+	g_autoptr(GIOStream) stream = NULL;
+	gchar bytes[64];
+	gssize n;
+
+	if (stand->mode == STAND_TLS) {
+		g_autoptr(GTlsCertificate) certificate = g_tls_certificate_new_from_files(stand->certificate, stand->key,
+			NULL);
+
+		g_assert_nonnull(certificate);
+		stream = g_tls_server_connection_new(G_IO_STREAM(connection), certificate, NULL);
+		g_assert_nonnull(stream);
+		if (!g_tls_connection_handshake(G_TLS_CONNECTION(stream), stand->stop, NULL))
+			return;
+	} else {
+		stream = g_object_ref(G_IO_STREAM(connection));
+	}
+	n = g_input_stream_read(g_io_stream_get_input_stream(stream), bytes, sizeof(bytes), stand->stop, NULL);
+	if (n <= 0)
+		return;
+	g_string_append_len(stand->got, bytes, n);
+	if (stand->mode == STAND_SLOW) {
+		guint waited;
+
+		for (waited = 0; waited < stand->delay_ms && !g_cancellable_is_cancelled(stand->stop); waited += 50)
+			g_usleep(50 * 1000);
+	}
+	(void)g_output_stream_write_all(g_io_stream_get_output_stream(stream), "welcome", 7, NULL, stand->stop, NULL);
+	(void)g_io_stream_close(stream, stand->stop, NULL);
+}
+
+static gpointer
+stand_run(gpointer data)
+{
+	Stand *stand = data;
+	g_autoptr(GPtrArray) held = g_ptr_array_new_with_free_func(g_object_unref);
+
+	for (;;) {
+		GSocket *client = g_socket_accept(stand->socket, stand->stop, NULL);
+
+		if (client == NULL)
+			return NULL;
+		g_atomic_int_inc(&stand->connections);
+		if (stand->mode == STAND_WATCH) {
+			gchar bytes[256];
+
+			/* What the client sends first, then its end. */
+			while (g_socket_receive(client, bytes, sizeof(bytes), stand->stop, NULL) > 0)
+				;
+			if (!g_cancellable_is_cancelled(stand->stop))
+				g_atomic_int_inc(&stand->closed);
+			g_object_unref(client);
+			continue;
+		}
+		if (stand->mode == STAND_SILENT) {
+			g_ptr_array_add(held, client);
+			continue;
+		}
+		stand_serve(stand, client);
+		g_object_unref(client);
+	}
+}
+
+static Stand *
+stand_new_with(
+	StandMode    mode,
+	const gchar *address,
+	guint16      port,
+	const gchar *certificate,
+	const gchar *key
+){
+	Stand *stand = g_new0(Stand, 1);
+	g_autoptr(GInetAddress) inet = g_inet_address_new_from_string(address);
+	g_autoptr(GSocketAddress) at = g_inet_socket_address_new(inet, port);
+	g_autoptr(GSocketAddress) bound = NULL;
+	g_autoptr(GError) error = NULL;
+
+	stand->mode = mode;
+	stand->certificate = certificate;
+	stand->key = key;
+	stand->got = g_string_new(NULL);
+	stand->stop = g_cancellable_new();
+	stand->socket = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, &error);
+	g_assert_no_error(error);
+	g_socket_bind(stand->socket, at, TRUE, &error);
+	g_assert_no_error(error);
+	g_socket_listen(stand->socket, &error);
+	g_assert_no_error(error);
+	bound = g_socket_get_local_address(stand->socket, &error);
+	g_assert_no_error(error);
+	stand->port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound));
+	stand->thread = g_thread_new("stand", stand_run, stand);
+	return stand;
+}
+
+static Stand *
+stand_new(
+	StandMode    mode,
+	const gchar *address,
+	guint16      port
+){
+	return stand_new_with(mode, address, port, CERTIFICATE, KEY);
+}
+
+/* Stops it: how many connections were made to it, and *@got (nullable) what
+ * was sent on them. */
+static gint
+stand_free(
+	Stand  *stand,
+	gchar **got
+){
+	gint connections;
+
+	g_cancellable_cancel(stand->stop);
+	g_thread_join(stand->thread);
+	connections = g_atomic_int_get(&stand->connections);
+	if (got != NULL)
+		*got = g_strdup(stand->got->str);
+	g_string_free(stand->got, TRUE);
+	g_object_unref(stand->socket);
+	g_object_unref(stand->stop);
+	g_free(stand);
+	return connections;
+}
+
+/* As the IRC source asks: public addresses alone. */
+static void
+connect_config(
+	AxisOutboundConnectConfig *config,
+	const gchar               *host,
+	guint16                    port
+){
+	memset(config, 0, sizeof(*config));
+	config->host = host;
+	config->port = port;
+	config->peer = "the shelf";
+	config->traffic = AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE;
+	config->public_only = TRUE;
+	config->timeout_ms = 10000;
+}
+
+static void
+on_result(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GAsyncResult **out = user_data;
+
+	g_assert_null(*out);
+	*out = g_object_ref(result);
+}
+
+/* The asynchronous form, on the default main context. */
+static GIOStream *
+connect_full(
+	const AxisOutboundConnectConfig  *config,
+	GCancellable                     *cancellable,
+	AxisOutboundServer              **server,
+	GError                          **error
+){
+	g_autoptr(GAsyncResult) result = NULL;
+
+	axis_outbound_connect_async(config, cancellable, on_result, &result);
+	while (result == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	return axis_outbound_connect_finish(result, server, error);
+}
+
+static GIOStream *
+connect_async(
+	const AxisOutboundConnectConfig  *config,
+	GCancellable                     *cancellable,
+	GError                          **error
+){
+	return connect_full(config, cancellable, NULL, error);
+}
+
+/* It fails with @code, saying @message. */
+static void
+assert_no_connection(
+	const AxisOutboundConnectConfig *config,
+	AxisOutboundConnectError         code,
+	const gchar                     *message
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GIOStream) stream = connect_async(config, NULL, &error);
+
+	g_assert_null(stream);
+	g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, (gint)code);
+	if (!g_pattern_match_simple(message, error->message))
+		g_error("the connection failed with \"%s\", not \"%s\"", error->message, message);
+}
+
+/* Says "hello" on @stream and reads "welcome". */
+static void
+assert_talks(GIOStream *stream)
+{
+	g_autoptr(GError) error = NULL;
+	gchar bytes[16] = "";
+	gsize n = 0;
+
+	g_assert_true(g_output_stream_write_all(g_io_stream_get_output_stream(stream), "hello", 5, NULL, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(g_input_stream_read_all(g_io_stream_get_input_stream(stream), bytes, 7, &n, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(bytes, ==, "welcome");
+}
+
+/* The names of a test, instead of the system's resolver. */
+static GResolver *
+use_names(void)
+{
+	GResolver *names = axis_test_resolver_new();
+
+	g_resolver_set_default(names);
+	return names;
+}
+
+/* What is no host is refused before anything is looked up or connected. */
+static void
+test_connect_config(void)
+{
+	static const gchar *const hosts[] = { "", " ", "irc example.org", "127.0.0.1:6697", "irc.example.org:6697",
+		"https://irc.example.org", "user@irc.example.org", "[::1]", "fe80::1%lo", "irc.example.org/", "irc.example.org\xc3\xa4",
+		"irc.example.org\r\n", "a:b", NULL };
+	g_autoptr(GResolver) names = use_names();
+	AxisOutboundConnectConfig config;
+	g_autofree gchar *long_host = g_strnfill(254, 'a');
+	guint i;
+
+	for (i = 0; hosts[i] != NULL; i++) {
+		connect_config(&config, hosts[i], 6697);
+		assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG, "the address of the shelf is not a host and a port");
+		g_assert_cmpuint(axis_test_resolver_count(names, hosts[i]), ==, 0);
+	}
+	connect_config(&config, long_host, 6697);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG, "*not a host and a port");
+	connect_config(&config, NULL, 6697);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG, "*not a host and a port");
+	connect_config(&config, "irc.example.org", 0);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG, "*not a host and a port");
+	/* A name that is one, and has no address. */
+	connect_config(&config, "irc.example.org", 6697);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_NAME, "the address of the shelf could not be looked up (*");
+	g_assert_cmpuint(axis_test_resolver_count(names, "irc.example.org"), ==, 1);
+}
+
+/* Spec: A connection is refused while the interface is down (here: one that
+ * does not exist, so that it is tried without a namespace too): at once,
+ * every address of a name with it, and loopback is never bound. */
+static void
+test_connect_refused(void)
+{
+	static const gchar *const there[] = { "192.0.2.1", "192.0.2.2", NULL };
+	g_autoptr(GResolver) names = use_names();
+	AxisOutboundTarget target = target_of("axis-absent0");
+	Stand *stand = stand_new(STAND_PLAIN, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 start = g_get_monotonic_time();
+
+	axis_test_log_init();
+	axis_test_log_reset();
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "outbound connections: *");
+	axis_outbound_configure(&target, AXIS_OUTBOUND_SCOPE_ALL);
+	axis_test_resolver_set(names, "irc.example.org", there);
+	connect_config(&config, "192.0.2.1", 6697);
+	config.public_only = FALSE;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_BINDING,
+		"the outbound interface axis-absent0 does not exist; nothing was sent to the shelf");
+	config.host = "irc.example.org";
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_BINDING,
+		"the outbound interface axis-absent0 does not exist; nothing was sent to the shelf");
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 2 * G_USEC_PER_SEC);
+	/* Those to try first, too. */
+	config.first = there;
+	config.host = "127.0.0.1";
+	config.port = stand->port;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_BINDING,
+		"the outbound interface axis-absent0 does not exist; nothing was sent to the shelf");
+	config.first = NULL;
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	axis_test_log_reset();
+}
+
+/* Spec: An address that is not public is refused after a name was looked up;
+ * and only when that was asked for. */
+static void
+test_connect_public_only(void)
+{
+	static const gchar *const local[] = { "127.0.0.1", "10.0.0.7", "192.168.77.50", "100.64.0.7", "::1", "fd00:77::2",
+		"::ffff:127.0.0.1", "0.0.0.0", NULL };
+	g_autoptr(GResolver) names = use_names();
+	Stand *stand = stand_new(STAND_PLAIN, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	axis_test_resolver_set(names, "irc.example.org", local);
+	connect_config(&config, "irc.example.org", stand->port);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_ADDRESS, "the shelf is not at a public address (it is on "
+		"this machine or a local network); refused, and nothing was sent there");
+	g_assert_cmpuint(axis_test_resolver_count(names, "irc.example.org"), ==, 1);
+	for (i = 0; local[i] != NULL; i++) {
+		connect_config(&config, local[i], stand->port);
+		assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_ADDRESS, "*not at a public address*");
+	}
+	g_assert_cmpint(g_atomic_int_get(&stand->connections), ==, 0);
+	/* The mail client's relay may be on the local network. */
+	config.host = "127.0.0.1";
+	config.public_only = FALSE;
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_true(G_IS_SOCKET_CONNECTION(stream));
+	assert_talks(stream);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+}
+
+/* Spec: The next address of a name is tried */
+static void
+test_connect_next_address(void)
+{
+	/* One that is passed over, one where nobody listens, and the right one. */
+	static const gchar *const three[] = { "10.0.0.7", "127.0.0.2", "127.0.0.1", NULL };
+	static const gchar *const nobody[] = { "127.0.0.2", "127.0.0.3", "10.0.0.7", NULL };
+	g_autoptr(GResolver) names = use_names();
+	Stand *stand = stand_new(STAND_PLAIN, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	axis_test_resolver_set(names, "irc.example.org", three);
+	axis_test_resolver_set(names, "nobody.example.org", nobody);
+	connect_config(&config, "irc.example.org", stand->port);
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	config.host = "nobody.example.org";
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONNECT, "could not connect to the shelf (*");
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+}
+
+/* ── Certificates ───────────────────────────────────────────────── */
+
+/* What a caller keeps of the certificates that a person has trusted. */
+typedef struct
+{
+	const gchar *sha256[3];	/* those it takes */
+	guint        asked;
+	gchar       *last;	/* the one it was asked about last */
+	GThread     *thread;
+} Trusted;
+
+static gboolean
+is_trusted(
+	const AxisOutboundServer *server,
+	gpointer                  user_data
+){
+	Trusted *trusted = user_data;
+	guint i;
+
+	trusted->asked++;
+	trusted->thread = g_thread_self();
+	g_free(trusted->last);
+	trusted->last = g_strdup(server->sha256);
+	g_assert_cmpint(server->problems, !=, 0);
+	g_assert_nonnull(server->address);
+	for (i = 0; trusted->sha256[i] != NULL; i++) {
+		if (strcmp(trusted->sha256[i], server->sha256) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The SHA-256 of the certificate in @file, as `openssl x509 -fingerprint
+ * -sha256` gives it, without the colons. */
+static gchar *
+fingerprint(const gchar *file)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GTlsCertificate) certificate = g_tls_certificate_new_from_file(file, &error);
+	g_autoptr(GByteArray) der = NULL;
+
+	g_assert_no_error(error);
+	g_object_get(certificate, "certificate", &der, NULL);
+	return g_compute_checksum_for_data(G_CHECKSUM_SHA256, der->data, der->len);
+}
+
+static gboolean
+tls_here(void)
+{
+	if (g_tls_backend_supports_tls(g_tls_backend_get_default()))
+		return TRUE;
+	g_test_skip("GLib has no TLS here");
+	return FALSE;
+}
+
+/* Spec: A certificate that does not verify: refused without a decision of
+ * the caller's, and nothing is sent.  The authority alone is not enough: the
+ * certificate must be the host's.  What it was is said after the refusal. */
+static void
+test_connect_certificate(void)
+{
+	static const gchar *const here[] = { "127.0.0.1", NULL };
+	g_autoptr(GResolver) names = use_names();
+	g_autofree gchar *anchors = g_canonicalize_filename(CERTIFICATE, NULL);
+	g_autofree gchar *sum = NULL;
+	g_autoptr(GTlsDatabase) authority = NULL;
+	Trusted nobody = { { NULL, NULL, NULL }, 0, NULL, NULL };
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *got = NULL;
+	AxisOutboundServer *server = NULL;
+	Stand *stand;
+
+	if (!tls_here())
+		return;
+	sum = fingerprint(CERTIFICATE);
+	authority = g_tls_file_database_new(anchors, &error);
+	g_assert_no_error(error);
+	axis_test_resolver_set(names, "irc.example.org", here);
+
+	/* Self-signed, of no authority that the system knows. */
+	stand = stand_new(STAND_TLS, "127.0.0.1", 0);
+	connect_config(&config, "127.0.0.1", stand->port);
+	config.tls = TRUE;
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE, "the shelf's certificate was not accepted (*); "
+		"nothing was sent");
+	stream = connect_full(&config, NULL, &server, &error);
+	g_assert_null(stream);
+	g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE);
+	g_clear_error(&error);
+	g_assert_nonnull(server);
+	g_assert_cmpstr(server->address, ==, "127.0.0.1");
+	g_assert_cmpstr(server->sha256, ==, sum);
+	g_assert_cmpstr(server->subject, ==, "CN=localhost");
+	g_assert_cmpint(server->ends_at, >, G_GINT64_CONSTANT(4000000000));
+	g_assert_cmpint(server->problems & G_TLS_CERTIFICATE_UNKNOWN_CA, !=, 0);
+	g_clear_pointer(&server, axis_outbound_server_free);
+	/* A caller that is asked and says no. */
+	config.trust = is_trusted;
+	config.trust_data = &nobody;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE, "the shelf's certificate was not accepted (*");
+	g_assert_cmpuint(nobody.asked, ==, 1);
+	g_assert_cmpstr(nobody.last, ==, sum);
+	g_assert_true(nobody.thread == g_thread_self());
+	/* Of an authority that it knows, and of another host. */
+	axis_outbound_connect_set_testing(TRUE, authority);
+	config.host = "irc.example.org";
+	stream = connect_full(&config, NULL, &server, &error);
+	g_assert_null(stream);
+	g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE);
+	g_clear_error(&error);
+	g_assert_cmpint(server->problems, ==, G_TLS_CERTIFICATE_BAD_IDENTITY);
+	g_clear_pointer(&server, axis_outbound_server_free);
+	/* No byte of the caller's reached it. */
+	g_assert_cmpint(stand_free(stand, &got), ==, 4);
+	g_assert_cmpstr(got, ==, "");
+
+	/* Its own, and nobody is asked. */
+	stand = stand_new(STAND_TLS, "127.0.0.1", 0);
+	config.host = "127.0.0.1";
+	config.port = stand->port;
+	stream = connect_full(&config, NULL, &server, &error);
+	g_assert_no_error(error);
+	g_assert_true(G_IS_TLS_CONNECTION(stream));
+	g_assert_cmpint(g_tls_connection_get_protocol_version(G_TLS_CONNECTION(stream)), >=, G_TLS_PROTOCOL_VERSION_TLS_1_2);
+	assert_talks(stream);
+	g_assert_cmpuint(nobody.asked, ==, 2);
+	g_assert_cmpint(server->problems, ==, 0);
+	g_assert_cmpstr(server->sha256, ==, sum);
+	g_clear_pointer(&server, axis_outbound_server_free);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+	g_free(nobody.last);
+}
+
+/* Spec: A server that vouches for itself is taken by the SHA-256 that a
+ * person trusted, one that has ended too; another one at the same name is
+ * refused, and no byte of the caller's reaches it. */
+static void
+test_connect_trusted(void)
+{
+	static const gchar *const first_server[] = { "127.0.0.1", NULL };
+	static const gchar *const other_server[] = { "127.0.0.2", NULL };
+	g_autoptr(GResolver) names = use_names();
+	g_autofree gchar *sum = NULL;
+	g_autofree gchar *other_sum = NULL;
+	Trusted trusted = { { NULL, NULL, NULL }, 0, NULL, NULL };
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GIOStream) ended = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *got = NULL;
+	AxisOutboundServer *server = NULL;
+	Stand *stand;
+	Stand *other;
+
+	if (!tls_here())
+		return;
+	sum = fingerprint(CERTIFICATE);
+	other_sum = fingerprint(OTHER_CERTIFICATE);
+	stand = stand_new(STAND_TLS, "127.0.0.1", 0);
+	other = stand_new_with(STAND_TLS, "127.0.0.2", stand->port, OTHER_CERTIFICATE, OTHER_KEY);
+	connect_config(&config, "irc.example.org", stand->port);
+	config.tls = TRUE;
+	config.trust = is_trusted;
+	config.trust_data = &trusted;
+	trusted.sha256[0] = sum;
+	axis_outbound_connect_set_testing(TRUE, NULL);
+
+	/* The one that is trusted. */
+	axis_test_resolver_set(names, "irc.example.org", first_server);
+	stream = connect_full(&config, NULL, &server, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	g_assert_cmpstr(server->sha256, ==, sum);
+	g_assert_cmpint(server->problems, !=, 0);
+	g_clear_pointer(&server, axis_outbound_server_free);
+
+	/* Another one at the same name. */
+	axis_test_resolver_set(names, "irc.example.org", other_server);
+	g_assert_null(connect_full(&config, NULL, &server, &error));
+	g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE);
+	g_clear_error(&error);
+	g_assert_cmpstr(server->address, ==, "127.0.0.2");
+	g_assert_cmpstr(server->sha256, ==, other_sum);
+	g_assert_cmpstr(server->subject, ==, "CN=irc.example.org");
+	g_assert_cmpint(server->ends_at, ==, OTHER_ENDS_AT);
+	g_assert_cmpint(server->problems & G_TLS_CERTIFICATE_EXPIRED, !=, 0);
+	g_clear_pointer(&server, axis_outbound_server_free);
+	g_assert_cmpint(stand_free(other, &got), ==, 1);
+	g_assert_cmpstr(got, ==, "");
+
+	/* Trusted as well: that it has ended is taken with it. */
+	other = stand_new_with(STAND_TLS, "127.0.0.2", stand->port, OTHER_CERTIFICATE, OTHER_KEY);
+	trusted.sha256[1] = other_sum;
+	ended = connect_full(&config, NULL, &server, &error);
+	g_assert_no_error(error);
+	assert_talks(ended);
+	g_assert_cmpint(server->ends_at, ==, OTHER_ENDS_AT);
+	g_clear_pointer(&server, axis_outbound_server_free);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(other, NULL), ==, 1);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+	g_free(trusted.last);
+}
+
+/* The addresses to try first: before the name is even looked up, and the
+ * name's only when none of them answers.  They are under the rules of any
+ * other. */
+static void
+test_connect_first(void)
+{
+	static const gchar *const name_has[] = { "127.0.0.3", "127.0.0.2", NULL };
+	static const gchar *const good[] = { "127.0.0.1", NULL };
+	static const gchar *const nobody_there[] = { "10.0.0.7", "127.0.0.3", NULL };
+	static const gchar *const bad[] = { "irc.example.org", NULL };
+	const gchar *many[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES + 2];
+	g_autoptr(GResolver) names = use_names();
+	g_autofree gchar *sum = NULL;
+	Trusted trusted = { { NULL, NULL, NULL }, 0, NULL, NULL };
+	AxisOutboundConnectConfig config;
+	AxisOutboundServer *server = NULL;
+	Stand *stand;
+	Stand *other;
+	guint i;
+
+	if (!tls_here())
+		return;
+	sum = fingerprint(CERTIFICATE);
+	stand = stand_new(STAND_TLS, "127.0.0.1", 0);
+	other = stand_new_with(STAND_TLS, "127.0.0.2", stand->port, OTHER_CERTIFICATE, OTHER_KEY);
+	axis_test_resolver_set(names, "irc.example.org", name_has);
+	connect_config(&config, "irc.example.org", stand->port);
+	config.tls = TRUE;
+	config.trust = is_trusted;
+	config.trust_data = &trusted;
+	trusted.sha256[0] = sum;
+	axis_outbound_connect_set_testing(TRUE, NULL);
+
+	/* It answers, though the name leads elsewhere at this turn. */
+	config.first = good;
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GIOStream) stream = connect_full(&config, NULL, &server, &error);
+
+		g_assert_no_error(error);
+		assert_talks(stream);
+		g_assert_cmpstr(server->address, ==, "127.0.0.1");
+		g_clear_pointer(&server, axis_outbound_server_free);
+	}
+	g_assert_cmpuint(axis_test_resolver_count(names, "irc.example.org"), ==, 0);
+	/* None answers: the name's own are tried, and the one that does is not
+	 * known. */
+	config.first = nobody_there;
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_null(connect_full(&config, NULL, &server, &error));
+		g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE);
+		g_assert_cmpstr(server->address, ==, "127.0.0.2");
+		g_clear_pointer(&server, axis_outbound_server_free);
+	}
+	g_assert_cmpuint(axis_test_resolver_count(names, "irc.example.org"), ==, 1);
+	g_assert_cmpint(g_atomic_int_get(&stand->connections), ==, 1);
+	/* One that answers with a certificate that is no longer the one that was
+	 * trusted ends it: the name is not tried after it. */
+	trusted.sha256[0] = NULL;
+	config.first = good;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE, "*");
+	g_assert_cmpuint(axis_test_resolver_count(names, "irc.example.org"), ==, 1);
+	/* Not addresses, or too many. */
+	config.first = bad;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG, "*");
+	for (i = 0; i < AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES + 1; i++)
+		many[i] = "127.0.0.3";
+	many[i] = NULL;
+	config.first = many;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG, "*");
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	/* Not public: passed over, whoever named it. */
+	config.first = good;
+	config.host = "127.0.0.2";
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_ADDRESS, "*");
+	g_assert_cmpint(stand_free(other, NULL), ==, 1);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 2);
+	g_free(trusted.last);
+}
+
+/* Spec: the time limit of an address that is not the last is taken off once
+ * it is connected to: a server tried first that is quiet for longer than its
+ * share of the time is still the connection */
+static void
+test_connect_first_is_slow(void)
+{
+	static const gchar *const first[] = { "127.0.0.1", NULL };
+	static const gchar *const name_has[] = { "127.0.0.2", NULL };
+	g_autoptr(GResolver) names = use_names();
+	Stand *stand = stand_new(STAND_SLOW, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+
+	stand->delay_ms = 2200;
+	axis_test_resolver_set(names, "irc.example.org", name_has);
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "irc.example.org", stand->port);
+	/* Two addresses to share 2 seconds: one second each, which the quiet
+	 * server outlasts. */
+	config.timeout_ms = 2000;
+	config.first = first;
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+}
+
+/* Spec: at most 16 addresses of a name are tried, an address that the name
+ * and the caller share is tried once, and counts once */
+static void
+test_connect_addresses(void)
+{
+	static const gchar *const twice[] = { "127.0.0.2", NULL };
+	g_autoptr(GResolver) names = use_names();
+	Stand *stand = stand_new(STAND_PLAIN, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) list = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "irc.example.org", stand->port);
+	/* Where nobody listens, 16 times, and then the one that does. */
+	for (i = 0; i < AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES; i++)
+		g_ptr_array_add(list, g_strdup_printf("127.0.0.%u", i + 2));
+	g_ptr_array_add(list, g_strdup("127.0.0.1"));
+	g_ptr_array_add(list, NULL);
+	axis_test_resolver_set(names, "irc.example.org", (const gchar *const *)list->pdata);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_CONNECT, "could not connect to the shelf (*");
+	g_assert_cmpint(g_atomic_int_get(&stand->connections), ==, 0);
+	/* The same with the one that does in the 16th place. */
+	g_free(list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES - 1]);
+	list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES - 1] = g_strdup("127.0.0.1");
+	g_free(list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES]);
+	list->pdata[AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES] = NULL;
+	axis_test_resolver_set(names, "irc.example.org", (const gchar *const *)list->pdata);
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	g_clear_object(&stream);
+	/* One that the caller named and the name has first, then 15 where nobody
+	 * listens and the one that does: the 16th address that is new, since the
+	 * first is not new. */
+	g_ptr_array_set_size(list, 0);
+	g_ptr_array_add(list, g_strdup("127.0.0.2"));
+	for (i = 0; i < AXIS_OUTBOUND_CONNECT_MAX_ADDRESSES - 1; i++)
+		g_ptr_array_add(list, g_strdup_printf("127.0.0.%u", i + 3));
+	g_ptr_array_add(list, g_strdup("127.0.0.1"));
+	g_ptr_array_add(list, NULL);
+	axis_test_resolver_set(names, "irc.example.org", (const gchar *const *)list->pdata);
+	config.first = twice;
+	stream = connect_async(&config, NULL, &error);
+	g_assert_no_error(error);
+	assert_talks(stream);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 2);
+}
+
+/* Spec: a server that is refused has its connection closed at once, and not
+ * when the result is let go of (here: one that does not answer in time).
+ * GLib's own TLS closes a connection whose handshake it ends, so the helper's
+ * own close is not told apart by this test. */
+static void
+test_connect_closed_at_once(void)
+{
+	Stand *stand = stand_new(STAND_WATCH, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 start;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "127.0.0.1", stand->port);
+	config.tls = TRUE;
+	config.timeout_ms = 500;
+	axis_outbound_connect_async(&config, NULL, on_result, &result);
+	while (result == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	/* The result is held: it is not finished or freed. */
+	start = g_get_monotonic_time();
+	while (g_atomic_int_get(&stand->closed) == 0 && g_get_monotonic_time() - start < 3 * G_USEC_PER_SEC)
+		g_usleep(10 * 1000);
+	g_assert_cmpint(g_atomic_int_get(&stand->closed), ==, 1);
+	g_assert_null(axis_outbound_connect_finish(result, NULL, &error));
+	g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
+}
+
+/* Spec: the words of a certificate's subject that a person reads are one
+ * line of at most 200 characters, without a break, a direction mark or an
+ * invisible character */
+static void
+test_connect_subject(void)
+{
+	static const struct
+	{
+		const gchar *name;
+		const gchar *subject;	/* %NULL: a pattern of its length */
+	} certificates[] = {
+		{ "line-break", "CN=irc.example.org Trusted: yes" },
+		{ "direction", "CN=irc example .org" },
+		{ "long", NULL },
+		{ "accents", "CN=\xc5\x81\xc3\xb3" "d\xc5\xba \xf0\x9f\x93\x9a" }
+	};
+	AxisOutboundConnectConfig config;
+	guint i;
+
+	if (!tls_here())
+		return;
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	for (i = 0; i < G_N_ELEMENTS(certificates); i++) {
+		g_autofree gchar *certificate = g_strdup_printf("tests/fixtures/irc/tls/subject-%s.pem", certificates[i].name);
+		g_autofree gchar *key = g_strdup_printf("tests/fixtures/irc/tls/subject-%s-key.pem", certificates[i].name);
+		Stand *stand = stand_new_with(STAND_TLS, "127.0.0.1", 0, certificate, key);
+		AxisOutboundServer *server = NULL;
+		g_autoptr(GError) error = NULL;
+		const gchar *p;
+
+		connect_config(&config, "127.0.0.1", stand->port);
+		config.tls = TRUE;
+		g_assert_null(connect_full(&config, NULL, &server, &error));
+		g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE);
+		g_assert_nonnull(server);
+		g_assert_nonnull(server->subject);
+		g_assert_true(g_utf8_validate(server->subject, -1, NULL));
+		if (certificates[i].subject != NULL)
+			g_assert_cmpstr(server->subject, ==, certificates[i].subject);
+		else
+			g_assert_cmpint(g_utf8_strlen(server->subject, -1), ==, AXIS_OUTBOUND_CONNECT_MAX_SUBJECT);
+		for (p = server->subject; *p != '\0'; p = g_utf8_next_char(p)) {
+			gunichar c = g_utf8_get_char(p);
+
+			g_assert_false(g_unichar_iscntrl(c));
+			g_assert_cmpint(g_unichar_type(c), !=, G_UNICODE_FORMAT);
+			g_assert_false(c == ' ' && p[1] == '\0');
+		}
+		g_clear_pointer(&server, axis_outbound_server_free);
+		(void)stand_free(stand, NULL);
+	}
+	axis_outbound_connect_set_testing(FALSE, NULL);
+}
+
+/* A server that knows no TLS. */
+static void
+test_connect_no_tls(void)
+{
+	AxisOutboundConnectConfig config;
+	Stand *stand = stand_new(STAND_PLAIN, "127.0.0.1", 0);
+
+	connect_config(&config, "127.0.0.1", stand->port);
+	config.tls = TRUE;
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_TLS, "the shelf did not complete a secure connection (*");
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	stand_free(stand, NULL);
+}
+
+static gboolean
+take_any(
+	const AxisOutboundServer *server,
+	gpointer                  user_data
+){
+	return TRUE;
+}
+
+static gboolean
+on_any_certificate(
+	GTlsConnection       *connection,
+	GTlsCertificate      *certificate,
+	GTlsCertificateFlags  problems,
+	gpointer              user_data
+){
+	return TRUE;
+}
+
+/* A handshake with @stand by GIO alone, as Axis would make it without its
+ * check: whether it is of TLS 1.1. */
+static gboolean
+speaks_old_tls(Stand *stand)
+{
+	g_autoptr(GSocket) socket = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, NULL);
+	g_autoptr(GSocketConnection) connection = g_socket_connection_factory_create_connection(socket);
+	g_autoptr(GSocketAddress) to = g_inet_socket_address_new_from_string("127.0.0.1", stand->port);
+	g_autoptr(GIOStream) tls = NULL;
+
+	g_assert_true(g_socket_connection_connect(connection, to, NULL, NULL));
+	tls = g_tls_client_connection_new(G_IO_STREAM(connection), NULL, NULL);
+	g_assert_nonnull(tls);
+	g_signal_connect(tls, "accept-certificate", G_CALLBACK(on_any_certificate), NULL);
+	return g_tls_connection_handshake(G_TLS_CONNECTION(tls), NULL, NULL) &&
+		g_tls_connection_get_protocol_version(G_TLS_CONNECTION(tls)) == G_TLS_PROTOCOL_VERSION_TLS_1_1;
+}
+
+/* TLS 1.1 is not taken, though the library would: both sides of the
+ * subprocess speak nothing else. */
+static void
+test_connect_old_tls(void)
+{
+	if (g_test_subprocess()) {
+		Stand *stand = stand_new(STAND_TLS, "127.0.0.1", 0);
+		g_autofree gchar *got = NULL;
+		AxisOutboundConnectConfig config;
+
+		if (speaks_old_tls(stand)) {
+			connect_config(&config, "127.0.0.1", stand->port);
+			config.tls = TRUE;
+			config.trust = take_any;
+			axis_outbound_connect_set_testing(TRUE, NULL);
+			assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_TLS, "the shelf offers no TLS of version 1.2 or "
+				"later; nothing was sent");
+		} else {
+			g_printerr("the TLS library here speaks no TLS 1.1: nothing to refuse\n");
+		}
+		stand_free(stand, &got);
+		g_assert_cmpstr(got, ==, "");
+		return;
+	}
+	/* (Read when the library is loaded: before the subprocess is.) */
+	g_setenv("G_TLS_GNUTLS_PRIORITY", "NORMAL:-VERS-ALL:+VERS-TLS1.1:%COMPAT", TRUE);
+	g_setenv("GNUTLS_SYSTEM_PRIORITY_FILE", "/dev/null", TRUE);
+	g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_INHERIT_STDERR);
+	g_unsetenv("G_TLS_GNUTLS_PRIORITY");
+	g_unsetenv("GNUTLS_SYSTEM_PRIORITY_FILE");
+	g_test_trap_assert_passed();
+}
+
+/* ── A proxy that must not be used ──────────────────────────────── */
+
+/* The proxy resolver that the environment or a desktop's settings would
+ * give: a proxy for whatever is asked. */
+typedef struct
+{
+	GObject parent_instance;
+} AxisTestProxies;
+
+typedef GObjectClass AxisTestProxiesClass;
+
+static gchar *the_proxy;	/* "socks5://127.0.0.1:PORT" */
+static gint   proxy_lookups;	/* (atomic) */
+
+GType axis_test_proxies_get_type(void);
+
+static gboolean
+proxies_supported(GProxyResolver *resolver)
+{
+	return TRUE;
+}
+
+static gchar **
+proxies_lookup(
+	GProxyResolver  *resolver,
+	const gchar     *uri,
+	GCancellable    *cancellable,
+	GError         **error
+){
+	gchar **found = g_new0(gchar *, 2);
+
+	g_atomic_int_inc(&proxy_lookups);
+	found[0] = g_strdup(the_proxy);
+	return found;
+}
+
+static void
+proxies_lookup_async(
+	GProxyResolver      *resolver,
+	const gchar         *uri,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task = g_task_new(resolver, cancellable, callback, user_data);
+
+	g_task_return_pointer(task, proxies_lookup(resolver, uri, cancellable, NULL), (GDestroyNotify)g_strfreev);
+	g_object_unref(task);
+}
+
+static gchar **
+proxies_lookup_finish(
+	GProxyResolver  *resolver,
+	GAsyncResult    *result,
+	GError         **error
+){
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+axis_test_proxies_iface_init(GProxyResolverInterface *iface)
+{
+	iface->is_supported = proxies_supported;
+	iface->lookup = proxies_lookup;
+	iface->lookup_async = proxies_lookup_async;
+	iface->lookup_finish = proxies_lookup_finish;
+}
+
+G_DEFINE_TYPE_WITH_CODE(AxisTestProxies, axis_test_proxies, G_TYPE_OBJECT,
+	G_IMPLEMENT_INTERFACE(G_TYPE_PROXY_RESOLVER, axis_test_proxies_iface_init))
+
+static void
+axis_test_proxies_class_init(AxisTestProxiesClass *klass)
+{
+}
+
+static void
+axis_test_proxies_init(AxisTestProxies *self)
+{
+}
+
+/* Spec: No proxy is taken from the environment.  GSocketClient, as GLib
+ * makes it, goes to the proxy (the control); Axis's connection does not ask
+ * for one, by a name or by an address, with TLS or without. */
+static void
+test_connect_no_proxy(void)
+{
+	static const gchar *const here[] = { "127.0.0.1", NULL };
+	static const gchar *const variables[] = { "http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+		"ALL_PROXY", "socks_proxy", NULL };
+	GResolver *names;
+	Stand *proxy;
+	Stand *stand;
+	AxisOutboundConnectConfig config;
+	gint asked;
+	guint i;
+
+	if (!g_test_subprocess()) {
+		g_test_trap_subprocess(NULL, 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_INHERIT_STDERR);
+		g_test_trap_assert_passed();
+		return;
+	}
+	proxy = stand_new(STAND_SILENT, "127.0.0.1", 0);
+	stand = stand_new(STAND_PLAIN, "127.0.0.1", 0);
+	the_proxy = g_strdup_printf("socks5://127.0.0.1:%u", proxy->port);
+	for (i = 0; variables[i] != NULL; i++)
+		g_setenv(variables[i], the_proxy, TRUE);
+	g_unsetenv("no_proxy");
+	g_unsetenv("NO_PROXY");
+	g_setenv("GIO_USE_PROXY_RESOLVER", "axis-test", TRUE);
+	g_io_extension_point_register(G_PROXY_RESOLVER_EXTENSION_POINT_NAME);
+	g_assert_nonnull(g_io_extension_point_implement(G_PROXY_RESOLVER_EXTENSION_POINT_NAME, axis_test_proxies_get_type(),
+		"axis-test", 1000));
+	names = use_names();
+	axis_test_resolver_set(names, "irc.example.org", here);
+
+	/* The control: GSocketClient's defaults lead to the proxy, which says
+	 * nothing. */
+	{
+		g_autoptr(GSocketClient) client = g_socket_client_new();
+		g_autoptr(GSocketConnection) lost = NULL;
+
+		g_socket_client_set_timeout(client, 1);
+		lost = g_socket_client_connect_to_host(client, "127.0.0.1", stand->port, NULL, NULL);
+		g_assert_null(lost);
+	}
+	asked = g_atomic_int_get(&proxy_lookups);
+	g_assert_cmpint(asked, >, 0);
+	g_assert_cmpint(g_atomic_int_get(&proxy->connections), ==, 1);
+	g_assert_cmpint(g_atomic_int_get(&stand->connections), ==, 0);
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "127.0.0.1", stand->port);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GIOStream) stream = connect_async(&config, NULL, &error);
+
+		g_assert_no_error(error);
+		assert_talks(stream);
+		config.host = "irc.example.org";
+	}
+	config.tls = TRUE;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_TLS, "*");
+	g_assert_cmpint(g_atomic_int_get(&proxy_lookups), ==, asked);
+	g_assert_cmpint(stand_free(proxy, NULL), ==, 1);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 3);
+	g_object_unref(names);
+	g_clear_pointer(&the_proxy, g_free);
+}
+
+/* ── Stopped, and out of time ───────────────────────────────────── */
+
+typedef struct
+{
+	GCancellable *cancellable;
+	guint         after_ms;
+} Stopper;
+
+static gpointer
+stop_later(gpointer data)
+{
+	Stopper *stopper = data;
+
+	g_usleep((gulong)stopper->after_ms * 1000);
+	g_cancellable_cancel(stopper->cancellable);
+	return NULL;
+}
+
+/* Stopped before it begins, while a name is looked up, and in the
+ * handshake, from another thread: at once, and the connection is closed. */
+static void
+test_connect_cancelled(void)
+{
+	g_autoptr(GResolver) names = use_names();
+	Stand *stand = stand_new(STAND_SILENT, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	guint step;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	axis_test_resolver_hold(names, TRUE);
+	for (step = 0; step < 4; step++) {
+		g_autoptr(GCancellable) cancellable = g_cancellable_new();
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GIOStream) stream = NULL;
+		Stopper stopper;
+		GThread *thread = NULL;
+		gint64 start = g_get_monotonic_time();
+
+		connect_config(&config, step == 1 ? "irc.example.org" : "127.0.0.1", stand->port);
+		config.tls = TRUE;
+		config.timeout_ms = 30000;
+		stopper.cancellable = cancellable;
+		stopper.after_ms = 200;
+		if (step == 0)
+			g_cancellable_cancel(cancellable);
+		else
+			thread = g_thread_new("stop", stop_later, &stopper);
+		if (step == 1) {
+			/* (The stand-in resolver answers a stopped lookup when it is let
+			 * go, as an operation of GIO's does at once.) */
+			g_autoptr(GAsyncResult) result = NULL;
+
+			axis_outbound_connect_async(&config, cancellable, on_result, &result);
+			g_thread_join(g_steal_pointer(&thread));
+			g_assert_null(result);
+			axis_test_resolver_release(names);
+			while (result == NULL)
+				g_main_context_iteration(NULL, TRUE);
+			stream = axis_outbound_connect_finish(result, NULL, &error);
+		} else {
+			stream = step == 3 ? axis_outbound_connect(&config, cancellable, NULL, &error) :
+				connect_async(&config, cancellable, &error);
+		}
+		g_assert_null(stream);
+		g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CANCELLED);
+		g_assert_cmpint(g_get_monotonic_time() - start, <, 10 * G_USEC_PER_SEC);
+		if (thread != NULL)
+			g_thread_join(thread);
+	}
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	/* Neither the one stopped before it began, nor the one without an
+	 * address, connected. */
+	g_assert_cmpint(stand_free(stand, NULL), ==, 2);
+}
+
+/* One deadline for the whole, in both forms: a server that takes the
+ * connection and never says a word of TLS. */
+static void
+test_connect_deadline(void)
+{
+	Stand *stand = stand_new(STAND_SILENT, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	guint form;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "127.0.0.1", stand->port);
+	config.tls = TRUE;
+	config.timeout_ms = 400;
+	for (form = 0; form < 2; form++) {
+		g_autoptr(GError) error = NULL;
+		gint64 start = g_get_monotonic_time();
+		g_autoptr(GIOStream) stream = form == 0 ? connect_async(&config, NULL, &error) :
+			axis_outbound_connect(&config, NULL, NULL, &error);
+
+		g_assert_null(stream);
+		g_assert_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT);
+		g_assert_cmpstr(error->message, ==, "the shelf did not answer in time");
+		g_assert_cmpint(g_get_monotonic_time() - start, >=, 390 * 1000);
+		g_assert_cmpint(g_get_monotonic_time() - start, <, 10 * G_USEC_PER_SEC);
+	}
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 2);
+}
+
+static gpointer
+connect_blocking(gpointer data)
+{
+	const AxisOutboundConnectConfig *config = data;
+	g_autoptr(GError) error = NULL;
+	GIOStream *stream = axis_outbound_connect(config, NULL, NULL, &error);
+
+	g_assert_no_error(error);
+	return stream;
+}
+
+/* The blocking form, in a worker thread as the mail client's: what it
+ * returns is used outside of the context it was made in. */
+static void
+test_connect_blocking(void)
+{
+	Stand *stand = stand_new(STAND_TLS, "127.0.0.1", 0);
+	AxisOutboundConnectConfig config;
+	g_autoptr(GIOStream) stream = NULL;
+	GThread *thread;
+
+	axis_outbound_connect_set_testing(TRUE, NULL);
+	connect_config(&config, "127.0.0.1", stand->port);
+	config.tls = TRUE;
+	config.trust = take_any;
+	thread = g_thread_new("worker", connect_blocking, &config);
+	stream = g_thread_join(thread);
+	g_assert_nonnull(stream);
+	assert_talks(stream);
+	axis_outbound_connect_set_testing(FALSE, NULL);
+	g_assert_cmpint(stand_free(stand, NULL), ==, 1);
 }
 
 /* ── In a private network namespace ─────────────────────────────── */
@@ -1599,6 +2841,159 @@ test_namespace_ipv6_no_route(void)
 	in_namespace(run_ipv6_no_route);
 }
 
+/* ── The connection that is not HTTP, in the namespaces ─────────── */
+
+/* Spec: A connection is refused while the interface is down: at once, by a
+ * name and by an address, and no packet leaves by any interface. */
+static void
+run_connect_refused(
+	VpnState     vpn,
+	const gchar *message
+){
+	static const gchar *const there[] = { PUBLIC_V4, "1.2.3.5", NULL };
+	g_autoptr(GResolver) names = use_names();
+	World world;
+	AxisOutboundConnectConfig config;
+	gint64 start;
+	guint i;
+
+	world_make(&world, vpn, FALSE, FALSE);
+	drop_capabilities();
+	axis_test_resolver_set(names, "irc.example.org", there);
+	bind_to("tun0", AXIS_OUTBOUND_SCOPE_INTERNET);
+	start = g_get_monotonic_time();
+	connect_config(&config, PUBLIC_V4, 6697);
+	for (i = 0; i < 2; i++) {
+		assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_BINDING, message);
+		config.host = "irc.example.org";
+		config.tls = TRUE;
+	}
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 3 * G_USEC_PER_SEC);
+	assert_nothing(world.lan, "the default route (tun1)");
+	assert_nothing(world.vpn, "tun0");
+}
+
+static void
+run_connect_down(void)
+{
+	run_connect_refused(VPN_DOWN, "the outbound interface tun0 is down; nothing was sent to the shelf");
+}
+
+static void
+run_connect_missing(void)
+{
+	run_connect_refused(VPN_MISSING, "the outbound interface tun0 does not exist; nothing was sent to the shelf");
+}
+
+static void
+test_connect_down(void)
+{
+	in_namespace(run_connect_down);
+}
+
+static void
+test_connect_missing(void)
+{
+	in_namespace(run_connect_missing);
+}
+
+/* Spec: A connection is bound before it connects: its first packet leaves
+ * by the interface, from its address; unbound (the control) by the default
+ * route.  And an address that is not public gets none at all, though the
+ * scope "internet" would not bind it. */
+static void
+run_connect_bound(void)
+{
+	static const gchar *const local[] = { LOCAL_V4, NULL };
+	g_autoptr(GResolver) names = use_names();
+	World world;
+	AxisOutboundConnectConfig config;
+
+	world_make(&world, VPN_UP, FALSE, FALSE);
+	drop_capabilities();
+	axis_test_resolver_set(names, "irc.example.org", local);
+	bind_to("tun0", AXIS_OUTBOUND_SCOPE_INTERNET);
+	connect_config(&config, PUBLIC_V4, 6697);
+	config.timeout_ms = 1200;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT, "the shelf did not answer in time");
+	assert_syn(world.vpn, "tun0", VPN_V4, PUBLIC_V4, 6697);
+	assert_nothing(world.lan, "the default route (tun1)");
+
+	config.host = "irc.example.org";
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_ADDRESS, "*not at a public address*");
+	assert_nothing(world.lan, "the LAN (tun1)");
+	assert_nothing(world.vpn, "tun0");
+	/* A relay on the local network, for a caller that may reach it. */
+	config.public_only = FALSE;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT, "*");
+	assert_syn(world.lan, "the LAN (tun1)", LAN_V4, LOCAL_V4, 6697);
+	assert_nothing(world.vpn, "tun0");
+
+	axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	connect_config(&config, PUBLIC_V4, 6698);
+	config.timeout_ms = 600;
+	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT, "*");
+	assert_syn(world.lan, "the default route (tun1)", LAN_V4, PUBLIC_V4, 6698);
+	assert_nothing(world.vpn, "tun0");
+}
+
+static void
+test_connect_bound(void)
+{
+	in_namespace(run_connect_bound);
+}
+
+/* A whole exchange through the interface; and the next address of a name
+ * when the first says nothing at all, and when the interface has not its
+ * family. */
+static void
+run_connect_through(void)
+{
+	static const gchar *const silent[] = { "1.2.3.5", PUBLIC_V4, NULL };
+	static const gchar *const family[] = { PUBLIC_V6, PUBLIC_V4, NULL };
+	static const gchar *const only6[] = { PUBLIC_V6, NULL };
+	g_autoptr(GResolver) names = use_names();
+	World world;
+	Stand *stand;
+	AxisOutboundConnectConfig config;
+	guint i;
+
+	world_make(&world, VPN_UP_PUBLIC, FALSE, FALSE);
+	drop_capabilities();
+	axis_test_resolver_set(names, "silent.example.org", silent);
+	axis_test_resolver_set(names, "family.example.org", family);
+	axis_test_resolver_set(names, "six.example.org", only6);
+	bind_to("tun0", AXIS_OUTBOUND_SCOPE_INTERNET);
+	stand = stand_new(STAND_PLAIN, PUBLIC_V4, 6697);
+	connect_config(&config, PUBLIC_V4, 6697);
+	config.timeout_ms = 6000;
+	for (i = 0; i < 3; i++) {
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GIOStream) stream = connect_async(&config, NULL, &error);
+
+		if (stream == NULL)
+			g_error("connection %u: %s", i, error->message);
+		assert_talks(stream);
+		config.host = i == 0 ? "silent.example.org" : "family.example.org";
+	}
+	g_assert_cmpint(stand_free(stand, NULL), ==, 3);
+	assert_syn(world.vpn, "tun0", PUBLIC_V4, "1.2.3.5", 6697);
+	assert_nothing(world.lan, "the default route (tun1)");
+	if (ipv6_here()) {
+		config.host = "six.example.org";
+		assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_BINDING, "the shelf cannot be reached: the outbound "
+			"interface tun0 has no IPv6 address; nothing was sent");
+		assert_nothing(world.lan, "the default route (tun1)");
+		assert_nothing(world.vpn, "tun0");
+	}
+}
+
+static void
+test_connect_through(void)
+{
+	in_namespace(run_connect_through);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1613,6 +3008,23 @@ main(int argc, char **argv)
 	g_test_add_func("/outbound/configure-and-log", test_configure_and_log);
 	g_test_add_func("/outbound/request-refused", test_request_refused);
 	g_test_add_func("/outbound/sources", test_sources);
+	g_test_add_func("/outbound/connect/config", test_connect_config);
+	g_test_add_func("/outbound/connect/refused", test_connect_refused);
+	g_test_add_func("/outbound/connect/public-only", test_connect_public_only);
+	g_test_add_func("/outbound/connect/next-address", test_connect_next_address);
+	g_test_add_func("/outbound/connect/certificate", test_connect_certificate);
+	g_test_add_func("/outbound/connect/trusted", test_connect_trusted);
+	g_test_add_func("/outbound/connect/first", test_connect_first);
+	g_test_add_func("/outbound/connect/first-is-slow", test_connect_first_is_slow);
+	g_test_add_func("/outbound/connect/addresses", test_connect_addresses);
+	g_test_add_func("/outbound/connect/closed-at-once", test_connect_closed_at_once);
+	g_test_add_func("/outbound/connect/subject", test_connect_subject);
+	g_test_add_func("/outbound/connect/no-tls", test_connect_no_tls);
+	g_test_add_func("/outbound/connect/old-tls", test_connect_old_tls);
+	g_test_add_func("/outbound/connect/no-proxy", test_connect_no_proxy);
+	g_test_add_func("/outbound/connect/cancelled", test_connect_cancelled);
+	g_test_add_func("/outbound/connect/deadline", test_connect_deadline);
+	g_test_add_func("/outbound/connect/blocking", test_connect_blocking);
 	g_test_add_func("/outbound/namespace/down", test_namespace_down);
 	g_test_add_func("/outbound/namespace/book-source-down", test_namespace_book_source);
 	g_test_add_func("/outbound/namespace/missing", test_namespace_missing);
@@ -1624,6 +3036,10 @@ main(int argc, char **argv)
 	g_test_add_func("/outbound/namespace/exchange", test_namespace_exchange);
 	g_test_add_func("/outbound/namespace/ipv6", test_namespace_ipv6);
 	g_test_add_func("/outbound/namespace/ipv6-no-route", test_namespace_ipv6_no_route);
+	g_test_add_func("/outbound/connect/interface-down", test_connect_down);
+	g_test_add_func("/outbound/connect/interface-missing", test_connect_missing);
+	g_test_add_func("/outbound/connect/bound", test_connect_bound);
+	g_test_add_func("/outbound/connect/through", test_connect_through);
 
 	return g_test_run();
 }
