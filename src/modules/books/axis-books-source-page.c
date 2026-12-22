@@ -189,8 +189,11 @@ facts_of(const AxisBooksSourceInfo *info)
 	g_autofree gchar *wait = info->wait_s == 0 ? g_strdup("None") :
 		g_strdup_printf("%u %s between two requests, at least", info->wait_s, info->wait_s == 1 ? "second" : "seconds");
 
-	axis_web_browser_fact(facts, "Kind", axis_def_source_kind_label(info->kind));
-	axis_web_browser_fact_node(facts, "Terms", terms_node(info));
+	/* (Of a definition that cannot be read there is neither.) */
+	if (info->read) {
+		axis_web_browser_fact(facts, "Kind", axis_def_source_kind_label(info->kind));
+		axis_web_browser_fact_node(facts, "Terms", terms_node(info));
+	}
 	axis_web_browser_fact(facts, info->host_setting ? "Host" : "Hosts it is asked at", info->hosts[0] != '\0' ? info->hosts :
 		"Not set");
 	if (info->id == 0) {
@@ -206,7 +209,9 @@ facts_of(const AxisBooksSourceInfo *info)
 		return facts;
 	}
 	if (!info->takes_md5) {
-		g_autofree gchar *searches = use_text(info->searches_today, info->searches_day, info->searches_minute);
+		g_autofree gchar *count = use_text(info->searches_today, info->searches_day, info->searches_minute);
+		g_autofree gchar *searches = info->search_requests > 1 ? g_strdup_printf("%s. Each search is %u requests.", count,
+			info->search_requests) : g_strdup(count);
 
 		axis_web_browser_fact(facts, "Searches", searches);
 	}
@@ -278,17 +283,40 @@ new_form(
 	return form;
 }
 
+/* What the person saw: another definition or host meanwhile, and what they
+ * save is not for what they looked at (the page answers that). */
+static void
+add_revision(
+	HtmxNode                  *form,
+	const AxisBooksSourceInfo *info
+){
+	g_autofree gchar *revision = g_strdup_printf("%d", info->revision);
+
+	ADD(form, axis_web_auth_hidden("revision", revision));
+}
+
+/* What a person typed for a host that was refused, which stays in its field. */
+typedef struct
+{
+	gint64       id;
+	const gchar *host;
+} Typed;
+
 static HtmxNode *
 host_form(
 	HtmxRequest               *request,
-	const AxisBooksSourceInfo *info
+	const AxisBooksSourceInfo *info,
+	const Typed               *typed
 ){
 	HtmxNode *form = new_form(request, info, "host");
 	g_autofree gchar *id = field_id(info, "host");
-	g_autofree gchar *help = g_strdup_printf("The name of the site alone, such as books.example.org, without https:// and "
-		"without anything after it. Axis has no address of %s and does not look for one.", info->name);
+	g_autofree gchar *help = g_strdup_printf("The name of the site, such as books.example.org. An address that you copied from "
+		"your browser is fine: Axis leaves out the https:// and what follows the name. Axis has no address of %s and does not "
+		"look for one.", info->name);
+	gboolean again = typed != NULL && typed->id == info->id && typed->host != NULL;
 
-	ADD(form, axis_web_storage_text_field(id, "Host", "host", info->host, "books.example.org", help));
+	add_revision(form, info);
+	ADD(form, axis_web_storage_text_field(id, "Host", "host", again ? typed->host : info->host, "books.example.org", help));
 	if (info->host_help != NULL) {
 		g_autofree gchar *where = g_strdup_printf("Where to find it: %s", info->host_help);
 
@@ -311,6 +339,7 @@ add_key(
 	g_autofree gchar *id = field_id(info, "key");
 	HtmxP *where = htmx_p_new();
 
+	add_revision(form, info);
 	ADD(card, axis_web_storage_text(NULL, info->key_set ? "A key is set. Axis shows it nowhere, and sends it to this source "
 		"alone." : "No key is set. Axis shows it nowhere once it is, and sends it to this source alone."));
 	/* Nothing of a key that is set is in the field. */
@@ -332,6 +361,7 @@ add_key(
 	if (info->key_set) {
 		HtmxNode *removal = new_form(request, info, "key");
 
+		add_revision(removal, info);
 		ADD(removal, axis_web_auth_hidden("remove", "yes"));
 		ADD(removal, axis_web_auth_button("Remove the key, and switch the source off", "button-small"));
 		ADD(card, removal);
@@ -379,6 +409,7 @@ add_limits(
 	HtmxNode *section = folded(card, "Its limits");
 	HtmxNode *form = new_form(request, info, "limits");
 
+	add_revision(form, info);
 	ADD(section, axis_web_storage_text(NULL, "Its definition sets how often Axis may ask it. You can ask it less often, and "
 		"not more often. A day begins at 00:00 UTC."));
 	if (!info->takes_md5) {
@@ -428,11 +459,7 @@ add_switch(
 		else
 			ADD(form, axis_web_storage_text("help", what));
 		/* (Another definition since is not what the person read.) */
-		{
-			g_autofree gchar *revision = g_strdup_printf("%d", info->revision);
-
-			ADD(form, axis_web_auth_hidden("revision", revision));
-		}
+		add_revision(form, info);
 		if (info->needs_word) {
 			g_autofree gchar *id = field_id(info, "confirm");
 			g_autofree gchar *word = g_strdup_printf(info->terms == AXIS_DEF_SOURCE_NOT_PERMITTED ? "Switch %s on, although its "
@@ -488,7 +515,8 @@ static HtmxNode *
 source_card(
 	HtmxRequest               *request,
 	const AxisBooksSourceInfo *info,
-	AxisWebNotice             *notice
+	AxisWebNotice             *notice,
+	const Typed               *typed
 ){
 	HtmxNode *card = axis_web_storage_card(info->name);
 	g_autofree gchar *id = info->id > 0 ? g_strdup_printf("source-%" G_GINT64_FORMAT, info->id) :
@@ -527,7 +555,7 @@ source_card(
 	 * removed.) */
 	if (info->usable) {
 		if (info->host_setting)
-			ADD(card, host_form(request, info));
+			ADD(card, host_form(request, info, typed));
 		if (info->takes_key)
 			add_key(card, request, info);
 		add_switch(card, request, info);
@@ -575,8 +603,10 @@ install_card(
 }
 
 static gchar *
-done_text(const gchar *done)
-{
+done_text(
+	const gchar *done,
+	const gchar *host
+){
 	static const gchar *const words[][2] = {
 		{ "installed", "Installed, and off. Read what its terms say before you switch it on." },
 		{ "replaced", "The definition was replaced, and the source is switched off, because its terms may have changed. Read "
@@ -593,6 +623,9 @@ done_text(const gchar *done)
 	};
 	guint i;
 
+	/* The host as it was saved: what was typed may be an address that was cut. */
+	if (done != NULL && host != NULL && strcmp(done, "host") == 0)
+		return g_strdup_printf("The host is saved: %s.", host);
 	for (i = 0; done != NULL && i < G_N_ELEMENTS(words); i++) {
 		if (strcmp(words[i][0], done) == 0)
 			return g_strdup(words[i][1]);
@@ -607,25 +640,40 @@ page_respond(
 	GPtrArray    *sources,
 	GPtrArray    *shipped,
 	const gchar  *refused,
-	guint         status
+	guint         status,
+	const Typed  *typed
 ){
 	g_autoptr(HtmxDiv) content = htmx_div_new();
 	HtmxHeading *h1 = htmx_h1_new();
+	g_autofree gchar *where = NULL;
 	AxisWebNotice notice;
 	HtmxResponse *response;
+	const gchar *saved = NULL;
 	guint i;
+
+	/* The card that was saved, by the place that the redirect named. */
+	if (refused == NULL && g_strcmp0(htmx_request_get_query_param(request, "done"), "host") == 0 &&
+	    axis_web_place_of(request) != NULL)
+		where = g_strdup(axis_web_place_of(request));
+	for (i = 0; where != NULL && i < sources->len; i++) {
+		const AxisBooksSourceInfo *info = g_ptr_array_index(sources, i);
+		g_autofree gchar *card = g_strdup_printf("source-%" G_GINT64_FORMAT, info->id);
+
+		if (strcmp(card, where) == 0 && info->host != NULL)
+			saved = info->host;
+	}
 
 	htmx_node_set_text_content(HTMX_NODE(h1), "Book sources");
 	ADD(content, h1);
 	ADD(content, axis_web_page_intro("Sites that Axis searches for your books, and fetches the files from itself, with no "
 		"download client between. Each is off until you switch it on. Your indexers and download clients work as before."));
 	axis_web_notice_begin(&notice, request, refused != NULL, refused != NULL ? g_strdup(refused) :
-		done_text(htmx_request_get_query_param(request, "done")), HTMX_NODE(content));
+		done_text(htmx_request_get_query_param(request, "done"), saved), HTMX_NODE(content));
 	ADD(content, guide_line());
 	for (i = 0; i < sources->len; i++)
-		ADD(content, source_card(request, g_ptr_array_index(sources, i), &notice));
+		ADD(content, source_card(request, g_ptr_array_index(sources, i), &notice, typed));
 	for (i = 0; i < shipped->len; i++)
-		ADD(content, source_card(request, g_ptr_array_index(shipped, i), &notice));
+		ADD(content, source_card(request, g_ptr_array_index(shipped, i), &notice, typed));
 	ADD(content, install_card(request, &notice));
 	axis_web_notice_end(&notice);
 	response = axis_web_page_respond(request, "Book sources", HTMX_NODE(content));
@@ -655,6 +703,7 @@ typedef struct
 	GBytes     *file;	/* nullable: none was sent */
 	gchar      *text;	/* nullable: the definition's id, the host, the key (a secret) or the name */
 	gint64      numbers[5];	/* the limits, or first the revision shown; -1: not a number, or not sent */
+	gint64      revision;	/* of the source as the form showed it; -1: not sent */
 	const gchar *done;	/* what was done, for the redirect */
 	GPtrArray  *sources;
 	GPtrArray  *shipped;
@@ -706,6 +755,25 @@ install(
 	}
 }
 
+/* The name in what a person pasted: the address of a page, as the browser
+ * shows it, has "https://" before the name and a path after it.  "http://" goes
+ * too, since Axis asks over https in any case.  What is left may still be no
+ * name, which the check of the name says. */
+static gchar *
+host_pasted(const gchar *text)
+{
+	g_autofree gchar *plain = g_strstrip(g_strdup(text != NULL ? text : ""));
+	const gchar *start = plain;
+	gchar *slash;
+
+	if (g_ascii_strncasecmp(start, "https://", 8) == 0)
+		start += 8;
+	else if (g_ascii_strncasecmp(start, "http://", 7) == 0)
+		start += 7;
+	slash = strchr(start, '/');
+	return slash != NULL ? g_strndup(start, (gsize)(slash - start)) : g_strdup(start);
+}
+
 /* The limits as they were typed: the definition's own where they are those,
  * so that a later definition's hold. */
 static void
@@ -745,7 +813,7 @@ set_limits(
 	limits.fetches_day = work->numbers[2] < (gint64)most[2] ? (guint)work->numbers[2] : 0;
 	limits.fetches_minute = work->numbers[3] < (gint64)most[3] ? (guint)work->numbers[3] : 0;
 	limits.wait_s = work->numbers[4] > (gint64)info->own.wait_s ? (gint)work->numbers[4] : -1;
-	if (axis_books_sources_set_limits(self, work->id, &limits, &work->error))
+	if (axis_books_sources_set_limits(self, work->id, work->revision, &limits, &work->error))
 		work->done = "limits";
 }
 
@@ -778,14 +846,14 @@ run(
 		break;
 	}
 	case ACT_HOST: {
-		g_autofree gchar *host = g_strstrip(g_strdup(work->text != NULL ? work->text : ""));
+		g_autofree gchar *host = host_pasted(work->text);
 
-		if (axis_books_sources_set_host(self, work->id, host, &work->error))
+		if (axis_books_sources_set_host(self, work->id, work->revision, host, &work->error))
 			work->done = host[0] != '\0' ? "host" : "host-none";
 		break;
 	}
 	case ACT_KEY:
-		if (axis_books_sources_set_key(self, work->id, work->text, &work->error))
+		if (axis_books_sources_set_key(self, work->id, work->revision, work->text, &work->error))
 			work->done = work->text != NULL ? "key" : "key-removed";
 		break;
 	case ACT_LIMITS:
@@ -798,7 +866,7 @@ run(
 			break;
 		if (work->numbers[0] >= 0 && work->numbers[0] != now->revision)
 			g_set_error(&work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED, "%s was changed since you opened this page: it "
-				"has another host or another definition. Read its card again, and then switch it on.", now->name);
+				"has another host or another definition. Look at its card again, and then switch it on.", now->name);
 		else if (axis_books_sources_set_enabled(self, work->id, TRUE, work->text, work->user, &work->error))
 			work->done = "on";
 		break;
@@ -840,11 +908,15 @@ done(
 	if (work->error != NULL) {
 		g_autofree gchar *message = g_strdup_printf("%c%s%s", g_ascii_toupper(work->error->message[0]),
 			work->error->message + 1, g_str_has_suffix(work->error->message, ".") ? "" : ".");
+		Typed typed;
 
-		return page_respond(request, work->sources, work->shipped, message, 400);
+		typed.id = work->id;
+		/* What was typed for a host stays in its field. */
+		typed.host = work->act == ACT_HOST ? work->text : NULL;
+		return page_respond(request, work->sources, work->shipped, message, 400, &typed);
 	}
 	if (work->act == ACT_SHOW)
-		return page_respond(request, work->sources, work->shipped, NULL, 200);
+		return page_respond(request, work->sources, work->shipped, NULL, 200, NULL);
 	axis_web_storage_audit(request, "book source %" G_GINT64_FORMAT ": %s", work->id, work->done);
 	place = work->act != ACT_REMOVE ? g_strdup_printf("source-%" G_GINT64_FORMAT, work->id) : NULL;
 	return axis_web_place_redirect(request, AXIS_BOOKS_SOURCES_PATH, work->done, place);
@@ -932,6 +1004,7 @@ work_for(
 	work = g_new0(Work, 1);
 	work->act = act;
 	work->id = id;
+	work->revision = -1;
 	return work;
 }
 
@@ -949,6 +1022,7 @@ handle_host(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 	if (work == NULL)
 		return no_source(request);
+	work->revision = number_of(htmx_request_get_form_value(request, "revision"));
 	work->text = g_strdup(htmx_request_get_form_value(request, "host"));
 	return start(request, user_data, work);
 }
@@ -961,6 +1035,7 @@ handle_key(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 	if (work == NULL)
 		return no_source(request);
+	work->revision = number_of(htmx_request_get_form_value(request, "revision"));
 	/* An empty field is no wish to remove the key: that is a button of its
 	 * own. */
 	if (!axis_web_storage_form_yes(request, "remove")) {
@@ -983,6 +1058,7 @@ handle_limits(HtmxRequest *request, GHashTable *params, gpointer user_data)
 
 	if (work == NULL)
 		return no_source(request);
+	work->revision = number_of(htmx_request_get_form_value(request, "revision"));
 	for (i = 0; i < G_N_ELEMENTS(names); i++)
 		work->numbers[i] = number_of(htmx_request_get_form_value(request, names[i]));
 	return start(request, user_data, work);

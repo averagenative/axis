@@ -213,7 +213,8 @@ axis_def_source_host_clean(
 	return port != 0 && port != 443 ? g_strdup_printf("%s:%u", name, (guint)port) : g_steal_pointer(&name);
 bad:
 	if (problem != NULL)
-		*problem = g_strdup("is a host's name alone, such as books.example.org, without https:// and without a path");
+		*problem = g_strdup("cannot be used: a name is made of letters, digits, dots and dashes, has a dot in it, and may "
+			"end with a port, such as books.example.org");
 	return NULL;
 }
 
@@ -643,6 +644,16 @@ read_quota(
 	}
 }
 
+gboolean
+axis_def_source_is_books(
+	const gchar  *data,
+	gsize         length
+){
+	g_autoptr(AxisYamlNode) root = length <= AXIS_DEF_MAX_BYTES ? axis_yaml_parse(data, length, NULL) : NULL;
+
+	return root != NULL && root->kind == AXIS_YAML_MAP && g_strcmp0(axis_yaml_text(axis_yaml_get(root, "source")), "books") == 0;
+}
+
 AxisDefSource *
 axis_def_source_load(
 	const gchar  *data,
@@ -925,11 +936,17 @@ hex_of(
 	return g_ascii_strdown(text, -1);
 }
 
-/* The first ISBN of a field that may list several. */
+/* The ISBN of a field that may list several: the one that was asked for when
+ * it is among them (a site that lists the print edition's and the ebook's
+ * answered for the one), else the first. */
 static gchar *
-isbn_of(const gchar *text)
-{
+isbn_of(
+	const gchar *text,
+	const gchar *asked
+){
 	g_auto(GStrv) parts = NULL;
+	g_autofree gchar *want = asked != NULL && asked[0] != '\0' ? axis_indexer_isbn13_of(asked) : NULL;
+	gchar *first = NULL;
 	guint i;
 
 	if (text == NULL)
@@ -938,10 +955,18 @@ isbn_of(const gchar *text)
 	for (i = 0; parts[i] != NULL; i++) {
 		gchar *isbn = parts[i][0] != '\0' ? axis_indexer_isbn13_of(parts[i]) : NULL;
 
-		if (isbn != NULL)
+		if (isbn == NULL)
+			continue;
+		if (want == NULL || strcmp(isbn, want) == 0) {
+			g_free(first);
 			return isbn;
+		}
+		if (first == NULL)
+			first = isbn;
+		else
+			g_free(isbn);
 	}
-	return NULL;
+	return first;
 }
 
 static gint
@@ -1020,7 +1045,7 @@ take_row(
 	result->sha1 = g_steal_pointer(&sha1);
 	result->sha256 = g_steal_pointer(&sha256);
 	result->id = g_strdup(id);
-	result->isbn = isbn_of(axis_def_search_result(search, "isbn"));
+	result->isbn = isbn_of(axis_def_search_result(search, "isbn"), self->isbn);
 	result->fields = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	axis_def_search_results(search, result->fields);
 	g_hash_table_iter_init(&iter, result->fields);
@@ -1278,6 +1303,23 @@ has_key(
 	return plain != NULL && strstr(plain, key) != NULL;
 }
 
+/* Whether @key is in @host, in any case of letters: a name is asked of a
+ * resolver, and shown in the handshake. */
+static gboolean
+host_has_key(
+	const gchar *host,
+	const gchar *key
+){
+	g_autofree gchar *low_host = NULL;
+	g_autofree gchar *low_key = NULL;
+
+	if (key == NULL || key[0] == '\0')
+		return FALSE;
+	low_host = g_ascii_strdown(host, -1);
+	low_key = g_ascii_strdown(key, -1);
+	return strstr(low_host, low_key) != NULL;
+}
+
 /* The address @value that an answer gave, resolved against what was asked,
  * as a host and a path. */
 static gboolean
@@ -1334,7 +1376,7 @@ address_read(
 		return FALSE;
 	}
 	/* The key is for the source's hosts, also when an answer gives it back. */
-	if (!listed(hosts, host) && has_key(request->path, fetch->site.key)) {
+	if (!listed(hosts, host) && (has_key(request->path, fetch->site.key) || host_has_key(host, fetch->site.key))) {
 		set_problem(problem, "its answer gave an address elsewhere with the key in it, which Axis does not send there");
 		return FALSE;
 	}

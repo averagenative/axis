@@ -19,9 +19,21 @@
 #    and the last three cells are counted from the end.
 #  - A title that is part of a series has the series in bold before it.  A row
 #    that has nothing but the series and a number is read by that.
-#  - How a search that finds nothing looks was not seen.  Two forms are taken
-#    for one: the table without a row, and the tab "Files" with the count 0
-#    (which the selector writes as a 0 with no other digit).
+#  - A search that finds nothing has no table, and its tab "Files" has the
+#    count 0 (which the selector writes as a 0 with no other digit).  The
+#    table without a row is taken for it too.
+#  - A book that the site lists with several ISBNs, of its print and its ebook
+#    edition, shows them all beside the title: the field takes the whole list,
+#    and Axis keeps the one that it asked for when it is there.
+#  - A cell with two languages ("English;Russian") counts as no language
+#    stated, so that a profile that takes English alone passes the release.
+#  - The download page of a file that the site does not have answers 200 with
+#    an alert that says so: that is the file being unknown, which is the
+#    release's and nobody else's.
+#  - Seen on 2026-12-22: the search page, an empty search, a series before a
+#    title, several ISBNs beside a title, a download page and the redirect of
+#    its link, and a download page for a file that is not there.  Not seen: a
+#    row of 5 cells.
 #  - The site searches comics, articles, magazines and standards too.  Its own
 #    form's "topics[]" leaves them out: l is non-fiction, f is fiction, and r
 #    is fiction in Russian.
@@ -108,13 +120,14 @@ search:
         - name: regexp
           args: "md5=([0-9a-fA-F]{32})"
     isbn:
-      # Beside the title, where the index knows one: "9780000000019;
-      # 0000000019".
+      # Beside the title, where the index knows one, and often several of
+      # two editions: "9780000000019; 0000000019; 9781111111113".  The whole
+      # list: which of them was asked for is for Axis to say.
       selector: "td:first-child"
       optional: true
       filters:
         - name: regexp
-          args: "(?<![0-9])(97[89][0-9]{10}|[0-9]{9}[0-9Xx])(?![0-9Xx])"
+          args: "((?<![0-9])(?:97[89][0-9]{10}|[0-9]{9}[0-9Xx])(?![0-9Xx])(?:[ ;,]+(?:97[89][0-9]{10}|[0-9]{9}[0-9Xx])(?![0-9Xx]))*)"
 
 fetch:
   - path: /ads.php
@@ -128,3 +141,8 @@ fetch:
     redirect: file
   - address: file
     any-host: true
+
+answers:
+  # The site says that it has no such file in an alert on a page that answers
+  # 200.
+  - {field: "div.alert-danger", has: file not found in db, means: file-unknown}

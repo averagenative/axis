@@ -72,8 +72,11 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_FETCH_MAX_ATTEMPTS 3
 
 /* What the id of a source that is built into Axis begins with (IRC's, stage
- * 6b): no definition is installed under such an id. */
+ * 6b): no definition is installed under such an id.  What the id of a
+ * definition that Axis ships begins with: a file is installed under such an
+ * id only when its text is the shipped one, in any case of letters. */
 #define AXIS_BOOKS_SOURCE_OWN_PREFIX  "axis."
+#define AXIS_BOOKS_SOURCE_SHIPPED_PREFIX "axis-"
 
 /* At most this many sources are installed. */
 #define AXIS_BOOKS_MAX_SOURCES        32
@@ -103,11 +106,12 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_FETCH_MAX_BYTES    (300 * 1024 * 1024)
 
 /* The deadline of a search's page, and of a page or a redirect on the way to a
- * file: a site of this kind has taken more than 40 seconds for one.  A search
- * is held shorter: the searches of movies and series wait behind it, and
- * behind a fetch waits nothing but the next fetch.  Then a file's, and how
- * long its server may send nothing. */
-#define AXIS_BOOKS_SOURCE_SEARCH_MS   60000
+ * file: a site of this kind has taken more than 40 seconds for a download page.
+ * A search is held shorter: the searches of movies and series wait behind it,
+ * and behind a fetch waits nothing but the next fetch.  Then a file's, and how
+ * long its server may send nothing: that bounds a file alone, a page may take
+ * the whole of its own deadline to begin. */
+#define AXIS_BOOKS_SOURCE_SEARCH_MS   30000
 #define AXIS_BOOKS_SOURCE_STEP_MS     120000
 #define AXIS_BOOKS_SOURCE_FILE_MS     (30 * 60 * 1000)
 #define AXIS_BOOKS_SOURCE_IDLE_MS     60000
@@ -196,6 +200,7 @@ typedef struct
  *   the source where a person finds theirs; @key_paid: a paid membership is
  *   needed for it
  * @takes_md5: it is not searched, and fetches what other sources list
+ * @search_requests: how many requests one search of it makes
  * @enabled, @enabled_by, @enabled_us: switched on, and by whom and when
  * @searches_minute, @searches_day, @fetches_minute, @fetches_day, @wait_s:
  *   its limits in force
@@ -210,6 +215,8 @@ typedef struct
  * @trouble_until_us: until when, 0 for until a person acts
  * @refusal, @refused_us: (nullable): its last refusal, and when
  * @installed_by, @installed_us: who installed it, and when
+ * @read: its definition could be read, so that its kind, its terms and the
+ *   rest that comes of them are known
  * @revision: up by one with another host or another text of its definition
  */
 typedef struct
@@ -222,6 +229,7 @@ typedef struct
 	gint                shipped_version;
 	gboolean            newer;
 	gboolean            usable;
+	gboolean            read;
 	gchar              *problem;
 	AxisDefSourceKind   kind;
 	AxisDefSourceTerms  terms;
@@ -239,6 +247,7 @@ typedef struct
 	gchar              *key_address;
 	gboolean            key_paid;
 	gboolean            takes_md5;
+	guint               search_requests;
 	gboolean            enabled;
 	gchar              *enabled_by;
 	gint64              enabled_us;
@@ -315,7 +324,8 @@ axis_books_sources_get(
  * setting).  What it found before is forgotten.  Fails with
  * %AXIS_BOOKS_ERROR_INVALID when it is not a definition, not one this
  * version of Axis can use, or one whose id begins with
- * %AXIS_BOOKS_SOURCE_OWN_PREFIX, saying why.
+ * %AXIS_BOOKS_SOURCE_OWN_PREFIX, or with %AXIS_BOOKS_SOURCE_SHIPPED_PREFIX
+ * and is not the text that Axis ships under that id, saying why.
  */
 gboolean
 axis_books_sources_install(
@@ -339,12 +349,18 @@ axis_books_sources_remove(
 /* Sets the host of a source whose definition leaves it to a setting
  * (axis_def_source_host_clean()); "" or %NULL empties it, which switches the
  * source off.  A new host is asked at once: a rest ends, and what was found
- * at the old one is forgotten.  The key stays: the administrator typed the
- * host. */
+ * at the old one is forgotten.  The same host again changes nothing of that.
+ * The key stays: the administrator typed the host.
+ *
+ * @revision: the source's revision as the person saw it (-1: none looked):
+ * of another one, nothing is set and %AXIS_BOOKS_ERROR_REFUSED says that the
+ * source was changed meanwhile.  The same of axis_books_sources_set_key() and
+ * axis_books_sources_set_limits(). */
 gboolean
 axis_books_sources_set_host(
 	AxisBooks    *books,
 	gint64        id,
+	gint64        revision,
 	const gchar  *host,
 	GError      **error
 );
@@ -356,6 +372,7 @@ gboolean
 axis_books_sources_set_key(
 	AxisBooks    *books,
 	gint64        id,
+	gint64        revision,
 	const gchar  *key,
 	GError      **error
 );
@@ -364,6 +381,7 @@ gboolean
 axis_books_sources_set_limits(
 	AxisBooks                    *books,
 	gint64                        id,
+	gint64                        revision,
 	const AxisBooksSourceLimits  *limits,
 	GError                      **error
 );

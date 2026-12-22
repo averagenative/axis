@@ -241,8 +241,21 @@ When you write or repair one:
   `host: setting`, and say in `host-help` how a person finds it.
 - **State the limits that the source publishes.** When it publishes none, choose
   ones that fit one person's use.
-- **An id that begins with `axis.` is refused.** Those are kept for the sources
-  that are built into Axis.
+- **An id that begins with `axis.` or `axis-` is refused.** `axis.` is kept for
+  the sources that are built into Axis, and `axis-` for the definitions that
+  come with it, in any case of letters. The one exception is the shipped text
+  itself, which installs from its card. To try a changed copy of a shipped
+  definition, give it another id, such as `my-library-genesis`.
+- **Say what the site says when it has no such file.** Under `answers`, a line
+  such as `{field: "div.alert-danger", has: file not found, means:
+  file-unknown}` makes that answer the release's trouble and not the
+  source's: the release goes on the blocklist, and the source doesn't rest.
+  Without it, Axis takes the page for one that isn't the source's.
+- **Check it before you install it.** `axisd --check-definition FILE` reads a
+  file that has `source: books` as the definition of a direct source, and says
+  whether Axis can use it, or why not, and whether the Book sources page
+  installs it under its id. It asks no site. Give it the id of a definition
+  that comes with Axis, such as `axis-library-genesis`, to read that one.
 
 A page saved from such a source holds real titles and addresses. Don't commit
 it. Write a fixture of the same shape by hand, as

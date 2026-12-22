@@ -225,7 +225,10 @@ axis_books_source_fault_clear(AxisBooksSourceFault *fault);
 /* What a request that failed means: for a search a redirect elsewhere, or a
  * page that is not there, is a host that is not the source's; for a file it is
  * the release's.  @reached: the source answered another request of the same
- * fetch, so that a connection that fails now says something of this file. */
+ * fetch, so that a connection that fails now says something of this file.
+ * @bare: @host is an address that the source gave, which a person cannot set:
+ * the words name it as the place that the source sent Axis to, and a redirect
+ * from it is the source's fault. */
 void
 axis_books_source_fault_of(
 	const AxisBooksSource   *source,
@@ -234,7 +237,30 @@ axis_books_source_fault_of(
 	const GError            *failure,
 	AxisBooksAskFor          what,
 	gboolean                 reached,
+	gboolean                 bare,
 	AxisBooksSourceFault    *fault
+);
+
+/* A redirect that the definition expects, and that gives no address that can
+ * be used (@problem says why, @elsewhere names the host that is not one of the
+ * source's, when that is it): the source's own answer, which counts against
+ * the release and rests the source. */
+void
+axis_books_source_fault_of_address(
+	const AxisBooksSource  *source,
+	const gchar            *elsewhere,
+	const gchar            *problem,
+	AxisBooksSourceFault   *fault
+);
+
+/* How long a request of @what may take in all, and how long its server may
+ * send nothing: a page has the whole of its time to begin, a file does not. */
+void
+axis_books_source_deadlines(
+	AxisBooksAskFor                what,
+	const AxisBooksSourceTuning   *tuning,
+	guint                         *timeout_ms,
+	guint                         *idle_ms
 );
 
 /* What an answer that was not read, or that means something, means.

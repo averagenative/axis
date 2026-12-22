@@ -15,6 +15,9 @@ line of its kind.
 The test puts the checksum and the size of its own file in the place of
 `@MD5@` and `@SIZE@`.
 
-Three things in the search page were not seen in an answer, and are written as
-the notes of other programs tell of them: the row of five cells, the ISBNs
-beside a title, and a book (not a comic) with its series before the title.
+One thing in the search page was not seen in an answer, and is written as the
+notes of other programs tell of it: the row of five cells. Seen on 2026-12-22,
+and made up here in the same shape: the ISBNs of more than one edition beside a
+title, a series before a title, a search that finds nothing, and the download
+page of a file that the site does not have (an alert on a page that answers
+200). The tests make the last two in their own text.

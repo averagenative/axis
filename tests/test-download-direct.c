@@ -317,6 +317,15 @@ test_page_in_place(Fixture *fx, gconstpointer data)
 }
 
 static void
+assert_lacks(
+	const gchar *text,
+	const gchar *words
+){
+	if (text != NULL && strstr(text, words) != NULL)
+		g_error("\"%s\" is in: %s", words, text);
+}
+
+static void
 assert_has(
 	const gchar *text,
 	const gchar *words
@@ -359,10 +368,14 @@ test_redirect(Fixture *fx, gconstpointer data)
 		const gchar *words;
 	} cases[] = {
 		{ 307, NULL, "", "source true", "not_itself", "does not answer as Public Shelf does, and may be parked or seized." },
-		{ 307, "http://files7.example.net/d/1.epub", "", "release false", "none", "its answer gave an address of the file that "
-		  "is not https" },
-		/* No address of a home network is asked, whoever names it. */
-		{ 307, "https://10.0.0.1/d/1.epub", "", "source true", "no_answer", "is not at a public address" },
+		/* An address that the source's own redirect gave and that cannot be used is
+		 * its doing, and counts, whatever release is asked for. */
+		{ 307, "http://files7.example.net/d/1.epub", "", "source true", "no_answer", "its answer gave an address of the file "
+		  "that is not https" },
+		/* No address of a home network is asked, whoever names it: and it is the
+		 * place that the source sent Axis to, which is what the words say. */
+		{ 307, "https://10.0.0.1/d/1.epub", "", "source true", "no_answer", "Public Shelf sent Axis to 10.0.0.1 for the file, "
+		  "which could not be reached: 10.0.0.1 is not at a public address" },
 		{ 200, NULL, "<html><head><title>Just a moment...</title></head></html>", "source false", "challenge",
 		  "answered with a browser challenge" },
 		{ 404, NULL, "no", "release false", "none", "Public Shelf does not have the file." },
@@ -389,8 +402,14 @@ test_redirect(Fixture *fx, gconstpointer data)
 	axis_test_sources_settle(fx);
 	message = axis_test_sources_q(fx, "SELECT message FROM book_source_fetch");
 	assert_has(message, cases[n].words);
+	/* (A person cannot set the host that the source sent Axis to.) */
+	if (n == 2)
+		assert_lacks(message, "Set another host");
 	assert_q(fx, "SELECT fault || ' ' || counted FROM book_source_fetch", cases[n].fault);
 	assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", cases[n].rest);
+	/* (The source's own doing is no release's fault.) */
+	if (g_str_has_prefix(cases[n].fault, "source"))
+		assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
 	g_assert_cmpuint(axis_test_plex_count(fx->site, "/get/s1"), ==, 1);
 	g_assert_cmpuint(entries(fx, AXIS_VOLUME_WORK_DIR), ==, 0);
 }

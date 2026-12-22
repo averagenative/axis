@@ -499,6 +499,10 @@ test_definition_redirect(void)
 		{ TRUE, "https://files7.example.net/d?k=" KEY, NULL, NULL, "with the key in it" },
 		{ TRUE, "https://files7.example.net/d?k=made%2Dup%2Dmember%2Dkey%2D41", NULL, NULL, "with the key in it" },
 		{ TRUE, "/kept?k=" KEY, "shelf.example.org", "/kept?k=" KEY, NULL },
+		/* Nor does it go out as part of a name that is asked of a resolver, in
+		 * any case of letters. */
+		{ TRUE, "https://" KEY ".files7.example.net/d", NULL, NULL, "with the key in it" },
+		{ TRUE, "https://files7." "MADE-UP-MEMBER-KEY-41" ".example.net/d", NULL, NULL, "with the key in it" },
 		/* Without any-host, a listed host alone. */
 		{ FALSE, "https://files7.example.net/d", NULL, NULL, "leads to files7.example.net" },
 		{ FALSE, "https://shelf.example.org/d", "shelf.example.org", "/d", NULL }
@@ -614,6 +618,10 @@ test_order_setting(Fixture *fx, gconstpointer data)
 
 /* ── The notices ────────────────────────────────────────────────── */
 
+/* The kind of the notice that notices() read last: what is used up has a kind
+ * of its own, so that dismissing it hides nothing else. */
+static gchar noticed_kind[32];
+
 /* What "Needs attention" is given of the sources, one to a line: how serious
  * it is, its sentence and where it links to; "" for nothing. */
 static gchar *
@@ -625,6 +633,7 @@ notices(Fixture *fx)
 	AxisAttentionReading reading;
 	guint i;
 
+	noticed_kind[0] = '\0';
 	memset(&reading, 0, sizeof(reading));
 	reading.now_us = g_get_real_time();
 	reading.deadline_ms = 10000;
@@ -633,7 +642,8 @@ notices(Fixture *fx)
 	for (i = 0; i < items->len; i++) {
 		const AxisAttentionItem *item = g_ptr_array_index(items, i);
 
-		g_assert_cmpstr(item->kind, ==, "books.source");
+		g_assert_true(strcmp(item->kind, "books.source") == 0 || strcmp(item->kind, "books.source_used") == 0);
+		g_strlcpy(noticed_kind, item->kind, sizeof(noticed_kind));
 		g_assert_true(item->admin_only);
 		g_string_append_printf(text, "%s%s: %s%s%s -> %s", i > 0 ? "\n" : "", item->severity == AXIS_ATTENTION_WAITING ?
 			"waiting" : "look", item->text, item->name, item->tail, item->href);
@@ -803,10 +813,65 @@ test_own_ids(Fixture *fx, gconstpointer data)
 	n = axis_test_sources_q(fx, "SELECT count(*) FROM book_source");
 	g_assert_cmpstr(n, ==, "0");
 	{
-		g_autofree gchar *near = g_strdup_printf("%sid: axis-shelf.one\n%s", parts[0], parts[1]);
+		g_autofree gchar *near = g_strdup_printf("%sid: axiom-shelf.one\n%s", parts[0], parts[1]);
 
 		(void)axis_test_sources_install(fx, near, FALSE);
 	}
+}
+
+/* Spec (books): The ids that begin with "axis-" are for the definitions that
+ * Axis ships.  A file with one is installed only when its text is the shipped
+ * one, so that it cannot take the place of Axis's own, and the shipped one
+ * is still installed and updated from its card. */
+static void
+test_shipped_ids(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const ids[] = { "axis-shelf.one", "AXIS-Library-Genesis", "Axis-library-genesis", "axis-library-genesis" };
+	const gchar *shipped = axis_books_sources_shipped_text("axis-library-genesis");
+	g_autofree gchar *text = axis_test_sources_definition(fx->host, 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(text, "id: publicshelf\n", 2);
+	g_autofree gchar *other_case = NULL;
+	g_autofree gchar *n = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(ids); i++) {
+		/* (The last has the id of the shipped one, and the text of another.) */
+		g_autofree gchar *own = g_strdup_printf("%sid: %s\n%s", parts[0], ids[i], parts[1]);
+		g_autoptr(GError) failure = NULL;
+
+		g_assert_false(axis_books_sources_install(fx->books, own, strlen(own), "root", NULL, &failure));
+		g_assert_error(failure, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+		assert_has(failure->message, ids[i]);
+		assert_has(failure->message, "is kept for the definitions that come with Axis");
+	}
+	/* The shipped text with its id in other letters is another text. */
+	other_case = g_strdup(shipped);
+	{
+		gchar *at = strstr(other_case, "\nid: axis-library-genesis\n");
+
+		g_assert_nonnull(at);
+		memcpy(at + 5, "AXIS", 4);
+	}
+	g_assert_false(axis_books_sources_install(fx->books, other_case, strlen(other_case), "root", NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_clear_error(&error);
+	n = axis_test_sources_q(fx, "SELECT count(*) FROM book_source");
+	g_assert_cmpstr(n, ==, "0");
+	/* Axis's own text is installed, again, and from the card. */
+	g_assert_true(axis_books_sources_install(fx->books, shipped, strlen(shipped), "root", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_books_sources_install(fx->books, shipped, strlen(shipped), "root", NULL, &error));
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *newer = g_strdup_printf("%sid: axis-library-genesis\n%s", parts[0], parts[1]);
+
+		g_assert_false(axis_books_sources_install(fx->books, newer, strlen(newer), "root", NULL, &error));
+		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	}
+	g_free(n);
+	n = axis_test_sources_q(fx, "SELECT name || ' ' || version FROM book_source");
+	g_assert_cmpstr(n, ==, "Library Genesis 1");
 }
 
 /* What must be there first: a host that is a setting, a key, and the name
@@ -828,15 +893,15 @@ test_switch_needs(Fixture *fx, gconstpointer data)
 	gint64 closed = axis_test_sources_install(fx, forbids, FALSE);
 
 	refused(fx, id, NULL, AXIS_BOOKS_ERROR_INVALID, "Set the host of Public Shelf first");
-	g_assert_false(axis_books_sources_set_host(fx->books, id, "https://books-mirror.example/", &error));
+	g_assert_false(axis_books_sources_set_host(fx->books, id, -1, "https://books-mirror.example/", &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
 	g_clear_error(&error);
-	g_assert_true(axis_books_sources_set_host(fx->books, id, "Books-Mirror.example", &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "Books-Mirror.example", &error));
 	g_assert_no_error(error);
 	refused(fx, id, NULL, AXIS_BOOKS_ERROR_INVALID, "It needs a key (Member's key)");
-	g_assert_false(axis_books_sources_set_key(fx->books, id, "with a space", &error));
+	g_assert_false(axis_books_sources_set_key(fx->books, id, -1, "with a space", &error));
 	g_clear_error(&error);
-	g_assert_true(axis_books_sources_set_key(fx->books, id, KEY, &error));
+	g_assert_true(axis_books_sources_set_key(fx->books, id, -1, KEY, &error));
 	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
 	g_assert_no_error(error);
 	set = axis_test_sources_info(fx, id);
@@ -846,7 +911,7 @@ test_switch_needs(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(set->key_address, ==, "https://books-mirror.example/account/");
 	g_assert_true(set->key_paid);
 	/* Its host emptied: off. */
-	g_assert_true(axis_books_sources_set_host(fx->books, id, "", &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "", &error));
 	emptied = axis_test_sources_info(fx, id);
 	g_assert_false(emptied->enabled);
 	g_assert_cmpstr(emptied->key_address, ==, NULL);
@@ -868,7 +933,7 @@ test_switch_needs(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_books_sources_set_enabled(fx->books, closed, TRUE, "Closed Shelf", "root", &error));
 	g_assert_no_error(error);
 	/* The hosts of a definition are no setting. */
-	g_assert_false(axis_books_sources_set_host(fx->books, closed, "books-mirror.example", &error));
+	g_assert_false(axis_books_sources_set_host(fx->books, closed, -1, "books-mirror.example", &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
 	g_clear_error(&error);
 	g_assert_true(axis_books_sources_remove(fx->books, closed, &error));
@@ -900,7 +965,7 @@ test_key_and_hosts(Fixture *fx, gconstpointer data)
 		g_autofree gchar *text = axis_test_sources_definition(steps[i].hosts, 30 + i, "key: {label: Key}\n");
 		g_autoptr(AxisBooksSourceInfo) info = NULL;
 
-		g_assert_true(axis_books_sources_set_key(fx->books, id, KEY, &error));
+		g_assert_true(axis_books_sources_set_key(fx->books, id, -1, KEY, &error));
 		g_assert_no_error(error);
 		g_assert_cmpint(axis_test_sources_install(fx, text, FALSE), ==, id);
 		info = axis_test_sources_info(fx, id);
@@ -909,7 +974,7 @@ test_key_and_hosts(Fixture *fx, gconstpointer data)
 		if (steps[i].hosts == NULL && steps[i].kept) {
 			g_autoptr(AxisBooksSourceInfo) typed = NULL;
 
-			g_assert_true(axis_books_sources_set_host(fx->books, id, "books-mirror.example", &error));
+			g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "books-mirror.example", &error));
 			typed = axis_test_sources_info(fx, id);
 			g_assert_true(typed->key_set);
 		}
@@ -965,7 +1030,7 @@ test_daily_limit(Fixture *fx, gconstpointer data)
 	g_clear_pointer(&info, axis_books_source_info_free);
 	info = axis_test_sources_info(fx, id);
 	g_assert_cmpuint(info->fetches_today, ==, 1);
-	assert_has(info->trouble, "Public Shelf has given its 1 files of the day: it is asked again from ");
+	assert_has(info->trouble, "Public Shelf has given its 1 file of the day: it is asked again from ");
 	assert_has(info->trouble, "00:00 UTC");
 	/* No book waits for it: that is on its row, and no notice. */
 	assert_no_notice(fx);
@@ -975,12 +1040,13 @@ test_daily_limit(Fixture *fx, gconstpointer data)
 	reasons = axis_test_sources_q(fx, "SELECT reasons::text FROM book_candidate WHERE protocol = 'direct' AND NOT accepted"
 		" AND NOT safety");
 	assert_has(reasons, AXIS_ACQUIRE_REASON_SOURCE_WAITS);
-	assert_has(reasons, "it waits: Public Shelf has given its 1 files of the day");
+	assert_has(reasons, "it waits: Public Shelf has given its 1 file of the day");
 	text = axis_test_sources_q(fx, "SELECT outcome_text FROM book_search WHERE id = %" G_GINT64_FORMAT, report.search_id);
 	assert_has(text, "is at a direct source that cannot give it now");
 	/* A book waits for it, so it is a notice; it goes with the book. */
-	assert_notice(fx, id, "look: The book source Public Shelf has given its 1 files of the day: it is asked again from ",
+	assert_notice(fx, id, "look: The book source Public Shelf has given its 1 file of the day: it is asked again from ",
 		" 1 book waits for it.");
+	g_assert_cmpstr(noticed_kind, ==, "books.source_used");
 	axis_test_db_exec(fx->t->db, "UPDATE book SET monitored = false");
 	assert_no_notice(fx);
 	axis_test_db_exec(fx->t->db, "UPDATE book SET monitored = true");
@@ -997,7 +1063,7 @@ test_daily_limit(Fixture *fx, gconstpointer data)
 
 		g_assert_false(axis_books_grab_by_hand(fx->books, book, g_ascii_strtoll(candidate, NULL, 10), NULL, "root", NULL,
 			&result, &error));
-		assert_has(error->message, "files of the day");
+		assert_has(error->message, "file of the day");
 	}
 	g_assert_cmpuint(axis_test_plex_count(fx->site, "/file/s1"), ==, 0);
 	yesterday = axis_test_sources_q(fx, "SELECT count(*) FROM download");
@@ -1024,7 +1090,7 @@ test_daily_searches(Fixture *fx, gconstpointer data)
 	memset(&limits, 0, sizeof(limits));
 	limits.searches_day = 1;
 	limits.wait_s = -1;
-	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "nothing_found");
 	assert_no_notice(fx);
 	/* (As if another book had had it.) */
@@ -1032,11 +1098,11 @@ test_daily_searches(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->t->db, "DELETE FROM book_search");
 	assert_no_notice(fx);
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "indexer_error");
-	assert_notice(fx, id, "look: The book source Public Shelf has given its 1 searches of the day: it is asked again from ",
+	assert_notice(fx, id, "look: The book source Public Shelf has given its 1 search of the day: it is asked again from ",
 		" 1 book waits for it.");
 	/* A person allows it more. */
 	limits.searches_day = 2;
-	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	assert_no_notice(fx);
 }
 
@@ -1061,7 +1127,7 @@ test_pace(Fixture *fx, gconstpointer data)
 	limits.searches_minute = 1;
 	limits.fetches_day = 5000;
 	limits.wait_s = 1;
-	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	g_assert_no_error(error);
 	info = axis_test_sources_info(fx, id);
 	g_assert_cmpuint(info->searches_minute, ==, 1);
@@ -1104,7 +1170,7 @@ test_patience(Fixture *fx, gconstpointer data)
 	memset(&limits, 0, sizeof(limits));
 	limits.searches_minute = 1;
 	limits.wait_s = 60;
-	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	g_assert_no_error(error);
 	begun = g_get_monotonic_time();
 	if (GPOINTER_TO_UINT(data) == 0) {
@@ -1119,7 +1185,7 @@ test_patience(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(g_get_monotonic_time() - begun, <, 20 * G_USEC_PER_SEC);
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
 	text = axis_test_sources_q(fx, "SELECT outcome_text FROM book_search ORDER BY id DESC LIMIT 1");
-	assert_has(text, GPOINTER_TO_UINT(data) == 0 ? "Public Shelf: has given its 1 searches of this minute: it is asked again "
+	assert_has(text, GPOINTER_TO_UINT(data) == 0 ? "Public Shelf: has given its 1 search of this minute: it is asked again "
 		"from 20" : "Public Shelf: is asked one request every 60 seconds, and its next turn is at 20");
 	{
 		g_autofree gchar *uses = axis_test_sources_q(fx, "SELECT count(*) FROM book_source_use");
@@ -1128,7 +1194,7 @@ test_patience(Fixture *fx, gconstpointer data)
 	}
 	/* A wait with which a search could not end in good time is refused. */
 	limits.wait_s = 61;
-	g_assert_false(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_false(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
 }
 
@@ -1197,7 +1263,7 @@ test_search_meanwhile(Fixture *fx, gconstpointer data)
 	if (off) {
 		memset(&limits, 0, sizeof(limits));
 		limits.wait_s = 15;
-		g_assert_true(axis_books_sources_set_limits(fx->books, what.source, &limits, &error));
+		g_assert_true(axis_books_sources_set_limits(fx->books, what.source, -1, &limits, &error));
 		axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '15 seconds'");
 		thread = g_thread_new("switch", switch_off_soon, &what);
 	} else {
@@ -1247,12 +1313,12 @@ test_own_waits(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(g_array_index(times, gint64, 2) - begun, >=, 2 * G_USEC_PER_SEC);
 	memset(&limits, 0, sizeof(limits));
 	limits.wait_s = 31;
-	g_assert_false(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_false(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	assert_has(error->message, "A search of Public Shelf makes 3 requests, which may wait for each other for at most 60 "
 		"seconds in all: set at most 30 seconds between two requests.");
 	g_clear_error(&error);
 	limits.wait_s = 30;
-	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	g_assert_no_error(error);
 }
 
@@ -1274,7 +1340,7 @@ test_clock(Fixture *fx, gconstpointer data)
 	limits.searches_minute = 1;
 	limits.searches_day = 1;
 	limits.wait_s = 2;
-	g_assert_true(axis_books_sources_set_limits(fx->books, id, &limits, &error));
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
 	axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '3 years'");
 	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind, used_at, book_id, answered) SELECT s.id, k,"
 		" now() + interval '3 years', b.id, true FROM book_source s, book b, unnest(ARRAY['search', 'fetch']) k");
@@ -1361,6 +1427,7 @@ test_challenge(Fixture *fx, gconstpointer data)
 	rests(fx, id, book, "answered with a browser challenge, which Axis does not pass");
 	assert_notice(fx, id, "look: The book source Public Shelf answered with a browser challenge, which Axis does not pass.",
 		"Axis does not ask it again before ");
+	g_assert_cmpstr(noticed_kind, ==, "books.source");
 	/* The hour is over, and nothing says that it is mended. */
 	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'");
 	assert_notice(fx, id, "look: The book source Public Shelf answered with a browser challenge", "The next search asks it "
@@ -1389,7 +1456,7 @@ test_parked_host(Fixture *fx, gconstpointer data)
 	gint64 book = axis_test_sources_book(fx);
 	gint64 id = axis_test_sources_install(fx, text, FALSE);
 
-	g_assert_true(axis_books_sources_set_host(fx->books, id, fx->host, &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, fx->host, &error));
 	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
 	g_assert_no_error(error);
 	switch (GPOINTER_TO_UINT(data)) {
@@ -1416,11 +1483,60 @@ test_parked_host(Fixture *fx, gconstpointer data)
 	words[strlen(words) - 1] = '\0';
 	rests(fx, id, book, words);
 	assert_notice(fx, id, "look: The book source Public Shelf: 127.0.0.1:", " Set another host for it.");
+	/* The same host again is no other: the rest, and the refusal, stay. */
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, fx->host, &error));
+	info = axis_test_sources_info(fx, id);
+	g_assert_nonnull(info->trouble);
+	g_assert_nonnull(info->refusal);
+	assert_notice(fx, id, "look: The book source Public Shelf: 127.0.0.1:", " Set another host for it.");
+	g_clear_pointer(&info, axis_books_source_info_free);
 	/* Another host is asked at once. */
-	g_assert_true(axis_books_sources_set_host(fx->books, id, "books-mirror.example", &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "books-mirror.example", &error));
 	info = axis_test_sources_info(fx, id);
 	g_assert_cmpstr(info->trouble, ==, NULL);
 	assert_no_notice(fx);
+}
+
+/* Spec (books): What a person saved was looked at.  A key, a host or limits
+ * that come from a card that showed another host or another definition than
+ * the source has now are not saved, and the person is told to look again. */
+static void
+test_stale_form(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(NULL, 20, "key: {label: Key}\n");
+	g_autoptr(AxisBooksSourceInfo) seen = NULL;
+	g_autoptr(AxisBooksSourceInfo) now = NULL;
+	AxisBooksSourceLimits limits;
+	gint64 id = axis_test_sources_install(fx, text, FALSE);
+	gint64 looked;
+	guint i;
+
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "books-mirror.example", NULL));
+	seen = axis_test_sources_info(fx, id);
+	looked = seen->revision;
+	/* Another administrator gives the source another host. */
+	g_assert_true(axis_books_sources_set_host(fx->books, id, looked, "other-mirror.example", NULL));
+	now = axis_test_sources_info(fx, id);
+	g_assert_cmpint(now->revision, ==, looked + 1);
+	memset(&limits, 0, sizeof(limits));
+	limits.wait_s = -1;
+	for (i = 0; i < 3; i++) {
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *saved = NULL;
+		gboolean ok = i == 0 ? axis_books_sources_set_key(fx->books, id, looked, KEY, &error) :
+			i == 1 ? axis_books_sources_set_host(fx->books, id, looked, "third-mirror.example", &error) :
+			axis_books_sources_set_limits(fx->books, id, looked, &limits, &error);
+
+		g_assert_false(ok);
+		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED);
+		assert_has(error->message, "Public Shelf was changed since you opened this page");
+		assert_has(error->message, "Look at its card again");
+		saved = axis_test_sources_q(fx, "SELECT (secret IS NOT NULL)::text || ' ' || host FROM book_source");
+		g_assert_cmpstr(saved, ==, "false other-mirror.example");
+	}
+	/* What was looked at last is saved. */
+	g_assert_true(axis_books_sources_set_key(fx->books, id, looked + 1, KEY, NULL));
+	g_assert_true(axis_books_sources_set_limits(fx->books, id, looked + 1, &limits, NULL));
 }
 
 /*
@@ -1466,7 +1582,7 @@ test_no_host(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(after->len, ==, shipped->len - 1);
 	/* And with one, only for a person who confirms it by its name, since its
 	 * terms say nothing. */
-	g_assert_true(axis_books_sources_set_host(fx->books, id, "books-mirror.example", &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "books-mirror.example", &error));
 	refused(fx, id, NULL, AXIS_BOOKS_ERROR_REFUSED, "The terms of Library Genesis do not say");
 	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, "Library Genesis", "root", &error));
 	g_assert_no_error(error);
@@ -1516,7 +1632,7 @@ test_longest_rest(Fixture *fx, gconstpointer data)
 	gint64 id = axis_test_sources_install(fx, text, FALSE);
 	guint i;
 
-	g_assert_true(axis_books_sources_set_host(fx->books, id, "books-mirror.example", &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "books-mirror.example", &error));
 	g_assert_true(axis_books_source_load(fx->books, "true", NULL, &sources, &error));
 	for (i = 0; i < G_N_ELEMENTS(steps); i++) {
 		g_autofree gchar *now = NULL;
@@ -1532,8 +1648,8 @@ test_longest_rest(Fixture *fx, gconstpointer data)
 		g_assert_cmpstr(now, ==, expected);
 	}
 	/* Its key set again, and another host: what the old one said is late. */
-	g_assert_true(axis_books_sources_set_key(fx->books, id, KEY, &error));
-	g_assert_true(axis_books_sources_set_host(fx->books, id, "other-mirror.example", &error));
+	g_assert_true(axis_books_sources_set_key(fx->books, id, -1, KEY, &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, "other-mirror.example", &error));
 	memset(&fault, 0, sizeof(fault));
 	fault.reason = "not_itself";
 	fault.rest_s = 3600;
@@ -1755,7 +1871,7 @@ test_key_and_quota(Fixture *fx, gconstpointer data)
 	gint64 book = axis_test_sources_book(fx);
 	gint64 id = axis_test_sources_install(fx, text, FALSE);
 
-	g_assert_true(axis_books_sources_set_key(fx->books, id, KEY, &error));
+	g_assert_true(axis_books_sources_set_key(fx->books, id, -1, KEY, &error));
 	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
 	g_assert_no_error(error);
 	one = g_bytes_new_static(gives, strlen(gives));
@@ -1812,7 +1928,7 @@ test_key_and_quota(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(stopped->trouble_until_us, ==, 0);
 		assert_notice(fx, id, "waiting: The book source Public Shelf refused its key.", "until you set its key again.");
 		/* Another host does not mend it, another key does. */
-		g_assert_true(axis_books_sources_set_key(fx->books, id, KEY "-new", &error));
+		g_assert_true(axis_books_sources_set_key(fx->books, id, -1, KEY "-new", &error));
 		again = axis_test_sources_info(fx, id);
 		g_assert_true(again->enabled);
 		g_assert_cmpstr(again->trouble, ==, NULL);
@@ -1945,9 +2061,54 @@ test_shipped(void)
 	}
 	g_assert_null(axis_books_sources_shipped_text("axis-other"));
 	g_assert_null(axis_books_sources_shipped_text(NULL));
-	/* A page of a site of this kind took more than 40 seconds. */
-	g_assert_cmpuint(AXIS_BOOKS_SOURCE_SEARCH_MS, >, 45000);
-	g_assert_cmpuint(AXIS_BOOKS_SOURCE_STEP_MS, >, 45000);
+}
+
+/* A search's page has half a minute, and a page on the way to a file two
+ * minutes, since a download page took more than 40 seconds: they are not
+ * the other's, and a page has the whole of its time to begin while a file's
+ * server may be silent for a minute at most. */
+static void
+test_deadlines(void)
+{
+	AxisBooksSourceTuning tuning;
+	guint timeout = 0;
+	guint idle = 0;
+
+	memset(&tuning, 0, sizeof(tuning));
+	axis_books_source_deadlines(AXIS_BOOKS_ASK_SEARCH, &tuning, &timeout, &idle);
+	g_assert_cmpuint(timeout, ==, 30000);
+	g_assert_cmpuint(idle, ==, 30000);
+	axis_books_source_deadlines(AXIS_BOOKS_ASK_STEP, &tuning, &timeout, &idle);
+	g_assert_cmpuint(timeout, ==, 120000);
+	g_assert_cmpuint(idle, ==, 120000);
+	axis_books_source_deadlines(AXIS_BOOKS_ASK_FILE, &tuning, &timeout, &idle);
+	g_assert_cmpuint(timeout, ==, 30 * 60 * 1000);
+	g_assert_cmpuint(idle, ==, 60000);
+	/* What a test sets holds for every page, and the idle one for each. */
+	tuning.page_ms = 5000;
+	tuning.file_ms = 10000;
+	tuning.idle_ms = 3000;
+	axis_books_source_deadlines(AXIS_BOOKS_ASK_STEP, &tuning, &timeout, &idle);
+	g_assert_cmpuint(timeout, ==, 5000);
+	g_assert_cmpuint(idle, ==, 3000);
+	axis_books_source_deadlines(AXIS_BOOKS_ASK_FILE, &tuning, &timeout, &idle);
+	g_assert_cmpuint(timeout, ==, 10000);
+	g_assert_cmpuint(idle, ==, 3000);
+}
+
+/* What a definition shows of itself is text of its own: what only steers the
+ * direction of it, or hides in it, is left out. */
+static void
+test_definition_marks(void)
+{
+	g_autofree gchar *plain = axis_test_sources_definition("shelf.example.org", 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(plain, "name: Public Shelf", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "name: \"Pub\xE2\x80\xAElic\xE2\x80\x8B Shelf\xC2\x85\"", parts[1], NULL);
+	g_autofree gchar *needs = NULL;
+	g_autoptr(AxisDefSource) source = load(text, &needs);
+
+	g_assert_nonnull(source);
+	g_assert_cmpstr(source->def->name, ==, "Public Shelf");
 }
 
 /* What the definition asks of a search and reads of a page of the site's
@@ -2045,6 +2206,46 @@ test_lg_search(void)
 	}
 }
 
+/* A book of two editions lists the ISBNs of both beside its title: the one
+ * that was asked for is kept when it is there, else the first. */
+static void
+test_lg_isbns(void)
+{
+	static const struct
+	{
+		const gchar *asked;	/* nullable */
+		const gchar *kept;
+	} cases[] = {
+		{ "9781111111113", "9781111111113" }, { "1111111111", "9781111111113" }, { "9780000000019", "9780000000019" },
+		{ "9782222222222", "9780000000019" }, { NULL, "9780000000019" }
+	};
+	g_autoptr(GString) page = g_string_new(NULL);
+	g_autofree gchar *needs = NULL;
+	g_autoptr(AxisDefSource) source = load(axis_books_sources_shipped_text("axis-library-genesis"), &needs);
+	g_autofree gchar *plain = lg_page("library-genesis-search.html", "0123456789ABCDEF0123456789abcdef", "676 kB");
+	guint i;
+
+	g_string_append(page, plain);
+	g_assert_cmpuint(g_string_replace(page, "9780000000026; 0000000019", "9780000000019; 0000000019; 9781111111113; 1111111111",
+		0), ==, 1);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(AxisDefSourceSearch) search = NULL;
+		g_autoptr(GPtrArray) results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_def_source_result_free);
+		g_autofree gchar *problem = NULL;
+		AxisDefSourceSite site;
+		AxisDefMeaning means;
+
+		memset(&site, 0, sizeof(site));
+		site.source = source;
+		site.host = "books-mirror.example";
+		search = axis_def_source_search_new(&site, "The Saltmere Ledger", "Ann Example", cases[i].asked, &problem);
+		g_assert_cmpint(axis_def_source_search_read(search, 0, page->str, page->len, results, &means, &problem), ==,
+			AXIS_DEF_ANSWER_READ);
+		g_assert_cmpuint(results->len, >, 0);
+		g_assert_cmpstr(((AxisDefSourceResult *)g_ptr_array_index(results, 0))->isbn, ==, cases[i].kept);
+	}
+}
+
 /*
  * Spec (books): From Library Genesis.  It lists an EPUB of the book with its
  * MD5.  The release is grabbed and fetched from its own download pages: the
@@ -2052,7 +2253,8 @@ test_lg_search(void)
  * which gets nothing of Axis's.  The file is kept only when its MD5 is the one
  * listed (1).  And what is never taken for the site: an empty download page
  * (2), a page where the redirect should be (3), and a file server that sends
- * Axis on (4).
+ * Axis on (4).  A download page that says that the site has no such file (5)
+ * is the release's own: the source is not at fault and does not rest.
  */
 static void
 test_lg_own_pages(Fixture *fx, gconstpointer data)
@@ -2063,7 +2265,9 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 	const gchar *md5 = n == 1 ? "0123456789abcdef0123456789abcdef" : right;
 	g_autofree gchar *size = g_strdup_printf("%" G_GSIZE_FORMAT " B", g_bytes_get_size(file));
 	g_autofree gchar *listed = lg_page("library-genesis-search.html", md5, size);
-	g_autofree gchar *download = n == 2 ? g_strdup("") : lg_page("library-genesis-download.html", md5, size);
+	/* (The site's own words for a file that it does not have: an alert, on a page that answers 200.) */
+	g_autofree gchar *download = n == 2 ? g_strdup("") : n == 5 ? g_strdup("<html><body><div class=\"alert alert-danger\" "
+		"role=\"alert\">File not found in DB</div></body></html>") : lg_page("library-genesis-download.html", md5, size);
 	g_autoptr(GBytes) search_page = g_bytes_new(listed, strlen(listed));
 	g_autoptr(GBytes) download_page = g_bytes_new(download, strlen(download));
 	g_autoptr(GBytes) nothing = g_bytes_new_static("", 0);
@@ -2080,7 +2284,7 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 	gint64 book = axis_test_sources_book(fx);
 	gint64 id = axis_test_sources_install(fx, axis_books_sources_shipped_text("axis-library-genesis"), FALSE);
 
-	g_assert_true(axis_books_sources_set_host(fx->books, id, fx->host, &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, fx->host, &error));
 	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, "Library Genesis", "root", &error));
 	g_assert_no_error(error);
 	/* (Its wait is five seconds between two requests: not in a test.) */
@@ -2090,7 +2294,12 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 
 		g_assert_nonnull(parts[1]);
 		quick = g_strconcat(parts[0], "\n  wait: 0\n", parts[1], NULL);
-		g_assert_cmpint(axis_test_sources_install(fx, quick, FALSE), ==, id);
+		/* (A file may not take the id of a shipped definition: the row is changed.) */
+		{
+			g_autofree gchar *sql = g_strdup_printf("UPDATE book_source SET definition = $axis$%s$axis$", quick);
+
+			axis_test_db_exec(fx->t->db, sql);
+		}
 		g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, "Library Genesis", "root", &error));
 		g_assert_no_error(error);
 	}
@@ -2123,14 +2332,14 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 	assert_has(asked, "/ads.php?md5=");
 	assert_lacks(asked, "Referer");
 	assert_lacks(asked, "Cookie");
-	if (n == 2) {
+	if (n == 2 || n == 5) {
 		g_assert_cmpuint(axis_test_plex_count(fx->site, "/get.php"), ==, 0);
 	} else {
 		assert_has(asked, "&key=MADEUPKEY7QX2");
 		g_assert_cmpuint(axis_test_plex_count(fx->site, "/get.php"), ==, 1);
 	}
-	g_assert_cmpuint(axis_test_plex_n_requests(server), ==, n == 2 || n == 3 ? 0 : 1);
-	if (n != 2 && n != 3) {
+	g_assert_cmpuint(axis_test_plex_n_requests(server), ==, n == 2 || n == 3 || n == 5 ? 0 : 1);
+	if (n != 2 && n != 3 && n != 5) {
 		g_autofree gchar *there = axis_test_plex_transcript(server);
 
 		assert_has(there, "/kept/");
@@ -2142,8 +2351,8 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 	}
 	{
 		static const gchar *const ends[] = { "fetched - - -", "failed release false 1", "failed source true 0",
-			"failed source true 0", "failed release false 1" };
-		static const gchar *const rests[] = { "none", "none", "not_itself", "not_itself", "none" };
+			"failed source true 0", "failed source true 0", "failed release false 1" };
+		static const gchar *const rests[] = { "none", "none", "not_itself", "not_itself", "no_answer", "none" };
 		g_autofree gchar *how = axis_test_sources_q(fx, "SELECT CASE WHEN state = 'fetched' THEN 'fetched - - -' ELSE state || ' ' ||"
 			" fault || ' ' || counted || ' ' || (SELECT count(*) FROM book_blocklist) END FROM book_source_fetch");
 		g_autofree gchar *rest = axis_test_sources_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source");
@@ -2238,20 +2447,20 @@ test_md5_once(Fixture *fx, gconstpointer data)
 	/* The search that the failure queued ran, and waits. */
 	assert_q(fx, "SELECT cause || ' ' || outcome FROM book_search ORDER BY id DESC LIMIT 1", "retry waiting");
 	message = axis_test_sources_q(fx, "SELECT fault || ' ' || counted || ': ' || message FROM book_source_fetch");
-	if (!g_str_has_prefix(message, "source false: Public Shelf has given its 1 files of the day: it is asked again from ") ||
+	if (!g_str_has_prefix(message, "source false: Public Shelf has given its 1 file of the day: it is asked again from ") ||
 	    !g_str_has_suffix(message, " UTC. Member Desk does not have the file."))
 		g_error("the fetch said: %s", message);
 	assert_q(fx, "SELECT s.name || ' ' || w.fault || ': ' || w.message FROM book_source_way w JOIN book_source s"
 		" ON s.id = w.source_id", "Member Desk release: Member Desk does not have the file.");
 	reasons = axis_test_sources_q(fx, "SELECT reasons::text FROM book_candidate ORDER BY id DESC LIMIT 1");
-	assert_has(reasons, "it waits: Public Shelf has given its 1 files of the day");
+	assert_has(reasons, "it waits: Public Shelf has given its 1 file of the day");
 	/* An hour later, and by hand: that way is still no way to this file. */
 	axis_test_db_exec(fx->t->db, "UPDATE book_source_fetch SET finished_at = finished_at - interval '2 hours'");
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "waiting");
 	candidate = axis_test_sources_q(fx, "SELECT id FROM book_candidate ORDER BY id DESC LIMIT 1");
 	g_assert_false(axis_books_grab_by_hand(fx->books, book, g_ascii_strtoll(candidate, NULL, 10), NULL, "root", NULL, &grabbed,
 		&error));
-	assert_has(error->message, "Public Shelf has given its 1 files of the day");
+	assert_has(error->message, "Public Shelf has given its 1 file of the day");
 	g_assert_cmpuint(axis_test_plex_count(fx->site, "/api/fast.json"), ==, 1);
 	/* The next day it comes from the source that listed it alone. */
 	axis_test_sources_later(fx, 86400);
@@ -2394,18 +2603,18 @@ test_new_revision(Fixture *fx, gconstpointer data)
 	gint64 id = axis_test_sources_install(fx, text, FALSE);
 	guint asked;
 
-	g_assert_true(axis_books_sources_set_host(fx->books, id, fx->host, &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, fx->host, &error));
 	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
 	g_assert_no_error(error);
 	axis_test_sources_lists(fx, result);
 	g_assert_cmpstr(axis_test_sources_search(fx, book, queued ? "scheduled" : "list").outcome, ==, queued ? "grabbed" :
 		"listed");
 	/* The same host, or the same text, again changes nothing. */
-	g_assert_true(axis_books_sources_set_host(fx->books, id, fx->host, &error));
+	g_assert_true(axis_books_sources_set_host(fx->books, id, -1, fx->host, &error));
 	axis_test_sources_install(fx, text, TRUE);
 	assert_q(fx, "SELECT count(*) FROM book_source_release", "1");
 	if (host)
-		g_assert_true(axis_books_sources_set_host(fx->books, id, moved, &error));
+		g_assert_true(axis_books_sources_set_host(fx->books, id, -1, moved, &error));
 	else
 		axis_test_sources_install(fx, newer, TRUE);
 	g_assert_no_error(error);
@@ -2461,10 +2670,15 @@ main(int argc, char **argv)
 	g_test_add_func("/books/sources/definition/redirect", test_definition_redirect);
 	g_test_add_func("/books/sources/shipped", test_shipped);
 	g_test_add_func("/books/sources/libgen-search", test_lg_search);
+	g_test_add_func("/books/sources/libgen-isbns", test_lg_isbns);
+	g_test_add_func("/books/sources/deadlines", test_deadlines);
+	g_test_add_func("/books/sources/definition-marks", test_definition_marks);
 	g_test_add_func("/books/sources/order", test_order);
 	ADD_DB("/books/sources/order-setting", test_order_setting, NULL);
 	ADD_DB("/books/sources/installed-off", test_installed_off, NULL);
 	ADD_DB("/books/sources/own-ids", test_own_ids, NULL);
+	ADD_DB("/books/sources/shipped-ids", test_shipped_ids, NULL);
+	ADD_DB("/books/sources/stale-form", test_stale_form, NULL);
 	ADD_DB("/books/sources/switch", test_switch, NULL);
 	ADD_DB("/books/sources/switch-needs", test_switch_needs, NULL);
 	ADD_DB("/books/sources/key/other-hosts", test_key_and_hosts, NULL);
@@ -2501,6 +2715,7 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/libgen-own-pages/empty-page", test_lg_own_pages, GUINT_TO_POINTER(2));
 	ADD_DB("/books/sources/libgen-own-pages/no-redirect", test_lg_own_pages, GUINT_TO_POINTER(3));
 	ADD_DB("/books/sources/libgen-own-pages/sent-on", test_lg_own_pages, GUINT_TO_POINTER(4));
+	ADD_DB("/books/sources/libgen-own-pages/no-such-file", test_lg_own_pages, GUINT_TO_POINTER(5));
 	ADD_DB("/books/sources/by-md5", test_by_md5, NULL);
 	ADD_DB("/books/sources/by-md5/falls-back", test_by_md5, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/by-md5/once", test_md5_once, NULL);

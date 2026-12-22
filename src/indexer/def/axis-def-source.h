@@ -290,6 +290,14 @@ axis_def_source_load(
 	gchar       **problem
 );
 
+/* Whether @data says "source: books", so that it is meant as the definition
+ * of a direct source, whatever else is wrong with it. */
+gboolean
+axis_def_source_is_books(
+	const gchar  *data,
+	gsize         length
+);
+
 void
 axis_def_source_free(AxisDefSource *source);
 

@@ -53,14 +53,16 @@ You need:
       book.
    2. Look at the address of the results. When it has `/index.php?req=` in
       it, Axis can read the site.
-   3. Copy the part between `https://` and the next slash, such as
-      `books.example.org`.
+   3. Copy the address, or the part between `https://` and the next slash,
+      such as `books.example.org`.
 
    If you don't know an address, an encyclopedia's article on Library
    Genesis usually names the ones in use. Beware of sites that only look
    like it.
 
-4. Enter it in **Host**, and select **Save the host**.
+4. Enter it in **Host**, and select **Save the host**. When you paste a whole
+   address, Axis leaves out the `https://` and what follows the name, and the
+   page says which name it saved.
 5. Tick **Switch Library Genesis on, although its terms do not say whether
    programs such as Axis are permitted**, and select **Switch Library Genesis
    on**.
@@ -119,7 +121,7 @@ the order of **Usenet**, **Torrent** and **Direct**.
 | **On**, **Off** | Whether Axis asks it. |
 | **On, and not asked now** | It's on, and Axis isn't asking it for now. The card says why, and from when it asks again. |
 | **Terms** | What its terms say of programs such as Axis, with a link to them when it has a page of them. |
-| **Searches**, **Files** | How often Axis asked it today, and the most it asks in a day and a minute. A day begins at 00:00 UTC. |
+| **Searches**, **Files** | How often Axis asked it today, and the most it asks in a day and a minute. A day begins at 00:00 UTC. A search can be more than one request, which the card says: Library Genesis is asked twice for each book, by its author and title, and by its ISBN, and that counts as one search. |
 | **Wait** | How long Axis leaves between two requests. |
 | **Its last refusal** | What went wrong last, and when. It stays after the source answers again. |
 | **Installed** | Which version of the source's definition is installed, by whom, and when. |
@@ -147,8 +149,11 @@ go under **Indexers**. For the form of this one, see
 
 A file with the id of a source that is installed replaces its definition.
 When the new one says something else, Axis switches the source off, because
-its terms may have changed. An id can't begin with `axis.`: those are kept for
-sources that are built into Axis.
+its terms may have changed. An id can't begin with `axis.`, which is kept for
+sources that are built into Axis, or with `axis-`, which is kept for the
+definitions that come with Axis. To try a changed copy of one of those, give
+it another id. The definition that comes with Axis itself installs from its
+card, as before.
 
 When a new version of Axis comes with a newer definition of a source that you
 installed, the card says so, and has a button that installs it.
@@ -174,7 +179,9 @@ has arrived is imported as ever, and the books that you have stay.
 | "Library Genesis could not be reached: ..." | The host is down, slow, or your provider blocks it. | Nothing: Axis tries again after an hour. If it stays so, open the host in your browser, and set another one. |
 | "Library Genesis asked Axis to wait" | The source asked for a pause. | Nothing. Axis asks again when the time is up. |
 | "Library Genesis has given its 25 files of the day" | Axis reached the most files that it fetches from the source in a day. | Nothing. The book waits, and Axis searches for it again when the day ends, at 00:00 UTC. Another indexer's release is taken meanwhile if there is one. |
-| A book's release says "it waits: ..." | The source can't give the file now, or gave an error for it a while ago. | Nothing. The text says from when Axis tries again. After an error, **Grab this one** in a **Manual search** tries at once. |
+| A book's release says "it waits: ..." | The source can't give the file now, or gave an error for it a while ago. | Nothing. The text says from when Axis tries again. Once the source is asked again, **Grab this one** in a **Manual search** tries without waiting for the day to end. |
+| "Library Genesis sent Axis to files7.example.net for the file, which could not be reached: ..." | The host that you set answered, and sent Axis to another server for the file, which is down, slow or refused. The server isn't one that you set, and its name changes. | Nothing, and don't change the host. Axis tries again after an hour, and gives up on the release after three such failures within a week. |
+| "Library Genesis does not have the file." | The source lists the release, and says that it has no such file. | Nothing. The release goes on the book's blocklist, and Axis takes the next best. |
 | "The file the source gave is not the one it listed." | The file didn't have the checksum that the source listed. Axis deleted it. | Nothing. The release is on the book's blocklist, and Axis takes the next best. |
 | "There is no downloads folder" | Axis has no disk to fetch the file to. | Add a library folder of the kind **Downloads**. |
 | "The outbound interface tun0 is down: nothing is sent to Library Genesis until it is back." | Axis is tied to a VPN that is down. | Bring the VPN up. |
@@ -205,11 +212,12 @@ asked, and never takes a wrong answer for "nothing found".
 ## Verified
 
 - Not run against a real Library Genesis from a running Axis. On 2026-12-22 one of
-  its sites was asked by hand for a search, a download page and the link on it,
-  which answered with a redirect to another server. No file was fetched. The
-  definition is written from those answers. How a search
-  that finds nothing looks, and how the site says that it has no such file,
-  weren't seen.
+  its sites was asked by hand for a search, an empty search, a search with the
+  ISBNs of two editions beside a title, a search with a series before a title,
+  a download page, the link on it, which answered with a redirect to another
+  server, and the download page of a file that the site doesn't have. No file
+  was fetched. The definition is written from those answers. A row of five
+  cells, which other programs' notes tell of, wasn't seen.
 - Installing the source, a host that isn't set, the confirmation, switching it
   on and off, a key that is never shown, limits, a file that is refused, removing
   a source, and a user who isn't an administrator are covered by the test suite,

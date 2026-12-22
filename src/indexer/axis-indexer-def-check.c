@@ -13,6 +13,7 @@
 #include "indexer/axis-indexer-shipped.h"
 #include "indexer/def/axis-def.h"
 #include "indexer/def/axis-def-engine.h"
+#include "indexer/def/axis-def-source.h"
 #include "indexer/def/axis-def-trace.h"
 
 /* The largest answer read, as the kind reads one. */
@@ -48,6 +49,16 @@ definition_text(
 		return NULL;
 	}
 	if (shipped == NULL) {
+		/* A direct source of books that Axis ships. */
+		g_autofree gchar *path = g_strdup_printf("/axis/book-sources/%s.yml", what);
+		g_autoptr(GBytes) book = strchr(what, '/') == NULL ? g_resource_lookup_data(axis_indexer_shipped_resource(), path,
+			G_RESOURCE_LOOKUP_FLAGS_NONE, NULL) : NULL;
+
+		if (book != NULL) {
+			g_string_append_printf(out, "Built in: %s\n", what);
+			*length = g_bytes_get_size(book);
+			return g_strndup(g_bytes_get_data(book, NULL), *length);
+		}
 		g_string_append_printf(out, "There is no file %s, and no built-in definition of that id.\n", what);
 		return NULL;
 	}
@@ -139,6 +150,78 @@ ask_live(
 	return ok;
 }
 
+/* Whether the Book sources page of Axis installs @text under its id (the
+ * rules of axis_books_sources_install()): *@why, a sentence, when it does not.
+ * "axis." is for what is built into Axis, and "axis-" for the definitions that
+ * come with it, which are installed only as they are shipped. */
+static gboolean
+installable(
+	const AxisDefSource  *source,
+	const gchar          *text,
+	gsize                 length,
+	gchar               **why
+){
+	const gchar *id = source->def->id;
+	g_autofree gchar *path = g_strdup_printf("/axis/book-sources/%s.yml", id);
+	g_autoptr(GBytes) shipped = NULL;
+
+	if (g_ascii_strncasecmp(id, "axis.", 5) == 0) {
+		*why = g_strdup_printf("Its id, %s, begins with \"axis.\", which is kept for the sources that are built into Axis.",
+			id);
+		return FALSE;
+	}
+	if (g_ascii_strncasecmp(id, "axis-", 5) != 0)
+		return TRUE;
+	shipped = g_resource_lookup_data(axis_indexer_shipped_resource(), path, G_RESOURCE_LOOKUP_FLAGS_NONE, NULL);
+	if (shipped != NULL && g_bytes_get_size(shipped) == length && memcmp(g_bytes_get_data(shipped, NULL), text, length) == 0)
+		return TRUE;
+	*why = g_strdup_printf("Its id, %s, begins with \"axis-\", which is kept for the definitions that come with Axis. "
+		"Give it another id to try a changed copy.", id);
+	return FALSE;
+}
+
+/* A file with "source: books": what a direct source of books is, and whether
+ * Axis can use it; nothing is asked of any site. */
+static gint
+check_book_source(
+	const gchar  *text,
+	gsize         length,
+	GString      *out
+){
+	g_autofree gchar *problem = NULL;
+	g_autofree gchar *needs = NULL;
+	g_autofree gchar *refused = NULL;
+	g_autoptr(AxisDefSource) source = axis_def_source_load(text, length, &problem);
+	g_autofree gchar *hosts = NULL;
+
+	if (source == NULL) {
+		g_string_append_printf(out, "Not the definition of a direct source of books: %s\n", problem);
+		return 1;
+	}
+	g_string_append_printf(out, "Direct source of books: %s (id %s, version %d)\n", source->def->name, source->def->id,
+		source->def->version);
+	if (!axis_def_usable(source->def)) {
+		needs = axis_def_problem(source->def);
+		g_string_append_printf(out, "Axis cannot use it: %s\n", needs);
+		return 1;
+	}
+	if (!installable(source, text, length, &refused)) {
+		g_string_append_printf(out, "Axis can read it, but the Book sources page does not install it. %s\n", refused);
+		return 1;
+	}
+	if (source->hosts->len > 0) {
+		g_ptr_array_add(source->hosts, NULL);
+		hosts = g_strjoinv(", ", (gchar **)source->hosts->pdata);
+		g_ptr_array_remove_index(source->hosts, source->hosts->len - 1);
+	}
+	g_string_append_printf(out, "Kind: %s\nTerms: %s\nHost: %s\nA search makes %u %s.\n", axis_def_source_kind_label(source->kind),
+		axis_def_source_terms_label(source->terms), source->host_setting ? "set by the person who installs it" : hosts != NULL ? hosts : "none",
+		source->def->paths != NULL ? source->def->paths->len : 0, source->def->paths != NULL && source->def->paths->len == 1 ?
+		"request" : "requests");
+	g_string_append(out, "Axis can use it: install it on the Book sources page. Nothing was asked of any site.\n");
+	return 0;
+}
+
 gint
 axis_indexer_def_check_run(
 	const AxisDefCheckOptions *options,
@@ -163,6 +246,9 @@ axis_indexer_def_check_run(
 	text = definition_text(options->definition, &length, out);
 	if (text == NULL)
 		return 2;
+	/* The definition of a direct source of books is of another form. */
+	if (axis_def_source_is_books(text, length))
+		return check_book_source(text, length, out);
 	def = axis_def_load(text, length, &problem);
 	if (def == NULL) {
 		g_string_append_printf(out, "Not a definition: %s\n", problem);

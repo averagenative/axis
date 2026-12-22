@@ -329,6 +329,7 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	g_autofree gchar *installed = NULL;
 	g_autofree gchar *ready = NULL;
 	g_autofree gchar *on = NULL;
+	g_autofree gchar *saved = NULL;
 	g_autofree gchar *n = NULL;
 	AxisTestReply reply;
 	gint64 id;
@@ -353,10 +354,28 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	assert_has(installed, "Its host is not set. Set the host of Library Genesis first");
 	assert_has(installed, "Axis has no address of Library Genesis and does not look for one.");
 	assert_has(installed, "Where to find it: ");
+	/* A search is two requests, and the count of searches says so. */
+	assert_has(installed, "0 of 200 today, and at most 5 a minute. Each search is 2 requests.");
 	assert_lacks(installed, "Switch Library Genesis on");
 	/* No host: it stays off, however it is asked. */
 	refused_for(fx, id, "on", "confirm=yes&name=Library+Genesis", "Set the host of Library Genesis first");
-	refused_for(fx, id, "host", "host=https%3A%2F%2Fbooks-mirror.example%2Findex.php", "is a host&#39;s name alone");
+	/* What is not a name is refused, with what is wrong, and stays in the field. */
+	refused_for(fx, id, "host", "host=books+mirror.example", "The host cannot be used: a name is made of letters, digits, dots "
+		"and dashes");
+	refused_for(fx, id, "host", "host=books+mirror.example", "value=\"books mirror.example\"");
+	/* An address copied from the browser is taken for the name in it, and the name that was saved is said. */
+	act(fx, id, "host", "host=+HTTPS%3A%2F%2FBooks-Mirror.example%2Findex.php%3Freq%3Dx+", "host");
+	{
+		g_autofree gchar *where = g_strdup_printf(PAGE "?done=host&at=source-%" G_GINT64_FORMAT, id);
+
+		saved = page_as(fx, fx->admin, where);
+	}
+	assert_has(saved, "The host is saved: books-mirror.example.");
+	g_free(n);
+	n = axis_test_sources_q(&fx->s, "SELECT host FROM book_source");
+	g_assert_cmpstr(n, ==, "books-mirror.example");
+	/* (Axis asks over https in any case.) */
+	act(fx, id, "host", "host=http%3A%2F%2Fbooks-mirror.example", "host");
 	act(fx, id, "host", "host=+Books-Mirror.example+", "host");
 	ready = page_as(fx, fx->admin, PAGE);
 	assert_has(ready, "value=\"books-mirror.example\"");
@@ -392,12 +411,18 @@ test_newer(Fixture *fx, gconstpointer data)
 	/* (A version of 0 is one that states none.) */
 	g_autofree gchar *older = g_strconcat(parts[0], rest, NULL);
 	g_autoptr(GError) error = NULL;
-	gint64 id = axis_test_sources_install(&fx->s, older, FALSE);
+	gint64 id = axis_test_sources_install(&fx->s, text, FALSE);
 	g_autofree gchar *before = NULL;
 	g_autofree gchar *after = NULL;
 	AxisTestReply reply;
 
-	g_assert_true(axis_books_sources_set_host(fx->s.books, id, "books-mirror.example", &error));
+	/* (A file may not take the id of a shipped definition: the row is made older.) */
+	{
+		g_autofree gchar *sql = g_strdup_printf("UPDATE book_source SET definition = $axis$%s$axis$, version = 0", older);
+
+		axis_test_db_exec(fx->s.t->db, sql);
+	}
+	g_assert_true(axis_books_sources_set_host(fx->s.books, id, -1, "books-mirror.example", &error));
 	g_assert_true(axis_books_sources_set_enabled(fx->s.books, id, TRUE, "Library Genesis", "root", &error));
 	g_assert_no_error(error);
 	before = page_as(fx, fx->admin, PAGE);
@@ -424,12 +449,15 @@ test_from_file(Fixture *fx, gconstpointer data)
 	g_autofree gchar *text = axis_test_sources_definition("shelf.example.org", 20, NULL);
 	g_auto(GStrv) parts = g_strsplit(text, "id: publicshelf\n", 2);
 	g_autofree gchar *own = g_strdup_printf("%sid: axis.irc\n%s", parts[0], parts[1]);
+	g_autofree gchar *shipped_id = g_strdup_printf("%sid: Axis-Library-Genesis\n%s", parts[0], parts[1]);
 	const struct
 	{
 		const gchar *text;
 		const gchar *words;
 	} bad[] = {
 		{ own, "Its id, axis.irc, begins with &quot;axis.&quot;, which is kept for the sources that are built into Axis" },
+		{ shipped_id, "Its id, Axis-Library-Genesis, begins with &quot;axis-&quot;, which is kept for the definitions that come with "
+			"Axis" },
 		{ "id: a\nname: A\nlinks: [https://a.example/]\n", "It is not the definition of a direct source of books" },
 		{ "", "Choose a definition file to install." }
 	};
@@ -568,6 +596,149 @@ test_notice(Fixture *fx, gconstpointer data)
 	refused(fx, remove, "confirm=yes", 404, "There is no such book source");
 }
 
+/* What a person saves is what they looked at: the forms of the host, the key
+ * and the limits carry the revision of the card, and one that is out of date
+ * is answered with a plain sentence and saves nothing. */
+static void
+test_stale_forms(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(NULL, 20, "key: {label: Member's key, page: /account/}\n");
+	gint64 id = axis_test_sources_install(&fx->s, text, FALSE);
+	g_autofree gchar *card_id = g_strdup_printf("source-%" G_GINT64_FORMAT, id);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *kept = NULL;
+	const gchar *at;
+	guint n = 0;
+
+	act(fx, id, "host", "host=books-mirror.example", "host");
+	act(fx, id, "key", "key=" KEY "&revision=2", "key");
+	before = page_as(fx, fx->admin, PAGE);
+	card = card_of(before, card_id);
+	/* The host, the key, its removal, the limits and the switch. */
+	for (at = card; (at = strstr(at, "name=\"revision\" value=\"2\"")) != NULL; at++)
+		n++;
+	g_assert_cmpuint(n, ==, 5);
+	/* Another host meanwhile: the revision is 3. */
+	act(fx, id, "host", "host=other-mirror.example&revision=2", "host");
+	refused_for(fx, id, "key", "key=" KEY "-new&revision=2", "Public Shelf was changed since you opened this page");
+	refused_for(fx, id, "key", "remove=yes&revision=2", "Look at its card again");
+	refused_for(fx, id, "host", "host=third-mirror.example&revision=2", "Public Shelf was changed since you opened this page");
+	refused_for(fx, id, "limits", "searches_day=1&searches_minute=1&fetches_day=1&fetches_minute=1&wait=0&revision=2",
+		"Public Shelf was changed since you opened this page");
+	kept = axis_test_sources_q(&fx->s, "SELECT secret || ' ' || host || ' ' || coalesce(searches_day::text, '-') FROM book_source");
+	g_assert_cmpstr(kept, ==, KEY " other-mirror.example -");
+	act(fx, id, "limits", "searches_day=1&searches_minute=1&fetches_day=1&fetches_minute=1&wait=0&revision=3", "limits");
+}
+
+/* A stored definition that cannot be read at all has no kind and no terms to
+ * show: nothing is said that it does not say. */
+static void
+test_unreadable(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *id = NULL;
+
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source (definition_id, name, version, definition, enabled)"
+		" VALUES ('broken', 'Broken Shelf', 1, 'not a definition: [', false)");
+	id = axis_test_sources_q(&fx->s, "SELECT 'source-' || id FROM book_source");
+	page = page_as(fx, fx->admin, PAGE);
+	card = card_of(page, id);
+	assert_has(card, "Broken Shelf");
+	assert_has(card, "Cannot be used");
+	assert_lacks(card, "Public domain");
+	assert_lacks(card, "Its terms permit");
+	assert_lacks(card, "Terms");
+	assert_lacks(card, "Kind");
+}
+
+/* What a definition says is shown as text and nothing else: markup in it is
+ * escaped, and what only steers the direction of a text, or hides in it, is
+ * left out. */
+static void
+test_markup(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *plain = axis_test_sources_definition("shelf.example.org", 20, NULL);
+	g_auto(GStrv) parts = g_strsplit(plain, "name: Public Shelf", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "name: \"<b>Evil</b> Pub\xE2\x80\xAElic\xE2\x80\x8B Shelf\xC2\x85\"", parts[1], NULL);
+	g_autofree gchar *page = NULL;
+	AxisTestReply reply = upload(fx, text);
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	page = page_as(fx, fx->admin, PAGE);
+	assert_has(page, "&lt;b&gt;Evil&lt;/b&gt; Public Shelf");
+	assert_lacks(page, "<b>Evil");
+	assert_lacks(page, "\xE2\x80\xAE");
+	assert_lacks(page, "\xE2\x80\x8B");
+	assert_lacks(page, "\xC2\x85");
+}
+
+/* The files that are being fetched from a source are counted on its card. */
+static void
+test_fetching_count(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(fx->s.host, 20, NULL);
+	gint64 id = axis_test_sources_install(&fx->s, text, FALSE);
+	g_autofree gchar *card_id = g_strdup_printf("source-%" G_GINT64_FORMAT, id);
+	g_autofree gchar *none = page_as(fx, fx->admin, PAGE);
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+
+	{
+		g_autofree gchar *c = card_of(none, card_id);
+
+		assert_has(c, "Axis is fetching no file from it now.");
+	}
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_fetch (source_id, source_name, revision, release_name, file_key,"
+		" max_bytes, state) SELECT id, name, revision, 'a', 'md5:00000000000000000000000000000001', 100, 'queued' FROM book_source");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_fetch (source_id, source_name, revision, release_name, file_key,"
+		" max_bytes, state) SELECT id, name, revision, 'b', 'md5:00000000000000000000000000000002', 100, 'fetched' FROM book_source");
+	one = page_as(fx, fx->admin, PAGE);
+	{
+		g_autofree gchar *c = card_of(one, card_id);
+
+		assert_has(c, "Axis is fetching 1 file from it now, or is about to.");
+	}
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_fetch (source_id, source_name, revision, release_name, file_key,"
+		" max_bytes, state) SELECT id, name, revision, 'c', 'md5:00000000000000000000000000000003', 100, 'fetching' FROM book_source");
+	two = page_as(fx, fx->admin, PAGE);
+	{
+		g_autofree gchar *c = card_of(two, card_id);
+
+		assert_has(c, "Axis is fetching 2 files from it now, or is about to.");
+	}
+}
+
+/* A form without the token of its session, or with another, changes nothing
+ * and is answered 403: of every form on the page. */
+static void
+test_forms_need_a_token(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const posts[] = { "install", "shipped", "host", "key", "limits", "on", "off", "remove" };
+	g_autofree gchar *text = axis_test_sources_definition("shelf.example.org", 20, NULL);
+	gint64 id = axis_test_sources_install(&fx->s, text, FALSE);
+	g_autofree gchar *n = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(posts); i++) {
+		g_autofree gchar *path = i < 2 ? g_strdup_printf(PAGE "/%s", posts[i]) : g_strdup_printf(PAGE "/%" G_GINT64_FORMAT "/%s",
+			id, posts[i]);
+		AxisTestReply plain = axis_test_web_request(fx->session, fx->port, "POST", path, fx->admin, NULL,
+			"confirm=yes&name=Public+Shelf&host=a.example.org&definition=axis-library-genesis");
+		AxisTestReply wrong = axis_test_web_request(fx->session, fx->port, "POST", path, fx->admin, NULL,
+			"_csrf=not-the-token&confirm=yes&name=Public+Shelf&host=a.example.org&definition=axis-library-genesis");
+
+		if (plain.status != 403 || wrong.status != 403)
+			g_error("%s: %u and %u", path, plain.status, wrong.status);
+		axis_test_reply_clear(&plain);
+		axis_test_reply_clear(&wrong);
+	}
+	n = axis_test_sources_q(&fx->s, "SELECT count(*) || ' ' || bool_or(enabled) FROM book_source");
+	g_assert_cmpstr(n, ==, "1 false");
+}
+
 /* Someone who is not an administrator sees neither the page nor a link to
  * it, and changes nothing. */
 static void
@@ -611,6 +782,11 @@ main(int argc, char **argv)
 	ADD_DB("/web/books/sources-key", test_key, NULL);
 	ADD_DB("/web/books/sources-limits", test_limits, NULL);
 	ADD_DB("/web/books/sources-notice", test_notice, NULL);
+	ADD_DB("/web/books/sources-stale-forms", test_stale_forms, NULL);
+	ADD_DB("/web/books/sources-unreadable", test_unreadable, NULL);
+	ADD_DB("/web/books/sources-markup", test_markup, NULL);
+	ADD_DB("/web/books/sources-fetching-count", test_fetching_count, NULL);
+	ADD_DB("/web/books/sources-forms-need-a-token", test_forms_need_a_token, NULL);
 	ADD_DB("/web/books/sources-viewer", test_viewer, NULL);
 	return g_test_run();
 }

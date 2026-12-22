@@ -390,9 +390,9 @@ books_follow(
 	return say("%s no longer needs attention.", follow);
 }
 
-/* A direct source of Books that refused, was not itself, or was used up while
- * a book waited for it (stage 6): it answered again, a person changed it, its
- * day began, or no book waits any more. */
+/* A direct source of Books that answered with a challenge, refused its key or
+ * was not itself (stage 6): it answered again, a person changed it, or it was
+ * switched off or removed. */
 static gchar *
 books_direct_source(
 	const AxisAttentionEnd *end,
@@ -405,8 +405,26 @@ books_direct_source(
 	if (state_is(end, "off"))
 		return say("%s is switched off.", source);
 	if (state_is(end, "ok"))
-		return say("Axis can ask %s again, or no book waits for it now.", source);
+		return say("Axis can ask %s again.", source);
 	return say("%s no longer needs attention.", source);
+}
+
+/* A direct source of Books whose files or searches of the day were used up
+ * while a book waited for it (stage 6): its day began, or no book waits any
+ * more.  Its own kind, so that a person who dismissed this does not lose the
+ * notice of a challenge. */
+static gchar *
+books_direct_source_used(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *source = thing(end, "book source", alone);
+
+	if (end->probed && end->gone)
+		return say("%s was removed.", source);
+	if (state_is(end, "off"))
+		return say("%s is switched off.", source);
+	return say("Axis can ask %s again, or no book waits for it now.", source);
 }
 
 /* A file of an import folder that waited for a person (stage 3): filed,
@@ -975,6 +993,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks its sign-in to Hardcover", NULL, NULL },
 	{ { "books.source", "the books", PROBE_BOOK_SOURCE, NAMED }, books_direct_source, NULL,
 	  "Axis no longer checks whether %s answers", "book source", NULL },
+	{ { "books.source_used", "the books", PROBE_BOOK_SOURCE, NAMED }, books_direct_source_used, NULL,
+	  "Axis no longer checks whether %s has files left today", "book source", NULL },
 	{ { "books.unreadable", "the books provider's sign-in", NULL, ALONE }, NULL,
 	  "Axis can read Hardcover's answers again.",
 	  "Axis no longer checks whether it can read Hardcover's answers", NULL, NULL },

@@ -675,7 +675,7 @@ Build, second pull request:
 - [x] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal. Install refuses an id that begins with `axis.`, which is the IRC source's. What was built differently is in `design.md`, "Stage 6 as built, second part".
 - [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, which is built, then Project Gutenberg and Standard Ebooks, which come in a third pull request.
 - [x] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, and, while a book waits for it, a quota or a daily limit spent.
-- [ ] 8.7 The guide page "Get books from a direct source" (`docs/37-get-books-from-a-direct-source.md`, written), and the review by someone who did not write it (open).
+- [x] 8.7 The guide page "Get books from a direct source" (`docs/37-get-books-from-a-direct-source.md`, written), and the review by someone who did not write it (pull request 153; its findings fixed with tests 8.80 to 8.99, and recorded in `design.md`, "Stage 6 as built, second part").
 - [x] 8.31 The definition of Library Genesis (`data/definitions/books/axis-library-genesis.yml`): its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the file checked against the listed MD5; the host a setting with no default.
 - [x] 8.32 Dropped on 2026-12-22: the definition of Anna's Archive's download for members.
 - [x] 8.33 Dropped on 2026-12-22: where to get a member's key, on Book sources.
@@ -736,6 +736,27 @@ The second pull request (design.md, "Stage 6 as built, second part"):
 - [x] 8.75 `/books/sources/libgen-search` and `/books/sources/shipped`: What the definition of Library Genesis asks and reads, what it takes for "nothing found", and that it names no address.
 - [x] 8.76 `/download/direct/too-large/page`: A page on the way to a file that is too large is not the source's, and says nothing of the file's size.
 - [x] 8.77 `/web/books/sources-from-file`, `/sources-key`, `/sources-limits`, `/sources-newer` and `/sources-viewer`: The rest of the page.
+
+The review of pull request 153 (design.md, "Stage 6 as built, second part"):
+
+- [x] 8.80 `/books/sources/libgen-own-pages/no-such-file`: A download page that says that the site has no such file is the release's own: the release goes on the blocklist at once, and the source does not rest and has no notice.
+- [x] 8.81 `/download/direct/redirect/not-https` and `/books/sources/libgen-own-pages/sent-on`: An address that the source's redirect gave and that cannot be used, and a file server that sends Axis on, are the source's fault and count, and put nothing on the blocklist at once.
+- [x] 8.82 `/books/sources/shipped-ids` and `/web/books/sources-from-file`: An id that begins with `axis-`, in any case, is refused from a file unless its text is the shipped one; the shipped text installs and updates as before.
+- [x] 8.83 `/books/sources/stale-form` and `/web/books/sources-stale-forms`: The host, the key and the limits are saved only for the revision that the person looked at.
+- [x] 8.84 `/books/sources/daily-limit`, `/challenge` and `/web/attention/reason`: What is used up has the kind `books.source_used`, with its line in the catalogue of reasons.
+- [x] 8.85 `/books/sources/parked-host`: The same host saved again keeps a rest and the last refusal.
+- [x] 8.86 `/download/direct/redirect/private-address`: A failure at the file server that the source named says where Axis was sent, and does not tell a person to set another host.
+- [x] 8.87 `/books/sources/libgen-isbns`: The ISBN that was asked for is kept when several are listed beside a title.
+- [x] 8.88 `/books/sources/deadlines`: A search's page has 30 seconds, a page on the way to a file 120, and a page the whole of its time to begin.
+- [x] 8.89 `/books/sources/definition/redirect`: The key is not part of a host name, in any case of letters.
+- [x] 8.90 `/books/sources/definition-marks` and `/web/books/sources-markup`: Direction marks and markup in a definition's texts.
+- [x] 8.91 `/web/books/sources-unreadable`: A definition that cannot be read has no kind and no terms on its card.
+- [x] 8.92 `/web/books/sources-library-genesis`: A search of two requests is said to be two requests.
+- [x] 8.93 `/web/books/sources-library-genesis` and `/web/books/sources-from-file`: A pasted address is accepted, the saved name is shown, and a name that is none stays in the field with what is wrong.
+- [x] 8.94 `/books/sources/daily-limit`: "its 1 file of the day".
+- [x] 8.95 `/builtin/check-book-source`: `axisd --check-definition` reads a file with `source: books`.
+- [x] 8.96 `/web/books/sources-fetching-count`: The files being fetched are counted on the card.
+- [x] 8.97 `/web/books/sources-forms-need-a-token`: Every form is refused without its token.
 
 Tests, `web-shell`:
 
