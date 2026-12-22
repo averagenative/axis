@@ -1477,6 +1477,31 @@ test_title_around(void)
 	g_assert_false(axis_books_no_author("Ann Example"));
 }
 
+/* A text shorter than its bound is itself, and nothing after its end is
+ * read (each in a block of its own, for the sanitizer). */
+static void
+test_cut_text(void)
+{
+	static const gchar *const cut[][2] = {
+		{ "", "" },
+		{ "grey", "grey" },
+		{ "greys", "greys" },
+		{ "greyer", "greye" },
+		{ "\303\251\303\251\303\251\303\251\303\251\303\251", "\303\251\303\251\303\251\303\251\303\251" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cut); i++) {
+		g_autofree gchar *text = g_strdup(cut[i][0]);
+		g_autofree gchar *got = axis_books_cut_text(text, 5);
+		g_autofree gchar *whole = axis_books_cut_text(text, 1000);
+
+		g_assert_cmpstr(got, ==, cut[i][1]);
+		g_assert_cmpstr(whole, ==, cut[i][0]);
+	}
+	g_assert_null(axis_books_cut_text(NULL, 5));
+}
+
 /* From the import folder's first run on a real library: a file whose title
  * lacks the work's leading article, by an author written "Last, First", is
  * the work. */
@@ -1795,6 +1820,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/by-title-author", Fixture, NULL, test_duplicates_by_title_author);
 	g_test_add_func("/books/match/title-fits", test_title_fits);
 	g_test_add_func("/books/match/title-around", test_title_around);
+	g_test_add_func("/books/match/cut-text", test_cut_text);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/article-and-last-first", Fixture, NULL, test_article_and_last_first);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/provider-silent", Fixture, NULL, test_provider_silent);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/siblings", Fixture, NULL, test_duplicates_siblings);

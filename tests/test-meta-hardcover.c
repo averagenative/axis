@@ -2073,9 +2073,11 @@ test_edition_note_works(Fixture *fx, gconstpointer data)
 	(void)data;
 }
 
-/* A book of a search's answer: @id, titled @title, by Ann Example. */
-#define BOOK_BY_ANN(id, title) \
-	"{\"id\": " id ", \"title\": \"" title "\", \"subtitle\": null, \"release_date\": \"2021-04-06\", " \
+/* A book of a search's answer: @id, titled @title, by Ann Example; with
+ * the subtitle @subtitle, as JSON. */
+#define BOOK_BY_ANN(id, title) BOOK_BY_ANN_SUB(id, title, "null")
+#define BOOK_BY_ANN_SUB(id, title, subtitle) \
+	"{\"id\": " id ", \"title\": \"" title "\", \"subtitle\": " subtitle ", \"release_date\": \"2021-04-06\", " \
 	"\"release_year\": 2021, \"compilation\": false, \"is_partial_book\": false, \"canonical_id\": null, " \
 	"\"image\": null, \"contributions\": [{\"contribution\": null, \"author\": {\"id\": 8100001, \"name\": " \
 	"\"Ann Example\"}}]}"
@@ -2112,6 +2114,15 @@ test_match_twins(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(match_file(fx, "Grey Harbor: Volume 1", "Example, Ann", NULL, &work, &how), ==,
 		AXIS_BOOKS_FOUND_ONE);
 	g_assert_cmpint(work, ==, work_of(fx, "9100004"));
+
+	/* A subtitle that is a volume tells another book; one that notes the
+	 * edition does not. */
+	axis_test_hardcover_set_answer(fx->hc, TRUE, "{\"data\": {\"books\": [" BOOK_BY_ANN_SUB("9100003", "Quiet Orchard",
+		"\"Volume 2\"") ", " BOOK_BY_ANN_SUB("9100001", "Quiet Orchard", "\"30th anniversary edition\"") "]}}");
+	g_assert_cmpint(match_file(fx, "Quiet Orchard", "Example, Ann", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100001"));
+	g_assert_cmpint(match_file(fx, "Ann Example", "Quiet Orchard", NULL, &work, &how), ==, AXIS_BOOKS_FOUND_ONE);
+	g_assert_cmpint(work, ==, work_of(fx, "9100001"));
 
 	axis_test_hardcover_set_answer(fx->hc, TRUE, "{\"data\": {\"books\": [" BOOK_BY_ANN("9100003",
 		"Ember Road: The Graphic Novel") "]}}");

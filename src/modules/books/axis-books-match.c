@@ -31,6 +31,21 @@ int_text(gint64 value)
 	return g_strdup_printf("%" G_GINT64_FORMAT, value);
 }
 
+gchar *
+axis_books_cut_text(
+	const gchar *text,
+	glong        max
+){
+	g_autofree gchar *valid = NULL;
+
+	if (text == NULL)
+		return NULL;
+	valid = g_utf8_make_valid(text, -1);
+	if (g_utf8_strlen(valid, -1) <= max)
+		return g_steal_pointer(&valid);
+	return g_utf8_substring(valid, 0, max);
+}
+
 /* The family names of the authors of the work @title_id that the store
  * keeps, and those of @extra's credits (nullable: an answer's work). */
 static gboolean
@@ -961,7 +976,9 @@ settle(
 		axis_db_result_get_boolean(work, 0, 2, &partial);
 		axis_db_result_get_boolean(work, 0, 3, &has);
 		subtitle = axis_db_result_get_text(work, 0, 1);
-		if (partial || (subtitle != NULL && subtitle[0] != '\0' && only_volume(subtitle)))
+		/* (A subtitle that only notes the edition, "30th Anniversary
+		 * Edition", tells no volume.) */
+		if (partial || (subtitle != NULL && subtitle[0] != '\0' && only_volume(subtitle) && !edition_note(subtitle)))
 			continue;
 		if (!axis_db_conn_exec(conn, "SELECT a.name FROM meta_book_credit c JOIN meta_book_author a"
 		        " ON a.id = c.author_id WHERE c.title_id = $1::bigint AND c.role = 'author' ORDER BY c.position"

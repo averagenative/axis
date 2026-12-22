@@ -313,7 +313,7 @@ axis_books_query_author(const gchar *author);
 /* The version of the rules by which a file is matched, raised by one with
  * each change that lets a file fit a book it did not: a file of the import
  * folder that waits for a person by older rules is matched once more. */
-#define AXIS_BOOKS_MATCH_RULES 2
+#define AXIS_BOOKS_MATCH_RULES 3
 
 /* @title as it is matched: without the trailing bracketed groups that name
  * a position or a series ("Grey (Saltmere Cycle #3)") and, when it begins with
@@ -338,6 +338,14 @@ axis_books_clean_title(
  * provider's title of a work. */
 gchar *
 axis_books_bare_title(const gchar *title);
+
+/* @text, made valid UTF-8, of at most @max characters; %NULL for %NULL.
+ * (g_utf8_substring() reads past the end of a shorter text.) */
+gchar *
+axis_books_cut_text(
+	const gchar *text,
+	glong        max
+);
 
 /* @name folded, hyphens ignored ("Bo Se-ri" is "Bo Seri"). */
 gchar *
