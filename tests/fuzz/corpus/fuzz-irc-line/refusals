@@ -1,0 +1,11 @@
+:irc.example.org 433 * saltmere_reader :Nickname is already in use.
+:irc.example.org 432 * saltmere_reader :Erroneous nickname
+:irc.example.org 465 * :You are banned from this server
+:irc.example.org 464 * :Password required
+ERROR :Closing Link: too many connections from your address
+:irc.example.org 474 saltmere_reader #shelf :Cannot join channel (+b)
+:irc.example.org 471 saltmere_reader #shelf :Cannot join channel (+l)
+:irc.example.org 404 saltmere_reader #shelf :Cannot send to channel
+:Keeper!keeper@staff.example.org KICK #shelf saltmere_reader :no scripts please
+:saltmere_reader!axis@home.example.net NICK :Guest12345
+:ShelfBot!shelf@bots.example.org INVITE saltmere_reader :#another

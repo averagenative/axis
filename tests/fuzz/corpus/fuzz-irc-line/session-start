@@ -1,0 +1,13 @@
+:irc.example.org NOTICE * :*** Looking up your hostname
+PING :1234567890
+:irc.example.org 001 saltmere_reader :Welcome to the Example network saltmere_reader
+:irc.example.org 005 saltmere_reader CHANTYPES=# NICKLEN=30 PREFIX=(ov)@+ :are supported by this server
+:irc.example.org 372 saltmere_reader :- Be kind.
+:irc.example.org 376 saltmere_reader :End of /MOTD command.
+:saltmere_reader!axis@home.example.net JOIN :#shelf
+:irc.example.org 332 saltmere_reader #shelf :Search with @search, and be patient
+:irc.example.org 353 saltmere_reader = #shelf :saltmere_reader +ShelfBot +LanternServ @Keeper
+:irc.example.org 366 saltmere_reader #shelf :End of /NAMES list.
+:ShelfBot!shelf@bots.example.org PRIVMSG saltmere_reader :VERSION
+:SearchBot!search@bots.example.org NOTICE saltmere_reader :04Your search for "saltmere ledger example" returned 12 matches
+:ShelfBot!shelf@bots.example.org PRIVMSG saltmere_reader :DCC SEND "Ledger.epub" 16909060 5000 1300000

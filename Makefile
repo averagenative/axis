@@ -346,7 +346,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/youtube/axis-youtube-address.c $(SRCDIR)/youtube/axis-youtube-output.c \
                     $(PORTAL_DIR)/axis-portal-wire.c $(PORTAL_DIR)/axis-portal-form.c \
                     $(PORTAL_DIR)/axis-portal-view.c $(SRCDIR)/plugin/axis-plugin-text.c \
-                    $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/web/axis-matrix-parse.c
+                    $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/web/axis-matrix-parse.c \
+                    $(SRCDIR)/irc/axis-irc-line.c $(SRCDIR)/modules/books/axis-books-irc-list.c
 FUZZ_HEADERS     = $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
                    $(sort $(wildcard $(PORTAL_DIR)/*.h)) $(sort $(wildcard $(PLUGIN_DIR)/*.c)) \
                    $(TESTDIR)/fuzz/fuzz-plugin-host.h
@@ -1063,6 +1064,7 @@ check-made-up:
 	$(Q)python3 -I $(TESTDIR)/tools/make-hardcover-fixtures.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/make-mobi-seeds.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/make-raw-epub-seeds.py --check
+	$(Q)python3 -I $(TESTDIR)/tools/make-irc-seeds.py --check
 	$(Q)python3 -I $(TESTDIR)/tools/check-made-up.py
 
 # The documents and the program agree on whether the request portal has been
