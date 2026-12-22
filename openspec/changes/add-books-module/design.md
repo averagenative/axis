@@ -389,7 +389,7 @@ It brings Axis's first protocol, beside stage 2b's mail, that is not HTTP. It is
 
 ## 5b. The IRC source: design (stage 6b, task 11.1)
 
-Written on 2026-12-22, before any code. Nobody connected to an IRC network for it. What was read is the network's own public pages (its rules, its privacy policy and its help), the public notes and issues of OpenBooks, another program that uses the same channel, and how the owner's present tool behaves. What only a connection can settle is in "Believed and not confirmed", at the end of this section.
+Written on 2026-12-22, before any code. Nobody connected to an IRC network for it, but for one TLS handshake on the same day, after which nothing was sent. What was read is the network's own public pages (its rules, its privacy policy and its help), the public notes and issues of OpenBooks, another program that uses the same channel, and how the owner's present tool behaves. What only a connection can settle is in "Believed and not confirmed", at the end of this section.
 
 The design was reviewed on 2026-12-22 by someone who did not write it. The review found that rows could be left in hand when no visit runs, that two books could have one question, that a bot's words were read together with the question it quoted, that a list could be lost or could wait for two hours, that any marked nickname could supply a list, and that one bot could put a good release on the blocklist. The answers are written into the parts that they concern, so that this section reads as one design. A fetch from IRC now never ends as the release's fault.
 
@@ -405,7 +405,7 @@ These facts shape the design more than the protocol does.
 - **The channel's operators and programs.** They have written in OpenBooks' public issues. They complained of too many searches, of searches that never lead to a download, and of nicknames that a program makes up. They accepted one search in 10 seconds as the least. They banned programs that did not answer `VERSION`, and then accepted only programs that they had approved, by the name and version that the program answers. They banned one program for good because its developers could not be reached. Some bots ask a client's version too before they send it a file.
 - **What others see.** A search is a line in the channel. Everyone there sees the nickname and the book's title.
 
-So Axis is quiet, says who it is, keeps one nickname, and stops at the first refusal. Question F1 asks more of the project than of the code: that a person tells the operators about Axis before a release offers the source.
+So Axis is quiet, says who it is, keeps one nickname, and stops at the first refusal. The operators are not asked first, by the owner's decision (question F1). They judge Axis as they judge any program: by what it answers to `VERSION` and by what it does.
 
 ### Decisions
 
@@ -413,11 +413,11 @@ So Axis is quiet, says who it is, keeps one nickname, and stops at the first ref
 |---|---|---|
 | R1 | Axis is in the channel only while it has something to do there. One stay is a **visit**: connect, join, do what waits, leave after 10 quiet minutes. This replaces the standing connection of the first plan. | It is simpler. There is no connection to keep alive for days, no state to lose, and a restart has nothing to rebuild. It is also what the operators would want: no silent program in the channel all day. The cost is about half a minute before a person's first search (question F2). |
 | R2 | A visit is a job, `books.irc`, on a queue of its own with a concurrency of 1. | The queue starts it again after a restart, shows it on the Jobs page, stops it when asked, and never runs two. It waits for hours in some bots' queues, so it may share a queue with nothing. The cost is one more database connection, as for `books.fetch` (question F9). |
-| R3 | One message to the channel a minute, 30 searches and 30 requests for files a day. The scheduler asks only while fewer than half of the day's searches are used. | "The pace", below. |
+| R3 | One message to the channel a minute, 45 searches and 45 requests for files a day. The scheduler asks only while fewer than half of the day's searches are used. | "The pace", below. |
 | R4 | A list is kept for 30 days and answers every search of its book. The scheduler asks only for a book that nothing else has, and stops asking for a book after three searches. | A book is then not asked for twice for nothing. |
 | R5 | The nickname has no default. An administrator chooses it once, and Axis keeps it. This replaces a nickname that is drawn again at each connection. | That is what the operators complained of (question F3). |
 | R6 | Axis answers `VERSION` with its own name and version. No setting changes the answer. When it is kicked, banned or refused, the source stops until a person acts. | The operators judge a program by what it says it is, and the network extends the ban of whoever goes around it. |
-| R7 | TLS always. The certificate is checked, and an administrator can switch the check off when the network's certificate cannot be verified. | One way to connect is simpler than two. Two other programs skip the check because the network's certificate was self-signed (question F4). |
+| R7 | TLS always. A server is accepted when its certificate verifies in the usual way, or when the SHA-256 of the certificate it presents is one that an administrator has trusted. No switch turns the check off. | The network's servers sign their own certificates, and two behind the one host name have different ones. So the usual check always fails there, and one remembered certificate is not enough. A switch would take anybody who answers for the network (question F4). |
 | R8 | An offer is taken only from the bot that was asked, for the file that was asked for, while the request is in hand. Axis only connects outward. | Everything else in the channel comes from strangers who were not asked. |
 | R9 | No DCC RESUME. A transfer that breaks starts again from nothing. | A book is a few megabytes and takes seconds. Two halves of a file with no checksum could be of two files (question F7). |
 | R10 | The ZIP of a list is read, in memory. A book that is listed as an archive of any kind is left out. | A ZIP says nothing of what is in it: a book, a pack or an audio book. In the lists seen, about one line in seventy was one (question F6). |
@@ -428,7 +428,7 @@ So Axis is quiet, says who it is, keeps one nickname, and stops at the first ref
 
 | File | What it is | Fuzz target |
 |---|---|---|
-| `src/core/axis-outbound-connect.c` | `axis_outbound_connect()`: a TCP connection that the HTTP client does not make, bound as section 6c says, with TLS on it when asked. The mail client's task 10.16 plans the same helper: whichever is built first adds it. | |
+| `src/core/axis-outbound-connect.c` | `axis_outbound_connect()`: a TCP connection that the HTTP client does not make, bound as section 6c says, with TLS on it when asked. Built with task 11.3; the mail client (task 10.16) uses the same helper. | |
 | `src/irc/axis-irc-line.c` | Reads one IRC line (its sender, command and parameters), a CTCP request, and a DCC offer. Writes a line. No I/O. | `fuzz-irc-line`, `fuzz-irc-dcc` |
 | `src/import/axis-book-zip.c` | The ZIP reader, moved out of `axis-book-epub.c` with its bounds: the directory, and one entry inflated within a limit. The EPUB reader uses it, unchanged in what it accepts. | The EPUB reader's targets |
 | `src/modules/books/axis-books-irc-list.c` | The search bot's list: its ZIP, its lines, and the files they name, grouped into releases. No I/O. | `fuzz-irc-list` |
@@ -438,13 +438,13 @@ So Axis is quiet, says who it is, keeps one nickname, and stops at the first ref
 
 The visit runs in its job's thread, with a `GMainContext` of its own, as `axis-http.c` runs a request. The connection, up to four transfers and a clock are sources of that context, so that a transfer never holds up the answer to a `PING`. It uses no thread of its own and nothing of the daemon's main loop.
 
-**In the database:** the settings, every search with its list, every request for a file, the fetch, the counted uses, the rest, the failures in a row, the topic, and the last word said to Axis. **In memory, for the time of a visit:** the connection, the nickname in use, who is in the channel, the list while it arrives. A page reads whether a visit runs, and since when, from that memory.
+**In the database:** the settings, the certificates that were trusted and the one that was met, every search with its list, every request for a file, the fetch, the counted uses, the rest, the failures in a row, the topic, and the last word said to Axis. **In memory, for the time of a visit:** the connection, the nickname in use, who is in the channel, the list while it arrives. A page reads whether a visit runs, and since when, from that memory.
 
 ### A visit
 
 1. **Settle**, and then ask whether there is something to do. Settle is below. Something to do is: the source is on and does not rest, the outbound interface is usable, and one of these waits: a fetch of a file, a person's search, or the scheduler's searches when five wait or the oldest has waited for an hour. If not, the job ends.
-2. **Connect**, with TLS 1.2 or later, to the network's host. Everything up to the welcome has 60 seconds.
-3. **Register.** Axis sends `NICK` and `USER`, with the user name `axis` and the real name `Axis`. It sends no password and asks for no IRCv3 capability, so a line stays within 512 bytes. A `PING` is answered at once: some servers welcome nobody who has not answered one.
+2. **Connect**, with TLS 1.2 or later: first to the addresses whose certificate an administrator has trusted, and to the others that the network's host name has only when none of those answers. So Axis does not ask again at each turn of the name's addresses. Everything up to the welcome has 60 seconds.
+3. **Register,** once the server is known. Its certificate verifies in the usual way, or the SHA-256 of the certificate is one that an administrator has trusted. With any other, Axis closes the TLS connection before `NICK`, so that nothing is sent, keeps what the certificate says, and the source rests until a person acts, with the reason `certificate`. To a server that it knows, Axis sends `NICK` and `USER`, with the user name `axis` and the real name `Axis`. It sends no password and asks for no IRCv3 capability, so a line stays within 512 bytes. A `PING` is answered at once: some servers welcome nobody who has not answered one.
 4. **Join.** After the end of the server's message of the day, or 10 seconds after the welcome, Axis joins the channel. It keeps the topic and the names of who is there. A channel that has not let it in after 60 seconds counts as a connection that failed.
 5. **Wait 10 seconds** before the first message. The bots ask a client's version in that time.
 6. **Work.** Requests for files go first, since they turn a search into a download. Then come a person's searches, then the scheduler's, each kind oldest first. One search is in hand at a time. Up to four files are, each at another bot. Every five seconds the visit settles, and looks in the database for new work. It looks again right before each message, and before a received file gets its name. Right before it sends a question it also asks whether the book still wants it, as settle does.
@@ -481,9 +481,9 @@ One pass in the database, with no connection, whatever the state of the source. 
 | What | Number | Reason |
 |---|---|---|
 | Messages to the channel | One a minute, whatever it is | The operators' least is 10 seconds between searches. A minute costs a person little, and is six times slower than what they accepted. |
-| Searches | 30 a UTC day, each line sent counts as one, a second one after a 404 too | Enough for a household that adds a shelf of books in a day. |
-| The scheduler's part of them | It asks only while fewer than half of the day's searches, anyone's, are used | Half is always left for people, and the rows that exist suffice to count it. |
-| Requests for files | 30 a UTC day, one in hand at each bot, four in all | A bot's owner complained in public of programs that took files for days. |
+| Searches | 45 a UTC day, each line sent counts as one, a second one after a 404 too | Enough for a household that adds a shelf of books in a day. The owner's number (question F5). |
+| The scheduler's part of them | It asks only while fewer than half of the day's searches, anyone's, are used. The half is rounded down, so its part is at most 22 of 45 | Half is always left for people, and the rows that exist suffice to count it. |
+| Requests for files | 45 a UTC day, one in hand at each bot, four in all | A bot's owner complained in public of programs that took files for days. |
 | A list | Kept and reused for 30 days | What the bots hold changes slowly. The owner's present tool keeps lists as long, with good results. |
 | Ask the channel again, by a person | From a day after the last answer | A list of this morning is as good as a new one. |
 | Searches of one book by the scheduler | Three that were answered, then no more | It is the complaint of searches that never lead to a download. A person can still ask. |
@@ -507,6 +507,7 @@ What Axis does with what the server sends. Everything not named here is dropped 
 | What comes | What Axis does |
 |---|---|
 | `PING` | Answers `PONG`, before anything else it has to send. |
+| A certificate that does not verify, and that no administrator has trusted | Closes the connection before it sends anything. Stops until a person acts. |
 | The welcome (001) | Takes the nickname in it as its own. |
 | Nickname in use (433, 436, 437) | Tries the nickname with `_1`, then with `_2`. Then rests for 10 minutes. |
 | Nickname refused (432) | Stops until a person acts. |
@@ -673,12 +674,17 @@ One migration, `books_irc`. It was run on a throwaway database after every migra
 --    message is sent to the channel.  Its revision goes up with its
 --    network, its channel or its search bot.
 --  - book_source.rest_reason gains 'refused' (kicked, banned, or refused by
---    the network or the channel: until a person acts), 'certificate' and
+--    the network or the channel: until a person acts), 'certificate' (a
+--    server whose certificate is not known: until a person acts) and
 --    'stopped' (a person stopped the job: an hour).
 --  - book_source_use.kind gains 'kept': a book's search that read a list
 --    Axis already had.  It counts for no limit.  'search' and 'fetch' are,
 --    for IRC, one message to the channel each.
 --  - book_irc: the settings of the IRC source, and what its page shows.
+--  - book_irc_certificate: the certificates of the network's servers that do
+--    not verify in the usual way: those that an administrator has trusted,
+--    16 at most, and the one that Axis met last and does not know.  A change
+--    of the network removes them all.
 --  - book_irc_search: a question to the search bot, with the list that
 --    answered it: the lines Axis can use, as they came.  The list is kept
 --    for 30 days, the row for a year.
@@ -687,7 +693,7 @@ One migration, `books_irc`. It was run on a throwaway database after every migra
 --  - book_search.cause gains 'arrived': the search that a list's arrival
 --    asks for.
 --
--- Safe on a live database: the three tables are new.  The checks that
+-- Safe on a live database: the four tables are new.  The checks that
 -- change allow everything the old ones did; each is added NOT VALID and
 -- then validated, which reads its table once.
 
@@ -724,7 +730,6 @@ CREATE TABLE book_irc (
 	list_bot          text,
 	-- No default: the source is not switched on without one.
 	nickname          text,
-	check_certificate boolean     NOT NULL DEFAULT true,
 	-- The connections that failed one after the other, and since when.
 	failures          integer     NOT NULL DEFAULT 0,
 	failing_since     timestamptz,
@@ -748,6 +753,33 @@ CREATE TABLE book_irc (
 		AND (said_by IS NULL OR char_length(said_by) BETWEEN 1 AND 60)
 		AND (said IS NULL) = (said_at IS NULL))
 );
+
+CREATE TABLE book_irc_certificate (
+	id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	source_id   bigint      NOT NULL REFERENCES book_source (id) ON DELETE CASCADE,
+	-- Of the certificate as the server presents it.
+	sha256      text        NOT NULL,
+	-- Where Axis last met it, and what it says of itself: a stranger's words.
+	address     text        NOT NULL,
+	subject     text,
+	ends_at     timestamptz,
+	met_at      timestamptz NOT NULL DEFAULT now(),
+	-- Who trusted it, and when.  NULL: it is not trusted, and is what the
+	-- source's row asks a person about.
+	trusted_by  text,
+	trusted_at  timestamptz,
+
+	CONSTRAINT book_irc_certificate_form CHECK (
+		sha256 ~ '^[0-9a-f]{64}$'
+		AND address ~ '^[0-9a-f.:]{2,45}$'
+		AND (subject IS NULL OR (char_length(subject) BETWEEN 1 AND 200 AND subject !~ '[\x01-\x1f\x7f]'))
+		AND (trusted_by IS NULL OR char_length(trusted_by) BETWEEN 1 AND 200)
+		AND (trusted_by IS NULL) = (trusted_at IS NULL))
+);
+
+-- A certificate is kept once, and one is asked about at a time.
+CREATE UNIQUE INDEX book_irc_certificate_sha256 ON book_irc_certificate (source_id, sha256);
+CREATE UNIQUE INDEX book_irc_certificate_met ON book_irc_certificate (source_id) WHERE trusted_at IS NULL;
 
 CREATE TABLE book_irc_search (
 	id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -856,6 +888,8 @@ INSERT INTO book_irc (source_id) SELECT id FROM book_source WHERE kind = 'irc';
 
 The cause `arrived` has places outside Books, in the layer that films and series share: `axis_acquire_cause_valid()` (else the job fails for good), the pacing in `finish_search()`, the history's words, and `count_search()`. The defaults of the network (IRCHighway, at its TLS port), the channel (`#ebooks`) and the search bot (`search`) are constants in the code, not rows, and the network's host goes into `NAMED_HOSTS` with them.
 
+**The certificates.** Trust this server is one transaction that locks the source's row, counts the certificates that are trusted, refuses a 17th ("16 servers are trusted already. Remove one first."), and marks the row that has the SHA-256 that the person saw: the form carries it, so that one that Axis met since is not trusted by the same click. A trusted certificate that is met at another address takes that address. A certificate that verifies in the usual way needs no row and gets none.
+
 The minute's tidy removes the lists that ended more than 30 days ago and keeps their rows for a year, which is what "three searches of a book" is counted from. Requests go with their fetch, after 30 days.
 
 In the shared search, one member is added: `AxisIndexerSearchPart.later`, a source that will answer later. Such a part counts as an answer without releases. Without it, a search that asked only IRC would end as "the indexers could not be searched".
@@ -875,8 +909,8 @@ In the shared search, one member is added: `AxisIndexerSearchPart.later`, a sour
 - **Nickname.** "The name others in the channel see. Choose one that you use nowhere else, and not your real name. Axis keeps it: the operators dislike names that a program makes up." Without one, Switch on answers: "Choose a nickname first."
 - **Network**, **Channel** and **Search bot**, with their defaults. "Another network, channel or search bot forgets the lists that Axis has kept."
 - **List bot**, empty. "A second nickname whose list Axis takes. Leave it empty unless this row says that a nickname offered a list."
-- **Check the network's certificate**, on. "Switch this off only if the network's certificate cannot be verified. Someone between Axis and the network could then read and change what is sent. Axis sends no password there, and checks each file either way."
-- **Searches a day** and **Files a day**, 30 each at most.
+- **Trusted servers.** The certificates that an administrator has trusted, 16 at most, each with its address, its name, its end date, its SHA-256, and who trusted it and when: "192.0.2.7, irc.example.org, trusted by admin on 2026-12-22 at 14:05". Each has **Remove**: "Axis asks you again when it meets this server." Another network forgets them all. No setting switches the check off.
+- **Searches a day** and **Files a day**, 45 each at most.
 - **Switch on**, which records who and when. While it is on, **Try the connection**.
 
 What the row says of the state, one line of:
@@ -884,13 +918,13 @@ What the row says of the state, one line of:
 - "In the channel since 14:05, as saltmere_reader. 2 requests are in hand."
 - "Not in the channel: nothing waits. Last there on 2026-12-20 at 14:05."
 - "Not reached since 13:40: the network does not answer. Axis tries again at 14:10."
-- "The network's certificate could not be verified. Nothing was sent. Another network may be answering in its place, or the network signs its own certificate."
+- "The server at 192.0.2.7 has a certificate that Axis does not know. Nothing was sent." Below it: the server's address, the certificate's name, its end date ("ended on" when that has passed) and its SHA-256, with the button **Trust this server**. Beside the button: "The servers of this network may sign their own certificates, so that nobody else vouches for them. Axis cannot tell whether this one is genuine: somebody between Axis and the network could be answering in its place. If you trust it, Axis connects to a server that has exactly this certificate, and stops if it ever meets another."
 - "Axis was removed from the channel by one of its operators: "no scripts please". Nothing is sent until you act. Ask the channel's operators before you try again."
 - "The search bot did not answer the last three searches. Axis asks nothing until 2026-12-23 14:05."
 - "LanternServ offered a list for the last question, and Axis did not take it. If it is the channel's second list bot, enter it as List bot."
 - "The outbound interface tun0 is down. Nothing is sent."
 
-And below it: today's use ("4 of 30 searches and 2 of 30 files today"), the channel's topic with when it was read, the last words said to Axis and by whom, and the last list ("120 lines, 97 kept").
+And below it: today's use ("4 of 45 searches and 2 of 45 files today"), the channel's topic with when it was read, the last words said to Axis and by whom, and the last list ("120 lines, 97 kept").
 
 **The manual search.** The page of a manual search lists what the other sources have at once. Above the list is IRC's part, which asks for itself every five seconds (`hx-trigger`, as the Hardcover sign-in does) while a search waits or is in hand. It says one of:
 
@@ -898,7 +932,7 @@ And below it: today's use ("4 of 30 searches and 2 of 30 files today"), the chan
 - "IRC: asked at 14:05. Its files join this list when the answer comes."
 - "IRC: 37 files, from the answer of 2026-12-20 14:05." From a day after, with the button **Ask the channel again**.
 - "IRC: the search bot found nothing on 2026-12-20 at 14:05." With the same button.
-- "IRC: not asked. The 30 searches of today are used up. The next is possible from 00:00 UTC."
+- "IRC: not asked. The 45 searches of today are used up. The next is possible from 00:00 UTC."
 - "IRC: not asked. The search bot did not answer the last three searches. See Book sources."
 
 When the list has come, the search that it queued has a new row, and the part draws the whole list anew. A line of IRC says where it is: "IRC, 4 bots".
@@ -911,7 +945,7 @@ When the list has come, the search that it queued has a new row, and the part dr
 |---|---|
 | Something waits, and the network was not reached for an hour | "IRC cannot be reached since 13:40: the network does not answer. 3 books wait for it." |
 | A stop until a person acts | "IRC has stopped: Axis was removed from the channel #ebooks. Nothing is sent until you act." |
-| The certificate | "IRC has stopped: the network's certificate could not be verified." |
+| A server that is not known | "IRC has stopped: a server of the network has a certificate that Axis does not know. Nothing is sent until you act." |
 
 A silent day, a spent daily limit and a bot that does not answer are on the row, and are no notice. Each notice goes when its cause does.
 
@@ -931,7 +965,7 @@ A silent day, a spent daily limit and a bot that does not answer are on the row,
 | **A hostile list** puts words in Axis's mouth: a request is a line of the list, sent to the channel. | A line is sent only when it has the form above, ends in nothing, a size, or a size and a hash, names a bot that is in the channel, and its file's name was matched to the wanted book and grabbed. 350 bytes at most, without control characters, so it is one message and never a command to the server. |
 | **A stranger with a mark** answers the question with a list of its own, which hides every real file for 30 days. | A list is taken only from the search bot and the one nickname that an administrator named. A fitting offer from anyone else is not taken, and the row says who made it. |
 | It is a ZIP bomb, a ZIP with paths, or has endless lines. | 4 MiB, 16 MiB inflated, 16 entries, 20,000 lines, 2,000 kept. Nothing of it is written to the disk by a name it gives. |
-| **A hostile server**, or whoever took over the network's name, answers instead. | The certificate. Without the check, or with a valid certificate: it learns the nickname, the installation's address and the titles asked for, and can send anything above. It gets no password, since there is none. |
+| **A hostile server**, or whoever took over the network's name, answers instead. | Its certificate must verify, or be one that an administrator has trusted. Any other gets nothing from Axis, not even the nickname, and the source stops. What is left is the first meeting: nobody can tell then whether the server is genuine, and the page says so. One that was trusted wrongly, or that has a valid certificate, learns the nickname, the installation's address and the titles asked for, and can send anything above. It gets no password, since there is none. |
 | It sends lines without end, or too long, or nothing. | A line past 512 bytes is dropped up to its end. The buffer holds one line, the channel's names 10,000. A silent server is left after five minutes. |
 | It never says "nothing found" but something that is no IRC. | No welcome within 60 seconds is a connection that failed, never an empty answer. |
 | **A title** from a details provider carries a line break or a command. | A question is made of letters, digits, spaces and apostrophes. The writer of a line refuses a control character, whatever it is given. |
@@ -952,18 +986,18 @@ DCC RESUME; passive DCC, and any port that Axis listens on; an IPv6 address in a
 
 ### The live test
 
-The owner allowed it on 2026-12-22. It comes after the review of the second pull request, on a test installation with made-up settings of its own, by hand, one step after the other. **At most seven messages are sent to the channel.**
+The owner allowed it on 2026-12-22. It comes after the review of the second pull request's code, on a test installation with made-up settings of its own, by hand, one step after the other. **At most seven messages are sent to the channel.**
 
 Before it:
 
-- The operators are told, by a person, in the channel or as they ask (question F1, which the owner has not answered; nobody connects before then): what Axis is, what it answers to `VERSION`, how often it searches, and where its developers are reached.
+- The code of the second pull request is reviewed, and what the review found is fixed. The channel's operators are not told beforehand (question F1).
 - On the test installation, Searches a day is set to 3 and Files a day to 4, and the test does not run over midnight UTC, so that the code holds the bound: a silent bot, a broken transfer or a "not now" make Axis send again by itself.
 - The owner's present tool is stopped for the time of the test. **A ban is likely to name the address, and would then hold for that tool too.**
 - The stand-in's tests have passed on the commit that is tested.
 
 | Step | What is done | Messages | What it settles |
 |---|---|---|---|
-| 1 | **Try the connection.** | 0 | The certificate; `PING` and `VERSION` at the start; whether Axis's own answer is accepted; the numerics; the topic, which is read before anything else is done; which marks the bots have, on which the rule on whom to ask rests. |
+| 1 | **Try the connection.** | 0 | What the row shows of a server that is not known, and that **Trust this server** and a second try connect; `PING` and `VERSION` at the start; whether Axis's own answer is accepted; the numerics; the topic, which is read before anything else is done; which marks the bots have, on which the rule on whom to ask rests. |
 | 2 | A search by hand for one well-known book. | 1 | How the question must be; who answers, and so whether the List bot is needed and which nickname it is; the bots' words; the list's name, its ZIP and its lines, and how many of them the grammar drops; the form of an offer; whether it is active DCC. |
 | 3 | The grab of one release of that list. | 1 | Whether the whole line is the request; the offered name and size beside the line's; that the bot sends the whole file though nothing is sent back; how the transfer ends; the file's way through the import. |
 | 4 | A search for a title that does not exist. | 1 | The words of "nothing found". |
@@ -974,9 +1008,9 @@ Before it:
 
 ### Believed and not confirmed
 
-Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the owner's present tool. Only the live test, or the operators' answer, settles these:
+Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the owner's present tool. Only the live test settles these. One point left this list on 2026-12-22, when a TLS handshake, after which nothing was sent, settled it: the network's certificate cannot be verified in the usual way. Its servers sign their own certificates, none has a `subjectAltName`, and at least two servers behind the one host name have different ones. So a check of the usual kind always fails, and one remembered certificate is not enough (R7, question F4).
 
-- That the operators accept Axis. They have accepted one program by name, and banned another for good.
+- That the operators accept Axis. They have accepted one program by name, and banned another for good. The live test shows only whether they refuse it then.
 - That the network's certificate can be verified. Other programs skip the check, and OpenBooks wrote in 2022 that it was self-signed.
 - That the search bot answers to `@search`, sends a ZIP with one text file itself, names it `..._results_for_...`, and refuses a new search while an earlier list was not taken. Where another nickname sends the list, the List bot names it.
 - The words "sorry", "denied" and "returned 0 matches", and that they come as notices.
@@ -993,13 +1027,13 @@ Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the
 
 ### Decisions for the owner
 
-Each has a default that this section takes. The owner may change any of them before the source is built.
+The owner decided F1, F4 and F5 on 2026-12-22. Each of the others has a default that this section takes, and the owner may change any of them before the source is built.
 
-- **F1. Are the channel's operators asked first?** Put to the owner on 2026-12-22, and not answered yet. Nobody connects to the network before it is. Default taken: yes. A person tells them about Axis before the live test, and no release offers the source before they have had two weeks to answer. If they refuse, the source ships without a default network and channel, or not at all, as the owner then decides. The other way: build it, switch it on, and see. It risks a ban for every installation at once, since Axis says its name.
+- **F1. Are the channel's operators asked first?** Decided by the owner on 2026-12-22: no. Nobody tells them about Axis beforehand, and neither the live test nor a release waits for a word from them. The live test comes after the review of the second pull request's code, within its own limits: at most seven messages, the owner's present tool stopped meanwhile, and a stop at the first refusal. Two things stay as they are: Axis answers `VERSION` truthfully, and it never goes around a ban. The risk was put to the owner: since Axis says its name, a ban of that name would hold for every installation at once. The way not taken: a person tells the operators first, and no release offers the source before they have had two weeks to answer.
 - **F2. A connection only while there is something to do.** Default taken: yes. The other way: the standing connection of the first plan, which saves about half a minute at a first search.
 - **F3. The nickname.** Default taken: none, so that the administrator chooses it, and it is kept. The other way: a made-up one that is drawn once.
-- **F4. A certificate that cannot be verified.** Default taken: the source stops, and an administrator can switch the check off. The other ways: never connect, which may mean no IRC at all; or trust one certificate by its fingerprint, which breaks when the network's host name leads to several servers.
-- **F5. The numbers** of "The pace". Default taken: as listed, as ceilings that can be lowered and not raised.
+- **F4. A certificate that cannot be verified.** Decided by the owner on 2026-12-22, when a handshake had shown that the network's servers sign their own certificates and do not have the same one: an administrator trusts a server by the SHA-256 of its certificate, up to 16 of them, and the source stops at any other. There is no switch that turns the check off. The ways not taken: such a switch, which takes anybody who answers; never to connect, which would mean no IRC at all; one certificate alone, which fails at the next server of the same name; and to trust the first one met without asking.
+- **F5. The numbers** of "The pace". Decided by the owner on 2026-12-22: 45 searches and 45 requests for files a UTC day, in place of 30 of each. The other numbers are as they were. All of them are ceilings that can be lowered and not raised.
 - **F6. Books in a ZIP.** Default taken: left out. The first plan unpacked one that holds a single book.
 - **F7. Resuming a broken transfer.** Default taken: left out, and the transfer starts again. The first plan resumed where the bot allowed it.
 - **F8. After a kick or a ban.** Default taken: Axis stops until a person acts, and never returns by itself or under another name.
@@ -3384,6 +3418,24 @@ The review of the pull request found these, each answered in the same pull reque
 - A definition with too many fields lost some at random (8.59), the right file was refused for its type (8.60), and headers and a row filter were read and had no effect (8.61).
 - The key stayed when the hosts changed, and a definition could show it in a release's name (8.62).
 
+### Stage 6b as built, first part
+
+What reads the lines, the offers and the lists of strangers, and the connection helper (tasks 11.3 to 11.5), with their tests and their fuzz targets. Nothing in Axis calls any of it yet, and the EPUB reader takes what it took: its ZIP reader was moved to a file of its own, and only its names changed. Where section 5b left something open, the stricter reading was taken:
+
+- **A list's ZIP** of more than 16 entries is no list, as one that breaks another bound of the ZIP. 20,000 lines is not a bound of the ZIP: the first 20,000 are read, and the list says that it has more. To refuse it would have the same question sent three times for nothing.
+- **A line's end.** A hash without a size is dropped. A size is a number of at most nine digits, with at most six after a point, then at most one space, then the unit in capitals. A size of 0 is dropped.
+- **A name with fewer than three letters and digits** in its key is dropped, by the rule of the question's key. Two books in another script would otherwise be one release.
+- **A sender's nickname** is read only from `nickname!user@host`. A server's name is no nickname, so that nothing from a server passes for a bot's.
+- **A CTCP message without its closing mark** is not read, since it may have been cut off within a number.
+- **An offer's numbers** are plain digits, without a sign and without a 0 in front. Passive DCC is known by its port 0, with the token that some programs add after the size and without it.
+- **An offer with the right name and no size, or a size of 0,** is a `bad_offer`, which the table of faults did not say. One that is too large, or not about the size listed, is a `bad_file`, as the table says.
+- **The addresses of a name.** One that is not public is passed over, and the next is tried. An address that does not answer takes its share of the time that is left. Once a server has answered, no other address is tried, whatever its TLS or its certificate says. At most 16 addresses of a name are tried.
+- **A certificate that does not verify** is refused unless the caller's own decision takes it, for which it is given the certificate's SHA-256, its name, its end date, what is wrong with it, and the address. The caller learns the same after a refusal. A server that is refused has got nothing of the caller's, and its connection is closed at once. No configuration of the helper turns the check off.
+- **The addresses to try first** are tried whether the host's name has them at this turn or not, and the name is looked up only when none of them answers. The outbound binding and the rule on public addresses hold for them too. One that answers with a certificate that is no longer trusted ends the attempt.
+- **The release's checksum** is of the name's key, a space and the format's word, so that no name and format are another's.
+
+`axis_outbound_connect()` begins TLS with the connection. The mail client's STARTTLS, which begins it later, is left to task 10.16.
+
 ## What Readarr teaches
 
 Readarr was a book manager of the same family as Sonarr and Radarr. Its model, read in its source (`src/NzbDrone.Core/Books/Model`): an Author with a folder, a metadata profile, a Monitored flag and "monitor new items" (all, none or new); a Book, the work, belonging to one author, with Monitored and "any edition OK"; an Edition with a Monitored flag of its own, a language, a format, an ISBN and an ASIN; and a Series whose positions are in a link table and which has no Monitored flag. One installation handled one format, ebooks or audiobooks. Its details came from one server that the project ran, a closed proxy over Goodreads' data, after Goodreads retired its API in December 2020.
@@ -3459,7 +3511,7 @@ Found by reading the code and the outside documents:
 
 Every address read for this design is listed in the description of the pull request that proposed it, with what was read there. The repository's check of made-up values (`make check-made-up`) accepts only the hosts that Axis's code and documents must name, so the addresses are not repeated here; each stage that names a provider's or a source's host in code adds it to that check's list (`tests/tools/made_up.py`, `NAMED_HOSTS`). The documents read were: Hardcover's API documentation (Getting started, OAuth, the schemas of books and editions, the guides to a series' books and an author's books); Open Library's developer pages (API, search, books, authors, covers, licensing, dumps) and its issues on series; Google Books' API documentation and terms; Wikidata's licensing, WikiProject Books and its query service manual; BookBrainz's pages; ISBNdb's plans; Readarr's repository (its model, its metadata client, its parser and its tests) and the Servarr wiki's pages on Readarr; rreading-glasses' repository; the Newznab API documentation; the Torznab 1.3 specification; Prowlarr's categories and capabilities; nZEDb's categoriser; LazyLibrarian's matcher and filters; the openbooks project; Anna's Archive's FAQ, members' API and donation page; the Wikipedia articles on Anna's Archive, Library Genesis, Z-Library, Project Gutenberg and Feedbooks; Project Gutenberg's robot access policy, terms of use and offline catalogues; Standard Ebooks' feeds and bulk downloads; the Internet Archive's lending help and its post on Hachette v. Internet Archive; Shelfmark's README, configuration and environment variables; and Calibre-Web-Automated's README, schema, ingest processor, ingest service, wiki and web functions.
 
-The design pass of stage 6b (2026-12-22) read the IRC network's own pages (its rules, acceptable use, privacy policy and help for newcomers), OpenBooks' notes on IRC, its change log and its public issues, and the public issues of another book manager that the channel banned. It connected to no IRC server.
+The design pass of stage 6b (2026-12-22) read the IRC network's own pages (its rules, acceptable use, privacy policy and help for newcomers), OpenBooks' notes on IRC, its change log and its public issues, and the public issues of another book manager that the channel banned. It connected to no IRC server, but for one TLS handshake on the same day, after which nothing was sent.
 
 The revision of 2026-12-15 writes in the owner's decisions and the results of the research done for them: Anna's Archive's interface for members as a source from 2023 gives it, Library Genesis's search, the faults for which Amazon refuses an EPUB, and Calibre's library folders. Nothing in the revision was checked against those services by the revision itself: Anna's Archive, Library Genesis and IRC networks were not contacted. What is not confirmed is in "Believed and not confirmed" above.
 
