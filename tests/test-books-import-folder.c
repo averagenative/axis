@@ -4616,6 +4616,8 @@ forced_clear(Forced *f)
 	g_clear_pointer(&f->folder, g_free);
 }
 
+/* (Set one to zeros where it is declared: a case that is skipped before
+ * force_setup() clears it all the same.) */
 G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Forced, forced_clear)
 
 /* The import folder's destination, and its Clean up after filing off. */
@@ -4883,7 +4885,7 @@ force_undone(
 static void
 test_force_replaces(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(AxisBooksImportForce) page = NULL;
 	g_autoptr(GError) error = NULL;
 	ForceHow how = GPOINTER_TO_INT(data);
@@ -4965,7 +4967,7 @@ static void
 test_force_stop(Fixture *fx, gconstpointer data)
 {
 	const gchar *const *stage;
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
 	for (stage = force_stages[GPOINTER_TO_INT(data)]; *stage != NULL; stage++) {
@@ -5005,7 +5007,7 @@ static void
 test_force_stop_changed(Fixture *fx, gconstpointer data)
 {
 	const gchar *const *stage;
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
 	for (stage = force_before[GPOINTER_TO_INT(data)]; *stage != NULL; stage++) {
@@ -5040,7 +5042,7 @@ test_force_stop_changed(Fixture *fx, gconstpointer data)
 static void
 test_force_outdated(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(AxisBooksImportForce) page = NULL;
 	g_autoptr(AxisBooksImportForce) again = NULL;
 	g_autoptr(GError) error = NULL;
@@ -5108,7 +5110,7 @@ test_force_outdated(Fixture *fx, gconstpointer data)
 static void
 test_force_word_ends(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GError) error = NULL;
 	struct timespec times[2];
 
@@ -5240,7 +5242,7 @@ unlink_recycled(Forced *f)
 static void
 test_force_old_later(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GError) error = NULL;
 	ActAt act;
 
@@ -5278,7 +5280,7 @@ test_force_old_later(Fixture *fx, gconstpointer data)
 static void
 test_force_old_left(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	gboolean new_gone = GPOINTER_TO_INT(data) != 0;
 	ActAt act;
 
@@ -5319,7 +5321,7 @@ test_force_old_left(Fixture *fx, gconstpointer data)
 static void
 test_force_moved_then_new_gone(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, FORCE_OTHER_NAME, &f);
 	force_now(&f);
@@ -5341,7 +5343,7 @@ test_force_moved_then_new_gone(Fixture *fx, gconstpointer data)
 static void
 test_force_no_second_name(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	ActAt act;
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
@@ -5365,7 +5367,7 @@ test_force_no_second_name(Fixture *fx, gconstpointer data)
 static void
 test_force_emptied_meanwhile(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autofree gchar *recycled = NULL;
 	g_autofree gchar *path = NULL;
 
@@ -5412,7 +5414,7 @@ test_force_emptied_meanwhile(Fixture *fx, gconstpointer data)
 static void
 test_force_several(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GByteArray) mobi = saltmere_mobi();
 	g_autoptr(AxisBooksImportForce) page = NULL;
 	g_autoptr(GError) error = NULL;
@@ -5478,7 +5480,7 @@ test_force_several(Fixture *fx, gconstpointer data)
 static void
 test_force_linked_elsewhere(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autofree gchar *seed = g_build_filename(fx->t->dir, "still-seeding", NULL);
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
@@ -5500,7 +5502,7 @@ test_force_linked_elsewhere(Fixture *fx, gconstpointer data)
 static void
 test_force_plugin(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GError) error = NULL;
 	AxisTestPlugins plugins;
 
@@ -5526,7 +5528,7 @@ test_force_plugin(Fixture *fx, gconstpointer data)
 static void
 test_force_put_back(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisDownloads) downloads = NULL;
 	g_autoptr(AxisProbe) probe = NULL;
@@ -5569,7 +5571,7 @@ test_force_put_back(Fixture *fx, gconstpointer data)
 static void
 test_force_what_hangs(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(AxisBooksImportForce) page = NULL;
 	g_autoptr(GError) error = NULL;
 	gboolean same_name = GPOINTER_TO_INT(data) == FORCE_SAME_NAME;
@@ -5691,7 +5693,7 @@ test_force_worse_and_none(Fixture *fx, gconstpointer data)
 static void
 test_force_retention(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisDownloads) downloads = NULL;
 	g_autoptr(AxisProbe) probe = NULL;
@@ -5839,7 +5841,7 @@ test_force_folder_away(Fixture *fx, gconstpointer data)
 	ForceHow how = GPOINTER_TO_INT(data) % 100;
 	const gchar *const *stages = how == FORCE_SAME_NAME ? on_one_disk : copied;
 	gboolean renamed = GPOINTER_TO_INT(data) >= 100;
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	guint i;
 
 	if (!renamed && geteuid() == 0) {
@@ -5893,7 +5895,7 @@ test_force_folder_away(Fixture *fx, gconstpointer data)
 static void
 test_force_place_away(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autofree gchar *aside = NULL;
 	g_autofree gchar *moved = NULL;
 
@@ -5955,7 +5957,7 @@ folder_refuses(Forced *f)
 static void
 test_force_folder_refuses(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	if (geteuid() == 0) {
 		g_test_skip("root writes to any folder");
@@ -5983,7 +5985,7 @@ test_force_folder_refuses(Fixture *fx, gconstpointer data)
 static void
 test_force_temporary_stays(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
 	force_now(&f);
@@ -6025,7 +6027,7 @@ test_force_nothing_removed(Fixture *fx, gconstpointer data)
 		{ FORCE_OTHER_NAME, "placed" }, { FORCE_OTHER_NAME, "retired" }
 	};
 	const gchar *want = data;
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	gboolean any = FALSE;
 	guint i;
 
@@ -6127,7 +6129,7 @@ force_neither(Forced *f)
 static void
 test_force_neither(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
 	force_now(&f);
@@ -6181,7 +6183,7 @@ test_force_neither(Fixture *fx, gconstpointer data)
 static void
 test_force_unseen(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autofree gchar *work = g_build_filename(fx->disk, AXIS_VOLUME_WORK_DIR, NULL);
 	g_autofree gchar *recycle = NULL;
 
@@ -6230,7 +6232,7 @@ test_force_unseen(Fixture *fx, gconstpointer data)
 static void
 test_force_given_back(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autofree gchar *temp = NULL;
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *aside = NULL;
@@ -6267,7 +6269,7 @@ static void
 test_force_old_gone(Fixture *fx, gconstpointer data)
 {
 	static const gchar *const stages[] = { "linked", "staged", NULL };
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	guint i;
 
 	force_setup(fx, FORCE_SAME_NAME, &f);
@@ -6311,7 +6313,7 @@ recycle_cleanup(Fixture *fx)
 static void
 test_force_second_name_left(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autofree gchar *dir = NULL;
 
 	force_setup(fx, FORCE_SAME_NAME, &f);
@@ -6372,7 +6374,7 @@ test_force_second_name_left(Fixture *fx, gconstpointer data)
 static void
 test_force_own_file(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GError) error = NULL;
 
 	force_setup(fx, FORCE_SAME_NAME, &f);
@@ -6402,7 +6404,7 @@ folder_flush_fails(Forced *f)
 static void
 test_force_flush(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	gboolean same = GPOINTER_TO_INT(data) != FORCE_OTHER_NAME;
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
@@ -6496,7 +6498,7 @@ static void
 test_force_book_changed(Fixture *fx, gconstpointer data)
 {
 	static void (*const acts[])(Forced *f) = { index_other_inode, index_other_size, add_book_file };
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	guint i;
 
 	force_setup(fx, GPOINTER_TO_INT(data), &f);
@@ -6520,7 +6522,7 @@ test_force_book_changed(Fixture *fx, gconstpointer data)
 static void
 test_force_edited_during_copy(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, FORCE_SAME_NAME_COPY, &f);
 	force_now(&f);
@@ -6535,7 +6537,7 @@ test_force_edited_during_copy(Fixture *fx, gconstpointer data)
 static void
 test_force_before_the_claim(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autofree gchar *disk2 = NULL;
 	gint64 shelf2;
 
@@ -6570,7 +6572,7 @@ test_force_before_the_claim(Fixture *fx, gconstpointer data)
 static void
 test_force_new_unlinked(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, FORCE_OTHER_NAME, &f);
 	force_now(&f);
@@ -6588,7 +6590,7 @@ test_force_new_unlinked(Fixture *fx, gconstpointer data)
 static void
 test_force_database_fails(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 
 	force_setup(fx, FORCE_SAME_NAME, &f);
 	force_now(&f);
@@ -6652,7 +6654,7 @@ test_force_waits_for_none(Fixture *fx, gconstpointer data)
 static void
 test_force_other_in_recycle(Fixture *fx, gconstpointer data)
 {
-	g_auto(Forced) f;
+	g_auto(Forced) f = { 0 };
 	g_autoptr(GByteArray) other = g_byte_array_new();
 	g_autofree gchar *second = NULL;
 
