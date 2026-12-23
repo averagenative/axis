@@ -2092,6 +2092,115 @@ test_handover_older_copy(Fixture *fx, gconstpointer data)
 		" '%in the Calibre library Calibre Library, at Ann Example/The Saltmere Ledger (4).'"), ==, 1);
 }
 
+/* Why a person is offered a book for a file: by the rules of the matcher, the
+ * strongest first; and what tells nothing of it. */
+static void
+test_why_offered(void)
+{
+	static const struct
+	{
+		const gchar  *title;
+		const gchar  *authors;
+		const gchar  *path;
+		const gchar  *work;
+		gboolean      isbn;
+		AxisBooksWhy  why;
+	} cases[] = {
+		{ "Grey", "Ann Example", "x.epub", "Lantern Hours", TRUE, AXIS_BOOKS_WHY_ISBN },
+		{ "Grey", "Ann Example", "x.epub", "Grey", TRUE, AXIS_BOOKS_WHY_ISBN },
+		{ "Grey", "Ann Example", "x.epub", "Grey", FALSE, AXIS_BOOKS_WHY_TITLE },
+		{ "Grey (Deluxe Edition)", "Ann Example", "x.epub", "The Grey", FALSE, AXIS_BOOKS_WHY_TITLE },
+		{ "Saltmere 7 - Grey", "Ann Example", "x.epub", "Grey", FALSE, AXIS_BOOKS_WHY_TITLE },
+		{ "Nineteen Thirty-One", "Ann Example", "x.epub", "1931", FALSE, AXIS_BOOKS_WHY_TITLE },
+		{ "Grey and the Lantern", "Ann Example", "x.epub", "Grey / The Lantern", FALSE, AXIS_BOOKS_WHY_BOTH },
+		{ "Grey and the Lantern", "Ann Example", "x.epub", "Grey", FALSE, AXIS_BOOKS_WHY_SEARCH },
+		{ "Soulf of the Tide", "Ann Example", "x.epub", "Soul of the Tide", FALSE, AXIS_BOOKS_WHY_SLIP },
+		{ "Saltmere 2", "Ann Example", "x.epub", "Saltmere 3", FALSE, AXIS_BOOKS_WHY_SEARCH },
+		{ "Saltmere VI, The", "Ann Example", "Ann Example - [SALTMERE, THE 06] - Grey Harbor (v5.0).mobi", "Grey Harbor",
+		  FALSE, AXIS_BOOKS_WHY_NAME },
+		{ NULL, NULL, "Ann Example - Grey Harbor.mobi", "Grey Harbor", FALSE, AXIS_BOOKS_WHY_NAME },
+		{ NULL, NULL, "Grey Harbor - Lantern Hours.mobi", "Grey Harbor", FALSE, AXIS_BOOKS_WHY_NAME },
+		{ NULL, NULL, "Ann Example/Grey Harbor/x.mobi", "Grey Harbor", FALSE, AXIS_BOOKS_WHY_FOLDERS },
+		{ "Silver", "Ann Example", "Ann Example/Grey Harbor/x.mobi", "Grey Harbor", FALSE, AXIS_BOOKS_WHY_FOLDERS },
+		{ NULL, NULL, "x.mobi", "Grey Harbor", FALSE, AXIS_BOOKS_WHY_SEARCH },
+		{ "Grey", "Ann Example", "x.epub", NULL, FALSE, AXIS_BOOKS_WHY_SEARCH }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		AxisBooksSaid said;
+		AxisBooksWhy why;
+
+		memset(&said, 0, sizeof(said));
+		said.title = cases[i].title;
+		said.authors = cases[i].authors;
+		said.path = cases[i].path;
+		why = axis_books_why_offered(&said, cases[i].work, cases[i].isbn);
+		if (why != cases[i].why)
+			g_error("case %u: %d, not %d", i, why, cases[i].why);
+	}
+}
+
+/* What is looked for to find a file's book: its title before its ISBN, which
+ * may be another book's; its name's, then its folders', when it gives none. */
+static void
+test_search_words(void)
+{
+	static const struct
+	{
+		const gchar *title;
+		const gchar *authors;
+		const gchar *isbn;
+		const gchar *path;
+		const gchar *words;
+	} cases[] = {
+		{ "Grey Harbor: A Novel", "Ann Example, Bo Sample", AXIS_TEST_BOOKS_EBOOK, "x.epub", "Grey Harbor Ann Example" },
+		{ "Grey Harbor (Deluxe Edition)", "Example, Ann", NULL, "x.epub", "Grey Harbor Ann Example" },
+		{ "Grey Harbor", NULL, NULL, "008 Grey Harbor - Ann Example.epub", "Grey Harbor Ann Example" },
+		{ "Grey Harbor", "Unknown", NULL, "x.epub", "Grey Harbor" },
+		{ "Saltmere VI, The", "Ann Example", NULL, "Ann Example - [SALTMERE, THE 06] - Grey Harbor (v5.0).mobi",
+		  "Grey Harbor Ann Example" },
+		{ NULL, NULL, AXIS_TEST_BOOKS_EBOOK, "Ann Example - [SALTMERE 06] - Grey Harbor.mobi", "Grey Harbor Ann Example" },
+		{ NULL, NULL, NULL, "Ann Example/Grey Harbor/scan 1.pdf", "Grey Harbor Ann Example" },
+		{ NULL, NULL, NULL, "Ann Example/Saltmere/Ann Example - Saltmere 3.pdf", "Saltmere 3 Ann Example" },
+		{ NULL, NULL, AXIS_TEST_BOOKS_EBOOK, "scan 1.epub", AXIS_TEST_BOOKS_EBOOK },
+		{ NULL, NULL, NULL, "scan 1.epub", "scan 1" },
+		{ NULL, NULL, NULL, NULL, NULL }
+	};
+	g_autofree gchar *title = g_strdup("Grey");
+	g_autofree gchar *words = NULL;
+	AxisBooksSaid said;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *got = NULL;
+
+		memset(&said, 0, sizeof(said));
+		said.title = cases[i].title;
+		said.authors = cases[i].authors;
+		said.isbn = cases[i].isbn;
+		said.path = cases[i].path;
+		got = axis_books_search_words(&said);
+		if (g_strcmp0(got, cases[i].words) != 0)
+			g_error("case %u: \"%s\", not \"%s\"", i, got, cases[i].words);
+	}
+	/* A long title is cut after a whole word, and the author stays. */
+	for (i = 0; i < 30; i++) {
+		gchar *more = g_strconcat(title, " harbors", NULL);
+
+		g_free(title);
+		title = more;
+	}
+	memset(&said, 0, sizeof(said));
+	said.title = title;
+	said.authors = "Ann Example";
+	said.path = "x.epub";
+	words = axis_books_search_words(&said);
+	g_assert_cmpint(g_utf8_strlen(words, -1), <=, AXIS_META_QUERY_MAX_CHARS);
+	g_assert_true(g_str_has_prefix(words, "Grey harbors harbors"));
+	g_assert_true(g_str_has_suffix(words, " harbors Ann Example"));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2114,6 +2223,8 @@ main(int argc, char **argv)
 	g_test_add_func("/books/match/number-titles", test_number_titles);
 	g_test_add_func("/books/match/near-titles", test_near_titles);
 	g_test_add_func("/books/match/read-name", test_read_name);
+	g_test_add_func("/books/match/why-offered", test_why_offered);
+	g_test_add_func("/books/match/search-words", test_search_words);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/article-and-last-first", Fixture, NULL, test_article_and_last_first);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/provider-silent", Fixture, NULL, test_provider_silent);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/siblings", Fixture, NULL, test_duplicates_siblings);

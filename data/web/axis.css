@@ -4292,6 +4292,54 @@ a.folder-mark:hover {
 	min-height: var(--control-height);
 }
 
+/* A file that waits in the import folder of Books: what is in it, closed
+ * until opened; the books offered, each with what tells it from the next; and
+ * where the file is, small and whole. */
+.import-item > h3:first-child {
+	margin-top: 0;
+	overflow-wrap: anywhere;
+}
+
+.import-item > .actions {
+	gap: 0.5rem 0.75rem;
+}
+
+.import-inside {
+	margin: 0 0 0.75rem;
+	font-size: 0.875rem;
+}
+
+.import-inside > summary {
+	color: var(--link);
+	cursor: pointer;
+}
+
+.import-inside > ul {
+	margin: 0.25rem 0 0.5rem;
+	padding-left: 1.25rem;
+	overflow-wrap: anywhere;
+}
+
+.import-offers {
+	margin: 0 0 0.75rem;
+	padding-left: 1.25rem;
+	overflow-wrap: anywhere;
+}
+
+.import-offers > li + li {
+	margin-top: 0.5rem;
+}
+
+.import-offers .help {
+	margin: 0.25rem 0 0;
+}
+
+.import-path {
+	color: var(--text-muted);
+	font-size: 0.8125rem;
+	overflow-wrap: anywhere;
+}
+
 /*
  * The add form's fields are in a disclosure, closed, for a phone (see the
  * phone section at the end); wider, the disclosure is not there to see: its

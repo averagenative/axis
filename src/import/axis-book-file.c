@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "import/axis-book-chapter.h"
 #include "import/axis-book-epub.h"
 #include "indexer/axis-indexer-xml.h"
 
@@ -67,6 +68,8 @@ find(
 	}
 	return -1;
 }
+
+static gchar *fit(const gchar *text, glong max);
 
 /* ── The result ─────────────────────────────────────────────────── */
 
@@ -482,24 +485,57 @@ mobi_text(
 	return utf8 != NULL ? text_of(utf8, strlen(utf8)) : NULL;
 }
 
+/* Where the first record of the Palm database @src is, from *@first to
+ * *@end, and how many records it has: read by its header of 78 bytes and its
+ * list, each inside the file.  %NULL, or what is wrong with it, with
+ * *@state. */
+static const gchar *
+first_record(
+	const Source      *src,
+	guint             *n_records,
+	guint64           *first,
+	guint64           *end,
+	AxisBookFileState *state
+){
+	guint8 head[78];
+	guint8 list[16];
+	guint64 list_end;
+	guint n;
+
+	*state = AXIS_BOOK_FILE_NOT_FORMAT;
+	if (src->size < 78 || !read_exact(src, 0, head, 78) || memcmp(head + 60, "BOOKMOBI", 8) != 0)
+		return "it is not a Mobipocket book: it has no BOOKMOBI header";
+	*state = AXIS_BOOK_FILE_UNREADABLE;
+	n = be16(head + 76);
+	list_end = 78 + 8 * (guint64)n;
+	if (n == 0 || list_end > src->size || !read_exact(src, 78, list, n > 1 ? 16 : 8))
+		return "its record list is out of bounds";
+	*first = be32(list);
+	*end = n > 1 ? be32(list + 8) : src->size;
+	if (*first < list_end || *first >= src->size || *end <= *first || *end > src->size)
+		return "its record list points outside the file";
+	*n_records = n;
+	return NULL;
+}
+
 static void
 read_mobi(
 	const Source *src,
 	AxisBookFile *file
 ){
-	guint8 head[78];
-	guint8 list[16];
+	guint8 head[8];
 	g_autofree guint8 *record = NULL;
 	g_autofree gchar *full_name = NULL;
-	guint64 list_end;
-	guint64 first;
-	guint64 end;
+	const gchar *problem;
+	AxisBookFileState state;
+	guint64 first = 0;
+	guint64 end = 0;
 	gsize length;
 	guint32 header;
 	guint32 encoding;
 	guint32 kf8 = 0;
 	gboolean seen_121 = FALSE;
-	guint n;
+	guint n = 0;
 
 	if (src->size >= 8 && read_exact(src, 0, head, 8) && memcmp(head, "\352DRMION\356", 8) == 0) {
 		refuse(file, AXIS_BOOK_FILE_LOCKED, "it is a KFX file locked by DRM");
@@ -509,20 +545,9 @@ read_mobi(
 		refuse(file, AXIS_BOOK_FILE_NOT_FORMAT, "it is a KFX file, which Axis does not take");
 		return;
 	}
-	if (src->size < 78 || !read_exact(src, 0, head, 78) || memcmp(head + 60, "BOOKMOBI", 8) != 0) {
-		refuse(file, AXIS_BOOK_FILE_NOT_FORMAT, "it is not a Mobipocket book: it has no BOOKMOBI header");
-		return;
-	}
-	n = be16(head + 76);
-	list_end = 78 + 8 * (guint64)n;
-	if (n == 0 || list_end > src->size || !read_exact(src, 78, list, n > 1 ? 16 : 8)) {
-		refuse(file, AXIS_BOOK_FILE_UNREADABLE, "its record list is out of bounds");
-		return;
-	}
-	first = be32(list);
-	end = n > 1 ? be32(list + 8) : src->size;
-	if (first < list_end || first >= src->size || end <= first || end > src->size) {
-		refuse(file, AXIS_BOOK_FILE_UNREADABLE, "its record list points outside the file");
+	problem = first_record(src, &n, &first, &end, &state);
+	if (problem != NULL) {
+		refuse(file, state, problem);
 		return;
 	}
 	length = (gsize)MIN(end - first, (guint64)AXIS_BOOK_FILE_MAX_RECORD0);
@@ -713,6 +738,141 @@ axis_book_file_read(
 	return file;
 }
 
+/* ── What helps a person to tell which book it is ───────────────── */
+
+void
+axis_book_file_inside_free(AxisBookFileInside *inside)
+{
+	if (inside == NULL)
+		return;
+	g_ptr_array_unref(inside->contents);
+	g_free(inside);
+}
+
+/* About how many pages @bytes of text with its markup are, to two figures;
+ * 0 for fewer or more than a book has. */
+static guint
+pages_of(guint64 bytes)
+{
+	guint64 pages = (bytes + AXIS_BOOK_FILE_PAGE_BYTES / 2) / AXIS_BOOK_FILE_PAGE_BYTES;
+	guint64 unit = 1;
+
+	if (pages < AXIS_BOOK_FILE_MIN_PAGES || pages > AXIS_BOOK_FILE_MAX_PAGES)
+		return 0;
+	while (pages / unit >= 100)
+		unit *= 10;
+	return (guint)((pages + unit / 2) / unit * unit);
+}
+
+/* The contents of @epub in the form @form, of its item @item (-1: none);
+ * %NULL for none that can be read, or that has an entry. */
+static GPtrArray *
+contents_of(
+	const Source         *src,
+	AxisBookEpub         *epub,
+	gint                  item,
+	AxisBookContentsForm  form
+){
+	g_autoptr(GPtrArray) entries = NULL;
+	g_autofree gchar *bytes = NULL;
+	const gchar *problem = NULL;
+	gsize length = 0;
+
+	if (item < 0 || axis_book_epub_read_item(epub, src, (guint)item, AXIS_BOOK_FILE_MAX_XML, &bytes, &length,
+	        &problem) != AXIS_BOOK_FILE_OK ||
+	    !axis_book_contents_read(form, bytes, length, axis_book_epub_get_item(epub, (guint)item)->name, &entries,
+	        &problem) || entries->len == 0)
+		return NULL;
+	return g_steal_pointer(&entries);
+}
+
+static void
+epub_inside(
+	const Source       *src,
+	AxisBookFileInside *inside
+){
+	g_autoptr(AxisBookEpub) epub = NULL;
+	g_autoptr(GPtrArray) entries = NULL;
+	const gchar *problem = NULL;
+	guint at_top = 0;
+	guint level;
+	guint i;
+
+	if (axis_book_epub_open(src, &epub, &problem) != AXIS_BOOK_FILE_OK)
+		return;
+	inside->pages = pages_of(axis_book_epub_get_text_size(epub, src->size));
+	if (axis_book_epub_read_structure(epub, &problem) != AXIS_BOOK_FILE_OK)
+		return;
+	entries = contents_of(src, epub, axis_book_epub_get_nav(epub), AXIS_BOOK_CONTENTS_NAV);
+	if (entries == NULL)
+		entries = contents_of(src, epub, axis_book_epub_get_ncx(epub), AXIS_BOOK_CONTENTS_NCX);
+	if (entries == NULL)
+		return;
+	for (i = 0; i < entries->len; i++)
+		at_top += ((const AxisBookContentsEntry *)g_ptr_array_index(entries, i))->level == 1;
+	/* (One entry over all the others is the file's own title again.) */
+	level = at_top == 1 && entries->len > 1 ? 2 : 1;
+	for (i = 0; i < entries->len && inside->contents->len < AXIS_BOOK_FILE_MAX_CONTENTS; i++) {
+		const AxisBookContentsEntry *entry = g_ptr_array_index(entries, i);
+		gchar *text = entry->level == level ? fit(entry->label, AXIS_BOOK_FILE_MAX_ENTRY) : NULL;
+
+		if (text != NULL)
+			g_ptr_array_add(inside->contents, text);
+	}
+}
+
+/* The length of the text that the PalmDOC header states, when the records of
+ * text that it states can hold it, and the file has them. */
+static void
+mobi_inside(
+	const Source       *src,
+	AxisBookFileInside *inside
+){
+	guint8 record[16];
+	guint64 first = 0;
+	guint64 end = 0;
+	AxisBookFileState state;
+	guint32 length;
+	guint n = 0;
+
+	if (first_record(src, &n, &first, &end, &state) != NULL || end - first < sizeof(record) ||
+	    !read_exact(src, first, record, sizeof(record)))
+		return;
+	length = be32(record + 4);
+	if (be16(record + 8) < n && length <= (guint64)be16(record + 8) * be16(record + 10))
+		inside->pages = pages_of(length);
+}
+
+AxisBookFileInside *
+axis_book_file_inside(
+	AxisBookFormat      format,
+	guint64             size,
+	AxisBookFileReadAt  read_at,
+	gpointer            data
+){
+	AxisBookFileInside *inside = g_new0(AxisBookFileInside, 1);
+	Source src;
+
+	inside->contents = g_ptr_array_new_with_free_func(g_free);
+	src.size = size;
+	src.read_at = read_at;
+	src.data = data;
+	switch (format) {
+	case AXIS_BOOK_FORMAT_EPUB:
+	case AXIS_BOOK_FORMAT_KEPUB:
+		epub_inside(&src, inside);
+		break;
+	case AXIS_BOOK_FORMAT_MOBI:
+	case AXIS_BOOK_FORMAT_AZW:
+	case AXIS_BOOK_FORMAT_AZW3:
+		mobi_inside(&src, inside);
+		break;
+	default:
+		break;
+	}
+	return inside;
+}
+
 typedef struct
 {
 	const guint8 *bytes;
@@ -772,6 +932,57 @@ axis_book_file_read_fd(
 	guint64         size
 ){
 	return axis_book_file_read(format, size, fd_read_at, GINT_TO_POINTER(fd));
+}
+
+AxisBookFileInside *
+axis_book_file_inside_bytes(
+	AxisBookFormat  format,
+	const guint8   *bytes,
+	gsize           length
+){
+	Memory m;
+
+	m.bytes = bytes;
+	m.length = length;
+	return axis_book_file_inside(format, length, memory_read_at, &m);
+}
+
+AxisBookFileInside *
+axis_book_file_inside_fd(
+	AxisBookFormat  format,
+	gint            fd,
+	guint64         size
+){
+	return axis_book_file_inside(format, size, fd_read_at, GINT_TO_POINTER(fd));
+}
+
+gboolean
+axis_book_file_blank_fd(
+	gint    fd,
+	guint64 size
+){
+	static const guint8 zero[AXIS_BOOK_FILE_BLANK_BLOCK];
+	const gsize piece = 256 * AXIS_BOOK_FILE_BLANK_BLOCK;
+	g_autofree guint8 *buffer = g_malloc(piece);
+	guint64 blocks = 0;
+	guint64 blank = 0;
+	guint64 at;
+	Source src;
+
+	axis_book_source_init_fd(&src, fd, size);
+	size = MIN(size, AXIS_BOOK_FILE_BLANK_MAX);
+	for (at = 0; at < size; at += piece) {
+		gsize length = (gsize)MIN((guint64)piece, size - at);
+		gsize p;
+
+		if (!read_exact(&src, at, buffer, length))
+			break;
+		for (p = 0; p < length; p += AXIS_BOOK_FILE_BLANK_BLOCK) {
+			blocks++;
+			blank += memcmp(buffer + p, zero, MIN(length - p, (gsize)AXIS_BOOK_FILE_BLANK_BLOCK)) == 0;
+		}
+	}
+	return blank > 0 && blank * 10 >= blocks;
 }
 
 AxisBookFile *
@@ -864,6 +1075,32 @@ axis_book_file_format_of_name(
 			return suffixes[i].format;
 	}
 	return AXIS_BOOK_FORMAT_NONE;
+}
+
+gboolean
+axis_book_file_name_is_prc(
+	const gchar *name,
+	gsize        length
+){
+	return name != NULL && length > 4 && g_ascii_strncasecmp(name + length - 4, ".prc", 4) == 0;
+}
+
+gint
+axis_book_file_prc_is_mobi_fd(gint fd)
+{
+	guint8 first[AXIS_BOOK_FILE_FIRST_BYTES];
+	gsize length = 0;
+
+	while (length < sizeof(first)) {
+		gssize n = fd_read_at(GINT_TO_POINTER(fd), length, first + length, sizeof(first) - length);
+
+		if (n < 0)
+			return -1;
+		if (n == 0)
+			break;
+		length += (gsize)n;
+	}
+	return axis_book_file_first_bytes(first, length, AXIS_BOOK_FORMAT_MOBI) == AXIS_BOOK_FORMAT_MOBI ? 1 : 0;
 }
 
 gchar *

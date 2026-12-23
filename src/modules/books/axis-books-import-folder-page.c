@@ -11,7 +11,12 @@
  * copy of a book that has a file, Delete this file, Dismiss), a Delete for
  * each kind of reason that more
  * than one file waits for, the files moved in the last hour, the files moved
- * to the recycle folder that it still keeps, and what was passed by.  Every row
+ * to the recycle folder that it still keeps, and what was passed by.  The
+ * card of a file that waits is made for a person who has never seen the file:
+ * what it says it is, or its name; its format, size and length; why it waits;
+ * what is in it; each book offered with why, and what tells it from the
+ * next, from what Axis has stored (no provider is asked for the page); and
+ * the file's path.  Every row
  * has the id item-<id>, which the notice books.import_folder links to; every
  * folder folder-<root id>, which the Storage pages link to.  A delete is
  * asked on a page of its own that says which files go, that they go to the
@@ -40,6 +45,11 @@
 
 /* The longest search taken. */
 #define MAX_QUERY_BYTES 200
+/* The most characters of a title and of the authors in a card's heading. */
+#define HEADING_TITLE   200
+#define HEADING_AUTHORS 100
+/* From this many pages on, a file is long for one novel. */
+#define LONG_PAGES 1200
 
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
@@ -305,6 +315,8 @@ typedef struct
 {
 	AxisDbResult *folders;
 	AxisDbResult *items;
+	AxisDbResult *offers;	/* what is known of the books that the files of @items are offered */
+	GHashTable   *offer_rows;	/* "<item> <title>" -> the row of @offers, + 1 */
 	AxisDbResult *moved;
 	AxisDbResult *replaced;	/* the files that those of @moved replaced */
 	AxisDbResult *removed;
@@ -321,6 +333,8 @@ page_work_free(gpointer data)
 
 	g_clear_pointer(&work->folders, axis_db_result_free);
 	g_clear_pointer(&work->items, axis_db_result_free);
+	g_clear_pointer(&work->offers, axis_db_result_free);
+	g_clear_pointer(&work->offer_rows, g_hash_table_unref);
 	g_clear_pointer(&work->moved, axis_db_result_free);
 	g_clear_pointer(&work->replaced, axis_db_result_free);
 	g_clear_pointer(&work->removed, axis_db_result_free);
@@ -330,13 +344,43 @@ page_work_free(gpointer data)
 	g_free(work);
 }
 
+/* What Axis has stored of the books that the files are offered: the year, the
+ * series and the place in it, whether the file's ISBN is one of its editions'
+ * (as stored, or as the provider @1 answered when it was asked for it), and
+ * the formats of the files of the book that Books has of it. */
+#define OFFERS \
+	"WITH w AS (SELECT i.id, i.said_isbn, (c.v ->> 't')::bigint AS t FROM book_import_item i" \
+	"  CROSS JOIN LATERAL jsonb_array_elements(i.candidates) c(v) WHERE i.state = 'waiting' AND i.candidates IS NOT NULL" \
+	"  ORDER BY i.id LIMIT 11000)" \
+	" SELECT w.id, w.t, m.title, coalesce(m.year, 0), s.name, s.position," \
+	" EXISTS (SELECT 1 FROM meta_book_edition e WHERE e.isbn13 = w.said_isbn AND e.title_id = w.t)" \
+	"  OR EXISTS (SELECT 1 FROM meta_search q WHERE q.provider = $1 AND q.kind = 'book' AND q.lookup = 'find'" \
+	"   AND q.query = '" AXIS_META_ISBN_SCHEME ":' || w.said_isbn AND q.year = 0 AND w.t = ANY (q.result_ids))," \
+	" b.id IS NOT NULL, (SELECT string_agg(DISTINCT bf.format, ',' ORDER BY bf.format) FROM book_file bf" \
+	"  JOIN library_file lf ON lf.id = bf.file_id WHERE bf.book_id = b.id AND lf.state = 'present')" \
+	" FROM w JOIN meta_title m ON m.id = w.t LEFT JOIN book b ON b.title_id = w.t" \
+	" LEFT JOIN LATERAL (SELECT ms.name, mm.position FROM meta_book_series_member mm JOIN meta_book_series ms" \
+	"  ON ms.id = mm.series_id WHERE mm.title_id = w.t ORDER BY mm.main DESC, ms.name, ms.id LIMIT 1) s ON true"
+
+static gchar *
+offer_key(
+	gint64 item_id,
+	gint64 title_id
+){
+	return g_strdup_printf("%" G_GINT64_FORMAT " %" G_GINT64_FORMAT, item_id, title_id);
+}
+
 static void
 page_run(
 	AxisBooks *self,
 	gpointer   data
 ){
 	PageWork *work = data;
+	const AxisMetaProviderInfo *provider = axis_books_provider(self);
+	const gchar *params[1];
+	guint i;
 
+	params[0] = provider != NULL ? provider->name : "";
 	work->retention_s = axis_books_import_folder_retention(self);
 	/* (The settings rows of folders added since the job's last run.) */
 	if (!axis_db_pool_exec(self->pool, "INSERT INTO book_import_folder (root_id, dest_root_id, profile_id)"
@@ -362,7 +406,8 @@ page_run(
 	         * none of it waits in an ingest folder. */
 	        " EXISTS (SELECT 1 FROM book_file bf JOIN library_file lf ON lf.id = bf.file_id"
 	        "  WHERE bf.book_id = i.book_id AND lf.state = 'present') AND NOT EXISTS (SELECT 1 FROM book_handover h"
-	        "  WHERE h.book_id = i.book_id AND h.state IN ('handed', 'not_taken'))"
+	        "  WHERE h.book_id = i.book_id AND h.state IN ('handed', 'not_taken')),"
+	        " coalesce(i.pages, 0), i.contents::text"
 	        " FROM book_import_item i JOIN library_root r ON r.id = i.root_id JOIN volume v ON v.id = r.volume_id"
 	        " WHERE i.state IN ('waiting', 'duplicate', 'refused', 'held')"
 	        " OR (i.state = 'identifying' AND i.reason = 'provider')"
@@ -370,6 +415,7 @@ page_run(
 	        " OR (i.reason = 'failed' AND i.state IN ('settling', 'checking', 'identifying', 'placing'))"
 	        " OR (i.reason = '" AXIS_BOOKS_IMPORT_FORCE_WAITS "' AND i.state = 'placing')"
 	        " ORDER BY i.kind <> 'book', r.name, i.path, i.id LIMIT 1100", 0, NULL, &work->items, &work->error) ||
+	    !axis_db_pool_exec(self->pool, OFFERS, 1, params, &work->offers, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT i.id, r.name, i.path, coalesce(i.book_id, 0), i.dest_dir, i.dest_name,"
 	        " d.name, i.added_book FROM book_import_item i JOIN library_root r ON r.id = i.root_id"
 	        " LEFT JOIN library_root d ON d.id = i.dest_root_id"
@@ -392,6 +438,10 @@ page_run(
 	    !axis_db_pool_exec(self->pool, "SELECT id, name FROM book_profile ORDER BY built_in DESC, name, id", 0, NULL,
 	        &work->profiles, &work->error))
 		return;
+	work->offer_rows = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	for (i = 0; i < axis_db_result_get_n_rows(work->offers); i++)
+		g_hash_table_replace(work->offer_rows, offer_key(row_int(work->offers, i, 0), row_int(work->offers, i, 1)),
+			GUINT_TO_POINTER(i + 1));
 }
 
 /* "Ann Example/saltmere.epub", one line of printable text. */
@@ -544,41 +594,224 @@ folder_card(
 	return card;
 }
 
-/* The words for what a file says of itself. */
+/* @text of at most @max characters, "..." at its end when it is cut. */
 static gchar *
-said_text(
+shortened(
+	const gchar *text,
+	glong        max
+){
+	g_autofree gchar *cut = NULL;
+
+	if (g_utf8_strlen(text, -1) <= max)
+		return g_strdup(text);
+	cut = axis_books_cut_text(text, max - 3);
+	return g_strdup_printf("%s...", g_strchomp(cut));
+}
+
+/* What the file at @row is, for its card's heading: "\"The Saltmere Ledger\"
+ * by Ann Example", as it says it is; its own name when it gives no title. */
+static gchar *
+card_heading(
+	AxisDbResult *items,
+	guint         row
+){
+	const gchar *title = axis_db_result_get_text(items, row, 10);
+	const gchar *authors = axis_db_result_get_text(items, row, 11);
+	const gchar *path = axis_db_result_get_text(items, row, 3);
+	g_autofree gchar *short_title = NULL;
+	g_autofree gchar *short_authors = NULL;
+	const gchar *slash;
+
+	if (title == NULL) {
+		slash = strrchr(path, '/');
+		return shown_path(slash != NULL ? slash + 1 : path);
+	}
+	short_title = shortened(title, HEADING_TITLE);
+	short_authors = authors != NULL ? shortened(authors, HEADING_AUTHORS) : NULL;
+	return axis_books_said_label(short_title, short_authors);
+}
+
+/* "EPUB, 1.2 MiB, about 900 pages, ISBN 9780000000026.": what is known of the
+ * file besides, in a line. */
+static gchar *
+card_facts(
 	AxisDbResult *items,
 	guint         row
 ){
 	const gchar *title = axis_db_result_get_text(items, row, 10);
 	const gchar *authors = axis_db_result_get_text(items, row, 11);
 	const gchar *isbn = axis_db_result_get_text(items, row, 12);
-	g_autoptr(GString) text = g_string_new("It says: ");
+	const gchar *format_name = axis_db_result_get_text(items, row, 9);
+	g_autofree gchar *size = g_format_size_full((guint64)row_int(items, row, 8), G_FORMAT_SIZE_IEC_UNITS);
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint pages = (guint)CLAMP(row_int(items, row, 18), 0, AXIS_BOOK_FILE_MAX_PAGES);
+	AxisBookFormat format = AXIS_BOOK_FORMAT_NONE;
 
-	if (!row_bool(items, row, 15))
-		return g_strdup("Axis has not read it.");
-	if (title == NULL && authors == NULL && isbn == NULL)
-		return g_strdup("It says nothing of its title, its authors or an ISBN.");
-	if (title != NULL)
-		g_string_append_printf(text, "\"%s\"", title);
-	if (authors != NULL)
-		g_string_append_printf(text, "%sby %s", title != NULL ? " " : "", authors);
+	if (format_name != NULL)
+		(void)axis_book_format_from_name(format_name, &format);
+	g_string_append_printf(text, "%s, %s", format != AXIS_BOOK_FORMAT_NONE ? axis_book_format_label(format) :
+		"A book file", size);
+	if (pages > 0) {
+		g_autofree gchar *count = axis_web_format_count(pages);
+
+		g_string_append_printf(text, ", about %s pages", count);
+	}
 	if (isbn != NULL)
-		g_string_append_printf(text, "%sISBN %s", title != NULL || authors != NULL ? ", " : "", isbn);
+		g_string_append_printf(text, ", ISBN %s", isbn);
 	g_string_append_c(text, '.');
+	/* (A PDF is not asked for its title.) */
+	if (title == NULL && row_bool(items, row, 15) && format != AXIS_BOOK_FORMAT_PDF) {
+		g_autofree gchar *by = authors != NULL ? shortened(authors, HEADING_AUTHORS) : NULL;
+
+		g_string_append_printf(text, " The file gives no title%s%s.", by != NULL ? ", only its author, " : "",
+			by != NULL ? by : "");
+	}
+	if (pages >= LONG_PAGES)
+		g_string_append(text, " That is long for one novel: it may hold several books.");
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+/* The first entries of the file's contents (@json, nullable), closed until a
+ * person opens them; %NULL for none. */
+static HtmxNode *
+card_contents(const gchar *json)
+{
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonArray *list;
+	HtmxDetails *details;
+	HtmxSummary *summary;
+	HtmxUl *ul;
+	guint n;
+	guint i;
+
+	if (json == NULL || !json_parser_load_from_data(parser, json, -1, NULL) ||
+	    !JSON_NODE_HOLDS_ARRAY(json_parser_get_root(parser)))
+		return NULL;
+	list = json_node_get_array(json_parser_get_root(parser));
+	n = MIN(json_array_get_length(list), AXIS_BOOK_FILE_MAX_CONTENTS);
+	if (n == 0)
+		return NULL;
+	details = htmx_details_new();
+	summary = htmx_summary_new();
+	ul = htmx_ul_new();
+	htmx_element_add_class(HTMX_ELEMENT(details), "import-inside");
+	htmx_node_set_text_content(HTMX_NODE(summary), "What is in it");
+	ADD(details, summary);
+	for (i = 0; i < n; i++) {
+		const gchar *entry = json_array_get_string_element(list, i);
+
+		if (entry != NULL)
+			ADD(ul, text_node(HTMX_NODE(htmx_li_new()), NULL, entry));
+	}
+	ADD(details, ul);
+	if (n == AXIS_BOOK_FILE_MAX_CONTENTS)
+		ADD(details, axis_web_storage_text("help", "These are the first entries of its contents. There may be more."));
+	return HTMX_NODE(details);
+}
+
+static const gchar *
+why_words(AxisBooksWhy why)
+{
+	switch (why) {
+	case AXIS_BOOKS_WHY_ISBN:
+		return "The ISBN in the file is this book's.";
+	case AXIS_BOOKS_WHY_TITLE:
+		return "It has the file's title.";
+	case AXIS_BOOKS_WHY_BOTH:
+		return "It holds both books that the file's title names.";
+	case AXIS_BOOKS_WHY_SLIP:
+		return "Its title differs from the file's by a letter or two.";
+	case AXIS_BOOKS_WHY_NAME:
+		return "The file's name gives it.";
+	case AXIS_BOOKS_WHY_FOLDERS:
+		return "The names of the file's folders give it.";
+	case AXIS_BOOKS_WHY_SEARCH:
+	default:
+		return "A search for what the file says finds it.";
+	}
+}
+
+/* "an EPUB and a MOBI", for "epub,mobi"; "no file" for none. */
+static gchar *
+formats_words(const gchar *formats)
+{
+	g_auto(GStrv) names = g_strsplit(formats != NULL ? formats : "", ",", -1);
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint n = g_strv_length(names);
+	guint i;
+
+	if (formats == NULL || n == 0)
+		return g_strdup("no file");
+	for (i = 0; i < n; i++) {
+		AxisBookFormat format = AXIS_BOOK_FORMAT_NONE;
+		const gchar *label = axis_book_format_from_name(names[i], &format) ? axis_book_format_label(format) : names[i];
+
+		g_string_append_printf(text, "%s%s %s", i == 0 ? "" : i + 1 == n ? " and " : ", ",
+			strchr("AEM", label[0]) != NULL ? "an" : "a", label);
+	}
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+/* Why the book of the row @offer of @work's offers is offered for the file at
+ * @row, and what tells it from the next: "It has the file's title. From 2014;
+ * Saltmere Cycle, book 3; in Books, with an EPUB." */
+static gchar *
+offer_words(
+	PageWork *work,
+	guint     row,
+	guint     offer
+){
+	AxisDbResult *items = work->items;
+	AxisDbResult *offers = work->offers;
+	const gchar *series = axis_db_result_get_text(offers, offer, 4);
+	const gchar *position = axis_db_result_get_text(offers, offer, 5);
+	g_autoptr(GString) text = g_string_new(NULL);
+	gint year = (gint)row_int(offers, offer, 3);
+	gboolean first = TRUE;
+	AxisBooksSaid said;
+
+	memset(&said, 0, sizeof(said));
+	said.title = axis_db_result_get_text(items, row, 10);
+	said.authors = axis_db_result_get_text(items, row, 11);
+	said.isbn = axis_db_result_get_text(items, row, 12);
+	said.path = axis_db_result_get_text(items, row, 3);
+	said.use_folders = TRUE;
+	g_string_append(text, why_words(axis_books_why_offered(&said, axis_db_result_get_text(offers, offer, 2),
+		row_bool(offers, offer, 6))));
+	if (year > 0) {
+		g_string_append_printf(text, " From %d", year);
+		first = FALSE;
+	}
+	if (series != NULL) {
+		g_string_append_printf(text, "%s%s", first ? " " : "; ", series);
+		if (position != NULL)
+			g_string_append_printf(text, ", %s %s", strchr(position, '-') != NULL ? "books" : "book", position);
+		first = FALSE;
+	}
+	if (row_bool(offers, offer, 7)) {
+		g_autofree gchar *formats = formats_words(axis_db_result_get_text(offers, offer, 8));
+
+		g_string_append_printf(text, "%s Books, with %s", first ? " In" : "; in", formats);
+		first = FALSE;
+	}
+	if (!first)
+		g_string_append_c(text, '.');
 	return g_string_free(g_steal_pointer(&text), FALSE);
 }
 
 /* The candidates of an item that more than one book fits, or the one book
- * that waits to be added: a button each. */
+ * that waits to be added: a button each, why it is offered, and what tells it
+ * from the next. */
 static void
 add_candidates(
 	HtmxRequest *request,
-	HtmxNode    *row_node,
-	gint64       item_id,
-	const gchar *json
+	PageWork    *work,
+	guint        row,
+	HtmxNode    *row_node
 ){
 	g_autoptr(JsonParser) parser = json_parser_new();
+	gint64 item_id = row_int(work->items, row, 0);
+	const gchar *json = axis_db_result_get_text(work->items, row, 14);
 	g_autofree gchar *action = g_strdup_printf(AXIS_BOOKS_IMPORT_FOLDER_PATH "/%" G_GINT64_FORMAT "/choose", item_id);
 	JsonArray *list;
 	HtmxUl *ul;
@@ -588,16 +821,23 @@ add_candidates(
 	    !JSON_NODE_HOLDS_ARRAY(json_parser_get_root(parser)))
 		return;
 	list = json_node_get_array(json_parser_get_root(parser));
+	if (json_array_get_length(list) == 0)
+		return;
 	ul = htmx_ul_new();
+	htmx_element_add_class(HTMX_ELEMENT(ul), "import-offers");
 	for (i = 0; i < json_array_get_length(list) && i < 10; i++) {
 		JsonObject *o = json_array_get_object_element(list, i);
-		HtmxLi *li = htmx_li_new();
-		HtmxForm *form;
 		g_autofree gchar *value = NULL;
-		HtmxInput *hidden = htmx_input_new(HTMX_INPUT_HIDDEN);
+		g_autofree gchar *key = NULL;
+		HtmxLi *li;
+		HtmxForm *form;
+		HtmxInput *hidden;
+		guint offer;
 
 		if (o == NULL || !json_object_has_member(o, "t") || !json_object_has_member(o, "l"))
 			continue;
+		li = htmx_li_new();
+		hidden = htmx_input_new(HTMX_INPUT_HIDDEN);
 		value = g_strdup_printf("%" G_GINT64_FORMAT, json_object_get_int_member(o, "t"));
 		form = post_form(request, action);
 		ADD(form, text_node(HTMX_NODE(htmx_span_new()), NULL, json_object_get_string_member(o, "l")));
@@ -606,6 +846,13 @@ add_candidates(
 		ADD(form, hidden);
 		ADD(form, submit_button("File it as this book", "button-small"));
 		ADD(li, form);
+		key = offer_key(item_id, json_object_get_int_member(o, "t"));
+		offer = GPOINTER_TO_UINT(g_hash_table_lookup(work->offer_rows, key));
+		if (offer > 0) {
+			g_autofree gchar *words = offer_words(work, row, offer - 1);
+
+			ADD(li, axis_web_storage_text("help", words));
+		}
 		ADD(ul, li);
 	}
 	ADD(row_node, ul);
@@ -658,6 +905,41 @@ force_offered(
 		 g_strcmp0(reason, AXIS_BOOKS_IMPORT_FORCE_FAILED) == 0);
 }
 
+/* Whether the file at @row can be deleted by hand: one that waits for a
+ * person, and that Axis is not moving. */
+static gboolean
+delete_offered(
+	AxisDbResult *items,
+	guint         row
+){
+	static const gchar *const states[] = { "waiting", "duplicate", "refused", NULL };
+	const gchar *state = axis_db_result_get_text(items, row, 5);
+
+	return g_strcmp0(axis_db_result_get_text(items, row, 4), "book") == 0 && state != NULL &&
+		g_strv_contains(states, state) && axis_db_result_get_text(items, row, 16) == NULL;
+}
+
+/* What the buttons of the cards below do, said once for all of them: Dismiss
+ * for each, and Delete this file and Force import where a card has one. */
+static HtmxNode *
+buttons_help(AxisDbResult *items)
+{
+	g_autofree gchar *text = NULL;
+	gboolean deletable = FALSE;
+	gboolean force = FALSE;
+	guint i;
+
+	for (i = 0; i < axis_db_result_get_n_rows(items); i++) {
+		deletable = deletable || delete_offered(items, i);
+		force = force || force_offered(items, i);
+	}
+	text = g_strconcat("Dismiss leaves the file where it is, and Axis does not look at it again while it stays as it "
+		"is.", deletable ? " Delete this file asks first, then moves the file to the recycle folder of its disk." : "",
+		force ? " Force import asks first, then files this file in place of the file that its book has, which goes to "
+		"the recycle folder of its disk." : "", NULL);
+	return axis_web_storage_text("help", text);
+}
+
 /* One file that waits for a person, with what can be done. */
 static HtmxNode *
 item_row(
@@ -670,7 +952,6 @@ item_row(
 	const gchar *kind = axis_db_result_get_text(items, row, 4);
 	const gchar *state = axis_db_result_get_text(items, row, 5);
 	const gchar *reason = axis_db_result_get_text(items, row, 6);
-	const gchar *format = axis_db_result_get_text(items, row, 9);
 	gboolean book = g_strcmp0(kind, "book") == 0;
 	/* A held file is in the work area or, a copy, in the Books folder; a done
 	 * one whose claimed file Axis kept is in the work area: no button for any,
@@ -679,41 +960,38 @@ item_row(
 		(axis_db_result_get_text(items, row, 16) != NULL && g_strcmp0(state, "done") == 0);
 	g_autofree gchar *row_id = g_strdup_printf("item-%" G_GINT64_FORMAT, id);
 	g_autofree gchar *shown = shown_path(axis_db_result_get_text(items, row, 3));
-	g_autofree gchar *size = g_format_size_full((guint64)row_int(items, row, 8), G_FORMAT_SIZE_IEC_UNITS);
-	g_autofree gchar *facts = NULL;
-	g_autofree gchar *said = NULL;
+	g_autofree gchar *title = book ? card_heading(items, row) : g_strdup(shown);
+	g_autofree gchar *facts = book ? card_facts(items, row) : g_strdup_printf("In the import folder %s.",
+		axis_db_result_get_text(items, row, 2));
 	g_autofree gchar *base = g_strdup_printf(AXIS_BOOKS_IMPORT_FOLDER_PATH "/%" G_GINT64_FORMAT, id);
 	g_autofree gchar *retry = g_strdup_printf("%s/retry", base);
 	g_autofree gchar *dismiss = g_strdup_printf("%s/dismiss", base);
 	g_autofree gchar *choose = g_strdup_printf("%s/choose", base);
 	g_autofree gchar *delete_href = g_strdup_printf("%s/delete", base);
 	g_autofree gchar *force_href = g_strdup_printf("%s/force", base);
-	g_autofree gchar *help = NULL;
-	/* A file that waits for a person can be deleted: moved to the recycle
-	 * folder. */
-	gboolean deletable = book && (g_strcmp0(state, "waiting") == 0 || g_strcmp0(state, "duplicate") == 0 ||
-		g_strcmp0(state, "refused") == 0) && axis_db_result_get_text(items, row, 16) == NULL;
-	gboolean force = force_offered(items, row);
 	HtmxDiv *node = htmx_div_new();
+	HtmxNode *contents = book ? card_contents(axis_db_result_get_text(items, row, 19)) : NULL;
 	HtmxDiv *actions;
-	AxisBookFormat fmt = AXIS_BOOK_FORMAT_NONE;
 
 	htmx_element_set_id(HTMX_ELEMENT(node), row_id);
 	htmx_element_add_class(HTMX_ELEMENT(node), "card");
-	ADD(node, heading(3, shown));
-	if (format != NULL)
-		(void)axis_book_format_from_name(format, &fmt);
-	facts = book ? g_strdup_printf("In the import folder %s. %s, %s.", axis_db_result_get_text(items, row, 2),
-		fmt != AXIS_BOOK_FORMAT_NONE ? axis_book_format_label(fmt) : "A book file", size) :
-		g_strdup_printf("In the import folder %s.", axis_db_result_get_text(items, row, 2));
+	htmx_element_add_class(HTMX_ELEMENT(node), "import-item");
+	ADD(node, heading(3, title));
 	ADD(node, axis_web_storage_text("help", facts));
-	if (book) {
-		said = said_text(items, row);
-		ADD(node, axis_web_storage_text("help", said));
-	}
 	if (axis_db_result_get_text(items, row, 7) != NULL)
 		ADD(node, axis_web_storage_text((g_strcmp0(state, "refused") == 0 && book) || kept ? "notice notice-warning" :
 			NULL, axis_db_result_get_text(items, row, 7)));
+	if (contents != NULL)
+		ADD(node, contents);
+	if (g_strcmp0(reason, "several") == 0 || g_strcmp0(reason, "not_added") == 0 ||
+	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0)
+		add_candidates(request, work, row, HTMX_NODE(node));
+	if (book) {
+		g_autofree gchar *where = g_strdup_printf("In the import folder %s: %s", axis_db_result_get_text(items, row, 2),
+			shown);
+
+		ADD(node, axis_web_storage_text("import-path", where));
+	}
 	/* A file Axis keeps in the work area of its disk: where it is, and no
 	 * button, for Axis neither moves nor forgets it until a person has moved
 	 * it away. */
@@ -729,16 +1007,13 @@ item_row(
 		ADD(node, axis_web_storage_text("help", where));
 		return HTMX_NODE(node);
 	}
-	if (g_strcmp0(reason, "several") == 0 || g_strcmp0(reason, "not_added") == 0 ||
-	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0)
-		add_candidates(request, HTMX_NODE(node), id, axis_db_result_get_text(items, row, 14));
 	/* A file being moved when its handling failed, or whose Force import
 	 * waits (its text says for what): Axis takes it up again by itself, and
 	 * nothing is offered meanwhile. */
 	if (g_strcmp0(state, "placing") == 0)
 		return HTMX_NODE(node);
 	actions = htmx_div_new();
-	htmx_element_add_class(HTMX_ELEMENT(actions), "inline-form");
+	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
 	if (g_strcmp0(state, "duplicate") == 0 && row_int(items, row, 13) > 0) {
 		g_autofree gchar *href = g_strdup_printf("/books/%" G_GINT64_FORMAT, row_int(items, row, 13));
 
@@ -746,19 +1021,14 @@ item_row(
 	}
 	if (book && row_bool(items, row, 15) && g_strcmp0(state, "refused") != 0 && g_strcmp0(state, "duplicate") != 0)
 		ADD(actions, axis_web_browser_link(choose, "Choose the book"));
-	if (force)
+	if (force_offered(items, row))
 		ADD(actions, axis_web_browser_link(force_href, AXIS_BOOKS_IMPORT_FORCE_LABEL));
 	else if (retry_helps(items, row))
 		ADD(actions, button_form(request, retry, AXIS_BOOKS_IMPORT_TRY_LABEL, "button-small"));
-	if (deletable)
+	if (delete_offered(items, row))
 		ADD(actions, axis_web_browser_link(delete_href, "Delete this file"));
 	ADD(actions, button_form(request, dismiss, "Dismiss", "button-small"));
 	ADD(node, actions);
-	help = g_strconcat("Dismiss leaves the file where it is, and Axis does not look at it again while it stays as it "
-		"is.", deletable ? " Delete this file asks first, then moves the file to the recycle folder of its disk." : "",
-		force ? " Force import asks first, then files this file in place of the file that its book has, which goes to "
-		"the recycle folder of its disk." : "", NULL);
-	ADD(node, axis_web_storage_text("help", help));
 	return HTMX_NODE(node);
 }
 
@@ -915,6 +1185,8 @@ page_done(
 				ADD(card, bulk);
 			}
 		}
+		if (n_waiting > 0)
+			ADD(card, buttons_help(work->items));
 		for (i = 0; i < n_items; i++) {
 			if (g_strcmp0(axis_db_result_get_text(work->items, i, 4), "book") == 0)
 				ADD(card, item_row(request, work, i));
@@ -1001,7 +1273,7 @@ page_done(
 
 		htmx_element_set_id(HTMX_ELEMENT(card), "passed");
 		ADD(card, axis_web_storage_text("help", "Archives, links and the like: Axis does not take them, and they make "
-			"no notice."));
+			"no notice. Dismiss takes one off this list, and leaves the file where it is."));
 		for (i = 0; i < n_items; i++) {
 			if (g_strcmp0(axis_db_result_get_text(work->items, i, 4), "book") != 0)
 				ADD(card, item_row(request, work, i));
@@ -1221,15 +1493,21 @@ choose_run(
 		return;
 	if (axis_db_result_get_n_rows(work->item) == 0)
 		return;
-	/* With no search yet: what the file says. */
+	/* With no search yet: the title that the file or its name gives, for its
+	 * ISBN may be another book's (the reason that it waits). */
 	if (work->query == NULL && !work->too_long) {
-		const gchar *title = axis_db_result_get_text(work->item, 0, 2);
-		const gchar *authors = axis_db_result_get_text(work->item, 0, 3);
+		g_autofree gchar *words = NULL;
+		AxisBooksSaid said;
 
-		if (axis_db_result_get_text(work->item, 0, 4) != NULL)
-			work->query = g_strdup(axis_db_result_get_text(work->item, 0, 4));
-		else if (title != NULL)
-			work->query = g_strdup_printf("%s%s%s", title, authors != NULL ? " " : "", authors != NULL ? authors : "");
+		memset(&said, 0, sizeof(said));
+		said.path = axis_db_result_get_text(work->item, 0, 0);
+		said.title = axis_db_result_get_text(work->item, 0, 2);
+		said.authors = axis_db_result_get_text(work->item, 0, 3);
+		said.isbn = axis_db_result_get_text(work->item, 0, 4);
+		said.use_folders = TRUE;
+		words = axis_books_search_words(&said);
+		if (words != NULL)
+			work->query = axis_meta_query_clean(words);
 		if (work->query != NULL)
 			work->isbn = axis_meta_isbn13_of(work->query);
 	}

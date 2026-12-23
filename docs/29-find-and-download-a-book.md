@@ -395,8 +395,9 @@ Axis takes one file of the download: of the formats that the book's format
 profile takes, the first one that the download holds. Under **Ebook, EPUB
 first**, an EPUB is taken before an AZW3, and an AZW3 before a MOBI. Axis
 recognizes a file by its name: `.epub`, `.kepub.epub`, `.kepub`, `.azw3`,
-`.azw`, `.mobi` and `.pdf`. Covers, `.opf` files and the other formats
-aren't imported.
+`.azw`, `.mobi` and `.pdf`. It also takes a `.prc` file that is a Mobipocket
+book inside, as a MOBI, and files it as `.mobi`. Covers, `.opf` files and the
+other formats aren't imported.
 
 The import is blocked when the download holds no file of a format the
 profile takes, or holds several files of the chosen format, such as a pack

@@ -280,6 +280,16 @@ is_archive(const gchar *name)
 	return FALSE;
 }
 
+/* The format that a file's name states.  A .prc file goes for a MOBI book by
+ * its name: check() reads what it is, and passes by one that is none. */
+static AxisBookFormat
+named_format(const gchar *name)
+{
+	gsize length = strlen(name);
+
+	return axis_book_file_name_is_prc(name, length) ? AXIS_BOOK_FORMAT_MOBI : axis_book_file_format_of_name(name, length);
+}
+
 /* The watch lists a file of a book format, or an archive; the rest are the
  * other files left there. */
 static gboolean
@@ -288,7 +298,7 @@ wanted(
 	gpointer     data
 ){
 	(void)data;
-	return axis_book_file_format_of_name(name, strlen(name)) != AXIS_BOOK_FORMAT_NONE || is_archive(name);
+	return named_format(name) != AXIS_BOOK_FORMAT_NONE || is_archive(name);
 }
 
 /* ── The folders ────────────────────────────────────────────────── */
@@ -487,6 +497,7 @@ typedef struct
 	gint                   tries;
 	gint64                 next_try_at;	/* us, 0 for none */
 	gint64                 dest_root_id;	/* where the move was recorded to go, 0 for none */
+	gboolean               looked_inside;	/* its length and contents were looked for */
 	GPtrArray             *olds;	/* AxisBooksImportOld: what a person's Force import replaces, still to be
 					 * dealt with (olds_load()); %NULL for none */
 	gboolean               displaced;	/* a file of @olds is not at its place: taken away, or changed names
@@ -519,7 +530,8 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(Item, item_free)
 	" (extract(epoch FROM still_since) * 1000000)::bigint, looks_still, sha256," \
 	" coalesce((extract(epoch FROM cut_at) * 1000000)::bigint, 0), said_title, said_authors, said_language," \
 	" said_isbn, coalesce(book_id, 0), added_book, claim_name, dest_dir, dest_name, dest_temp, tries," \
-	" coalesce((extract(epoch FROM next_try_at) * 1000000)::bigint, 0), coalesce(dest_root_id, 0)" \
+	" coalesce((extract(epoch FROM next_try_at) * 1000000)::bigint, 0), coalesce(dest_root_id, 0)," \
+	" contents IS NOT NULL" \
 	" FROM book_import_item"
 
 static Item *
@@ -558,6 +570,7 @@ item_of(
 	item->tries = (gint)row_int(result, row, 24);
 	item->next_try_at = row_int(result, row, 25);
 	item->dest_root_id = row_int(result, row, 26);
+	item->looked_inside = row_bool(result, row, 27);
 	return item;
 }
 
@@ -789,7 +802,8 @@ item_resettle_from(
 	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'settling', dev = $2::bigint,"
 		" inode = $3::bigint, size_bytes = $4::bigint, mtime_ns = $5::bigint, ctime_ns = $6::bigint,"
 		" still_since = to_timestamp($7::double precision), looks_still = 1, sha256 = NULL, cut_at = NULL,"
-		" said_title = NULL, said_authors = NULL, said_language = NULL, said_isbn = NULL, reason = NULL,"
+		" said_title = NULL, said_authors = NULL, said_language = NULL, said_isbn = NULL, pages = NULL,"
+		" contents = NULL, reason = NULL,"
 		" reason_text = NULL, candidates = NULL, book_id = NULL, token = NULL, dest_dir = NULL,"
 		" dest_name = NULL, dest_temp = NULL, step = NULL, tries = 0, next_try_at = NULL, waiting_since = NULL,"
 		" copy_judged = false, updated_at = now() WHERE id = $1::bigint"
@@ -1148,8 +1162,7 @@ kind_of(const AxisImportWatchEntry *entry)
 {
 	switch (entry->kind) {
 	case AXIS_IMPORT_WATCH_FILE:
-		return axis_book_file_format_of_name(entry->name, strlen(entry->name)) != AXIS_BOOK_FORMAT_NONE ? "book" :
-			"archive";
+		return named_format(entry->name) != AXIS_BOOK_FORMAT_NONE ? "book" : "archive";
 	case AXIS_IMPORT_WATCH_LINK:
 		return "link";
 	case AXIS_IMPORT_WATCH_NOT_FILE:
@@ -1168,6 +1181,9 @@ passed_text(const gchar *kind)
 {
 	if (strcmp(kind, "archive") == 0)
 		return "An archive: Axis does not unpack archives. Unpack it here, and Axis takes the books in it.";
+	if (strcmp(kind, "not_book") == 0)
+		return "A .prc file that is not a Mobipocket book, but something else of a Palm handheld, such as a program: "
+			"passed by.";
 	if (strcmp(kind, "link") == 0)
 		return "A symbolic link: Axis never follows a link, so the file it leads to is not read or moved.";
 	if (strcmp(kind, "not_file") == 0)
@@ -1293,8 +1309,11 @@ note_entry(
 	g_autofree gchar *now = us_text(run->now);
 	g_autofree gchar *id = NULL;
 	const gchar *kind = kind_of(entry);
-	AxisBookFormat format = axis_book_file_format_of_name(entry->name, strlen(entry->name));
+	AxisBookFormat format = named_format(entry->name);
 	gboolean book = strcmp(kind, "book") == 0;
+	/* (A .prc file that its first bytes showed to be no book.) */
+	gboolean same_kind = latest != NULL && (strcmp(latest->kind, kind) == 0 || (book &&
+		strcmp(latest->kind, "not_book") == 0));
 	const gchar *state = book ? "settling" : "refused";
 	const gchar *reason = book ? NULL : kind;
 	const gchar *reason_text = book ? NULL : passed_text(kind);
@@ -1311,7 +1330,7 @@ note_entry(
 		params[0] = id;
 		params[1] = pass_text;
 		/* Being moved: the move decides. */
-		if (strcmp(latest->state, "placing") == 0 || (strcmp(latest->kind, kind) == 0 &&
+		if (strcmp(latest->state, "placing") == 0 || (same_kind &&
 		    axis_import_watch_values_equal(&latest->values, &entry->values)))
 			return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET seen_pass = $2::bigint,"
 				" looks_still = CASE WHEN state = 'settling' THEN least(looks_still + 1, 1000000) ELSE looks_still"
@@ -1335,14 +1354,15 @@ note_entry(
 			" format = $4, dev = $5::bigint, inode = $6::bigint, size_bytes = $7::bigint, mtime_ns = $8::bigint,"
 			" ctime_ns = $9::bigint, still_since = to_timestamp($10::double precision), looks_still = 1,"
 			" state = $11, reason = $12, reason_text = $13, sha256 = NULL, cut_at = NULL, said_title = NULL,"
-			" said_authors = NULL, said_language = NULL, said_isbn = NULL, candidates = NULL, book_id = NULL,"
+			" said_authors = NULL, said_language = NULL, said_isbn = NULL, pages = NULL, contents = NULL,"
+			" candidates = NULL, book_id = NULL,"
 			" token = NULL, dest_dir = NULL, dest_name = NULL, dest_temp = NULL, step = NULL, tries = 0,"
 			" next_try_at = NULL, waiting_since = NULL, copy_judged = false, updated_at = now() WHERE id = $1::bigint"
 			" AND state NOT IN ('done', 'dismissed', 'gone', 'held', 'placing') AND claim_name IS NULL", 13, params,
 			NULL, error);
 	}
 	/* Dismissed, and as it was: not looked at again. */
-	if (latest != NULL && strcmp(latest->state, "dismissed") == 0 && strcmp(latest->kind, kind) == 0 &&
+	if (latest != NULL && strcmp(latest->state, "dismissed") == 0 && same_kind &&
 	    axis_import_watch_values_equal(&latest->values, &entry->values))
 		return TRUE;
 	/* Past the bound of the files that wait for a person: listed as waiting,
@@ -1521,6 +1541,94 @@ look(
 
 /* ── The checks ─────────────────────────────────────────────────── */
 
+/* Why a file is refused that has blank parts, with what is wrong with it. */
+#define BLANK_PARTS "Parts of this file are blank, as in a download that did not finish: get it again. Axis does not file " \
+	"it: %s."
+
+/* What helps a person to tell which book the file open at @fd is, as the row
+ * keeps it: its length (%NULL when it is not known) and the first entries of
+ * its contents, a JSON array, empty when it has none that Axis reads. */
+static void
+inside_of(
+	AxisBookFormat   format,
+	gint             fd,
+	guint64          size,
+	gchar          **pages,
+	gchar          **contents
+){
+	g_autoptr(AxisBookFileInside) inside = axis_book_file_inside_fd(format, fd, size);
+	g_autoptr(JsonArray) list = json_array_new();
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_ARRAY);
+	guint i;
+
+	for (i = 0; i < inside->contents->len; i++)
+		json_array_add_string_element(list, g_ptr_array_index(inside->contents, i));
+	json_node_set_array(node, list);
+	*pages = inside->pages > 0 ? int_text(inside->pages) : NULL;
+	*contents = json_to_string(node, FALSE);
+}
+
+/* The same for a file that was read by a version of Axis that did not look
+ * for them, before its book is looked for again: only while it is the file
+ * that was read.  One that cannot be looked at now goes without. */
+static gboolean
+look_inside(
+	Run         *run,
+	gint         top,
+	const Item  *item,
+	GError     **error
+){
+	g_autofree gchar *id = int_text(item->id);
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *pages = NULL;
+	g_autofree gchar *contents = NULL;
+	AxisImportWatchValues values;
+	struct stat st;
+	const gchar *params[3];
+	gint dir = -1;
+	gint fd = axis_import_watch_open(top, item->path, &dir, &name, &st, NULL);
+	gboolean same = FALSE;
+
+	if (fd >= 0) {
+		inside_of(item->format, fd, (guint64)st.st_size, &pages, &contents);
+		/* (Its values after the look: it is the file that was read, and was
+		 * so all the while.) */
+		if (fstat(fd, &st) == 0) {
+			axis_import_watch_values_of(&st, &values);
+			same = axis_import_watch_values_equal(&values, &item->values);
+		}
+		close(fd);
+	}
+	close_fd(&dir);
+	if (!same)
+		return TRUE;
+	params[0] = id;
+	params[1] = pages;
+	params[2] = contents;
+	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET pages = $2::integer, contents = $3::jsonb,"
+		" updated_at = now() WHERE id = $1::bigint AND state = 'identifying' AND contents IS NULL", 3, params, NULL,
+		error);
+}
+
+/* A .prc file that is no book is passed by, as an archive is, until it
+ * changes. */
+static gboolean
+item_not_book(
+	Run         *run,
+	const Item  *item,
+	GError     **error
+){
+	g_autofree gchar *id = int_text(item->id);
+	const gchar *params[2];
+
+	params[0] = id;
+	params[1] = passed_text("not_book");
+	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET kind = 'not_book', format = NULL,"
+		" state = 'refused', reason = 'not_book', reason_text = $2, waiting_since = coalesce(waiting_since, now()),"
+		" updated_at = now() WHERE id = $1::bigint AND state IN ('settling', 'checking') AND claim_name IS NULL", 2,
+		params, NULL, error);
+}
+
 /* Checks a settled file (rules 2 to 5 and the checks of a download) and
  * records what it says, or refuses it. */
 static gboolean
@@ -1536,6 +1644,8 @@ check(
 	g_autofree gchar *name = NULL;
 	g_autofree gchar *sha = NULL;
 	g_autofree gchar *id = int_text(item->id);
+	g_autofree gchar *pages = NULL;
+	g_autofree gchar *contents = NULL;
 	g_autoptr(AxisDbResult) marked = NULL;
 	AxisImportWatchValues values;
 	AxisImportWatchValues after;
@@ -1544,7 +1654,8 @@ check(
 	struct stat st;
 	gint dir = -1;
 	gint fd;
-	const gchar *params[7];
+	const gchar *params[9];
+	gboolean blank = FALSE;
 	gboolean ok;
 
 	fd = axis_import_watch_open(top, item->path, &dir, &name, &st, &local);
@@ -1576,7 +1687,18 @@ check(
 	default:
 		break;
 	}
-	format = axis_book_file_format_of_name(name, strlen(name));
+	format = named_format(name);
+	/* (Before its size and its format are judged: what is no book is not
+	 * refused as one.) */
+	if (axis_book_file_name_is_prc(name, strlen(name))) {
+		gint mobi = axis_book_file_prc_is_mobi_fd(fd);
+
+		if (mobi <= 0) {
+			close(fd);
+			close_fd(&dir);
+			return mobi == 0 ? item_not_book(run, item, error) : item_resettle(run, item, NULL, error);
+		}
+	}
 	if (values.size < AXIS_BOOKS_IMPORT_MIN_BYTES) {
 		close(fd);
 		close_fd(&dir);
@@ -1604,6 +1726,12 @@ check(
 	/* Rule 4: read through one descriptor, its values taken again after. */
 	book = axis_book_file_read_fd(format, fd, values.size);
 	sha = axis_import_watch_checksum(fd, values.size);
+	if (book->state == AXIS_BOOK_FILE_OK)
+		inside_of(format, fd, values.size, &pages, &contents);
+	/* (Where it is refused: a file found cut short is looked at once more
+	 * before it is.) */
+	else if (book->state == AXIS_BOOK_FILE_NOT_FORMAT || (book->state == AXIS_BOOK_FILE_UNREADABLE && item->cut_at != 0))
+		blank = axis_book_file_blank_fd(fd, values.size);
 	(void)hook("read", item->id);
 	ok = fstat(fd, &st) == 0;
 	close(fd);
@@ -1620,8 +1748,8 @@ check(
 		return item_stop(run, item, "refused", "locked", text, error);
 	}
 	case AXIS_BOOK_FILE_NOT_FORMAT: {
-		g_autofree gchar *text = g_strdup_printf("The file is not what its name says (%s): %s. Axis does not file "
-			"it.", axis_book_format_label(format), book->problem);
+		g_autofree gchar *text = blank ? g_strdup_printf(BLANK_PARTS, book->problem) : g_strdup_printf("The file is not "
+			"what its name says (%s): %s. Axis does not file it.", axis_book_format_label(format), book->problem);
 
 		return item_stop(run, item, "refused", "not_format", text, error);
 	}
@@ -1640,8 +1768,9 @@ check(
 				NULL, error);
 		}
 		span = span_text(run->settle_us / G_USEC_PER_SEC);
-		text = g_strdup_printf("Axis cannot read the file within its bounds (%s), and it stayed as it is for %s "
-			"after that: it is broken, or was cut short. Axis does not file it.", book->problem, span);
+		text = blank ? g_strdup_printf(BLANK_PARTS, book->problem) : g_strdup_printf("Axis cannot read the file within "
+			"its bounds (%s), and it stayed as it is for %s after that: it is broken, or was cut short. Axis does not "
+			"file it.", book->problem, span);
 		return item_stop(run, item, "refused", "broken", text, error);
 	}
 	case AXIS_BOOK_FILE_OK:
@@ -1656,11 +1785,14 @@ check(
 	params[4] = said.language;
 	params[5] = said.isbn;
 	params[6] = axis_book_format_name(format);
+	params[7] = pages;
+	params[8] = contents;
 	/* (Not a row a person settled meanwhile.) */
 	ok = axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'identifying', sha256 = $2,"
-		" said_title = $3, said_authors = $4, said_language = $5, said_isbn = $6, format = $7, cut_at = NULL,"
+		" said_title = $3, said_authors = $4, said_language = $5, said_isbn = $6, format = $7, pages = $8::integer,"
+		" contents = $9::jsonb, cut_at = NULL,"
 		" reason = NULL, reason_text = NULL, tries = 0, next_try_at = NULL, updated_at = now() WHERE id = $1::bigint"
-		" AND state IN ('settling', 'checking') RETURNING id", 7, params, &marked, error);
+		" AND state IN ('settling', 'checking') RETURNING id", 9, params, &marked, error);
 	if (ok && axis_db_result_get_n_rows(marked) == 1) {
 		g_free(item->sha256);
 		item->sha256 = g_strdup(sha);
@@ -1692,21 +1824,6 @@ label_of(
 	gchar *label = axis_books_label_of(run->conn, title_id, &local);
 
 	return label != NULL ? label : g_strdup("a work");
-}
-
-/* The label of the work of the file's ISBN, which is one of those offered
- * (@fit), not always the first. */
-static gchar *
-isbn_label_of(
-	Run          *run,
-	const Item   *item,
-	const GArray *fit
-){
-	gint64 work = 0;
-
-	if (!axis_meta_find_book_by_isbn(run->self->meta, item->said_isbn, &work, NULL) || work <= 0)
-		work = g_array_index(fit, gint64, 0);
-	return label_of(run, work);
 }
 
 /* "\"Lantern Hours\" by Ann Example": what the file says it is. */
@@ -1983,19 +2100,14 @@ identify(
 	case AXIS_BOOKS_FOUND_NEAR:
 		return set_candidates(run, item, fit, error) &&
 			item_stop_unchosen(run, item, "waiting", "several", fit->len == 1 ? "No book is exactly what this file "
-				"says it is. The one offered comes close: its title differs by a letter or two, it holds the two books "
-				"that the title names, or it is the one that the file's name gives. Choose it if it is the book." :
-				"No book is exactly what this file says it is, and those offered come close: choose the one it is.",
-				error);
-	case AXIS_BOOKS_FOUND_ISBN_DIFFERS: {
-		g_autofree gchar *isbn_label = isbn_label_of(run, item, fit);
-		g_autofree gchar *says = said_label(item);
-		g_autofree gchar *text = g_strdup_printf("The file's ISBN %s is that of %s, but the file says it is %s: "
-			"Axis does not trust the ISBN. Choose the book it is.", item->said_isbn, isbn_label, says);
-
-		return set_candidates(run, item, fit, error) && item_stop_unchosen(run, item, "waiting", "isbn_differs", text,
-			error);
-	}
+				"says it is, but the one offered comes close. Choose it if it is the book." : "No book is exactly what "
+				"this file says it is, and those offered come close: choose the one it is.", error);
+	case AXIS_BOOKS_FOUND_ISBN_DIFFERS:
+		/* (Which book it is the ISBN of, and what the others are offered for,
+		 * the page says beside each.) */
+		return set_candidates(run, item, fit, error) && item_stop_unchosen(run, item, "waiting", "isbn_differs",
+			"The file's ISBN is that of another book than the file says it is, so Axis does not trust the ISBN: choose "
+			"the book it is.", error);
 	case AXIS_BOOKS_FOUND_FOLDER_DIFFERS: {
 		g_autofree gchar *dir_author = NULL;
 		g_autofree gchar *dir_title = NULL;
@@ -6251,6 +6363,26 @@ typedef struct
 	gboolean   later;	/* a name being written, or anything changed within the settle time: next time */
 } Survey;
 
+/* Whether the file @name of the folder @dir is a book's by its name; a .prc
+ * file by its first bytes too, and one that cannot be read may be one. */
+static gboolean
+is_book_there(
+	gint         dir,
+	const gchar *name
+){
+	gint fd;
+	gint mobi;
+
+	if (!axis_book_file_name_is_prc(name, strlen(name)))
+		return named_format(name) != AXIS_BOOK_FORMAT_NONE;
+	fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0)
+		return TRUE;
+	mobi = axis_book_file_prc_is_mobi_fd(fd);
+	close(fd);
+	return mobi != 0;
+}
+
 static void
 survey(
 	Survey      *s,
@@ -6347,8 +6479,7 @@ survey(
 			g_ptr_array_add(s->leftovers, leftover);
 			continue;
 		}
-		if (axis_book_file_format_of_name(d->d_name, strlen(d->d_name)) != AXIS_BOOK_FORMAT_NONE ||
-		    is_archive(d->d_name)) {
+		if (is_archive(d->d_name) || is_book_there(dir, d->d_name)) {
 			s->blocked = TRUE;
 			continue;
 		}
@@ -6463,10 +6594,10 @@ tidy_folder(
 	*later = FALSE;
 	params[0] = root;
 	params[1] = path;
-	/* (A link, or what is not a file, stays as it is, and keeps the folder;
-	 * the small files beside it go.) */
+	/* (A link, or what is not a file or no book, stays as it is, and keeps
+	 * the folder; the small files beside it go.) */
 	if (!axis_db_conn_exec(run->conn, "SELECT 1 FROM book_import_item WHERE root_id = $1::bigint"
-	        " AND state NOT IN ('done', 'dismissed', 'gone') AND kind NOT IN ('link', 'not_file')"
+	        " AND state NOT IN ('done', 'dismissed', 'gone') AND kind NOT IN ('link', 'not_file', 'not_book')"
 	        " AND starts_with(path, $2 || '/') LIMIT 1", 2, params, &open_rows, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(open_rows) > 0)
@@ -6828,6 +6959,8 @@ item_run(
 	}
 	if (fresh->next_try_at > run->now)
 		return TRUE;
+	if (!fresh->looked_inside && !look_inside(run, top, fresh, error))
+		return FALSE;
 	if (!identify(run, folder, fresh, error))
 		return FALSE;
 	if (fresh->book_id <= 0)

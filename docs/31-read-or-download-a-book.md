@@ -123,10 +123,9 @@ book's own file, as for any book.
   Download the file and read it in the program that it was sold for.
 - A print replica isn't converted. The page says "Axis does not convert
   this kind of MOBI file (such as a print replica)."
-- A KFX file and a file named `.prc` aren't filed as books, so they aren't
-  converted either.
-  A Mobipocket file named `.prc` can be renamed `.mobi`; Axis then takes it
-  as a MOBI.
+- A KFX file isn't filed as a book, so it isn't converted either.
+- A file named `.prc` is filed as a MOBI, and converted, when it's a
+  Mobipocket book inside. Axis doesn't take any other `.prc` file.
 - The **Never converted** choice of the **Keep list** doesn't hold back
   the EPUB copy: Axis makes a copy of a book on the list too, because the
   book's own file stays as it is. See

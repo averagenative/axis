@@ -752,6 +752,49 @@ axis_book_epub_get_item_size(
 	return ((const AxisBookZipEntry *)g_ptr_array_index(self->zip.entries, (guint)it->entry))->size;
 }
 
+/* The most bytes that deflate makes of one: 258 of the two bits of a length
+ * and a distance. */
+#define DEFLATE_MOST 1032
+
+static gboolean
+is_text_name(const gchar *name)
+{
+	static const gchar *const endings[] = { ".xhtml", ".html", ".htm" };
+	gsize length = strlen(name);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(endings); i++) {
+		gsize n = strlen(endings[i]);
+
+		if (length > n && g_ascii_strcasecmp(name + length - n, endings[i]) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+guint64
+axis_book_epub_get_text_size(
+	AxisBookEpub *self,
+	guint64       file_size
+){
+	guint64 total = 0;
+	guint64 packed = 0;
+	guint i;
+
+	/* (At most AXIS_BOOK_FILE_MAX_ENTRIES sums of 32 bits: no overflow.) */
+	for (i = 0; i < self->zip.entries->len; i++) {
+		const AxisBookZipEntry *entry = g_ptr_array_index(self->zip.entries, i);
+
+		if (!is_text_name(entry->name))
+			continue;
+		if (entry->method == 0 ? entry->size != entry->packed : (guint64)entry->size > (guint64)entry->packed * DEFLATE_MOST)
+			return 0;
+		total += entry->size;
+		packed += entry->packed;
+	}
+	return packed <= file_size ? total : 0;
+}
+
 AxisBookFileState
 axis_book_epub_read_item(
 	AxisBookEpub          *self,

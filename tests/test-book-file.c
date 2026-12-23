@@ -13,9 +13,14 @@
  * "notformat-").
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
+#include <unistd.h>
 
+#include "axis-test-epub.h"
 #include "import/axis-book-epub.h"
 #include "import/axis-book-file.h"
 #include "import/axis-book-zip-write.h"
@@ -888,6 +893,445 @@ test_epub_colliding_names(void)
 	g_assert_cmpint(g_get_monotonic_time() - start, <, 2 * G_USEC_PER_SEC);
 }
 
+/* ── What helps a person to tell which book it is ───────────────── */
+
+#define PAGE AXIS_BOOK_FILE_PAGE_BYTES
+
+/* The length that is told of an EPUB whose one chapter, in two entries, is
+ * @bytes long. */
+static guint
+pages_of_text(gsize bytes)
+{
+	g_autofree gchar *text = g_strnfill(MAX(bytes, 2), 'a');
+	AxisTestEpubPart parts[] = {
+		{ "OEBPS/one.xhtml", "application/xhtml+xml", NULL, TRUE, FALSE, text, bytes / 2 },
+		{ "OEBPS/TWO.HTM", "application/xhtml+xml", NULL, TRUE, FALSE, text, bytes - bytes / 2 }
+	};
+	g_autoptr(GByteArray) epub = axis_test_epub_build("Saltmere Nights", NULL, parts, G_N_ELEMENTS(parts), NULL);
+	g_autoptr(AxisBookFileInside) inside = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len);
+
+	g_assert_cmpuint(inside->contents->len, ==, 0);
+	return inside->pages;
+}
+
+/* The length of an EPUB is that of its text alone, to two figures, and none
+ * is told of a file with less than ten pages, a PDF or a broken file. */
+static void
+test_inside_pages(void)
+{
+	g_autofree gchar *text = g_strnfill(900 * PAGE, 'a');
+	AxisTestEpubPart parts[] = {
+		{ "OEBPS/one.html", "application/xhtml+xml", NULL, TRUE, FALSE, text, 900 * PAGE },
+		{ "OEBPS/book.css", "text/css", NULL, FALSE, FALSE, text, 900 * PAGE },
+		{ "OEBPS/one.xhtml.txt", "text/plain", NULL, FALSE, FALSE, text, 900 * PAGE },
+		{ "OEBPS/map.jpg", "image/jpeg", NULL, FALSE, FALSE, text, 900 * PAGE }
+	};
+	g_autoptr(GByteArray) epub = axis_test_epub_build("Saltmere Nights", NULL, parts, G_N_ELEMENTS(parts), NULL);
+	g_autoptr(AxisBookFileInside) inside = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len);
+	g_autoptr(AxisBookFileInside) kepub = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_KEPUB, epub->data, epub->len);
+	g_autoptr(AxisBookFileInside) pdf = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_PDF, epub->data, epub->len);
+	g_autoptr(AxisBookFileInside) none = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_NONE, epub->data, epub->len);
+	g_autoptr(AxisBookFileInside) cut = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len - 100);
+	g_autoptr(AxisBookFileInside) empty = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_MOBI, (const guint8 *)"", 0);
+
+	g_assert_cmpuint(inside->pages, ==, 900);
+	g_assert_cmpuint(kepub->pages, ==, 900);
+	g_assert_cmpuint(pdf->pages, ==, 0);
+	g_assert_cmpuint(none->pages, ==, 0);
+	g_assert_cmpuint(cut->pages, ==, 0);
+	g_assert_cmpuint(empty->pages, ==, 0);
+
+	g_assert_cmpuint(pages_of_text(0), ==, 0);
+	g_assert_cmpuint(pages_of_text(9 * PAGE), ==, 0);
+	g_assert_cmpuint(pages_of_text(10 * PAGE), ==, 10);
+	g_assert_cmpuint(pages_of_text(94 * PAGE), ==, 94);
+	g_assert_cmpuint(pages_of_text(994 * PAGE), ==, 990);
+	g_assert_cmpuint(pages_of_text(996 * PAGE), ==, 1000);
+	g_assert_cmpuint(pages_of_text(1149 * PAGE), ==, 1100);
+	g_assert_cmpuint(pages_of_text(1150 * PAGE), ==, 1200);
+}
+
+/* What is told of the seeds of the fuzz targets that are there for it. */
+static void
+test_inside_seeds(void)
+{
+	static const struct
+	{
+		const gchar    *target;
+		const gchar    *seed;
+		AxisBookFormat  format;
+		guint           pages;
+		const gchar    *first;	/* NULL: no contents */
+	} cases[] = {
+		{ "fuzz-book-epub", "ok-contents-nav", AXIS_BOOK_FORMAT_EPUB, 30, "Harbor One" },
+		{ "fuzz-book-epub", "ok-contents-ncx", AXIS_BOOK_FORMAT_EPUB, 0, "Harbor One" },
+		{ "fuzz-book-epub", "locked-rights", AXIS_BOOK_FORMAT_EPUB, 0, NULL },
+		{ "fuzz-book-mobi", "ok-long", AXIS_BOOK_FORMAT_MOBI, 30, NULL },
+		{ "fuzz-book-mobi", "ok-saltmere", AXIS_BOOK_FORMAT_MOBI, 0, NULL }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *path = g_build_filename(CORPUS, cases[i].target, cases[i].seed, NULL);
+		g_autoptr(AxisBookFileInside) inside = NULL;
+		gint fd = open(path, O_RDONLY | O_CLOEXEC);
+
+		g_assert_cmpint(fd, >=, 0);
+		inside = axis_book_file_inside_fd(cases[i].format, fd, (guint64)lseek(fd, 0, SEEK_END));
+		close(fd);
+		g_assert_cmpuint(inside->pages, ==, cases[i].pages);
+		g_assert_cmpuint(inside->contents->len, ==, cases[i].first != NULL ? 2 : 0);
+		if (cases[i].first != NULL)
+			g_assert_cmpstr(g_ptr_array_index(inside->contents, 0), ==, cases[i].first);
+	}
+}
+
+/* Sets what the directory of @zip states of its entry @name: how it is
+ * stored, its packed size and its size. */
+static void
+state_entry(
+	GByteArray  *zip,
+	const gchar *name,
+	guint        method,
+	guint32      packed,
+	guint32      size
+){
+	gsize n = strlen(name);
+	gsize i;
+
+	for (i = zip->len - n; i > 46; i--) {
+		guint8 *entry = zip->data + i - 46;
+		guint k;
+
+		if (memcmp(zip->data + i, name, n) != 0 || memcmp(entry, "PK\001\002", 4) != 0)
+			continue;
+		entry[10] = (guint8)method;
+		for (k = 0; k < 4; k++) {
+			entry[20 + k] = (guint8)(packed >> (8 * k));
+			entry[24 + k] = (guint8)(size >> (8 * k));
+		}
+		return;
+	}
+	g_error("no entry %s", name);
+}
+
+/* A directory may state any size: none is told from one that cannot be so,
+ * nor from one past the longest book. */
+static void
+test_inside_impossible_sizes(void)
+{
+	static const struct
+	{
+		guint   method;
+		guint32 packed;
+		guint32 size;
+		guint   pages;
+	} cases[] = {
+		{ 0, 60000, 60000, 28 },
+		/* Stored, and of another size than its packed one. */
+		{ 0, 60000, 60001, 0 },
+		{ 0, 60000, 900 * PAGE, 0 },
+		/* Deflated: at most 1,032 bytes of one. */
+		{ 8, 2000, 2000 * 1032, 960 },
+		{ 8, 2000, 2000 * 1032 + 1, 0 },
+		{ 8, 0, 900 * PAGE, 0 },
+		{ 8, 60000, 20000 * PAGE, 20000 },
+		{ 8, 60000, 20001 * PAGE, 0 },
+		{ 8, 60000, G_MAXUINT32, 0 }
+	};
+	g_autofree gchar *text = g_strnfill(60000, 'a');
+	AxisTestEpubPart parts[] = {
+		{ "OEBPS/one.xhtml", "application/xhtml+xml", NULL, TRUE, FALSE, text, 60000 },
+		{ "OEBPS/two.xhtml", "application/xhtml+xml", NULL, TRUE, FALSE, "", 0 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GByteArray) epub = axis_test_epub_build("Saltmere Nights", NULL, parts, G_N_ELEMENTS(parts), NULL);
+		g_autoptr(AxisBookFileInside) inside = NULL;
+
+		state_entry(epub, "OEBPS/one.xhtml", cases[i].method, cases[i].packed, cases[i].size);
+		inside = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len);
+		if (inside->pages != cases[i].pages)
+			g_error("case %u: %u pages", i, inside->pages);
+	}
+	/* Two entries that are each most of the file. */
+	{
+		g_autoptr(GByteArray) epub = axis_test_epub_build("Saltmere Nights", NULL, parts, G_N_ELEMENTS(parts), NULL);
+		g_autoptr(AxisBookFileInside) inside = NULL;
+
+		state_entry(epub, "OEBPS/two.xhtml", 0, 50000, 50000);
+		inside = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len);
+		g_assert_cmpuint(inside->pages, ==, 0);
+	}
+}
+
+/* A Palm database of @records records whose first, at the end of its list,
+ * is a PalmDOC header that states @length bytes of text in @texts records of
+ * at most @most bytes. */
+static GByteArray *
+mobi_stating(
+	guint   records,
+	guint32 length,
+	guint   texts,
+	guint   most
+){
+	GByteArray *out = g_byte_array_new();
+	gsize first = 78 + 8 * (gsize)records;
+	gsize size = first + 64;
+	guint8 *p;
+
+	g_byte_array_set_size(out, (guint)size);
+	memset(out->data, 0, size);
+	p = out->data;
+	memcpy(p + 60, "BOOKMOBI", 8);
+	p[76] = (guint8)(records >> 8);
+	p[77] = (guint8)records;
+	p[80] = (guint8)(first >> 8);
+	p[81] = (guint8)first;
+	p[88] = (guint8)((first + 32) >> 8);
+	p[89] = (guint8)(first + 32);
+	p += first;
+	p[4] = (guint8)(length >> 24);
+	p[5] = (guint8)(length >> 16);
+	p[6] = (guint8)(length >> 8);
+	p[7] = (guint8)length;
+	p[8] = (guint8)(texts >> 8);
+	p[9] = (guint8)texts;
+	p[10] = (guint8)(most >> 8);
+	p[11] = (guint8)most;
+	return out;
+}
+
+/* The length of a MOBI is that of its text, by its PalmDOC header, when the
+ * records that it states can hold it and the file has them. */
+static void
+test_inside_mobi(void)
+{
+	static const struct
+	{
+		guint   records;
+		guint32 length;
+		guint   texts;
+		guint   most;
+		guint   pages;
+	} cases[] = {
+		{ 600, 900 * PAGE, 475, 4096, 900 },
+		{ 600, 900 * PAGE, 474, 4096, 0 },
+		{ 475, 900 * PAGE, 475, 4096, 0 },
+		{ 476, 900 * PAGE, 475, 4096, 900 },
+		{ 600, 900 * PAGE, 475, 0, 0 },
+		{ 600, 5 * PAGE, 475, 4096, 0 },
+		{ 600, G_MAXUINT32, 599, 65535, 0 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GByteArray) mobi = mobi_stating(cases[i].records, cases[i].length, cases[i].texts, cases[i].most);
+		g_autoptr(AxisBookFileInside) inside = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_AZW3, mobi->data, mobi->len);
+
+		if (inside->pages != cases[i].pages)
+			g_error("case %u: %u pages", i, inside->pages);
+		g_assert_cmpuint(inside->contents->len, ==, 0);
+	}
+}
+
+#define NAV_HEAD "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body>" \
+	"<nav epub:type=\"toc\"><ol>"
+#define NAV_TAIL "</ol></nav></body></html>"
+#define NCX_HEAD "<?xml version=\"1.0\"?><!DOCTYPE ncx PUBLIC \"-//NISO//DTD ncx 2005-1//EN\" " \
+	"\"http://www.daisy.org/z3986/2005/ncx-2005-1.dtd\"><ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\"><navMap>"
+#define NCX_POINT(label, inside) "<navPoint><navLabel><text>" label "</text></navLabel><content src=\"c.xhtml\"/>" inside \
+	"</navPoint>"
+#define NCX_TAIL "</navMap></ncx>"
+
+/* The contents of an EPUB with the navigation document @nav and the NCX @ncx
+ * (each nullable), a "|" between two entries. */
+static gchar *
+contents_with(
+	const gchar *nav,
+	gsize        nav_length,
+	const gchar *ncx
+){
+	AxisTestEpubPart parts[2];
+	g_autoptr(GByteArray) epub = NULL;
+	g_autoptr(AxisBookFile) file = NULL;
+	g_autoptr(AxisBookFileInside) inside = NULL;
+	guint n = 0;
+
+	memset(parts, 0, sizeof(parts));
+	if (nav != NULL) {
+		parts[n].name = "OEBPS/nav.xhtml";
+		parts[n].media_type = "application/xhtml+xml";
+		parts[n].properties = "nav";
+		parts[n].length = nav_length;
+		parts[n++].data = nav;
+	}
+	if (ncx != NULL) {
+		parts[n].name = "OEBPS/toc.ncx";
+		parts[n].media_type = "application/x-dtbncx+xml";
+		parts[n++].data = ncx;
+	}
+	epub = axis_test_epub_build("Saltmere Nights", NULL, parts, n, NULL);
+	/* (Whatever its contents are, the file is read.) */
+	file = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len);
+	g_assert_cmpint(file->state, ==, AXIS_BOOK_FILE_OK);
+	inside = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len);
+	g_ptr_array_add(inside->contents, NULL);
+	return g_strjoinv("|", (gchar **)inside->contents->pdata);
+}
+
+#define expect_contents(want, nav, ncx) \
+	G_STMT_START { \
+		g_autofree gchar *expect_got = contents_with((nav), 0, (ncx)); \
+		g_assert_cmpstr(expect_got, ==, (want)); \
+	} G_STMT_END
+
+/* The first top entries of the contents, from the navigation document, else
+ * from the NCX; each a line of text as the title is one. */
+static void
+test_inside_contents(void)
+{
+	static const gchar ncx[] = NCX_HEAD NCX_POINT("Tidewater", "") NCX_POINT("Grey Harbor", NCX_POINT("One", ""))
+		NCX_TAIL;
+	g_autoptr(GString) many = g_string_new(NAV_HEAD);
+	g_autoptr(GString) large = g_string_new(NAV_HEAD "<li><a href=\"a\">Large</a></li>");
+	g_autofree gchar *long_label = g_strnfill(500, 'x');
+	g_autofree gchar *long_nav = g_strdup_printf(NAV_HEAD "<li><a href=\"a\">%s</a></li><li><a href=\"b\">B</a></li>"
+		NAV_TAIL, long_label);
+	g_autofree gchar *long_got = contents_with(long_nav, 0, NULL);
+	g_autofree gchar *many_got = NULL;
+	g_autofree gchar *large_got = NULL;
+	guint i;
+
+	/* Those at the top, not the chapters below. */
+	expect_contents("Grey Harbor|Lantern Hours", NAV_HEAD "<li><a href=\"a\">Grey Harbor</a><ol><li><a href=\"b\">One</a>"
+		"</li></ol></li><li><a href=\"c\">Lantern <i>Hours</i></a></li>" NAV_TAIL, ncx);
+	/* One entry over all the others: those below it. */
+	expect_contents("Grey Harbor|Lantern Hours", NAV_HEAD "<li><span>Saltmere Nights</span><ol><li><a href=\"b\">Grey "
+		"Harbor</a><ol><li><a href=\"x\">One</a></li></ol></li><li><a href=\"c\">Lantern Hours</a></li></ol></li>"
+		NAV_TAIL, NULL);
+	expect_contents("Grey Harbor", NAV_HEAD "<li><a href=\"a\">Grey Harbor</a></li>" NAV_TAIL, NULL);
+	/* The NCX: with no navigation document, an empty one, and one that is
+	 * not read. */
+	expect_contents("Tidewater|Grey Harbor", NULL, ncx);
+	expect_contents("Tidewater|Grey Harbor", NAV_HEAD NAV_TAIL, ncx);
+	expect_contents("Tidewater|Grey Harbor", "<!DOCTYPE x [<!ENTITY a \"b\">]>" NAV_HEAD "<li><a href=\"a\">&a;</a></li>"
+		NAV_TAIL, ncx);
+	expect_contents("", "<html><body>", "<ncx><navMap>");
+	expect_contents("", NULL, NULL);
+	/* Markup is text; line breaks, tabs, control characters and marks of
+	 * direction are not kept; an entry of nothing else is none. */
+	expect_contents("<b>Grey</b>|Lantern Hours", NAV_HEAD "<li><a href=\"a\">&lt;b&gt;Grey&lt;/b&gt;</a></li><li><a "
+		"href=\"b\">\342\200\256Lantern\n\t\342\201\246 Hours\302\205</a></li><li><a href=\"c\">\342\200\217</a></li>"
+		NAV_TAIL, NULL);
+	g_assert_cmpuint(strlen(long_got), ==, AXIS_BOOK_FILE_MAX_ENTRY + 2);
+	g_assert_true(g_str_has_suffix(long_got, "x|B"));
+	/* Twelve of them. */
+	for (i = 1; i <= 20; i++)
+		g_string_append_printf(many, "<li><a href=\"a\">%u</a></li>", i);
+	g_string_append(many, NAV_TAIL);
+	many_got = contents_with(many->str, 0, NULL);
+	g_assert_cmpstr(many_got, ==, "1|2|3|4|5|6|7|8|9|10|11|12");
+	/* A document past the bound of one is not read. */
+	g_string_append(large, "<li>");
+	while (large->len <= AXIS_BOOK_FILE_MAX_XML)
+		g_string_append(large, "                                                                ");
+	g_string_append(large, "</li>" NAV_TAIL);
+	large_got = contents_with(large->str, large->len, ncx);
+	g_assert_cmpstr(large_got, ==, "Tidewater|Grey Harbor");
+}
+
+/* A temporary file of @bytes, open. */
+static gint
+open_with(
+	const guint8 *bytes,
+	gsize         length
+){
+	g_autofree gchar *path = NULL;
+	gint fd = g_file_open_tmp("axis-book-XXXXXX", &path, NULL);
+
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	g_assert_cmpint(write(fd, bytes, length), ==, (gssize)length);
+	return fd;
+}
+
+/* Blank parts: one block of 4 KiB in ten or more that holds zero bytes only,
+ * wherever they are; not zero bytes among others. */
+static void
+test_blank(void)
+{
+	static const struct
+	{
+		guint    blocks;
+		guint    blank;
+		guint    from;
+		gsize    more;	/* bytes after the last block, all zero */
+		gboolean is;
+	} cases[] = {
+		{ 100, 10, 40, 0, TRUE }, { 100, 9, 40, 0, FALSE }, { 100, 50, 50, 0, TRUE }, { 100, 0, 0, 0, FALSE },
+		{ 600, 60, 540, 0, TRUE }, { 600, 59, 230, 0, FALSE },
+		{ 9, 0, 0, 100, TRUE }, { 10, 0, 0, 100, FALSE }, { 0, 0, 0, 0, FALSE }, { 1, 1, 0, 0, TRUE }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		gsize length = cases[i].blocks * (gsize)AXIS_BOOK_FILE_BLANK_BLOCK + cases[i].more;
+		g_autofree guint8 *bytes = g_malloc0(length + 1);
+		gint fd;
+		guint k;
+
+		/* A block that is not blank has one byte that is not zero. */
+		for (k = 0; k < cases[i].blocks; k++) {
+			if (k < cases[i].from || k >= cases[i].from + cases[i].blank)
+				bytes[k * (gsize)AXIS_BOOK_FILE_BLANK_BLOCK + (k * 37) % AXIS_BOOK_FILE_BLANK_BLOCK] = 1;
+		}
+		fd = open_with(bytes, length);
+		if (axis_book_file_blank_fd(fd, length) != cases[i].is)
+			g_error("case %u: blank or not", i);
+		close(fd);
+	}
+}
+
+/* A .prc file is a Mobipocket book by its first bytes only; its name states
+ * no format. */
+static void
+test_prc(void)
+{
+	static const struct
+	{
+		const gchar *seed;
+		gint         is;
+	} seeds[] = { { "ok-saltmere", 1 }, { "locked-encrypted", 1 }, { "notformat-palmdoc", 0 }, { "notformat-kfx", 0 } };
+	gint fd;
+	guint i;
+
+	g_assert_true(axis_book_file_name_is_prc("Grey.prc", 8));
+	g_assert_true(axis_book_file_name_is_prc("Grey.PRC", 8));
+	g_assert_false(axis_book_file_name_is_prc(".prc", 4));
+	g_assert_false(axis_book_file_name_is_prc("Grey.prc.txt", 12));
+	g_assert_false(axis_book_file_name_is_prc("Greyprc", 7));
+	g_assert_false(axis_book_file_name_is_prc(NULL, 0));
+	g_assert_cmpint(axis_book_file_format_of_name("Grey.prc", 8), ==, AXIS_BOOK_FORMAT_NONE);
+	for (i = 0; i < G_N_ELEMENTS(seeds); i++) {
+		g_autofree gchar *path = g_build_filename(CORPUS "fuzz-book-mobi", seeds[i].seed, NULL);
+
+		fd = open(path, O_RDONLY | O_CLOEXEC);
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_cmpint(axis_book_file_prc_is_mobi_fd(fd), ==, seeds[i].is);
+		close(fd);
+	}
+	fd = open_with((const guint8 *)"", 0);
+	g_assert_cmpint(axis_book_file_prc_is_mobi_fd(fd), ==, 0);
+	close(fd);
+	/* What cannot be read is not told to be none. */
+	fd = open(CORPUS, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(axis_book_file_prc_is_mobi_fd(fd), ==, -1);
+	close(fd);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -917,5 +1361,12 @@ main(int argc, char **argv)
 	g_test_add_func("/book-file/epub/strict-unchanged", test_epub_strict_unchanged);
 	g_test_add_func("/book-file/zip/bounds", test_zip_bounds);
 	g_test_add_func("/book-file/epub/colliding-names", test_epub_colliding_names);
+	g_test_add_func("/book-file/inside/pages", test_inside_pages);
+	g_test_add_func("/book-file/inside/seeds", test_inside_seeds);
+	g_test_add_func("/book-file/inside/impossible-sizes", test_inside_impossible_sizes);
+	g_test_add_func("/book-file/inside/mobi", test_inside_mobi);
+	g_test_add_func("/book-file/inside/contents", test_inside_contents);
+	g_test_add_func("/book-file/blank", test_blank);
+	g_test_add_func("/book-file/prc", test_prc);
 	return g_test_run();
 }

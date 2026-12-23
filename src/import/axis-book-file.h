@@ -31,6 +31,10 @@
  * which must hold "%%EOF"; an /Encrypt in either is locked.  Nothing else
  * of a PDF is read: it says nothing of its title here.
  *
+ * What a page of the import folder tells of a file besides
+ * (axis_book_file_inside()): how long it is, from the sizes that it states,
+ * with nothing unpacked for it, and the first entries of an EPUB's contents.
+ *
  * GLib and GIO only, no file of its own opened: the caller hands the bytes
  * through a reader (axis_book_file_read()), so the fuzz targets read memory
  * (tests/fuzz/fuzz-book-epub.c, fuzz-book-mobi.c, fuzz-book-pdf.c) and the
@@ -59,6 +63,17 @@ G_BEGIN_DECLS
 #define AXIS_BOOK_FILE_MAX_AUTHORS   20
 #define AXIS_BOOK_FILE_MAX_ISBNS     20
 #define AXIS_BOOK_FILE_MAX_IDENTIFIERS 20	/* other identifiers of an OPF document */
+#define AXIS_BOOK_FILE_MAX_CONTENTS  12	/* entries of the contents given */
+#define AXIS_BOOK_FILE_MAX_ENTRY     200	/* characters of one of them */
+#define AXIS_BOOK_FILE_BLANK_BLOCK   4096	/* what is blank or not */
+#define AXIS_BOOK_FILE_BLANK_MAX     (G_GUINT64_CONSTANT(256) * 1024 * 1024)	/* looked at for blank parts */
+/* A page of a book, in bytes of its text with its markup (measured on 60
+ * EPUBs: 7.2 bytes a word, of 6.5 to 9 for four in five, and 300 words a
+ * page), and the lengths that are told: a file of less is no book, and one of
+ * more states what cannot be so. */
+#define AXIS_BOOK_FILE_PAGE_BYTES    2160
+#define AXIS_BOOK_FILE_MIN_PAGES     10
+#define AXIS_BOOK_FILE_MAX_PAGES     20000
 
 /**
  * AxisBookFileState:
@@ -166,6 +181,75 @@ axis_book_file_read_opf(
 	GPtrArray     *identifiers
 );
 
+/**
+ * AxisBookFileInside:
+ * @pages: about how many pages it has, rounded to two figures; 0 when that
+ *   cannot be told
+ * @contents: (element-type utf8): the first %AXIS_BOOK_FILE_MAX_CONTENTS
+ *   entries of its contents, each a line of text of at most
+ *   %AXIS_BOOK_FILE_MAX_ENTRY characters, as the title is one (never %NULL)
+ */
+typedef struct
+{
+	guint      pages;
+	GPtrArray *contents;
+} AxisBookFileInside;
+
+void
+axis_book_file_inside_free(AxisBookFileInside *inside);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBookFileInside, axis_book_file_inside_free)
+
+/**
+ * axis_book_file_inside:
+ * @format: as for axis_book_file_read(), which has read the file
+ *
+ * What helps a person to tell which book a file is.  Its length is reckoned
+ * from sizes alone: for an EPUB, those that the ZIP's directory states of its
+ * entries named .xhtml, .html and .htm; for the MOBI family, the length of
+ * its text in the PalmDOC header.  None is told of a PDF, nor from sizes that
+ * cannot be so: more than the packed bytes can hold, or than
+ * %AXIS_BOOK_FILE_MAX_PAGES.  The contents are an EPUB's: the top entries of
+ * its navigation document, else of its NCX, or those one level below when
+ * there is but one at the top, which holds them all.
+ *
+ * Returns: (transfer full): what was found, for a file that was read
+ *   (%AXIS_BOOK_FILE_OK); of any other it means nothing, and is within the
+ *   same bounds
+ */
+AxisBookFileInside *
+axis_book_file_inside(
+	AxisBookFormat      format,
+	guint64             size,
+	AxisBookFileReadAt  read_at,
+	gpointer            data
+);
+
+/* The same, from memory and from a descriptor. */
+AxisBookFileInside *
+axis_book_file_inside_bytes(
+	AxisBookFormat  format,
+	const guint8   *bytes,
+	gsize           length
+);
+
+AxisBookFileInside *
+axis_book_file_inside_fd(
+	AxisBookFormat  format,
+	gint            fd,
+	guint64         size
+);
+
+/* Whether parts of a file are blank, as in a download that did not finish:
+ * one in ten or more of its blocks of %AXIS_BOOK_FILE_BLANK_BLOCK bytes, in
+ * its first %AXIS_BOOK_FILE_BLANK_MAX bytes, holds zero bytes only.  It reads
+ * all of them: asked only of a file that is refused. */
+gboolean
+axis_book_file_blank_fd(
+	gint    fd,
+	guint64 size
+);
+
 /* How many bytes of a file axis_book_file_first_bytes() looks at. */
 #define AXIS_BOOK_FILE_FIRST_BYTES 1024
 
@@ -198,6 +282,20 @@ axis_book_file_format_of_name(
 	const gchar *name,
 	gsize        length
 );
+
+/* Whether a file's name ends in ".prc", in any case.  Palm's own ending for
+ * any of its databases, a program or a book: axis_book_file_format_of_name()
+ * gives none for it, and only what is inside tells. */
+gboolean
+axis_book_file_name_is_prc(
+	const gchar *name,
+	gsize        length
+);
+
+/* Whether the file open at @fd, whose name ends in ".prc", is a Mobipocket
+ * book, by its first bytes: 1 it is, 0 it is not, -1 they cannot be read. */
+gint
+axis_book_file_prc_is_mobi_fd(gint fd);
 
 /* What the file says, in words: "\"The Saltmere Ledger\" by Ann Example, in
  * en, ISBN 9780000000026"; "nothing of its title or authors" when it says

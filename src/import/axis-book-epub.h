@@ -213,6 +213,17 @@ axis_book_epub_get_item_size(
 	guint         item
 );
 
+/* The unpacked sizes that the directory states of the entries named .xhtml,
+ * .html and .htm, summed; 0 for sizes that cannot be so in a file of
+ * @file_size bytes: an entry of more than deflate can make of its packed
+ * bytes, a stored one of another size than its packed one, or packed bytes
+ * that are more than the file has.  Nothing is unpacked. */
+guint64
+axis_book_epub_get_text_size(
+	AxisBookEpub *self,
+	guint64       file_size
+);
+
 /**
  * axis_book_epub_resolve:
  * @base: the entry's name of the document that holds the address
