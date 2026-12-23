@@ -1,4 +1,4 @@
--- 20261220213614_api_tokens.sql - the API's tokens, and what each acting
+-- 20261223063840_api_tokens.sql - the API's tokens, and what each acting
 -- call of a token did
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --

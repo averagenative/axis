@@ -2,7 +2,7 @@
 
 ## 1. The folder's acceptance
 
-- [x] 1.1 Migration `20261220221541_folder_verdict_acceptance`: `compat_folder_acceptance` keyed by the library folder and the profile, with the version, who and when; it goes with its folder or its profile.
+- [x] 1.1 Migration `20261223063940_folder_verdict_acceptance`: `compat_folder_acceptance` keyed by the library folder and the profile, with the version, who and when; it goes with its folder or its profile.
 - [x] 1.2 `axis_compat_accept_folder()`: refused without a person, for another version than shown, for a profile that does not apply to the folder, for a folder that does not exist, and for a folder a media server library maps; accepting again replaces.
 - [x] 1.3 `axis_compat_withdraw_folder()`, `axis_compat_folder_accepted()`, `axis_compat_folder_acceptances()`, `axis_compat_folder_mapped()`.
 - [x] 1.4 `axis_web_conversions_compat_verdict()`: with no media server library behind the folder (or Player compatibility off), unknown, with the folder's acceptance for the current version as its words; with one, the libraries' verdicts alone.

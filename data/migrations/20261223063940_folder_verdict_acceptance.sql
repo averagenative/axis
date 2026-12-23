@@ -1,4 +1,4 @@
--- 20261220221541_folder_verdict_acceptance.sql - an administrator's
+-- 20261223063940_folder_verdict_acceptance.sql - an administrator's
 -- acceptance of the unknown playback verdict of a library folder that no
 -- media server library maps, for one conversion profile
 -- SPDX-License-Identifier: AGPL-3.0-or-later

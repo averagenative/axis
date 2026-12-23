@@ -30,7 +30,7 @@ What stays out: deleting anything, changing settings or workers, assigning profi
 
 ## Impact
 
-- **Database.** `20261220221541_folder_verdict_acceptance`: one new table. Safe on a live database.
+- **Database.** `20261223063940_folder_verdict_acceptance`: one new table. Safe on a live database.
 - **Daemon.** `src/api/axis-api-conversions.c` and `axis-api-ops-conversions.inc`; `src/compat/axis-compat-folder.c`; `axis_web_conversions_compat_verdict()`; the pairing card in `src/web/axis-web-profiles-pages.c`.
 - **Docs.** The reference (generated), `docs/35-drive-axis-from-an-agent-or-script.md`, `docs/10-convert-a-whole-library.md`.
 - **Review.** It deletes originals: by the rule of the project, it is reviewed by someone who did not write it before it is merged. Written by an agent, Claude Opus 5.5; not reviewed by a person yet.
