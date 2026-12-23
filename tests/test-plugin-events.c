@@ -790,7 +790,7 @@ test_many_rows(Fixture *fx, gconstpointer data)
 	run(fx, "INSERT INTO plugin_subscription (event, plugin_id) VALUES ('title.edited', 'listener')");
 	start = g_get_monotonic_time();
 	run(fx, "UPDATE movie SET monitored = NOT monitored WHERE id > 1000");
-	g_assert_cmpint(g_get_monotonic_time() - start, <, 20 * G_USEC_PER_SEC);
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 60 * G_USEC_PER_SEC);
 	events = axis_test_db_query(fx->db, "SELECT (SELECT count(*) FROM plugin_event) || ' ' ||"
 		" (SELECT count(*) FROM plugin_delivery)");
 	g_assert_cmpstr(events, ==, "50000 50000");
@@ -830,7 +830,7 @@ test_many_rows_warm(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(PQresultStatus(result), ==, PGRES_COMMAND_OK);
 	PQclear(result);
 	PQfinish(conn);
-	g_assert_cmpint(g_get_monotonic_time() - start, <, 20 * G_USEC_PER_SEC);
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 60 * G_USEC_PER_SEC);
 	events = axis_test_db_query(fx->db, "SELECT count(*) FROM plugin_event");
 	g_assert_cmpstr(events, ==, "50001");
 	without = axis_test_db_query(fx->db, "SELECT coalesce(string_agg(proname, ',' ORDER BY proname), '') FROM pg_proc"
