@@ -10,13 +10,17 @@
  * the answer to a PING.  In order:
  *
  *  1. Settle, and ask whether there is something to do; if not, the job ends.
- *  2. Connect with TLS, to the servers that are trusted first.  A server whose
- *     certificate nobody knows gets nothing, not even the nickname.
+ *  2. Connect with TLS, to the servers that are trusted first, a minute after
+ *     the last connection at the soonest.  A server whose certificate nobody
+ *     knows gets nothing, not even the nickname.
  *  3. NICK and USER; the welcome; the end of the message of the day; JOIN.
  *  4. Ten seconds later the work: files first, then searches, one message a
  *     minute, each counted and written before it is sent.
  *  5. QUIT after ten quiet minutes, when the source is switched off, changed
  *     or rests, or when Axis stops.
+ *
+ * When Axis is put out (a kick, a kill, a ban), that is in the database before
+ * it says QUIT, and no visit begins before it is.
  *
  * What Axis sends is this alone: NICK, USER, JOIN, NAMES, PRIVMSG to the
  * channel, PONG, PING, the answer to VERSION, and QUIT, one line in two seconds
@@ -46,6 +50,7 @@
 
 typedef enum
 {
+	PHASE_WAITING,	/* for the minute since the last connection */
 	PHASE_CONNECTING,
 	PHASE_REGISTERING,
 	PHASE_WELCOMED,
@@ -61,7 +66,8 @@ typedef enum
 	END_STOPPED,	/* the job or the daemon stops */
 	END_FAILED,	/* the connection failed or was lost: once more after a pause */
 	END_TURNED_AWAY,	/* the same, said by the network before its welcome */
-	END_REFUSED,	/* until a person acts */
+	END_REFUSED,	/* put out, or not let in: until a person acts */
+	END_NOT_LET_IN,	/* a refusal of a kind that Axis does not know: an hour; the third in a row stops it */
 	END_LATER,	/* the source rests for a while */
 	END_BROKEN	/* the database failed */
 } End;
@@ -111,6 +117,7 @@ struct _Visit
 	GMainContext        *loop;
 
 	Phase                phase;
+	gint64               connect_us;	/* it connects then */
 	gint64               since_us;	/* of the phase; the connection's and the registration's is one */
 	End                  end;
 	gchar               *why;	/* what came of it, a sentence */
@@ -137,12 +144,18 @@ struct _Visit
 	gint64               names_asked_us;	/* 0: not on their way */
 	GHashTable          *answered;	/* nickname -> gint64: when its VERSION was answered, within a minute */
 
-	/* The last words to Axis, and who offered a list unasked: strangers', so
-	 * that neither is written each time that it comes. */
+	/* What others can say again and again: the last words to Axis, who offered a
+	 * list unasked, the topic, another nickname.  Each is kept here and written
+	 * later, all of them once in the time of a line. */
 	gchar               *said;	/* (nullable) not written yet */
 	gchar               *said_by;
-	gint64               said_us;	/* the last were written then */
-	gchar               *offered_by;
+	gchar               *offered_by;	/* (nullable) the last that was seen */
+	gboolean             offered;	/* not written yet */
+	gchar               *topic;	/* (nullable) the last that was seen */
+	gboolean             topic_read;
+	gboolean             topic_new;	/* not written yet */
+	gboolean             renamed;	/* the nickname was changed, and that is not written yet */
+	gint64               kept_us;	/* the last were written then */
 
 	gint64               looked_us;
 	gint64               turn_us;	/* no message before it */
@@ -166,6 +179,9 @@ struct _Visit
 static void
 look(Visit *v);
 
+static void
+keep_words(Visit *v);
+
 static gboolean
 passed(
 	gint64 since_us,
@@ -174,14 +190,15 @@ passed(
 	return g_get_monotonic_time() - since_us >= (gint64)ms * 1000;
 }
 
-/* The visit is over: @why, a sentence, once. */
+/* The visit is over: @why, a sentence.  The first end holds, but that Axis was
+ * put out outweighs any other. */
 static void
 finish(
 	Visit *v,
 	End    end,
 	gchar *why
 ){
-	if (v->end != END_NONE) {
+	if (v->end != END_NONE && (end != END_REFUSED || v->end == END_REFUSED)) {
 		g_free(why);
 		return;
 	}
@@ -548,6 +565,25 @@ on_reached(
 	transfer_unref(t);
 }
 
+void
+axis_books_irc_reach_bot(
+	AxisOutboundConnectConfig *config_out,
+	const gchar               *address,
+	guint16                    port,
+	guint                      timeout_ms
+){
+	AxisOutboundConnectConfig config;
+
+	memset(&config, 0, sizeof(config));
+	config.host = address;
+	config.port = port;
+	config.peer = "the bot";
+	config.traffic = AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE;
+	config.public_only = TRUE;
+	config.timeout_ms = timeout_ms;
+	*config_out = config;
+}
+
 /* Goes for what @offer offers: outward, to a public address, and nothing is
  * ever written there. */
 static void
@@ -559,13 +595,7 @@ transfer_begin(
 	g_autofree gchar *address = axis_irc_offer_dup_address(offer);
 	AxisOutboundConnectConfig config;
 
-	memset(&config, 0, sizeof(config));
-	config.host = address;
-	config.port = offer->port;
-	config.peer = "the bot";
-	config.traffic = AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE;
-	config.public_only = TRUE;
-	config.timeout_ms = v->wait.reach;
+	axis_books_irc_reach_bot(&config, address, offer->port, v->wait.reach);
 	t->refs++;
 	v->in_flight++;
 	axis_outbound_connect_async(&config, t->cancellable, on_reached, t);
@@ -668,7 +698,8 @@ take_list(
 		if (GPOINTER_TO_INT(g_hash_table_lookup(v->names, key)) != 0 && !same_nick(nick, v->offered_by)) {
 			g_free(v->offered_by);
 			v->offered_by = g_strdup(nick);
-			(void)stored(v, axis_books_irc_note_offered(v->books, v->irc, nick, DB_ERROR(v)));
+			v->offered = TRUE;
+			keep_words(v);
 		}
 		return;
 	}
@@ -702,18 +733,42 @@ on_offer(
 	/* Any other is dropped without an answer. */
 }
 
-/* Writes the last words to Axis, once in the time of a line at most, however
- * many come. */
+/* Writes what others have said, once in the time of a line at most, however
+ * much comes: the last of each. */
 static void
-keep_said(Visit *v)
+keep_words(Visit *v)
 {
 	g_autofree gchar *said = NULL;
 
-	if (v->said == NULL || !passed(v->said_us, v->wait.line))
+	if ((v->said == NULL && !v->offered && !v->topic_new && !v->renamed) || !passed(v->kept_us, v->wait.line))
 		return;
+	v->kept_us = g_get_monotonic_time();
 	said = g_steal_pointer(&v->said);
-	v->said_us = g_get_monotonic_time();
-	(void)stored(v, axis_books_irc_note_said(v->books, v->irc, v->said_by, said, DB_ERROR(v)));
+	if (said != NULL && !stored(v, axis_books_irc_note_said(v->books, v->irc, v->said_by, said, DB_ERROR(v))))
+		return;
+	if (v->offered && !stored(v, axis_books_irc_note_offered(v->books, v->irc, v->offered_by, DB_ERROR(v))))
+		return;
+	v->offered = FALSE;
+	if (v->topic_new && !stored(v, axis_books_irc_note_topic(v->books, v->irc, v->topic, DB_ERROR(v))))
+		return;
+	v->topic_new = FALSE;
+	if (v->renamed && !stored(v, axis_books_irc_note_renamed(v->books, v->irc, v->nick, DB_ERROR(v))))
+		return;
+	v->renamed = FALSE;
+}
+
+/* The channel's topic, %NULL for none. */
+static void
+read_topic(
+	Visit       *v,
+	const gchar *topic
+){
+	if (v->topic_read && g_strcmp0(topic, v->topic) == 0)
+		return;
+	g_free(v->topic);
+	v->topic = g_strdup(topic);
+	v->topic_read = v->topic_new = TRUE;
+	keep_words(v);
 }
 
 /* A message or a notice to Axis. */
@@ -777,23 +832,25 @@ is_old(
 	return passed(*(const gint64 *)value, *(const guint *)user_data);
 }
 
-/* VERSION, from anyone: what Axis is, once a minute to one nickname, and ten
- * times a minute in all. */
+/* VERSION, from anyone, a server by its name too: what Axis is, once a minute
+ * to one who asks, and ten times a minute in all. */
 static void
 answer_version(
 	Visit       *v,
-	const gchar *nick
+	const gchar *who
 ){
-	g_autofree gchar *key = g_ascii_strdown(nick, -1);
+	g_autofree gchar *key = g_ascii_strdown(who, -1);
+	g_autofree gchar *line = axis_irc_ctcp_answer_new(who, "VERSION", VERSION_ANSWER);
 	gint64 *now;
 
+	/* (One who has no name to answer to takes nobody's place.) */
 	g_hash_table_foreach_remove(v->answered, is_old, &v->wait.turn);
-	if (g_hash_table_size(v->answered) >= MAX_ANSWERS || g_hash_table_contains(v->answered, key))
+	if (line == NULL || g_hash_table_size(v->answered) >= MAX_ANSWERS || g_hash_table_contains(v->answered, key))
 		return;
 	now = g_new(gint64, 1);
 	*now = g_get_monotonic_time();
 	g_hash_table_insert(v->answered, g_steal_pointer(&key), now);
-	send_line(v, axis_irc_ctcp_answer_new(nick, "VERSION", VERSION_ANSWER));
+	send_line(v, g_steal_pointer(&line));
 }
 
 static void
@@ -804,28 +861,27 @@ on_message(
 ){
 	const gchar *text;
 	gboolean to_me;
-	AxisIrcCtcp ctcp;
 	AxisIrcOffer offer;
 
-	/* (A server's name is no nickname: nothing of a server's passes for a
-	 * bot's.) */
-	if (line->n_params < 2 || line->nick[0] == '\0')
+	if (line->n_params < 2)
 		return;
 	text = line->params[line->n_params - 1];
 	to_me = same_nick(line->params[0], v->nick);
-	if (text[0] == '\001') {
-		if (notice)
-			return;
-		/* (Some ask as soon as Axis is there, and some ask the whole channel.) */
-		if (axis_irc_ctcp_parse(text, &ctcp) && strcmp(ctcp.command, "VERSION") == 0 &&
-		    (to_me || same_nick(line->params[0], v->irc->channel)))
-			answer_version(v, line->nick);
-		else if (to_me && v->phase == PHASE_IN && axis_irc_offer_parse(text, &offer))
-			on_offer(v, line->nick, &offer);
+	/* (Some ask as soon as Axis is there, some ask the whole channel, some ask by
+	 * the server's name, and some leave out the closing mark.) */
+	if (!notice && axis_irc_ctcp_asks(text, "VERSION")) {
+		if (to_me || same_nick(line->params[0], v->irc->channel))
+			answer_version(v, line->nick[0] != '\0' ? line->nick : line->sender);
 		return;
 	}
-	if (to_me && v->phase == PHASE_IN)
+	/* (A server's name is no nickname: nothing else of a server's passes for a
+	 * bot's.) */
+	if (line->nick[0] == '\0' || !to_me || v->phase != PHASE_IN)
+		return;
+	if (text[0] != '\001')
 		on_words(v, line->nick, text);
+	else if (!notice && axis_irc_offer_parse(text, &offer))
+		on_offer(v, line->nick, &offer);
 }
 
 /* ── The session ────────────────────────────────────────────────── */
@@ -862,6 +918,45 @@ register_as(
 	g_free(v->nick);
 	v->nick = g_strdup(nick);
 	send_line(v, axis_irc_line_new("NICK", params, NULL));
+}
+
+/* Whether a refusal names the channel, before its words. */
+static gboolean
+names_channel(
+	const Visit       *v,
+	const AxisIrcLine *line
+){
+	guint i;
+
+	for (i = 0; i + 1 < line->n_params; i++) {
+		if (same_nick(line->params[i], v->irc->channel))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The channel does not let Axis in, and why is none of what Axis knows. */
+static void
+not_let_in(
+	Visit             *v,
+	const AxisIrcLine *line
+){
+	g_autofree gchar *said = quoted(line);
+
+	if (v->phase == PHASE_JOINING && names_channel(v, line))
+		finish(v, END_NOT_LET_IN, g_strdup_printf("The channel %s did not let Axis in%s", v->irc->channel, said));
+}
+
+/* The network puts Axis into a channel that it did not ask for. */
+static void
+forwarded(
+	Visit       *v,
+	const gchar *channel
+){
+	g_autofree gchar *plain = axis_irc_text_plain(channel);
+
+	finish(v, END_REFUSED, g_strdup_printf("The network sends Axis to another channel, %s, and not to %s.", plain,
+		v->irc->channel));
 }
 
 /* The nickname is taken: with _1 behind it, then with _2. */
@@ -978,7 +1073,7 @@ on_number(
 	case 331:	/* no topic */
 	case 332:
 		if (here && v->phase >= PHASE_JOINING)
-			(void)stored(v, axis_books_irc_note_topic(v->books, v->irc, line->number == 332 ? last : NULL, DB_ERROR(v)));
+			read_topic(v, line->number == 332 ? last : NULL);
 		break;
 	case 353:	/* names: "<nickname> = <channel> :names" */
 		if (v->phase == PHASE_IN && line->n_params > 3 && same_nick(line->params[2], v->irc->channel))
@@ -997,7 +1092,9 @@ on_number(
 		v->looked_us = 0;
 		break;
 	case 404:
-		if (here)
+		if (v->phase == PHASE_JOINING)
+			not_let_in(v, line);
+		else if (here)
 			not_taken(v, line);
 		break;
 	case 432:
@@ -1006,14 +1103,14 @@ on_number(
 		break;
 	case 433:
 	case 436:
-	case 437:
-		nick_taken(v);
+	case 437:	/* a nickname, or a channel, that is not to be had now */
+		if (v->phase == PHASE_JOINING)
+			not_let_in(v, line);
+		else
+			nick_taken(v);
 		break;
 	case 464:
 		refused(v, line, "The network asks for a password");
-		break;
-	case 465:
-		refused(v, line, "The network has banned Axis");
 		break;
 	case 474:
 		if (here && v->phase == PHASE_JOINING)
@@ -1037,8 +1134,48 @@ on_number(
 			finish(v, END_LATER, g_strdup_printf("The channel %s cannot be joined now%s", v->irc->channel, said));
 		}
 		break;
-	default:
+	case 470:	/* "<nickname> <channel> <another> :words" */
+		if (here && v->phase == PHASE_JOINING)
+			forwarded(v, line->n_params > 3 ? line->params[2] : "which it does not name");
 		break;
+	default:
+		if (line->number >= 400)
+			not_let_in(v, line);
+		break;
+	}
+}
+
+/* What puts Axis out of the channel or of the network: a kick, a kill, a ban,
+ * and a connection that the server closes with the words of one.  It is looked
+ * for in what comes while Axis leaves, too. */
+static void
+on_put_out(
+	Visit             *v,
+	const AxisIrcLine *line
+){
+	guint i;
+
+	if (line->number == 465) {
+		refused(v, line, "The network has banned Axis");
+	} else if (strcmp(line->command, "KICK") == 0) {
+		if (line->n_params > 1 && same_nick(line->params[0], v->irc->channel) && same_nick(line->params[1], v->nick)) {
+			g_autofree gchar *said = line->n_params > 2 ? quoted(line) : g_strdup(".");
+
+			finish(v, END_REFUSED, g_strdup_printf("Axis was removed from the channel %s by one of its operators%s",
+				v->irc->channel, said));
+		}
+	} else if (strcmp(line->command, "KILL") == 0) {
+		if (line->n_params > 0 && same_nick(line->params[0], v->nick))
+			refused(v, line, "An operator of the network ended Axis's connection");
+	} else if (strcmp(line->command, "ERROR") == 0) {
+		for (i = 0; i < line->n_params; i++) {
+			g_autofree gchar *plain = axis_irc_text_plain(line->params[i]);
+
+			if (axis_books_irc_says_put_out(plain)) {
+				refused(v, line, "The network put Axis out");
+				break;
+			}
+		}
 	}
 }
 
@@ -1050,6 +1187,12 @@ on_line(
 	const gchar *last = line->n_params > 0 ? line->params[line->n_params - 1] : "";
 	gboolean own = same_nick(line->nick, v->nick);
 
+	/* (An ERROR closes the connection: nothing more is sent on it.) */
+	if (strcmp(line->command, "ERROR") == 0)
+		v->closed = TRUE;
+	on_put_out(v, line);
+	if (v->end != END_NONE)
+		return;
 	if (line->number > 0) {
 		on_number(v, line);
 	} else if (strcmp(line->command, "PING") == 0) {
@@ -1062,25 +1205,15 @@ on_line(
 	} else if (strcmp(line->command, "ERROR") == 0) {
 		g_autofree gchar *said = quoted(line);
 
-		/* (It is closing the connection: nothing more is sent on it.) */
-		v->closed = TRUE;
 		if (v->phase <= PHASE_REGISTERING)
 			finish(v, END_TURNED_AWAY, g_strdup_printf("The network turned Axis away%s", said));
 		else
 			finish(v, END_FAILED, g_strdup_printf("The network closed the connection%s", said));
-	} else if (strcmp(line->command, "KICK") == 0) {
-		if (line->n_params > 1 && same_nick(line->params[0], v->irc->channel) && same_nick(line->params[1], v->nick)) {
-			g_autofree gchar *said = line->n_params > 2 ? quoted(line) : g_strdup(".");
-
-			finish(v, END_REFUSED, g_strdup_printf("Axis was removed from the channel %s by one of its operators%s",
-				v->irc->channel, said));
-		}
-	} else if (strcmp(line->command, "KILL") == 0) {
-		if (line->n_params > 0 && same_nick(line->params[0], v->nick))
-			refused(v, line, "An operator of the network ended Axis's connection");
 	} else if (strcmp(line->command, "JOIN") == 0) {
 		if (own && line->n_params > 0 && same_nick(line->params[0], v->irc->channel))
 			joined(v);
+		else if (own && line->n_params > 0 && v->phase == PHASE_JOINING)
+			forwarded(v, line->params[0]);
 	} else if (strcmp(line->command, "PART") == 0) {
 		if (own && v->phase == PHASE_IN && line->n_params > 0 && same_nick(line->params[0], v->irc->channel))
 			finish(v, END_REFUSED, g_strdup_printf("Axis was taken out of the channel %s.", v->irc->channel));
@@ -1090,7 +1223,8 @@ on_line(
 			v->nick = g_strdup(last);
 			if (v->phase == PHASE_IN)
 				axis_books_irc_visit_joined(v->books, v->nick);
-			(void)stored(v, axis_books_irc_note_renamed(v->books, v->irc, v->nick, DB_ERROR(v)));
+			v->renamed = TRUE;
+			keep_words(v);
 		}
 	}
 	/* Everything else is dropped unread. */
@@ -1123,12 +1257,17 @@ on_read(
 	}
 	v->heard_us = g_get_monotonic_time();
 	v->pinged_us = 0;
-	/* (Nothing that comes after the end is read: Axis is leaving.) */
+	/* Nothing that comes after the end is answered: Axis is leaving.  Only that
+	 * it was put out meanwhile is seen still. */
 	while (axis_irc_line_take(&v->buffer, &p, &left, &text, &length)) {
 		AxisIrcLine line;
 
-		if (v->end == END_NONE && axis_irc_line_parse(text, length, &line))
+		if (!axis_irc_line_parse(text, length, &line))
+			continue;
+		if (v->end == END_NONE)
 			on_line(v, &line);
+		else
+			on_put_out(v, &line);
 	}
 	read_more(v);
 }
@@ -1201,6 +1340,28 @@ on_connected(
 	send_line(v, axis_irc_line_new("USER", user, "Axis"));
 }
 
+void
+axis_books_irc_reach_network(
+	AxisOutboundConnectConfig *config_out,
+	const gchar               *host,
+	guint16                    port,
+	const gchar *const        *first,
+	guint                      timeout_ms
+){
+	AxisOutboundConnectConfig config;
+
+	memset(&config, 0, sizeof(config));
+	config.host = host;
+	config.port = port;
+	config.peer = "the IRC network";
+	config.traffic = AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE;
+	config.public_only = TRUE;
+	config.tls = TRUE;
+	config.first = first;
+	config.timeout_ms = timeout_ms;
+	*config_out = config;
+}
+
 static void
 begin(Visit *v)
 {
@@ -1220,22 +1381,40 @@ begin(Visit *v)
 			g_ptr_array_add(first, one->address);
 	}
 	g_ptr_array_add(first, NULL);
-	memset(&config, 0, sizeof(config));
-	config.host = v->irc->host;
-	config.port = v->irc->port;
-	config.peer = "the IRC network";
-	config.traffic = AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE;
-	config.public_only = TRUE;
-	config.tls = TRUE;
+	axis_books_irc_reach_network(&config, v->irc->host, v->irc->port, (const gchar *const *)first->pdata, v->wait.welcome);
 	config.trust = is_trusted;
 	config.trust_data = v;
-	config.first = (const gchar *const *)first->pdata;
-	config.timeout_ms = v->wait.welcome;
 	v->phase = PHASE_CONNECTING;
 	v->since_us = g_get_monotonic_time();
 	v->in_flight++;
 	axis_job_context_set_progress(v->context, 0.1, "Connecting to the network");
 	axis_outbound_connect_async(&config, v->io, on_connected, v);
+}
+
+/* Connects, when a minute has gone by since the last connection, whatever
+ * became of that one: else once more when it has.  The source is looked at
+ * right before, as before a message. */
+static void
+begin_when_due(Visit *v)
+{
+	gboolean mine = FALSE;
+	gint64 wait_us = 0;
+
+	v->looked_us = g_get_monotonic_time();
+	if (!stored(v, axis_books_irc_connect_take(v->books, v->irc, v->wait.apart, &mine, &wait_us, DB_ERROR(v))))
+		return;
+	if (mine) {
+		v->looked_us = 0;
+		axis_books_irc_visit_waits(v->books, 0);
+		begin(v);
+	} else if (wait_us > 0) {
+		if (v->connect_us == 0)
+			axis_job_context_set_progress(v->context, 0.05, "Waiting: one connection a minute");
+		v->connect_us = v->looked_us + wait_us;
+		axis_books_irc_visit_waits(v->books, g_get_real_time() + wait_us);
+	} else {
+		finish(v, END_WELL, g_strdup("The source is off, rests, or was changed."));
+	}
 }
 
 /* ── The work ───────────────────────────────────────────────────── */
@@ -1347,6 +1526,10 @@ ask_file(Visit *v)
 		ask_names(v);
 		if (!passed(v->names_asked_us, v->wait.join))
 			return FALSE;
+		/* They do not come (a server that is busy says so, once): the ones that
+		 * were read last must do, and the next choice asks again. */
+		v->names_asked_us = 0;
+		g_clear_pointer(&v->names_next, g_hash_table_unref);
 	}
 	bots = axis_books_irc_bots_new(v->books, v->irc->source->id, DB_ERROR(v));
 	if (!stored(v, bots != NULL))
@@ -1516,7 +1699,9 @@ look(Visit *v)
 		if (can_send(v))
 			send_again(v);
 	} else if (g_get_monotonic_time() >= v->turn_us && can_send(v)) {
-		if (!ask_file(v) && v->end == END_NONE)
+		/* (Not behind a NAMES that waits for its line's time: the source is
+		 * looked at right before a message goes out.) */
+		if (!ask_file(v) && v->end == END_NONE && can_send(v))
 			(void)ask_search(v);
 	}
 	if (v->end != END_NONE)
@@ -1570,7 +1755,7 @@ on_tick(gpointer user_data)
 	pump(v);
 	if (v->end != END_NONE || v->phase == PHASE_LEAVING)
 		return G_SOURCE_CONTINUE;
-	keep_said(v);
+	keep_words(v);
 	/* A server that says nothing is asked, and left when it does not
 	 * answer. */
 	if (v->phase >= PHASE_WELCOMED) {
@@ -1583,6 +1768,10 @@ on_tick(gpointer user_data)
 		}
 	}
 	switch (v->phase) {
+	case PHASE_WAITING:
+		if (g_get_monotonic_time() >= v->connect_us || passed(v->looked_us, v->wait.look))
+			begin_when_due(v);
+		break;
 	case PHASE_CONNECTING:	/* (the helper has the same deadline) */
 	case PHASE_REGISTERING:
 		if (v->phase == PHASE_REGISTERING && passed(v->since_us, v->wait.welcome))
@@ -1689,6 +1878,8 @@ conclude(
 		return axis_books_irc_note_failure(v->books, v->irc, TRUE, v->why, error);
 	case END_REFUSED:
 		return axis_books_irc_rest(v->books, v->irc, "refused", 0, v->why, error);
+	case END_NOT_LET_IN:
+		return axis_books_irc_note_not_let_in(v->books, v->irc, v->why, error);
 	case END_LATER:
 		return axis_books_irc_rest(v->books, v->irc, "no_answer", v->nick_try >= NICKS ? 600 : 1800, v->why, error);
 	default:
@@ -1715,6 +1906,7 @@ visit_clear(Visit *v)
 	g_free(v->said);
 	g_free(v->said_by);
 	g_free(v->offered_by);
+	g_free(v->topic);
 	g_clear_error(&v->error);
 }
 
@@ -1730,6 +1922,7 @@ axis_books_irc_run(
 	GSource *tick;
 	GSource *stop;
 	gboolean wanted = FALSE;
+	gboolean told = FALSE;
 	gboolean ok;
 	Visit v;
 
@@ -1771,9 +1964,14 @@ axis_books_irc_run(
 	g_source_set_callback(tick, on_tick, &v, NULL);
 	g_source_attach(tick, v.loop);
 	g_message("books: a visit to the IRC channel begins");
-	begin(&v);
+	begin_when_due(&v);
 	while (v.end == END_NONE)
 		g_main_context_iteration(v.loop, TRUE);
+	/* That Axis was put out is written before it says goodbye, so that nothing
+	 * that happens meanwhile loses it.  What cannot be written is kept, and is
+	 * written before the next visit begins. */
+	if (v.end == END_REFUSED)
+		told = conclude(&v, NULL);
 	leave(&v);
 	g_source_destroy(stop);
 	g_source_unref(stop);
@@ -1784,10 +1982,10 @@ axis_books_irc_run(
 	g_main_context_unref(v.loop);
 	g_message("books: the visit to the IRC channel ended");
 
-	v.said_us = 0;
-	keep_said(&v);
+	v.kept_us = 0;
+	keep_words(&v);
 	/* What came of it first, so that what is left is settled by it. */
-	ok = v.end != END_BROKEN && conclude(&v, &local);
+	ok = v.end != END_BROKEN && (told || conclude(&v, &local));
 	if (!axis_books_irc_visit_end(books, ok ? &local : NULL))
 		ok = FALSE;
 	if (v.end == END_BROKEN && v.error != NULL)

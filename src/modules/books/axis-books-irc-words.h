@@ -96,6 +96,19 @@ axis_books_irc_said_of_file(
 	const AxisBooksIrcFile *file
 );
 
+/**
+ * axis_books_irc_says_put_out:
+ * @text: the words of an ERROR, with which a server closes the connection,
+ *   plain
+ *
+ * Whether they are those of a kill or a ban ("Killed", "banned", "G-lined"),
+ * and not of a connection that was lost ("Ping timeout").  Each is a word of
+ * its own, in any case: "skilled" is none.  In doubt it is one: a stop costs a
+ * person a click, and to come back can cost a ban.
+ */
+gboolean
+axis_books_irc_says_put_out(const gchar *text);
+
 G_END_DECLS
 
 #endif /* AXIS_BOOKS_IRC_WORDS_H */

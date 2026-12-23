@@ -1681,12 +1681,13 @@ axis_books_sources_tidy(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
 		(void)remove_folder(books, row_int(rows, i, 0, 0), row_int(rows, i, 1, 0));
-	if (!axis_books_irc_look(books, error))
+	if (!axis_db_pool_exec(books->pool, "DELETE FROM book_source_release WHERE found_at < now() - interval '1 day'", 0,
+			NULL, NULL, error) ||
+	    !axis_db_pool_exec(books->pool, "DELETE FROM book_source_use WHERE used_at < now() - interval '8 days'", 0, NULL,
+			NULL, error) ||
+	    !axis_db_pool_exec(books->pool, "DELETE FROM book_source_fetch WHERE updated_at < now() - interval '30 days'"
+			" AND NOT folder AND state NOT IN ('queued', 'fetching')", 0, NULL, NULL, error))
 		return FALSE;
-	return axis_db_pool_exec(books->pool, "DELETE FROM book_source_release WHERE found_at < now() - interval '1 day'", 0,
-			NULL, NULL, error) &&
-		axis_db_pool_exec(books->pool, "DELETE FROM book_source_use WHERE used_at < now() - interval '8 days'", 0, NULL,
-			NULL, error) &&
-		axis_db_pool_exec(books->pool, "DELETE FROM book_source_fetch WHERE updated_at < now() - interval '30 days'"
-			" AND NOT folder AND state NOT IN ('queued', 'fetching')", 0, NULL, NULL, error);
+	/* (Last: what fails there holds up none of the above.) */
+	return axis_books_irc_look(books, error);
 }

@@ -15,7 +15,9 @@
  *    nothing of it, whatever word is in the title or in the name;
  *  - one that says that nothing was found, or that the bot refuses, is read as
  *    that, whatever is in the title or in the name;
- *  - one that says it of another question is not of the one in hand.
+ *  - one that says it of another question is not of the one in hand;
+ *  - the words with which a server closes the connection are those of a kill
+ *    when it says "Killed", whatever is around it.
  *
  * Seeds (tests/fuzz/corpus/fuzz-irc-notice): every form of notice that
  * design.md, section 5b, names, for books whose titles have the bots' words.
@@ -121,6 +123,16 @@ check_file(
 		FAIL("a refusal is not read");
 }
 
+static void
+check_put_out(const gchar *words)
+{
+	g_autofree gchar *killed = g_strdup_printf("%s (Killed (%s))", words, words);
+
+	(void)axis_books_irc_says_put_out(words);
+	if (!axis_books_irc_says_put_out(killed))
+		FAIL("a kill is not read");
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -137,5 +149,6 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	}
 	if (file != NULL)
 		check_file(file, notice);
+	check_put_out(notice);
 	return 0;
 }

@@ -259,11 +259,12 @@ source_load(
 		" CASE WHEN s.rest_until > now() THEN s.rest_reason END, " US("s.rest_until") ", s.refusal, "
 		US("s.refused_at") ", s.installed_by, " US("s.installed_at") ", " US(TODAY " + interval '1 day'") ", " US("now()") ","
 		/* (A use dated in the future was written while the clock was ahead: it
-		 * holds nothing.) */
+		 * holds nothing.  But of IRC one that is dated less than a day ahead
+		 * counts, as it does before a message.) */
 		" (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = 'search' AND u.used_at >= " TODAY
-		"  AND u.used_at <= now()),"
+		"  AND (u.used_at <= now() OR (s.kind = 'irc' AND u.used_at < " AXIS_BOOKS_IRC_USED_BEFORE "))),"
 		" (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = 'fetch' AND u.used_at >= " TODAY
-		"  AND u.used_at <= now()), s.revision, s.rest_reason, (SELECT count(*) FROM book_source_fetch f"
+		"  AND (u.used_at <= now() OR (s.kind = 'irc' AND u.used_at < " AXIS_BOOKS_IRC_USED_BEFORE "))), s.revision, s.rest_reason, (SELECT count(*) FROM book_source_fetch f"
 		"  WHERE f.source_id = s.id AND f.state IN ('queued', 'fetching')), s.kind = 'irc', i.nickname"
 		" FROM book_source s LEFT JOIN book_irc i ON i.source_id = s.id WHERE ", where,
 		/* (IRC last: of two releases that are equal in everything, one of an
@@ -2539,6 +2540,7 @@ axis_books_sources_search(
 	const gchar               *author,
 	const gchar               *isbn,
 	gboolean                   by_hand,
+	gboolean                   person,
 	GCancellable              *cancellable,
 	AxisIndexerSearchResult  **result_out,
 	GHashTable               **facts_out,
@@ -2575,7 +2577,7 @@ axis_books_sources_search(
 		g_ptr_array_add(result->parts, part);
 		/* IRC is asked in the background, and answers from the list it kept. */
 		if (source->irc) {
-			ok = axis_books_irc_search(books, source, book_id, by_hand, part, &use_id, error) &&
+			ok = axis_books_irc_search(books, source, book_id, by_hand, person, part, &use_id, error) &&
 				(use_id == 0 || load_results(books, source, use_id, result, facts, &part->n_releases, error));
 			continue;
 		}

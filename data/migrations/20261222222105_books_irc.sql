@@ -34,9 +34,10 @@
 -- change allow everything the old ones did; each is added NOT VALID and
 -- then validated, which reads its table once.  The migration runs in one
 -- transaction, so book_source, book_source_use and book_search are locked
--- from their first change until the commit: a book's search waits for that
--- long.  Dropping NOT NULL and the new column with its default rewrite no
--- table.
+-- from their first change until the commit, and book and book_source_fetch,
+-- which the new tables refer to, are locked against writes: a book's search
+-- waits for that long.  Dropping NOT NULL and the new column with its default
+-- rewrite no table.
 
 ALTER TABLE book_source ADD COLUMN kind text NOT NULL DEFAULT 'definition';
 ALTER TABLE book_source ALTER COLUMN definition DROP NOT NULL;
@@ -78,6 +79,13 @@ CREATE TABLE book_irc (
 	-- how many searches in a row the search bot said nothing to.
 	refusals          integer     NOT NULL DEFAULT 0,
 	silent            integer     NOT NULL DEFAULT 0,
+	-- How often in a row the channel did not let Axis in, with a refusal that
+	-- Axis does not know.
+	not_let_in        integer     NOT NULL DEFAULT 0,
+	-- When Axis last began to connect.  The next connection is a minute later
+	-- at the soonest, whatever ended the last one: a daemon that starts again
+	-- and again does not connect each time.
+	connected_at      timestamptz,
 	-- When Axis was last in the channel, and the channel's topic then.
 	joined_at         timestamptz,
 	topic             text,
@@ -89,13 +97,16 @@ CREATE TABLE book_irc (
 	-- taken, and the source's row says so.
 	offered_by        text,
 	offered_at        timestamptz,
+	-- Goes up each time that the settings are saved: a form carries the one
+	-- that it was drawn with.
+	saves             integer     NOT NULL DEFAULT 1,
 
 	CONSTRAINT book_irc_form CHECK (
 		(channel IS NULL OR channel ~ '^#[^\x01-\x20\x7f,:]{1,49}$')
 		AND (search_bot IS NULL OR search_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$')
 		AND (list_bot IS NULL OR list_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$')
 		AND (nickname IS NULL OR nickname ~ '^[A-Za-z][A-Za-z0-9_-]{2,23}$')
-		AND failures >= 0 AND refusals >= 0 AND silent >= 0
+		AND failures >= 0 AND refusals >= 0 AND silent >= 0 AND not_let_in >= 0 AND saves > 0
 		AND (failures = 0) = (failing_since IS NULL)
 		AND (topic IS NULL OR char_length(topic) BETWEEN 1 AND 400)
 		AND (said IS NULL OR char_length(said) BETWEEN 1 AND 200)

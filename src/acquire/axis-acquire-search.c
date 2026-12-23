@@ -102,6 +102,7 @@ typedef struct
 	gboolean               how_begun;	/* "Asked ...: " was just written */
 	GString               *source_errors;
 	guint                  n_sources;
+	gboolean               answered;	/* one of them answered now, and not from what it kept of an earlier day */
 	AxisAcquireClients     clients;
 	gint64                 search_id;
 	GPtrArray             *deferred;	/* Deferred */
@@ -1773,12 +1774,14 @@ ask_own_sources(
 		s->n_sources++;
 		if (part->asked && part->problem == NULL) {
 			g_string_append_printf(s->how, "%s%s, a direct source%s: %u %s", s->how->len > 0 ? "; " : "", part->name,
-				part->cached ? ", from a search a moment ago" : "", part->n_releases,
-				part->n_releases == 1 ? "release" : "releases");
+				part->cached ? ", from a search a moment ago" : part->kept ? ", from an answer that was kept" : "",
+				part->n_releases, part->n_releases == 1 ? "release" : "releases");
 			answered = TRUE;
+			s->answered = s->answered || !part->kept;
 		} else if (part->not_asked != NULL) {
 			g_string_append_printf(s->how, "%s%s not asked, %s", s->how->len > 0 ? "; " : "", part->name,
 				part->not_asked);
+			later = later || part->later;
 		} else if (part->problem != NULL) {
 			g_string_append_printf(s->source_errors, "%s%s: %s", s->source_errors->len > 0 ? "; " : "", part->name,
 				part->problem);
@@ -1867,6 +1870,7 @@ ask_indexers(
 		g_string_append(s->how, "no indexer answered");
 	}
 	g_ptr_array_add(s->results, result);
+	s->answered = TRUE;
 	/* What else the module asks for (none, for every search but an anime
 	 * series'): after the first request, and only when it could be made. */
 	for (i = 0; more && i < s->want->asks->len; i++) {
@@ -2504,7 +2508,17 @@ axis_acquire_run_search(
 		ok = FALSE;
 		goto out;
 	}
-	if (s.source_errors->len > 0) {
+	/* What a source kept of an earlier day, with nothing in it to take, is no
+	 * answer of today: with every other one failed, this is a search that could
+	 * not be made, and it says nothing of what is searched for. */
+	if (!list && !s.answered && s.source_errors->len > 0 && report.tries == 0 && (strcmp(outcome, "nothing_found") == 0 ||
+	    strcmp(outcome, "none_acceptable") == 0 || strcmp(outcome, "exhausted") == 0)) {
+		g_autofree gchar *kept = g_steal_pointer(&text);
+
+		outcome = "indexer_error";
+		text = g_strdup_printf("The indexers could not be searched: %s. An answer that was kept has nothing to take: %s",
+			s.source_errors->str, kept);
+	} else if (s.source_errors->len > 0) {
 		g_autofree gchar *more = g_strdup_printf("%s (Not every indexer answered: %s.)", text, s.source_errors->str);
 
 		g_free(text);

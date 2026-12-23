@@ -83,6 +83,7 @@ typedef struct
 	gint64               book_id;
 	gint64               title_id;
 	gboolean             by_hand;	/* a manual search, or a grab by hand */
+	gboolean             person;	/* a person's search, by hand or not */
 	gchar               *title;
 	gchar               *author;	/* nullable: its first author */
 	/* Its format profile. */
@@ -413,6 +414,7 @@ load(
 	book = g_new0(Book, 1);
 	book->self = self;
 	book->by_hand = target->by_hand;
+	book->person = target->person;
 	axis_db_result_get_int64(row, 0, 0, &book->book_id);
 	axis_db_result_get_int64(row, 0, 1, &book->title_id);
 	book->title = g_strdup(axis_db_result_get_text(row, 0, 2));
@@ -1347,7 +1349,7 @@ sources_search(
 
 	g_clear_pointer(&book->direct, g_hash_table_unref);
 	return axis_books_sources_search(data, book->book_id, request->title, request->author, book->isbn, book->by_hand,
-		cancellable, result, &book->direct, error);
+		book->person, cancellable, result, &book->direct, error);
 }
 
 static gboolean

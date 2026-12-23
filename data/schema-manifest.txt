@@ -481,17 +481,20 @@ column	book_ingest_calibre.ingest_root_id	type=bigint	null=no	default=	identity=
 column	book_ingest_calibre.set_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_ingest_calibre.set_by	type=text	null=yes	default=	identity=	generated=
 column	book_irc.channel	type=text	null=yes	default=	identity=	generated=
+column	book_irc.connected_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_irc.failing_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_irc.failures	type=integer	null=no	default=0	identity=	generated=
 column	book_irc.joined_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_irc.list_bot	type=text	null=yes	default=	identity=	generated=
 column	book_irc.nickname	type=text	null=yes	default=	identity=	generated=
+column	book_irc.not_let_in	type=integer	null=no	default=0	identity=	generated=
 column	book_irc.offered_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_irc.offered_by	type=text	null=yes	default=	identity=	generated=
 column	book_irc.refusals	type=integer	null=no	default=0	identity=	generated=
 column	book_irc.said	type=text	null=yes	default=	identity=	generated=
 column	book_irc.said_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_irc.said_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc.saves	type=integer	null=no	default=1	identity=	generated=
 column	book_irc.search_bot	type=text	null=yes	default=	identity=	generated=
 column	book_irc.silent	type=integer	null=no	default=0	identity=	generated=
 column	book_irc.source_id	type=bigint	null=no	default=	identity=	generated=
@@ -2603,7 +2606,7 @@ constraint	book_ingest_calibre.book_ingest_calibre_calibre_root_id_fkey	type=for
 constraint	book_ingest_calibre.book_ingest_calibre_form	type=check	definition=CHECK ingest_root_id <> calibre_root_id AND set_by IS NULL OR char_lengthset_by >= 1 AND char_lengthset_by <= 200	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_ingest_root_id_fkey	type=foreign key	columns=ingest_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_pkey	type=primary key	columns=ingest_root_id	nulls=distinct	deferrable=no	valid=yes
-constraint	book_irc.book_irc_form	type=check	definition=CHECK channel IS NULL OR channel ~ '^#[^\x01-\x20\x7f,:]{1,49}$'::text AND search_bot IS NULL OR search_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND list_bot IS NULL OR list_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND nickname IS NULL OR nickname ~ '^[A-Za-z][A-Za-z0-9_-]{2,23}$'::text AND failures >= 0 AND refusals >= 0 AND silent >= 0 AND failures = 0 = failing_since IS NULL AND topic IS NULL OR char_lengthtopic >= 1 AND char_lengthtopic <= 400 AND said IS NULL OR char_lengthsaid >= 1 AND char_lengthsaid <= 200 AND said_by IS NULL OR char_lengthsaid_by >= 1 AND char_lengthsaid_by <= 60 AND said IS NULL = said_at IS NULL AND offered_by IS NULL OR offered_by ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND offered_by IS NULL = offered_at IS NULL	deferrable=no	valid=yes
+constraint	book_irc.book_irc_form	type=check	definition=CHECK channel IS NULL OR channel ~ '^#[^\x01-\x20\x7f,:]{1,49}$'::text AND search_bot IS NULL OR search_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND list_bot IS NULL OR list_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND nickname IS NULL OR nickname ~ '^[A-Za-z][A-Za-z0-9_-]{2,23}$'::text AND failures >= 0 AND refusals >= 0 AND silent >= 0 AND not_let_in >= 0 AND saves > 0 AND failures = 0 = failing_since IS NULL AND topic IS NULL OR char_lengthtopic >= 1 AND char_lengthtopic <= 400 AND said IS NULL OR char_lengthsaid >= 1 AND char_lengthsaid <= 200 AND said_by IS NULL OR char_lengthsaid_by >= 1 AND char_lengthsaid_by <= 60 AND said IS NULL = said_at IS NULL AND offered_by IS NULL OR offered_by ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND offered_by IS NULL = offered_at IS NULL	deferrable=no	valid=yes
 constraint	book_irc.book_irc_pkey	type=primary key	columns=source_id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_irc.book_irc_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_irc_certificate.book_irc_certificate_form	type=check	definition=CHECK sha256 ~ '^[0-9a-f]{64}$'::text AND address ~ '^[0-9a-f.:]{2,45}$'::text AND subject IS NULL OR char_lengthsubject >= 1 AND char_lengthsubject <= 200 AND subject !~ '[\x01-\x1f\x7f]'::text AND trusted_by IS NULL OR char_lengthtrusted_by >= 1 AND char_lengthtrusted_by <= 200 AND trusted_by IS NULL = trusted_at IS NULL	deferrable=no	valid=yes

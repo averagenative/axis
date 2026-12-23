@@ -160,12 +160,13 @@ axis_irc_line_new(
 	const gchar        *text
 );
 
-/* The answer to a CTCP request of @nick, a NOTICE with "@command @text"
- * between two \001; refused as axis_irc_line_new() refuses.  The two \001 are
- * the only control characters it has. */
+/* The answer to a CTCP request of @who, a nickname or a server's name
+ * ("irc.example.org"): a NOTICE with "@command @text" between two \001;
+ * refused as axis_irc_line_new() refuses.  The two \001 are the only control
+ * characters it has. */
 gchar *
 axis_irc_ctcp_answer_new(
-	const gchar *nick,
+	const gchar *who,
 	const gchar *command,
 	const gchar *text
 );
@@ -200,6 +201,15 @@ gboolean
 axis_irc_ctcp_parse(
 	const gchar *text,
 	AxisIrcCtcp *ctcp
+);
+
+/* Whether @text is a CTCP request of @command, in any case, with its closing
+ * \001 or without one: for a request whose answer does not depend on what
+ * follows, so that nothing is lost when that was cut off. */
+gboolean
+axis_irc_ctcp_asks(
+	const gchar *text,
+	const gchar *command
 );
 
 /**

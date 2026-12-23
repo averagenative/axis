@@ -18,7 +18,9 @@
  *    so does an answer that nothing was found.
  *  - The nickname is an administrator's choice and is kept; Axis says what it
  *    is when it is asked; and after a kick, a ban or a refusal the source stops
- *    until a person acts.  Nothing here goes around that.
+ *    until a person tries the connection.  Nothing here goes around that, and
+ *    nothing else ends it: no other network, channel or nickname, no restart.
+ *  - One connection a minute at most, whatever ended the last one.
  *  - A server is known by a certificate that verifies, or by one whose SHA-256
  *    an administrator has trusted, 16 at most.  Any other gets nothing.
  *  - A bot's failure is held against that bot.  A fetch from IRC never ends as
@@ -27,7 +29,8 @@
  * Everything that must survive a restart is a row: the settings, the
  * certificates, every search with its list, every request, the counted uses,
  * the rest and the failures in a row.  Only the visit itself is in memory
- * (axis_books_irc_visit_info()).
+ * (axis_books_irc_visit_info()), and a stop that the database did not take:
+ * that is written before anything else is done, and no visit begins before.
  *
  * For the module's own files, and their tests.  Threads: everything here
  * blocks on the database: call it from a worker thread.
@@ -65,7 +68,7 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_IRC_MAX_TRUSTED   16	/* certificates */
 #define AXIS_BOOKS_IRC_MAX_TRIES     3	/* of one search */
 #define AXIS_BOOKS_IRC_MAX_SILENT    3	/* searches in a row, and the source rests for a day */
-#define AXIS_BOOKS_IRC_MAX_REFUSALS  3	/* before the welcome, in a row: until a person acts */
+#define AXIS_BOOKS_IRC_MAX_REFUSALS  3	/* in a row, before the welcome or of an unknown kind: until a person acts */
 #define AXIS_BOOKS_IRC_MAX_FILES     4	/* requests in hand, each at another bot */
 #define AXIS_BOOKS_IRC_MAX_REQUESTS  4	/* of one fetch */
 #define AXIS_BOOKS_IRC_BOOK_SEARCHES 3	/* of one book: the scheduler asks no more after them */
@@ -84,6 +87,13 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_IRC_FETCH_S       86400	/* a fetch waits no longer */
 #define AXIS_BOOKS_IRC_STOPPED_S     3600	/* the rest after a person stopped the job */
 #define AXIS_BOOKS_IRC_NOTICE_S      3600	/* not reached for this long: a notice */
+#define AXIS_BOOKS_IRC_NOT_LET_IN_S  3600	/* the rest after a refusal of the channel that Axis does not know */
+#define AXIS_BOOKS_IRC_APART_S       60	/* between two connections, at least */
+
+/* A use of the source counts for its day when it is dated before this, in SQL:
+ * one that is dated a little ahead was made before the clock was put back.
+ * One of years ahead is of a clock that was wrong, and holds nothing. */
+#define AXIS_BOOKS_IRC_USED_BEFORE   "now() + interval '1 day'"
 
 /* ── The source ─────────────────────────────────────────────────── */
 
@@ -124,6 +134,8 @@ typedef struct
  * @said, @said_by, @said_us: the last words to Axis
  * @offered_by, @offered_us: (nullable): who offered a list and was not one of
  *   the two bots
+ * @connected_us: when Axis last began to connect, 0 for never
+ * @saves: how often the settings were saved, from 1: a form carries it
  * @trusted: (element-type AxisBooksIrcCertificate): the last one met first
  * @unknown: (nullable): the certificate that a person is asked about
  *
@@ -153,6 +165,8 @@ typedef struct
 	gint64                   said_us;
 	gchar                   *offered_by;
 	gint64                   offered_us;
+	gint64                   connected_us;
+	gint                     saves;
 	GPtrArray               *trusted;
 	AxisBooksIrcCertificate *unknown;
 } AxisBooksIrc;
@@ -169,8 +183,19 @@ axis_books_irc_load(
 	GError       **error
 );
 
+/* When a visit that begins now connects: 0 for at once, else the time at which
+ * the minute since the last connection is over. */
+gint64
+axis_books_irc_connects_at(const AxisBooksIrc *irc);
+
+/* How many of the day's searches the scheduler may use: half, rounded down. */
+guint
+axis_books_irc_scheduled_day(const AxisBooksSource *source);
+
 /**
  * AxisBooksIrcSettings:
+ * @saves: the settings that the person looked at (AxisBooksIrc.saves), 0 when
+ *   nobody looked at any
  *
  * What an administrator sets, each as it was typed: "" (or %NULL) for the
  * network, the channel and the search bot that the code names, and for no
@@ -185,6 +210,7 @@ typedef struct
 	const gchar *list_bot;
 	gint64       searches_day;
 	gint64       files_day;
+	gint64       saves;
 } AxisBooksIrcSettings;
 
 /**
@@ -193,10 +219,11 @@ typedef struct
  *
  * Saves the settings.  Another network, channel or search bot raises the
  * source's revision: the lists that were kept are forgotten, and what is in
- * hand ends.  Another network forgets its certificates too, and ends a rest.
- * Nothing else here ends one that waits for a person.  Fails with
- * %AXIS_BOOKS_ERROR_INVALID, saying which setting is wrong, and with
- * %AXIS_BOOKS_ERROR_REFUSED when the source was changed meanwhile.
+ * hand ends.  Another network forgets its certificates too, and ends a rest,
+ * but not the stop after a kick, a ban or a refusal: nothing here ends that
+ * one.  Fails with %AXIS_BOOKS_ERROR_INVALID, saying which setting is wrong,
+ * and with %AXIS_BOOKS_ERROR_REFUSED when the source or any of its settings
+ * was changed since the person looked.
  */
 gboolean
 axis_books_irc_set(
@@ -227,8 +254,10 @@ axis_books_irc_untrust(
 );
 
 /* Try the connection: ends any rest, and queues a visit that connects, joins,
- * reads the topic and leaves, with no message to the channel.  Refused while
- * the source is off. */
+ * reads the topic and leaves, with no message to the channel.  It connects a
+ * minute after the last connection at the soonest (axis_books_irc_connects_at()).
+ * Refused while the source is off, and when Axis was put out and no page could
+ * say so yet. */
 gboolean
 axis_books_irc_try(
 	AxisBooks  *books,
@@ -240,12 +269,14 @@ axis_books_irc_try(
 /**
  * AxisBooksIrcVisitInfo:
  * @running: a visit runs
+ * @connects_us: it waits until then before it connects, 0 when it does not wait
  * @joined_us: since when it is in the channel, 0 before that
  * @nick: (nullable): the nickname it has there
  */
 typedef struct
 {
 	gboolean  running;
+	gint64    connects_us;
 	gint64    joined_us;
 	gchar    *nick;
 } AxisBooksIrcVisitInfo;
@@ -274,6 +305,13 @@ void
 axis_books_irc_visit_joined(
 	AxisBooks   *books,
 	const gchar *nick
+);
+
+/* It connects at @connects_us (0: now). */
+void
+axis_books_irc_visit_waits(
+	AxisBooks *books,
+	gint64     connects_us
 );
 
 gboolean
@@ -310,6 +348,7 @@ typedef struct
 	guint reach;	/* for a connection to a bot: a minute */
 	guint idle;	/* without a byte from it: 2 minutes */
 	guint file;	/* for a file in all: an hour */
+	guint apart;	/* between two connections: a minute */
 } AxisBooksIrcTuning;
 
 void
@@ -384,7 +423,9 @@ axis_books_irc_call(
 );
 
 /* What a visit met: the source rests for @rest_s seconds (0: until a person
- * acts) for @reason, a rest of book_source, said as @text. */
+ * acts) for @reason, a rest of book_source, said as @text.  "refused" holds
+ * whatever the source is by now, and is kept in memory when it cannot be
+ * written (%FALSE): every other is of the source that @irc was loaded as. */
 gboolean
 axis_books_irc_rest(
 	AxisBooks           *books,
@@ -404,6 +445,35 @@ axis_books_irc_note_failure(
 	const AxisBooksIrc  *irc,
 	gboolean             turned_away,
 	const gchar         *text,
+	GError             **error
+);
+
+/* The channel did not let Axis in, with a refusal that Axis does not know: an
+ * hour's rest; the third in a row stops the source until a person acts. */
+gboolean
+axis_books_irc_note_not_let_in(
+	AxisBooks           *books,
+	const AxisBooksIrc  *irc,
+	const gchar         *text,
+	GError             **error
+);
+
+/**
+ * axis_books_irc_connect_take:
+ * @apart_ms: the wait between two connections
+ * @mine: (out): Axis may connect now, and that is written
+ * @wait_us: (out): else how long it waits, 0 when the source is off, was
+ *   changed or rests, and nobody is to connect
+ *
+ * One look, right before a connection.
+ */
+gboolean
+axis_books_irc_connect_take(
+	AxisBooks           *books,
+	const AxisBooksIrc  *irc,
+	guint                apart_ms,
+	gboolean            *mine,
+	gint64              *wait_us,
 	GError             **error
 );
 
@@ -526,10 +596,12 @@ axis_books_irc_ask(
  * @waiting: a search of the book waits
  * @asked_us: it was asked then, and its list is awaited; else 0
  * @answered_us: when the kept answer came, 0 for none
- * @files: how many files that answer has, 0 when the bot found nothing
+ * @files: how many files that answer has that Axis can use
+ * @listed: that answer was a list, else the bot found nothing
  * @again: a person may ask the channel again
  * @arriving: the answer has come, and the book's search with it has not run
- * @why: (nullable): why the channel is not asked
+ * @why: (nullable): why the channel is not asked, also when a search of the
+ *   book waits for what is not over soon
  *
  * Where the channel's answer about a book stands, for its manual search.
  */
@@ -540,6 +612,7 @@ typedef struct
 	gint64    asked_us;
 	gint64    answered_us;
 	guint     files;
+	gboolean  listed;
 	gboolean  again;
 	gboolean  arriving;
 	gchar    *why;
@@ -563,8 +636,9 @@ axis_books_irc_part(
  * @source: its row
  * @by_hand: a manual search, which asks the channel at once when no answer is
  *   kept
+ * @person: a person's search (a manual one, or Search now)
  * @part: the source's share of the book's search: its problem, whether it
- *   answers later, or that it answered
+ *   answers later, or that it answered, with what it kept
  * @use_id: (out): the use whose releases are the kept list's, 0 for none
  *
  * IRC's part of a book's search: from the list that is kept, as a use of the
@@ -576,6 +650,7 @@ axis_books_irc_search(
 	const AxisBooksSource  *source,
 	gint64                  book_id,
 	gboolean                by_hand,
+	gboolean                person,
 	AxisIndexerSearchPart  *part,
 	gint64                 *use_id,
 	GError                **error
@@ -855,6 +930,28 @@ axis_books_irc_run(
 	AxisBooks       *books,
 	AxisJobContext  *context,
 	GError         **error
+);
+
+/* How the network is connected to, and a bot at the address that it offers:
+ * of the traffic kind of the book sources, which the outbound interface holds,
+ * and at public addresses alone.  The network's has TLS, and refuses a
+ * certificate that does not verify unless the caller sets who decides
+ * (AxisOutboundConnectConfig.trust).  @config borrows what it is given. */
+void
+axis_books_irc_reach_network(
+	AxisOutboundConnectConfig *config,
+	const gchar               *host,
+	guint16                    port,
+	const gchar *const        *first,
+	guint                      timeout_ms
+);
+
+void
+axis_books_irc_reach_bot(
+	AxisOutboundConnectConfig *config,
+	const gchar               *address,
+	guint16                    port,
+	guint                      timeout_ms
 );
 
 /* ── The pages and the notices (axis-books-irc-page.c) ──────────── */

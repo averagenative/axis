@@ -120,6 +120,7 @@ def dcc_seeds():
     out["chat"] = b"\x01DCC CHAT chat 16909060 5000\x01"
     out["resume"] = b"\x01DCC RESUME " + under + b" 5000 77\x01"
     out["version"] = b"\x01VERSION\x01"
+    out["version-without-end"] = b"\x01VERSION"
     out["control"] = b"\x01DCC SEND Led\x02ger.epub 16909060 5000 77\x01"
     return out
 
@@ -234,6 +235,10 @@ def notice_seeds():
         "found-nothing": one(b"Sorry, your search for \"" + question + b"\" returned 0 matches"),
         "found-nothing-bare": one(b"No matches for " + question.lower() + b"."),
         "denied": one(b"Search denied. You have an earlier list to collect."),
+        # What a server says as it closes the connection.
+        "closed-killed": one(b"Closing Link: saltmere_reader[home.example.net] (Killed (Warden (no bots please)))"),
+        "closed-glined": one(b"Closing Link: saltmere_reader[home.example.net] (G-lined: programs are not allowed)"),
+        "closed-timeout": one(b"Closing Link: the_banned_reader[home.example.net] (Ping timeout: 240 seconds)"),
         "too-many": one(b"Sorry, too many searches are running. Try again later."),
         "earlier-question": one(b"Sorry, your search for \"copper lanterns sample\" returned 0 matches"),
         "earlier-question-alike": one(b"Sorry, your search for \"search for copper\" returned 0 matches", b"Search For", b""),

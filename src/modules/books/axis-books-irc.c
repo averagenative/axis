@@ -109,10 +109,13 @@ clock_text(void)
 struct _AxisBooksIrcMemory
 {
 	GMutex              settling;	/* held while a visit begins or ends, and while the minute's look settles */
+	GMutex              refusing;	/* held while the stop that waits below is written */
 	GMutex              lock;	/* the members below */
 	gboolean            running;
+	gint64              connects_us;
 	gint64              joined_us;
 	gchar              *nick;
+	gchar              *refusal;	/* nullable: Axis was put out, and the database does not say so yet */
 	AxisBooksIrcTuning  tuning;
 };
 
@@ -122,6 +125,7 @@ axis_books_irc_memory_new(void)
 	struct _AxisBooksIrcMemory *memory = g_new0(struct _AxisBooksIrcMemory, 1);
 
 	g_mutex_init(&memory->settling);
+	g_mutex_init(&memory->refusing);
 	g_mutex_init(&memory->lock);
 	return memory;
 }
@@ -132,8 +136,10 @@ axis_books_irc_memory_free(struct _AxisBooksIrcMemory *memory)
 	if (memory == NULL)
 		return;
 	g_mutex_clear(&memory->settling);
+	g_mutex_clear(&memory->refusing);
 	g_mutex_clear(&memory->lock);
 	g_free(memory->nick);
+	g_free(memory->refusal);
 	g_free(memory);
 }
 
@@ -147,6 +153,7 @@ remember(
 
 	g_mutex_lock(&memory->lock);
 	memory->running = running;
+	memory->connects_us = 0;
 	if (nick == NULL)
 		memory->joined_us = 0;
 	else if (memory->joined_us == 0)
@@ -165,6 +172,7 @@ axis_books_irc_visit_info(
 
 	g_mutex_lock(&memory->lock);
 	info->running = memory->running;
+	info->connects_us = memory->connects_us;
 	info->joined_us = memory->joined_us;
 	info->nick = g_strdup(memory->nick);
 	g_mutex_unlock(&memory->lock);
@@ -212,7 +220,8 @@ axis_books_irc_get_tuning(
 		900000,		/* steady */
 		60000,		/* reach */
 		120000,		/* idle */
-		3600000		/* file */
+		3600000,	/* file */
+		AXIS_BOOKS_IRC_APART_S * 1000	/* apart */
 	};
 	const guint *from = (const guint *)&own;
 	guint *to = (guint *)tuning;
@@ -323,8 +332,8 @@ axis_books_irc_load(
 	id = int_text(irc->source->id);
 	params[0] = id;
 	if (!axis_db_pool_exec(books->pool, "SELECT channel, search_bot, list_bot, failures, " US("failing_since") ", refusals,"
-	        " silent, " US("joined_at") ", topic, said, said_by, " US("said_at") ", offered_by, " US("offered_at")
-	        " FROM book_irc WHERE source_id = $1::bigint", 1, params, &row, error))
+	        " silent, " US("joined_at") ", topic, said, said_by, " US("said_at") ", offered_by, " US("offered_at") ", "
+	        US("connected_at") ", saves FROM book_irc WHERE source_id = $1::bigint", 1, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)
 		return fail(error, AXIS_BOOKS_ERROR_NOT_FOUND, "the IRC source has no settings in the database");
@@ -352,6 +361,8 @@ axis_books_irc_load(
 	irc->said_us = row_int(row, 0, 11, 0);
 	irc->offered_by = g_strdup(axis_db_result_get_text(row, 0, 12));
 	irc->offered_us = row_int(row, 0, 13, 0);
+	irc->connected_us = row_int(row, 0, 14, 0);
+	irc->saves = (gint)row_int(row, 0, 15, 0);
 	if (!load_certificates(books, irc, id, error))
 		return FALSE;
 	*irc_out = g_steal_pointer(&irc);
@@ -418,6 +429,9 @@ unless_default(
 	return value != NULL && g_ascii_strcasecmp(value, own) != 0 ? value : NULL;
 }
 
+/* Whether another network ($7) ends the rest: not that of a refusal. */
+#define ENDS_REST "$7::boolean AND rest_reason IS DISTINCT FROM 'refused'"
+
 gboolean
 axis_books_irc_set(
 	AxisBooks                   *books,
@@ -427,6 +441,7 @@ axis_books_irc_set(
 ){
 	g_autoptr(AxisBooksIrc) irc = NULL;
 	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) saved = NULL;
 	g_autofree gchar *nickname = typed(settings->nickname);
 	g_autofree gchar *network_text = typed(settings->network);
 	g_autofree gchar *channel_text = typed(settings->channel);
@@ -436,6 +451,7 @@ axis_books_irc_set(
 	g_autofree gchar *channel = NULL;
 	g_autofree gchar *id = NULL;
 	g_autofree gchar *looked = int_text(revision);
+	g_autofree gchar *saves = int_text(settings->saves);
 	g_autofree gchar *searches = int_text(settings->searches_day);
 	g_autofree gchar *files = int_text(settings->files_day);
 	const gchar *search_bot = search_text[0] == '@' ? search_text + 1 : search_text;
@@ -492,15 +508,15 @@ axis_books_irc_set(
 	if (conn == NULL)
 		return FALSE;
 	/* A new network has done nothing yet: a rest ends, and its certificates are
-	 * asked about anew.  Nothing else here ends a stop that waits for a person:
-	 * that is Try the connection. */
+	 * asked about anew.  But nothing here ends the stop after a kick, a ban or a
+	 * refusal, another network neither: that is Try the connection alone. */
 	ok = axis_db_conn_begin(conn, error) &&
 		axis_db_conn_exec(conn, "UPDATE book_source SET host = $3, searches_day = $4::integer, fetches_day = $5::integer,"
 			" revision = revision + CASE WHEN $6::boolean THEN 1 ELSE 0 END,"
-			" rest_reason = CASE WHEN $7::boolean THEN NULL ELSE rest_reason END,"
-			" rest_until = CASE WHEN $7::boolean THEN NULL ELSE rest_until END,"
-			" refusal = CASE WHEN $7::boolean THEN NULL ELSE refusal END,"
-			" refused_at = CASE WHEN $7::boolean THEN NULL ELSE refused_at END, updated_at = now()"
+			" rest_reason = CASE WHEN " ENDS_REST " THEN NULL ELSE rest_reason END,"
+			" rest_until = CASE WHEN " ENDS_REST " THEN NULL ELSE rest_until END,"
+			" refusal = CASE WHEN " ENDS_REST " THEN NULL ELSE refusal END,"
+			" refused_at = CASE WHEN " ENDS_REST " THEN NULL ELSE refused_at END, updated_at = now()"
 			" WHERE id = $1::bigint AND revision = $2::integer RETURNING id", 7, params, &row, error);
 	if (ok && axis_db_result_get_n_rows(row) == 0)
 		ok = fail(error, AXIS_BOOKS_ERROR_REFUSED, "IRC was changed since you opened this page: it has another network, "
@@ -509,7 +525,11 @@ axis_books_irc_set(
 	params[2] = unless_default(channel, AXIS_BOOKS_IRC_CHANNEL);
 	params[3] = search_bot[0] != '\0' ? unless_default(search_bot, AXIS_BOOKS_IRC_SEARCH_BOT) : NULL;
 	params[4] = list_bot[0] != '\0' ? list_bot : NULL;
+	params[7] = saves;
+	/* (The source's row is held: of two who save at once, the second meets what
+	 * the first has saved.) */
 	ok = ok && axis_db_conn_exec(conn, "UPDATE book_irc SET nickname = $2, channel = $3, search_bot = $4, list_bot = $5,"
+		" saves = saves + 1, not_let_in = CASE WHEN $6::boolean THEN 0 ELSE not_let_in END,"
 		" silent = CASE WHEN $6::boolean THEN 0 ELSE silent END,"
 		" refusals = CASE WHEN $7::boolean THEN 0 ELSE refusals END,"
 		" failures = CASE WHEN $7::boolean THEN 0 ELSE failures END,"
@@ -518,7 +538,10 @@ axis_books_irc_set(
 		" topic = CASE WHEN $6::boolean THEN NULL ELSE topic END,"
 		" offered_by = CASE WHEN $6::boolean OR lower(offered_by) = lower($5::text) THEN NULL ELSE offered_by END,"
 		" offered_at = CASE WHEN $6::boolean OR lower(offered_by) = lower($5::text) THEN NULL ELSE offered_at END"
-		" WHERE source_id = $1::bigint", 7, params, NULL, error);
+		" WHERE source_id = $1::bigint AND ($8::integer = 0 OR saves = $8::integer) RETURNING saves", 8, params, &saved, error);
+	if (ok && axis_db_result_get_n_rows(saved) == 0)
+		ok = fail(error, AXIS_BOOKS_ERROR_REFUSED, "IRC was changed since you opened this page: somebody saved its settings. Look "
+			"at what they are now, and then try again.");
 	/* The lists that were kept are of another channel, and so are the releases
 	 * that were read from them. */
 	if (other)
@@ -552,6 +575,62 @@ axis_books_irc_call(
 	spec.dedupe_key = AXIS_BOOKS_IRC_KEY;
 	spec.max_attempts = AXIS_BOOKS_IRC_MAX_ATTEMPTS;
 	return axis_job_enqueue(conn, &spec, NULL, NULL, error);
+}
+
+/* ── Put out ────────────────────────────────────────────────────── */
+
+/* Writes the stop that is kept in memory, if there is one: *@put_out
+ * (nullable) what it says then.  It is of whatever the source is now: another
+ * network, channel or search bot since does not undo that Axis was put out.
+ * With %FALSE it is kept, and nobody goes to the network before it is
+ * written. */
+static gboolean
+write_refusal(
+	AxisBooks  *books,
+	gchar     **put_out,
+	GError    **error
+){
+	struct _AxisBooksIrcMemory *memory = books->sources->irc;
+	g_autofree gchar *text = NULL;
+	const gchar *params[1];
+	gboolean ok = TRUE;
+
+	g_mutex_lock(&memory->refusing);
+	g_mutex_lock(&memory->lock);
+	text = g_strdup(memory->refusal);
+	g_mutex_unlock(&memory->lock);
+	if (text != NULL) {
+		params[0] = text;
+		ok = axis_db_pool_exec(books->pool, "UPDATE book_source SET rest_reason = 'refused', rest_until = 'infinity', refusal = $1,"
+			" refused_at = now(), updated_at = now() WHERE kind = 'irc' AND rest_reason IS DISTINCT FROM 'refused'", 1, params, NULL,
+			error);
+		if (ok) {
+			g_mutex_lock(&memory->lock);
+			g_clear_pointer(&memory->refusal, g_free);
+			g_mutex_unlock(&memory->lock);
+		}
+	}
+	g_mutex_unlock(&memory->refusing);
+	if (ok && put_out != NULL)
+		*put_out = g_steal_pointer(&text);
+	return ok;
+}
+
+/* Axis was put out, or is not let in: the source stops until a person acts. */
+static gboolean
+refuse(
+	AxisBooks    *books,
+	const gchar  *text,
+	GError      **error
+){
+	struct _AxisBooksIrcMemory *memory = books->sources->irc;
+	gchar *said = axis_download_text_clean(text, 500);
+
+	g_mutex_lock(&memory->lock);
+	g_free(memory->refusal);
+	memory->refusal = said != NULL ? said : g_strdup("IRC refused Axis.");
+	g_mutex_unlock(&memory->lock);
+	return write_refusal(books, NULL, error);
 }
 
 /* Queues the visit in a statement of its own. */
@@ -639,9 +718,17 @@ axis_books_irc_try(
 	GError    **error
 ){
 	g_autoptr(AxisDbResult) row = NULL;
-	AxisDbConn *conn = axis_db_pool_acquire(books->pool, error);
+	g_autofree gchar *put_out = NULL;
+	AxisDbConn *conn;
 	gboolean ok;
 
+	/* (A stop that no page has shown yet is not one that a person ends.) */
+	if (!write_refusal(books, &put_out, error))
+		return FALSE;
+	if (put_out != NULL)
+		return fail(error, AXIS_BOOKS_ERROR_REFUSED, "IRC has stopped since you opened this page. %s Look at its card, and then "
+			"decide again.", put_out);
+	conn = axis_db_pool_acquire(books->pool, error);
 	if (conn == NULL)
 		return FALSE;
 	ok = axis_db_conn_begin(conn, error) &&
@@ -649,8 +736,8 @@ axis_books_irc_try(
 			" WHERE kind = 'irc' AND enabled RETURNING id", 0, NULL, &row, error);
 	if (ok && axis_db_result_get_n_rows(row) == 0)
 		ok = fail(error, AXIS_BOOKS_ERROR_REFUSED, "IRC is switched off. Switch it on first.");
-	ok = ok && axis_db_conn_exec(conn, "UPDATE book_irc SET failures = 0, failing_since = NULL, refusals = 0, silent = 0", 0,
-			NULL, NULL, error) &&
+	ok = ok && axis_db_conn_exec(conn, "UPDATE book_irc SET failures = 0, failing_since = NULL, refusals = 0, silent = 0,"
+			" not_let_in = 0", 0, NULL, NULL, error) &&
 		axis_books_irc_call(conn, TRUE, error) && axis_db_conn_commit(conn, error);
 	axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(books->pool, conn);
@@ -691,6 +778,8 @@ axis_books_irc_rest(
 	AxisBooksSourceFault fault;
 	gboolean ok;
 
+	if (strcmp(reason, "refused") == 0)
+		return refuse(books, text, error);
 	memset(&fault, 0, sizeof(fault));
 	fault.reason = reason;
 	fault.rest_s = rest_s;
@@ -731,13 +820,84 @@ axis_books_irc_note_failure(
 }
 
 gboolean
+axis_books_irc_note_not_let_in(
+	AxisBooks           *books,
+	const AxisBooksIrc  *irc,
+	const gchar         *text,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(irc->source->id);
+	const gchar *params[1] = { id };
+
+	if (!axis_db_pool_exec(books->pool, "UPDATE book_irc SET not_let_in = not_let_in + 1 WHERE source_id = $1::bigint RETURNING"
+	        " not_let_in", 1, params, &row, error))
+		return FALSE;
+	if (row_int(row, 0, 0, 0) >= AXIS_BOOKS_IRC_MAX_REFUSALS)
+		return refuse(books, text, error);
+	return axis_books_irc_rest(books, irc, "no_answer", AXIS_BOOKS_IRC_NOT_LET_IN_S, text, error);
+}
+
+gboolean
+axis_books_irc_connect_take(
+	AxisBooks           *books,
+	const AxisBooksIrc  *irc,
+	guint                apart_ms,
+	gboolean            *mine,
+	gint64              *wait_us,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autoptr(AxisDbResult) left = NULL;
+	g_autofree gchar *id = int_text(irc->source->id);
+	g_autofree gchar *revision = int_text(irc->source->revision);
+	g_autofree gchar *apart = int_text(apart_ms);
+	const gchar *params[3];
+
+	*mine = FALSE;
+	*wait_us = 0;
+	params[0] = id;
+	params[1] = revision;
+	params[2] = apart;
+	/* (A connection of the future is of a clock that was ahead: it counts as one
+	 * of now.) */
+	if (!axis_db_pool_exec(books->pool, "UPDATE book_irc SET connected_at = now() WHERE source_id = $1::bigint AND connected_at >"
+	        " now()", 1, params, NULL, error) ||
+	    !axis_db_pool_exec(books->pool, "UPDATE book_irc i SET connected_at = now() FROM book_source s WHERE i.source_id ="
+	        " $1::bigint AND s.id = i.source_id AND s.enabled AND s.revision = $2::integer AND (s.rest_until IS NULL OR"
+	        " s.rest_until <= now()) AND (i.connected_at IS NULL OR i.connected_at <= now() - $3::bigint * interval '1 millisecond')"
+	        " RETURNING i.source_id", 3, params, &row, error))
+		return FALSE;
+	*mine = axis_db_result_get_n_rows(row) > 0;
+	if (*mine)
+		return TRUE;
+	if (!axis_db_pool_exec(books->pool, "SELECT (extract(epoch FROM i.connected_at + $3::bigint * interval '1 millisecond' - now())"
+	        " * 1000000)::bigint FROM book_irc i JOIN book_source s ON s.id = i.source_id WHERE s.id = $1::bigint AND s.enabled AND"
+	        " s.revision = $2::integer AND (s.rest_until IS NULL OR s.rest_until <= now()) AND i.connected_at IS NOT NULL", 3, params,
+	        &left, error))
+		return FALSE;
+	/* (None: the source is off, was changed, or rests.) */
+	if (axis_db_result_get_n_rows(left) > 0)
+		*wait_us = MAX(row_int(left, 0, 0, 0), 1);
+	return TRUE;
+}
+
+gint64
+axis_books_irc_connects_at(const AxisBooksIrc *irc)
+{
+	gint64 at = MIN(irc->connected_us, irc->source->now_us) + (gint64)AXIS_BOOKS_IRC_APART_S * G_USEC_PER_SEC;
+
+	return irc->connected_us > 0 && at > irc->source->now_us ? at : 0;
+}
+
+gboolean
 axis_books_irc_note_well(
 	AxisBooks           *books,
 	const AxisBooksIrc  *irc,
 	gboolean             joined,
 	GError             **error
 ){
-	return note(books, irc, joined ? "UPDATE book_irc SET joined_at = now() WHERE source_id = $1::bigint" :
+	return note(books, irc, joined ? "UPDATE book_irc SET joined_at = now(), not_let_in = 0 WHERE source_id = $1::bigint" :
 		"UPDATE book_irc SET failures = 0, failing_since = NULL WHERE source_id = $1::bigint", 1, NULL, NULL, error);
 }
 
@@ -1076,9 +1236,8 @@ axis_books_irc_settle(
 	return ok;
 }
 
-/* The scheduler's part of the day's searches. */
-static guint
-scheduled_day(const AxisBooksSource *source)
+guint
+axis_books_irc_scheduled_day(const AxisBooksSource *source)
 {
 	return source->searches_day / 2;
 }
@@ -1114,7 +1273,7 @@ axis_books_irc_wanted(
 	        " FROM book_irc_search q WHERE q.source_id = $1::bigint AND q.revision = $2::integer AND q.state = 'waiting'"
 	        " AND q.not_before <= now()", 2, params, &row, error))
 		return FALSE;
-	scheduled = source->searches_today < scheduled_day(source) ? row_int(row, 0, 2, 0) : 0;
+	scheduled = source->searches_today < axis_books_irc_scheduled_day(source) ? row_int(row, 0, 2, 0) : 0;
 	*wanted = row_true(row, 0, 0) || (row_int(row, 0, 1, 0) > 0 && source->searches_today < source->searches_day) ||
 		(scheduled > 0 && (!begin || scheduled >= AXIS_BOOKS_IRC_SCHEDULED || row_true(row, 0, 3)));
 	return TRUE;
@@ -1209,7 +1368,8 @@ axis_books_irc_look(
 	axis_books_irc_visit_info(books, &info);
 	running = info.running;
 	axis_books_irc_visit_info_clear(&info);
-	ok = axis_books_irc_load(books, &irc, error) && (running || axis_books_irc_settle(books, irc, TRUE, error));
+	ok = write_refusal(books, NULL, error) && axis_books_irc_load(books, &irc, error) &&
+		(running || axis_books_irc_settle(books, irc, TRUE, error));
 	g_mutex_unlock(&memory->settling);
 	if (!ok || !axis_books_irc_follow(books, error))
 		return FALSE;
@@ -1236,10 +1396,23 @@ axis_books_irc_visit_begin(
 	gboolean ok;
 
 	g_mutex_lock(&memory->settling);
-	ok = axis_books_irc_load(books, &irc, error) && axis_books_irc_settle(books, irc, TRUE, error);
+	ok = write_refusal(books, NULL, error) && axis_books_irc_load(books, &irc, error) &&
+		axis_books_irc_settle(books, irc, TRUE, error);
 	remember(books, ok, NULL);
 	g_mutex_unlock(&memory->settling);
 	return ok;
+}
+
+void
+axis_books_irc_visit_waits(
+	AxisBooks *books,
+	gint64     connects_us
+){
+	struct _AxisBooksIrcMemory *memory = books->sources->irc;
+
+	g_mutex_lock(&memory->lock);
+	memory->connects_us = connects_us;
+	g_mutex_unlock(&memory->lock);
 }
 
 void
@@ -1260,7 +1433,8 @@ axis_books_irc_visit_end(
 	gboolean ok;
 
 	g_mutex_lock(&memory->settling);
-	ok = axis_books_irc_load(books, &irc, error) && axis_books_irc_settle(books, irc, TRUE, error);
+	ok = write_refusal(books, NULL, error) && axis_books_irc_load(books, &irc, error) &&
+		axis_books_irc_settle(books, irc, TRUE, error);
 	/* (Ended, whatever the database says: the next look settles then.) */
 	remember(books, FALSE, NULL);
 	g_mutex_unlock(&memory->settling);
@@ -1273,7 +1447,8 @@ axis_books_irc_visit_end(
  * while the source is on, is what @irc was loaded as and does not rest; no
  * sooner than @turn_ms after the last one, whatever it was; and within the
  * day's number of its @kind ('search', 'fetch').  *@mine: it was taken, and
- * counted. */
+ * counted.  The transaction is committed when it was not, too: a turn that was
+ * cut stays so. */
 static gboolean
 take_message(
 	AxisDbConn          *conn,
@@ -1290,20 +1465,24 @@ take_message(
 	g_autofree gchar *revision = int_text(irc->source->revision);
 	g_autofree gchar *turn = int_text(turn_ms);
 	g_autofree gchar *book = book_id > 0 ? int_text(book_id) : NULL;
-	const gchar *params[4];
+	const gchar *cut[2] = { id, turn };
+	const gchar *params[3];
 
 	*mine = FALSE;
 	params[0] = id;
 	params[1] = revision;
-	params[2] = turn;
-	params[3] = kind;
-	/* (A turn that lies further ahead than the wait itself comes from a clock
-	 * that was ahead, and a use of the future too: they hold nothing.) */
+	params[2] = kind;
+	/* A turn that lies further ahead than the wait itself was stored before the
+	 * clock was put back.  It is cut to the wait and then waited for: Axis cannot
+	 * tell how long ago the last message was. */
+	if (!axis_db_conn_exec(conn, "UPDATE book_source SET next_request_at = now() + $2::bigint * interval '1 millisecond'"
+	        " WHERE id = $1::bigint AND next_request_at > now() + $2::bigint * interval '1 millisecond'", 2, cut, NULL, error))
+		return FALSE;
 	if (!axis_db_conn_exec(conn, "SELECT s.enabled AND s.revision = $2::integer AND (s.rest_until IS NULL"
-	        " OR s.rest_until <= now()) AND (s.next_request_at IS NULL OR s.next_request_at <= now()"
-	        " OR s.next_request_at > now() + $3::bigint * interval '1 millisecond'),"
-	        " (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = $4 AND u.used_at >= " TODAY
-	        "  AND u.used_at <= now()) FROM book_source s WHERE s.id = $1::bigint FOR UPDATE", 4, params, &row, error))
+	        " OR s.rest_until <= now()) AND (s.next_request_at IS NULL OR s.next_request_at <= now()),"
+	        " (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = $3 AND u.used_at >= " TODAY
+	        "  AND u.used_at < " AXIS_BOOKS_IRC_USED_BEFORE ") FROM book_source s WHERE s.id = $1::bigint FOR UPDATE", 3, params, &row,
+	        error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0 || !row_true(row, 0, 0) || row_int(row, 0, 1, 0) >= (gint64)most)
 		return TRUE;
@@ -1419,7 +1598,8 @@ typedef struct
 {
 	gint64  id;	/* 0: none */
 	gint64  ended_us;
-	guint   files;	/* 0: the search bot found nothing that Axis can use */
+	guint   files;	/* 0: none that Axis can use */
+	gboolean listed;	/* there was a list; else the search bot found nothing */
 } Answer;
 
 /* The newest answer to the question @key at the source's revision, within the
@@ -1442,7 +1622,7 @@ find_answer(
 	params[1] = key;
 	params[2] = revision;
 	/* (Not the row of a book that used another's answer: it has no list.) */
-	if (!axis_db_pool_exec(books->pool, "SELECT id, " US("ended_at") ", coalesce(n_kept, 0) FROM book_irc_search"
+	if (!axis_db_pool_exec(books->pool, "SELECT id, " US("ended_at") ", coalesce(n_kept, 0), state = 'listed' FROM book_irc_search"
 	        " WHERE source_id = $1::bigint AND question_key = $2 AND revision = $3::integer AND state IN ('listed', 'nothing')"
 	        " AND ended_at > now() - " SECONDS(AXIS_BOOKS_IRC_KEEP_S) " AND ended_at <= now()"
 	        " AND (state = 'nothing' OR list IS NOT NULL OR n_kept = 0) ORDER BY ended_at DESC, id DESC LIMIT 1", 3, params,
@@ -1452,6 +1632,7 @@ find_answer(
 		answer->id = row_int(row, 0, 0, 0);
 		answer->ended_us = row_int(row, 0, 1, 0);
 		answer->files = (guint)row_int(row, 0, 2, 0);
+		answer->listed = row_true(row, 0, 3);
 	}
 	return TRUE;
 }
@@ -1472,9 +1653,32 @@ not_asked_now(
 	        source->rest_until_us > source->now_us + (gint64)AXIS_BOOKS_IRC_STOPPED_S * G_USEC_PER_SEC))
 		return g_strdup_printf("%s See Book sources.", source->refusal != NULL ? source->refusal : "The source rests.");
 	if (person && source->searches_today >= source->searches_day)
-		return g_strdup_printf("The %u searches of today are used up. The next is possible from 00:00 UTC.",
-			source->searches_day);
+		return source->searches_day == 1 ? g_strdup("The one search of today is used up. The next is possible from 00:00 UTC.") :
+			g_strdup_printf("The %u searches of today are used up. The next is possible from 00:00 UTC.", source->searches_day);
 	return NULL;
+}
+
+/* Whether the channel has answered as many searches of the book as the
+ * scheduler makes: three that were sent, and then no more by itself. */
+static gboolean
+is_spent(
+	AxisBooks              *books,
+	const AxisBooksSource  *source,
+	gint64                  book_id,
+	gboolean               *spent,
+	GError                **error
+){
+	g_autoptr(AxisDbResult) row = NULL;
+	g_autofree gchar *id = int_text(source->id);
+	g_autofree gchar *book = int_text(book_id);
+	const gchar *params[2] = { id, book };
+
+	*spent = FALSE;
+	if (!axis_db_pool_exec(books->pool, "SELECT count(*) FROM book_irc_search WHERE source_id = $1::bigint"
+	        " AND book_id = $2::bigint AND state IN ('listed', 'nothing') AND tries > 0", 2, params, &row, error))
+		return FALSE;
+	*spent = row_int(row, 0, 0, 0) >= AXIS_BOOKS_IRC_BOOK_SEARCHES;
+	return TRUE;
 }
 
 gboolean
@@ -1528,15 +1732,13 @@ axis_books_irc_ask(
 	params[0] = id;
 	params[1] = book;
 	if (not == NULL && !person) {
-		g_autoptr(AxisDbResult) row = NULL;
+		gboolean spent = FALSE;
 
 		if (!asking.monitored)
 			return TRUE;
-		/* (Three that were sent and answered, and then no more by itself.) */
-		if (!axis_db_pool_exec(books->pool, "SELECT count(*) FROM book_irc_search WHERE source_id = $1::bigint"
-		        " AND book_id = $2::bigint AND state IN ('listed', 'nothing') AND tries > 0", 2, params, &row, error))
+		if (!is_spent(books, irc->source, book_id, &spent, error))
 			return FALSE;
-		if (row_int(row, 0, 0, 0) >= AXIS_BOOKS_IRC_BOOK_SEARCHES)
+		if (spent)
 			return TRUE;
 	}
 	if (not != NULL) {
@@ -1628,6 +1830,14 @@ axis_books_irc_part(
 	part->asked_us = g_strcmp0(state, "asked") == 0 ? row_int(row, 0, 1, 0) : 0;
 	part->answered_us = answer.ended_us;
 	part->files = answer.files;
+	part->listed = answer.listed;
+	/* One that waits for what is not over soon, or for a person, is waited for by
+	 * nobody on a page. */
+	if (part->waiting && not != NULL) {
+		part->waiting = FALSE;
+		part->why = g_steal_pointer(&not);
+		return TRUE;
+	}
 	if (part->waiting || part->asked_us > 0)
 		return TRUE;
 	if (answer.id > 0) {
@@ -1756,6 +1966,7 @@ axis_books_irc_search(
 	const AxisBooksSource  *source,
 	gint64                  book_id,
 	gboolean                by_hand,
+	gboolean                person,
 	AxisIndexerSearchPart  *part,
 	gint64                 *use_id,
 	GError                **error
@@ -1772,7 +1983,7 @@ axis_books_irc_search(
 	if (asking.key != NULL && !find_answer(books, source, asking.key, &answer, error))
 		return FALSE;
 	if (answer.id > 0) {
-		part->asked = TRUE;
+		part->asked = part->kept = TRUE;
 		return use_answer(books, source, book_id, &answer, use_id, error);
 	}
 	/* A person who looks has the channel asked at once, whatever the others
@@ -1782,8 +1993,18 @@ axis_books_irc_search(
 			return FALSE;
 		part->later = asked != AXIS_BOOKS_IRC_ASKED_NOT;
 	} else {
+		gboolean spent = FALSE;
+
 		not = not_asked_now(source, &asking, FALSE);
 		part->later = not == NULL;
+		if (part->later && !person && !is_spent(books, source, book_id, &spent, error))
+			return FALSE;
+		/* (What the book's history says: nobody in the channel has seen the title
+		 * yet, and perhaps nobody will.) */
+		if (part->later)
+			part->not_asked = g_strdup(spent ? "it has answered three searches of the book, and only a person's search asks it again" :
+				person && source->searches_today >= source->searches_day ? "its searches of today are used up" :
+				"it is asked later, and only when nothing else has the book");
 	}
 	if (!part->later) {
 		gsize n = not != NULL ? strlen(not) : 0;
@@ -1820,7 +2041,7 @@ next_search(
 	g_autoptr(AxisDbResult) row = NULL;
 	g_autofree gchar *id = int_text(irc->source->id);
 	g_autofree gchar *revision = int_text(irc->source->revision);
-	g_autofree gchar *scheduled = int_text(scheduled_day(irc->source));
+	g_autofree gchar *scheduled = int_text(axis_books_irc_scheduled_day(irc->source));
 	const gchar *params[3];
 
 	*search = NULL;
@@ -1837,7 +2058,7 @@ next_search(
 	        " FROM book_irc_search q WHERE q.source_id = $1::bigint AND q.revision = $2::integer AND q.state = 'waiting'"
 	        " AND q.not_before <= now() AND NOT (" UNWANTED ")"
 	        " AND (q.person OR (SELECT count(*) FROM book_source_use u WHERE u.source_id = q.source_id AND u.kind = 'search'"
-	        "  AND u.used_at >= " TODAY " AND u.used_at <= now()) < $3::bigint)"
+	        "  AND u.used_at >= " TODAY " AND u.used_at < " AXIS_BOOKS_IRC_USED_BEFORE ") < $3::bigint)"
 	        " ORDER BY NOT q.person, q.created_at, q.id LIMIT 1 FOR UPDATE", 3, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0)

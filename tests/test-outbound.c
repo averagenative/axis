@@ -68,6 +68,7 @@
 #include "core/axis-outbound-connect.h"
 #include "core/axis-outbound-parse.h"
 #include "irc/axis-irc-line.h"
+#include "modules/books/axis-books-irc.h"
 
 #define PUBLIC_V4   "1.2.3.4"
 #define PUBLIC_V6   "2606:4700:4700::1111"
@@ -2900,40 +2901,54 @@ test_connect_missing(void)
 
 /* Spec: IRC while the interface is down.  Neither the network, by the
  * addresses of the servers that are trusted and by its name, nor a bot, at the
- * address that it offers, is connected to: each as the visit asks for it
- * (modules/books/axis-books-irc-visit.c), and nothing leaves by the default
- * route.  (That no release is blamed, and that the search goes once the
- * interface is up, is /books/irc/interface-down in test-books-irc.c.) */
+ * address that it offers, is connected to: each with what the visit itself asks
+ * for (modules/books/axis-books-irc-visit.c), and nothing leaves by the default
+ * route.  Nor is either connected to at an address of the local network, which
+ * that scope does not bind.  (That no release is blamed, and that the search
+ * goes once the interface is up, is /books/irc/interface-down in
+ * test-books-irc.c.) */
 static void
 run_irc_down(void)
 {
 	static const gchar *const there[] = { PUBLIC_V4, NULL };
 	static const gchar *const trusted[] = { "1.2.3.5", "1.2.3.6", NULL };
+	static const gchar *const local[] = { LOCAL_V4, NULL };
 	g_autoptr(GResolver) names = use_names();
 	g_autofree gchar *address = NULL;
 	AxisOutboundConnectConfig config;
 	AxisIrcOffer offer;
 	World world;
+	guint i;
 
 	world_make(&world, VPN_DOWN, FALSE, FALSE);
 	drop_capabilities();
 	axis_test_resolver_set(names, "irc.example.org", there);
 	bind_to("tun0", AXIS_OUTBOUND_SCOPE_INTERNET);
-	connect_config(&config, "irc.example.org", 6697);
-	config.peer = "the IRC network";
-	config.tls = TRUE;
+	axis_books_irc_reach_network(&config, "irc.example.org", 6697, trusted, 10000);
+	g_assert_true(config.tls);
+	g_assert_null(config.trust);
 	config.trust = take_any;
-	config.first = trusted;
 	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_BINDING, "the outbound interface tun0 is down; nothing was sent to "
 		"the IRC network");
 	g_assert_true(axis_irc_offer_parse("\001DCC SEND Ledger.epub 16909060 5000 77\001", &offer));
 	address = axis_irc_offer_dup_address(&offer);
-	connect_config(&config, address, offer.port);
-	config.peer = "the bot";
+	axis_books_irc_reach_bot(&config, address, offer.port, 10000);
 	assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_BINDING, "the outbound interface tun0 is down; nothing was sent to "
 		"the bot");
 	assert_nothing(world.lan, "the default route (tun1)");
 	assert_nothing(world.vpn, "tun0");
+	/* An address that is not public, which the network's name or a bot may give:
+	 * with an interface and without one. */
+	axis_test_resolver_set(names, "irc.example.org", local);
+	for (i = 0; i < 2; i++) {
+		axis_books_irc_reach_network(&config, "irc.example.org", 6697, local, 10000);
+		assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_ADDRESS, "*not at a public address*");
+		axis_books_irc_reach_bot(&config, LOCAL_V4, offer.port, 10000);
+		assert_no_connection(&config, AXIS_OUTBOUND_CONNECT_ERROR_ADDRESS, "*not at a public address*");
+		assert_nothing(world.lan, "the LAN (tun1)");
+		assert_nothing(world.vpn, "tun0");
+		axis_outbound_configure(NULL, AXIS_OUTBOUND_SCOPE_INTERNET);
+	}
 }
 
 static void

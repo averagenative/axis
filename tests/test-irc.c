@@ -270,6 +270,26 @@ test_line_write(void)
 	g_assert_null(axis_irc_ctcp_answer_new("Shelf Bot", "VERSION", "x"));
 	g_assert_null(axis_irc_ctcp_answer_new("#shelf", "VERSION", "x"));
 	g_assert_null(axis_irc_ctcp_answer_new("a,b", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("", "VERSION", "x"));
+	/* To a server, by its name. */
+	line = axis_irc_ctcp_answer_new("irc-2.example.org", "VERSION", "x");
+	g_assert_cmpstr(line, ==, "NOTICE irc-2.example.org :\001VERSION x\001\r\n");
+	g_free(line);
+	g_assert_null(axis_irc_ctcp_answer_new("irc..example.org", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new(".example.org", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("example.", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("irc.example.org,#shelf", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("irc.example.org x", "VERSION", "x"));
+	{
+		g_autofree gchar *label = g_strnfill(61, 'a');
+		g_autofree gchar *longest = g_strconcat(label, ".b", NULL);
+		g_autofree gchar *longer = g_strconcat(label, ".bc", NULL);
+
+		line = axis_irc_ctcp_answer_new(longest, "VERSION", "x");
+		g_assert_nonnull(line);
+		g_free(line);
+		g_assert_null(axis_irc_ctcp_answer_new(longer, "VERSION", "x"));
+	}
 }
 
 /* ── CTCP and DCC ───────────────────────────────────────────────── */
@@ -295,6 +315,24 @@ test_ctcp(void)
 		g_assert_cmpuint(ctcp.length, ==, 0);
 	}
 	g_assert_false(axis_irc_ctcp_parse(NULL, &ctcp));
+}
+
+/* A request whose answer does not depend on what follows it is known without
+ * its closing mark too. */
+static void
+test_ctcp_asks(void)
+{
+	static const gchar *const asks[] = { "\001VERSION\001", "\001version", "\001VERSION", "\001VERSION\001 ", "\001VERSION x",
+		"\001Version 1.0\001" };
+	static const gchar *const not[] = { "", "\001", "VERSION", "\001VERSIO", "\001VERSIONS\001", "\001VERSION9", "\001 VERSION\001",
+		" \001VERSION\001", "\001TIME\001", "\002VERSION\002", "\001\001VERSION\001" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(asks); i++)
+		g_assert_true(axis_irc_ctcp_asks(asks[i], "VERSION"));
+	for (i = 0; i < G_N_ELEMENTS(not); i++)
+		g_assert_false(axis_irc_ctcp_asks(not[i], "VERSION"));
+	g_assert_false(axis_irc_ctcp_asks(NULL, "VERSION"));
 }
 
 /* @args after "DCC SEND ", read: "state name address port size". */
@@ -1522,6 +1560,36 @@ test_words_file(void)
 	}
 }
 
+/* What a server says as it closes the connection: the words of a kill or a ban,
+ * each on its own, and nothing else. */
+static void
+test_words_put_out(void)
+{
+	static const gchar *const put_out[] = {
+		"Closing Link: reader[home.example.net] (Killed (Warden (no bots please)))", "Closing Link: reader (KILLED)",
+		"Closing Link: reader[home.example.net] (G-lined: programs are not allowed)", "(k-lined)", "Z-Lined", "K:Lined", "Q-line",
+		"K-line active", "gline", "ZLINE: x", "klined", "glined", "User has been banned from the Example network",
+		"You are BANNED.", "[AKILL ID:1234] no scripts", "autokilled", "Local kill by Warden (no bots)", "Ban evasion", "banned"
+	};
+	static const gchar *const lost[] = {
+		"", "Closing Link: reader[home.example.net] (Ping timeout: 240 seconds)", "Closing Link: (Connection reset by peer)",
+		"Closing Link: the_banned_reader[home.example.net] (Quit: Axis)", "Closing Link: killed_it[home.example.net] (Excess Flood)",
+		"Closing Link: skilled[home.example.net] (Max SendQ exceeded)", "Too many connections from your address", "Throttled: try later",
+		"Registration timed out", "The server is on line 3", "urban turban, banner", "line", "k-linear", "outlined", "ak-lined9", "-lined",
+		"k--line", "Bann\xc3\xa9", "\xc3\xa9" "ban"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(put_out); i++) {
+		if (!axis_books_irc_says_put_out(put_out[i]))
+			g_error("\"%s\" is not read as a kill or a ban", put_out[i]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(lost); i++) {
+		if (axis_books_irc_says_put_out(lost[i]))
+			g_error("\"%s\" is read as a kill or a ban", lost[i]);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1532,6 +1600,7 @@ main(int argc, char **argv)
 	g_test_add_func("/irc/line/bounds", test_line_bounds);
 	g_test_add_func("/irc/line/write", test_line_write);
 	g_test_add_func("/irc/line/ctcp", test_ctcp);
+	g_test_add_func("/irc/line/ctcp-asks", test_ctcp_asks);
 	g_test_add_func("/irc/offer/names", test_offer_names);
 	g_test_add_func("/irc/offer/address", test_offer_address);
 	g_test_add_func("/irc/offer/port", test_offer_port);
@@ -1554,6 +1623,7 @@ main(int argc, char **argv)
 	g_test_add_func("/irc/words/question", test_words_question);
 	g_test_add_func("/irc/words/search", test_words_search);
 	g_test_add_func("/irc/words/file", test_words_file);
+	g_test_add_func("/irc/words/put-out", test_words_put_out);
 
 	return g_test_run();
 }

@@ -264,20 +264,37 @@ axis_irc_line_new(
 	return finish_line(line);
 }
 
+/* Whether @name is a server's: letters, digits, "-", "_" and ".", with a point
+ * between two of the others. */
+static gboolean
+server_valid(const gchar *name)
+{
+	gsize length = strlen(name);
+	gsize i;
+
+	if (length > 63 || strchr(name, '.') == NULL || name[length - 1] == '.')
+		return FALSE;
+	for (i = 0; i < length; i++) {
+		if (!g_ascii_isalnum(name[i]) && name[i] != '-' && name[i] != '_' && (name[i] != '.' || i == 0 || name[i - 1] == '.'))
+			return FALSE;
+	}
+	return TRUE;
+}
+
 gchar *
 axis_irc_ctcp_answer_new(
-	const gchar *nick,
+	const gchar *who,
 	const gchar *command,
 	const gchar *text
 ){
 	gchar upper[AXIS_IRC_COMMAND_MAX + 1];
 	GString *line;
 
-	if (nick == NULL || !axis_irc_nick_valid(nick, strlen(nick)) || !sendable_command(command, upper) || text == NULL ||
-	    !sendable(text))
+	if (who == NULL || (!axis_irc_nick_valid(who, strlen(who)) && !server_valid(who)) || !sendable_command(command, upper) ||
+	    text == NULL || !sendable(text))
 		return NULL;
 	line = g_string_new(NULL);
-	g_string_append_printf(line, "NOTICE %s :%c%s %s%c", nick, CTCP_MARK, upper, text, CTCP_MARK);
+	g_string_append_printf(line, "NOTICE %s :%c%s %s%c", who, CTCP_MARK, upper, text, CTCP_MARK);
 	return finish_line(line);
 }
 
@@ -310,6 +327,17 @@ axis_irc_ctcp_parse(
 	ctcp->text = text + n;
 	ctcp->length = length - n;
 	return TRUE;
+}
+
+gboolean
+axis_irc_ctcp_asks(
+	const gchar *text,
+	const gchar *command
+){
+	gsize n = strlen(command);
+
+	return text != NULL && text[0] == CTCP_MARK && g_ascii_strncasecmp(text + 1, command, n) == 0 &&
+		(text[n + 1] == '\0' || text[n + 1] == ' ' || text[n + 1] == CTCP_MARK);
 }
 
 /* A number written plainly: digits alone, no 0 in front, at most @max. */

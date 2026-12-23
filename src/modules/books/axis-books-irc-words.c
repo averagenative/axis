@@ -293,3 +293,54 @@ axis_books_irc_said_of_file(
 		return AXIS_BOOKS_IRC_SAID_REFUSED;
 	return AXIS_BOOKS_IRC_SAID_HEARD;
 }
+
+/* ── What a server says as it closes the connection ─────────────── */
+
+/* Whether @c is of a word.  ("_" is of a nickname, which the server says
+ * too.) */
+static gboolean
+is_of_word(gchar c)
+{
+	return g_ascii_isalnum(c) || c == '_' || (guchar)c >= 0x80;
+}
+
+/* The length of the word "k-lined" (or "gline", "Z:lined", ...) at the start of
+ * @p, 0 for none. */
+static gsize
+line_word(const gchar *p)
+{
+	gsize n = 1;
+
+	if (p[0] == '\0' || strchr("kgzqKGZQ", p[0]) == NULL)
+		return 0;
+	if (p[n] == '-' || p[n] == ':')
+		n++;
+	if (g_ascii_strncasecmp(p + n, "line", 4) != 0)
+		return 0;
+	n += 4;
+	return p[n] == 'd' || p[n] == 'D' ? n + 1 : n;
+}
+
+gboolean
+axis_books_irc_says_put_out(const gchar *text)
+{
+	static const gchar *const words[] = { "killed", "kill", "banned", "ban", "akill", "akilled", "autokill", "autokilled" };
+	const gchar *p;
+	guint i;
+
+	for (p = text; *p != '\0'; p++) {
+		gsize n;
+
+		if (p > text && is_of_word(p[-1]))
+			continue;
+		n = line_word(p);
+		if (n > 0 && !is_of_word(p[n]))
+			return TRUE;
+		for (i = 0; i < G_N_ELEMENTS(words); i++) {
+			n = strlen(words[i]);
+			if (g_ascii_strncasecmp(p, words[i], n) == 0 && !is_of_word(p[n]))
+				return TRUE;
+		}
+	}
+	return FALSE;
+}

@@ -1117,7 +1117,10 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisIndexerSearchResult, axis_indexer_search_resul
  * @problem: (nullable): why it gave nothing: its error (safe to show, naming
  *   it and never its key or an address), or why it was passed over
  * @later: it answers later, in the background (a book's IRC source): no
- *   release, no problem, and nobody waits for it
+ *   release, no problem, and nobody waits for it.  With @not_asked, it was not
+ *   asked yet, and perhaps never is
+ * @kept: with @asked, it answered from what it was told on an earlier day, up
+ *   to weeks ago: nobody was asked for it
  *
  * One indexer's or source's share of a search of all of them.
  */
@@ -1137,6 +1140,7 @@ typedef struct
 	gchar           *problem;
 	gchar           *not_asked;
 	gboolean         later;
+	gboolean         kept;
 } AxisIndexerSearchPart;
 
 void

@@ -3,7 +3,7 @@
  * the lists that it keeps, what is left when no visit runs, and its files
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * (add-books-module, tasks 11.15 to 11.37 and 11.46.)  The network is a
+ * (add-books-module, tasks 11.15 to 11.37, 11.42 and 11.46.)  The network is a
  * stand-in on loopback (axis-test-irc.h), which keeps every line that Axis
  * sent with its time, so that a test says what was not sent.  Every wait of a
  * visit is shortened by a tuning, and what is counted in hours and days in the
@@ -72,6 +72,7 @@ fast(AxisBooksIrcTuning *wait)
 	wait->reach = 5000;
 	wait->idle = 5000;
 	wait->file = 20000;
+	wait->apart = 1;
 }
 
 static void
@@ -229,7 +230,7 @@ later(
 	static const gchar *const columns[][2] = { { "book_irc_search", "not_before" }, { "book_irc_search", "asked_at" },
 		{ "book_irc_search", "ended_at" }, { "book_irc_search", "created_at" }, { "book_irc_request", "asked_at" },
 		{ "book_irc_request", "ended_at" }, { "book_irc", "failing_since" }, { "book_irc", "joined_at" },
-		{ "book_irc", "said_at" }, { "book_source_fetch", "created_at" }, { "book_source_fetch", "updated_at" } };
+		{ "book_irc", "said_at" }, { "book_irc", "connected_at" }, { "book_source_fetch", "created_at" }, { "book_source_fetch", "updated_at" } };
 	guint i;
 
 	axis_test_sources_later(&fx->s, seconds);
@@ -364,7 +365,10 @@ test_answers(Fixture *fx, gconstpointer data)
 		"PRIVMSG %n :\001USERINFO\001", "PRIVMSG %n :\001CLIENTINFO\001", "PRIVMSG %n :\001SOURCE\001",
 		"PRIVMSG %n :\001DCC CHAT chat 2130706433 5000\001", "PRIVMSG %n :marmalade, who are you?",
 		"NOTICE %n :marmalade", "NOTICE %n :\001VERSION other 1.0\001", "INVITE %n :#marmalade",
-		"PRIVMSG #shelf :marmalade for everyone", "PRIVMSG #shelf :\001ACTION eats marmalade\001"
+		"PRIVMSG #shelf :marmalade for everyone", "PRIVMSG #shelf :\001ACTION eats marmalade\001",
+		/* What others do to others, and to other channels. */
+		"KICK #shelf Passer :marmalade", "KICK #marmalade %n :marmalade", "PART #shelf :marmalade", "JOIN :#marmalade",
+		"KILL Passer :marmalade", "QUIT :Killed (Warden (marmalade))", "NICK :marmalade"
 	};
 	g_autofree gchar *lines = NULL;
 	AxisBooksIrcTuning wait;
@@ -382,6 +386,10 @@ test_answers(Fixture *fx, gconstpointer data)
 
 		axis_test_irc_say(fx->irc, line);
 	}
+	/* What the search bot says to the channel is about somebody else's search,
+	 * and not an answer that is kept for 30 days. */
+	axis_test_irc_say(fx->irc, ":search!s@bots.example.org PRIVMSG #shelf :Sorry, your search returned 0 matches (marmalade)");
+	axis_test_irc_say(fx->irc, ":search!s@bots.example.org NOTICE #shelf :Search denied (marmalade)");
 	axis_test_irc_say(fx->irc, ":Keeper!keeper@staff.example.org PRIVMSG %n :\001VERSION\001");
 	g_assert_true(axis_test_irc_wait(fx->irc, 1, "NOTICE Keeper :\001VERSION Axis " AXIS_VERSION
 		" https://github.com/averagenative/axis\001", WAIT));
@@ -409,6 +417,106 @@ test_answers(Fixture *fx, gconstpointer data)
 	g_assert_null(strstr(lines, "Nosy"));
 	assert_not_logged("marmalade");
 	assert_q(fx, "0", "SELECT count(*) FROM book_irc WHERE said IS NOT NULL");
+	assert_q(fx, "asked 1", "SELECT state || ' ' || tries FROM book_irc_search");
+	assert_q(fx, "t", "SELECT rest_reason IS NULL AND refusal IS NULL FROM book_source WHERE kind = 'irc'");
+}
+
+/* Spec: Asked for its version by a server's name, without the closing mark, or
+ * with something behind it: it is answered, within the same limits.  Nothing
+ * else that comes in such a form is. */
+static void
+test_answers_forms(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const asks[][2] = {
+		{ ":irc.example.org PRIVMSG %n :\001VERSION\001", "NOTICE irc.example.org :\001VERSION Axis " },
+		{ ":Keeper!k@staff.example.org PRIVMSG %n :\001VERSION", "NOTICE Keeper :\001VERSION Axis " },
+		{ ":Warden!w@staff.example.org PRIVMSG %n :\001VERSION\001 ", "NOTICE Warden :\001VERSION Axis " },
+		{ ":Checker PRIVMSG %n :\001Version", "NOTICE Checker :\001VERSION Axis " }
+	};
+	static const gchar *const unanswered[] = {
+		":irc.example.org PRIVMSG %n :\001TIME\001", ":irc.example.org PRIVMSG %n :\001TIME", ":irc.example.org PRIVMSG %n :hello",
+		":irc.example.org NOTICE %n :\001VERSION\001", ":irc.example.org NOTICE %n :\001VERSION", ":irc.example.org PRIVMSG %n"
+		" :\001VERSIONS\001", ":irc.example.org PRIVMSG %n :VERSION", ":irc.example.org PRIVMSG #another :\001VERSION\001",
+		":Nosy!n@home.example.org PRIVMSG %n :\001TIME", ":a..b PRIVMSG %n :\001VERSION\001", ":#shelf PRIVMSG %n"
+		" :\001VERSION\001", "PRIVMSG %n :\001VERSION\001",
+		/* (An offer by a server's name is nobody's.) */
+		":irc.example.org PRIVMSG %n :\001DCC SEND " LIST " 2130706433 5000 1000\001"
+	};
+	AxisBooksIrcTuning wait;
+	guint i;
+
+	fast(&wait);
+	wait.quiet = wait.list = wait.silent = wait.turn = 60000;
+	tune(fx, &wait);
+	be_asked(fx);
+	for (i = 0; i < G_N_ELEMENTS(unanswered); i++)
+		axis_test_irc_say(fx->irc, unanswered[i]);
+	for (i = 0; i < G_N_ELEMENTS(asks); i++) {
+		axis_test_irc_say(fx->irc, asks[i][0]);
+		/* Once a minute to one who asks, in whatever form. */
+		axis_test_irc_say(fx->irc, asks[i][0]);
+		g_assert_true(axis_test_irc_wait(fx->irc, 1, asks[i][1], WAIT));
+	}
+	axis_test_irc_say(fx->irc, "PING :the-end");
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end", WAIT));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "NOTICE"), ==, G_N_ELEMENTS(asks));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, ""), ==, 4 + 1 + G_N_ELEMENTS(asks) + 1);
+	g_assert_cmpuint(axis_test_irc_file_connections(fx->irc), ==, 0);
+}
+
+/* What others say again and again is written once in the time of a line, the
+ * last of each. */
+static void
+test_written_by_others(Fixture *fx, gconstpointer data)
+{
+	AxisBooksIrcTuning wait;
+	gint64 began;
+	gint64 lines;
+	gint64 most;
+	guint i;
+
+	fast(&wait);
+	wait.quiet = wait.list = wait.silent = 60000;
+	wait.line = 300;
+	tune(fx, &wait);
+	axis_test_irc_names(fx->irc, "+Aone +Btwo +search");
+	be_asked(fx);
+	axis_test_db_exec(fx->s.t->db, "CREATE TABLE counted (n integer); INSERT INTO counted VALUES (0);"
+		" CREATE FUNCTION count_it() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN UPDATE counted SET n = n + 1; RETURN NEW; END';"
+		" CREATE TRIGGER c AFTER UPDATE ON book_irc FOR EACH ROW EXECUTE FUNCTION count_it();"
+		" CREATE TRIGGER c AFTER UPDATE OF refusal ON book_source FOR EACH ROW EXECUTE FUNCTION count_it()");
+	began = g_get_monotonic_time();
+	for (i = 0; i < 100; i++) {
+		g_autofree gchar *many = g_strdup_printf(":%s!x@y.example.org PRIVMSG %%n :\001DCC SEND " LIST " 2130706433 5000 1000\001\n"
+			":" AXIS_TEST_IRC_SERVER " 332 %%n #shelf :Rule %u", i % 2 == 0 ? "Aone" : "Btwo", i);
+
+		axis_test_irc_say(fx->irc, many);
+	}
+	for (i = 0; i < 100; i++)
+		axis_test_irc_say(fx->irc, i % 2 == 0 ? ":" NICK "!axis@home.example.net NICK :Guest1" :
+			":Guest1!axis@home.example.net NICK :" NICK);
+	axis_test_irc_say(fx->irc, "PING :the-end");
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end", WAIT));
+	/* Four statements in the time of a line, and one time more. */
+	lines = (g_get_monotonic_time() - began) / (300 * 1000) + 2;
+	{
+		g_autofree gchar *n = axis_test_sources_q(&fx->s, "SELECT n FROM counted");
+
+		most = g_ascii_strtoll(n, NULL, 10);
+	}
+	g_assert_cmpint(most, <=, 4 * lines);
+	g_assert_cmpint(most, <, 300);
+	/* The last of each is what stays. */
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT topic || ' ' || offered_by FROM book_irc", "Rule 99 Btwo", WAIT));
+	/* The same topic once more is no news. */
+	axis_test_pump_for(400);
+	axis_test_db_exec(fx->s.t->db, "UPDATE counted SET n = 0");
+	for (i = 0; i < 20; i++)
+		axis_test_irc_say(fx->irc, ":" AXIS_TEST_IRC_SERVER " 332 %n #shelf :Rule 99");
+	axis_test_irc_say(fx->irc, "PING :the-end-2");
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end-2", WAIT));
+	axis_test_pump_for(400);
+	assert_q(fx, "0", "SELECT n FROM counted");
 }
 
 /* Spec: Nickname in use, in use three times, refused, and changed by the
@@ -480,6 +588,18 @@ static const Refusal refusals[] = {
 	{ NULL, ":Warden!w@staff.example.org KILL %n :no bots",
 	  "An operator of the network ended Axis's connection: \"no bots\"." },
 	{ NULL, ":%n!axis@home.example.net PART #shelf", "Axis was taken out of the channel #shelf." },
+	/* The words of a kill or a ban, with which the server closes the
+	 * connection, and no line before them. */
+	{ NULL, "ERROR :Closing Link: %n[home.example.net] (Killed (Warden (no bots please)))",
+	  "The network put Axis out: \"Closing Link: " NICK "[home.example.net] (Killed (Warden (no bots please)))\"." },
+	{ NULL, "ERROR :Closing Link: %n[home.example.net] (\00304G-lined\003: programs are not allowed)",
+	  "The network put Axis out: \"Closing Link: " NICK "[home.example.net] (G-lined: programs are not allowed)\"." },
+	{ "NICK ", "ERROR :Closing Link: [home.example.net] (User has been BANNED from this network)",
+	  "The network put Axis out: \"Closing Link: [home.example.net] (User has been BANNED from this network)\"." },
+	{ "JOIN ", ":" AXIS_TEST_IRC_SERVER " 470 %n #shelf #overflow :Forwarding to another channel\n:%n!axis@home.example.net JOIN"
+	  " :#overflow", "The network sends Axis to another channel, #overflow, and not to #shelf." },
+	{ "JOIN ", ":%n!axis@home.example.net JOIN :#overflow",
+	  "The network sends Axis to another channel, #overflow, and not to #shelf." },
 	{ "JOIN ", ":" AXIS_TEST_IRC_SERVER " 474 %n #shelf :Cannot join channel (+b)",
 	  "Axis is banned from the channel: \"Cannot join channel (+b)\"." },
 	{ "JOIN ", ":" AXIS_TEST_IRC_SERVER " 473 %n #shelf :Cannot join channel (+i)",
@@ -505,6 +625,13 @@ assert_stopped(
 ){
 	g_autoptr(GError) error = NULL;
 	guint i;
+
+	/* (What was sent up to the end of the connection has come.) */
+	for (i = 0; i < 500 && axis_test_irc_open(fx->irc) > 0; i++)
+		axis_test_pump_for(10);
+	g_assert_cmpuint(axis_test_irc_open(fx->irc), ==, 0);
+	/* It said goodbye, but not to a server that closed the connection. */
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "QUIT"), ==, strstr(says, "Closing Link") != NULL ? 0 : 1);
 
 	assert_q(fx, "refused true", "SELECT rest_reason || ' ' || (rest_until = 'infinity') FROM book_source WHERE kind = 'irc'");
 	assert_q(fx, says, "SELECT refusal FROM book_source WHERE kind = 'irc'");
@@ -556,6 +683,305 @@ test_refused(Fixture *fx, gconstpointer data)
 	assert_stopped(fx, refusal->says);
 }
 
+/* A refusal of the channel that Axis does not know: said in the server's
+ * words, asked again after an hour, and the third in a row stops the source. */
+static const gchar *const not_let_in[][2] = {
+	{ ":" AXIS_TEST_IRC_SERVER " 495 %n #shelf :You must wait after being kicked to rejoin (+J)",
+	  "The channel #shelf did not let Axis in: \"You must wait after being kicked to rejoin (+J)\"." },
+	{ ":" AXIS_TEST_IRC_SERVER " 448 %n #shelf :Cannot join channel: closed by the network",
+	  "The channel #shelf did not let Axis in: \"Cannot join channel: closed by the network\"." },
+	{ ":" AXIS_TEST_IRC_SERVER " 437 %n #shelf :Nick/channel is temporarily unavailable",
+	  "The channel #shelf did not let Axis in: \"Nick/channel is temporarily unavailable\"." },
+	{ ":" AXIS_TEST_IRC_SERVER " 926 %n #shelf :Channel #shelf is forbidden",
+	  "The channel #shelf did not let Axis in: \"Channel #shelf is forbidden\"." }
+};
+
+static void
+test_not_let_in(Fixture *fx, gconstpointer data)
+{
+	const gchar *const *one = not_let_in[GPOINTER_TO_UINT(data)];
+	g_autofree gchar *want = g_strdup_printf("no_answer 60 %s", one[1]);
+	guint i;
+
+	axis_test_irc_on(fx->irc, "JOIN ", one[0]);
+	start(fx);
+	ask(fx, fx->book, TRUE);
+	for (i = 0; i < 2; i++) {
+		visit_over(fx);
+		assert_q(fx, want, "SELECT rest_reason || ' ' || round(extract(epoch FROM rest_until - now()) / 60) || ' ' || refusal"
+			" FROM book_source WHERE kind = 'irc'");
+		assert_q(fx, "waiting", "SELECT state FROM book_irc_search");
+		/* Not before the hour is over. */
+		later(fx, 3500);
+		minute(fx);
+		assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.irc' AND state IN ('queued', 'running')");
+		later(fx, 100);
+		minute(fx);
+	}
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "JOIN"), ==, 3);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 0);
+	axis_test_irc_reset(fx->irc);
+	/* (The stop's QUIT was counted with the others'.) */
+	assert_q(fx, "refused 3", "SELECT s.rest_reason || ' ' || i.not_let_in FROM book_source s JOIN book_irc i ON i.source_id = s.id");
+	assert_q(fx, one[1], "SELECT refusal FROM book_source WHERE kind = 'irc'");
+	for (i = 0; i < 8; i++) {
+		later(fx, 1800);
+		minute(fx);
+		visit_over(fx);
+	}
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 0);
+}
+
+/* They are counted in a row: once Axis was let in, the count begins again. */
+static void
+test_not_let_in_twice(Fixture *fx, gconstpointer data)
+{
+	guint i;
+
+	axis_test_irc_on_first(fx->irc, 2, "JOIN ", not_let_in[0][0]);
+	axis_test_irc_on(fx->irc, ASKS, ":search!s@bots.example.org NOTICE %n :Sorry, your search returned 0 matches");
+	start(fx);
+	ask(fx, fx->book, TRUE);
+	for (i = 0; i < 2; i++) {
+		visit_over(fx);
+		later(fx, 3600);
+		minute(fx);
+	}
+	visit_over(fx);
+	assert_q(fx, "nothing 0", "SELECT q.state || ' ' || i.not_let_in FROM book_irc_search q JOIN book_irc i ON i.source_id ="
+		" q.source_id");
+	axis_test_irc_on(fx->irc, "JOIN ", not_let_in[0][0]);
+	ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE);
+	visit_over(fx);
+	assert_q(fx, "no_answer 1", "SELECT s.rest_reason || ' ' || i.not_let_in FROM book_source s JOIN book_irc i ON i.source_id ="
+		" s.id");
+}
+
+/* A connection that the server closes with other words was lost, also when
+ * the nickname has a word of a ban in it: the visit is made again. */
+static void
+test_closed_in_other_words(Fixture *fx, gconstpointer data)
+{
+	set(fx, "the_banned_reader", NULL, NULL, NULL);
+	be_asked(fx);
+	axis_test_irc_say(fx->irc, "ERROR :Closing Link: %n[home.example.net] (Ping timeout: 240 seconds)");
+	visit_over(fx);
+	assert_q(fx, "no_answer 1 The network closed the connection: \"Closing Link: the_banned_reader[home.example.net] (Ping timeout:"
+		" 240 seconds)\".", "SELECT rest_reason || ' ' || round(extract(epoch FROM rest_until - now()) / 60) || ' ' || refusal FROM"
+		" book_source WHERE kind = 'irc'");
+	assert_q(fx, "waiting 1", "SELECT state || ' ' || tries FROM book_irc_search");
+}
+
+#define KICKED "Axis was removed from the channel #shelf by one of its operators: \"no scripts please\"."
+
+static void
+kick(Fixture *fx)
+{
+	axis_test_irc_say(fx->irc, ":Keeper!keeper@staff.example.org KICK #shelf %n :no scripts please");
+}
+
+/* A kick is in the database before Axis says goodbye, however long that takes:
+ * Axis may die in that time.  Nothing that waited is sent after it, and nothing
+ * that comes after it is answered. */
+static void
+test_kick_before_goodbye(Fixture *fx, gconstpointer data)
+{
+	AxisBooksIrcTuning wait;
+	guint sent;
+
+	fast(&wait);
+	wait.line = 1000;
+	wait.quiet = wait.welcome = wait.join = wait.list = wait.silent = wait.motd = wait.ping = 60000;
+	tune(fx, &wait);
+	axis_test_irc_on(fx->irc, "QUIT", "");
+	be_asked(fx);
+	sent = axis_test_irc_count(fx->irc, "");
+	axis_test_irc_say(fx->irc, ":Aone!a@home.example.org PRIVMSG %n :\001VERSION\001\n:Btwo!b@home.example.org PRIVMSG %n"
+		" :\001VERSION\001\n:Cthree!c@home.example.org PRIVMSG %n :\001VERSION\001\n"
+		":Keeper!keeper@staff.example.org KICK #shelf %n :no scripts please\n:Dfour!d@home.example.org PRIVMSG %n :\001VERSION\001");
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT refusal FROM book_source WHERE rest_reason = 'refused'", KICKED, WAIT));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "QUIT"), ==, 0);
+	visit_over(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "QUIT", WAIT));
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, ""), ==, sent + 1);
+}
+
+/* A kick that comes while Axis leaves for another reason counts as any. */
+static void
+test_kick_while_leaving(Fixture *fx, gconstpointer data)
+{
+	const gchar *line = data;
+
+	axis_test_irc_on(fx->irc, ASKS, ":search!s@bots.example.org NOTICE %n :Sorry, your search returned 0 matches");
+	axis_test_irc_on(fx->irc, "QUIT", line);
+	be_asked(fx);
+	visit_over(fx);
+	assert_q(fx, "refused true", "SELECT rest_reason || ' ' || (rest_until = 'infinity') FROM book_source WHERE kind = 'irc'");
+	g_assert_cmpint(ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+}
+
+/* What was changed since the visit last looked does not lose a kick. */
+static void
+test_kick_changed(Fixture *fx, gconstpointer data)
+{
+	AxisBooksIrcTuning wait;
+	guint i;
+
+	fast(&wait);
+	wait.look = 3000;
+	wait.quiet = 60000;
+	tune(fx, &wait);
+	be_asked(fx);
+	/* (Another network: a port where nobody listens.) */
+	set(fx, NULL, data, data == NULL ? "#another" : NULL, NULL);
+	kick(fx);
+	visit_over(fx);
+	assert_q(fx, "refused " KICKED, "SELECT rest_reason || ' ' || refusal FROM book_source WHERE kind = 'irc'");
+	for (i = 0; i < 3; i++) {
+		g_assert_cmpint(ask(fx, fx->book, TRUE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+		later(fx, 86400);
+		minute(fx);
+		visit_over(fx);
+	}
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 1);
+}
+
+/* The database takes nothing as Axis is kicked: the stop is kept, and written
+ * before anything else is done, whatever that is: the minute's look, a visit
+ * that begins, a person who tries the connection. */
+static void
+test_kick_database_away(Fixture *fx, gconstpointer data)
+{
+	guint which = GPOINTER_TO_UINT(data);
+	const gchar *name = axis_test_db_get_name(fx->s.t->db);
+	g_autofree gchar *off = g_strdup_printf("ALTER DATABASE \"%s\" ALLOW_CONNECTIONS false", name);
+	g_autofree gchar *on = g_strdup_printf("ALTER DATABASE \"%s\" ALLOW_CONNECTIONS true", name);
+	g_autofree gchar *end = g_strdup_printf("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = '%s'",
+		name);
+	AxisBooksIrcVisitInfo info;
+	AxisBooksIrcTuning wait;
+	g_autoptr(GError) error = NULL;
+	gboolean running = TRUE;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_test_log_allow(G_LOG_LEVEL_CRITICAL, "*");
+	fast(&wait);
+	wait.look = 1000;
+	wait.quiet = 60000;
+	tune(fx, &wait);
+	be_asked(fx);
+	axis_test_db_disconnect(fx->s.t->db);
+	g_free(axis_test_db_admin_query(fx->s.t->db, off));
+	g_free(axis_test_db_admin_query(fx->s.t->db, end));
+	kick(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "QUIT", WAIT));
+	for (i = 0; i < 2000 && running; i++) {
+		axis_test_pump_for(10);
+		axis_books_irc_visit_info(fx->s.books, &info);
+		running = info.running;
+		axis_books_irc_visit_info_clear(&info);
+	}
+	g_assert_false(running);
+	/* While it cannot be written, no visit begins. */
+	g_assert_false(axis_books_irc_visit_begin(fx->s.books, &error));
+	g_clear_error(&error);
+	g_free(axis_test_db_admin_query(fx->s.t->db, on));
+	assert_q(fx, NULL, "SELECT rest_reason FROM book_source WHERE kind = 'irc'");
+	switch (which) {
+	case 0:
+		minute(fx);
+		break;
+	case 1:
+		g_assert_true(axis_books_irc_visit_begin(fx->s.books, &error));
+		g_assert_no_error(error);
+		assert_q(fx, "refused", "SELECT rest_reason FROM book_source WHERE kind = 'irc'");
+		g_assert_true(axis_books_irc_visit_end(fx->s.books, &error));
+		break;
+	default:
+		/* (What the person tried was a card that did not say so.) */
+		g_assert_false(axis_books_irc_try(fx->s.books, &error));
+		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED);
+		g_assert_nonnull(strstr(error->message, KICKED));
+		g_clear_error(&error);
+		break;
+	}
+	g_assert_no_error(error);
+	assert_q(fx, "refused true " KICKED, "SELECT rest_reason || ' ' || (rest_until = 'infinity') || ' ' || refusal FROM book_source"
+		" WHERE kind = 'irc'");
+	g_assert_cmpint(ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "JOIN"), ==, 1);
+	/* It is written once: a person who has seen it can end it. */
+	g_assert_true(axis_books_irc_try(fx->s.books, &error));
+	g_assert_no_error(error);
+	minute(fx);
+	assert_q(fx, "t", "SELECT rest_reason IS NULL FROM book_source WHERE kind = 'irc'");
+}
+
+/* Try the connection ends the stop after a kick, and nothing else does: not
+ * trusting a server, off and on, another nickname, channel, search bot or
+ * network, a search, or time. */
+static void
+test_what_ends_a_stop(Fixture *fx, gconstpointer data)
+{
+	static const gchar stopped[] = "SELECT rest_reason || ' ' || rest_until || ' ' || refusal || ' ' || (SELECT count(*) FROM job"
+		" WHERE kind = 'books.irc' AND state IN ('queued', 'running')) FROM book_source WHERE kind = 'irc'";
+	gint64 other = add_book(fx, "Copper Lanterns", "Bo Sample");
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	be_asked(fx);
+	kick(fx);
+	visit_over(fx);
+	for (i = 0; i < 8; i++) {
+		g_test_message("step %u", i);
+		switch (i) {
+		case 0:
+			axis_test_db_exec(fx->s.t->db, "INSERT INTO book_irc_certificate (source_id, sha256, address) SELECT source_id,"
+				" repeat('a', 64), '192.0.2.7' FROM book_irc");
+			g_assert_true(axis_books_irc_trust(fx->s.books, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "root",
+				&error));
+			break;
+		case 1:
+			switch_to(fx, FALSE);
+			minute(fx);
+			switch_to(fx, TRUE);
+			break;
+		case 2:
+			set(fx, "other_reader", NULL, NULL, NULL);
+			break;
+		case 3:
+			set(fx, "other_reader", NULL, "#other", "ListServ");
+			break;
+		case 4:
+			/* (Where nobody listens.) */
+			set(fx, "other_reader", "127.0.0.1:1", "#other", NULL);
+			break;
+		case 5:
+			set(fx, NULL, NULL, NULL, NULL);
+			break;
+		case 6:
+			g_assert_cmpint(ask(fx, other, TRUE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+			g_assert_cmpint(ask(fx, other, FALSE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+			break;
+		default:
+			later(fx, 40 * 86400);
+			break;
+		}
+		g_assert_no_error(error);
+		minute(fx);
+		visit_over(fx);
+		assert_q(fx, "refused infinity " KICKED " 0", "%s", stopped);
+	}
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 1);
+	g_assert_true(axis_books_irc_try(fx->s.books, &error));
+	g_assert_no_error(error);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 2);
+	assert_q(fx, "t", "SELECT rest_reason IS NULL FROM book_source WHERE kind = 'irc'");
+}
+
 /* Spec: an ERROR before the welcome three times in a row, half an hour
  * apart. */
 static void
@@ -578,6 +1004,7 @@ test_turned_away(Fixture *fx, gconstpointer data)
 	}
 	visit_over(fx);
 	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 3);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "NICK "), ==, 3);
 	assert_stopped(fx, "The network turned Axis away: \"Closing Link: too many connections from your address\".");
 }
 
@@ -823,6 +1250,115 @@ test_switched_off(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 1);
 }
 
+/* A message is not sent when the source was switched off, changed or stopped
+ * between the look and the message. */
+static void
+test_right_before(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const meanwhile[] = {
+		"UPDATE book_source SET enabled = false WHERE kind = 'irc'",
+		"UPDATE book_source SET revision = revision + 1 WHERE kind = 'irc'",
+		"UPDATE book_source SET rest_reason = 'refused', rest_until = 'infinity' WHERE kind = 'irc'"
+	};
+	g_autoptr(AxisBooksIrc) irc = NULL;
+	g_autoptr(AxisBooksIrcSearch) search = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean mine = TRUE;
+	gint64 wait_us = -1;
+
+	ask(fx, fx->book, TRUE);
+	irc = load(fx);
+	axis_test_db_exec(fx->s.t->db, meanwhile[GPOINTER_TO_UINT(data)]);
+	g_assert_true(axis_books_irc_search_take(fx->s.books, irc, 1, &search, &error));
+	g_assert_no_error(error);
+	g_assert_null(search);
+	g_assert_true(axis_books_irc_resend(fx->s.books, irc, TRUE, 1, &mine, &error));
+	g_assert_no_error(error);
+	g_assert_false(mine);
+	/* Nor is the network connected to. */
+	mine = TRUE;
+	g_assert_true(axis_books_irc_connect_take(fx->s.books, irc, 1, &mine, &wait_us, &error));
+	g_assert_no_error(error);
+	g_assert_false(mine);
+	g_assert_cmpint(wait_us, ==, 0);
+	assert_q(fx, "0 true", "SELECT (SELECT count(*) FROM book_source_use) || ' ' || (connected_at IS NULL) FROM book_irc");
+}
+
+/* A daemon that starts again and again connects once a minute, whatever waits;
+ * it leaves at once while it waits for that; and a person who tries the
+ * connection is told when it will be. */
+static void
+test_connects_apart(Fixture *fx, gconstpointer data)
+{
+	AxisBooksIrcVisitInfo info;
+	AxisBooksIrcTuning wait;
+	g_autoptr(GError) error = NULL;
+	gint64 began;
+	guint i;
+
+	fast(&wait);
+	wait.first = wait.quiet = 60000;
+	wait.apart = 2000;
+	tune(fx, &wait);
+	ask(fx, fx->book, TRUE);
+	start(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "JOIN", WAIT));
+	axis_test_sources_stop_queue(&fx->s);
+	for (i = 0; i < 3; i++) {
+		start(fx);
+		axis_test_pump_for(100);
+		g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 1);
+		began = g_get_monotonic_time();
+		axis_test_sources_stop_queue(&fx->s);
+		g_assert_cmpint(g_get_monotonic_time() - began, <, 2 * G_USEC_PER_SEC);
+	}
+	/* (It says when, while it waits.) */
+	start(fx);
+	for (i = 0; i < 200; i++) {
+		axis_books_irc_visit_info(fx->s.books, &info);
+		if (info.running)
+			break;
+		axis_test_pump_for(5);
+	}
+	g_assert_true(info.running);
+	axis_test_pump_for(50);
+	axis_books_irc_visit_info(fx->s.books, &info);
+	g_assert_cmpint(info.connects_us, >, g_get_real_time());
+	g_assert_cmpint(info.connects_us, <=, g_get_real_time() + 2000 * 1000);
+	g_assert_true(axis_test_irc_wait(fx->irc, 2, "JOIN", WAIT));
+	g_assert_cmpint(axis_test_irc_when(fx->irc, 1, "NICK") - axis_test_irc_when(fx->irc, 0, "NICK"), >=, 1900 * 1000);
+	axis_books_irc_visit_info(fx->s.books, &info);
+	g_assert_cmpint(info.connects_us, ==, 0);
+	axis_books_irc_visit_info_clear(&info);
+
+	/* The same for a person's Try, and it is made when the time has come; one
+	 * that is switched off meanwhile is not. */
+	axis_test_irc_drop(fx->irc);
+	visit_over(fx);
+	axis_books_irc_try(fx->s.books, &error);
+	g_assert_no_error(error);
+	axis_test_pump_for(300);
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 2);
+	wait.first = 60;
+	tune(fx, &wait);
+	g_assert_true(axis_test_irc_wait(fx->irc, 3, "JOIN", WAIT));
+	g_assert_cmpint(axis_test_irc_when(fx->irc, 2, "NICK") - axis_test_irc_when(fx->irc, 1, "NICK"), >=, 1900 * 1000);
+	axis_test_irc_drop(fx->irc);
+	visit_over(fx);
+	axis_books_irc_try(fx->s.books, &error);
+	g_assert_no_error(error);
+	axis_test_pump_for(100);
+	switch_to(fx, FALSE);
+	visit_over(fx);
+	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 3);
+	/* A clock that was ahead holds it for a minute and no longer. */
+	switch_to(fx, TRUE);
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc SET connected_at = now() + interval '3 years'");
+	axis_books_irc_try(fx->s.books, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_test_irc_wait(fx->irc, 4, "JOIN", WAIT));
+}
+
 /* Spec: A server that is not known. */
 static void
 test_certificate(Fixture *fx, gconstpointer data)
@@ -972,7 +1508,7 @@ assert_refused(
 ){
 	g_autoptr(AxisBooksIrc) irc = load(fx);
 	g_autoptr(GError) error = NULL;
-	AxisBooksIrcSettings settings = { nickname, network, channel, search_bot, list_bot, searches, 45 };
+	AxisBooksIrcSettings settings = { nickname, network, channel, search_bot, list_bot, searches, 45, 0 };
 
 	g_assert_false(axis_books_irc_set(fx->s.books, irc->source->revision, &settings, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
@@ -982,7 +1518,7 @@ assert_refused(
 static void
 test_settings(Fixture *fx, gconstpointer data)
 {
-	AxisBooksIrcSettings settings = { "", "", "", "", "", 45, 45 };
+	AxisBooksIrcSettings settings = { "", "", "", "", "", 45, 45, 0 };
 	g_autoptr(AxisBooksIrc) irc = NULL;
 	g_autoptr(GError) error = NULL;
 
@@ -1048,6 +1584,27 @@ test_settings(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(irc->list_bot, ==, "ListServ");
 	g_assert_cmpuint(irc->source->searches_day, ==, 10);
 	g_assert_cmpuint(irc->source->fetches_day, ==, 20);
+	/* A form that was drawn before somebody else saved any of them saves
+	 * nothing, though the network, the channel and the search bot are the same. */
+	{
+		AxisBooksIrcSettings stale = settings;
+
+		stale.nickname = "other_reader";
+		stale.list_bot = "";
+		stale.searches_day = 45;
+		stale.saves = irc->saves;
+		settings.saves = irc->saves;
+		settings.nickname = "Reader-10";
+		g_assert_true(axis_books_irc_set(fx->s.books, irc->source->revision, &settings, &error));
+		g_assert_no_error(error);
+		g_assert_false(axis_books_irc_set(fx->s.books, irc->source->revision, &stale, &error));
+		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED);
+		g_assert_cmpstr(error->message, ==, "IRC was changed since you opened this page: somebody saved its settings. Look at what they "
+			"are now, and then try again.");
+		g_clear_error(&error);
+		assert_q(fx, "Reader-10 ListServ 10", "SELECT i.nickname || ' ' || i.list_bot || ' ' || s.searches_day FROM book_irc i JOIN"
+			" book_source s ON s.id = i.source_id");
+	}
 	/* The engine's own ways to it are closed. */
 	g_assert_false(axis_books_sources_set_host(fx->s.books, fx->source, -1, "irc.example.org", &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
@@ -1172,6 +1729,70 @@ test_pace_clock(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_test_irc_wait(fx->irc, 2, "PRIVMSG #", WAIT));
 }
 
+/* A clock that is put back frees neither the minute nor the day. */
+static void
+test_pace_clock_back(Fixture *fx, gconstpointer data)
+{
+	AxisBooksIrcTuning wait;
+
+	axis_test_irc_on(fx->irc, ASKS, SAYS_NOTHING);
+	fast(&wait);
+	wait.turn = 60000;
+	wait.quiet = 60000;
+	tune(fx, &wait);
+	be_asked(fx);
+	axis_test_sources_stop_queue(&fx->s);
+	/* By five seconds: what is stored is five seconds later for it. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_source SET next_request_at = next_request_at + interval '5 seconds'");
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_source_use SET used_at = used_at + interval '5 seconds'");
+	ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE);
+	start(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 2, "JOIN", WAIT));
+	axis_test_pump_for(500);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 1);
+	/* The turn was cut to the minute, and it is waited for. */
+	assert_q(fx, "t", "SELECT next_request_at BETWEEN now() + interval '40 seconds' AND now() + interval '60 seconds' FROM book_source"
+		" WHERE kind = 'irc'");
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_source SET next_request_at = now()");
+	g_assert_true(axis_test_irc_wait(fx->irc, 2, "PRIVMSG", WAIT));
+}
+
+static void
+test_pace_day_back(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisBooksIrc) irc = NULL;
+	g_autoptr(AxisBooksIrcSearch) search = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean mine = TRUE;
+
+	ask(fx, fx->book, FALSE);
+	/* Half of the day's searches, some seconds ahead of the clock: the scheduler
+	 * has none left, and a person has. */
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind, used_at) SELECT s.id, 'search', now() + n *"
+		" interval '1 second' FROM book_source s, generate_series(1, 22) n WHERE s.kind = 'irc'");
+	irc = load(fx);
+	g_assert_cmpuint(irc->source->searches_today, ==, 22);
+	g_assert_true(axis_books_irc_search_take(fx->s.books, irc, 1, &search, &error));
+	g_assert_no_error(error);
+	g_assert_null(search);
+	/* All of them: nobody has. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc_search SET person = true");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind, used_at) SELECT s.id, k, now() + n *"
+		" interval '1 second' FROM book_source s, generate_series(1, 45) n, unnest(ARRAY['search', 'fetch']) k WHERE s.kind = 'irc'"
+		" AND (k = 'fetch' OR n <= 23)");
+	g_assert_true(axis_books_irc_search_take(fx->s.books, irc, 1, &search, &error));
+	g_assert_no_error(error);
+	g_assert_null(search);
+	g_assert_true(axis_books_irc_resend(fx->s.books, irc, TRUE, 1, &mine, &error));
+	g_assert_no_error(error);
+	g_assert_false(mine);
+	axis_books_irc_free(g_steal_pointer(&irc));
+	irc = load(fx);
+	g_assert_cmpuint(irc->source->searches_today, ==, 45);
+	g_assert_cmpuint(irc->source->fetches_today, ==, 45);
+	g_assert_cmpint(ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE), ==, AXIS_BOOKS_IRC_ASKED_NOT);
+}
+
 /* Spec: Not asked twice: a kept list, and a kept "nothing", answer for 30
  * days; and three searches of a book are enough. */
 static void
@@ -1288,7 +1909,9 @@ test_scheduler(Fixture *fx, gconstpointer data)
 	assert_q(fx, "waiting false false true", "SELECT state || ' ' || person || ' ' || for_list || ' ' || for_grab"
 		" FROM book_irc_search");
 	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
-	assert_q(fx, "t", "SELECT how LIKE '%%IRC, a direct source that answers later%%' FROM book_search ORDER BY id DESC LIMIT 1");
+	/* (Nobody in the channel has seen the title yet: the history says so.) */
+	assert_q(fx, "t", "SELECT how LIKE '%%; IRC not asked, it is asked later, and only when nothing else has the book' FROM book_search"
+		" ORDER BY id DESC LIMIT 1");
 	minute(fx);
 	assert_q(fx, "0", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
 	/* Search now is a person's, and asks at once: it goes ahead. */
@@ -1302,6 +1925,8 @@ test_scheduler(Fixture *fx, gconstpointer data)
 	axis_test_sources_lists(&fx->s, result);
 	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "grabbed");
 	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search");
+	assert_q(fx, "t", "SELECT how LIKE '%%; IRC not asked, it is asked later, and only when nothing else has the book' FROM book_search"
+		" ORDER BY id DESC LIMIT 1");
 
 	/* Five of the scheduler's begin a visit, or one that has waited for an
 	 * hour. */
@@ -1339,11 +1964,64 @@ test_scheduler_alone(Fixture *fx, gconstpointer data)
 	assert_q(fx, "1 true true true", "SELECT count(*) || ' ' || bool_and(person) || ' ' || bool_and(for_list) || ' ' ||"
 		" bool_and(for_grab) FROM book_irc_search");
 	assert_q(fx, "1", "SELECT count(*) FROM job WHERE kind = 'books.irc'");
+	assert_q(fx, "IRC, a direct source that answers later", "SELECT how FROM book_search ORDER BY id DESC LIMIT 1");
+	/* After three searches of the book that were answered, and with the day's
+	 * searches used up, nobody is asked, and the history says why. */
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_irc_search");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_irc_search (source_id, revision, book_id, question, question_key, person, state,"
+		" tries, created_at, ended_at) SELECT s.id, s.revision, b.id, '" QUESTION "', 'thesaltmereledgerexample', false, 'nothing', 1,"
+		" now() - n * interval '31 days', now() - n * interval '31 days' FROM book_source s, book b, generate_series(1, 3) n WHERE"
+		" s.kind = 'irc'");
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "nothing_found");
+	assert_q(fx, "IRC not asked, it has answered three searches of the book, and only a person's search asks it again", "SELECT how"
+		" FROM book_search ORDER BY id DESC LIMIT 1");
+	assert_q(fx, "3", "SELECT count(*) FROM book_irc_search");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'search' FROM book_source,"
+		" generate_series(1, 45) WHERE kind = 'irc'");
+	g_assert_cmpstr(look_for(fx, "manual").outcome, ==, "nothing_found");
+	assert_q(fx, "IRC not asked, its searches of today are used up", "SELECT how FROM book_search ORDER BY id DESC LIMIT 1");
+	assert_q(fx, "3", "SELECT count(*) FROM book_irc_search");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_source_use");
 	/* While the source is off, a search is as it is without it. */
 	switch_to(fx, FALSE);
 	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_irc_search");
 	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "no_client");
 	assert_q(fx, "0", "SELECT count(*) FROM book_irc_search");
+}
+
+/* What IRC kept of weeks ago is no answer of today: with every other source
+ * down, a search is one that could not be made, as it is without IRC, and the
+ * book does not back off for it. */
+static void
+test_kept_and_down(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const kept[] = {
+		NULL,
+		"DELETE FROM book_irc_search; INSERT INTO book_irc_search (source_id, revision, book_id, question, question_key, person, state,"
+		" tries, created_at, ended_at) SELECT s.id, s.revision, b.id, '" QUESTION "', 'thesaltmereledgerexample', false, 'nothing', 1,"
+		" now() - interval '28 days', now() - interval '28 days' FROM book_source s, book b WHERE s.kind = 'irc'",
+		"UPDATE book_irc_search SET state = 'listed', n_lines = 1, n_kept = 1, list = '!ShelfBot Bo Sample - Copper Lanterns.epub' ||"
+		" chr(10)"
+	};
+	g_autofree gchar *text = axis_test_sources_definition(fx->s.host, 20, NULL);
+	guint i;
+
+	be_real(fx);
+	/* (The stand-in lists nothing yet: it does not answer.) */
+	(void)axis_test_sources_install(&fx->s, text, TRUE);
+	for (i = 0; i < G_N_ELEMENTS(kept); i++) {
+		if (kept[i] != NULL)
+			axis_test_db_exec(fx->s.t->db, kept[i]);
+		axis_test_db_exec(fx->s.t->db, "UPDATE book SET next_search_at = NULL, search_floor_s = 21600");
+		g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "indexer_error");
+		assert_q(fx, "0 21600", "SELECT searches_unfound || ' ' || search_floor_s FROM book");
+		assert_q(fx, "t", "SELECT outcome_text LIKE 'The indexers could not be searched: Public Shelf%%' FROM book_search ORDER BY id"
+			" DESC LIMIT 1");
+		axis_test_sources_later(&fx->s, 7200);
+	}
+	/* It has the book in its list: that is taken, whoever is down. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc_search SET list = '!ShelfBot " NAME ".epub' || chr(10)");
+	g_assert_cmpstr(look_for(fx, "scheduled").outcome, ==, "grabbed");
 }
 
 /* Who offers a list, and which one. */
@@ -1584,6 +2262,45 @@ test_list_arrives(Fixture *fx, gconstpointer data)
 		" FROM book_source_use GROUP BY kind) k");
 }
 
+/* The same for a search that may grab: one that runs as the list arrives has
+ * read IRC's part already, and another is made when it has ended. */
+static void
+test_list_arrives_for_grab(Fixture *fx, gconstpointer data)
+{
+	be_real(fx);
+	bot_lists(fx, "!ShelfBot " NAME ".epub");
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO job (kind, queue, max_attempts, state, dedupe_key, payload, lease_token,"
+		" lease_expires_at, started_at, attempts) SELECT 'books.search', 'other', 2, 'running', 'books.search:' || id, '{}',"
+		" gen_random_uuid(), now() + interval '1 hour', now(), 1 FROM book");
+	g_assert_cmpint(ask(fx, fx->book, FALSE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	start(fx);
+	later(fx, 3600);
+	minute(fx);
+	visit_over(fx);
+	assert_q(fx, "listed true", "SELECT state || ' ' || for_grab FROM book_irc_search");
+	minute(fx);
+	assert_q(fx, "t", "SELECT for_grab FROM book_irc_search");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM job WHERE kind = 'books.search'");
+	minute(fx);
+	assert_q(fx, "f", "SELECT for_grab FROM book_irc_search");
+	assert_q(fx, "arrived", "SELECT payload->>'cause' FROM job WHERE kind = 'books.search'");
+}
+
+/* What the old channel answered is no answer of the new one: neither a list
+ * nor "nothing found". */
+static void
+test_another_channel_answers(Fixture *fx, gconstpointer data)
+{
+	axis_test_irc_on(fx->irc, ASKS, SAYS_NOTHING);
+	be_asked(fx);
+	visit_over(fx);
+	assert_q(fx, "nothing", "SELECT state FROM book_irc_search");
+	g_assert_cmpint(ask(fx, fx->book, TRUE), ==, AXIS_BOOKS_IRC_ASKED_KEPT);
+	set(fx, NULL, NULL, "#another", NULL);
+	g_assert_cmpint(ask(fx, fx->book, TRUE), ==, AXIS_BOOKS_IRC_ASKED_WAITS);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PRIVMSG #another :@search " QUESTION, WAIT));
+}
+
 /* Spec: "arrived" brings a book's next search forward and never back, and is
  * none of the twenty; and the book that has a grab by then is not searched. */
 static void
@@ -1693,6 +2410,22 @@ test_settle(Fixture *fx, gconstpointer data)
 	assert_q(fx, one->search, "SELECT state FROM book_irc_search");
 	assert_q(fx, "0", "SELECT count(*) FROM book_blocklist");
 	g_assert_cmpuint(axis_test_irc_connections(fx->irc), ==, 0);
+}
+
+/* IRC's part of the minute fails, and the other sources are tidied all the
+ * same. */
+static void
+test_tidy_without_irc(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind, used_at) SELECT id, 'search', now() - interval"
+		" '9 days' FROM book_source");
+	axis_test_db_exec(fx->s.t->db, "ALTER TABLE book_irc_search RENAME TO book_irc_search_gone");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	g_assert_false(axis_books_sources_tidy(fx->s.books, &error));
+	g_assert_nonnull(error);
+	assert_q(fx, "0", "SELECT count(*) FROM book_source_use");
 }
 
 /* Spec: IRC while the outbound interface is down: no visit begins, nothing is
@@ -2046,6 +2779,69 @@ test_offer_not_asked(Fixture *fx, gconstpointer data)
 		axis_test_sources_settle(&fx->s);
 		assert_q(fx, "shelfbot taken", REQUESTS);
 	}
+}
+
+/* The last file of a day is with a bot: that the day's number is reached gives
+ * up only what nobody was asked for. */
+static void
+test_last_file_of_the_day(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autoptr(AxisBooksIrc) irc = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestIrcOffer offer = { "ShelfBot", FILE_NAME, NULL, 0, NULL, 0, 0, FALSE, 0 };
+	guint i;
+
+	offer.file = file;
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source,"
+		" generate_series(1, 44) WHERE kind = 'irc'");
+	be_grabbed(fx, file, "ShelfBot LanternServ");
+	start(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PRIVMSG", WAIT));
+	assert_q(fx, "45", "SELECT count(*) FROM book_source_use WHERE kind = 'fetch'");
+	/* (Another fetch, of which no bot has a request.) */
+	g_free(add_fetch(fx, "queued"));
+	irc = load(fx);
+	for (i = 0; i < 5; i++) {
+		g_assert_true(axis_books_irc_settle(fx->s.books, irc, FALSE, &error));
+		g_assert_no_error(error);
+	}
+	axis_test_pump_for(200);
+	assert_q(fx, "queued failed", "SELECT string_agg(state, ' ' ORDER BY id) FROM book_source_fetch");
+	assert_q(fx, "shelfbot asked", REQUESTS);
+	axis_test_irc_offer_now(fx->irc, &offer);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, REQUESTS, "shelfbot taken", WAIT));
+	assert_q(fx, "fetched", "SELECT state FROM book_source_fetch ORDER BY id LIMIT 1");
+}
+
+/* A second offer for one request, whatever it is: the file that is coming goes
+ * on. */
+static void
+test_offer_twice(Fixture *fx, gconstpointer data)
+{
+	static const gint64 sizes[] = { 0, 4000000 };	/* as good as the first; and of another size */
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisTestIrcOffer slow = { NULL, NULL, NULL, 0, NULL, 0, 12000, TRUE, 0 };
+	guint i;
+
+	be_grabbed(fx, file, "ShelfBot");
+	bot_gives(fx, "ShelfBot", file, 1, &slow);
+	start(fx);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state || ' ' || (done_bytes IS NOT NULL) FROM book_source_fetch",
+		"fetching true", WAIT));
+	for (i = 0; i < G_N_ELEMENTS(sizes); i++) {
+		AxisTestIrcOffer again = { "ShelfBot", FILE_NAME, NULL, 0, NULL, 0, 0, FALSE, 0 };
+
+		again.file = file;
+		again.size = sizes[i];
+		axis_test_irc_offer_now(fx->irc, &again);
+	}
+	axis_test_irc_say(fx->irc, "PING :the-end");
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end", WAIT));
+	assert_q(fx, "shelfbot taking", REQUESTS);
+	axis_test_pump_for(100);
+	g_assert_cmpuint(axis_test_irc_file_connections(fx->irc), ==, 1);
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 1);
 }
 
 /* An offer that Axis refuses, how the request ends, and what the row says. */
@@ -2463,6 +3259,84 @@ test_names(Fixture *fx, gconstpointer data)
 	assert_q(fx, "lanternserv taken", REQUESTS);
 }
 
+/* A NAMES that the server does not answer: who is there is asked again before
+ * the next bot is chosen. */
+static void
+test_names_lost(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisBooksIrcTuning wait;
+	guint i;
+
+	/* (What was read at the join is old when the first bot is chosen.) */
+	fast(&wait);
+	wait.names = 200;
+	wait.first = 400;
+	wait.join = 400;
+	wait.quiet = wait.silent = 60000;
+	tune(fx, &wait);
+	axis_test_irc_names(fx->irc, "@Keeper +search");
+	axis_test_irc_on_first(fx->irc, 1, "NAMES", ":" AXIS_TEST_IRC_SERVER " 263 %n NAMES :Please wait a while and try again.");
+	start(fx);
+	be_real(fx);
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *want = i == 0 ? g_strdup("failed") : g_strdup("failed queued");
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO book_source_fetch (source_id, source_name, revision, release_name,"
+			" file_key, max_bytes, size_bytes, volume_id, fields) SELECT id, name, revision, 'Ledger %u (epub) [irc aaaaaaaa]', 'id:' ||"
+			" lpad('%u', 64, 'a'), 10000000, 40000, %" G_GINT64_FORMAT ", '{\"line1\": \"!ShelfBot Ann Example - Ledger %u.epub\"}'"
+			" FROM book_source WHERE kind = 'irc'", i, i, fx->s.volume_id, i);
+
+		axis_test_db_exec(fx->s.t->db, sql);
+		minute(fx);
+		if (i == 1)
+			g_assert_true(axis_test_irc_wait(fx->irc, 1, "PRIVMSG #shelf :!ShelfBot", WAIT));
+		g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT string_agg(state, ' ' ORDER BY id) FROM book_source_fetch", want,
+			WAIT));
+		/* The bot comes after the first file was given up. */
+		axis_test_irc_names(fx->irc, "@Keeper +search +ShelfBot");
+		axis_test_pump_for(300);
+	}
+	g_assert_cmpuint(axis_test_irc_count(fx->irc, "NAMES"), ==, 2);
+}
+
+/* The next thing that is sent waits for its time behind a NAMES, and the source
+ * is switched off meanwhile; and a minute between two messages is one, though a
+ * NAMES goes between them. */
+static void
+test_behind_names(Fixture *fx, gconstpointer data)
+{
+	gboolean off = data != NULL;
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	AxisBooksIrcTuning wait;
+
+	fast(&wait);
+	wait.line = 500;
+	wait.turn = 2000;
+	wait.first = 2400;
+	wait.names = 2300;	/* what was read at the join is old when the first message is due */
+	wait.quiet = wait.ping = wait.welcome = wait.silent = wait.list = 60000;
+	if (off)
+		wait.look = 2500;
+	tune(fx, &wait);
+	be_grabbed(fx, file, "ShelfBot");
+	/* (The book's own search is not wanted, since it has a grab: another's.) */
+	ask(fx, add_book(fx, "Copper Lanterns", "Bo Sample"), TRUE);
+	ask(fx, add_book(fx, "Marble Harbour", "Bo Sample"), TRUE);
+	start(fx);
+	g_assert_true(axis_test_irc_wait(fx->irc, 1, "NAMES", WAIT));
+	if (off) {
+		/* (Whatever goes with that look is decided by then.) */
+		axis_test_pump_for(100);
+		switch_to(fx, FALSE);
+		visit_over(fx);
+		g_assert_true(axis_test_irc_wait(fx->irc, 1, "QUIT", WAIT));
+		g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 0);
+		return;
+	}
+	g_assert_true(axis_test_irc_wait(fx->irc, 2, "PRIVMSG", WAIT));
+	g_assert_cmpint(axis_test_irc_when(fx->irc, 1, "PRIVMSG") - axis_test_irc_when(fx->irc, 0, "PRIVMSG"), >=, 1950 * 1000);
+}
+
 /* Spec: what a restart does with a file; and a file that was coming when the
  * source was switched off, changed, or its download removed gets no name. */
 typedef enum
@@ -2545,20 +3419,43 @@ main(int argc, char **argv)
 
 	ADD_CASE("/books/irc/visit", test_visit, NULL);
 	ADD_CASE("/books/irc/answers", test_answers, NULL);
+	ADD_CASE("/books/irc/answers-forms", test_answers_forms, NULL);
+	ADD_CASE("/books/irc/written-by-others", test_written_by_others, NULL);
 	ADD_CASE("/books/irc/nickname/in-use", test_nickname_in_use, NULL);
 	ADD_CASE("/books/irc/nickname/in-use-three-times", test_nickname_taken, NULL);
 	ADD_CASE("/books/irc/nickname/changed", test_nickname_changed, NULL);
 	ADD_CASE("/books/irc/refused/kick", test_refused, GUINT_TO_POINTER(0));
 	ADD_CASE("/books/irc/refused/kill", test_refused, GUINT_TO_POINTER(1));
 	ADD_CASE("/books/irc/refused/part", test_refused, GUINT_TO_POINTER(2));
-	ADD_CASE("/books/irc/refused/channel-ban", test_refused, GUINT_TO_POINTER(3));
-	ADD_CASE("/books/irc/refused/invitation", test_refused, GUINT_TO_POINTER(4));
-	ADD_CASE("/books/irc/refused/registered", test_refused, GUINT_TO_POINTER(5));
-	ADD_CASE("/books/irc/refused/network-ban", test_refused, GUINT_TO_POINTER(6));
-	ADD_CASE("/books/irc/refused/password", test_refused, GUINT_TO_POINTER(7));
-	ADD_CASE("/books/irc/nickname/refused", test_refused, GUINT_TO_POINTER(8));
-	ADD_CASE("/books/irc/refused/cannot-speak", test_refused, GUINT_TO_POINTER(9));
+	ADD_CASE("/books/irc/refused/error-killed", test_refused, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/refused/error-glined", test_refused, GUINT_TO_POINTER(4));
+	ADD_CASE("/books/irc/refused/error-before-welcome", test_refused, GUINT_TO_POINTER(5));
+	ADD_CASE("/books/irc/refused/forwarded", test_refused, GUINT_TO_POINTER(6));
+	ADD_CASE("/books/irc/refused/put-elsewhere", test_refused, GUINT_TO_POINTER(7));
+	ADD_CASE("/books/irc/refused/channel-ban", test_refused, GUINT_TO_POINTER(8));
+	ADD_CASE("/books/irc/refused/invitation", test_refused, GUINT_TO_POINTER(9));
+	ADD_CASE("/books/irc/refused/registered", test_refused, GUINT_TO_POINTER(10));
+	ADD_CASE("/books/irc/refused/network-ban", test_refused, GUINT_TO_POINTER(11));
+	ADD_CASE("/books/irc/refused/password", test_refused, GUINT_TO_POINTER(12));
+	ADD_CASE("/books/irc/nickname/refused", test_refused, GUINT_TO_POINTER(13));
+	ADD_CASE("/books/irc/refused/cannot-speak", test_refused, GUINT_TO_POINTER(14));
 	ADD_CASE("/books/irc/refused/turned-away", test_turned_away, NULL);
+	ADD_CASE("/books/irc/not-let-in/rejoin", test_not_let_in, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/not-let-in/closed", test_not_let_in, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/not-let-in/unavailable", test_not_let_in, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/not-let-in/forbidden", test_not_let_in, GUINT_TO_POINTER(3));
+	ADD_CASE("/books/irc/not-let-in/in-a-row", test_not_let_in_twice, NULL);
+	ADD_CASE("/books/irc/closed-in-other-words", test_closed_in_other_words, NULL);
+	ADD_CASE("/books/irc/put-out/before-goodbye", test_kick_before_goodbye, NULL);
+	ADD_CASE("/books/irc/put-out/leaving-kick", test_kick_while_leaving, ":Keeper!keeper@staff.example.org KICK #shelf %n :no scripts");
+	ADD_CASE("/books/irc/put-out/leaving-kill", test_kick_while_leaving, "ERROR :Closing Link: %n[home.example.net] (Killed (Warden))");
+	ADD_CASE("/books/irc/put-out/leaving-ban", test_kick_while_leaving, ":" AXIS_TEST_IRC_SERVER " 465 %n :You are banned");
+	ADD_CASE("/books/irc/put-out/changed-channel", test_kick_changed, NULL);
+	ADD_CASE("/books/irc/put-out/changed-network", test_kick_changed, "127.0.0.1:1");
+	ADD_CASE("/books/irc/put-out/database-away-look", test_kick_database_away, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/put-out/database-away-visit", test_kick_database_away, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/put-out/database-away-try", test_kick_database_away, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/put-out/what-ends-it", test_what_ends_a_stop, NULL);
 	ADD_CASE("/books/irc/reconnect", test_reconnect, NULL);
 	ADD_CASE("/books/irc/silent-server", test_silent_server, NULL);
 	ADD_CASE("/books/irc/not-reached-for-an-hour/rests", test_rests, NULL);
@@ -2566,17 +3463,27 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/restart/killed", test_restart_killed, NULL);
 	ADD_CASE("/books/irc/switched-off/search", test_switched_off, NULL);
 	ADD_CASE("/books/irc/switched-off/another-channel", test_switched_off, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/switched-off/right-before", test_right_before, GUINT_TO_POINTER(0));
+	ADD_CASE("/books/irc/switched-off/right-before-changed", test_right_before, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/switched-off/right-before-refused", test_right_before, GUINT_TO_POINTER(2));
+	ADD_CASE("/books/irc/switched-off/behind-names", test_behind_names, GUINT_TO_POINTER(1));
+	ADD_CASE("/books/irc/restart/again-and-again", test_connects_apart, NULL);
 	ADD_CASE("/books/irc/certificate/unknown", test_certificate, NULL);
 	ADD_CASE("/books/irc/certificate/trusted-first", test_trusted_first, NULL);
 	ADD_CASE("/books/irc/settings", test_settings, NULL);
 
 	ADD_CASE("/books/irc/pace/spaced", test_pace_spaced, NULL);
 	ADD_CASE("/books/irc/pace/clock", test_pace_clock, NULL);
+	ADD_CASE("/books/irc/pace/clock-put-back", test_pace_clock_back, NULL);
+	ADD_CASE("/books/irc/pace/clock-put-back-day", test_pace_day_back, NULL);
+	ADD_CASE("/books/irc/pace/behind-names", test_behind_names, NULL);
 	ADD_CASE("/books/irc/not-asked-twice/list", test_not_asked_twice, NULL);
 	ADD_CASE("/books/irc/not-asked-twice/nothing", test_not_asked_twice, GUINT_TO_POINTER(1));
 	ADD_CASE("/books/irc/not-asked-twice/one-question", test_one_question, NULL);
 	ADD_CASE("/books/irc/scheduler/others", test_scheduler, NULL);
 	ADD_CASE("/books/irc/scheduler/alone", test_scheduler_alone, NULL);
+	ADD_CASE("/books/irc/scheduler/kept-and-down", test_kept_and_down, NULL);
+	ADD_CASE("/books/irc/not-asked-twice/another-channel", test_another_channel_answers, NULL);
 	ADD_CASE("/books/irc/list-offer/earlier-question", test_list_offer, GUINT_TO_POINTER(0));
 	ADD_CASE("/books/irc/list-offer/stranger-with-a-mark", test_list_offer, GUINT_TO_POINTER(1));
 	ADD_CASE("/books/irc/list-offer/stranger", test_list_offer, GUINT_TO_POINTER(2));
@@ -2590,6 +3497,7 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/list-offer/breaks-off", test_list_lost, GUINT_TO_POINTER(2));
 	ADD_CASE("/books/irc/list-offer/no-list", test_list_lost, GUINT_TO_POINTER(3));
 	ADD_CASE("/books/irc/list-arrives/judged", test_list_arrives, NULL);
+	ADD_CASE("/books/irc/list-arrives/for-grab", test_list_arrives_for_grab, NULL);
 	ADD_CASE("/books/irc/list-arrives/arrived", test_arrived, NULL);
 	ADD_CASE("/books/irc/nobody-answers", test_nobody_answers, NULL);
 	ADD_CASE("/books/irc/settle/off", test_settle, GUINT_TO_POINTER(0));
@@ -2601,6 +3509,8 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/settle/day-spent", test_settle, GUINT_TO_POINTER(6));
 	ADD_CASE("/books/irc/settle/a-day", test_settle, GUINT_TO_POINTER(7));
 	ADD_CASE("/books/irc/settle/interface-down", test_settle, GUINT_TO_POINTER(8));
+	ADD_CASE("/books/irc/settle/last-file-of-the-day", test_last_file_of_the_day, NULL);
+	ADD_CASE("/books/irc/settle/beside-others", test_tidy_without_irc, NULL);
 	ADD_CASE("/books/irc/interface-down", test_interface_down, NULL);
 	ADD_CASE("/books/irc/settle/left", test_settle_left, NULL);
 	ADD_CASE("/books/irc/settle/left-and-off", test_settle_left, GUINT_TO_POINTER(1));
@@ -2619,6 +3529,7 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/offer-not-asked/a-list", test_offer_not_asked, GUINT_TO_POINTER(3));
 	ADD_CASE("/books/irc/offer-not-asked/a-path", test_offer_not_asked, GUINT_TO_POINTER(4));
 	ADD_CASE("/books/irc/offer-not-asked/after-its-time", test_offer_not_asked, GUINT_TO_POINTER(5));
+	ADD_CASE("/books/irc/offer-not-asked/twice", test_offer_twice, NULL);
 	ADD_CASE("/books/irc/bad-offer/passive", test_bad_offer, GUINT_TO_POINTER(0));
 	ADD_CASE("/books/irc/bad-offer/private-address", test_bad_offer, GUINT_TO_POINTER(1));
 	ADD_CASE("/books/irc/bad-offer/ipv6", test_bad_offer, GUINT_TO_POINTER(2));
@@ -2643,6 +3554,7 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/bot-rests/says-no", test_bot_says_no, NULL);
 	ADD_CASE("/books/irc/bot-rests/in-hand", test_in_hand, NULL);
 	ADD_CASE("/books/irc/bot-rests/names", test_names, NULL);
+	ADD_CASE("/books/irc/bot-rests/names-lost", test_names_lost, NULL);
 	ADD_CASE("/books/irc/restart/request", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_STOPPED));
 	ADD_CASE("/books/irc/restart/file", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_STOPPED_COMING));
 	ADD_CASE("/books/irc/switched-off/file", test_meanwhile, GUINT_TO_POINTER(MEANWHILE_OFF));

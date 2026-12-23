@@ -457,6 +457,7 @@ axis_books_sources_usable(
  * @title, @author, @isbn: the book's (@author and @isbn nullable)
  * @by_hand: a manual search: IRC's channel is asked at once when no list is
  *   kept, and answers later (AxisIndexerSearchPart.later)
+ * @person: a person's search (a manual one, or Search now)
  * @result: (out): a part for each source that is on, and the releases
  * @facts: (out): (element-type gint64 AxisBooksSourceFacts): what the
  *   sources say of each release
@@ -474,6 +475,7 @@ axis_books_sources_search(
 	const gchar               *author,
 	const gchar               *isbn,
 	gboolean                   by_hand,
+	gboolean                   person,
 	GCancellable              *cancellable,
 	AxisIndexerSearchResult  **result,
 	GHashTable               **facts,
