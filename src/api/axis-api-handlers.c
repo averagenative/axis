@@ -43,7 +43,7 @@ axis_api_op_get_token(AxisApiCall *call)
 	json_builder_set_member_name(builder, "name");
 	json_builder_add_string_value(builder, token->name);
 	json_builder_set_member_name(builder, "scope");
-	json_builder_add_string_value(builder, token->act ? "act" : "read");
+	json_builder_add_string_value(builder, axis_api_scope_name(token->scope));
 	json_builder_set_member_name(builder, "maker");
 	json_builder_add_string_value(builder, token->maker_name);
 	json_builder_set_member_name(builder, "actor");

@@ -37,6 +37,14 @@ void axis_api_op_take_out_of_conversion_run(AxisApiCall *call);
 void axis_api_op_list_conversion_settings(AxisApiCall *call);
 void axis_api_op_set_conversion_setting(AxisApiCall *call);
 
+/* The conversion settings that set_conversion_setting may change: tuning
+ * alone.  Every other conversion setting is on axis_api_conversion_page_only
+ * and is changed on the Settings page only, for each of them guards an
+ * original, holds work for a person, or names a program the daemon runs.  A
+ * setting on neither list fails tests/test-api-unit.c. */
+extern const gchar *const axis_api_conversion_settable[];
+extern const gchar *const axis_api_conversion_page_only[];
+
 /* Answers with a document that is not checked against a schema: the
  * OpenAPI description alone, which is written from the table. */
 void

@@ -444,10 +444,11 @@ api_gate(
 			}
 			return;
 		}
-		if (op->scope == AXIS_API_SCOPE_ACT && !info.act) {
+		if (op->scope > info.scope) {
 			axis_api_token_info_clear(&info);
-			htmx_context_set_response(context, refusal(403, "scope", "This token may read only; this operation "
-				"acts."));
+			htmx_context_set_response(context, refusal(403, "scope", op->scope == AXIS_API_SCOPE_REPLACE ?
+				"This token may not replace originals; this operation needs the scope \"Read, act and replace "
+				"originals\"." : "This token may read only; this operation acts."));
 			return;
 		}
 		body = htmx_request_get_body_bytes(request);
@@ -668,7 +669,7 @@ work_thread(
 		}
 		goto checked;
 	}
-	if (call->op->scope == AXIS_API_SCOPE_ACT) {
+	if (call->op->scope >= AXIS_API_SCOPE_ACT) {
 		use = use_begin(call, &error);
 		if (use == 0) {
 			axis_api_call_busy(call, error);

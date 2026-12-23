@@ -203,6 +203,58 @@ test_mapped_folder(Fixture *fx, gconstpointer data)
 	g_assert_error(error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_INVALID);
 }
 
+/* Switching Player compatibility off after a library maps the folder does
+ * not make the folder look unmapped: a new acceptance is refused, an
+ * acceptance given before does not count, and the gate passes nothing. */
+static void
+test_mapped_module_off(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisCompatPollSummary summary;
+	gchar *accepted = NULL;
+	guint libraries = 0;
+	gint version;
+
+	SKIP_WITHOUT_DB(fx);
+	version = version_of(fx, "space_saver");
+	/* An acceptance given while no library mapped the folder. */
+	g_assert_true(axis_compat_accept_folder(fx->t->compat, fx->t->s.films_a, "space_saver", version, "alice",
+		&error));
+	g_assert_no_error(error);
+	axis_compat_set_enabled(fx->t->compat, TRUE);
+	axis_test_compat_connect(fx->t);
+	axis_test_compat_map_standard(fx->t);
+	g_assert_true(axis_compat_poll(fx->t->compat, TRUE, NULL, &summary, &error));
+	g_assert_no_error(error);
+
+	/* Switched off, as on the Modules page. */
+	axis_compat_set_enabled(fx->t->compat, FALSE);
+	g_assert_true(axis_compat_folder_mapped(fx->t->compat, fx->t->s.films_a, &libraries, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(libraries, >, 0);
+	g_assert_cmpint(gate_verdict(fx, fx->t->s.films_a, "space_saver", &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+	g_assert_true(axis_compat_withdraw_folder(fx->t->compat, fx->t->s.films_a, "space_saver", &error));
+	g_assert_no_error(error);
+	g_assert_false(axis_compat_accept_folder(fx->t->compat, fx->t->s.films_a, "space_saver", version, "alice",
+		&error));
+	g_assert_error(error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpint(axis_test_compat_count(fx->t, "compat_folder_acceptance", NULL), ==, 0);
+
+	/* A folder no library maps is still accepted with the module off. */
+	g_assert_true(axis_compat_folder_mapped(fx->t->compat, fx->t->s.films_b, &libraries, &error));
+	g_assert_no_error(error);
+	if (libraries == 0) {
+		g_assert_true(axis_compat_accept_folder(fx->t->compat, fx->t->s.films_b, "space_saver", version, "alice",
+			&error));
+		g_assert_no_error(error);
+		g_assert_cmpint(gate_verdict(fx, fx->t->s.films_b, "space_saver", &accepted), ==, AXIS_VERDICT_UNKNOWN);
+		g_assert_nonnull(accepted);
+		g_clear_pointer(&accepted, g_free);
+	}
+}
+
 /* A folder that is removed takes its acceptance with it. */
 static void
 test_folder_removed(Fixture *fx, gconstpointer data)
@@ -231,6 +283,8 @@ main(
 	g_test_add("/compat/folder/accept-unmapped", Fixture, NULL, fixture_setup, test_accept_unmapped,
 		fixture_teardown);
 	g_test_add("/compat/folder/mapped", Fixture, NULL, fixture_setup, test_mapped_folder, fixture_teardown);
+	g_test_add("/compat/folder/mapped-module-off", Fixture, NULL, fixture_setup, test_mapped_module_off,
+		fixture_teardown);
 	g_test_add("/compat/folder/removed", Fixture, NULL, fixture_setup, test_folder_removed, fixture_teardown);
 
 	return g_test_run();

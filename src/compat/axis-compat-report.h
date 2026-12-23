@@ -471,12 +471,21 @@ axis_compat_withdraw_acceptance(
 
 /* ── A folder no media server maps (add-conversion-api) ─────────── */
 
+/* How many of @report's libraries map the library folder @root_id. */
+guint
+axis_compat_report_folder_libraries(
+	const AxisCompatReport *report,
+	gint64                  root_id
+);
+
 /**
  * axis_compat_folder_mapped:
  * @libraries: (out): how many media server libraries map the folder
  *
- * Whether any media server library maps the library folder @root_id now,
- * with Player compatibility switched on; with it off, none does.  Blocks.
+ * How many media server libraries map the library folder @root_id, from
+ * the stored libraries and path maps, whether Player compatibility is
+ * switched on or off: a folder that a library maps is never taken for one
+ * that none maps because the module is off.  Blocks.
  */
 gboolean
 axis_compat_folder_mapped(

@@ -149,3 +149,4 @@
 20261223111735_books_requests.sql
 20261223151021_api_tokens.sql
 20261223151121_folder_verdict_acceptance.sql
+20261223202816_api_token_replace_scope.sql

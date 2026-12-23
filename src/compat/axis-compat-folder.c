@@ -25,24 +25,16 @@
 #include "transcode/axis-estimate-target.h"
 #include "transcode/axis-profile-store.h"
 
-gboolean
-axis_compat_folder_mapped(
-	AxisCompat  *self,
-	gint64       root_id,
-	guint       *libraries,
-	GError     **error
+guint
+axis_compat_report_folder_libraries(
+	const AxisCompatReport *report,
+	gint64                  root_id
 ){
-	g_autoptr(AxisCompatReport) report = NULL;
 	guint seen = 0;
 	guint i;
 
-	g_return_val_if_fail(self != NULL && libraries != NULL, FALSE);
+	g_return_val_if_fail(report != NULL, 0);
 
-	*libraries = 0;
-	if (!axis_compat_is_enabled(self))
-		return TRUE;
-	if (!axis_compat_compute_report(self, &report, error))
-		return FALSE;
 	for (i = 0; report->libraries != NULL && i < report->libraries->len; i++) {
 		const AxisCompatLibraryReport *library = g_ptr_array_index(report->libraries, i);
 		guint t;
@@ -54,7 +46,26 @@ axis_compat_folder_mapped(
 			}
 		}
 	}
-	*libraries = seen;
+	return seen;
+}
+
+gboolean
+axis_compat_folder_mapped(
+	AxisCompat  *self,
+	gint64       root_id,
+	guint       *libraries,
+	GError     **error
+){
+	g_autoptr(AxisCompatReport) report = NULL;
+
+	g_return_val_if_fail(self != NULL && libraries != NULL, FALSE);
+
+	*libraries = 0;
+	/* From what is stored, whatever the module's state: switching it off
+	 * must not make a mapped folder look unmapped. */
+	if (!axis_compat_compute_report(self, &report, error))
+		return FALSE;
+	*libraries = axis_compat_report_folder_libraries(report, root_id);
 	return TRUE;
 }
 

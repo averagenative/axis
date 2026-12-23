@@ -2490,7 +2490,7 @@ constraint	api_token.api_token_pkey	type=primary key	columns=id	nulls=distinct	d
 constraint	api_token.api_token_revoked_by_form	type=check	definition=CHECK revoked_by IS NULL OR char_lengthrevoked_by >= 1 AND char_lengthrevoked_by <= 64 AND revoked_by !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	api_token.api_token_revoked_complete	type=check	definition=CHECK revoked_at IS NULL = revoked_by IS NULL AND revoked_at IS NULL = revoked_reason IS NULL	deferrable=no	valid=yes
 constraint	api_token.api_token_revoked_reason_known	type=check	definition=CHECK revoked_reason IS NULL OR revoked_reason = ANY ARRAY['by-hand'::text, 'maker-disabled'::text, 'maker-demoted'::text, 'maker-deleted'::text, 'seen-in-address'::text]	deferrable=no	valid=yes
-constraint	api_token.api_token_scopes_known	type=check	definition=CHECK scopes = ARRAY['read'::text] OR scopes = ARRAY['read'::text, 'act'::text]	deferrable=no	valid=yes
+constraint	api_token.api_token_scopes_known	type=check	definition=CHECK scopes = ARRAY['read'::text] OR scopes = ARRAY['read'::text, 'act'::text] OR scopes = ARRAY['read'::text, 'act'::text, 'replace'::text]	deferrable=no	valid=yes
 constraint	api_token_use.api_token_use_address_form	type=check	definition=CHECK address IS NULL OR char_lengthaddress >= 1 AND char_lengthaddress <= 64 AND address !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	api_token_use.api_token_use_ended_complete	type=check	definition=CHECK ended_at IS NULL = outcome IS NULL	deferrable=no	valid=yes
 constraint	api_token_use.api_token_use_operation_form	type=check	definition=CHECK operation ~ '^[a-z][a-z0-9_]{0,63}$'::text	deferrable=no	valid=yes

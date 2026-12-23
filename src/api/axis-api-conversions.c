@@ -26,6 +26,7 @@
 #include "core/axis-settings.h"
 #include "compat/axis-compat-report.h"
 #include "transcode/axis-conversion.h"
+#include "transcode/axis-convert-picture.h"
 #include "transcode/axis-conversion-run.h"
 #include "transcode/axis-profile.h"
 #include "transcode/axis-profile-store.h"
@@ -568,13 +569,16 @@ build_folders(
 	const AxisApiEngine *engine = axis_api_call_engine(call);
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(GPtrArray) acceptances = NULL;
+	g_autoptr(AxisCompatReport) report = NULL;
 	g_autoptr(GError) error = NULL;
 	guint i;
 	guint j;
 
+	/* The report once for the whole list: it is the costly part. */
 	if (!axis_db_pool_exec(engine->pool, "SELECT id, name, media_type FROM library_root ORDER BY name, id", 0, NULL,
 	        &result, &error) ||
-	    (engine->compat != NULL && !axis_compat_folder_acceptances(engine->compat, &acceptances, &error))) {
+	    (engine->compat != NULL && !axis_compat_folder_acceptances(engine->compat, &acceptances, &error)) ||
+	    (engine->compat != NULL && !axis_compat_compute_report(engine->compat, &report, &error))) {
 		axis_api_call_busy(call, error);
 		return FALSE;
 	}
@@ -586,10 +590,8 @@ build_folders(
 		axis_db_result_get_int64(result, i, 0, &id);
 		if (only != 0 && id != only)
 			continue;
-		if (engine->compat != NULL && !axis_compat_folder_mapped(engine->compat, id, &libraries, &error)) {
-			axis_api_call_busy(call, error);
-			return FALSE;
-		}
+		if (report != NULL)
+			libraries = axis_compat_report_folder_libraries(report, id);
 		json_builder_begin_object(b);
 		add_int(b, "id", id);
 		add_text(b, "name", axis_db_result_get_text(result, i, 1));
@@ -832,14 +834,21 @@ axis_api_op_start_conversion_run(AxisApiCall *call)
 	gint64 run_id = axis_api_call_integer(call, "run_id", 0);
 	g_autoptr(GError) error = NULL;
 
-	if (engine->runs == NULL) {
-		axis_api_call_busy(call, NULL);
+	/* Replacing deletes originals: the token needs the scope that act never
+	 * implies. */
+	if (replace && axis_api_call_token(call)->scope < AXIS_API_SCOPE_REPLACE) {
+		axis_api_call_error(call, 403, "scope", "Replacing deletes originals: this token may not, since it lacks "
+			"the scope \"Read, act and replace originals\".", "outcome");
 		return;
 	}
 	/* What the page asks a person to tick before originals are deleted. */
 	if (replace && !axis_api_call_boolean(call, "confirm_replace", FALSE)) {
 		axis_api_call_error(call, 400, "invalid", "Replacing deletes originals once their conversions pass every "
 			"check. Send confirm_replace as true to say that you understand.", "confirm_replace");
+		return;
+	}
+	if (engine->runs == NULL) {
+		axis_api_call_busy(call, NULL);
 		return;
 	}
 	/* A paused run is resumed, as its page's Resume does, with the outcome
@@ -1224,6 +1233,50 @@ type_word(AxisSettingType type)
 	}
 }
 
+const gchar *const axis_api_conversion_settable[] = {
+	AXIS_CONVERSION_SETTING_PRESET,
+	AXIS_CONVERSION_SETTING_ENCODER_ORDER,
+	AXIS_CONVERSION_SETTING_ON_THIS_SERVER_THREADS,
+	AXIS_CONVERSION_SETTING_CHECK_THREADS,
+	AXIS_CONVERSION_SETTING_TRIAL_RETENTION,
+	NULL
+};
+
+const gchar *const axis_api_conversion_page_only[] = {
+	/* Programs the daemon runs: no input of the API names a path. */
+	AXIS_CONVERSION_SETTING_FFMPEG,
+	AXIS_CONVERSION_SETTING_FFPROBE,
+	/* What guards an original before and after its replacement. */
+	AXIS_CONVERSION_SETTING_QUICK_CHECKS,
+	AXIS_CONVERSION_SETTING_SIMILARITY,
+	AXIS_CONVERSION_SETTING_CONFIRM_WHOLE,
+	AXIS_CONVERSION_SETTING_CHECKS_WHERE,
+	AXIS_CONVERSION_SETTING_KEEP_ORIGINAL,
+	AXIS_CONVERSION_SETTING_OTHER_OWNER,
+	AXIS_CONVERSION_SETTING_NETWORK_FS,
+	AXIS_CONVERSION_SETTING_MIN_FREE,
+	AXIS_CONVERSION_SETTING_MIN_FREE_PERCENT,
+	AXIS_CONVERSION_SETTING_LEFTOVER_GRACE,
+	/* What a conversion may lose or leave out. */
+	AXIS_CONVERSION_SETTING_ANY_PICTURE,
+	AXIS_CONVERSION_SETTING_DROP_COVERS,
+	/* What holds work for a person. */
+	AXIS_CONVERSION_SETTING_PROVE_TRIALS,
+	AXIS_CONVERSION_SETTING_WAIT_AFTER_START,
+	AXIS_CONVERSION_SETTING_RUN_QUIET,
+	AXIS_CONVERSION_SETTING_RUN_PICKUP_LIMIT,
+	AXIS_CONVERSION_SETTING_RUN_FAILURES,
+	/* Whether this server converts at all. */
+	AXIS_CONVERSION_SETTING_ON_THIS_SERVER,
+	NULL
+};
+
+static gboolean
+settable(const gchar *key)
+{
+	return key != NULL && g_strv_contains((const gchar *const *)axis_api_conversion_settable, key);
+}
+
 /* The conversion settings' declaration of @key, or NULL (and secrets are
  * none of the API's). */
 static const AxisSettingInfo *
@@ -1257,6 +1310,7 @@ build_setting(
 	add_text(b, "value", value != NULL ? value : "");
 	add_text(b, "default", fallback != NULL ? fallback : "");
 	add_bool(b, "set", axis_settings_is_set(settings, info->key));
+	add_bool(b, "settable", settable(info->key));
 	json_builder_set_member_name(b, "choices");
 	json_builder_begin_array(b);
 	for (i = 0; info->type == AXIS_SETTING_CHOICE && info->choices != NULL && info->choices[i] != NULL; i++)
@@ -1308,6 +1362,11 @@ axis_api_op_set_conversion_setting(AxisApiCall *call)
 		return;
 	}
 	axis_api_call_set_target(call, info->key);
+	if (!settable(info->key)) {
+		axis_api_call_error(call, 403, "page-only", "This setting guards originals, holds work for a person or "
+			"names a program, and is changed on the Settings page only.", "key");
+		return;
+	}
 	/* The settings' own check: the same as the Settings page's. */
 	if (!axis_settings_set(engine->settings, info->key, value != NULL ? value : "", &error)) {
 		if (error != NULL && error->domain == AXIS_ERROR && error->code == AXIS_ERROR_SETTING)

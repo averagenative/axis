@@ -17,6 +17,9 @@
 #include "api/axis-api-read.h"
 #include "api/axis-api-tokens.h"
 #include "api/axis-api-write.h"
+#include "api/axis-api-private.h"
+#include "core/axis-settings.h"
+#include "transcode/axis-conversion.h"
 
 /* ── The table ─────────────────────────────────────────────────── */
 
@@ -33,15 +36,52 @@ test_table_rules(void)
 	ops = axis_api_operations(&n);
 	g_assert_cmpuint(n, >=, 15);
 	for (i = 0; i < n; i++) {
+		gboolean replaces = strcmp(ops[i].id, "prove_profile") == 0 ||
+			strcmp(ops[i].id, "accept_folder_verdict") == 0;
+
 		if (ops[i].method == AXIS_API_GET)
 			g_assert_cmpint(ops[i].scope, ==, AXIS_API_SCOPE_READ);
 		else
-			g_assert_cmpint(ops[i].scope, ==, AXIS_API_SCOPE_ACT);
+			g_assert_cmpint(ops[i].scope, ==, replaces ? AXIS_API_SCOPE_REPLACE : AXIS_API_SCOPE_ACT);
 	}
 	problems = axis_api_table_problems(ops, n);
 	for (i = 0; i < problems->len; i++)
 		g_printerr("table: %s\n", (const gchar *)g_ptr_array_index(problems, i));
 	g_assert_cmpuint(problems->len, ==, 0);
+}
+
+/* Every conversion setting is either one the API may change or one for the
+ * Settings page only, so that a new one is placed on purpose; the programs'
+ * paths and the safeguards are never the API's. */
+static void
+test_settings_lists(void)
+{
+	const AxisSettingInfo *table = axis_conversions_get_setting_table();
+	static const gchar *const never[] = {
+		"convert.ffmpeg_path", "convert.ffprobe_path", "convert.quick_checks", "convert.min_similarity",
+		"convert.keep_original", "convert.prove_trials", "convert.any_picture", "convert.allow_network_fs",
+		"convert.allow_other_owner", "convert.wait_after_start", "convert.run_pickup_limit", NULL
+	};
+	guint n = 0;
+	guint i;
+
+	for (i = 0; table[i].key != NULL; i++) {
+		gboolean on_api = g_strv_contains(axis_api_conversion_settable, table[i].key);
+		gboolean on_page = g_strv_contains(axis_api_conversion_page_only, table[i].key);
+
+		if ((table[i].flags & AXIS_SETTING_SECRET) != 0)
+			continue;
+		if (on_api == on_page)
+			g_printerr("conversion setting %s is on %s list\n", table[i].key, on_api ? "both" : "neither");
+		g_assert_true(on_api != on_page);
+		n++;
+	}
+	g_assert_cmpuint(n, ==, g_strv_length((gchar **)axis_api_conversion_settable) +
+		g_strv_length((gchar **)axis_api_conversion_page_only));
+	for (i = 0; never[i] != NULL; i++) {
+		g_assert_false(g_strv_contains(axis_api_conversion_settable, never[i]));
+		g_assert_true(g_strv_contains(axis_api_conversion_page_only, never[i]));
+	}
 }
 
 static void
@@ -426,6 +466,7 @@ main(
 	g_test_add_func("/api/table/scope-follows-method", test_table_rules);
 	g_test_add_func("/api/describe/missing-example", test_table_problems_named);
 	g_test_add_func("/api/table/match", test_match);
+	g_test_add_func("/api/conversions/settings-lists", test_settings_lists);
 	g_test_add_func("/api/read/unknown-member", test_read_unknown_member);
 	g_test_add_func("/api/read/twice", test_read_twice);
 	g_test_add_func("/api/read/types", test_read_types);

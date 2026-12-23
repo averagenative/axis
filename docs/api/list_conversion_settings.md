@@ -34,6 +34,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
   - `value` (text): The value in effect, written as the Settings page takes it.
   - `default` (text): Its default, written the same way.
   - `set` (boolean): A value is stored; false: the default is in effect.
+  - `settable` (boolean): set_conversion_setting may change it; false: the Settings page only.
   - `choices` (list): For a choice, the values it takes; empty otherwise.
 
 ```json
@@ -47,6 +48,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
       "value" : "3",
       "default" : "3",
       "set" : false,
+      "settable" : false,
       "choices" : []
     }
   ]

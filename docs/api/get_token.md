@@ -29,7 +29,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
 - `token` (object): The token.
   - `id` (identifier): The token's number.
   - `name` (text): The name its maker gave it.
-  - `scope` (word): "read": GET operations only. "act": GET and POST operations. One of `read`, `act`.
+  - `scope` (word): "read": GET operations only. "act": GET and POST operations, except those that replace originals. "replace": all of them, also proving a profile, accepting a folder's verdict and starting a run that replaces originals. One of `read`, `act`, `replace`.
   - `maker` (text): The administrator the token acts as.
   - `actor` (text): What histories and the audit log say acted: "<maker> via API (<name>)".
   - `created_at` (time): When it was made.

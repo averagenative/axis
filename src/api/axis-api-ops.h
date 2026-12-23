@@ -54,7 +54,9 @@ typedef enum
 typedef enum
 {
 	AXIS_API_SCOPE_READ,
-	AXIS_API_SCOPE_ACT
+	AXIS_API_SCOPE_ACT,
+	/* Replacing, and so deleting, originals: never implied by act. */
+	AXIS_API_SCOPE_REPLACE
 } AxisApiScope;
 
 typedef enum

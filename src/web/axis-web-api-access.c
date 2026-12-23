@@ -45,7 +45,7 @@ typedef struct
 	gint64            by_id;
 	gint64            id;
 	gchar            *name;
-	gboolean          act;
+	AxisApiScope      scope;
 	guint             days;
 	gchar            *done;
 	/* Out. */
@@ -109,7 +109,7 @@ work_thread(
 
 	switch (work->kind) {
 	case WORK_CREATE:
-		axis_api_tokens_create(self->tokens, self->pool, work->by_id, work->by, work->name, work->act, work->days,
+		axis_api_tokens_create(self->tokens, self->pool, work->by_id, work->by, work->name, work->scope, work->days,
 			&work->token, &work->id, &work->error);
 		break;
 	case WORK_REVOKE:
@@ -242,11 +242,26 @@ select_of(
 	return HTMX_NODE(select);
 }
 
+/* A scope's words in the list of tokens. */
+static const gchar *
+scope_label(AxisApiScope scope)
+{
+	switch (scope) {
+	case AXIS_API_SCOPE_REPLACE:
+		return "Read, act and replace originals";
+	case AXIS_API_SCOPE_ACT:
+		return "Read and act";
+	case AXIS_API_SCOPE_READ:
+	default:
+		return "Read";
+	}
+}
+
 static HtmxNode *
 make_form(HtmxRequest *request)
 {
-	static const gchar *const scope_values[] = { "read", "act", NULL };
-	static const gchar *const scope_labels[] = { "Read", "Read and act", NULL };
+	static const gchar *const scope_values[] = { "read", "act", "replace", NULL };
+	static const gchar *const scope_labels[] = { "Read", "Read and act", "Read, act and replace originals", NULL };
 	static const gchar *const days_values[] = { "30", "90", "365", "0", NULL };
 	static const gchar *const days_labels[] = { "30 days", "90 days", "One year", "Never", NULL };
 	HtmxNode *form = axis_web_auth_post_form(request, PAGE_PATH "/tokens");
@@ -263,7 +278,10 @@ make_form(HtmxRequest *request)
 		"with a letter, such as home-agent. Histories and the log show it."));
 	axis_web_auth_add(form, field("Scope", select_of("scope", scope_values, scope_labels, "read"), "scope",
 		"Read: the token may look only. Read and act: it may also change things, as you could on the pages its "
-		"operations name."));
+		"operations name, but never replace originals. Read, act and replace originals: it may also prove a "
+		"conversion profile, accept a folder's unknown playback verdict and start a conversion run that replaces "
+		"originals, which deletes each original once its conversion passes its checks. Choose it only for a "
+		"token that must do that."));
 	axis_web_auth_add(form, field("Ends after", select_of("days", days_values, days_labels, "90"), "days",
 		"A token that ends cannot be forgotten in a script for years."));
 	axis_web_auth_add(form, axis_web_auth_button("Make a token", "button-primary"));
@@ -345,7 +363,7 @@ page_response(Work *work)
 
 		axis_web_auth_add(tr, htmx_td_new_with_text(row->name));
 		axis_web_auth_add(tr, htmx_td_new_with_text(maker));
-		axis_web_auth_add(tr, htmx_td_new_with_text(row->act ? "Read and act" : "Read"));
+		axis_web_auth_add(tr, htmx_td_new_with_text(scope_label(row->scope)));
 		axis_web_auth_add(tr, htmx_td_new_with_text(made != NULL ? made : "-"));
 		axis_web_auth_add(tr, htmx_td_new_with_text(ends != NULL ? ends : "-"));
 		axis_web_auth_add(tr, htmx_td_new_with_text(used_from));
@@ -485,7 +503,7 @@ work_finished(
 	} else if (work->kind == WORK_CREATE) {
 		/* Never the token: that it was made, its name, scope and maker. */
 		axis_web_auth_audit("API token %" G_GINT64_FORMAT " (%s, %s, %s) created by %s", work->id, work->name,
-			work->act ? "read and act" : "read", work->days != 0 ? "ends" : "never ends", work->by);
+			axis_api_scope_name(work->scope), work->days != 0 ? "ends" : "never ends", work->by);
 		response = created_response(work);
 	} else if (work->kind == WORK_REVOKE) {
 		axis_web_auth_audit("API token %" G_GINT64_FORMAT " revoked by %s: %s", work->id, work->by,
@@ -562,14 +580,15 @@ handle_create(
 	/* The name is judged by the store too; here only what the form sends. */
 	if (!axis_api_token_name_valid(name))
 		return axis_web_place_redirect(request, PAGE_PATH, "name", "api-make");
-	if ((g_strcmp0(scope, "read") != 0 && g_strcmp0(scope, "act") != 0) ||
+	if ((g_strcmp0(scope, "read") != 0 && g_strcmp0(scope, "act") != 0 && g_strcmp0(scope, "replace") != 0) ||
 	    (g_strcmp0(days, "30") != 0 && g_strcmp0(days, "90") != 0 && g_strcmp0(days, "365") != 0 &&
 	     g_strcmp0(days, "0") != 0))
 		return axis_web_place_redirect(request, PAGE_PATH, "form", "api-make");
 	work = g_new0(Work, 1);
 	work->kind = WORK_CREATE;
 	work->name = g_strdup(name);
-	work->act = strcmp(scope, "act") == 0;
+	work->scope = strcmp(scope, "replace") == 0 ? AXIS_API_SCOPE_REPLACE : strcmp(scope, "act") == 0 ?
+		AXIS_API_SCOPE_ACT : AXIS_API_SCOPE_READ;
 	work->days = (guint)g_ascii_strtoull(days, NULL, 10);
 	return dispatch(user_data, request, work);
 }

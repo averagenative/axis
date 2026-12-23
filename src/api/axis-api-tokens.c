@@ -18,7 +18,7 @@ typedef struct
 	gint64    id;
 	gchar    *hash;
 	gchar    *name;
-	gboolean  act;
+	AxisApiScope scope;
 	gint64    maker_id;
 	gchar    *maker_name;
 	gint64    expires_us;	/* real time; 0: never */
@@ -26,6 +26,10 @@ typedef struct
 	gint64    noted_us;	/* when its use was last written down (monotonic); 0: never */
 	gchar    *address;	/* where it was last used from */
 } Entry;
+
+/* A token's widest scope, as an integer of AxisApiScope, from its scopes. */
+G_STATIC_ASSERT(AXIS_API_SCOPE_READ == 0 && AXIS_API_SCOPE_ACT == 1 && AXIS_API_SCOPE_REPLACE == 2);
+#define SCOPE_OF(column) "(CASE WHEN 'replace' = ANY (" column ") THEN 2 WHEN 'act' = ANY (" column ") THEN 1 ELSE 0 END)"
 
 struct _AxisApiTokens
 {
@@ -54,7 +58,7 @@ axis_api_token_info_clear(AxisApiTokenInfo *info)
 	g_clear_pointer(&info->maker_name, g_free);
 	info->id = 0;
 	info->maker_id = 0;
-	info->act = FALSE;
+	info->scope = AXIS_API_SCOPE_READ;
 }
 
 gboolean
@@ -121,7 +125,7 @@ axis_api_tokens_put(
 	gint64         id,
 	const gchar   *token_hash,
 	const gchar   *name,
-	gboolean       act,
+	AxisApiScope   scope,
 	gint64         maker_id,
 	const gchar   *maker_name,
 	gint64         expires_us,
@@ -144,7 +148,7 @@ axis_api_tokens_put(
 	entry->id = id;
 	entry->hash = g_strdup(token_hash);
 	entry->name = g_strdup(name);
-	entry->act = act;
+	entry->scope = scope;
 	entry->maker_id = maker_id;
 	entry->maker_name = g_strdup(maker_name != NULL ? maker_name : "");
 	entry->expires_us = expires_us;
@@ -281,7 +285,7 @@ axis_api_tokens_lookup(
 	if (match == AXIS_API_TOKEN_VALID && info != NULL) {
 		info->id = found->id;
 		info->name = g_strdup(found->name);
-		info->act = found->act;
+		info->scope = found->scope;
 		info->maker_id = found->maker_id;
 		info->maker_name = g_strdup(found->maker_name);
 	}
@@ -328,7 +332,7 @@ axis_api_tokens_create(
 	gint64          maker_id,
 	const gchar    *maker_name,
 	const gchar    *name,
-	gboolean        act,
+	AxisApiScope    scope,
 	guint           days,
 	gchar         **token,
 	gint64         *id,
@@ -361,7 +365,7 @@ axis_api_tokens_create(
 	hash = axis_token_hash(made);
 	params[0] = hash;
 	params[1] = name;
-	params[2] = act ? "{read,act}" : "{read}";
+	params[2] = scope == AXIS_API_SCOPE_REPLACE ? "{read,act,replace}" : scope == AXIS_API_SCOPE_ACT ? "{read,act}" : "{read}";
 	params[3] = maker_id > 0 ? maker_text : NULL;
 	params[4] = maker_name;
 	params[5] = days_text;
@@ -411,7 +415,7 @@ axis_api_tokens_create(
 		*id = 0;
 		return FALSE;
 	}
-	axis_api_tokens_put(self, *id, hash, name, act, maker_id, maker_name, expires_s * G_USEC_PER_SEC, FALSE);
+	axis_api_tokens_put(self, *id, hash, name, scope, maker_id, maker_name, expires_s * G_USEC_PER_SEC, FALSE);
 	*token = made;
 	return TRUE;
 }
@@ -581,7 +585,7 @@ axis_api_tokens_load(
 
 	g_return_val_if_fail(self != NULL && conn != NULL, FALSE);
 
-	if (!axis_db_conn_exec(conn, "SELECT id, token_hash, name, 'act' = ANY (scopes), coalesce(made_by, 0), made_by_name, "
+	if (!axis_db_conn_exec(conn, "SELECT id, token_hash, name, " SCOPE_OF("scopes") ", coalesce(made_by, 0), made_by_name, "
 	        "coalesce(extract(epoch FROM expires_at)::bigint, 0), revoked_at IS NOT NULL FROM api_token ORDER BY id",
 	        0, NULL, &result, error))
 		return FALSE;
@@ -589,14 +593,14 @@ axis_api_tokens_load(
 		gint64 id = 0;
 		gint64 maker = 0;
 		gint64 expires = 0;
-		gboolean act = FALSE;
+		gint64 scope = AXIS_API_SCOPE_READ;
 		gboolean revoked = TRUE;
 
-		if (!axis_db_result_get_int64(result, i, 0, &id) || !axis_db_result_get_boolean(result, i, 3, &act) ||
+		if (!axis_db_result_get_int64(result, i, 0, &id) || !axis_db_result_get_int64(result, i, 3, &scope) ||
 		    !axis_db_result_get_int64(result, i, 4, &maker) || !axis_db_result_get_int64(result, i, 6, &expires) ||
 		    !axis_db_result_get_boolean(result, i, 7, &revoked))
 			continue;
-		axis_api_tokens_put(self, id, axis_db_result_get_text(result, i, 1), axis_db_result_get_text(result, i, 2), act,
+		axis_api_tokens_put(self, id, axis_db_result_get_text(result, i, 1), axis_db_result_get_text(result, i, 2), (AxisApiScope)scope,
 			maker, axis_db_result_get_text(result, i, 5), expires * G_USEC_PER_SEC, revoked);
 	}
 	return TRUE;
@@ -635,7 +639,7 @@ axis_api_tokens_list(
 
 	g_return_val_if_fail(pool != NULL, NULL);
 
-	if (!axis_db_pool_exec(pool, "SELECT t.id, t.name, 'act' = ANY (t.scopes), coalesce(t.made_by, 0), t.made_by_name, "
+	if (!axis_db_pool_exec(pool, "SELECT t.id, t.name, " SCOPE_OF("t.scopes") ", coalesce(t.made_by, 0), t.made_by_name, "
 	        "extract(epoch FROM t.created_at)::bigint, coalesce(extract(epoch FROM t.expires_at)::bigint, 0), "
 	        "coalesce(extract(epoch FROM t.revoked_at)::bigint, 0), t.revoked_by, t.revoked_reason, "
 	        "coalesce(extract(epoch FROM t.last_used_at)::bigint, 0), t.last_address, "
@@ -649,7 +653,10 @@ axis_api_tokens_list(
 
 		axis_db_result_get_int64(result, i, 0, &row->id);
 		row->name = g_strdup(axis_db_result_get_text(result, i, 1));
-		axis_db_result_get_boolean(result, i, 2, &row->act);
+		gint64 scope = AXIS_API_SCOPE_READ;
+
+		axis_db_result_get_int64(result, i, 2, &scope);
+		row->scope = (AxisApiScope)scope;
 		axis_db_result_get_int64(result, i, 3, &row->maker_id);
 		row->maker_name = g_strdup(axis_db_result_get_text(result, i, 4));
 		axis_db_result_get_int64(result, i, 5, &row->created_s);

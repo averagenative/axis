@@ -305,6 +305,8 @@ static const AxisApiMember setting_members[] = {
 		"takes it." },
 	{ "default", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "Its default, written the same way." },
 	{ "set", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "A value is stored; false: the default is in effect." },
+	{ "settable", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "set_conversion_setting may change it; false: the "
+		"Settings page only." },
 	{ "choices", AXIS_API_TYPE_ARRAY, 0, NULL, FALSE, NULL, AXIS_API_TYPE_STRING, "For a choice, the values it "
 		"takes; empty otherwise." },
 	{ NULL }
@@ -508,6 +510,8 @@ static const AxisApiErrorUse take_out_errors[] = {
 };
 
 static const AxisApiErrorUse setting_errors[] = {
+	{ 403, "page-only", "The setting guards originals, holds work for a person or names a program: the Settings "
+		"page only." },
 	{ 404, "not-found", "No conversion setting of that key." },
 	{ 0, NULL, NULL }
 };
@@ -601,7 +605,7 @@ static const AxisApiErrorUse resume_errors[] = {
 		axis_api_op_list_trials \
 	}, \
 	{ \
-		"prove_profile", AXIS_API_POST, "/api/v1/profiles/{profile_id}/prove", AXIS_API_SCOPE_ACT, \
+		"prove_profile", AXIS_API_POST, "/api/v1/profiles/{profile_id}/prove", AXIS_API_SCOPE_REPLACE, \
 		CONVERSIONS_AREA, \
 		"Prove a profile's current version by its trials.", \
 		"Proves the version by hand, as the page \"Prove a conversion profile version by hand\" does, with the " \
@@ -632,7 +636,7 @@ static const AxisApiErrorUse resume_errors[] = {
 	}, \
 	{ \
 		"accept_folder_verdict", AXIS_API_POST, "/api/v1/library-folders/{root_id}/accept-verdict", \
-		AXIS_API_SCOPE_ACT, CONVERSIONS_AREA, \
+		AXIS_API_SCOPE_REPLACE, CONVERSIONS_AREA, \
 		"Accept the unknown playback verdict of a folder no media server maps.", \
 		"A replacement needs the folder's playback verdict safe, or unknown and accepted. A folder that no " \
 		"media server library maps is unknown with nothing behind it; this accepts that, for the profile's " \
@@ -811,7 +815,7 @@ static const AxisApiErrorUse resume_errors[] = {
 		"{\"items\": [{\"key\": \"convert.prove_trials\", " \
 		"\"label\": \"Passed trials needed to prove a conversion profile version\", \"help\": null, " \
 		"\"type\": \"integer\", \"value\": \"3\", \"default\": \"3\", \"set\": false, " \
-		"\"choices\": []}]}", \
+		"\"settable\": false, \"choices\": []}]}", \
 		"set_conversion_setting.", \
 		axis_api_op_list_conversion_settings \
 	}, \
@@ -819,14 +823,17 @@ static const AxisApiErrorUse resume_errors[] = {
 		"set_conversion_setting", AXIS_API_POST, "/api/v1/conversion-settings", AXIS_API_SCOPE_ACT, \
 		CONVERSIONS_AREA, \
 		"Change a conversion setting.", \
-		"Sets one conversion setting (convert.*), checked by the setting's own rules as on the Settings page. " \
-		"No other setting can be changed through the API.", \
+		"Sets one of the conversion settings that tune the work (those listed with settable true: the software " \
+		"encoder's preset, the encoders' order, the threads of this server's worker and of the checks, and how " \
+		"long trial files are kept), checked by the setting's own rules as on the Settings page. Every other " \
+		"setting, such as those that guard originals, hold work for a person or name a program, is changed on " \
+		"the Settings page only.", \
 		"changes settings", set_setting_params, 200, &setting_answer_schema, setting_errors, \
-		"{\"key\": \"convert.prove_trials\", \"value\": \"1\"}", "/api/v1/conversion-settings", \
-		"{\"setting\": {\"key\": \"convert.prove_trials\", " \
-		"\"label\": \"Passed trials needed to prove a conversion profile version\", \"help\": null, " \
-		"\"type\": \"integer\", \"value\": \"1\", \"default\": \"3\", \"set\": true, " \
-		"\"choices\": []}}", \
+		"{\"key\": \"convert.software_preset\", \"value\": \"slow\"}", "/api/v1/conversion-settings", \
+		"{\"setting\": {\"key\": \"convert.software_preset\", " \
+		"\"label\": \"Software encoders' preset\", \"help\": null, " \
+		"\"type\": \"choice\", \"value\": \"slow\", \"default\": \"medium\", \"set\": true, " \
+		"\"settable\": true, \"choices\": [\"fast\", \"medium\", \"slow\"]}}", \
 		"list_conversion_settings.", \
 		axis_api_op_set_conversion_setting \
 	}

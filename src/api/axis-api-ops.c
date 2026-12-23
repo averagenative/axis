@@ -62,13 +62,14 @@ axis_api_error_schema(void)
 
 /* ── The API itself ───────────────────────────────────────────── */
 
-static const gchar *const scope_words[] = { "read", "act", NULL };
+static const gchar *const scope_words[] = { "read", "act", "replace", NULL };
 
 static const AxisApiMember token_members[] = {
 	{ "id", AXIS_API_TYPE_ID, 0, NULL, FALSE, NULL, 0, "The token's number." },
 	{ "name", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "The name its maker gave it." },
 	{ "scope", AXIS_API_TYPE_WORD, 0, scope_words, FALSE, NULL, 0, "\"read\": GET operations only. \"act\": GET and "
-		"POST operations." },
+		"POST operations, except those that replace originals. \"replace\": all of them, also proving a "
+		"profile, accepting a folder's verdict and starting a run that replaces originals." },
 	{ "maker", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "The administrator the token acts as." },
 	{ "actor", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "What histories and the audit log say acted: "
 		"\"<maker> via API (<name>)\"." },
@@ -161,7 +162,15 @@ axis_api_method_name(AxisApiMethod method)
 const gchar *
 axis_api_scope_name(AxisApiScope scope)
 {
-	return scope == AXIS_API_SCOPE_ACT ? "act" : "read";
+	switch (scope) {
+	case AXIS_API_SCOPE_REPLACE:
+		return "replace";
+	case AXIS_API_SCOPE_ACT:
+		return "act";
+	case AXIS_API_SCOPE_READ:
+	default:
+		return "read";
+	}
 }
 
 /* Whether @path matches @pattern; the identifiers' values into @values. */
@@ -307,7 +316,7 @@ axis_api_table_problems(
 		}
 		if ((op->method == AXIS_API_GET) != (op->scope == AXIS_API_SCOPE_READ))
 			g_ptr_array_add(problems, g_strdup_printf("%s: its scope does not follow its method (GET is read, POST "
-				"is act)", op->id));
+				"is act or replace)", op->id));
 		if (!g_str_has_prefix(op->path, AXIS_API_PREFIX))
 			g_ptr_array_add(problems, g_strdup_printf("%s: its path is not under %s", op->id, AXIS_API_PREFIX));
 		if (blank(op->area))

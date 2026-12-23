@@ -8,7 +8,7 @@ Accept the unknown playback verdict of a folder no media server maps.
 
 | | |
 |---|---|
-| Scope | `act` |
+| Scope | `replace` |
 | Area | Conversions |
 | Effects | changes playback verdicts |
 | Success | 200 |
@@ -82,7 +82,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 401 | `unauthorized` | No token, a token that is not an API token, a revoked one, or one whose maker may not act now. |
 | 403 | `browser` | The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). |
 | 403 | `portal-address` | The request comes from, or for, one of the request portal's addresses. |
-| 403 | `scope` | The token may read only. |
+| 403 | `scope` | The token may read only, or this operation replaces originals and the token may not. |
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No such library folder or profile, or the profile does not apply to the folder. |
 | 405 | `method` | A method the path does not take. |

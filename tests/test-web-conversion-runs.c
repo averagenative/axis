@@ -3105,7 +3105,7 @@ api_rig_open(
 	user = axis_user_store_create(fx->pool, "alice", hash, AXIS_USER_ROLE_ADMIN, &error);
 	g_assert_no_error(error);
 	rig->tokens = axis_api_tokens_new();
-	g_assert_true(axis_api_tokens_create(rig->tokens, fx->pool, user->id, "alice", "home-agent", TRUE, 90, &rig->token,
+	g_assert_true(axis_api_tokens_create(rig->tokens, fx->pool, user->id, "alice", "home-agent", AXIS_API_SCOPE_ACT, 90, &rig->token,
 		&made, &error));
 	g_assert_no_error(error);
 	axis_user_free(user);

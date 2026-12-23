@@ -13,7 +13,7 @@ Change a conversion setting.
 | Effects | changes settings |
 | Success | 200 |
 
-Sets one conversion setting (convert.*), checked by the setting's own rules as on the Settings page. No other setting can be changed through the API.
+Sets one of the conversion settings that tune the work (those listed with settable true: the software encoder's preset, the encoders' order, the threads of this server's worker and of the checks, and how long trial files are kept), checked by the setting's own rules as on the Settings page. Every other setting, such as those that guard originals, hold work for a person or name a program, is changed on the Settings page only.
 
 ## Parameters
 
@@ -27,7 +27,7 @@ Sets one conversion setting (convert.*), checked by the setting's own rules as o
 ```sh
 curl -sS -X POST -H "Authorization: Bearer $AXIS_TOKEN" \
   -H "Content-Type: application/json" \
-  --data '{"key": "convert.prove_trials", "value": "1"}' \
+  --data '{"key": "convert.software_preset", "value": "slow"}' \
   "http://axis.example.com:7802/api/v1/conversion-settings"
 ```
 
@@ -43,19 +43,25 @@ curl -sS -X POST -H "Authorization: Bearer $AXIS_TOKEN" \
   - `value` (text): The value in effect, written as the Settings page takes it.
   - `default` (text): Its default, written the same way.
   - `set` (boolean): A value is stored; false: the default is in effect.
+  - `settable` (boolean): set_conversion_setting may change it; false: the Settings page only.
   - `choices` (list): For a choice, the values it takes; empty otherwise.
 
 ```json
 {
   "setting" : {
-    "key" : "convert.prove_trials",
-    "label" : "Passed trials needed to prove a conversion profile version",
+    "key" : "convert.software_preset",
+    "label" : "Software encoders' preset",
     "help" : null,
-    "type" : "integer",
-    "value" : "1",
-    "default" : "3",
+    "type" : "choice",
+    "value" : "slow",
+    "default" : "medium",
     "set" : true,
-    "choices" : []
+    "settable" : true,
+    "choices" : [
+      "fast",
+      "medium",
+      "slow"
+    ]
   }
 }
 ```
@@ -72,8 +78,9 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 401 | `token-expired` | The token's time is over. |
 | 401 | `unauthorized` | No token, a token that is not an API token, a revoked one, or one whose maker may not act now. |
 | 403 | `browser` | The request carries what a browser sends (Cookie, Origin or Sec-Fetch-Site). |
+| 403 | `page-only` | The setting guards originals, holds work for a person or names a program: the Settings page only. |
 | 403 | `portal-address` | The request comes from, or for, one of the request portal's addresses. |
-| 403 | `scope` | The token may read only. |
+| 403 | `scope` | The token may read only, or this operation replaces originals and the token may not. |
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No conversion setting of that key. |
 | 405 | `method` | A method the path does not take. |

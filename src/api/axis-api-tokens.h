@@ -38,6 +38,7 @@
 
 #include <glib.h>
 
+#include "api/axis-api-ops.h"
 #include "db/axis-db-conn.h"
 #include "db/axis-db-pool.h"
 
@@ -80,7 +81,7 @@ typedef struct
 {
 	gint64    id;
 	gchar    *name;
-	gboolean  act;		/* "Read and act"; FALSE: "Read" */
+	AxisApiScope scope;	/* the widest it was given: read, act, or replace (which has act) */
 	gint64    maker_id;	/* 0 when the account is gone */
 	gchar    *maker_name;
 } AxisApiTokenInfo;
@@ -137,7 +138,7 @@ axis_api_tokens_put(
 	gint64         id,
 	const gchar   *token_hash,
 	const gchar   *name,
-	gboolean       act,
+	AxisApiScope   scope,
 	gint64         maker_id,
 	const gchar   *maker_name,
 	gint64         expires_us,
@@ -229,7 +230,8 @@ axis_api_tokens_error_quark(void);
  * @maker_id: the administrator who makes it
  * @maker_name: their username
  * @name: the token's name (axis_api_token_name_valid())
- * @act: "Read and act"
+ * @scope: read, act ("Read and act") or replace ("Read, act and replace
+ *   originals")
  * @days: its life in days; 0: it does not end
  * @token: (out) (transfer full): the token, to show once; free it with
  *   axis_secret_free().  Only its hash is stored
@@ -247,7 +249,7 @@ axis_api_tokens_create(
 	gint64          maker_id,
 	const gchar    *maker_name,
 	const gchar    *name,
-	gboolean        act,
+	AxisApiScope    scope,
 	guint           days,
 	gchar         **token,
 	gint64         *id,
@@ -349,7 +351,7 @@ typedef struct
 {
 	gint64    id;
 	gchar    *name;
-	gboolean  act;
+	AxisApiScope scope;
 	gint64    maker_id;		/* 0 when the account is gone */
 	gchar    *maker_name;
 	gint64    created_s;		/* Unix time */

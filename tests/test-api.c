@@ -99,14 +99,14 @@ make_token(
 	gint64       maker,
 	const gchar *maker_name,
 	const gchar *name,
-	gboolean     act,
+	AxisApiScope scope,
 	gint64      *id
 ){
 	g_autoptr(GError) error = NULL;
 	gchar *token = NULL;
 	gint64 made = 0;
 
-	g_assert_true(axis_api_tokens_create(fx->tokens, fx->pool, maker, maker_name, name, act, 90, &token, &made,
+	g_assert_true(axis_api_tokens_create(fx->tokens, fx->pool, maker, maker_name, name, scope, 90, &token, &made,
 		&error));
 	g_assert_no_error(error);
 	if (id != NULL)
@@ -137,8 +137,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->alice = account(fx, "alice", AXIS_USER_ROLE_ADMIN);
 	fx->bob = account(fx, "bob", AXIS_USER_ROLE_ADMIN);
 	fx->uma = account(fx, "uma", AXIS_USER_ROLE_USER);
-	fx->token = make_token(fx, fx->alice, "alice", "home-agent", TRUE, &fx->token_id);
-	fx->reader = make_token(fx, fx->alice, "alice", "home-reader", FALSE, NULL);
+	fx->token = make_token(fx, fx->alice, "alice", "home-agent", AXIS_API_SCOPE_ACT, &fx->token_id);
+	fx->reader = make_token(fx, fx->alice, "alice", "home-reader", AXIS_API_SCOPE_READ, NULL);
 
 	fx->settings = axis_settings_new();
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_CONVERSION_MODULE_ID, axis_conversions_get_setting_table(),
@@ -360,7 +360,7 @@ test_expired(Fixture *fx, gconstpointer data)
 	SKIP_WITHOUT_DB(fx);
 	hash = axis_token_hash(fx->token);
 	/* Its time passed a second ago. */
-	axis_api_tokens_put(fx->tokens, fx->token_id, hash, "home-agent", TRUE, fx->alice, "alice",
+	axis_api_tokens_put(fx->tokens, fx->token_id, hash, "home-agent", AXIS_API_SCOPE_ACT, fx->alice, "alice",
 		g_get_real_time() - G_USEC_PER_SEC, FALSE);
 	/* More than the free wrong tokens: an expired token is not counted. */
 	for (i = 0; i < AXIS_API_TOKEN_FREE_FAILURES + 2; i++) {
@@ -386,15 +386,15 @@ test_sixteen(Fixture *fx, gconstpointer data)
 	for (i = 2; i < AXIS_API_TOKENS_MAX_ACTIVE; i++) {
 		g_autofree gchar *name = g_strdup_printf("agent-%u", i);
 
-		axis_secret_free(make_token(fx, fx->bob, "bob", name, FALSE, NULL));
+		axis_secret_free(make_token(fx, fx->bob, "bob", name, AXIS_API_SCOPE_READ, NULL));
 	}
-	g_assert_false(axis_api_tokens_create(fx->tokens, fx->pool, fx->bob, "bob", "one-more", FALSE, 90, &token, &id,
+	g_assert_false(axis_api_tokens_create(fx->tokens, fx->pool, fx->bob, "bob", "one-more", AXIS_API_SCOPE_READ, 90, &token, &id,
 		&error));
 	g_assert_error(error, AXIS_API_TOKENS_ERROR, AXIS_API_TOKENS_ERROR_FULL);
 	g_assert_null(token);
 	g_clear_error(&error);
 	/* A name of the narrow alphabet, unique among the active. */
-	g_assert_false(axis_api_tokens_create(fx->tokens, fx->pool, fx->bob, "bob", "Home Agent!", FALSE, 90, &token, &id,
+	g_assert_false(axis_api_tokens_create(fx->tokens, fx->pool, fx->bob, "bob", "Home Agent!", AXIS_API_SCOPE_READ, 90, &token, &id,
 		&error));
 	g_assert_error(error, AXIS_API_TOKENS_ERROR, AXIS_API_TOKENS_ERROR_NAME);
 }
@@ -407,7 +407,7 @@ test_name_taken(Fixture *fx, gconstpointer data)
 	gint64 id = 0;
 
 	SKIP_WITHOUT_DB(fx);
-	g_assert_false(axis_api_tokens_create(fx->tokens, fx->pool, fx->bob, "bob", "home-agent", FALSE, 90, &token, &id,
+	g_assert_false(axis_api_tokens_create(fx->tokens, fx->pool, fx->bob, "bob", "home-agent", AXIS_API_SCOPE_READ, 90, &token, &id,
 		&error));
 	g_assert_error(error, AXIS_API_TOKENS_ERROR, AXIS_API_TOKENS_ERROR_NAME_TAKEN);
 }
@@ -726,24 +726,47 @@ test_conversion_settings(Fixture *fx, gconstpointer data)
 	node = json_of(reply.body);
 	g_assert_true(axis_api_check_answer(axis_api_operation_by_id("list_conversion_settings")->answer, node, &problem));
 	g_assert_nonnull(strstr(reply.body, "\"convert.any_picture\""));
+	g_assert_nonnull(strstr(reply.body, "\"settable\""));
 	axis_test_reply_clear(&reply);
 
+	/* A tuning setting. */
 	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
-		"{\"key\": \"convert.prove_trials\", \"value\": \"1\"}", NULL);
+		"{\"key\": \"convert.software_preset\", \"value\": \"slow\"}", NULL);
 	g_assert_cmpuint(reply.status, ==, 200);
 	axis_test_reply_clear(&reply);
-	g_assert_cmpint(axis_settings_get_integer(fx->settings, "convert.prove_trials"), ==, 1);
+	{
+		g_autofree gchar *preset = axis_settings_format(fx->settings, "convert.software_preset");
+
+		g_assert_cmpstr(preset, ==, "slow");
+	}
+	/* Outside its choices: refused by the setting's own rules. */
 	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
-		"{\"key\": \"convert.any_picture\", \"value\": \"true\"}", NULL);
-	g_assert_cmpuint(reply.status, ==, 200);
-	axis_test_reply_clear(&reply);
-	g_assert_true(axis_settings_get_boolean(fx->settings, "convert.any_picture"));
-	/* Out of its bounds: refused by the setting's own rules. */
-	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
-		"{\"key\": \"convert.prove_trials\", \"value\": \"0\"}", NULL);
+		"{\"key\": \"convert.software_preset\", \"value\": \"warp\"}", NULL);
 	assert_error(&reply, 400, "invalid");
 	axis_test_reply_clear(&reply);
-	g_assert_cmpint(axis_settings_get_integer(fx->settings, "convert.prove_trials"), ==, 1);
+	/* The programs' paths and every safeguard: the Settings page only, and
+	 * nothing is changed. */
+	{
+		static const gchar *const refused[][2] = {
+			{ "convert.ffmpeg_path", "/bin/true" }, { "convert.ffprobe_path", "/usr/bin/env" },
+			{ "convert.quick_checks", "true" }, { "convert.any_picture", "true" },
+			{ "convert.min_similarity", "0.5" }, { "convert.allow_network_fs", "true" },
+			{ "convert.allow_other_owner", "true" }, { "convert.wait_after_start", "false" },
+			{ "convert.prove_trials", "1" }, { "convert.keep_original", "0" },
+			{ "convert.run_pickup_limit", "0" }, { "convert.drop_covers", "true" },
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(refused); i++) {
+			g_autofree gchar *body = g_strdup_printf("{\"key\": \"%s\", \"value\": \"%s\"}", refused[i][0],
+				refused[i][1]);
+
+			reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token, body, NULL);
+			assert_error(&reply, 403, "page-only");
+			axis_test_reply_clear(&reply);
+			g_assert_false(axis_settings_is_set(fx->settings, refused[i][0]));
+		}
+	}
 	/* No setting outside the conversions'. */
 	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->token,
 		"{\"key\": \"server.trusted_proxies\", \"value\": \"0.0.0.0/0\"}", NULL);
@@ -753,6 +776,62 @@ test_conversion_settings(Fixture *fx, gconstpointer data)
 	reply = call(fx, "POST", "/api/v1/conversion-settings", fx->reader,
 		"{\"key\": \"convert.prove_trials\", \"value\": \"2\"}", NULL);
 	assert_error(&reply, 403, "scope");
+	axis_test_reply_clear(&reply);
+}
+
+/* Proving, accepting a folder's verdict and replacing need the scope
+ * replace, which act never implies; with it, each still needs its person's
+ * word, refused when false. */
+static void
+test_replace_scope(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *replacer = NULL;
+	AxisTestReply reply;
+	JsonNode *node;
+
+	SKIP_WITHOUT_DB(fx);
+	replacer = make_token(fx, fx->alice, "alice", "home-replacer", AXIS_API_SCOPE_REPLACE, NULL);
+
+	/* An act token. */
+	reply = call(fx, "POST", "/api/v1/profiles/8/prove", fx->token,
+		"{\"version\": 1, \"trial_ids\": [1], \"played_them\": true}", NULL);
+	assert_error(&reply, 403, "scope");
+	axis_test_reply_clear(&reply);
+	reply = call(fx, "POST", "/api/v1/library-folders/1/accept-verdict", fx->token,
+		"{\"profile_id\": 8, \"version\": 1, \"accept_unknown\": true}", NULL);
+	assert_error(&reply, 403, "scope");
+	axis_test_reply_clear(&reply);
+	reply = call(fx, "POST", "/api/v1/conversion-runs/5/start", fx->token,
+		"{\"outcome\": \"replace\", \"confirm_replace\": true}", NULL);
+	assert_error(&reply, 403, "scope");
+	axis_test_reply_clear(&reply);
+
+	/* A replace token, with each person's word false. */
+	reply = call(fx, "POST", "/api/v1/profiles/8/prove", replacer,
+		"{\"version\": 1, \"trial_ids\": [1], \"played_them\": false}", NULL);
+	assert_error(&reply, 400, "invalid");
+	node = json_of(reply.body);
+	g_assert_cmpstr(json_object_get_string_member(json_node_get_object(node), "field"), ==, "played_them");
+	json_node_unref(node);
+	axis_test_reply_clear(&reply);
+	reply = call(fx, "POST", "/api/v1/library-folders/1/accept-verdict", replacer,
+		"{\"profile_id\": 8, \"version\": 1, \"accept_unknown\": false}", NULL);
+	assert_error(&reply, 400, "invalid");
+	node = json_of(reply.body);
+	g_assert_cmpstr(json_object_get_string_member(json_node_get_object(node), "field"), ==, "accept_unknown");
+	json_node_unref(node);
+	axis_test_reply_clear(&reply);
+	reply = call(fx, "POST", "/api/v1/conversion-runs/5/start", replacer, "{\"outcome\": \"replace\"}", NULL);
+	assert_error(&reply, 400, "invalid");
+	node = json_of(reply.body);
+	g_assert_cmpstr(json_object_get_string_member(json_node_get_object(node), "field"), ==, "confirm_replace");
+	json_node_unref(node);
+	axis_test_reply_clear(&reply);
+
+	/* whoami says the scope. */
+	reply = call(fx, "GET", "/api/v1/token", replacer, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_nonnull(strstr(reply.body, "\"replace\""));
 	axis_test_reply_clear(&reply);
 }
 
@@ -786,6 +865,7 @@ main(
 	ADD("/api/act/recorded", test_act_recorded);
 	ADD("/api/describe/served", test_served);
 	ADD("/api/conversions/settings", test_conversion_settings);
+	ADD("/api/gate/replace-scope", test_replace_scope);
 #undef ADD
 
 	return g_test_run();

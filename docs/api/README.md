@@ -22,9 +22,9 @@ How to make a token and drive Axis from an agent or a script is in the guide: [L
 | [copy_profile](copy_profile.md) | `POST /api/v1/profiles/{profile_id}/copy` | `act` | Copy a conversion profile. |
 | [edit_profile](edit_profile.md) | `POST /api/v1/profiles/{profile_id}/edit` | `act` | Edit a conversion profile's definition. |
 | [list_trials](list_trials.md) | `GET /api/v1/profiles/{profile_id}/trials` | `read` | List the trials of a profile's current version. |
-| [prove_profile](prove_profile.md) | `POST /api/v1/profiles/{profile_id}/prove` | `act` | Prove a profile's current version by its trials. |
+| [prove_profile](prove_profile.md) | `POST /api/v1/profiles/{profile_id}/prove` | `replace` | Prove a profile's current version by its trials. |
 | [list_library_folders](list_library_folders.md) | `GET /api/v1/library-folders` | `read` | List the library folders. |
-| [accept_folder_verdict](accept_folder_verdict.md) | `POST /api/v1/library-folders/{root_id}/accept-verdict` | `act` | Accept the unknown playback verdict of a folder no media server maps. |
+| [accept_folder_verdict](accept_folder_verdict.md) | `POST /api/v1/library-folders/{root_id}/accept-verdict` | `replace` | Accept the unknown playback verdict of a folder no media server maps. |
 | [withdraw_folder_verdict](withdraw_folder_verdict.md) | `POST /api/v1/library-folders/{root_id}/withdraw-verdict` | `act` | Withdraw a folder's acceptance of its unknown verdict. |
 | [plan_conversion_run](plan_conversion_run.md) | `POST /api/v1/conversion-runs` | `act` | Plan a conversion run. |
 | [get_conversion_run](get_conversion_run.md) | `GET /api/v1/conversion-runs/{run_id}` | `read` | Read a conversion run. |
