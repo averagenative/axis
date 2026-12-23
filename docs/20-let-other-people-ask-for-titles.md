@@ -4,9 +4,9 @@ This page shows you how people who are not administrators ask Axis for a
 movie, for seasons of a series or for a book, and how you, as an
 administrator, approve or decline what they ask for. Allow about 15 minutes.
 
-Books can be requested in Axis's own pages, while the **Books** module is
-on. They cannot be requested in the request portal yet: a book does not
-appear there, and neither does a request for one.
+Books can be requested while the **Books** module is on, in Axis's own pages
+and in the request portal. While the module is off, neither of them speaks of
+books.
 
 A request is a person, a title, and for a series a list of seasons. A person
 never types anything into a request, and never chooses a library folder or a
@@ -223,7 +223,8 @@ same, select **Approve** again.
 ### While the Books module is off
 
 If you switch the **Books** module off, nobody can ask for a book, and the
-people who asked do not see their requests for books. You still see them on
+people who asked do not see their requests for books, in Axis's own pages or
+in the request portal. The portal shows no **Books** tab. You still see them on
 the **Requests** page. You can decline one, and the person reads your reason
 when Books is on again. You cannot approve one until then. No request is
 lost: when you switch Books on, everything is as it was.
@@ -354,7 +355,9 @@ of them: at the same moment, all of them together can make three searches for
 books. After that, one person can make one search each 10 seconds, and all of
 them together one each 6 seconds. In a day, one person can make about 160
 searches, and all of them together about 500. When a person asks for a book,
-Axis reads the book's details, which counts as a third of a search. Your own
+or opens its page, Axis reads the book's details if it does not have them,
+which counts as a third of a search. What people look up in the request portal
+counts in the same part. Your own
 searches, the books you add and the series and authors that Axis follows are
 not held to that part. You cannot change these numbers.
 
@@ -372,8 +375,9 @@ own: a login, a search, a page for each title, and **My requests**. A person
 who uses it needs a **Requester** account, and sees nothing else of Axis. You
 do not need the portal to use requests inside Axis's own pages.
 
-The portal is for movies and series. It does not offer books yet, and it does
-not show a request for a book. Nobody can read or download a book through it.
+The portal is for movies, for series and, while the **Books** module is on, for
+books. Nobody can read, download or send a book through it, whatever the
+account: a book that is in the library says so, and nothing more.
 
 The portal, its interface to Axis and the **Requester** role had a security
 review, made by automated reviewers and not by a person. The deployment guide
@@ -455,6 +459,8 @@ files: read them in the portal's folder. See
    the TV tab it is empty. Axis searches for a movie by its own rule, which in
    rare cases waits longer than the list does: see [Find a movie that is out
    to buy or stream](04-find-and-download-a-movie.md#find-a-movie-that-is-out-to-buy-or-stream).
+   The search box at the top of each page looks for movies and TV. For a
+   book, see [Ask for a book in the portal](#ask-for-a-book-in-the-portal).
    The lists show the titles in the languages that your browser asks for, by
    the original language of each title, so a film that is a hit in another
    country does not fill them. Below the list, **Show every language** shows
@@ -479,6 +485,34 @@ files: read them in the portal's folder. See
    movie that is not out yet says when Axis looks for it. To take back a
    request that still waits, select **Withdraw**. **My requests** opens
    again and says "The request is withdrawn."
+
+#### Ask for a book in the portal
+
+1. On the first page, select the **Books** tab, beside **Movies** and **TV**.
+   There are no lists of books to look through: the tab is a search box.
+2. Type the book's title, its author, or both, for example `saltmere ledger`,
+   and select **Search**. Axis looks for the book when you select the button,
+   not while you type.
+3. Each result shows the book's authors and its state. "Several books in one"
+   and "Part of a book" mark a result that is not one whole book: check first
+   whether the book itself is listed too. Open the book that you want.
+4. Select **Request this book**. As for a movie, the page says once what Axis
+   did.
+
+**My requests** lists the book with its authors. The line below the menu says
+how many books you can still ask for, for example "Books: 4 of 5 left." A
+book that is not out yet says when it is expected, for example "expected in
+March 2031".
+
+You ask for one book. You cannot ask for a series, an author, an edition or a
+format, and you cannot read or download a book here.
+
+If you search for several books in a short time, the search page comes back
+with "Axis cannot look up more books for you right now. Try again in 20
+seconds." What you typed is still in the box: wait, and select **Search**
+again.
+
+#### When something goes wrong in the portal
 
 When something goes wrong, for example a title that is not there any more
 or a form that has expired, the portal shows a page that says so. Below the
@@ -616,7 +650,7 @@ The setting **Requests through the request portal in one day** (30 by
 default, under **System**, then **General**, then **Settings**, in the
 **Requests** card)
 limits what all requests made through a portal count in one calendar day: a
-movie counts one and each season counts one. It bounds what a portal in the
+movie or a book counts one and each season counts one. It bounds what a portal in the
 wrong hands can ask for. One person's requests can count at most a third of
 it, withdrawn ones included, so that one person cannot use up the day for
 everyone.
@@ -667,6 +701,9 @@ ask for the title either.
 | "Not approved yet: it looks like the same book as another, which this page now names." | See [Requests for books](#requests-for-books). |
 | "Axis cannot look up more books for you right now." | You, or everyone who is not an administrator together, looked up several books in a short time. Wait as long as the message says. Books that Axis looked up before are still found. |
 | "Axis cannot look up more books for you today." | You, or everyone who is not an administrator together, used the day's look-ups. They begin again at midnight UTC. An administrator can still search for and add a book. |
+| The portal has no **Books** tab | The Books module is off, or Axis or the portal is a version from before books came to the portal. Run both from the same image. When you update Axis after the portal, the tab appears within five minutes. |
+| The portal says "Books cannot be requested at the moment." | The Books module was switched off while the page was open, or the address was saved earlier. |
+| A book in the portal says "No picture" | Its cover has not arrived yet: Axis asks for covers slowly, after the questions of people. Search again after a minute. A cover that Open Library has, and not Hardcover, appears in the portal only after Axis has it from its own pages, because Open Library keeps its covers on another site and the portal does not make Axis follow it there. |
 | "Choose a library folder and a format profile for it." | No default is set for books, and the approval named none. Choose both and approve again. |
 | "Choose a library folder and a quality profile for it." | No default is set, and the approval named none. Choose both and approve again. |
 | A request waits although the person's requests are approved automatically | No default library folder and profile are set for that kind, or one of them was removed; or it is a book that always waits (see [Requests for books](#requests-for-books)). The request's row, the **People who ask** page and a notice under **Worth a look** say so, with the link **Set the defaults**. Set them in the **Defaults** card. Approve by hand the requests that wait already. |
@@ -690,6 +727,20 @@ ask for the title either.
   requests, were looked at in Chrome, as wide as a computer and as a phone;
   nobody has clicked through them. No book has been requested against the real Hardcover or Open Library, and none that was requested has
   been downloaded.
+- Books in the request portal are covered by the test suite, under the
+  sanitizers, with made-up books and stand-ins for Open Library, Hardcover and
+  Axis: the **Books** tab, the search, a book's page, the request, **My
+  requests**, the limits and what they say, the Books module switched off and
+  on, and what no page and no answer says of a book. The two readers of what
+  the portal and Axis send each other were fuzzed for two minutes each. One
+  test asks for a book through the real portal and the real Axis; there the
+  search has no details provider to ask. A portal of the version before with
+  this Axis, and this portal with the Axis of the version before, were both
+  run: movies worked as before, and no page spoke of books. The pages
+  were looked at in Chrome, as wide as a computer and as a phone, with made-up
+  books from a stand-in; nobody has clicked through them on a phone. Not run:
+  a search against the real Hardcover or Open Library through the portal, and
+  this version of the portal behind a real reverse proxy or in a container.
 - The portal's lists in the viewer's languages, read from the browser's
   `Accept-Language` header, are covered by the test suite and by one minute of fuzzing, with a
   stand-in for Axis and made-up titles. They have not been tried in a real
@@ -747,5 +798,6 @@ ask for the title either.
   than one node, a reverse proxy in front of the Quadlet example, a certificate from a real
   certificate authority, a real browser, and a phone.
 - The request portal had a security review, made by automated reviewers and
-  not by a person (the deployment guide, "The security review"). Do not
+  not by a person (the deployment guide, "The security review"). It was made
+  before books came to the portal, and did not see them. Do not
   expose Axis itself, or the daemon's portal port, to the internet.

@@ -46,25 +46,31 @@ axis_portal_op_needs_proof(AxisPortalOp op)
 
 /* ── Reading ────────────────────────────────────────────────────── */
 
-/* The members each operation defines; those before @required are required. */
+/* The members each operation defines; those before @required are required.
+ * @books: it takes "books" too, true, from a caller that knows books.  It is
+ * apart from the others so that a body without it is judged, and refused in
+ * the same words, as before there was one. */
 typedef struct
 {
 	const gchar *members[6];
 	guint        required;
+	gboolean     books;
 } OpMembers;
 
+#define BOOKS_MEMBER "books"
+
 static const OpMembers op_members[AXIS_PORTAL_N_OPS] = {
-	/* hello */    { { NULL }, 0 },
-	/* login */    { { "username", "password", "client_address", "user_agent", "device", NULL }, 4 },
-	/* logout */   { { "proof", NULL }, 0 },
-	/* whoami */   { { "proof", NULL }, 0 },
-	/* search */   { { "query", "proof", "kind", "page", NULL }, 1 },
-	/* browse */   { { "list", "kind", "proof", "page", "languages", NULL }, 2 },
-	/* title */    { { "id", "proof", NULL }, 1 },
-	/* art */      { { "id", "proof", NULL }, 1 },
-	/* request */  { { "id", "kind", "proof", "seasons", NULL }, 2 },
-	/* requests */ { { "proof", "page", NULL }, 0 },
-	/* withdraw */ { { "request", "proof", NULL }, 1 }
+	/* hello */    { { NULL }, 0, TRUE },
+	/* login */    { { "username", "password", "client_address", "user_agent", "device", NULL }, 4, FALSE },
+	/* logout */   { { "proof", NULL }, 0, FALSE },
+	/* whoami */   { { "proof", NULL }, 0, TRUE },
+	/* search */   { { "query", "proof", "kind", "page", NULL }, 1, FALSE },
+	/* browse */   { { "list", "kind", "proof", "page", "languages", NULL }, 2, FALSE },
+	/* title */    { { "id", "proof", NULL }, 1, TRUE },
+	/* art */      { { "id", "proof", NULL }, 1, FALSE },
+	/* request */  { { "id", "kind", "proof", "seasons", NULL }, 2, FALSE },
+	/* requests */ { { "proof", "page", NULL }, 0, TRUE },
+	/* withdraw */ { { "request", "proof", NULL }, 1, FALSE }
 };
 
 static gboolean
@@ -149,6 +155,9 @@ int_member(
 	return TRUE;
 }
 
+/* A caller that names a book knows books; `browse` has no book to name.  (The
+ * refusal names the kinds of before, so that a caller of before is told what
+ * it was told.) */
 static gboolean
 kind_member(
 	AxisPortalRequest  *request,
@@ -162,6 +171,8 @@ kind_member(
 		request->kind = AXIS_PORTAL_KIND_MOVIE;
 	else if (strcmp(text, "series") == 0)
 		request->kind = AXIS_PORTAL_KIND_SERIES;
+	else if (strcmp(text, "book") == 0 && request->op != AXIS_PORTAL_BROWSE)
+		request->kind = AXIS_PORTAL_KIND_BOOK;
 	else
 		return refuse(request, "the kind is neither movie nor series");
 	request->has_kind = TRUE;
@@ -247,18 +258,19 @@ check_members(
 	const AxisJsonNode *root
 ){
 	const OpMembers *defined = &op_members[request->op];
+	gboolean books = defined->books && axis_json_member(root, BOOKS_MEMBER) != NULL;
 	guint n = axis_json_length(root);
 	guint i;
 	guint j;
 
 	/* More members than the operation defines: one is unknown or repeated
 	 * (so the pairwise check below only ever sees a few). */
-	if (n > g_strv_length((gchar **)defined->members))
+	if (n > g_strv_length((gchar **)defined->members) + (books ? 1 : 0))
 		return refuse(request, "the body has a member its operation does not define, or one twice");
 	for (i = 0; i < n; i++) {
 		const gchar *name = axis_json_member_name(root, i);
 
-		if (!g_strv_contains(defined->members, name))
+		if (!g_strv_contains(defined->members, name) && !(books && strcmp(name, BOOKS_MEMBER) == 0))
 			return refuse(request, "the body has a member its operation does not define");
 		for (j = 0; j < i; j++) {
 			if (strcmp(name, axis_json_member_name(root, j)) == 0)
@@ -287,6 +299,12 @@ read_members(
 	if (axis_portal_op_needs_proof(request->op) && axis_json_member(root, "proof") != NULL &&
 	    axis_json_type(axis_json_member(root, "proof")) != AXIS_JSON_STRING)
 		return refuse(request, "a member that must be a text is not one");
+	if (axis_json_member(root, BOOKS_MEMBER) != NULL) {
+		/* Said, or not there: no other value says anything. */
+		if (axis_json_type(axis_json_member(root, BOOKS_MEMBER)) != AXIS_JSON_BOOLEAN ||
+		    !axis_json_get_boolean(axis_json_member(root, BOOKS_MEMBER), &request->books) || !request->books)
+			return refuse(request, "books is true, or it is not there");
+	}
 	if (axis_json_member(root, "page") != NULL) {
 		if (!int_member(request, root, "page", 1, AXIS_PORTAL_MAX_PAGE, &number))
 			return FALSE;
@@ -357,14 +375,15 @@ read_members(
 	case AXIS_PORTAL_REQUEST:
 		if (!int_member(request, root, "id", 1, AXIS_PORTAL_MAX_ID, &request->id) || !kind_member(request, root))
 			return FALSE;
-		/* A series says which seasons; a movie has none to say. */
+		/* A series says which seasons; a movie and a book have none to say. */
 		if (request->kind == AXIS_PORTAL_KIND_SERIES) {
 			if (axis_json_member(root, "seasons") == NULL)
 				return refuse(request, "a request for a series lacks its seasons");
 			if (!seasons_member(request, root))
 				return FALSE;
 		} else if (axis_json_member(root, "seasons") != NULL) {
-			return refuse(request, "a request for a movie has no seasons");
+			return refuse(request, request->kind == AXIS_PORTAL_KIND_BOOK ? "a request for a book has no seasons" :
+				"a request for a movie has no seasons");
 		}
 		break;
 	case AXIS_PORTAL_WITHDRAW:
@@ -406,6 +425,7 @@ clear_members(AxisPortalRequest *request)
 	g_clear_pointer(&request->list, g_free);
 	g_clear_pointer(&request->request, g_free);
 	g_clear_pointer(&request->languages, g_strfreev);
+	request->books = FALSE;
 	request->has_kind = FALSE;
 	request->kind = 0;
 	request->page = 1;
@@ -471,6 +491,39 @@ axis_portal_request_free(AxisPortalRequest *request)
 
 /* ── Writing ────────────────────────────────────────────────────── */
 
+gchar *
+axis_portal_authors_text(const GPtrArray *names)
+{
+	static const gchar others[] = " and others";
+	GString *text = g_string_new(NULL);
+	glong chars = 0;
+	guint n = names != NULL ? names->len : 0;
+	guint i;
+
+	for (i = 0; i < n && i < AXIS_PORTAL_BOOK_MAX_AUTHORS; i++) {
+		const gchar *name = g_ptr_array_index(names, i);
+		glong more = g_utf8_strlen(name, -1) + (i > 0 ? 2 : 0);
+		/* What is left, with room for the words that say there are more. */
+		glong left = AXIS_PORTAL_BOOK_AUTHORS_MAX_CHARS - chars - (i + 1 < n ? (glong)strlen(others) : 0);
+
+		if (more > left) {
+			/* Whole names, but for a first one that is too long by itself. */
+			if (i == 0) {
+				g_autofree gchar *cut = g_utf8_substring(name, 0, left);
+
+				g_string_append(text, cut);
+				i++;
+			}
+			break;
+		}
+		g_string_append_printf(text, "%s%s", i > 0 ? ", " : "", name);
+		chars += more;
+	}
+	if (i < n)
+		g_string_append(text, others);
+	return g_string_free(text, FALSE);
+}
+
 struct _AxisPortalWriter
 {
 	GString *out;
@@ -522,6 +575,20 @@ w_string(
 	const gchar *text
 ){
 	w_text(out, text != NULL && g_utf8_validate(text, -1, NULL) ? text : "");
+}
+
+/* As w_string(), at most @max_chars characters of it. */
+static void
+w_cut(
+	GString     *out,
+	const gchar *text,
+	glong        max_chars
+){
+	g_autofree gchar *cut = NULL;
+
+	if (text != NULL && g_utf8_validate(text, -1, NULL) && g_utf8_strlen(text, -1) > max_chars)
+		cut = g_utf8_substring(text, 0, max_chars);
+	w_string(out, cut != NULL ? cut : text);
 }
 
 static void
@@ -605,7 +672,7 @@ axis_portal_write_strings(
 	g_string_append_c(w->out, ']');
 }
 
-/* ,"looks_from":...,"looks_by":... of a movie not out yet, or nothing. */
+/* ,"looks_from":...,"looks_by":... of a title not out yet, or nothing. */
 static void
 looks_members(
 	GString               *out,
@@ -614,7 +681,7 @@ looks_members(
 	if (looks->by == NULL)
 		return;
 	g_string_append(out, ",\"looks_from\":");
-	w_string(out, looks->from != NULL ? looks->from : "");
+	w_cut(out, looks->from, looks->known > 0 ? (glong)looks->known : G_MAXLONG);
 	g_string_append(out, ",\"looks_by\":");
 	w_string(out, looks->by);
 }
@@ -634,7 +701,10 @@ title_object(
 	g_string_append_printf(out, "{\"id\":%" G_GINT64_FORMAT ",\"kind\":", title->id);
 	w_string(out, title->kind);
 	g_string_append(out, ",\"name\":");
-	w_string(out, title->name);
+	if (title->book)
+		w_cut(out, title->name, AXIS_PORTAL_BOOK_NAME_MAX_CHARS);
+	else
+		w_string(out, title->name);
 	g_string_append_printf(out, ",\"year\":%d,\"overview\":", title->year);
 	w_string(out, overview);
 	g_string_append_printf(out, ",\"has_poster\":%s,\"state\":", title->has_poster ? "true" : "false");
@@ -654,6 +724,18 @@ title_object(
 			g_string_append_c(out, '}');
 		}
 		g_string_append_c(out, ']');
+	}
+	if (title->book) {
+		g_string_append(out, ",\"subtitle\":");
+		w_cut(out, title->subtitle, AXIS_PORTAL_BOOK_SUBTITLE_MAX_CHARS);
+		g_string_append(out, ",\"authors\":");
+		w_cut(out, title->authors, AXIS_PORTAL_BOOK_AUTHORS_MAX_CHARS);
+		g_string_append(out, ",\"series\":");
+		w_cut(out, title->series, AXIS_PORTAL_BOOK_SERIES_MAX_CHARS);
+		if (title->holds != NULL) {
+			g_string_append(out, ",\"holds\":");
+			w_string(out, title->holds);
+		}
 	}
 	looks_members(out, &title->looks);
 	g_string_append_c(out, '}');
@@ -700,7 +782,10 @@ request_object(
 	g_string_append_printf(out, ",\"title\":%" G_GINT64_FORMAT ",\"kind\":", request->title);
 	w_string(out, request->kind);
 	g_string_append(out, ",\"name\":");
-	w_string(out, request->name);
+	if (request->book)
+		w_cut(out, request->name, AXIS_PORTAL_BOOK_NAME_MAX_CHARS);
+	else
+		w_string(out, request->name);
 	g_string_append_printf(out, ",\"year\":%d,\"seasons\":[", request->year);
 	for (i = 0; i < request->n_seasons; i++)
 		g_string_append_printf(out, "%s%d", i > 0 ? "," : "", request->seasons[i]);
@@ -720,6 +805,10 @@ request_object(
 	w_string(out, request->mine);
 	g_string_append_printf(out, ",\"asked_at\":%" G_GINT64_FORMAT ",\"changed_at\":%" G_GINT64_FORMAT,
 		request->asked_at, request->changed_at);
+	if (request->book) {
+		g_string_append(out, ",\"authors\":");
+		w_cut(out, request->authors, AXIS_PORTAL_BOOK_AUTHORS_MAX_CHARS);
+	}
 	looks_members(out, &request->looks);
 	g_string_append_c(out, '}');
 }

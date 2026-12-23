@@ -77,6 +77,14 @@
  * The address holds nothing but the title's number.  A refusal still
  * answers the post with its own page.
  *
+ * Books are offered while the daemon says that they can be asked for: `hello`
+ * names the kind, and `whoami` a quota for it.  They have no lists to browse:
+ * their tab is a search box, and a search is made when its button is pressed.
+ * A daemon of before books refuses to be told that this portal knows them, and
+ * is asked again without (AXIS_PORTAL_NO_BOOKS_SECONDS).  A search refused by
+ * a limit is answered with the search page, which keeps what was typed and
+ * says when to try again.
+ *
  * What the daemon answers is read by the strict readers of
  * axis-portal-wire.h and written by axis-portal-view.h; a failure of the
  * daemon, or an answer that cannot be read, is one plain page (503) that
@@ -194,6 +202,14 @@ G_BEGIN_DECLS
  * session).  A key whose share is whole again goes when room is needed; a
  * new key waits while there is none. */
 #define AXIS_PORTAL_SHARES_MAX_KEYS                 4096
+
+/* (add-books-module, stage 7, rule P2.)  The operations that may speak of
+ * books are asked with the member "books", which says that this portal knows
+ * them.  A daemon of before refuses a body that has it (422): it is asked
+ * again without, at once, and for this long every session's calls leave the
+ * member out, so that the second call is not spent on every page.  A daemon
+ * that was updated meanwhile is found when the time has passed. */
+#define AXIS_PORTAL_NO_BOOKS_SECONDS                (5 * 60)
 
 /* Pages waiting for the daemon at once; one more is answered 503.  As many
  * as the calls that may be in flight: a page waits for one at a time. */

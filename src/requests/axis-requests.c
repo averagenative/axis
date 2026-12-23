@@ -70,12 +70,6 @@ axis_requests_kind_of_row(
 	return FALSE;
 }
 
-gboolean
-axis_request_kind_in_portal(AxisRequestKind kind)
-{
-	return kind == AXIS_REQUEST_MOVIE || kind == AXIS_REQUEST_SERIES;
-}
-
 static const gchar *const decision_names[] = { "waiting", "approved", "declined", "withdrawn", "replaced", "removed" };
 
 const gchar *
@@ -561,8 +555,8 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_REQUESTS_SETTING_BOOKS_PROFILE, AXIS_SETTING_INTEGER, "Format profile for requested books (its number)",
 	  "Set on the Requests page, under Defaults, while the Books module is on. 0: none.", 0, "0", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_PORTAL_DAY, AXIS_SETTING_INTEGER, "Requests through the request portal in one day",
-	  "What all requests made through the request portal may count in one calendar day, whoever made them: a movie "
-	  "counts one and each season one. Beyond it the portal's requests are refused until the next day. It bounds what "
+	  "What all requests made through the request portal may count in one calendar day, whoever made them: a movie or a "
+	  "book counts one and each season one. Beyond it the portal's requests are refused until the next day. It bounds what "
 	  "a portal in the wrong hands can ask for. One person's requests may count a third of it at most, withdrawn ones "
 	  "included. 0: no request can be made through the portal.", 0, "30", 0, 10000, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }

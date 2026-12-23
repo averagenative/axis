@@ -1664,14 +1664,27 @@ with_registry(Fixture *fx)
 static guint
 listed(
 	Fixture  *fx,
-	gint64    user,
-	gboolean  portal
+	gint64    user
 ){
 	g_autoptr(GPtrArray) requests = NULL;
 	g_autoptr(GError) error = NULL;
 
-	g_assert_true(portal ? axis_requests_list_portal(fx->r->requests, user, 50, &requests, &error) :
-		axis_requests_list_mine(fx->r->requests, user, 50, &requests, &error));
+	g_assert_true(axis_requests_list_mine(fx->r->requests, user, 50, &requests, &error));
+	g_assert_no_error(error);
+	return requests->len;
+}
+
+/* As listed(), through the portal: @books: one that knows books. */
+static guint
+listed_in_portal(
+	Fixture  *fx,
+	gint64    user,
+	gboolean  books
+){
+	g_autoptr(GPtrArray) requests = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_requests_list_portal(fx->r->requests, user, books, 50, &requests, &error));
 	g_assert_no_error(error);
 	return requests->len;
 }
@@ -1700,8 +1713,9 @@ test_off(Fixture *fx, gconstpointer data)
 	/* None is made, also for an administrator; nobody else is told. */
 	must_refuse(fx, fx->r->robin, title, AXIS_REQUEST_BOOK, FALSE, AXIS_REQUESTS_ERROR_KIND_OFF,
 		"books cannot be requested here");
-	g_assert_cmpuint(listed(fx, fx->r->robin, FALSE), ==, 0);
-	g_assert_cmpuint(listed(fx, fx->r->sam, FALSE), ==, 0);
+	g_assert_cmpuint(listed(fx, fx->r->robin), ==, 0);
+	g_assert_cmpuint(listed(fx, fx->r->sam), ==, 0);
+	g_assert_cmpuint(listed_in_portal(fx, fx->r->robin, TRUE), ==, 0);
 	g_assert_false(axis_requests_get(fx->r->requests, id, fx->r->robin, FALSE, &info, &error));
 	g_assert_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_NOT_FOUND);
 	g_clear_error(&error);
@@ -1727,8 +1741,9 @@ test_off(Fixture *fx, gconstpointer data)
 
 	/* On again: as before. */
 	axis_requests_set_registry(fx->r->requests, NULL);
-	g_assert_cmpuint(listed(fx, fx->r->robin, FALSE), ==, 3);
-	g_assert_cmpuint(listed(fx, fx->r->sam, FALSE), ==, 1);
+	g_assert_cmpuint(listed(fx, fx->r->robin), ==, 3);
+	g_assert_cmpuint(listed(fx, fx->r->sam), ==, 1);
+	g_assert_cmpuint(listed_in_portal(fx, fx->r->robin, TRUE), ==, 3);
 	approve(fx, id);
 
 	/* An account that goes takes its requests with it while Books is off. */
@@ -1786,29 +1801,36 @@ test_absent(Fixture *fx, gconstpointer data)
 
 /* ── The portal ─────────────────────────────────────────────────── */
 
-/* The portal knows no books yet: none is asked for or listed there, and a
- * book's number is a number never given. */
+/* A book is asked for through the portal by its number and as a book: as
+ * another kind, and another title as a book, it is a number never given.  It
+ * counts one of the portal's day, and a portal that does not say that it
+ * knows books is told of none. */
 static void
 test_portal(Fixture *fx, gconstpointer data)
 {
 	gint64 title = ledger(fx);
 	gint64 film = axis_test_requests_title(fx->r, AXIS_META_KIND_FILM, AXIS_TEST_REQUESTS_ORCHARD);
-	g_autofree gchar *id = must_ask(fx, fx->r->robin, title, AXIS_REQUEST_WAITING, NULL);
 	g_autoptr(GError) error = NULL;
 	AxisRequestMade made;
 	gint64 counted = 0;
 	gint64 ceiling = 0;
 
-	must_refuse(fx, fx->r->sam, title, AXIS_REQUEST_BOOK, TRUE, AXIS_REQUESTS_ERROR_INVALID, "a movie or a series");
+	must_refuse(fx, fx->r->sam, film, AXIS_REQUEST_BOOK, TRUE, AXIS_REQUESTS_ERROR_NOT_FOUND, "no such title");
+	/* (In Axis's own pages the person is told what it is.) */
+	must_refuse(fx, fx->r->sam, film, AXIS_REQUEST_BOOK, FALSE, AXIS_REQUESTS_ERROR_INVALID, "the title is not a book");
 	must_refuse(fx, fx->r->sam, title, AXIS_REQUEST_MOVIE, TRUE, AXIS_REQUESTS_ERROR_NOT_FOUND, "no such title");
 	must_refuse(fx, fx->r->sam, title, AXIS_REQUEST_SERIES, TRUE, AXIS_REQUESTS_ERROR_NOT_FOUND, "no such title");
 	g_assert_true(ask_full(fx, fx->r->robin, film, AXIS_REQUEST_MOVIE, TRUE, &made, &error));
 	g_assert_no_error(error);
 	axis_request_made_clear(&made);
-	g_assert_cmpuint(listed(fx, fx->r->robin, FALSE), ==, 2);
-	g_assert_cmpuint(listed(fx, fx->r->robin, TRUE), ==, 1);
-	/* When the portal learns books, one counts one of its day. */
-	N("UPDATE request SET via = 'portal' RETURNING id");
+	g_assert_true(ask_full(fx, fx->r->robin, title, AXIS_REQUEST_BOOK, TRUE, &made, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(made.outcome, ==, AXIS_REQUEST_MADE);
+	axis_request_made_clear(&made);
+	assert_text("portal", "SELECT via FROM request WHERE kind = 'book'");
+	g_assert_cmpuint(listed(fx, fx->r->robin), ==, 2);
+	g_assert_cmpuint(listed_in_portal(fx, fx->r->robin, TRUE), ==, 2);
+	g_assert_cmpuint(listed_in_portal(fx, fx->r->robin, FALSE), ==, 1);
 	g_assert_true(axis_requests_portal_today(fx->r->requests, &counted, &ceiling, &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(counted, ==, 2);

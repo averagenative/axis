@@ -56,8 +56,10 @@
  *    another which the administrator was not shown.
  *  - While the Books module is off, rows of books are kept: administrators
  *    read them and can decline one, and nobody else is told of them.
- *  - The request portal does not know books yet: a request for one cannot be
- *    made, listed or withdrawn through it.
+ *  - A book asked for through the request portal by the number of another
+ *    title, or another title asked for there as a book, is a number never
+ *    given; and a portal that does not say that it knows books is told of no
+ *    request for one (axis_requests_list_portal()).
  *
  * Threads: everything here blocks on the database (and placing may ask the
  * details provider): call it from a worker thread.  Create, register and free
@@ -192,13 +194,6 @@ axis_request_kind_from_name(
 	const gchar     *name,
 	AxisRequestKind *kind
 );
-
-/* Whether the request portal and its API know @kind: movies and series, and
- * not books yet (add-books-module, stage 7, part 2).  A request of another
- * kind is refused, left out of a person's list and answered as one that does
- * not exist there. */
-gboolean
-axis_request_kind_in_portal(AxisRequestKind kind);
 
 /**
  * AxisRequestDecision:
@@ -1032,12 +1027,14 @@ axis_requests_list_mine(
 	GError       **error
 );
 
-/* axis_requests_list_mine() for the portal's API: the requests of the kinds it
- * knows (axis_request_kind_in_portal()), paged without the others. */
+/* axis_requests_list_mine() for the portal's API.  @books: the portal that
+ * asks knows books; without it requests for books are left out, and the list
+ * is paged without them. */
 gboolean
 axis_requests_list_portal(
 	AxisRequests  *self,
 	gint64         user_id,
+	gboolean       books,
 	guint          limit,
 	GPtrArray    **requests,
 	GError       **error

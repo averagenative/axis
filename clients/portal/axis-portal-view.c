@@ -109,16 +109,35 @@ day_words(gint64 seconds)
 	return text != NULL ? text : g_strdup("");
 }
 
+/* "movie", "series", "book": as an address and a form say it. */
 static const gchar *
 kind_word(AxisPortalKind kind)
 {
-	return kind == AXIS_PORTAL_KIND_IS_SERIES ? "series" : "movie";
+	return kind == AXIS_PORTAL_KIND_IS_SERIES ? "series" : kind == AXIS_PORTAL_KIND_IS_BOOK ? "book" : "movie";
 }
 
 static const gchar *
 kind_label(AxisPortalKind kind)
 {
-	return kind == AXIS_PORTAL_KIND_IS_SERIES ? "TV" : "Movie";
+	return kind == AXIS_PORTAL_KIND_IS_SERIES ? "TV" : kind == AXIS_PORTAL_KIND_IS_BOOK ? "Book" : "Movie";
+}
+
+/* What is left of @kind for @who. */
+static const AxisPortalQuota *
+quota_for(
+	const AxisPortalWho *who,
+	AxisPortalKind       kind
+){
+	return kind == AXIS_PORTAL_KIND_IS_SERIES ? &who->seasons : kind == AXIS_PORTAL_KIND_IS_BOOK ? &who->books :
+		&who->movies;
+}
+
+/* "Several books in one", "Part of a book"; %NULL for a book that is itself. */
+static const gchar *
+holds_label(AxisPortalHolds holds)
+{
+	return holds == AXIS_PORTAL_HOLDS_SEVERAL ? "Several books in one" : holds == AXIS_PORTAL_HOLDS_PART ?
+		"Part of a book" : NULL;
 }
 
 static const gchar *
@@ -359,9 +378,12 @@ page_begin(
 	g_string_append(out, "<button type=\"submit\">Log out</button></form></div></header><p class=\"quota\">");
 	quota_words(out, "Movies", &frame->who->movies);
 	quota_words(out, "Seasons", &frame->who->seasons);
-	if (frame->who->movies.limit > 0 || frame->who->seasons.limit > 0) {
+	if (frame->who->has_books)
+		quota_words(out, "Books", &frame->who->books);
+	if (frame->who->movies.limit > 0 || frame->who->seasons.limit > 0 ||
+	    (frame->who->has_books && frame->who->books.limit > 0)) {
 		g_autofree gchar *ends = time_words(frame->who->movies.limit > 0 ? frame->who->movies.window_ends :
-			frame->who->seasons.window_ends);
+			frame->who->seasons.limit > 0 ? frame->who->seasons.window_ends : frame->who->books.window_ends);
 
 		g_string_append(out, "The count starts again at ");
 		axis_portal_view_escape(out, ends);
@@ -451,11 +473,16 @@ card(
 		g_string_append(out, "<span class=\"noposter\">No picture</span>");
 	}
 	element(out, "span", "name", title->name);
-	g_string_append(out, "</a><span class=\"facts\">");
+	g_string_append(out, "</a>");
+	if (title->authors != NULL && title->authors[0] != '\0')
+		element(out, "span", "by", title->authors);
+	g_string_append(out, "<span class=\"facts\">");
 	g_string_append(out, kind_label(title->kind));
 	if (title->year > 0)
 		g_string_append_printf(out, ", %d", title->year);
 	g_string_append(out, "</span>");
+	if (holds_label(title->holds) != NULL)
+		element(out, "span", "holds", holds_label(title->holds));
 	element(out, "span", title_state_class(title->state), title_state_label(title->state));
 	if (title->asked_by != NULL) {
 		g_string_append(out, "<span class=\"asked\">Asked by ");
@@ -478,6 +505,13 @@ cards(
 	g_string_append(out, "</ul>");
 }
 
+/* What to type to find a book. */
+static void
+books_hint(GString *out)
+{
+	element(out, "p", "hint", "Type a book's title, its author, or both, and press Search.");
+}
+
 gchar *
 axis_portal_view_home(
 	const AxisPortalFrame  *frame,
@@ -493,7 +527,7 @@ axis_portal_view_home(
 
 	page_begin(out, "Browse", frame);
 	g_string_append(out, "<h1>Browse</h1>");
-	if (!hello->movies && !hello->series) {
+	if (!hello->movies && !hello->series && !hello->books) {
 		element(out, "p", "notice", "Nothing can be requested at the moment.");
 		return page_end(out);
 	}
@@ -504,7 +538,20 @@ axis_portal_view_home(
 	if (hello->series)
 		g_string_append_printf(out, "<a%s href=\"/?kind=series%s\">TV</a>",
 			kind == AXIS_PORTAL_KIND_IS_SERIES ? " class=\"here\"" : "", every);
+	if (hello->books)
+		g_string_append_printf(out, "<a%s href=\"/?kind=book\">Books</a>",
+			kind == AXIS_PORTAL_KIND_IS_BOOK ? " class=\"here\"" : "");
 	g_string_append(out, "</nav>");
+	/* No list of books to browse: a search, which is made when its button is
+	 * pressed. */
+	if (kind == AXIS_PORTAL_KIND_IS_BOOK) {
+		books_hint(out);
+		g_string_append(out, "<form class=\"search\" method=\"get\" action=\"/search\">");
+		hidden(out, "kind", "book");
+		g_string_append(out, "<label>Title or author <input type=\"search\" name=\"q\" maxlength=\"100\" required>"
+			"</label><button type=\"submit\">Search</button></form>");
+		return page_end(out);
+	}
 	if (hello->lists[0] == NULL || list == NULL) {
 		element(out, "p", "notice", "There are no lists to browse yet. Search for a title by its name.");
 		return page_end(out);
@@ -571,18 +618,27 @@ axis_portal_view_search(
 	const AxisPortalFrame  *frame,
 	const gchar            *query,
 	gint                    kind,
-	const AxisPortalTitles *titles
+	const AxisPortalTitles *titles,
+	const gchar            *refused
 ){
 	GString *out = g_string_new(NULL);
+	gboolean book = kind == (gint)AXIS_PORTAL_KIND_IS_BOOK;
 
 	page_begin(out, "Search", frame);
-	g_string_append(out, "<h1>Search</h1><form class=\"search\" method=\"get\" action=\"/search\">"
-		"<label>Name <input type=\"search\" name=\"q\" maxlength=\"100\" required value=\"");
+	g_string_append(out, "<h1>Search</h1>");
+	if (refused != NULL)
+		element(out, "p", "notice", refused);
+	else if (book && titles == NULL)
+		books_hint(out);
+	g_string_append_printf(out, "<form class=\"search\" method=\"get\" action=\"/search\"><label>%s <input type=\"search\" "
+		"name=\"q\" maxlength=\"100\" required value=\"", book ? "Title or author" : "Name");
 	axis_portal_view_escape(out, query);
 	g_string_append(out, "\"></label><label>Kind <select name=\"kind\">");
 	g_string_append_printf(out, "<option value=\"any\"%s>Movies and TV</option>", kind < 0 ? " selected" : "");
 	g_string_append_printf(out, "<option value=\"movie\"%s>Movies</option>", kind == 0 ? " selected" : "");
 	g_string_append_printf(out, "<option value=\"series\"%s>TV</option>", kind == 1 ? " selected" : "");
+	if (book || (frame != NULL && frame->who != NULL && frame->who->has_books))
+		g_string_append_printf(out, "<option value=\"book\"%s>Books</option>", book ? " selected" : "");
 	g_string_append(out, "</select></label><button type=\"submit\">Search</button></form>");
 	if (titles != NULL) {
 		if (titles->stale)
@@ -598,7 +654,7 @@ axis_portal_view_search(
 				g_string_append(out, "<nav class=\"pages\"><a href=\"/search?q=");
 				axis_portal_view_escape(out, escaped);
 				g_string_append_printf(out, "&amp;kind=%s&amp;page=%u\">More</a></nav>",
-					kind < 0 ? "any" : kind == 1 ? "series" : "movie", titles->page + 1);
+					kind < 0 ? "any" : kind_word((AxisPortalKind)kind), titles->page + 1);
 			}
 		}
 	}
@@ -669,13 +725,10 @@ left_words(
 
 	if (frame == NULL || frame->who == NULL)
 		return;
-	quota = kind == AXIS_PORTAL_KIND_IS_SERIES ? &frame->who->seasons : &frame->who->movies;
+	quota = quota_for(frame->who, kind);
 	ends = time_words(quota->window_ends);
-	g_string_append(out, "<p class=\"left\">");
-	if (kind == AXIS_PORTAL_KIND_IS_SERIES)
-		g_string_append_printf(out, "You can ask for %u more of %u seasons until ", quota->left, quota->limit);
-	else
-		g_string_append_printf(out, "You can ask for %u more of %u movies until ", quota->left, quota->limit);
+	g_string_append_printf(out, "<p class=\"left\">You can ask for %u more of %u %s until ", quota->left, quota->limit,
+		kind == AXIS_PORTAL_KIND_IS_SERIES ? "seasons" : kind == AXIS_PORTAL_KIND_IS_BOOK ? "books" : "movies");
 	axis_portal_view_escape(out, ends);
 	g_string_append(out, ". Following a request that exists does not count.</p>");
 }
@@ -719,6 +772,39 @@ looks_request_words(
 	return g_strdup_printf("Axis looks for it when it is released, expected %s.", from);
 }
 
+/* When a book is expected, no nearer than its provider says: "on 2031-03-09",
+ * "in March 2031", "in 2031".  @from: as the reader gave it.  Transfer full. */
+static gchar *
+expected_words(const gchar *from)
+{
+	static const gchar *const months[] = {
+		"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+		"December"
+	};
+	gsize length = strlen(from);
+	guint month = length == 7 ? (guint)g_ascii_strtoull(from + 5, NULL, 10) : 0;
+
+	if (month >= 1 && month <= G_N_ELEMENTS(months))
+		return g_strdup_printf("in %s %.4s", months[month - 1], from);
+	return g_strdup_printf("%s %s", length == 4 ? "in" : "on", from);
+}
+
+/* A book that is not out yet, on its own page and as its request reads;
+ * %NULL when nothing is to be said.  Transfer full. */
+static gchar *
+looks_book_words(
+	AxisPortalLooksBy  by,
+	const gchar       *from,
+	gboolean           of_request
+){
+	g_autofree gchar *expected = by == AXIS_PORTAL_LOOKS_RELEASE ? expected_words(from) : NULL;
+
+	if (expected == NULL)
+		return of_request ? looks_request_words(by, from) : looks_words(by, from);
+	return of_request ? g_strdup_printf("Axis looks for it when it is out, expected %s.", expected) :
+		g_strdup_printf("Not out yet. It is expected %s, and Axis looks for it from then on.", expected);
+}
+
 static void
 form_begin(
 	GString               *out,
@@ -738,8 +824,8 @@ axis_portal_view_title(
 	const AxisPortalAsked *asked
 ){
 	GString *out = g_string_new(NULL);
-	gboolean allowed = frame != NULL && frame->who != NULL &&
-		(title->kind == AXIS_PORTAL_KIND_IS_SERIES ? frame->who->seasons.limit : frame->who->movies.limit) > 0;
+	gboolean book = title->kind == AXIS_PORTAL_KIND_IS_BOOK;
+	gboolean allowed = frame != NULL && frame->who != NULL && quota_for(frame->who, title->kind)->limit > 0;
 	guint askable = 0;
 	guint i;
 
@@ -755,6 +841,13 @@ axis_portal_view_title(
 	}
 	g_string_append(out, "<div class=\"about\">");
 	element(out, "h1", NULL, title->name);
+	if (title->subtitle != NULL && title->subtitle[0] != '\0')
+		element(out, "p", "subtitle", title->subtitle);
+	if (title->authors != NULL && title->authors[0] != '\0') {
+		g_string_append(out, "<p class=\"by\">By ");
+		axis_portal_view_escape(out, title->authors);
+		g_string_append(out, "</p>");
+	}
 	g_string_append(out, "<p class=\"facts\">");
 	g_string_append(out, kind_label(title->kind));
 	if (title->year > 0)
@@ -767,20 +860,25 @@ axis_portal_view_title(
 		g_string_append(out, "</span>");
 	}
 	g_string_append(out, "</p>");
+	if (title->series != NULL && title->series[0] != '\0')
+		element(out, "p", "facts", title->series);
+	if (holds_label(title->holds) != NULL)
+		element(out, "p", "holds", holds_label(title->holds));
 	element(out, "p", "overview", title->overview);
 
-	if (title->kind == AXIS_PORTAL_KIND_IS_MOVIE) {
-		g_autofree gchar *looks = looks_words(title->looks_by, title->looks_from);
+	if (title->kind != AXIS_PORTAL_KIND_IS_SERIES) {
+		g_autofree gchar *looks = book ? looks_book_words(title->looks_by, title->looks_from, FALSE) :
+			looks_words(title->looks_by, title->looks_from);
 
 		/* Said before anyone asks: when Axis would look for it. */
 		if (looks != NULL)
 			element(out, "p", "looks", looks);
 		if (!allowed) {
-			element(out, "p", "left", "You cannot ask for movies.");
+			element(out, "p", "left", book ? "You cannot ask for books." : "You cannot ask for movies.");
 		} else if (can_ask(title->state) || can_follow(title->state)) {
 			form_begin(out, frame, title);
-			g_string_append_printf(out, "<button type=\"submit\">%s</button></form>",
-				can_ask(title->state) ? "Request this movie" : "Follow this request");
+			g_string_append_printf(out, "<button type=\"submit\">%s</button></form>", !can_ask(title->state) ?
+				"Follow this request" : book ? "Request this book" : "Request this movie");
 			left_words(out, frame, title->kind);
 		}
 		g_string_append(out, "</div></article>");
@@ -863,6 +961,10 @@ axis_portal_view_requests(
 		g_string_append(out, "</a>");
 		if (request->year > 0)
 			g_string_append_printf(out, " (%d)", request->year);
+		if (request->authors != NULL && request->authors[0] != '\0') {
+			g_string_append_c(out, ' ');
+			element(out, "span", "by", request->authors);
+		}
 		g_string_append(out, "</td><td>");
 		if (request->kind == AXIS_PORTAL_KIND_IS_SERIES && request->seasons->len > 0) {
 			g_string_append(out, "TV, ");
@@ -881,7 +983,9 @@ axis_portal_view_requests(
 			element(out, "span", "cause", axis_portal_view_cause_words(request->cause));
 		}
 		if (request->state == AXIS_PORTAL_REQUEST_APPROVED) {
-			g_autofree gchar *looks = looks_request_words(request->looks_by, request->looks_from);
+			g_autofree gchar *looks = request->kind == AXIS_PORTAL_KIND_IS_BOOK ?
+				looks_book_words(request->looks_by, request->looks_from, TRUE) :
+				looks_request_words(request->looks_by, request->looks_from);
 
 			if (looks != NULL) {
 				g_string_append_c(out, ' ');
@@ -990,7 +1094,9 @@ axis_portal_view_style(void)
 		".notice{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--a1);border-"
 		"radius:.6rem;padding:.7rem .9rem;margin:.75rem 0}\n"
 		"div.notice p{margin:.2rem 0}\n"
-		".hint,.left,.facts,.asked,.have,.followed{color:var(--dim)}\n"
+		".hint,.left,.facts,.asked,.have,.followed,.by,.holds{color:var(--dim)}\n"
+		".subtitle{margin:-.6rem 0 .6rem;font-size:1.15rem;font-weight:600}\n"
+		"td .by{display:block}\n"
 		".hint{font-size:.9rem}\n"
 		".tabs{display:flex;flex-wrap:wrap;gap:.5rem;margin:.6rem 0}\n"
 		".tabs a{padding:.35rem .95rem;border:1px solid var(--line);border-radius:2rem;text-decoration:none;c"
@@ -1040,6 +1146,12 @@ axis_portal_view_style(void)
 		"enter;background:var(--raised)}.who button{padding:.3rem .7rem;font-size:.9rem}.cards{gap:.75rem;gri"
 		"d-template-columns:repeat(auto-fill,minmax(8.5rem,1fr))}table{font-size:.92rem}th,td{padding:.5rem ."
 		"45rem}td button{padding:.3rem .6rem}}\n"
+		/* My requests on a phone: each request a block, not a row wider than
+		 * the screen with its button out of sight. */
+		"@media (max-width:46rem){.requests thead{display:none}.requests tbody,.requests tr,.requests td{display:b"
+		"lock}.requests tr{padding:.6rem .7rem;border-bottom:1px solid var(--line)}.requests tr:last-child{border-bo"
+		"ttom:0}.requests td{border:0;padding:.12rem 0}.requests td:empty{display:none}.requests td:nth-child(4)::be"
+		"fore{content:\"Asked \"}}\n"
 		"@media (prefers-reduced-motion:reduce){.card{transition:none}.card:hover,.card:focus-within{transfor"
 		"m:none}}\n";
 }
