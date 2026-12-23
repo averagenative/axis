@@ -795,6 +795,7 @@ Part 1, the requests and Axis's own pages. Build:
 - [x] 9.9 The portal and its API refuse a book and leave requests for books out.
 - [x] 9.10 The guide page [Let other people ask for titles](../../../docs/20-let-other-people-ask-for-titles.md) covers books, with its Verified note, and every shared page that speaks of requests.
 - [x] 9.11 From the review of part 1: pictures wait in threads of their own and take their turn after 8 seconds; no automatic approval without the work's whole record; works without an author compared by their titles; the whole record read after a request, and by an administrator's look; an approval that looks again for the same book and names it before it adds; the share's three searches at once; an ask that runs again after a deadlock; no automatic approval that undoes a stop; an approval that meets a removal; closed titles among the works compared; a managed book's own folder and profile on the form; each title folded once.
+- [ ] 9.12 A work that a search lists and whose provider then answers "not found": the refresh job writes `detail_fetched_at` for it (`mark_checked()`), so that it is not asked for at each run, and the request then takes its brief record for a whole one. Such a work can be approved automatically although a translation of it is in Books. It needs a mark of its own for "asked for and not there".
 
 Part 1, tests:
 
