@@ -1,0 +1,43 @@
+id: publicshelf
+name: Public Shelf
+version: 1
+source: books
+kind: public-domain
+terms:
+  address: https://shelf.example.org/terms
+  automated: permitted
+  says: Programs may read the catalogue, two seconds apart.
+hosts: [shelf.example.org, files.example.org]
+limits:
+  searches: {minute: 6, day: 200}
+  fetches: {minute: 2, day: 20}
+  wait: 2
+search:
+  paths:
+    - path: /search.json
+      response: {type: json}
+      inputs: {title: "{{ .Query.Title }}", author: "{{ .Query.Author }}", isbn: "{{ .Query.ISBN }}"}
+  rows: {selector: results, expect: results}
+  fields:
+    title: {selector: title}
+    authors: {selector: author, optional: true}
+    year: {selector: year, optional: true}
+    language: {selector: language, optional: true}
+    format: {selector: format, optional: true}
+    size: {selector: size, optional: true}
+    md5: {selector: md5, optional: true}
+    isbn: {selector: isbn, optional: true}
+    id: {selector: id}
+fetch:
+  - path: "/file/{{ .Result.id }}"
+    response: {type: json}
+    expect: results
+    read: {link: {selector: link}}
+  - address: link
+answers:
+  - {status: 403, means: key-refused}
+  - {field: error, has: no downloads left, means: quota-spent}
+  - {field: error, is: unknown, means: file-unknown}
+quota: {left: account.left, day: account.a_day, renews: 24}
+%%%%
+{"results": [{"title": "The Saltmere Ledger", "author": "Ann Example; Bo Sample", "year": 2019, "language": "English", "format": "epub", "size": 40960, "md5": "0123456789abcdef0123456789ABCDEF", "isbn": "978-0-00-000002-6, 0000000019", "id": "shelf 12"}], "link": "https://files.example.org/f/12.epub?t=1", "account": {"left": 23, "a_day": 25}, "error": ""}

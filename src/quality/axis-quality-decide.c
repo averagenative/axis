@@ -830,7 +830,7 @@ axis_quality_keys_compare(
 		result = a->revision > b->revision ? -1 : 1;
 	} else if (a->preferred != b->preferred) {
 		key = AXIS_QUALITY_KEY_PROTOCOL;
-		result = a->preferred ? -1 : 1;
+		result = a->preferred > b->preferred ? -1 : 1;
 	} else if (a->size_first && b->size_first && a->size != b->size) {
 		key = AXIS_QUALITY_KEY_SIZE;
 		if (a->size < 0 || b->size < 0)

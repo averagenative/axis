@@ -5,14 +5,16 @@
  *
  * outbound.bind (AXIS_OUTBOUND_BIND, core/axis-outbound-parse.h) names an
  * interface ("tun0") or a local address it holds ("10.8.0.2").  Every
- * outbound connection of the daemon is made by core/axis-http.c, which asks
- * here, as each TCP connection is about to be made (after its socket is
- * created, before connect()), what to do with it:
+ * outbound connection of the daemon is made by core/axis-http.c or, when it
+ * is not HTTP, by core/axis-outbound-connect.c.  Both ask here, as each TCP
+ * connection is about to be made (after its socket is created, before
+ * connect()), what to do with it:
  *
  *  - Whether the binding applies (axis_outbound_applies()): never to a
  *    loopback address; with scope "internet" (the default), to the indexers'
  *    traffic (searches, release files, the indexer's own site after a
- *    redirect), the metadata providers' (TMDb, its artwork) and a fetch of
+ *    redirect), the metadata providers' (TMDb, its artwork), the direct
+ *    sources' of Books (their searches and files) and a fetch of
  *    indexer definitions from Jackett's repository when the
  *    address connected to is public (core/axis-http.h,
  *    axis_http_address_is_public()), so an indexer such as a Prowlarr on the
@@ -89,6 +91,9 @@ G_BEGIN_DECLS
  *   the internet, bound as an indexer's is
  * @AXIS_OUTBOUND_TRAFFIC_PLUGIN: what a plugin sends through Axis: wherever it
  *   goes, bound as an indexer's is
+ * @AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE: a direct source of books: its searches
+ *   and the files fetched from it (modules/books/axis-books-source.h), bound
+ *   as an indexer's is
  */
 typedef enum
 {
@@ -99,13 +104,15 @@ typedef enum
 	AXIS_OUTBOUND_TRAFFIC_MEDIA_SERVER,
 	AXIS_OUTBOUND_TRAFFIC_ARR,
 	AXIS_OUTBOUND_TRAFFIC_DEFINITIONS,
-	AXIS_OUTBOUND_TRAFFIC_PLUGIN
+	AXIS_OUTBOUND_TRAFFIC_PLUGIN,
+	AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE
 } AxisOutboundTraffic;
 
 /* The largest value of AxisOutboundTraffic. */
-#define AXIS_OUTBOUND_TRAFFIC_LAST AXIS_OUTBOUND_TRAFFIC_PLUGIN
+#define AXIS_OUTBOUND_TRAFFIC_LAST AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE
 
-/* Where a connection goes, as core/axis-http.c judges its address. */
+/* Where a connection goes, as axis_http_address_destination() judges its
+ * address (core/axis-http.h). */
 typedef enum
 {
 	AXIS_OUTBOUND_TO_LOOPBACK,	/* this machine: 127.0.0.0/8, ::1 */

@@ -30,8 +30,11 @@
 #include "modules/books/axis-books-private.h"
 #include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-calibre.h"
+#include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
+#include "modules/books/axis-books-irc.h"
 #include "modules/books/axis-books-read.h"
+#include "modules/books/axis-books-source.h"
 
 #include <string.h>
 
@@ -47,6 +50,7 @@
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
 #include "web/axis-web-titles.h"
+#include "meta/axis-meta-json.h"
 #include "meta/axis-meta-openlibrary-parse.h"
 
 #define ADD axis_web_storage_add
@@ -212,6 +216,24 @@ static gchar *
 book_href(gint64 id)
 {
 	return g_strdup_printf("/books/%" G_GINT64_FORMAT, id);
+}
+
+/* The state of a book that Axis manages, for the corner of a cover: a mark as a
+ * movie's, solid over the picture, and the way to the book's page. */
+static HtmxNode *
+state_mark_link(const AxisBookFacts *book)
+{
+	AxisBookState state = axis_book_derive(book, NULL);
+	g_autofree gchar *href = book_href(book->id);
+	g_autofree gchar *css = g_strdup_printf("film-mark-%s", axis_book_state_name(state));
+	g_autofree gchar *words = g_strdup_printf("%s in Books, %s: open it", book->title, axis_book_state_label(state));
+	HtmxA *mark = htmx_a_new_with_href(href);
+
+	htmx_element_add_class(HTMX_ELEMENT(mark), "film-mark");
+	htmx_element_add_class(HTMX_ELEMENT(mark), css);
+	htmx_element_set_attribute(HTMX_ELEMENT(mark), "aria-label", words);
+	htmx_node_set_text_content(HTMX_NODE(mark), axis_book_state_label(state));
+	return HTMX_NODE(mark);
 }
 
 /* A whole number of a form or a query (1 to 18 digits); 0 for none. */
@@ -822,6 +844,7 @@ typedef struct
 	gboolean               may_read;	/* reads, downloads and sends books (axis-books-read.c) */
 	gint64                 user_id;
 	AxisBooksReadOffer     offer;
+	AxisBooksBookFollows   follows;	/* its series and authors, and the follow that added it */
 	GError                *error;
 } BookWork;
 
@@ -840,6 +863,7 @@ book_work_free(gpointer data)
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	axis_books_read_offer_clear(&work->offer);
+	axis_books_book_follows_clear(&work->follows);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -861,7 +885,8 @@ book_run(
 	if (work->answer.title != NULL)
 		work->poster = axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(work->answer.title),
 			work->answer.title->poster_ref, AXIS_META_ART_POSTER, TRUE);
-	if (!axis_books_history(self, work->id, 0, BOOK_HISTORY, &work->events, &work->error))
+	if (!axis_books_history(self, work->id, 0, BOOK_HISTORY, &work->events, &work->error) ||
+	    !axis_books_book_follows(self, work->id, work->facts->title_id, &work->follows, &work->error))
 		return;
 	work->searches = axis_books_get_acquire(self) != NULL;
 	if (!axis_books_get_search(self, work->id, FALSE, &work->search, &work->candidates, NULL, &work->error))
@@ -964,8 +989,7 @@ releases_card(
 			from = g_strdup_printf("%s, %d seeder%s", c->indexer != NULL ? c->indexer : "Torrent", c->seeders,
 				c->seeders == 1 ? "" : "s");
 		else
-			from = g_strdup(c->indexer != NULL ? c->indexer : c->protocol == AXIS_DOWNLOAD_USENET ? "Usenet" :
-				"Torrent");
+			from = g_strdup(c->indexer != NULL ? c->indexer : axis_download_protocol_label(c->protocol));
 		if (c->blocklisted)
 			g_string_append(verdict, "On the blocklist. ");
 		if (c->accepted)
@@ -1242,6 +1266,84 @@ details_from(
 		answer->stale ? " (to be refreshed)" : "");
 }
 
+/* One line of the Follow fact: "The series Saltmere Cycle: Follow this
+ * series", or "...: followed (Open its follow)". */
+static void
+follow_line(
+	HtmxNode                    *lines,
+	const AxisBooksFollowTarget *target,
+	AxisBooksFollowKind          kind,
+	gboolean                     admin
+){
+	gboolean series = kind == AXIS_BOOKS_FOLLOW_SERIES;
+	const gchar *path = series ? AXIS_BOOKS_SERIES_PATH : AXIS_BOOKS_AUTHORS_PATH;
+	g_autofree gchar *before = g_strdup_printf("The %s %s: ", series ? "series" : "author", target->name);
+	HtmxNode *line = HTMX_NODE(htmx_p_new());
+
+	if (target->follow_id != 0) {
+		g_autofree gchar *href = g_strdup_printf(AXIS_BOOKS_FOLLOW_PATH "/%" G_GINT64_FORMAT, target->follow_id);
+		g_autofree gchar *text = g_strdup_printf("%sfollowed. ", before);
+
+		ADD(lines, words_with_link(line, text, href, "Open its follow", "."));
+	} else if (!admin) {
+		g_object_unref(line);
+		return;
+	} else if (target->key == NULL) {
+		g_autofree gchar *text = g_strdup_printf("%sHardcover does not know %s by a key, so Axis cannot follow %s.",
+			before, series ? "this series" : "this author", series ? "it" : "them");
+
+		ADD(lines, text_node(line, NULL, text));
+	} else {
+		g_autofree gchar *href = g_strdup_printf("%s/follow?%s=%" G_GINT64_FORMAT, path, series ? "series" : "author",
+			target->id);
+
+		ADD(lines, words_with_link(line, before, href, series ? "Follow this series" : "Follow this author", NULL));
+	}
+}
+
+/* The follows of a book's page: which follow added it, the one Hardcover
+ * no longer lists it in, and beside each of its series and authors whether
+ * a follow follows it, or (an administrator's) Follow this series. */
+static void
+follow_facts(
+	HtmxNode *facts,
+	BookWork *work
+){
+	HtmxNode *lines = HTMX_NODE(htmx_div_new());
+	gboolean any = FALSE;
+	guint i;
+
+	if (work->follows.added_by != NULL) {
+		g_autofree gchar *href = g_strdup_printf(AXIS_BOOKS_FOLLOW_PATH "/%" G_GINT64_FORMAT, work->follows.added_by_id);
+		g_autofree gchar *text = g_strdup_printf("The follow of %s. ", work->follows.added_by);
+
+		axis_web_browser_fact_node(facts, "Added by", words_with_link(HTMX_NODE(htmx_span_new()), text, href,
+			"Open the follow", "."));
+	}
+	if (work->follows.gone != NULL) {
+		g_autofree gchar *text = g_strdup_printf("Hardcover no longer lists it in the series %s; it stays in Books.",
+			work->follows.gone);
+
+		axis_web_browser_fact(facts, "No longer listed", text);
+	}
+	for (i = 0; work->follows.series != NULL && i < work->follows.series->len; i++) {
+		guint before = g_list_length(htmx_node_get_children(lines));
+
+		follow_line(lines, g_ptr_array_index(work->follows.series, i), AXIS_BOOKS_FOLLOW_SERIES, work->admin);
+		any = any || g_list_length(htmx_node_get_children(lines)) > before;
+	}
+	for (i = 0; work->follows.authors != NULL && i < work->follows.authors->len; i++) {
+		guint before = g_list_length(htmx_node_get_children(lines));
+
+		follow_line(lines, g_ptr_array_index(work->follows.authors, i), AXIS_BOOKS_FOLLOW_AUTHOR, work->admin);
+		any = any || g_list_length(htmx_node_get_children(lines)) > before;
+	}
+	if (any)
+		axis_web_browser_fact_node(facts, "Follow", lines);
+	else
+		g_object_unref(lines);
+}
+
 static HtmxResponse *
 book_done(
 	AxisBooks   *self,
@@ -1376,6 +1478,7 @@ book_done(
 
 		axis_web_browser_fact(facts, "Series", places);
 	}
+	follow_facts(facts, work);
 	if (title != NULL) {
 		HtmxNode *ids = axis_web_meta_id_links(title);
 		g_autofree gchar *from = details_from(self->meta, &work->answer);
@@ -1771,15 +1874,13 @@ add_done(
 			const AxisMetaTitle *title = g_ptr_array_index(work->answer.titles, i);
 			const gchar *poster = work->posters != NULL && i < work->posters->len ?
 				g_ptr_array_index(work->posters, i) : NULL;
-			const gint64 *book = work->books != NULL && title->id > 0 ?
+			const AxisBookFacts *book = work->books != NULL && title->id > 0 ?
 				g_hash_table_lookup(work->books, &title->id) : NULL;
 			HtmxNode *corner;
 
 			if (book != NULL) {
-				/* Managed already: its page, never a second Add. */
-				g_autofree gchar *href = book_href(*book);
-
-				corner = axis_web_browser_link(href, "In Books: open it");
+				/* Managed already: its state and its page, never a second Add. */
+				corner = state_mark_link(book);
 			} else if (title->id > 0) {
 				g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, title->id);
 				g_autofree gchar *aria = g_strdup_printf("Add %s", title->title);
@@ -2180,8 +2281,24 @@ manual_read(
 	read->back = book_href(facts->id);
 	read->automatic = g_strdup_printf("/books/%" G_GINT64_FORMAT "#releases", facts->id);
 	read->blocklist = g_strdup_printf("/books/%" G_GINT64_FORMAT "#blocklist", facts->id);
-	return axis_books_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates, &read->running,
-		error);
+	/* (IRC's part before the search: an answer that comes in between is seen by
+	 * the part's next look, and not missed.) */
+	read->more_free = (GDestroyNotify)axis_books_irc_look_free;
+	return axis_books_irc_look_read(self, target->owner_id, (AxisBooksIrcLook **)&read->more, error) &&
+		axis_books_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates, &read->running, error) &&
+		axis_books_irc_where(self, read->candidates, &read->where, error);
+}
+
+/* The IRC source answers later than the others: its part of the page. */
+static HtmxNode *
+manual_more(
+	HtmxRequest               *request,
+	const AxisWebManualTarget *target,
+	const AxisWebManualRead   *read
+){
+	/* (What the page lists: the last search that has ended.) */
+	return read->more != NULL ? axis_books_irc_look_node(request, target->owner_id, read->more, read->search != NULL &&
+		read->search->finished_us > 0 ? read->search->id : 0) : NULL;
 }
 
 static gboolean
@@ -2278,7 +2395,8 @@ static AxisWebManualInfo manual_info = {
 	manual_force_grab,
 	manual_block,
 	AXIS_BOOKS_MODULE_ID,
-	NULL	/* own: the format profile's words, set at registration */
+	NULL,	/* own: the format profile's words, set at registration */
+	manual_more
 };
 
 /* ── Format profiles ────────────────────────────────────────────── */
@@ -2394,6 +2512,62 @@ typedef enum
 	SIGNIN_OUT
 } SigninAct;
 
+/* What became of the provider's answers (AxisMetaProviderStatus). */
+typedef struct
+{
+	gint64  unreadable_us;	/* the last one could not be read, then; 0: it could */
+	gchar  *unreadable_why;	/* nullable: why, in short */
+	guint   unreadable_runs;	/* how many in a row could not */
+	gint64  readable_us;	/* the last one that could; 0: none since the start */
+} Answers;
+
+/* A notice that the provider's answers cannot be read only after this many
+ * in a row: one answer of a shape Axis does not read, among answers that
+ * are fine, is no notice. */
+#define UNREADABLE_NOTICE_RUNS 3
+
+/* The most characters of the reason a notice gives. */
+#define UNREADABLE_NOTICE_CHARS 120
+
+static void
+answers_clear(Answers *answers)
+{
+	g_clear_pointer(&answers->unreadable_why, g_free);
+	memset(answers, 0, sizeof(*answers));
+}
+
+static void
+answers_get(
+	AxisMeta                   *meta,
+	const AxisMetaProviderInfo *info,
+	Answers                    *answers
+){
+	guint i;
+
+	memset(answers, 0, sizeof(*answers));
+	for (i = 0; info != NULL && i < axis_meta_n_providers(meta); i++) {
+		AxisMetaProviderStatus status;
+
+		if (axis_meta_provider_at(meta, i) != info)
+			continue;
+		axis_meta_provider_status(meta, i, &status);
+		answers->unreadable_us = status.unreadable_us;
+		answers->unreadable_why = g_steal_pointer(&status.unreadable_why);
+		answers->unreadable_runs = status.unreadable_runs;
+		answers->readable_us = status.readable_us;
+		axis_meta_provider_status_clear(&status);
+	}
+}
+
+/* Whether the reason an answer could not be read says that Axis's question
+ * no longer fits the provider: the one case a newer version of Axis is
+ * needed for. */
+static gboolean
+answers_question_old(const Answers *answers)
+{
+	return answers->unreadable_why != NULL && g_str_has_prefix(answers->unreadable_why, AXIS_META_GRAPHQL_SCHEMA_WHY);
+}
+
 typedef struct
 {
 	SigninAct                   act;
@@ -2401,7 +2575,7 @@ typedef struct
 	const AxisMetaProviderInfo *provider;	/* the primary, now */
 	const AxisMetaProviderInfo *hardcover;	/* nullable */
 	AxisMetaSigninStatus        signin;
-	gint64                      unreadable_us;
+	Answers                     answers;
 	gboolean                    contact;
 	gboolean                    revoked;
 	GError                     *error;
@@ -2413,29 +2587,9 @@ details_work_free(gpointer data)
 	DetailsWork *work = data;
 
 	axis_meta_signin_status_clear(&work->signin);
+	answers_clear(&work->answers);
 	g_clear_error(&work->error);
 	g_free(work);
-}
-
-/* The provider's status: when its answers last could not be read. */
-static gint64
-unreadable_since(
-	AxisMeta                   *meta,
-	const AxisMetaProviderInfo *info
-){
-	gint64 since = 0;
-	guint i;
-
-	for (i = 0; info != NULL && i < axis_meta_n_providers(meta); i++) {
-		AxisMetaProviderStatus status;
-
-		if (axis_meta_provider_at(meta, i) != info)
-			continue;
-		axis_meta_provider_status(meta, i, &status);
-		since = status.unreadable_us;
-		axis_meta_provider_status_clear(&status);
-	}
-	return since;
 }
 
 static void
@@ -2467,7 +2621,7 @@ details_run(
 	work->contact = axis_books_contact_set(self);
 	if (work->hardcover != NULL) {
 		axis_meta_signin_get_status(meta, work->hardcover->name, &work->signin);
-		work->unreadable_us = unreadable_since(meta, work->hardcover);
+		answers_get(meta, work->hardcover, &work->answers);
 	}
 }
 
@@ -2615,6 +2769,41 @@ signin_block(
 	}
 }
 
+/* What the Hardcover card says of its answers: when the last one Axis
+ * could read came, and when the last one could not be read, when and why. */
+static HtmxNode *
+answers_block(const Answers *answers)
+{
+	g_autoptr(HtmxDiv) block = htmx_div_new();
+	g_autofree gchar *last = NULL;
+
+	if (answers->readable_us != 0) {
+		g_autofree gchar *when = axis_web_storage_format_time(answers->readable_us, "");
+
+		last = g_strdup_printf("Hardcover last gave an answer that Axis could read on %s.", when);
+	} else {
+		last = g_strdup("Hardcover has not given an answer that Axis could read since Axis last started.");
+	}
+	ADD(block, axis_web_storage_text(NULL, last));
+	if (answers->unreadable_us != 0) {
+		g_autofree gchar *when = axis_web_storage_format_time(answers->unreadable_us, "");
+		g_autoptr(GString) text = g_string_new(NULL);
+
+		g_string_append_printf(text, "Axis could not read Hardcover's last answer, on %s: %s. Axis kept nothing of "
+			"it, and shows the details that it stored before.", when, answers->unreadable_why != NULL ?
+			answers->unreadable_why : "it was not of the shape that Axis reads");
+		if (answers->unreadable_runs >= UNREADABLE_NOTICE_RUNS)
+			g_string_append_printf(text, " That is %u answers in a row.", answers->unreadable_runs);
+		else
+			g_string_append_printf(text, " That is %s in a row, so it is not a notice yet: the answers after it may "
+				"be fine.", answers->unreadable_runs == 2 ? "two answers" : "one answer");
+		if (answers_question_old(answers))
+			g_string_append(text, " A newer version of Axis may be needed.");
+		ADD(block, axis_web_browser_warning(text->str));
+	}
+	return HTMX_NODE(g_steal_pointer(&block));
+}
+
 static HtmxResponse *
 details_page(
 	AxisBooks   *self,
@@ -2653,14 +2842,7 @@ details_page(
 
 	card = card_new("Hardcover");
 	htmx_element_set_id(HTMX_ELEMENT(card), "hardcover");
-	if (work->unreadable_us != 0) {
-		g_autofree gchar *when = axis_web_storage_format_time(work->unreadable_us, "");
-		g_autofree gchar *text = g_strdup_printf("Hardcover's answers could not be read (last on %s): its answer did "
-			"not have the shape Axis reads, so nothing of it was kept, and the details stored before are shown. "
-			"A newer version of Axis may be needed.", when);
-
-		ADD(card, axis_web_browser_warning(text));
-	}
+	ADD(card, answers_block(&work->answers));
 	ADD(card, signin_block(request, work));
 	ADD(content, card);
 
@@ -2874,7 +3056,11 @@ books_source(
 	    /* The EPUB copies: a book's third strike, and the converter's faults. */
 	    !axis_books_convert_attention(self, reading, items, error) ||
 	    /* The files of the import folders that wait for a person (stage 3). */
-	    !axis_books_import_folder_attention(self, reading, items, error))
+	    !axis_books_import_folder_attention(self, reading, items, error) ||
+	    !axis_books_follows_attention(self, reading, items, error) ||
+	    /* The direct sources that refuse, or are not themselves (stage 6). */
+	    !axis_books_sources_attention(self, reading, items, error) ||
+	    !axis_books_irc_attention(self, reading, items, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *title = axis_db_result_get_text(result, i, 1);
@@ -2937,7 +3123,7 @@ signin_source(
 	g_autoptr(AxisDbResult) result = NULL;
 	AxisAttentionItem *item;
 	const gchar *params[1];
-	gint64 unreadable;
+	Answers answers;
 
 	if (hardcover == NULL)
 		return TRUE;
@@ -2962,23 +3148,31 @@ signin_source(
 		item->since_us = ended;
 		g_ptr_array_add(items, item);
 	}
-	unreadable = unreadable_since(axis_books_get_meta(self), hardcover);
-	if (unreadable != 0) {
+	answers_get(axis_books_get_meta(self), hardcover, &answers);
+	/* Only after answers in a row that could not be read, with none that
+	 * could between; one that can be read clears it. */
+	if (answers.unreadable_us != 0 && answers.unreadable_runs >= UNREADABLE_NOTICE_RUNS) {
+		g_autofree gchar *why = axis_library_text_clean(answers.unreadable_why != NULL ? answers.unreadable_why :
+			"it was not of the shape that Axis reads", UNREADABLE_NOTICE_CHARS);
+		g_autofree gchar *text = g_strdup_printf("Hardcover's answers cannot be read: %s. The details stored "
+			"before are shown.%s", why, answers_question_old(&answers) ? " A newer version of Axis may be needed." :
+			"");
+
 		item = axis_attention_item_new("books.unreadable", hardcover->name, AXIS_ATTENTION_LOOK, 1,
-			unreadable / G_USEC_PER_SEC);
-		axis_attention_item_say(item, "Hardcover's answers cannot be read: the details stored before are shown, "
-			"and a newer version of Axis may be needed.", NULL, NULL);
+			answers.unreadable_us / G_USEC_PER_SEC);
+		axis_attention_item_say(item, text, NULL, NULL);
 		axis_attention_item_link(item, "/books/details#hardcover", "Open Book details");
-		item->since_us = unreadable;
+		item->since_us = answers.unreadable_us;
 		g_ptr_array_add(items, item);
 	}
+	answers_clear(&answers);
 	(void)reading;
 	return TRUE;
 }
 
 /* ── A book's card and title page elsewhere ─────────────────────── */
 
-/* The books of the titles shown: title id -> book id. */
+/* The books of the titles shown: title id -> AxisBookFacts. */
 static gpointer
 actions_collect(
 	const GPtrArray    *titles,
@@ -3015,17 +3209,14 @@ actions_render(
 	gpointer             user_data
 ){
 	GHashTable *books = figures;
-	const gint64 *book;
+	const AxisBookFacts *book;
 
 	if (books == NULL || title->kind != AXIS_META_KIND_BOOK || title->id <= 0 ||
 	    (place != AXIS_WEB_ACTION_CARD && place != AXIS_WEB_ACTION_PAGE))
 		return NULL;
 	book = g_hash_table_lookup(books, &title->id);
-	if (book != NULL) {
-		g_autofree gchar *href = book_href(*book);
-
-		return axis_web_browser_link(href, "In Books: open it");
-	}
+	if (book != NULL)
+		return state_mark_link(book);
 	if (!axis_web_request_is_admin(request))
 		return NULL;
 	{
@@ -3141,6 +3332,9 @@ axis_books_web_register(
 	axis_books_import_folder_register(self, web);
 	axis_books_calibre_register(self, web);
 	axis_books_duplicates_register(self, web);
+	axis_books_follows_register(self, web);
+	axis_books_irc_register(self, web);
+	axis_books_sources_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);

@@ -1,0 +1,302 @@
+9{
+ "data": {
+  "contributions": [
+   {
+    "contribution": null,
+    "book": {
+     "id": 9100007,
+     "title": "Das Saltmere-Kontobuch",
+     "subtitle": null,
+     "release_date": "2020-06-01",
+     "release_year": 2020,
+     "compilation": false,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": null,
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      },
+      {
+       "contribution": "Translator",
+       "author": {
+        "id": 8100003,
+        "name": "Cal Placeholder"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100170,
+       "language": {
+        "code2": "de",
+        "code3": "ger"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "contribution": "Foreword",
+    "book": {
+     "id": 9100010,
+     "title": "Made-up Harbour Stories",
+     "subtitle": null,
+     "release_date": "2018-03-03",
+     "release_year": 2018,
+     "compilation": false,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": null,
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100002,
+        "name": "Bea Sample"
+       }
+      },
+      {
+       "contribution": "Foreword",
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100200,
+       "language": {
+        "code2": "en",
+        "code3": "eng"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "contribution": null,
+    "book": {
+     "id": 9100004,
+     "title": "Saltmere Cycle Omnibus",
+     "subtitle": null,
+     "release_date": "2022-10-04",
+     "release_year": 2022,
+     "compilation": true,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": {
+      "url": "https://images.example/editions/6100008/omnibus.jpg"
+     },
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100140,
+       "language": "en"
+      }
+     ]
+    }
+   },
+   {
+    "contribution": null,
+    "book": {
+     "id": 9100003,
+     "title": "The Copperfen Gate",
+     "subtitle": "A Saltmere Tale",
+     "release_date": "2021-04-06",
+     "release_year": 2021,
+     "compilation": false,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": {
+      "url": "https://assets.hardcover.app/editions/6100003/made-up-copperfen-cover.jpg"
+     },
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      },
+      {
+       "contribution": "Translator",
+       "author": {
+        "id": 8100002,
+        "name": "Bea Sample"
+       }
+      },
+      {
+       "contribution": "Foreword",
+       "author": {
+        "id": 8100003,
+        "name": "Cal Placeholder"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100130,
+       "language": {
+        "code2": "en",
+        "code3": "eng"
+       }
+      },
+      {
+       "id": 6100131,
+       "language": {
+        "code2": "fr",
+        "code3": "fre"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "contribution": null,
+    "book": {
+     "id": 9100005,
+     "title": "A Saltmere Interlude",
+     "subtitle": null,
+     "release_date": "2020-09-15",
+     "release_year": 2020,
+     "compilation": false,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": null,
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100150,
+       "language": {
+        "code2": "en",
+        "code3": "eng"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "contribution": null,
+    "book": {
+     "id": 9100002,
+     "title": "The Brinewater Oath",
+     "subtitle": null,
+     "release_date": "2020-02-11",
+     "release_year": 2020,
+     "compilation": false,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": null,
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100120,
+       "language": {
+        "code2": "en",
+        "code3": "eng"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "contribution": null,
+    "book": {
+     "id": 9100008,
+     "title": "Summary of The Saltmere Ledger",
+     "subtitle": null,
+     "release_date": "2019-05-20",
+     "release_year": 2019,
+     "compilation": false,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": null,
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100180,
+       "language": {
+        "code2": "en",
+        "code3": "eng"
+       }
+      }
+     ]
+    }
+   },
+   {
+    "contribution": null,
+    "book": {
+     "id": 9100001,
+     "title": "The Saltmere Ledger",
+     "subtitle": null,
+     "release_date": "2019-03-12",
+     "release_year": 2019,
+     "compilation": false,
+     "is_partial_book": false,
+     "canonical_id": null,
+     "image": null,
+     "contributions": [
+      {
+       "contribution": null,
+       "author": {
+        "id": 8100001,
+        "name": "Ann Example"
+       }
+      }
+     ],
+     "editions": [
+      {
+       "id": 6100110,
+       "language": {
+        "code2": "en",
+        "code3": "eng"
+       }
+      },
+      {
+       "id": 6100111,
+       "language": null
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

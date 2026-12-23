@@ -593,8 +593,11 @@ fail:
 
 /* Why an import folder of Books cannot be changed or removed now (@what:
  * "remove it"): files of it that Axis is moving, or keeps in the work area
- * of its disk, which its rows are the one record of; *@why %NULL when none
- * is.  Inside the caller's transaction, the folder's row locked. */
+ * of its disk, which its rows are the one record of, or files of it that
+ * Axis is moving to the recycle folder of its disk (their removal's row goes
+ * with the folder); *@why %NULL when none is.  Inside the caller's
+ * transaction, the folder's row locked (a removal holds it shared while it
+ * records its move). */
 static gboolean
 import_claims_refusal(
 	AxisDbConn   *conn,
@@ -606,13 +609,24 @@ import_claims_refusal(
 	g_autoptr(AxisDbResult) claims = NULL;
 	const gchar *params[1];
 	gint64 n = 0;
+	gint64 removing = 0;
 
 	*why = NULL;
 	params[0] = id_text;
-	if (!axis_db_conn_exec(conn, "SELECT count(*) FROM book_import_item WHERE root_id = $1::bigint"
-	                       " AND (state IN ('placing', 'held') OR claim_name IS NOT NULL)", 1, params, &claims, error))
+	if (!axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM book_import_item WHERE root_id = $1::bigint"
+	                       " AND (state IN ('placing', 'held') OR claim_name IS NOT NULL)),"
+	                       " (SELECT count(*) FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id"
+	                       " WHERE m.root_id = $1::bigint AND c.state = 'moving')", 1, params, &claims, error))
 		return FALSE;
 	axis_db_result_get_int64(claims, 0, 0, &n);
+	axis_db_result_get_int64(claims, 0, 1, &removing);
+	if (n == 0 && removing > 0) {
+		*why = g_strdup_printf("Axis is moving %" G_GINT64_FORMAT " file%s of this import folder to the recycle "
+			"folder of its disk, and this folder's record is the one that says where %s. Axis finishes that on its "
+			"next run of the import folder job (or, after a stop, within minutes): wait for it, then %s.", removing,
+			removing == 1 ? "" : "s", removing == 1 ? "it goes" : "they go", what);
+		return TRUE;
+	}
 	if (n > 0)
 		*why = g_strdup_printf("Axis is moving %" G_GINT64_FORMAT " file%s of this import folder, or keeps %s in the "
 			"work area of its disk, and this folder's record is the one that says where %s. The Import folder page "

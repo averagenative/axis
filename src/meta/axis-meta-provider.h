@@ -31,6 +31,7 @@
 
 #include "core/axis-http.h"
 #include "core/axis-setting.h"
+#include "meta/axis-meta-book.h"
 #include "meta/axis-meta-model.h"
 
 G_BEGIN_DECLS
@@ -214,6 +215,42 @@ axis_meta_fetch_set_found(
 );
 
 /**
+ * axis_meta_fetch_note_left_out:
+ * @fetch: the handle the provider's function was given
+ * @works: how many works an answer held that the provider's reader left
+ *   out (of a shape it does not read)
+ *
+ * What a list of works the provider gives (a series', an author's) lacks:
+ * the list is then not whole, and nothing stored is taken as gone from it.
+ */
+void
+axis_meta_fetch_note_left_out(
+	AxisMetaFetch *fetch,
+	guint          works
+);
+
+/**
+ * axis_meta_fetch_note_partly:
+ * @fetch: the handle the provider's search or find was given
+ * @books: how many books (or editions, or ids of books) its answer held
+ *   that the provider's reader left out (of a shape it does not read)
+ * @why: (nullable): why the first one was, in Axis's own words, safe to
+ *   show
+ *
+ * The answer to a search or a find is then partly read: it is stored, so
+ * that a page shows what was read, but never as a fresh answer, and the
+ * caller learns how many were left out and why
+ * (AxisMetaSearchAnswer.partly), so that "no book fits" is not concluded
+ * from it.
+ */
+void
+axis_meta_fetch_note_partly(
+	AxisMetaFetch *fetch,
+	guint          books,
+	const gchar   *why
+);
+
+/**
  * AxisMetaSigninInfo:
  * @client_setting: the key of a setting (any module's) whose value, when
  *   not empty, is the id of the provider's public client that Axis signs in
@@ -332,6 +369,15 @@ typedef struct _AxisMetaProviderInfo AxisMetaProviderInfo;
  * @signin: (nullable): a provider a person signs Axis in to (Hardcover):
  *   it has no key (@key_header %NULL, no @login), serves books only, and
  *   asks with axis_meta_fetch_graphql()
+ * @series_works: (nullable): the works of the provider's series @key, in
+ *   its order, as brief records with their places (add-books-module, stage
+ *   4: the follow of a series)
+ * @author_works: (nullable): page @page (1 and up) of the works the
+ *   provider's author @key wrote, as brief records with their editions'
+ *   languages; *@more when a page after it may have more (stage 5: the
+ *   follow of an author)
+ * @most_read_first: its @search gives the titles that most people have
+ *   first, so that of two entries of one book the first is the one to take
  *
  * The fields for books (add-books-module): a provider whose @kinds hold
  * %AXIS_META_KIND_BOOK has @search, @title and @image_path; its @title
@@ -397,6 +443,13 @@ struct _AxisMetaProviderInfo
 	gdouble      rate_without_contact;
 
 	const AxisMetaSigninInfo *signin;
+
+	gboolean (*series_works)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *key,
+	                         AxisMetaSeriesList **list, GError **error);
+	gboolean (*author_works)(const AxisMetaProviderInfo *self, AxisMetaFetch *fetch, const gchar *key, guint page,
+	                         GPtrArray **titles, gboolean *more, GError **error);
+
+	gboolean     most_read_first;
 };
 
 /* A contact address that may go in a User-Agent: 3 to 100 printable ASCII

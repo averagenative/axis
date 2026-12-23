@@ -113,19 +113,27 @@ static HtmxNode *
 role_form_with_password(
 	HtmxRequest *request,
 	const gchar *action,
-	gint64       user_id,
-	const gchar *role,
-	const gchar *label
+	gint64       user_id
 ){
 	HtmxNode *form = axis_web_auth_post_form(request, action);
-	g_autofree gchar *input_id = g_strdup_printf("role-%s-password-%" G_GINT64_FORMAT, role, user_id);
-	g_autofree gchar *confirm_id = g_strdup_printf("role-%s-password-confirm-%" G_GINT64_FORMAT, role, user_id);
+	HtmxSelect *role = htmx_select_new_with_name("role");
+	HtmxLabel *words = NULL;
+	g_autofree gchar *role_id = g_strdup_printf("role-%" G_GINT64_FORMAT, user_id);
+	g_autofree gchar *input_id = g_strdup_printf("role-password-%" G_GINT64_FORMAT, user_id);
+	g_autofree gchar *confirm_id = g_strdup_printf("role-password-confirm-%" G_GINT64_FORMAT, user_id);
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
-	axis_web_auth_add(form, axis_web_auth_hidden("role", role));
-	password_box(form, input_id, "password", "New password for the new role");
+	words = htmx_label_new_for(role_id);
+	htmx_element_add_class(HTMX_ELEMENT(words), "visually-hidden");
+	htmx_node_set_text_content(HTMX_NODE(words), "New role");
+	htmx_element_set_id(HTMX_ELEMENT(role), role_id);
+	axis_web_auth_add(role, htmx_option_new_with_value("user", "User"));
+	axis_web_auth_add(role, htmx_option_new_with_value("admin", "Administrator"));
+	axis_web_auth_add(form, words);
+	axis_web_auth_add(form, role);
+	password_box(form, input_id, "password", "New password");
 	password_box(form, confirm_id, "password_confirm", "Password again");
-	axis_web_auth_add(form, axis_web_auth_button(label, NULL));
+	axis_web_auth_add(form, axis_web_auth_button("Change role", NULL));
 	return form;
 }
 
@@ -774,10 +782,14 @@ user_actions(
 	const AxisAuthState *state,
 	const AxisUser      *user,
 	guint                portal_sessions,
-	gboolean             books
+	gboolean             books,
+	gboolean             requests
 ){
 	HtmxTd *cell = htmx_td_new();
 	HtmxDiv *actions = htmx_div_new();
+	HtmxNode *more = htmx_node_new("details");
+	HtmxNode *summary = htmx_node_new("summary");
+	g_autofree gchar *summary_words = g_strdup_printf("Change the account %s", user->username);
 	g_autofree gchar *base = g_strdup_printf("/admin/users/%" G_GINT64_FORMAT, user->id);
 	g_autofree gchar *role = g_strconcat(base, "/role", NULL);
 	g_autofree gchar *toggle = g_strconcat(base, user->disabled ? "/enable" : "/disable", NULL);
@@ -790,14 +802,25 @@ user_actions(
 	HtmxNode *delete_form;
 
 	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
+	/* Closed: a row is one line until somebody means to change something. */
+	htmx_element_add_class(HTMX_ELEMENT(more), "row-more");
+	htmx_node_set_text_content(summary, "Change");
+	htmx_element_set_attribute(HTMX_ELEMENT(summary), "aria-label", summary_words);
+	axis_web_auth_add(more, summary);
+	/* (An administrator has no limits.) */
+	if (requests && user->role != AXIS_USER_ROLE_ADMIN) {
+		g_autofree gchar *href = g_strdup_printf("/requests/people#person-%" G_GINT64_FORMAT, user->id);
+		HtmxA *limits = htmx_a_new_with_href(href);
+
+		htmx_node_set_text_content(HTMX_NODE(limits), "Request limits");
+		axis_web_auth_add(cell, limits);
+	}
 
 	/* The two roles the account does not have.  A requester's password went
 	 * through the request portal, so a requester takes another role only
 	 * with a new password, set in the same step. */
 	if (user->role == AXIS_USER_ROLE_REQUESTER) {
-		axis_web_auth_add(actions, role_form_with_password(request, role, user->id, "user", "Change role to user"));
-		axis_web_auth_add(actions, role_form_with_password(request, role, user->id, "admin",
-			"Change role to administrator"));
+		/* (Below, on a line of its own.) */
 	} else if (user->role != AXIS_USER_ROLE_USER) {
 		axis_web_auth_add(actions, action_form(request, role, "role", "user", "Change role to user", NULL));
 	} else {
@@ -824,13 +847,16 @@ user_actions(
 
 		axis_web_auth_add(actions, action_form(request, end, NULL, NULL, end_label, NULL));
 	}
+	axis_web_auth_add(more, actions);
+	if (user->role == AXIS_USER_ROLE_REQUESTER)
+		axis_web_auth_add(more, role_form_with_password(request, role, user->id));
 
 	/* Typed twice, as on the New account form. */
 	htmx_element_add_class(HTMX_ELEMENT(reset), "inline-form");
 	password_box(reset, input_id, "password", "New password");
 	password_box(reset, again_id, "password_confirm", "Password again");
 	axis_web_auth_add(reset, axis_web_auth_button("Set password", NULL));
-	axis_web_auth_add(actions, reset);
+	axis_web_auth_add(more, reset);
 
 	/* htmx asks for confirmation; without it this is a plain form. */
 	delete_form = action_form(request, remove, NULL, NULL, "Delete this account", "button-danger");
@@ -838,9 +864,9 @@ user_actions(
 	htmx_element_set_attribute(HTMX_ELEMENT(delete_form), "hx-confirm", confirm);
 	/* A refusal is a page: it replaces the page's content, not the form. */
 	htmx_element_set_attribute(HTMX_ELEMENT(delete_form), "hx-target", "#content");
-	axis_web_auth_add(actions, delete_form);
+	axis_web_auth_add(more, delete_form);
 
-	axis_web_auth_add(cell, actions);
+	axis_web_auth_add(cell, more);
 	(void)state;
 
 	return HTMX_NODE(cell);
@@ -902,6 +928,10 @@ users_page_warned(
 	/* The Books module's switch is said only while it is on (by its id:
 	 * this file knows nothing else of it). */
 	gboolean books = auth->web != NULL && axis_module_registry_is_enabled(axis_web_get_registry(auth->web), "books");
+	/* What each person may ask for is the Requests module's to say (by its
+	 * id: this file knows nothing else of it). */
+	gboolean requests = auth->web != NULL &&
+		axis_module_registry_is_enabled(axis_web_get_registry(auth->web), "requests");
 	guint i;
 
 	htmx_node_set_text_content(HTMX_NODE(title), "User accounts");
@@ -952,18 +982,16 @@ users_page_warned(
 		}
 		axis_web_auth_add(row, cell_text(user->disabled ? "Disabled" : "Enabled"));
 		axis_web_auth_add(row, user_actions(request, state, user, axis_session_store_count_kind(auth->sessions,
-			user->id, AXIS_SESSION_PORTAL, axis_web_auth_now(auth)), books));
+			user->id, AXIS_SESSION_PORTAL, axis_web_auth_now(auth)), books, requests));
 		axis_web_auth_add(body, row);
 	}
 	axis_web_auth_add(table, body);
 	axis_web_auth_add(accounts, table);
-	/* What each person may ask for is the Requests module's to say (by its
-	 * id: this file knows nothing else of it). */
-	if (auth->web != NULL && axis_module_registry_is_enabled(axis_web_get_registry(auth->web), "requests")) {
-		HtmxA *requests = htmx_a_new_with_href("/requests/people");
+	if (requests) {
+		HtmxA *people = htmx_a_new_with_href("/requests/people");
 
-		htmx_node_set_text_content(HTMX_NODE(requests), "Requests: each person's automatic approval and limits");
-		axis_web_auth_add(accounts, requests);
+		htmx_node_set_text_content(HTMX_NODE(people), "Requests: each person's automatic approval and limits");
+		axis_web_auth_add(accounts, people);
 	}
 	axis_web_auth_add(content, accounts);
 

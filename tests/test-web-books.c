@@ -13,7 +13,9 @@
  * "Needs attention" and the book's page, taken back.  And the module's pages
  * as an administrator uses them: found by ISBN, added, added again,
  * changed and removed, each in the history with its user, and every page
- * free of scripts and inline styles.
+ * free of scripts and inline styles.  (books, stages 4 and 5) A series of
+ * four; A book published later; Only new books; All books, reviewed: the
+ * follows, with the stand-in Hardcover's series and author lists.
  *
  * With AXIS_TEST_BOOKS_PAGES set to a directory, the pages are also saved
  * there, for looking at in a browser.
@@ -44,6 +46,7 @@
 #include "indexer/axis-indexer.h"
 #include "meta/axis-meta.h"
 #include "modules/books/axis-books.h"
+#include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
@@ -678,10 +681,13 @@ test_attribution(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, link);
 	}
 	axis_test_reply_clear(&reply);
-	/* Found again: In Books, not a second Add. */
+	/* Found again: its state, which is the way to its page, not a second
+	 * Add. */
 	reply = get_as(fx, fx->admin, "/books/add?q=saltmere");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "In Books: open it");
+	assert_contains(reply.body, "class=\"film-mark film-mark-wanted\"");
+	assert_contains(reply.body, "aria-label=\"The Saltmere Ledger in Books, Wanted: open it\"");
+	assert_contains(reply.body, ">Wanted</a>");
 	assert_lacks(reply.body, "aria-label=\"Add The Saltmere Ledger\"");
 	axis_test_reply_clear(&reply);
 
@@ -828,7 +834,9 @@ test_three_media_types(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "<option selected=\"selected\" value=\"book\">Books</option>");
 	assert_contains(reply.body, "<h1>Search movies, TV and books</h1>");
 	assert_contains(reply.body, "The Saltmere Ledger");
-	assert_contains(reply.body, "In Books: open it");
+	assert_contains(reply.body, "class=\"film-mark film-mark-wanted\"");
+	assert_contains(reply.body, "aria-label=\"The Saltmere Ledger in Books, Wanted: open it\"");
+	assert_contains(reply.body, ">Wanted</a>");
 	assert_csp_clean(reply.body);
 	save_page("search.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -1489,7 +1497,10 @@ import_folders(Fixture *fx)
 	assert_contains(reply.body, "An import folder: Axis takes the books put here and files them");
 	assert_contains(reply.body, "Put book files here, or folders of them. Axis takes each file once it stops changing, "
 		"checks it, finds its book, and moves it into the Books folder you choose for it on the Import folder page");
-	assert_contains(reply.body, "Axis never deletes anything here, and never removes a folder.");
+	assert_contains(reply.body, "Once a book is filed, Axis cleans up after it (a setting on that page, on unless you "
+		"turn it off): a second copy of the book, and the covers and other small files left in its folder, go to the "
+		"recycle folder of the disk, and a folder left empty is removed.");
+	assert_lacks(reply.body, "never deletes anything here");
 	assert_contains(reply.body, ">Put books into an import folder</a>");
 	axis_test_reply_clear(&reply);
 	kept = add_folder(fx, "shelf", "books", "keep");
@@ -1564,9 +1575,10 @@ test_import_folder_no_book(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, card);
 	}
 	assert_contains(reply.body, "Put book files here, or folders of them. Axis takes each file once it stops changing, "
-		"checks it, finds its book, and moves it into shelf. A file that it cannot match, a second file of a book, "
-		"and a locked or broken file stay here, and Axis lists them on this page. Axis never deletes anything here, "
-		"and never removes a folder.");
+		"checks it, finds its book, and moves it into shelf. Once a book is filed, Axis cleans up after it: a second "
+		"copy of the book, and the covers and other small files left in its folder, go to the recycle folder of the "
+		"disk, and a folder left empty is removed. A file that it cannot match, and a locked or broken file, stay "
+		"here, and Axis lists them on this page.");
 	assert_contains(reply.body, "Where its books are filed");
 	assert_contains(reply.body, "Ebook, any format");
 	assert_contains(reply.body, "Add books that Books does not have yet");
@@ -1580,7 +1592,9 @@ test_import_folder_no_book(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, choose);
 	assert_contains(reply.body, ">Try again</button>");
 	assert_contains(reply.body, ">Dismiss</button>");
-	assert_contains(reply.body, "Dismiss leaves the file where it is: Axis deletes nothing");
+	assert_contains(reply.body, "Dismiss leaves the file where it is, and Axis does not look at it again while it stays "
+		"as it is.");
+	assert_lacks(reply.body, "Axis deletes nothing");
 	assert_csp_clean(reply.body);
 	save_page("import-folder.html", reply.body);
 	axis_test_reply_clear(&reply);
@@ -1767,6 +1781,362 @@ test_import_folder_dismissed(Fixture *fx, gconstpointer data)
 	axis_books_import_folder_test_clock(0);
 }
 
+/* The value of the hidden input @name of @html ("name=\"@name\" value=\"...\""), or NULL. */
+static gchar *
+hidden_of(
+	const gchar *html,
+	const gchar *name
+){
+	g_autofree gchar *marker = g_strdup_printf("name=\"%s\" value=\"", name);
+	const gchar *start = strstr(html, marker);
+	const gchar *end;
+
+	if (start == NULL)
+		return NULL;
+	start += strlen(marker);
+	end = strchr(start, '"');
+	return end != NULL ? g_strndup(start, (gsize)(end - start)) : NULL;
+}
+
+/* @values ("...:ctime", or several joined by ","), the last change time
+ * of the last one other: a file that is not the one shown. */
+static gchar *
+stale_of(const gchar *values)
+{
+	const gchar *last = strrchr(values, ':');
+
+	g_assert_nonnull(last);
+	return g_strdup_printf("%.*s:1", (gint)(last - values), values);
+}
+
+/*
+ * 5.90: Delete what waits.  Each file that waits has Delete this file, and
+ * each reason that more than one file waits for has a Delete of its own;
+ * each asks first on a page that says which files go, where to and for how
+ * long, and that nothing in the library changes; the files go to the
+ * recycle folder of the disk.  Only an administrator's, with the CSRF
+ * token, and only for the files of the import folder asked for.  The review
+ * of pull request 145, S2: a delete posts the files as the page showed them
+ * (their five values), and a file that is not that file any more stays.
+ */
+static void
+test_import_folder_delete(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) lantern = axis_test_books_epub("Lantern Hours", "Dee Nobody", NULL, NULL, 12000, 'k');
+	g_autoptr(GByteArray) locked_a = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL,
+		"META-INF/rights.xml", 12000, 'l');
+	g_autoptr(GByteArray) locked_b = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL,
+		"META-INF/rights.xml", 12000, 'm');
+	g_autofree gchar *item = NULL;
+	g_autofree gchar *a = NULL;
+	g_autofree gchar *b = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *bulk = NULL;
+	g_autofree gchar *bulk_page = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *other_form = NULL;
+	g_autofree gchar *bulk_form = NULL;
+	g_autofree gchar *other_bulk = NULL;
+	g_autofree gchar *path = g_build_filename(fx->disk, "inbox", "lantern.epub", NULL);
+	g_autofree gchar *path_a = g_build_filename(fx->disk, "inbox", "locked-a.epub", NULL);
+	g_autofree gchar *path_b = g_build_filename(fx->disk, "inbox", "locked-b.epub", NULL);
+	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "inbox", "lantern.epub", NULL);
+	g_autofree gchar *added = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *items = NULL;
+	g_autofree gchar *stale = NULL;
+	AxisTestReply reply;
+	gint64 offset = 0;
+	gint64 inbox = import_folders(fx);
+	gint64 other;
+
+	drop_book(fx, "lantern.epub", lantern);
+	drop_book(fx, "locked-a.epub", locked_a);
+	drop_book(fx, "locked-b.epub", locked_b);
+	import_settle(fx, &offset);
+	item = axis_test_db_query(fx->t->db, "SELECT id FROM book_import_item WHERE path = 'lantern.epub'"
+		" AND state = 'waiting'");
+	a = axis_test_db_query(fx->t->db, "SELECT id FROM book_import_item WHERE path = 'locked-a.epub'"
+		" AND reason = 'locked'");
+	b = axis_test_db_query(fx->t->db, "SELECT id FROM book_import_item WHERE path = 'locked-b.epub'"
+		" AND reason = 'locked'");
+	g_assert_nonnull(item);
+	g_assert_nonnull(a);
+	g_assert_nonnull(b);
+	/* A second import folder. */
+	added = add_folder(fx, "inbox2", "books", "import");
+	other = query_int(fx, "SELECT id FROM library_root WHERE mode = 'import' AND rel_path = 'inbox2'");
+	g_assert_cmpint(other, >, 0);
+
+	/* The page: a Delete for each file, and one for the locked files. */
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	g_assert_cmpuint(reply.status, ==, 200);
+	page = g_strdup_printf("/books/import-folder/%s/delete", item);
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\">Delete this file</a>", page);
+
+		assert_contains(reply.body, link);
+	}
+	bulk_page = g_strdup_printf("/books/import-folder/folders/%" G_GINT64_FORMAT "/delete?reason=locked", inbox);
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\">Delete the 2 locked files</a>", bulk_page);
+
+		assert_contains(reply.body, link);
+	}
+	assert_lacks(reply.body, "Delete the 1 ");
+	assert_contains(reply.body, "Dismiss leaves the file where it is, and Axis does not look at it again while it stays "
+		"as it is. Delete this file asks first, then moves the file to the recycle folder of its disk.");
+	assert_contains(reply.body, "Clean up after filing");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The page that asks: which file, where to and for how long. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Delete this file</h1>");
+	assert_contains(reply.body, "What is deleted: 1 file of the import folder inbox");
+	assert_contains(reply.body, "<li>lantern.epub (");
+	assert_contains(reply.body, "/.axis-recycle), under its path in the import folder, and deletes it from there after 2 "
+		"days. Until then you can take it back from there yourself: put it somewhere other than the import folder, since "
+		"with Clean up after filing on, Axis removes a second copy put back there again.");
+	assert_contains(reply.body, "Nothing in your library changes: no book, book file or history of a book is touched");
+	assert_contains(reply.body, ">Delete this file</button>");
+	assert_contains(reply.body, ">Keep it</a>");
+	assert_csp_clean(reply.body);
+	save_page("import-folder-delete.html", reply.body);
+	/* The file as the page showed it: "dev:ino:size:mtime:ctime". */
+	shown = hidden_of(reply.body, "file");
+	g_assert_nonnull(shown);
+	{
+		g_auto(GStrv) parts = g_strsplit(shown, ":", -1);
+
+		g_assert_cmpuint(g_strv_length(parts), ==, 5);
+		g_assert_cmpint(g_ascii_strtoll(parts[2], NULL, 10), ==, query_int(fx, "SELECT size_bytes FROM "
+			"book_import_item WHERE path = 'lantern.epub' AND state = 'waiting'"));
+	}
+	axis_test_reply_clear(&reply);
+	/* Not a viewer's: neither the page nor the delete. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("folder=%" G_GINT64_FORMAT "&file=%s", inbox, shown);
+	reply = post_as(fx, fx->viewer, "/books", page, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Without the CSRF token: refused. */
+	reply = post_as(fx, fx->admin, NULL, page, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Said to be of another import folder: nothing is deleted. */
+	other_form = g_strdup_printf("folder=%" G_GINT64_FORMAT "&file=%s", other, shown);
+	reply = post_as(fx, fx->admin, page, page, other_form);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "That file is not in that import folder, so Axis deleted nothing.");
+	axis_test_reply_clear(&reply);
+	/* Without the file as the page showed it: nothing is deleted. */
+	{
+		g_autofree gchar *bare = g_strdup_printf("folder=%" G_GINT64_FORMAT, inbox);
+
+		reply = post_as(fx, fx->admin, page, page, bare);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "Choose the files to delete.");
+		axis_test_reply_clear(&reply);
+	}
+	/* Another file than the page showed (its change time other): refused,
+	 * with why, and nothing is deleted. */
+	{
+		g_autofree gchar *other_file = stale_of(shown);
+
+		stale = g_strdup_printf("folder=%" G_GINT64_FORMAT "&file=%s", inbox, other_file);
+	}
+	reply = post_as(fx, fx->admin, page, page, stale);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "The file at that name is not the one the page showed any more (it changed, or another "
+		"file has its name now). Axis left it, and reads it again: look at it on the Import folder page, and delete it "
+		"from there if you still want to.");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+
+	/* Deleted: in the recycle folder, and listed so. */
+	reply = post_as(fx, fx->admin, page, page, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=deleted");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(recycled, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"
+		" AND original_path = 'inbox/lantern.epub'"), ==, 1);
+	reply = get_as(fx, fx->admin, "/books/import-folder?done=deleted");
+	assert_contains(reply.body, "Deleted: Axis moved the file to the recycle folder of its disk");
+	assert_contains(reply.body, "Moved to the recycle folder");
+	assert_contains(reply.body, "lantern.epub, from inbox (deleted by root): in ");
+	assert_contains(reply.body, "/.axis-recycle/inbox/lantern.epub until ");
+	assert_contains(reply.body, "What Axis moved out of the import folders and still keeps in the recycle folder of "
+		"their disks");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	/* Listed while it is kept, not only for a day (review S8). */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_removal SET created_at = now() - interval '36 hours'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "lantern.epub, from inbox (deleted by root): in ");
+	axis_test_reply_clear(&reply);
+	/* Again: it waits no more. */
+	reply = post_as(fx, fx->admin, "/books/import-folder", page, form);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "That file no longer waits in an import folder.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	/* The locked files, in one go: the page lists them. */
+	reply = get_as(fx, fx->admin, bulk_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Delete the 2 locked files</h1>");
+	assert_contains(reply.body, "What is deleted: 2 files of the import folder inbox");
+	assert_contains(reply.body, "<li>locked-a.epub (");
+	assert_contains(reply.body, "<li>locked-b.epub (");
+	assert_contains(reply.body, "Axis moves them into the recycle folder of the disk (");
+	assert_contains(reply.body, ">Delete the 2 locked files</button>");
+	assert_contains(reply.body, ">Keep them</a>");
+	assert_csp_clean(reply.body);
+	/* "id:dev:ino:size:mtime:ctime" of each, as the page showed them. */
+	items = hidden_of(reply.body, "items");
+	g_assert_nonnull(items);
+	{
+		g_auto(GStrv) each = g_strsplit(items, ",", -1);
+		g_autofree gchar *a_at = g_strdup_printf("%s:", a);
+		g_autofree gchar *b_at = g_strdup_printf("%s:", b);
+
+		g_assert_cmpuint(g_strv_length(each), ==, 2);
+		g_assert_true(g_str_has_prefix(each[0], a_at) || g_str_has_prefix(each[0], b_at));
+		g_assert_true(g_str_has_prefix(each[1], a_at) || g_str_has_prefix(each[1], b_at));
+	}
+	axis_test_reply_clear(&reply);
+	bulk = g_strdup_printf("/books/import-folder/folders/%" G_GINT64_FORMAT "/delete", inbox);
+	bulk_form = g_strdup_printf("reason=locked&items=%s", items);
+	reply = get_as(fx, fx->viewer, bulk_page);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->viewer, "/books", bulk, bulk_form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, NULL, bulk, bulk_form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Posted to the other import folder: nothing is deleted. */
+	other_bulk = g_strdup_printf("/books/import-folder/folders/%" G_GINT64_FORMAT "/delete", other);
+	reply = post_as(fx, fx->admin, bulk_page, other_bulk, bulk_form);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(path_a, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(path_b, G_FILE_TEST_IS_REGULAR));
+	/* Ids alone, as before the review: nothing is deleted. */
+	{
+		g_autofree gchar *ids = g_strdup_printf("reason=locked&items=%s%%2C%s", a, b);
+
+		reply = post_as(fx, fx->admin, bulk_page, bulk, ids);
+		g_assert_cmpuint(reply.status, ==, 400);
+		assert_contains(reply.body, "Choose the files to delete.");
+		axis_test_reply_clear(&reply);
+	}
+	/* One of them not as the page showed it: the other is deleted, it stays. */
+	{
+		g_autofree gchar *last_other = stale_of(items);
+		g_autofree gchar *one_stale = g_strdup_printf("reason=locked&items=%s", last_other);
+
+		reply = post_as(fx, fx->admin, bulk_page, bulk, one_stale);
+		g_assert_cmpuint(reply.status, ==, 303);
+		assert_contains(axis_test_reply_header(&reply, "Location"), "done=deleted-some");
+		axis_test_reply_clear(&reply);
+		g_assert_cmpint(g_file_test(path_a, G_FILE_TEST_EXISTS) + g_file_test(path_b, G_FILE_TEST_EXISTS), ==, 1);
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 2);
+		reply = get_as(fx, fx->admin, "/books/import-folder?done=deleted-some");
+		assert_contains(reply.body, "Axis moved some of the files to the recycle folder of their disk. The others are not "
+			"the files the page showed any more");
+		axis_test_reply_clear(&reply);
+	}
+	/* The one left, as the page shows it now. */
+	reply = get_as(fx, fx->admin, bulk_page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_free(items);
+	items = hidden_of(reply.body, "items");
+	g_assert_nonnull(items);
+	g_assert_null(strchr(items, ','));
+	axis_test_reply_clear(&reply);
+	g_free(bulk_form);
+	bulk_form = g_strdup_printf("reason=locked&items=%s", items);
+	/* Deleted. */
+	reply = post_as(fx, fx->admin, bulk_page, bulk, bulk_form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=deleted");
+	axis_test_reply_clear(&reply);
+	g_assert_false(g_file_test(path_a, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(path_b, G_FILE_TEST_EXISTS));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_import_removal WHERE kind = 'person'"
+		" AND by_user = 'root'"), ==, 3);
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "No file waits for you.");
+	axis_test_reply_clear(&reply);
+	/* None waits for that reason now. */
+	reply = get_as(fx, fx->admin, bulk_page);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "No file waits for that reason in that import folder now.");
+	axis_test_reply_clear(&reply);
+	/* Nothing in the library changed. */
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 0);
+	axis_books_import_folder_test_clock(0);
+}
+
+/*
+ * The setting: Clean up after filing, on for a new import folder, is
+ * turned off and on again on the folder's card.
+ */
+static void
+test_import_folder_cleanup_setting(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *box = NULL;
+	AxisTestReply reply;
+	gint64 inbox = import_folders(fx);
+	gint64 shelf = query_int(fx, "SELECT id FROM library_root WHERE media_type = 'books' AND mode = 'keep'");
+	gint64 profile = 0;
+
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	g_assert_cmpuint(reply.status, ==, 200);
+	profile = query_int(fx, "SELECT profile_id FROM book_import_folder");
+	g_assert_cmpint(profile, >, 0);
+	box = g_strdup_printf("id=\"folder-%" G_GINT64_FORMAT "-cleanup\"", inbox);
+	assert_contains(reply.body, box);
+	assert_contains(reply.body, "Clean up after filing");
+	assert_contains(reply.body, "The recycle folder is .axis-recycle at the top of the disk, and Axis deletes each file "
+		"from there after 2 days. What always stays:");
+	assert_contains(reply.body, "Once a book is filed, Axis cleans up after it");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_import_folder WHERE cleanup"), ==, 1);
+	action = g_strdup_printf("/books/import-folder/folders/%" G_GINT64_FORMAT, inbox);
+	form = g_strdup_printf("dest=%" G_GINT64_FORMAT "&profile=%" G_GINT64_FORMAT "&add_books=yes", shelf, profile);
+	reply = post_as(fx, fx->admin, "/books/import-folder", action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_import_folder WHERE cleanup"), ==, 0);
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "With Clean up after filing off, Axis moves nothing else out of this folder, and "
+		"removes no folder");
+	axis_test_reply_clear(&reply);
+	g_free(form);
+	form = g_strdup_printf("dest=%" G_GINT64_FORMAT "&profile=%" G_GINT64_FORMAT "&add_books=yes&cleanup=yes", shelf,
+		profile);
+	reply = post_as(fx, fx->admin, "/books/import-folder", action, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_import_folder WHERE cleanup"), ==, 1);
+}
+
 /*
  * The review of pull request 137, items 2 and 12: a file held in the work
  * area of its disk is listed with where it is and no button, and its notice
@@ -1948,6 +2318,1146 @@ test_calibre_choose(Fixture *fx, gconstpointer data)
 	(void)data;
 }
 
+/* ── Followed series and authors (stages 4 and 5) ───────────────── */
+
+/* Signed in to Hardcover, the first book of "Saltmere Cycle" added as the
+ * Add page does it, by its ISBN; returns the book's id.  Its series and its
+ * author are then known, with Hardcover's keys. */
+static gint64
+add_ledger_from_hardcover(Fixture *fx)
+{
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	gint64 book;
+
+	switch_books(fx, TRUE);
+	axis_test_hardcover_sign_in(fx->hc, fx->meta);
+	reply = get_as(fx, fx->admin, "/books/add?q=978-0-00-000001-9");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Hardcover: Book details and covers from Hardcover.");
+	axis_test_reply_clear(&reply);
+	title = axis_test_db_query(fx->t->db, "SELECT id FROM meta_title WHERE provider = 'hardcover' AND"
+		" provider_id = '9100001'");
+	g_assert_nonnull(title);
+	form = g_strdup_printf("profile=0&root=0&monitored=yes&title=%s", title);
+	reply = post_as(fx, fx->admin, "/books/add", "/books", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	book = g_ascii_strtoll(axis_test_reply_header(&reply, "Location") + strlen("/books/"), NULL, 10);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(book, >, 0);
+	return book;
+}
+
+static gint64
+series_id(Fixture *fx)
+{
+	return query_int(fx, "SELECT series_id FROM meta_book_series_key WHERE scheme = 'hardcover' AND value = '7100001'");
+}
+
+static gint64
+ann_id(Fixture *fx)
+{
+	return query_int(fx, "SELECT author_id FROM meta_book_author_key WHERE scheme = 'hardcover' AND value = '8100001'");
+}
+
+/* The book of the Hardcover work @work, or 0. */
+static gint64
+book_of(
+	Fixture     *fx,
+	const gchar *work
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT coalesce((SELECT b.id FROM book b JOIN meta_title t ON t.id ="
+		" b.title_id WHERE t.provider = 'hardcover' AND t.provider_id = '%s'), 0)", work);
+
+	return query_int(fx, sql);
+}
+
+static gint64
+work_of(
+	Fixture     *fx,
+	const gchar *work
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM meta_title WHERE provider = 'hardcover' AND provider_id ="
+		" '%s'", work);
+
+	return query_int(fx, sql);
+}
+
+/* The tag of the element whose id is @id in @body, whatever the order of
+ * its attributes; it must be there. */
+static gchar *
+tag_of(
+	const gchar *body,
+	const gchar *id
+){
+	g_autofree gchar *needle = g_strdup_printf(" id=\"%s\"", id);
+	const gchar *at = body != NULL ? strstr(body, needle) : NULL;
+	const gchar *start;
+	const gchar *end;
+
+	if (at == NULL)
+		g_error("no element with the id %s in:\n%s", id, body != NULL ? body : "(null)");
+	for (start = at; start > body && *start != '<'; start--)
+		;
+	end = strchr(at, '>');
+	g_assert_nonnull(end);
+	return g_strndup(start, (gsize)(end - start + 1));
+}
+
+/* The element @id has each of the attributes @...: "checked=\"checked\"". */
+static void
+assert_tag(
+	const gchar *body,
+	const gchar *id,
+	...
+){
+	g_autofree gchar *tag = tag_of(body, id);
+	const gchar *attribute;
+	va_list args;
+
+	va_start(args, id);
+	while ((attribute = va_arg(args, const gchar *)) != NULL) {
+		if (g_str_has_prefix(attribute, "!"))
+			assert_lacks(tag, attribute + 1);
+		else
+			assert_contains(tag, attribute);
+	}
+	va_end(args);
+}
+
+static guint
+hardcover_queries(Fixture *fx)
+{
+	return axis_test_hardcover_count(fx->hc, &fx->hc->queries);
+}
+
+/* The follows that are due, read again as the job does. */
+static AxisBooksFollowsReport
+refresh_due(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	AxisBooksFollowsReport report;
+
+	axis_test_db_exec(fx->t->db, "UPDATE book_follow SET next_refresh_at = now() - interval '1 minute'");
+	g_assert_true(axis_books_follows_refresh(fx->books, NULL, &report, &error));
+	g_assert_no_error(error);
+	return report;
+}
+
+static void
+set_later(
+	Fixture  *fx,
+	gboolean  later
+){
+	g_mutex_lock(&fx->hc->lock);
+	fx->hc->later = later;
+	g_mutex_unlock(&fx->hc->lock);
+}
+
+/* Follows "Saltmere Cycle" from its form, "Only main books" ticked; returns
+ * the follow's id. */
+static gint64
+follow_cycle(Fixture *fx)
+{
+	g_autofree gchar *path = g_strdup_printf("/books/series/follow?series=%" G_GINT64_FORMAT, series_id(fx));
+	g_autofree gchar *form = g_strdup_printf("series=%" G_GINT64_FORMAT "&profile=0&root=0&main_only=yes",
+		series_id(fx));
+	AxisTestReply reply = post_as(fx, fx->admin, path, "/books/series/follow", form);
+	const gchar *location;
+	gint64 follow;
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	location = axis_test_reply_header(&reply, "Location");
+	follow = query_int(fx, "SELECT id FROM book_follow WHERE kind = 'series'");
+	{
+		g_autofree gchar *own = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "?done=followed", follow);
+
+		g_assert_cmpstr(location, ==, own);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE started_at IS NOT NULL AND pending_listed IS"
+		" NULL"), >=, 1);
+	axis_test_reply_clear(&reply);
+	return follow;
+}
+
+/*
+ * Spec (books): A series of four.  Followed from the first book's page,
+ * the books at places 1, 2 and 3 are Axis's (the first was already, and is
+ * not added again), and the novella at 2.5 and the omnibus are listed on the
+ * Series page as not taken, each with its reason.  One question to
+ * Hardcover.  A viewer sees the page and may not follow; a series is
+ * followed once; ending the follow with "Also remove the books it added
+ * that have no file" removes those two, and not the first book.
+ */
+static void
+test_series_four(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *form_path = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 ledger = add_ledger_from_hardcover(fx);
+	AxisTestReply reply;
+	gint64 follow;
+	guint asked;
+
+	/* The book's page offers to follow its series and its author. */
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, ledger);
+	form_path = g_strdup_printf("/books/series/follow?series=%" G_GINT64_FORMAT, series_id(fx));
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	text = g_strdup_printf("<span>The series Saltmere Cycle: </span><a href=\"%s\">Follow this series</a>", form_path);
+	assert_contains(reply.body, text);
+	g_free(text);
+	text = g_strdup_printf("<span>The author Ann Example: </span><a href=\"/books/authors/follow?author=%"
+		G_GINT64_FORMAT "\">Follow this author</a>", ann_id(fx));
+	assert_contains(reply.body, text);
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, page);
+	assert_lacks(reply.body, "Follow this series");
+	axis_test_reply_clear(&reply);
+
+	/* The form: profile, folder, "Only main books" ticked. */
+	reply = get_as(fx, fx->admin, form_path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Follow the series Saltmere Cycle");
+	assert_contains(reply.body, "Format profile of the books it adds");
+	assert_contains(reply.body, "Library folder of the books it adds");
+	assert_tag(reply.body, "follow-main-only", "name=\"main_only\"", "value=\"yes\"", "checked=\"checked\"", NULL);
+	assert_contains(reply.body, ">Only main books</label>");
+	assert_csp_clean(reply.body);
+	save_page("series-follow.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, form_path);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_free(text);
+	text = g_strdup_printf("series=%" G_GINT64_FORMAT "&profile=0&root=0&main_only=yes", series_id(fx));
+	reply = post_as(fx, fx->viewer, "/books", "/books/series/follow", text);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+
+	asked = hardcover_queries(fx);
+	follow = follow_cycle(fx);
+	g_assert_cmpuint(hardcover_queries(fx), ==, asked + 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+	g_assert_cmpint(book_of(fx, "9100001"), ==, ledger);
+	g_assert_cmpint(book_of(fx, "9100002"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100003"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100005"), ==, 0);
+	g_assert_cmpint(book_of(fx, "9100004"), ==, 0);
+	g_free(text);
+	text = g_strdup_printf("SELECT count(*) FROM book WHERE follow_id = %" G_GINT64_FORMAT " AND added_how = 'series'"
+		" AND monitored", follow);
+	g_assert_cmpint(query_int(fx, text), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE follow_id IS NULL"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE state = 'skipped'"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'followed' AND by_user = 'root'"), ==,
+		1);
+
+	/* The Series page: the follow, each book with its place and state, and
+	 * why the two were not taken. */
+	reply = get_as(fx, fx->admin, "/books/series?done=followed");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_free(text);
+	text = g_strdup_printf("id=\"follow-%" G_GINT64_FORMAT "\"", follow);
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "Followed. The list below says which books Axis added, and why it left any out.");
+	assert_contains(reply.body, "The Brinewater Oath");
+	assert_contains(reply.body, "A Saltmere Interlude");
+	assert_contains(reply.body, "Its place is 2.5, between the series&#39; main books, so it is not one of them.");
+	assert_contains(reply.body, "A compilation of books 1-3, not a main book of the series.");
+	assert_contains(reply.body, "The main books: each with a whole number in the series, not a compilation");
+	assert_contains(reply.body, ">Read it again now</button>");
+	assert_contains(reply.body, ">Also remove the books it added that have no file</label>");
+	assert_contains(reply.body, "No book in Books is in a series that you do not follow.");
+	assert_csp_clean(reply.body);
+	save_page("series.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, "/books/series");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "A Saltmere Interlude");
+	assert_no_action(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A book it added says so on its page. */
+	g_free(page);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, book_of(fx, "9100002"));
+	reply = get_as(fx, fx->admin, page);
+	g_free(text);
+	text = g_strdup_printf("<span>The follow of the series Saltmere Cycle. </span><a href=\"/books/follows/%"
+		G_GINT64_FORMAT "\">Open the follow</a>", follow);
+	assert_contains(reply.body, text);
+	g_free(text);
+	text = g_strdup_printf("<span>The series Saltmere Cycle: followed. </span><a href=\"/books/follows/%"
+		G_GINT64_FORMAT "\">Open its follow</a>", follow);
+	assert_contains(reply.body, text);
+	axis_test_reply_clear(&reply);
+
+	/* Its own page, where the links go. */
+	g_free(page);
+	page = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, follow);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The followed series Saltmere Cycle");
+	assert_contains(reply.body, "A Saltmere Interlude");
+	assert_contains(reply.body, ">Read it again now</button>");
+	assert_contains(reply.body, "name=\"kind\" value=\"series\"");
+	assert_csp_clean(reply.body);
+	save_page("follow.html", reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_no_action(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Followed once. */
+	reply = get_as(fx, fx->admin, form_path);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "You follow this series already.");
+	g_free(text);
+	text = g_strdup_printf("href=\"/books/follows/%" G_GINT64_FORMAT "\"", follow);
+	assert_contains(reply.body, text);
+	axis_test_reply_clear(&reply);
+	g_free(text);
+	text = g_strdup_printf("series=%" G_GINT64_FORMAT "&profile=0&root=0&main_only=yes", series_id(fx));
+	reply = post_as(fx, fx->admin, "/books/series", "/books/series/follow", text);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* Ended, with the books it added that have no file. */
+	g_free(page);
+	page = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "/remove", follow);
+	reply = post_as(fx, fx->admin, "/books/series", page, "books=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=unfollowed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+	g_assert_cmpint(book_of(fx, "9100001"), ==, ledger);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'unfollowed' AND text LIKE"
+		" '%removed 2 books it added%'"), ==, 1);
+	reply = get_as(fx, fx->admin, "/books/series");
+	assert_contains(reply.body, "You follow no series yet.");
+	assert_contains(reply.body, "Follow this series</a>");
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
+/*
+ * Spec (books): A book published later.  Hardcover lists a fourth book of
+ * the followed series, first published in 2090: the next refresh adds it,
+ * Not out yet, and its history says the series' follow added it.  Reading
+ * again adds nothing twice, does not bring back a book a person removed nor
+ * watch again one a person stopped; a book Hardcover no longer lists stays,
+ * and its page says so; a follow whose reads fail three times in a row is a
+ * notice that links to it.
+ */
+static void
+test_series_published_later(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisBookFacts) facts = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *text = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+	gint64 follow;
+	gint64 reckoning;
+
+	(void)add_ledger_from_hardcover(fx);
+	follow = follow_cycle(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* Not due: nothing is asked. */
+	g_assert_true(axis_books_follows_refresh(fx->books, NULL, &report, &error));
+	g_assert_cmpuint(report.refreshed, ==, 0);
+
+	set_later(fx, TRUE);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpuint(report.failed, ==, 0);
+	reckoning = book_of(fx, "9100006");
+	g_assert_cmpint(reckoning, >, 0);
+	g_assert_true(axis_books_get(fx->books, reckoning, &facts, &error));
+	g_assert_cmpint(axis_book_derive(facts, NULL), ==, AXIS_BOOK_NOT_OUT_YET);
+	text = g_strdup_printf("SELECT count(*) FROM book_event WHERE book_id = %" G_GINT64_FORMAT " AND kind = 'added'"
+		" AND text = 'Added by the follow of the series Saltmere Cycle.' AND by_user IS NULL", reckoning);
+	g_assert_cmpint(query_int(fx, text), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE refreshed_at IS NOT NULL AND failures = 0"
+		" AND next_refresh_at > now() + interval '23 hours'"), ==, 1);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, reckoning);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Not out yet");
+	assert_contains(reply.body, "The follow of the series Saltmere Cycle.");
+	axis_test_reply_clear(&reply);
+
+	/* Again: nothing twice; a removed book stays removed, a stopped one
+	 * stopped. */
+	g_assert_true(axis_books_remove(fx->books, book_of(fx, "9100002"), "root", &error));
+	g_assert_no_error(error);
+	g_free(text);
+	text = g_strdup_printf("UPDATE book SET monitored = false WHERE id = %" G_GINT64_FORMAT, book_of(fx, "9100003"));
+	axis_test_db_exec(fx->t->db, text);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(book_of(fx, "9100002"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book WHERE monitored"), ==, 2);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* Read it again now, a person's: the same. */
+	g_free(page);
+	page = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "/refresh", follow);
+	reply = post_as(fx, fx->admin, "/books/series", page, NULL);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_free(text);
+	text = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "?done=read", follow);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, text);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+
+	/* No longer listed: it stays, and its page says so. */
+	set_later(fx, FALSE);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpint(book_of(fx, "9100006"), ==, reckoning);
+	g_free(page);
+	page = g_strdup_printf("/books/%" G_GINT64_FORMAT, reckoning);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Hardcover no longer lists it in the series Saltmere Cycle; it stays in Books.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/series");
+	assert_contains(reply.body, "Not out yet; Hardcover no longer lists it here");
+	axis_test_reply_clear(&reply);
+
+	/* Three failed reads in a row (Hardcover no longer lists the series
+	 * under its key): a notice that links to the follow. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_book_series_key SET value = '7100099' WHERE value = '7100001'");
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.failed, ==, 1);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "The followed series");
+	axis_test_reply_clear(&reply);
+	(void)refresh_due(fx);
+	(void)refresh_due(fx);
+	g_assert_cmpint(query_int(fx, "SELECT failures FROM book_follow"), ==, 3);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "<span>The followed series </span><bdi>Saltmere Cycle</bdi><span> could not be read at"
+		" Hardcover 3 times in a row, so Axis adds nothing new of it: Hardcover lists no book in the series Saltmere"
+		" Cycle now. It may have merged the series into another: if it did, follow that series and stop following this"
+		" one.</span>");
+	g_free(text);
+	text = g_strdup_printf("href=\"/books/follows/%" G_GINT64_FORMAT "\"", follow);
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "Open the follow");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/series");
+	assert_contains(reply.body, "The last 3 reads failed: Hardcover lists no book in the series Saltmere Cycle now.");
+	axis_test_reply_clear(&reply);
+	/* Nothing was marked gone by the failed reads. */
+	g_free(text);
+	text = g_strdup_printf("SELECT count(*) FROM book_follow_work WHERE follow_id = %" G_GINT64_FORMAT " AND gone_at IS"
+		" NOT NULL AND title_id <> %" G_GINT64_FORMAT, follow, work_of(fx, "9100006"));
+	g_assert_cmpint(query_int(fx, text), ==, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_book_series_key SET value = '7100001' WHERE value = '7100099'");
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "The followed series");
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
+/*
+ * Spec (books): Only new books.  Following Ann Example with "Only new
+ * books" adds nothing at once; when Hardcover later lists a new work of
+ * hers (2090), the refresh adds it, and not an older one it lists only now
+ * (2015).
+ */
+static void
+test_author_only_new(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form_path = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *text = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+	gint64 follow;
+
+	(void)add_ledger_from_hardcover(fx);
+	reply = get_as(fx, fx->admin, "/books/authors");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "You follow no author yet.");
+	form_path = g_strdup_printf("/books/authors/follow?author=%" G_GINT64_FORMAT, ann_id(fx));
+	text = g_strdup_printf("<a href=\"%s\">Follow this author</a>", form_path);
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "Ann Example");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, form_path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Follow the author Ann Example");
+	assert_tag(reply.body, "follow-mode-new", "name=\"mode\"", "value=\"new\"", "checked=\"checked\"", NULL);
+	assert_tag(reply.body, "follow-mode-all", "name=\"mode\"", "value=\"all\"", "!checked", NULL);
+	assert_contains(reply.body, ">Only new books</label>");
+	assert_contains(reply.body, ">All books</label>");
+	assert_csp_clean(reply.body);
+	save_page("author-follow.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	form = g_strdup_printf("author=%" G_GINT64_FORMAT "&mode=new&profile=0&root=0", ann_id(fx));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	follow = query_int(fx, "SELECT id FROM book_follow WHERE kind = 'author' AND mode = 'new'");
+	g_free(text);
+	text = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "?done=followed", follow);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, text);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(follow, >, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE state = 'before'"), ==, 6);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE state = 'managed'"), ==, 1);
+
+	set_later(fx, TRUE);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpint(book_of(fx, "9100006"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100009"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 2);
+	g_free(text);
+	text = g_strdup_printf("SELECT count(*) FROM book WHERE follow_id = %" G_GINT64_FORMAT " AND added_how = 'author'",
+		follow);
+	g_assert_cmpint(query_int(fx, text), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'added' AND text = 'Added by the follow"
+		" of the author Ann Example.'"), ==, 1);
+	g_free(text);
+	text = g_strdup_printf("SELECT state || ': ' || reason FROM book_follow_work WHERE title_id = %" G_GINT64_FORMAT,
+		work_of(fx, "9100009"));
+	{
+		g_autofree gchar *state = axis_test_db_query(fx->t->db, text);
+
+		g_assert_cmpstr(state, ==, "before: First published before the follow began.");
+	}
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.added, ==, 0);
+
+	reply = get_as(fx, fx->admin, "/books/authors");
+	assert_contains(reply.body, "Only new books: each book first published on or after the day the follow began");
+	assert_contains(reply.body, "The Saltmere Reckoning");
+	assert_contains(reply.body, "earlier books of the author&#39;s are not taken: Hardcover listed them before the follow"
+		" began.");
+	assert_lacks(reply.body, "Das Saltmere-Kontobuch");
+	assert_csp_clean(reply.body);
+	save_page("authors.html", reply.body);
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
+/*
+ * Spec (books): All books, reviewed.  "All books" first lists Ann
+ * Example's works, nothing added: the German translation, the omnibus and
+ * the summary unticked with their reasons, the book Axis manages unticked
+ * and not to be ticked, her other books ticked.  The person's answer adds
+ * what was left ticked; a book the list did not show is refused.
+ */
+static void
+test_author_all_reviewed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form_path = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *text = NULL;
+	GString *answer;
+	AxisTestReply reply;
+	const gchar *const works[] = { "9100001", "9100002", "9100003", "9100004", "9100005", "9100007", "9100008", NULL };
+	guint i;
+
+	(void)add_ledger_from_hardcover(fx);
+	form_path = g_strdup_printf("/books/authors/follow?author=%" G_GINT64_FORMAT, ann_id(fx));
+	form = g_strdup_printf("author=%" G_GINT64_FORMAT "&mode=all&profile=0&root=0", ann_id(fx));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Follow the author Ann Example: all books");
+	assert_contains(reply.body, "Its editions are in German, while most of Ann Example&#39;s books are in English: it is"
+		" likely a translation.");
+	assert_contains(reply.body, "A compilation, such as a box set or an omnibus.");
+	assert_contains(reply.body, "Its title says it is a summary of a book or a guide to one.");
+	assert_contains(reply.body, "Axis manages it already.");
+	assert_contains(reply.body, ">Follow and add the ticked books</button>");
+	assert_contains(reply.body, "name=\"reviewed\"");
+	assert_lacks(reply.body, "Made-up Harbour Stories");
+	text = g_strdup_printf("pick-%" G_GINT64_FORMAT, work_of(fx, "9100007"));
+	assert_tag(reply.body, text, "aria-label=\"Add Das Saltmere-Kontobuch\"", "value=\"yes\"", "!checked", NULL);
+	g_free(text);
+	text = g_strdup_printf("pick-%" G_GINT64_FORMAT, work_of(fx, "9100002"));
+	assert_tag(reply.body, text, "aria-label=\"Add The Brinewater Oath\"", "checked=\"checked\"", NULL);
+	g_free(text);
+	text = g_strdup_printf("pick-%" G_GINT64_FORMAT, work_of(fx, "9100001"));
+	assert_tag(reply.body, text, "aria-label=\"Add The Saltmere Ledger\"", "disabled=\"disabled\"", "!checked",
+		NULL);
+	g_free(text);
+	text = g_strdup_printf("name=\"listed_%" G_GINT64_FORMAT "\"", work_of(fx, "9100008"));
+	assert_contains(reply.body, text);
+	assert_contains(reply.body, "3 of 7 books are ticked.");
+	assert_csp_clean(reply.body);
+	save_page("author-review.html", reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+
+	/* A viewer may not; nor a book the list did not show. */
+	reply = post_as(fx, fx->viewer, "/books", "/books/authors/follow", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_free(text);
+	text = g_strdup_printf("%s&reviewed=yes&listed_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes", form,
+		work_of(fx, "9100006") > 0 ? work_of(fx, "9100006") : (gint64)999999, work_of(fx, "9100006") > 0 ?
+		work_of(fx, "9100006") : (gint64)999999);
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", text);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "A book ticked is not one of the author&#39;s that the list showed.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow"), ==, 0);
+
+	/* The answer: every work listed; The Brinewater Oath and The Copperfen
+	 * Gate left ticked, the novella unticked by the person. */
+	answer = g_string_new(form);
+	g_string_append(answer, "&reviewed=yes");
+	for (i = 0; works[i] != NULL; i++)
+		g_string_append_printf(answer, "&listed_%" G_GINT64_FORMAT "=yes", work_of(fx, works[i]));
+	g_string_append_printf(answer, "&pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes",
+		work_of(fx, "9100002"), work_of(fx, "9100003"));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", answer->str);
+	g_string_free(answer, TRUE);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "?done=followed");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+	g_assert_cmpint(book_of(fx, "9100002"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100003"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100005"), ==, 0);
+	g_assert_cmpint(book_of(fx, "9100007"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE mode = 'all'"), ==, 1);
+	g_free(text);
+	text = g_strdup_printf("SELECT state || ': ' || coalesce(reason, '') FROM book_follow_work WHERE title_id = %"
+		G_GINT64_FORMAT, work_of(fx, "9100005"));
+	{
+		g_autofree gchar *state = axis_test_db_query(fx->t->db, text);
+
+		g_assert_cmpstr(state, ==, "unticked: ");
+	}
+	g_free(text);
+	text = g_strdup_printf("SELECT state || ': ' || coalesce(reason, '') FROM book_follow_work WHERE title_id = %"
+		G_GINT64_FORMAT, work_of(fx, "9100007"));
+	{
+		g_autofree gchar *state = axis_test_db_query(fx->t->db, text);
+
+		g_assert_cmpstr(state, ==, "unticked: Its editions are in German, while most of Ann Example's books are in "
+			"English: it is likely a translation.");
+	}
+	reply = get_as(fx, fx->admin, "/books/authors");
+	assert_contains(reply.body, "All books (the ones left ticked when it began), then each book first published on or"
+		" after the day the follow began");
+	assert_contains(reply.body, "You left it unticked when the follow began.");
+	assert_contains(reply.body, "The Brinewater Oath");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
+/* Follows Ann Example with "Only new books" from her form; returns the
+ * follow's id. */
+static gint64
+follow_ann_new(Fixture *fx)
+{
+	g_autofree gchar *path = g_strdup_printf("/books/authors/follow?author=%" G_GINT64_FORMAT, ann_id(fx));
+	g_autofree gchar *form = g_strdup_printf("author=%" G_GINT64_FORMAT "&mode=new&profile=0&root=0", ann_id(fx));
+	AxisTestReply reply = post_as(fx, fx->admin, path, "/books/authors/follow", form);
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	return query_int(fx, "SELECT id FROM book_follow WHERE kind = 'author'");
+}
+
+/* The state and reason a follow recorded of the Hardcover work @work. */
+static gchar *
+record_of(
+	Fixture     *fx,
+	gint64       follow,
+	const gchar *work
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT w.state || ': ' || coalesce(w.reason, '') FROM book_follow_work w"
+		" JOIN meta_title t ON t.id = w.title_id WHERE w.follow_id = %" G_GINT64_FORMAT " AND t.provider = 'hardcover'"
+		" AND t.provider_id = '%s'", follow, work);
+
+	return axis_test_db_query(fx->t->db, sql);
+}
+
+/*
+ * Ending a follow with "Also remove the books it added that have no file"
+ * removes only a book with nothing of it anywhere: one with a search queued
+ * stays, and so does one another follow met.  Another follow's list says
+ * of a book a person removed that it was removed, and why it stays out.
+ */
+static void
+test_follow_end_keeps(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *sql = NULL;
+	g_autofree gchar *path = NULL;
+	gint64 ledger = add_ledger_from_hardcover(fx);
+	AxisTestReply reply;
+	gint64 cycle;
+	gint64 reckoning;
+
+	/* Ann's follow meets her books there are; the series' follow then adds
+	 * The Brinewater Oath, The Copperfen Gate and (listed later) The
+	 * Saltmere Reckoning, which Ann's follow has not met. */
+	(void)follow_ann_new(fx);
+	set_later(fx, TRUE);
+	cycle = follow_cycle(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 4);
+	reckoning = book_of(fx, "9100006");
+	g_assert_cmpint(reckoning, >, 0);
+	sql = g_strdup_printf("INSERT INTO job (kind, queue, max_attempts, dedupe_key, run_at) VALUES ('"
+		AXIS_BOOKS_SEARCH_KIND "', 'search', 1, '" AXIS_BOOKS_SEARCH_KEY_PREFIX "%" G_GINT64_FORMAT "', now() +"
+		" interval '1 day')", reckoning);
+	axis_test_db_exec(fx->t->db, sql);
+
+	/* A person removes the first book: the series' list says so. */
+	g_assert_true(axis_books_remove(fx->books, ledger, "root", &error));
+	g_assert_no_error(error);
+	path = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, cycle);
+	reply = get_as(fx, fx->admin, path);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "data-label=\"State\">Removed from Books</td><td class=\"col-wide\" data-label=\"Why it"
+		" is not taken\">A person removed it from Books, and no follow adds it again. To have it again, add it from"
+		" Add.</td>");
+	assert_lacks(reply.body, ">Not taken</td><td class=\"col-wide\" data-label=\"Why it is not taken\"></td>");
+	axis_test_reply_clear(&reply);
+
+	/* Ended, the box ticked: all three stay. */
+	g_free(path);
+	path = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "/remove", cycle);
+	reply = post_as(fx, fx->admin, "/books/series", path, "kind=series&books=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'series'"), ==, 0);
+	g_assert_cmpint(book_of(fx, "9100002"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100003"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100006"), ==, reckoning);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'unfollowed' AND text LIKE"
+		" '%removed 0 books it added%'"), ==, 1);
+	(void)data;
+}
+
+/*
+ * A start cut short: "All books" with two books ticked, and the first add
+ * fails.  The follow is kept with the person's choice and says its start is
+ * not finished; the refresh then adds exactly the two, without asking
+ * Hardcover again.
+ */
+static void
+test_follow_start_cut_short(Fixture *fx, gconstpointer data)
+{
+	const gchar *const works[] = { "9100001", "9100002", "9100003", "9100004", "9100005", "9100007", "9100008", NULL };
+	g_autofree gchar *form_path = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *state = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+	GString *answer;
+	gint64 follow;
+	guint asked;
+	guint i;
+
+	(void)add_ledger_from_hardcover(fx);
+	form_path = g_strdup_printf("/books/authors/follow?author=%" G_GINT64_FORMAT, ann_id(fx));
+	form = g_strdup_printf("author=%" G_GINT64_FORMAT "&mode=all&profile=0&root=0", ann_id(fx));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", form);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_refuse_book() RETURNS trigger LANGUAGE plpgsql AS"
+		" $$ BEGIN RAISE EXCEPTION 'made-up refusal of a book'; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER test_refuse_book BEFORE INSERT ON book FOR EACH ROW EXECUTE"
+		" FUNCTION test_refuse_book()");
+	answer = g_string_new(form);
+	g_string_append(answer, "&reviewed=yes");
+	for (i = 0; works[i] != NULL; i++)
+		g_string_append_printf(answer, "&listed_%" G_GINT64_FORMAT "=yes", work_of(fx, works[i]));
+	g_string_append_printf(answer, "&pick_%" G_GINT64_FORMAT "=yes&pick_%" G_GINT64_FORMAT "=yes",
+		work_of(fx, "9100002"), work_of(fx, "9100003"));
+	reply = post_as(fx, fx->admin, form_path, "/books/authors/follow", answer->str);
+	g_string_free(answer, TRUE);
+	g_assert_cmpuint(reply.status, ==, 503);
+	assert_contains(reply.body, "Followed, but not all of its books could be added yet");
+	follow = query_int(fx, "SELECT id FROM book_follow WHERE kind = 'author'");
+	text = g_strdup_printf("href=\"/books/follows/%" G_GINT64_FORMAT "\"", follow);
+	assert_contains(reply.body, text);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE started_at IS NULL AND mode = 'all'"
+		" AND cardinality(pending_picked) = 2 AND cardinality(pending_listed) = 7"), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_event WHERE kind = 'followed'"), ==, 1);
+	g_free(text);
+	text = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, follow);
+	reply = get_as(fx, fx->admin, text);
+	assert_contains(reply.body, "Not finished: Axis adds the books as they were chosen when the follow began");
+	axis_test_reply_clear(&reply);
+
+	/* The refresh finishes it as chosen. */
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER test_refuse_book ON book");
+	asked = hardcover_queries(fx);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 2);
+	g_assert_cmpuint(hardcover_queries(fx), ==, asked);
+	g_assert_cmpint(book_of(fx, "9100002"), >, 0);
+	g_assert_cmpint(book_of(fx, "9100003"), >, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 3);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE started_at IS NOT NULL AND pending_listed IS"
+		" NULL AND pending_picked IS NULL"), ==, 1);
+	state = record_of(fx, follow, "9100005");
+	g_assert_cmpstr(state, ==, "unticked: ");
+	(void)data;
+}
+
+/*
+ * Failed reads.  Hardcover's failure for every follow (Axis signed out) is
+ * no notice of each follow.  A series' answer with no book Axis keeps, and
+ * an author's with no work while the follow met some, are failed reads of
+ * that follow that change nothing, and say that Hardcover may have merged
+ * it into another.
+ */
+static void
+test_follow_failed_reads(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+	gint64 cycle;
+	gint64 ann;
+	guint i;
+
+	(void)add_ledger_from_hardcover(fx);
+	cycle = follow_cycle(fx);
+	ann = follow_ann_new(fx);
+
+	/* Signed out: three failed runs, no notice. */
+	g_assert_true(axis_meta_signin_sign_out(fx->meta, AXIS_META_HARDCOVER_NAME, NULL, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < 3; i++) {
+		report = refresh_due(fx);
+		g_assert_cmpuint(report.failed, ==, 2);
+	}
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE failures = 0 AND last_error IS NOT NULL"
+		" AND tried_at IS NOT NULL"), ==, 2);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "The followed series");
+	assert_lacks(reply.body, "The followed author");
+	axis_test_reply_clear(&reply);
+	text = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, cycle);
+	reply = get_as(fx, fx->admin, text);
+	assert_contains(reply.body, "Not counted as a problem of this follow");
+	axis_test_reply_clear(&reply);
+
+	/* Signed in again, the series' answer lists no book: the follow's own
+	 * failure, and nothing is marked gone. */
+	axis_test_hardcover_sign_in(fx->hc, fx->meta);
+	axis_test_hardcover_set_body(fx->hc, FALSE, "{\"data\":{\"book_series\":[{\"position\":1,\"details\":null,"
+		"\"compilation\":false,\"series\":{\"id\":7100001,\"name\":\"Made-up Cycle\",\"primary_books_count\":3},"
+		"\"book\":null}]}}");
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.failed, ==, 1);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_free(text);
+	text = g_strdup_printf("SELECT count(*) FROM book_follow WHERE id = %" G_GINT64_FORMAT " AND failures = 1 AND"
+		" last_error LIKE '%%It may have merged the series into another: if it did, follow that series and stop"
+		" following this one.'", cycle);
+	g_assert_cmpint(query_int(fx, text), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'author' AND failures = 0 AND"
+		" last_error IS NULL"), ==, 1);
+
+	/* The author's answer lists no work: the same. */
+	axis_test_hardcover_set_body(fx->hc, FALSE, NULL);
+	axis_test_hardcover_set_body(fx->hc, TRUE, "{\"data\": {\"contributions\": []}}");
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.failed, ==, 1);
+	g_free(text);
+	text = g_strdup_printf("SELECT count(*) FROM book_follow WHERE id = %" G_GINT64_FORMAT " AND failures = 1 AND"
+		" last_error LIKE 'Hardcover lists no book of the author Ann Example now%%It may have merged the author into"
+		" another: if it did, follow that author and stop following this one.'", ann);
+	g_assert_cmpint(query_int(fx, text), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE kind = 'series' AND failures = 0"), ==, 1);
+	axis_test_hardcover_set_body(fx->hc, TRUE, NULL);
+	(void)data;
+}
+
+/*
+ * A place left out (add-books-module, task 15.22).  Hardcover's answer for
+ * The Copperfen Gate, in "Saltmere Cycle" and "Made-up Harbour Tales", has
+ * its place in the cycle of another shape: its other place is read, and its
+ * place in the cycle stays, so the follow of the cycle marks nothing gone.
+ * A series' answer that leaves the work out marks nothing gone either, even
+ * when the store no longer lists the work in the series; read whole again,
+ * the work is listed again.
+ */
+static void
+test_follow_place_left_out(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *member = NULL;
+	g_autofree gchar *drop = NULL;
+	AxisBooksFollowsReport report;
+	AxisMetaTitleAnswer answer;
+
+	(void)add_ledger_from_hardcover(fx);
+	(void)follow_cycle(fx);
+	member = g_strdup_printf("SELECT count(*) FROM meta_book_series_member WHERE series_id = %" G_GINT64_FORMAT
+		" AND title_id = %" G_GINT64_FORMAT, series_id(fx), work_of(fx, "9100003"));
+	drop = g_strdup_printf("DELETE FROM meta_book_series_member WHERE series_id = %" G_GINT64_FORMAT
+		" AND title_id = %" G_GINT64_FORMAT, series_id(fx), work_of(fx, "9100003"));
+	g_assert_cmpint(query_int(fx, member), ==, 1);
+
+	/* The work fetched again, its place in the cycle of another shape. */
+	body = axis_test_hardcover_fixture_text("work-9100003.json", "\"position\": 3,", "\"position\": \"3\",", NULL);
+	axis_test_hardcover_set_answer(fx->hc, FALSE, body);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET detail_fetched_at = now() - interval '400 days'"
+		" WHERE provider = 'hardcover'");
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_get_title(fx->meta, work_of(fx, "9100003"), AXIS_TEST_WAIT_MS, &answer, &error));
+	g_assert_no_error(error);
+	g_assert_false(answer.saved);
+	axis_meta_title_answer_clear(&answer);
+	axis_test_hardcover_set_answer(fx->hc, FALSE, NULL);
+	g_assert_cmpint(query_int(fx, member), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_book_series_member m JOIN meta_book_series s ON s.id ="
+		" m.series_id WHERE s.name = 'Made-up Harbour Tales'"), ==, 1);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+
+	/* The series' answer leaves the work out, and the store has lost it. */
+	axis_test_db_exec(fx->t->db, drop);
+	g_free(body);
+	body = axis_test_hardcover_fixture_text("series-7100001.json", "\"subtitle\": \"A Saltmere Tale\",",
+		"\"subtitle\": 7,", NULL);
+	axis_test_hardcover_set_body(fx->hc, FALSE, body);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.failed, ==, 0);
+	g_assert_cmpint(query_int(fx, member), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+
+	/* Read whole again: listed again, and still not gone. */
+	axis_test_hardcover_set_body(fx->hc, FALSE, NULL);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpint(query_int(fx, member), ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow_work WHERE gone_at IS NOT NULL"), ==, 0);
+	(void)data;
+}
+
+/*
+ * Weighed again.  A novella the series' follow skipped at 2.5 is taken
+ * once Hardcover gives it a place of its own; a new book of the author's
+ * that Hardcover lists with no date yet waits for it, and is added once
+ * its date is known to be after the follow began.
+ */
+static void
+test_follow_weighed_again(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *state = NULL;
+	AxisBooksFollowsReport report;
+	gint64 cycle;
+	gint64 ann;
+
+	(void)add_ledger_from_hardcover(fx);
+	cycle = follow_cycle(fx);
+	g_assert_cmpint(book_of(fx, "9100005"), ==, 0);
+	state = record_of(fx, cycle, "9100005");
+	g_assert_true(g_str_has_prefix(state, "skipped: "));
+	body = axis_test_hardcover_fixture_text("series-7100001.json", "\"position\": 2.5,", "\"position\": 5,",
+		"\"details\": \"2.5\",", "\"details\": \"5\",", NULL);
+	axis_test_hardcover_set_body(fx->hc, FALSE, body);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpint(book_of(fx, "9100005"), >, 0);
+	g_free(state);
+	state = record_of(fx, cycle, "9100005");
+	g_assert_cmpstr(state, ==, "added: ");
+
+	/* The Saltmere Reckoning, listed with no date when Ann is followed. */
+	g_free(body);
+	body = axis_test_hardcover_fixture_text("author-8100001-later.json", "\"release_date\": \"2090-05-02\",",
+		"\"release_date\": null,", "\"release_year\": 2090,", "\"release_year\": null,", NULL);
+	axis_test_hardcover_set_body(fx->hc, TRUE, body);
+	ann = follow_ann_new(fx);
+	g_free(state);
+	state = record_of(fx, ann, "9100006");
+	g_assert_true(g_str_has_prefix(state, "waiting: "));
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 2);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(book_of(fx, "9100006"), ==, 0);
+	g_free(state);
+	state = record_of(fx, ann, "9100006");
+	g_assert_true(g_str_has_prefix(state, "waiting: "));
+	/* Its date known: added. */
+	axis_test_hardcover_set_body(fx->hc, TRUE, NULL);
+	set_later(fx, TRUE);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.added, ==, 1);
+	g_assert_cmpint(book_of(fx, "9100006"), >, 0);
+	g_free(state);
+	state = record_of(fx, ann, "9100006");
+	g_assert_cmpstr(state, ==, "added: ");
+	axis_test_hardcover_set_body(fx->hc, FALSE, NULL);
+	(void)data;
+}
+
+/*
+ * Not again.  A book a person removed is not added by a follow, even one
+ * begun anew, and its list says why; a work Hardcover lists under a new
+ * key that is the same book as one Axis manages is not added a second
+ * time.  An add for a follow that has ended adds nothing.
+ */
+static void
+test_follow_not_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *state = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+	AxisBooksAdd add;
+	gint64 cycle;
+	gint64 book = 0;
+
+	(void)add_ledger_from_hardcover(fx);
+	cycle = follow_cycle(fx);
+	g_assert_true(axis_books_remove(fx->books, book_of(fx, "9100002"), "root", &error));
+	g_assert_no_error(error);
+	path = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "/remove", cycle);
+	reply = post_as(fx, fx->admin, "/books/series", path, "kind=series");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+
+	/* An add for the ended follow: nothing. */
+	memset(&add, 0, sizeof(add));
+	add.title_id = work_of(fx, "9100005");
+	add.monitored = TRUE;
+	add.follow_id = cycle;
+	add.stored_only = TRUE;
+	g_assert_false(axis_books_add(fx->books, &add, NULL, &book, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_assert_cmpint(book_of(fx, "9100005"), ==, 0);
+
+	/* Followed anew: the removed book stays out, with the reason. */
+	cycle = follow_cycle(fx);
+	g_assert_cmpint(book_of(fx, "9100002"), ==, 0);
+	state = record_of(fx, cycle, "9100002");
+	g_assert_cmpstr(state, ==, "skipped: A person removed it from Books, and Axis does not add again a book that was "
+		"removed. To have it again, add it from Add.");
+	g_free(path);
+	path = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, cycle);
+	reply = get_as(fx, fx->admin, path);
+	assert_contains(reply.body, "A person removed it from Books, and Axis does not add again a book that was removed.");
+	axis_test_reply_clear(&reply);
+
+	/* Hardcover lists The Copperfen Gate under a new key. */
+	body = axis_test_hardcover_fixture_text("series-7100001.json", "\"id\": 9100003,", "\"id\": 9100099,", NULL);
+	axis_test_hardcover_set_body(fx->hc, FALSE, body);
+	report = refresh_due(fx);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.added, ==, 0);
+	g_assert_cmpint(book_of(fx, "9100099"), ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 2);
+	g_free(state);
+	state = record_of(fx, cycle, "9100099");
+	g_assert_cmpstr(state, ==, "skipped: Axis already manages a book of the same title by the same author, The "
+		"Copperfen Gate: A Saltmere Tale; Hardcover may list one book twice.");
+	axis_test_hardcover_set_body(fx->hc, FALSE, NULL);
+	(void)data;
+}
+
+/*
+ * The refresh keeps to its time: past it, the follows left are the next
+ * run's.  Past AXIS_BOOKS_FOLLOWS_SHOWN follows, the page lists the others
+ * by name, each linking to its own page.  An answer to a form of a follow
+ * that is gone links to the page of its kind.
+ */
+static void
+test_follow_run_and_pages(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *last = NULL;
+	AxisBooksFollowsReport report;
+	AxisTestReply reply;
+
+	(void)add_ledger_from_hardcover(fx);
+	(void)follow_cycle(fx);
+	(void)follow_ann_new(fx);
+	axis_books_follows_test_budget(0);
+	report = refresh_due(fx);
+	axis_books_follows_test_budget(-1);
+	g_assert_cmpuint(report.refreshed, ==, 1);
+	g_assert_cmpuint(report.left, ==, 1);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_follow WHERE next_refresh_at <= now()"), ==, 1);
+
+	/* A form of a follow that is gone: the Authors page, as it said. */
+	reply = post_as(fx, fx->admin, "/books/authors", "/books/follows/999999/refresh", "kind=author");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "href=\"/books/authors\"");
+	assert_contains(reply.body, "Open the Authors page");
+	axis_test_reply_clear(&reply);
+
+	/* Two hundred and one more series followed. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_book_series (name) SELECT 'Made-up Shelf ' || lpad(n::text, 3, '0')"
+		" FROM generate_series(1, 201) n");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_follow (kind, series_id, name, profile_id, started_at, refreshed_at,"
+		" next_refresh_at) SELECT 'series', s.id, s.name, (SELECT id FROM book_profile WHERE built_in ORDER BY id"
+		" LIMIT 1), now(), now(), now() + interval '1 day' FROM meta_book_series s WHERE s.name LIKE 'Made-up Shelf %'");
+	last = axis_test_db_query(fx->t->db, "SELECT id FROM book_follow WHERE name = 'Saltmere Cycle'");
+	reply = get_as(fx, fx->admin, "/books/series");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "More followed series");
+	text = g_strdup_printf("<a href=\"/books/follows/%s\">Saltmere Cycle</a>", last);
+	assert_contains(reply.body, text);
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	g_free(text);
+	text = g_strdup_printf("/books/follows/%s", last);
+	reply = get_as(fx, fx->admin, text);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The followed series Saltmere Cycle");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/follows/999999");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	(void)data;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1969,5 +3479,19 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/dismissed", Fixture, NULL, test_import_folder_dismissed);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/held-and-grouped", Fixture, NULL,
 		test_import_folder_held_and_grouped);
+	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/delete", Fixture, NULL, test_import_folder_delete);
+	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/cleanup-setting", Fixture, NULL,
+		test_import_folder_cleanup_setting);
+	AXIS_TEST_ADD_DB_CASE("/books/series/four", Fixture, NULL, test_series_four);
+	AXIS_TEST_ADD_DB_CASE("/books/series/published-later", Fixture, NULL, test_series_published_later);
+	AXIS_TEST_ADD_DB_CASE("/books/author/only-new", Fixture, NULL, test_author_only_new);
+	AXIS_TEST_ADD_DB_CASE("/web/books/author-all-reviewed", Fixture, NULL, test_author_all_reviewed);
+	AXIS_TEST_ADD_DB_CASE("/books/follow/end-keeps", Fixture, NULL, test_follow_end_keeps);
+	AXIS_TEST_ADD_DB_CASE("/books/follow/start-cut-short", Fixture, NULL, test_follow_start_cut_short);
+	AXIS_TEST_ADD_DB_CASE("/books/follow/failed-reads", Fixture, NULL, test_follow_failed_reads);
+	AXIS_TEST_ADD_DB_CASE("/books/follow/weighed-again", Fixture, NULL, test_follow_weighed_again);
+	AXIS_TEST_ADD_DB_CASE("/books/follow/not-again", Fixture, NULL, test_follow_not_again);
+	AXIS_TEST_ADD_DB_CASE("/web/books/follow-run-and-pages", Fixture, NULL, test_follow_run_and_pages);
+	AXIS_TEST_ADD_DB_CASE("/web/books/follow-place-left-out", Fixture, NULL, test_follow_place_left_out);
 	return g_test_run();
 }

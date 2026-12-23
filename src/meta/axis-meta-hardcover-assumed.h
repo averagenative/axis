@@ -81,7 +81,12 @@
  * longer good (one renewal and one more try), 403 {"error":
  * "insufficient_scope", "scope": ...} and 403 {"errors":
  * ["request_exceeds_capacity"], "message": ...}, 429 with Retry-After; a 2xx
- * with "errors" is a question Hardcover does not take.  ASSUMED. */
+ * with "errors" is a question Hardcover did not answer: Hasura's
+ * extensions.code "validation-failed" or "parse-failed" (and GraphQL's own)
+ * that the question no longer fits the schema, "invalid-jwt",
+ * "access-denied" or "invalid-headers" that the token was refused (as a
+ * 401), any other code ("unexpected", "postgres-error") Hardcover's own
+ * trouble, tried again later.  ASSUMED. */
 
 /* 9. search(query:, query_type: "Book", per_page:, page:) answers
  * {"ids": [...], "results": {...}} with the books' ids in order, as
@@ -117,7 +122,10 @@
  * isbn_13, isbn_10, asin, title, edition_format, reading_format_id,
  * release_date, language {code2, code3}, publisher {name}}.  ASSUMED from
  * the schema pages; the query keeps within the depth of 3 the roadmap names
- * below each top-level field (book -> book_series -> series). */
+ * below each top-level field (book -> book_series -> series).  Every field
+ * but the ids may be null (Hasura's columns can be), a null compilation
+ * read as not one.  An entry of a list of another shape is left out with
+ * its reason, the rest of the answer read (add-books-module, task 15.1). */
 #define AXIS_META_HARDCOVER_EDITIONS 100
 
 /* 11. reading_format_id: 1 printed, 2 audio, 3 both (read as printed), 4
@@ -149,5 +157,37 @@
  * cover of, and a cover Open Library gave a book is kept. */
 #define AXIS_META_HARDCOVER_IMAGE_HOST   "assets.hardcover.app"
 #define AXIS_META_HARDCOVER_IMAGE_ORIGIN "https://assets.hardcover.app"
+
+/* 13. A series' works (add-books-module, stage 4, the follow of a series):
+ * the top-level book_series, filtered by series_id and by the book's
+ * canonical_id being null, ordered by position (unnumbered places last) and
+ * then by the book's users_count, most read first, at most
+ * AXIS_META_HARDCOVER_SERIES_WORKS entries; each entry position (a number,
+ * or null), details ("1-3" for a compilation), compilation, series {id,
+ * name, primary_books_count} and book (as 10, brief).  Read in the
+ * documentation's guide "Getting All Books in a Series" and the book_series
+ * schema page (2026-12-19), which filter and order the same way.  ASSUMED:
+ * that read:catalog may read book_series at the top level, and that the
+ * first book at a whole-number place is the series' book there (a second
+ * one at that place, such as another edition entered as a book or a
+ * translation, is read as not a main book).  One request of the day's
+ * budget. */
+#define AXIS_META_HARDCOVER_SERIES_WORKS 200
+
+/* 14. An author's books (stage 5, the follow of an author): the top-level
+ * contributions, filtered by author_id, contributable_type "Book" and the
+ * book's canonical_id being null, ordered by the book's release_date (the
+ * newest first, undated first), AXIS_META_HARDCOVER_AUTHOR_PAGE a page with
+ * offset; each entry contribution (as 10) and book (as 10, brief, with its
+ * five most read editions' id and language {code2, code3}).  Read in the
+ * documentation's guide "Getting an Author's Books" and the contributions
+ * schema page (2026-12-19), which page an author's contributions by limit
+ * and offset because a list of them is capped.  ASSUMED: that read:catalog
+ * may read contributions at the top level, and that a work's language is
+ * that of its editions (a book has no language of its own in the schema).
+ * A page is one request; at most AXIS_META_HARDCOVER_AUTHOR_PAGES pages are
+ * read of one author. */
+#define AXIS_META_HARDCOVER_AUTHOR_PAGE  100
+#define AXIS_META_HARDCOVER_AUTHOR_PAGES 10
 
 #endif /* AXIS_META_HARDCOVER_ASSUMED_H */

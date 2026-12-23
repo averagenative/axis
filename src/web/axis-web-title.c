@@ -512,25 +512,6 @@ hero_new(
 	return HTMX_NODE(hero);
 }
 
-/* The English name of a language code TMDb gives, or NULL. */
-static const gchar *
-language_name(const gchar *code)
-{
-	static const gchar *const names[][2] = {
-		{ "en", "English" }, { "fr", "French" }, { "de", "German" }, { "it", "Italian" }, { "es", "Spanish" },
-		{ "pt", "Portuguese" }, { "ru", "Russian" }, { "ja", "Japanese" }, { "ko", "Korean" }, { "zh", "Chinese" },
-		{ "hi", "Hindi" }, { "ar", "Arabic" }, { "tr", "Turkish" }, { "pl", "Polish" }, { "nl", "Dutch" },
-		{ "sv", "Swedish" }, { "da", "Danish" }, { "no", "Norwegian" }, { "fi", "Finnish" }, { "th", "Thai" }
-	};
-	guint i;
-
-	for (i = 0; i < G_N_ELEMENTS(names); i++) {
-		if (g_strcmp0(names[i][0], code) == 0)
-			return names[i][1];
-	}
-	return NULL;
-}
-
 static HtmxNode *
 facts_card(const AxisMetaTitle *title)
 {
@@ -571,7 +552,7 @@ facts_card(const AxisMetaTitle *title)
 	}
 	if (title->original_language != NULL)
 	{
-		const gchar *name = language_name(title->original_language);
+		const gchar *name = axis_meta_language_name(title->original_language);
 		g_autofree gchar *text = name != NULL ? g_strdup_printf("%s (%s)", name, title->original_language) :
 			g_strdup(title->original_language);
 

@@ -37,6 +37,10 @@ To search for books and download them, you also need:
   [Connect indexers and download clients](03-connect-indexers-and-download-clients.md).
   Axis asks for books only the indexers whose capabilities list book
   categories (7000, Books, and its children except magazines and comics).
+  Or a direct source, which needs neither: Axis searches a site and
+  fetches the files from it itself. See
+  [Get books from a direct source](37-get-books-from-a-direct-source.md) and
+  [Get books from IRC](38-get-books-from-irc.md).
 - A library folder for books. A book can wait without one, but Axis
   searches for a book only once it has one. When you add the first
   library folder for Books, every book that has no folder takes it, and
@@ -211,8 +215,9 @@ the details provider knows, with their ISBNs. Axis keeps them to recognize
 a file of the book later. It never looks for one edition. A book that
 Hardcover and Open Library both know is one book in Axis.
 
-If the book is in Books already, its card says **In Books: open it**
-instead of **Add**, and adding it again is refused with a link to it.
+If the book is in Books already, its card shows the book's state, such as
+**Wanted** or **In library**, instead of **Add**. Select the state to open
+the book. Adding the book again is refused with a link to it.
 
 You can also find a book with the search box at the top of any page:
 choose **Books** in **Search in**. An administrator sees **Add to Books** on
@@ -266,6 +271,13 @@ author and a title is asked for both. Any other is asked for the words
 "author title", then "title author" when that finds nothing. A search for a
 movie or a series never takes a book.
 
+After the indexers, Axis asks the direct sources that are switched on under
+**Book sources**. Their releases are weighed with the indexers'. See
+[Get books from a direct source](37-get-books-from-a-direct-source.md). An IRC
+channel answers later than the others: Axis asks it only when the others had
+nothing, or when you search by hand, and looks at the book again when the
+answer comes. See [Get books from IRC](38-get-books-from-irc.md).
+
 On a book's page, the **Releases** card has two buttons for an
 administrator:
 
@@ -293,7 +305,7 @@ These settings are in the **Books** card under **System**, then
 | **Shortest time between two searches of a book** | 6 hours | Where the doubling starts. |
 | **Longest time between two searches of a book** | 7 days | Where the doubling stops. |
 | **Give up on a stalled book download after** | 6 hours | A download that hasn't grown for this long is put on the blocklist, removed, and the next best release is sought. |
-| **Prefer book releases from** | Either | Between two releases the profile ranks equal, the one from this kind of indexer goes first. |
+| **Prefer book releases from** | No preference | Between two releases the profile ranks equal, the one from the kind of source that comes first in this order goes first. **Direct** is a [direct source](37-get-books-from-a-direct-source.md), which Axis fetches the file from itself. With none switched on, only the order of Usenet and torrent matters. |
 | **Usenet retention for book searches, in days** | 0 | How long your Usenet provider keeps articles. An older Usenet release is refused. 0 means not known. |
 
 ## Read why Axis chose a release
@@ -359,7 +371,7 @@ The profile ranks the releases it accepts:
 1. By the place of their format in the profile. Under **Ebook, EPUB
    first**, an EPUB comes before an AZW3, and an AZW3 before a MOBI.
 2. A retail release first, when the profile prefers one.
-3. The kind of source set in **Prefer book releases from**.
+3. The order of the kinds of source set in **Prefer book releases from**.
 4. The most seeders, for a torrent, or the youngest post, for Usenet.
 5. The newest.
 
@@ -518,7 +530,10 @@ Axis files the book in its library folder as
 `<Author>/<Title>/<Title> - <Author>.<ext>`:
 
 - The author is the first author as the details provider gives the name.
-- The title is the book's title without its subtitle.
+- The title is the book's title with its subtitle, and the colon between
+  them becomes ` - `, as in a movie's name. A subtitle that's only a
+  publisher's label, such as "A Novel" or "A Memoir", is left out.
+- A title longer than 100 bytes is cut after a word.
 - Characters that a file name can't hold are replaced, as for a movie. In
   the author and the title, each of `<`, `>`, `"`, `|`, `?` and `*` is also
   replaced with `_`, as Calibre names its folders, so that Windows shows
@@ -532,6 +547,8 @@ Axis files the book in its library folder as
 For example, the EPUB of "The Saltmere Ledger: A Novel" by Ann Example, in
 the library folder `/books`, is filed at
 `/books/Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.epub`.
+The EPUB of "Saltmere: The House of Copperfen" is filed at
+`/books/Ann Example/Saltmere - The House of Copperfen/Saltmere - The House of Copperfen - Ann Example.epub`.
 
 Axis takes the file as it takes a movie's file. By default it moves it: a
 rename when the download is on the same disk, otherwise a copy that is
@@ -614,11 +631,91 @@ Open **System**, then **Sources**, then **Book details**. The page says:
   cover of a book that Hardcover has none for.
 - Whether Axis is signed in to Hardcover, since when, and how many of the
   day's questions it used.
-- Whether Hardcover's answers could not be read, and when.
+- When Hardcover last gave an answer that Axis could read, in UTC.
+- If Axis couldn't read Hardcover's last answer: when, why, and how many
+  answers in a row Axis couldn't read.
 - Whether a contact address for Open Library is set.
 
 Every page that shows a book's details or cover names the provider that
 gave them.
+
+### When Axis can't read Hardcover's answers
+
+Axis reads each of Hardcover's answers strictly, and keeps nothing it can't
+read. When one book, edition or series place in an answer has a shape that
+Axis doesn't read, Axis leaves that one out and uses the rest of the
+answer. The system log has one line for such an answer: how many entries
+Axis left out, why it left out the first, and the first one's Hardcover
+id.
+
+A search whose answer left out a book isn't kept as current: the next
+search asks Hardcover again. When a file of the import folder fits none of
+the books that Axis could read in such an answer, Axis doesn't decide that
+no book fits, because the book that was left out may be the file's. The
+file waits, and Axis tries again later. When Axis leaves out one of the
+series of a book, it keeps the series that it stored for the book before,
+so a series that you follow doesn't lose the book.
+
+Axis can't read an answer when the answer as a whole has another shape:
+it isn't JSON, it has no data, a list is missing, or none of a list's
+entries can be read. Axis then shows the details it stored before, and the
+**Hardcover** card says when that happened and why.
+
+One such answer among good ones is no notice. After three answers in a row
+that Axis can't read, **Needs attention** lists "Hardcover's answers cannot
+be read" with the reason. The next answer that Axis can read ends it.
+
+When Hardcover says that Axis's question no longer fits its catalog, the
+card and the notice also say that a newer version of Axis may be needed.
+When Hardcover answers with an error of its own, such as a timeout or a
+database error, Axis asks that question again later, and the answers
+aren't marked as unreadable. Axis's other questions go on as before: Axis
+waits before it asks Hardcover anything again only when Hardcover doesn't
+answer at all. When Hardcover's answer says that it doesn't take Axis's
+sign-in, Axis renews the sign-in once, as it does when Hardcover's access
+expires.
+
+### How Axis matches a title
+
+Axis first looks a file's title up as the file writes it, without a
+series in brackets and without a publisher's label such as "A Novel". Only
+when no book fits does Axis look the title up again without a last bracket
+that only notes the edition. For example, Axis looks up "The Lanternwright
+(with bonus short story The Copperfen Gate): A Novel" first as "The
+Lanternwright (with bonus short story The Copperfen Gate)", and then as
+"The Lanternwright". So a file named "Grey (Movie Tie-in Edition)" matches
+the book of that name when Hardcover lists one, and "Grey" otherwise. A
+file named "Grey" never matches "Grey (Movie Tie-in Edition)".
+
+A note of the edition holds a word such as "bonus", "edition",
+"unabridged", "tie-in", "illustrated", "anniversary" or "deluxe". A bracket
+that starts with "with", "includes", "including", "plus" or "featuring" is
+a note only when it names something that comes with the book, such as a
+bonus story, an excerpt, a chapter or an afterword, so "(With Love)" stays.
+These brackets also stay, because they can name another book:
+
+- A sample, an excerpt or a preview, such as "(Sample)".
+- An omnibus or a box set, such as "(Omnibus Edition)".
+- A volume or a number, such as "(Part 2)", "(Deluxe Edition, Book Two)"
+  or "(Deluxe Edition 2)". A year, as in "(2019 Edition)", and an
+  anniversary, as in "(25th Anniversary Edition)", aren't numbers here.
+
+When no book fits the title that way, Axis reads the file otherwise:
+
+- **A series in front of the title.** "Saltmere 2 - Grey" and "Saltmere
+  Trilogy: Grey" are looked up as "Grey".
+- **The title and the author swapped.** A file that says it is "Ann
+  Example" by "Grey" is looked up as "Grey" by Ann Example. Axis takes only
+  a book with exactly that title by an author of exactly that name.
+- **No author.** When the file says "Unknown" or nothing, Axis takes the
+  author that the file's name gives beside the title, as in `008 Grey
+  Harbor - Ann Example.epub`.
+
+An ISBN that the file gives settles more: its book is the file's when one
+of the two titles ends with the other after a series, as "Saltmere 7 -
+Grey" does with "Grey", and when the author, misspelled inside the file, is
+right in the file's name. A volume alone, such as "Book Two", settles
+nothing.
 
 ## The checklist on the dashboard
 
@@ -636,7 +733,9 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "No books provider can answer now" | Axis can't use Open Library, for example because the module was switched off while the page was open. | Open **Book details**, which says why. |
 | "Hardcover did not answer (...), so Open Library answered instead." | Hardcover refused, didn't answer in time, or Axis used the day's questions. | Open **Book details**, which says why. |
 | "Hardcover sign-in is not available" | This build of Axis has no Hardcover client id, and none is set in **Settings**. | Set **Hardcover client id** in the **Books** card of **Settings**, or use a build that has one. |
-| "Hardcover's answers cannot be read" in **Needs attention** | Hardcover answered in a shape that this version of Axis doesn't read. Axis keeps the details it stored before and shows them. | Update Axis. |
+| "Hardcover's answers cannot be read" in **Needs attention** | Three of Hardcover's answers in a row had a shape that Axis doesn't read. The notice gives the reason. Axis keeps the details it stored before and shows them. | Open **Book details** to read when and why. If the notice says that a newer version of Axis may be needed, update Axis. Otherwise, wait: the next answer that Axis can read ends the notice. |
+| "Hardcover's answer about this file could not be read: ..." on a file of the import folder | Hardcover answered about the file, and Axis couldn't read the answer. | Nothing. Axis tries again later, as when Hardcover doesn't answer. |
+| "Hardcover's answer about this file left out 2 books it could not read: ..." on a file of the import folder | Axis left books out of Hardcover's answer, and none of the books it could read fits the file. | Nothing. Axis tries again later. If the reason stays, the system log says why Axis left the books out. |
 | "The sign-in was declined at Hardcover." | Someone declined Axis at Hardcover. | Start the sign-in again. |
 | "... knows no book with the ISBN ..." | Open Library has no edition with that ISBN. | Check the digits, or search by the title or the author. |
 | "Axis manages that book already." | The book is in Books, perhaps found by another edition's ISBN. | Follow **Open the book**. |
@@ -645,7 +744,7 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "There are no more results." | You opened a page after the last one. | Select **First**. |
 | A book reads **Wanted** with "it has no library folder" | Axis searches for a book only once it has a library folder. | Choose one in the book's **Settings**, or add one under **Storage**. |
 | "Not searched yet." under **Releases** | The scheduler hasn't reached the book yet. | Wait up to 15 minutes, or select **Search now**. |
-| Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. |
+| Every search finds nothing, at every indexer | None of the indexers that are switched on offers books: Axis asks only those whose capabilities list book categories. | Open **Indexers**, test each indexer, and add one that offers books. Or set up a [direct source](37-get-books-from-a-direct-source.md) or [IRC](38-get-books-from-irc.md). |
 | Every release is refused | The profile takes none of them, or none is certainly the book. | Read each release's verdict under **Releases**. Try **Ebook, any format**, or grab one from a **Manual search**. |
 | **Needs attention**: "Searched 20 times without an acceptable release" | An ebook is often posted once or not at all. | Run a **Manual search**, or change the format profile, which starts the count over. |
 | A book stays **To import** | Its import waits: for example, **Read-only storage** is on, the disk is offline, or an earlier import of the book is blocked. | Open **Imports**, which says why it waits. Dismiss an earlier blocked import of the book. |
@@ -705,6 +804,16 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   Open Library and at Hardcover, and a cover from Hardcover's image host,
   are covered by the test suite with stand-ins
   (`tests/test-meta-hardcover.c`).
+- Hardcover's answers with a book, an edition or a series place of another
+  shape, a question that no longer fits, an error of Hardcover's own, the
+  notice after three answers in a row and the **Hardcover** card are
+  covered by the test suite on 2026-12-21 with a stand-in Hardcover
+  (`tests/test-meta-hardcover.c` and its fuzz target), and so are a search
+  answer with a book left out, an error that refuses Axis's sign-in, and a
+  followed series whose book's series place was left out
+  (`tests/test-web-books.c`). A title with a note of its edition is covered
+  by `tests/test-identify-books.c` and `tests/test-meta-hardcover.c`, and
+  the import folder's reason by `tests/test-books-import-folder.c`.
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,

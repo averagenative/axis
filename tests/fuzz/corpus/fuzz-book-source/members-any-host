@@ -1,0 +1,22 @@
+id: memberdesk
+name: Member Desk
+source: books
+kind: members
+terms: {address: /faq, automated: route, says: By its interface for members.}
+host: setting
+key: {label: Member's key, page: /account/, paid: true}
+takes: md5
+fetch:
+  - path: /api/fast.json
+    inputs: {md5: "{{ .Result.md5 }}", key: "{{ .Config.key }}"}
+    response: {type: json}
+    expect: download_url
+    read: {url: {selector: download_url}}
+  - {address: url, any-host: true}
+answers:
+  - {status: 403, means: key-refused}
+  - {status: 404, means: file-unknown}
+  - {status: 429, means: quota-spent}
+quota: {left: account.downloads_left, day: account.downloads_per_day, renews: 18}
+%%%%
+{"download_url": "https://cdn7.example.net/d/a%2Fb.epub?s=1", "account": {"downloads_left": 23, "downloads_per_day": 25}}

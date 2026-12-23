@@ -597,26 +597,27 @@ leaves_files(const Run *run)
 	return run->assigned != NULL;
 }
 
-/* Whether the import's source is the folder yt-dlp left a video fetched for
- * an episode in: a YouTube download whose place is
- * "<root>/.axis-youtube/<one name>" on the root's disk, the name a folder
- * of its own (youtube-episode).  Read from the paths alone; the walk reaches
- * it through the volume guard like any download, following no link. */
+/* Whether the import's source is a folder that a built-in download client
+ * left a download in for its import (a YouTube video fetched for an episode,
+ * a direct source's file): a folder of its own in the kind's folder of
+ * Axis's own, by the kind's own word (AxisDownloadKindInfo.own_folder).  Read
+ * from the paths alone; the walk reaches it through the volume guard like
+ * any download, following no link. */
 static gboolean
-youtube_staging(const Run *run)
+builtin_place(const Run *run)
 {
-	g_autofree gchar *prefix = NULL;
-	const gchar *rest;
+	if (run->download_id <= 0 || !run->protocol_known || run->root == NULL || run->source_path == NULL)
+		return FALSE;
+	return axis_downloads_own_place(run->self->downloads, run->protocol, run->source_volume_id == run->root->volume_id ?
+		run->root->rel_path : NULL, run->source_path);
+}
 
-	if (run->download_id <= 0 || !run->protocol_known || run->protocol != AXIS_DOWNLOAD_YOUTUBE ||
-	    run->root == NULL || run->source_path == NULL || run->source_volume_id != run->root->volume_id)
-		return FALSE;
-	prefix = g_strdup_printf("%s%s" AXIS_IMPORT_YOUTUBE_DIR "/", run->root->rel_path,
-		run->root->rel_path[0] != '\0' ? "/" : "");
-	if (!g_str_has_prefix(run->source_path, prefix))
-		return FALSE;
-	rest = run->source_path + strlen(prefix);
-	return rest[0] != '\0' && rest[0] != '.' && strchr(rest, '/') == NULL;
+/* Whether the import's download is a built-in client's: Axis's own, which
+ * keeps nothing to remove and is not asked to let go of anything. */
+static gboolean
+builtin_download(const Run *run)
+{
+	return run->download_id > 0 && run->protocol_known && axis_download_protocol_is_builtin(run->protocol);
 }
 
 /* Nothing of what was read is taken (the import waits for the assignment):
@@ -4946,11 +4947,10 @@ finish(
 	 * where they are: the download is not removed from its client, and its
 	 * folder is not deleted. */
 	gboolean leaves = leaves_files(run);
-	/* (A YouTube video fetched for an episode: its client is Axis's own,
-	 * which keeps nothing to remove, and the folder yt-dlp left it in is the
-	 * YouTube layer's to remove: youtube-episode.) */
+	/* (A built-in client's: it is Axis's own, which keeps nothing to remove,
+	 * and the folder it left the download in is its kind's to remove.) */
 	const gchar *removal = run->not_ours ? "kept" : run->released != NULL ? run->released : run->download_id > 0 &&
-		run->protocol_known && run->protocol != AXIS_DOWNLOAD_YOUTUBE ? (!leaves && (run->protocol ==
+		run->protocol_known && !builtin_download(run) ? (!leaves && (run->protocol ==
 		AXIS_DOWNLOAD_USENET || run->settings.torrents_remove) ? "pending" : "kept") : NULL;
 	/* What SABnzbd keeps of a Usenet job after removing it, and what a torrent
 	 * whose files were moved left (axis-import-folder.c); never a torrent that
@@ -5222,12 +5222,13 @@ moves(
 
 	*moving = FALSE;
 	*why = NULL;
-	/* A YouTube video fetched for an episode is in the folder yt-dlp worked
-	 * in, Axis's own in the title's library root, and nothing else has it: it
-	 * is moved, whatever import.take_files says, by one rename on the same
-	 * disk.  Left there as a second name, it would pin the library's file
-	 * until the folder goes (youtube-episode). */
-	if (run->download_id > 0 && run->protocol_known && run->protocol == AXIS_DOWNLOAD_YOUTUBE) {
+	/* A built-in client's download is in a folder of Axis's own, and nothing
+	 * else has it (a YouTube video fetched for an episode, where yt-dlp worked
+	 * in the title's library root; a direct source's file, in the work area
+	 * of its disk): it is moved, whatever import.take_files says.  Left there
+	 * as a second name, it would pin the library's file until the folder goes
+	 * (youtube-episode). */
+	if (builtin_download(run)) {
 		*moving = TRUE;
 		return TRUE;
 	}
@@ -6757,9 +6758,9 @@ finish_units(
 	 * where they are: the download is not removed from its client, and its
 	 * folder is not deleted. */
 	gboolean leaves = leaves_files(run);
-	/* (Nothing to ask of the built-in YouTube client: as in finish().) */
+	/* (Nothing to ask of a built-in client: as in finish().) */
 	const gchar *removal = run->not_ours ? "kept" : run->released != NULL ? run->released : complete &&
-		run->download_id > 0 && run->protocol_known && run->protocol != AXIS_DOWNLOAD_YOUTUBE ? (!leaves &&
+		run->download_id > 0 && run->protocol_known && !builtin_download(run) ? (!leaves &&
 		(run->protocol == AXIS_DOWNLOAD_USENET || run->settings.torrents_remove) ? "pending" : "kept") : NULL;
 	/* What SABnzbd keeps of a Usenet job after removing it, and what a torrent
 	 * whose files were moved left (axis-import-folder.c); never a torrent that
@@ -7539,7 +7540,7 @@ root_settled(
 	GError   **error
 ){
 	*go = FALSE;
-	if (run->source_volume_id == run->root->volume_id && !youtube_staging(run) &&
+	if (run->source_volume_id == run->root->volume_id && !builtin_place(run) &&
 	    (axis_storage_path_contains(run->root->rel_path, run->source_path) ||
 	     axis_storage_path_contains(run->source_path, run->root->rel_path)))
 		return block_one(run, "inside_root", FALSE, "The download is inside the title's library root (or holds it): "
@@ -9916,11 +9917,12 @@ axis_import_run(
 		goto out;
 	}
 	/* A download inside the root (or holding it) is never imported into
-	 * it.  Except a YouTube video fetched for an episode, in the folder of its
-	 * own that yt-dlp worked in, directly in Axis's folder for it at the top
-	 * of the root (youtube-episode): that is Axis's own, never a folder of
-	 * the library, and both media servers and the scans pass it by. */
-	if (run.source_volume_id == run.root->volume_id && !youtube_staging(&run) &&
+	 * it.  Except one that a built-in client left in a folder of its own, in
+	 * Axis's folder for it at the top of the root or of the disk (a YouTube
+	 * video fetched for an episode, a direct source's file): that is Axis's
+	 * own, never a folder of the library, and both media servers and the
+	 * scans pass it by. */
+	if (run.source_volume_id == run.root->volume_id && !builtin_place(&run) &&
 	    (axis_storage_path_contains(run.root->rel_path, run.source_path) ||
 	     axis_storage_path_contains(run.source_path, run.root->rel_path))) {
 		ok = block_one(&run, "inside_root", FALSE, "The download is inside the title's library root (or holds it): "

@@ -521,6 +521,7 @@ axis_meta_fetch_clear_provider(AxisMetaProviderEntry *provider)
 	drop_token(provider);
 	g_clear_pointer(&provider->refused, g_free);
 	g_clear_pointer(&provider->test_text, g_free);
+	g_clear_pointer(&provider->unreadable_why, g_free);
 	g_mutex_clear(&provider->token_lock);
 	g_cond_clear(&provider->login_done);
 }
@@ -854,6 +855,31 @@ axis_meta_fetch_set_found(
 	fetch->found_more = more;
 }
 
+void
+axis_meta_fetch_note_left_out(
+	AxisMetaFetch *fetch,
+	guint          works
+){
+	g_return_if_fail(fetch != NULL);
+
+	fetch->left_out = MIN((guint64)fetch->left_out + works, (guint64)G_MAXUINT);
+}
+
+void
+axis_meta_fetch_note_partly(
+	AxisMetaFetch *fetch,
+	guint          books,
+	const gchar   *why
+){
+	g_return_if_fail(fetch != NULL);
+
+	if (books == 0)
+		return;
+	fetch->partly = MIN((guint64)fetch->partly + books, (guint64)G_MAXUINT);
+	if (fetch->partly_why == NULL && why != NULL)
+		fetch->partly_why = axis_library_text_clean(why, AXIS_META_UNREADABLE_WHY_MAX_CHARS);
+}
+
 /* ── Questions ──────────────────────────────────────────────────── */
 
 AxisMetaPending *
@@ -876,6 +902,7 @@ pending_free(AxisMetaPending *pending)
 	g_free(pending->key);
 	g_free(pending->text);
 	g_free(pending->query);
+	g_free(pending->partly_why);
 	g_clear_error(&pending->error);
 	g_free(pending);
 }
@@ -927,6 +954,7 @@ store_results(
 	GPtrArray             *titles,
 	gint64                 total,
 	gboolean               more,
+	gboolean               partly,
 	GError               **error
 ){
 	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
@@ -955,7 +983,8 @@ store_results(
 		if (id != 0)
 			g_array_append_val(ids, id);
 	}
-	if (!axis_meta_store_put_lookup(conn, provider->info->name, kind, lookup, query, year, ids, total, more, &local)) {
+	if (!axis_meta_store_put_lookup(conn, provider->info->name, kind, lookup, query, year, ids, total, more, partly,
+	        &local)) {
 		axis_db_pool_release(self->pool, conn);
 		axis_meta_set_failed(error, local);
 		return FALSE;
@@ -1036,7 +1065,7 @@ run_title(
 		g_array_append_val(ids, id);
 	/* A negative answer is remembered as an empty lookup, and a positive
 	 * one replaces it.  Failing to note it is not worth failing for. */
-	(void)axis_meta_store_put_lookup(conn, info->name, pending->kind, "title", pending->text, 0, ids, -1, FALSE,
+	(void)axis_meta_store_put_lookup(conn, info->name, pending->kind, "title", pending->text, 0, ids, -1, FALSE, FALSE,
 		NULL);
 	axis_db_pool_release(self->pool, conn);
 	if (!ok) {
@@ -1258,7 +1287,64 @@ run_order(
 	return TRUE;
 }
 
-/* Asks and stores, on whatever thread calls it. */
+/* Asks and stores with @fetch. */
+static gboolean
+ask_with(
+	AxisMeta        *self,
+	AxisMetaFetch   *fetch,
+	AxisMetaPending *pending,
+	GError         **error
+){
+	const AxisMetaProviderInfo *info = pending->provider->info;
+	g_autoptr(GPtrArray) titles = NULL;
+	gboolean ok = FALSE;
+
+	switch (pending->ask) {
+	case AXIS_META_ASK_SEARCH: {
+		g_autofree gchar *lookup = axis_meta_search_lookup_name(MAX(pending->page, 1));
+
+		if (!info->search(info, fetch, pending->kind, pending->text, pending->number, MAX(pending->page, 1), &titles,
+		        error))
+			return FALSE;
+		if (titles == NULL)
+			titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+		if (!check_titles(titles, info->name, FALSE, error))
+			return FALSE;
+		ok = store_results(self, pending->provider, pending->kind, lookup, pending->query, pending->number, titles,
+			fetch->found_total, fetch->found_more, fetch->partly > 0, error);
+		break;
+	}
+	case AXIS_META_ASK_FIND: {
+		g_autofree gchar *query = g_strdup_printf("%s:%s", pending->text, pending->query);
+
+		if (!info->find_by_external(info, fetch, pending->kind, pending->text, pending->query, &titles, error))
+			return FALSE;
+		if (titles == NULL)
+			titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+		if (!check_titles(titles, info->name, FALSE, error))
+			return FALSE;
+		ok = store_results(self, pending->provider, pending->kind, "find", query, 0, titles, -1, FALSE,
+			fetch->partly > 0, error);
+		break;
+	}
+	case AXIS_META_ASK_TITLE:
+		ok = run_title(self, fetch, pending, error);
+		break;
+	case AXIS_META_ASK_SEASON:
+		ok = run_season(self, fetch, pending, error);
+		break;
+	case AXIS_META_ASK_ART:
+		ok = axis_meta_art_fetch_now(self, fetch, pending->text, pending->size, NULL, error);
+		break;
+	case AXIS_META_ASK_ORDER:
+		ok = run_order(self, fetch, pending, error);
+		break;
+	}
+	return ok;
+}
+
+/* Asks and stores, on whatever thread calls it; what a search's or a
+ * find's answer left out goes on @pending. */
 static gboolean
 run_ask(
 	AxisMeta        *self,
@@ -1267,10 +1353,8 @@ run_ask(
 	guint            budget_ms,
 	GError         **error
 ){
-	const AxisMetaProviderInfo *info = pending->provider->info;
 	AxisMetaFetch fetch;
-	g_autoptr(GPtrArray) titles = NULL;
-	gboolean ok = FALSE;
+	gboolean ok;
 
 	memset(&fetch, 0, sizeof(fetch));
 	fetch.meta = self;
@@ -1278,63 +1362,63 @@ run_ask(
 	fetch.cancellable = cancellable;
 	fetch.deadline_us = g_get_monotonic_time() + (gint64)budget_ms * 1000;
 	fetch.found_total = -1;
-
-	switch (pending->ask) {
-	case AXIS_META_ASK_SEARCH: {
-		g_autofree gchar *lookup = axis_meta_search_lookup_name(MAX(pending->page, 1));
-
-		if (!info->search(info, &fetch, pending->kind, pending->text, pending->number, MAX(pending->page, 1), &titles,
-		        error))
-			return FALSE;
-		if (titles == NULL)
-			titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
-		if (!check_titles(titles, info->name, FALSE, error))
-			return FALSE;
-		ok = store_results(self, pending->provider, pending->kind, lookup, pending->query, pending->number, titles,
-			fetch.found_total, fetch.found_more, error);
-		break;
+	ok = ask_with(self, &fetch, pending, error);
+	if (ok && fetch.partly > 0) {
+		pending->partly = fetch.partly;
+		g_free(pending->partly_why);
+		pending->partly_why = g_steal_pointer(&fetch.partly_why);
 	}
-	case AXIS_META_ASK_FIND: {
-		g_autofree gchar *query = g_strdup_printf("%s:%s", pending->text, pending->query);
-
-		if (!info->find_by_external(info, &fetch, pending->kind, pending->text, pending->query, &titles, error))
-			return FALSE;
-		if (titles == NULL)
-			titles = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
-		if (!check_titles(titles, info->name, FALSE, error))
-			return FALSE;
-		ok = store_results(self, pending->provider, pending->kind, "find", query, 0, titles, -1, FALSE, error);
-		break;
-	}
-	case AXIS_META_ASK_TITLE:
-		ok = run_title(self, &fetch, pending, error);
-		break;
-	case AXIS_META_ASK_SEASON:
-		ok = run_season(self, &fetch, pending, error);
-		break;
-	case AXIS_META_ASK_ART:
-		ok = axis_meta_art_fetch_now(self, &fetch, pending->text, pending->size, NULL, error);
-		break;
-	case AXIS_META_ASK_ORDER:
-		ok = run_order(self, &fetch, pending, error);
-		break;
-	}
+	g_free(fetch.partly_why);
 	return ok;
+}
+
+gchar *
+axis_meta_fetch_unreadable_why(
+	const GError                *error,
+	const AxisMetaProviderInfo  *info
+){
+	static const gchar used[] = "the answer cannot be used: ";
+	g_autofree gchar *own = NULL;
+	const gchar *why;
+
+	if (error == NULL || error->message == NULL)
+		return g_strdup("it is not of the shape Axis reads");
+	why = error->message;
+	own = info != NULL ? g_strdup_printf("%s's answer cannot be read: ", info->label) : NULL;
+	if (own != NULL && g_str_has_prefix(why, own))
+		why += strlen(own);
+	else if (g_str_has_prefix(why, used))
+		why += sizeof(used) - 1;
+	return axis_library_text_clean(why, AXIS_META_UNREADABLE_WHY_MAX_CHARS);
 }
 
 void
 axis_meta_fetch_mark_readable(
 	AxisMetaProviderEntry *provider,
-	gboolean               readable
+	gboolean               readable,
+	const GError          *why
 ){
+	gchar *text = readable ? NULL : axis_meta_fetch_unreadable_why(why, provider->info);
+
 	g_mutex_lock(&provider->token_lock);
-	provider->unreadable_us = readable ? 0 : g_get_real_time();
+	g_free(provider->unreadable_why);
+	provider->unreadable_why = text;
+	if (readable) {
+		provider->unreadable_us = 0;
+		provider->unreadable_runs = 0;
+		provider->readable_us = g_get_real_time();
+	} else {
+		provider->unreadable_us = g_get_real_time();
+		if (provider->unreadable_runs < G_MAXUINT)
+			provider->unreadable_runs++;
+	}
 	g_mutex_unlock(&provider->token_lock);
 }
 
 /* Runs @pending, and remembers whether the provider's answer to a search, a
- * title or a lookup could be read (AxisMetaProviderStatus.unreadable_us, the
- * notice that its answers cannot be read). */
+ * title or a lookup could be read (AxisMetaProviderStatus.unreadable_us and
+ * the rest, the notice that its answers cannot be read).  An answer that did
+ * not come changes neither. */
 static gboolean
 run(
 	AxisMeta        *self,
@@ -1349,9 +1433,9 @@ run(
 	if (pending->ask == AXIS_META_ASK_SEARCH || pending->ask == AXIS_META_ASK_FIND ||
 	    pending->ask == AXIS_META_ASK_TITLE) {
 		if (ok)
-			axis_meta_fetch_mark_readable(pending->provider, TRUE);
+			axis_meta_fetch_mark_readable(pending->provider, TRUE, NULL);
 		else if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE))
-			axis_meta_fetch_mark_readable(pending->provider, FALSE);
+			axis_meta_fetch_mark_readable(pending->provider, FALSE, local);
 	}
 	if (local != NULL)
 		g_propagate_error(error, local);
@@ -1453,10 +1537,27 @@ axis_meta_ask(
 	guint             wait_ms,
 	GError          **error
 ){
+	return axis_meta_ask_partly(self, pending, wait_ms, NULL, NULL, error);
+}
+
+gboolean
+axis_meta_ask_partly(
+	AxisMeta         *self,
+	AxisMetaPending  *pending,
+	guint             wait_ms,
+	guint            *partly,
+	gchar           **partly_why,
+	GError          **error
+){
 	AxisMetaPending *existing;
 	g_autoptr(GError) held = NULL;
 	gint64 deadline;
 	gboolean ok;
+
+	if (partly != NULL)
+		*partly = 0;
+	if (partly_why != NULL)
+		*partly_why = NULL;
 
 	/* A provider that asked to wait (or is backing off) for longer than
 	 * the caller may wait is not waited for: the question is queued, and
@@ -1499,6 +1600,10 @@ axis_meta_ask(
 			break;
 	}
 	ok = pending->finished && pending->ok;
+	if (ok && partly != NULL)
+		*partly = pending->partly;
+	if (ok && partly_why != NULL)
+		*partly_why = g_strdup(pending->partly_why);
 	if (!ok) {
 		if (!pending->finished)
 			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE, "%s did not answer within %u s",
@@ -1631,6 +1736,248 @@ axis_meta_fetch_list(
 	}
 	axis_db_pool_release(self->pool, conn);
 	*out = g_steal_pointer(&answer);
+	return TRUE;
+}
+
+/* ── A series' works and an author's (add-books-module, stages 4 and 5) ── */
+
+/* The most pages of an author's works read in one go. */
+#define AXIS_META_FOLLOW_MAX_PAGES 10
+
+/* The provider @name, with what a follow asks of it, and its fetch handle
+ * filled in with @share. */
+static AxisMetaProviderEntry *
+follow_provider(
+	AxisMeta       *self,
+	const gchar    *name,
+	gboolean        series,
+	gint64          share,
+	GCancellable   *cancellable,
+	AxisMetaFetch  *fetch,
+	GError        **error
+){
+	AxisMetaProviderEntry *entry = axis_meta_entry_find(self, name);
+
+	if (entry == NULL || (series ? entry->info->series_works == NULL : entry->info->author_works == NULL)) {
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "%s does not list the works of %s",
+			entry != NULL ? entry->info->label : "that provider", series ? "a series" : "an author");
+		return NULL;
+	}
+	if (g_atomic_int_get(&self->stopped)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_CANCELLED, "the daemon is stopping");
+		return NULL;
+	}
+	memset(fetch, 0, sizeof(*fetch));
+	fetch->meta = self;
+	fetch->provider = entry;
+	fetch->cancellable = cancellable != NULL ? cancellable : self->cancel;
+	fetch->deadline_us = g_get_monotonic_time() + (gint64)background_ms(self) * 1000;
+	fetch->share_limit = MAX(share, 0);
+	return entry;
+}
+
+/* Stores the brief records @titles, their ids in @ids (a work merged into
+ * another stored work has that one's id). */
+static gboolean
+store_briefs(
+	AxisMeta               *self,
+	AxisMetaProviderEntry  *entry,
+	GPtrArray              *titles,
+	AxisDbConn             *conn,
+	GArray                 *ids,
+	GError                **error
+){
+	guint i;
+
+	for (i = 0; i < titles->len; i++) {
+		AxisMetaTitle *title = g_ptr_array_index(titles, i);
+		gint64 stored = 0;
+
+		if (!axis_meta_store_title_from(conn, title, entry->info->secondary, &stored, error))
+			return FALSE;
+		title->id = stored;
+		g_array_append_val(ids, stored);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_meta_fetch_series_works(
+	AxisMeta      *self,
+	const gchar   *provider,
+	const gchar   *key,
+	gint64         share,
+	GCancellable  *cancellable,
+	gint64        *series_id,
+	gboolean      *complete,
+	GError       **error
+){
+	g_autoptr(AxisMetaSeriesList) list = NULL;
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *problem = NULL;
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	AxisDbConn *conn;
+	guint i;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && series_id != NULL, FALSE);
+
+	*series_id = 0;
+	if (complete != NULL)
+		*complete = FALSE;
+	entry = follow_provider(self, provider, TRUE, share, cancellable, &fetch, error);
+	if (entry == NULL)
+		return FALSE;
+	if (key == NULL || !axis_meta_id_valid(entry->info->name, key)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not a series of the provider's");
+		return FALSE;
+	}
+	if (!entry->info->series_works(entry->info, &fetch, key, &list, error))
+		return FALSE;
+	if (list == NULL || list->series->name == NULL || list->titles->len != list->places->len) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: there is "
+			"no series");
+		return FALSE;
+	}
+	/* A work its reader left out may be a member: none is taken out. */
+	if (fetch.left_out > 0)
+		list->cut = TRUE;
+	for (i = 0; i < list->titles->len; i++) {
+		if (!axis_meta_title_check(g_ptr_array_index(list->titles, i), entry->info->name, &problem)) {
+			g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: %s", problem);
+			return FALSE;
+		}
+	}
+	conn = axis_db_pool_acquire(self->pool, &local);
+	if (conn == NULL) {
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	/* Each work in a transaction of its own, as any answer's; then the
+	 * series' members in one. */
+	ok = store_briefs(self, entry, list->titles, conn, ids, &local) && axis_db_conn_begin(conn, &local);
+	if (ok) {
+		ok = axis_meta_store_series_members(conn, entry->info->name, list, ids, series_id, &local) &&
+			axis_db_conn_commit(conn, &local);
+		if (!ok)
+			axis_db_conn_rollback(conn, NULL);
+	}
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		*series_id = 0;
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	if (complete != NULL)
+		*complete = !list->cut;
+	return TRUE;
+}
+
+gboolean
+axis_meta_fetch_author_works(
+	AxisMeta      *self,
+	const gchar   *provider,
+	const gchar   *key,
+	gint64         share,
+	GCancellable  *cancellable,
+	GArray       **title_ids,
+	gboolean      *complete,
+	GError       **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func((GDestroyNotify)axis_meta_title_free);
+	g_autoptr(GError) local = NULL;
+	AxisMetaProviderEntry *entry;
+	AxisMetaFetch fetch;
+	AxisDbConn *conn;
+	gboolean more = TRUE;
+	guint page;
+	guint i;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && title_ids != NULL, FALSE);
+
+	*title_ids = NULL;
+	if (complete != NULL)
+		*complete = FALSE;
+	entry = follow_provider(self, provider, FALSE, share, cancellable, &fetch, error);
+	if (entry == NULL)
+		return FALSE;
+	if (key == NULL || !axis_meta_id_valid(entry->info->name, key)) {
+		g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID, "that is not an author of the "
+			"provider's");
+		return FALSE;
+	}
+	/* Every page first, then the store: a failure after the first page
+	 * stores nothing.  The list is whole only when a page that is not full
+	 * ends it: a full page at the most pages Axis reads, or a page after
+	 * the first that adds no work not listed before (a provider that
+	 * answers the same page again), cuts it. */
+	for (page = 1; more; page++) {
+		g_autoptr(GPtrArray) titles = NULL;
+		g_autofree gchar *problem = NULL;
+		guint before = all->len;
+
+		more = FALSE;
+		if (!entry->info->author_works(entry->info, &fetch, key, page, &titles, &more, error))
+			return FALSE;
+		for (i = 0; titles != NULL && i < titles->len; i++) {
+			AxisMetaTitle *title = g_ptr_array_index(titles, i);
+			gboolean twice = FALSE;
+			guint j;
+
+			if (!axis_meta_title_check(title, entry->info->name, &problem)) {
+				g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE, "the answer cannot be used: %s",
+					problem);
+				return FALSE;
+			}
+			for (j = 0; j < all->len && !twice; j++)
+				twice = g_strcmp0(((AxisMetaTitle *)g_ptr_array_index(all, j))->provider_id, title->provider_id) == 0;
+			if (!twice)
+				g_ptr_array_add(all, g_ptr_array_steal_index(titles, i--));
+		}
+		/* A page is fetched within the background's time, each one. */
+		fetch.deadline_us = g_get_monotonic_time() + (gint64)background_ms(self) * 1000;
+		if (!more) {
+			/* Whole, unless its reader left a work out of a page. */
+			if (complete != NULL)
+				*complete = fetch.left_out == 0;
+			break;
+		}
+		/* At most AXIS_META_FOLLOW_MAX_PAGES pages of one author; and no
+		 * page again that brought nothing new. */
+		if (page >= AXIS_META_FOLLOW_MAX_PAGES || (page > 1 && all->len == before))
+			break;
+	}
+	conn = axis_db_pool_acquire(self->pool, &local);
+	if (conn == NULL) {
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	ok = store_briefs(self, entry, all, conn, ids, &local);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok) {
+		axis_meta_set_failed(error, local);
+		return FALSE;
+	}
+	/* Each once: two records found to be one work are one id. */
+	{
+		GArray *once = g_array_new(FALSE, FALSE, sizeof(gint64));
+
+		for (i = 0; i < ids->len; i++) {
+			gint64 id = g_array_index(ids, gint64, i);
+			gboolean twice = FALSE;
+			guint j;
+
+			for (j = 0; j < once->len && !twice; j++)
+				twice = g_array_index(once, gint64, j) == id;
+			if (!twice)
+				g_array_append_val(once, id);
+		}
+		*title_ids = once;
+	}
 	return TRUE;
 }
 

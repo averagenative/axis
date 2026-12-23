@@ -11,7 +11,9 @@ ask for a movie or a series
 but changes nothing else. A user can also read and download books, when an
 administrator allows it for that user: see [Let a user read and download
 books](31-read-or-download-a-book.md#let-a-user-read-and-download-books).
-Books can't be requested yet.
+A user sees the book series and authors that Axis follows, and only an
+administrator can follow one or stop following it. Books can't be requested
+yet.
 
 ## Before you begin
 
@@ -92,13 +94,14 @@ username does not stop you from changing your password.
 2. In **New account**, enter a **Username**, a **Password (at least 10
    characters)**, the same password in **Password again**, and a **Role**,
    and select **Create account**.
-3. For an existing account, use the actions on its row:
+3. For an existing account, select **Change** on its row, and use what opens:
 
    - **Change role to user**, **Change role to administrator** or **Change
      role to requester**. A change of role ends the account's sessions. A
      requester is an account for the request portal only and cannot log in
-     here. To give a requester another role, type a new password beside the
-     button, and the same password again in **Password again**. See
+     here. To give a requester another role, choose the role, type a new
+     password and the same password again in **Password again**, and select
+     **Change role**. See
      [The Requester role](20-let-other-people-ask-for-titles.md#the-requester-role).
    - **Allow reading and sending books** or **Stop reading and sending
      books**, on the row of a user, while the Books module is on. See
@@ -145,7 +148,7 @@ the **Set the defaults** link opens the **Defaults** card on the
 | "Too many failed attempts" on the login page, though you typed the right password | Someone failed with your username. Wait the seconds it says, or log in from a browser you logged in with since your last password change. |
 | "Live updates are off in this tab" | Your account already has the most live pages open that Axis allows (16, in its tabs and browsers). Close another Axis tab, or reload the page; the tab tries again within a minute. |
 | "The two new passwords do not match." | Retype both. |
-| "The two passwords do not match." on **User accounts** | The password and **Password again** differ, in **New account**, in **Set password** or beside **Change role to user** or **Change role to administrator** of a requester. Nothing was changed. Type the same password in both. |
+| "The two passwords do not match." on **User accounts** | The password and **Password again** differ, in **New account**, in **Set password** or beside **Change role** |
 | "An account called NAME already exists." | Choose another username. |
 | "Choose one of the themes listed." | Pick a theme in the list. |
 | You are logged out after a password reset or a disable | Both end that account's sessions. Log in again. |

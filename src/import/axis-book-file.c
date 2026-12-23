@@ -809,6 +809,36 @@ axis_book_file_read_opf(
 }
 
 AxisBookFormat
+axis_book_file_first_bytes(
+	const guint8   *bytes,
+	gsize           length,
+	AxisBookFormat  stated
+){
+	static const guint8 zip[4] = { 'P', 'K', 3, 4 };
+	gboolean is_zip = length >= sizeof(zip) && memcmp(bytes, zip, sizeof(zip)) == 0;
+	gboolean is_mobi = length >= 68 && memcmp(bytes + 60, "BOOKMOBI", 8) == 0;
+	gboolean is_pdf = FALSE;
+	gsize i;
+
+	for (i = 0; !is_pdf && i + 5 <= MIN(length, (gsize)AXIS_BOOK_FILE_FIRST_BYTES); i++)
+		is_pdf = memcmp(bytes + i, "%PDF-", 5) == 0;
+	switch (stated) {
+	case AXIS_BOOK_FORMAT_EPUB:
+	case AXIS_BOOK_FORMAT_KEPUB:
+		return is_zip ? stated : AXIS_BOOK_FORMAT_NONE;
+	case AXIS_BOOK_FORMAT_MOBI:
+	case AXIS_BOOK_FORMAT_AZW:
+	case AXIS_BOOK_FORMAT_AZW3:
+		return is_mobi ? stated : AXIS_BOOK_FORMAT_NONE;
+	case AXIS_BOOK_FORMAT_PDF:
+		return is_pdf ? stated : AXIS_BOOK_FORMAT_NONE;
+	default:
+		return is_zip ? AXIS_BOOK_FORMAT_EPUB : is_mobi ? AXIS_BOOK_FORMAT_MOBI : is_pdf ? AXIS_BOOK_FORMAT_PDF :
+			AXIS_BOOK_FORMAT_NONE;
+	}
+}
+
+AxisBookFormat
 axis_book_file_format_of_name(
 	const gchar *name,
 	gsize        length

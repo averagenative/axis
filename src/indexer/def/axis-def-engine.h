@@ -71,6 +71,10 @@ G_BEGIN_DECLS
  * @now_us: now, for dates
  * @cancellable: (nullable): the search's, looked at while a template is
  *   rendered; borrowed
+ * @isbn: (nullable): a direct source's search only (axis-def-source.h): an
+ *   ISBN of the book, the templates' .Query.ISBN; borrowed
+ * @key: (nullable): a direct source's only: the key an administrator gave
+ *   it, the templates' .Config.key: a secret; borrowed
  *
  * Where a definition is run.
  */
@@ -81,6 +85,8 @@ typedef struct
 	const gchar          *base_path;
 	gint64                now_us;
 	GCancellable         *cancellable;
+	const gchar          *isbn;
+	const gchar          *key;
 } AxisDefSite;
 
 /**

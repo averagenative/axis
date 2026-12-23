@@ -547,18 +547,20 @@ store_book(
 ){
 	g_autoptr(AxisDbResult) stored = NULL;
 	g_autofree gchar *cleaned = axis_books_clean_title(read->stored.title, read->stored.authors);
-	g_autofree gchar *subtitle_key = axis_books_subtitle_key(cleaned);
+	/* (A file's own title: without a note of its edition.) */
+	g_autofree gchar *bare = axis_books_bare_title(cleaned);
+	g_autofree gchar *subtitle_key = axis_books_subtitle_key(bare);
 	g_autofree gchar *newest = first_read && newest_book_file(files) > 0 ?
 		g_strdup_printf("%" G_GINT64_FORMAT, newest_book_file(files)) : NULL;
 	g_autofree gchar *root = int_text(root_id);
 	gint64 calibre = calibre_id_of(folder_name);
 	g_autofree gchar *calibre_text = calibre > 0 ? int_text(calibre) : NULL;
 	g_autofree gchar *problem = read->problem != NULL ? g_utf8_make_valid(read->problem, -1) : NULL;
-	g_autofree gchar *problem_cut = problem != NULL && problem[0] != '\0' ? g_utf8_substring(problem, 0, 1000) : NULL;
+	g_autofree gchar *problem_cut = problem != NULL && problem[0] != '\0' ? axis_books_cut_text(problem, 1000) : NULL;
 	g_autofree gchar *isbns = strings_json(read->isbns);
 	g_autofree gchar *identifiers = identifiers_json(read->identifiers);
 	g_autofree gchar *file_list = files_json(files);
-	g_autofree gchar *title_key = axis_books_title_key(cleaned);
+	g_autofree gchar *title_key = axis_books_title_key(bare);
 	g_autofree gchar *author_key = axis_books_author_key(read->stored.authors);
 	gboolean title_kept = title_key != NULL && strlen(title_key) <= 1000;
 	const gchar *params[18];
@@ -687,7 +689,7 @@ set_problem(
 	GError      **error
 ){
 	g_autofree gchar *root = int_text(root_id);
-	g_autofree gchar *cut = g_utf8_substring(text, 0, 1000);
+	g_autofree gchar *cut = axis_books_cut_text(text, 1000);
 	const gchar *params[2];
 
 	params[0] = root;
@@ -945,8 +947,8 @@ read_library(
 	 * so far. */
 	if (ok) {
 		g_autofree gchar *missed = g_strdup_printf("%u", lib->missed);
-		g_autofree gchar *missed_cut = lib->missed_text != NULL ? g_utf8_substring(lib->missed_text, 0, 1000) : NULL;
-		g_autofree gchar *cut_cut = lib->cut_text != NULL ? g_utf8_substring(lib->cut_text, 0, 1000) : NULL;
+		g_autofree gchar *missed_cut = lib->missed_text != NULL ? axis_books_cut_text(lib->missed_text, 1000) : NULL;
+		g_autofree gchar *cut_cut = lib->cut_text != NULL ? axis_books_cut_text(lib->cut_text, 1000) : NULL;
 		const gchar *p[4];
 
 		p[0] = root;
@@ -999,7 +1001,7 @@ read_library(
 			}
 		}
 		if (ok && problem != NULL && !bound) {
-			g_autofree gchar *cut_problem = g_utf8_substring(problem, 0, 1000);
+			g_autofree gchar *cut_problem = axis_books_cut_text(problem, 1000);
 
 			/* (The read begins again, from the top.) */
 			params[1] = cut_problem;
@@ -1016,7 +1018,7 @@ read_library(
 					&total, error);
 			if (ok) {
 				guint n_gone = gone != NULL ? axis_db_result_get_n_rows(gone) : 0;
-				g_autofree gchar *cut_problem = problem != NULL ? g_utf8_substring(problem, 0, 1000) : NULL;
+				g_autofree gchar *cut_problem = problem != NULL ? axis_books_cut_text(problem, 1000) : NULL;
 
 				report->gone += n_gone;
 				text = bound ? g_strdup_printf("Read %" G_GINT64_FORMAT " book %s; the read was cut, so none was "
@@ -1377,7 +1379,7 @@ axis_books_calibre_ask(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(JsonObject) payload = json_object_new();
 	g_autofree gchar *root = int_text(root_id);
-	g_autofree gchar *by = user != NULL && g_utf8_validate(user, -1, NULL) ? g_utf8_substring(user, 0, 200) : NULL;
+	g_autofree gchar *by = user != NULL && g_utf8_validate(user, -1, NULL) ? axis_books_cut_text(user, 200) : NULL;
 	const gchar *params[2];
 	AxisJobSpec spec;
 	AxisDbConn *conn;
@@ -1482,7 +1484,7 @@ axis_books_calibre_choose(
 	g_autoptr(GError) local = NULL;
 	g_autofree gchar *id = int_text(book_row_id);
 	g_autofree gchar *title = int_text(title_id);
-	g_autofree gchar *by = user != NULL && g_utf8_validate(user, -1, NULL) ? g_utf8_substring(user, 0, 200) : NULL;
+	g_autofree gchar *by = user != NULL && g_utf8_validate(user, -1, NULL) ? axis_books_cut_text(user, 200) : NULL;
 	g_autofree gchar *text = NULL;
 	AxisBooksCalibreReport report;
 	AxisMetaTitleAnswer answer;
@@ -1552,7 +1554,7 @@ axis_books_calibre_set_ingest(
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *ingest = int_text(ingest_id);
 	g_autofree gchar *calibre = int_text(calibre_id);
-	g_autofree gchar *by = user != NULL && g_utf8_validate(user, -1, NULL) ? g_utf8_substring(user, 0, 200) : NULL;
+	g_autofree gchar *by = user != NULL && g_utf8_validate(user, -1, NULL) ? axis_books_cut_text(user, 200) : NULL;
 	const gchar *params[3];
 	AxisDbConn *conn;
 	gboolean ok;

@@ -110,7 +110,7 @@ always set; one that does not apply is empty.
 | `AXIS_DOWNLOAD_ID` | the download's id |
 | `AXIS_RELEASE` | the release's name |
 | `AXIS_CLIENT_REF` | what the client calls the download |
-| `AXIS_PROTOCOL` | `usenet` or `torrent` |
+| `AXIS_PROTOCOL` | `usenet`, `torrent`, `youtube` (a video that Axis fetches) or `direct` (a book that Axis fetches from a direct source, IRC among them) |
 | `AXIS_DONE_BYTES` | bytes done |
 | `AXIS_PERCENT` | percent done |
 | `AXIS_DOWNLOAD_PATH` | where the download is |
@@ -308,6 +308,7 @@ kind:
 | `aborted` | The client stopped working on it |
 | `fetch` | The client could not fetch the release file |
 | `files` | The client lost its files |
+| `source` | The file of a direct source of books was not fetched for a reason that is not the release's: the source rests, its quota is spent or it did not answer, or Axis could not write the file to its disk. The release goes on no blocklist |
 | `other` | Any other reason, or none. `error` has the client's own words |
 
 ## Events: grabs

@@ -50,7 +50,10 @@ typedef enum
 	AXIS_TEST_HARDCOVER_BUSY,	/* 429 with Retry-After: 1 */
 	AXIS_TEST_HARDCOVER_BROKEN,	/* 500, after rotating the token (a renewal) */
 	AXIS_TEST_HARDCOVER_OTHER_SHAPE,	/* a work of another shape (a query) */
-	AXIS_TEST_HARDCOVER_CAPACITY	/* 403 request_exceeds_capacity (a query) */
+	AXIS_TEST_HARDCOVER_CAPACITY,	/* 403 request_exceeds_capacity (a query) */
+	AXIS_TEST_HARDCOVER_BOOK_OTHER_SHAPE,	/* a search's books with one of another shape (a query) */
+	AXIS_TEST_HARDCOVER_QUESTION_OLD,	/* 200 with a "validation-failed" error, to any query */
+	AXIS_TEST_HARDCOVER_GRAPHQL_BUSY	/* 200 with a "postgres-error" error, to any query */
 } AxisTestHardcoverMode;
 
 typedef struct _AxisTestHardcover AxisTestHardcover;
@@ -67,6 +70,16 @@ struct _AxisTestHardcover
 	gboolean              slow_down;	/* the next poll is answered slow_down */
 	gboolean              elsewhere;	/* the device answer's addresses are on another host */
 	gboolean              ratelimit;	/* RateLimit headers on every answer */
+	gboolean              later;	/* the series' and the author's later lists (a fourth book) */
+	gchar                *series_body;	/* (nullable) the answer for the series 7100001 instead */
+	gchar                *author_body;	/* (nullable) the answer for the first page of 8100001 instead */
+	gchar                *work_body;	/* (nullable) the answer for the work 9100003 instead */
+	gchar                *books_body;	/* (nullable) the answer for the books of any search instead */
+	gboolean              signin_in_errors;	/* a token it does not take is answered as Hasura does: a 200
+					 * with an "invalid-jwt" error, not a 401 */
+	guint                 author_pages;	/* the author 8100002 ("Bea Sample"): this many full pages of
+					 * 100 made-up works each, then an empty one */
+	gboolean              author_repeat;	/* each of those pages lists the same 100 works */
 	gint64                day_remaining;	/* for the headers */
 	AxisTestHardcoverMode renew_mode;
 	AxisTestHardcoverMode query_mode;
@@ -88,6 +101,40 @@ struct _AxisTestHardcover
 
 AxisTestHardcover *
 axis_test_hardcover_new(void);
+
+/* The text of the stand-in's answer file @name, with each @from in it
+ * replaced by @to (pairs, %NULL-terminated), for series_body and
+ * author_body. */
+gchar *
+axis_test_hardcover_fixture_text(
+	const gchar *name,
+	...
+) G_GNUC_NULL_TERMINATED;
+
+/* Sets series_body (or author_body: @author) under the lock; %NULL
+ * answers the files again. */
+void
+axis_test_hardcover_set_body(
+	AxisTestHardcover *self,
+	gboolean           author,
+	const gchar       *body
+);
+
+/* Sets work_body (or books_body: @books) under the lock; %NULL answers the
+ * files again. */
+void
+axis_test_hardcover_set_answer(
+	AxisTestHardcover *self,
+	gboolean           books,
+	const gchar       *body
+);
+
+/* Sets signin_in_errors under the lock. */
+void
+axis_test_hardcover_set_signin_in_errors(
+	AxisTestHardcover *self,
+	gboolean           in_errors
+);
 
 void
 axis_test_hardcover_free(AxisTestHardcover *self);

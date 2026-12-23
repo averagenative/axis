@@ -65,6 +65,7 @@ typedef struct
 	GByteArray   *body;
 	guint         redirects;
 	gsize         max_bytes;
+	gsize         taken;		/* handed to the config's take(), in place of @body */
 	guint         timeout_ms;
 	gboolean      finished;
 	gboolean      timed_out;
@@ -269,7 +270,7 @@ fail_from(
 		/* The handshake was dropped or never finished: not a certificate fault. */
 		fail(run, AXIS_HTTP_ERROR_TLS, "%s did not complete a secure connection (%s); this is a fault at the "
 			"site or on the way to it, and Axis will try again", run->peer, said);
-	} else if (run->offsite && error->domain == G_TLS_ERROR) {
+	} else if ((run->offsite || run->config->public_only) && error->domain == G_TLS_ERROR) {
 		/* No setting accepts the indexer's certificate: it must verify. */
 		fail(run, AXIS_HTTP_ERROR_TLS, "%s's certificate was not accepted (%s); it must be valid for the system's "
 			"certificate authorities, and a self-signed one is never accepted there", run->peer, said);
@@ -419,12 +420,14 @@ may_connect(GSocketAddress *address)
 
 /* ── The outbound binding ───────────────────────────────────────── */
 
-static AxisOutboundDestination
-destination_of(GInetAddress *inet)
+AxisOutboundDestination
+axis_http_address_destination(GInetAddress *address)
 {
-	if (is_loopback(inet))
+	g_return_val_if_fail(G_IS_INET_ADDRESS(address), AXIS_OUTBOUND_TO_PUBLIC);
+
+	if (is_loopback(address))
 		return AXIS_OUTBOUND_TO_LOOPBACK;
-	return axis_http_address_is_public(inet) ? AXIS_OUTBOUND_TO_PUBLIC : AXIS_OUTBOUND_TO_LOCAL;
+	return axis_http_address_is_public(address) ? AXIS_OUTBOUND_TO_PUBLIC : AXIS_OUTBOUND_TO_LOCAL;
 }
 
 /*
@@ -449,6 +452,7 @@ on_bind_event(
 	AxisOutboundScope scope;
 	AxisOutboundState state;
 	AxisOutboundVerdict verdict;
+	AxisOutboundDestination destination;
 	GSocketAddress *address = NULL;
 	GSocket *socket;
 	g_autofree gchar *problem = NULL;
@@ -472,16 +476,14 @@ on_bind_event(
 	}
 	axis_outbound_get_config(&target, &scope);
 	family = g_socket_get_family(socket) == G_SOCKET_FAMILY_IPV6 ? AF_INET6 : AF_INET;
-	if (!axis_outbound_applies(&target, scope, run->config->traffic,
-	                           destination_of(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))))) {
-		g_object_unref(address);
+	destination = axis_http_address_destination(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address)));
+	g_object_unref(address);
+	if (!axis_outbound_applies(&target, scope, run->config->traffic, destination)) {
 		run->let_through++;
 		return;
 	}
 	axis_outbound_read(&state);
-	verdict = axis_outbound_decide(&target, scope, run->config->traffic,
-		destination_of(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))), family, &state, &problem);
-	g_object_unref(address);
+	verdict = axis_outbound_decide(&target, scope, run->config->traffic, destination, family, &state, &problem);
 	switch (verdict) {
 	case AXIS_OUTBOUND_PASS:
 		run->let_through++;
@@ -529,7 +531,7 @@ on_bind_starting(
 	axis_outbound_get_config(&target, &scope);
 	if (address != NULL && G_IS_INET_SOCKET_ADDRESS(address))
 		applies = axis_outbound_applies(&target, scope, run->config->traffic,
-			destination_of(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))));
+			axis_http_address_destination(g_inet_socket_address_get_address(G_INET_SOCKET_ADDRESS(address))));
 	if (applies && run->bound == 0)
 		fail(run, AXIS_HTTP_ERROR_CONNECT, "the connection to %s was not tied to the outbound interface; refused, "
 			"and nothing was sent", run->peer);
@@ -599,12 +601,20 @@ on_read(
 		succeed(run);
 		return;
 	}
-	if (run->body->len + (gsize)n > run->max_bytes) {
+	if (run->body->len + run->taken + (gsize)n > run->max_bytes) {
 		run->too_large = TRUE;
 		fail(run, AXIS_HTTP_ERROR_TOO_LARGE, "%s's answer is larger than the limit", run->peer);
 		return;
 	}
-	g_byte_array_append(run->body, (const guint8 *)run->buffer, (guint)n);
+	if (run->config->public_only && run->config->take != NULL) {
+		run->taken += (gsize)n;
+		if (!run->config->take((const guint8 *)run->buffer, (gsize)n, run->config->take_data)) {
+			fail(run, AXIS_HTTP_ERROR_FAILED, "the answer of %s was not taken to its end", run->peer);
+			return;
+		}
+	} else {
+		g_byte_array_append(run->body, (const guint8 *)run->buffer, (guint)n);
+	}
 	g_input_stream_read_async(run->stream, run->buffer, READ_CHUNK, G_PRIORITY_DEFAULT, run->cancel, on_read, run);
 }
 
@@ -831,6 +841,12 @@ follow_redirect(Run *run)
 		fail(run, AXIS_HTTP_ERROR_REDIRECT,
 			"%s redirected to a different address; refused, and the %s was not sent there", run->peer,
 			run->secret_name);
+		return;
+	}
+	if (run->config->public_only && run->config->no_redirect) {
+		note_location(run, location);
+		fail(run, AXIS_HTTP_ERROR_REDIRECT, "%s redirected; this address is asked alone, so it was not followed",
+			run->peer);
 		return;
 	}
 	if (run->redirects >= AXIS_HTTP_MAX_REDIRECTS) {
@@ -1073,6 +1089,9 @@ on_wrote_headers(
 }
 
 static void
+watch_address(Run *run);
+
+static void
 send_request(
 	Run                *run,
 	const gchar        *url,
@@ -1090,8 +1109,9 @@ send_request(
 	/* Every hop is checked here; the library never follows one. */
 	soup_message_add_flags(run->message, SOUP_MESSAGE_NO_REDIRECT);
 	request_headers = soup_message_get_request_headers(run->message);
-	soup_message_headers_replace(request_headers, "Accept",
-		run->config->accept != NULL ? run->config->accept : "application/json");
+	if (run->config->accept == NULL || run->config->accept[0] != '\0')
+		soup_message_headers_replace(request_headers, "Accept",
+			run->config->accept != NULL ? run->config->accept : "application/json");
 	if (run->config->auth_header != NULL && run->config->auth_header[0] != '\0' &&
 	    run->config->auth_value != NULL && run->config->auth_value[0] != '\0')
 		soup_message_headers_replace(request_headers, run->config->auth_header, run->config->auth_value);
@@ -1110,6 +1130,13 @@ send_request(
 	if (run->config->accept_untrusted_certificate)
 		g_signal_connect(run->message, "accept-certificate", G_CALLBACK(on_accept_certificate), run);
 	g_signal_connect(run->message, "wrote-headers", G_CALLBACK(on_wrote_headers), run);
+	/* A connection of its own for each request, its address judged as it is
+	 * made. */
+	if (run->config->public_only) {
+		soup_message_add_flags(run->message, SOUP_MESSAGE_NEW_CONNECTION);
+		run->address_checked = FALSE;
+		watch_address(run);
+	}
 	watch_binding(run);
 	soup_session_send_async(run->soup, run->message, G_PRIORITY_DEFAULT, run->cancel, on_sent, run);
 }
@@ -1134,8 +1161,8 @@ new_soup(
 static void
 refuse_address(Run *run)
 {
-	fail(run, AXIS_HTTP_ERROR_REDIRECT, "%s is not at a public address (it is on this machine or a local network); "
-		"refused, and nothing was sent there", run->peer);
+	fail(run, run->offsite ? AXIS_HTTP_ERROR_REDIRECT : AXIS_HTTP_ERROR_CONNECT, "%s is not at a public address (it is on "
+		"this machine or a local network); refused, and nothing was sent there", run->peer);
 }
 
 /*
@@ -1201,12 +1228,18 @@ on_offsite_wrote_headers(
 		refuse_address(run);
 }
 
-/* The followed request to the indexer's site: a session of its own, the
- * system's authorities (or the tests' own), a connection of its own, the
- * address checked where it is connected to, and no header of the caller's,
- * of the source's or of Axis's but the user agent the session sets. */
+/* The three checks of the address of each connection of the run's message. */
 static void
-send_offsite(Run *run)
+watch_address(Run *run)
+{
+	g_signal_connect(run->message, "network-event", G_CALLBACK(on_offsite_event), run);
+	g_signal_connect(run->message, "starting", G_CALLBACK(on_offsite_starting), run);
+	g_signal_connect(run->message, "wrote-headers", G_CALLBACK(on_offsite_wrote_headers), run);
+}
+
+/* The tests' own certificate authorities, when they set some. */
+static void
+use_testing_database(SoupSession *soup)
 {
 	GTlsDatabase *database = NULL;
 
@@ -1214,14 +1247,23 @@ send_offsite(Run *run)
 	if (testing_database != NULL)
 		database = g_object_ref(testing_database);
 	g_mutex_unlock(&testing_lock);
+	if (database != NULL) {
+		soup_session_set_tls_database(soup, database);
+		g_object_unref(database);
+	}
+}
 
+/* The followed request to the indexer's site: a session of its own, the
+ * system's authorities (or the tests' own), a connection of its own, the
+ * address checked where it is connected to, and no header of the caller's,
+ * of the source's or of Axis's but the user agent the session sets. */
+static void
+send_offsite(Run *run)
+{
 	/* A second hop (an image's) gets a session of its own again. */
 	g_clear_object(&run->offsite_soup);
 	run->offsite_soup = new_soup(run->config, run->timeout_ms);
-	if (database != NULL) {
-		soup_session_set_tls_database(run->offsite_soup, database);
-		g_object_unref(database);
-	}
+	use_testing_database(run->offsite_soup);
 	g_clear_object(&run->message);
 	run->message = soup_message_new(SOUP_METHOD_GET, run->offsite_url);
 	if (run->message == NULL) {
@@ -1230,9 +1272,7 @@ send_offsite(Run *run)
 		return;
 	}
 	soup_message_add_flags(run->message, SOUP_MESSAGE_NO_REDIRECT | SOUP_MESSAGE_NEW_CONNECTION);
-	g_signal_connect(run->message, "network-event", G_CALLBACK(on_offsite_event), run);
-	g_signal_connect(run->message, "starting", G_CALLBACK(on_offsite_starting), run);
-	g_signal_connect(run->message, "wrote-headers", G_CALLBACK(on_offsite_wrote_headers), run);
+	watch_address(run);
 	/* The indexer's site is the indexer's traffic: bound as the source is.
 	 * Its connections are counted afresh: none of the source's carries it. */
 	run->bound = 0;
@@ -1356,6 +1396,12 @@ request(
 			"%s's address or the request is not valid", peer);
 		return FALSE;
 	}
+	if (config->public_only && (!config->origin->https || config->accept_untrusted_certificate || session != NULL ||
+	    strcmp(method, SOUP_METHOD_GET) != 0)) {
+		g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG,
+			"%s is asked over https alone, with a certificate that verifies; nothing was sent", peer);
+		return FALSE;
+	}
 	if (strcmp(method, SOUP_METHOD_GET) != 0) {
 		/* Only a download client's connection, and the pinned requests
 		 * (made by axis_http_post_rescan(), axis_http_post_login(),
@@ -1401,7 +1447,7 @@ request(
 	run.request_body = request_body;
 	run.body_secret = body_secret;
 	run.keep_refusal = session == NULL && (pinned == PINNED_OAUTH_DEVICE || pinned == PINNED_OAUTH_TOKEN ||
-		pinned == PINNED_OAUTH_REVOKE || pinned == PINNED_GRAPHQL);
+		pinned == PINNED_OAUTH_REVOKE || pinned == PINNED_GRAPHQL || config->public_only);
 	run.peer = peer;
 	run.secret_name = config->secret_name != NULL ? config->secret_name : "token";
 	run.response = response;
@@ -1419,7 +1465,10 @@ request(
 	run.timeout_ms = timeout_ms;
 
 	g_main_context_push_thread_default(run.context);
-	run.soup = new_soup(config, timeout_ms);
+	run.soup = new_soup(config, config->public_only && config->idle_ms != 0 ? MIN(config->idle_ms, timeout_ms) :
+		timeout_ms);
+	if (config->public_only)
+		use_testing_database(run.soup);
 
 	deadline = g_timeout_source_new(timeout_ms);
 	g_source_set_callback(deadline, on_deadline, &run, NULL);

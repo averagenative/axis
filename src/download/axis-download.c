@@ -162,8 +162,8 @@ axis_downloads_add_kind(
 	if (!axis_download_kind_name_valid(info->name) || info->label == NULL || info->test == NULL ||
 	    info->add == NULL || info->list == NULL || info->remove == NULL ||
 	    (!info->builtin && (info->secret_label == NULL || info->category_label == NULL)) ||
-	    (info->builtin ? info->protocol != AXIS_DOWNLOAD_YOUTUBE :
-	     (info->protocol != AXIS_DOWNLOAD_USENET && info->protocol != AXIS_DOWNLOAD_TORRENT))) {
+	    axis_download_protocol_to_string(info->protocol) == NULL ||
+	    axis_download_protocol_is_builtin(info->protocol) != (info->builtin != FALSE)) {
 		g_set_error(error, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID,
 			"the download client kind %s is not complete", info->name != NULL ? info->name : "(unnamed)");
 		return FALSE;
@@ -175,6 +175,14 @@ axis_downloads_add_kind(
 	}
 	g_ptr_array_add(self->kinds, (gpointer)info);
 	return TRUE;
+}
+
+void
+axis_downloads_drop_kind(
+	AxisDownloads               *self,
+	const AxisDownloadKindInfo  *info
+){
+	g_ptr_array_remove(self->kinds, (gpointer)info);
 }
 
 guint
@@ -205,6 +213,35 @@ axis_downloads_find_kind(
 			return info;
 	}
 	return NULL;
+}
+
+gboolean
+axis_downloads_own_place(
+	AxisDownloads         *self,
+	AxisDownloadProtocol   protocol,
+	const gchar           *root_rel,
+	const gchar           *rel_path
+){
+	g_autofree gchar *prefix = NULL;
+	const gchar *rest;
+	guint i;
+
+	for (i = 0; rel_path != NULL && i < self->kinds->len; i++) {
+		const AxisDownloadKindInfo *kind = g_ptr_array_index(self->kinds, i);
+
+		if (!kind->builtin || kind->protocol != protocol || kind->own_folder == NULL)
+			continue;
+		if (kind->own_in_root && root_rel == NULL)
+			return FALSE;
+		prefix = kind->own_in_root ? g_strdup_printf("%s%s%s/", root_rel, root_rel[0] != '\0' ? "/" : "",
+			kind->own_folder) : g_strdup_printf("%s/", kind->own_folder);
+		if (!g_str_has_prefix(rel_path, prefix))
+			return FALSE;
+		rest = rel_path + strlen(prefix);
+		return rest[0] != '\0' && rest[0] != '.' && strchr(rest, '/') == NULL &&
+			(kind->own_prefix == NULL || g_str_has_prefix(rest, kind->own_prefix));
+	}
+	return FALSE;
 }
 
 /* ── The clients' state ─────────────────────────────────────────── */

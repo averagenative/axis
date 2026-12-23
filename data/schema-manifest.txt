@@ -180,6 +180,7 @@ column	book.added_at	type=timestamp with time zone	null=no	default=now()	identit
 column	book.added_by	type=text	null=yes	default=	identity=	generated=
 column	book.added_how	type=text	null=no	default='hand'::text	identity=	generated=
 column	book.attention	type=text	null=yes	default=	identity=	generated=
+column	book.follow_id	type=bigint	null=yes	default=	identity=	generated=
 column	book.id	type=bigint	null=no	default=	identity=always	generated=
 column	book.last_search_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book.monitored	type=boolean	null=no	default=true	identity=	generated=
@@ -351,6 +352,32 @@ column	book_file.said_language	type=text	null=yes	default=	identity=	generated=
 column	book_file.said_title	type=text	null=yes	default=	identity=	generated=
 column	book_file.sha256	type=text	null=yes	default=	identity=	generated=
 column	book_file.size_bytes	type=bigint	null=no	default=	identity=	generated=
+column	book_follow.author_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_follow.failed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_follow.failures	type=integer	null=no	default=0	identity=	generated=
+column	book_follow.followed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_follow.followed_by	type=text	null=yes	default=	identity=	generated=
+column	book_follow.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_follow.kind	type=text	null=no	default=	identity=	generated=
+column	book_follow.last_error	type=text	null=yes	default=	identity=	generated=
+column	book_follow.main_only	type=boolean	null=no	default=true	identity=	generated=
+column	book_follow.mode	type=text	null=yes	default=	identity=	generated=
+column	book_follow.name	type=text	null=no	default=	identity=	generated=
+column	book_follow.next_refresh_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_follow.pending_listed	type=bigint[]	null=yes	default=	identity=	generated=
+column	book_follow.pending_picked	type=bigint[]	null=yes	default=	identity=	generated=
+column	book_follow.profile_id	type=bigint	null=no	default=	identity=	generated=
+column	book_follow.refreshed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_follow.root_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_follow.series_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_follow.started_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_follow.tried_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_follow_work.follow_id	type=bigint	null=no	default=	identity=	generated=
+column	book_follow_work.gone_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_follow_work.reason	type=text	null=yes	default=	identity=	generated=
+column	book_follow_work.seen_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_follow_work.state	type=text	null=no	default=	identity=	generated=
+column	book_follow_work.title_id	type=bigint	null=no	default=	identity=	generated=
 column	book_grab.book_id	type=bigint	null=no	default=	identity=	generated=
 column	book_grab.bound	type=boolean	null=no	default=false	identity=	generated=
 column	book_grab.candidate_id	type=bigint	null=yes	default=	identity=	generated=
@@ -404,6 +431,7 @@ column	book_handover.state	type=text	null=no	default='handed'::text	identity=	ge
 column	book_handover.taken_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_handover.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	book_import_folder.add_books	type=boolean	null=no	default=true	identity=	generated=
+column	book_import_folder.cleanup	type=boolean	null=no	default=true	identity=	generated=
 column	book_import_folder.dest_root_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_import_folder.lease_ok	type=boolean	null=yes	default=	identity=	generated=
 column	book_import_folder.look_cursor	type=text	null=no	default=''::text	identity=	generated=	collation=C
@@ -421,6 +449,7 @@ column	book_import_item.book_file_id	type=bigint	null=yes	default=	identity=	gen
 column	book_import_item.book_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_import_item.candidates	type=jsonb	null=yes	default=	identity=	generated=
 column	book_import_item.claim_name	type=text	null=yes	default=	identity=	generated=
+column	book_import_item.copy_judged	type=boolean	null=no	default=false	identity=	generated=
 column	book_import_item.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_import_item.ctime_ns	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.cut_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -436,6 +465,7 @@ column	book_import_item.import_id	type=bigint	null=yes	default=	identity=	genera
 column	book_import_item.inode	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.kind	type=text	null=no	default=	identity=	generated=
 column	book_import_item.looks_still	type=integer	null=no	default=1	identity=	generated=
+column	book_import_item.match_rules	type=integer	null=no	default=0	identity=	generated=
 column	book_import_item.mtime_ns	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.next_try_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_import_item.notice_group	type=bigint	null=yes	default=	identity=	generated=
@@ -453,15 +483,85 @@ column	book_import_item.size_bytes	type=bigint	null=no	default=0	identity=	gener
 column	book_import_item.state	type=text	null=no	default='settling'::text	identity=	generated=
 column	book_import_item.step	type=text	null=yes	default=	identity=	generated=
 column	book_import_item.still_since	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_import_item.tidy	type=boolean	null=no	default=false	identity=	generated=
 column	book_import_item.token	type=uuid	null=yes	default=	identity=	generated=
 column	book_import_item.tries	type=integer	null=no	default=0	identity=	generated=
 column	book_import_item.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_import_item.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	book_import_item.waiting_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_import_removal.by_user	type=text	null=yes	default=	identity=	generated=
+column	book_import_removal.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_import_removal.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_import_removal.item_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_import_removal.kind	type=text	null=no	default=	identity=	generated=
+column	book_import_removal.path	type=text	null=no	default=	identity=	generated=	collation=C
+column	book_import_removal.recycle_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_removal.root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.calibre_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.ingest_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.set_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_ingest_calibre.set_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc.channel	type=text	null=yes	default=	identity=	generated=
+column	book_irc.connected_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.failing_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.failures	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.joined_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.list_bot	type=text	null=yes	default=	identity=	generated=
+column	book_irc.nickname	type=text	null=yes	default=	identity=	generated=
+column	book_irc.not_let_in	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.offered_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.offered_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc.refusals	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.said	type=text	null=yes	default=	identity=	generated=
+column	book_irc.said_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.said_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc.saves	type=integer	null=no	default=1	identity=	generated=
+column	book_irc.search_bot	type=text	null=yes	default=	identity=	generated=
+column	book_irc.silent	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc.topic	type=text	null=yes	default=	identity=	generated=
+column	book_irc_certificate.address	type=text	null=no	default=	identity=	generated=
+column	book_irc_certificate.ends_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_certificate.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_irc_certificate.met_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_certificate.sha256	type=text	null=no	default=	identity=	generated=
+column	book_irc_certificate.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_certificate.subject	type=text	null=yes	default=	identity=	generated=
+column	book_irc_certificate.trusted_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_certificate.trusted_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc_request.asked_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_request.bot	type=text	null=no	default=	identity=	generated=
+column	book_irc_request.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_request.fetch_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_request.file_key	type=text	null=no	default=	identity=	generated=
+column	book_irc_request.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_irc_request.line	type=text	null=no	default=	identity=	generated=
+column	book_irc_request.message	type=text	null=yes	default=	identity=	generated=
+column	book_irc_request.offered_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_request.outcome	type=text	null=yes	default=	identity=	generated=
+column	book_irc_request.size_bytes	type=bigint	null=yes	default=	identity=	generated=
+column	book_irc_request.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_request.spoke	type=boolean	null=no	default=false	identity=	generated=
+column	book_irc_request.state	type=text	null=no	default='asked'::text	identity=	generated=
+column	book_irc_search.asked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_search.book_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_irc_search.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_search.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_search.for_grab	type=boolean	null=no	default=false	identity=	generated=
+column	book_irc_search.for_list	type=boolean	null=no	default=false	identity=	generated=
+column	book_irc_search.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_irc_search.list	type=text	null=yes	default=	identity=	generated=
+column	book_irc_search.message	type=text	null=yes	default=	identity=	generated=
+column	book_irc_search.n_kept	type=integer	null=yes	default=	identity=	generated=
+column	book_irc_search.n_lines	type=integer	null=yes	default=	identity=	generated=
+column	book_irc_search.not_before	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_search.person	type=boolean	null=no	default=	identity=	generated=
+column	book_irc_search.question	type=text	null=no	default=	identity=	generated=
+column	book_irc_search.question_key	type=text	null=no	default=	identity=	generated=
+column	book_irc_search.revision	type=integer	null=no	default=	identity=	generated=
+column	book_irc_search.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_search.state	type=text	null=no	default='waiting'::text	identity=	generated=
+column	book_irc_search.tries	type=integer	null=no	default=0	identity=	generated=
 column	book_place.book_file_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_place.book_id	type=bigint	null=no	default=	identity=	generated=
 column	book_place.conversion_id	type=bigint	null=yes	default=	identity=	generated=
@@ -492,6 +592,90 @@ column	book_search.outcome	type=text	null=yes	default=	identity=	generated=
 column	book_search.outcome_text	type=text	null=yes	default=	identity=	generated=
 column	book_search.requested_by	type=text	null=yes	default=	identity=	generated=
 column	book_search.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source.definition	type=text	null=yes	default=	identity=	generated=
+column	book_source.definition_id	type=text	null=no	default=	identity=	generated=
+column	book_source.enabled	type=boolean	null=no	default=false	identity=	generated=
+column	book_source.enabled_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_source.enabled_by	type=text	null=yes	default=	identity=	generated=
+column	book_source.fetches_day	type=integer	null=yes	default=	identity=	generated=
+column	book_source.fetches_minute	type=integer	null=yes	default=	identity=	generated=
+column	book_source.host	type=text	null=yes	default=	identity=	generated=
+column	book_source.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_source.installed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source.installed_by	type=text	null=yes	default=	identity=	generated=
+column	book_source.kind	type=text	null=no	default='definition'::text	identity=	generated=
+column	book_source.name	type=text	null=no	default=	identity=	generated=
+column	book_source.next_request_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_source.quota_day	type=integer	null=yes	default=	identity=	generated=
+column	book_source.quota_left	type=integer	null=yes	default=	identity=	generated=
+column	book_source.quota_read_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_source.refusal	type=text	null=yes	default=	identity=	generated=
+column	book_source.refused_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_source.rest_reason	type=text	null=yes	default=	identity=	generated=
+column	book_source.rest_until	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_source.revision	type=integer	null=no	default=1	identity=	generated=
+column	book_source.searches_day	type=integer	null=yes	default=	identity=	generated=
+column	book_source.searches_minute	type=integer	null=yes	default=	identity=	generated=
+column	book_source.secret	type=text	null=yes	default=	identity=	generated=
+column	book_source.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source.version	type=integer	null=no	default=0	identity=	generated=
+column	book_source.wait_s	type=integer	null=yes	default=	identity=	generated=
+column	book_source_fetch.counted	type=boolean	null=no	default=false	identity=	generated=
+column	book_source_fetch.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source_fetch.done_bytes	type=bigint	null=yes	default=	identity=	generated=
+column	book_source_fetch.fault	type=text	null=yes	default=	identity=	generated=
+column	book_source_fetch.fields	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
+column	book_source_fetch.file_key	type=text	null=no	default=	identity=	generated=
+column	book_source_fetch.finished_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_source_fetch.folder	type=boolean	null=no	default=false	identity=	generated=
+column	book_source_fetch.format	type=text	null=yes	default=	identity=	generated=
+column	book_source_fetch.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_source_fetch.job_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_source_fetch.max_bytes	type=bigint	null=no	default=	identity=	generated=
+column	book_source_fetch.md5	type=text	null=yes	default=	identity=	generated=
+column	book_source_fetch.message	type=text	null=yes	default=	identity=	generated=
+column	book_source_fetch.release_name	type=text	null=no	default=	identity=	generated=
+column	book_source_fetch.revision	type=integer	null=no	default=	identity=	generated=
+column	book_source_fetch.sha1	type=text	null=yes	default=	identity=	generated=
+column	book_source_fetch.sha256	type=text	null=yes	default=	identity=	generated=
+column	book_source_fetch.size_bytes	type=bigint	null=yes	default=	identity=	generated=
+column	book_source_fetch.source_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_source_fetch.source_name	type=text	null=no	default=	identity=	generated=
+column	book_source_fetch.state	type=text	null=no	default='queued'::text	identity=	generated=
+column	book_source_fetch.updated_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source_fetch.volume_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_source_release.authors	type=text	null=yes	default=	identity=	generated=
+column	book_source_release.fields	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
+column	book_source_release.file_key	type=text	null=no	default=	identity=	generated=
+column	book_source_release.format	type=text	null=yes	default=	identity=	generated=
+column	book_source_release.found_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source_release.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_source_release.isbn	type=text	null=yes	default=	identity=	generated=
+column	book_source_release.language	type=text	null=yes	default=	identity=	generated=
+column	book_source_release.md5	type=text	null=yes	default=	identity=	generated=
+column	book_source_release.name	type=text	null=no	default=	identity=	generated=
+column	book_source_release.sha1	type=text	null=yes	default=	identity=	generated=
+column	book_source_release.sha256	type=text	null=yes	default=	identity=	generated=
+column	book_source_release.size_bytes	type=bigint	null=yes	default=	identity=	generated=
+column	book_source_release.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_source_release.title	type=text	null=no	default=	identity=	generated=
+column	book_source_release.use_id	type=bigint	null=no	default=	identity=	generated=
+column	book_source_release.year	type=integer	null=yes	default=	identity=	generated=
+column	book_source_use.answered	type=boolean	null=no	default=false	identity=	generated=
+column	book_source_use.book_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_source_use.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_source_use.kind	type=text	null=no	default=	identity=	generated=
+column	book_source_use.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_source_use.used_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source_way.counted	type=boolean	null=no	default=false	identity=	generated=
+column	book_source_way.ended_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_source_way.fault	type=text	null=no	default=	identity=	generated=
+column	book_source_way.fetch_id	type=bigint	null=no	default=	identity=	generated=
+column	book_source_way.file_key	type=text	null=no	default=	identity=	generated=
+column	book_source_way.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_source_way.message	type=text	null=no	default=	identity=	generated=
+column	book_source_way.revision	type=integer	null=no	default=	identity=	generated=
+column	book_source_way.source_id	type=bigint	null=no	default=	identity=	generated=
 column	compat_device.client_id	type=text	null=no	default=	identity=	generated=
 column	compat_device.first_seen	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	compat_device.last_seen	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -2359,6 +2543,7 @@ constraint	book.book_added_by	type=check	definition=CHECK added_by IS NULL OR ch
 constraint	book.book_added_how	type=check	definition=CHECK added_how = ANY ARRAY['hand'::text, 'series'::text, 'author'::text, 'request'::text, 'import_folder'::text]	deferrable=no	valid=yes
 constraint	book.book_attention	type=check	definition=CHECK searches_unfound >= 0 AND attention IS NULL OR char_lengthattention >= 1 AND char_lengthattention <= 1000 AND attention !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	book.book_floor	type=check	definition=CHECK search_floor_s >= 60 AND search_floor_s <= 31536000	deferrable=no	valid=yes
+constraint	book.book_follow_id_fkey	type=foreign key	columns=follow_id	references=book_follow (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book.book_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book.book_profile_id_fkey	type=foreign key	columns=profile_id	references=book_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	book.book_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2376,7 +2561,7 @@ constraint	book_calibre_book.book_calibre_book_title_id_fkey	type=foreign key	co
 constraint	book_calibre_library.book_calibre_library_form	type=check	definition=CHECK books >= 0 AND matched >= 0 AND pending >= 0 AND cursor IS NULL OR started_at IS NOT NULL AND cursor <> ''::text AND octet_lengthcursor <= 1024 AND read_text IS NULL OR char_lengthread_text >= 1 AND char_lengthread_text <= 1000 AND asked_by IS NULL OR char_lengthasked_by >= 1 AND char_lengthasked_by <= 200 AND problem IS NULL OR char_lengthproblem >= 1 AND char_lengthproblem <= 1000 AND missed >= 0 AND missed_text IS NULL OR char_lengthmissed_text >= 1 AND char_lengthmissed_text <= 1000 AND cut_text IS NULL OR char_lengthcut_text >= 1 AND char_lengthcut_text <= 1000	deferrable=no	valid=yes
 constraint	book_calibre_library.book_calibre_library_pkey	type=primary key	columns=root_id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_calibre_library.book_calibre_library_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	book_candidate.book_candidate_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 300 AND name !~ '[\x01-\x1f\x7f]'::text AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text] AND match = ANY ARRAY['match'::text, 'none'::text, 'ambiguous'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND indexer IS NULL OR char_lengthindexer <= 100 AND match_text IS NULL OR char_lengthmatch_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND jsonb_typeofreasons = 'array'::text AND rank >= 0 AND size_bytes IS NULL OR size_bytes >= 0 AND seeders IS NULL OR seeders >= 0	deferrable=no	valid=yes
+constraint	book_candidate.book_candidate_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 300 AND name !~ '[\x01-\x1f\x7f]'::text AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'direct'::text] AND match = ANY ARRAY['match'::text, 'none'::text, 'ambiguous'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND indexer IS NULL OR char_lengthindexer <= 100 AND match_text IS NULL OR char_lengthmatch_text <= 1000 AND note IS NULL OR char_lengthnote <= 1000 AND jsonb_typeofreasons = 'array'::text AND rank >= 0 AND size_bytes IS NULL OR size_bytes >= 0 AND seeders IS NULL OR seeders >= 0	deferrable=no	valid=yes
 constraint	book_candidate.book_candidate_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_candidate.book_candidate_position	type=unique	columns=search_id, position	nulls=distinct	deferrable=no	valid=yes
 constraint	book_candidate.book_candidate_quality	type=check	definition=CHECK quality = ANY ARRAY['none'::text, 'epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text]	deferrable=no	valid=yes
@@ -2402,7 +2587,7 @@ constraint	book_disk_file.book_disk_file_file_id_fkey	type=foreign key	columns=f
 constraint	book_disk_file.book_disk_file_form	type=check	definition=CHECK format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND state = ANY ARRAY['ok'::text, 'locked'::text, 'not_format'::text, 'unreadable'::text] AND size_bytes >= 0 AND problem IS NULL OR char_lengthproblem >= 1 AND char_lengthproblem <= 1000 AND said_title IS NULL OR char_lengthsaid_title >= 1 AND char_lengthsaid_title <= 1000 AND said_authors IS NULL OR char_lengthsaid_authors >= 1 AND char_lengthsaid_authors <= 2000 AND said_language IS NULL OR char_lengthsaid_language >= 1 AND char_lengthsaid_language <= 1000 AND said_isbn IS NULL OR said_isbn ~ '^97[89][0-9]{10}$'::text AND title_key IS NULL OR char_lengthtitle_key >= 1 AND char_lengthtitle_key <= 1000 AND subtitle_key IS NULL OR title_key IS NOT NULL AND char_lengthsubtitle_key >= 1 AND char_lengthsubtitle_key <= 1000 AND author_key IS NULL OR char_lengthauthor_key >= 1 AND char_lengthauthor_key <= 1000	deferrable=no	valid=yes
 constraint	book_disk_file.book_disk_file_pkey	type=primary key	columns=file_id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_event.book_event_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'upgraded'::text, 'hand_link'::text, 'handed_over'::text, 'handover_taken'::text, 'handover_not_taken'::text, 'taken_back'::text, 'converted'::text, 'convert_failed'::text, 'identified'::text, 'unlinked'::text, 'in_calibre'::text, 'handover_imported'::text]	deferrable=no	valid=yes
+constraint	book_event.book_event_kind	type=check	definition=CHECK kind = ANY ARRAY['added'::text, 'removed'::text, 'changed'::text, 'searched'::text, 'skipped'::text, 'grabbed'::text, 'not_sent'::text, 'failed'::text, 'blocklisted'::text, 'unblocked'::text, 'removal'::text, 'completed'::text, 'abandoned'::text, 'attention'::text, 'imported'::text, 'import_blocked'::text, 'import_waiting'::text, 'import_action'::text, 'upgraded'::text, 'hand_link'::text, 'handed_over'::text, 'handover_taken'::text, 'handover_not_taken'::text, 'taken_back'::text, 'converted'::text, 'convert_failed'::text, 'identified'::text, 'unlinked'::text, 'in_calibre'::text, 'handover_imported'::text, 'copy_removed'::text, 'followed'::text, 'unfollowed'::text]	deferrable=no	valid=yes
 constraint	book_event.book_event_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_event.book_event_texts	type=check	definition=CHECK char_lengthtitle_label >= 1 AND char_lengthtitle_label <= 600 AND char_lengthtext >= 1 AND char_lengthtext <= 4000 AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200	deferrable=no	valid=yes
 constraint	book_event.book_event_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2415,13 +2600,27 @@ constraint	book_file.book_file_identity_id_fkey	type=foreign key	columns=identit
 constraint	book_file.book_file_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_file.book_file_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_file.book_file_unique	type=unique	columns=file_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_follow.book_follow_author_id_fkey	type=foreign key	columns=author_id	references=meta_book_author (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_follow.book_follow_failures	type=check	definition=CHECK failures >= 0 AND failures <= 100000	deferrable=no	valid=yes
+constraint	book_follow.book_follow_kind	type=check	definition=CHECK kind = 'series'::text AND series_id IS NOT NULL AND author_id IS NULL AND mode IS NULL OR kind = 'author'::text AND author_id IS NOT NULL AND series_id IS NULL AND mode = ANY ARRAY['new'::text, 'all'::text]	deferrable=no	valid=yes
+constraint	book_follow.book_follow_pending	type=check	definition=CHECK pending_listed IS NULL AND pending_picked IS NULL OR kind = 'author'::text AND mode = 'all'::text AND started_at IS NULL AND pending_listed IS NOT NULL AND pending_picked IS NOT NULL AND cardinalitypending_listed <= 1000 AND cardinalitypending_picked <= 1000	deferrable=no	valid=yes
+constraint	book_follow.book_follow_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_follow.book_follow_profile_id_fkey	type=foreign key	columns=profile_id	references=book_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
+constraint	book_follow.book_follow_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_follow.book_follow_series_id_fkey	type=foreign key	columns=series_id	references=meta_book_series (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_follow.book_follow_texts	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 500 AND followed_by IS NULL OR char_lengthfollowed_by >= 1 AND char_lengthfollowed_by <= 200 AND last_error IS NULL OR char_lengthlast_error >= 1 AND char_lengthlast_error <= 1000	deferrable=no	valid=yes
+constraint	book_follow_work.book_follow_work_follow_id_fkey	type=foreign key	columns=follow_id	references=book_follow (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_follow_work.book_follow_work_pkey	type=primary key	columns=follow_id, title_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_follow_work.book_follow_work_reason	type=check	definition=CHECK reason IS NULL OR char_lengthreason >= 1 AND char_lengthreason <= 1000	deferrable=no	valid=yes
+constraint	book_follow_work.book_follow_work_state	type=check	definition=CHECK state = ANY ARRAY['added'::text, 'managed'::text, 'skipped'::text, 'before'::text, 'unticked'::text, 'waiting'::text]	deferrable=no	valid=yes
+constraint	book_follow_work.book_follow_work_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_candidate_id_fkey	type=foreign key	columns=candidate_id	references=book_candidate (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_close	type=check	definition=CHECK closed_at IS NULL = close_reason IS NULL	deferrable=no	valid=yes
 constraint	book_grab.book_grab_close_reason	type=check	definition=CHECK close_reason IS NULL OR close_reason = ANY ARRAY['not_sent'::text, 'failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'removed'::text, 'abandoned'::text, 'given_up'::text, 'imported'::text, 'dismissed'::text, 'files_gone'::text, 'not_imported'::text, 'deleted'::text, 'replaced'::text, 'fake'::text]	deferrable=no	valid=yes
 constraint	book_grab.book_grab_download_id_fkey	type=foreign key	columns=download_id	references=download (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_grab.book_grab_forced	type=check	definition=CHECK jsonb_typeofforced = 'array'::text AND jsonb_array_lengthforced = 0 OR set_aside = 'hand'::text AND bound	deferrable=no	valid=yes
-constraint	book_grab.book_grab_form	type=check	definition=CHECK char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND grabbed_by IS NULL OR char_lengthgrabbed_by >= 1 AND char_lengthgrabbed_by <= 200 AND why IS NULL OR char_lengthwhy <= 2000 AND close_text IS NULL OR char_lengthclose_text <= 1000 AND removal_text IS NULL OR char_lengthremoval_text <= 1000	deferrable=no	valid=yes
+constraint	book_grab.book_grab_form	type=check	definition=CHECK char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'direct'::text] AND info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text AND char_lengthname_key >= 1 AND char_lengthname_key <= 400 AND grabbed_by IS NULL OR char_lengthgrabbed_by >= 1 AND char_lengthgrabbed_by <= 200 AND why IS NULL OR char_lengthwhy <= 2000 AND close_text IS NULL OR char_lengthclose_text <= 1000 AND removal_text IS NULL OR char_lengthremoval_text <= 1000	deferrable=no	valid=yes
 constraint	book_grab.book_grab_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_grab.book_grab_removal	type=check	definition=CHECK removal IS NULL OR removal = ANY ARRAY['pending'::text, 'done'::text, 'failed'::text, 'kept'::text]	deferrable=no	valid=yes
 constraint	book_grab.book_grab_search_id_fkey	type=foreign key	columns=search_id	references=book_search (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2443,10 +2642,32 @@ constraint	book_import_item.book_import_item_form	type=check	definition=CHECK ki
 constraint	book_import_item.book_import_item_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_form	type=check	definition=CHECK kind = ANY ARRAY['second_copy'::text, 'companion'::text, 'person'::text] AND path <> ''::text AND octet_lengthpath <= 4096 AND path !~ '^/|/$|//'::text AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200 AND kind = 'person'::text OR by_user IS NULL	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_item_id_fkey	type=foreign key	columns=item_id	references=book_import_item (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_recycle_id_fkey	type=foreign key	columns=recycle_id	references=import_recycle (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_removal.book_import_removal_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_calibre_root_id_fkey	type=foreign key	columns=calibre_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_form	type=check	definition=CHECK ingest_root_id <> calibre_root_id AND set_by IS NULL OR char_lengthset_by >= 1 AND char_lengthset_by <= 200	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_ingest_root_id_fkey	type=foreign key	columns=ingest_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_pkey	type=primary key	columns=ingest_root_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc.book_irc_form	type=check	definition=CHECK channel IS NULL OR channel ~ '^#[^\x01-\x20\x7f,:]{1,49}$'::text AND search_bot IS NULL OR search_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND list_bot IS NULL OR list_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND nickname IS NULL OR nickname ~ '^[A-Za-z][A-Za-z0-9_-]{2,23}$'::text AND failures >= 0 AND refusals >= 0 AND silent >= 0 AND not_let_in >= 0 AND saves > 0 AND failures = 0 = failing_since IS NULL AND topic IS NULL OR char_lengthtopic >= 1 AND char_lengthtopic <= 400 AND said IS NULL OR char_lengthsaid >= 1 AND char_lengthsaid <= 200 AND said_by IS NULL OR char_lengthsaid_by >= 1 AND char_lengthsaid_by <= 60 AND said IS NULL = said_at IS NULL AND offered_by IS NULL OR offered_by ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND offered_by IS NULL = offered_at IS NULL	deferrable=no	valid=yes
+constraint	book_irc.book_irc_pkey	type=primary key	columns=source_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc.book_irc_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_certificate.book_irc_certificate_form	type=check	definition=CHECK sha256 ~ '^[0-9a-f]{64}$'::text AND address ~ '^[0-9a-f.:]{2,45}$'::text AND subject IS NULL OR char_lengthsubject >= 1 AND char_lengthsubject <= 200 AND subject !~ '[\x01-\x1f\x7f]'::text AND trusted_by IS NULL OR char_lengthtrusted_by >= 1 AND char_lengthtrusted_by <= 200 AND trusted_by IS NULL = trusted_at IS NULL	deferrable=no	valid=yes
+constraint	book_irc_certificate.book_irc_certificate_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc_certificate.book_irc_certificate_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_fetch_id_fkey	type=foreign key	columns=fetch_id	references=book_source_fetch (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_form	type=check	definition=CHECK file_key ~ '^id:[0-9a-f]{64}$'::text AND bot ~ '^[a-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND octet_lengthline >= 5 AND octet_lengthline <= 350 AND line ~ '^!'::text AND line !~ '[\x01-\x1f\x7f]'::text AND size_bytes IS NULL OR size_bytes > 0 AND state <> 'taking'::text OR offered_at IS NOT NULL AND state = 'ended'::text = ended_at IS NOT NULL AND state = 'ended'::text = outcome IS NOT NULL AND message IS NULL OR char_lengthmessage >= 1 AND char_lengthmessage <= 300	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['taken'::text, 'bad_file'::text, 'silent'::text, 'not_given'::text, 'bad_offer'::text, 'broke'::text, 'lost'::text, 'stopped'::text]	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_state	type=check	definition=CHECK state = ANY ARRAY['asked'::text, 'taking'::text, 'ended'::text]	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_form	type=check	definition=CHECK revision > 0 AND octet_lengthquestion >= 3 AND octet_lengthquestion <= 100 AND question !~ '[\x01-\x1f\x7f]'::text AND question_key ~ '^[a-z0-9]{3,100}$'::text AND state <> ALL ARRAY['waiting'::text, 'asked'::text] OR for_list OR for_grab AND tries >= 0 AND state = ANY ARRAY['waiting'::text, 'asked'::text] = ended_at IS NULL AND state <> 'asked'::text OR asked_at IS NOT NULL AND list IS NULL OR state = 'listed'::text AND octet_lengthlist >= 1 AND octet_lengthlist <= 524288 AND n_lines IS NULL OR n_lines >= 0 AND n_kept IS NULL OR n_kept >= 0 AND n_kept <= 2000 AND message IS NULL OR char_lengthmessage >= 1 AND char_lengthmessage <= 300	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_state	type=check	definition=CHECK state = ANY ARRAY['waiting'::text, 'asked'::text, 'listed'::text, 'nothing'::text, 'failed'::text]	deferrable=no	valid=yes
 constraint	book_place.book_place_book_file_id_fkey	type=foreign key	columns=book_file_id	references=book_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_place.book_place_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_place.book_place_conversion_id_fkey	type=foreign key	columns=conversion_id	references=book_conversion (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2462,12 +2683,35 @@ constraint	book_profile.book_profile_pkey	type=primary key	columns=id	nulls=dist
 constraint	book_profile.book_profile_size	type=check	definition=CHECK max_bytes >= 10240 AND max_bytes <= '4294967296'::bigint	deferrable=no	valid=yes
 constraint	book_profile.book_profile_words	type=check	definition=CHECK cardinalityrefused_words <= 50	deferrable=no	valid=yes
 constraint	book_search.book_search_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	book_search.book_search_cause	type=check	definition=CHECK cause = ANY ARRAY['added'::text, 'manual'::text, 'scheduled'::text, 'retry'::text, 'profile'::text, 'list'::text]	deferrable=no	valid=yes
+constraint	book_search.book_search_cause	type=check	definition=CHECK cause = ANY ARRAY['added'::text, 'manual'::text, 'scheduled'::text, 'retry'::text, 'profile'::text, 'list'::text, 'arrived'::text]	deferrable=no	valid=yes
 constraint	book_search.book_search_counts	type=check	definition=CHECK n_sources >= 0 AND n_found >= 0 AND n_accepted >= 0 AND n_compared >= 0	deferrable=no	valid=yes
 constraint	book_search.book_search_finished	type=check	definition=CHECK finished_at IS NULL = outcome IS NULL	deferrable=no	valid=yes
 constraint	book_search.book_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
 constraint	book_search.book_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_search.book_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
+constraint	book_source.book_source_definition_unique	type=unique	columns=definition_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_source.book_source_form	type=check	definition=CHECK definition_id ~ '^[A-Za-z0-9._-]{1,64}$'::text AND char_lengthname >= 1 AND char_lengthname <= 60 AND name !~ '[\x01-\x1f\x7f]'::text AND version >= 0 AND version <= 1000000 AND revision > 0 AND octet_lengthdefinition >= 1 AND octet_lengthdefinition <= 262144 AND enabled_by IS NULL OR char_lengthenabled_by >= 1 AND char_lengthenabled_by <= 200 AND installed_by IS NULL OR char_lengthinstalled_by >= 1 AND char_lengthinstalled_by <= 200 AND host IS NULL OR host ~ '^[a-z0-9][a-z0-9.-]{0,199}:[0-9]{1,5}?$'::text AND secret IS NULL OR char_lengthsecret >= 1 AND char_lengthsecret <= 1024 AND refusal IS NULL OR char_lengthrefusal >= 1 AND char_lengthrefusal <= 500	deferrable=no	valid=yes
+constraint	book_source.book_source_kind	type=check	definition=CHECK kind = ANY ARRAY['definition'::text, 'irc'::text] AND kind = 'definition'::text = definition IS NOT NULL AND kind = 'irc'::text = definition_id = 'axis.irc'::text	deferrable=no	valid=yes
+constraint	book_source.book_source_limits	type=check	definition=CHECK searches_minute IS NULL OR searches_minute >= 1 AND searches_minute <= 60 AND searches_day IS NULL OR searches_day >= 1 AND searches_day <= 10000 AND fetches_minute IS NULL OR fetches_minute >= 1 AND fetches_minute <= 60 AND fetches_day IS NULL OR fetches_day >= 1 AND fetches_day <= 10000 AND wait_s IS NULL OR wait_s >= 0 AND wait_s <= 60 AND quota_left IS NULL OR quota_left >= 0 AND quota_day IS NULL OR quota_day >= 0	deferrable=no	valid=yes
+constraint	book_source.book_source_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_source.book_source_rest	type=check	definition=CHECK rest_reason IS NULL = rest_until IS NULL AND rest_reason IS NULL OR rest_reason = ANY ARRAY['challenge'::text, 'not_itself'::text, 'no_answer'::text, 'asked'::text, 'quota'::text, 'key'::text, 'refused'::text, 'certificate'::text, 'stopped'::text]	deferrable=no	valid=yes
+constraint	book_source.book_source_switched	type=check	definition=CHECK NOT enabled OR enabled_at IS NOT NULL	deferrable=no	valid=yes
+constraint	book_source_fetch.book_source_fetch_form	type=check	definition=CHECK char_lengthsource_name >= 1 AND char_lengthsource_name <= 60 AND char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND release_name !~ '[\x01-\x1f\x7f]'::text AND format IS NULL OR format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND size_bytes IS NULL OR size_bytes >= 0 AND max_bytes > 0 AND revision > 0 AND file_key ~ '^md5|sha1|sha256|id:[0-9a-f]{32,64}$'::text AND md5 IS NULL OR md5 ~ '^[0-9a-f]{32}$'::text AND sha1 IS NULL OR sha1 ~ '^[0-9a-f]{40}$'::text AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND jsonb_typeoffields = 'object'::text AND done_bytes IS NULL OR done_bytes >= 0 AND message IS NULL OR char_lengthmessage >= 1 AND char_lengthmessage <= 300 AND fault IS NULL OR fault = ANY ARRAY['release'::text, 'source'::text, 'here'::text] AND state = 'failed'::text = fault IS NOT NULL AND NOT counted OR NOT fault IS DISTINCT FROM 'source'::text	deferrable=no	valid=yes
+constraint	book_source_fetch.book_source_fetch_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_source_fetch.book_source_fetch_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_source_fetch.book_source_fetch_state	type=check	definition=CHECK state = ANY ARRAY['queued'::text, 'fetching'::text, 'fetched'::text, 'failed'::text, 'removed'::text]	deferrable=no	valid=yes
+constraint	book_source_fetch.book_source_fetch_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_source_release.book_source_release_form	type=check	definition=CHECK char_lengthname >= 1 AND char_lengthname <= 300 AND name !~ '[\x01-\x1f\x7f]'::text AND char_lengthtitle >= 1 AND char_lengthtitle <= 300 AND authors IS NULL OR char_lengthauthors >= 1 AND char_lengthauthors <= 300 AND language IS NULL OR char_lengthlanguage >= 1 AND char_lengthlanguage <= 40 AND format IS NULL OR format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND size_bytes IS NULL OR size_bytes >= 0 AND md5 IS NULL OR md5 ~ '^[0-9a-f]{32}$'::text AND sha1 IS NULL OR sha1 ~ '^[0-9a-f]{40}$'::text AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND isbn IS NULL OR isbn ~ '^97[89][0-9]{10}$'::text AND file_key ~ '^md5|sha1|sha256|id:[0-9a-f]{32,64}$'::text AND jsonb_typeoffields = 'object'::text	deferrable=no	valid=yes
+constraint	book_source_release.book_source_release_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_source_release.book_source_release_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_source_release.book_source_release_use_id_fkey	type=foreign key	columns=use_id	references=book_source_use (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_source_use.book_source_use_kind	type=check	definition=CHECK kind = ANY ARRAY['search'::text, 'fetch'::text, 'kept'::text]	deferrable=no	valid=yes
+constraint	book_source_use.book_source_use_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_source_use.book_source_use_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_source_way.book_source_way_fetch_id_fkey	type=foreign key	columns=fetch_id	references=book_source_fetch (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_source_way.book_source_way_form	type=check	definition=CHECK revision > 0 AND file_key ~ '^md5|sha1|sha256|id:[0-9a-f]{32,64}$'::text AND fault = ANY ARRAY['release'::text, 'source'::text] AND NOT counted OR fault = 'source'::text AND char_lengthmessage >= 1 AND char_lengthmessage <= 300	deferrable=no	valid=yes
+constraint	book_source_way.book_source_way_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_source_way.book_source_way_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	compat_device.compat_device_form	type=check	definition=CHECK client_id ~ '^[A-Za-z0-9_.:-]{1,128}$'::text AND name IS NULL OR char_lengthname <= 128 AND platform IS NULL OR char_lengthplatform <= 64 AND product IS NULL OR char_lengthproduct <= 64	deferrable=no	valid=yes
 constraint	compat_device.compat_device_kind	type=check	definition=CHECK server_kind ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
 constraint	compat_device.compat_device_pkey	type=primary key	columns=server_kind, client_id	nulls=distinct	deferrable=no	valid=yes
@@ -2663,13 +2907,13 @@ constraint	discover_list.discover_list_seed_title_id_fkey	type=foreign key	colum
 constraint	download.download_client_id_fkey	type=foreign key	columns=client_id	references=download_client (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	download.download_client_name_form	type=check	definition=CHECK char_lengthclient_name >= 1 AND char_lengthclient_name <= 64 AND client_name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	download.download_completed_located	type=check	definition=CHECK state <> 'completed'::text OR rel_path IS NOT NULL	deferrable=no	valid=yes
-constraint	download.download_failure	type=check	definition=CHECK failure IS NULL OR failure = ANY ARRAY['incomplete'::text, 'retention'::text, 'repair'::text, 'password'::text, 'unpack'::text, 'space'::text, 'refused'::text, 'aborted'::text, 'fetch'::text, 'files'::text, 'other'::text]	deferrable=no	valid=yes
+constraint	download.download_failure	type=check	definition=CHECK failure IS NULL OR failure = ANY ARRAY['incomplete'::text, 'retention'::text, 'repair'::text, 'password'::text, 'unpack'::text, 'space'::text, 'refused'::text, 'aborted'::text, 'fetch'::text, 'files'::text, 'source'::text, 'other'::text]	deferrable=no	valid=yes
 constraint	download.download_figures	type=check	definition=CHECK size_bytes IS NULL OR size_bytes >= 0 AND done_bytes IS NULL OR done_bytes >= 0 AND rate_bps IS NULL OR rate_bps >= 0 AND eta_s IS NULL OR eta_s >= 0 AND missing_polls >= 0	deferrable=no	valid=yes
 constraint	download.download_folder_removal	type=check	definition=CHECK folder_removal IS NULL OR folder_removal = ANY ARRAY['pending'::text, 'waiting'::text, 'done'::text, 'gone'::text, 'left'::text]	deferrable=no	valid=yes
 constraint	download.download_folder_removal_text	type=check	definition=CHECK folder_removal_text IS NULL OR char_lengthfolder_removal_text <= 1000	deferrable=no	valid=yes
 constraint	download.download_hash_form	type=check	definition=CHECK info_hash IS NULL OR info_hash ~ '^[0-9a-f]{40}$'::text	deferrable=no	valid=yes
 constraint	download.download_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	download.download_protocol	type=check	definition=CHECK protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text]	deferrable=no	valid=yes
+constraint	download.download_protocol	type=check	definition=CHECK protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text, 'direct'::text]	deferrable=no	valid=yes
 constraint	download.download_ref_form	type=check	definition=CHECK client_ref IS NULL OR char_lengthclient_ref >= 1 AND char_lengthclient_ref <= 255 AND client_ref !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
 constraint	download.download_ref_known	type=check	definition=CHECK client_ref IS NOT NULL OR state = ANY ARRAY['sending'::text, 'failed'::text]	deferrable=no	valid=yes
 constraint	download.download_source	type=check	definition=CHECK source = ANY ARRAY['file'::text, 'magnet'::text, 'address'::text]	deferrable=no	valid=yes
@@ -2739,7 +2983,7 @@ constraint	import.import_kind	type=check	definition=CHECK kind = ANY ARRAY['auto
 constraint	import.import_mode	type=check	definition=CHECK mode IS NULL OR mode = ANY ARRAY['hardlink'::text, 'copy'::text, 'move'::text, 'move_copy'::text]	deferrable=no	valid=yes
 constraint	import.import_module_form	type=check	definition=CHECK module ~ '^[a-z][a-z0-9-]{0,31}$'::text	deferrable=no	valid=yes
 constraint	import.import_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	import.import_protocol	type=check	definition=CHECK protocol IS NULL OR protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text]	deferrable=no	valid=yes
+constraint	import.import_protocol	type=check	definition=CHECK protocol IS NULL OR protocol = ANY ARRAY['usenet'::text, 'torrent'::text, 'youtube'::text, 'direct'::text]	deferrable=no	valid=yes
 constraint	import.import_removal	type=check	definition=CHECK client_removal IS NULL OR client_removal = ANY ARRAY['pending'::text, 'done'::text, 'failed'::text, 'kept'::text, 'gone'::text]	deferrable=no	valid=yes
 constraint	import.import_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	import.import_source_volume_id_fkey	type=foreign key	columns=source_volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -3343,7 +3587,7 @@ function	meta_default_source()	returns=trigger	language=plpgsql	volatility=volat
 function	movie_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=f65ee25b76c9428b680aeabb3316692a68174f278a5890dddf796996ddca2657
 function	plugin_emit(p_event text, p_entity text, p_title bigint, p_fields jsonb)	returns=void	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=a5e706c7fa49a586545858e0c2c7c5180edc321e5a600357346fbfbc28d3abfa
 function	plugin_emit_rows(p_rows jsonb)	returns=void	language=sql	volatility=volatile	strict=no	security=invoker	body=80f6a1c2ddbc5e84c0fc52eba371569b6209932177cf38e65129bd3a1eb77da5
-function	plugin_grab_facts(p_module text, p_grab bigint, p_at timestamp with time zone, p_failed boolean)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=febd7728269c6e8d5661292f9587940d15a5cb6574d5b502e339a3f4312d44b9
+function	plugin_grab_facts(p_module text, p_grab bigint, p_at timestamp with time zone, p_failed boolean)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=19bf3b92200f121b0d7225c40498355be2cfecdfb621ab98301203a1f618cb60
 function	plugin_import_facts(p_event text, p_import bigint, p_at timestamp with time zone)	returns=jsonb	language=sql	volatility=stable	strict=no	security=invoker	body=90dc7f621a0c912cc2aef2299f714dfb6952fc5363a279cdcb1b6e535fd728d8
 function	plugin_on_book_file()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=b89051d2693124efdcff06b9fda42f6574ba1b191f5213586e183f18e4d2c9ce
 function	plugin_on_conversion()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e89d113316b536f68cc55cb332a5e06352e4f32e37e75845acd476d88537e00f
@@ -3401,6 +3645,7 @@ index	arr_brought.arr_brought_series	unique=no	definition=USING btree (series_id
 index	arr_brought.arr_brought_title	unique=no	definition=USING btree (title_id)	valid=yes
 index	arr_plan.arr_plan_source	unique=no	definition=USING btree (source_id, id DESC)	valid=yes
 index	arr_plan_item.arr_plan_item_title	unique=no	definition=USING btree (title_id) WHERE (title_id IS NOT NULL)	valid=yes
+index	book.book_follow_ref	unique=no	definition=USING btree (follow_id) WHERE (follow_id IS NOT NULL)	valid=yes
 index	book.book_profile_ref	unique=no	definition=USING btree (profile_id)	valid=yes
 index	book.book_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	book_blocklist.book_blocklist_grab	unique=no	definition=USING btree (grab_id) WHERE (grab_id IS NOT NULL)	valid=yes
@@ -3426,6 +3671,12 @@ index	book_file.book_file_book	unique=no	definition=USING btree (book_id)	valid=
 index	book_file.book_file_edition	unique=no	definition=USING btree (edition_id) WHERE (edition_id IS NOT NULL)	valid=yes
 index	book_file.book_file_identity_idx	unique=no	definition=USING btree (identity_id) WHERE (identity_id IS NOT NULL)	valid=yes
 index	book_file.book_file_import	unique=no	definition=USING btree (import_id) WHERE (import_id IS NOT NULL)	valid=yes
+index	book_follow.book_follow_author	unique=yes	definition=USING btree (author_id) WHERE (author_id IS NOT NULL)	valid=yes
+index	book_follow.book_follow_due	unique=no	definition=USING btree (next_refresh_at)	valid=yes
+index	book_follow.book_follow_profile	unique=no	definition=USING btree (profile_id)	valid=yes
+index	book_follow.book_follow_root	unique=no	definition=USING btree (root_id)	valid=yes
+index	book_follow.book_follow_series	unique=yes	definition=USING btree (series_id) WHERE (series_id IS NOT NULL)	valid=yes
+index	book_follow_work.book_follow_work_title	unique=no	definition=USING btree (title_id)	valid=yes
 index	book_grab.book_grab_age	unique=no	definition=USING btree (closed_at, id) WHERE (closed_at IS NOT NULL)	valid=yes
 index	book_grab.book_grab_book	unique=no	definition=USING btree (book_id, id DESC)	valid=yes
 index	book_grab.book_grab_candidate	unique=no	definition=USING btree (candidate_id) WHERE (candidate_id IS NOT NULL)	valid=yes
@@ -3448,12 +3699,39 @@ index	book_import_item.book_import_item_import	unique=no	definition=USING btree 
 index	book_import_item.book_import_item_open	unique=yes	definition=USING btree (root_id, path) WHERE (state <> ALL (ARRAY['done'::text, 'dismissed'::text, 'gone'::text, 'held'::text]))	valid=yes
 index	book_import_item.book_import_item_path	unique=no	definition=USING btree (root_id, path, id)	valid=yes
 index	book_import_item.book_import_item_state	unique=no	definition=USING btree (state, root_id)	valid=yes
+index	book_import_item.book_import_item_tidy	unique=no	definition=USING btree (root_id) WHERE tidy	valid=yes
+index	book_import_removal.book_import_removal_item	unique=no	definition=USING btree (item_id)	valid=yes
+index	book_import_removal.book_import_removal_recycle	unique=yes	definition=USING btree (recycle_id)	valid=yes
+index	book_import_removal.book_import_removal_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	book_ingest_calibre.book_ingest_calibre_library	unique=no	definition=USING btree (calibre_root_id)	valid=yes
+index	book_irc_certificate.book_irc_certificate_met	unique=yes	definition=USING btree (source_id) WHERE (trusted_at IS NULL)	valid=yes
+index	book_irc_certificate.book_irc_certificate_sha256	unique=yes	definition=USING btree (source_id, sha256)	valid=yes
+index	book_irc_request.book_irc_request_bot	unique=yes	definition=USING btree (source_id, bot) WHERE (state <> 'ended'::text)	valid=yes
+index	book_irc_request.book_irc_request_fetch	unique=no	definition=USING btree (fetch_id)	valid=yes
+index	book_irc_request.book_irc_request_file	unique=no	definition=USING btree (source_id, file_key, ended_at)	valid=yes
+index	book_irc_request.book_irc_request_open	unique=yes	definition=USING btree (fetch_id) WHERE (state <> 'ended'::text)	valid=yes
+index	book_irc_request.book_irc_request_past	unique=no	definition=USING btree (source_id, bot, ended_at)	valid=yes
+index	book_irc_search.book_irc_search_age	unique=no	definition=USING btree (ended_at)	valid=yes
+index	book_irc_search.book_irc_search_answer	unique=no	definition=USING btree (source_id, question_key, ended_at)	valid=yes
+index	book_irc_search.book_irc_search_asked	unique=yes	definition=USING btree (source_id) WHERE (state = 'asked'::text)	valid=yes
+index	book_irc_search.book_irc_search_book	unique=no	definition=USING btree (book_id) WHERE (book_id IS NOT NULL)	valid=yes
+index	book_irc_search.book_irc_search_open	unique=yes	definition=USING btree (source_id, question_key, book_id) WHERE (state = ANY (ARRAY['waiting'::text, 'asked'::text]))	valid=yes
 index	book_place.book_place_book_idx	unique=no	definition=USING btree (book_id)	valid=yes
 index	book_place.book_place_conversion_idx	unique=no	definition=USING btree (conversion_id)	valid=yes
 index	book_place.book_place_file_idx	unique=no	definition=USING btree (book_file_id)	valid=yes
 index	book_search.book_search_book	unique=no	definition=USING btree (book_id, id DESC)	valid=yes
 index	book_search.book_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
+index	book_source_fetch.book_source_fetch_age	unique=no	definition=USING btree (updated_at)	valid=yes
+index	book_source_fetch.book_source_fetch_open	unique=no	definition=USING btree (updated_at) WHERE ((state = ANY (ARRAY['queued'::text, 'fetching'::text])) OR folder)	valid=yes
+index	book_source_fetch.book_source_fetch_source	unique=no	definition=USING btree (source_id, file_key, finished_at) WHERE (source_id IS NOT NULL)	valid=yes
+index	book_source_fetch.book_source_fetch_volume	unique=no	definition=USING btree (volume_id) WHERE (volume_id IS NOT NULL)	valid=yes
+index	book_source_release.book_source_release_age	unique=no	definition=USING btree (found_at)	valid=yes
+index	book_source_release.book_source_release_source	unique=no	definition=USING btree (source_id)	valid=yes
+index	book_source_release.book_source_release_use	unique=no	definition=USING btree (use_id)	valid=yes
+index	book_source_use.book_source_use_age	unique=no	definition=USING btree (used_at)	valid=yes
+index	book_source_use.book_source_use_counted	unique=no	definition=USING btree (source_id, kind, used_at)	valid=yes
+index	book_source_way.book_source_way_fetch	unique=no	definition=USING btree (fetch_id)	valid=yes
+index	book_source_way.book_source_way_file	unique=no	definition=USING btree (source_id, file_key, ended_at)	valid=yes
 index	compat_device.compat_device_plex_idx	unique=no	definition=USING btree (plex_id) WHERE (plex_id IS NOT NULL)	valid=yes
 index	compat_notify.compat_notify_due	unique=no	definition=USING btree (due_at) WHERE (state = 'pending'::text)	valid=yes
 index	compat_notify.compat_notify_pending	unique=yes	definition=USING btree (server_kind, folder) WHERE (state = 'pending'::text)	valid=yes
@@ -3704,11 +3982,21 @@ sequence	book_candidate.id	type=bigint	increment=1	minimum=1	maximum=92233720368
 sequence	book_conversion.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_event.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_file.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_follow.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_handover.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_item.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_import_removal.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_irc_certificate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_irc_request.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_irc_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_source.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_source_fetch.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_source_release.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_source_use.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_source_way.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_notify.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_path_map.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	compat_session.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3792,14 +4080,26 @@ table	book_converted_leftover
 table	book_disk_file
 table	book_event
 table	book_file
+table	book_follow
+table	book_follow_work
 table	book_grab
 table	book_handover
 table	book_import_folder
 table	book_import_item
+table	book_import_removal
 table	book_ingest_calibre
+table	book_irc
+table	book_irc_certificate
+table	book_irc_request
+table	book_irc_search
 table	book_place
 table	book_profile
 table	book_search
+table	book_source
+table	book_source_fetch
+table	book_source_release
+table	book_source_use
+table	book_source_way
 table	compat_device
 table	compat_evidence
 table	compat_folder_acceptance

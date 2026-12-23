@@ -34,7 +34,9 @@ axis_acquire_candidates_mark_gone(
 	GError      **error
 ){
 	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) own_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(GHashTable) live = NULL;
+	g_autoptr(GHashTable) own_live = NULL;
 	guint gone = 0;
 	guint i;
 
@@ -43,14 +45,25 @@ axis_acquire_candidates_mark_gone(
 	for (i = 0; candidates != NULL && i < candidates->len; i++) {
 		const AxisAcquireCandidate *c = g_ptr_array_index(candidates, i);
 
-		g_array_append_val(ids, c->release_id);
+		/* (A direct source's releases are the module's own, with ids of
+		 * their own.) */
+		if (c->protocol == AXIS_DOWNLOAD_DIRECT)
+			g_array_append_val(own_ids, c->release_id);
+		else
+			g_array_append_val(ids, c->release_id);
 	}
 	if (!axis_indexers_releases_live(self->indexers, ids, &live, error))
+		return FALSE;
+	if (own_ids->len > 0 && self->info->sources != NULL &&
+	    !self->info->sources->live(self->data, own_ids, &own_live, error))
 		return FALSE;
 	for (i = 0; candidates != NULL && i < candidates->len; i++) {
 		AxisAcquireCandidate *c = g_ptr_array_index(candidates, i);
 
-		c->gone = c->release_id <= 0 || !g_hash_table_contains(live, &c->release_id);
+		if (c->protocol == AXIS_DOWNLOAD_DIRECT)
+			c->gone = c->release_id <= 0 || own_live == NULL || !g_hash_table_contains(own_live, &c->release_id);
+		else
+			c->gone = c->release_id <= 0 || !g_hash_table_contains(live, &c->release_id);
 		if (c->gone)
 			gone++;
 	}

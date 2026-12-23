@@ -16,7 +16,10 @@
 #include <glib.h>
 #include <string.h>
 
+#include "import/axis-book-epub.h"
 #include "import/axis-book-file.h"
+#include "import/axis-book-zip-write.h"
+#include "import/axis-book-zip.h"
 
 #define CORPUS "tests/fuzz/corpus/"
 
@@ -606,6 +609,285 @@ test_format_of_name(void)
 	g_assert_cmpint(axis_book_file_format_of_name("a.epub.part", 11), ==, AXIS_BOOK_FORMAT_NONE);
 }
 
+/* ── The ZIP reader's own bounds ────────────────────────────────── */
+
+/* One entry of a made-up ZIP, with the fields that a lie can be told in. */
+typedef struct
+{
+	const gchar *name;
+	const gchar *data;	/* stored as it is */
+	guint16      flags;
+	guint32      packed;	/* the directory's: 0 is the length of @data */
+	guint32      size;	/* the directory's: 0 is the length of @data */
+	const gchar *local_name;	/* the local header's, when it is another */
+	guint        comment;	/* bytes of comment in the directory */
+} RawEntry;
+
+static void
+raw16(
+	GByteArray *out,
+	guint       value
+){
+	guint8 bytes[2] = { (guint8)(value & 0xff), (guint8)(value >> 8) };
+
+	g_byte_array_append(out, bytes, 2);
+}
+
+static void
+raw32(
+	GByteArray *out,
+	guint32     value
+){
+	raw16(out, value & 0xffff);
+	raw16(out, value >> 16);
+}
+
+/* A ZIP of stored entries. */
+static GByteArray *
+raw_zip(
+	const RawEntry *entries,
+	guint           n
+){
+	GByteArray *out = g_byte_array_new();
+	g_autoptr(GByteArray) dir = g_byte_array_new();
+	g_autofree guint8 *zeros = g_malloc0(65535);
+	guint32 dir_at;
+	guint i;
+
+	for (i = 0; i < n; i++) {
+		const RawEntry *e = &entries[i];
+		guint32 length = e->data != NULL ? (guint32)strlen(e->data) : 0;
+		guint32 packed = e->packed != 0 ? e->packed : length;
+		guint32 size = e->size != 0 ? e->size : length;
+		const gchar *local = e->local_name != NULL ? e->local_name : e->name;
+		guint32 at = out->len;
+
+		raw32(out, 0x04034b50);
+		raw16(out, 20);
+		raw16(out, e->flags);
+		raw16(out, 0);
+		raw16(out, 0);
+		raw16(out, 0x21);
+		raw32(out, 0);
+		raw32(out, length);
+		raw32(out, length);
+		raw16(out, (guint)strlen(local));
+		raw16(out, 0);
+		g_byte_array_append(out, (const guint8 *)local, (guint)strlen(local));
+		g_byte_array_append(out, (const guint8 *)(e->data != NULL ? e->data : ""), length);
+
+		raw32(dir, 0x02014b50);
+		raw16(dir, 20);
+		raw16(dir, 20);
+		raw16(dir, e->flags);
+		raw16(dir, 0);
+		raw16(dir, 0);
+		raw16(dir, 0x21);
+		raw32(dir, 0);
+		raw32(dir, packed);
+		raw32(dir, size);
+		raw16(dir, (guint)strlen(e->name));
+		raw16(dir, 0);
+		raw16(dir, e->comment);
+		raw16(dir, 0);
+		raw16(dir, 0);
+		raw32(dir, 0);
+		raw32(dir, at);
+		g_byte_array_append(dir, (const guint8 *)e->name, (guint)strlen(e->name));
+		g_byte_array_append(dir, zeros, e->comment);
+	}
+	dir_at = out->len;
+	g_byte_array_append(out, dir->data, dir->len);
+	raw32(out, 0x06054b50);
+	raw16(out, 0);
+	raw16(out, 0);
+	raw16(out, n);
+	raw16(out, n);
+	raw32(out, dir->len);
+	raw32(out, dir_at);
+	raw16(out, 0);
+	return out;
+}
+
+/* What @entries make, opened and the first entry read: its state, and a
+ * word of its problem. */
+static void
+assert_raw(
+	const RawEntry    *entries,
+	guint              n,
+	AxisBookFileState  opens,
+	AxisBookFileState  reads,
+	const gchar       *words
+){
+	g_autoptr(GByteArray) zip = raw_zip(entries, n);
+	g_auto(AxisBookZip) dir = { NULL, NULL };
+	AxisBookMemorySource src;
+	const gchar *problem = NULL;
+	g_autofree gchar *bytes = NULL;
+	gsize length = 0;
+
+	axis_book_source_init_memory(&src, zip->data, zip->len);
+	g_assert_cmpint(axis_book_zip_open(&src.source, AXIS_BOOK_FILE_MAX_ENTRIES, &dir, &problem), ==, opens);
+	if (opens != AXIS_BOOK_FILE_OK) {
+		if (strstr(problem, words) == NULL)
+			g_error("the problem is \"%s\", not of \"%s\"", problem, words);
+		return;
+	}
+	problem = NULL;
+	g_assert_cmpint(axis_book_zip_read(&src.source, g_ptr_array_index(dir.entries, 0), 64 * 1024 * 1024, &bytes, &length, &problem), ==,
+		reads);
+	if (reads != AXIS_BOOK_FILE_OK) {
+		if (problem == NULL || strstr(problem, words) == NULL)
+			g_error("the problem is \"%s\", not of \"%s\"", problem, words);
+	}
+}
+
+/* Spec: a ZIP's directory and its entries that disagree, are encrypted or
+ * are too many are refused, each by its own check */
+static void
+test_zip_bounds(void)
+{
+	RawEntry one[1];
+	RawEntry *many;
+	guint i;
+
+	memset(one, 0, sizeof(one));
+	one[0].name = "a.txt";
+	one[0].data = "hello";
+	assert_raw(one, 1, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_OK, NULL);
+	/* A stored entry whose two sizes differ is no entry: its text would be
+	 * as long as the larger and hold memory that was never set. */
+	one[0].size = 16 * 1024 * 1024;
+	assert_raw(one, 1, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_UNREADABLE, "disagree");
+	one[0].size = 100;
+	assert_raw(one, 1, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_UNREADABLE, "disagree");
+	one[0].size = 0;
+	one[0].packed = 3;
+	assert_raw(one, 1, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_UNREADABLE, "disagree");
+	/* The ZIP's own encryption. */
+	one[0].packed = 0;
+	one[0].flags = 1;
+	assert_raw(one, 1, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_UNREADABLE, "encrypted");
+	/* A local header that names another entry, of the same length or not. */
+	one[0].flags = 0;
+	one[0].local_name = "b.txt";
+	assert_raw(one, 1, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_UNREADABLE, "disagree");
+	one[0].local_name = "bb.txt";
+	assert_raw(one, 1, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_UNREADABLE, "disagree");
+
+	/* 10,000 entries are read, 10,001 are not. */
+	many = g_new0(RawEntry, AXIS_BOOK_FILE_MAX_ENTRIES + 1);
+	for (i = 0; i <= AXIS_BOOK_FILE_MAX_ENTRIES; i++) {
+		many[i].name = g_strdup_printf("e%u.txt", i);
+		many[i].data = "x";
+	}
+	assert_raw(many, AXIS_BOOK_FILE_MAX_ENTRIES, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_OK, NULL);
+	assert_raw(many, AXIS_BOOK_FILE_MAX_ENTRIES + 1, AXIS_BOOK_FILE_UNREADABLE, AXIS_BOOK_FILE_OK, "out of bounds");
+	for (i = 0; i <= AXIS_BOOK_FILE_MAX_ENTRIES; i++)
+		g_free((gchar *)many[i].name);
+	g_free(many);
+
+	/* A directory of 4 MiB is read, one a little larger is not: 64 entries
+	 * with a comment of 65,535 bytes each are 4,194,304 and some. */
+	many = g_new0(RawEntry, 64);
+	for (i = 0; i < 64; i++) {
+		many[i].data = "x";
+		many[i].comment = 65535;
+	}
+	{
+		gchar *names[64];
+
+		for (i = 0; i < 64; i++) {
+			names[i] = g_strdup_printf("e%02u.txt", i);
+			many[i].name = names[i];
+		}
+		assert_raw(many, 63, AXIS_BOOK_FILE_OK, AXIS_BOOK_FILE_OK, NULL);
+		assert_raw(many, 64, AXIS_BOOK_FILE_UNREADABLE, AXIS_BOOK_FILE_OK, "out of bounds");
+		for (i = 0; i < 64; i++)
+			g_free(names[i]);
+	}
+	g_free(many);
+}
+
+/* Names that a hash cannot keep apart: "Aa" and "B@" have one hash, so the
+ * names of 14 such pairs, 16,384 of them, have one hash.  @n of them, after
+ * @prefix. */
+static gchar *
+colliding(
+	const gchar *prefix,
+	guint        n
+){
+	GString *name = g_string_new(prefix);
+	guint bit;
+
+	for (bit = 0; bit < 14; bit++)
+		g_string_append(name, (n >> bit) & 1 ? "B@" : "Aa");
+	return g_string_free(name, FALSE);
+}
+
+/* An EPUB with @n entries after its package, whose names all collide.  Its
+ * manifest names three of them, one of the last. */
+static GByteArray *
+colliding_epub(guint n)
+{
+	static const gchar container[] = "<?xml version=\"1.0\"?><container version=\"1.0\" "
+		"xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" "
+		"media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+	g_autofree gchar *head = g_strnfill(200, 'x');
+	g_autofree gchar *base = g_strconcat("OEBPS/", head, NULL);
+	g_autofree RawEntry *entries = g_new0(RawEntry, n + 3);
+	g_autofree gchar *opf = NULL;
+	g_autofree gchar *last = colliding(head, n - 1);
+	GByteArray *bytes;
+	guint i;
+
+	opf = g_strdup_printf("<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" "
+		"unique-identifier=\"id\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"id\">x"
+		"</dc:identifier><dc:title>Saltmere</dc:title></metadata><manifest><item id=\"a\" href=\"%s\" "
+		"media-type=\"application/xhtml+xml\"/><item id=\"b\" href=\"%s\" media-type=\"application/xhtml+xml\"/>"
+		"</manifest><spine><itemref idref=\"a\"/><itemref idref=\"b\"/></spine></package>", head, last);
+	entries[0].name = "mimetype";
+	entries[0].data = "application/epub+zip";
+	entries[1].name = "META-INF/container.xml";
+	entries[1].data = container;
+	entries[2].name = "OEBPS/content.opf";
+	entries[2].data = opf;
+	for (i = 0; i < n; i++) {
+		entries[i + 3].name = colliding(base, i);
+		entries[i + 3].data = "x";
+	}
+	/* (n + 3 entries, and the first of them is the one that the last item
+	 * of the manifest names, with the same prefix as the rest.) */
+	bytes = raw_zip(entries, n + 3);
+	for (i = 0; i < n; i++)
+		g_free((gchar *)entries[i + 3].name);
+	return bytes;
+}
+
+/* Spec: a made-up EPUB cannot keep Axis busy for seconds: 9,990 entries,
+ * manifest ids and hrefs of one hash are read in well under the second
+ * that a table of hashes needed ten of */
+static void
+test_epub_colliding_names(void)
+{
+	g_autoptr(GByteArray) bytes = colliding_epub(AXIS_BOOK_FILE_MAX_ENTRIES - 3);
+	AxisBookMemorySource src;
+	g_autoptr(AxisBookEpub) epub = NULL;
+	const gchar *problem = NULL;
+	gint64 start = g_get_monotonic_time();
+
+	axis_book_source_init_memory(&src, bytes->data, bytes->len);
+	if (axis_book_epub_open(&src.source, &epub, &problem) != AXIS_BOOK_FILE_OK)
+		g_error("the made-up EPUB is refused: %s", problem);
+	if (axis_book_epub_read_structure(epub, &problem) != AXIS_BOOK_FILE_OK)
+		g_error("the made-up EPUB's structure is refused: %s", problem);
+	g_assert_cmpuint(axis_book_epub_get_n_items(epub), ==, 2);
+	g_assert_cmpint(axis_book_epub_get_item(epub, 1)->entry, >=, 0);
+	/* (It took more than 10 seconds with a table of hashes: 2 are allowed
+	 * for a slow machine.) */
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 2 * G_USEC_PER_SEC);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -633,5 +915,7 @@ main(int argc, char **argv)
 	g_test_add_func("/book-file/epub/package-bom-and-declaration", test_epub_package_bom_and_declaration);
 	g_test_add_func("/book-file/epub/package-decoded-size", test_epub_package_decoded_size);
 	g_test_add_func("/book-file/epub/strict-unchanged", test_epub_strict_unchanged);
+	g_test_add_func("/book-file/zip/bounds", test_zip_bounds);
+	g_test_add_func("/book-file/epub/colliding-names", test_epub_colliding_names);
 	return g_test_run();
 }

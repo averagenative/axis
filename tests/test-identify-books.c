@@ -1164,8 +1164,11 @@ test_duplicates_by_title_author(Fixture *fx, gconstpointer data)
 
 /* A title fits another folded whole, or when only one of them has a
  * subtitle; two different subtitles never fit.  A leading article on one
- * side only is no matter, and one author written "Last, First" is "First
- * Last". */
+ * side only is no matter, nor is a trailing group that names a series, and
+ * one author written "Last, First" is "First Last".  A note of the edition
+ * is no matter on the file's side only, when its title as written fits no
+ * work; one that marks a volume, a sample, an omnibus or a box set is
+ * (add-books-module, tasks 15.15 and 15.25). */
 static void
 test_title_fits(void)
 {
@@ -1189,8 +1192,12 @@ test_title_fits(void)
 		{ "Grey [Saltmere 3]", "Grey" },
 		{ "Grey", "Grey (Saltmere Bk 3)" },
 		{ "Grey (Saltmere, #3)", "Grey" },
+		{ "Grey (Saltmere Cycle, Book 3): Ashes", "Grey: Ashes" },
 		/* A year alone is no part of the title. */
-		{ "Grey (2019)", "Grey" }
+		{ "Grey (2019)", "Grey" },
+		/* An article written last, and a position joined to its series. */
+		{ "Quiet Orchard, The", "The Quiet Orchard" },
+		{ "Grey (Saltmere3)", "Grey" }
 	};
 	static const gchar *const differ[][2] = {
 		{ "The Lanternwright: Ashes", "The Lanternwright: Embers" },
@@ -1200,8 +1207,11 @@ test_title_fits(void)
 		{ "Grey (Part 1)", "Grey (Part 2)" },
 		{ "Grey (Book 3)", "Grey" },
 		{ "Grey (#2)", "Grey" },
+		{ "Grey (No. 2)", "Grey" },
 		{ "Grey (Book 3 of 5)", "Grey" },
 		{ "Grey (19)", "Grey" },
+		{ "Grey (Vol2)", "Grey" },
+		{ "Grey (v2)", "Grey" },
 		{ "Grey: Ashes (Saltmere Cycle, Book 3)", "Grey: Embers" },
 		{ "Grey (Saltmere Cycle, Book 3)", "Silver" },
 		{ "Ember Road: Book One", "Ember Road: Book Two" },
@@ -1209,7 +1219,67 @@ test_title_fits(void)
 		{ "Ember Road: Book One", "Ember Road: Book One: Notes" },
 		{ "Ember Road", "Harbor of Echoes" },
 		{ "The", "A" },
-		{ "Quiet Orchard", "Quiet Orchards" }
+		{ "Quiet Orchard", "Quiet Orchards" },
+		/* A note of the edition, as written, is part of the title. */
+		{ "Grey (Movie Tie-in Edition)", "Grey" },
+		{ "Grey", "Grey (Movie Tie-in Edition)" }
+	};
+	/* A file's title, as written or else without a note of its edition,
+	 * and a provider's work, which is never cut. */
+	static const gchar *const file_fit[][2] = {
+		{ "The Lanternwright (with bonus short story The Copperfen Gate)", "The Lanternwright" },
+		{ "The Lanternwright (with bonus short story The Copperfen Gate): A Novel", "The Lanternwright" },
+		{ "The Lanternwright (Movie Tie-in Edition)", "The Lanternwright" },
+		{ "The Lanternwright [Unabridged]", "The Lanternwright" },
+		{ "The Lanternwright (Includes an Excerpt of Embers)", "The Lanternwright" },
+		{ "The Lanternwright (10th Anniversary Edition) (Saltmere Cycle, Book 1)", "The Lanternwright" },
+		{ "Grey (25th Anniversary Edition)", "Grey" },
+		{ "Grey (2019 Edition)", "Grey" },
+		{ "Grey (Complete & Uncut)", "Grey" },
+		{ "Grey [html]", "Grey" },
+		{ "Grey (Deluxe Edition): Ashes", "Grey: Ashes" },
+		{ "Grey (Movie Tie-in Edition)", "Grey (Movie Tie-in Edition)" }
+	};
+	static const gchar *const file_differ[][2] = {
+		/* A note on the work's side is part of its title. */
+		{ "The Lanternwright", "The Lanternwright [Unabridged]" },
+		{ "Grey", "Grey (Movie Tie-in Edition)" },
+		/* A sample, an excerpt, a preview is another book than the whole. */
+		{ "Grey (Sample)", "Grey" },
+		{ "Grey (Excerpt)", "Grey" },
+		{ "Grey (Free Preview)", "Grey" },
+		/* A note with a mark of a volume or a number tells a volume. */
+		{ "Grey (Deluxe Edition, Book Two)", "Grey" },
+		{ "Grey (Illustrated, Part II)", "Grey" },
+		{ "Grey (Unabridged, Volume Three)", "Grey" },
+		{ "Grey (Deluxe Edition 2)", "Grey" },
+		{ "Grey (Deluxe Edition, Part 2)", "Grey" },
+		{ "Grey (with Notes) (Part 2)", "Grey" },
+		/* "With" alone is no note of an edition. */
+		{ "Grey (With Love)", "Grey" },
+		/* An omnibus or a box set is another book. */
+		{ "The Lanternwright (Omnibus Edition)", "The Lanternwright" },
+		{ "The Lanternwright (Deluxe Box Set)", "The Lanternwright" },
+		{ "Grey (Deluxe Edition): Ashes", "Grey: Embers" }
+	};
+	static const gchar *const bare[][2] = {
+		{ "Grey (with bonus short story The Copperfen Gate)", "Grey" },
+		{ "Grey (Movie Tie-in Edition)", "Grey" },
+		{ "Grey (Deluxe Edition): Ashes", "Grey: Ashes" },
+		{ "Grey (25th Anniversary Edition)", "Grey" },
+		{ "Grey (Plus Bonus Content)", "Grey" },
+		{ "Grey (Featuring a New Afterword)", "Grey" },
+		{ "Grey", "Grey" },
+		{ "Grey (Sample)", "Grey (Sample)" },
+		{ "Grey (Deluxe Edition, Book Two)", "Grey (Deluxe Edition, Book Two)" },
+		{ "Grey (Illustrated, Part II)", "Grey (Illustrated, Part II)" },
+		{ "Grey (Unabridged, Volume Three)", "Grey (Unabridged, Volume Three)" },
+		{ "Grey (Deluxe Edition 2)", "Grey (Deluxe Edition 2)" },
+		{ "Grey (Deluxe Edition #2)", "Grey (Deluxe Edition #2)" },
+		{ "Grey (Deluxe Edition No 2)", "Grey (Deluxe Edition No 2)" },
+		{ "Grey (With Love)", "Grey (With Love)" },
+		{ "Grey (Omnibus Edition)", "Grey (Omnibus Edition)" },
+		{ "(Deluxe Edition)", "(Deluxe Edition)" }
 	};
 	static const gchar *const authors[][2] = {
 		{ "Example, Ann", "Ann Example" },
@@ -1234,6 +1304,24 @@ test_title_fits(void)
 	for (i = 0; i < G_N_ELEMENTS(differ); i++) {
 		if (axis_books_title_fits(differ[i][0], differ[i][1]))
 			g_error("\"%s\" fits \"%s\"", differ[i][0], differ[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(file_fit); i++) {
+		g_autofree gchar *without = axis_books_bare_title(file_fit[i][0]);
+
+		if (!axis_books_title_fits(file_fit[i][0], file_fit[i][1]) && !axis_books_title_fits(without, file_fit[i][1]))
+			g_error("the file \"%s\" does not fit \"%s\"", file_fit[i][0], file_fit[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(file_differ); i++) {
+		g_autofree gchar *without = axis_books_bare_title(file_differ[i][0]);
+
+		if (axis_books_title_fits(file_differ[i][0], file_differ[i][1]) ||
+		    axis_books_title_fits(without, file_differ[i][1]))
+			g_error("the file \"%s\" fits \"%s\"", file_differ[i][0], file_differ[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(bare); i++) {
+		g_autofree gchar *got = axis_books_bare_title(bare[i][0]);
+
+		g_assert_cmpstr(got, ==, bare[i][1]);
 	}
 	for (i = 0; i < G_N_ELEMENTS(authors); i++) {
 		g_autofree gchar *first = axis_books_first_author(authors[i][0]);
@@ -1267,7 +1355,16 @@ test_title_fits(void)
 			{ "The Lanternwright: A Novel", "Ann Example", "The Lanternwright" },
 			{ "Grey: Ashes: a thriller (Saltmere Cycle #3)", "Ann Example", "Grey: Ashes" },
 			{ "The Lanternwright: Embers", "Ann Example", "The Lanternwright: Embers" },
-			{ "A Novel", "Ann Example", "A Novel" }
+			{ "A Novel", "Ann Example", "A Novel" },
+			/* A note of the edition stays: the title is first asked for as
+			 * it is written (axis_books_bare_title() leaves it out). */
+			{ "The Lanternwright (with bonus short story The Copperfen Gate): A Novel", "Example, Ann",
+			  "The Lanternwright (with bonus short story The Copperfen Gate)" },
+			{ "The Lanternwright (Movie Tie-in Edition)", "Ann Example", "The Lanternwright (Movie Tie-in Edition)" },
+			{ "Grey (Saltmere Cycle, Book 3): A Novel", "Ann Example", "Grey" },
+			{ "The Lanternwright (Omnibus Edition)", "Ann Example", "The Lanternwright (Omnibus Edition)" },
+			{ "Grey (Part 2)", "Ann Example", "Grey (Part 2)" },
+			{ "(Deluxe Edition)", "Ann Example", "(Deluxe Edition)" }
 		};
 
 		for (i = 0; i < G_N_ELEMENTS(cleaned); i++) {
@@ -1289,6 +1386,120 @@ test_title_fits(void)
 		g_assert_true(axis_books_names_family(families, "Bo Se ri"));
 		g_assert_false(axis_books_names_family(families, "Bo Sample"));
 	}
+}
+
+/* What tells a file's own title from the series and the names around it
+ * (add-books-module, tasks 16.1 to 16.4). */
+static void
+test_title_around(void)
+{
+	static const gchar *const ends[][2] = {
+		{ "Saltmere 7 - Grey", "Grey" },
+		{ "Ember - 01 - Mr.Grey", "The Mr Grey" },
+		{ "Saltmere: Tides Trilogy: The Quiet Orchard", "Quiet Orchard" },
+		{ "Saltmere: Tides Trilogy: The Quiet Orchard", "Tides Trilogy: The Quiet Orchard" }
+	};
+	static const gchar *const never[][2] = {
+		{ "Grey", "Grey" },
+		{ "Saltmere: Book Two", "Book Two" },
+		{ "Saltmere: Part III", "Part III" },
+		{ "Grey: A Novel", "A Novel" },
+		{ "Saltmere Omnibus: Grey", "Grey" },
+		{ "Saltmere Box Set - Grey", "Grey" },
+		{ "Saltmere 7 - Grey", "Silver" },
+		{ "Grey and the Quiet Orchard", "Quiet Orchard" }
+	};
+	static const gchar *const after[][2] = {
+		{ "Saltmere 2 - Grey", "Grey" },
+		{ "Ann Vale - 04 - Grey", "Grey" },
+		{ "Saltmere Trilogy: Grey", "Grey" },
+		{ "Saltmere - Grey", NULL },
+		{ "Grey: Ashes", NULL },
+		{ "Saltmere 2: A Novel", NULL },
+		{ "Grey", NULL }
+	};
+	static const gchar *const names[][3] = {
+		{ "List/008 Grey Harbor - Ann Example.epub", "Grey Harbor", "Ann Example" },
+		{ "List/Ann Example - [SALTMERE 03] - Quiet Orchard, The.mobi", "The Quiet Orchard", "Ann Example" },
+		{ "Ann Example - 1999 - Grey Harbor.epub", "Grey Harbor", "Ann Example" },
+		{ "1912 - Ann Example.epub", "1912", NULL },
+		{ "Grey Harbor.epub", "Grey Harbor", NULL },
+		{ "Ann Example - Silver.epub", "Grey Harbor", NULL },
+		{ "Ann Example - Bo Sample - Grey Harbor.epub", "Grey Harbor", NULL }
+	};
+	static const gchar *const swapped[][2] = {
+		{ "Ann Example", "Ann Example" },
+		{ "Example, Ann", "Ann Example" },
+		{ "2004 - Ann Example", "Ann Example" },
+		{ "Grey", NULL },
+		{ "Saltmere 2 - Grey", NULL },
+		{ "The Very Long Name of a Book", NULL }
+	};
+	static const gchar *const asked[][2] = {
+		{ "D. E. F. Sample", "D.E.F. Sample" },
+		{ "D.E. Sample", "D.E. Sample" },
+		{ "Cy K. Placeholder", "Cy K. Placeholder" },
+		{ "Ann Example", "Ann Example" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(ends); i++) {
+		if (!axis_books_title_ends_with(ends[i][0], ends[i][1]))
+			g_error("\"%s\" does not end with \"%s\"", ends[i][0], ends[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(never); i++) {
+		if (axis_books_title_ends_with(never[i][0], never[i][1]))
+			g_error("\"%s\" ends with \"%s\"", never[i][0], never[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(after); i++) {
+		g_autofree gchar *got = axis_books_title_after_series(after[i][0]);
+
+		g_assert_cmpstr(got, ==, after[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		g_autofree gchar *got = axis_books_name_author(names[i][0], names[i][1]);
+
+		g_assert_cmpstr(got, ==, names[i][2]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(swapped); i++) {
+		g_autofree gchar *got = axis_books_swapped_author(swapped[i][0]);
+
+		g_assert_cmpstr(got, ==, swapped[i][1]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(asked); i++) {
+		g_autofree gchar *got = axis_books_query_author(asked[i][0]);
+
+		g_assert_cmpstr(got, ==, asked[i][1]);
+	}
+	g_assert_true(axis_books_no_author(NULL));
+	g_assert_true(axis_books_no_author("Unknown"));
+	g_assert_true(axis_books_no_author("Various Authors"));
+	g_assert_false(axis_books_no_author("Ann Example"));
+}
+
+/* A text shorter than its bound is itself, and nothing after its end is
+ * read (each in a block of its own, for the sanitizer). */
+static void
+test_cut_text(void)
+{
+	static const gchar *const cut[][2] = {
+		{ "", "" },
+		{ "grey", "grey" },
+		{ "greys", "greys" },
+		{ "greyer", "greye" },
+		{ "\303\251\303\251\303\251\303\251\303\251\303\251", "\303\251\303\251\303\251\303\251\303\251" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cut); i++) {
+		g_autofree gchar *text = g_strdup(cut[i][0]);
+		g_autofree gchar *got = axis_books_cut_text(text, 5);
+		g_autofree gchar *whole = axis_books_cut_text(text, 1000);
+
+		g_assert_cmpstr(got, ==, cut[i][1]);
+		g_assert_cmpstr(whole, ==, cut[i][0]);
+	}
+	g_assert_null(axis_books_cut_text(NULL, 5));
 }
 
 /* From the import folder's first run on a real library: a file whose title
@@ -1608,6 +1819,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/by-isbn", Fixture, NULL, test_duplicates_by_isbn);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/by-title-author", Fixture, NULL, test_duplicates_by_title_author);
 	g_test_add_func("/books/match/title-fits", test_title_fits);
+	g_test_add_func("/books/match/title-around", test_title_around);
+	g_test_add_func("/books/match/cut-text", test_cut_text);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/article-and-last-first", Fixture, NULL, test_article_and_last_first);
 	AXIS_TEST_ADD_DB_CASE("/identify/books/provider-silent", Fixture, NULL, test_provider_silent);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/siblings", Fixture, NULL, test_duplicates_siblings);

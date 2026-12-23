@@ -58,6 +58,7 @@
 
 #include <string.h>
 
+#include "meta/axis-meta-json.h"
 #include "meta/axis-meta-limit.h"
 #include "meta/axis-meta-oauth-parse.h"
 
@@ -104,6 +105,7 @@ struct _AxisMetaSignin
 	gint64        day_reset_us;	/* (lock) real time, or 0 */
 	gint64        day_number;	/* (lock) the UTC day of day_count */
 	gint64        day_count;	/* (lock) queries sent that day */
+	gint64        share_count;	/* (lock) of them, asked with a share (the refresh of follows) */
 };
 
 typedef struct _AxisMetaSignin AxisMetaSignin;
@@ -382,6 +384,7 @@ roll_day(AxisMetaSignin *s)
 	if (today != s->day_number) {
 		s->day_number = today;
 		s->day_count = 0;
+		s->share_count = 0;
 	}
 	if (s->day_reset_us != 0 && now >= s->day_reset_us) {
 		/* The provider's day renewed: what it said is old. */
@@ -840,13 +843,40 @@ query_once(
 	g_mutex_lock(&s->lock);
 	roll_day(s);
 	s->day_count++;
+	if (fetch->share_limit > 0)
+		s->share_count++;
 	g_mutex_unlock(&s->lock);
 	ok = axis_http_post_graphql(&config, document, variables, n_variables, body, &response, &local);
 	axis_meta_secret_free(auth);
 	note_limits(fetch, &response);
 	*status = response.status;
 	if (ok) {
+		gsize length = 0;
+		const gchar *data = g_bytes_get_data(*body, &length);
+		AxisMetaGraphqlRefusal kind = AXIS_META_GRAPHQL_ANSWERED;
+
+		/* A 2xx is an answer for the limiter, whatever its "errors" say: an
+		 * error that the question no longer fits the schema cannot be read;
+		 * one that the sign-in was refused is as an HTTP 401; any other is
+		 * the provider's trouble, tried again later but no back-off for every
+		 * question (add-books-module, design.md, "Reading Hardcover's
+		 * answers"). */
 		axis_meta_limiter_answered(provider->limiter);
+		if (!axis_meta_json_graphql_answered(info->label, data, length, &kind, &local)) {
+			g_clear_pointer(body, g_bytes_unref);
+			axis_http_response_clear(&response);
+			if (kind != AXIS_META_GRAPHQL_SIGNIN) {
+				g_propagate_error(error, g_steal_pointer(&local));
+				return FALSE;
+			}
+			*status = 401;
+			if (quiet_401)
+				g_set_error(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_STATUS, "%s", local->message);
+			else
+				g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE,
+					"%s refused the access token it had just given Axis; it is asked again later", info->label);
+			return FALSE;
+		}
 		axis_http_response_clear(&response);
 		return TRUE;
 	}
@@ -917,6 +947,18 @@ axis_meta_fetch_graphql(
 		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED,
 			"%s's %" G_GINT64_FORMAT " questions for today are used up; it is asked again after %s",
 			provider->info->label, limit, when);
+		return FALSE;
+	}
+	/* The refresh of follows keeps to its share, so that a person's
+	 * searches and adds keep the rest of the day (add-books-module). */
+	if (fetch->share_limit > 0 && s->share_count >= fetch->share_limit) {
+		g_autofree gchar *when = time_text((s->day_number + 1) * 86400 * G_USEC_PER_SEC);
+		gint64 share = fetch->share_limit;
+
+		g_mutex_unlock(&s->lock);
+		g_set_error(error, AXIS_META_ERROR, AXIS_META_ERROR_RATE_LIMITED,
+			"the refresh of follows has used its %" G_GINT64_FORMAT " questions of %s for today; it goes on after %s",
+			share, provider->info->label, when);
 		return FALSE;
 	}
 	g_mutex_unlock(&s->lock);
@@ -1379,6 +1421,7 @@ axis_meta_signin_get_status(
 	g_autofree gchar *client = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	gboolean held;
+	gboolean recorded;
 
 	memset(status, 0, sizeof(*status));
 	g_return_if_fail(self != NULL);
@@ -1391,6 +1434,7 @@ axis_meta_signin_get_status(
 	g_mutex_lock(&s->lock);
 	budget_of(s, provider->info, &status->budget_limit, &status->budget_used, &status->budget_reset_us,
 		&status->budget_from_provider);
+	status->share_used = s->share_count;
 	status->problem = g_strdup(s->problem);
 	g_mutex_unlock(&s->lock);
 	if (client == NULL)
@@ -1405,8 +1449,13 @@ axis_meta_signin_get_status(
 		        " FROM meta_signin WHERE provider = $1", 1, params, &result, NULL))
 			g_clear_pointer(&result, axis_db_result_free);
 	}
+	/* A sign-in approved a moment ago holds its refresh token before its
+	 * row says since when (signed_in() stores the one, then records the
+	 * other): until then, and while its poller has not ended, it is still
+	 * waiting, so that "signed in" is never said without its time. */
+	recorded = result != NULL && axis_db_result_get_n_rows(result) > 0 && !axis_db_result_is_null(result, 0, 0);
 	g_mutex_lock(&s->lock);
-	if (s->device_code != NULL && !held) {
+	if (s->device_code != NULL && (!held || !recorded)) {
 		status->state = AXIS_META_SIGNIN_WAITING;
 		status->user_code = g_strdup(s->user_code);
 		status->link = g_strdup(s->link);
@@ -1427,6 +1476,25 @@ axis_meta_signin_get_status(
 			axis_db_result_get_int64(result, 0, 1, &status->ended_us);
 		}
 	}
+}
+
+gint64
+axis_meta_signin_share_used(
+	AxisMeta    *self,
+	const gchar *name
+){
+	AxisMetaProviderEntry *provider;
+	gint64 used;
+
+	g_return_val_if_fail(self != NULL, 0);
+
+	if ((provider = signin_entry(self, name, NULL)) == NULL)
+		return 0;
+	g_mutex_lock(&provider->signin->lock);
+	roll_day(provider->signin);
+	used = provider->signin->share_count;
+	g_mutex_unlock(&provider->signin->lock);
+	return used;
 }
 
 void

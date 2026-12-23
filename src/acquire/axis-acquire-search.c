@@ -102,13 +102,14 @@ typedef struct
 	gboolean               how_begun;	/* "Asked ...: " was just written */
 	GString               *source_errors;
 	guint                  n_sources;
-	gboolean               usenet_usable;
-	gboolean               torrent_usable;
+	gboolean               answered;	/* one of them answered now, and not from what it kept of an earlier day */
+	AxisAcquireClients     clients;
 	gint64                 search_id;
 	GPtrArray             *deferred;	/* Deferred */
 	gchar                 *phrase_no_match;
 	gchar                 *phrase_ambiguous;
 	gchar *plugin_words;	/* what request.title points at, when a plugin gave it */
+	gint64                 source_later_us;	/* what can be had waits at a direct source until then; 0 no */
 } Search;
 
 static void
@@ -152,14 +153,6 @@ profile_noun(const AxisAcquire *self)
 {
 	return self->info->own != NULL && self->info->own->profile_noun != NULL ? self->info->own->profile_noun :
 		"quality profile";
-}
-
-static gboolean
-protocol_usable(
-	const Search         *s,
-	AxisDownloadProtocol  protocol
-){
-	return protocol == AXIS_DOWNLOAD_USENET ? s->usenet_usable : s->torrent_usable;
 }
 
 /* ── The household's players, for the players preference ────────── */
@@ -542,6 +535,7 @@ grab_release(
 	g_autoptr(GError) failure = NULL;
 	AxisIndexerFetched fetched;
 	AxisDownloadRequest request;
+	g_autofree gchar *reference = NULL;
 	gint64 grab_id = 0;
 	gint64 download_id = 0;
 	const gchar *block = NULL;
@@ -560,7 +554,28 @@ grab_release(
 		*grab_id_out = grab_id;
 
 	memset(&fetched, 0, sizeof(fetched));
-	if (!axis_indexers_fetch(self->indexers, spec->release_id, g->cancellable, &fetched, &failure)) {
+	if (spec->protocol == AXIS_DOWNLOAD_DIRECT) {
+		g_autofree gchar *why = NULL;
+		gboolean expired = FALSE;
+
+		/* The module's own source: nothing is fetched here, the built-in
+		 * client does it; it is sent what the module calls the release. */
+		if (self->info->sources == NULL) {
+			why = g_strdup("no direct source is set up for it.");
+		} else if (!self->info->sources->reference(self->data, spec->release_id, &reference, &expired, &why, error)) {
+			record_outcome(self, g, grab_id, AXIS_ACQUIRE_GRAB_SOURCE_ERROR, 0, NULL, "its source could not be read",
+				NULL, FALSE, NULL);
+			return FALSE;
+		}
+		if (reference == NULL) {
+			/* Its source's reason (or its search has expired), nothing against
+			 * the release: no blocklist. */
+			*result = expired ? AXIS_ACQUIRE_GRAB_BAD_RELEASE : AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+			*problem = sentence("", why != NULL ? why : "its source cannot give it now");
+			return record_outcome(self, g, grab_id, *result, 0, NULL, *problem, NULL, FALSE, error);
+		}
+		fetched.protocol = AXIS_DOWNLOAD_DIRECT;
+	} else if (!axis_indexers_fetch(self->indexers, spec->release_id, g->cancellable, &fetched, &failure)) {
 		if (g_error_matches(failure, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_CANCELLED)) {
 			record_outcome(self, g, grab_id, AXIS_ACQUIRE_GRAB_SOURCE_ERROR, 0, NULL, "the search was stopped", NULL,
 				FALSE, NULL);
@@ -588,6 +603,7 @@ grab_release(
 	request.protocol = fetched.protocol;
 	request.file = fetched.file;
 	request.magnet = fetched.magnet;
+	request.address = reference;
 	request.release_name = spec->name;
 	request.title_id = g->want->title_id;
 	request.title_label = g->want->label;
@@ -616,6 +632,12 @@ grab_release(
 	} else if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_EXISTS)) {
 		*result = AXIS_ACQUIRE_GRAB_BAD_RELEASE;
 		*problem = sentence("the client has it in progress already, for something else: ", failure->message);
+	} else if (spec->protocol == AXIS_DOWNLOAD_DIRECT && !g_error_matches(failure, AXIS_DOWNLOAD_ERROR,
+	           AXIS_DOWNLOAD_ERROR_INVALID)) {
+		/* Not a client that failed, and nothing against the release: its
+		 * source, or the disk, cannot take it now. */
+		*result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+		*problem = sentence("", failure->message);
 	} else if (g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_INVALID) ||
 	           g_error_matches(failure, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED)) {
 		*result = AXIS_ACQUIRE_GRAB_BAD_RELEASE;
@@ -830,6 +852,7 @@ typedef struct
 	gint                            retention_days;
 	gboolean                        upgrades_never;
 	gint64                          now_us;
+	AxisAcquireKindOrder            order;	/* a module's own decision's (books) */
 	Players                         players;
 	gboolean                        players_read;
 } Around;
@@ -846,6 +869,7 @@ around_init(
 	a->languages = axis_acquire_setting_languages(self);
 	a->protocol = g_strcmp0(protocol, "usenet") == 0 ? AXIS_QUALITY_PROTOCOL_USENET :
 		g_strcmp0(protocol, "torrent") == 0 ? AXIS_QUALITY_PROTOCOL_TORRENT : AXIS_QUALITY_PROTOCOL_ANY;
+	(void)axis_acquire_kind_order_read(protocol, &a->order);
 	a->retention_days = (gint)axis_acquire_setting_integer(self, self->info->setting_retention, 0);
 	/* With "never" no release is an upgrade over a file on disk: a search
 	 * by hand lists them as such, and only Grab this one takes one. */
@@ -914,7 +938,7 @@ decide(Search *s)
 		/* The module's own profile decides each release (books); ranked by
 		 * the keys it sets, as any. */
 		memset(&own, 0, sizeof(own));
-		own.protocol = around.protocol;
+		own.order = around.order;
 		own.retention_days = around.retention_days;
 		own.now_us = s->now_us;
 		for (i = 0; i < s->considered->len; i++) {
@@ -1259,12 +1283,12 @@ wait_steps(const Search *s)
 	AxisQualityWaits waits;
 	guint i;
 
-	if (s->want != NULL && s->plugin_later_us > 0 && s->want->pace_ids != NULL) {
+	if (s->want != NULL && (s->plugin_later_us > 0 || s->source_later_us > 0) && s->want->pace_ids != NULL) {
 		for (i = 0; i < s->want->pace_ids->len; i++) {
 			AxisAcquireWait step;
 
 			step.id = g_array_index(s->want->pace_ids, gint64, i);
-			step.since_us = s->plugin_later_us;
+			step.since_us = s->plugin_later_us > 0 ? s->plugin_later_us : s->source_later_us;
 			g_array_append_val(steps, step);
 		}
 		return steps;
@@ -1335,13 +1359,16 @@ finish_search(
 	if (g_strcmp0(s->cause, "list") != 0) {
 		g_autoptr(GArray) steps = wait_steps(s);
 
-		ok = ok && axis_acquire_pace_steps(s->self, conn, s->want->pace_ids, steps, outcome, error);
+		ok = ok && (g_strcmp0(s->cause, "arrived") == 0 ?
+			axis_acquire_pace_arrived(s->self, conn, s->want->pace_ids, steps, outcome, error) :
+			axis_acquire_pace_steps(s->self, conn, s->want->pace_ids, steps, outcome, error));
 	}
 	ok = ok && axis_acquire_eventf(s->self, conn, s->want->owner_id, s->want, "searched", s->user, s->search_id, grab_id,
 		error, "%s%s%s%s", g_strcmp0(s->cause, "scheduled") == 0 ? "Scheduled search. " :
 		g_strcmp0(s->cause, "retry") == 0 ? "Search for the next best. " : g_strcmp0(s->cause, "added") == 0 ?
 		"Search on adding. " : g_strcmp0(s->cause, "profile") == 0 ? "Search after the quality profile changed. " :
 		g_strcmp0(s->cause, "list") == 0 ? "Manual search. " :
+		g_strcmp0(s->cause, "arrived") == 0 ? "Search after a source's list came. " :
 		"", s->how != NULL && s->how->len > 0 ? s->how->str : "",
 		s->how != NULL && s->how->len > 0 ? ". " : "", text != NULL ? text : outcome);
 	for (i = 0; ok && s->deferred != NULL && i < s->deferred->len; i++) {
@@ -1400,6 +1427,7 @@ code_phrase(
 		{ "book_audio", "an audio release" },
 		{ "book_category", "not in a book category" },
 		{ "book_refused_word", "with a word the profile refuses" },
+		{ AXIS_ACQUIRE_REASON_SOURCE_WAITS, "at a direct source that cannot give it now" },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -1471,10 +1499,12 @@ rejection_summary(const Search *s)
 
 /* Whether some release was rejected for the profile's wait and nothing
  * else (not on the blocklist, nor left by the module): how many, and the
- * earliest moment one of them is accepted from. */
+ * earliest moment one of them is accepted from.  With @code another reason's
+ * (a direct source that cannot give it now). */
 static gboolean
-waiting_only(
+waiting_for(
 	const Search *s,
+	const gchar  *code,
 	guint        *n,
 	gint64       *until
 ){
@@ -1491,7 +1521,7 @@ waiting_only(
 		for (k = 0; only && k < c->verdict->reasons->len; k++) {
 			const AxisQualityReason *r = g_ptr_array_index(c->verdict->reasons, k);
 
-			only = g_strcmp0(r->code, "wait") == 0;
+			only = g_strcmp0(r->code, code) == 0;
 		}
 		if (!only)
 			continue;
@@ -1500,6 +1530,15 @@ waiting_only(
 			*until = c->verdict->wait_until_us;
 	}
 	return *n > 0;
+}
+
+static gboolean
+waiting_only(
+	const Search *s,
+	guint        *n,
+	gint64       *until
+){
+	return waiting_for(s, "wait", n, until);
 }
 
 /*
@@ -1710,6 +1749,62 @@ ask_for_words(Search *s)
 	s->request.title = s->plugin_words;
 }
 
+/*
+ * The module's own sources of releases (a book's direct sources), after the
+ * indexers: with none on, nothing is asked and the search is as it is
+ * without them.  What each found is read as one more answer.
+ */
+static gboolean
+ask_own_sources(
+	Search  *s,
+	GError **error
+){
+	AxisIndexerSearchResult *result = NULL;
+	gboolean answered = FALSE;
+	gboolean later = FALSE;
+	guint i;
+
+	if (s->self->info->sources == NULL || !s->clients.direct)
+		return TRUE;
+	if (!s->self->info->sources->search(s->self->data, s->want, &s->request, s->cancellable, &result, error))
+		return FALSE;
+	for (i = 0; result->parts != NULL && i < result->parts->len; i++) {
+		const AxisIndexerSearchPart *part = g_ptr_array_index(result->parts, i);
+
+		s->n_sources++;
+		if (part->asked && part->problem == NULL) {
+			g_string_append_printf(s->how, "%s%s, a direct source%s: %u %s", s->how->len > 0 ? "; " : "", part->name,
+				part->cached ? ", from a search a moment ago" : part->kept ? ", from an answer that was kept" : "",
+				part->n_releases, part->n_releases == 1 ? "release" : "releases");
+			answered = TRUE;
+			s->answered = s->answered || !part->kept;
+		} else if (part->not_asked != NULL) {
+			g_string_append_printf(s->how, "%s%s not asked, %s", s->how->len > 0 ? "; " : "", part->name,
+				part->not_asked);
+			later = later || part->later;
+		} else if (part->problem != NULL) {
+			g_string_append_printf(s->source_errors, "%s%s: %s", s->source_errors->len > 0 ? "; " : "", part->name,
+				part->problem);
+		} else if (part->later) {
+			g_string_append_printf(s->how, "%s%s, a direct source that answers later", s->how->len > 0 ? "; " : "",
+				part->name);
+			later = TRUE;
+		}
+	}
+	/* One that answers later is an answer without releases when nothing else
+	 * was there to ask.  When something was, and failed, the search has failed:
+	 * that says nothing of what is searched for. */
+	if (later && s->results->len == 0 && s->source_errors->len == 0)
+		answered = TRUE;
+	/* (One that was not asked, or did not answer, is no answer: a search that
+	 * nothing answered is not "nothing found".) */
+	if (answered)
+		g_ptr_array_add(s->results, result);
+	else
+		axis_indexer_search_result_free(result);
+	return TRUE;
+}
+
 /* Every enabled indexer and source at once (the layer asks them each within
  * its own limits and merges what they found); an automatic search leaves
  * out an indexer near its daily allowance. */
@@ -1775,6 +1870,7 @@ ask_indexers(
 		g_string_append(s->how, "no indexer answered");
 	}
 	g_ptr_array_add(s->results, result);
+	s->answered = TRUE;
 	/* What else the module asks for (none, for every search but an anime
 	 * series'): after the first request, and only when it could be made. */
 	for (i = 0; more && i < s->want->asks->len; i++) {
@@ -1984,7 +2080,7 @@ try_grabs(
 		GrabSpec g;
 		AxisAcquireGrabResult result = AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
 
-		if (!protocol_usable(s, c->release->protocol)) {
+		if (!axis_acquire_clients_take(&s->clients, c->release->protocol)) {
 			c->note = g_strdup_printf("Passed over: no usable download client takes %s releases.",
 				axis_download_protocol_label(c->release->protocol));
 			no_client = TRUE;
@@ -2065,9 +2161,11 @@ try_grabs(
 		case AXIS_ACQUIRE_GRAB_NO_CLIENT:
 			c->note = g_strdup_printf("Not sent: %s", problem);
 			if (c->release->protocol == AXIS_DOWNLOAD_USENET)
-				s->usenet_usable = FALSE;
+				s->clients.usenet = FALSE;
+			else if (c->release->protocol == AXIS_DOWNLOAD_TORRENT)
+				s->clients.torrent = FALSE;
 			else
-				s->torrent_usable = FALSE;
+				s->clients.direct = FALSE;
 			no_client = TRUE;
 			break;
 		case AXIS_ACQUIRE_GRAB_BAD_RELEASE:
@@ -2123,14 +2221,14 @@ try_grabs(
 
 			if (c->release->protocol == AXIS_DOWNLOAD_TORRENT)
 				torrents = TRUE;
-			else
+			else if (c->release->protocol == AXIS_DOWNLOAD_USENET)
 				usenet = TRUE;
 		}
 		*outcome = "no_client";
 		*text = g_strdup_printf("%u acceptable %s found, but no usable download client takes %s: set up or switch "
 			"on a client for %s. Nothing was sent.", order->len, order->len == 1 ? "release was" : "releases were",
 			order->len == 1 ? "it" : "them", torrents && usenet ? "torrents or Usenet" : torrents ? "torrents" :
-			"Usenet");
+			usenet ? "Usenet" : "its kind of release");
 	}
 	return TRUE;
 }
@@ -2241,11 +2339,11 @@ axis_acquire_run_search(
 			volume != NULL ? volume->name : s.want->volume_name != NULL ? s.want->volume_name : "a volume");
 		goto finish;
 	}
-	if (!axis_acquire_read_clients(self, &s.usenet_usable, &s.torrent_usable, error)) {
+	if (!axis_acquire_read_clients(self, &s.clients, error)) {
 		ok = FALSE;
 		goto out;
 	}
-	if (!s.usenet_usable && !s.torrent_usable) {
+	if (!s.clients.usenet && !s.clients.torrent && !s.clients.direct) {
 		outcome = "no_client";
 		text = g_strdup("No download client is set up and switched on (or every one refused its secret, or cannot take "
 			"Axis's downloads as it is set up): nothing was searched for or sent. Add one, or see what it says, under "
@@ -2272,7 +2370,7 @@ axis_acquire_run_search(
 	}
 
 	/* 3. The indexers. */
-	if (!ask_indexers(&s, error)) {
+	if (!ask_indexers(&s, error) || !ask_own_sources(&s, error)) {
 		ok = FALSE;
 		goto out;
 	}
@@ -2370,6 +2468,18 @@ axis_acquire_run_search(
 				"first. From %s %s accepted, if nothing better comes.%s Of the %u found: %s.", s.considered->len,
 				s.considered->len == 1 ? "release was" : "releases were", s.want->profile_name, day, held, failed,
 				s.considered->len, summary);
+		} else if (waiting_for(&s, AXIS_ACQUIRE_REASON_SOURCE_WAITS, &waiting, &until)) {
+			/* What the profile accepts is at a direct source that cannot give
+			 * it now: the title waits, and is searched for again then. */
+			g_autoptr(GDateTime) when = g_date_time_new_from_unix_utc(until / G_USEC_PER_SEC);
+			g_autofree gchar *at = when != NULL ? g_date_time_format(when, "%Y-%m-%d %H:%M UTC") : g_strdup("later");
+
+			s.source_later_us = until;
+			outcome = "waiting";
+			text = g_strdup_printf("%u %s found, and what the profile %s accepts is at a direct source that cannot give "
+				"it now (%u %s): it is searched for again from %s. Of the %u found: %s.", s.considered->len,
+				s.considered->len == 1 ? "release was" : "releases were", s.want->profile_name, waiting,
+				waiting == 1 ? "release" : "releases", at, s.considered->len, summary);
 		} else if (blocked > 0 && by_person > 0) {
 			/* Not all of them failed: a person put some there. */
 			outcome = "exhausted";
@@ -2398,7 +2508,17 @@ axis_acquire_run_search(
 		ok = FALSE;
 		goto out;
 	}
-	if (s.source_errors->len > 0) {
+	/* What a source kept of an earlier day, with nothing in it to take, is no
+	 * answer of today: with every other one failed, this is a search that could
+	 * not be made, and it says nothing of what is searched for. */
+	if (!list && !s.answered && s.source_errors->len > 0 && report.tries == 0 && (strcmp(outcome, "nothing_found") == 0 ||
+	    strcmp(outcome, "none_acceptable") == 0 || strcmp(outcome, "exhausted") == 0)) {
+		g_autofree gchar *kept = g_steal_pointer(&text);
+
+		outcome = "indexer_error";
+		text = g_strdup_printf("The indexers could not be searched: %s. An answer that was kept has nothing to take: %s",
+			s.source_errors->str, kept);
+	} else if (s.source_errors->len > 0) {
 		g_autofree gchar *more = g_strdup_printf("%s (Not every indexer answered: %s.)", text, s.source_errors->str);
 
 		g_free(text);
@@ -2578,8 +2698,7 @@ axis_acquire_grab_stored(
 	AxisAcquireTarget own = *target;
 	AxisAcquireCandidate *candidate = NULL;
 	const gchar *skipped = NULL;
-	gboolean usenet = FALSE;
-	gboolean torrent = FALSE;
+	AxisAcquireClients clients;
 	guint n_replaced = 0;
 	guint n_forced = 0;
 	gboolean kept_ticked = FALSE;
@@ -2866,7 +2985,24 @@ axis_acquire_grab_stored(
 		*result = AXIS_ACQUIRE_GRAB_OFFLINE;
 		goto out;
 	}
-	if (!axis_indexers_get_release(self->indexers, candidate->release_id, &release, &local)) {
+	if (candidate->protocol == AXIS_DOWNLOAD_DIRECT) {
+		g_autofree gchar *reference = NULL;
+		gboolean expired = FALSE;
+
+		/* The module's own source's: still known, and to be had now. */
+		if (self->info->sources == NULL) {
+			*result = AXIS_ACQUIRE_GRAB_EXPIRED;
+			goto out;
+		}
+		if (!self->info->sources->reference(self->data, candidate->release_id, &reference, &expired, problem, error)) {
+			ok = FALSE;
+			goto out;
+		}
+		if (reference == NULL) {
+			*result = expired ? AXIS_ACQUIRE_GRAB_EXPIRED : AXIS_ACQUIRE_GRAB_SOURCE_ERROR;
+			goto out;
+		}
+	} else if (!axis_indexers_get_release(self->indexers, candidate->release_id, &release, &local)) {
 		if (g_error_matches(local, AXIS_INDEXER_ERROR, AXIS_INDEXER_ERROR_NOT_FOUND)) {
 			*result = AXIS_ACQUIRE_GRAB_EXPIRED;
 		} else {
@@ -2875,11 +3011,11 @@ axis_acquire_grab_stored(
 		}
 		goto out;
 	}
-	if (!axis_acquire_read_clients(self, &usenet, &torrent, error)) {
+	if (!axis_acquire_read_clients(self, &clients, error)) {
 		ok = FALSE;
 		goto out;
 	}
-	if (!(candidate->protocol == AXIS_DOWNLOAD_USENET ? usenet : torrent)) {
+	if (!axis_acquire_clients_take(&clients, candidate->protocol)) {
 		*result = AXIS_ACQUIRE_GRAB_NO_CLIENT;
 		*problem = g_strdup_printf("no usable download client takes %s releases",
 			axis_download_protocol_label(candidate->protocol));

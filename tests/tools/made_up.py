@@ -136,6 +136,9 @@ NAMED_HOSTS = (
     # Open Library's covers are served from; hardcover.app is where an
     # administrator approves the project's Hardcover client.
     "openlibrary.org", "archive.org", "hardcover.app",
+    # The status page that the card of Library Genesis links to: it shows which
+    # addresses answer, so that the project names none.
+    "open-slum.org",
     # The sites supported by name (A18, A58), the mirrors and caches their
     # design names, and the public trackers a magnet link is given.
     "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "yts.pw", "movies-api.accel.li", "eztvx.to",
@@ -148,6 +151,9 @@ NAMED_HOSTS = (
     "trash-guides.info",
     # The one site the YouTube downloader takes addresses of (add-youtube-downloader).
     "youtube.com", "youtu.be",
+    # The IRC network where Axis's IRC source of books goes unless it is set
+    # otherwise, and its rules (add-books-module 5b).
+    "irchighway.net",
     # Standards and schemas.
     "newznab.com", "newznab.readthedocs.io", "torznab.com", "torznab.github.io", "newzbin.com", "w3.org",
     "purl.org", "htmx.org", "gnu.org", "fsf.org", "openssh.com",

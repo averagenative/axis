@@ -39,6 +39,8 @@
  * AXIS_BOOK_EPUB_CACHE_IDLE_US unused.  A container read holds no
  * descriptor: each entry is read through the source its caller gives.
  *
+ * The archive itself is read by axis-book-zip.h.
+ *
  * GLib and GIO only, no file of its own opened: in the fuzz library.
  */
 
@@ -48,6 +50,7 @@
 #include <glib.h>
 
 #include "import/axis-book-file.h"
+#include "import/axis-book-zip.h"
 #include "indexer/axis-indexer-xml.h"
 
 G_BEGIN_DECLS
@@ -57,37 +60,6 @@ G_BEGIN_DECLS
 #define AXIS_BOOK_EPUB_MAX_PATH        1024	/* bytes of a name resolved */
 #define AXIS_BOOK_EPUB_CACHE_FILES     4
 #define AXIS_BOOK_EPUB_CACHE_IDLE_US   (G_GINT64_CONSTANT(10) * 60 * G_USEC_PER_SEC)
-
-/* Where an EPUB's bytes are read from. */
-typedef struct
-{
-	guint64             size;
-	AxisBookFileReadAt  read_at;
-	gpointer            data;
-} AxisBookSource;
-
-/* A source that reads a descriptor with pread(). */
-void
-axis_book_source_init_fd(
-	AxisBookSource *src,
-	gint            fd,
-	guint64         size
-);
-
-/* A source that reads memory, which must outlive it. */
-typedef struct
-{
-	AxisBookSource  source;
-	const guint8   *bytes;
-	gsize           length;
-} AxisBookMemorySource;
-
-void
-axis_book_source_init_memory(
-	AxisBookMemorySource *src,
-	const guint8         *bytes,
-	gsize                 length
-);
 
 /**
  * AxisBookEpubItem:

@@ -4,8 +4,10 @@ This page shows you how to give Books an import folder: a folder that you
 copy ebook files into, and that Axis files them from. Axis waits until each
 file stops changing, checks it, finds its book, adds the book to Books when
 it isn't there yet, and moves the file into a Books folder that Axis keeps.
-A file that Axis can't file stays where it is, and the **Import folder**
-page lists it with the reason. The example import folder is `books-import`
+It then cleans up after the book: a second copy of it, and the covers and
+other small files left beside it, go to the recycle folder of the disk, and
+a folder left empty is removed. A file that Axis can't file stays where it
+is, and the **Import folder** page lists it with the reason. The example import folder is `books-import`
 on the disk at `/srv/media`, the example Books folder is `Books` on the same
 disk, and the example book is "The Saltmere Ledger" by Ann Example. Allow
 about 10 minutes.
@@ -89,7 +91,11 @@ for each import folder.
 3. Leave **Add books that Books does not have yet** selected for Axis to add
    each new book, monitored. Clear it for Axis to file only the books that
    Books has, and to list the others for you.
-4. Select **Save**.
+4. Leave **Clean up after filing** selected for Axis to clean up after each
+   book that it files. Clear it for Axis to move nothing out of the folder
+   but the books that it files. See
+   [Clean up after filing](#clean-up-after-filing).
+5. Select **Save**.
 
 Until a folder is chosen, Axis checks and identifies the files that you put
 into the import folder, but moves none of them.
@@ -122,8 +128,9 @@ at once, Axis files them over several minutes.
 Axis passes by, and doesn't list, a name that begins with a dot and a name
 that ends in `.part`, `.partial`, `.crdownload`, `.download`, `.tmp`,
 `.temp` or `~`, which programs use for a file they're still writing.
-Covers, `.opf` files and other files that aren't books stay where they are,
-and the folder's card counts them.
+The folder's card counts the covers, `.opf` files and other files that
+aren't books. Axis takes them away only when it cleans up after a book. See
+[Clean up after filing](#clean-up-after-filing).
 
 ## What Axis does with each file
 
@@ -135,10 +142,20 @@ and the folder's card counts them.
    nothing of the read.
 2. **Finds its book**: by the ISBN that the file gives, then by its title
    and first author at the details provider, then by the names of its
-   folders (`Author/Title/file` or `Author - Title/file`). Exactly one work
-   must fit; Axis never guesses. What the file says of itself comes first:
+   folders (`Author/Title/file` or `Author - Title/file`). One work must
+   fit, or stand out from the others that do. What the file says of itself
+   comes first:
    - Axis trusts an ISBN only when its book fits the file's own title and
-     authors. When it doesn't, the file waits for you with both books.
+     authors. When it doesn't, the file waits for you with both books,
+     unless one other book has exactly the file's title and author and the
+     file's name says the same.
+   - When Hardcover lists a book twice, or lists its volumes, radio plays
+     and comics beside it, Axis takes the entry with exactly the file's
+     title and author. Of two such entries, Axis takes the one that Books
+     has already, otherwise the one that most people read.
+   - Axis also reads a title with its series in front, such as "Saltmere 2 -
+     Grey", and a file that has its title and author swapped. See
+     [How Axis matches a title](29-find-and-download-a-book.md#how-axis-matches-a-title).
    - Axis uses the folders' names only when the file gives no title, or
      when the names fit the file's title. A PDF often gives no title, so
      it's found by its folders' names. A file whose title Axis doesn't find,
@@ -163,6 +180,27 @@ and the folder's card counts them.
    the book's history. Axis makes an EPUB copy of a MOBI, AZW or AZW3 book
    as for a downloaded one.
 
+When one look finds several files of one book, such as an EPUB and a MOBI
+in one folder, Axis files the one whose format comes first in the folder's
+format profile. In the built-in profiles, EPUB comes before AZW3, AZW3
+before MOBI, and MOBI before PDF. The others are second copies. So that
+the best format is the one filed, a file waits:
+
+- While another file in its folder is still settling or still to be
+  identified. At the top of the import folder, only a file of the same
+  name with another ending holds it, such as `saltmere.epub` for
+  `saltmere.mobi`.
+- While a file of its book of a better format waits for you or is still to
+  be moved, and, in one run, once the best format of its book wasn't filed.
+
+A file that comes after its book has a file is a second copy: Axis never
+replaces a file that a book has. When its format is the same as the book's
+file or a worse one, Axis treats it as described in
+[Clean up after filing](#clean-up-after-filing). When its format is a
+better one, it waits for you with "A better format than the file Axis
+has": select **Delete this file** or **Dismiss**, or replace the book's
+file yourself.
+
 The **Moved in the last hour** card lists each file that Axis filed, with
 where it went and whether Axis added its book.
 
@@ -178,12 +216,88 @@ the work area of its disk. The **Import folder** page lists it with
 **Where it is**, and Axis lets the row go once you move the file away. A
 new file at the old name is a new file to Axis.
 
+## Clean up after filing
+
+With **Clean up after filing** selected, which it is for a new import
+folder, Axis cleans up after each book that it files:
+
+- **Second copies.** A file that Axis checked and matched to a book that
+  has a file, with the same certainty that a move needs, is a second copy.
+  When its format is the same as the book's file, or one that the folder's
+  format profile names after it, Axis moves it to the recycle folder,
+  wherever it is in the import folder, even at the top. The book's history
+  says "A second copy, MOBI, was removed from the import folder Book
+  import". Axis checks the book's files again right before the move. A
+  second copy of a better format waits for you.
+- **What is left of a book.** Once no book file is left in the folder that
+  held a filed book, a second copy that Axis removed, or a file that you
+  deleted, Axis moves the small files that go with a book from that folder
+  and the folders below it to the recycle folder: images (`.jpg`, `.jpeg`,
+  `.png`, `.gif`, `.webp`), `.opf`, `.nfo`, `.url`, `.sfv`, `.md5`, `.nzb`
+  and `.torrent` files, `.txt` files of 64 KiB at most, `Thumbs.db`,
+  `.DS_Store`, `desktop.ini`, and the `._` files that a Mac leaves, each of
+  20 MiB at most. The same holds once a file that waited for you is gone
+  because you removed it yourself.
+- **Empty folders.** Axis then removes the folders that it emptied so, and
+  each folder above them that's empty then, up to the import folder, which
+  stays. A folder that held book files that are gone, and that has been
+  empty for a day, goes the same way, such as one that you emptied
+  yourself. An empty folder that never held a book file that Axis saw
+  stays, such as a mount point whose disk isn't mounted.
+
+Axis waits, and looks again on a later run, while anything in the folder
+is still being written or changed within the settle time, such as a book
+file that a program copies in under a temporary name. Axis lists the
+folder again right before it moves anything, and moves nothing when a file
+came or changed in the meantime.
+
+What always stays:
+
+- A file that waits for you, that's still settling, or that you
+  dismissed, and everything in its folder.
+- An archive, and everything in its folder.
+- A file that Axis doesn't know, such as a `.docx` file, a larger image,
+  a longer `.txt` file, and a symbolic link. The folder that holds one
+  stays.
+- Covers and other small files at the top of the import folder, and in a
+  folder above the folder of a book, such as the wallpapers in
+  `Fantasy/Wallpapers` beside `Fantasy/Saltmere Ledger`. Axis removes a
+  folder above the folder of a book only when it's empty.
+- The import folder itself.
+
+The recycle folder is `.axis-recycle` at the top of the disk. Axis moves
+each file there under its path in the import folder, for example
+`/srv/media/.axis-recycle/books-import/Ann Example/cover.jpg`. The hourly
+job **Removing old replaced files and download leftovers after imports**
+deletes it from there after two days, as it does every recycled file. To
+keep recycled files longer or shorter, set **Keep files replaced by an
+upgrade for** in the **Imports** card of the settings. See
+[How an import moves files](05-imports-leftovers-and-cleanup-jobs.md#how-an-import-moves-files).
+Until then, you can take a file back from there yourself. Put it somewhere
+other than the import folder: while **Clean up after filing** is selected,
+Axis removes a second copy that you put back there again.
+
+Axis removes only the very file that it judged. It reaches each file
+without following a link, touches nothing outside the import folder, and
+removes a folder only when the system finds it empty. A file that changed
+since Axis judged it stays, and Axis looks at it again. If Axis stops in
+the middle of a removal, it finds the file by its inode when it starts
+again: in the recycle folder, it records the removal; at its place, it
+starts over. It never moves a file twice.
+
+The **Moved to the recycle folder** card of the **Import folder** page
+lists what Axis moved there and still keeps there, and until when it
+stays.
+
+With **Clean up after filing** cleared, Axis moves nothing out of the
+folder but the books that it files and the files that you delete, and
+removes no folder.
+
 ## What stays in the folder
 
-Axis never deletes anything in the import folder, never removes a folder,
-not even an emptied one, and never replaces a file that a book already
-has. It never unpacks an archive, never follows a symbolic link, and never
-runs anything that it finds.
+Axis never replaces a file that a book already has. It never unpacks an
+archive, never follows a symbolic link, and never runs anything that it
+finds.
 
 A file that Axis can't file stays where it is, and the **Waiting for you**
 card of the **Import folder** page lists it with the reason, what the file
@@ -196,10 +310,25 @@ says of itself, and what you can do:
 - **File it as this book** is beside each book that fits, when more than
   one fits, or beside the one book that waits to be added.
 - **Try again** looks at the file again: checked again when it was
-  refused, otherwise looked for again.
-- **Dismiss** leaves the file where it is. Axis deletes nothing, and
-  doesn't look at the file again while it stays as it is. When the file
-  changes, Axis takes it as a new file.
+  refused, otherwise looked for again. When a new version of Axis matches
+  titles better, Axis looks for each file that waits for its book once more
+  by itself.
+- **Delete this file** opens a page that says which file goes, that it
+  goes to the recycle folder of the disk and for how long, and that
+  nothing in your library changes. Select **Delete this file** there to
+  move the file to the recycle folder. Axis moves only the file that the
+  page showed: when the file changed, or another file has its name, since
+  the page showed it, Axis says so, leaves it, and looks at it again. With
+  **Clean up after filing** selected, Axis then cleans up its folder as
+  after a filed book.
+- **Dismiss** leaves the file where it is, and Axis doesn't look at the
+  file again while it stays as it is. When the file changes, Axis takes it
+  as a new file.
+
+When more than one file waits for the same reason, the card also has a
+button for all of them, such as **Delete the 3 locked files**. It opens a
+page that lists the files, and works as **Delete this file** does. A file
+that changed since the page showed it stays, and Axis looks at it again.
 
 Archives, links and the like are listed in the **Passed by** card, and
 make no notice.
@@ -214,7 +343,12 @@ The notice says how many wait, names the first three, and links to the
 **Waiting for you** card. It ends when none of them waits. A file that waits because the
 details provider doesn't answer makes a notice only after a day; until
 then, Axis asks again after 5 minutes, 15 minutes, an hour, and then every
-6 hours.
+6 hours. A file whose answer Axis couldn't read waits the same way, and its
+reason says so and why, as in "Hardcover's answer about this file could not
+be read: ...; Axis tries again later." So does a file that fits none of
+the books of an answer from which Axis left books out, since a book that
+was left out may be the file's: "Hardcover's answer about this file left
+out 2 books it could not read: ...; Axis tries again later."
 
 When 1,000 files wait for you in one import folder, Axis lists each new
 file without reading it, until fewer wait.
@@ -227,13 +361,23 @@ file without reading it, until fewer wait.
   can't say whether a program still writes a file. Axis then judges by the
   file's looks alone (two looks two minutes apart), and the folder's card
   says so.
-- Folders are never removed, so the folders that you copied in stay after
-  their files are filed.
 - Axis sees new files sooner only at the top of the folder. A file in a
   folder below waits for the next look, within a minute.
-- A second file of a book stays in the import folder and is listed on the
-  **Import folder** page, and in the **Books** section of the
-  **Duplicates** page.
+- With **Clean up after filing** cleared, a second file of a book stays in
+  the import folder and is listed on the **Import folder** page, and in the
+  **Books** section of the **Duplicates** page.
+- Axis cleans up covers and other small files only in the folder of a
+  book and the folders below it. Covers and other small files at the top
+  of the import folder, and in a folder above the folder of a book, stay.
+  Second copies are removed wherever they are.
+- A file that Axis moved to the recycle folder isn't listed on the
+  **Duplicates** page under **Recycled duplicates**, so Axis doesn't put
+  it back for you. Take it back from the recycle folder yourself, and put
+  it somewhere other than the import folder: while **Clean up after
+  filing** is selected, Axis removes a second copy put back there again.
+- A file that settles in a folder holds the other files of that folder
+  until it's identified. A folder that a program keeps writing into holds
+  the files in it for as long as that goes on.
 - Movies and TV have no import folder yet.
 
 ## Troubleshooting
@@ -242,11 +386,12 @@ file without reading it, until fewer wait.
 | --- | --- | --- |
 | "Choose where this folder's books are filed" on the folder's card | No Books folder that Axis keeps is chosen. | Choose one in **Where its books are filed**, and select **Save**. |
 | "Axis found no book that this file's ISBN, title and authors fit, or its folders' names" | The details provider knows no work that fits. | Select **Choose the book**, or put the file into a folder named `Author/Title`. |
-| "More than one book fits this file" | The title and author fit more than one work. | Select **File it as this book** beside the right one. |
+| "More than one book fits this file" | The title and author fit more than one work, and none stands out. | Select **File it as this book** beside the right one. |
+| "The one book that fits this file is another form of it" | The details provider lists only a comic, a play or a guide of the book. | Select **File it as this book** if the file is that, otherwise **Choose the book**. |
 | "... which Books does not have, and this import folder does not add books" | **Add books that Books does not have yet** is cleared. | Select **File it as this book**, or select the option and **Try again**. |
 | "... which this folder added to Books once and which was removed since" | You removed the book that the folder added for this file. | Select **File it as this book** to add it again, or **Dismiss**. |
-| "This book already has a file" | The book has a file. Axis gives a book one file and never replaces it. | Remove the file in the import folder yourself, or **Dismiss** it. |
-| "The file is locked by DRM" | Axis doesn't remove DRM. | Remove the file yourself, or **Dismiss** it. |
+| "This book already has a file" | The book has a file. Axis gives a book one file and never replaces it. **Clean up after filing** is cleared, or Axis couldn't move the file. | Select **Delete this file**, or **Dismiss** it. |
+| "The file is locked by DRM" | Axis doesn't remove DRM. | Select **Delete this file**, or **Dismiss** it. |
 | "Axis cannot read the file within its bounds ... it is broken, or was cut short" | The file is broken, or its copy stopped part of the way. | Copy the file again. Axis takes the new file. |
 | "The file is not what its name says" | The name's ending doesn't match what is inside. | Rename the file to its real format, or remove it. |
 | "The format profile ... does not take ... files" or "... larger than the format profile ... takes" | The folder's format profile refuses the format or the size. | Choose another profile for the folder, then select **Try again**. |
@@ -268,6 +413,9 @@ file without reading it, until fewer wait.
 | Axis refuses to remove the import folder or change its kind | Axis is moving one of its files, or keeps one in the work area. | Let Axis finish, or move the file that the **Import folder** page lists, then try again. |
 | "Axis checks and identifies the files here, but moves none of them now" on the folder's card | **Read-only storage** is on, or the disk can't be written to. | Switch **Read-only storage** off in **Settings**, or bring the disk back. Axis then files what waits. |
 | A file stays out of the list for minutes | It's still settling: Axis waits for two looks two minutes apart. | Wait. The folder's card counts the files settling. |
+| A cover or a folder stays after its book was filed | A file in the folder waits for you, is an archive, or is one that Axis doesn't know, or the cover is at the top of the import folder or in a folder above the book's folder, or the folder never held a book file that Axis saw. | Deal with the file that waits, or remove what Axis doesn't know yourself. |
+| "A better format than the file Axis has" | The book has a file of a format that the folder's profile names after this one. Axis never replaces a book's file by itself. | Select **Delete this file** to keep the book's file, or **Dismiss**. To use the better format, replace the book's file yourself. |
+| **Not deleted** with "The file at that name is not the one the page showed any more" | The file was changed or replaced after the page showed it. | Nothing: Axis looks at it again. Delete it again once the page lists it. |
 
 ## Verified
 
@@ -281,6 +429,30 @@ file without reading it, until fewer wait.
   while it was written and was moved about a minute after its last part.
   A cover image and the folder stayed. Not run in a container, not on a
   network share, and not with a real library.
+- Clean up after filing is covered by the test suite, with a real database
+  and real folders (`tests/test-books-import-folder.c`, on 2026-12-20): the
+  best format of a drop filed and the rest moved to the recycle folder, a
+  later EPUB kept for a person while the MOBI filed first stays, a later
+  MOBI removed, covers and folders removed up to the import folder, a
+  folder with a file that waits kept
+  until the file is deleted, unknown files, large images, links and
+  archives kept, a file changed or replaced after it was judged kept, a
+  restart before and after a move to the recycle folder, the recycled files
+  deleted by the hourly clean-up, the setting cleared, and deletes refused
+  for another folder's file, a filed file, a link and a read-only disk.
+  After the review of the change, also: covers in a folder above a book's
+  folder and at the top kept, a folder being written by rsync or
+  qBittorrent or changed within the settle time kept for now, a file that
+  settles later or a best format not yet filed waited for, a Mac's `._`
+  files removed, an empty folder that never held a book kept, a folder
+  emptied by hand of a waiting file cleaned up, a book file copied in just
+  before the moves stopping them, a delete of a file that is not the one
+  the page showed refused, a delete and a removal at the same time, a
+  person's choice made during a removal kept, a stop with a file linked
+  elsewhere, and second copies judged before the setting was on judged
+  again. **Delete this file**, the deletes for one reason, and the setting
+  are covered by `tests/test-web-books.c`. Not yet run with a built
+  `axisd`.
 - Covered by the test suite, with a real database and real folders
   (`tests/test-books-import-folder.c`, on 2026-12-18): a file filed and its
   book added, a file still being copied, a modification time in the past,

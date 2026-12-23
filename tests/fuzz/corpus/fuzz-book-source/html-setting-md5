@@ -1,0 +1,25 @@
+id: bookmirror
+name: Book Mirror
+source: books
+kind: other
+terms: {automated: not-stated}
+host: setting
+search:
+  path: "/search?q={{ .Keywords }}"
+  rows: {selector: "table.list tr.book", expect: table.list}
+  fields:
+    title: {selector: td.title a}
+    authors: {selector: td.author}
+    language: {selector: td.lang}
+    format: {selector: td.ext}
+    size: {selector: td.size}
+    md5: {selector: td.title a, attribute: href, filters: [{name: regexp, args: "md5=([0-9a-fA-F]{32})"}]}
+fetch:
+  - path: "/ads?md5={{ .Result.md5 }}"
+    expect: "table#main"
+    read: {get: {selector: "table#main a", attribute: href}}
+  - address: get
+answers:
+  - {field: "p.none", means: file-unknown}
+%%%%
+<html><head><title>Book Mirror</title></head><body><table class="list"><tr class="book"><td class="title"><a href="/ads?md5=0123456789abcdef0123456789abcdef">The Saltmere Ledger</a></td><td class="author">Ann Example</td><td class="lang">English</td><td class="ext">epub</td><td class="size">40 KB</td></tr></table><table id="main"><tr><td><a href="get?md5=0123456789abcdef0123456789abcdef&amp;key=AB">GET</a></td></tr></table></body></html>

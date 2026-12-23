@@ -207,6 +207,9 @@ coverage_card(
 	traffic_row(body, "Details and artwork (TMDb)", on ? BOUND : NOT_BOUND,
 		!on ? "The system's routes." :
 		all ? "To every address but this machine's." : "To public addresses.");
+	traffic_row(body, "Direct sources of books", on ? BOUND : NOT_BOUND,
+		!on ? "The system's routes." :
+		"Their searches and the files fetched from them: they are only reached at public addresses.");
 	traffic_row(body, "Download clients", all ? BOUND : NOT_BOUND,
 		all ? "To every address but this machine's." :
 		"They are usually on the same network as Axis. Set AXIS_OUTBOUND_BIND_SCOPE=all to bind them too.");

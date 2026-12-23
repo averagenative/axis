@@ -16,7 +16,7 @@ The work is in ten stages (1 to 7; 2b, which the owner added on 2026-12-15 right
 | 7 | 3, with the import folder | 5 | **(review)** |
 | 8 | 4 | 6 | |
 | 9 | 5 | 7 | |
-| 10 | 6, Library Genesis and the download for members first | 8 | **(review)** |
+| 10 | 6, Library Genesis first | 8 | **(review)** |
 | 11 | 6b, IRC | 11 | **(review)** of its design before any code, and of its code. |
 | 12 | 7 | 9 | **(review)** |
 
@@ -191,7 +191,7 @@ Build:
 - [ ] 10.13 Who may: the switch "May read and send books" on a person's page under Users (`app_user.books_in_hand`, off by default; question A4), shown only while the Books module is on; device addresses on each person's account page, with the rule of a device address (`axis_book_device_address_check()`, no `%`), names without bidirectional controls, `books.device_domains` and its warning; the approval list on Sending books with Approve, Refuse and Revoke, each recorded, and "also a device of" for an address that two persons hold; the addresses that an administrator approved for themselves back to waiting when they are made a user. The switch is built (a row action on the Users page, `design.md`, "Stage 2b as built"); the device addresses and the approval list come with the mail client.
 - [x] 10.14 The container code of the EPUB reader split out of `src/import/axis-book-file.c` into `src/import/axis-book-epub.c`, adding the manifest, the spine, the navigation document, the NCX and `rendition:layout`; the import's reader reads what it read before, and its tests and fuzz seeds pass unchanged.
 - [x] 10.15 The XHTML mode of the bounded XML reader (`src/indexer/axis-indexer-xml.c`): one document type declaration without an internal subset, the 253 named references of XHTML 1.0 from a fixed table, the byte spans for the repair; off for the indexers, whose tests pass unchanged; seeds of the mode in `tests/fuzz/fuzz-indexer-xml.c`.
-- [ ] 10.16 The mail traffic kind in `src/core/axis-outbound.h`, of the kinds the scope "internet" binds; `axis_outbound_connect()` in `src/core/` for a connection that the HTTP client does not make, which stage 6b uses too; "Mail for books" on the Outbound network page; the other kinds unchanged.
+- [ ] 10.16 The mail traffic kind in `src/core/axis-outbound.h`, of the kinds the scope "internet" binds; the SMTP connection through `axis_outbound_connect()` (built by task 11.3), with TLS begun on an open connection for STARTTLS, which it does not do yet; "Mail for books" on the Outbound network page; the other kinds unchanged.
 - [ ] 10.17 Migration `books_in_hand`, with the columns, keys, unique constraints, CHECK constraints, delete rules and indexes of `design.md`, section 6c, "What is stored" (among them, after the second reading: `UNIQUE (id, user_id)` on `book_device`; the keys `(device_id, user_id)` of `book_send_wish`, CASCADE, and of `book_send`, `book_send_device_owner`, deferred; `address_key` and `message_token`; the open-send index on the file, the person and the address; `tries` with no upper bound; `server_code` from 200 to 559; `ending_at` one way; `lease` set in `preparing`, `sending` and `ending`): `book_device`, `book_send`, `book_send_wish`, `book_place`, `book_mail_status`, `app_user.books_in_hand`, and `book_event_kind` replaced with `sent_to_device`, `send_failed`, `send_not_known` and `send_not_made`. `book_mail_signin` is 10.12's own migration. Split (`design.md`, "Stage 2b as built"): `20261217025830_books_in_hand.sql` holds `app_user.books_in_hand` and `book_place`; the mail client's tables come in a migration of their own.
 
 Tests, `books` (the mail client, `design.md` section 6c):
@@ -495,7 +495,7 @@ The import folder (owner, 2026-12-17: "an 'import' directory that we can dump fo
 - [x] 5.6 The fourth kind of Books folder (as built the third, before the Calibre library): `library_root.mode = 'import'`, with its destination (a Books folder Axis keeps itself, required), its format profile ("Ebook, any format" by default) and "Add books that Books does not have yet" (on); the form's words, and the words for a destination on another disk; refused at a volume's top, at or under `.axis-work`, `.axis-recycle` or `.axis-converted`, above or below another library folder, and for a folder whose files Axis keeps (`axis_storage_set_root_mode()`); the scanner leaving it out. Migration `books_import_folder` (the value in the check, the settings in `book_import_folder`, `book_import_item`, and `import_folder` in the checks of `book_file.came` and `book.added_how`); `books_identify` stays the migration of 5.1 and 5.3 only. As built, the settings are on the Import folder page, which the form names (design.md, section 7, "The import folder as built").
 - [x] 5.7 The shared watch, `src/import/axis-import-folder.c` (as built `src/import/axis-import-watch.c`, the state table and the move Books' own in this stage), which knows nothing of books, with a module's hooks (the names and sizes it takes, the checks, the identification, the filed name, the record): the job `books.import-folder` every minute, sooner on an inotify event taken as a hint only; the five values of each regular file, to the nanosecond; settled after two looks at least `books.import_settle` (2 minutes) apart and that long after its change time; the read lease where the kernel gives one; the names passed by; the five values again on the descriptor after the read; a file cut short looked at again after the settle time; symbolic links and other kinds passed by and listed; four levels of folders; 10,000 entries a look, 1,000 waiting; the state table and the restart in each state, by names and SHA-256, never by an inode alone; the claim's work name `.axis-import-<item id>-<run token>` known to the volume write layer, and the work area's tidy leaving a claimed name whose item is `placing` and listing, never removing, any other. **(hard)**
 - [x] 5.8 Books' hooks: the checks of a download (section 6, step 2, with section 6f's check); identification from inside the file (an ISBN, then the title and the authors at the provider, then the folder's names; one work only, never a guess; a provider that cannot be reached tried again on its back-off); the book added, monitored, into the destination with the folder's profile, its history saying so, never twice for one item; the move (the claim, the check of the same file, the place by `place_film()` with `name_taken`, a destination on another disk as a verified copy and then the removal of the claimed name after a last comparison, and the claim named back when the file changed); the record (`book_file` with `came = 'import_folder'`, the import's record, the conversion of stage 2c for the MOBI family); a second file of a book left in place and listed on Duplicates (as built, listed on the Import folder page as a second file of its book; the Duplicates listing comes with 5.2); nothing else moved or deleted, and no folder removed. **(hard)**
-- [ ] 5.9 The Import folder page (`/books/import-folder`, administrators, in Books' row while an import folder exists): the rows that need a person, with the reason, Choose the book (a search as Add a book's), the candidates when more than one book fits, Try again and Dismiss; the files moved in the last hour; the count settling and of other files left. The notice `books.import_folder`, "Waiting for you", one for each file that needs a person (not an archive; a file waiting on the provider only after a day), naming the file and linking to `/books/import-folder#item-<id>`, ended when its row leaves the page. The guide page "Put books into an import folder", and the known limits (no archives; a folder on a network file system is judged by its looks alone; folders are never removed). The review by someone who did not write it, as section 7 says. **(review)** (2026-12-18: built, with the guide page `docs/33-put-books-into-an-import-folder.md`; reviewed on pull request 137, and its findings fixed with tests 5.43 to 5.54, design.md, section 7, "The import folder as built". Built after the review: a notice for each file only when a look finds three or fewer, one notice for more; held files; a run's time budget of 60 seconds.)
+- [ ] 5.9 The Import folder page (`/books/import-folder`, administrators, in Books' row while an import folder exists): the rows that need a person, with the reason, Choose the book (a search as Add a book's), the candidates when more than one book fits, Try again and Dismiss; the files moved in the last hour; the count settling and of other files left. The notice `books.import_folder`, "Waiting for you", one for each file that needs a person (not an archive; a file waiting on the provider only after a day), naming the file and linking to `/books/import-folder#item-<id>`, ended when its row leaves the page. The guide page "Put books into an import folder", and the known limits (no archives; a folder on a network file system is judged by its looks alone; folders are never removed, which the owner changed on 2026-12-20, tasks 5.80 to 5.90). The review by someone who did not write it, as section 7 says. **(review)** (2026-12-18: built, with the guide page `docs/33-put-books-into-an-import-folder.md`; reviewed on pull request 137, and its findings fixed with tests 5.43 to 5.54, design.md, section 7, "The import folder as built". Built after the review: a notice for each file only when a look finds three or fewer, one notice for more; held files; a run's time budget of 60 seconds.)
 
 Tests, `books`, in `tests/test-identify-books.c`:
 
@@ -577,146 +577,278 @@ The review of pull request 140 (design.md, section 7, "Books already on disk as 
 - [x] 5.78 `/books/match/title-fits`: Authors' names are compared with hyphens ignored, and a hyphen written as a space is no matter ("Bo Se-ri", "Bo Seri", "Bo Se ri") (2026-12-19: built)
 - [x] 5.79 `/books/match/title-fits`: The title that the provider is asked for leaves out a last subtitle that is only a publisher's label ("The Lanternwright: A Novel" is asked as "The Lanternwright"), since a provider's search can find nothing for the whole; a title that is only a label stays as it is (2026-12-19: built, after the first read of a real Calibre library with the rule of 5.74)
 
+Clean up after filing (the owner, 2026-12-20: "Clean up the files when we import them" and "I don't want to just leave hanging files in the import"; question E6 changed; design.md, section 7, "Cleaning up after filing"; migration `books_import_cleanup`), in `tests/test-books-import-folder.c` unless named:
+
+- [x] 5.80 `/books/import-folder/cleanup/best-format`: Of a MOBI and an EPUB of one book in one drop, met MOBI first, the EPUB is filed; the MOBI, the cover and the `.opf` go to the recycle folder under their paths, recorded and due in two days; the folder is removed, the import folder stays; the book's history says "A second copy, MOBI, was removed from the import folder ..." (2026-12-20: built)
+- [x] 5.81 `/books/import-folder/cleanup/later-copy-never-replaces`: A MOBI filed first stays the book's file; an EPUB dropped later, a better format, waits for a person with "A better format than the file Axis has" and Delete, a day on too, and its folder keeps its cover; a MOBI dropped later goes to the recycle folder as a second copy (2026-12-20: built; changed by the review of pull request 145, S4)
+- [x] 5.82 `/books/import-folder/cleanup/leftovers-and-parents`: Covers, `Thumbs.db`, a `.nfo` and an image in a folder below go once the book is filed, and each folder Axis emptied is removed at once, up to the import folder, never it; a `.DS_Store` and an image in a folder above the book's, and a file at the import folder's top, stay, a day on too (2026-12-20: built; changed by the review of pull request 145, S1 and S5)
+- [x] 5.83 `/books/import-folder/cleanup/waiting-keeps-folder`: A folder with a book file that is refused keeps its cover, a day on too; once a person deletes that file, the cover and the folder go (2026-12-20: built)
+- [x] 5.84 `/books/import-folder/cleanup/unknown-and-archive-stay`: A file Axis does not know, an image over 20 MiB, a `.txt` over 64 KiB and a link stay and keep their folder (a cover and a small `.txt` beside them go); an archive keeps its folder and the cover beside it; an empty folder that never held a file the look listed stays (2026-12-20: built; changed by the review of pull request 145, S1 and d)
+- [x] 5.85 `/books/import-folder/cleanup/changed-copy-left`: A second copy that changed after it was judged is not removed but read again, and is removed once judged again (2026-12-20: built)
+- [x] 5.86 `/books/import-folder/cleanup/replaced-while-removed`: A file replaced at its name between the check and the move is not moved; its record of intent is forgotten, and it is read again (2026-12-20: built)
+- [x] 5.87 `/books/import-folder/cleanup/restart`: A stop after the removal is recorded and before the move, and one after the move and before its record is finished: the next run settles each by where the inode is, with one file in the recycle folder, one record and one event (2026-12-20: built)
+- [x] 5.88 `/books/import-folder/cleanup/recycled-emptied`: What the clean-up moved is deleted from the recycle folder by `import.cleanup` once due, and not before (2026-12-20: built)
+- [x] 5.89 `/books/import-folder/cleanup/off`: With "Clean up after filing" off, the best format is still filed, and the second copy, the cover, the folder and an empty folder stay, two days on too; a person's delete moves only that file (2026-12-20: built)
+- [x] 5.90 `/books/import-folder/cleanup/delete-refused`, and `/web/books/import-folder/delete` and `/web/books/import-folder/cleanup-setting` in `tests/test-web-books.c`: Delete this file and the delete of the files of one reason ask first on a page that lists the files, says that they go to the recycle folder of the disk for two days and that nothing in the library changes; refused without the CSRF token, to a viewer, for a file of another import folder, for a filed file and a link, and on a read-only disk; a file changed since the page showed it is left and read again; the setting is on for a new folder and is saved off and on (2026-12-20: built)
+
+The review of pull request 145 (design.md, section 7, "Cleaning up after filing: the review of pull request 145"), in `tests/test-books-import-folder.c` unless named; each test failed before its fix where a test can show it:
+
+- [x] 5.91 `/books/import-folder/cleanup-review/delete-what-was-shown`, and `/web/books/import-folder/delete` in `tests/test-web-books.c`: A delete posts each file as the page showed it (its five values); once another file has the name, the delete is refused with why and nothing moves; as the page shows it then, it is deleted; a post of ids alone is refused, and of two files one no longer shown is left while the other goes (2026-12-20: built, S2)
+- [x] 5.92 `/books/import-folder/cleanup-review/being-written-holds`: A folder that holds an rsync temporary name (`.name.XXXXXX`), a qBittorrent `.!qB` name, or a file changed within the settle time keeps its small files; they go once that is over (2026-12-20: built, S3)
+- [x] 5.93 `/books/import-folder/cleanup-review/best-format-waits-for-settling`: A MOBI that settled waits while an EPUB beside it still settles; the EPUB is filed and the MOBI is a second copy (2026-12-20: built, S4)
+- [x] 5.94 `/books/import-folder/cleanup-review/best-format-waits-for-stop`: While the EPUB of a drop waits for a person (its name taken in the Books folder), the MOBI beside it waits too, runs on; after Try again the EPUB is filed and the MOBI is a second copy (2026-12-20: built, S4)
+- [x] 5.95 `/books/import-folder/cleanup-review/apple-double`: A Mac's `._saltmere.epub` and `._cover.jpg` are small files that go with the book, never book files (2026-12-20: built, S6)
+- [x] 5.96 `/books/import-folder/cleanup-review/empty-folders`: A folder emptied by hand of a book file the look listed is removed a day on; an empty folder that never held one (a mount point whose disk is away) stays, three days on too (2026-12-20: built, d)
+- [x] 5.97 `/books/import-folder/cleanup-review/waiting-removed-by-hand`: Once a person removes by hand a file that waited for them, the cover left with it and its folder go (2026-12-20: built, f)
+- [x] 5.98 `/books/import-folder/cleanup-review/book-copied-in-meanwhile`: A book file copied into a folder between its survey and the moves of its small files stops the moves; once that book is filed, the rest goes (2026-12-20: built, g)
+- [x] 5.99 `/books/import-folder/cleanup-review/delete-while-removed`: A person's Delete of a second copy while the clean-up removes it waits for the row, finds it changed and is refused; one removal, recorded once (2026-12-20: built, a)
+- [x] 5.100 `/books/import-folder/cleanup-review/choose-kept`: A person's Choose of a second copy made while the clean-up removes another is kept, not read again, and the copy is judged by it on the next run (2026-12-20: built, b)
+- [x] 5.101 `/books/import-folder/cleanup-review/removal-records-kept`: While a removal is under way the import folder is not removed and keeps its kind; a second copy with another name elsewhere (a download client's hard link), stopped after its move, is recorded in the recycle folder and deleted from there by `import.cleanup`, its other name kept; a removal whose own row went meanwhile is recorded all the same (2026-12-20: built, c)
+- [x] 5.102 `/books/import-folder/cleanup-review/old-copy-judged-again`: A second copy judged while the clean-up was off (or before migration `books_import_cleanup`) is identified again before anything moves, and removed once judged again (2026-12-20: built, e)
+
 ## 6. Stage 4: series (simple, after stage 1)
 
 Build:
 
-- [ ] 6.1 Migration `books_series`: `meta_book_series`, `meta_book_series_member`, `book_follow`.
-- [ ] 6.2 Follow and unfollow a series; the refresh of follows within `books.provider_budget`; "Only main books"; the Series page.
-- [ ] 6.3 The guide page "Follow a book series".
-- [ ] 6.4 "Send to <device> when it arrives" on a followed series, each person's own, off by default, for the books filed after the choice (stage 2b, task 10.10).
+- [x] 6.1 Migration `books_series`: `meta_book_series`, `meta_book_series_member`, `book_follow`. (2026-12-19: built; the two series tables came with stage 1's metadata, so `books_series` adds `book_follow`, `book_follow_work` (what each follow met, took or left out, and why), `book.follow_id` and the history's kinds `followed` and `unfollowed`; design.md, "Stage 4 and 5 as built".)
+- [x] 6.2 Follow and unfollow a series; the refresh of follows within `books.provider_budget`; "Only main books"; the Series page. (2026-12-19: built; followed from a book's page or the Series page, the job `books.refresh-follows` every hour for the follows that are due (`books.refresh_follows`, a day), the notice after three failed reads in a row; design.md, "Stage 4 and 5 as built".)
+- [x] 6.3 The guide page "Follow a book series". (2026-12-19: built; `docs/35-follow-a-book-series.md`.)
+- [ ] 6.4 "Send to <device> when it arrives" on a followed series, each person's own, off by default, for the books filed after the choice (stage 2b, task 10.10). (Waits for task 10.10, the wish of a book's page, which is not built.)
 
-Tests, `books`:
+Tests, `books`, in `tests/test-web-books.c`:
 
-- [ ] 6.10 `/books/series/four`: A series of four.
-- [ ] 6.11 `/books/series/published-later`: A book published later.
-- [ ] 6.12 `/books/kindle/send-when-it-arrives-series`: From a followed series.
+- [x] 6.10 `/books/series/four`: A series of four.
+- [x] 6.11 `/books/series/published-later`: A book published later.
+- [ ] 6.12 `/books/kindle/send-when-it-arrives-series`: From a followed series. (Waits for task 10.10, with task 6.4.)
 
 Tests, `metadata`:
 
-- [ ] 6.20 `/meta/hardcover/refresh-share-spent`: The refresh's share is spent.
+- [x] 6.20 `/meta/hardcover/refresh-share-spent`: The refresh's share is spent. (In `tests/test-meta-hardcover.c`.)
+
+The review of pull request 143 (design.md, "Stage 4 and 5 as built", the review's list):
+
+- [x] 6.21 `/books/follow/end-keeps`, in `tests/test-web-books.c`: Stop following with "Also remove the books it added that have no file" keeps a book with a search queued and a book that another follow met, and removes a book only when nothing of it is anywhere, checked and removed in one transaction under the claim's lock; another follow's list says of a book a person removed that it was removed, and why.
+- [x] 6.22 `/books/follow/start-cut-short`, in `tests/test-web-books.c`: A start of "All books" whose first add fails keeps the follow with the person's choice and says so; the refresh then adds exactly the ticked books without asking Hardcover again.
+- [x] 6.23 `/books/follow/failed-reads`, in `tests/test-web-books.c`: A series answer with no book Axis keeps, and an author's list with no work while the follow met some, are failed reads that mark nothing gone and say that Hardcover may have merged it; the fuzz seed `series-no-book` holds the answer that made the fuzz check abort.
+- [x] 6.24 `/books/follow/failed-reads`: Three runs while Axis is signed out of Hardcover are no notice of any follow; a failure that is the follow's own is counted.
+- [x] 6.25 `/books/follow/weighed-again`, in `tests/test-web-books.c`: A novella skipped at 2.5 is added once Hardcover gives it a whole place.
+- [x] 6.26 `/books/follow/weighed-again`: A new book of the author's listed with no date when the follow begins waits for its date, and is added once it is dated after the follow began.
+- [x] 6.27 `/books/follow/not-again`, in `tests/test-web-books.c`: A book a person removed is not added by a follow begun anew, which says why.
+- [x] 6.28 `/books/follow/not-again`: A work Hardcover lists under a new key that is the same book as one Axis manages is not added a second time, and its reason names that book.
+- [x] 6.29 `/meta/hardcover/author-list-cut`, in `tests/test-meta-hardcover.c`: An author's list of one full page is whole; one still full at the tenth page, or a page answered twice, is cut.
+- [x] 6.30 `/books/follow/not-again`: An add for a follow that has ended adds nothing (the add locks the follow, which a refresh racing Stop following meets).
+- [x] 6.31 `/meta/hardcover/refresh-share-waits`, in `tests/test-meta-hardcover.c`: A follow that needs more of the share than is left waits for the next UTC day, and the follows behind it are read when there is share again.
+- [x] 6.32 `/web/books/follow-run-and-pages`, in `tests/test-web-books.c`: A run of the refresh keeps to its time and leaves the rest to the next run; past 200 follows, the Series page lists the others by name, each linking to its own page; a form's answer for a follow that is gone links to the page of its kind.
+- [x] 6.33 The help of `books.provider_budget` and the Series and Authors pages say that the share caps the refresh only; the notice and the follow's problem say that Hardcover may have merged a series or an author, and that following that one and stopping this one is the way out (in 6.23 and `/books/series/published-later`).
 
 ## 7. Stage 5: authors (simple, after stage 4)
 
 Build:
 
-- [ ] 7.1 Follow an author, "only new books" or "all books" with the review list; the Authors page.
-- [ ] 7.2 The guide page "Follow an author".
-- [ ] 7.3 "Send to <device> when it arrives" on a followed author, as for a series (task 6.4), with its test in `/books/kindle/send-when-it-arrives-series`.
+- [x] 7.1 Follow an author, "only new books" or "all books" with the review list; the Authors page. (2026-12-19: built; the review is a page that a form post answers, and its own form adds what is left ticked; design.md, "Stage 4 and 5 as built".)
+- [x] 7.2 The guide page "Follow an author". (2026-12-19: built; `docs/36-follow-an-author.md`.)
+- [ ] 7.3 "Send to <device> when it arrives" on a followed author, as for a series (task 6.4), with its test in `/books/kindle/send-when-it-arrives-series`. (Waits for task 10.10, as task 6.4 does.)
 
-Tests, `books`:
+Tests, `books`, in `tests/test-web-books.c`:
 
-- [ ] 7.10 `/books/author/only-new`: Only new books.
-- [ ] 7.11 `/web/books/author-all-reviewed`: All books, reviewed.
+- [x] 7.10 `/books/author/only-new`: Only new books.
+- [x] 7.11 `/web/books/author-all-reviewed`: All books, reviewed.
 
 ## 8. Stage 6: direct sources (hard)
 
-Library Genesis and Anna's Archive's download for members come first, then Project Gutenberg and Standard Ebooks (question 3, revisited). IRC is stage 6b, section 11. Axis passes no browser challenge in any way: no task here or later bundles, runs, automates or imitates a browser, or calls a challenge solver.
+Library Genesis comes first, then Project Gutenberg and Standard Ebooks (question 3, revisited). Anna's Archive shut down on 2026-12-16, so its download for members is dropped: its tasks below are closed as dropped (`design.md`, section 5, "Anna's Archive for members: dropped"). IRC is stage 6b, section 11. Axis passes no browser challenge in any way: no task here or later bundles, runs, automates or imitates a browser, or calls a challenge solver.
 
 Build, first pull request:
 
-- [ ] 8.1 The definition format of a direct source, read by the definition engine within its bounds, with the fetch steps, a host left to a setting with no default, the meanings of answers (a key refused, a quota spent, a file unknown), a quota read from an answer, and a step that takes a file's MD5 from another source's result; a fuzz target `tests/fuzz/fuzz-book-source.c`.
-- [ ] 8.2 The protocol `direct` (Migration `books_sources`: `book_source` with its host and its quota last read, `book_source_use`, and the protocol in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`); a second built-in kind; a built-in kind's own folder as a property of the kind, not a YouTube branch; `axis_acquire_read_clients()` counting a built-in client apart.
-- [ ] 8.3 The fetch: HTTPS only, listed hosts only, no private address, no redirect to another host, the limits from rows, the temporary name, the checks, the challenge rest; an answer not of the definition's shape reported as a host that may be parked or seized, never as "nothing found".
-- [ ] 8.4 The preferred kind of source as an ordered list of three.
-- [ ] 8.8 The book sources' traffic kind in `src/core/axis-outbound.h`, bound as an indexer's under the scope "internet", and listed on the Outbound network page.
+- [x] 8.1 The definition format of a direct source, read by the definition engine within its bounds, with the fetch steps, a host left to a setting with no default, the meanings of answers (a key refused, a quota spent, a file unknown), a quota read from an answer, and a step that takes a file's MD5 from another source's result; a fuzz target `tests/fuzz/fuzz-book-source.c`.
+- [x] 8.2 The protocol `direct` (Migration `books_sources`: `book_source` with its host and its quota last read, `book_source_use`, and the protocol in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`); a second built-in kind; a built-in kind's own folder as a property of the kind, not a YouTube branch; `axis_acquire_read_clients()` counting a built-in client apart.
+- [x] 8.3 The fetch: HTTPS only, listed hosts only, no private address, no redirect to another host, the limits from rows, the temporary name, the checks, the challenge rest; an answer not of the definition's shape reported as a host that may be parked or seized, never as "nothing found". What was built differently from the design is in `design.md`, "Stage 6 as built, first part".
+- [x] 8.4 The preferred kind of source as an ordered list of three.
+- [x] 8.8 The book sources' traffic kind in `src/core/axis-outbound.h`, bound as an indexer's under the scope "internet", and listed on the Outbound network page.
 
 Before the second pull request (needs the owner):
 
-- [ ] 8.30 One request to Anna's Archive's interface for members with the owner's key, made only on the owner's word, to settle: whether the interface is behind the browser challenge, the shape of its answer today (the source read is from 2023), and on which hosts its download addresses are. Its answer is kept as a recording of its shape only, with made-up values. If the interface is behind the challenge, task 8.32 is dropped and `design.md` says so.
+- [x] 8.30 One request to Anna's Archive's interface for members with the owner's key, on the owner's word. Made on 2026-12-22: its host answered 404 with a page, and its front page is a farewell (the site shut down on 2026-12-16). So the download for members is dropped.
 
 Build, second pull request:
 
-- [ ] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal.
-- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) and the download for members (8.32) first, then Project Gutenberg and Standard Ebooks, which may come in a third pull request.
-- [ ] 8.7 The guide page "Get books from a direct source", and the review by someone who did not write it.
-- [ ] 8.31 The definition of Library Genesis: its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the fetch through the download for members while it is on with downloads left; the file checked against the listed MD5; the host a setting with no default.
-- [ ] 8.32 The definition of Anna's Archive's download for members, by the shape that 8.30 found: by MD5 and key only, never a search; the key a secret setting sent only to the host set; the quota read and shown; 403, 404 and 429 as `design.md` says; the download address fetched under the rules of `design.md`; the host a setting with no default.
-- [ ] 8.33 Where to get it, on Book sources: the key's field of the download for members links to the account page at the host set that shows a member's key, and says that a paid membership is needed; with no host set, it says to set the host first.
+- [x] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal. Install refuses an id that begins with `axis.`, which is the IRC source's. What was built differently is in `design.md`, "Stage 6 as built, second part".
+- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, which is built, then Project Gutenberg and Standard Ebooks, which come in a third pull request.
+- [x] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, and, while a book waits for it, a quota or a daily limit spent.
+- [x] 8.7 The guide page "Get books from a direct source" (`docs/37-get-books-from-a-direct-source.md`, written), and the review by someone who did not write it (pull request 153; its findings fixed with tests 8.80 to 8.99, and recorded in `design.md`, "Stage 6 as built, second part").
+- [x] 8.31 The definition of Library Genesis (`data/definitions/books/axis-library-genesis.yml`): its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the file checked against the listed MD5; the host a setting with no default.
+- [x] 8.32 Dropped on 2026-12-22: the definition of Anna's Archive's download for members.
+- [x] 8.33 Dropped on 2026-12-22: where to get a member's key, on Book sources.
 
 Tests, `books`:
 
-- [ ] 8.10 `/books/sources/installed-off`: Installed and off.
-- [ ] 8.11 `/web/books/sources-switched-on`: Switched on.
-- [ ] 8.12 `/books/sources/another-host`: Another host.
-- [ ] 8.13 `/books/sources/daily-limit`: The daily limit.
-- [ ] 8.14 `/books/sources/challenge`: A challenge.
-- [ ] 8.15 `/books/sources/no-host`: No host.
-- [ ] 8.16 `/books/sources/parked-host`: A parked host.
-- [ ] 8.17 `/books/sources/libgen-through-members`: Through the download for members.
-- [ ] 8.18 `/books/sources/libgen-own-pages`: From Library Genesis.
-- [ ] 8.19 `/books/sources/members-quota`: The quota is shown (the key in no page, log line, job or error message).
-- [ ] 8.40 `/books/sources/members-none-left`: None left.
-- [ ] 8.41 `/books/sources/members-not-a-member`: Not a member.
+- [x] 8.10 `/books/sources/installed-off`: Installed and off.
+- [x] 8.11 `/web/books/sources-switched-on`: Switched on (`tests/test-web-books-sources.c`).
+- [x] 8.12 `/books/sources/another-host`: Another host.
+- [x] 8.13 `/books/sources/daily-limit`: The daily limit.
+- [x] 8.14 `/books/sources/challenge`, and `/web/books/sources-notice` for the page and the link: A challenge, with its notice.
+- [x] 8.15 `/books/sources/no-host`, and `/web/books/sources-library-genesis` for the page: No host.
+- [x] 8.16 `/books/sources/parked-host`: A parked host, with a made-up source; the words are tested where the row will read them.
+- [x] 8.17 Dropped on 2026-12-22: `/books/sources/libgen-through-members`.
+- [x] 8.18 `/books/sources/libgen-own-pages`: From Library Genesis, with pages of its shape made up (`tests/fixtures/sources`).
+- [x] 8.19 Dropped on 2026-12-22: `/books/sources/members-quota`.
+- [x] 8.40 Dropped on 2026-12-22: `/books/sources/members-none-left`.
+- [x] 8.41 Dropped on 2026-12-22: `/books/sources/members-not-a-member`.
 
 Tests, `downloaders`:
 
-- [ ] 8.20 `/download/direct/fetched-checked`: Fetched and checked.
-- [ ] 8.21 `/download/direct/checksum-differs`: A checksum that differs.
-- [ ] 8.22 `/web/downloads/direct-not-configured`: Not a configured client.
-- [ ] 8.23 `/acquire/clients/direct-not-torrent`: A torrent client is not a direct client.
+- [x] 8.20 `/download/direct/fetched-checked`: Fetched and checked.
+- [x] 8.21 `/download/direct/checksum-differs`: A checksum that differs.
+- [x] 8.22 `/web/downloads/direct-not-configured`: Not a configured client.
+- [x] 8.23 `/acquire/clients/direct-not-torrent`: A torrent client is not a direct client.
+- [x] 8.25 `/download/direct/source-fault/...`: The source is at fault (a challenge, an answer that is not its own, a failure, a refusal, a wait it asks for, no answer), and how long the release waits after each.
+- [x] 8.26 `/download/direct/third-failure/...`: A file that fails again and again.
+- [x] 8.27 `/download/direct/here/...`: Axis is at fault (a disk that takes no file, the outbound interface down).
+- [x] 8.28 `/books/sources/by-md5/once`: Two ways to a file, in `tests/test-books-sources.c`.
 
 Tests, `outbound-binding`:
 
-- [ ] 8.24 `/outbound/book-sources/direct-interface-down`: A direct source while the interface is down.
+- [x] 8.24 `/outbound/book-sources/direct-interface-down`: A direct source while the interface is down (in `tests/test-books-sources.c`; that the connection itself is refused is `/outbound/namespace/book-source-down` in `tests/test-outbound.c`).
+
+The review of pull request 150 (design.md, "Stage 6 as built, first part", the review's list), in `tests/test-download-direct.c` for `/download/direct/` and in `tests/test-books-sources.c` for the rest:
+
+- [x] 8.50 `/download/direct/third-failure/...` and `/download/direct/next-best`: A failure that concerns the file counts, with bytes or without: the release waits a day, the next best is taken, a person can still grab it, and the third in seven days is its fault.
+- [x] 8.51 `/books/sources/by-md5/once`, `/both-fail` and `/one-rests`: Each way's verdict is kept with its source; one that failed by the release's fault is not asked again, the release waits for the other, and the blocklist takes it only when both say so.
+- [x] 8.52 `/download/direct/here/disk` and `/interface`: Axis's own failure is held against no release and no source, and has every direct release wait an hour or until a file is fetched.
+- [x] 8.53 `/books/sources/lasting-name`, `/definition/refused` and `/definition/search`: A release is named by a checksum that the source states or by its `id`; a definition with neither is refused, and a result with neither is left out.
+- [x] 8.54 `/download/direct/changed-meanwhile/...` and `/books/sources/search-meanwhile/off`: A source switched off, removed or changed is asked nothing more, and a file that was coming gets no name.
+- [x] 8.55 `/books/sources/patience/...`, `/books/sources/clock` and `/definition/bounds`: A search waits at most half a minute for its turn, a definition at most 60 seconds in all, and a clock that was ahead holds nothing up.
+- [x] 8.56 `/download/direct/page-in-place/...`: A page in place of the file is read for what the definition says, then for a challenge, and else counts as an answer that is not the source's.
+- [x] 8.57 `/books/sources/new-revision/...` and `/books/sources/search-meanwhile/definition`: What an old host or definition found is deleted, and a fetch made for it fails without counting.
+- [x] 8.58 `/books/sources/longest-rest` and `/longest-rest/quota`: A shorter rest never replaces a longer one, and none replaces one without an end.
+- [x] 8.59 `/books/sources/definition/bounds`: More than 32 fields are refused.
+- [x] 8.60 `/download/direct/type-ignored/...`: The type refuses nothing.
+- [x] 8.61 `/books/sources/definition/refused`: Request headers and the row filter `andmatch` are refused.
+- [x] 8.62 `/books/sources/key/other-hosts` and `/definition/refused`: The key goes when the definition's hosts differ, and may be in no row, no field and no address that leads anywhere.
+
+The second pull request (design.md, "Stage 6 as built, second part"):
+
+- [x] 8.70 `/books/sources/definition/redirect`, `/definition/refused` and `/download/direct/redirect/...`: A step that expects a redirect: where it may lead, what never gets the key, and what is wrong with one; fuzzed with the other steps.
+- [x] 8.71 `/books/sources/parked-host/not-found`: A search that a host answers with 404 is a host that does not answer as the source does.
+- [x] 8.72 `/books/sources/own-ids`: Install refuses an id that begins with `axis.`.
+- [x] 8.73 `/books/sources/switch-needs`: A source whose terms do not say whether automated clients are permitted is switched on only when it is confirmed by its name, as one whose terms do not permit them is.
+- [x] 8.74 `/books/sources/daily-limit` and `/daily-limit/searches`, `/key/quota-spent`: What is used up is a notice only while a book waits for it.
+- [x] 8.75 `/books/sources/libgen-search` and `/books/sources/shipped`: What the definition of Library Genesis asks and reads, what it takes for "nothing found", and that it names no address.
+- [x] 8.76 `/download/direct/too-large/page`: A page on the way to a file that is too large is not the source's, and says nothing of the file's size.
+- [x] 8.77 `/web/books/sources-from-file`, `/sources-key`, `/sources-limits`, `/sources-newer` and `/sources-viewer`: The rest of the page.
+
+The review of pull request 153 (design.md, "Stage 6 as built, second part"):
+
+- [x] 8.80 `/books/sources/libgen-own-pages/no-such-file`: A download page that says that the site has no such file is the release's own: the release goes on the blocklist at once, and the source does not rest and has no notice.
+- [x] 8.81 `/download/direct/redirect/not-https` and `/books/sources/libgen-own-pages/sent-on`: An address that the source's redirect gave and that cannot be used, and a file server that sends Axis on, are the source's fault and count, and put nothing on the blocklist at once.
+- [x] 8.82 `/books/sources/shipped-ids` and `/web/books/sources-from-file`: An id that begins with `axis-`, in any case, is refused from a file unless its text is the shipped one; the shipped text installs and updates as before.
+- [x] 8.83 `/books/sources/stale-form` and `/web/books/sources-stale-forms`: The host, the key and the limits are saved only for the revision that the person looked at.
+- [x] 8.84 `/books/sources/daily-limit`, `/challenge` and `/web/attention/reason`: What is used up has the kind `books.source_used`, with its line in the catalogue of reasons.
+- [x] 8.85 `/books/sources/parked-host`: The same host saved again keeps a rest and the last refusal.
+- [x] 8.86 `/download/direct/redirect/private-address`: A failure at the file server that the source named says where Axis was sent, and does not tell a person to set another host.
+- [x] 8.87 `/books/sources/libgen-isbns`: The ISBN that was asked for is kept when several are listed beside a title.
+- [x] 8.88 `/books/sources/deadlines`: A search's page has 30 seconds, a page on the way to a file 120, and a page the whole of its time to begin.
+- [x] 8.89 `/books/sources/definition/redirect`: The key is not part of a host name, in any case of letters.
+- [x] 8.90 `/books/sources/definition-marks` and `/web/books/sources-markup`: Direction marks and markup in a definition's texts.
+- [x] 8.91 `/web/books/sources-unreadable`: A definition that cannot be read has no kind and no terms on its card.
+- [x] 8.92 `/web/books/sources-library-genesis`: A search of two requests is said to be two requests.
+- [x] 8.93 `/web/books/sources-library-genesis` and `/web/books/sources-from-file`: A pasted address is accepted, the saved name is shown, and a name that is none stays in the field with what is wrong.
+- [x] 8.94 `/books/sources/daily-limit`: "its 1 file of the day".
+- [x] 8.95 `/builtin/check-book-source`: `axisd --check-definition` reads a file with `source: books`.
+- [x] 8.96 `/web/books/sources-fetching-count`: The files being fetched are counted on the card.
+- [x] 8.97 `/web/books/sources-forms-need-a-token`: Every form is refused without its token.
+
+The owner's wish of 2026-12-23, a link to a page that shows which addresses answer (`host-status`):
+
+- [x] 8.98 `/books/sources/definition/read`: A definition's `host-status` is an HTTPS address with a sentence, and any other address keeps the definition from use.
+- [x] 8.99 `/web/books/sources-library-genesis`: The card links to it beside the host, for a source installed from an earlier version of the definition too.
 
 Tests, `web-shell`:
 
-- [ ] 8.42 `/web/books/sources-members-key-where`: A member's key.
+- [x] 8.42 Dropped on 2026-12-22: `/web/books/sources-members-key-where`.
 
 ## 11. Stage 6b: IRC (hard, after stage 6)
 
-Numbered 11 so that the tasks of the other stages keep their numbers. IRC is a direct source built into Axis (`design.md`, section 5, "IRC (stage 6b)"). Nothing is built before its design pass is written and reviewed. Nobody connects to an IRC network for this stage before the code is reviewed; the tests use a stand-in server and stand-in bots.
+Numbered 11 so that the tasks of the other stages keep their numbers. IRC is a direct source built into Axis (`design.md`, section 5b). Nothing is built before its design is reviewed. Nobody connects to an IRC network for this stage before the code is reviewed; the tests use a stand-in server and stand-in bots. The code comes in two pull requests: first what reads the lines, the offers and the lists of strangers, which changes nothing that Axis does and is reviewed as readers of hostile input; then the source, reviewed for who is asked, how often, and who is blamed.
 
 Design, before any code:
 
-- [ ] 11.1 The design pass of the IRC source, answering conservatively, in `design.md` or a change of its own: the settings (network, TLS port, channel, the made-up nickname); the standing connection, its reconnection and its state; the channel's rules and pace, read from the network's and the channel's own words; the search bot's list and its bounds; which DCC offers Axis takes (asked for, from the bot asked, of the name and about the size expected, within a time window); passive and active DCC, and that Axis only connects outward and never listens (or, if that proves impossible, what is needed instead, for the owner's decision); the bounds of size and time; resume and retry without asking twice; ZIP within bounds and no other archive; what a client must answer on the network; the traffic kind and the outbound binding; the place of the code in the tree; the spec requirements and scenarios that the decisions of 2026-12-15 did not already write.
-- [ ] 11.2 The design reviewed by someone who did not write it, and the findings answered in the design, before 11.3 starts.
+- [x] 11.1 The design pass of the IRC source, in `design.md`, section 5b.
+- [x] 11.2 The design reviewed by someone who did not write it, and the findings answered in the design, before 11.3 starts. Done on 2026-12-22. The owner decided three questions the same day: the channel's operators are not asked first (F1), a server whose certificate does not verify is accepted only when an administrator has trusted that certificate (F4), and the day has 45 searches and 45 requests for files (F5). The other questions keep their defaults.
 
-Build:
+Build, first pull request (readers and the connection helper):
 
-- [ ] 11.3 The IRC client: one standing connection while the source is on, TLS with the certificate checked where the network offers it, the channel joined, the nickname, the reconnection with a growing pause, the state on the source's row, the notice after an hour down, no port listened on; the book sources' traffic kind and the binding on its socket before connect. Fuzz target `tests/fuzz/fuzz-irc-line.c`, with seeds of every line it reads and lines that are too long.
-- [ ] 11.4 The searches: queued, one at a time, spaced; the search bot's list received by DCC, unpacked and read within bounds; each name read by the book name reader, matched and judged; the request to the holding bot, once; the manual search's part that shows IRC's releases as they arrive, without a script of the page's own; the scheduler's use of IRC as `design.md` assumes. Fuzz target `tests/fuzz/fuzz-irc-list.c`. Migration `books_irc`.
-- [ ] 11.5 DCC: offers taken only as asked; passive offers, addresses that are not public and ports below 1024 refused; the transfer into the built-in direct client's work area, bound, within its size and time; resume and retry, never asking twice; the checks of a direct download and the import's check from inside; a ZIP unpacked within the EPUB reader's bounds, and no other archive. Fuzz target `tests/fuzz/fuzz-irc-dcc.c`, with seeds of every offer form it reads.
-- [ ] 11.6 The IRC source's row on Book sources: the switch with its terms note, the network, channel, nickname and TLS settings, the connection's state, and where to get it (the network and its page, the channel, where its rules are read).
-- [ ] 11.7 The guide page "Get books from IRC", with its **Verified** note; the stage's known limits in `openspec/project.md`, among them that the import unpacks a ZIP for books from IRC (the Import part says today that an archive is never unpacked) and that not every outbound connection is made by the HTTP client; IRCHighway's host in `NAMED_HOSTS`; the review of the code by someone who did not write it, with its findings fixed and tested.
+- [x] 11.3 `axis_outbound_connect()` in `src/core/axis-outbound-connect.c`, unless task 10.16 built it before: a TCP connection that the HTTP client does not make, for a host name or an address, asynchronous (`axis_outbound_connect_async()`) and with a blocking form for the mail client; the binding asked on the socket before it connects; public addresses only when asked so; TLS 1.2 or later; a certificate that does not verify refused, unless the caller's own decision on its SHA-256 takes it, with what the server was given back after a refusal too; addresses to try before the name's; no proxy; `axis_outbound_connect_set_testing()`.
+- [x] 11.4 `src/irc/axis-irc-line.[ch]`: a line's sender, command and parameters, a CTCP request, a DCC offer read from its end, the writer of a line. Fuzz targets `tests/fuzz/fuzz-irc-line.c` and `tests/fuzz/fuzz-irc-dcc.c`, with a seed of every form in `design.md`, of lines that are too long, and of offers with quoted names, names with spaces, port 0, IPv6 and numbers past their range.
+- [x] 11.5 `src/import/axis-book-zip.[ch]`: the ZIP reader moved out of `axis-book-epub.c`, with the EPUB reader's bounds, tests and fuzz seeds unchanged. `src/modules/books/axis-books-irc-list.[ch]`: the list's ZIP or text, its lines by the grammar, the releases they make. Fuzz target `tests/fuzz/fuzz-irc-list.c`, with a seed of every form of line and of a ZIP that breaks each bound.
 
-Tests, `books`:
+Build, second pull request (the source; after task 8.5, whose page it joins):
 
-- [ ] 11.10 `/books/irc/connected`: Connected with its defaults.
-- [ ] 11.11 `/books/irc/reconnect`: The connection drops.
-- [ ] 11.12 `/books/irc/stays-down`: It stays down.
-- [ ] 11.13 `/books/irc/searches-spaced`: Spaced.
-- [ ] 11.14 `/web/books/irc-results-arrive`: Results as they arrive.
-- [ ] 11.15 `/books/irc/offer-not-asked`: An offer not asked for.
-- [ ] 11.16 `/books/irc/passive-offer`: A passive offer.
-- [ ] 11.17 `/books/irc/address-not-public`: An address that is not public.
-- [ ] 11.18 `/books/irc/larger-than-said`: Larger than it said.
-- [ ] 11.19 `/books/irc/broken-transfer`: A transfer that breaks.
-- [ ] 11.20 `/books/irc/archive`: An archive.
+- [x] 11.6 Migration `books_irc`, as `design.md` gives it, and every place of the engine that must know the kind `irc` (the list is in `design.md`, "What is stored", with the cause `arrived`'s places in the shared layer, and the order that puts IRC last); the settings, the certificates that an administrator trusts (16 at most, forgotten with the network), the revision, the limits, the rests, the tidy. In the pull request of task 8.5: Install refuses an id that begins with `axis.`.
+- [x] 11.7 The visit: the job `books.irc` on its queue, the connection to the servers that are trusted first and the stop before `NICK` at one that is not known, the session, what Axis answers and what it never answers, the pauses, the stop until a person acts, a person's stop of the job, Try the connection, settle (rows left in hand, fetches and open searches, whatever the state of the source), and what a restart does at each step. Its readers of what strangers send are made here, with a fuzz target of their own (`fuzz-irc-visit`): the colours taken out of a notice, and the nicknames of a NAMES reply with their marks (`@`, `+` and the rest).
+- [x] 11.8 The searches: when the scheduler may ask, the question and its key, one question for several books, the pace, the offer of a list and the List bot, the words of the bots without the quoted question, the kept lists, the releases made of them (their name, title and authors cut to their columns), `AxisIndexerSearchPart.later`, the cause `arrived`. Its reader of the question that a bot's notice quotes is made here, compared with the file's name as the line writes it (`AxisBooksIrcFile.listed`) and not with its name with colons put back, and has a fuzz target of its own (`fuzz-irc-notice`).
+- [x] 11.9 The files: which bot is asked, the request, the offer, the transfer through the direct client's steps (split out of `fetch_file()`), the file read once by the reader of its format, which bot's fault a failure is (never the release's), the next bot, and the volume's guard let go while the fetch waits and taken again when the offer comes.
+- [x] 11.40 The row on Book sources, IRC's part of the manual search, the download's line and the notices, with the words of `design.md`; no script on a page.
+- [x] 11.41 The guide page "Get books from IRC" with its **Verified** note, the pages of the guide that list what Books does, the upgrade note on `database.pool_size`, and the known limits in `openspec/project.md` (among them that not every outbound connection is made by the HTTP client, and that a book in an archive is not taken from IRC). The network's host in `NAMED_HOSTS`.
+- [x] 11.42 Each pull request reviewed by someone who did not write it, with its findings fixed and tested. The second, pull request 160, had two reviews on 2026-12-23, one of the network's side and one of Axis's: every finding is accepted, and `design.md`, "Stage 6b as built, second part", says what became of them.
 
-Tests, `outbound-binding`:
+After the review, with the owner:
 
-- [ ] 11.30 `/outbound/book-sources/irc-interface-down`: IRC while the interface is down.
+- [x] 11.43 Dropped on 2026-12-22, by the owner's decision on question F1: the channel's operators told about Axis by a person.
+- [ ] 11.44 The live test of `design.md`, section 5b, after the review of the second pull request's code: at most seven messages, the owner's present tool stopped meanwhile, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values.
 
-Tests, `web-shell`:
+Tests of the readers, in `tests/test-irc.c`:
 
-- [ ] 11.31 `/web/books/irc-where`: An IRC network.
+- [x] 11.10 `/irc/line/...`: Every form of a line that Axis reads; one past 512 bytes is dropped up to its end; what is written has no control character, whatever it is given.
+- [x] 11.11 `/irc/offer/...`: A name in quotation marks, with spaces, with `_` for spaces; a number of 32 bits and past it; an IPv6 address, which is a bad offer; a passive offer; a size of 0 and one that is missing.
+- [x] 11.12 `/irc/list/lines`: The six forms of line in `design.md`, a file name's `- ` and `_ ` for a colon, a size in each unit; and what is dropped: an archive, audio, no format, not UTF-8, a control character, 351 bytes, and a sentence after `::INFO::` or `::HASH::`.
+- [x] 11.13 `/irc/list/bounds`: 17 entries, 16 MiB inflated, 20,001 lines, 2,001 kept lines, a ZIP cut short, a ZIP without a text file, a plain text file.
+- [x] 11.14 `/irc/list/releases`: Several bots with one file are one release, a bot is in it once, and its name and key are the same from another list; letters with accents are left out of the key and not changed.
 
-## 9. Stage 7: requests for books (hard)
+Tests of the connection helper, in `tests/test-outbound.c`, in the first pull request:
 
-Build:
+- [x] 11.45 `/outbound/connect/...`: A connection is bound before it connects, and refused while the interface is down; an address that is not public is refused after a name was looked up; the next address of a name is tried; a certificate that does not verify is refused, taken when its SHA-256 is trusted (one that has ended too), and another one at the same name refused, with no byte of the caller's at a server that was refused; the addresses to try first; no proxy is taken from the environment.
 
-- [ ] 9.1 Migration `books_requests`: the kind `book`, `book_id`, the switch and the limit on `app_user`.
-- [ ] 9.2 `src/requests/`: the kind, the quota, the defaults for requested books, the approval through the module's add, the derived state; `axis_requests_new()` takes the module.
-- [ ] 9.3 The portal API's operations take `book`; the portal's Books tab, its search and its book page.
-- [ ] 9.4 The guide page "Let other people ask for titles" gains books; the review by someone who did not write it.
+Tests of the visit, in `tests/test-books-irc.c`:
 
-Tests, `requests`:
+- [x] 11.15 `/books/irc/visit`: Connected for a search. `PING` before the welcome, the join, the wait before the first message, `QUIT` after the quiet time; no connection while nothing waits.
+- [x] 11.16 `/books/irc/answers`: `VERSION` is answered with Axis's name, to one nickname once a minute, also to a server by its name and without its closing mark (`answers-forms`); `TIME`, a person's message, an invitation and `DCC CHAT` are not answered, and are in no log; what the search bot says to the channel, and a kick, a part or a kill of somebody else, mean nothing for Axis.
+- [x] 11.17 `/books/irc/nickname/...`: In use, in use three times, refused, changed by the network.
+- [x] 11.18 `/books/irc/refused/...`: A kick, a ban from the channel, a ban from the network, an `ERROR` with the words of a kill or a ban before the welcome and after it, a forward to another channel, any other `ERROR` before the welcome three times in a row (30 minutes apart), and a second "cannot speak": nothing is sent after it until a person acts. `/books/irc/not-let-in/...`: a refusal that Axis does not know, an hour apart, and the third stops the source. `/books/irc/put-out/...`: the stop is in the database before `QUIT`; it holds with another channel or network since, with a database that was away, and when it comes while Axis leaves; and Try the connection alone ends it.
+- [x] 11.19 `/books/irc/reconnect`: The connection drops. The pauses grow, and a rest that a person must end is not ended by them.
+- [x] 11.20 `/books/irc/not-reached-for-an-hour`: It stays down. A notice while something waits, and none while nothing does. While the source rests, no job is queued a minute; a person's stop of the job rests the source for an hour, and Try the connection ends the rest.
+- [x] 11.21 `/books/irc/restart/...`: Axis stops at each step of the table in `design.md`: nothing is asked twice in a visit, a list is there with its search or not at all, and a lost request is nobody's fault. A daemon that starts again and again connects once a minute (`again-and-again`).
+- [x] 11.22 `/books/irc/switched-off/...`: Off, or with another channel, while a search is in hand, while a file comes, and right before a message: nothing more is sent, and a file that was coming gets no name.
+- [x] 11.23 `/books/irc/certificate/...`: A server whose certificate is not known: the connection is closed before `NICK`, nothing is sent, the source rests until a person acts, and its row says the address, the name, the end date and the SHA-256. Trusted, the next visit connects, at the trusted address first. Another certificate at the same name stops the source again. One that was met after the page was drawn is not trusted by its button. A 17th is refused, Remove has Axis ask again, and another network forgets them all.
 
-- [ ] 9.10 `/requests/decide/book-approved`: A book asked for and approved.
-- [ ] 9.11 `/portal/books/series-not-offered`: A series is not offered.
-- [ ] 9.12 `/requests/model/books-module-off`: The module is off.
+Tests of the searches, in `tests/test-books-irc.c`:
+
+- [x] 11.24 `/books/irc/pace/...`: Spaced. Thirty books: a minute between any two messages, the scheduler asking only while fewer than half of the day's searches are used (at most 22 of 45), room left for a person's up to the 45th and none after it, 45 requests for files and no more, a second line after a 404 counted, a clock that was ahead holds nothing up, one that is put back frees neither the minute nor the day, and a question does not wait behind a `NAMES`.
+- [x] 11.25 `/books/irc/not-asked-twice`: A kept list, and a kept "nothing", answer for 30 days; two clicks are one search; two books of one author with one question have a row each, and the second uses the answer of the first without a message; after three searches the scheduler asks no more, and a person can.
+- [x] 11.26 `/books/irc/scheduler`: Not asked when another source has an acceptable release, nor when no source answered; asked when they found nothing.
+- [x] 11.27 `/books/irc/list-offer/...`: A list that answers an earlier question, one from a stranger with a mark and one without, one from the List bot, one too large, "nothing found", and "denied" and its second try; a title with "Sorry", "Too Many" or "Denied" in a notice that quotes it; a list that does not come in 10 minutes, and the search sent again an hour later, three times, then failed.
+- [x] 11.28 `/books/irc/list-arrives`: The list's releases are judged as any, the best is grabbed when nothing else was, and not when the book has a grab by then; a list that arrives while the same book's search runs is judged by the next try; a line of 350 bytes makes a release whose row passes the database's checks; `arrived` brings a book's next search forward and never back.
+- [x] 11.29 `/books/irc/nobody-answers`: Three searches in a row to which the search bot says nothing have the source rest for a day; silent file bots do not.
+
+Tests of the settle pass, in `tests/test-books-irc.c`:
+
+- [x] 11.46 `/books/irc/settle/...`: A fetch waits and no visit runs, and the source is switched off, changed, refused, rests, or its interface goes down: the fetch fails with the right fault and nothing is on the blocklist. A row left `asked` or in hand by a crash, with the source off, is settled. A search whose book is gone, has a file, a hand-over or an open grab, or is not monitored ends without a message.
+
+Tests of the files, in `tests/test-books-irc.c`:
+
+- [x] 11.30 (in `tests/test-outbound.c`) `/outbound/book-sources/irc-interface-down`: IRC while the interface is down: neither the network nor a bot is connected to, and no release is blamed.
+- [x] 11.31 `/books/irc/file`: The line is sent as listed, the file is received, counted, checked, named from its title and authors, imported, and nothing is sent on the DCC connection.
+- [x] 11.32 `/books/irc/offer-not-asked/...`: An offer not asked for: from another nickname, of another name, after its time: no answer, no connection, nothing written.
+- [x] 11.33 `/books/irc/bad-offer/...`: A passive offer; an address that is not public or is not a number of 32 bits; a low port: no connection, and the next bot is asked.
+- [x] 11.34 `/books/irc/larger-than-said`: Larger than it said: nothing past the offered size is read, and an EPUB that is cut short is found before the import.
+- [x] 11.35 `/books/irc/broken-transfer/...`: A transfer that breaks, stalls or takes too long: the same bot once more, from the start, then the next.
+- [x] 11.36 `/books/irc/blame/...`: Every row of the two tables of faults in `design.md`: nothing from IRC is ever on the blocklist, whether every bot gave a bad file (DRM included), silent bots, a mute or a failing disk.
+- [x] 11.37 `/books/irc/bot-rests/...`: A bot whose last request failed is not asked for a day, for any file, and the others are; a bot with no mark, and one that says "sorry" or "denied", are not waited for; one bot has one request in hand, four bots four; a bot is asked for one file three times in 30 days.
+
+Tests, `web-shell`, in `tests/test-web-books-sources.c`, with the card's forms (`/web/books/irc-forms`) and the notices of 11.18, 11.20 and 11.23 (`/web/books/irc-notice`):
+
+- [x] 11.38 `/web/books/irc-results-arrive`: Results as they arrive: the others at once, IRC's part asks for itself while a list is awaited, each of its sentences, and the list with IRC's releases when it came.
+- [x] 11.39 `/web/books/irc-where`: An IRC network: the row without a nickname, with each state (a nickname that offered a list and was not taken among them), with what everyone in the channel sees, the link to the network's rules, the topic, a server that is not known with Trust this server, and the trusted ones with Remove; only for administrators; the notices and where they link.
 
 ## 12. The adversarial check of the whole module (hard, before the release that carries Books, and again after stages 6, 6b and 7)
 
@@ -736,3 +868,84 @@ What is attacked:
 How it ends:
 
 - [ ] 12.9 A report among the documents of this repository, with made-up values only: what was attacked and how, each finding with its input, what was not attacked, and the fix and the test of each finding. No release carries Books while a finding that touches a person's files or a secret is open.
+
+## 15. Reading Hardcover's answers, and a title's note of its edition (simple, after stages 4 and 5)
+
+`design.md`, "Reading Hardcover's answers" and "A note of the edition". On 2026-12-20 a running installation showed "Hardcover's answers cannot be read" for two days: one ebook's search answer was refused whole, the reason was never logged, the import folder said "Hardcover did not answer" and tried again 13 times, each time raising the notice again, and the file's ISBN, which named the right work, was refused because the title kept its bracketed bonus story. No migration.
+
+Build:
+
+- [x] 15.1 The reader leaves out an entry of a list that is not of the shape Axis reads, or that Axis does not keep (a book of a search, a place and an edition of a work, a place of a series, a book and an edition of an author's books, an id of a search, an edition of an ISBN), with its reason and its Hardcover id, and uses the rest; only an answer whose frame cannot be read, or a list none of whose entries can be read, fails. A work is read with all its people or not at all. A list of works with one left out is not whole: a series' list is cut and an author's list is not complete, so nothing is marked gone. A book's `compilation` may be null (assumption 10) (`src/meta/axis-meta-hardcover-parse.c`).
+- [x] 15.2 A GraphQL error: the first error's message (cleaned, at most 200 characters) and `extensions.code`. A code that says the question no longer fits the schema (`validation-failed`, `parse-failed` and the like) is an answer that cannot be read, "Axis's question no longer fits Hardcover: ..."; any other is no answer, `AXIS_META_ERROR_UNAVAILABLE`, a failure for the back-off (`src/meta/axis-meta-json.c`, `src/meta/axis-meta-signin.c`).
+- [x] 15.3 One log line for each answer: a warning for one that cannot be read, with the question's kind and why; a line of information for one read with entries left out, with how many, why the first was and its Hardcover id. No token in either (`src/meta/axis-meta-hardcover.c`).
+- [x] 15.4 The provider keeps, in memory, the reason of its last answer that could not be read, how many such answers came in a row, and when its last readable answer came; `AxisMetaProviderStatus` gives them, and a search's answer gives the reason when the provider answered but its answer could not be read (`src/meta/axis-meta-fetch.c`, `src/meta/axis-meta.c`).
+- [x] 15.5 The notice "Hardcover's answers cannot be read" only after three such answers in a row, with the reason in short; "a newer version of Axis may be needed" only when the question no longer fits. The **Hardcover** card of Book details says when Hardcover last gave an answer Axis could read, and when and why the last answer could not be read (`src/modules/books/axis-books-web.c`).
+- [x] 15.6 A trailing bracket that is only a note of the edition is left out when titles are matched and when the provider is asked, as a series is; an omnibus, a box set and a volume stay (`src/modules/books/axis-books-match.c`).
+- [x] 15.7 The import folder's reason for an answer that could not be read: "Hardcover's answer about this file could not be read: ...; Axis tries again later", on the same back-off (`src/modules/books/axis-books-import-folder.c`).
+- [x] 15.8 The fuzz target allows the new error and checks what is left out; seeds for a book, a place and an edition of another shape and for both kinds of GraphQL error; the stand-in Hardcover's fixtures and modes; the guide pages.
+
+Tests, `metadata` and `books`:
+
+- [x] 15.10 `/meta/hardcover/parse/left-out`: Entries of another shape left out of each list, with their reasons; a list none of whose entries can be read fails.
+- [x] 15.11 `/meta/hardcover/parse/graphql-errors`: A question that no longer fits is unreadable; a database error, a timeout and an error without a code are no answer; a long message with a control character is cut and cleaned.
+- [x] 15.12 `/meta/hardcover/other-shape`: One and two answers in a row that cannot be read are no notice, and the card says so; the third is; an answer read ends it.
+- [x] 15.13 `/meta/hardcover/question-old`: Three "validation-failed" answers make the notice with "a newer version of Axis may be needed"; a "postgres-error" answer is a failure for the back-off and leaves the count as it was.
+- [x] 15.14 `/meta/hardcover/book-left-out`: A search's books with one of another shape read with the two others, logged once, Hardcover still readable, and a file that fits one identified; a file whose title carries a note of its edition identified by its ISBN.
+- [x] 15.15 `/books/match/title-fits`: Notes of the edition fit; an omnibus, a box set and a volume do not.
+- [x] 15.16 `/books/import-folder/provider-unreadable`: The reason of a file whose answer could not be read, and its back-off.
+
+The review of pull request 146 (2026-12-21) found one thing to fix before merge and eight more; these tasks fix them. Two findings stay as they are, as known limits in `design.md` and `openspec/project.md`: a bracket before a subtitle that reads as a series is left out of the title before the subtitle, and title keys stored before change only when their file is read again. No migration.
+
+Build:
+
+- [x] 15.17 A work whose answer left out one of its places in a series keeps the places stored before: storing it adds and updates places and takes none away (`AxisMetaBook.series_partial`, `src/meta/axis-meta-store.c`). A refresh of a followed series whose answer is cut marks nothing gone, even for a work that the store no longer lists in the series (`axis_meta_fetch_series_works()` says whether the list is whole, `src/modules/books/axis-books-follows.c`). Changes 15.1.
+- [x] 15.18 A search's or an ISBN's answer read with books left out is partly read (`AxisMetaSearchAnswer.partly`, `left_out`, `left_out_why`): it is stored with `fetched_at` at the epoch, so a page shows it and the next ask goes to Hardcover again. Identification uses a partly read answer in which a book fits; one in which none fits is no answer, and the import folder's reason is "Hardcover's answer about this file left out N books it could not read: ...; Axis tries again later" (`src/meta/axis-meta-fetch.c`, `src/meta/axis-meta.c`, `src/modules/books/axis-books-match.c`, `src/modules/books/axis-books-import-folder.c`).
+- [x] 15.19 A note of the edition is no matter on the file's side only: the file's title is matched and asked for as written first, and without its notes (`axis_books_bare_title()`) only when no work fits; a provider's title is never cut. "Sample", "excerpt" and "preview" are no words of a note. A bracket with a mark of a position or a word that starts with a digit stays, but for a year alone and an ordinal before "anniversary"; one that starts with "with", "plus", "featuring", "includes" or "including" is a note only with a word of what comes with a book. "No" and "number" mark a position in the series rule too. Duplicates compares a file's title without its notes (`src/modules/books/axis-books-match.c`, `axis-books-identify.c`, `axis-books-calibre.c`). Changes 15.6.
+- [x] 15.20 A series' answer whose entries left out leave no book Axis keeps cannot be read, never one that lists no book (`src/meta/axis-meta-hardcover-parse.c`); the fuzz target checks that a series that fails leaves nothing out, with a seed.
+- [x] 15.21 A GraphQL error with Hasura's codes of a refused sign-in (`invalid-jwt`, `access-denied`, `invalid-headers`) is Hardcover's HTTP 401: renewed and asked once more, then the same error and sign-in path as a 401. Any other GraphQL error that is not about the schema fails that question with `AXIS_META_ERROR_UNAVAILABLE` and never marks answers unreadable, but the answer counts as answered for the limiter: only a failure of HTTP backs off (`AxisMetaGraphqlRefusal`, `src/meta/axis-meta-json.c`, `src/meta/axis-meta-signin.c`). The stand-in Hardcover answers a refused token as Hasura does on request, with a fixture and a fuzz seed. Changes 15.2.
+
+Tests:
+
+- [x] 15.22 `/web/books/follow-place-left-out`: A work in two series whose place in the followed one is of another shape keeps that place after its work is fetched, and the follow marks nothing gone; a refresh whose series answer leaves the work out marks nothing gone while the store lacks the member; read whole again, the work is a member again.
+- [x] 15.23 `/meta/hardcover/partly-no-fit` and `/meta/hardcover/book-left-out`: A partly read answer that no book fits is no answer, with the reason, stored at the epoch and asked again; once read whole, the file is identified. A partly read search is shown, fresh, with how many books were left out and why, and a file that fits one of its books is identified.
+- [x] 15.24 `/meta/hardcover/edition-note-works`: With "Grey" and "Grey (Movie Tie-in Edition)" by the same author, a file "Grey" fits "Grey" only, a file "Grey (Movie Tie-in Edition)" fits that work only, a file "Grey (with bonus short story The Copperfen Gate)" fits "Grey", and "Grey (Sample)" and "Grey (Deluxe Edition, Book Two)" fit neither.
+- [x] 15.25 `/books/match/title-fits`: A note fits on the file's side only; "(Sample)", "(Deluxe Edition, Book Two)", "(Illustrated, Part II)", "(Unabridged, Volume Three)", "(Deluxe Edition 2)" and "(With Love)" stay; "(25th Anniversary Edition)", "(2019 Edition)" and "(with bonus short story ...)" go.
+- [x] 15.26 `/meta/hardcover/parse/left-out`: A work with a place of another shape is read with its places not whole; read as it is, whole.
+- [x] 15.27 `/meta/hardcover/parse/left-out`: A series whose entries left out leave no book cannot be read; one with no book kept and nothing left out lists none.
+- [x] 15.28 `/meta/hardcover/parse/graphql-errors` and `/meta/hardcover/signin-in-errors`: The codes of a refused sign-in are told from the schema's and Hardcover's own trouble; with the stand-in answering a refused token with "invalid-jwt", an expired token is renewed once with no back-off, a token refused just after its renewal fails the question with no back-off, and a refused renewal loses the sign-in.
+- [x] 15.29 `/meta/hardcover/question-old`: A "postgres-error" answer fails its question, is not stored, starts no back-off, and the next question is asked at once.
+
+## 16. A clean candidate among several, and a file read otherwise (simple, after section 15)
+
+`design.md`, "A clean candidate among several, and a file read otherwise". On 2026-12-21 the owner saw 113 files waiting in the import folder, most of them with the right book first among those offered.
+
+Build:
+
+- [x] 16.1 A title's article written last ("Quiet Orchard, The"), a position joined to its series ("(Saltmere3)"), "(Complete & Uncut)" and a bracket that names a file's form ("[html]") are no matter (`src/modules/books/axis-books-match.c`).
+- [x] 16.2 `axis_books_title_ends_with()` and `axis_books_title_after_series()`: a title after its series; never a volume alone or a book of an omnibus.
+- [x] 16.3 `axis_books_no_author()`, `axis_books_name_author()` and `axis_books_swapped_author()`: a file with no author, and one whose title and author are swapped.
+- [x] 16.4 `axis_books_query_author()`: initials written together in what a provider is asked.
+- [x] 16.5 Of several works the one with exactly the file's title and author; of two, the one Books manages, else the first where the provider gives the most read first (`AxisMetaProviderInfo.most_read_first`). A comic, a play or a guide alone is offered, never taken.
+- [x] 16.6 The ISBN's work also by a title after its series and by an author the file's name gives; an ISBN of another book set aside when the title, the author and the file's name agree on one work.
+- [x] 16.7 `AXIS_BOOKS_MATCH_RULES` and `book_import_item.match_rules` (migration `books_match_rules`): a file that waits by older rules is matched once more by the next run.
+- [x] 16.8 The guides 29 and 33.
+
+Tests, `books` and `metadata`:
+
+- [x] 16.9 `/books/match/title-fits` and `/books/match/title-around`: The rules of 16.1 to 16.4, each with what it must not take.
+- [x] 16.10 `/meta/hardcover/match-twins`: Of a book listed twice and its volume, the first with exactly the title; one whose subtitle only notes the edition ("30th anniversary edition") counts, one whose subtitle is a volume does not; a volume by its own title; a comic alone is not taken for the book.
+- [x] 16.11 `/meta/hardcover/match-otherwise`: A series before the title with and without an ISBN, an author misspelt inside the file, a title and an author swapped, and no author; each without its witness waits.
+- [x] 16.12 `/meta/hardcover/match-otherwise`: The ISBN of another book is set aside only when the file's name says what the file does.
+- [x] 16.13 `/books/import-folder/newer-rules`: A file stopped by older rules is matched once more, one by the rules of now is not, and one dismissed is left alone.
+- [x] 16.14 `/books/match/cut-text`: A text kept for a Calibre library or a book file (`axis_books_cut_text()`) is cut to its bound, and one shorter than the bound is read no further than its end (`src/modules/books/axis-books-calibre.c`, `axis-books-identify.c`).
+
+## 17. A book's names keep its subtitle (simple, after section 16)
+
+The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("Decisions for the owner"): without the subtitle, the books of a series that share a title differed only by a year, or not at all.
+
+- [x] 17.1 A book's folder and file are named with its subtitle, but for a last one that is only a publisher's label; a name that is cut ends after a word; two books of one author have their year only when their titles make the same name (`name_parts()` in `src/modules/books/axis-books-import.c`, used by the import and by the import folder). A file filed before keeps its name.
+- [x] 17.2 The guide 29, `design.md` and the spec.
+
+Tests, `books`:
+
+- [x] 17.3 `/books/import/names-keep-the-subtitle`: Two books of one title with two subtitles, a publisher's label, a long title, and two titles that make one name.

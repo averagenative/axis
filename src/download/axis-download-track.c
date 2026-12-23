@@ -305,6 +305,9 @@ take_item(
 		 * help (notice-grouping): what every page and notice shows. */
 		g_free(change->message);
 		change->message = axis_download_failure_words(item->message, &change->failure);
+		/* A reason that is not the release's: nothing against it. */
+		if (builtin && item->source_fault)
+			change->failure = "source";
 		change->finished_now = TRUE;
 		change->rate_bps = -1;
 		change->eta_s = -1;

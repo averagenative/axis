@@ -43,6 +43,8 @@
  */
 
 #include "modules/books/axis-books-private.h"
+#include "modules/books/axis-books-irc.h"
+#include "modules/books/axis-books-source.h"
 
 #include <string.h>
 
@@ -80,6 +82,8 @@ typedef struct
 	AxisBooks           *self;
 	gint64               book_id;
 	gint64               title_id;
+	gboolean             by_hand;	/* a manual search, or a grab by hand */
+	gboolean             person;	/* a person's search, by hand or not */
 	gchar               *title;
 	gchar               *author;	/* nullable: its first author */
 	/* Its format profile. */
@@ -98,6 +102,8 @@ typedef struct
 	GPtrArray           *others;	/* OtherWork */
 	GHashTable          *isbns;		/* its editions' ISBN-13s */
 	GHashTable          *isbn_owners;	/* ISBN -> another work's title ("": none known) */
+	gchar               *isbn;		/* one of its editions', for a direct source's search */
+	GHashTable          *direct;	/* nullable: what a direct source says of a release, by its id */
 } Book;
 
 static void
@@ -114,6 +120,8 @@ book_free(Book *book)
 	g_clear_pointer(&book->others, g_ptr_array_unref);
 	g_clear_pointer(&book->isbns, g_hash_table_unref);
 	g_clear_pointer(&book->isbn_owners, g_hash_table_unref);
+	g_clear_pointer(&book->direct, g_hash_table_unref);
+	g_free(book->isbn);
 	g_free(book);
 }
 
@@ -405,6 +413,8 @@ load(
 	}
 	book = g_new0(Book, 1);
 	book->self = self;
+	book->by_hand = target->by_hand;
+	book->person = target->person;
 	axis_db_result_get_int64(row, 0, 0, &book->book_id);
 	axis_db_result_get_int64(row, 0, 1, &book->title_id);
 	book->title = g_strdup(axis_db_result_get_text(row, 0, 2));
@@ -566,6 +576,7 @@ prepare(
 	g_autoptr(GError) local = NULL;
 	const AxisMetaTitle *record;
 	AxisMetaSearchAnswer same;
+	gboolean isbn_of_ebook = FALSE;
 	guint i;
 
 	*titles = NULL;
@@ -598,6 +609,14 @@ prepare(
 
 		if (edition->isbn13 != NULL)
 			g_hash_table_add(book->isbns, g_strdup(edition->isbn13));
+		/* The first of an ebook in a language of the profile, else of any
+		 * edition in one. */
+		if (edition->isbn13 != NULL && language_taken(book, edition->language) && (book->isbn == NULL ||
+		    (!isbn_of_ebook && g_strcmp0(edition->format, "ebook") == 0))) {
+			g_free(book->isbn);
+			book->isbn = g_strdup(edition->isbn13);
+			isbn_of_ebook = g_strcmp0(edition->format, "ebook") == 0;
+		}
 		if (edition->title != NULL && language_taken(book, edition->language))
 			axis_books_add_title_keys(book->keys, edition->title);
 	}
@@ -742,13 +761,14 @@ own_read(
 	const AxisIndexerRelease *release = c->release;
 	Read *read = g_new0(Read, 1);
 	const AxisReleaseBook *name;
+	const AxisBooksSourceFacts *stated;
 	const gchar *title;
 	const gchar *author;
 	const gchar *other;
 	Fit fit;
 	guint i;
 
-	read->name = axis_release_book_parse(release->name);
+	read->name = axis_release_book_parse_for(release->name, book->author);
 	read->place = -1;
 	c->data = read;
 	c->data_free = (GDestroyNotify)read_free;
@@ -762,6 +782,13 @@ own_read(
 		return;
 	}
 	choose_format(book, read);
+
+	/* A direct source states its title, its authors, its format and its
+	 * language each by itself: what the name says of the format and the
+	 * language is made from them, and the title and the authors are compared
+	 * as it states them before the name is read as any release's. */
+	stated = release->protocol == AXIS_DOWNLOAD_DIRECT && book->direct != NULL ?
+		g_hash_table_lookup(book->direct, &release->id) : NULL;
 
 	/* An ISBN its indexer states: an edition of this work settles it, one of
 	 * another work rules it out, one Axis does not know decides nothing. */
@@ -784,6 +811,15 @@ own_read(
 	title = name->title;
 	author = name->author;
 	fit = fit_of(book->keys, book->families, title, author, release->name);
+	if (stated != NULL && !(fit.title && fit.author)) {
+		Fit as_stated = fit_of(book->keys, book->families, stated->title, stated->authors, stated->title);
+
+		if (as_stated.title && as_stated.author) {
+			fit = as_stated;
+			title = stated->title;
+			author = stated->authors;
+		}
+	}
 	if (name->either_order && !(fit.title && fit.author)) {
 		Fit swapped = fit_of(book->keys, book->families, name->author, name->title, release->name);
 
@@ -986,6 +1022,21 @@ own_decide(
 
 		axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_PROFILE, "retention", text);
 	}
+	/* A direct source that cannot give its file now (its limit for the day,
+	 * a rest), or whose file failed a while ago for a reason that is not the
+	 * release's: the release waits, whatever else it is. */
+	if (release->protocol == AXIS_DOWNLOAD_DIRECT && book->direct != NULL) {
+		const AxisBooksSourceFacts *stated = g_hash_table_lookup(book->direct, &release->id);
+
+		if (stated != NULL && stated->waits != NULL) {
+			g_autofree gchar *text = g_strdup_printf("it waits: %s", stated->waits);
+
+			axis_quality_verdict_add_reason(v, AXIS_QUALITY_REASON_PROFILE, AXIS_ACQUIRE_REASON_SOURCE_WAITS, text);
+			/* (Until a person acts: looked at again in a day.) */
+			v->wait_until_us = stated->waits_until_us > 0 ? stated->waits_until_us : context->now_us +
+				G_GINT64_CONSTANT(86400) * G_USEC_PER_SEC;
+		}
+	}
 	for (i = 0; book->refused_words != NULL && book->refused_words[i] != NULL; i++) {
 		if (book->refused_words[i][0] != '\0' && has_word(release->name, book->refused_words[i])) {
 			g_autofree gchar *text = g_strdup_printf("its name has the word \"%s\", which the profile refuses",
@@ -1005,9 +1056,7 @@ own_decide(
 	v->keys.score = book->prefer_retail && name != NULL && name->retail ? 1 : 0;
 	v->keys.revision = 0;
 	v->keys.protocol = release->protocol;
-	v->keys.preferred = (context->protocol == AXIS_QUALITY_PROTOCOL_USENET &&
-		release->protocol == AXIS_DOWNLOAD_USENET) || (context->protocol == AXIS_QUALITY_PROTOCOL_TORRENT &&
-		release->protocol == AXIS_DOWNLOAD_TORRENT);
+	v->keys.preferred = axis_acquire_kind_order_rank(&context->order, release->protocol);
 	v->keys.availability = release->protocol == AXIS_DOWNLOAD_TORRENT ? (release->seeders >= 0 ? release->seeders :
 		-1) : age;
 	/* The newest first: its age, in seconds (the size key's order, smaller
@@ -1276,6 +1325,62 @@ follow_more(
 	return axis_books_request_imports(data, report, error);
 }
 
+/* ── The direct sources (stage 6) ───────────────────────────────── */
+
+static gboolean
+sources_usable(
+	gpointer   data,
+	gboolean  *usable,
+	GError   **error
+){
+	return axis_books_sources_usable(data, usable, error);
+}
+
+static gboolean
+sources_search(
+	gpointer                   data,
+	AxisAcquireWant           *want,
+	const AxisIndexerRequest  *request,
+	GCancellable              *cancellable,
+	AxisIndexerSearchResult  **result,
+	GError                   **error
+){
+	Book *book = want->data;
+
+	g_clear_pointer(&book->direct, g_hash_table_unref);
+	return axis_books_sources_search(data, book->book_id, request->title, request->author, book->isbn, book->by_hand,
+		book->person, cancellable, result, &book->direct, error);
+}
+
+static gboolean
+sources_reference(
+	gpointer   data,
+	gint64     release_id,
+	gchar    **reference,
+	gboolean  *expired,
+	gchar    **problem,
+	GError   **error
+){
+	return axis_books_sources_reference(data, release_id, reference, expired, problem, error);
+}
+
+static gboolean
+sources_live(
+	gpointer       data,
+	const GArray  *ids,
+	GHashTable   **live,
+	GError       **error
+){
+	return axis_books_sources_live(data, ids, live, error);
+}
+
+static const AxisAcquireOwnSources own_sources = {
+	sources_usable,
+	sources_search,
+	sources_reference,
+	sources_live
+};
+
 static const AxisAcquireOwnerInfo acquire_info = {
 	AXIS_BOOKS_MODULE_ID,
 	"book",
@@ -1313,7 +1418,8 @@ static const AxisAcquireOwnerInfo acquire_info = {
 	NULL,	/* unmatched: the book reader reads every name */
 	NULL,	/* standing: a book has no parts; its own open grab stands in the way */
 	NULL,	/* search_kept_sql: a book's page reads its latest searches, which the owner's latest keep */
-	&own_judge
+	&own_judge,
+	&own_sources
 };
 
 const AxisAcquireOwnerInfo *
@@ -1331,6 +1437,7 @@ static gboolean
 count_search(
 	AxisBooks                     *self,
 	gint64                         book_id,
+	gboolean                       arrived,
 	const AxisAcquireSearchReport *report,
 	GError                       **error
 ){
@@ -1350,6 +1457,9 @@ count_search(
 	fruitless = strcmp(report->outcome, "nothing_found") == 0 || strcmp(report->outcome, "none_acceptable") == 0 ||
 		strcmp(report->outcome, "exhausted") == 0;
 	if (!fruitless && strcmp(report->outcome, "grabbed") != 0)
+		return TRUE;
+	/* One more look at what the last search began is none of the twenty. */
+	if (fruitless && arrived)
 		return TRUE;
 	text = g_strdup_printf("Searched %d times without an acceptable release: an ebook is often posted once or not "
 		"at all. A manual search lists what the indexers have, with why each was refused; another format profile "
@@ -1417,7 +1527,14 @@ axis_books_run_search(
 	if (!axis_acquire_run_search(self->acquire, &target, cause, user, cancellable, &report, error))
 		return FALSE;
 	/* A person's look counts for nothing; every other search does. */
-	if (g_strcmp0(cause, "list") != 0 && !count_search(self, book_id, &report, error))
+	if (g_strcmp0(cause, "list") != 0 && !count_search(self, book_id, g_strcmp0(cause, "arrived") == 0, &report, error))
+		return FALSE;
+	/* When something answered, and had nothing acceptable, the channel is asked
+	 * later (IRC, stage 6b).  A search that its own list asked for never does. */
+	if (g_strcmp0(cause, "list") != 0 && g_strcmp0(cause, "arrived") != 0 && report.searched &&
+	    (g_strcmp0(report.outcome, "nothing_found") == 0 || g_strcmp0(report.outcome, "none_acceptable") == 0 ||
+	     g_strcmp0(report.outcome, "exhausted") == 0) &&
+	    !axis_books_irc_ask(self, book_id, g_strcmp0(cause, "manual") == 0, FALSE, FALSE, NULL, NULL, error))
 		return FALSE;
 	if (report_out != NULL)
 		*report_out = report;

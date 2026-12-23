@@ -730,6 +730,155 @@ test_hide_unreleased_paging_and_back(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&posted);
 }
 
+/* ── The language of the viewer (discover-language) ───────────────── */
+
+static AxisTestReply
+get_in(
+	Fixture     *fx,
+	const gchar *language,
+	const gchar *path
+){
+	const gchar *const extra[] = { "Accept-Language", language, NULL };
+
+	return axis_test_web_request(fx->session, fx->port, "GET", path, fx->viewer, language != NULL ? extra : NULL,
+		NULL);
+}
+
+/* Spec (discover): The language of the viewer: a list shows by default the
+ * titles whose original language the browser asks for, and the page says so
+ * in its filters. */
+static void
+test_language_default(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply;
+
+	refresh(fx);
+	/* No header: nothing is filtered, and the choice has no "your browser's". */
+	reply = get_in(fx, NULL, "/discover/movies?list=popular");
+	assert_contains(reply.body, "Paper Tide");
+	assert_contains(reply.body, "Showing 1 to 7 of 7 movies.");
+	assert_contains(reply.body, "Original language");
+	assert_contains(reply.body, ">Every language<");
+	assert_contains(reply.body, ">French<");
+	assert_lacks(reply.body, "your browser's");
+	axis_test_reply_clear(&reply);
+
+	/* A header that cannot be used is no header. */
+	reply = get_in(fx, "*;q=0, zz zz, en;q=0", "/discover/movies?list=popular");
+	assert_contains(reply.body, "Showing 1 to 7 of 7 movies.");
+	axis_test_reply_clear(&reply);
+
+	/* English: the French title goes, and the count is of what is shown. */
+	reply = get_in(fx, "en-US,en;q=0.9", "/discover/movies?list=popular");
+	assert_contains(reply.body, "The Brass Orchard");
+	assert_lacks(reply.body, "Paper Tide");
+	assert_contains(reply.body, "Showing 1 to 6 of 6 movies.");
+	assert_contains(reply.body, ">English (your browser&#39;s)<");
+	assert_contains(reply.body, ">Every language<");
+	assert_contains(reply.body, ">French<");
+	/* The other lists' tabs keep the default. */
+	assert_contains(reply.body, "href=\"/discover/movies?list=top_rated\"");
+	axis_test_reply_clear(&reply);
+
+	/* Several, by name, in the order the browser gave. */
+	reply = get_in(fx, "fr-CH, fr;q=0.9, en;q=0.8", "/discover/movies?list=popular");
+	assert_contains(reply.body, ">French, English (your browser&#39;s)<");
+	assert_contains(reply.body, "Paper Tide");
+	assert_contains(reply.body, "Showing 1 to 7 of 7 movies.");
+	axis_test_reply_clear(&reply);
+
+	/* A title with no known language is shown. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET original_language = NULL WHERE title = 'Paper Tide'");
+	reply = get_in(fx, "en", "/discover/movies?list=popular");
+	assert_contains(reply.body, "Paper Tide");
+	assert_contains(reply.body, "Showing 1 to 7 of 7 movies.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET original_language = 'fr' WHERE title = 'Paper Tide'");
+
+	/* Recommendations are not filtered, nor is the choice offered for them. */
+	reply = get_in(fx, "en", "/discover/movies?list=recommended");
+	assert_lacks(reply.body, "Original language");
+	axis_test_reply_clear(&reply);
+}
+
+/* Spec (discover): The choice of the language: a query parameter that paging,
+ * the list tabs and the actions keep; an empty list says why. */
+static void
+test_language_choice(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GString) json = g_string_new("{\"page\": 1, \"total_pages\": 1, \"results\": [");
+	g_autofree gchar *needle = NULL;
+	g_autofree gchar *body = NULL;
+	AxisTestReply reply;
+	AxisTestReply page;
+	guint i;
+
+	for (i = 0; i < 25; i++)
+		g_string_append_printf(json, "%s{\"id\": %u, \"title\": \"Generated Feature %u\", \"release_date\":"
+			" \"2020-01-01\", \"vote_average\": 6.0, \"vote_count\": 5, \"genre_ids\": [18],"
+			" \"original_language\": \"%s\"}", i > 0 ? "," : "", 8100 + i, i + 1, i < 22 ? "en" : "ko");
+	g_string_append(json, "]}");
+	axis_test_discover_tmdb_set_body(fx->tmdb, "/3/movie/top_rated", 0, json->str);
+	refresh(fx);
+
+	/* Every language, though the browser asks for English. */
+	reply = get_in(fx, "en", "/discover/movies?list=popular&language=all");
+	assert_contains(reply.body, "Paper Tide");
+	assert_contains(reply.body, "Showing 1 to 7 of 7 movies.");
+	assert_contains(reply.body, "<option selected=\"selected\" value=\"all\">Every language</option>");
+	assert_contains(reply.body, "href=\"/discover/movies?list=top_rated&amp;language=all\"");
+	assert_contains(reply.body, "Clear the filters");
+	axis_test_reply_clear(&reply);
+
+	/* One other language, by its name, from the stored list. */
+	reply = get_in(fx, "en", "/discover/movies?list=popular&language=fr");
+	assert_contains(reply.body, "Paper Tide");
+	assert_lacks(reply.body, "The Brass Orchard");
+	assert_contains(reply.body, "<option selected=\"selected\" value=\"fr\">French</option>");
+	assert_contains(reply.body, "href=\"/discover/movies?list=top_rated&amp;language=fr\"");
+	axis_test_reply_clear(&reply);
+
+	/* What is not a code is no choice: the browser's own. */
+	reply = get_in(fx, "en", "/discover/movies?list=popular&language=FR%00x");
+	assert_lacks(reply.body, "Paper Tide");
+	axis_test_reply_clear(&reply);
+
+	/* Paging and the count: 22 English and 3 Korean of 25. */
+	reply = get_in(fx, "en", "/discover/movies?list=top_rated");
+	assert_contains(reply.body, "Showing 1 to 20 of 22 movies.");
+	assert_lacks(reply.body, "Generated Feature 23<");
+	assert_contains(reply.body, "href=\"/discover/movies?list=top_rated&amp;page=2\"");
+	axis_test_reply_clear(&reply);
+	reply = get_in(fx, "en", "/discover/movies?list=top_rated&page=2");
+	assert_contains(reply.body, "Showing 21 to 22 of 22 movies.");
+	axis_test_reply_clear(&reply);
+	reply = get_in(fx, "en", "/discover/movies?list=top_rated&language=all&page=2");
+	assert_contains(reply.body, "Showing 21 to 25 of 25 movies.");
+	assert_contains(reply.body, "Generated Feature 25<");
+	assert_contains(reply.body, "href=\"/discover/movies?list=top_rated&amp;language=all\"");
+	axis_test_reply_clear(&reply);
+	reply = get_in(fx, "en", "/discover/movies?list=top_rated&language=ko");
+	assert_contains(reply.body, "Showing 1 to 3 of 3 movies.");
+	axis_test_reply_clear(&reply);
+
+	/* Add comes back to the same place with the choice. */
+	page = get_as(fx, fx->admin, "/discover/movies?list=popular&language=all");
+	needle = g_strdup_printf("name=\"title\" value=\"%" G_GINT64_FORMAT "\"", title_id(fx, "film", "9001"));
+	body = form_body(page.body, "/films", needle);
+	g_assert_nonnull(body);
+	assert_contains(body, "back=%2Fdiscover%2Fmovies%3Flist%3Dpopular%26language%3Dall");
+	axis_test_reply_clear(&page);
+
+	/* The filter leaves the list empty: it says so and offers every language. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_title SET original_language = 'en' WHERE kind = 'film'");
+	reply = get_in(fx, "ja", "/discover/movies?list=popular");
+	assert_contains(reply.body, "No movie of this list matches these filters in the original language Japanese "
+		"(your browser&#39;s), among the 7 movies of this list that Axis keeps.");
+	assert_contains(reply.body, ">Show every language<");
+	assert_contains(reply.body, "href=\"/discover/movies?list=popular&amp;language=all\"");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── Adding in one step ─────────────────────────────────────────── */
 
 static void
@@ -2044,6 +2193,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/discover/first-view-queues", Fixture, NULL, test_first_view_queues);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/movies-page", Fixture, NULL, test_movies_page);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/filters-and-paging", Fixture, NULL, test_filters_and_paging);
+	AXIS_TEST_ADD_DB_CASE("/web/discover/language-default", Fixture, NULL, test_language_default);
+	AXIS_TEST_ADD_DB_CASE("/web/discover/language-choice", Fixture, NULL, test_language_choice);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/hide-unreleased", Fixture, NULL, test_hide_unreleased);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/hide-unreleased-paging-and-back", Fixture, NULL,
 		test_hide_unreleased_paging_and_back);

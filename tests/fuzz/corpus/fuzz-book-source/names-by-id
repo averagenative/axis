@@ -1,0 +1,21 @@
+id: feedshelf
+name: Feed Shelf
+source: books
+kind: public-domain
+terms: {automated: permitted, address: https://feeds.example.org/terms}
+hosts: [feeds.example.org]
+limits: {wait: 30}
+search:
+  paths:
+    - {path: "/opds?q={{ .Keywords }}", response: {type: xml}}
+    - {path: "/opds?isbn={{ .Query.ISBN }}", response: {type: xml}}
+  rows: {selector: entry, expect: feed}
+  fields:
+    title: {selector: title}
+    authors: {selector: "author name", optional: true}
+    id: {selector: id, optional: true}
+    get: {selector: "link[rel=acquisition]", attribute: href, optional: true}
+fetch:
+  - path: "/get?file={{ .Result.id }}"
+%%%%
+<?xml version="1.0"?><feed><entry><title>The Saltmere Ledger</title><author><name>Ann Example</name></author><id>urn:shelf:12</id><link rel="acquisition" href="/get?file=12"/></entry><entry><title>One without a name of its own</title><id></id></entry></feed>

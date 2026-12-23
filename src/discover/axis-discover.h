@@ -46,7 +46,7 @@ G_BEGIN_DECLS
 #define AXIS_DISCOVER_SETTING_RECOMMEND     "discover.recommend_per_run"
 
 /* The defaults of the settings above. */
-#define AXIS_DISCOVER_DEFAULT_PAGES          3
+#define AXIS_DISCOVER_DEFAULT_PAGES          5
 #define AXIS_DISCOVER_DEFAULT_REFRESH_AFTER  (12 * 3600)
 #define AXIS_DISCOVER_DEFAULT_RECOMMEND      20
 
@@ -216,6 +216,10 @@ axis_discover_request_refresh(
  *   setting; with "announced" a film counts once its date is past) and a
  *   series that has not started airing (its first air date is ahead, or
  *   it has none and is not continuing or ended); recommendations too
+ * @languages: (nullable): %NULL-ended codes of two or three lower-case
+ *   letters (one to %AXIS_ACCEPT_LANGUAGE_MAX): keep an entry of a list of
+ *   the provider only when its original language is one of them or is not
+ *   known; %NULL for any.  Recommendations are never filtered by it
  * @offset, @limit: the page of the matching entries
  */
 typedef struct
@@ -228,6 +232,7 @@ typedef struct
 	gint         min_rating;
 	gboolean     hide_have;
 	gboolean     hide_unreleased;
+	const gchar *const *languages;
 	guint        offset;
 	guint        limit;
 } AxisDiscoverQuery;
@@ -292,6 +297,25 @@ axis_discover_read(
 	const AxisDiscoverQuery  *query,
 	AxisDiscoverPage         *page,
 	GError                  **error
+);
+
+/**
+ * axis_discover_languages:
+ * @list: a list of the provider (not the recommended one)
+ * @codes: (out) (element-type utf8) (transfer container): the original
+ *   languages of the titles the stored @list holds (those of no known
+ *   language left out), the most titles first, then by code
+ *
+ * Which languages the choice of "Original language" offers for @list.  The
+ * list is empty when nothing is stored.
+ */
+gboolean
+axis_discover_languages(
+	AxisDiscover  *self,
+	AxisMetaKind   kind,
+	AxisMetaList   list,
+	GPtrArray    **codes,
+	GError       **error
 );
 
 /* The stored genre names of @kind (AxisMetaGenre), by name. */

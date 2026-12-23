@@ -45,6 +45,97 @@ answer_file(
 	answer_json(answer, status, fixture(name));
 }
 
+/* A full page (100) of made-up works of Bea Sample's: the works
+ * 9200000 + 100 * @page onwards. */
+static GBytes *
+full_page(guint page)
+{
+	GString *text = g_string_new("{\"data\": {\"contributions\": [");
+	guint i;
+
+	for (i = 0; i < 100; i++) {
+		guint id = 9200000 + page * 100 + i;
+
+		g_string_append_printf(text, "%s{\"contribution\": null, \"book\": {\"id\": %u, \"title\": \"Made-up "
+			"Sample Work %u\", \"subtitle\": null, \"release_date\": \"2019-01-01\", \"release_year\": 2019, "
+			"\"compilation\": false, \"is_partial_book\": false, \"canonical_id\": null, \"image\": null, "
+			"\"contributions\": [{\"contribution\": null, \"author\": {\"id\": 8100002, \"name\": \"Bea Sample\"}}], "
+			"\"editions\": []}}", i > 0 ? ", " : "", id, id);
+	}
+	g_string_append(text, "]}}");
+	return g_string_free_to_bytes(text);
+}
+
+gchar *
+axis_test_hardcover_fixture_text(
+	const gchar *name,
+	...
+){
+	g_autoptr(GBytes) bytes = fixture(name);
+	gsize length = 0;
+	const gchar *data = g_bytes_get_data(bytes, &length);
+	gchar *text = g_strndup(data, length);
+	const gchar *from;
+	va_list args;
+
+	va_start(args, name);
+	while ((from = va_arg(args, const gchar *)) != NULL) {
+		const gchar *to = va_arg(args, const gchar *);
+		g_auto(GStrv) parts = g_strsplit(text, from, -1);
+
+		if (g_strv_length(parts) < 2)
+			g_error("%s holds no %s", name, from);
+		g_free(text);
+		text = g_strjoinv(to, parts);
+	}
+	va_end(args);
+	return text;
+}
+
+void
+axis_test_hardcover_set_body(
+	AxisTestHardcover *self,
+	gboolean           author,
+	const gchar       *body
+){
+	g_mutex_lock(&self->lock);
+	if (author) {
+		g_free(self->author_body);
+		self->author_body = g_strdup(body);
+	} else {
+		g_free(self->series_body);
+		self->series_body = g_strdup(body);
+	}
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_hardcover_set_answer(
+	AxisTestHardcover *self,
+	gboolean           books,
+	const gchar       *body
+){
+	g_mutex_lock(&self->lock);
+	if (books) {
+		g_free(self->books_body);
+		self->books_body = g_strdup(body);
+	} else {
+		g_free(self->work_body);
+		self->work_body = g_strdup(body);
+	}
+	g_mutex_unlock(&self->lock);
+}
+
+void
+axis_test_hardcover_set_signin_in_errors(
+	AxisTestHardcover *self,
+	gboolean           in_errors
+){
+	g_mutex_lock(&self->lock);
+	self->signin_in_errors = in_errors;
+	g_mutex_unlock(&self->lock);
+}
+
 /* With the lock held: the headers of every answer, when asked for. */
 static void
 add_headers(
@@ -242,7 +333,10 @@ handle_query(
 	if (auth == NULL || !g_str_has_prefix(auth, "Bearer ") || self->access == NULL ||
 	    strcmp(auth + 7, self->access) != 0 || self->query_mode == AXIS_TEST_HARDCOVER_REFUSE) {
 		self->refused_queries++;
-		answer_file(answer, 401, "invalid-token.json");
+		if (self->signin_in_errors)
+			answer_file(answer, 200, "graphql-invalid-jwt.json");
+		else
+			answer_file(answer, 401, "invalid-token.json");
 		return;
 	}
 	if (strstr(body, "mutation") != NULL)
@@ -262,12 +356,44 @@ handle_query(
 	case AXIS_TEST_HARDCOVER_BROKEN:
 		answer_json(answer, 500, g_bytes_new_static("{}", 2));
 		return;
+	case AXIS_TEST_HARDCOVER_QUESTION_OLD:
+		answer_file(answer, 200, "errors.json");
+		add_headers(self, answer, FALSE);
+		return;
+	case AXIS_TEST_HARDCOVER_GRAPHQL_BUSY:
+		answer_file(answer, 200, "graphql-busy.json");
+		add_headers(self, answer, FALSE);
+		return;
 	default:
 		break;
 	}
-	if (strstr(body, "books_by_pk") != NULL) {
+	if (strstr(body, "book_series(where") != NULL) {
 		id = variable(body, "id");
-		if (self->query_mode == AXIS_TEST_HARDCOVER_OTHER_SHAPE && g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0)
+		if (g_strcmp0(id, "7100001") == 0 && self->series_body != NULL)
+			answer_json(answer, 200, g_bytes_new(self->series_body, strlen(self->series_body)));
+		else if (g_strcmp0(id, "7100001") == 0)
+			name = g_strdup(self->later ? "series-7100001-later.json" : "series-7100001.json");
+		else
+			answer_json(answer, 200, g_bytes_new_static("{\"data\": {\"book_series\": []}}", 29));
+	} else if (strstr(body, "contributions(where") != NULL) {
+		g_autofree gchar *offset = variable(body, "offset");
+
+		id = variable(body, "id");
+		if (g_strcmp0(id, "8100001") == 0 && g_strcmp0(offset, "0") == 0 && self->author_body != NULL)
+			answer_json(answer, 200, g_bytes_new(self->author_body, strlen(self->author_body)));
+		else if (g_strcmp0(id, "8100001") == 0 && g_strcmp0(offset, "0") == 0)
+			name = g_strdup(self->later ? "author-8100001-later.json" : "author-8100001.json");
+		else if (g_strcmp0(id, "8100002") == 0 && offset != NULL &&
+		         g_ascii_strtoull(offset, NULL, 10) / 100 < self->author_pages)
+			answer_json(answer, 200, full_page(self->author_repeat ? 0 : (guint)(g_ascii_strtoull(offset, NULL, 10) /
+				100)));
+		else
+			answer_json(answer, 200, g_bytes_new_static("{\"data\": {\"contributions\": []}}", 31));
+	} else if (strstr(body, "books_by_pk") != NULL) {
+		id = variable(body, "id");
+		if (g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0 && self->work_body != NULL)
+			answer_json(answer, 200, g_bytes_new(self->work_body, strlen(self->work_body)));
+		else if (self->query_mode == AXIS_TEST_HARDCOVER_OTHER_SHAPE && g_strcmp0(id, AXIS_TEST_HARDCOVER_GATE) == 0)
 			name = g_strdup("work-other-shape.json");
 		else if (g_strcmp0(id, "9100001") == 0 || g_strcmp0(id, "9100003") == 0 || g_strcmp0(id, "9100004") == 0)
 			name = g_strdup_printf("work-%s.json", id);
@@ -286,7 +412,11 @@ handle_query(
 		else
 			name = g_strdup("search.json");
 	} else if (strstr(body, "books(where") != NULL) {
-		name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" : "books.json");
+		if (self->books_body != NULL && strstr(body, "91003") == NULL)
+			answer_json(answer, 200, g_bytes_new(self->books_body, strlen(self->books_body)));
+		else
+			name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" :
+				self->query_mode == AXIS_TEST_HARDCOVER_BOOK_OTHER_SHAPE ? "books-other-shape.json" : "books.json");
 	} else if (strstr(body, "editions(where") != NULL) {
 		g_autofree gchar *isbn = variable(body, "isbn13");
 
@@ -299,7 +429,8 @@ handle_query(
 	} else {
 		name = g_strdup("errors.json");
 	}
-	answer_file(answer, 200, name);
+	if (name != NULL)
+		answer_file(answer, 200, name);
 	add_headers(self, answer, FALSE);
 }
 
@@ -390,6 +521,10 @@ axis_test_hardcover_free(AxisTestHardcover *self)
 	g_free(self->origin);
 	g_free(self->access);
 	g_free(self->refresh);
+	g_free(self->series_body);
+	g_free(self->author_body);
+	g_free(self->work_body);
+	g_free(self->books_body);
 	g_ptr_array_unref(self->spent);
 	g_ptr_array_unref(self->given);
 	g_mutex_clear(&self->lock);

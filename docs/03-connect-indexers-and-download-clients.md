@@ -105,7 +105,13 @@ What each site can search by:
 Axis leaves out every result that a site files as software, music, books or
 games. The table is about movies and TV. A search for a book asks only the
 indexers that offer books, in their book categories: see
-[Find and download a book](29-find-and-download-a-book.md).
+[Find and download a book](29-find-and-download-a-book.md). Axis can also
+search a site for books and fetch them from it itself, with no indexer and no
+download client: see
+[Get books from a direct source](37-get-books-from-a-direct-source.md). It can
+ask a channel of an IRC network too: see
+[Get books from IRC](38-get-books-from-irc.md). Movies and TV have no such
+sources.
 
 A note on RARBG: the original RARBG site closed in May 2023. TheRARBG is the
 site that took up its name, with an index of its own. The address

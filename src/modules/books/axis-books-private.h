@@ -35,6 +35,7 @@ struct _AxisBooks
 	gint          import_folders;	/* atomic: import folders at the last count, -1 unknown (stage 3) */
 	gint          started;		/* atomic: the module is on (identification's look at a file, stage 3) */
 	gint          calibre_libraries;	/* atomic: Calibre libraries at the last count, -1 unknown (stage 3) */
+	struct _AxisBooksSources *sources;	/* owned: the direct sources (axis-books-source.c, stage 6) */
 };
 
 /* Work of a page on a worker thread, and its answer on the main loop. */
@@ -232,15 +233,88 @@ axis_books_match(
 	GError                    **error
 );
 
+/**
+ * axis_books_match_full:
+ * @problem: (out) (nullable) (optional): with %AXIS_BOOKS_FOUND_NO_ANSWER,
+ *   when the provider did answer but Axis could not use its answer: what of
+ *   it, a sentence safe to show without its end ("Hardcover's answer about
+ *   this file could not be read: <why>", "Hardcover's answer about this file
+ *   left out 2 books it could not read: <why>"); else %NULL
+ *
+ * axis_books_match(), telling a provider that did not answer from one whose
+ * answer could not be read, or was read with books left out of which none
+ * fits the file (AxisMetaSearchAnswer.partly): such an answer is no answer,
+ * never "no book fits".
+ */
+gboolean
+axis_books_match_full(
+	AxisBooks                  *self,
+	AxisDbConn                 *conn,
+	const AxisMetaProviderInfo *provider,
+	const AxisBooksSaid        *said,
+	gint64                     *title_id,
+	GArray                     *fit,
+	AxisBooksFound             *found,
+	AxisBooksMatchHow          *how,
+	gchar                     **problem,
+	GError                    **error
+);
+
 /* Whether @other is the title @title, each folded without a leading
- * article ("The Diamond Age" is "Diamond Age"): the whole titles alike, or
- * the same title before a subtitle that one of them lacks.  Two different
- * subtitles never fit ("Saga: Book One" is not "Saga: Book Two"). */
+ * article ("The Diamond Age" is "Diamond Age") and without the trailing
+ * groups that name a series: the whole titles alike, or the same title
+ * before a subtitle that one of them lacks or that both have.  Two
+ * different subtitles never fit ("Saga: Book One" is not "Saga: Book
+ * Two").  A note of the edition is no matter only where the caller asks
+ * with a file's title without it (axis_books_bare_title()). */
 gboolean
 axis_books_title_fits(
 	const gchar *title,
 	const gchar *other
 );
+
+/* Whether what @title holds after one of its " - " or ":" fits @other
+ * ("Saltmere 7 - Grey" and "Saltmere: Tides: Grey" end with "Grey"); never
+ * a volume alone ("Saltmere: Book Two") or a book of an omnibus.  Said of
+ * a file whose ISBN names the work already. */
+gboolean
+axis_books_title_ends_with(
+	const gchar *title,
+	const gchar *other
+);
+
+/* What @title holds after a series with a position that starts it: "Grey"
+ * of "Saltmere 2 - Grey" and "Saltmere Trilogy: Grey"; %NULL for none. */
+gchar *
+axis_books_title_after_series(const gchar *title);
+
+/* Whether @authors (nullable) names nobody: "Unknown", "Various". */
+gboolean
+axis_books_no_author(const gchar *authors);
+
+/* The author that the name of the file at @path gives beside @title: "Ann
+ * Example" of "008 Grey - Ann Example.epub" for "Grey"; %NULL when the name
+ * does not hold the title, or more than one other part. */
+gchar *
+axis_books_name_author(
+	const gchar *path,
+	const gchar *title
+);
+
+/* The person's name that a file gives as its title, "First Last" ("2004 -
+ * Example, Ann" is "Ann Example"); %NULL when it is no name's form. */
+gchar *
+axis_books_swapped_author(const gchar *title);
+
+/* @author as a provider is asked for it: "J.R.R. Placeholder" for "J. R. R.
+ * Placeholder". */
+gchar *
+axis_books_query_author(const gchar *author);
+
+/* The version of the rules by which a file is matched, raised by one with
+ * each change that lets a file fit a book it did not: a file of the import
+ * folder that waits for a person by older rules is matched once more. */
+#define AXIS_BOOKS_MATCH_RULES 3
 
 /* @title as it is matched: without the trailing bracketed groups that name
  * a position or a series ("Grey (Saltmere Cycle #3)") and, when it begins with
@@ -251,6 +325,33 @@ gchar *
 axis_books_clean_title(
 	const gchar *title,
 	const gchar *authors
+);
+
+/* @title without a last subtitle that is only a publisher's label ("Grey: A
+ * Novel" is "Grey"), as a book's folder and file are named: any other
+ * subtitle stays.  Free with g_free(). */
+gchar *
+axis_books_without_label(const gchar *title);
+
+/* A file's title @title (as axis_books_clean_title() gives it) without the
+ * trailing bracketed groups that are only a note of its edition, at its end
+ * and before its first colon: "Grey (with bonus short story The Copperfen
+ * Gate)" and "Grey (Movie Tie-in Edition)" are "Grey", "Grey (Deluxe
+ * Edition): Ashes" is "Grey: Ashes".  A group with a mark of a position or
+ * a number ("Grey (Deluxe Edition, Book Two)"), an omnibus, a box set, a
+ * sample or an excerpt stays.  The same title when it has none; %NULL for
+ * %NULL.  For the file's own title only: what identification matches when
+ * the title as written fits no work, and what Duplicates compares; never a
+ * provider's title of a work. */
+gchar *
+axis_books_bare_title(const gchar *title);
+
+/* @text, made valid UTF-8, of at most @max characters; %NULL for %NULL.
+ * (g_utf8_substring() reads past the end of a shorter text.) */
+gchar *
+axis_books_cut_text(
+	const gchar *text,
+	glong        max
 );
 
 /* @name folded, hyphens ignored ("Bo Se-ri" is "Bo Seri"). */

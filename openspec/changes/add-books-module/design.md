@@ -31,7 +31,7 @@ Decided by the owner on 2026-12-15, after first using stage 1a, and written into
 What the revision decided, and where each is:
 
 - **Where to get it** (every stage, decision 14): a page that asks for something of an outside service says where to get it.
-- **Direct sources made concrete** (section 5): Library Genesis and Anna's Archive's download for members first, with hosts that are settings with no default; no browser challenge is ever passed; and IRC as stage 6b, with a design pass of its own.
+- **Direct sources made concrete** (section 5): Library Genesis and Anna's Archive's download for members first, with hosts that are settings with no default; no browser challenge is ever passed; and IRC as stage 6b, with a design pass of its own (section 5b). Anna's Archive shut down on 2026-12-16, and its part is dropped.
 - **A book in a person's hands** (section 6b): a repaired copy for a Kindle, "send when it arrives", and SMTP with an app password recommended as the simple route.
 - **No converter in this change** (decision 13, section 6b). Reversed by the owner on 2026-12-17 (below).
 - **A Calibre library read from its folders** (section 7), and duplicates of books on the Duplicates page.
@@ -68,7 +68,7 @@ Each decision has its reason. The alternatives that were weighed follow in the s
 | 12 | One file of a book is the norm. A second format is kept only by a person's choice, and the Duplicates page lists it. | The project's rule of one copy. |
 | 13 | Format profiles prefer EPUB, and a book is filed in the format in which it came. The first answer was "no converter in this change". **Reversed by the owner on 2026-12-17** ("yes to build it"): a book of the MOBI family gets an EPUB copy that Axis makes (stage 2c, decisions 22 to 25); nothing else is converted, nothing is converted to MOBI or AZW3, and DRM is never removed. | The project's rule of safe-only conversions holds: the book's own file never changes, and the copy is derived and can be made again. Amazon takes EPUB by e-mail and converts it itself (believed), and no longer MOBI, so the MOBI family could not reach a Kindle by mail or the reader without a converter. Calibre-Web-Automated still converts after the hand-over when it is set to. |
 | 14 | Wherever Axis asks for a key, an account, an address or an approval of an outside service, the page names where a person gets it and links straight to that page of the service, or writes out the steps when the service has no stable address for it. A link is an address in Axis's code (its host added to `NAMED_HOSTS` with the code) or is made from the host an administrator set for a source, and carries nothing of the installation. | Owner, 2026-12-15. A person who sets Axis up should not have to search another site's help for what Axis asks of them. |
-| 15 | The hosts of Library Genesis and Anna's Archive are settings with no default. An answer that is not of the shape a source's definition reads is reported as a host that may be parked or seized, never as "nothing found". | Owner, 2026-12-15. Their domains move and are seized; the project names none of their addresses and does not keep one current (question 3). |
+| 15 | The host of Library Genesis is a setting with no default (as Anna's Archive's was to be, before it shut down). An answer that is not of the shape a source's definition reads is reported as a host that may be parked or seized, never as "nothing found". | Owner, 2026-12-15. Their domains move and are seized; the project names none of their addresses and does not keep one current (question 3). |
 | 16 | Axis never solves, automates or imitates a browser to pass a browser challenge, bundles no browser and calls no challenge solver. | A stated non-goal (owner, 2026-12-15). A later decision of the owner could add an outside solver that the owner runs; it is not taken. |
 | 17 | A copy of an EPUB is repaired for Amazon before it is mailed; the filed book never changes. | Owner, 2026-12-15. Amazon refuses some EPUB files for faults that other readers forgive (section 6b). |
 | 18 | A Calibre library is read from its folders (`metadata.opf` and the book files), read only, and its database is never opened. | Owner, 2026-12-15, question 5 revisited. The folders hold what Axis needs, and a database that another process writes is not Axis's to open. |
@@ -80,7 +80,7 @@ Each decision has its reason. The alternatives that were weighed follow in the s
 | 24 | The EPUB is a derived copy: one for each file, in a folder of Axis's own at the top of the file's volume (`.axis-converted`), never a file of the book, and made again whenever it is gone or stale. The book's own file stays as it arrived. | Section 6e, "What is kept". The project's rule of one copy of a title, and a library folder that holds only the person's files. |
 | 25 | A conversion is a job of its own after the file is recorded; an import never fails or waits because of it. The copy serves the reader, Send to Kindle and a second Download; a hand-over gives the file as it arrived. | Section 6e. |
 | 26 | The check of an EPUB accepts a `mimetype` entry that is not first, stored or deflated, when its content, with the white space at its end taken off as today, is `application/epub+zip` and the archive's first entry begins at byte 0, and a `container.xml` or package document that declares ISO-8859-1 or windows-1252, which it decodes by a fixed table. Everything that makes the check safe stays. | Owner's decisions of 2026-12-17 and the trial's baseline: 2 of 144 real EPUB files were refused for these alone (section 6f). |
-| 27 | An import folder is a fourth kind of Books folder (as built, the third: it was built first, and the Calibre library is the fourth). A file in it that has stopped changing is checked as a download is, identified from inside, added when Books does not have its book, and moved into a folder Axis keeps. Nothing that is not matched, a duplicate, a locked or broken file and folders are never moved or deleted. Books first; Movies and TV afterwards in a change of their own. | Owner, 2026-12-17 (section 7, "The import folder"). |
+| 27 | An import folder is a fourth kind of Books folder (as built, the third: it was built first, and the Calibre library is the fourth). A file in it that has stopped changing is checked as a download is, identified from inside, added when Books does not have its book, and moved into a folder Axis keeps. Nothing that is not matched, a locked or broken file, and nothing a person has not dealt with, are moved or deleted. Once a book is filed, its second copies and the small files left beside it go to the recycle folder of the disk, and folders left empty are removed, unless the folder's "Clean up after filing" is off; a person may delete a file that waits, into the recycle folder too. Books first; Movies and TV afterwards in a change of their own. | Owner, 2026-12-17 (section 7, "The import folder"); the clean-up, owner, 2026-12-20: "Clean up the files when we import them" and "I don't want to just leave hanging files in the import" (question E6, changed). |
 
 ## Architecture
 
@@ -152,8 +152,8 @@ What each candidate gives, read on 2026-12-15 (see "Sources" for where):
 What the recommendation costs:
 
 - **A Hardcover account for each installation, and a sign-in.** Hardcover's documentation forbids asking a person to paste a personal token, so the sign-in is the device authorization grant: the Book details page shows a code and Hardcover's address, the administrator approves Axis there, and Axis keeps the refresh token as a secret setting. The grant needs a public client id registered with Hardcover. Either the project registers one and Axis ships its id (an id, not a secret, but the first thing of the project's that a provider sees), or each administrator registers an application of their own and types its id. This is owner's question 2.
-- **A budget.** 5,000 requests a day and 60 a minute for each account. A query that reads a series with its books, or a page of an author's books, is one request. The refresh of follows is held to `books.provider_budget` (2,000 a day by default), and the rest is left to a person's searches and adds. A `Retry-After` is obeyed as the metadata layer obeys TMDb's.
-- **Beta.** A change at Hardcover can break the reader. The reader is strict and fails closed; a page then shows the stored record with its age, as for TMDb, and a notice says that Hardcover's answers cannot be read.
+- **A budget.** 5,000 requests a day and 60 a minute for each account. A query that reads a series with its books, or a page of an author's books, is one request. The refresh of follows is held to `books.provider_budget` (2,000 a day by default); the cap holds the refresh only, and nothing of the day is kept back for a person's searches and adds, which are not held to it. A `Retry-After` is obeyed as the metadata layer obeys TMDb's.
+- **Beta.** A change at Hardcover can break the reader. The reader is strict and fails closed; a page then shows the stored record with its age, as for TMDb, and a notice says that Hardcover's answers cannot be read. Since section 15 of the tasks, an entry of another shape is left out of its list rather than failing the whole answer, and the notice waits for three answers in a row: see "Reading Hardcover's answers" below.
 - **Data as good as its librarians.** Every catalogue row keeps Hardcover's key, Open Library's key where one is known, and the ISBNs, so that a provider can be replaced by matching ISBNs.
 - **Open Library's pace.** Axis names itself and a contact address from the setting `books.contact` in its User-Agent, and keeps to 3 requests a second with it and 1 without it. Covers are fetched by cover id, never by ISBN.
 
@@ -166,7 +166,7 @@ What the recommendation costs:
 - **The series tables came in stage 1a**, with the migration `books_hardcover`, not in stage 4: a work's places in series are stored from the first answer that has them. A series' keys are rows of `meta_book_series_key` (scheme, value), as an author's are.
 - **A search was two questions** of the day's budget in task 1.3: `search` gives the ids in order, then one `books` query gives them. It is three since the owner first used stage 1a: see "A search by an author's name, page by page" below. A duplicate merged into another (`canonical_id`) is left out of a search; an ISBN's book is followed to the one it was merged into, once; a book asked for by its own id is kept as it is, so that a stored work is never answered by another.
 - **Notices**: the sign-in refused or lost ("Waiting for you") and Hardcover's answers not readable ("Worth a look"), both linking to the Book details page. Hardcover not signed in while books need it, and the day's budget spent, are not notices: Open Library answers then, and the Book details page says so. The page that shows results says when Open Library answered because Hardcover did not.
-- **The budget's share for follows** (`books.provider_budget`) waits for stage 2, which has follows. Without RateLimit headers, Axis counts its own questions since midnight UTC.
+- **The budget's share for follows** (`books.provider_budget`, 2,000 by default) came with stages 4 and 5: see "Stage 4 and 5 as built". Without RateLimit headers, Axis counts its own questions since midnight UTC.
 
 **Changed after the owner first used stage 1a (2026-12-15).** The owner switched Books on, signed in to Hardcover, and found that the search results had no covers, that a search by an author's name listed books whose titles hold the name's words before the author's own, and that a search showed one page of 20 results with no way to see more. These decisions were made in one pull request, with the owner's direction.
 
@@ -182,6 +182,28 @@ What the recommendation costs:
   - This departs from "title matches first" read loosely: only a book whose title is the words comes before the author's works. Books whose titles merely hold some of the words come after them, because those are what pushed the author's works off the first page in the owner's report.
   - Pages: the Add page shows "Next page" while either search has more (its count is above what the pages so far held, or, without a count, a page came back full), "Previous page" after the first, "First page" from the third, and says how many books the provider found when it says: the larger of the two searches' counts. A page is asked up to the hundredth. A page after the first goes to the provider that answered the first, so that a search Open Library answered because Hardcover did not stays with Open Library.
   - Each page's answer is stored in `meta_search` as the lookup `search` (page 1) or `searchN`, with the count and whether there is more. The migration `books_search_pages` adds those columns, widens the lookup check, and drops the book searches stored before, which have no count.
+
+**Reading Hardcover's answers (section 15 of the tasks, 2026-12-21).** A running installation showed "Hardcover's answers cannot be read" for two days. One search answer for one ebook was refused whole, the reason was logged nowhere, and the import folder called it "Hardcover did not answer" and asked again 13 times, each time raising the notice again. "Strict and fails closed" stays, but applies to what Axis keeps, not to the whole answer:
+
+- An entry of a list (a book of a search, a place or an edition of a work, a place of a series, a book or an edition of an author's books, an id of a search, an edition of an ISBN) that is not of the shape Axis reads, or that Axis does not keep (no title, refused by `axis_meta_title_check()`), is left out with its reason and its Hardcover id, and the rest is used. A work is read with all its people or not at all: the people are what it is matched and filed by. Only an answer whose frame cannot be read (not JSON, no `data`, no list where one must be, or the work asked for of another shape) fails. A list with entries none of which can be read fails too: read as empty, it would tell the import folder that no book fits and leave the file for a person, where it should wait and be asked again.
+- A list of works with one left out is not whole. A series' list is then cut and an author's list not complete, so a refresh of follows marks nothing gone from it, as an empty answer marks nothing gone (section 6 and 7 of the tasks), even for a work that the store no longer lists in the series. A series' answer whose entries left out leave no book Axis keeps cannot be read, never one that lists no book. A work whose own list of places in series left one out is not whole either (`AxisMetaBook.series_partial`): storing it adds and updates its places and takes none away, so fetching a work never takes it out of a series that a follow reads (review of pull request 146).
+- A GraphQL error is read first: the first error's message, cleaned and cut to 200 characters, and its `extensions.code`. Codes that say the question no longer fits the schema (Hasura's `validation-failed` and `parse-failed`, GraphQL's `GRAPHQL_VALIDATION_FAILED` and the like) make an answer that cannot be read, "Axis's question no longer fits Hardcover: ...". Codes that say Axis's sign-in was refused (Hasura's `invalid-jwt`, `access-denied` and `invalid-headers`, answered with a 200) are Hardcover's HTTP 401: the sign-in is renewed and the question asked once more, a refusal of the token just given fails the question to be asked later, and a refused renewal loses the sign-in, as for a 401. Any other error (a timeout, `postgres-error`, `unexpected`, throttling) fails that question with `AXIS_META_ERROR_UNAVAILABLE`, to be asked again later, never "a newer version of Axis may be needed". An answer that came with a 2xx counts as an answer for the limiter whatever its errors say: only an HTTP failure (a 5xx, a 429, no answer at all) backs off every question (review of pull request 146).
+- A search's or an ISBN's answer read with books left out is partly read (`AxisMetaSearchAnswer.partly`, with how many and why the first was). It is stored, so that a page shows it, but never as fresh (its `fetched_at` is the epoch), so the next ask goes to Hardcover again. Identification uses a partly read answer in which a book fits. One in which no book fits is no answer, never "no book fits", since the book left out may be the file's: the import folder waits on its back-off, with "Hardcover's answer about this file left out 2 books it could not read: ...; Axis tries again later" (review of pull request 146).
+- One log line for each answer: a warning for one that cannot be read, naming the kind of question (search, find, title, series, page of an author's books) and why; a line of information for one read with entries left out, with how many, why the first was and its Hardcover id. The lines hold Axis's own words and Hardcover's cleaned message, never a token.
+- The provider keeps in memory, beside the time of the last answer that could not be read, its reason, how many such answers came in a row, and when the last readable answer came. The notice waits for three in a row, so one odd answer among good ones is no notice; it gives the reason in short, and says that a newer version of Axis may be needed only for a question that no longer fits. The **Hardcover** card of Book details always says when Hardcover last gave an answer Axis could read, and when and why the last one could not be read. The import folder says "Hardcover's answer about this file could not be read: ...; Axis tries again later" for such a file, on the same back-off as a provider that does not answer.
+- The likely shape of the live answer, by these rules: one book of the search whose `compilation` was null, the one field of a brief book besides the ids that the reader took as never null (Hasura's booleans can be null). Assumption 10 now reads a null `compilation` as not a compilation.
+
+**A note of the edition (section 15 of the tasks, revised by the review of pull request 146).** A file's title often ends in a bracket that notes its edition: "(with bonus short story ...)", "(Movie Tie-in Edition)", "[Unabridged]". Such a note is no matter on the file's side only. Identification first asks for and matches the file's title as it is written, by the rules before section 15 (a series in brackets and a publisher's label left out); only when no work fits does it ask and match again with the file's notes left out (`axis_books_bare_title()`), at the end and before a subtitle ("Grey (Deluxe Edition): Ashes" is "Grey: Ashes"). A provider's title of a work is never cut: a file "Grey" is the work "Grey" and not also "Grey (Movie Tie-in Edition)", and a file "Grey (Movie Tie-in Edition)" is that work when the provider lists it. A note holds one of the words "bonus", "edition", "unabridged", "abridged", "tie-in", "annotated", "illustrated", "anniversary", "deluxe" or "expanded"; or it starts with "with", "plus", "featuring", "includes" or "including" and holds a word of what comes with a book ("bonus", "story", "novella", "excerpt", "preview", "extra", "content", "material", "chapter", "afterword", "foreword", "introduction", "essay", "interview", and their plurals), so "(With Love)" stays. Case is ignored, on words, in round or square brackets. A sample, an excerpt or a preview alone is another book than the whole, and stays ("Grey (Sample)" is not "Grey"). A bracket with a mark of a position ("book", "bk", "vol", "volume", "part", "no", "number", "#") or a word that starts with a digit stays, since it may tell one volume from another ("Deluxe Edition, Book Two", "Illustrated, Part II", "Deluxe Edition 2"), except a year alone ("2019 Edition") and an ordinal right before "anniversary" ("25th Anniversary Edition"). A bracket that names an omnibus or a box set stays, since those are other books than the one they gather. The words of an edition are no series name either, and "no" and "number" mark a position there too, so "(No. 3)" is a position alone. Duplicates compares a file's title without its notes; title keys stored before keep the bracket until their file is read again, and no migration changes them. A group before a subtitle that reads as a series ("Grey (Saltmere 3): Ashes") is left out of the title before the subtitle, as it is at the end, so a title whose own words in brackets there read as a series is matched without them; both are known limits, left as they are.
+
+**A clean candidate among several, and a file read otherwise (section 16 of the tasks).** A real import folder left 113 files waiting, most of them for a book that a person sees at once. Five rules were added to the one matcher (`src/modules/books/axis-books-match.c`), each narrow, and each with the file's own words as its ground:
+
+- **Exactly the title.** Of several works that fit, the one whose whole title is the file's (with or without a note of its edition) and of which the file's author is an author, not only a contributor, is taken; a work marked a part of a book, or whose subtitle is only a volume, is not. Of two or more such works the one that Books manages is taken, else the first, but only when the provider gives the most read first among titles that match alike (`AxisMetaProviderInfo.most_read_first`: Hardcover, item 9 of `axis-meta-hardcover-assumed.h`); at Open Library they may be two books, and a person chooses. When the only work that fits is a comic, a play or a guide of the book, and the file does not say so, a person chooses.
+- **An ISBN whose work differs only by its series.** The work of the file's ISBN is also the file's when one title, after a " - " or a ":", fits the other ("Saltmere 7 - Grey", "Saltmere: Grey"), never by a volume alone ("Book Two") nor after a word for several books ("Omnibus"); and when the author is misspelt inside the file and right in its name.
+- **An ISBN of another book.** When one work has exactly the file's title and author, the file's own name holds both, and the ISBN's work does not start alike, the ISBN is taken as another printing's or a mistake. Otherwise a person chooses, as before.
+- **Read otherwise.** Only when nothing fits: the title without the series that starts it, and then the title and the author swapped, taken only for exactly that title by an author of exactly that name. An author "Unknown" is no author, and the file's name may give it, beside the title.
+- **Initials.** A provider is asked for "J.R.R. Placeholder" where the file writes "J. R. R. Placeholder", which Hardcover's search did not find.
+
+`AXIS_BOOKS_MATCH_RULES` is raised with each change that lets a file fit a book it did not. A file of the import folder records the version it stopped by (`match_rules`), and one that waits for its book by an older version is matched once more, by itself. A file that a person dismissed is left alone. Known limits: a work that the provider titles otherwise than its readers do (a number for words), a file whose title and name are both misspelt, and an essay or a story that the provider does not list, still wait.
 
 ## 1. The data model
 
@@ -209,10 +231,13 @@ The catalogue is the metadata layer's and holds what the providers said. The man
 | `book_file` | A book's file: the book, the library file (the file index's row) or, for a hand-over, none, the edition it was matched to when one was, the format, the language, the size, the SHA-256, what the file said of itself (title, authors, ISBN, language), and how it came (import, identification, by hand). |
 | `book_handover` | One hand-over to an ingest folder: the book, the import, the folder, the name written, the size, the inode, the SHA-256, when it was written, when it was seen taken, and its state (`handed`, `taken`, `not taken`, `taken back`). |
 | `book_profile` | A format profile: a name, the accepted formats in order, the accepted languages, the largest size, whether a retail release is preferred within a place, words that a name must not have. Built-in: "Ebook, EPUB first" (EPUB, AZW3, MOBI) and "Ebook, any format" (EPUB, AZW3, MOBI, PDF). |
-| `book_source` | Stage 6: an installed direct source: its definition (or, for IRC, its kind), on or off, who switched it on and when, its settings (its host when the definition leaves it to a setting, a member key when the definition takes one, kept as a secret setting), its limits as set, the quota last read and when, its last refusal and why. |
+| `book_source` | Stage 6: an installed direct source: its definition (or, for IRC, its kind), on or off, who switched it on and when, its settings (its host when the definition leaves it to a setting, a member key when the definition takes one, kept as a secret setting), its limits as set, the quota last read and when, its last refusal and why, and a revision that goes up when its host or its definition changes. |
 | `book_source_use` | Stage 6: one row for each search and each fetch of a direct source, so that a daily limit is counted from rows and survives a restart. |
+| `book_source_release` | Stage 6: what a search of a direct source found, kept for a day: the release's name, what the source said of the file (format, size, checksums, ISBN) and the fields that its fetch steps use. |
+| `book_source_fetch` | Stage 6: one fetch of a file, which the built-in client lists: its state and progress, what the file must be, the volume it is written on, and, when it failed, whether the release, the source or Axis itself is at fault and whether that counts against the release. |
+| `book_source_way` | Stage 6: how each way to the file that a fetch took failed: the source asked, whose fault it was, whether it counts, and the words. |
 
-The acquire layer works on tables that each owner keeps, of the shape of the movies' (`0023_movies.sql`), so the module has its own: `book_search`, `book_candidate`, `book_grab`, `book_blocklist` and `book_event`, with the protocol `direct` allowed in stage 6. Downloads, imports and their files are the shared tables, with the module named on each row, as for the other modules.
+The acquire layer works on tables that each owner keeps, of the shape of the movies' (`0023_movies.sql`), so the module has its own: `book_search`, `book_candidate`, `book_grab`, `book_blocklist` and `book_event`, with the protocol `direct` allowed in stage 6. Downloads, imports and their files are the shared tables, with the module named on each row, as for the other modules. Stage 6b makes IRC a row of `book_source` and adds `book_irc`, `book_irc_search` and `book_irc_request` (section 5b, "What is stored").
 
 ### States of a book
 
@@ -286,7 +311,7 @@ A direct source is a site that Axis searches and fetches a file from over HTTPS 
 |---|---|---|---|---|---|---|
 | Project Gutenberg | Public domain in the United States. | Its catalogues: RDF daily, a CSV weekly, OPDS feeds (the XML ones to be retired in 2027). | From a mirror, or its harvest address for robots with a wait of 2 seconds. | "This website is intended for human users only"; automated tools are blocked; bulk copies come from a mirror; no large-scale deep linking. The harvest address and mirrors are the permitted way. | A wait of 2 seconds between requests on the harvest address. | Blocked in Germany from 2018 to 2021 (three authors still are) and in Italy since 2020. Public domain differs by country. |
 | Standard Ebooks | Public domain; its own work is CC0. | OPDS and Atom feeds. "New releases" is open to everyone; the other feeds and bulk downloads are for members of its Patrons Circle. | Direct links in the feeds. | Feeds are offered for programs; a hidden link bans an address for 24 hours. | None published. | No proceedings found. |
-| Anna's Archive | A search engine over shadow libraries (Library Genesis, Z-Library, Sci-Hub, the Internet Archive). | An HTML page; no search API. Its FAQ suggests its database dumps for a search of one's own. | A JSON API for paying members, by a file's MD5 and the member's secret key, gives a download address; 25, 50, 200 or 1,000 fast downloads a day by tier. Slow downloads are behind a browser check "because otherwise bots and scrapers will abuse them". | No terms page found. Nothing beyond the members' API is offered to programs. | By tier, counted over 18 hours. | Blocked by internet providers in Italy, the Netherlands, the United Kingdom, Belgium and Germany; in the United States, default judgments in 2026, one with an order against its domains worldwide; its domains change often. |
+| Anna's Archive (shut down on 2026-12-16) | A search engine over shadow libraries (Library Genesis, Z-Library, Sci-Hub, the Internet Archive). | An HTML page; no search API. Its FAQ suggests its database dumps for a search of one's own. | A JSON API for paying members, by a file's MD5 and the member's secret key, gives a download address; 25, 50, 200 or 1,000 fast downloads a day by tier. Slow downloads are behind a browser check "because otherwise bots and scrapers will abuse them". | No terms page found. Nothing beyond the members' API is offered to programs. | By tier, counted over 18 hours. | Blocked by internet providers in Italy, the Netherlands, the United Kingdom, Belgium and Germany; in the United States, default judgments in 2026, one with an order against its domains worldwide; its domains change often. |
 | Library Genesis | A shadow library, in several forks. | HTML pages; a JSON endpoint known only from programs of third parties. | Mirror pages; not verified. One fork's server is slow and does not resume. | None found. | None found. | An injunction in New York (2015), a default judgment of 30 million dollars (2024), a domain seized (2024), blocks in at least seven countries. |
 | Z-Library | A shadow library. | Not verified; an account for some features and a personal domain for each user. | Not verified. | Not verified. | About 10 a day for a free account, by community pages only. | More than 240 domains seized in 2022, its alleged operators indicted in New York, more seizures since, blocks in two countries. |
 | The Internet Archive's and Open Library's lending | Controlled lending. | | Loans are read in the browser or downloaded with DRM (LCP or Adobe). | Its API is "not intended to serve as a bulk data backend". | | The Archive lost Hachette v. Internet Archive on appeal in 2024. |
@@ -296,8 +321,8 @@ Feedbooks closed in 2024. Shelfmark, a self-hosted book downloader, supports Ann
 
 **What Axis does with that, as the owner decided on 2026-12-15.** The first version of this section ruled IRC out because it is not HTTPS, and left the shadow libraries to definitions that an administrator installs from a file. The owner revisited both (question 3, revisited): the owner uses Library Genesis, Anna's Archive as a member and IRC with good results, and Axis is to replace Shelfmark for them. So:
 
-- **Library Genesis and Anna's Archive's download for members come first**, as definitions that the project ships with no host (below), then Project Gutenberg and Standard Ebooks, as question 3 first answered.
-- **IRC is stage 6b**, a source built into Axis with a design pass of its own (below).
+- **Library Genesis comes first**, as a definition that the project ships with no host (below), then Project Gutenberg and Standard Ebooks, as question 3 first answered. Anna's Archive's download for members was to come with it, and is dropped (2026-12-22, below).
+- **IRC is stage 6b**, a source built into Axis with a design of its own (section 5b). With Anna's Archive gone, it and Library Genesis are what is left of the sources that the owner used.
 - **Out of scope among Shelfmark's sources:** Z-Library, Soulseek, debrid services, every site that answers with a browser challenge, and sources of audiobooks. Welib, OceanofPDF and Webshare were not surveyed and are not planned.
 - **Lending** gives files with DRM, which the import refuses.
 
@@ -306,8 +331,8 @@ A definition, read as data, says for one source:
 - its name, its kind (public domain, members' API, other), the address of its terms and what they say of automated clients (permitted, permitted by a stated route, not stated, not permitted);
 - the hosts it may reach, HTTPS only, or that its host is a setting with no default (below);
 - whether it takes a key, which is then a secret setting of the source, sent only to its hosts, and the page of the source where a person finds their key (decision 14);
-- how it is searched: a request template with the title, the author and the ISBN, and the reading of the answer (JSON, OPDS or HTML, with the selectors of the site definitions' engine), each result giving a title, authors, a year, a language, a format, a size and, where the source gives one, a checksum; a definition may take a file's MD5 from another source's result instead of searching (Anna's Archive's download for members, below);
-- how a file is fetched: one or more requests, each to a listed host, the last answering the file (a step may instead take the address that an answer gave, only when it says so and under the rules in "Anna's Archive for members" below);
+- how it is searched: a request template with the title, the author and the ISBN, and the reading of the answer (JSON, OPDS or HTML, with the selectors of the site definitions' engine), each result giving a title, authors, a year, a language, a format, a size and, where the source gives one, a checksum; a definition may take a file's MD5 from another source's result instead of searching (made for Anna's Archive's download for members, below, and used by no definition that the project ships);
+- how a file is fetched: one or more requests, each to a listed host, the last answering the file (a step may instead take the address that an answer gave, only when it says so: over HTTPS, at a public address, with no redirect followed, and with no key, cookie or header of Axis's but the User-Agent; and the step before the last may say that its answer is a redirect, whose address is then the last step's, under the same rules);
 - what its answers mean: which status or field says that a key is refused, that a quota is spent or that a file is unknown, and where an answer gives a quota (left, and a day);
 - its limits: searches and fetches a minute and a day, the wait between two requests.
 
@@ -315,31 +340,27 @@ The engine of site definitions (`src/indexer/def/`) already reads YAML within bo
 
 **The built-in client.** A release of a direct source has the protocol `direct`, and its fetch is a download of a second built-in client kind, as the YouTube kind is today: no address and no secret of its own, one client that Axis makes, the file written into the work area of the downloads folder's volume under a temporary name, checked (size, first bytes, the stated checksum), and then handed to the import as a completed download. Every request goes through `src/core/axis-http.c` under the outbound binding, as a traffic kind of its own that the scope "internet" binds as it binds an indexer's. A release of the IRC source is of the protocol `direct` too: the same client receives its file by DCC instead of HTTPS (stage 6b).
 
-**Off until switched on.** Every source is off until an administrator switches it on on Book sources, which shows its terms and what they say of automated clients, and says that the terms and the law are theirs to answer for, as the YouTube downloader does. A source whose terms do not permit automated clients needs a second confirmation that names it.
+**Off until switched on.** Every source is off until an administrator switches it on on Book sources, which shows its terms and what they say of automated clients, and says that the terms and the law are theirs to answer for, as the YouTube downloader does. A source whose terms do not permit automated clients, or do not say whether they do, needs a second confirmation that names it.
 
-**Which definitions the project ships** was owner's question 3. Its first answer was (b): the definition format, and definitions for Project Gutenberg and Standard Ebooks. Revisited on 2026-12-15: those, and definitions for Library Genesis and Anna's Archive's download for members, whose hosts are settings with no default, so that the repository still names no address of a shadow library; and IRC as stage 6b.
+**Which definitions the project ships** was owner's question 3. Its first answer was (b): the definition format, and definitions for Project Gutenberg and Standard Ebooks. Revisited on 2026-12-15: those, and definitions for Library Genesis and Anna's Archive's download for members, whose hosts are settings with no default, so that the repository still names no address of a shadow library; and IRC as stage 6b. Since 2026-12-22 without the download for members (below).
 
 #### Library Genesis
 
-What the research for the revision of 2026-12-15 found: its search answers plain requests, without a browser check, and gives each file's MD5, format, size, language, title and authors, and often an ISBN. Axis uses it in two ways:
+What the research for the revision of 2026-12-15 found: its search answers plain requests, without a browser check, and gives each file's MD5, format, size, language, title and authors, and often an ISBN. It is a source of its own. Its results are releases of a book, judged by the profile as any release, and a file is fetched from its download pages. Its download pages answer plain requests too: on 2026-12-22 one site of this kind was asked by hand for a search page, a download page and the link on it. The link answers with a redirect to a file server of another name, which changes. The definition is written from those answers ("Stage 6 as built, second part").
 
-- **As a source of its own.** Its results are releases of a book, judged by the profile as any release, and a file is fetched from its download pages. Whether the download pages answer plain requests was not read; it is in "Believed and not confirmed", and the first fetch on the owner's system checks it.
-- **As the finder of a file's MD5** for Anna's Archive's download for members (below). When both sources are on and the member's quota has downloads left, a Library Genesis result is fetched through the download for members; otherwise from Library Genesis's own download pages. The MD5 that Library Genesis lists is the checksum that the fetched file is checked against.
+The MD5 that Library Genesis lists is the checksum that the fetched file is checked against. The first plan also used it to find a file's MD5 for Anna's Archive's download for members, which is dropped (below).
 
 Like every direct source, it is off by default, and its host is a setting with no default ("Hosts that move", below).
 
-#### Anna's Archive for members
+#### Anna's Archive for members: dropped
 
-- **The interface.** A JSON interface for members, the "fast download", takes a file's MD5 and the member's key, and answers an address to download the file from and the account's quota: the downloads left, and the downloads a day. Its other answers are 400 (a request it cannot read), 403 (the key is not a member's), 404 (no such file) and 429 (no downloads left). A file downloaded recently does not spend the quota again. This is as a source from 2023 gives it.
-- **The key** is a secret setting of the source. It is sent only to the host set for the source, and never appears in a page, a log line, a job's payload or an error message; where it travels in a request's address, it is blanked in every message, as other keys in addresses are.
-- **The quota.** Axis reads the quota from each answer and shows it on the source's row on Book sources, with when it was read. When none is left (429, or 0 left), Axis stops asking until the quota renews, the source's releases wait, and one notice says so. A 403 stops the source and is a notice that links to its row, where the page says that a paid membership is needed and links to the account page that shows the key (decision 14). A 404 refuses that release only.
-- **Finding the MD5.** The site's search and file pages are behind a browser challenge that a member's key does not lift, and Axis passes no browser challenge ("Browser challenges", below). So Axis never searches Anna's Archive. It takes a file's MD5 from a Library Genesis search result, or from a file that Axis already identified and whose MD5 it knows.
-- **Settled before the code, by one request with the owner's key, on the owner's word:** whether the interface for members is itself behind the challenge, and the shape of its answer today, since the source read is from 2023; and on which hosts its download addresses are. If the interface is behind the challenge, the download for members cannot be used, and this part is dropped and the plan says so. Nobody contacts Anna's Archive for this plan before then.
-- **The download address** that the answer gives is fetched over HTTPS only, at a public address, with no redirect followed, and with nothing of Axis's sent to it: no key, no cookie, no header but the User-Agent. When the request above shows that the addresses are on hosts other than the one set, the definition's fetch step names that it takes the address from the answer, for that one step only, and the file is checked as any direct download.
+Anna's Archive shut down on 2026-12-16. The plan was to use its interface for members, which gave a download address for a file's MD5 and a member's key. Whether that still worked was to be settled by one request with the owner's key (task 8.30). It was made on 2026-12-22, on the owner's word: the host answered 404 with a page, and its front page is a farewell. So the download for members is dropped, with its definition, its key's field, its quota and their tests (tasks 8.17, 8.19, 8.32, 8.33 and 8.40 to 8.42).
+
+What the engine has for it stays, since it is built, tested with made-up definitions and of use to a definition that an administrator installs: a source that takes an MD5, a stored key, and a quota read from an answer. The project ships no definition that uses them.
 
 #### Hosts that move
 
-The hosts of Library Genesis and Anna's Archive are settings with no default. The project names no address of theirs and does not keep one current. A source whose host is not set cannot be switched on, and its row on Book sources says to set it. Their domains change and are seized (see the table above), so a host may answer with a page that is not the source's: a parked domain, a notice of seizure, or a site that imitates the source. An answer that is not of the shape that the definition reads is never taken for "nothing found": the source rests for an hour, and its row says plainly that the host it names does not answer as the source does and may be parked or seized, and that an administrator sets another host. Axis never looks for a new host by itself.
+The host of Library Genesis is a setting with no default. The project names no address of it and does not keep one current. A source whose host is not set cannot be switched on, and its row on Book sources says to set it. Its domains change and are seized (see the table above), so a host may answer with a page that is not the source's: a parked domain, a notice of seizure, or a site that imitates the source. An answer that is not of the shape that the definition reads is never taken for "nothing found": the source rests for an hour, and its row says plainly that the host it names does not answer as the source does and may be parked or seized, and that an administrator sets another host. Axis never looks for a new host by itself.
 
 #### Browser challenges
 
@@ -347,28 +368,683 @@ Axis never solves a browser challenge or a captcha, never automates or imitates 
 
 #### IRC (stage 6b)
 
-Owner's decision (2026-12-15), which reverses "IRC is not HTTPS and is out of scope": the owner uses IRC with good results. What is planned, for the design pass of stage 6b to start from:
+Owner's decision (2026-12-15), which reverses "IRC is not HTTPS and is out of scope": the owner uses IRC with good results. The first plan had nine design questions, each with a conservative answer to start from. The design pass (task 11.1, 2026-12-22) is section 5b. What became of each answer:
 
-- **Settings.** The network, by default IRCHighway at its TLS port, and the channel, by default `#ebooks`, are both settings. The nickname is a setting whose default is made up and names no person and no installation: a plain word and four digits drawn again at each connection, such as `reader4821`. The network's host is added to `NAMED_HOSTS` with the code that names it.
-- **One standing connection** while the source is on: TLS where the network offers it, with its certificate checked, joining the channel. A lost connection is made again by itself, after a pause that grows from 30 seconds to 30 minutes. Its state (connected since when, or trying since when and why) is on the source's row on Book sources, and it is a notice only when it stays down for an hour.
-- **Searches in the background.** A search is queued, and no page waits for it. Searches are sent one at a time and spaced to the channel's pace and its rules: at least a minute apart by default, and the design pass reads the channel's rules and sets the default. The search bot answers with a list sent as a file (believed: a ZIP that holds a text file, one line for each file, with the command that asks the bot that holds it, the file's name and often its size). The list is unpacked and read within bounds, each file's name is read by the book name reader of stage 1b, matched to the wanted book by the rule of section 4, and judged by the profile.
-- **The file.** For the release chosen, Axis asks the bot that holds it once, as the list says, and receives the file by DCC into the work area of the built-in direct client, which checks it as any direct download.
-- **The manual search** on a book's page shows the releases of the indexers and the HTTPS sources at once, and IRC's beside them as the list arrives, each with its verdict, through a part of the page that htmx asks for every few seconds, as the Hardcover sign-in does. The page has no script of its own.
-- **The scheduler.** Assumed, and the design pass may change it: the scheduler asks IRC for a wanted book only when its last search of the other sources found nothing acceptable, so that the channel's pace is spent on books that nothing else has, and a search by hand asks IRC at once. An acceptable IRC release that arrives after the search ended is grabbed when it arrives, if the book still has no grab.
+| # | Question | The first plan's answer | In section 5b |
+|---|---|---|---|
+| | Connection | One standing connection while the source is on. | Changed: Axis is in the channel only while it has something to do. |
+| | Nickname | Made up, and drawn again at each connection. | Changed: chosen by an administrator, and kept. The channel's operators complained of names that programs draw. |
+| | Pace | A minute between searches. | Kept, for every message to the channel, with daily bounds and lists that are kept for 30 days. |
+| 1 | Which offers are taken | From the bot asked, of the name asked for, within 10 percent of the size, within 10 minutes for a list and 2 hours for a book. | Kept, but for two points. The size is between half and twice the one listed, as for every direct source, since lists round. A bot that says nothing for 10 minutes has not answered. |
+| 2 | Passive or active DCC | Outward only. | Kept. |
+| 3 | Bounds on size and time | 512 bytes a line, 4 MiB a list, 16 MiB inflated, 20,000 lines. | Kept. |
+| 4 | Resume and retry | RESUME where the bot allows it, three tries, then the blocklist. | Changed: no RESUME. One more try at the same bot, then another bot that has the file. A broken transfer puts nothing on the blocklist. |
+| 5 | The received file | The checks of a direct download, and the import's. | Kept, and an EPUB is opened once before it gets its name. |
+| 6 | Archives | A ZIP with one book is unpacked, no RAR. | Changed: only the list's ZIP is read. A book in an archive is left out. |
+| 7 | Outbound | The binding on each socket. | Kept. |
+| 8 | In the clear | TLS where the network offers it. | Changed: TLS always. DCC itself is not encrypted, and the page says so. |
+| 9 | What a client must answer | Left to the design pass. | `PING` and `VERSION`, truthfully, and nothing else. |
 
-The design questions, and the conservative answers that the design pass starts from:
+It brings Axis's first protocol, beside stage 2b's mail, that is not HTTP. It is the first that reads lines from many strangers and connects to an address that another party names. So its design is reviewed by someone who did not write it before any code, and so is its code.
 
-1. **Which offers Axis takes.** Only an offer of a file that Axis asked for: from the nickname it asked, of the file name it asked for (for a search, the name the search bot gives its lists), of about the size expected (within the profile's largest size, and within 10 percent of the size the list gave, when it gave one), and within a window after the request (10 minutes for a search's list, 2 hours for a book, which a bot may hold in its queue). Every other offer is ignored: no answer, no connection, nothing written.
-2. **Passive or active DCC, and outward only.** In a DCC SEND as most clients make it, the sender listens and the receiver connects to the address and port that the offer names. Axis takes only such offers, so it connects outward and never listens on a port. A passive offer (port 0 and a token), which would need Axis to listen, is refused, and the source's row says that the bot offered passive DCC only. If the channel's bots turn out to offer passive DCC only, the source needs a port that Axis listens on and that the internet reaches, through the VPN's port forwarding when there is one: that is out of scope, and needs the owner's decision and a change of its own. The address that an offer names is untrusted: Axis connects only to a public address (never a loopback, private, link-local or reserved one), on a port from 1024 to 65535.
-3. **Bounds on size and time.** An IRC line is at most 512 bytes, and Axis asks for no IRCv3 capability that makes lines longer; a longer line is dropped. A server that does not answer a ping within 5 minutes is left, and the connection is made again. A search bot's list is at most 4 MiB as received, 16 MiB unpacked and 20,000 lines. A book's transfer is never longer than the offer's stated size, which is within the profile's limit; no byte for 2 minutes ends it, and it ends within an hour.
-4. **Resume and retry, without asking twice.** A bot is asked for one file once, and not again while it holds the request in its queue. A transfer that breaks is tried again at most twice, an hour apart, each time by one new request. When the bot's new offer is the same file and size, Axis resumes from the bytes it has (DCC RESUME and DCC ACCEPT, as mIRC defined them), and otherwise starts over. Whether the channel's bots answer DCC RESUME is not known; without it, Axis starts over. After the third failure the release is put on the blocklist.
-5. **The received file is untrusted.** It goes through the checks of any direct download (size and first bytes) and then the import's check from inside, as any book, before it is filed.
-6. **Archives, unpacked within bounds.** A ZIP (a search bot's list, and some books) is unpacked into the work area within the bounds of the EPUB reader of stage 1c (GIO's raw deflate, the number of entries, the sizes, no entry whose path has `..` or starts with `/`). A ZIP that holds more than one book is a pack, and is blocked. A RAR, or any other archive, is not unpacked: Axis has no reader of RAR files, and a new one is a new parser of hostile input that this change does not add. Such a release is refused with the reason.
-7. **Outbound.** The IRC connection and each DCC transfer are of the book sources' traffic kind and bound by the outbound binding as an indexer's traffic is. They are not made by `src/core/axis-http.c`, so the same check is made on their socket before connect, and nothing is sent another way while the interface is down.
-8. **In the clear.** DCC transfers are not encrypted. What they carry is checked as any book. The nickname and the searches cross the network inside TLS when the network offers it, and in the clear otherwise, which the source's row says.
-9. **What a client must answer.** Some networks ask a client's version when it connects. The design pass reads the network's rules for what a client must answer, and Axis answers nothing else.
+## 5b. The IRC source: design (stage 6b, task 11.1)
 
-With stage 2b's mail client, IRC brings Axis's first protocols that are not HTTP. It is the first that keeps a connection open, reads lines from many strangers, and connects to an address that another party names. So it gets the book sources' traffic kind and the binding, fuzz targets for an IRC line, a DCC offer and a search bot's list, a design pass reviewed by someone who did not write it before any code, and a review of the code.
+Written on 2026-12-22, before any code. Nobody connected to an IRC network for it, but for one TLS handshake on the same day, after which nothing was sent. What was read is the network's own public pages (its rules, its privacy policy and its help), the public notes and issues of OpenBooks, another program that uses the same channel, and how the owner's present tool behaves. What only a connection can settle is in "Believed and not confirmed", at the end of this section.
+
+The design was reviewed on 2026-12-22 by someone who did not write it. The review found that rows could be left in hand when no visit runs, that two books could have one question, that a bot's words were read together with the question it quoted, that a list could be lost or could wait for two hours, that any marked nickname could supply a list, and that one bot could put a good release on the blocklist. The answers are written into the parts that they concern, so that this section reads as one design. A fetch from IRC now never ends as the release's fault.
+
+### What it does
+
+An administrator switches the source on and gives it a nickname. From then on, when a book is searched for and IRC is to be asked, Axis goes to the channel, asks the search bot, and receives a list of files. The list is kept. Its files become releases of the book, beside those of the indexers and of the other direct sources, and are judged as they are. When one is grabbed, Axis asks a bot that has the file, receives it, checks it, and hands it to the import. When nothing is left to do, Axis leaves the channel.
+
+### What the network and the channel ask
+
+These facts shape the design more than the protocol does.
+
+- **The network's rules.** Bots that do not abuse the network are tolerated and not supported. Programs that catch files from file bots are named among the clients that are not allowed. At most four connections may come from one address. An address is checked for open proxies when it connects. Whoever goes around a ban has it extended. A channel's founder decides what is allowed in the channel, and its rules are in its topic.
+- **The channel's operators and programs.** They have written in OpenBooks' public issues. They complained of too many searches, of searches that never lead to a download, and of nicknames that a program makes up. They accepted one search in 10 seconds as the least. They banned programs that did not answer `VERSION`, and then accepted only programs that they had approved, by the name and version that the program answers. They banned one program for good because its developers could not be reached. Some bots ask a client's version too before they send it a file.
+- **What others see.** A search is a line in the channel. Everyone there sees the nickname and the book's title.
+
+So Axis is quiet, says who it is, keeps one nickname, and stops at the first refusal. The operators are not asked first, by the owner's decision (question F1). They judge Axis as they judge any program: by what it answers to `VERSION` and by what it does.
+
+### Decisions
+
+| # | Decision | Reason |
+|---|---|---|
+| R1 | Axis is in the channel only while it has something to do there. One stay is a **visit**: connect, join, do what waits, leave after 10 quiet minutes. This replaces the standing connection of the first plan. | It is simpler. There is no connection to keep alive for days, no state to lose, and a restart has nothing to rebuild. It is also what the operators would want: no silent program in the channel all day. The cost is about half a minute before a person's first search (question F2). |
+| R2 | A visit is a job, `books.irc`, on a queue of its own with a concurrency of 1. | The queue starts it again after a restart, shows it on the Jobs page, stops it when asked, and never runs two. It waits for hours in some bots' queues, so it may share a queue with nothing. The cost is one more database connection, as for `books.fetch` (question F9). |
+| R3 | One message to the channel a minute, 45 searches and 45 requests for files a day. The scheduler asks only while fewer than half of the day's searches are used. | "The pace", below. |
+| R4 | A list is kept for 30 days and answers every search of its book. The scheduler asks only for a book that nothing else has, and stops asking for a book after three searches. | A book is then not asked for twice for nothing. |
+| R5 | The nickname has no default. An administrator chooses it once, and Axis keeps it. This replaces a nickname that is drawn again at each connection. | That is what the operators complained of (question F3). |
+| R6 | Axis answers `VERSION` with its own name and version. No setting changes the answer. When it is kicked, banned or refused, the source stops until a person tries the connection; nothing else ends that stop. | The operators judge a program by what it says it is, and the network extends the ban of whoever goes around it. |
+| R7 | TLS always. A server is accepted when its certificate verifies in the usual way, or when the SHA-256 of the certificate it presents is one that an administrator has trusted. No switch turns the check off. | The network's servers sign their own certificates, and two behind the one host name have different ones. So the usual check always fails there, and one remembered certificate is not enough. A switch would take anybody who answers for the network (question F4). |
+| R8 | An offer is taken only from the bot that was asked, for the file that was asked for, while the request is in hand. Axis only connects outward. | Everything else in the channel comes from strangers who were not asked. |
+| R9 | No DCC RESUME. A transfer that breaks starts again from nothing. | A book is a few megabytes and takes seconds. Two halves of a file with no checksum could be of two files (question F7). |
+| R10 | The ZIP of a list is read, in memory. A book that is listed as an archive of any kind is left out. | A ZIP says nothing of what is in it: a book, a pack or an audio book. In the lists seen, about one line in seventy was one (question F6). |
+| R11 | A bot's failure is held against that bot, never against the release. A fetch from IRC never ends as the release's fault, and IRC writes nothing to the blocklist. | A silent bot says nothing about a file. A hostile or broken bot is the only one that lists a file in one list, and five good bots may list it in the next. If Axis were muted in the channel, every bot would be silent. |
+| R12 | IRC is one row of `book_source`, built in. A file of it is a fetch of the direct client. | The search, the grab, the download, the import, the limits and the rests of stage 6 then serve IRC as they are. |
+
+### The parts, and where they are
+
+| File | What it is | Fuzz target |
+|---|---|---|
+| `src/core/axis-outbound-connect.c` | `axis_outbound_connect()`: a TCP connection that the HTTP client does not make, bound as section 6c says, with TLS on it when asked. Built with task 11.3; the mail client (task 10.16) uses the same helper. | |
+| `src/irc/axis-irc-line.c` | Reads one IRC line (its sender, command and parameters), a CTCP request, and a DCC offer. Writes a line. No I/O. | `fuzz-irc-line`, `fuzz-irc-dcc` |
+| `src/import/axis-book-zip.c` | The ZIP reader, moved out of `axis-book-epub.c` with its bounds: the directory, and one entry inflated within a limit. The EPUB reader uses it, unchanged in what it accepts. | The EPUB reader's targets |
+| `src/modules/books/axis-books-irc-list.c` | The search bot's list: its ZIP, its lines, and the files they name, grouped into releases. No I/O. | `fuzz-irc-list` |
+| `src/modules/books/axis-books-irc-visit.c` | The visit: the connection, the session, the messages, the DCC transfers. | |
+| `src/modules/books/axis-books-irc.c` | The source: its settings, its searches and kept lists, which bot is asked, the limits, the rests, what is told to the pages. | |
+| `src/modules/books/axis-books-irc-page.c` | Its row on Book sources, and its part of the manual search. | |
+
+The visit runs in its job's thread, with a `GMainContext` of its own, as `axis-http.c` runs a request. The connection, up to four transfers and a clock are sources of that context, so that a transfer never holds up the answer to a `PING`. It uses no thread of its own and nothing of the daemon's main loop.
+
+**In the database:** the settings, the certificates that were trusted and the one that was met, every search with its list, every request for a file, the fetch, the counted uses, the rest, the failures in a row, the topic, and the last word said to Axis. **In memory, for the time of a visit:** the connection, the nickname in use, who is in the channel, the list while it arrives. A page reads whether a visit runs, and since when, from that memory.
+
+### A visit
+
+1. **Settle**, and then ask whether there is something to do. Settle is below. Something to do is: the source is on and does not rest, the outbound interface is usable, and one of these waits: a fetch of a file, a person's search, or the scheduler's searches when five wait or the oldest has waited for an hour. If not, the job ends.
+2. **Connect**, with TLS 1.2 or later: first to the addresses whose certificate an administrator has trusted, and to the others that the network's host name has only when none of those answers. So Axis does not ask again at each turn of the name's addresses. Everything up to the welcome has 60 seconds. Between two connections there is a minute at least, whatever ended the last one: a daemon that starts again and again would otherwise connect each time. A visit that begins sooner waits for it.
+3. **Register,** once the server is known. Its certificate verifies in the usual way, or the SHA-256 of the certificate is one that an administrator has trusted. With any other, Axis closes the TLS connection before `NICK`, so that nothing is sent, keeps what the certificate says, and the source rests until a person acts, with the reason `certificate`. To a server that it knows, Axis sends `NICK` and `USER`, with the user name `axis` and the real name `Axis`. It sends no password and asks for no IRCv3 capability, so a line stays within 512 bytes. A `PING` is answered at once: some servers welcome nobody who has not answered one.
+4. **Join.** After the end of the server's message of the day, or 10 seconds after the welcome, Axis joins the channel. It keeps the topic and the names of who is there. A channel that has not let it in after 60 seconds counts as a connection that failed.
+5. **Wait 10 seconds** before the first message. The bots ask a client's version in that time.
+6. **Work.** Requests for files go first, since they turn a search into a download. Then come a person's searches, then the scheduler's, each kind oldest first. One search is in hand at a time. Up to four files are, each at another bot. Every five seconds the visit settles, and looks in the database for new work. It looks again right before each message, and before a received file gets its name. Right before it sends a question it also asks whether the book still wants it, as settle does.
+7. **Leave.** After 10 minutes with nothing in hand and nothing to do, when the source is switched off or changed, or when the daemon stops, Axis sends `QUIT` and closes the connection.
+
+A click that makes work (a grab, a search by hand, Try the connection) queues the job at once, with the key `books.irc`, so that there is one. The look that runs every minute (`books.follow`) queues it too when something waits and no visit is in hand. It asks the whole question of step 1 first, so that a source that is off or rests gets no job a minute. That covers a search written just as a visit ended, a rest that is over, and a restart. When a person stops the job on the Jobs page, the source rests for an hour, with the reason `stopped`, so that the next look does not queue it again and send once more what was in hand.
+
+**Try the connection** is a button on the source's row. It ends any rest, makes a visit that connects, joins, reads the topic and leaves, and sends no message to the channel. The minute between two connections holds for it too, and the row then says when it will connect.
+
+#### Settle
+
+One pass in the database, with no connection, whatever the state of the source. A visit runs it as its first step, at each five-second look and at its end. The minute's look runs it when no visit is in hand. It does three things:
+
+1. **Rows left in hand.** A request in hand becomes `lost`. A search that is `asked` goes back to `waiting`, or ends as `failed` after the third try. This is only done when no visit runs, and at the start of a visit.
+2. **Fetches.** A fetch fails as the source's fault, not counted, when the source is off or changed (another revision), rests for more than 15 minutes, has spent its day, or the fetch has waited for a day. It fails as Axis's own when the outbound interface is down.
+3. **Open searches.** A search ends as `failed` when the source is off, changed or `refused`, or when its book no longer wants it: the book is gone, has a file, a hand-over or an open grab, or, for the scheduler's search, is not monitored.
+
+**A connection that fails or is lost** is made again after 1, 2, 5 and 10 minutes, then every 30 minutes, while something waits. A server that has sent nothing for four minutes is sent a `PING`, and is left when it does not answer within a minute. A quarter of an hour in a visit without a failure ends the count.
+
+#### What a restart does
+
+| The daemon stops while | What the next visit does |
+|---|---|
+| A search waits. | Sends it. |
+| A search was sent and its list has not come, or was arriving. | The bot can no longer reach Axis. Settle puts the search back, and it waits 15 minutes, since a search bot refuses a new search while it still offers an old list, and is then sent again. A search is sent three times at most. |
+| A list arrived. | The list is written, and the book's search is tried in the same transaction, so either the list is there or the case above holds. |
+| A fetch waits for its turn. | Makes its first request. |
+| A bot was asked for a file, or was sending it. | Settle ends the request as `lost`, which is nobody's fault. Its partial file goes with the fetch's folder. The bot is asked once more. |
+| A file was received and its row not yet written. | The same: the folder is emptied, and the file is asked for once more. |
+| A file waits for its import. | Nothing. It is a finished download like any other. |
+
+### The pace
+
+| What | Number | Reason |
+|---|---|---|
+| Messages to the channel | One a minute, whatever it is | The operators' least is 10 seconds between searches. A minute costs a person little, and is six times slower than what they accepted. |
+| Searches | 45 a UTC day, each line sent counts as one, a second one after a 404 too | Enough for a household that adds a shelf of books in a day. The owner's number (question F5). |
+| The scheduler's part of them | It asks only while fewer than half of the day's searches, anyone's, are used. The half is rounded down, so its part is at most 22 of 45 | Half is always left for people, and the rows that exist suffice to count it. |
+| Requests for files | 45 a UTC day, one in hand at each bot, four in all | A bot's owner complained in public of programs that took files for days. |
+| A list | Kept and reused for 30 days | What the bots hold changes slowly. The owner's present tool keeps lists as long, with good results. |
+| Ask the channel again, by a person | From a day after the last answer | A list of this morning is as good as a new one. |
+| Searches of one book by the scheduler | Three that were answered, then no more | It is the complaint of searches that never lead to a download. A person can still ask. |
+
+The numbers are the most that Axis allows. An administrator can lower the two daily numbers, and raise nothing, as for the other direct sources. The minute is kept in `book_source.next_request_at`, and the counts are rows of `book_source_use`, so both survive a restart. As in stage 6, a time that lies further ahead than the wait itself is cut to it, and then waited for, so that a clock that was wrong holds nothing up for longer than a minute. A clock that is put back frees nothing: a use that is dated up to a day ahead counts for its day, and one of years ahead does not.
+
+**When the scheduler asks.** A book's automatic search asks the indexers and the other direct sources first. When it ends with nothing acceptable, and a list of the book's question is not kept already, a search of the channel is written for later. It is not written when the search failed because nothing answered: that says nothing about the book. A book that is not out yet is not searched for at all, as today. **Search now** works the same way, and its search of the channel goes ahead of the scheduler's.
+
+**When a person searches by hand,** the channel is asked at once, whatever the others found, unless a list is kept.
+
+**The question** is `@search` (the search bot's name is a setting) and the book's title without its subtitle and the first author's family name. An apostrophe inside a word stays, everything else but letters and digits becomes a space, and 100 bytes are the most. Family names are written one way in file names, and first names in many. A book without an author is asked for only when its title has two words or more.
+
+**The key** of a text is what lists, bots and offers are compared by: its ASCII letters and digits, in lower case. Everything else, an accented letter included, is left out and not changed to a letter, since a bot writes `_` for a letter that is not ASCII. The key is used wherever this section says "the same letters and digits". A question whose key has fewer than three characters is not asked: the reply could not be told from another.
+
+**One question, several books.** The question leaves out the subtitle, so "Saltmere: Ashes" and "Saltmere: Embers" by one author have one question. Each book has its own row, and a second click for the same book joins its row: the flags and `person` are joined. Right before a question is sent, Axis looks for a kept answer to the same question, at this revision, that came after the row was written. If there is one, the row ends as that answer does, with no message, and its book's search is queued.
+
+### On the network
+
+What Axis does with what the server sends. Everything not named here is dropped unread.
+
+| What comes | What Axis does |
+|---|---|
+| `PING` | Answers `PONG`, before anything else it has to send. |
+| A certificate that does not verify, and that no administrator has trusted | Closes the connection before it sends anything. Stops until a person acts. |
+| The welcome (001) | Takes the nickname in it as its own. |
+| Nickname in use (433, 436, 437) | Tries the nickname with `_1`, then with `_2`. Then rests for 10 minutes. |
+| Nickname refused (432) | Stops until a person acts. |
+| The network renames Axis (`NICK`) | Goes on under the new name. The row says that the nickname belongs to someone else at the network and that another should be chosen. |
+| Banned from the network (465), or a password asked for (464) | Stops until a person acts. |
+| `ERROR` with the words of a kill or a ban (killed, banned, akill, k-lined, g-lined, z-lined and their like, each a word of its own in any case), before the welcome or after it | Stops until a person acts, with the network's words. In doubt it is one: a stop costs a click, and to come back can cost a ban. |
+| Any other `ERROR` before the welcome | A connection that failed, with the network's words. The next try is after 30 minutes, since a network that is full, restarting or counting connections from one address says the same. The third in a row stops the source until a person acts. |
+| A connection that ends without a word, or any other `ERROR` after the welcome ("Ping timeout") | A connection that was lost. |
+| The channel does not let Axis in: banned (474), invitation only (473), a key (475), registered nicknames only (477), other refusals (489, 520) | Stops until a person acts, with the server's reason. |
+| The channel is full or not there (471, 403, 405, 476) | Rests for 30 minutes. |
+| The network sends Axis to another channel (470, or a join of a channel that Axis did not ask for) | Stops until a person acts. Axis leaves the other channel by quitting. |
+| Any other refusal that names the channel while Axis joins it (a number from 400) | Rests for an hour, with the server's words. The third in a row stops the source until a person acts. |
+| Axis cannot speak in the channel (404) | Nothing reached the channel. The message is sent once more after two minutes, since some channels keep newcomers silent for a while. A second 404 stops the source until a person acts. |
+| Axis is kicked (`KICK`), or its connection killed | Stops until a person acts, with the reason given. Axis does not join again by itself. The same when it comes while Axis is leaving. |
+| CTCP `VERSION`, from anyone, a server by its name too, with its closing mark or without | Answers `Axis`, its version and the address of the project's page. Once a minute to one nickname, and ten times a minute in all. |
+| Any other CTCP (`PING`, `TIME`, `FINGER`, `USERINFO`, `CLIENTINFO`, `DCC CHAT`) | Nothing. A time would tell the installation's time zone. |
+| A message or a notice to Axis, from the search bot or a bot that was asked | See "Words of the bots", below. |
+| Any other message, notice, invitation or offer, and every line of the channel | Nothing. It is not logged and not stored. |
+
+Axis never registers a nickname, never identifies to one, never speaks to the network's services, never answers a person, and never joins a second channel. It sends one line in two seconds at most.
+
+A stop that waits for a person is the rest `refused`, without an end. The row shows the reason in the server's or the operator's own words, and says to ask the channel's operators before Axis comes back. **Try the connection** ends it, and nothing else does: no other network, channel, search bot or nickname, no switching off and on, no restart. It has to come from a card that shows this stop: one that was opened before it is told so, and ends nothing. It is in the database before Axis says `QUIT`, at whatever revision the source has by then. When the database takes nothing, it is kept in memory and written before anything else is done, and no visit begins before it is.
+
+### The search and its list
+
+**Who may answer.** The offer of a list is taken when all of this holds:
+
+- a search is in hand;
+- the sender is the search bot, or the one nickname that the setting List bot names (empty by default), since in some channels a second bot delivers the lists;
+- the file's name has `_results_for`, and what follows it, without its endings `.txt` and `.zip`, has the same key as the question;
+- the stated size is from 1 byte to 4 MiB;
+- the offer passes the rules of every offer ("Offers", below).
+
+The second and third rules hold together, so that a list that comes late for an earlier question is not taken for the answer to this one. When an offer that fits comes from anyone else who has a mark in the channel, it is not taken, and the source's row says who offered it, so that a person can name it as the List bot.
+
+**Words of the bots.** A bot tells in a notice what it does with a request. The words are not a protocol, so Axis reads as little of them as it can. The colours are taken out, and so is the question that the bot quotes: a notice whose quoted question has another key than the question in hand is ignored, and the words are looked for in what is left. The search bot's notice is looked at for two meanings only:
+
+| It has | It means |
+|---|---|
+| `sorry`, `no match`, `no results`, or `returned 0` | Nothing was found. This is an answer, and is kept as a list is. |
+| `denied`, or `too many` | Not now. The search waits for 15 minutes and is sent again, three times at most. |
+
+From a bot that was asked for a file, `sorry`, `denied` and `try another`, with the file's own name taken out first, end the request as `not_given`. Anything else that the search bot or an asked bot says only shows that it heard. The last words said are kept, cleaned and cut to 200 characters, and shown on the source's row.
+
+**How long Axis waits.** A list has 10 minutes from the question, whatever the bot said. After that the try counts, and the search is sent again an hour later, three times at most in all, and then ends as `failed`. Three searches in a row to which the search bot said nothing, no word and no list, have the source rest for a day: perhaps nobody in the channel hears Axis. A file bot that says nothing for 10 minutes did not answer. One that has said something may hold the request in its queue, and has two hours in all. An offer that comes later is not taken.
+
+**The list** is received into memory and never written to the disk. It is a ZIP with a text file in it, or a text file. Of a ZIP, at most 16 entries are looked at, and the first one whose name ends in `.txt` is read. No name in it is used for anything. The bounds: 4 MiB as received, 16 MiB inflated, 20,000 lines. A list that breaks a bound of the ZIP, or whose transfer breaks, is no answer: the search waits for 15 minutes as above.
+
+**A line** names a bot and a file it has. These are the forms seen, with made-up names:
+
+```
+1  !ShelfBot Ann Example - The Saltmere Ledger.epub  ::INFO:: 1.3MB
+2  !LanternServ Ann Example - The Saltmere Ledger (Retail).epub
+3  !CopperBot 0123456789ab | Ann Example - The Saltmere Ledger.epub ::INFO:: 1.32MB
+4  !GateServ %0123456789AB% Ann Example - The Saltmere Ledger.epub  ::INFO:: 302.09 KB
+5  !HarbourBot AbCdEfGhIjKlMnOpQrStUv - Ann Example - The Saltmere Ledger: A Novel [eng]  (EPUB) 5.1 MB
+6  !MillBot Ann Example - The Saltmere Ledger.epub  ::INFO:: 302KB ::HASH:: 0123456789abcdef
+```
+
+One grammar reads them all, in this order:
+
+1. White space at the end goes. A line is dropped when it is not UTF-8, has a control character, a format character (a direction mark, a zero-width joiner, a soft hyphen, a byte order mark, a tag letter) or a line or paragraph separator, none of which is seen, is longer than 350 bytes, or does not begin with `!`. (350 bytes is what fits in one IRC line with the channel's name and what the server puts in front.)
+2. Up to the first space is the bot: 1 to 30 characters that a nickname may have.
+3. `::HASH::` and what follows at the end must be 8 to 64 hexadecimal digits, and is cut off. It is not said what it is a checksum of, so it proves nothing.
+4. `::INFO::` and what follows must be a number and a unit (`B`, `KB`, `MB`, `GB`, or `K`, `M`, `G`, with or without a space, 1,024 to the next), which is the size, and nothing else. It is cut off. A line whose end is anything else than nothing, a size, or a size and a hash is dropped, since the request is the line as it came and would carry a stranger's sentence into the channel.
+5. An identifier in front is cut off: 8 to 40 hexadecimal digits and ` | `; the same between two `%`; or 22 characters of letters, digits, `+`, `/`, `_` and `-`, then ` - `.
+6. The format. After an identifier of 22 characters, it is the last word in round brackets that is followed by a size or by nothing; that size is the line's. Otherwise it is the name's ending. A line whose format is not EPUB, KEPUB, AZW3, AZW, MOBI or PDF is dropped. That leaves out archives, audio and plain text.
+7. What is left is the file's name. A file name cannot hold a colon, so `Ledger- A Novel` and `Ledger_ A Novel` are read as `Ledger: A Novel`.
+
+This grammar was tried on real result lines, which the owner's tool had kept. Of 47 lines of 12 bots it reads the bot, the name and the format of all but the one that names an archive. Of the ends of all 313 lines kept, it drops four, all of the one bot that writes form 5: they have a list of subjects in square brackets after the size, which could be any stranger's words. That loss is accepted. The lines are not in the repository. The fuzz seeds and the tests use the forms above.
+
+Of the lines that pass, the first 2,000 are kept, 512 KiB at most, **as they came**. They are read again each time the list is used, so that a better reader gets more from a list already kept. The row says how many lines the list had and how many were kept.
+
+**From lines to releases.** The name and the format, such as `Ann Example - The Saltmere Ledger (Retail) (epub)`, go to the book name reader of stage 1b, which reads the author, the title, a series, a year, a language and `retail`. From there on it is a release like any other: matched by the rule of section 4, judged by the profile, listed with its verdict.
+
+- **Several bots, one release.** Lines whose names have the same key, and the same format, are one release, held by several bots. One line of each bot is kept, in the list's order, and eight bots at most. The release's size is the first that a line states. A search lists 500 releases at most.
+- **Its name** is the file's name, the format and `[irc ` with the first eight digits of a SHA-256 of the key of the name and the format, `]`. The name, the title and the authors are cut to the 300 characters that their columns hold, the tail of the name always kept. Its `file_key` is made from that checksum.
+- **Its row** is a `book_source_release` as of any direct source, made anew at each search from the kept list, with the title and the author that the reader found. Its `fields` hold `title`, `authors` and the lines as `line1` to `line8`, since the direct client names the file from the first two. It belongs to a `book_source_use` of the new kind `kept`, which counts for no limit.
+- **Its place.** It is of the protocol `direct`, and stands where `direct` stands in "Prefer book releases from". Of two releases that are equal in everything, one of an HTTPS source comes before one of IRC, because IRC is listed last: the engine's load of sources orders by `s.kind = 'irc'` first, then by name, and the order of arrival decides last.
+- **It waits,** as a release of stage 6 does (`waits`), while the source rests, while the day's requests are spent, and while no bot that lists it may be asked ("Which bot is asked", below).
+
+**How the list reaches the book.** The transaction that stores the list also tries to queue the book's search: the manual search again when a person had it open, and a search of the new cause `arrived` when the book was to be grabbed. A job with the key of one that is queued or running is not made, and a running one has read IRC's part already. So the row keeps `for_list` and `for_grab` until a search was really made, and the visit's look and the minute's look try again. That search asks every source as always. The indexers answer from what they kept when it was less than 15 minutes ago. IRC answers from its list. So there is one way from a release to a grab, and a list that comes an hour later competes with whatever the indexers have by then. A book that has a grab or a file by then is not searched. A search of the cause `arrived` never asks the channel and does not count toward the twenty searches of section 4. It may bring the book's next search time forward, to the end of a wait that a source asks for, and never pushes it back.
+
+### The file
+
+**The grab** is the direct client's, as for any direct source: a row of `book_source_fetch`, the volume chosen and proven, the folder `.axis-work/direct-<id>`. The one difference is that the row has no job of its own. It waits as `queued` for the visit, which the grab queues. The look for fetches that no job will finish passes over it, since settle looks after it, whether a visit runs or not. The disk is proven before the first request, and the volume's guard is let go while the fetch waits for an offer, which may take hours; it is taken again, with the folder, when the offer comes. The download says "Asked LanternServ at 14:07": the engine hands a message on from a fetch that waits, as it does from one that failed.
+
+**Which bot is asked.** The bots of the release's lines, in their order, less those that may not be asked:
+
+- one that is not in the channel now, or has no mark there (voice or more). Axis asks the server for the names again before it chooses, once in five minutes at most; nothing of that is seen in the channel;
+- one that already has a request of Axis's in hand (the fetch waits for it when no other bot is left);
+- one that gave a file that was no book for this release, within 30 days;
+- one that was asked for this file three times within 30 days, requests that were lost not counted;
+- one whose last request ended as `silent`, `not_given` or `bad_offer`, or as `broke` twice in a row, for a day, whatever the file.
+
+All of it is read from `book_irc_request`. The first that is left is asked. When none is left, the fetch ends as the table below says.
+
+**The request** is the line as the list has it, up to its end, sent to the channel. That is what a person does by copying it, and what the owner's present tool does. The row is written, and the use counted, before the line is sent, so that a crash between the two can only make Axis believe that it asked.
+
+#### Offers
+
+An offer is a CTCP message in a private message to Axis: `DCC SEND name address port size`. The name may be in quotation marks, or hold spaces without them, so an offer is read from its end. An address is a decimal number of 32 bits. Any other form, an IPv6 address included, is a `bad_offer`.
+
+An offer is taken only when all of this holds:
+
+- the sender's nickname is the bot that was asked, whatever the case of its letters, and the request is in hand;
+- the name has the same key as the name in the line, and the same ending (bots put `_` for a space);
+- the address is public, by the rule of `axis_http_address_is_public()`, judged on the connection itself, and the port is from 1024 to 65535;
+- the size is stated, is no larger than the profile takes, and, when the line gave a size, is between half and twice that.
+
+An offer of another name, or from anyone else, is dropped without an answer, and the request stays in hand. An offer with the right name that fails another rule ends the request, as the table says. An offer with port 0 is passive DCC, which would need Axis to listen: it is refused, never answered.
+
+**The transfer.** Axis connects out, through `axis_outbound_connect()`. The bytes go through the same steps as those of an HTTPS source, for which the receiving part of `fetch_file()` is split out: the first bytes are looked at, the file is written under a temporary name, and its size is checked. Axis sends nothing on the connection, no count of bytes either. It closes the connection at the size that was offered, and reads nothing past it. A transfer has a minute to connect, two minutes at most without a byte, and an hour in all.
+
+**The check.** With no checksum to go by, the file is read once by the book reader of its format (`axis_book_file_read()`, for every format and not an EPUB alone) before it gets its name. A file that was cut short, or that a DRM locks, is then a bad file at that bot while another bot can still be asked, and does not reach the import. The import checks the file from inside again, as any book.
+
+#### Whose fault it is, and what follows
+
+In the terms of the direct engine: the release's, the source's, or Axis's own. A fetch from IRC is never the release's fault. A bot's failure is a failure of the source that concerns one bot.
+
+| What happened | The request ends as | What the fetch does next |
+|---|---|---|
+| The file came and passed. | `taken` | The download is complete, and the import takes it. |
+| The file is no book, not of the format listed, cut short, locked by DRM, or under 10 KiB; or it was offered too large for the profile, or of a size that is not about the one listed. | `bad_file`: the bot's, for this file | Asks the next bot. |
+| The offer was passive, or named an address that is not public or a low port. | `bad_offer`: the bot's | Asks the next bot. The row says what the bot offered. |
+| The bot said nothing for 10 minutes. | `silent`: the bot's | Asks the next bot. |
+| The bot said something, and offered nothing within two hours, or said that it refuses. | `not_given`: the bot's | Asks the next bot. |
+| The connection to the bot could not be made, broke, stalled or took too long. | `broke`: the bot's | Asks the same bot once more, five minutes later, then the next. |
+| The connection to the network was lost, or Axis was stopped. | `lost`: nobody's | Asks the same bot once more. |
+| The source was switched off or changed, or a person stopped the download. | `stopped`: nobody's | The connection to the bot is closed and the partial file removed. Settle fails the fetch of a source that was switched off or changed. |
+
+And the fetch as a whole:
+
+| When | It fails as | The release |
+|---|---|---|
+| Four requests were made, or no bot is left to ask, even when every bot gave a bad file. | the source's fault, counted | Waits a day, on no blocklist. The next best release is taken. |
+| The source is off or changed, rests for more than 15 minutes, the day's requests are spent, or the fetch has waited for a day (settle). | the source's fault, not counted | Waits as long as the source does, an hour at least. |
+| The disk took no file, or the outbound interface is down. | Axis's own fault | As in stage 6: no bot is asked any more, and every direct release waits an hour. |
+
+"Counted" only sets how long the release waits. IRC writes no `book_source_way`, so nothing turns three such failures into the release's fault. A release is still not tried for ever: a bot is asked for one file three times in 30 days, and when none may be asked the release waits, with that reason. IRC writes nothing to the blocklist.
+
+The fault of a rest is always the source's. **One dead bot takes nothing else out of service**, since what rests is that bot. **The source rests as a whole** only for what concerns the whole: the network not reached, the channel refused, the search bot silent, the certificate, a person's stop.
+
+**A person who removes the download** ends the request within five seconds. The bot may still offer the file: the offer is not taken.
+
+### The outbound binding
+
+`axis_outbound_connect()` makes the network's connection and each bot's, as the traffic kind of the book sources. It asks the binding on the socket before it connects, binds or refuses it, and tries each address of a host name under the same rule. For IRC every address must be public: a network on the local network cannot be used, and an offer can never lead Axis into it. No proxy is used, since a proxy would make the connection for Axis and hide where it goes.
+
+While the interface is down, no visit begins, and one that runs ends when its connection does. Searches wait, and a fetch fails as Axis's own fault. The source's row says that the outbound interface is down.
+
+### What is stored
+
+One migration, `books_irc`. It was run on a throwaway database after every migration of the branch, and its checks and unique indexes were tried with rows that they must refuse.
+
+```sql
+-- <time>_books_irc.sql - IRC as a direct source of Books
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+--
+-- (add-books-module, stage 6b, design.md section 5b.)  IRC is one row of
+-- book_source, of the kind 'irc', built into Axis: it has no definition,
+-- cannot be installed or removed, and is off until an administrator
+-- switches it on.
+--
+--  - book_source.kind.  Of an IRC source, host is the network ("host:port";
+--    NULL: the one the code names), and next_request_at is before when no
+--    message is sent to the channel.  Its revision goes up with its
+--    network, its channel or its search bot.
+--  - book_source.rest_reason gains 'refused' (kicked, banned, or refused by
+--    the network or the channel: until a person acts), 'certificate' (a
+--    server whose certificate is not known: until a person acts) and
+--    'stopped' (a person stopped the job: an hour).
+--  - book_source_use.kind gains 'kept': a book's search that read a list
+--    Axis already had.  It counts for no limit.  'search' and 'fetch' are,
+--    for IRC, one message to the channel each.
+--  - book_irc: the settings of the IRC source, and what its page shows.
+--  - book_irc_certificate: the certificates of the network's servers that do
+--    not verify in the usual way: those that an administrator has trusted,
+--    16 at most, and the one that Axis met last and does not know.  A change
+--    of the network removes them all.
+--  - book_irc_search: a question to the search bot, with the list that
+--    answered it: the lines Axis can use, as they came.  The list is kept
+--    for 30 days, the row for a year.
+--  - book_irc_request: one request of a file, made to one bot, for a fetch
+--    (book_source_fetch).  The row is written before the message is sent.
+--  - book_search.cause gains 'arrived': the search that a list's arrival
+--    asks for.
+--
+-- Safe on a live database: the four tables are new.  The checks that
+-- change allow everything the old ones did; each is added NOT VALID and
+-- then validated, which reads its table once.
+
+ALTER TABLE book_source ADD COLUMN kind text NOT NULL DEFAULT 'definition';
+ALTER TABLE book_source ALTER COLUMN definition DROP NOT NULL;
+ALTER TABLE book_source ADD CONSTRAINT book_source_kind CHECK (
+	kind IN ('definition', 'irc')
+	AND (kind = 'definition') = (definition IS NOT NULL)
+	AND (kind = 'irc') = (definition_id = 'axis.irc')) NOT VALID;
+ALTER TABLE book_source VALIDATE CONSTRAINT book_source_kind;
+
+ALTER TABLE book_source DROP CONSTRAINT book_source_rest;
+ALTER TABLE book_source ADD CONSTRAINT book_source_rest CHECK ((rest_reason IS NULL) = (rest_until IS NULL)
+	AND (rest_reason IS NULL OR rest_reason IN ('challenge', 'not_itself', 'no_answer', 'asked', 'quota', 'key',
+		'refused', 'certificate', 'stopped'))) NOT VALID;
+ALTER TABLE book_source VALIDATE CONSTRAINT book_source_rest;
+
+ALTER TABLE book_source_use DROP CONSTRAINT book_source_use_kind;
+ALTER TABLE book_source_use ADD CONSTRAINT book_source_use_kind
+	CHECK (kind IN ('search', 'fetch', 'kept')) NOT VALID;
+ALTER TABLE book_source_use VALIDATE CONSTRAINT book_source_use_kind;
+
+ALTER TABLE book_search DROP CONSTRAINT book_search_cause;
+ALTER TABLE book_search ADD CONSTRAINT book_search_cause CHECK (cause IN ('added', 'manual', 'scheduled', 'retry',
+	'profile', 'list', 'arrived')) NOT VALID;
+ALTER TABLE book_search VALIDATE CONSTRAINT book_search_cause;
+
+CREATE TABLE book_irc (
+	source_id         bigint      PRIMARY KEY REFERENCES book_source (id) ON DELETE CASCADE,
+	-- NULL: the channel and the search bot that the code names.
+	channel           text,
+	search_bot        text,
+	-- The one other nickname whose list is taken.  NULL: only the search bot's.
+	list_bot          text,
+	-- No default: the source is not switched on without one.
+	nickname          text,
+	-- The connections that failed one after the other, and since when.
+	failures          integer     NOT NULL DEFAULT 0,
+	failing_since     timestamptz,
+	-- When Axis was last in the channel, and the channel's topic then.
+	joined_at         timestamptz,
+	topic             text,
+	-- The last word of the network or of a bot to Axis, and whose it was.
+	said              text,
+	said_by           text,
+	said_at           timestamptz,
+
+	CONSTRAINT book_irc_form CHECK (
+		(channel IS NULL OR channel ~ '^#[^\x01-\x20\x7f,:]{1,49}$')
+		AND (search_bot IS NULL OR search_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$')
+		AND (list_bot IS NULL OR list_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$')
+		AND (nickname IS NULL OR nickname ~ '^[A-Za-z][A-Za-z0-9_-]{2,23}$')
+		AND failures >= 0
+		AND (failures = 0) = (failing_since IS NULL)
+		AND (topic IS NULL OR char_length(topic) BETWEEN 1 AND 400)
+		AND (said IS NULL OR char_length(said) BETWEEN 1 AND 200)
+		AND (said_by IS NULL OR char_length(said_by) BETWEEN 1 AND 60)
+		AND (said IS NULL) = (said_at IS NULL))
+);
+
+CREATE TABLE book_irc_certificate (
+	id          bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	source_id   bigint      NOT NULL REFERENCES book_source (id) ON DELETE CASCADE,
+	-- Of the certificate as the server presents it.
+	sha256      text        NOT NULL,
+	-- Where Axis last met it, and what it says of itself: a stranger's words.
+	address     text        NOT NULL,
+	subject     text,
+	ends_at     timestamptz,
+	met_at      timestamptz NOT NULL DEFAULT now(),
+	-- Who trusted it, and when.  NULL: it is not trusted, and is what the
+	-- source's row asks a person about.
+	trusted_by  text,
+	trusted_at  timestamptz,
+
+	CONSTRAINT book_irc_certificate_form CHECK (
+		sha256 ~ '^[0-9a-f]{64}$'
+		AND address ~ '^[0-9a-f.:]{2,45}$'
+		AND (subject IS NULL OR (char_length(subject) BETWEEN 1 AND 200 AND subject !~ '[\x01-\x1f\x7f]'))
+		AND (trusted_by IS NULL OR char_length(trusted_by) BETWEEN 1 AND 200)
+		AND (trusted_by IS NULL) = (trusted_at IS NULL))
+);
+
+-- A certificate is kept once, and one is asked about at a time.
+CREATE UNIQUE INDEX book_irc_certificate_sha256 ON book_irc_certificate (source_id, sha256);
+CREATE UNIQUE INDEX book_irc_certificate_met ON book_irc_certificate (source_id) WHERE trusted_at IS NULL;
+
+CREATE TABLE book_irc_search (
+	id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	source_id    bigint      NOT NULL REFERENCES book_source (id) ON DELETE CASCADE,
+	revision     integer     NOT NULL,
+	-- The book it is for; none once that is removed.
+	book_id      bigint      REFERENCES book (id) ON DELETE SET NULL,
+	-- The words sent, and their letters and digits, by which a list is found
+	-- again and the search bot's offer is told.
+	question     text        NOT NULL,
+	question_key text        NOT NULL,
+	-- A person asked (else the scheduler), and what follows the list: the
+	-- manual search's page, a search that may grab, or both.  The flags stay
+	-- until the book's search was made.
+	person       boolean     NOT NULL,
+	for_list     boolean     NOT NULL DEFAULT false,
+	for_grab     boolean     NOT NULL DEFAULT false,
+	state        text        NOT NULL DEFAULT 'waiting',
+	tries        integer     NOT NULL DEFAULT 0,
+	not_before   timestamptz NOT NULL DEFAULT now(),
+	asked_at     timestamptz,
+	ended_at     timestamptz,
+	-- The lines kept, a line feed after each; removed after 30 days.
+	list         text,
+	n_lines      integer,
+	n_kept       integer,
+	message      text,
+	created_at   timestamptz NOT NULL DEFAULT now(),
+
+	CONSTRAINT book_irc_search_state CHECK (state IN ('waiting', 'asked', 'listed', 'nothing', 'failed')),
+	CONSTRAINT book_irc_search_form CHECK (
+		revision > 0
+		AND octet_length(question) BETWEEN 3 AND 100 AND question !~ '[\x01-\x1f\x7f]'
+		AND question_key ~ '^[a-z0-9]{3,100}$'
+		AND (state NOT IN ('waiting', 'asked') OR for_list OR for_grab)
+		AND tries >= 0
+		AND (state IN ('waiting', 'asked')) = (ended_at IS NULL)
+		AND (state <> 'asked' OR asked_at IS NOT NULL)
+		AND (list IS NULL OR (state = 'listed' AND octet_length(list) BETWEEN 1 AND 524288))
+		AND (n_lines IS NULL OR n_lines >= 0)
+		AND (n_kept IS NULL OR n_kept BETWEEN 0 AND 2000)
+		AND (message IS NULL OR char_length(message) BETWEEN 1 AND 300))
+);
+
+-- One question is open once for a book, and one is asked at a time.
+CREATE UNIQUE INDEX book_irc_search_open ON book_irc_search (source_id, question_key, book_id)
+	WHERE state IN ('waiting', 'asked');
+CREATE UNIQUE INDEX book_irc_search_asked ON book_irc_search (source_id) WHERE state = 'asked';
+CREATE INDEX book_irc_search_answer ON book_irc_search (source_id, question_key, ended_at);
+CREATE INDEX book_irc_search_book ON book_irc_search (book_id) WHERE book_id IS NOT NULL;
+CREATE INDEX book_irc_search_age ON book_irc_search (ended_at);
+
+CREATE TABLE book_irc_request (
+	id         bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+	source_id  bigint      NOT NULL REFERENCES book_source (id) ON DELETE CASCADE,
+	fetch_id   bigint      NOT NULL REFERENCES book_source_fetch (id) ON DELETE CASCADE,
+	file_key   text        NOT NULL,
+	-- The bot, in lower case, and the line of the list that asks for the file.
+	bot        text        NOT NULL,
+	line       text        NOT NULL,
+	state      text        NOT NULL DEFAULT 'asked',
+	-- Whether the bot said anything since: it holds the request in its queue.
+	spoke      boolean     NOT NULL DEFAULT false,
+	asked_at   timestamptz NOT NULL DEFAULT now(),
+	offered_at timestamptz,
+	size_bytes bigint,
+	ended_at   timestamptz,
+	-- How it ended: whose fault that is follows from it.
+	outcome    text,
+	message    text,
+
+	CONSTRAINT book_irc_request_state CHECK (state IN ('asked', 'taking', 'ended')),
+	CONSTRAINT book_irc_request_outcome CHECK (outcome IS NULL OR outcome IN ('taken', 'bad_file', 'silent',
+		'not_given', 'bad_offer', 'broke', 'lost', 'stopped')),
+	CONSTRAINT book_irc_request_form CHECK (
+		file_key ~ '^id:[0-9a-f]{64}$'
+		AND bot ~ '^[a-z0-9_`^{}|\\\[\]-]{1,30}$'
+		AND octet_length(line) BETWEEN 5 AND 350 AND line ~ '^!' AND line !~ '[\x01-\x1f\x7f]'
+		AND (size_bytes IS NULL OR size_bytes > 0)
+		AND (state <> 'taking' OR offered_at IS NOT NULL)
+		AND (state = 'ended') = (ended_at IS NOT NULL)
+		AND (state = 'ended') = (outcome IS NOT NULL)
+		AND (message IS NULL OR char_length(message) BETWEEN 1 AND 300))
+);
+
+-- One request in hand at each bot, and one for each fetch.
+CREATE UNIQUE INDEX book_irc_request_bot ON book_irc_request (source_id, bot) WHERE state <> 'ended';
+CREATE UNIQUE INDEX book_irc_request_open ON book_irc_request (fetch_id) WHERE state <> 'ended';
+CREATE INDEX book_irc_request_fetch ON book_irc_request (fetch_id);
+CREATE INDEX book_irc_request_past ON book_irc_request (source_id, bot, ended_at);
+CREATE INDEX book_irc_request_file ON book_irc_request (source_id, file_key, ended_at);
+
+INSERT INTO book_source (definition_id, name, kind, definition) VALUES ('axis.irc', 'IRC', 'irc', NULL);
+INSERT INTO book_irc (source_id) SELECT id FROM book_source WHERE kind = 'irc';
+```
+
+`book_source`, `book_source_use`, `book_source_release` and `book_source_fetch` serve IRC as they are. A source with no definition would crash, or be wrongly refused by, these places of the engine, which must know the kind `irc`:
+
+- `axis_books_source_load()`, which reads a source and its definition, and orders IRC last;
+- `not_set_up()`, and so `axis_books_source_ready()` and Switch on;
+- `axis_books_source_ways_new()`, which reads `takes_md5` of every source that is on, so that a fetch from Library Genesis would crash once IRC is on;
+- `axis_books_sources_set_enabled()`, `set_host()` (which refuses a source with no definition), `set_limits()` (which may not raise), `axis_books_sources_search()`, the waits of each release in `load_results()`, `axis_books_sources_reference()`, and the limits, which come from the definition and are 0 without one;
+- `kind_add()`, which queues `books.fetch`, and `kind_list()`, which hands a message on for a fetch that waits as well as for one that failed;
+- the look for fetches that no job will finish;
+- Install and Remove, which refuse an id that begins with `axis.`. Install must do so in the pull request of task 8.5: afterwards is too late, since an installed `axis.irc` would make this migration fail at start.
+
+The cause `arrived` has places outside Books, in the layer that films and series share: `axis_acquire_cause_valid()` (else the job fails for good), the pacing in `finish_search()`, the history's words, and `count_search()`. The defaults of the network (IRCHighway, at its TLS port), the channel (`#ebooks`) and the search bot (`search`) are constants in the code, not rows, and the network's host goes into `NAMED_HOSTS` with them.
+
+**The certificates.** Trust this server is one transaction that locks the source's row, counts the certificates that are trusted, refuses a 17th ("16 servers are trusted already. Remove one first."), and marks the row that has the SHA-256 that the person saw: the form carries it, so that one that Axis met since is not trusted by the same click. A trusted certificate that is met at another address takes that address. A certificate that verifies in the usual way needs no row and gets none.
+
+The minute's tidy removes the lists that ended more than 30 days ago and keeps their rows for a year, which is what "three searches of a book" is counted from. Requests go with their fetch, after 30 days.
+
+In the shared search, one member is added: `AxisIndexerSearchPart.later`, a source that will answer later. Such a part counts as an answer without releases. Without it, a search that asked only IRC would end as "the indexers could not be searched".
+
+### Pages and notices
+
+**Its row on Book sources** (`/books/sources`, with the id `irc` to link to). For administrators.
+
+> **IRC** (off)
+>
+> Axis joins a channel of an IRC network, asks its search bot for a book, and takes the file from a member's bot that has it.
+>
+> Everyone in the channel can see the nickname and each title that Axis asks for. Others in the channel may see your internet address, or a part of it. The bot that gives a file always sees it. The files come from strangers, unencrypted. Axis checks each one before it keeps it.
+>
+> The network's rules tolerate programs that do not abuse it, and do not support them. The channel's operators set its rules, name them in its topic, and have banned programs that searched too much. Whether you may use the channel, and what you may take from it, is yours to answer for. [The network's rules]
+
+Of a network that an administrator typed, the second paragraph begins "Axis does not know the rules of this network, which may forbid programs: read them before you switch IRC on.", and there is no link.
+
+- **Nickname.** "The name others in the channel see. Choose one that you use nowhere else, and not your real name. Axis keeps it: the operators dislike names that a program makes up." Without one, Switch on answers: "Choose a nickname first."
+- **Network**, **Channel** and **Search bot**, with their defaults. "Another network, channel or search bot forgets the lists that Axis has kept."
+- **List bot**, empty. "A second nickname whose list Axis takes. Leave it empty unless this row says that a nickname offered a list."
+- **Trusted servers.** The certificates that an administrator has trusted, 16 at most, each with its address, its name, its end date, its SHA-256, and who trusted it and when: "192.0.2.7, irc.example.org, trusted by admin on 2026-12-22 at 14:05". Each has **Remove**: "Axis asks you again when it meets this server." Another network forgets them all. No setting switches the check off.
+- **Searches a day** and **Files a day**, 45 each at most.
+- **Switch on**, which records who and when. While it is on, **Try the connection**.
+
+What the row says of the state, one line of:
+
+- "In the channel since 14:05, as saltmere_reader. 2 requests are in hand."
+- "Not in the channel: nothing waits. Last there on 2026-12-20 at 14:05."
+- "Not reached since 13:40: the network does not answer. Axis tries again at 14:10."
+- "The server at 192.0.2.7 has a certificate that Axis does not know. Nothing was sent." Below it: the server's address, the certificate's name, its end date ("ended on" when that has passed) and its SHA-256, with the button **Trust this server**. Beside the button: "The servers of this network may sign their own certificates, so that nobody else vouches for them. Axis cannot tell whether this one is genuine: somebody between Axis and the network could be answering in its place. If you trust it, Axis connects to a server that has exactly this certificate, and stops if it ever meets another."
+- "Axis was removed from the channel by one of its operators: "no scripts please". Nothing is sent until you act. Ask the channel's operators before you try again. Only Try the connection ends this stop: another network, channel or nickname does not."
+- "Axis connects to the network at 14:05:42 UTC. It connects once a minute at most."
+- "The search bot did not answer the last three searches. Axis asks nothing until 2026-12-23 14:05."
+- "LanternServ offered a list for the last question, and Axis did not take it. If it is the channel's second list bot, enter it as List bot."
+- "The outbound interface tun0 is down. Nothing is sent."
+
+And below it: today's use ("4 of 45 searches and 2 of 45 files today"), the channel's topic with when it was read, the last words said to Axis and by whom, and the last list ("120 lines, 97 kept").
+
+**The manual search.** The page of a manual search lists what the other sources have at once. Above the list is IRC's part, which asks for itself every five seconds (`hx-trigger`, as the Hardcover sign-in does) while a search waits or is in hand. It says one of:
+
+- "IRC: waiting for its turn. Axis writes in the channel once a minute at most."
+- "IRC: asked at 14:05. Its files join this list when the answer comes; you can also reload the page."
+- "IRC: 37 files, from the answer of 2026-12-20 14:05." From a day after, with the button **Ask the channel again**.
+- "IRC: the search bot found nothing on 2026-12-20 at 14:05." With the same button. Of a list without a line that Axis can use: "IRC: the search bot sent a list on 2026-12-20 at 14:05, and it has no file that Axis can use."
+- "IRC: not asked. The 45 searches of today are used up. The next is possible from 00:00 UTC."
+- "IRC: not asked. The search bot did not answer the last three searches. See Book sources." So too when a search of the book waits, for a person, for a silent day to end or for the next day: the part then asks for itself no more.
+
+When the list has come, the search that it queued has a new row, and the part draws the whole list anew. A line of IRC says where it is: "IRC, 4 bots".
+
+**The download** says which bot was asked, and when: "Asked LanternServ at 14:07. A bot may keep a request in its queue for a while."
+
+**The notices**, for administrators, each linking to the row (`/books/sources#irc`):
+
+| When | Words |
+|---|---|
+| Something waits, and the network was not reached for an hour | "IRC cannot be reached since 13:40: the network does not answer. 3 books wait for it." |
+| A stop until a person acts | "IRC has stopped: Axis was removed from the channel #ebooks. Nothing is sent until you act." |
+| A server that is not known | "IRC has stopped: a server of the network has a certificate that Axis does not know. Nothing is sent until you act." |
+
+A silent day, a spent daily limit and a bot that does not answer are on the row, and are no notice. Each notice goes when its cause does.
+
+**The history of a book** says "IRC was asked for it" and what came of it, as for any search. Before that, the search itself says that IRC was not asked, and why: it is asked later and only when nothing else has the book, it has answered three searches of the book, or its searches of the day are used up.
+
+### Threats and how each is met
+
+| Who, and what they try | What stops it |
+|---|---|
+| **A hostile bot** sends a file made to break a reader. | The first bytes, the bounded and fuzzed EPUB reader, and the import's check from inside, as for any download. |
+| It sends a file without end, or byte by byte. | Axis stops at the size offered, which is within the profile's. Two minutes without a byte, and an hour in all. |
+| It offers an address in the household's network, or a port of a service there. | Only a public address, judged on the connection itself, and only ports from 1024. |
+| It names someone else's address, to have Axis knock there. | One connection for each request that Axis made. Axis sends nothing on it. |
+| It gives the file a name that is a path, or text made to be read as markup. | The offered name is only compared. The file gets a name of Axis's own. Every text shown is escaped. |
+| **A hostile member** offers files, sends messages, or asks for CTCP answers without end. | Nothing is taken that was not asked for, and nothing answered but `VERSION`, ten times a minute at most. |
+| A member takes the nickname of a bot that left. | Axis cannot tell. The file is a stranger's either way, and goes through the same checks. A bot's bad file is held against that bot alone, so no bot can put a release on the blocklist. |
+| **A hostile list** puts words in Axis's mouth: a request is a line of the list, sent to the channel. | A line is sent only when it has the form above, ends in nothing, a size, or a size and a hash, names a bot that is in the channel, and its file's name was matched to the wanted book and grabbed. 350 bytes at most, without control characters, format characters or line and paragraph separators (nothing in it is hidden), so it is one message and never a command to the server. |
+| **A stranger with a mark** answers the question with a list of its own, which hides every real file for 30 days. | A list is taken only from the search bot and the one nickname that an administrator named. A fitting offer from anyone else is not taken, and the row says who made it. |
+| It is a ZIP bomb, a ZIP with paths, or has endless lines. | 4 MiB, 16 MiB inflated, 16 entries (compared with the directory's stated total before a name is read, and its names kept in a tree ordered by `strcmp`, so that names made to collide cost nothing), 20,000 lines, 2,000 kept. Nothing of it is written to the disk by a name it gives. |
+| **A hostile server**, or whoever took over the network's name, answers instead. | Its certificate must verify, or be one that an administrator has trusted. Any other gets nothing from Axis, not even the nickname, and the source stops. What is left is the first meeting: nobody can tell then whether the server is genuine, and the page says so. One that was trusted wrongly, or that has a valid certificate, learns the nickname, the installation's address and the titles asked for, and can send anything above. It gets no password, since there is none. |
+| It sends lines without end, or too long, or nothing. | A line past 512 bytes is dropped up to its end. The buffer holds one line, the channel's names 10,000. A silent server is left after five minutes. |
+| It never says "nothing found" but something that is no IRC. | No welcome within 60 seconds is a connection that failed, never an empty answer. |
+| **A title** from a details provider carries a line break or a command. | A question is made of letters, digits, spaces and apostrophes. The writer of a line refuses a control character, a format character or a line or paragraph separator, whatever it is given. |
+| **The connection leaves another way** while a VPN is down. | The binding is asked on each socket. There is no other way out. |
+| **The household is found out.** | Said on the page before the source is switched on: the channel sees nickname and titles. The nickname is one used nowhere else. Axis answers no question about the time, the system or the person. |
+
+### Left out
+
+DCC RESUME; passive DCC, and any port that Axis listens on; an IPv6 address in an offer; byte counts sent back to a bot, so that nothing at all is sent on a DCC connection; books in archives (ZIP, RAR, 7z); registered nicknames, SASL and channels with a key; a network without TLS; a second network or channel; a proxy; the bots' own full lists (`@bot`); audio books and comics; a list of trusted bots; a setting for the answer to `VERSION`; any reply to a person. Each can be added later without a change to what is here, except listening on a port, which needs the owner's decision.
+
+### Tests
+
+**The stand-in** (`tests/axis-test-irc.c`) is a server on 127.0.0.1 with TLS from the tests' own authority, a channel, a search bot and file bots, each with a script: what it says, what it offers, how the transfer goes. It keeps every line that Axis sent, with its time, so that a test can say what was **not** sent. `axis_outbound_connect_set_testing()` allows loopback, and a tuning of the source shortens every wait, as `AxisBooksSourceTuning` does. Nothing in a test reaches a network.
+
+**The programs:** `tests/test-irc.c` (lines, offers, the list; no database), `tests/test-books-irc.c` (the visit, the searches, the files, with the stand-in and a database), `tests/test-web-books.c` (the pages) and `tests/test-outbound.c` (the binding). Three fuzz targets: `fuzz-irc-line`, `fuzz-irc-dcc` and `fuzz-irc-list`. Each checks what the rest of the code relies on, and not only that nothing crashes: a line that is written has no control character and at most 512 bytes; an offer that is read has a port and a size within their ranges; a kept line passes `book_irc_request`'s check. The tests are tasks 11.10 to 11.39, 11.45 and 11.46.
+
+**In two pull requests.** First, everything that reads what strangers send, and the connection helper: `axis_outbound_connect()` with its test in `tests/test-outbound.c`, the ZIP reader's move, the lines, the offers and the list, with their fuzz targets. It changes nothing that Axis does, and its review is about hostile input alone. Then the source itself: the migration, the visit, the searches, the files, the pages, the notices and the guide. That review is about who is asked, how often, and who is blamed. The second needs the Book sources page of task 8.5.
+
+### The live test
+
+The owner allowed it on 2026-12-22. It comes after the review of the second pull request's code, on a test installation with made-up settings of its own, by hand, one step after the other. **At most seven messages are sent to the channel.**
+
+Before it:
+
+- The code of the second pull request is reviewed, and what the review found is fixed. The channel's operators are not told beforehand (question F1).
+- On the test installation, Searches a day is set to 3 and Files a day to 4, and the test does not run over midnight UTC, so that the code holds the bound: a silent bot, a broken transfer or a "not now" make Axis send again by itself.
+- The owner's present tool is stopped for the time of the test. **A ban is likely to name the address, and would then hold for that tool too.**
+- The stand-in's tests have passed on the commit that is tested.
+
+| Step | What is done | Messages | What it settles |
+|---|---|---|---|
+| 1 | **Try the connection.** | 0 | What the row shows of a server that is not known, and that **Trust this server** and a second try connect; `PING` and `VERSION` at the start; whether Axis's own answer is accepted; the numerics; the topic, which is read before anything else is done; which marks the bots have, on which the rule on whom to ask rests. |
+| 2 | A search by hand for one well-known book. | 1 | How the question must be; who answers, and so whether the List bot is needed and which nickname it is; the bots' words; the list's name, its ZIP and its lines, and how many of them the grammar drops; the form of an offer; whether it is active DCC. |
+| 3 | The grab of one release of that list. | 1 | Whether the whole line is the request; the offered name and size beside the line's; that the bot sends the whole file though nothing is sent back; how the transfer ends; the file's way through the import. |
+| 4 | A search for a title that does not exist. | 1 | The words of "nothing found". |
+| 5 | A file from up to two more bots, each with another form of line. | 2 at most | The other forms, and a bot that keeps a queue. |
+| 6 | One scheduler's search, and the grab that follows it, left to themselves. | 2 | The way from "nothing acceptable" to a filed book without a person. |
+
+**It stops at once** at a kick, a ban, a word from an operator, or two silent bots in a row, and the owner decides what follows. What was seen is written down as shapes only, with made-up values, and "Believed and not confirmed" is brought up to date. The lines that the grammar dropped become fuzz seeds with made-up names.
+
+### Believed and not confirmed
+
+Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the owner's present tool. Only the live test settles these. One point left this list on 2026-12-22, when a TLS handshake, after which nothing was sent, settled it: the network's certificate cannot be verified in the usual way. Its servers sign their own certificates, none has a `subjectAltName`, and at least two servers behind the one host name have different ones. So a check of the usual kind always fails, and one remembered certificate is not enough (R7, question F4).
+
+- That the operators accept Axis. They have accepted one program by name, and banned another for good. The live test shows only whether they refuse it then.
+- That the network's certificate can be verified. Other programs skip the check, and OpenBooks wrote in 2022 that it was self-signed.
+- That the search bot answers to `@search`, sends a ZIP with one text file itself, names it `..._results_for_...`, and refuses a new search while an earlier list was not taken. Where another nickname sends the list, the List bot names it.
+- The words "sorry", "denied" and "returned 0 matches", and that they come as notices.
+- The words with which the network's servers close the connection of a client that was killed or banned.
+- That a request is the whole line of the list, with its size and its identifier, for every form of line.
+- That a bot offers a file under the name that its line gives. If some do not, the rule on the offered name is made looser for them, and stays as strict on the sender, the ending and the size.
+- That bots make active DCC offers, with a port of 1024 or more, and with the address as a number of 32 bits.
+- That bots send the file though Axis sends nothing back on the connection. Step 3 settles it. If some bot waits for byte counts, they are brought back for it.
+- That the lines that have an identifier of 22 characters end at their size. If some end in other text, step 2 shows it, and the grammar then names what may follow.
+- That a bot that queues a request says so within 10 minutes, and forgets it when Axis leaves.
+- That bots carry a mark in the channel. The rule that only a bot with a mark is asked rests on it, and goes if they do not. And that no bot is sent to a private address by its own router.
+- That the network takes connections from a VPN's address. It checks for open proxies.
+- That no server of the network blocks DCC until the receiver allows it. Its software has such a feature. Axis would see a silent bot and a server's notice.
+- What the channel's topic says. If its rules forbid what this section does, the topic decides, and this section changes first.
+
+### Decisions for the owner
+
+The owner decided F1, F4 and F5 on 2026-12-22. Each of the others has a default that this section takes, and the owner may change any of them before the source is built.
+
+- **F1. Are the channel's operators asked first?** Decided by the owner on 2026-12-22: no. Nobody tells them about Axis beforehand, and neither the live test nor a release waits for a word from them. The live test comes after the review of the second pull request's code, within its own limits: at most seven messages, the owner's present tool stopped meanwhile, and a stop at the first refusal. Two things stay as they are: Axis answers `VERSION` truthfully, and it never goes around a ban. The risk was put to the owner: since Axis says its name, a ban of that name would hold for every installation at once. The way not taken: a person tells the operators first, and no release offers the source before they have had two weeks to answer.
+- **F2. A connection only while there is something to do.** Default taken: yes. The other way: the standing connection of the first plan, which saves about half a minute at a first search.
+- **F3. The nickname.** Default taken: none, so that the administrator chooses it, and it is kept. The other way: a made-up one that is drawn once.
+- **F4. A certificate that cannot be verified.** Decided by the owner on 2026-12-22, when a handshake had shown that the network's servers sign their own certificates and do not have the same one: an administrator trusts a server by the SHA-256 of its certificate, up to 16 of them, and the source stops at any other. There is no switch that turns the check off. The ways not taken: such a switch, which takes anybody who answers; never to connect, which would mean no IRC at all; one certificate alone, which fails at the next server of the same name; and to trust the first one met without asking.
+- **F5. The numbers** of "The pace". Decided by the owner on 2026-12-22: 45 searches and 45 requests for files a UTC day, in place of 30 of each. The other numbers are as they were. All of them are ceilings that can be lowered and not raised.
+- **F6. Books in a ZIP.** Default taken: left out. The first plan unpacked one that holds a single book.
+- **F7. Resuming a broken transfer.** Default taken: left out, and the transfer starts again. The first plan resumed where the bot allowed it.
+- **F8. After a kick or a ban.** Default taken: Axis stops until a person acts, and never returns by itself or under another name.
+- **F9. One more queue, and one more database connection.** Default taken: yes. An installation that sets `database.pool_size` to the least it needs must raise it by one at the upgrade, and is told so at start, before any migration runs. The other way: a thread outside the job queue, which nothing would show, stop or start again.
 
 ## 6. Import and the two hand-over modes
 
@@ -382,7 +1058,7 @@ A finished book's download goes through the shared import, with the module's dec
 3. **Judge it.** The file's format must be one its name states (`.epub` is an EPUB). Its title and authors, where it gives them, must fit the work by the matching rule above, and its language a language of the profile; an ISBN it gives must be an edition of the work or unknown to the provider. A contradiction blocks the import with what the file says and what the book is, and "Import anyway" is the person's (the existing "import-all-anyway" rule).
 4. **Place it,** as the folder's mode says.
 
-**Keep the book here.** The file is placed through the volume write layer, moved or hardlinked by `import.take_files` as any import, as `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name as the provider gives it, the title without its subtitle, each made safe for a file name as the import makes a film's. Two works of one author with the same title get the first year after the title in both names: `<Title> (<Year>)`. A file is never placed over another.
+**Keep the book here.** The file is placed through the volume write layer, moved or hardlinked by `import.take_files` as any import, as `<Author>/<Title>/<Title> - <Author>.<ext>`: the first author's name as the provider gives it, the title with its subtitle (but for one that is only a publisher's label, such as "A Novel"), each made safe for a file name as the import makes a film's, so that a colon is ` - `. Two works of one author whose titles make the same name get the first year after the title in both names: `<Title> (<Year>)`. A file is never placed over another.
 
 **Hand it to Calibre-Web-Automated.** What Calibre-Web-Automated does with its ingest folder, read in its documents and source on 2026-12-15:
 
@@ -2259,7 +2935,7 @@ Decided by the owner on 2026-12-17: "an 'import' directory that we can dump fold
 - **The format profile** of the books it adds (by default the built-in "Ebook, any format").
 - **Add books that Books does not have yet** (on). Off: a file of an unknown book waits for a person like one that cannot be matched.
 
-What the form says under the kind: "Put book files here, or folders of them. Axis takes each file once it stops changing, checks it, finds its book, and moves it into <the folder>. A file that it cannot match, a second file of a book, and a locked or broken file stay here, and Axis lists them on the Import folder page. Axis never deletes anything here, and never removes a folder." When the destination is on another disk: "The folder's disk is not the destination's, so Axis copies each file, checks the copy, and then removes the file here."
+What the form says under the kind (as changed on 2026-12-20, "Cleaning up after filing" below): "Put book files here, or folders of them. Axis takes each file once it stops changing, checks it, finds its book, and moves it into <the folder>. A file that it cannot match, and a locked or broken file, stay here, and Axis lists them on the Import folder page. Once a book is filed, Axis cleans up after it (a setting on that page, on unless you turn it off): a second copy of the book, and the covers and other small files left in its folder, go to the recycle folder of the disk, and a folder left empty is removed." When the destination is on another disk: "The folder's disk is not the destination's, so Axis copies each file, checks the copy, and then removes the file here."
 
 The kind is refused at a volume's top, at or under `.axis-work`, `.axis-recycle` or `.axis-converted`, for a folder above or below another library folder, and for a folder whose files Axis keeps in its library, as stage 2 refuses an ingest folder (`axis_storage_set_root_mode()`). The scanner never reads an import folder as a library: its files are not in the library's index, Leftovers or Duplicates, and are not books until they are moved.
 
@@ -2291,13 +2967,13 @@ A provider that cannot be reached, or the day's budget spent, is not a failure: 
 3. **Place it** under the destination as `<Author>/<Title>/<Title> - <Author>.<ext>`, as an import places a book, by the film's placing (`place_film()`) and its refusal of a name that is taken (`name_taken`). On the same disk, a rename. On another disk, a copy into the destination's work area (`.axis-partial-<import id>`), flushed, its SHA-256 compared with the record, renamed into place, and only then the claimed file removed by its work name, which holds the run's token, after a last comparison of its device, inode, size and SHA-256 with the record.
 4. **Record it** in one transaction: the `book_file` with `came = 'import_folder'`, the import's record (`import_file`), the item's state `done`, and, for the MOBI family, the conversion of section 6e (which never holds this up).
 
-**What is never moved or deleted:**
+**What is never moved or deleted** (as written on 2026-12-17; the owner changed the second and fifth on 2026-12-20, "Cleaning up after filing" below):
 
-- a file that cannot be matched, or that waits for a person: it stays where the person put it;
-- a second file of a book that already has one (below);
+- a file that cannot be matched, or that waits for a person: it stays where the person put it, until the person deletes it;
+- a second file of a book that already has one (below); since 2026-12-20, moved to the recycle folder once the book's file is recorded, unless "Clean up after filing" is off;
 - a refused file: locked, broken, of a format the profile does not take, too large or too small;
 - a file that changed while Axis read it;
-- folders: an import folder's folders are never removed, even when Axis has moved every file out of them, and an empty folder is left as it is (question E6);
+- folders: an import folder's folders are never removed, even when Axis has moved every file out of them, and an empty folder is left as it is (question E6); since 2026-12-20, a folder below the top that holds nothing is removed, unless the setting is off;
 - anything outside the import folder, and anything that is not a regular file (a link, a device, a socket): a symbolic link is passed by and listed as passed by, never followed.
 
 **Duplicates.** A file whose book already has a file of its own is never filed, and never replaces that file, whatever its format or size (no upgrades, ever). It stays where it is, its row says "This book already has a file" with a link to the book, and it is listed on Duplicates beside the book's file. A person may then remove it by hand, or dismiss it on the Import folder page. Two files in the folder of one book are taken in order of their names, the first filed and the second a duplicate.
@@ -2308,8 +2984,8 @@ A provider that cannot be reached, or the day's budget spent, is not a failure: 
 |---|---|
 | No book found (no ISBN, no clean match, or "add books" off) | **Choose the book**: search by title, author or ISBN as Add a book does, and pick a book of Books or a work to add; the file, already checked, is then moved as above. **Dismiss**: Axis forgets it and leaves it where it is, and does not look at that file again while its five values stay the same. |
 | More than one book fits | The candidates, each with why, to choose from; or Choose the book; or Dismiss. |
-| This book already has a file | A link to the book, and Duplicates; Dismiss. |
-| Refused: locked by DRM, broken, not a format the profile takes, too large or too small | Dismiss. The reason says what the file is, and that Axis does not remove DRM. |
+| This book already has a file | A link to the book, and Duplicates; Delete this file; Dismiss. (With "Clean up after filing" on, such a file is moved to the recycle folder by itself.) |
+| Refused: locked by DRM, broken, not a format the profile takes, too large or too small | Delete this file; Dismiss. The reason says what the file is, and that Axis does not remove DRM. |
 | The file changed while Axis moved it, or a claimed file could not be named back | Where it is now; Try again; Dismiss. |
 | An archive | "Unpack it here, and Axis takes the books in it." Dismiss. |
 
@@ -2319,7 +2995,7 @@ The page also lists, for an hour after each, the files that Axis moved, with a l
 
 - **Formats**: the profile's. A file of the MOBI family is filed as it is and then converted (section 6e); an EPUB, a KEPUB and a PDF are filed as they are.
 - **Archives**: none. A `.zip`, `.rar`, `.7z` or `.tar` file is listed as an archive and left, with "Unpack it here" (question E1). An EPUB is a ZIP, and is told apart by its extension and its `mimetype`, never unpacked.
-- **Cover images, `metadata.opf` and other files** beside a book (`.jpg`, `.png`, `.opf`, `.nfo`, `.txt`, `.html` and any name of no book format) are left as they are, not listed one by one, and counted on the page as "other files left here". Axis takes the cover from the provider, and what the book says of itself from the book.
+- **Cover images, `metadata.opf` and other files** beside a book (`.jpg`, `.png`, `.opf`, `.nfo`, `.txt`, `.html` and any name of no book format) are not listed one by one, and are counted on the page as "other files here that are not books". Axis takes the cover from the provider, and what the book says of itself from the book. Since 2026-12-20 the small ones that go with a book are moved to the recycle folder once their folder holds no book file ("Cleaning up after filing" below); the rest stay.
 - **Nested folders**: read to four levels below the import folder's top; deeper ones are listed once as "too deep".
 - **Bounds**: 10,000 entries a look (the rest on the next), 1,000 rows waiting for a person (past it, new files are listed as waiting without being read, and the page says so), one file checked at a time, and a file read once whole into memory only within the profile's size limit, else from its descriptor in parts as the import reads.
 
@@ -2384,6 +3060,40 @@ The second review of the stage (pull request 137) changed these, each with its t
 - **Notices for many files at once.** When one look finds three or fewer new book files, each that needs a person gets its own notice as before. When it finds more, they share one notice, `books.import_folder_group`, which names the count and the first three files that wait, links to `/books/import-folder#waiting`, and ends when none of them waits. Whether a file is grouped is decided when it is first seen, so a notice never changes form.
 - **An import folder with a file in hand cannot go.** Removing an import folder, or changing its kind, is refused while any of its items is being moved or holds a claim, because its row is the one that says where the file is; the refusal names the Import folder page.
 
+#### Cleaning up after filing (2026-12-20)
+
+The owner, 2026-12-20: "Clean up the files when we import them" and "I don't want to just leave hanging files in the import". This changes question E6 and the rule that nothing in the folder is deleted; migration `books_import_cleanup`, tasks 5.80 to 5.90, and the review of pull request 145 below, tasks 5.91 to 5.102.
+
+- **The best format of a drop.** The files that one run identifies are moved after the identification, grouped by book and sorted by the place of their format in the folder's profile (EPUB, then AZW3, MOBI and PDF in the built-in ones), then by path: of an EPUB and a MOBI of one book in one drop the EPUB is filed, whichever was met first, and the MOBI is a second copy. Across runs too: a file waits, identified, while a file of its folder (at the top: of its name's stem) still settles, while a file of its book of a better format waits to be filed, and while the best of its book in the run is not filed (its name taken, say); it is filed or judged once that one is. A file that comes after its book has one is never filed: a book's file is never replaced. Of the same format or a worse one, it is a second copy; of a better one, it waits for a person, `duplicate` with the reason `better_format`: "A better format than the file Axis has: Axis never replaces a book's file by itself", with Delete and Dismiss. This holds with the setting off too.
+- **The setting.** "Clean up after filing", on the folder's card on the Import folder page, `book_import_folder.cleanup`, on for every folder (the migration's default, so existing folders have it on). Off, the folder is as before: nothing moves out but the books filed and the files a person deletes, and no folder is removed.
+- **Second copies.** A row `duplicate` with the reason `has_file` and `copy_judged` (judged so with the setting on, after migration `books_import_cleanup`), checked (its SHA-256 taken), with its book found (one candidate, or a person's choice; never a guess), whose book has a file present of its format or a better one, and with no claim, is moved to the recycle folder, wherever it is in the import folder; its row becomes `gone` with the reason `second_copy`, and the book's history has an event `copy_removed`: "A second copy, MOBI, was removed from the import folder <name> (<path>): Axis moved it to the recycle folder of its disk, and deletes it from there after 2 days." A move the disk refuses is said on the row and tried again an hour on. A row of a second copy judged with the setting off, or before the migration, is identified again first, and is removed only once judged again.
+- **What is left of a filed book.** The rows filed or removed get `tidy`, and so does a row that waited for a person and that the look finds gone (removed by hand); the folder that held each such file below the top is seen to, with the folders below it, deepest first; a folder above it is never looked through, and the top of the import folder never. A folder is left whole while a row under it is not `done`, `dismissed` or `gone` (a link's or a non-file's row aside), and while it holds, anywhere below it, a book file, an archive, a folder past four levels or one that cannot be read, or more than 1,000 names; and for now while it holds a name being written (the names the look passes by, a hidden one too, `.!qB`, rsync's `.name.XXXXXX`) or anything whose change time is within the settle time. Otherwise its small files that go with a book, by name (images `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`; `.opf`, `.nfo`, `.url`, `.sfv`, `.md5`, `.nzb`, `.torrent`; a `.txt` of 64 KiB at most; `Thumbs.db`, `.DS_Store`, `desktop.ini`; a Mac's `._` files), regular files of 20 MiB at most, are moved to the recycle folder; any other file, a link, a device or a mount stays, and keeps its folder. Right before the moves the folder is listed again, and nothing moves if a book file or a recently changed name came meanwhile, or its names changed. A row lets go of `tidy` once its folder is seen to, or after a day.
+- **Empty folders.** After that, a folder below that Axis emptied in this pass is removed at once; one that held files the look listed and that is empty is removed once unchanged for the settle time; any other empty one stays. Then the folder itself goes, at once when Axis moved the book out of it or emptied it, after the settle time when a person removed the book by hand; then each above it that holds nothing then. Each is one `rmdir` (`axis_volume_write_remove_empty_folder()`, which the system refuses for a folder that holds anything), never the import folder itself. A folder that the look finds empty (`AXIS_IMPORT_WATCH_EMPTY`, read whole), whose change time is a day old and under which the look once listed a book file or an archive, is removed the same way, with those above it; an empty folder that never held one (a mount point whose disk is away, a folder a person made for later) stays.
+- **Every removal goes to the recycle folder**, never `unlink`: `axis_volume_write_retire()` renames the file into `.axis-recycle/<the import folder's path>/<its folders>/<name>` on its own disk without replacing a name, checking its inode first. Each is recorded in `import_recycle` (`how = 'moved'`, no import, no label) and `book_import_removal` (its folder, its item, its kind: `second_copy`, `companion` or `person`, its path, who), and the hourly `import.cleanup` deletes it from there after `import.recycle_retention` (two days by default), as every recycled file. It is not listed under Recycled duplicates, so a person takes one back by hand, to somewhere other than the import folder (a second copy put back there is removed again while the setting is on); the Import folder page lists what is still kept there, and until when.
+- **Each removal is checked as the move is.** The file is opened beneath the folder without following a link or leaving its file system (`axis_import_watch_open()`), and must have the five values it was judged by, and, a second copy, its SHA-256 again from that descriptor; an item's row is locked first and then checked in a statement of its own (so a person's change made meanwhile is seen): still in the state judged, with its five values, no claim and no removal under way; a second copy is judged again then against the book's file. A file that differs is left and read again; a row a person changed is left as the person set it; one replaced at its name between the check and the rename is refused by the rename's inode check and left.
+- **A stop in the middle.** The removal is recorded (`import_recycle` `moving`) before the rename and finished after it. A row left `moving` for five minutes is settled by where its inode is: in the recycle folder under its name or a numbered one (by inode and size, whatever its links: a download client's hard link elsewhere stays, and `import.cleanup` deletes the recycled name in time), the record is finished, even when the removal's own row went meanwhile; at its place, the row is forgotten and the removal starts again; in neither, both looked at, the row says it is gone. A file is never moved twice, and never left in the recycle folder unrecorded.
+- **A person's delete.** Each row that waits for a person (`waiting`, `duplicate` or `refused`, a book file with no claim) has Delete this file, and each reason that more than one file of a folder waits for has "Delete the 3 locked files"; each opens a page that lists the files and says that they go to the recycle folder of the disk and for how long (or, with a retention of 0, that they are deleted for good within the hour), and that nothing in the library changes. The post, an administrator's with the CSRF token, names the folder and each file with the five values the page showed; a file of another folder refuses the whole post, a row whose values are not the ones shown is left as it is (the page says so: "The file at that name is not the one the page showed any more"), and a file that changed since the row was read is left and read again (`axis_books_import_items_delete()`). A delete works with the setting off too, and with it on, its folder is then cleaned up as a filed book's.
+
+#### Cleaning up after filing: the review of pull request 145 (2026-12-20)
+
+The review by someone who did not write it found these, each answered on the same branch with a test that failed before its fix where a test can show it (tasks 5.91 to 5.102):
+
+- **S1. A sweep reached folders it should not.** The clean-up looked through each folder above a filed book's, and so moved covers that a person keeps there (`Fantasy/Wallpapers`), and any `.txt`. Now only the folder that held the filed or removed file, and the folders below it, are looked through; a folder above is only removed when it is empty; a `.txt` is a companion up to 64 KiB (tasks 5.82, 5.84).
+- **S2. A delete acted on whatever had the name.** The delete posted ids alone. Now each file goes with the five values the page showed, in both forms, and a row that is not that file any more is left, with a plain message (task 5.91).
+- **S3. A folder being written into could lose its covers.** Now a folder waits while anything in it changed within `books.import_settle`, and `.!qB` and rsync's `.name.XXXXXX` count as names being written (task 5.92).
+- **S4. The best format was not filed across runs, and a better format was removed.** Now a book's other files wait while its best is not filed or a file beside them still settles, and a later file of a better format than the book's file waits for a person with "A better format than the file Axis has: Axis never replaces a book's file by itself" and Delete; the same format or a worse one is recycled; a filed file is never replaced (tasks 5.81, 5.93, 5.94).
+- **S5. Emptied folders waited, and a test leaned on its clock.** Now a folder Axis emptied in a pass is removed then, without an age check, by the module's clock where an age is checked; test 5.82 has its clock less than the settle time ahead of the moves, so it no longer passes only because the test's clock ran a day ahead (task 5.82).
+- **S6. A Mac's `._` files.** They are companions, never books (task 5.95).
+- **S7. The guide page.** It says that covers and small files at the top and above a book's folder stay, and that second copies are removed wherever they are.
+- **S8. Words.** `import.recycle_retention`'s description and the guide's table say that it also sets how long an import folder's removed files are kept; "take it back yourself" says that a second copy put back while cleanup is on is removed again; the notice of a waiting second copy no longer says the same thing twice; "Moved to the recycle folder" lists everything still kept, not the last day's.
+- **a. A person's change could be missed.** The removal locked and checked a row in one statement, whose snapshot predates a person's change it waited for; it now locks first and checks in a statement of its own (task 5.99).
+- **b. A row's change was taken for a file's.** A row a person changed during a removal was read again, losing the person's Choose; now only a file's change sends it back to be read, and `item_resettle` leaves a row being placed alone (task 5.100).
+- **c. A stop could leave a file in the recycle folder unrecorded.** An import folder is not removed and keeps its kind while a removal of its files is `moving`; a removal is recorded `kept` whether or not its own row is still there; one found after a stop is recognised by inode and size whatever its links, and `import.cleanup` deletes it from there (task 5.101).
+- **d. Empty folders that were never Axis's.** The rule that removed any folder found empty for a day is gone: a folder is removed only when Axis emptied it or it once held files the look listed, now gone (tasks 5.84, 5.96).
+- **e. Copies judged before the setting was on.** A second copy judged with the setting off, or before the migration, is identified again before it is removed (task 5.102).
+- **f. A waiting file removed by hand.** When a look finds a waiting file gone, its folder is marked to be seen to (task 5.97).
+- **g. A book file copied in meanwhile.** The folder is listed again right before the moves, and nothing moves if a new book file or a recently changed name is there (task 5.98).
+
 #### Decisions for the owner
 
 The scope, books first and Movies and TV afterwards, is the owner's decision of 2026-12-17, not a question. Each of these is marked "default taken; the owner may change it".
@@ -2393,7 +3103,7 @@ The scope, books first and Movies and TV afterwards, is the owner's decision of 
 - **E3. The profile of the books it adds.** Default taken: "Ebook, any format", so that what a person puts in is taken in its format. The other way: the folder's destination's own default profile. Default taken; the owner may change it.
 - **E4. Books that Books does not have.** Default taken: added, monitored, into the destination. The other way: such a file waits for a person, who adds the book. Default taken; the owner may change it.
 - **E5. A destination on another disk.** Default taken: allowed, as a verified copy and then the removal of the file in the import folder, which the form says. The other way: the destination must be on the import folder's disk, so a move is only ever a rename. Default taken; the owner may change it.
-- **E6. Folders emptied by the moves.** Default taken: left as they are; Axis never removes a folder. The other way: an empty folder that Axis emptied, holding nothing else, is removed after a day. Default taken; the owner may change it.
+- **E6. Folders emptied by the moves.** Default taken: left as they are; Axis never removes a folder. The other way: an empty folder that Axis emptied, holding nothing else, is removed after a day. Default taken; the owner may change it. **Changed by the owner on 2026-12-20**: "Clean up the files when we import them" and "I don't want to just leave hanging files in the import". Second copies and the small files left beside a filed book go to the recycle folder, and folders left empty are removed (at once when Axis emptied them; one a person emptied of a listed file, a day on; one that never held a file the look listed stays), with the folder's "Clean up after filing", on by default ("Cleaning up after filing" above).
 
 #### Movies and TV, afterwards
 
@@ -2424,7 +3134,7 @@ Named plainly, under Media, Books:
 | Add a book | `/books/add` | Search by title, author or ISBN, and the results; also reached from the search box in the header, whose results get a Books tab. |
 | Format profiles | `/books/profiles` | The format profiles, for administrators. |
 | Sending books | `/books/sending` | Stage 2b: the way of sending books to devices and its settings, Check the server, the device addresses that wait for approval and those decided, and the last 24 hours' sends. For administrators (section 6c). |
-| Book sources | `/books/sources` | Stage 6: the installed direct sources, with their terms, hosts, limits, use, quota and switch, and where to get a key; from stage 6b, the IRC source with its network, channel, nickname and the state of its connection. For administrators. |
+| Book sources | `/books/sources` | Stage 6: the installed direct sources, with their terms, hosts, limits, use, quota and switch, and where to get a key; from stage 6b, the IRC source with its network, channel, nickname, today's use, the channel's topic and whether Axis is in the channel (section 5b, "Pages and notices"). For administrators. |
 | Import folder | `/books/import-folder` | Stage 3: for each import folder, the files that wait for a person with the reason and what can be done, the files moved in the last hour, and how many are settling. For administrators, in Books' row while an import folder exists (section 7, "The import folder"). |
 
 Library folders of the kind Books get the hand-over choice on their page, under Library, with what each kind means (section 6, step 0). Stage 3 adds the third kind, an import folder, with its destination, its profile and whether it adds books (as built, on the Import folder page), and the fourth kind, a Calibre library that Axis only reads, with the Calibre library that an ingest folder names (as built, on the Calibre library page).
@@ -2440,8 +3150,8 @@ Each names its one book, folder or source and links to the page where it is acte
 - A book that needs attention (nothing acceptable after its searches, an import blocked, a file locked by DRM): the book's page.
 - A hand-over not taken within `books.handover_wait` (one hour): the book's page, which offers to take the file back.
 - Hardcover not signed in while books need it, its sign-in refused, its answers not readable, or the day's budget spent: the Book details page.
-- A direct source that answers with a browser challenge, refuses its key (Anna's Archive's 403), reached its daily limit or its quota, or whose host does not answer as the source does: the source's row on Book sources.
-- The IRC source's connection down for an hour: its row on Book sources.
+- A direct source that answers with a browser challenge, refuses its key, reached its daily limit or its quota while a book waits for it, or whose host does not answer as the source does: the source's row on Book sources.
+- The IRC source not reached for an hour while something waits for it, or stopped until a person acts (a kick, a ban, a certificate): its row on Book sources (section 5b).
 - A followed series or author whose refresh failed three times in a row: its page.
 - Stage 2c: a conversion that failed at its third strike (it crashed, took too long, wrote past its limit, was killed, or was interrupted), "Worth a look", for administrators: the book's page; and a converter that cannot run or meets input and output errors, one notice, "Worth a look", for administrators: Helper programs (section 6e, question C6).
 - Stage 3: a file in an import folder that needs a person, "Waiting for you": its row on the Import folder page (section 7).
@@ -2469,17 +3179,18 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 2c | `books_convert` | `book_conversion`, `book_place.conversion_id`, and the kinds `converted` and `convert_failed` of `book_event` (section 6e, "What is stored"). `book_send.conversion_id` is the mail client's migration's. |
 | 3 | `books_identify` | Tasks 5.1 to 5.3: the fourth kind of Books folder (a Calibre library that Axis only reads), the value `calibre` of `library_root.mode`; `book_file.identity_id`; what a book file of a kept folder says (`book_disk_file`); a Calibre library's reads and book folders (`book_calibre_library`, `book_calibre_book`); the Calibre library that an ingest folder names (`book_ingest_calibre`); `book_handover.found_at`; four kinds of `book_event`. Identification's own tables check no kind, so none of them changes. |
 | 3 | `books_import_folder` | The import folder (tasks 5.5 to 5.9), built before the rest of stage 3: the value `import` of `library_root.mode`, `book_import_folder` (its settings: the destination, the profile, whether it adds books, and what the last look found), `book_import_item` (section 7, "The state table"), `import_folder` in the checks of `book_file.came` and `book.added_how`. |
+| 3 | `books_match_rules` | `book_import_item.match_rules` (section 16 of the tasks). |
 | 4 | `books_series` | `book_follow` (the series tables came in 1a). |
 | 5 | None expected | The author mode is a column `book_follow` has from stage 4. |
-| 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`. |
-| 6b | `books_irc` | Expected: the IRC source's requests (a search or a file, the bot asked, the name, the size expected, when asked, when offered, the bytes received, the tries). Its design pass decides. |
+| 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`, `book_source_release`, `book_source_fetch`, `book_source_way`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`; the kind `source` in the check of `download.failure`, and `plugin_grab_facts()` with it. |
+| 6b | `books_irc` | `book_source.kind`, with one row of the kind `irc`; `book_irc` (its settings and state), `book_irc_search` (a question and the list kept), `book_irc_request` (a file asked of a bot); the rests `refused`, `certificate` and `stopped`, the use `kept`, the search's cause `arrived`. Its SQL is in section 5b, "What is stored". |
 | 7 | `books_requests` | The kind `book` and `book_id` on `request`; the switch and the limit for books on `app_user`. |
 
 Each is made with `make new-migration`, and each new foreign key gets its index.
 
 ## Stages
 
-Each stage stands alone, ends in something the owner can use on their own system, and adds its guide page and its known limits. The rows are in the order of the work that the owner accepted on 2026-12-15, with stage 2c and the task on the EPUB check placed on 2026-12-17: 1b, 1c, 2, 2b, 2c (the MOBI converter), the EPUB check (task 14), 3, 4, 5, 6 (Library Genesis and the download for members first), 6b (IRC, with its own design pass), 7. Stage 1a is built. The "Review" column says which stages someone who did not write them reviews before they are merged: 1a, 1c, 2, 2b (design and code), 2c (design and code), the EPUB check, 3, 6, 6b (design and code) and 7.
+Each stage stands alone, ends in something the owner can use on their own system, and adds its guide page and its known limits. The rows are in the order of the work that the owner accepted on 2026-12-15, with stage 2c and the task on the EPUB check placed on 2026-12-17: 1b, 1c, 2, 2b, 2c (the MOBI converter), the EPUB check (task 14), 3, 4, 5, 6 (Library Genesis first), 6b (IRC, with its own design pass), 7. Stage 1a is built. The "Review" column says which stages someone who did not write them reviews before they are merged: 1a, 1c, 2, 2b (design and code), 2c (design and code), the EPUB check, 3, 6, 6b (design and code) and 7.
 
 | Stage | What the owner can do at its end | Pull requests | Review |
 |---|---|---|---|
@@ -2491,8 +3202,8 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 3 | See the books already in a Books folder, loose or filed, or in a Calibre library, and not download them again; see two files of one work on Duplicates; put books into an import folder and have them filed. | Two or three: identification and the Calibre library, then the import folder. | Reads another application's library and parses its files, removes a duplicate at a person's word, and moves the files that a person put into the import folder: reviewed. |
 | 4 | Follow a series. | One. | |
 | 5 | Follow an author. | One. | |
-| 6 | Search and fetch from Library Genesis and through Anna's Archive's download for members, then from Project Gutenberg and Standard Ebooks. | Three: the definition format, its engine and the built-in client with made-up sources; then the Book sources page with Library Genesis and the download for members, after the one request with the owner's key; then Project Gutenberg and Standard Ebooks. | Fetches from the internet, holds a member's key and writes files: reviewed. |
-| 6b | Search IRC and receive books from its bots. | Two: the design pass first, then the IRC source. | A new protocol, a standing connection and files from strangers: the design reviewed before code, and the pull request reviewed, by someone who did not write it. |
+| 6 | Search and fetch from Library Genesis, then from Project Gutenberg and Standard Ebooks. | Three: the definition format, its engine and the built-in client with made-up sources; then the Book sources page with Library Genesis; then Project Gutenberg and Standard Ebooks. | Fetches from the internet, can hold a source's key and writes files: reviewed. |
+| 6b | Search IRC and receive books from its bots. | Three: the design pass first; then what reads the lines, the offers and the lists of strangers, with the connection helper; then the IRC source. | A new protocol and files from strangers: the design reviewed before code, and each pull request reviewed, by someone who did not write it. |
 | 7 | Let others ask for a book, in Axis and in the portal. | One or two. | Touches the portal API: reviewed. |
 
 The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2, and stage 6b, which the owner added the same day, right after stage 6. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with the switch of question A4 (section 6c, question A5, default taken), and requesters never download. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 6b needs stage 6's built-in client and Book sources page; stage 3 needs stage 2 for its part on the library application. Stage 2c needs stage 1c (the MOBI reader and the import) and the reader and Download of stage 2b, which are built; it does not need the mail client, which waits on checks that only the owner can make (task 10.3), so it can be built first, and brings the ZIP writer that the mail client then uses. Send to Kindle takes the copy when both are built (`/books/kindle/converted-sent`). The task on the EPUB check needs nothing new, and comes before stage 3, whose identification and import folder read real collections. The import folder needs stage 3's identification, and converts through stage 2c when it is built (before it, a MOBI is filed as it is, and converted by `books.convert-check` once stage 2c is built). "Send when it arrives" comes for a book in stage 2b, and for a followed series or author in stages 4 and 5, which bring the follows.
@@ -2635,6 +3346,156 @@ The second half of stage 2c: the conversion (task 13.8), its uses (13.9), the gu
 - **The end-to-end run** (2026-12-17, made-up files only): the daemon of this branch, built with the sanitizers, on a scratch PostgreSQL, a scratch folder added as a disk through Storage, a library folder for Books, the module and the settings set through their pages, and two made-up books recorded by SQL (no provider was asked). Opening the contents of a MOBI queued its conversion first; a build from before a fix of this branch left it `placing` with the wait `io_error` (`place: database`, a parameter that PostgreSQL could not type), and the next start took it up and made it `ready` from the copy at its name, by its SHA-256; the check at start converted the backlog, a locked AZW3, to `failed` (`locked`). Over HTTP: the book's page with both downloads and the copy's sentence, the contents and a chapter with `?copy=1`, the EPUB download (`application/epub+zip`, its name, a ZIP whose entries test whole, `mimetype` first and stored, the bytes of the copy's recorded SHA-256), the locked book's page with Try again, and Helper programs. The copy removed by hand: the contents said "Axis is making the EPUB copy again.", the EPUB download answered 404, a new copy was made and served, and the old chapter's address went to the contents with the note that the copy was made again. No sanitizer report. The run also found that `books.convert-check` did not run at start (above).
 - **Tested by the job's handler only through the run**: `/books/convert/job-outcome` (13.101) is not written; the handler returns success for every outcome that the row records and hands the job back on a cancel, by reading.
 
+### Stage 4 and 5 as built
+
+Stages 4 and 5, in one pull request: a followed series (tasks 6.1 to 6.3) and a followed author (tasks 7.1 and 7.2), with their tests (6.10, 6.11, 6.20, 7.10, 7.11). The code is `src/modules/books/axis-books-follows.c` (the follows, the refresh and the notice) and `axis-books-follows-page.c` (the Series and Authors pages and their forms), with the two questions to Hardcover in `src/meta/axis-meta-hardcover.c` and `axis-meta-fetch.c`; the migration is `20261221172952_books_series` (renamed from `20261219143116_books_series` when `books_import_cleanup` reached `main` first; it keeps that migration's `copy_removed` event kind). Where it differs from section 2, or settles what it leaves open:
+
+- **Hardcover only.** A series' books are one question (`book_series` by the series' id, up to 200 rows), and an author's works are one question a page of 100 (`contributions` by the author's id, the works they are credited with as author, up to 10 pages): items 13 and 14 of `axis-meta-hardcover-assumed.h`, for task 1.5 to confirm. Open Library lists neither, so a series or an author that Hardcover does not know by a key of its own cannot be followed, and the pages say so. A list of 200 rows is taken as cut: no member is then taken out of the series.
+- **The share.** `books.provider_budget` (2,000 by default, at most 5,000) is the questions a UTC day that the refresh may ask, counted in memory beside the day's own count, so a restart starts it again. It caps the refresh only: nothing of the day is kept back for a person, whose questions are not held to it. A question of the refresh past the share is refused before anything is sent; the follows not read stay due, and the next run after the day turns reads them. A follow whose read asked and then ran out of share (it needs more than was left) waits for the next UTC day, so that it does not stand first in line every day; the run goes on, and reads the others only while share is left. A person's questions (following, the review of "All books", Read it again now) count against the day and not against the share. The Book details page shows the day's count, and the Series and Authors pages the share's.
+- **Each work met is recorded** (`book_follow_work`): `added`, `managed` (Axis managed it already), `before` (first published before the follow began), `unticked` (left unticked in the review, with Axis's reason if it had one), `skipped` (left out, with the reason shown) or `waiting` (its date does not yet say whether it is before the follow). The first four are final and never weighed again; `skipped` and `waiting` are weighed again at each read, so that a place Hardcover corrects, or a date it adds, is taken. A follow never changes a book Axis manages: one that a person stopped stays stopped. A book the follow added carries `book.follow_id`, and its page says which follow added it; the add and its `added` record are one transaction, under a lock of the follow, so that a follow that ends meanwhile adds nothing.
+- **Not again.** No follow adds a work that a person removed from Books (a `removed` line of its history, kept for ever), not even a follow begun anew, nor a work that is the same book as one Axis manages or one a person removed, by the title and author fit of identification (`axis_books_title_fits()` and the authors' family names), as when Hardcover merges two records and lists the book under a new key. Each is recorded `skipped` with the reason; in the review of "All books" it is unticked with it.
+- **A main book** has a whole number in the series, is neither a compilation nor a part of a book, and is the first at its place in Hardcover's order (the most read first); with "Only main books" off, every member is added.
+- **Books are added from the store.** The follow's question stores each work's brief record (title, first publication, people, the languages of its editions), and the books are added from it (`AxisBooksAdd.stored_only`), so that a series of 30 books is one question, not 31. A book's full record comes as for any record that a search stored.
+- **"Only new books"** records every work Hardcover lists when the follow begins as `before` when it is first published before that day, at its date's precision, and as `waiting` when its date does not say (no date, or only the year or month of that day); one first published from that day on is not recorded. The refresh adds a work it has no final record of that is first published on or after the day of the follow and is not left out; one whose date does not yet say waits for it. Its languages are the format profile's when it names any; otherwise the author's own, the language most of their works' editions are in (none on a tie), and a work whose editions are all in another is left out as a likely translation. A work whose language Hardcover does not say is taken.
+- **"All books" reviewed** is a page that the form's post answers, with nothing added: every work, the newest first, the ones Axis would leave out unticked with the reason beside each (managed already, in the library, a compilation, a part of a book, a summary or a guide by its title's words, another language), and a book Axis manages not to be ticked. Its form names each work it showed and each left ticked; Axis takes only works that the store credits to the author, and adds only the ticked ones. The others are recorded, so that the refresh does not add them later.
+- **Starting is kept first.** The follow, the person's choice (for "All books" the works listed and those left ticked, `pending_listed` and `pending_picked`) and its `followed` line are one transaction, before anything is added; `started_at` is set when the start finished. A start cut short (an error, a restart) is finished as chosen by the next refresh (after 15 minutes), Read it again now, or following again, and "All books" then asks Hardcover nothing.
+- **The refresh** is the job `books.refresh-follows`, every hour on the maintenance queue, reading at most 100 follows that are due (`books.refresh_follows`, a day by default, at least 6 hours) for at most a minute a run; the follows left are the next run's. A failed read is noted on the follow (`tried_at`, `last_error`) and tried again after a quarter of that time, at least an hour. It counts towards the notice when it is the follow's own (its series or author not found, its key gone), or when another follow was read in the same run; a failure that is Hardcover's for every follow (no sign-in, switched off, down, an answer that cannot be read) is said once on the Book details page and is no notice of each follow. After three counted failures in a row, "Needs attention" says so ("Worth a look", `books.follow`) and links to the follow's own page (`/books/follows/<id>`). A good read ends it.
+- **A failed read changes nothing.** A series' answer with no book Axis keeps fails as not found, as one with no entry does (the parser and its fuzz check agree), and so does an author's list with no work while the follow met some. Their problem says that Hardcover may have merged the series or the author into another, and that following that one and stopping this one is the way out.
+- **A book Hardcover no longer lists** stays managed. For a series, the member is taken out of the store's series; the follow's list and the book's page say that Hardcover no longer lists it. For an author, that is said only after a read of the whole list: one that a page not full ended. A list still full at the tenth page, or a page after the first that brings no new work, is cut, and marks nothing.
+- **A follow's own page.** `/books/follows/<id>` shows one follow's card; its notice, the "Added by" line of its books, the book page's follow line and the answers of its forms link there. The Series and Authors pages show the cards of the first 200 follows of their kind, by name, and list the others by name, each linking to its own page.
+- **Ending a follow** keeps its books unless the person ticks "Also remove the books it added that have no file": a book is removed only when nothing of it is anywhere (no file of it in any state, none in a Calibre library, no hand-over, no grab or download in flight, no search queued or running, no import or file of an import folder waiting for it) and no other follow met it, each checked and removed in one transaction under the lock of the book's row that the claim of a grab takes (`axis_books_remove_bare()`). The others stay. The history records `followed` and `unfollowed` with no book, and a `removed` line for each book removed.
+- **Who.** Administrators follow, read again and end a follow, as they add a book; everyone who sees Books sees the Series and Authors pages. Every form carries the CSRF token, and the pages are there only while the module is on.
+- **Not built.** "Send to <device> when it arrives" on a follow (tasks 6.4, 6.12 and 7.3) waits for the wish of a book's page (task 10.10). A follow's profile and folder are chosen when it begins and do not change; ending it and following again keeps its books. Following a series of Open Library's is not possible. An author with more than 1,000 works is read cut, and a follow that needs more than the whole share is read in no day: reading an author's pages across days waits for a need.
+
+The review of the pull request found these, each answered in the same pull request (tasks 6.21 to 6.33):
+
+- Ending a follow removed a book whose file was not `present`, or with a search queued or an import waiting, and checked and removed without the claim's lock: `axis_books_remove_bare()` (6.21).
+- Ending one follow removed a book another follow met, which that follow then showed as "Not taken" with no reason: such a book stays, and a removed book is shown as removed, with why (6.21).
+- A start was not one step: the follow is kept with the choice first, and a start cut short finishes as chosen (6.22).
+- A series answer with no usable member read as an empty series (the fuzz check aborted on one), and an empty author list marked every work gone: both fail and change nothing (6.23).
+- A failure that is Hardcover's for every follow counted against each, so one cause made a notice of every follow: it counts only as above (6.24).
+- `skipped` was final, and an undated work at the start of "Only new books" was `before` for ever: `skipped` and `waiting` are weighed again (6.25, 6.26).
+- A book a person removed came back with a follow begun anew (its records went with the old follow), and a work Hardcover merged under a new key was added a second time: "Not again" (6.27, 6.28).
+- An author's list cut at the tenth page, or a page answered twice, read as whole (6.29).
+- A refresh racing "Stop following" added the book as one added by hand: the add locks the follow (6.30).
+- A follow that needed more than the share left stood first in line every day, a run had no time limit, follows past 200 could not be reached, a gone follow's answer always linked to the Series page, the share's help said that the rest of the day stays for a person, and the notice did not say that a series may have been merged: 6.31 to 6.33.
+
+### Stage 6 as built, first part
+
+The definition format, the protocol `direct`, the built-in client, the ordered list and the traffic kind (tasks 8.1 to 8.4 and 8.8), with their tests. No page, no notice and no definition of a real site: nothing in Axis installs a source yet, so nothing about a book's search, grab or import changes. The definition is read and run by `src/indexer/def/axis-def-source.c`, on the engine of site definitions; the sources, their limits and their rests are in `src/modules/books/axis-books-source.c`, and the built-in client with its fetch in `axis-books-source-fetch.c`; the migration is `20261222063247_books_sources`. The tests use a made-up "Public Shelf" on 127.0.0.1, and nothing was run against a real site. Where it differs from section 5, or settles what it leaves open:
+
+- **Three more tables.** What a search found (`book_source_release`), each fetch (`book_source_fetch`) and how each way of it failed (`book_source_way`) are rows of their own. The client is given a reference to the row (`book-<id>`) and never an address, so no address or key is in a download, a job or a log line.
+- **The name of a release** is made from what the source said ("Ann Example - The Saltmere Ledger (2021) [en] (epub)"), and ends with the source's id and the start of a checksum that the source states of the file (MD5, SHA-1 or SHA-256). A source that states none gives a field `id`, its own lasting name of the file, and the name ends with the start of a checksum of that. Two files of one book are then two releases, and the blocklist holds the one that failed. A definition whose search reads neither an `id` nor a checksum is refused, and a result that has neither is left out.
+- **Whose fault a failure is.** A fetch fails by one of three faults:
+  - *The release's.* The file is not the one listed, is no book's, is too small or too large, is unknown to the source, or is at another host. The release goes on the blocklist.
+  - *The source's.* Some of these failures concern the file and count against the release: a server error or a 403 that the definition gives no meaning, an answer without its expected part, a page in place of the file, and an answer that broke off or never came after the source was reached. The others do not count: a challenge, a quota, a key, a wait that the source asked for, a source that was switched off or changed, and one that could not be reached at all.
+  - *Axis's own* (`here`). Its disk took no file, there is no work area, or the outbound interface is down.
+
+  With either of the last two, the download fails with the kind `source`, and the release goes on no blocklist. The third failure that counts, of one file at one source within seven days, is the release's fault, and says so.
+- **How long a release waits.** After a failure that counts, the release waits a day. After any other failure that was not its fault, it waits an hour. After a failure of Axis's own, every direct release waits an hour, unless a file was fetched since. The search lists such a release as waiting, with the reason and the time, and takes the next best one. A person who grabs it by hand is held by the source alone.
+- **Two ways to one file.** A file whose MD5 is known is asked for at each source that takes an MD5, then at the source that listed it. How each way failed is kept with its source. A way that failed by the release's fault is not taken again for that file for seven days, unless every way did. The fetch is the release's fault only when every way was taken and each says so. When one could not be taken, the release waits for that one, and the message names it first.
+- **A page in place of the file.** When what comes is HTML, XML or JSON, by its first bytes or its type, what the definition says of such an answer is applied to its start, then the look for a browser challenge. Anything else counts as an answer that is not the source's. The type alone refuses nothing: the first bytes decide.
+- **More rests than the challenge's.** A source that cannot be reached or answers with a server error rests for an hour too. A 429, or a `Retry-After`, is followed. A key that is refused stops the source until a person acts. A shorter rest never takes the place of a longer one in force, and only a person ends a rest without an end.
+- **The size** that a source states is often rounded. With a stated checksum, the checksum decides; without one, the file must be between half and twice the stated size.
+- **Redirects.** Every redirect to another host is refused, to a listed one too. A step reaches a second listed host by naming it. Only a last step marked `any-host` takes an address at a host that is not listed, at a public address, with no redirect followed and no key sent.
+- **An answer needs its mark.** A definition says for its search, and for each step that reads an answer, what an answer of the source has (`expect`). One without it is not usable, because a parked page could pass for "nothing found".
+- **The engine knows no book format.** It hands over the format and the language in the source's words. The Books module leaves out a result whose format is no ebook's, and settles the language.
+- **The folder** of a fetch is `.axis-work/direct-<id>` on the volume of a downloads folder, the book's own disk first. An installation whose download clients write to folders that only path mappings name has no downloads folder: there the volume is that of the folder that the book is filed in, or of another Books folder that Axis keeps (2026-12-22, after the first grab on a real installation was refused for it). Without either on a disk that Axis can write, the grab is refused with the reason, and the source is not asked for the file.
+- **Limits** are counted from the rows for a UTC day. An administrator's own limit can only be stricter than the definition's. The same search of a book within 15 minutes uses what the last one found. A use dated in the future, from a clock that was ahead, counts for no limit.
+- **The wait** between two requests is at most 60 seconds, and the requests of one search may wait for each other for at most 60 seconds in all; a definition past that is refused. A turn is taken when it comes, and never stored further ahead than the wait. A search shares its queue with those of movies and series, so it waits at most 30 seconds for others to be done with a source, and then passes the source over with the reason and the time.
+- **A source that changes.** Its revision goes up when its host or its definition's text changes. What it found before is then deleted, and a fetch made for the old revision fails without counting. A source that is switched off, removed or changed during a search or a fetch is asked nothing more, and a file that was coming gets no name.
+- **A definition installed again** with another text switches its source off, because its terms may have changed. When its hosts differ (another list, or a list in place of a setting), the stored key is removed too: it was given for the old ones. A host that an administrator types keeps the key.
+- **What a definition may not have.** More than 32 fields of a result, request headers of its own, and the row filter `andmatch` are refused, since they would have no effect or lose fields. So is the key in the rows or the fields of the search, because what a search finds is stored and shown. The key in an address that the last step may follow to any host is refused as well.
+- **The ordered list is Books' alone.** `books.protocol` takes the six orders of Usenet, torrent and direct, or none. The two that it held before keep their meaning, with direct last. Movies and TV keep the one preferred kind: they have two kinds to choose from.
+- **A queue of its own.** The fetches run on the queue `books.fetch`, one at a time, so that a slow source holds up nothing else. The daemon then needs one more database connection, whether a source is on or not: an installation that sets `database.pool_size` to the least that the last version needed is told at start to raise it, before any migration runs.
+- **The fetch by another source's MD5** (`takes: md5`, and the choice of the member's route while its quota lasts) and the storage of a key are built and tested with made-up definitions, since the format needs them. The definitions of tasks 8.31 and 8.32 are not.
+- **Not built in the first part: the notices** (task 8.9). They link to the source's row on Book sources, which came with the second.
+
+The review of the pull request found these, each answered in the same pull request (tasks 8.50 to 8.62):
+
+- One file that a source answered with an error took the whole source out of service, again and again, because nothing counted against the release: failures that concern the file count (8.50).
+- A source that takes an MD5 and did not have the file was asked for it until its allowance for the day was spent, because the other way's limit replaced its answer: each way's verdict is kept (8.51).
+- A disk that failed put good releases on the blocklist: Axis's own failures are a fault of their own (8.52).
+- The name of a release without a checksum changed with any field, so the blocklist never held it (8.53).
+- A source that was switched off or removed went on being asked by a fetch in hand (8.54).
+- A long wait, or a clock that had been ahead, held up the searches of movies and series (8.55).
+- A page in place of the file put every release of a parked host on the blocklist (8.56).
+- What the old host or definition had found was used with the new one (8.57).
+- A short rest replaced a longer one (8.58).
+- A definition with too many fields lost some at random (8.59), the right file was refused for its type (8.60), and headers and a row filter were read and had no effect (8.61).
+- The key stayed when the hosts changed, and a definition could show it in a release's name (8.62).
+
+### Stage 6b as built, first part
+
+What reads the lines, the offers and the lists of strangers, and the connection helper (tasks 11.3 to 11.5), with their tests and their fuzz targets. Nothing in Axis calls any of it yet, and the EPUB reader takes what it took: its ZIP reader was moved to a file of its own, and only its names changed. Where section 5b left something open, the stricter reading was taken:
+
+- **A list's ZIP** of more than 16 entries is no list, as one that breaks another bound of the ZIP. 20,000 lines is not a bound of the ZIP: the first 20,000 are read, and the list says that it has more. To refuse it would have the same question sent three times for nothing.
+- **A line's end.** A hash without a size is dropped. A size is a number of at most nine digits, with at most six after a point, then at most one space, then the unit in capitals. A size of 0 is dropped.
+- **A name with fewer than three letters and digits** in its key is dropped, by the rule of the question's key. Two books in another script would otherwise be one release.
+- **A sender's nickname** is read only from `nickname!user@host`. A server's name is no nickname, so that nothing from a server passes for a bot's.
+- **A CTCP message without its closing mark** is not read, since it may have been cut off within a number.
+- **An offer's numbers** are plain digits, without a sign and without a 0 in front. Passive DCC is known by its port 0, with the token that some programs add after the size and without it.
+- **An offer with the right name and no size, or a size of 0,** is a `bad_offer`, which the table of faults did not say. One that is too large, or not about the size listed, is a `bad_file`, as the table says.
+- **The addresses of a name.** One that is not public is passed over, and the next is tried. An address that does not answer takes its share of the time that is left. Once a server has answered, no other address is tried, whatever its TLS or its certificate says. At most 16 addresses of a name are tried.
+- **A certificate that does not verify** is refused unless the caller's own decision takes it, for which it is given the certificate's SHA-256, its name, its end date, what is wrong with it, and the address. The caller learns the same after a refusal. A server that is refused has got nothing of the caller's, and its connection is closed at once. No configuration of the helper turns the check off.
+- **The addresses to try first** are tried whether the host's name has them at this turn or not, and the name is looked up only when none of them answers. The outbound binding and the rule on public addresses hold for them too. One that answers with a certificate that is no longer trusted ends the attempt.
+- **The release's checksum** is of the name's key, a space and the format's word, so that no name and format are another's.
+
+`axis_outbound_connect()` begins TLS with the connection. The mail client's STARTTLS, which begins it later, is left to task 10.16.
+
+### Stage 6b as built, second part
+
+The source itself (tasks 11.6 to 11.9, 11.40 and 11.41): the migration `20261222222105_books_irc.sql`, the visit (`axis-books-irc-visit.c`), what is kept and settled (`axis-books-irc.c`), the words of the bots (`axis-books-irc-words.c`), the card, the manual search's part and the notices (`axis-books-irc-page.c`), and the guide page `docs/38-get-books-from-irc.md`. No real network was used. The stand-in is `tests/axis-test-irc.c`: a server, a channel, a search bot and bots with files on 127.0.0.1, which keeps every line it was sent with its time. What differs from section 5b, or was open there:
+
+- **Seven more columns of `book_irc`.** `refusals` counts the times in a row that the network turned Axis away before its welcome, `not_let_in` the refusals in a row of the channel that Axis does not know, and `silent` the searches in a row that the search bot said nothing to: they must outlast a restart, as must `connected_at`, when Axis last began to connect. `offered_by` and `offered_at` keep who offered a list that Axis did not take, for the card. `saves` counts how often the settings were saved: a form carries it.
+- **What settle ends.** A waiting search ends when its book no longer wants it. One that was sent ends only when the source is off, changed or refused, since its list serves for 30 days whatever became of the book.
+- **A day that is spent, and a fetch that waited for a day,** fail only a fetch with no request in hand. Else the 45th request of a day would be given up at the next look.
+- **A pause is a rest.** A connection that fails or is lost ends the job, and the source rests (`no_answer`) for the pause of the table; the minute's look begins the next visit. No job sleeps through a pause. A search that was lost with the connection waits 15 minutes before it is sent again, as one that the bot did not take.
+- **`VERSION`** is answered when it is asked of the whole channel too, and before the join, since networks ask at the welcome. One nickname gets one answer a minute, and all together ten.
+- **Leaving after a refusal.** After a kick Axis sends `QUIT` and nothing else, and after an `ERROR` nothing. A `KILL`, and a `PART` that the server sends in Axis's name, count as a removal.
+- **A list that cannot be taken.** An offer of the right list by the search bot that is passive, bad or too large ends the question as not answered, and it is sent again after 15 minutes, three times in all.
+- **The bots' words.** "Denied" and "too many" are looked for before "sorry". A word that is in the question or in the file's name counts only when the notice quoted that question and it was taken out once. A notice that quotes another question is about another question.
+- **`AxisIndexerSearchPart.later`** counts as an answer only when nothing else was asked and failed. With an indexer that is down, a search is still one that could not be made, and is tried again soon.
+- **What ends a stop.** After a kick, a ban or a refusal, Try the connection and nothing else: another nickname, network or channel after a ban would be a way around it, and a second host name of the same network is another network to Axis. The stop for a certificate ends by Trust this server or another network. Any rest with an end is ended by another network too.
+- **When nothing is written for a person.** No search is queued when the book has a file, a hand-over or a grab in hand, or is in a Calibre library; when the day is used up; or when the source rests for more than an hour. The page says which. A shorter rest is waited out.
+- **The scheduler's three searches of a book** count every search of it that was answered, a person's too. A request that was lost counts among a fetch's four, and not among a bot's three for a file.
+- **A flood of words.** What is said to Axis, who offered a list, the topic and another nickname are written together once in the time of a line (two seconds), the last of each, so that nobody can have the database written at their pace.
+- **A nickname that the network changed** is said on the card from `book_source.refusal`, without a rest.
+- **Beside the 32 sources.** IRC is not in `axis_books_sources_list()`, does not count among the 32 that can be installed, and cannot be removed. Its settings are changed only by `axis_books_irc_set()`.
+- **The file is read once more** by the reader of its format through a descriptor of its own, on the name that it has in the work area, before it gets its final one.
+- **Fewer states of a file on the card.** What the last bot that gave no file did ("offered the file in a way that Axis does not take") is one line of the card, "The last file that a bot did not give", and is in the download's message. A request that Axis gave up itself is not shown.
+- **Times** on the card and in the manual search have their date always ("2026-12-22 14:05 UTC"), where section 5b's examples leave it out for today.
+- **The manual search's part** asks for itself while a search waits, is in hand, or has come and is not judged yet. When the search with the list has ended, it has the list drawn anew once, sorted and filtered as it was, and then asks no more. Every user who may open the page sees it; "Ask the channel again" is for administrators, and from a day after an answer.
+- **The notices** have one kind, `books.irc`. A stop is "Waiting for you", and a network not reached for an hour "Worth a look". The second needs that Axis was not in the channel since, and that a search or a file waits.
+- **Not told of a file's queue position.** What a bot says to a request is on the card as the last words said to Axis, and not in the download's line.
+
+`design.md` says that files are taken by "IPv4 as a number of 32 bits" only, that DCC RESUME is not used, and that no nickname is registered. That stands, and is in the guide under what Axis does not do yet.
+
+The tests that section 11 of `tasks.md` names "Tests, `web-shell`" are in `tests/test-web-books-sources.c`, beside those of the page that the card is on, and the notices' test is there too (`/web/books/irc-notice`). The live test (task 11.44) is still to come.
+
+The two reviews of pull request 160 (2026-12-23), one of the network's side with 32 probes and one of Axis's side, found these, each answered in the same pull request with a test. *What brought Axis back after it was put out:* an `ERROR` that said "Killed" or "G-lined" was a connection that was lost, and Axis came back a minute later with the same question; its words are read now. A kick was written after the goodbye, for the revision that the visit began with, so that a crash, a database that was away or settings saved a moment before lost it: it is written first, whatever the revision, and kept in memory until it is. Another network ended the stop, and now Try the connection alone does. A daemon that restarted again and again connected each time: `connected_at` holds a minute between two connections, for a person's Try too. A refusal of the channel that Axis did not know was asked again each half hour for ever, without its words, and a forward left Axis in another channel for a minute: see the table. *What was sent too soon:* a clock that was put back freed the minute and the day's 45, and a question could wait behind a `NAMES` for its line's time, past a switch-off. *The rest of the network's side:* one `NAMES` without an answer kept the names of the visit old for good; `VERSION` was not answered to a server's name; two members by turns had the database written once for each offer; the visit's own two connections are now the ones that the test of the outbound interface tries (`axis_books_irc_reach_network()`, `axis_books_irc_reach_bot()`). *Axis's side:* a search that waits for a person said "waiting for its turn" and asked every five seconds for ever; an answer kept for weeks counted as one of today while every other source was down, so that books backed off (`AxisIndexerSearchPart.kept`; such a search is now one that could not be made); the card did not say that others may see the internet address; two administrators overwrote each other's nickname, List bot and numbers (`saves`); "Not reached" was said of a source that was reached; the card did not say that searches wait for the next day, or for good with one search a day; a book's history told that IRC "answers later" when nobody would ask it; the network's rules were described for a network that Axis knows nothing of; an error in IRC's look left the other sources untidied. The rules with a consequence that could be taken out with every test passing have tests. Beyond what the reviews asked: a kick, a kill or a ban that comes while Axis is leaving counts too, a join of a channel that Axis did not ask for counts as a forward, and Try the connection ends the stop that its card showed and no other: the form carries when the source was stopped, so a card that was opened before a kick is told of it. Left as it is: a stop that the database did not take is lost when the daemon dies before the database comes back.
+
+### Stage 6 as built, second part
+
+The Book sources page, the notices, the definition of Library Genesis and the guide page (tasks 8.5, 8.7, 8.9 and 8.31). No migration. The page is `src/modules/books/axis-books-source-page.c`; the definition is `data/definitions/books/axis-library-genesis.yml`, compiled into the daemon beside the definitions of indexers. What the plan left open, or was built otherwise:
+
+- **A shipped definition is "Not installed".** Book sources lists each definition that Axis ships with what it says of itself and a button that installs it. Installed, it is off, with who installed it and when, like one from a file. Nothing is written for it at a start, so an installation that does not want it has no trace of it but the card.
+- **A newer version of a shipped definition** is offered on the source's card, and installed on a person's word, since another text switches the source off (its terms may have changed). An upgrade of Axis changes no installed source.
+- **A redirect that is expected.** A site of the kind that the definition reads answers its file link with a 307 to a file server whose name changes. The step before the last may say `redirect: NAME`; its `Location` is then the address of the last step, which must ask for it by that name. The rules are those of any address that an answer gave: HTTPS, no user name in it, a listed host unless the step says `any-host: true`, then a public address with nothing of Axis's sent but the User-Agent and no further redirect. An address elsewhere that has the source's key in it is refused. An answer that is no redirect, and a redirect without a usable `Location`, are answers that are not the source's; so is a `Location` that cannot be used (not HTTPS, a user name, a host that is not listed, the key in it), and a file server that sends Axis on again: each counts against the release and rests the source, and none puts a release on the blocklist at once. Every other redirect to another host stays refused.
+- **An empty page** in place of the download page is an answer that is not the source's. Axis sends no Referer; the definition's comment says why one might be needed one day.
+- **Deadlines.** A page on the way to a file may take 120 seconds, because a download page took more than 40 seconds on 2026-12-22, and a search's page 30 seconds, as before: the searches of movies and series wait behind it, and a search that was measured took 4 seconds. A page has its whole deadline to begin; only a file's server is held to a minute of silence. No other client's deadline changed.
+- **A 404 to a search** is a host that does not answer as the source does, whatever the definition says a 404 means: that is said of a file, and a search asks for none.
+- **A page on the way to a file that is too large** is an answer that is not the source's. It was reported as a file larger than the profile takes, and put the release on the blocklist.
+- **The confirmation** is asked for a source whose terms do not say, too, and not only for one whose terms do not permit: a box to tick on the card that names the source, checked by `axis_books_sources_set_enabled()`.
+- **The notices.** One for each source that is on, naming it and linking to its card (`/books/sources#source-<id>`). A challenge, and a host that is not the source's, stand until the source answers again, not for the hour of its rest alone, since the end of the hour mends nothing. A key refused stands until another is set, and is "Waiting for you"; the others are "Worth a look". The day's files or searches, and a quota, are a notice only while a book waits for the source: a wanted book whose last search found what its profile accepts at that source alone, or passed the source over after its last search of the day. Otherwise they are on the card, as for IRC. A source that asked for a pause, or that cannot be reached, is on its card and is no notice.
+- **A rest is over** when the source answers a search, as before, and now also when it gives a file: one that is not searched could otherwise never end its notice.
+- **Two requests for one search.** The definition of Library Genesis asks by author and title, then by ISBN, or by the title alone when the book has none. A file that both find is kept once.
+- **What the search reads as nothing found** was seen on 2026-12-22 (no table, and the tab of files with the count 0). The definition takes that, and the table without a row; anything else without its table is not the source's. The answer for a file that the site does not have was seen too: an alert on a page that answers 200, which the definition's `answers` reads as the file being unknown, the release's own. A row of five cells was not seen.
+- **The host's help** is the definition's (`host-help`), since only it knows which kind of site it reads. It names no address.
+- **Which addresses answer** (2026-12-23, the owner's wish). The card links to `open-slum.org`, a page of somebody else that watches the addresses of several such libraries. It is the definition's `host-status`, an address and a sentence, so that a definition of another source can name its own. The project still names no address of Library Genesis: the page does, and keeps them current, which Axis does not try to. Axis never asks it: it would be one more outside service that has to answer, a list that somebody else writes would choose where Axis goes, and an address is an administrator's word. The link of the definition that comes with Axis is shown beside a source that was installed from an earlier version, since an update switches the source off, and a link changes nothing that Axis does.
+
+The review of pull request 153 found these, each answered in the same pull request (tasks 8.80 to 8.97). A file that the site does not have stopped the whole source and blamed its host, since the definition had no `answers`; it has one now. A redirect whose address could not be used was put on the release, and is the source's. The id of a shipped definition (`axis-`, in any case) is refused from a file unless its text is the shipped one, since a file could take its place. The forms for the host, the key and the limits carry the revision as the form for switching on does, and one that is out of date is told so and saves nothing. What is used up has its own notice kind, `books.source_used`, so that dismissing it does not hide a challenge. The same host saved again keeps a rest that the site asked for. The words for a failure at a file server that the source named say so, and do not tell a person to change a host that is not at fault. Only the first of several ISBNs was read, so the one asked for could be lost: the field takes the list, and the engine keeps the one asked for. A pasted address gives its name. The key may not be part of a host name. A definition's texts lose direction marks. A search's page has 30 seconds again. `axisd --check-definition` reads a file with `source: books`. A cell with two languages still counts as no language stated, on purpose, and the definition says so.
+
 ## What Readarr teaches
 
 Readarr was a book manager of the same family as Sonarr and Radarr. Its model, read in its source (`src/NzbDrone.Core/Books/Model`): an Author with a folder, a metadata profile, a Monitored flag and "monitor new items" (all, none or new); a Book, the work, belonging to one author, with Monitored and "any edition OK"; an Edition with a Monitored flag of its own, a language, a format, an ISBN and an ASIN; and a Series whose positions are in a link table and which has no Monitored flag. One installation handled one format, ebooks or audiobooks. Its details came from one server that the project ran, a closed proxy over Goodreads' data, after Goodreads retired its API in December 2020.
@@ -2675,8 +3536,8 @@ Found by reading the code and the outside documents:
 - **Provider data.** Series and an author's books are as good as Hardcover's librarians made them; Hardcover's API is in beta and may reset tokens. Publication dates are often a year only, so "Not out yet" is to the precision given, and a work dated only by a year is out from the 1st of January.
 - **Indexers carry few books, under names that vary.** Release names have no identifier, put the author first or last, and on Usenet are often obfuscated. The check from inside the file is the strong evidence, and a release may be grabbed that the import then blocks; the blocklist then keeps it from being taken twice.
 - **Direct sources move.** Their addresses change, and imitations of such sites exist. Axis never looks for a new address, as for the built-in torrent sites: a definition names its hosts, or leaves its host to a setting with no default, and an answer of another shape is reported as a host that may be parked or seized.
-- **Anna's Archive's interface for members is known from 2023.** Its answer's shape, its codes, and whether it sits behind the browser challenge are settled by one request with the owner's key before any code. If it is behind the challenge, the download for members is dropped.
-- **IRC is a protocol of strangers.** A channel's lines come from anyone on the network, a bot's list is a file that anyone could send, and a DCC offer names an address and a port that Axis is asked to connect to. Every one of them is untrusted input with a fuzz target, the offers are taken only as Axis asked for them, and the connection is to a public address only, bound as other outbound traffic is. The standing connection is also the first long-lived connection that Axis keeps to the internet: its reconnection, its state on a page and its notice must not make noise while a network has a bad hour.
+- **IRC is a protocol of strangers.** A channel's lines come from anyone on the network, a bot's list is a file that anyone could send, and a DCC offer names an address and a port that Axis is asked to connect to. Every one of them is untrusted input with a fuzz target, the offers are taken only as Axis asked for them, and the connection is to a public address only, bound as other outbound traffic is.
+- **IRC is a guest's place.** The channel belongs to people who have banned programs before, and a ban of Axis's name would hold for every installation. So the pace, the honest answer to `VERSION` and the stop at the first refusal are as much a part of the design as the protocol (section 5b, "What the network and the channel ask").
 - **The repair writes a ZIP.** Axis has read ZIP files since stage 1c and writes its first in stage 2b. The repaired copy must be an EPUB that Amazon reads (`mimetype` first and stored), and a hostile file must fail within bounds without touching the filed book.
 - **The converter brings a library of another project into the image.** libmobi is about 21,000 lines of C that parse hostile files, under the LGPL-3.0-or-later. It is kept out of the daemon by the sandbox, compiled by Axis's own make rules from a pinned list of its sources, and its licence is met by a shared library, its notice and licence texts, and its source in the image and the repository (section 6e); its fuzzing is Axis's, and a finding needs a patch kept in the repository until its project takes it.
 - **A rebuild that must not lose text.** The normaliser mends tags that end in the wrong order and splits a book that comes as one part. Each is bounded, and each conversion checks that the text that comes out is the text that went in, comparing libmobi's output as written with the finished EPUB as the reader reads it (section 6e, "The checks of the result"); the mending mode is the XML reader's third mode, which only the normaliser's helper uses, and the tests of the other two pass unchanged.
@@ -2700,9 +3561,8 @@ Found by reading the code and the outside documents:
 - For the EPUB check: that a package document declared ISO-8859-1 or windows-1252 is in fact in one of them. A document that declares one and is in another is read wrongly, never unsafely: the table makes valid UTF-8 of any byte it maps.
 - For stage 3: that Calibre-Web-Automated's way of adding a book writes its `metadata.opf` at once, and that the identifiers in it carry the ISBN when the book has one.
 - For stage 3, the import folder: that a read lease is refused while another process has a file open for writing on the file systems that Axis's disks use (local ones; not on a network file system, where the two looks alone decide); and that a person's copy into the folder changes a file's size, modification time or change time at least once in every two minutes while it is written.
-- For stage 6: the shape of Anna's Archive's answer for members, its codes, its quota and that a file downloaded recently does not spend it, as a source from 2023 gives them; and that the interface is not behind the browser challenge. One request with the owner's key settles them before any code.
-- For stage 6: that Library Genesis's search answers plain requests and lists each file's MD5, format, size, language, title, authors and often an ISBN, as the research of 2026-12-15 found, and that its download pages answer plain requests too.
-- For stage 6b: that the search bot of `#ebooks` answers with a ZIP that holds a text file of lines as section 5 describes; that the bots offer DCC SEND to which the receiver connects, not passive DCC only; whether they answer DCC RESUME; IRCHighway's TLS port; and the channel's rules on pace. Nobody connected to an IRC network for this plan.
+- For stage 6, of Library Genesis: that a further file of one edition is a row of five cells, which was not seen on 2026-12-22 and came from other programs' notes; and that `topics[]` leaves comics, articles, magazines and standards out of a search as its own form does. What was seen on 2026-12-22, and is no longer believed, is in "Stage 6 as built, second part": the empty search, the ISBNs beside a title, a series before a title, the address that the redirect gives, and the alert for a file that the site does not have.
+- For stage 6b: the list is in section 5b, "Believed and not confirmed". Nobody connected to an IRC network for this plan. A live test of at most seven messages settles it, after the code is reviewed.
 - That Calibre-Web-Automated never takes a file whose name it has not seen moved in or closed after a write, so that a rename from the work area is seen as one whole file; its watcher reacts to `moved_to`, and its README warns only against downloading into the folder.
 - That EPUB files with DRM carry `META-INF/rights.xml`, `META-INF/license.lcpl`, `META-INF/sinf.xml` or a non-font encryption in `META-INF/encryption.xml`, and that a MOBI's encryption field tells every locked MOBI and AZW3.
 - The figures of the direct sources above, which change, and which for Library Genesis and Z-Library come partly from secondary pages.
@@ -2711,27 +3571,29 @@ Found by reading the code and the outside documents:
 
 Every address read for this design is listed in the description of the pull request that proposed it, with what was read there. The repository's check of made-up values (`make check-made-up`) accepts only the hosts that Axis's code and documents must name, so the addresses are not repeated here; each stage that names a provider's or a source's host in code adds it to that check's list (`tests/tools/made_up.py`, `NAMED_HOSTS`). The documents read were: Hardcover's API documentation (Getting started, OAuth, the schemas of books and editions, the guides to a series' books and an author's books); Open Library's developer pages (API, search, books, authors, covers, licensing, dumps) and its issues on series; Google Books' API documentation and terms; Wikidata's licensing, WikiProject Books and its query service manual; BookBrainz's pages; ISBNdb's plans; Readarr's repository (its model, its metadata client, its parser and its tests) and the Servarr wiki's pages on Readarr; rreading-glasses' repository; the Newznab API documentation; the Torznab 1.3 specification; Prowlarr's categories and capabilities; nZEDb's categoriser; LazyLibrarian's matcher and filters; the openbooks project; Anna's Archive's FAQ, members' API and donation page; the Wikipedia articles on Anna's Archive, Library Genesis, Z-Library, Project Gutenberg and Feedbooks; Project Gutenberg's robot access policy, terms of use and offline catalogues; Standard Ebooks' feeds and bulk downloads; the Internet Archive's lending help and its post on Hachette v. Internet Archive; Shelfmark's README, configuration and environment variables; and Calibre-Web-Automated's README, schema, ingest processor, ingest service, wiki and web functions.
 
+The design pass of stage 6b (2026-12-22) read the IRC network's own pages (its rules, acceptable use, privacy policy and help for newcomers), OpenBooks' notes on IRC, its change log and its public issues, and the public issues of another book manager that the channel banned. It connected to no IRC server, but for one TLS handshake on the same day, after which nothing was sent.
+
 The revision of 2026-12-15 writes in the owner's decisions and the results of the research done for them: Anna's Archive's interface for members as a source from 2023 gives it, Library Genesis's search, the faults for which Amazon refuses an EPUB, and Calibre's library folders. Nothing in the revision was checked against those services by the revision itself: Anna's Archive, Library Genesis and IRC networks were not contacted. What is not confirmed is in "Believed and not confirmed" above.
 
 ## Independent review
 
-Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials, rewrites a copy of a book and shows a book's content in Axis's pages, stage 2c runs another project's parser of hostile files and writes a new file on the disk of a person's books, the task on the EPUB check widens what a check of hostile files accepts, stage 3 reads another application's library, removes a duplicate at a person's word and moves the files that a person put into an import folder, stage 6b takes files from strangers over a new protocol, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stages 4 and 5 are not. The designs of stage 2b (section 6b), of stage 2c (section 6e) and of stage 6b (section 5) are also reviewed before their code is written. The designs of stage 2b were reviewed on 2026-12-16 and revised for its findings (sections 6c and 6d end with where each is answered); the state table and the data model of section 6c were read again on 2026-12-16, by someone who wrote neither, against the job queue's code, before the mail client's code (task 10.92), and section 6c was revised for that reading's findings ("The second reading's findings, and where each is answered"). The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 3 tries a `metadata.opf` with an entity or of 2 MiB, a library folder that is a link, and checks that no file named `metadata.db` is opened and nothing in the library changes, and the import folder as section 7 says; the review of stage 2c is in section 6e, "Review"; the review of the EPUB check tries each relaxed form with a hostile twin (a `mimetype` of 65 bytes, two `mimetype` entries, a package document declared windows-1252 with an undefined byte, one declared ISO-8859-1 with an entity) and the seeds of stage 1c; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit, a source that answers with a challenge or as a parked host, and follows the member's key through every request and log line; the review of stage 6b tries an offer not asked for, from another nickname, of another size or after its window, a passive offer, an offer to a private address or a low port, a transfer longer than it said, a list that is a ZIP bomb, lines that are too long, a server that goes silent, a wrong certificate and the interface down.
+Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials, rewrites a copy of a book and shows a book's content in Axis's pages, stage 2c runs another project's parser of hostile files and writes a new file on the disk of a person's books, the task on the EPUB check widens what a check of hostile files accepts, stage 3 reads another application's library, removes a duplicate at a person's word and moves the files that a person put into an import folder, stage 6b takes files from strangers over a new protocol, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stages 4 and 5 are not. The designs of stage 2b (section 6b), of stage 2c (section 6e) and of stage 6b (section 5b) are also reviewed before their code is written. The designs of stage 2b were reviewed on 2026-12-16 and revised for its findings (sections 6c and 6d end with where each is answered); the state table and the data model of section 6c were read again on 2026-12-16, by someone who wrote neither, against the job queue's code, before the mail client's code (task 10.92), and section 6c was revised for that reading's findings ("The second reading's findings, and where each is answered"). The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 3 tries a `metadata.opf` with an entity or of 2 MiB, a library folder that is a link, and checks that no file named `metadata.db` is opened and nothing in the library changes, and the import folder as section 7 says; the review of stage 2c is in section 6e, "Review"; the review of the EPUB check tries each relaxed form with a hostile twin (a `mimetype` of 65 bytes, two `mimetype` entries, a package document declared windows-1252 with an undefined byte, one declared ISO-8859-1 with an entity) and the seeds of stage 1c; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit, a source that answers with a challenge or as a parked host, and follows the member's key through every request and log line; the review of stage 6b tries an offer not asked for, from another nickname, of another size or after its window, a passive offer, an offer to a private address or a low port, a transfer longer than it said, a list that is a ZIP bomb, lines that are too long, a list that puts words in Axis's mouth, a server that goes silent, a wrong certificate, the interface down, a kick, and every sequence that could make Axis ask twice, ask too often, or hold a bot's failure against a release.
 
 ## Open questions
 
 The questions that change the design are "Decisions for the owner" below. Smaller ones, with what is assumed:
 
-1. **The name of a book's folder.** Assumed: `Author/Title/Title - Author.ext`, the first author only, the title without its subtitle. A series and its number are not in the name.
+1. **The name of a book's folder.** Assumed: `Author/Title/Title - Author.ext`, the first author only, the title without its subtitle. A series and its number are not in the name. Changed by the owner on 2026-12-22: the title with its subtitle, since without it the books of a series that share a title ("Saltmere: Ashes" and "Saltmere: Embers") differed only by a year, or not at all when they came out in one year.
 2. **Positions such as `2.5`.** Assumed: not a main book, so a series follow leaves it unless "Only main books" is off.
 3. **A book with two authors.** Assumed: filed under the first, as the provider orders them.
 4. **PDF.** Assumed: accepted only by "Ebook, any format".
 5. **What "Handed over" counts as.** Assumed: as had, for searches, Wanted and requests.
 6. **A book found in a Calibre library, in a person's hands.** Does a book that stage 3 finds only in a Calibre library offer Download, Send to Kindle and Read from that file? Each would only read it, and it is the step that lets a household retire Calibre-Web-Automated. Assumed: not in stage 3; the owner decides before stage 3 is built.
-7. **When the scheduler asks IRC.** Assumed: only for a wanted book whose last search of the other sources found nothing acceptable; a search by hand asks it at once (section 5, IRC). The design pass of stage 6b may change it.
-8. **Library Genesis and the download for members together.** Assumed: a Library Genesis result is fetched through the download for members while the member's quota has downloads left, and from Library Genesis's own download pages otherwise.
-9. **The default nickname on IRC.** Assumed: a plain word and four digits drawn again at each connection, so that it names no person and is not the same installation's mark from one connection to the next.
+7. **When the scheduler asks IRC.** Settled by the design pass of stage 6b: only for a wanted book whose last search of the other sources found nothing acceptable, within its daily bounds, and never again for a book after three searches; a search by hand asks it at once (section 5b, "The pace").
+8. **Library Genesis and the download for members together.** Settled on 2026-12-22: Anna's Archive shut down, so a Library Genesis result is fetched from Library Genesis's own download pages.
+9. **The default nickname on IRC.** Settled by the design pass of stage 6b: there is none. The administrator chooses one, and Axis keeps it (question F3, section 5b).
 
-The revision of 2026-12-17 adds its questions where they are decided, each with the default taken: C1 to C9 for the converter (section 6e), D1 and D2 for the EPUB check (section 6f), and E1 to E6 for the import folder (section 7). The import folder's scope, books first and Movies and TV afterwards, is not a question: the owner decided it on 2026-12-17.
+The revision of 2026-12-17 adds its questions where they are decided, each with the default taken: C1 to C9 for the converter (section 6e), D1 and D2 for the EPUB check (section 6f), and E1 to E6 for the import folder (section 7). The design pass of stage 6b adds F1 to F9 (section 5b). The import folder's scope, books first and Movies and TV afterwards, is not a question: the owner decided it on 2026-12-17.
 
 ## Decisions for the owner
 
@@ -2752,7 +3614,7 @@ Revisited by the owner on 2026-12-15, after first using stage 1a: question 3 (wh
 
 1. **Which provider leads?** Recommended: Hardcover first, for works, authors, series and new books, and Open Library second, for ISBN lookups, covers and a search when Hardcover is not signed in. The other choice is Open Library alone: no account and no budget, but it has had series only since 2026 (4,334 works with one on 2026-12-15) and few books not yet out, so following a series or an author's new books would miss much. Cost of the recommendation: a Hardcover account for each installation, a budget of 5,000 requests a day, and an API that Hardcover calls beta. **Answer (2026-12-15):** Hardcover first, Open Library second, as recommended.
 2. **How does Axis sign in to Hardcover?** Hardcover's documentation forbids asking a person to paste a personal token into an application. Recommended: the project registers one public client with Hardcover and ships its id (an id, not a secret), and each administrator signs in with the device authorization grant on the Book details page. The other choice is that each administrator registers an application of their own at Hardcover and types its id into Axis. Cost of the recommendation: the project holds an account at Hardcover and answers for its client; Axis's rule "no key is shipped" holds, since a public client id is not a key, but the project becomes known to Hardcover. **Answer (2026-12-15):** the project registers one public client with Hardcover, and administrators sign in with the device authorization grant, as recommended.
-3. **Which direct sources does the project ship?** (a) None: the definition format and its engine only, and an administrator installs a definition from a file, as for Jackett's definitions. (b) The format, and definitions for Project Gutenberg (its catalogue and its mirror or harvest address, as its robot policy permits) and Standard Ebooks (its open feed, and its other feeds with a Patrons Circle key), each off. (c) As (b), and definitions for shadow libraries, each off. Recommended: (b). The repository then names no shadow library's address, as the games plan names no game site: their terms grant programs nothing beyond Anna's Archive's members' API, their addresses move, they are under court orders and blocks in several countries, and imitations of such sites exist. A definition that an administrator installs from a file is read as data, is off until switched on with its terms shown, and what it fetches is theirs to answer for. Cost: out of the box, direct sources give public-domain books only; and with Axis's rule of no browser and no challenge solving, a site that answers with a browser check cannot be used whoever writes its definition. **Answer (2026-12-15):** (b), the definition format and definitions for Project Gutenberg and Standard Ebooks, each off, as recommended. **Revisited (2026-12-15):** the owner uses Library Genesis, Anna's Archive as a member and IRC, and Axis is to replace Shelfmark for them. The project ships, each off: definitions for Library Genesis and for Anna's Archive's download for members first, with hosts that are settings with no default, so that the repository still names no address of a shadow library; then the definitions of (b); and the IRC source of stage 6b, built into Axis. Axis passes no browser challenge, so Anna's Archive is never searched, and Z-Library, Soulseek, debrid services and sites behind a challenge stay out (section 5).
+3. **Which direct sources does the project ship?** (a) None: the definition format and its engine only, and an administrator installs a definition from a file, as for Jackett's definitions. (b) The format, and definitions for Project Gutenberg (its catalogue and its mirror or harvest address, as its robot policy permits) and Standard Ebooks (its open feed, and its other feeds with a Patrons Circle key), each off. (c) As (b), and definitions for shadow libraries, each off. Recommended: (b). The repository then names no shadow library's address, as the games plan names no game site: their terms grant programs nothing beyond Anna's Archive's members' API, their addresses move, they are under court orders and blocks in several countries, and imitations of such sites exist. A definition that an administrator installs from a file is read as data, is off until switched on with its terms shown, and what it fetches is theirs to answer for. Cost: out of the box, direct sources give public-domain books only; and with Axis's rule of no browser and no challenge solving, a site that answers with a browser check cannot be used whoever writes its definition. **Answer (2026-12-15):** (b), the definition format and definitions for Project Gutenberg and Standard Ebooks, each off, as recommended. **Revisited (2026-12-15):** the owner uses Library Genesis, Anna's Archive as a member and IRC, and Axis is to replace Shelfmark for them. The project ships, each off: definitions for Library Genesis and for Anna's Archive's download for members first, with hosts that are settings with no default, so that the repository still names no address of a shadow library; then the definitions of (b); and the IRC source of stage 6b, built into Axis. Since 2026-12-22 without Anna's Archive, which shut down. Axis passes no browser challenge, so Anna's Archive is never searched, and Z-Library, Soulseek, debrid services and sites behind a challenge stay out (section 5).
 4. **Which stage comes second?** Recommended: the hand-over to Calibre-Web-Automated (stage 2), the first connector the owner chose, because a person who runs it reads books there and not in a folder; then books already there (3), series (4), authors (5), direct sources (6) and requests (7). The other choice is direct sources second, since other book downloaders lead with them. Cost: direct sources wait for four smaller stages; in exchange, Axis knows what the library holds before it fetches from a site with a daily limit, and the duplicates that the application's default would make are avoided from the start. **Answer (2026-12-15):** the stage order as recommended.
 5. **How does Axis learn what Calibre-Web-Automated already holds?** Its default for a duplicate is a new record, so a hand-over of a book it has makes a second copy. Recommended: read Calibre-Web's OPDS catalogue with an account made for Axis that can only read. The other choices: read the library's `metadata.opf` files from a read-only mount, or nothing (Axis knows only what it handed over). Cost: an account in Calibre-Web-Automated and a read of the whole catalogue once a day; that the feed carries ISBNs is not confirmed until stage 3 is built. **Answer (2026-12-15):** Calibre-Web's OPDS catalogue with an account that can only read, as recommended. **Revisited (2026-12-15):** the library's folders, read only: each book folder's `metadata.opf` (or its book file), matched by its identifiers and then by title and author; Calibre's database, `metadata.db`, is never opened, and no account in Calibre-Web-Automated is needed (section 7).
 6. **What does "follow an author, all books" do?** Recommended: show the author's works first, with compilations, other languages, books already there and summaries unticked and the reason beside each, and add what the person leaves ticked. The other choice is to add them all at once, as Readarr did. Cost: one more step for the person; in exchange, no bibliography of hundreds of works arrives unasked. **Answer (2026-12-15):** show the works first as a ticked list, as recommended.

@@ -350,7 +350,11 @@ static const AxisMetaProviderInfo tmdb_info = {
 	NULL,
 	0,
 	/* No sign-in. */
-	NULL
+	NULL,
+	/* No series' or authors' works. */
+	NULL,
+	NULL,
+	FALSE
 };
 
 const AxisMetaProviderInfo *
