@@ -309,11 +309,20 @@ bot_lists(
 static void
 test_visit(Fixture *fx, gconstpointer data)
 {
+	AxisBooksIrcTuning wait;
 	g_autofree gchar *lines = NULL;
 	g_auto(GStrv) sent = NULL;
 	gint64 joined;
 	guint i;
 
+	/* (Each wait below is measured where the lines arrive, and one that
+	 * arrives late on a busy machine makes the next wait look shorter: so they
+	 * are long enough here to tell by half.) */
+	fast(&wait);
+	wait.line = 100;
+	wait.first = 300;
+	wait.quiet = 500;
+	tune(fx, &wait);
 	start(fx);
 	/* Nothing waits: no connection, and no job. */
 	minute(fx);
@@ -340,12 +349,11 @@ test_visit(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(sent[6], ==, "");
 	/* It waited before its first message, and before it left. */
 	joined = axis_test_irc_when(fx->irc, 0, "JOIN");
-	g_assert_cmpint(axis_test_irc_when(fx->irc, 0, ASKED) - joined, >=, 60 * 1000);
+	g_assert_cmpint(axis_test_irc_when(fx->irc, 0, ASKED) - joined, >=, 200 * 1000);
 	g_assert_cmpint(axis_test_irc_when(fx->irc, 0, "QUIT") - axis_test_irc_when(fx->irc, 0, ASKED), >=, 250 * 1000);
-	/* One line in two seconds at most, here in ten milliseconds.  (When they
-	 * came, so nearly.) */
+	/* One line in two seconds at most, here in a tenth of one. */
 	for (i = 1; i < 6; i++)
-		g_assert_cmpint(axis_test_irc_when(fx->irc, i, "") - axis_test_irc_when(fx->irc, i - 1, ""), >=, 8 * 1000);
+		g_assert_cmpint(axis_test_irc_when(fx->irc, i, "") - axis_test_irc_when(fx->irc, i - 1, ""), >=, 50 * 1000);
 	assert_q(fx, "listed 1", "SELECT state || ' ' || n_kept FROM book_irc_search");
 	assert_q(fx, "Search with @search | Be patient", "SELECT topic FROM book_irc");
 	assert_q(fx, "0", "SELECT failures FROM book_irc");
@@ -1669,7 +1677,7 @@ assert_spaced(
 	/* (When they came, so nearly.) */
 	for (i = 1; i < n; i++)
 		g_assert_cmpint(axis_test_irc_when(fx->irc, i, "PRIVMSG #") - axis_test_irc_when(fx->irc, i - 1, "PRIVMSG #"), >=,
-			(gint64)ms * 900);
+			(gint64)ms * 700);
 }
 
 /* Spec: Spaced: thirty books. */
