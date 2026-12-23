@@ -18,7 +18,7 @@ The work is in ten stages (1 to 7; 2b, which the owner added on 2026-12-15 right
 | 9 | 5 | 7 | |
 | 10 | 6, Library Genesis first | 8 | **(review)** |
 | 11 | 6b, IRC | 11 | **(review)** of its design before any code, and of its code. |
-| 12 | 7 | 9 | **(review)** |
+| 12 | 7 | 9 | **(review)** of each of its two pull requests. |
 
 Section 12, the adversarial check of the whole module, is not a stage: it is done before the release that carries Books and again after stages 6, 6b and 7.
 
@@ -777,6 +777,45 @@ The third pull request (design.md, "Stage 6 as built, third part"):
 Tests, `web-shell`:
 
 - [x] 8.42 Dropped on 2026-12-22: `/web/books/sources-members-key-where`.
+
+## 9. Stage 7: requests (hard, after stages 1 and 3)
+
+`design.md`, section 10. Two pull requests, each reviewed by someone who did not write it. Part 2 is built by the rules P1 to P20, which are written so that each can be broken by a test.
+
+Part 1, the requests and Axis's own pages. Build:
+
+- [ ] 9.1 Migration `books_requests`: the kind `book` on `request` and `request_closed_title`; `book_id` and `book_profile_id` with their indexes; the six reasons to wait; one open request for each book; the switch and the limit on `app_user`; the two triggers that learn a book.
+- [ ] 9.2 The kinds as a table in `src/requests/`: every branch on movie or series has its third answer, and a kind that is not known fails the read.
+- [ ] 9.3 The Books module gives the facts of works, the works it has without managing them, the works that look like the same book, and an add inside the caller's transaction.
+- [ ] 9.4 Asking, following, the quota, approving with the add in one transaction, declining, closing, withdrawing, an account that goes, and the books that always wait.
+- [ ] 9.5 The Books module off or absent: nothing asked for, nothing shown to requesters, rows kept, a decline taken and an approval refused.
+- [ ] 9.6 The share of look-ups of books for people who are not administrators, in the metadata layer; pictures give way to questions; no background search of books for the other tabs.
+- [ ] 9.7 The pages: Request on the search results, on a book's title page and own page, and beside each book of a followed series or author; the Requests page, My requests and a request's own page; the defaults; People who ask and the new accounts' switches; the title page of a book says that it is a book.
+- [ ] 9.8 The notices: one for each waiting request for a book, the missing defaults, the User accounts page.
+- [ ] 9.9 The portal and its API refuse a book and leave requests for books out.
+- [ ] 9.10 The guide page [Let other people ask for titles](../../../docs/20-let-other-people-ask-for-titles.md) covers books, with its Verified note, and every shared page that speaks of requests.
+
+Part 1, tests:
+
+- [ ] 9.20 `/requests/book/*` (`tests/test-requests.c`): asked for, followed, the limit apart from the others, available in each of its ways, managed, stopped, approved with the add in one transaction, an add refused that decides nothing, a folder of another kind, declined and closed, withdrawn and handed over, two at the same moment, a book removed, two records merged, an unknown kind.
+- [ ] 9.21 `/requests/book/waits/*`: each of the six reasons, the same book through two works managed, requested, had and removed, a translation by an edition's title, two automatic approvals at the same moment.
+- [ ] 9.22 `/requests/book/off/*`: the module off and absent.
+- [ ] 9.23 `/web/requests/book/*` (`tests/test-web-requests.c`): the cards, the title page, the lists, the defaults kept while Books is off, the people, the notices.
+- [ ] 9.24 `/web/books/requests/*` (`tests/test-web-books.c`): a book's own page, and the books of a series and an author, for a person, an administrator and with no Requests module.
+- [ ] 9.25 `/meta/share/*` (`tests/test-meta.c`): the share of one person, of all, of the day, what costs nothing, and the picture that waits.
+- [ ] 9.26 `/portal-api/book/*` (`tests/test-portal-api.c`): the kind refused, a book's number as a movie, a person's requests without the book, a book's request not withdrawn.
+
+Part 2, the portal and its API. Build:
+
+- [ ] 9.40 The API: the member `books`, the kind `book` of `search` and `request`, the members of a book, its state, covers by the number of the title (P1 to P17).
+- [ ] 9.41 The limits: the share of 9.6 with the person of the proof, the portal's own, the quota for books in `whoami` (P18, P19).
+- [ ] 9.42 The portal: the Books tab, a book's page, books in My requests, its reader of the new members, and a daemon that does not know `books`.
+- [ ] 9.43 The guide page and the portal's deployment guide.
+
+Part 2, tests:
+
+- [ ] 9.50 One test for each of the rules P1 to P20, named by its number, in `tests/test-portal-api.c` and `tests/test-portal.c`.
+- [ ] 9.51 Seeds of the two fuzz targets for each new member.
 
 ## 11. Stage 6b: IRC (hard, after stage 6)
 

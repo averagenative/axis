@@ -1113,7 +1113,7 @@ Added by the owner on 2026-12-15, after first using stage 1a, as a stage of its 
 
 This stage brings **Axis's first mail client and its first reader**. Each gets its own design pass, written before any code, as a section of this document or a change of its own, and each design is reviewed by someone who did not write it before code is written. The code is reviewed again before it is merged. What follows is the plan that the design passes start from, not the design.
 
-**Download.** A **Download** button on a book's page, for a file Axis keeps, for administrators, and in stage 7 for the household members who may make requests. Axis sends the file as an attachment under its filed name, read through the volume layer, with the content type of its format. A book with no file, or one handed over, has no button. (Changed by section 6c, question A5, default taken: the switch "May read and send books" gives Download to a household member in 2b; requesters never download.)
+**Download.** A **Download** button on a book's page, for a file Axis keeps, for administrators, and for a person an administrator allows. Axis sends the file as an attachment under its filed name, read through the volume layer, with the content type of its format. A book with no file, or one handed over, has no button. (Section 6c, question A5, default taken: the switch "May read and send books" gives Download to a household member in 2b; requesters never download. Reading and downloading through the request portal is not part of stage 7: open question 10.)
 
 **Send to Kindle.**
 
@@ -1147,7 +1147,7 @@ This stage brings **Axis's first mail client and its first reader**. Each gets i
 **The designs.** The two design passes are written: the mail client, with the device addresses, the repaired copy and "send when it arrives", is section 6c, and the reader is section 6d. Both were reviewed on 2026-12-16 by someone who did not write them (task 10.3) and revised for every finding; each section ends with where each finding is answered. The state table and the data model of section 6c were then read a second time, by someone who wrote neither (task 10.92), and section 6c was revised again for that reading's findings. Where they depart from the plan above, they say so. The departures, in short:
 
 - an administrator approves every device address and so sees the addresses that wait (the plan said an administrator does not see another person's);
-- an administrator decides for each person whether they may read and send books, and the same switch gives Download in 2b (the plan: from stage 7; question A5, default taken);
+- an administrator decides for each person whether they may read and send books, and the same switch gives Download in 2b (question A5, default taken);
 - the Gmail sign-in is designed and not built in 2b (question A1, default taken): SMTP with an app password of an account made only for Axis's sending is the one way built;
 - a PDF is sent to a Kindle as it is;
 - Amazon's pages are written out as steps, with no link;
@@ -1194,7 +1194,7 @@ A person who may take books (below) sends a book that Axis keeps in a folder of 
 | Approve, refuse or revoke an address | Yes | No | No | No |
 | Set up sending | Yes | No | No | No |
 
-A requester signs in through the request portal only, which has no books before stage 7 and no reading, sending or download in this change.
+A requester signs in through the request portal only, which has no books before stage 7 and no reading, sending or download in this change (open question 10).
 
 **Device names.** On their account page (`/account`, "Your devices"), a person who may take books keeps up to 10 addresses, each with a name of their own: 1 to 60 characters, such as "Kitchen tablet", unique for that person with case ignored. A name holds no control character, and the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are taken out as it is typed, so that a name cannot be made to read as another on Sending books (N13).
 
@@ -1809,7 +1809,7 @@ Each has a default, which this design and the spec deltas take. Each is marked "
 - **A2. If it is built, whose Google client?** Default taken: each administrator's own Desktop client, "In production" and unverified, finished by a pasted address. A client of the project's needs Google's verification for a sensitive scope before any installation can rely on it. Default taken; the owner may change it.
 - **A3. Amazon's pages: steps only, or links?** Default taken: steps written out in 2b. Links for each Amazon store can come later, once a person has opened each store's address by hand and it is added to `NAMED_HOSTS`. Default taken; the owner may change it.
 - **A4. Who may read and send?** Default taken: a switch for each person, "May read and send books", set by an administrator, off by default for users; always for administrators; never for requesters. Default taken; the owner may change it.
-- **A5. Download for household members in 2b?** The plan gave it to them in stage 7. Default taken: the switch of A4 gives Download in 2b too. A person who may read the whole book in the browser and send it to their own Kindle holds it already, and the switch is the administrator's decision. Default taken; the owner may change it.
+- **A5. Download for household members in 2b?** The first plan gave it to them in stage 7, through the portal too; the owner has since said that nothing more is opened to the internet for now (open question 10). Default taken: the switch of A4 gives Download in 2b, in Axis's own pages. A person who may read the whole book in the browser and send it to their own Kindle holds it already, and the switch is the administrator's decision. Default taken; the owner may change it.
 - **A6. The limits by default.** Default taken: 20 sends for each person and 100 for the installation in any 24 hours, counting the sends queued, running, sent and not known, and not those that failed or were not sent; 25,000,000 bytes when an SMTP server announces no SIZE, `SIZE` alone or `SIZE 0`. Default taken; the owner may change it.
 - **A7. The domains by default.** Default taken: Amazon's domain only, the one in `@kindle.com`; an administrator adds others to `books.device_domains`, and the page warns that a general mail domain opens every address on it, once approved. Default taken; the owner may change it.
 - **A8. A private relay's certificate.** Default taken: trusted through the container's trust store only, with no setting that skips the check. Default taken; the owner may change it.
@@ -3221,7 +3221,171 @@ A book added by a follow is history, not a notice. It is an event that notices o
 
 ## 10. Requests (stage 7)
 
-A request gains the kind `book`: a work, never a series or an author. The person finds it in the portal's Books tab by title or author, and asks; the quota counts books apart from films and seasons (`requests.books_per_window`); the defaults for placement gain a Books library folder and a format profile for requested books; an approval adds the work through the module's own add, as an approval of a film calls `axis_movies_add()`. `axis_requests_new()` takes the module's handle beside the two it takes today, and the portal API's operations that name a kind take `book`. The request's derived states are the book's: Available (in library or handed over), Downloading, Approved, Requested, Declined.
+A person who is not an administrator asks for a book, and an administrator decides. The model is a film's request (`src/requests/`, the change `add-request-portal`), and what is not said here is as for a film. Stage 7 comes in two pull requests:
+
+- **Part 1**: the request engine, the settings, and Axis's own pages (Requests, People who ask, the search results, a title's page and the Books pages). The portal and its API know nothing of a book: they refuse one and list none.
+- **Part 2**: the portal's Books tab and the portal API, by the rules P1 to P20 below.
+
+### What a request for a book is
+
+| # | Rule | Why |
+|---|---|---|
+| Q1 | A request is for one work: a title of the kind `book`. It never names a series, an author, an edition, a format or a file. The pages of a series and of an author show each book with its own Request. | The unit that Axis manages is the work (decision 2). One press must not bring a bibliography. |
+| Q2 | One open request (waiting or approved) for each work. A second person follows it, as for a film. The database holds the rule with a partial unique index. | As for a film. |
+| Q3 | The states are the book's own, worked out when a request is read and never stored (next table). Only the decision is stored. | As for a film: nothing can drift. |
+| Q4 | A work that Books has already is Available, and asking for it makes nothing: a managed book In library or Handed over, a work whose file identification found in a Books folder though no one manages it, and a work found in a Calibre library that Axis reads. | "Handed over" counts as had (open question 5). A file on disk that Axis does not manage is in the library for a film too. |
+| Q5 | A work that Books manages with no file, and that Axis looks for, is what such a film is: a request for it is approved at once as `existing`, counts one against the person, and adds nothing. | As for a film. |
+| Q6 | A work that Books manages and an administrator stopped (Not monitored) is not approved at once: the request waits, and its approval monitors the book again. | Here a book differs: a film in that state reads "Approved: Axis is looking for it", which is not true of it. A person's request must not undo an administrator's stop. |
+
+| A request reads | When (after it is approved) |
+|---|---|
+| Available | The work is had (Q4). |
+| Downloading | A grab is in flight, its download waits for its import, or its file waits in an ingest folder to be taken. |
+| Failed: needs the administrator | Its import is blocked, or its hand-over was not taken in time. |
+| Failed: Axis is looking again | Its last grab failed and nothing is in flight. |
+| Approved | Otherwise. A book not out yet says from when Axis looks for it, at the precision that the provider gives: "expected in March 2027", never a day that nobody gave. |
+| Removed from Axis | An administrator removed the book after the approval. The work can be asked for again. |
+
+Requested, Declined and Withdrawn are the decision itself. A book has no "Partly available", and never "could not be added" (Q8).
+
+### Approving
+
+- **Q7. The add is the Books module's own.** An approval adds the work with the folder and the format profile that the administrator chose, or the defaults, with `added_how` `request`, monitored. The history says "Added by a request of robin." and names who approved it. The search is what follows any add of a book: the scheduler takes the books never searched first, within 15 minutes and within `books.searches_per_run`. A film's approval queues a search at once; a book's does not, since adding a book by hand does not either, and so no number of approvals sends more searches to the indexers than the setting allows. The page says "Axis searches for it within 15 minutes", not that a search started.
+- **Q8. The add and the decision commit together or not at all.** They are one transaction on one connection. A film is approved first and placed after the commit, because its module adds on a connection of its own, and so a film can be "Approved, but could not be added". A book cannot: when the add is refused (the folder is gone, the profile is gone), nothing is decided, the request still waits, and the administrator reads why. So a book's request has no "Try adding it again". What the add reads from the provider (the whole record, a cover) it reads before the transaction, at most 4 seconds, and goes on with what is stored when the provider does not answer: no provider is asked while a lock is held.
+- **Q9. The folder** is a Books folder that Axis keeps or hands over from, never an import folder or a Calibre library. A folder of another kind is refused.
+- **Q10. The defaults** are `requests.books_root` and `requests.books_profile`, set on the Defaults card. While one is not set, each approval asks for it and nothing is approved automatically, as for films. When there is only one Books folder and nothing is set, Axis does not take it: requests for films do not either.
+- **Q11. Declining** is as for a film: a reason, and "Do not ask again", which closes the work to requests.
+
+### Automatic approval, and the books that always wait
+
+`app_user.request_auto_books` is a switch for each person, off, beside the two there are, and `requests.new_auto_books` is what new accounts start with, off. With the switch on, a book is approved at once when both defaults are set and exist and the person has quota left, unless one of these holds. Then the request waits, whatever the switch or a plugin says, and the administrator's row says which:
+
+| `wait_reason` | When | What the administrator reads |
+|---|---|---|
+| `compilation` | The provider marks the work a compilation. | It holds several books in one. |
+| `partial_book` | The provider marks it a part of a book. | It is a part of a book, not a whole one. |
+| `same_book` | It looks like the same book as another work that Books manages or had, or that has an open request (Q12). | The other work by name, with its state and a link. |
+| `removed_before` | A person removed this work from Books. | It was removed from Books before. |
+| `not_monitored` | Books manages it and an administrator stopped it (Q6). | An approval looks for it again. |
+| `unknown_author` | The provider names no author. | Without an author Axis cannot tell its file from another's, nor find out whether Books has it under another record. |
+
+- **Q12. The same book twice.** A provider can list one book as two works, and a translation as a work of its own. Two works look like one book when they share an author's family name and their titles fit, by the rule that identification and the follows use (`axis_books_title_fits()`), or when the title of one is the title of an edition of the other, which is how a translation is found. The check runs when a request is made, against the books that Books manages, has in a folder or a Calibre library, or had and a person removed, and against the works with an open request. It runs again whenever a waiting request is shown to an administrator, so that the row also names what was added or asked for since.
+  - The check never refuses and never blocks: titles that fit can be two books, and a person decides. What it promises is that **no person gets one book twice, through two works, without an administrator having seen the second request**. Two requests that are approved automatically at the same moment for two such works are ordered by one lock, so the second sees the first.
+  - What it cannot see, and the row therefore cannot say: a translation whose title the provider gives on neither work, and an author written with another family name.
+- **Q13. What a requester sees** of such a book: its title and subtitle, its authors, its year, and the mark "Several books in one" or "Part of a book" on its card and on its page. They may ask for it. They are not told that Books may have the book under another record, nor why their request waits: only that it waits for an administrator.
+- **Q14. What an approval adds** is the work that was asked for, never another that looks like it. A compilation is added as the one work it is. A translation is added as the work it is, and the format profile's languages decide which file is taken, so an administrator who approves a French work with a profile for English books gets nothing. The row therefore says the language of the work's editions when they are all of a language that the default profile does not take.
+
+### Quota and settings
+
+- **Q15.** `requests.books_per_window` (5, 0 to 1,000) counts books over the window there is, apart from movies and seasons. `app_user.request_books_limit` is a person's own, and 0 means that the person cannot ask for books. A request counts one. Everything else of the quota is as for a film, with the ceiling of 100 requests in 24 hours over all kinds.
+- **Q16.** A request through the portal counts one against `requests.portal_per_day` and against the person's share of it.
+
+### While Books is off
+
+- **Q17.** No request for a book is made: a post is refused with "books cannot be requested here", and a page of a person who is not an administrator shows no Request, no quota for books and none of their requests for books. Their own request for a book answers as one that does not exist.
+- **Q18.** Nothing is lost. Open requests stay open and show again when Books is on. The Requests page shows them to administrators as what they are, read from the tables, with the sentence "The Books module is switched off."
+- **Q19.** Declining works while Books is off: a decline adds nothing, so it needs no module. It takes effect at once, and its person reads it when Books is on again. Approving is refused, changes nothing, and says to switch Books on.
+- **Q20.** The notices leave out requests for books while Books is off, and so does the notice of missing defaults: nothing can be approved, and the administrator switched it off.
+- **Q21.** An account that is disabled or deleted takes its waiting requests for books with it, whether Books is on or off.
+
+### How a person's look-ups are held to a rate
+
+Hardcover allows the account 60 requests a minute, in bursts of 10, and 5,000 a day, and everything of the installation shares them: administrators' searches, adds, the refresh of follows, identification and the import folder. One search of books is three questions.
+
+What films have: the search box allows each account 12 searches at once and then one every 2 seconds, and TMDb has no limit that this reaches. For books it is not enough: one person at that pace asks Hardcover 90 questions a minute, and spends the day's 5,000 in an hour. So part 1 adds, for books:
+
+- **Q22. A share for the people who are not administrators**, counted in the metadata layer where a question is about to be sent, in questions, whatever page or operation asks and whichever books provider would answer:
+
+  | | At once | Then | In a UTC day |
+  |---|---|---|---|
+  | One person | 18 questions (6 searches) | 18 a minute | 500 |
+  | All of them together | 30 questions (10 searches) | 30 a minute | 1,500 |
+
+  A search counts three and any other look-up one. An answer that the store holds fresh, and a question that is already on its way for someone else, cost nothing. So half of Hardcover's minute, and at least 1,500 questions of its day beside the follows' 2,000, stay for administrators and jobs, whatever the others do.
+- **Q23. Beyond the share nothing is sent.** The page shows what the store holds, and says "You have looked up as many books as Axis allows for now. Try again in 20 seconds." The rest of the page, movies and TV, works as before. The other books provider is not asked in its place. The refusal names no other person and no figure of the shared budget.
+- **Q24.** A search for movies or for TV, of a person who is not an administrator, does not ask for books in the background any more, as an administrator's does to fill the Books tab.
+- **Q25. Pictures give way to questions.** A page of results brings up to 20 covers, which take from the same bucket. A picture now takes a request only while more than half of the bucket is full, for every provider, so that a page of covers cannot make the next question wait.
+- The counts are in memory: a restart begins them again, as with the search box's.
+- An automatic approval reads the work's record before it adds the book (Q8). That question is the person's too, and counts in the share; beyond it the book is added from what is stored.
+
+### Notices
+
+- **Q26.** Each request for a book that waits is a notice of its own for administrators, "Waiting for you": "The book The Saltmere Ledger by Ann Example, asked for by robin, waits for approval, for 2 hours.", with a link to that request's own page, where it is approved or declined. More than five are one notice with their number and a link to the Requests page. Movies and series keep their one notice with the number. It differs from a film's because a notice names its one thing and links to where it is acted on.
+- **Q27.** The person who asked is told as for a film: on My requests, which names the book and links to it. No notice is made for one person until notices for each person exist (question A10 has the same answer).
+- **Q28.** A plugin is asked and told of a book as of a film: `request.decide` with `title_kind` `book`, and the events `request.made`, `request.approved`, `request.placed`, `request.declined`, `request.withdrawn` and `request.removed`. A plugin's approval approves only what the person's switch could.
+
+### Storage (part 1)
+
+One migration, `books_requests`:
+
+- `request`: `book` in the check of `kind`; `book_id` (the managed book, set to null when it is removed) and `book_profile_id` (the format profile), each with its index; the six new values of `wait_reason`; the partial unique index `request_one_open_book`; and checks that a book's request names no movie, series or quality profile, that a movie's or a series' names no book, and that an approved request for a book has its book or is being removed.
+- `request_closed_title`: `book` in the check of `kind`.
+- `app_user`: `request_auto_books` (false) and `request_books_limit` (null).
+- The trigger that closes a request whose title was removed also looks at `book_id`, and the trigger that follows two merged records of a title does for a book what it does for a movie: the approved request stays over the waiting one, and the other's people follow it.
+
+An unknown kind in a row is an error that stops the read, never a movie or a series.
+
+### Layers
+
+`axis_requests_new()` takes the Books module beside the two it takes today, and it may be null: then books cannot be asked for, and rows of books are still read, declined and withdrawn. What differs by kind (its name, its module, its folder's kind, its settings and its columns) is one row of a table in `src/requests/`. The Books module gives the requests layer four things: the facts of works, which works it has without managing them, the works that look like the same book, and an add that works inside a transaction of the caller's. The Books pages show a Request through the shell's title actions, as the search results do, and know nothing of requests.
+
+### The portal and its API (part 2)
+
+Today's rules hold unchanged: the listener, the token, the session proof, the budgets, the closed list of eleven operations, and "a body with a member that its operation does not define is refused whole" (`portal` specification). Each rule here is one that a test can break.
+
+What the portal may ask:
+
+| # | Rule |
+|---|---|
+| P1 | No operation is added. `search`, `title`, `art`, `request`, `requests`, `withdraw`, `whoami` and `hello` can speak of a book. `browse` refuses the kind `book` (422): there are no lists of books. |
+| P2 | The daemon speaks of a book only to a caller that says it knows books: the optional member `books`, true, of `hello`, `whoami`, `title` and `requests`, and the kind `book`, by name, of `search` and `request`. Without it, each answer is what it is today, to the byte: `hello` lists no kind `book`, `requests` leaves books out and pages without them, `title` answers 404 for a book, and a `search` with no kind asks for movies and series only. So a portal of before works with a daemon of after. A portal of after that a daemon of before refuses (422) asks again without the member. |
+| P3 | `request` takes `id` and `kind` and nothing else for a book. `seasons` with the kind `book` is refused (422). No member names a format, a profile, a folder, an edition, an ISBN, a series, an author, another person or an address. |
+| P4 | A number that is no title, a book asked for as a movie or a series, a movie or a series asked for as a book, a book whose adult mark is not known, and any book while Books is off are answered alike: 404, the same body. |
+| P5 | While Books is off: `hello` lists no `book`, `search` with the kind `book` is refused (409, `kind-off`) and asks nobody, `requests` leaves books out even for a caller that knows them, and the portal shows no Books tab. |
+| P6 | `requests` and `withdraw` reach only the caller's own requests. A request for a book of someone else, and one while Books is off, is a 404. |
+| P7 | Nothing reads, sends or gives out a book: there is no file, no chapter, no reading place, no device address and no Download, for any role, and no answer says that such a thing exists. A test holds the list of operations to its eleven names. |
+
+What an answer says of a book, and nothing else:
+
+| # | Rule |
+|---|---|
+| P8 | Members of a title: `id`, `kind`, `name`, `year`, `overview`, `has_poster`, `state` and `asked_by` as for a movie, and for a book also `subtitle`, `authors` (one text), `series` (one text, "Saltmere Cycle, book 3") and `holds` (`several` or `part`, only for a compilation or a part of a book). A test compares the members of a book that has every fact in the store with this list. |
+| P9 | Never: an ISBN or another identifier, an edition, a language, a publisher, a provider's name or key, a format, a profile, a folder, a path, a file's name or size, a Calibre library's or an ingest folder's name, a release, an indexer, a direct source or IRC, a follow, who added it, why it needs attention, and why a request waits. |
+| P10 | `available` is one word for In library, Handed over and in a Calibre library; the portal cannot tell which. `downloading` does not say from where. |
+| P11 | `looks_from` of a book not out yet is a date with the precision that is known: `2027`, `2027-03` or `2027-03-09`. |
+| P12 | Lengths, cut on a character by the daemon before it writes: `name` 300 characters, `subtitle` 200, `authors` 200 (at most five names, then "and others"), `series` 200, `overview` 600. The portal refuses an answer that is longer (its reader is strict) and escapes every text. No text of a provider becomes markup, a link or a header. |
+| P13 | `asked_by` is a requester's name only, and only while names are shown. A decline's reason goes to the person who asked and to followers only. |
+| P14 | A provider's error, its name and its budget are never in an answer. A search that could not be asked carries `stale` true and what the store holds. |
+
+Covers:
+
+| # | Rule |
+|---|---|
+| P15 | `art` takes a title's number and nothing else: no address, reference, hash, size or provider. The daemon reads the cover's reference from its own record, and the provider that owns the cover (which can be another than the record's) from the record too. |
+| P16 | `art` fetches nothing. It answers only a cover that the artwork store holds, at most 4 MiB, of the type JPEG, PNG or WebP by its content. The background fetch that a search or a title starts goes only to the image host that the provider's table names, follows no redirect and sends no token. |
+| P17 | A cover needs a session proof as every operation of a person does, so that covers are shown to the household and not to the public. The portal passes it on as it passes on a movie's poster today. |
+
+Limits:
+
+| # | Rule |
+|---|---|
+| P18 | A search of books is held to the portal's own limits (10 a minute for a person, 30 for all that ask a provider) and to the share of Q22, with the person of the proof. Beyond either it is a 429 with the time to wait, and nothing is sent. The text is at most 100 characters and the pages at most 2. `title` for a book counts in the share when it asks. |
+| P19 | A request for a book is held to the person's quota for books, the ceiling of 24 hours, the portal's day and the person's share of it. The checks are the engine's, in one transaction with the insert: the portal decides nothing. |
+| P20 | No log line of the portal or of its API carries what was typed, a book's title or an author; a line names the title's number. The two readers (the API's body and the portal's answers) keep their fuzz targets, with seeds for each member that a book adds. |
+
+### Left out
+
+Asking for a series or an author. Asking for an edition, a format or a language. Lists of books to browse. A note from the person who asks. Reading and downloading through the portal (open question 10). Telling a requester that Books may have the book under another record.
+
+### Decisions for the owner
+
+Each has a default, which this design takes and the owner may change:
+
+- **G1. Books that always wait** (compilation, part of a book, the same book, removed before, stopped, no author), also for a person whose requests are approved automatically. Default taken: they wait.
+- **G2. The share of Hardcover for people who are not administrators.** Default taken: Q22's figures, as constants, not settings. A person who types slowly makes a search at each pause, so a household of many who search at once can meet the share.
+- **G3. Five books in a window,** as movies and seasons have.
+- **G4. An approval waits for the scheduler,** up to 15 minutes, as an add does. The other way: queue the search with the approval, as a film's.
+- **G5. While Books is off, a person's requests for books are hidden from them** and not only marked.
 
 ## 11. Migrations
 
@@ -3245,7 +3409,7 @@ One migration for each stage that needs one, each only adding tables, columns an
 | 5 | None expected | The author mode is a column `book_follow` has from stage 4. |
 | 6 | `books_sources` | `book_source` (with its host, its quota last read and when), `book_source_use`, `book_source_release`, `book_source_fetch`, `book_source_way`; the protocol `direct` in the checks of `download.protocol`, `import.protocol`, `book_grab` and `book_candidate`; the kind `source` in the check of `download.failure`, and `plugin_grab_facts()` with it. |
 | 6b | `books_irc` | `book_source.kind`, with one row of the kind `irc`; `book_irc` (its settings and state), `book_irc_search` (a question and the list kept), `book_irc_request` (a file asked of a bot); the rests `refused`, `certificate` and `stopped`, the use `kept`, the search's cause `arrived`. Its SQL is in section 5b, "What is stored". |
-| 7 | `books_requests` | The kind `book` and `book_id` on `request`; the switch and the limit for books on `app_user`. |
+| 7 | `books_requests` | The kind `book` on `request` and `request_closed_title`; `request.book_id` and `request.book_profile_id`; six reasons to wait; one open request for each book; the switch and the limit for books on `app_user`; the two triggers of requests, which learn a book (section 10, "Storage"). |
 
 Each is made with `make new-migration`, and each new foreign key gets its index.
 
@@ -3265,7 +3429,7 @@ Each stage stands alone, ends in something the owner can use on their own system
 | 5 | Follow an author. | One. | |
 | 6 | Search and fetch from Library Genesis, then from Project Gutenberg and Standard Ebooks. | Three: the definition format, its engine and the built-in client with made-up sources; then the Book sources page with Library Genesis; then Project Gutenberg and Standard Ebooks. | Fetches from the internet, can hold a source's key and writes files: reviewed. |
 | 6b | Search IRC and receive books from its bots. | Three: the design pass first; then what reads the lines, the offers and the lists of strangers, with the connection helper; then the IRC source. | A new protocol and files from strangers: the design reviewed before code, and each pull request reviewed, by someone who did not write it. |
-| 7 | Let others ask for a book, in Axis and in the portal. | One or two. | Touches the portal API: reviewed. |
+| 7 | Let others ask for a book, in Axis and in the portal. | Two: the requests and Axis's own pages, then the portal and its API. | Requests are what people other than an administrator can reach, and the second touches the portal API: each reviewed. |
 
 The order is the recommendation of "Decisions for the owner", question 4, with stage 2b, which the owner added on 2026-12-15, right after stage 2, and stage 6b, which the owner added the same day, right after stage 6. Stage 2b needs stage 1c, which files books and reads EPUB files; its Download for household members comes with the switch of question A4 (section 6c, question A5, default taken), and requesters never download. Stages 4 and 5 need only stage 1; stage 6 needs only stage 1; stage 6b needs stage 6's built-in client and Book sources page; stage 3 needs stage 2 for its part on the library application. Stage 2c needs stage 1c (the MOBI reader and the import) and the reader and Download of stage 2b, which are built; it does not need the mail client, which waits on checks that only the owner can make (task 10.3), so it can be built first, and brings the ZIP writer that the mail client then uses. Send to Kindle takes the copy when both are built (`/books/kindle/converted-sent`). The task on the EPUB check needs nothing new, and comes before stage 3, whose identification and import folder read real collections. The import folder needs stage 3's identification, and converts through stage 2c when it is built (before it, a MOBI is filed as it is, and converted by `books.convert-check` once stage 2c is built). "Send when it arrives" comes for a book in stage 2b, and for a followed series or author in stages 4 and 5, which bring the follows.
 
@@ -3670,6 +3834,7 @@ The questions that change the design are "Decisions for the owner" below. Smalle
 7. **When the scheduler asks IRC.** Settled by the design pass of stage 6b: only for a wanted book whose last search of the other sources found nothing acceptable, within its daily bounds, and never again for a book after three searches; a search by hand asks it at once (section 5b, "The pace").
 8. **Library Genesis and the download for members together.** Settled on 2026-12-22: Anna's Archive shut down, so a Library Genesis result is fetched from Library Genesis's own download pages.
 9. **The default nickname on IRC.** Settled by the design pass of stage 6b: there is none. The administrator chooses one, and Axis keeps it (question F3, section 5b).
+10. **Reading and downloading through the request portal.** Not part of stage 7: the owner said that nothing more is to be opened to the internet for now. What is built stays as it is: the switch "May read and send books" for each person, in Axis's own pages only (questions A4 and A5). To open it later needs a decision of the owner and a design of its own, reviewed before code: which roles, whether the switch or another one, how a file is streamed through the portal without the portal holding it, and what a stolen session could take. Until then rule P7 of section 10 holds.
 
 The revision of 2026-12-17 adds its questions where they are decided, each with the default taken: C1 to C9 for the converter (section 6e), D1 and D2 for the EPUB check (section 6f), and E1 to E6 for the import folder (section 7). The design pass of stage 6b adds F1 to F9 (section 5b). The import folder's scope, books first and Movies and TV afterwards, is not a question: the owner decided it on 2026-12-17.
 
