@@ -933,6 +933,7 @@ What is attacked:
 - [ ] 12.6 From stage 2b: a book's file given to a browser (its type, its file name, a book made to run script in the reader's pages under the content security policy), and mail (an address or a title made to add a header or a recipient, a book sent to an address that no administrator approved).
   - [x] 12.6.1 A heading inside the `br` of a heading ended the first heading early in a browser, and the two writers wrote it differently (finding 6). What a file puts inside a void element is placed after it, as its siblings; the seed `heading-in-br` is in the corpora of `fuzz-book-chapter` and `fuzz-book-chapter-served`, each run two minutes; `/book-read/chapter/content-model`, `/book-read/views-write-the-same-on-seeds`.
 - [ ] 12.7 From stage 7: a requester who asks beyond the quota, for a book that a rule refuses, or through the portal for what only an administrator may do.
+- [ ] 12.5.3 Newznab's error description is cut to 200 characters when it is parsed, before the indexer's key is blanked (`src/indexer/axis-indexer-newznab-parse.c`), so a key that the cut ends stays in part; and only Hardcover's tokens are blanked in part. Found by the fix pass of 12.5, not fixed.
 - [ ] 12.8 The fuzz targets of the module: that each one reaches the code it names, asserts what the database and the file system need of the result and not only that nothing crashes, and has seeds for each finding above.
 
 How it ends:
