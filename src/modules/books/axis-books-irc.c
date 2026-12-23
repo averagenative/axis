@@ -965,8 +965,12 @@ axis_books_irc_note_renamed(
 	const gchar         *nick,
 	GError             **error
 ){
-	g_autofree gchar *text = g_strdup_printf("The network gave Axis the nickname %s: the nickname %s belongs to someone else "
-		"there. Choose another one.", nick, irc->nickname);
+	/* (No nickname: what is said of the source may be said beyond its card,
+	 * and the card shows the nickname set.) */
+	const gchar *text = "The network gave Axis another nickname: the one set here belongs to someone else there. Choose "
+		"another one.";
+
+	(void)nick;
 
 	return note(books, irc, "UPDATE book_source SET refusal = $2, refused_at = now(), updated_at = now() WHERE id = $1::bigint"
 		" AND rest_reason IS NULL", 2, text, NULL, error);
@@ -1205,9 +1209,12 @@ settle_searches(
 
 	if (!source->enabled)
 		return fail_searches(conn, id, revision, "true", "IRC was switched off.", error);
-	if (g_strcmp0(source->rest_reason, "refused") == 0)
-		return fail_searches(conn, id, revision, "true", source->refusal != NULL ? source->refusal : "IRC refused Axis.",
-			error);
+	if (g_strcmp0(source->rest_reason, "refused") == 0) {
+		/* (A book's search is read by those who are not administrators too.) */
+		g_autofree gchar *said = axis_books_irc_refusal_plain(source->refusal);
+
+		return fail_searches(conn, id, revision, "true", said != NULL ? said : "IRC refused Axis.", error);
+	}
 	/* (A question that is with the bot is worth its answer: other searches of
 	 * the next 30 days use it.) */
 	return fail_searches(conn, id, revision, "q.revision <> $2::integer", "IRC has another network, channel or search bot "
@@ -1656,8 +1663,12 @@ not_asked_now(
 	if (asking->has_it)
 		return g_strdup("The book has a file, was handed over, or has a download in hand.");
 	if (source->rest_reason != NULL && (source->rest_until_us == 0 ||
-	        source->rest_until_us > source->now_us + (gint64)AXIS_BOOKS_IRC_STOPPED_S * G_USEC_PER_SEC))
-		return g_strdup_printf("%s See Book sources.", source->refusal != NULL ? source->refusal : "The source rests.");
+	        source->rest_until_us > source->now_us + (gint64)AXIS_BOOKS_IRC_STOPPED_S * G_USEC_PER_SEC)) {
+		/* (Axis's own words: what the network said is the card's alone.) */
+		g_autofree gchar *said = axis_books_irc_refusal_plain(source->refusal);
+
+		return g_strdup_printf("%s See Book sources.", said != NULL ? said : "The source rests.");
+	}
 	if (person && source->searches_today >= source->searches_day)
 		return source->searches_day == 1 ? g_strdup("The one search of today is used up. The next is possible from 00:00 UTC.") :
 			g_strdup_printf("The %u searches of today are used up. The next is possible from 00:00 UTC.", source->searches_day);

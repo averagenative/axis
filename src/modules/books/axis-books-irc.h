@@ -519,7 +519,9 @@ axis_books_irc_note_said(
 	GError             **error
 );
 
-/* The network gave Axis another nickname: said on the source's row. */
+/* The network gave Axis another nickname (@nick): said on the source's row,
+ * without either nickname, since what is said of the source goes beyond its
+ * card. */
 gboolean
 axis_books_irc_note_renamed(
 	AxisBooks           *books,

@@ -292,7 +292,7 @@ data_of(
 	const AxisJsonNode *root = axis_json_doc_get_root(doc);
 	const AxisJsonNode *data;
 
-	if (axis_meta_json_graphql_refused(LABEL, root, NULL, error))
+	if (axis_meta_json_graphql_refused(LABEL, root, NULL, NULL, error))
 		return NULL;
 	data = axis_json_member(root, "data");
 	if (axis_json_type(data) != AXIS_JSON_OBJECT) {

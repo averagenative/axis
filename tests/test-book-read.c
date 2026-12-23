@@ -423,6 +423,11 @@ test_content_model(void)
 		"<div>x<p>y</p></div>");
 	/* A heading in a heading. */
 	assert_page("<h1>a<h2>b</h2></h1><h2><em><h3>c</h3></em></h2>", "<h1>ab</h1><h2><em><h3>c</h3></em></h2>");
+	/* What is inside a void element goes after it, as a browser puts it: a
+	 * heading in the br of a heading is then a heading in a heading
+	 * (add-books-module, task 12.6). */
+	assert_page("<h1>a<br><h2>b</h2></br>c</h1>", "<h1>a<br />bc</h1>");
+	assert_page("<p>x<wbr><em>y</em></wbr>z<hr><p>w</p></hr></p>", "<div>x<wbr /><em>y</em>z<hr /><p>w</p></div>");
 	/* An a in an a. */
 	assert_page("<p><a href=\"ch2.xhtml\">x<b><a href=\"text/c3.xhtml\">y</a></b></a></p>",
 		"<p><a href=\"/books/7/read/2\">x<b>y</b></a></p>");

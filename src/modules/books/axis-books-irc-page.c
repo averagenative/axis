@@ -15,6 +15,7 @@
 
 #include <string.h>
 
+#include "modules/books/axis-books-irc-words.h"
 #include "modules/books/axis-books-source-private.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -888,6 +889,7 @@ axis_books_irc_attention(
 	g_autoptr(AxisDbResult) row = NULL;
 	const gchar *reason;
 	const gchar *refusal;
+	g_autofree gchar *plain = NULL;
 	g_autofree gchar *tail = NULL;
 	AxisAttentionItem *item;
 	gboolean stopped;
@@ -908,7 +910,10 @@ axis_books_irc_attention(
 	if (axis_db_result_get_n_rows(row) == 0)
 		return TRUE;
 	reason = axis_db_result_get_text(row, 0, 0);
-	refusal = axis_db_result_get_text(row, 0, 1);
+	/* Axis's own words: what the network said, even blanked, is the card's
+	 * alone, and a notice goes beyond Axis. */
+	plain = axis_books_irc_refusal_plain(axis_db_result_get_text(row, 0, 1));
+	refusal = plain;
 	waiting = number_at(row, 4);
 	since = number_at(row, 3);
 	stopped = g_strcmp0(reason, "refused") == 0 || g_strcmp0(reason, "certificate") == 0;

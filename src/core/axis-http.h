@@ -94,6 +94,7 @@
 #include <gio/gio.h>
 #include <glib.h>
 
+#include "core/axis-http-blank.h"
 #include "core/axis-http-origin.h"
 #include "core/axis-outbound.h"
 
@@ -193,6 +194,10 @@ typedef gboolean (*AxisHttpTakeFunc)(
  * @take_data: (closure take)
  * @idle_ms: with @public_only: how long the server may send nothing, 0 for
  *   as long as the whole request may take
+ * @offsite_user_agent: (nullable): the User-Agent of a request that a
+ *   redirect takes off the origin (to an image host, or an indexer's site);
+ *   %NULL is @user_agent.  A provider that asks for a contact address in
+ *   @user_agent gets it, and the host that it sends Axis to does not
  *
  * Fields added later are at the end: a config made with memset() to zero
  * and the fields it needs behaves as before.
@@ -218,6 +223,7 @@ typedef struct
 	AxisHttpTakeFunc      take;
 	gpointer              take_data;
 	guint                 idle_ms;
+	const gchar          *offsite_user_agent;
 } AxisHttpConfig;
 
 /**
@@ -450,7 +456,8 @@ axis_http_parse_ratelimit_reset(
 	gint64       now_s
 );
 
-/* Text safe to store and show: @text cleaned, @token blanked out. */
+/* Text safe to store and show: @text cleaned, @token blanked out, then cut
+ * to @max_chars (blanked before the cut, so that no part of it is left). */
 gchar *
 axis_http_scrub(
 	const gchar *text,

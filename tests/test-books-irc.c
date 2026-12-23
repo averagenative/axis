@@ -574,6 +574,9 @@ test_nickname_taken(Fixture *fx, gconstpointer data)
 		" FROM book_source WHERE kind = 'irc'");
 	assert_q(fx, "waiting", "SELECT state FROM book_irc_search");
 	assert_q(fx, "0", "SELECT failures FROM book_irc");
+	/* (Not the nickname: what is said of the source goes beyond its card.) */
+	assert_q(fx, "Axis's nickname is in use at the network, and so are its variants.",
+		"SELECT refusal FROM book_source WHERE kind = 'irc'");
 }
 
 static void
@@ -594,8 +597,8 @@ test_nickname_changed(Fixture *fx, gconstpointer data)
 	axis_books_irc_visit_info_clear(&info);
 	/* and the row says to choose another. */
 	said = axis_test_sources_q(&fx->s, "SELECT refusal FROM book_source WHERE kind = 'irc'");
-	g_assert_cmpstr(said, ==, "The network gave Axis the nickname Guest1234: the nickname " NICK " belongs to someone else "
-		"there. Choose another one.");
+	g_assert_cmpstr(said, ==, "The network gave Axis another nickname: the one set here belongs to someone else there. Choose "
+		"another one.");
 	g_assert_cmpuint(axis_test_irc_count(fx->irc, "NICK "), ==, 1);
 }
 
@@ -617,11 +620,11 @@ static const Refusal refusals[] = {
 	/* The words of a kill or a ban, with which the server closes the
 	 * connection, and no line before them. */
 	{ NULL, "ERROR :Closing Link: %n[home.example.net] (Killed (Warden (no bots please)))",
-	  "The network put Axis out: \"Closing Link: " NICK "[home.example.net] (Killed (Warden (no bots please)))\"." },
+	  "The network put Axis out: \"Closing Link: Axis (Killed (Warden (no bots please)))\"." },
 	{ NULL, "ERROR :Closing Link: %n[home.example.net] (\00304G-lined\003: programs are not allowed)",
-	  "The network put Axis out: \"Closing Link: " NICK "[home.example.net] (G-lined: programs are not allowed)\"." },
+	  "The network put Axis out: \"Closing Link: Axis (G-lined: programs are not allowed)\"." },
 	{ "NICK ", "ERROR :Closing Link: [home.example.net] (User has been BANNED from this network)",
-	  "The network put Axis out: \"Closing Link: [home.example.net] (User has been BANNED from this network)\"." },
+	  "The network put Axis out: \"Closing Link: Axis (User has been BANNED from this network)\"." },
 	{ "JOIN ", ":" AXIS_TEST_IRC_SERVER " 470 %n #shelf #overflow :Forwarding to another channel\n:%n!axis@home.example.net JOIN"
 	  " :#overflow", "The network sends Axis to another channel, #overflow, and not to #shelf." },
 	{ "JOIN ", ":%n!axis@home.example.net JOIN :#overflow",
@@ -639,8 +642,63 @@ static const Refusal refusals[] = {
 	{ "NICK ", ":" AXIS_TEST_IRC_SERVER " 432 * " NICK " :Erroneous nickname",
 	  "The network refuses the nickname: \"Erroneous nickname\"." },
 	{ ASKS, ":" AXIS_TEST_IRC_SERVER " 404 %n #shelf :Cannot send to channel",
-	  "Axis cannot speak in the channel #shelf: \"Cannot send to channel\"." }
+	  "Axis cannot speak in the channel #shelf: \"Cannot send to channel\"." },
+	/* The usual words of a ban name the nickname and the household's address
+	 * (add-books-module, task 12.5): neither is kept. */
+	{ NULL, "ERROR :Closing Link: %n[~axis@198.51.100.23] (G-lined: no bots from 198.51.100.23 or 2001:db8::23)",
+	  "The network put Axis out: \"Closing Link: Axis (G-lined: no bots from *** or ***)\"." },
+	{ NULL, ":Keeper!keeper@staff.example.org KICK #shelf %n :%n (~axis@198.51.100.23) is a bot, SALTMERE_READER",
+	  "Axis was removed from the channel #shelf by one of its operators: \"Axis *** is a bot, Axis\"." }
 };
+
+/* Whether @text holds Axis's nickname (in any case), an address, or the
+ * network's words, which only the card on Book sources shows. */
+static void
+assert_plain(const gchar *text)
+{
+	g_autofree gchar *small = g_ascii_strdown(text, -1);
+
+	g_assert_null(strstr(small, NICK));
+	g_assert_null(strstr(text, "198.51.100"));
+	g_assert_null(strstr(text, "2001:db8"));
+	g_assert_null(strstr(text, "\""));
+}
+
+/* What the people who are not administrators, and the notice, are told of
+ * the stop: Axis's own sentence, the part of @says before the network's
+ * words (add-books-module, task 12.5). */
+static void
+assert_told_plainly(
+	Fixture     *fx,
+	const gchar *says
+){
+	const gchar *words = strstr(says, ": \"");
+	g_autofree gchar *own = words != NULL ? g_strdup_printf("%.*s.", (gint)(words - says), says) : g_strdup(says);
+	g_autofree gchar *want = g_strdup_printf("%s See Book sources.", own);
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *failed = NULL;
+	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func((GDestroyNotify)axis_attention_item_free);
+	g_autoptr(GError) error = NULL;
+	AxisAttentionReading reading;
+	AxisBooksIrcAsked asked = AXIS_BOOKS_IRC_ASKED_NOT;
+	const AxisAttentionItem *item;
+
+	g_assert_true(axis_books_irc_ask(fx->s.books, fx->book, TRUE, TRUE, FALSE, &asked, &why, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(why, ==, want);
+	assert_plain(why);
+	failed = axis_test_sources_q(&fx->s, "SELECT coalesce(string_agg(message, ' | '), '') FROM book_irc_search");
+	assert_plain(failed);
+	memset(&reading, 0, sizeof(reading));
+	reading.now_us = g_get_real_time();
+	reading.deadline_ms = AXIS_ATTENTION_DEADLINE_MS;
+	g_assert_true(axis_books_irc_attention(fx->s.books, &reading, items, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(items->len, ==, 1);
+	item = g_ptr_array_index(items, 0);
+	assert_plain(item->tail);
+	g_assert_nonnull(strstr(item->href, "/books/sources"));
+}
 
 /* The source has stopped: nothing is sent, whatever time goes by, until a
  * person tries the connection. */
@@ -661,6 +719,7 @@ assert_stopped(
 
 	assert_q(fx, "refused true", "SELECT rest_reason || ' ' || (rest_until = 'infinity') FROM book_source WHERE kind = 'irc'");
 	assert_q(fx, says, "SELECT refusal FROM book_source WHERE kind = 'irc'");
+	assert_told_plainly(fx, says);
 	axis_test_irc_reset(fx->irc);
 	axis_test_irc_forget(fx->irc);
 	for (i = 0; i < 3; i++) {
@@ -793,9 +852,9 @@ test_closed_in_other_words(Fixture *fx, gconstpointer data)
 	be_asked(fx);
 	axis_test_irc_say(fx->irc, "ERROR :Closing Link: %n[home.example.net] (Ping timeout: 240 seconds)");
 	visit_over(fx);
-	assert_q(fx, "no_answer 1 The network closed the connection: \"Closing Link: the_banned_reader[home.example.net] (Ping timeout:"
-		" 240 seconds)\".", "SELECT rest_reason || ' ' || round(extract(epoch FROM rest_until - now()) / 60) || ' ' || refusal FROM"
-		" book_source WHERE kind = 'irc'");
+	assert_q(fx, "no_answer 1 The network closed the connection: \"Closing Link: Axis (Ping timeout: 240 seconds)\".",
+		"SELECT rest_reason || ' ' || round(extract(epoch FROM rest_until - now()) / 60) || ' ' || refusal FROM book_source"
+		" WHERE kind = 'irc'");
 	assert_q(fx, "waiting 1", "SELECT state || ' ' || tries FROM book_irc_search");
 }
 
@@ -2130,16 +2189,18 @@ test_list_words(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_test_irc_wait(fx->irc, 1, ASKS "Sorry We're Closed Sample", WAIT));
 	axis_test_irc_say(fx->irc, ":search!s@bots.example.org NOTICE %n :\00304Your search for \002\"Sorry We're Closed Sample\"\002 "
 		"has been accepted.");
-	axis_test_irc_say(fx->irc, ":search!s@bots.example.org NOTICE %n :Sorry, your search for \"Too Many Lanterns Sample\" returned 0 "
-		"matches");
+	axis_test_irc_say(fx->irc, ":search!s@bots.example.org NOTICE %n :Sorry %n, your search for \"Too Many Lanterns Sample\" returned 0 "
+		"matches (from 198.51.100.23)");
 	axis_test_irc_say(fx->irc, "PING :the-end");
 	g_assert_true(axis_test_irc_wait(fx->irc, 1, "PONG :the-end", WAIT));
 	assert_q(fx, "asked", "SELECT state FROM book_irc_search");
 	axis_test_irc_offer_now(fx->irc, &offer);
 	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state FROM book_irc_search", "listed", WAIT));
-	/* The last words are kept, clean, with whose they are. */
+	/* The last words are kept, clean, with whose they are, and without Axis's
+	 * nickname or the address that the network saw (add-books-module, task
+	 * 12.2.2). */
 	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT said_by || ': ' || said FROM book_irc",
-		"search: Sorry, your search for \"Too Many Lanterns Sample\" returned 0 matches", WAIT));
+		"search: Sorry Axis, your search for \"Too Many Lanterns Sample\" returned 0 matches (from ***)", WAIT));
 
 	/* Not now: a quarter of an hour, and then once more. */
 	axis_test_irc_on_first(fx->irc, 1, ASKED, ":search!s@bots.example.org NOTICE %n :Search denied. Take your earlier list first.");
@@ -3465,6 +3526,8 @@ main(int argc, char **argv)
 	ADD_CASE("/books/irc/refused/password", test_refused, GUINT_TO_POINTER(12));
 	ADD_CASE("/books/irc/nickname/refused", test_refused, GUINT_TO_POINTER(13));
 	ADD_CASE("/books/irc/refused/cannot-speak", test_refused, GUINT_TO_POINTER(14));
+	ADD_CASE("/books/irc/refused/glined-address", test_refused, GUINT_TO_POINTER(15));
+	ADD_CASE("/books/irc/refused/kick-names-axis", test_refused, GUINT_TO_POINTER(16));
 	ADD_CASE("/books/irc/refused/turned-away", test_turned_away, NULL);
 	ADD_CASE("/books/irc/not-let-in/rejoin", test_not_let_in, GUINT_TO_POINTER(0));
 	ADD_CASE("/books/irc/not-let-in/closed", test_not_let_in, GUINT_TO_POINTER(1));

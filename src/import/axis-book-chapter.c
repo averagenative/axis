@@ -1416,6 +1416,24 @@ place(
 		node_free(node);
 		return;
 	}
+	/* A void element holds nothing: what came inside it in the file goes after
+	 * it, beside it, as a browser puts it (a heading inside a br of a heading
+	 * would end that heading early).  Both writers then write the same. */
+	if (axis_book_tag_is_void(node->tag)) {
+		GPtrArray *children = node->children;
+
+		node->children = NULL;
+		g_ptr_array_add(out, node);
+		for (i = 0; children != NULL && i < children->len; i++) {
+			AxisBookNode *child = g_ptr_array_index(children, i);
+
+			g_ptr_array_index(children, i) = NULL;
+			place(child, parent, depth, in_a, out, conv);
+		}
+		if (children != NULL)
+			g_ptr_array_unref(children);
+		return;
+	}
 	if (node->tag == AXIS_BOOK_TAG_TABLE) {
 		GPtrArray *children = node->children;
 		g_autoptr(GPtrArray) after = g_ptr_array_new();
