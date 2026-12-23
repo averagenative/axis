@@ -2074,7 +2074,8 @@ test_remove_since(Fixture *fx, gconstpointer data)
  * gets a temporary name beside the book's file that it is exchanged with, and
  * its claimed name back: one rename each, which never replaces a name; only
  * from and to the work area, only by names of those two kinds, only the inode
- * that was checked, and not on read-only storage. */
+ * that was checked, and not on read-only storage.  Its data is flushed first:
+ * a file's, on the guard's disk, and nothing else's. */
 static void
 test_import_stage(Fixture *fx, gconstpointer data)
 {
@@ -2137,6 +2138,18 @@ test_import_stage(Fixture *fx, gconstpointer data)
 	g_assert_no_error(error);
 	g_assert_cmpuint(inode_of(claimed), ==, ino);
 	g_assert_cmpuint(maybe_inode(staged), ==, 0);
+	{
+		gint fd = openat(work, claim, O_RDONLY | O_CLOEXEC);
+
+		g_assert_cmpint(fd, >=, 0);
+		g_assert_true(axis_volume_write_flush_file(guard, fd));
+		axis_volume_write_test_fail_file_sync(TRUE);
+		g_assert_false(axis_volume_write_flush_file(guard, fd));
+		axis_volume_write_test_fail_file_sync(FALSE);
+		close(fd);
+		g_assert_false(axis_volume_write_flush_file(guard, folder));
+		g_assert_false(axis_volume_write_flush_file(guard, -1));
+	}
 	close(work);
 	close(folder);
 }

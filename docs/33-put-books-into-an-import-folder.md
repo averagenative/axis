@@ -72,7 +72,8 @@ Axis also refuses to remove an import folder, or to change its kind, while
 it's moving one of the folder's files, or while it keeps one of them in the
 work area of its disk. The folder's record is the one that says where that
 file is. Let Axis finish, or move the file where you want it, and then try
-again.
+again. For the same reason, Axis refuses to remove the Books folder that a
+file is on its way into, and the book that the file is for.
 
 Axis never scans an import folder as a library folder, and no book has it
 as its library folder.
@@ -309,7 +310,9 @@ file:
    and name that the file gets, and each file of the book that it replaces.
    When the book has several files, Axis replaces all of them. When the
    folder's format profile names the format of the book's file before the
-   format of the new one, the page says so.
+   format of the new one, the page says so. When other files wait for the
+   same book, the page also says which of them go to the recycle folder once
+   the new file is filed, and which stay.
 4. Select **Force import, and recycle the MOBI file**.
 
 Within a minute, Axis files the EPUB file, and then moves the MOBI file to
@@ -346,7 +349,9 @@ middle. It files and records the new file before it moves the other one. When
 both have the same name, Axis first gives the book's file a second name in
 the recycle folder, and then exchanges the two names in one step. When Axis
 starts again, it finishes what it began. If the book's file changed in the
-meantime, Axis undoes it instead.
+meantime, Axis undoes it instead. If Axis can't look into the book's folder
+then, for example because you renamed the folder, it touches neither file. The
+file's card says what Axis waits for, and Axis goes on by itself once it can.
 
 Axis doesn't offer **Force import** for a book whose file was handed to an
 ingest folder, or for a book that has no file now.
@@ -487,6 +492,12 @@ file without reading it, until fewer wait.
 | A cover or a folder stays after its book was filed | A file in the folder waits for you, is an archive, or is one that Axis doesn't know, or the cover is at the top of the import folder or in a folder above the book's folder, or the folder never held a book file that Axis saw. | Deal with the file that waits, or remove what Axis doesn't know yourself. |
 | "A better format than the file Axis has" | The book has a file of a format that the folder's profile names after this one. Axis never replaces a book's file by itself. | To use the better format, select **Force import**. To keep the book's file, select **Delete this file** or **Dismiss**. |
 | "Axis did not force the import of this file, and the book keeps its file" | Something changed after you selected **Force import**, or a disk refused. The text says what. | Put right what it names, then select **Force import** again if you still want to. |
+| "Axis waits for the folder ..., which is not there now" | Axis stopped while it exchanged two files of the same name, and the book's folder was renamed, moved or deleted before Axis went on. | Put the folder back under its old name. If you deleted it, make an empty folder of that name: Axis then ends the import, and says where the book's old file is. |
+| "Axis waits, since it cannot look into the folder", or "cannot read the file" | The same, and the user that Axis runs as can't open the book's folder or the file, or the disk fails. | Let that user read and write the folder, or mend the disk. Axis goes on within a minute. |
+| "This file is the book's file now. Axis waits before it records that" | The new file is in place, but the disk or the folder refuses the last step. | Put right what the text names. Axis tries again each minute. |
+| "Axis did not finish the Force import of this file" | The book's file was moved, replaced, or deleted while Axis was stopped, or before it began. | Read what the text says of each file. When the old file is in the recycle folder, put it back from **Duplicates**, then **Recycled duplicates**, before its time is over. |
+| **Nothing is replaced** with "This file is the book's own file" | The file in the import folder is a hard link of the book's file: one file with two names. | Nothing to replace. Select **Delete this file** if you don't want it in the import folder. |
+| **Not removed** with "Axis is moving a file of an import folder to this book now" | You removed a book, or its Books folder, while Axis was filing a file there. | Wait a minute or two, then try again. If it stays, the **Import folder** page says what Axis waits for. |
 | **Nothing is replaced** with "The page is out of date" | The file, a file of the book, or the folder that it's filed into changed after the page showed it. | Open **Force import** again, and look at what it would replace now. |
 | **Nothing is replaced** with "is not on its disk as the library records it" | The book's file changed on the disk since the last scan. | Scan the library, then select **Force import** again. |
 | "which Axis still has to move to the recycle folder of its disk" in the **Moved in the last hour** card | The new file is filed, and the disk of the replaced file can't be written to now. | Nothing: Axis tries again by itself. The book has both files until then. |
@@ -538,9 +549,14 @@ file without reading it, until fewer wait.
   book's file, which undoes it; a file, a file of the book, or a folder that
   is not what the page showed; a disk that can't be written to, before and
   after the new file is filed; and the replaced file deleted from the recycle
-  folder at its time. The page is covered by `tests/test-web-books.c`. Not yet
-  run with a built `axisd`, on a file system without hard links, or with two
-  real disks.
+  folder at its time. After the review of the change, on 2026-12-23, also: the
+  book's folder renamed, deleted or closed to Axis after a stop, a file that
+  can't be read or flushed to the disk, the new file changed or taken away
+  before Axis recorded it, the Books folder and the book refused their
+  removal meanwhile, a hard link of the book's own file, and other files that
+  wait for the same book. The page is covered by `tests/test-web-books.c`.
+  Not yet run with a built `axisd`, on a file system without hard links, with
+  two real disks, or through a power cut.
 - Covered by the test suite, with a real database and real folders
   (`tests/test-books-import-folder.c`, on 2026-12-18): a file filed and its
   book added, a file still being copied, a modification time in the past,

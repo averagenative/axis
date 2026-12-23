@@ -2016,6 +2016,154 @@ test_import_folder_force(Fixture *fx, gconstpointer data)
 	axis_books_import_folder_test_clock(0);
 }
 
+/* The import folder's settings, by the database. */
+static void
+import_cleans_up(
+	Fixture  *fx,
+	gboolean  on
+){
+	axis_test_db_exec(fx->t->db, on ? "UPDATE book_import_folder SET cleanup = true" :
+		"UPDATE book_import_folder SET cleanup = false");
+}
+
+static void
+retention(
+	Fixture     *fx,
+	const gchar *value
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_RETENTION, value, &error));
+	g_assert_no_error(error);
+}
+
+/*
+ * Force import when other files wait for the same book: the page that asks
+ * names each one that goes to the recycle folder because of this one, and for
+ * how long, and says of the others that they stay, and why.  A file whose
+ * Force import a stop left in the middle says on its card what Axis waits
+ * for, with nothing to select; its book is not removed meanwhile.  And what
+ * the pages promise holds when recycled files are kept for no time.
+ */
+static void
+test_import_folder_force_others(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) first = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 12000, 'e');
+	g_autoptr(GByteArray) better = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 13000, 'f');
+	g_autoptr(GByteArray) second = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 14000, 'g');
+	g_autoptr(GByteArray) third = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 15000, 'h');
+	g_autofree gchar *item = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *remove = NULL;
+	AxisTestReply reply;
+	gint64 offset = 0;
+
+	(void)import_folders(fx);
+	drop_book(fx, "first.epub", first);
+	import_settle(fx, &offset);
+	axis_test_db_exec(fx->t->db, "UPDATE book_file SET format = 'mobi'");
+	drop_book(fx, "new.epub", better);
+	import_settle(fx, &offset);
+	item = axis_test_db_query(fx->t->db, "SELECT id FROM book_import_item WHERE path = 'new.epub'");
+	page = g_strdup_printf("/books/import-folder/%s/force", item);
+
+	/* No other file waits: nothing is said of any. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_lacks(reply.body, "What else waits for this book");
+	axis_test_reply_clear(&reply);
+
+	/* One that goes with this one, and how long it is kept. */
+	drop_book(fx, "a <b>second.epub", second);
+	import_settle(fx, &offset);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "What else waits for this book");
+	assert_contains(reply.body, "<li>a &lt;b&gt;second.epub (EPUB, ");
+	assert_contains(reply.body, "), in the import folder inbox</li>");
+	assert_contains(reply.body, "Once the new file is filed, Axis takes this file for a second copy of the book, moves it "
+		"to the recycle folder of its disk, and deletes it from there after 2 days. To keep it, move it out of the import "
+		"folder first.");
+	assert_lacks(reply.body, "wait on:");
+	assert_lacks(reply.body, "<b>second");
+	assert_csp_clean(reply.body);
+	save_page("import-folder-force-others.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Two, of which one would wait on: a better format than the new file. */
+	drop_book(fx, "third.epub", third);
+	import_settle(fx, &offset);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Axis takes these files for second copies of the book, moves them to the recycle folder of "
+		"their disks, and deletes them from there after 2 days. To keep one of them, move that one out of the import "
+		"folder first.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET format = 'azw3' WHERE path IN ('new.epub',"
+		" 'a <b>second.epub')");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Axis takes this file for a second copy of the book");
+	assert_contains(reply.body, "These stay in the import folder, and wait on:");
+	assert_contains(reply.body, "<li>third.epub (EPUB, ");
+	assert_contains(reply.body, "), in the import folder inbox: the folder&#39;s format profile names its format before "
+		"the new file&#39;s</li>");
+	axis_test_reply_clear(&reply);
+
+	/* Kept for no time. */
+	retention(fx, "0");
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "Once the new file is filed, Axis takes this file for a second copy of the book, and moves "
+		"it to the recycle folder of its disk, which keeps nothing now (import.recycle_retention is 0): it is deleted for "
+		"good at the next clean-up, within the hour, and cannot be brought back. To keep it, move it out of the import "
+		"folder first.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/import-folder?done=forced");
+	assert_contains(reply.body, "Axis files the file in place of its book&#39;s within a minute, and the book&#39;s "
+		"history says so. If it cannot, the file waits here again, and says why.");
+	assert_lacks(reply.body, "and lists it under Moved in the last hour");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/books/import-folder?done=chosen");
+	assert_contains(reply.body, "The book is chosen. Axis files the file within a minute, and the book&#39;s history says "
+		"so.");
+	axis_test_reply_clear(&reply);
+	retention(fx, "172800");
+
+	/* Clean up after filing off: they stay, and nothing says that one goes. */
+	import_cleans_up(fx, FALSE);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "These also wait for the book. They stay in the import folder, and wait on:");
+	assert_contains(reply.body, "<li>a &lt;b&gt;second.epub (");
+	assert_contains(reply.body, "), in the import folder inbox: Clean up after filing is off for that folder</li>");
+	assert_lacks(reply.body, "for a second copy of the book");
+	axis_test_reply_clear(&reply);
+
+	/* One that waits in the middle of its Force import. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET state = 'placing', token = gen_random_uuid(), reason ="
+		" 'force_waits', reason_text = 'Axis waits for the folder /srv/<u>x, which is not there now.' WHERE path ="
+		" 'new.epub'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "Axis waits for the folder /srv/&lt;u&gt;x, which is not there now.");
+	card = g_strdup_printf("/books/import-folder/%s/", item);
+	assert_lacks(reply.body, card);
+	assert_csp_clean(reply.body);
+	save_page("import-folder-force-waits.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "Axis stopped while it put this file in the place of its book&#39;s file, and waits before "
+		"it goes on: the page says for what");
+	axis_test_reply_clear(&reply);
+	remove = axis_test_db_query(fx->t->db, "SELECT '/books/' || id || '/remove' FROM book");
+	reply = post_as(fx, fx->admin, "/books", remove, "confirm=yes");
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Not removed");
+	assert_contains(reply.body, "Axis is moving a file of an import folder to this book now, and what says where the files "
+		"are would go with the book. Axis finishes that within a minute or two, unless the Import folder page says what it "
+		"waits for: once it has finished, try again.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book"), ==, 1);
+	axis_books_import_folder_test_clock(0);
+}
+
 /* "Try the import again" is offered only for a file whose import can end
  * another way: by what the file waits for. */
 static void
@@ -3747,6 +3895,7 @@ main(int argc, char **argv)
 		test_import_folder_held_and_grouped);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/delete", Fixture, NULL, test_import_folder_delete);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/force", Fixture, NULL, test_import_folder_force);
+	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/force-others", Fixture, NULL, test_import_folder_force_others);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/try-again", Fixture, NULL, test_import_folder_try_again);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/cleanup-setting", Fixture, NULL,
 		test_import_folder_cleanup_setting);

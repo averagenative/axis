@@ -123,7 +123,8 @@ G_BEGIN_DECLS
  *   such profile or folder); the message names the field
  * @AXIS_BOOKS_ERROR_REFUSED: a grab refused by a rule, or one that needs a
  *   tick it did not have
- * @AXIS_BOOKS_ERROR_IN_FLIGHT: a grab of the book is in flight
+ * @AXIS_BOOKS_ERROR_IN_FLIGHT: a grab of the book is in flight, or a file
+ *   of an import folder is on its way to it
  * @AXIS_BOOKS_ERROR_UNUSABLE: no usable download client, or the book's
  *   folder is not online
  * @AXIS_BOOKS_ERROR_EXPIRED: the search that found the release has expired
@@ -535,7 +536,9 @@ axis_books_edit(
 );
 
 /* Stops managing a book (its work stays in the metadata layer); its
- * history keeps its name. */
+ * history keeps its name.  Refused with %AXIS_BOOKS_ERROR_IN_FLIGHT, saying
+ * what to wait for, while Axis moves a file of an import folder to the book,
+ * or a file of it that one replaced to the recycle folder. */
 gboolean
 axis_books_remove(
 	AxisBooks    *self,

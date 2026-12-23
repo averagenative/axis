@@ -499,6 +499,10 @@ axis_volume_write_test_fail_publish_sync(gboolean fail);
 void
 axis_volume_write_test_fail_folder_sync(gboolean fail);
 
+/* Tests: while @fail, axis_volume_write_flush_file() fails (as with EIO). */
+void
+axis_volume_write_test_fail_file_sync(gboolean fail);
+
 /* Tests: while @refuse, axis_volume_write_settle() is refused the change of
  * owner and group (as with EPERM), even of a file that has them already. */
 void
@@ -527,6 +531,16 @@ gboolean
 axis_volume_write_flush_dir(
 	AxisVolumeGuard *guard,
 	gint             dir
+);
+
+/* Flushes the data of the regular file @fd (on the guard's filesystem; open
+ * for reading is enough) to the disk: for a file that another program wrote,
+ * and that Axis moves by a rename, before the file that it replaces loses a
+ * name.  Changes nothing.  %FALSE when it could not be flushed. */
+gboolean
+axis_volume_write_flush_file(
+	AxisVolumeGuard *guard,
+	gint             fd
 );
 
 /**

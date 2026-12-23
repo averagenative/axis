@@ -591,14 +591,16 @@ fail:
 	return FALSE;
 }
 
-/* Why an import folder of Books cannot be changed or removed now (@what:
- * "remove it"): files of it that Axis is moving, or keeps in the work area
- * of its disk, which its rows are the one record of, or files of it, or of
- * a book that a file of it replaced, that
- * Axis is moving to the recycle folder of its disk (their removal's row goes
- * with the folder); *@why %NULL when none is.  Inside the caller's
- * transaction, the folder's row locked (a removal holds it shared while it
- * records its move). */
+/* Why an import folder of Books, or the Books folder that one files into,
+ * cannot be changed or removed now (@what: "remove it"): files of it that
+ * Axis is moving, or keeps in the work area of its disk, which its rows are
+ * the one record of; files that Axis is moving into it, or a copy that it
+ * keeps there under a temporary name, whose row names the folder; or files
+ * of it, or of a book that a file of it replaced, that Axis is moving to the
+ * recycle folder of its disk (what says where they are goes with the
+ * folder); *@why %NULL when none is.  Inside the caller's transaction, the
+ * folder's row locked (a move and a removal hold it shared while they record
+ * themselves). */
 static gboolean
 import_claims_refusal(
 	AxisDbConn   *conn,
@@ -611,6 +613,7 @@ import_claims_refusal(
 	const gchar *params[1];
 	gint64 n = 0;
 	gint64 removing = 0;
+	gint64 into = 0;
 
 	*why = NULL;
 	params[0] = id_text;
@@ -619,13 +622,25 @@ import_claims_refusal(
 	                       " (SELECT count(*) FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id"
 	                       " WHERE m.root_id = $1::bigint AND c.state = 'moving')"
 	                       " + (SELECT count(*) FROM book_import_replace p JOIN book_import_item i ON i.id = p.item_id"
-	                       " JOIN import_recycle c ON c.id = p.recycle_id WHERE i.root_id = $1::bigint"
-	                       " AND i.state = 'done' AND c.state = 'moving')", 1, params, &claims, error))
+	                       " JOIN import_recycle c ON c.id = p.recycle_id WHERE (i.root_id = $1::bigint"
+	                       " OR p.root_id = $1::bigint) AND i.state = 'done' AND c.state = 'moving'),"
+	                       " (SELECT count(*) FROM book_import_item WHERE dest_root_id = $1::bigint"
+	                       " AND (state = 'placing' OR (state = 'held' AND dest_temp IS NOT NULL)))", 1, params, &claims,
+	                       error))
 		return FALSE;
 	axis_db_result_get_int64(claims, 0, 0, &n);
 	axis_db_result_get_int64(claims, 0, 1, &removing);
+	axis_db_result_get_int64(claims, 0, 2, &into);
+	if (n == 0 && into > 0) {
+		*why = g_strdup_printf("Axis is moving %" G_GINT64_FORMAT " file%s of an import folder into this folder, or "
+			"keeps %s here under a temporary name, and the record of where %s would go with the folder. The Import "
+			"folder page under Books says what Axis waits for, when it waits, and where such a copy is: let Axis finish, "
+			"or move the copy where you want it, then %s.", into, into == 1 ? "" : "s", into == 1 ? "its copy" :
+			"their copies", into == 1 ? "it is" : "they are", what);
+		return TRUE;
+	}
 	if (n == 0 && removing > 0) {
-		*why = g_strdup_printf("Axis is moving %" G_GINT64_FORMAT " file%s of this import folder to the recycle "
+		*why = g_strdup_printf("Axis is moving %" G_GINT64_FORMAT " file%s of this folder to the recycle "
 			"folder of its disk, and this folder's record is the one that says where %s. Axis finishes that on its "
 			"next run of the import folder job (or, after a stop, within minutes): wait for it, then %s.", removing,
 			removing == 1 ? "" : "s", removing == 1 ? "it goes" : "they go", what);

@@ -171,12 +171,17 @@ guide_line(void)
 	return HTMX_NODE(line);
 }
 
-/* The notice a page shows after an action came back to it. */
+/* The notice a page shows after an action came back to it.  (The row of a
+ * file filed is kept for as long as a recycled file, so "Moved in the last
+ * hour" lists it only when that is an hour or more.) */
 static HtmxNode *
-done_notice(HtmxRequest *request)
-{
+done_notice(
+	HtmxRequest *request,
+	gint64       retention_s
+){
 	const gchar *done = htmx_request_get_query_param(request, "done");
 	const gchar *text = NULL;
+	gboolean listed = retention_s >= 3600;
 
 	if (g_strcmp0(done, "saved") == 0)
 		text = "Saved. Axis looks at the folder again within a minute.";
@@ -185,10 +190,12 @@ done_notice(HtmxRequest *request)
 	else if (g_strcmp0(done, "retried") == 0)
 		text = "Axis tries the import again within a minute.";
 	else if (g_strcmp0(done, "forced") == 0)
-		text = "Axis files the file in place of its book's within a minute, and lists it under Moved in the last hour. "
-			"If it cannot, the file waits here again, and says why.";
+		text = listed ? "Axis files the file in place of its book's within a minute, and lists it under Moved in the last "
+			"hour. If it cannot, the file waits here again, and says why." : "Axis files the file in place of its book's "
+			"within a minute, and the book's history says so. If it cannot, the file waits here again, and says why.";
 	else if (g_strcmp0(done, "chosen") == 0)
-		text = "The book is chosen. Axis files the file within a minute, and lists it under Moved in the last hour.";
+		text = listed ? "The book is chosen. Axis files the file within a minute, and lists it under Moved in the last "
+			"hour." : "The book is chosen. Axis files the file within a minute, and the book's history says so.";
 	else if (g_strcmp0(done, "deleted") == 0)
 		text = "Deleted: Axis moved the file to the recycle folder of its disk, and lists it under Moved to the "
 			"recycle folder.";
@@ -361,6 +368,7 @@ page_run(
 	        " OR (i.state = 'identifying' AND i.reason = 'provider')"
 	        " OR (i.state = 'done' AND i.claim_name IS NOT NULL AND i.reason IS NOT NULL)"
 	        " OR (i.reason = 'failed' AND i.state IN ('settling', 'checking', 'identifying', 'placing'))"
+	        " OR (i.reason = '" AXIS_BOOKS_IMPORT_FORCE_WAITS "' AND i.state = 'placing')"
 	        " ORDER BY i.kind <> 'book', r.name, i.path, i.id LIMIT 1100", 0, NULL, &work->items, &work->error) ||
 	    !axis_db_pool_exec(self->pool, "SELECT i.id, r.name, i.path, coalesce(i.book_id, 0), i.dest_dir, i.dest_name,"
 	        " d.name, i.added_book FROM book_import_item i JOIN library_root r ON r.id = i.root_id"
@@ -729,8 +737,9 @@ item_row(
 	if (g_strcmp0(reason, "several") == 0 || g_strcmp0(reason, "not_added") == 0 ||
 	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0)
 		add_candidates(request, HTMX_NODE(node), id, axis_db_result_get_text(items, row, 14));
-	/* A file being moved when its handling failed: Axis takes it up again
-	 * by itself, and nothing is offered meanwhile. */
+	/* A file being moved when its handling failed, or whose Force import
+	 * waits (its text says for what): Axis takes it up again by itself, and
+	 * nothing is offered meanwhile. */
 	if (g_strcmp0(state, "placing") == 0)
 		return HTMX_NODE(node);
 	actions = htmx_div_new();
@@ -871,7 +880,7 @@ page_done(
 	ADD(content, axis_web_page_intro("Put book files into an import folder, and Axis files each into your library: "
 		"it waits until a file stops changing, checks it, finds its book, and moves it. The files that need you "
 		"are listed here."));
-	notice = done_notice(request);
+	notice = done_notice(request, work->retention_s);
 	if (notice != NULL)
 		ADD(content, notice);
 	ADD(content, guide_line());
@@ -1754,6 +1763,72 @@ recycled_words(const GPtrArray *olds)
 		"old");
 }
 
+/* The other files that wait for the book (@force->others): which of them go
+ * to the recycle folder once this one is filed, and which stay, and why. */
+static void
+add_others(
+	HtmxDiv                    *content,
+	const AxisBooksImportForce *force,
+	gint64                      retention_s
+){
+	HtmxNode *card;
+	guint going = 0;
+	guint k;
+
+	if (force->others->len == 0)
+		return;
+	card = axis_web_storage_card("What else waits for this book");
+	for (k = 0; k < 2; k++) {
+		HtmxUl *list = NULL;
+		guint i;
+
+		for (i = 0; i < force->others->len; i++) {
+			const AxisBooksImportOther *other = g_ptr_array_index(force->others, i);
+			g_autofree gchar *shown = NULL;
+			g_autofree gchar *size = NULL;
+			g_autofree gchar *line = NULL;
+
+			if (other->recycled != (k == 0))
+				continue;
+			shown = shown_path(other->path);
+			size = g_format_size_full(other->size, G_FORMAT_SIZE_IEC_UNITS);
+			line = g_strdup_printf("%s (%s, %s), in the import folder %s%s", shown, other->format != AXIS_BOOK_FORMAT_NONE ?
+				axis_book_format_label(other->format) : "a book file", size, other->folder_name, other->recycled ? "" :
+				other->better ? ": the folder's format profile names its format before the new file's" :
+				": Clean up after filing is off for that folder");
+			if (list == NULL)
+				list = htmx_ul_new();
+			ADD(list, htmx_li_new_with_text(line));
+			if (other->recycled)
+				going++;
+		}
+		if (list == NULL)
+			continue;
+		if (k == 0) {
+			g_autofree gchar *when = axis_import_retention_words(retention_s);
+			g_autofree gchar *text = retention_s > 0 ? g_strdup_printf("Once the new file is filed, Axis takes %s for %s of "
+				"the book, moves %s to the recycle folder of %s, and deletes %s from there %s. To keep %s, move %s out of the "
+				"import folder first.", going > 1 ? "these files" : "this file", going > 1 ? "second copies" :
+				"a second copy", going > 1 ? "them" : "it", going > 1 ? "their disks" : "its disk", going > 1 ? "them" :
+				"it", when, going > 1 ? "one of them" : "it", going > 1 ? "that one" : "it") :
+				g_strdup_printf("Once the new file is filed, Axis takes %s for %s of the book, and moves %s to the recycle "
+				"folder of %s, which keeps nothing now (import.recycle_retention is 0): %s deleted for good at the next "
+				"clean-up, within the hour, and cannot be brought back. To keep %s, move %s out of the import folder first.",
+				going > 1 ? "these files" : "this file", going > 1 ? "second copies" : "a second copy", going > 1 ?
+				"them" : "it", going > 1 ? "their disks" : "its disk", going > 1 ? "they are" : "it is", going > 1 ?
+				"one of them" : "it", going > 1 ? "that one" : "it");
+
+			ADD(card, list);
+			ADD(card, axis_web_storage_text("notice notice-warning", text));
+		} else {
+			ADD(card, axis_web_storage_text(NULL, going > 0 ? "These stay in the import folder, and wait on:" :
+				"These also wait for the book. They stay in the import folder, and wait on:"));
+			ADD(card, list);
+		}
+	}
+	ADD(content, card);
+}
+
 /* The page that asks: which file is filed, where and as what, which files
  * of the book it replaces, where those go and for how long, and what goes
  * with them. */
@@ -1854,6 +1929,7 @@ force_page(
 		"and the book's history says what replaced what. If one of these files changes before Axis gets to it, Axis "
 		"replaces nothing, and the file waits on the Import folder page again."));
 	ADD(content, card);
+	add_others(content, force, work->retention_s);
 
 	{
 		g_autofree gchar *file = g_strdup_printf("%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT ":%"

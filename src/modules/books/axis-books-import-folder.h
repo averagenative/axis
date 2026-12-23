@@ -178,6 +178,9 @@ axis_books_import_item_retry(
 /* Why a second copy waits after a person's Force import that could not be
  * done: the reason of its row, whose text says what stopped it. */
 #define AXIS_BOOKS_IMPORT_FORCE_FAILED "force_failed"
+/* Why a file that Axis is moving stays in the middle of its Force import: the
+ * reason of its row, whose text says what Axis waits for. */
+#define AXIS_BOOKS_IMPORT_FORCE_WAITS "force_waits"
 
 /**
  * AxisBooksImportOld: a file of a book, which a Force import replaces
@@ -217,6 +220,25 @@ typedef struct
 } AxisBooksImportOld;
 
 /**
+ * AxisBooksImportOther: another file that waits for the same book, when one
+ * is forced: Axis judges it again, against the file that the book has then
+ * @path: its path in the import folder @folder_name (stored form)
+ * @better: whether its import folder's format profile names it before the
+ *   forced file, so that it waits on
+ * @recycled: whether it goes to the recycle folder of its disk then, as a
+ *   second copy ("Clean up after filing"); it stays where it is when not
+ */
+typedef struct
+{
+	gchar          *path;
+	gchar          *folder_name;
+	AxisBookFormat  format;
+	guint64         size;
+	gboolean        better;
+	gboolean        recycled;
+} AxisBooksImportOther;
+
+/**
  * AxisBooksImportForce: what a Force import would do, for the page that asks
  * @item_id: the file of the import folder
  * @folder_name: the import folder's name
@@ -228,6 +250,8 @@ typedef struct
  *   before this one, in a sentence
  * @olds: (element-type AxisBooksImportOld): every file of the book that Axis
  *   lists as present, each of which goes to the recycle folder of its disk
+ * @others: (element-type AxisBooksImportOther): the other files that wait for
+ *   the book
  */
 typedef struct
 {
@@ -241,6 +265,7 @@ typedef struct
 	gchar                 *dest_path;
 	gchar                 *worse;
 	GPtrArray             *olds;
+	GPtrArray             *others;
 } AxisBooksImportForce;
 
 void

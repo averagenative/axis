@@ -254,10 +254,11 @@ sync_dir(gint dir)
 }
 
 /* Tests: the directory fsyncs after a publish or a swap fail; those of a
- * folder made, and of a folder flushed for what is in it, fail; settling a
- * work-area file is refused its owner. */
+ * folder made, and of a folder flushed for what is in it, fail; the flush of
+ * a file's data fails; settling a work-area file is refused its owner. */
 static gint fail_publish_sync;
 static gint fail_folder_sync;
+static gint fail_file_sync;
 static gint refuse_owner;
 
 void
@@ -270,6 +271,12 @@ void
 axis_volume_write_test_fail_folder_sync(gboolean fail)
 {
 	g_atomic_int_set(&fail_folder_sync, fail ? 1 : 0);
+}
+
+void
+axis_volume_write_test_fail_file_sync(gboolean fail)
+{
+	g_atomic_int_set(&fail_file_sync, fail ? 1 : 0);
 }
 
 void
@@ -309,6 +316,26 @@ axis_volume_write_flush_dir(
 	if (guard == NULL || !on_guard_fs(guard, dir, NULL))
 		return FALSE;
 	return sync_folder(dir);
+}
+
+gboolean
+axis_volume_write_flush_file(
+	AxisVolumeGuard *guard,
+	gint             fd
+){
+	struct stat st;
+
+	if (guard == NULL || !on_guard_fs(guard, fd, NULL) || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+		return FALSE;
+	if (g_atomic_int_get(&fail_file_sync)) {
+		g_debug("storage: fsync of a file failed: %s (a test's)", g_strerror(EIO));
+		return FALSE;
+	}
+	if (fsync(fd) != 0 && errno != EINVAL) {
+		g_debug("storage: fsync of a file failed: %s", g_strerror(errno));
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* ── Directories ────────────────────────────────────────────────── */
