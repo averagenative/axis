@@ -810,7 +810,7 @@ test_own_ids(Fixture *fx, gconstpointer data)
 		assert_has(error->message, ids[i]);
 		assert_has(error->message, "is kept for the sources that are built into Axis");
 	}
-	n = axis_test_sources_q(fx, "SELECT count(*) FROM book_source");
+	n = axis_test_sources_q(fx, "SELECT count(*) FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "0");
 	{
 		g_autofree gchar *near = g_strdup_printf("%sid: axiom-shelf.one\n%s", parts[0], parts[1]);
@@ -856,7 +856,7 @@ test_shipped_ids(Fixture *fx, gconstpointer data)
 	g_assert_false(axis_books_sources_install(fx->books, other_case, strlen(other_case), "root", NULL, &error));
 	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
 	g_clear_error(&error);
-	n = axis_test_sources_q(fx, "SELECT count(*) FROM book_source");
+	n = axis_test_sources_q(fx, "SELECT count(*) FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "0");
 	/* Axis's own text is installed, again, and from the card. */
 	g_assert_true(axis_books_sources_install(fx->books, shipped, strlen(shipped), "root", NULL, &error));
@@ -870,7 +870,7 @@ test_shipped_ids(Fixture *fx, gconstpointer data)
 		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
 	}
 	g_free(n);
-	n = axis_test_sources_q(fx, "SELECT name || ' ' || version FROM book_source");
+	n = axis_test_sources_q(fx, "SELECT name || ' ' || version FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "Library Genesis 1");
 }
 
@@ -1022,11 +1022,13 @@ test_daily_limit(Fixture *fx, gconstpointer data)
 
 	/* Yesterday's does not count; today's does. */
 	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind, used_at) SELECT id, 'fetch',"
-		" (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 minute') AT TIME ZONE 'UTC' FROM book_source");
+		" (date_trunc('day', now() AT TIME ZONE 'UTC') - interval '1 minute') AT TIME ZONE 'UTC' FROM book_source"
+		" WHERE kind <> 'irc'");
 	info = axis_test_sources_info(fx, id);
 	g_assert_cmpuint(info->fetches_today, ==, 0);
 	g_assert_cmpstr(info->trouble, ==, NULL);
-	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source"
+		" WHERE kind <> 'irc'");
 	g_clear_pointer(&info, axis_books_source_info_free);
 	info = axis_test_sources_info(fx, id);
 	g_assert_cmpuint(info->fetches_today, ==, 1);
@@ -1177,10 +1179,11 @@ test_patience(Fixture *fx, gconstpointer data)
 	if (GPOINTER_TO_UINT(data) == 0) {
 		/* The limit a minute, reached 10 seconds ago. */
 		axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind, used_at) SELECT id, 'search', now() -"
-			" interval '10 seconds' FROM book_source");
+			" interval '10 seconds' FROM book_source WHERE kind <> 'irc'");
 	} else {
 		/* The wait, begun 10 seconds ago by something else's request. */
-		axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '50 seconds'");
+		axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '50 seconds'"
+			" WHERE kind <> 'irc'");
 	}
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "indexer_error");
 	g_assert_cmpint(g_get_monotonic_time() - begun, <, 20 * G_USEC_PER_SEC);
@@ -1265,7 +1268,8 @@ test_search_meanwhile(Fixture *fx, gconstpointer data)
 		memset(&limits, 0, sizeof(limits));
 		limits.wait_s = 15;
 		g_assert_true(axis_books_sources_set_limits(fx->books, what.source, -1, &limits, &error));
-		axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '15 seconds'");
+		axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '15 seconds'"
+			" WHERE kind <> 'irc'");
 		thread = g_thread_new("switch", switch_off_soon, &what);
 	} else {
 		axis_test_plex_clear_routes(fx->site);
@@ -1342,7 +1346,7 @@ test_clock(Fixture *fx, gconstpointer data)
 	limits.searches_day = 1;
 	limits.wait_s = 2;
 	g_assert_true(axis_books_sources_set_limits(fx->books, id, -1, &limits, &error));
-	axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '3 years'");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET next_request_at = now() + interval '3 years' WHERE kind <> 'irc'");
 	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind, used_at, book_id, answered) SELECT s.id, k,"
 		" now() + interval '3 years', b.id, true FROM book_source s, book b, unnest(ARRAY['search', 'fetch']) k");
 	info = axis_test_sources_info(fx, id);
@@ -1354,7 +1358,8 @@ test_clock(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(g_get_monotonic_time() - begun, >, 1900000);
 	g_assert_cmpint(g_get_monotonic_time() - begun, <, 20 * G_USEC_PER_SEC);
 	g_assert_cmpuint(axis_test_plex_count(fx->site, "/search.json"), ==, 1);
-	next = axis_test_sources_q(fx, "SELECT next_request_at <= now() + interval '2 seconds' FROM book_source");
+	next = axis_test_sources_q(fx, "SELECT next_request_at <= now() + interval '2 seconds' FROM book_source"
+		" WHERE kind <> 'irc'");
 	g_assert_cmpstr(next, ==, "t");
 }
 
@@ -1391,7 +1396,7 @@ rests(
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "indexer_error");
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, asked);
 	/* An hour later it is asked again. */
-	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second' WHERE kind <> 'irc'");
 	later = axis_test_sources_info(fx, id);
 	g_assert_cmpstr(later->trouble, ==, NULL);
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "indexer_error");
@@ -1430,7 +1435,7 @@ test_challenge(Fixture *fx, gconstpointer data)
 		"Axis does not ask it again before ");
 	g_assert_cmpstr(noticed_kind, ==, "books.source");
 	/* The hour is over, and nothing says that it is mended. */
-	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second'");
+	axis_test_db_exec(fx->t->db, "UPDATE book_source SET rest_until = now() - interval '1 second' WHERE kind <> 'irc'");
 	assert_notice(fx, id, "look: The book source Public Shelf answered with a browser challenge", "The next search asks it "
 		"again.");
 	if (GPOINTER_TO_UINT(data) == 0) {
@@ -1532,7 +1537,8 @@ test_stale_form(Fixture *fx, gconstpointer data)
 		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED);
 		assert_has(error->message, "Public Shelf was changed since you opened this page");
 		assert_has(error->message, "Look at its card again");
-		saved = axis_test_sources_q(fx, "SELECT (secret IS NOT NULL)::text || ' ' || host FROM book_source");
+		saved = axis_test_sources_q(fx, "SELECT (secret IS NOT NULL)::text || ' ' || host FROM book_source"
+			" WHERE kind <> 'irc'");
 		g_assert_cmpstr(saved, ==, "false other-mirror.example");
 	}
 	/* What was looked at last is saved. */
@@ -1686,7 +1692,7 @@ test_longest_rest(Fixture *fx, gconstpointer data)
 		fault.text = g_strdup_printf("It said %s.", steps[i].reason);
 		g_assert_true(axis_books_source_note(fx->books, g_ptr_array_index(sources, 0), &fault, &error));
 		axis_books_source_fault_clear(&fault);
-		now = axis_test_sources_q(fx, "SELECT rest_reason || ' ' || refusal FROM book_source");
+		now = axis_test_sources_q(fx, "SELECT rest_reason || ' ' || refusal FROM book_source WHERE kind <> 'irc'");
 		g_assert_cmpstr(now, ==, expected);
 	}
 	/* Its key set again, and another host: what the old one said is late. */
@@ -1697,13 +1703,13 @@ test_longest_rest(Fixture *fx, gconstpointer data)
 	fault.rest_s = 3600;
 	fault.text = g_strdup("It may be parked.");
 	g_assert_true(axis_books_source_note(fx->books, g_ptr_array_index(sources, 0), &fault, &error));
-	rest = axis_test_sources_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source");
+	rest = axis_test_sources_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(rest, ==, "none");
 	g_assert_true(axis_books_source_load(fx->books, "true", NULL, &again, &error));
 	g_assert_true(axis_books_source_note(fx->books, g_ptr_array_index(again, 0), &fault, &error));
 	axis_books_source_fault_clear(&fault);
 	g_free(rest);
-	rest = axis_test_sources_q(fx, "SELECT rest_reason FROM book_source");
+	rest = axis_test_sources_q(fx, "SELECT rest_reason FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(rest, ==, "not_itself");
 }
 
@@ -1728,7 +1734,7 @@ test_quota_then_fails(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
 	axis_test_sources_settle(fx);
 	rest = axis_test_sources_q(fx, "SELECT rest_reason || ' ' || quota_left || ' ' || (rest_until > now() + interval '17 hours')"
-		" || ' ' || refusal FROM book_source");
+		" || ' ' || refusal FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(rest, ==, "quota 0 true Public Shelf has no downloads left.");
 }
 
@@ -1847,7 +1853,7 @@ test_another_host(Fixture *fx, gconstpointer data)
 		" '%%elsewhere.example.net%%'");
 	g_assert_cmpstr(blocked, ==, "1");
 	/* The source itself did nothing wrong. */
-	rest = axis_test_sources_q(fx, "SELECT rest_reason FROM book_source");
+	rest = axis_test_sources_q(fx, "SELECT rest_reason FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(rest, ==, NULL);
 }
 
@@ -2338,7 +2344,8 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 		quick = g_strconcat(parts[0], "\n  wait: 0\n", parts[1], NULL);
 		/* (A file may not take the id of a shipped definition: the row is changed.) */
 		{
-			g_autofree gchar *sql = g_strdup_printf("UPDATE book_source SET definition = $axis$%s$axis$", quick);
+			g_autofree gchar *sql = g_strdup_printf("UPDATE book_source SET definition = $axis$%s$axis$"
+				" WHERE kind <> 'irc'", quick);
 
 			axis_test_db_exec(fx->t->db, sql);
 		}
@@ -2397,7 +2404,8 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 		static const gchar *const rests[] = { "none", "none", "not_itself", "not_itself", "no_answer", "none" };
 		g_autofree gchar *how = axis_test_sources_q(fx, "SELECT CASE WHEN state = 'fetched' THEN 'fetched - - -' ELSE state || ' ' ||"
 			" fault || ' ' || counted || ' ' || (SELECT count(*) FROM book_blocklist) END FROM book_source_fetch");
-		g_autofree gchar *rest = axis_test_sources_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source");
+		g_autofree gchar *rest = axis_test_sources_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source"
+			" WHERE kind <> 'irc'");
 
 		g_assert_cmpstr(how, ==, ends[n]);
 		g_assert_cmpstr(rest, ==, rests[n]);
@@ -2472,7 +2480,8 @@ test_md5_once(Fixture *fx, gconstpointer data)
 	guint i;
 
 	axis_test_sources_install(fx, text, TRUE);
-	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'fetch' FROM book_source"
+		" WHERE kind <> 'irc'");
 	axis_test_sources_install(fx, desk, TRUE);
 	axis_test_sources_lists(fx, result);
 	desk_answers(fx, 404, "{}");
@@ -2668,7 +2677,7 @@ test_new_revision(Fixture *fx, gconstpointer data)
 		assert_q(fx, "SELECT fault || ' ' || counted || ': ' || message FROM book_source_fetch", "source false: Public Shelf was "
 			"changed since it listed this release: it has another host or another definition. The next search asks it anew.");
 		assert_q(fx, "SELECT count(*) FROM book_blocklist", "0");
-		assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source", "none");
+		assert_q(fx, "SELECT coalesce(rest_reason, 'none') FROM book_source WHERE kind <> 'irc'", "none");
 		g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, asked);
 		g_assert_cmpuint(axis_test_plex_n_requests(other), ==, 0);
 	} else {

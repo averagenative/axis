@@ -18,6 +18,9 @@ its releases are weighed with theirs.
 > Genesis are under copyright, and courts in several countries have acted
 > against it.
 
+A channel of an IRC network is a direct source too, built into Axis, with a
+page of its own: [Get books from IRC](38-get-books-from-irc.md).
+
 Movies and TV have no direct sources. See
 [Connect indexers and download clients](03-connect-indexers-and-download-clients.md)
 for those, and [Download a video from YouTube](17-download-from-youtube.md)
@@ -198,8 +201,8 @@ wrong answer for "nothing found".
 
 ## What Axis doesn't do yet
 
-- Library Genesis is the one source that comes with Axis. Project Gutenberg,
-  Standard Ebooks and IRC are planned.
+- Library Genesis is the one site that comes with Axis, beside IRC. Project
+  Gutenberg and Standard Ebooks are planned.
 - Axis reads one kind of Library Genesis site, the one whose search is at
   `/index.php?req=`.
 - Axis never passes a browser challenge or a captcha, and uses no other

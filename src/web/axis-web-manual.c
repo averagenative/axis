@@ -92,6 +92,9 @@ axis_web_manual_read_clear(AxisWebManualRead *read)
 	axis_acquire_search_info_free(read->search);
 	g_clear_pointer(&read->candidates, g_ptr_array_unref);
 	g_clear_pointer(&read->holds, g_ptr_array_unref);
+	g_clear_pointer(&read->where, g_ptr_array_unref);
+	if (read->more != NULL && read->more_free != NULL)
+		read->more_free(read->more);
 	memset(read, 0, sizeof(*read));
 }
 
@@ -520,6 +523,7 @@ typedef struct
 {
 	const AxisAcquireCandidate *c;
 	const gchar                *holds;
+	const gchar                *where;	/* (nullable) in place of its indexer */
 	AxisAcquireGroup            group;
 	gint                        quality;	/* the ladder's order, -1 unknown */
 	gboolean                    force;		/* ruled out, and offered Grab it by force */
@@ -958,7 +962,8 @@ release_row(
 		HtmxSpan *indexer = htmx_span_new();
 		HtmxSpan *detail = htmx_span_new();
 
-		htmx_node_set_text_content(HTMX_NODE(indexer), c->indexer != NULL ? c->indexer : "An indexer");
+		htmx_node_set_text_content(HTMX_NODE(indexer), row->where != NULL ? row->where : c->indexer != NULL ? c->indexer :
+			"An indexer");
 		htmx_element_add_class(HTMX_ELEMENT(detail), "range-detail");
 		htmx_node_set_text_content(HTMX_NODE(detail), where);
 		ADD(cell, indexer);
@@ -1043,6 +1048,7 @@ results_card(
 
 		row->c = c;
 		row->holds = read->holds != NULL && i < read->holds->len ? g_ptr_array_index(read->holds, i) : NULL;
+		row->where = read->where != NULL && i < read->where->len ? g_ptr_array_index(read->where, i) : NULL;
 		row->group = axis_acquire_candidate_group(c);
 		row->quality = quality_order(work->reg, c->quality);
 		row->force = row->group == AXIS_ACQUIRE_GROUP_RULED_OUT && forceable(work, c);
@@ -1298,6 +1304,12 @@ page_done(Work *work)
 		if (work->read.automatic != NULL)
 			ADD(actions, axis_web_browser_link(work->read.automatic, "The last automatic search's releases"));
 		ADD(content, actions);
+	}
+	if (work->reg->info->more != NULL) {
+		HtmxNode *more = work->reg->info->more(work->request, &work->target, &work->read);
+
+		if (more != NULL)
+			ADD(content, more);
 	}
 	ADD(content, results_card(work, admin));
 	axis_web_notice_end(&notice);

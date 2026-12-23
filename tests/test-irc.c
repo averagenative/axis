@@ -1,11 +1,12 @@
 /*
  * test-irc.c - the readers of the IRC source of books: a line and the
- * writer of one, the offer of a file, and the search bot's list
+ * writer of one, the offer of a file, the search bot's list, a message's
+ * words, a channel's names, the question for a book, and what a bot says
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Everything here reads what strangers send (irc/axis-irc-line.h,
- * modules/books/axis-books-irc-list.h): no server, no connection and no
- * database.  Titles, authors, nicknames and hosts are made up.
+ * irc/axis-irc-text.h, modules/books/axis-books-irc-list.h and -words.h): no
+ * server, no connection and no database.  Titles, authors, nicknames and hosts are made up.
  */
 
 #include <gio/gio.h>
@@ -15,7 +16,9 @@
 #include "import/axis-book-file.h"
 #include "import/axis-book-zip-write.h"
 #include "irc/axis-irc-line.h"
+#include "irc/axis-irc-text.h"
 #include "modules/books/axis-books-irc-list.h"
+#include "modules/books/axis-books-irc-words.h"
 
 /* ── A stream's lines ───────────────────────────────────────────── */
 
@@ -267,6 +270,26 @@ test_line_write(void)
 	g_assert_null(axis_irc_ctcp_answer_new("Shelf Bot", "VERSION", "x"));
 	g_assert_null(axis_irc_ctcp_answer_new("#shelf", "VERSION", "x"));
 	g_assert_null(axis_irc_ctcp_answer_new("a,b", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("", "VERSION", "x"));
+	/* To a server, by its name. */
+	line = axis_irc_ctcp_answer_new("irc-2.example.org", "VERSION", "x");
+	g_assert_cmpstr(line, ==, "NOTICE irc-2.example.org :\001VERSION x\001\r\n");
+	g_free(line);
+	g_assert_null(axis_irc_ctcp_answer_new("irc..example.org", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new(".example.org", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("example.", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("irc.example.org,#shelf", "VERSION", "x"));
+	g_assert_null(axis_irc_ctcp_answer_new("irc.example.org x", "VERSION", "x"));
+	{
+		g_autofree gchar *label = g_strnfill(61, 'a');
+		g_autofree gchar *longest = g_strconcat(label, ".b", NULL);
+		g_autofree gchar *longer = g_strconcat(label, ".bc", NULL);
+
+		line = axis_irc_ctcp_answer_new(longest, "VERSION", "x");
+		g_assert_nonnull(line);
+		g_free(line);
+		g_assert_null(axis_irc_ctcp_answer_new(longer, "VERSION", "x"));
+	}
 }
 
 /* ── CTCP and DCC ───────────────────────────────────────────────── */
@@ -292,6 +315,24 @@ test_ctcp(void)
 		g_assert_cmpuint(ctcp.length, ==, 0);
 	}
 	g_assert_false(axis_irc_ctcp_parse(NULL, &ctcp));
+}
+
+/* A request whose answer does not depend on what follows it is known without
+ * its closing mark too. */
+static void
+test_ctcp_asks(void)
+{
+	static const gchar *const asks[] = { "\001VERSION\001", "\001version", "\001VERSION", "\001VERSION\001 ", "\001VERSION x",
+		"\001Version 1.0\001" };
+	static const gchar *const not[] = { "", "\001", "VERSION", "\001VERSIO", "\001VERSIONS\001", "\001VERSION9", "\001 VERSION\001",
+		" \001VERSION\001", "\001TIME\001", "\002VERSION\002", "\001\001VERSION\001" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(asks); i++)
+		g_assert_true(axis_irc_ctcp_asks(asks[i], "VERSION"));
+	for (i = 0; i < G_N_ELEMENTS(not); i++)
+		g_assert_false(axis_irc_ctcp_asks(not[i], "VERSION"));
+	g_assert_false(axis_irc_ctcp_asks(NULL, "VERSION"));
 }
 
 /* @args after "DCC SEND ", read: "state name address port size". */
@@ -1312,6 +1353,243 @@ test_offer_of_list(void)
 		AXIS_BOOKS_IRC_OFFER_BAD_OFFER);
 }
 
+/* ── Messages and names ─────────────────────────────────────────── */
+
+static void
+assert_plain(
+	const gchar *text,
+	const gchar *want
+){
+	g_autofree gchar *plain = axis_irc_text_plain(text);
+
+	g_assert_cmpstr(plain, ==, want);
+}
+
+/* A message's words, without its colours and what is not seen. */
+static void
+test_text_plain(void)
+{
+	assert_plain(NULL, "");
+	assert_plain("Your search was accepted", "Your search was accepted");
+	assert_plain("\x03" "04Your \x02search\x02\x03 returned \x03" "12,01" "12\x0f matches", "Your search returned 12 matches");
+	/* A colour takes two digits, a comma and two more, and no others. */
+	assert_plain("\x03" "04123 \x03" "4,x \x03,5 \x03" "4,5678", "123 ,x ,5 78");
+	assert_plain("\x04" "ff0000" "ab \x04" "00ff00,0000ff" "cd \x04zz", "ab cd zz");
+	assert_plain("\x02\x0f\x11\x16\x1d\x1e\x1f\x03\x04", "");
+	/* White space and other control characters are one space, at no end. */
+	assert_plain(" \t a \xc2\xa0 b\x01" "c \xe2\x80\xa8 ", "a b c");
+	/* What is not seen goes, and parts no word. */
+	assert_plain("so\xe2\x80\x8brry \xe2\x80\xaeyrros\xe2\x80\xac", "sorry yrros");
+	assert_plain("caf\xe9", "caf\xef\xbf\xbd");
+}
+
+/* What the names of a NAMES reply are: "nick" or "nick(mark)", a space after
+ * each. */
+static gchar *
+names_of(const gchar *text)
+{
+	GString *out = g_string_new(NULL);
+	gchar nick[AXIS_IRC_NICK_MAX + 1];
+	gchar mark;
+
+	while (axis_irc_name_next(&text, nick, &mark)) {
+		if (mark != 0)
+			g_string_append_printf(out, "%s(%c) ", nick, mark);
+		else
+			g_string_append_printf(out, "%s ", nick);
+	}
+	g_assert_cmpstr(text, ==, "");
+	return g_string_free(out, FALSE);
+}
+
+static void
+test_text_names(void)
+{
+	static const gchar *const lists[][2] = {
+		{ "", "" },
+		{ "saltmere_reader +ShelfBot +LanternServ @Keeper", "saltmere_reader ShelfBot(+) LanternServ(+) Keeper(@) " },
+		{ "%Warden &Steward ~Founder !Owner ", "Warden(%) Steward(&) Founder(~) Owner(!) " },
+		/* The highest of several, whatever their order. */
+		{ "+@Keeper @+Keeper2 +%&Three", "Keeper(@) Keeper2(@) Three(&) " },
+		{ "@Keeper!keeper@staff.example.org +ShelfBot!shelf@bots.example.org", "Keeper(@) ShelfBot(+) " },
+		/* What is no nickname is passed over. */
+		{ "@ + ++ +Shelf.Bot +caf\xe9 !!!  +Last", "Last(+) " },
+		{ "+[a]\\`_^{|}-", "[a]\\`_^{|}-(+) " },
+		{ "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa +aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa(+) " }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(lists); i++) {
+		g_autofree gchar *names = names_of(lists[i][0]);
+
+		g_assert_cmpstr(names, ==, lists[i][1]);
+	}
+}
+
+/* ── The question, and what a bot says ──────────────────────────── */
+
+static void
+assert_question(
+	const gchar *title,
+	const gchar *family,
+	const gchar *want
+){
+	g_autofree gchar *question = axis_books_irc_question_new(title, family);
+
+	g_assert_cmpstr(question, ==, want);
+}
+
+/* Spec: the question and its key: the title without its subtitle and the
+ * family name, of letters, digits, spaces and apostrophes. */
+static void
+test_words_question(void)
+{
+	g_autofree gchar *longest = NULL;
+	g_autofree gchar *title = g_strnfill(400, 'x');
+	g_autoptr(GString) words = g_string_new(NULL);
+	guint i;
+
+	assert_question("The Saltmere Ledger", "Example", "The Saltmere Ledger Example");
+	assert_question("Saltmere: Ashes", "Example", "Saltmere Example");
+	assert_question("Saltmere: Embers", "Example", "Saltmere Example");
+	assert_question("Keeper's \"Copper\" Gate (2nd ed.)", "O'Example", "Keeper's Copper Gate 2nd ed O'Example");
+	/* A typographic apostrophe is one; one at a word's edge is none. */
+	assert_question("The Keeper\xe2\x80\x99s \xe2\x80\x99Tis' Gate", "Example", "The Keeper's Tis Gate Example");
+	assert_question("Caf\xc3\xa9 Saltmere", "\xc3\x89xample", "Caf\xc3\xa9 Saltmere \xc3\x89xample");
+	assert_question("Caf" "e\xcc\x81" " Saltmere", "Example-Sample", "Caf\xc3\xa9 Saltmere Example Sample");
+	/* Nothing that is a command, a line's end or a mark is left. */
+	assert_question("Ledger\r\nQUIT :bye", "@Example\x01", "Ledger QUIT Example");
+	/* Without an author, two words; and a key that tells something apart. */
+	assert_question("Copper Lanterns", NULL, "Copper Lanterns");
+	assert_question("Embers", NULL, NULL);
+	assert_question("Embers: A Novel", "", NULL);
+	assert_question("It", "\xc3\x89\xc3\xa9", NULL);
+	assert_question("...", "Example", NULL);
+	assert_question(NULL, "Example", NULL);
+	/* 100 bytes: the title loses words, and never the family name. */
+	for (i = 0; i < 30; i++)
+		g_string_append(words, "ledger ");
+	longest = axis_books_irc_question_new(words->str, "Example");
+	g_assert_cmpuint(strlen(longest), <=, 100);
+	g_assert_cmpuint(strlen(longest), >, 90);
+	g_assert_true(g_str_has_suffix(longest, " ledger Example"));
+	assert_question(title, "Example", NULL);
+	assert_question("Ledger", title, NULL);
+}
+
+/* Spec: The words of the bots, without the question that they quote. */
+static void
+test_words_search(void)
+{
+	static const struct
+	{
+		const gchar      *question;
+		const gchar      *said;
+		AxisBooksIrcSaid  means;
+	} notices[] = {
+		{ "The Saltmere Ledger Example", "Your search for \"The Saltmere Ledger Example\" has been accepted. Searching...",
+		  AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "The Saltmere Ledger Example", "Your search for \"@search the saltmere ledger example\" returned 12 matches",
+		  AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "The Saltmere Ledger Example", "Your search for \"The_Saltmere_Ledger_Example\" returned 0 matches",
+		  AXIS_BOOKS_IRC_SAID_NOTHING },
+		{ "The Saltmere Ledger Example", "Your search returned 03 matches", AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "The Saltmere Ledger Example", "SORRY, nothing was found.", AXIS_BOOKS_IRC_SAID_NOTHING },
+		{ "The Saltmere Ledger Example", "No matching files.", AXIS_BOOKS_IRC_SAID_NOTHING },
+		{ "The Saltmere Ledger Example", "No results for the saltmere ledger example", AXIS_BOOKS_IRC_SAID_NOTHING },
+		{ "The Saltmere Ledger Example", "Search denied: take your earlier list first", AXIS_BOOKS_IRC_SAID_NOT_NOW },
+		/* Not searched at all, whatever else it says. */
+		{ "The Saltmere Ledger Example", "Sorry, too many searches", AXIS_BOOKS_IRC_SAID_NOT_NOW },
+		/* The question's own words are none of the bot's. */
+		{ "Sorry We're Closed Sample", "Your search for \"Sorry We're Closed Sample\" has been accepted",
+		  AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "Too Many Lanterns Sample", "Your search for Too Many Lanterns Sample has been accepted", AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "Access Denied Sample", "Accepted: 'access denied sample'", AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "Access Denied Sample", "Your search for \"Access Denied Sample\" is denied", AXIS_BOOKS_IRC_SAID_NOT_NOW },
+		{ "Sorry We're Closed Sample", "Sorry, no match for sorry we're closed sample", AXIS_BOOKS_IRC_SAID_NOTHING },
+		/* One that the bot cut short, where the word may be the title's. */
+		{ "Too Many Lanterns Sample", "Accepted: Too Many Lant...", AXIS_BOOKS_IRC_SAID_HEARD },
+		/* Accents that the bot does not have. */
+		{ "Caf\xc3\xa9 Sorry \xc3\x89xample", "Your search for \"Caf_ Sorry _xample\" has been accepted", AXIS_BOOKS_IRC_SAID_HEARD },
+		/* Another question: a late answer to an earlier one. */
+		{ "The Saltmere Ledger Example", "Sorry, your search for \"Copper Lanterns Sample\" returned 0 matches",
+		  AXIS_BOOKS_IRC_SAID_OTHER },
+		{ "The Saltmere Ledger Example", "Sorry, no match for 'The Saltmere Ledger'", AXIS_BOOKS_IRC_SAID_OTHER },
+		{ "The Saltmere Ledger Example", "Sorry: \xe2\x80\x9c" "Copper Lanterns\xe2\x80\x9d", AXIS_BOOKS_IRC_SAID_OTHER },
+		{ "Search For", "Sorry, your search for \"copper lanterns\" found nothing", AXIS_BOOKS_IRC_SAID_OTHER },
+		/* An apostrophe quotes nothing, and neither do two marks around a number. */
+		{ "The Saltmere Ledger Example", "Sorry, I can't find it, and don't ask", AXIS_BOOKS_IRC_SAID_NOTHING },
+		{ "The Saltmere Ledger Example", "Sorry, \"0\" files", AXIS_BOOKS_IRC_SAID_NOTHING },
+		{ "The Saltmere Ledger Example", "", AXIS_BOOKS_IRC_SAID_HEARD }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(notices); i++) {
+		g_test_message("%s", notices[i].said);
+		g_assert_cmpint(axis_books_irc_said_of_search(notices[i].said, "search", notices[i].question), ==, notices[i].means);
+	}
+}
+
+static void
+test_words_file(void)
+{
+	static const struct
+	{
+		const gchar      *line;
+		const gchar      *said;
+		AxisBooksIrcSaid  means;
+	} notices[] = {
+		{ "!ShelfBot Ann Example - The Saltmere Ledger.epub", "You are number 2 in the queue.", AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "!ShelfBot Ann Example - The Saltmere Ledger.epub", "Sorry, I do not have that file", AXIS_BOOKS_IRC_SAID_REFUSED },
+		{ "!ShelfBot Ann Example - The Saltmere Ledger.epub", "Access DENIED", AXIS_BOOKS_IRC_SAID_REFUSED },
+		{ "!ShelfBot Ann Example - The Saltmere Ledger.epub", "I am full, try  another server", AXIS_BOOKS_IRC_SAID_REFUSED },
+		/* As the line writes the name, its colon as it is. */
+		{ "!ShelfBot Ann Example - Sorry_ Denied.epub", "Sending Ann Example - Sorry_ Denied.epub", AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "!ShelfBot Ann Example - Sorry_ Denied.epub", "Sending Ann_Example_-_Sorry__Denied.epub", AXIS_BOOKS_IRC_SAID_HEARD },
+		{ "!ShelfBot Sorry.epub", "Sorry, I do not have Sorry.epub", AXIS_BOOKS_IRC_SAID_REFUSED },
+		{ "!ShelfBot Sorry.epub", "Sorry.epub is coming", AXIS_BOOKS_IRC_SAID_HEARD }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(notices); i++) {
+		g_autoptr(AxisBooksIrcFile) file = axis_books_irc_file_new(notices[i].line, strlen(notices[i].line));
+
+		g_test_message("%s", notices[i].said);
+		g_assert_nonnull(file);
+		g_assert_cmpint(axis_books_irc_said_of_file(notices[i].said, file), ==, notices[i].means);
+	}
+}
+
+/* What a server says as it closes the connection: the words of a kill or a ban,
+ * each on its own, and nothing else. */
+static void
+test_words_put_out(void)
+{
+	static const gchar *const put_out[] = {
+		"Closing Link: reader[home.example.net] (Killed (Warden (no bots please)))", "Closing Link: reader (KILLED)",
+		"Closing Link: reader[home.example.net] (G-lined: programs are not allowed)", "(k-lined)", "Z-Lined", "K:Lined", "Q-line",
+		"K-line active", "gline", "ZLINE: x", "klined", "glined", "User has been banned from the Example network",
+		"You are BANNED.", "[AKILL ID:1234] no scripts", "autokilled", "Local kill by Warden (no bots)", "Ban evasion", "banned"
+	};
+	static const gchar *const lost[] = {
+		"", "Closing Link: reader[home.example.net] (Ping timeout: 240 seconds)", "Closing Link: (Connection reset by peer)",
+		"Closing Link: the_banned_reader[home.example.net] (Quit: Axis)", "Closing Link: killed_it[home.example.net] (Excess Flood)",
+		"Closing Link: skilled[home.example.net] (Max SendQ exceeded)", "Too many connections from your address", "Throttled: try later",
+		"Registration timed out", "The server is on line 3", "urban turban, banner", "line", "k-linear", "outlined", "ak-lined9", "-lined",
+		"k--line", "Bann\xc3\xa9", "\xc3\xa9" "ban"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(put_out); i++) {
+		if (!axis_books_irc_says_put_out(put_out[i]))
+			g_error("\"%s\" is not read as a kill or a ban", put_out[i]);
+	}
+	for (i = 0; i < G_N_ELEMENTS(lost); i++) {
+		if (axis_books_irc_says_put_out(lost[i]))
+			g_error("\"%s\" is read as a kill or a ban", lost[i]);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1322,6 +1600,7 @@ main(int argc, char **argv)
 	g_test_add_func("/irc/line/bounds", test_line_bounds);
 	g_test_add_func("/irc/line/write", test_line_write);
 	g_test_add_func("/irc/line/ctcp", test_ctcp);
+	g_test_add_func("/irc/line/ctcp-asks", test_ctcp_asks);
 	g_test_add_func("/irc/offer/names", test_offer_names);
 	g_test_add_func("/irc/offer/address", test_offer_address);
 	g_test_add_func("/irc/offer/port", test_offer_port);
@@ -1339,6 +1618,12 @@ main(int argc, char **argv)
 	g_test_add_func("/irc/list/key", test_key);
 	g_test_add_func("/irc/list/releases", test_list_releases);
 	g_test_add_func("/irc/list/releases-bounds", test_list_releases_bounds);
+	g_test_add_func("/irc/text/plain", test_text_plain);
+	g_test_add_func("/irc/text/names", test_text_names);
+	g_test_add_func("/irc/words/question", test_words_question);
+	g_test_add_func("/irc/words/search", test_words_search);
+	g_test_add_func("/irc/words/file", test_words_file);
+	g_test_add_func("/irc/words/put-out", test_words_put_out);
 
 	return g_test_run();
 }

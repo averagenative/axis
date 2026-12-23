@@ -48,7 +48,7 @@ You need:
 
    | Scope | What is tied |
    | --- | --- |
-   | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, TMDb, the book details providers (Open Library and Hardcover), and the direct sources of books, with the servers that they keep their files on. |
+   | `internet` (the default) | Connections to public addresses: indexers, an indexer's own site after a redirect, TMDb, the book details providers (Open Library and Hardcover), the direct sources of books, with the servers that they keep their files on, and an IRC network, with the bots that give files there. |
    | `all` | Every connection except to this machine: also the download clients, the media servers, and Radarr and Sonarr when you migrate. |
 
    What a plugin sends through Axis, such as a notification, is tied as a
@@ -104,6 +104,7 @@ While the interface is down:
 | --- | --- |
 | Searches for movies, episodes and books | They fail. The title page says "The indexers could not be searched:" and the reason. Axis searches again on its schedule. |
 | [Direct sources of books](37-get-books-from-a-direct-source.md) | Nothing is sent to them, and no search is counted. A file on its way is given up. No file is fetched from any of them for an hour, or until one is fetched again. **Book sources** says that the interface is down. |
+| [IRC as a source of books](38-get-books-from-irc.md) | Neither the network nor a bot is connected to. A search waits. A file that waits or is on its way is given up, and its release goes on no blocklist. The **IRC** card says that the interface is down. |
 | Details, posters and Discover's lists from TMDb, and the details and covers of books from Open Library and Hardcover | They are not fetched. Pages show what Axis already has. |
 | Download clients and media servers | With the scope `internet`, they are reached as usual. With `all`, they are refused too. |
 | Imports, scans, conversions and the pages | They go on. They need no connection that is tied. |

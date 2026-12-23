@@ -9,6 +9,7 @@
 
 #include "modules/books/axis-books-source-private.h"
 #include "modules/books/axis-books-calibre.h"
+#include "modules/books/axis-books-irc.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -99,6 +100,7 @@ axis_books_sources_new(
 
 	g_mutex_init(&self->lock);
 	self->stopping = g_cancellable_new();
+	self->irc = axis_books_irc_memory_new();
 	if (downloads == NULL)
 		return self;
 	self->downloads = axis_downloads_ref(downloads);
@@ -119,6 +121,7 @@ axis_books_sources_free(AxisBooksSources *self)
 		axis_downloads_drop_kind(self->downloads, &self->kind);
 	g_clear_pointer(&self->downloads, axis_downloads_unref);
 	g_object_unref(self->stopping);
+	axis_books_irc_memory_free(self->irc);
 	g_mutex_clear(&self->lock);
 	g_free(self);
 }
@@ -225,6 +228,7 @@ axis_books_source_free(AxisBooksSource *source)
 	g_free(source->rest_reason);
 	g_free(source->refusal);
 	g_free(source->installed_by);
+	g_free(source->nickname);
 	g_free(source);
 }
 
@@ -255,13 +259,17 @@ source_load(
 		" CASE WHEN s.rest_until > now() THEN s.rest_reason END, " US("s.rest_until") ", s.refusal, "
 		US("s.refused_at") ", s.installed_by, " US("s.installed_at") ", " US(TODAY " + interval '1 day'") ", " US("now()") ","
 		/* (A use dated in the future was written while the clock was ahead: it
-		 * holds nothing.) */
+		 * holds nothing.  But of IRC one that is dated less than a day ahead
+		 * counts, as it does before a message.) */
 		" (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = 'search' AND u.used_at >= " TODAY
-		"  AND u.used_at <= now()),"
+		"  AND (u.used_at <= now() OR (s.kind = 'irc' AND u.used_at < " AXIS_BOOKS_IRC_USED_BEFORE "))),"
 		" (SELECT count(*) FROM book_source_use u WHERE u.source_id = s.id AND u.kind = 'fetch' AND u.used_at >= " TODAY
-		"  AND u.used_at <= now()), s.revision, s.rest_reason, (SELECT count(*) FROM book_source_fetch f"
-		"  WHERE f.source_id = s.id AND f.state IN ('queued', 'fetching'))"
-		" FROM book_source s WHERE ", where, " ORDER BY lower(s.name), s.id", NULL);
+		"  AND (u.used_at <= now() OR (s.kind = 'irc' AND u.used_at < " AXIS_BOOKS_IRC_USED_BEFORE "))), s.revision, s.rest_reason, (SELECT count(*) FROM book_source_fetch f"
+		"  WHERE f.source_id = s.id AND f.state IN ('queued', 'fetching')), s.kind = 'irc', i.nickname"
+		" FROM book_source s LEFT JOIN book_irc i ON i.source_id = s.id WHERE ", where,
+		/* (IRC last: of two releases that are equal in everything, one of an
+		 * HTTPS source is taken, and no message is sent.) */
+		" ORDER BY s.kind = 'irc', lower(s.name), s.id", NULL);
 	const gchar *params[1];
 	guint i;
 
@@ -279,7 +287,11 @@ source_load(
 		source->definition_id = g_strdup(axis_db_result_get_text(rows, i, 1));
 		source->name = g_strdup(axis_db_result_get_text(rows, i, 2));
 		source->version = (gint)row_int(rows, i, 3, 0);
-		source->def = axis_def_source_load(text, strlen(text), &source->problem);
+		axis_db_result_get_boolean(rows, i, 31, &source->irc);
+		source->nickname = g_strdup(axis_db_result_get_text(rows, i, 32));
+		/* (IRC is built into Axis, and has no definition.) */
+		if (!source->irc)
+			source->def = axis_def_source_load(text, strlen(text), &source->problem);
 		if (source->def != NULL)
 			source->problem = axis_def_problem(source->def->def);
 		axis_db_result_get_boolean(rows, i, 5, &source->enabled);
@@ -296,6 +308,9 @@ source_load(
 			 * in good time with it.) */
 			source->wait_s = MAX(source->def->wait_s, MIN((guint)MAX(row_int(rows, i, 14, 0), 0),
 				axis_def_source_longest_wait(source->def)));
+		} else if (source->irc) {
+			source->searches_day = limit_of(AXIS_BOOKS_IRC_SEARCHES_DAY, row_int(rows, i, 11, -1));
+			source->fetches_day = limit_of(AXIS_BOOKS_IRC_FILES_DAY, row_int(rows, i, 13, -1));
 		}
 		source->quota_left = row_int(rows, i, 15, -1);
 		source->quota_day = row_int(rows, i, 16, -1);
@@ -392,6 +407,8 @@ not_set_up(const AxisBooksSource *source)
 {
 	if (source->problem != NULL)
 		return g_strdup_printf("Its definition cannot be used by this version of Axis: %s", source->problem);
+	if (source->irc)
+		return source->nickname == NULL ? g_strdup("Choose a nickname first.") : NULL;
 	if (source->def->host_setting && source->host == NULL)
 		return g_strdup_printf("Its host is not set. Set the host of %s first: Axis has no default for it, since it "
 			"moves.", source->name);
@@ -423,7 +440,11 @@ axis_books_source_ready(
 		const gchar *said = source->refusal != NULL ? source->refusal : "It refused.";
 
 		*until_us = source->rest_until_us;
-		if (strcmp(source->rest_reason, "key") == 0)
+		if (source->irc && source->rest_until_us == 0)
+			*why = g_strdup_printf("%s Nothing is sent until you act.", said);
+		else if (source->irc)
+			*why = g_strdup_printf("%s Axis asks nothing until %s.", said, when);
+		else if (strcmp(source->rest_reason, "key") == 0)
 			*why = g_strdup_printf("%s It is not asked again until its key is set again.", said);
 		else
 			*why = g_strdup_printf("%s It is not asked again before %s.", said, when != NULL ? when : "a person says so");
@@ -664,7 +685,8 @@ axis_books_sources_list(
 	guint i;
 
 	*sources = NULL;
-	if (!axis_books_source_load(books, "true", NULL, &rows, error))
+	/* (IRC has a card of its own: axis-books-irc-page.c.) */
+	if (!axis_books_source_load(books, "s.kind <> 'irc'", NULL, &rows, error))
 		return FALSE;
 	*sources = g_ptr_array_new_with_free_func((GDestroyNotify)axis_books_source_info_free);
 	for (i = 0; i < rows->len; i++)
@@ -861,7 +883,8 @@ axis_books_sources_attention(
 	g_autoptr(GPtrArray) sources = NULL;
 	guint i;
 
-	if (!source_load(self, "s.enabled", NULL, reading->deadline_ms, &sources, error))
+	/* (IRC's own are axis_books_irc_attention()'s.) */
+	if (!source_load(self, "s.enabled AND s.kind <> 'irc'", NULL, reading->deadline_ms, &sources, error))
 		return FALSE;
 	for (i = 0; i < sources->len; i++) {
 		const AxisBooksSource *source = g_ptr_array_index(sources, i);
@@ -983,7 +1006,7 @@ axis_books_sources_install(
 	/* Off when it is new or says something else than what was confirmed. */
 	ok = ok && axis_db_conn_exec(conn, "INSERT INTO book_source AS s (definition_id, name, version, definition,"
 		" installed_by) SELECT $1::text, $2::text, $3::integer, $4::text, $5::text"
-		" WHERE (SELECT count(*) FROM book_source) < $6::integer"
+		" WHERE (SELECT count(*) FROM book_source WHERE kind <> 'irc') < $6::integer"
 		" OR EXISTS (SELECT 1 FROM book_source WHERE definition_id = $1::text)"
 		" ON CONFLICT (definition_id) DO UPDATE SET enabled = s.enabled AND s.definition = EXCLUDED.definition,"
 		" name = EXCLUDED.name, version = EXCLUDED.version, definition = EXCLUDED.definition,"
@@ -1076,7 +1099,7 @@ axis_books_sources_remove(
 	const gchar *params[1];
 
 	params[0] = text;
-	return change(books, "DELETE FROM book_source WHERE id = $1::bigint RETURNING id", 1, params, error);
+	return change(books, "DELETE FROM book_source WHERE id = $1::bigint AND kind <> 'irc' RETURNING id", 1, params, error);
 }
 
 gboolean
@@ -1102,6 +1125,8 @@ axis_books_sources_set_host(
 		return FALSE;
 	if (revision >= 0 && revision != source->revision)
 		return changed_since(source, error);
+	if (source->irc)
+		return fail(error, AXIS_BOOKS_ERROR_INVALID, "The network of %s is one of its own settings.", source->name);
 	if (source->def == NULL || !source->def->host_setting)
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "The hosts of %s are in its definition, and not a setting.",
 			source->name);
@@ -1205,6 +1230,9 @@ axis_books_sources_set_limits(
 		return FALSE;
 	if (revision >= 0 && revision != source->revision)
 		return changed_since(source, error);
+	/* (Its two numbers are set with its other settings, and never raised.) */
+	if (source->irc)
+		return fail(error, AXIS_BOOKS_ERROR_INVALID, "The limits of %s are among its own settings.", source->name);
 	if (source->def != NULL && limits->wait_s > (gint)axis_def_source_longest_wait(source->def))
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "A search of %s makes %u requests, which may wait for each other for at "
 			"most %d seconds in all: set at most %u seconds between two requests.", source->name, source->def->def->paths->len,
@@ -1253,7 +1281,7 @@ axis_books_sources_set_enabled(
 	if (why != NULL)
 		return fail(error, AXIS_BOOKS_ERROR_INVALID, "%s", why);
 	/* A second confirmation, which names it. */
-	if (axis_books_source_terms_need_word(source->def->terms) && g_strcmp0(confirmed, source->name) != 0)
+	if (!source->irc && axis_books_source_terms_need_word(source->def->terms) && g_strcmp0(confirmed, source->name) != 0)
 		return fail(error, AXIS_BOOKS_ERROR_REFUSED, source->def->terms == AXIS_DEF_SOURCE_NOT_PERMITTED ? "The terms of %s "
 			"do not permit automated clients. It is switched on only when you confirm it by its name." : "The terms of %s "
 			"do not say whether automated clients are permitted. It is switched on only when you confirm it by its name.",
@@ -1281,7 +1309,8 @@ gone_text(
 
 	/* (A new definition switches it off too: said as what it is.) */
 	if (axis_db_result_get_n_rows(row) > 0 && row_int(row, 0, 1, 0) != source->revision)
-		return g_strdup_printf("%s was changed meanwhile: it has another host or another definition.", source->name);
+		return g_strdup_printf(source->irc ? "%s was changed meanwhile: it has another network, channel or search bot." :
+			"%s was changed meanwhile: it has another host or another definition.", source->name);
 	if (axis_db_result_get_n_rows(row) > 0)
 		axis_db_result_get_boolean(row, 0, 0, &enabled);
 	return enabled ? NULL : g_strdup_printf("%s was switched off or removed meanwhile.", source->name);
@@ -1993,8 +2022,8 @@ axis_books_source_ways_new(
 	for (i = 0; i < ways->desks->len; i++) {
 		AxisBooksSource *desk = g_ptr_array_index(ways->desks, i);
 
-		/* (One that cannot be used is no way at all.) */
-		if (desk->problem == NULL && desk->def->takes_md5)
+		/* (One that cannot be used is no way at all, and IRC takes no MD5.) */
+		if (desk->problem == NULL && desk->def != NULL && desk->def->takes_md5)
 			add_way(ways, desk);
 	}
 	add_way(ways, own);
@@ -2264,10 +2293,14 @@ load_results(
 	g_autofree gchar *counted = int_text(AXIS_BOOKS_SOURCE_COUNTED_S);
 	g_autofree gchar *hold = int_text(AXIS_BOOKS_SOURCE_HOLD_S);
 	g_autofree gchar *here = NULL;
+	g_autofree gchar *rests = NULL;
 	g_autoptr(AxisBooksSourceWays) ways = NULL;
+	g_autoptr(AxisBooksIrcBots) bots = NULL;
 	g_autoptr(AxisDbResult) rows = NULL;
 	const gchar *params[3];
 	gint64 here_until = 0;
+	gint64 rests_until = 0;
+	gboolean ready = TRUE;
 	guint i;
 
 	*n = 0;
@@ -2277,7 +2310,7 @@ load_results(
 	/* With how its last fetch ended, whichever way that went: a release
 	 * whose file was not to be had a while ago waits. */
 	if (!axis_db_pool_exec(books->pool, "SELECT r.id, r.name, r.title, r.authors, r.language, r.format, r.size_bytes, r.isbn,"
-	        " r.file_key, l.message, " US("l.until") " FROM book_source_release r JOIN book_source s ON s.id = r.source_id"
+	        " r.file_key, l.message, " US("l.until") ", r.fields::text FROM book_source_release r JOIN book_source s ON s.id = r.source_id"
 	        " LEFT JOIN LATERAL (SELECT f.fault, f.message, f.finished_at + CASE WHEN f.counted THEN $2::integer"
 	        "  ELSE $3::integer END * interval '1 second' AS until FROM book_source_fetch f WHERE f.source_id = r.source_id"
 	        "  AND f.file_key = r.file_key AND f.revision = s.revision AND f.state IN ('fetched', 'failed')"
@@ -2287,8 +2320,14 @@ load_results(
 		return FALSE;
 	if (axis_db_result_get_n_rows(rows) == 0)
 		return TRUE;
-	ways = axis_books_source_ways_new(books, source, NULL, use_id, error);
-	if (ways == NULL || !held_here(books, &here, &here_until, error))
+	/* An HTTPS source's files by their ways, IRC's by the bots that list them. */
+	if (source->irc) {
+		bots = axis_books_irc_bots_new(books, source->id, error);
+		ready = axis_books_source_ready(source, TRUE, &rests, &rests_until);
+	} else {
+		ways = axis_books_source_ways_new(books, source, NULL, use_id, error);
+	}
+	if ((ways == NULL && bots == NULL) || !held_here(books, &here, &here_until, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		AxisIndexerRelease *release = axis_indexer_release_new();
@@ -2318,8 +2357,17 @@ load_results(
 		(void)axis_book_format_from_name(axis_db_result_get_text(rows, i, 5) != NULL ?
 			axis_db_result_get_text(rows, i, 5) : "", &fact->format);
 		/* What it waits for: the one that lasts longest. */
-		if (!axis_books_source_ways_ready(ways, axis_db_result_get_text(rows, i, 8), &why, &until))
+		if (ways != NULL && !axis_books_source_ways_ready(ways, axis_db_result_get_text(rows, i, 8), &why, &until))
 			fact_waits(fact, why != NULL ? why : "no source can give it.", until);
+		if (!ready)
+			fact_waits(fact, rests, rests_until);
+		if (bots != NULL) {
+			g_autoptr(GHashTable) fields = axis_books_source_fields_read(axis_db_result_get_text(rows, i, 11));
+			g_autofree gchar *held = NULL;
+
+			if (!axis_books_irc_bots_ready(bots, axis_db_result_get_text(rows, i, 8), fields, &held, &until))
+				fact_waits(fact, held, until);
+		}
 		if (failed != NULL) {
 			gint64 again = row_int(rows, i, 10, 0);
 			g_autofree gchar *when = axis_books_source_when_text(again);
@@ -2491,6 +2539,8 @@ axis_books_sources_search(
 	const gchar               *title,
 	const gchar               *author,
 	const gchar               *isbn,
+	gboolean                   by_hand,
+	gboolean                   person,
 	GCancellable              *cancellable,
 	AxisIndexerSearchResult  **result_out,
 	GHashTable               **facts_out,
@@ -2525,6 +2575,12 @@ axis_books_sources_search(
 		part->kind = g_strdup(AXIS_BOOKS_DIRECT_KIND_NAME);
 		part->mode = AXIS_INDEXER_BY_TEXT;
 		g_ptr_array_add(result->parts, part);
+		/* IRC is asked in the background, and answers from the list it kept. */
+		if (source->irc) {
+			ok = axis_books_irc_search(books, source, book_id, by_hand, person, part, &use_id, error) &&
+				(use_id == 0 || load_results(books, source, use_id, result, facts, &part->n_releases, error));
+			continue;
+		}
 		ok = recent_use(books, source, book_id, &use_id, error);
 		if (!ok)
 			break;
@@ -2584,7 +2640,7 @@ axis_books_sources_reference(
 	*problem = NULL;
 	params[0] = id;
 	params[1] = life;
-	if (!axis_db_pool_exec(books->pool, "SELECT source_id, file_key FROM book_source_release WHERE id = $1::bigint"
+	if (!axis_db_pool_exec(books->pool, "SELECT source_id, file_key, fields::text FROM book_source_release WHERE id = $1::bigint"
 	        " AND found_at > now() - $2::integer * interval '1 second'", 2, params, &row, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(row) == 0 || !load_one(books, row_int(row, 0, 0, 0), &source, error)) {
@@ -2603,8 +2659,23 @@ axis_books_sources_reference(
 	 * from another. */
 	if (!source->enabled)
 		return !axis_books_source_ready(source, TRUE, problem, &until);
-	/* By its MD5 through another source first, when one can; else its own. */
 	file_key = axis_db_result_get_text(row, 0, 1);
+	/* A file of IRC's: while the source can ask for one, and one of its bots may
+	 * be asked. */
+	if (source->irc) {
+		g_autoptr(AxisBooksIrcBots) bots = NULL;
+		g_autoptr(GHashTable) fields = axis_books_source_fields_read(axis_db_result_get_text(row, 0, 2));
+
+		if (!axis_books_source_ready(source, TRUE, problem, &until))
+			return TRUE;
+		bots = axis_books_irc_bots_new(books, source->id, error);
+		if (bots == NULL)
+			return FALSE;
+		if (axis_books_irc_bots_ready(bots, file_key, fields, problem, &until))
+			*reference = g_strdup_printf("book-%" G_GINT64_FORMAT, release_id);
+		return TRUE;
+	}
+	/* By its MD5 through another source first, when one can; else its own. */
 	ways = axis_books_source_ways_new(books, source, file_key, 0, error);
 	if (ways == NULL)
 		return FALSE;

@@ -181,6 +181,11 @@ axis_web_storage_text_field(
 	"https://github.com/averagenative/axis/blob/main/docs/37-get-books-from-a-direct-source.md"
 #define AXIS_WEB_BOOK_SOURCES_GUIDE_NAME "Get books from a direct source"
 
+/* The guide page of the IRC source of Books (add-books-module, stage 6b). */
+#define AXIS_WEB_BOOKS_IRC_GUIDE_URL \
+	"https://github.com/averagenative/axis/blob/main/docs/38-get-books-from-irc.md"
+#define AXIS_WEB_BOOKS_IRC_GUIDE_NAME "Get books from IRC"
+
 /* The kind of a library folder for Books (add-books-module, stages 2 and 3),
  * as four radio buttons named "mode" ("keep", "handover", "import", "calibre"), each
  * with the words that say what follows from it; @mode is chosen.  @prefix

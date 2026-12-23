@@ -41,4 +41,8 @@ Wherever a page asks a person for a key, an account, an address or an approval o
 
 #### Scenario: An IRC network
 - **WHEN** an administrator opens the row of the IRC source on Book sources
-- **THEN** it names the network and the channel, links to the network's own rules, says that the channel's rules are in its topic and shows the topic when Axis has read it, and says that everyone in the channel sees the nickname and the titles asked for
+- **THEN** it names the network and the channel, links to the network's own rules, says that the channel's rules are in its topic and shows the topic when Axis has read it, and says that everyone in the channel sees the nickname and the titles asked for, that others there may see the internet address or a part of it, and that the bot that gives a file always sees it
+
+#### Scenario: Two administrators with the card of IRC
+- **WHEN** one administrator saves another nickname, List bot or daily number, and a second saves the form of a page that was opened before
+- **THEN** nothing of the second is saved, and the page says that the settings were changed and shows them as they are now

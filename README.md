@@ -118,14 +118,15 @@ Each item links to its page in the [user guide](docs/README.md).
   Hardcover, searches your indexers for it, downloads it, checks the file
   from inside, and files it in a library folder as Author/Title, or hands
   it to the ingest folder of Calibre-Web-Automated. Axis can also search a
-  site for books and fetch them from it itself, once an administrator
-  switches that site on. A file locked by DRM is
+  site, or ask an IRC channel, for books and fetch them itself, once an
+  administrator switches that source on. A file locked by DRM is
   refused. A book can be read in the browser, an EPUB or a KEPUB rebuilt
   from a fixed list of elements, and downloaded as it is, by an
   administrator or a user allowed to.
   ([Find and download a book](docs/29-find-and-download-a-book.md),
   [hand books to Calibre-Web-Automated](docs/30-hand-books-to-calibre-web-automated.md),
   [get books from a direct source](docs/37-get-books-from-a-direct-source.md),
+  [get books from IRC](docs/38-get-books-from-irc.md),
   [read or download a book](docs/31-read-or-download-a-book.md))
 
 Planned and not built: music, the rest of books, audiobooks, games, a request

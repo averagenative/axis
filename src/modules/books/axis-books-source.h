@@ -71,6 +71,11 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_FETCH_QUEUE        "books.fetch"
 #define AXIS_BOOKS_FETCH_MAX_ATTEMPTS 3
 
+/* The visit to the channel of the IRC source (axis-books-irc.h), on a queue of
+ * its own too: it may wait for hours in a bot's queue. */
+#define AXIS_BOOKS_IRC_KIND           "books.irc"
+#define AXIS_BOOKS_IRC_QUEUE          "books.irc"
+
 /* What the id of a source that is built into Axis begins with (IRC's, stage
  * 6b): no definition is installed under such an id.  What the id of a
  * definition that Axis ships begins with: a file is installed under such an
@@ -280,7 +285,8 @@ axis_books_source_info_free(AxisBooksSourceInfo *info);
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBooksSourceInfo, axis_books_source_info_free)
 
-/* Every installed source, by name (element-type AxisBooksSourceInfo). */
+/* Every installed source, by name (element-type AxisBooksSourceInfo): not IRC,
+ * which is built into Axis (axis-books-irc.h). */
 gboolean
 axis_books_sources_list(
 	AxisBooks  *books,
@@ -449,6 +455,9 @@ axis_books_sources_usable(
 /**
  * axis_books_sources_search:
  * @title, @author, @isbn: the book's (@author and @isbn nullable)
+ * @by_hand: a manual search: IRC's channel is asked at once when no list is
+ *   kept, and answers later (AxisIndexerSearchPart.later)
+ * @person: a person's search (a manual one, or Search now)
  * @result: (out): a part for each source that is on, and the releases
  * @facts: (out): (element-type gint64 AxisBooksSourceFacts): what the
  *   sources say of each release
@@ -465,6 +474,8 @@ axis_books_sources_search(
 	const gchar               *title,
 	const gchar               *author,
 	const gchar               *isbn,
+	gboolean                   by_hand,
+	gboolean                   person,
 	GCancellable              *cancellable,
 	AxisIndexerSearchResult  **result,
 	GHashTable               **facts,

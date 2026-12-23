@@ -21,7 +21,14 @@ struct _AxisBooksSources
 	GMutex                 lock;
 	AxisBooksSourceTuning  tuning;	/* (lock) */
 	GCancellable          *stopping;	/* (lock) replaced at a start */
+	struct _AxisBooksIrcMemory *irc;	/* owned: the visit in hand (axis-books-irc.c) */
 };
+
+struct _AxisBooksIrcMemory *
+axis_books_irc_memory_new(void);
+
+void
+axis_books_irc_memory_free(struct _AxisBooksIrcMemory *memory);
 
 /* A source as it is run: its row, its definition and its use now. */
 typedef struct
@@ -30,7 +37,9 @@ typedef struct
 	gchar         *definition_id;
 	gchar         *name;
 	gint           version;
-	AxisDefSource *def;	/* nullable: it cannot be read any more */
+	gboolean       irc;	/* the IRC source, built into Axis: it has no definition */
+	gchar         *nickname;	/* nullable: IRC's */
+	AxisDefSource *def;	/* nullable: it cannot be read any more, or is IRC */
 	gchar         *problem;	/* nullable: why it cannot be used */
 	gboolean       enabled;
 	gchar         *enabled_by;
@@ -73,7 +82,7 @@ axis_books_source_note_answer(
 	GError                **error
 );
 
-/* The sources of @where (a condition on s with $1), by name. */
+/* The sources of @where (a condition on s with $1), by name, IRC last. */
 gboolean
 axis_books_source_load(
 	AxisBooks    *books,
@@ -342,6 +351,95 @@ axis_books_source_kind_fill(
 	AxisDownloadKindInfo *kind,
 	AxisBooks            *books
 );
+
+/* The downloads layer looks at the built-in client now, not at its next
+ * turn. */
+void
+axis_books_source_poll(AxisBooks *books);
+
+/**
+ * AxisBooksTaking:
+ *
+ * A file that comes by no HTTP (from a bot of the IRC source): it goes through
+ * the steps of a file of any direct source.  It is written under a temporary
+ * name in the fetch's own folder, its first bytes and its size are looked at,
+ * and it is read once by the reader of its format before it gets its name.
+ */
+typedef struct _AxisBooksTaking AxisBooksTaking;
+
+/**
+ * AxisBooksTakingFor:
+ * @from: who gives it, for the words
+ * @size: how large it was offered
+ * @fields: "title" and "authors", which name it
+ */
+typedef struct
+{
+	gint64          fetch_id;
+	gint64          volume_id;
+	const gchar    *from;
+	AxisBookFormat  format;
+	gint64          size;
+	gint64          max_bytes;
+	GHashTable     *fields;
+} AxisBooksTakingFor;
+
+/* Whether the disk can take a file of @need bytes now, as it is asked before
+ * anyone is asked for the file; no hold on the disk is kept. */
+gboolean
+axis_books_taking_prove(
+	AxisBooks  *books,
+	gint64      volume_id,
+	gint64      need,
+	gchar     **why
+);
+
+/* The volume's guard, the folder and the file; %NULL with why not, which is
+ * Axis's own fault. */
+AxisBooksTaking *
+axis_books_taking_new(
+	AxisBooks                 *books,
+	const AxisBooksTakingFor  *what,
+	gchar                    **why
+);
+
+/* How many bytes are still to come. */
+gint64
+axis_books_taking_missing(const AxisBooksTaking *taking);
+
+/* %FALSE with why, and whether that is the disk's fault (@here) and not the
+ * file's. */
+gboolean
+axis_books_taking_take(
+	AxisBooksTaking  *taking,
+	const guint8     *data,
+	gsize             length,
+	gchar           **why,
+	gboolean         *here
+);
+
+/* The file as a whole, once it is there. */
+gboolean
+axis_books_taking_check(
+	AxisBooksTaking  *taking,
+	gchar           **why,
+	gboolean         *here
+);
+
+/* It gets its name.  %FALSE with why: the disk's fault. */
+gboolean
+axis_books_taking_keep(
+	AxisBooksTaking  *taking,
+	AxisBookFormat   *format,
+	gint64           *bytes,
+	gchar           **why
+);
+
+/* A file that was not kept goes, with its folder. */
+void
+axis_books_taking_free(AxisBooksTaking *taking);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBooksTaking, axis_books_taking_free)
 
 /* The columns of a release or a fetch that hold its fields, and back. */
 gchar *

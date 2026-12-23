@@ -480,6 +480,67 @@ column	book_ingest_calibre.calibre_root_id	type=bigint	null=no	default=	identity
 column	book_ingest_calibre.ingest_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.set_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_ingest_calibre.set_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc.channel	type=text	null=yes	default=	identity=	generated=
+column	book_irc.connected_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.failing_since	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.failures	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.joined_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.list_bot	type=text	null=yes	default=	identity=	generated=
+column	book_irc.nickname	type=text	null=yes	default=	identity=	generated=
+column	book_irc.not_let_in	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.offered_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.offered_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc.refusals	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.said	type=text	null=yes	default=	identity=	generated=
+column	book_irc.said_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc.said_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc.saves	type=integer	null=no	default=1	identity=	generated=
+column	book_irc.search_bot	type=text	null=yes	default=	identity=	generated=
+column	book_irc.silent	type=integer	null=no	default=0	identity=	generated=
+column	book_irc.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc.topic	type=text	null=yes	default=	identity=	generated=
+column	book_irc_certificate.address	type=text	null=no	default=	identity=	generated=
+column	book_irc_certificate.ends_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_certificate.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_irc_certificate.met_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_certificate.sha256	type=text	null=no	default=	identity=	generated=
+column	book_irc_certificate.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_certificate.subject	type=text	null=yes	default=	identity=	generated=
+column	book_irc_certificate.trusted_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_certificate.trusted_by	type=text	null=yes	default=	identity=	generated=
+column	book_irc_request.asked_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_request.bot	type=text	null=no	default=	identity=	generated=
+column	book_irc_request.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_request.fetch_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_request.file_key	type=text	null=no	default=	identity=	generated=
+column	book_irc_request.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_irc_request.line	type=text	null=no	default=	identity=	generated=
+column	book_irc_request.message	type=text	null=yes	default=	identity=	generated=
+column	book_irc_request.offered_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_request.outcome	type=text	null=yes	default=	identity=	generated=
+column	book_irc_request.size_bytes	type=bigint	null=yes	default=	identity=	generated=
+column	book_irc_request.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_request.spoke	type=boolean	null=no	default=false	identity=	generated=
+column	book_irc_request.state	type=text	null=no	default='asked'::text	identity=	generated=
+column	book_irc_search.asked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_search.book_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_irc_search.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_search.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	book_irc_search.for_grab	type=boolean	null=no	default=false	identity=	generated=
+column	book_irc_search.for_list	type=boolean	null=no	default=false	identity=	generated=
+column	book_irc_search.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_irc_search.list	type=text	null=yes	default=	identity=	generated=
+column	book_irc_search.message	type=text	null=yes	default=	identity=	generated=
+column	book_irc_search.n_kept	type=integer	null=yes	default=	identity=	generated=
+column	book_irc_search.n_lines	type=integer	null=yes	default=	identity=	generated=
+column	book_irc_search.not_before	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_irc_search.person	type=boolean	null=no	default=	identity=	generated=
+column	book_irc_search.question	type=text	null=no	default=	identity=	generated=
+column	book_irc_search.question_key	type=text	null=no	default=	identity=	generated=
+column	book_irc_search.revision	type=integer	null=no	default=	identity=	generated=
+column	book_irc_search.source_id	type=bigint	null=no	default=	identity=	generated=
+column	book_irc_search.state	type=text	null=no	default='waiting'::text	identity=	generated=
+column	book_irc_search.tries	type=integer	null=no	default=0	identity=	generated=
 column	book_place.book_file_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_place.book_id	type=bigint	null=no	default=	identity=	generated=
 column	book_place.conversion_id	type=bigint	null=yes	default=	identity=	generated=
@@ -510,7 +571,7 @@ column	book_search.outcome	type=text	null=yes	default=	identity=	generated=
 column	book_search.outcome_text	type=text	null=yes	default=	identity=	generated=
 column	book_search.requested_by	type=text	null=yes	default=	identity=	generated=
 column	book_search.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
-column	book_source.definition	type=text	null=no	default=	identity=	generated=
+column	book_source.definition	type=text	null=yes	default=	identity=	generated=
 column	book_source.definition_id	type=text	null=no	default=	identity=	generated=
 column	book_source.enabled	type=boolean	null=no	default=false	identity=	generated=
 column	book_source.enabled_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -521,6 +582,7 @@ column	book_source.host	type=text	null=yes	default=	identity=	generated=
 column	book_source.id	type=bigint	null=no	default=	identity=always	generated=
 column	book_source.installed_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_source.installed_by	type=text	null=yes	default=	identity=	generated=
+column	book_source.kind	type=text	null=no	default='definition'::text	identity=	generated=
 column	book_source.name	type=text	null=no	default=	identity=	generated=
 column	book_source.next_request_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_source.quota_day	type=integer	null=yes	default=	identity=	generated=
@@ -2544,6 +2606,23 @@ constraint	book_ingest_calibre.book_ingest_calibre_calibre_root_id_fkey	type=for
 constraint	book_ingest_calibre.book_ingest_calibre_form	type=check	definition=CHECK ingest_root_id <> calibre_root_id AND set_by IS NULL OR char_lengthset_by >= 1 AND char_lengthset_by <= 200	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_ingest_root_id_fkey	type=foreign key	columns=ingest_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_pkey	type=primary key	columns=ingest_root_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc.book_irc_form	type=check	definition=CHECK channel IS NULL OR channel ~ '^#[^\x01-\x20\x7f,:]{1,49}$'::text AND search_bot IS NULL OR search_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND list_bot IS NULL OR list_bot ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND nickname IS NULL OR nickname ~ '^[A-Za-z][A-Za-z0-9_-]{2,23}$'::text AND failures >= 0 AND refusals >= 0 AND silent >= 0 AND not_let_in >= 0 AND saves > 0 AND failures = 0 = failing_since IS NULL AND topic IS NULL OR char_lengthtopic >= 1 AND char_lengthtopic <= 400 AND said IS NULL OR char_lengthsaid >= 1 AND char_lengthsaid <= 200 AND said_by IS NULL OR char_lengthsaid_by >= 1 AND char_lengthsaid_by <= 60 AND said IS NULL = said_at IS NULL AND offered_by IS NULL OR offered_by ~ '^[A-Za-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND offered_by IS NULL = offered_at IS NULL	deferrable=no	valid=yes
+constraint	book_irc.book_irc_pkey	type=primary key	columns=source_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc.book_irc_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_certificate.book_irc_certificate_form	type=check	definition=CHECK sha256 ~ '^[0-9a-f]{64}$'::text AND address ~ '^[0-9a-f.:]{2,45}$'::text AND subject IS NULL OR char_lengthsubject >= 1 AND char_lengthsubject <= 200 AND subject !~ '[\x01-\x1f\x7f]'::text AND trusted_by IS NULL OR char_lengthtrusted_by >= 1 AND char_lengthtrusted_by <= 200 AND trusted_by IS NULL = trusted_at IS NULL	deferrable=no	valid=yes
+constraint	book_irc_certificate.book_irc_certificate_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc_certificate.book_irc_certificate_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_fetch_id_fkey	type=foreign key	columns=fetch_id	references=book_source_fetch (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_form	type=check	definition=CHECK file_key ~ '^id:[0-9a-f]{64}$'::text AND bot ~ '^[a-z0-9_`^{}|\\\[\]-]{1,30}$'::text AND octet_lengthline >= 5 AND octet_lengthline <= 350 AND line ~ '^!'::text AND line !~ '[\x01-\x1f\x7f]'::text AND size_bytes IS NULL OR size_bytes > 0 AND state <> 'taking'::text OR offered_at IS NOT NULL AND state = 'ended'::text = ended_at IS NOT NULL AND state = 'ended'::text = outcome IS NOT NULL AND message IS NULL OR char_lengthmessage >= 1 AND char_lengthmessage <= 300	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['taken'::text, 'bad_file'::text, 'silent'::text, 'not_given'::text, 'bad_offer'::text, 'broke'::text, 'lost'::text, 'stopped'::text]	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_request.book_irc_request_state	type=check	definition=CHECK state = ANY ARRAY['asked'::text, 'taking'::text, 'ended'::text]	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_form	type=check	definition=CHECK revision > 0 AND octet_lengthquestion >= 3 AND octet_lengthquestion <= 100 AND question !~ '[\x01-\x1f\x7f]'::text AND question_key ~ '^[a-z0-9]{3,100}$'::text AND state <> ALL ARRAY['waiting'::text, 'asked'::text] OR for_list OR for_grab AND tries >= 0 AND state = ANY ARRAY['waiting'::text, 'asked'::text] = ended_at IS NULL AND state <> 'asked'::text OR asked_at IS NOT NULL AND list IS NULL OR state = 'listed'::text AND octet_lengthlist >= 1 AND octet_lengthlist <= 524288 AND n_lines IS NULL OR n_lines >= 0 AND n_kept IS NULL OR n_kept >= 0 AND n_kept <= 2000 AND message IS NULL OR char_lengthmessage >= 1 AND char_lengthmessage <= 300	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_irc_search.book_irc_search_state	type=check	definition=CHECK state = ANY ARRAY['waiting'::text, 'asked'::text, 'listed'::text, 'nothing'::text, 'failed'::text]	deferrable=no	valid=yes
 constraint	book_place.book_place_book_file_id_fkey	type=foreign key	columns=book_file_id	references=book_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_place.book_place_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_place.book_place_conversion_id_fkey	type=foreign key	columns=conversion_id	references=book_conversion (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
@@ -2559,7 +2638,7 @@ constraint	book_profile.book_profile_pkey	type=primary key	columns=id	nulls=dist
 constraint	book_profile.book_profile_size	type=check	definition=CHECK max_bytes >= 10240 AND max_bytes <= '4294967296'::bigint	deferrable=no	valid=yes
 constraint	book_profile.book_profile_words	type=check	definition=CHECK cardinalityrefused_words <= 50	deferrable=no	valid=yes
 constraint	book_search.book_search_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	book_search.book_search_cause	type=check	definition=CHECK cause = ANY ARRAY['added'::text, 'manual'::text, 'scheduled'::text, 'retry'::text, 'profile'::text, 'list'::text]	deferrable=no	valid=yes
+constraint	book_search.book_search_cause	type=check	definition=CHECK cause = ANY ARRAY['added'::text, 'manual'::text, 'scheduled'::text, 'retry'::text, 'profile'::text, 'list'::text, 'arrived'::text]	deferrable=no	valid=yes
 constraint	book_search.book_search_counts	type=check	definition=CHECK n_sources >= 0 AND n_found >= 0 AND n_accepted >= 0 AND n_compared >= 0	deferrable=no	valid=yes
 constraint	book_search.book_search_finished	type=check	definition=CHECK finished_at IS NULL = outcome IS NULL	deferrable=no	valid=yes
 constraint	book_search.book_search_outcome	type=check	definition=CHECK outcome IS NULL OR outcome = ANY ARRAY['grabbed'::text, 'nothing_found'::text, 'none_acceptable'::text, 'exhausted'::text, 'no_indexer'::text, 'indexer_error'::text, 'no_client'::text, 'client_error'::text, 'root_offline'::text, 'profile_unusable'::text, 'metadata_missing'::text, 'in_flight'::text, 'failed'::text, 'listed'::text, 'waiting'::text]	deferrable=no	valid=yes
@@ -2567,9 +2646,10 @@ constraint	book_search.book_search_pkey	type=primary key	columns=id	nulls=distin
 constraint	book_search.book_search_texts	type=check	definition=CHECK requested_by IS NULL OR char_lengthrequested_by >= 1 AND char_lengthrequested_by <= 200 AND outcome_text IS NULL OR char_lengthoutcome_text <= 2000 AND how IS NULL OR char_lengthhow <= 1000	deferrable=no	valid=yes
 constraint	book_source.book_source_definition_unique	type=unique	columns=definition_id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_source.book_source_form	type=check	definition=CHECK definition_id ~ '^[A-Za-z0-9._-]{1,64}$'::text AND char_lengthname >= 1 AND char_lengthname <= 60 AND name !~ '[\x01-\x1f\x7f]'::text AND version >= 0 AND version <= 1000000 AND revision > 0 AND octet_lengthdefinition >= 1 AND octet_lengthdefinition <= 262144 AND enabled_by IS NULL OR char_lengthenabled_by >= 1 AND char_lengthenabled_by <= 200 AND installed_by IS NULL OR char_lengthinstalled_by >= 1 AND char_lengthinstalled_by <= 200 AND host IS NULL OR host ~ '^[a-z0-9][a-z0-9.-]{0,199}:[0-9]{1,5}?$'::text AND secret IS NULL OR char_lengthsecret >= 1 AND char_lengthsecret <= 1024 AND refusal IS NULL OR char_lengthrefusal >= 1 AND char_lengthrefusal <= 500	deferrable=no	valid=yes
+constraint	book_source.book_source_kind	type=check	definition=CHECK kind = ANY ARRAY['definition'::text, 'irc'::text] AND kind = 'definition'::text = definition IS NOT NULL AND kind = 'irc'::text = definition_id = 'axis.irc'::text	deferrable=no	valid=yes
 constraint	book_source.book_source_limits	type=check	definition=CHECK searches_minute IS NULL OR searches_minute >= 1 AND searches_minute <= 60 AND searches_day IS NULL OR searches_day >= 1 AND searches_day <= 10000 AND fetches_minute IS NULL OR fetches_minute >= 1 AND fetches_minute <= 60 AND fetches_day IS NULL OR fetches_day >= 1 AND fetches_day <= 10000 AND wait_s IS NULL OR wait_s >= 0 AND wait_s <= 60 AND quota_left IS NULL OR quota_left >= 0 AND quota_day IS NULL OR quota_day >= 0	deferrable=no	valid=yes
 constraint	book_source.book_source_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
-constraint	book_source.book_source_rest	type=check	definition=CHECK rest_reason IS NULL = rest_until IS NULL AND rest_reason IS NULL OR rest_reason = ANY ARRAY['challenge'::text, 'not_itself'::text, 'no_answer'::text, 'asked'::text, 'quota'::text, 'key'::text]	deferrable=no	valid=yes
+constraint	book_source.book_source_rest	type=check	definition=CHECK rest_reason IS NULL = rest_until IS NULL AND rest_reason IS NULL OR rest_reason = ANY ARRAY['challenge'::text, 'not_itself'::text, 'no_answer'::text, 'asked'::text, 'quota'::text, 'key'::text, 'refused'::text, 'certificate'::text, 'stopped'::text]	deferrable=no	valid=yes
 constraint	book_source.book_source_switched	type=check	definition=CHECK NOT enabled OR enabled_at IS NOT NULL	deferrable=no	valid=yes
 constraint	book_source_fetch.book_source_fetch_form	type=check	definition=CHECK char_lengthsource_name >= 1 AND char_lengthsource_name <= 60 AND char_lengthrelease_name >= 1 AND char_lengthrelease_name <= 300 AND release_name !~ '[\x01-\x1f\x7f]'::text AND format IS NULL OR format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND size_bytes IS NULL OR size_bytes >= 0 AND max_bytes > 0 AND revision > 0 AND file_key ~ '^md5|sha1|sha256|id:[0-9a-f]{32,64}$'::text AND md5 IS NULL OR md5 ~ '^[0-9a-f]{32}$'::text AND sha1 IS NULL OR sha1 ~ '^[0-9a-f]{40}$'::text AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND jsonb_typeoffields = 'object'::text AND done_bytes IS NULL OR done_bytes >= 0 AND message IS NULL OR char_lengthmessage >= 1 AND char_lengthmessage <= 300 AND fault IS NULL OR fault = ANY ARRAY['release'::text, 'source'::text, 'here'::text] AND state = 'failed'::text = fault IS NOT NULL AND NOT counted OR NOT fault IS DISTINCT FROM 'source'::text	deferrable=no	valid=yes
 constraint	book_source_fetch.book_source_fetch_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -2580,7 +2660,7 @@ constraint	book_source_release.book_source_release_form	type=check	definition=CH
 constraint	book_source_release.book_source_release_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_source_release.book_source_release_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_source_release.book_source_release_use_id_fkey	type=foreign key	columns=use_id	references=book_source_use (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	book_source_use.book_source_use_kind	type=check	definition=CHECK kind = ANY ARRAY['search'::text, 'fetch'::text]	deferrable=no	valid=yes
+constraint	book_source_use.book_source_use_kind	type=check	definition=CHECK kind = ANY ARRAY['search'::text, 'fetch'::text, 'kept'::text]	deferrable=no	valid=yes
 constraint	book_source_use.book_source_use_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_source_use.book_source_use_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_source_way.book_source_way_fetch_id_fkey	type=foreign key	columns=fetch_id	references=book_source_fetch (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
@@ -3571,6 +3651,18 @@ index	book_import_removal.book_import_removal_item	unique=no	definition=USING bt
 index	book_import_removal.book_import_removal_recycle	unique=yes	definition=USING btree (recycle_id)	valid=yes
 index	book_import_removal.book_import_removal_root	unique=no	definition=USING btree (root_id)	valid=yes
 index	book_ingest_calibre.book_ingest_calibre_library	unique=no	definition=USING btree (calibre_root_id)	valid=yes
+index	book_irc_certificate.book_irc_certificate_met	unique=yes	definition=USING btree (source_id) WHERE (trusted_at IS NULL)	valid=yes
+index	book_irc_certificate.book_irc_certificate_sha256	unique=yes	definition=USING btree (source_id, sha256)	valid=yes
+index	book_irc_request.book_irc_request_bot	unique=yes	definition=USING btree (source_id, bot) WHERE (state <> 'ended'::text)	valid=yes
+index	book_irc_request.book_irc_request_fetch	unique=no	definition=USING btree (fetch_id)	valid=yes
+index	book_irc_request.book_irc_request_file	unique=no	definition=USING btree (source_id, file_key, ended_at)	valid=yes
+index	book_irc_request.book_irc_request_open	unique=yes	definition=USING btree (fetch_id) WHERE (state <> 'ended'::text)	valid=yes
+index	book_irc_request.book_irc_request_past	unique=no	definition=USING btree (source_id, bot, ended_at)	valid=yes
+index	book_irc_search.book_irc_search_age	unique=no	definition=USING btree (ended_at)	valid=yes
+index	book_irc_search.book_irc_search_answer	unique=no	definition=USING btree (source_id, question_key, ended_at)	valid=yes
+index	book_irc_search.book_irc_search_asked	unique=yes	definition=USING btree (source_id) WHERE (state = 'asked'::text)	valid=yes
+index	book_irc_search.book_irc_search_book	unique=no	definition=USING btree (book_id) WHERE (book_id IS NOT NULL)	valid=yes
+index	book_irc_search.book_irc_search_open	unique=yes	definition=USING btree (source_id, question_key, book_id) WHERE (state = ANY (ARRAY['waiting'::text, 'asked'::text]))	valid=yes
 index	book_place.book_place_book_idx	unique=no	definition=USING btree (book_id)	valid=yes
 index	book_place.book_place_conversion_idx	unique=no	definition=USING btree (conversion_id)	valid=yes
 index	book_place.book_place_file_idx	unique=no	definition=USING btree (book_file_id)	valid=yes
@@ -3840,6 +3932,9 @@ sequence	book_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775
 sequence	book_handover.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_item.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_removal.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_irc_certificate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_irc_request.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_irc_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_profile.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_source.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -3936,6 +4031,10 @@ table	book_import_folder
 table	book_import_item
 table	book_import_removal
 table	book_ingest_calibre
+table	book_irc
+table	book_irc_certificate
+table	book_irc_request
+table	book_irc_search
 table	book_place
 table	book_profile
 table	book_search

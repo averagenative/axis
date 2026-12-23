@@ -134,7 +134,8 @@ axis_acquire_text_cut(
 
 /* "manual", "added", "scheduled", "retry", "profile" (the owner's quality
  * profile changed), "list" (a manual search: a person's look, which grabs
- * nothing by itself): the causes of a search. */
+ * nothing by itself), "arrived" (a source that answers later has answered: a
+ * book's IRC source): the causes of a search. */
 gboolean
 axis_acquire_cause_valid(const gchar *cause);
 
@@ -1129,7 +1130,8 @@ typedef struct
  * @usable: whether one of them can be asked at all: %FALSE when none is
  *   switched on, and nothing about a search is then other than without them
  * @search: asks every one that is on for @request, after the indexers.
- *   *@result (transfer full) has a part for each source, asked or not, and
+ *   *@result (transfer full) has a part for each source, asked or not (one
+ *   that answers later says so: AxisIndexerSearchPart.later), and
  *   the releases found: of the protocol %AXIS_DOWNLOAD_DIRECT, each with the
  *   module's own id of it, no source_id and no indexer_id, and the source's
  *   name as its indexer's.  %FALSE only for a database error or cancellation
@@ -2108,6 +2110,24 @@ axis_acquire_pace(
  */
 gboolean
 axis_acquire_pace_steps(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	GArray       *ids,
+	GArray       *steps,
+	const gchar  *outcome,
+	GError      **error
+);
+
+/**
+ * axis_acquire_pace_arrived:
+ *
+ * After a search of the cause "arrived", which is one more look at what a
+ * source found since the last search: it may bring the next search of a row
+ * of @ids forward, to its step in @steps, and never pushes one back or doubles
+ * the floor.  "grabbed" sets the floor back to its base.
+ */
+gboolean
+axis_acquire_pace_arrived(
 	AxisAcquire  *self,
 	AxisDbConn   *conn,
 	GArray       *ids,

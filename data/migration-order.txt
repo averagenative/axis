@@ -143,3 +143,4 @@
 20261221172952_books_series.sql
 20261222040157_books_match_rules.sql
 20261222063247_books_sources.sql
+20261222222105_books_irc.sql

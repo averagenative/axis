@@ -51,7 +51,8 @@ gboolean
 axis_acquire_cause_valid(const gchar *cause)
 {
 	return g_strcmp0(cause, "manual") == 0 || g_strcmp0(cause, "added") == 0 || g_strcmp0(cause, "scheduled") == 0 ||
-		g_strcmp0(cause, "retry") == 0 || g_strcmp0(cause, "profile") == 0 || g_strcmp0(cause, "list") == 0;
+		g_strcmp0(cause, "retry") == 0 || g_strcmp0(cause, "profile") == 0 || g_strcmp0(cause, "list") == 0 ||
+		g_strcmp0(cause, "arrived") == 0;
 }
 
 static const struct
@@ -1298,6 +1299,38 @@ axis_acquire_pace_steps(
 		" next_search_at = " STEP_CAP("now() + least(greatest(search_floor_s, $2::integer), $3::integer)"
 		" * interval '1 second'")
 		" WHERE id = ANY ($1::bigint[])");
+	return axis_db_conn_exec(conn, sql, 5, params, NULL, error);
+}
+
+gboolean
+axis_acquire_pace_arrived(
+	AxisAcquire  *self,
+	AxisDbConn   *conn,
+	GArray       *ids,
+	GArray       *steps,
+	const gchar  *outcome,
+	GError      **error
+){
+	g_autofree gchar *rows = id_array(ids);
+	g_autofree gchar *base = axis_acquire_int_text(axis_acquire_setting_duration(self, self->info->setting_floor,
+		6 * 3600));
+	g_autofree gchar *step_rows = NULL;
+	g_autofree gchar *step_times = NULL;
+	g_autofree gchar *sql = NULL;
+	const gchar *params[5];
+
+	if (ids == NULL || ids->len == 0)
+		return TRUE;
+	step_arrays(steps, &step_rows, &step_times);
+	params[0] = rows;
+	params[1] = base;
+	params[2] = g_strcmp0(outcome, "grabbed") == 0 ? "true" : "false";
+	params[3] = step_rows;
+	params[4] = step_times;
+	/* (One that is due already stays due.) */
+	sql = axis_acquire_sql(self, "UPDATE %P SET search_floor_s = CASE WHEN $3::boolean THEN $2::integer"
+		" ELSE search_floor_s END, next_search_at = CASE WHEN next_search_at IS NOT NULL THEN " STEP_CAP("next_search_at")
+		" END WHERE id = ANY ($1::bigint[])");
 	return axis_db_conn_exec(conn, sql, 5, params, NULL, error);
 }
 

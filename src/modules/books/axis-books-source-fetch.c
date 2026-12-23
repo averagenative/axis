@@ -42,9 +42,14 @@
  *
  * With either of the last two the release goes on no blocklist, and waits
  * (axis-books-source.h).
+ *
+ * A file of the IRC source has a row here too, and no job: the visit
+ * (axis-books-irc-visit.c) asks a bot for it, and its bytes go through the same
+ * steps (AxisBooksTaking), but for what a definition says.
  */
 
 #include "modules/books/axis-books-source-private.h"
+#include "modules/books/axis-books-irc.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -293,6 +298,7 @@ kind_add(
 	gint64 release_id = number_after(release->address, "book-");
 	const gchar *params[5];
 	gboolean expired = FALSE;
+	gboolean irc = FALSE;
 	AxisJobSpec spec;
 	AxisDbConn *db;
 	gint64 volume_id;
@@ -345,7 +351,8 @@ kind_add(
 			" max_bytes, md5, sha1, sha256, fields, volume_id, revision, file_key) SELECT r.source_id, s.name, $4::text,"
 			" r.format, r.size_bytes, $2::bigint, r.md5, r.sha1, r.sha256, r.fields, $3::bigint, s.revision, r.file_key"
 			" FROM book_source_release r"
-			" JOIN book_source s ON s.id = r.source_id WHERE r.id = $1::bigint RETURNING id", 4, params, &made, &local);
+			" JOIN book_source s ON s.id = r.source_id WHERE r.id = $1::bigint RETURNING id,"
+			" (SELECT kind = 'irc' FROM book_source WHERE id = source_id)", 4, params, &made, &local);
 	if (ok && axis_db_result_get_n_rows(made) == 0) {
 		g_set_error_literal(&local, AXIS_DOWNLOAD_ERROR, AXIS_DOWNLOAD_ERROR_REFUSED, "its search has expired: search "
 			"again");
@@ -353,6 +360,12 @@ kind_add(
 	}
 	if (ok) {
 		fetch_id = row_int(made, 0, 0, 0);
+		axis_db_result_get_boolean(made, 0, 1, &irc);
+	}
+	if (ok && irc) {
+		/* It waits for the visit, which is queued now unless one runs. */
+		ok = axis_books_irc_call(db, FALSE, &local);
+	} else if (ok) {
 		json_object_set_int_member(payload, "fetch", fetch_id);
 		memset(&spec, 0, sizeof(spec));
 		spec.kind = AXIS_BOOKS_FETCH_KIND;
@@ -361,7 +374,7 @@ kind_add(
 		spec.max_attempts = AXIS_BOOKS_FETCH_MAX_ATTEMPTS;
 		ok = axis_job_enqueue(db, &spec, &job_id, NULL, &local);
 	}
-	if (ok) {
+	if (ok && !irc) {
 		g_autofree gchar *fetch = int_text(fetch_id);
 		g_autofree gchar *job = int_text(job_id);
 		const gchar *more[2];
@@ -390,7 +403,8 @@ broken:
 }
 
 /* Fetches whose job is neither queued nor running: nothing will finish
- * them.  That is Axis's own doing. */
+ * them.  That is Axis's own doing.  (A fetch of IRC's has no job:
+ * axis_books_irc_settle() looks after it, whether a visit runs or not.) */
 static void
 fail_orphans(AxisBooks *books)
 {
@@ -400,7 +414,8 @@ fail_orphans(AxisBooks *books)
 	if (!axis_db_pool_exec(books->pool, "UPDATE book_source_fetch f SET state = 'failed', fault = 'here',"
 	        " message = 'Axis stopped while it was fetching the file.', finished_at = now(), updated_at = now()"
 	        " WHERE f.state IN ('queued', 'fetching') AND NOT EXISTS (SELECT 1 FROM job j WHERE j.id = f.job_id"
-	        " AND j.state IN ('queued', 'running')) RETURNING f.id", 0, NULL, &rows, &error))
+	        " AND j.state IN ('queued', 'running')) AND NOT EXISTS (SELECT 1 FROM book_source s WHERE s.id = f.source_id"
+	        " AND s.kind = 'irc') RETURNING f.id", 0, NULL, &rows, &error))
 		g_debug("books: the fetches that nothing will finish could not be looked for: %s", error->message);
 	else if (axis_db_result_get_n_rows(rows) > 0)
 		g_message("books: %u fetch(es) from a direct source were cut short", axis_db_result_get_n_rows(rows));
@@ -451,8 +466,11 @@ kind_list(
 		item->eta_s = -1;
 		if (strcmp(state, "queued") == 0) {
 			item->state = AXIS_DOWNLOAD_ITEM_QUEUED;
+			/* What it waits for: which bot was asked, and when. */
+			item->message = g_strdup(axis_db_result_get_text(rows, i, 5));
 		} else if (strcmp(state, "fetching") == 0) {
 			item->state = AXIS_DOWNLOAD_ITEM_DOWNLOADING;
+			item->message = g_strdup(axis_db_result_get_text(rows, i, 5));
 		} else if (strcmp(state, "fetched") == 0) {
 			g_autofree gchar *name = folder_name(id);
 
@@ -595,7 +613,7 @@ axis_books_source_kind_fill(
 typedef struct
 {
 	AxisBooks           *books;
-	AxisJobContext      *context;
+	AxisJobContext      *context;	/* nullable: IRC's visit has its own */
 	GCancellable        *cancellable;	/* the job's and the daemon's, linked; borrowed */
 	gint64               id;
 	gchar               *id_text;
@@ -751,9 +769,11 @@ prepare(Fetch *f)
 typedef struct
 {
 	Fetch                  *f;
-	const AxisHttpResponse *response;
+	const AxisHttpResponse *response;	/* nullable: it came by no HTTP */
 	const gchar            *source;	/* whose answer it is */
-	gint                    fd;
+	gchar                  *temp;	/* its name while it comes */
+	guint64                 inode;
+	gint                    fd;	/* -1: none */
 	guint8                  first[AXIS_BOOK_FILE_FIRST_BYTES];
 	gsize                   n_first;
 	gboolean                looked;
@@ -805,7 +825,7 @@ sink_look(Sink *sink)
 	sink->format = axis_book_file_first_bytes(sink->first, sink->n_first, sink->f->format);
 	if (sink->format != AXIS_BOOK_FORMAT_NONE)
 		return TRUE;
-	if (is_page(sink->response->content_type, sink->first, sink->n_first)) {
+	if (is_page(sink->response != NULL ? sink->response->content_type : NULL, sink->first, sink->n_first)) {
 		/* Its start is read for what it says. */
 		sink->page = g_byte_array_new();
 		g_byte_array_append(sink->page, sink->first, (guint)sink->n_first);
@@ -869,7 +889,7 @@ sink_take(
 		params[1] = done;
 		(void)axis_db_pool_exec(sink->f->books->pool, "UPDATE book_source_fetch SET done_bytes = $2::bigint,"
 			" updated_at = now() WHERE id = $1::bigint AND state = 'fetching'", 2, params, NULL, NULL);
-		if (sink->f->size_bytes > 0)
+		if (sink->f->context != NULL && sink->f->size_bytes > 0)
 			axis_job_context_set_progress(sink->f->context, CLAMP((gdouble)sink->bytes / (gdouble)sink->f->size_bytes, 0.0,
 				1.0), "Fetching the file");
 	}
@@ -970,6 +990,81 @@ still_both(
 	return TRUE;
 }
 
+/* A file under a temporary name in the fetch's folder, for what comes from
+ * @source.  %FALSE with the fault said: Axis's own. */
+static gboolean
+sink_open(
+	Sink        *sink,
+	Fetch       *f,
+	const gchar *source
+){
+	g_autoptr(GError) failure = NULL;
+	struct stat st;
+
+	memset(sink, 0, sizeof(*sink));
+	sink->f = f;
+	sink->source = source;
+	sink->noted_us = g_get_monotonic_time();
+	sink->temp = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%" G_GUINT64_FORMAT,
+		((guint64)g_random_int() << 20) ^ (guint64)g_get_real_time());
+	f->got = 0;
+	sink->fd = axis_volume_write_direct_create(f->guard, f->dir, sink->temp, &failure);
+	if (sink->fd < 0 || fstat(sink->fd, &st) != 0) {
+		fault_here(f, g_strdup_printf("The file could not be made on the disk %s: %s", f->disk, failure != NULL ?
+			failure->message : g_strerror(errno)));
+		if (sink->fd >= 0)
+			close(sink->fd);
+		sink->fd = -1;
+		return FALSE;
+	}
+	sink->inode = (guint64)st.st_ino;
+	sink->md5 = g_checksum_new(G_CHECKSUM_MD5);
+	sink->sha1 = g_checksum_new(G_CHECKSUM_SHA1);
+	sink->sha256 = g_checksum_new(G_CHECKSUM_SHA256);
+	return TRUE;
+}
+
+/* The file gets its name, from its title and authors.  %FALSE with the fault
+ * said: Axis's own. */
+static gboolean
+sink_publish(Sink *sink)
+{
+	Fetch *f = sink->f;
+	g_autofree gchar *name = final_name(f, sink->format);
+	g_autoptr(GError) failure = NULL;
+
+	if (fsync(sink->fd) != 0 || !axis_volume_write_publish(f->guard, f->dir, sink->temp, sink->inode, name, &failure)) {
+		fault_here(f, g_strdup_printf("The file could not be kept on the disk %s: %s", f->disk, failure != NULL ?
+			failure->message : g_strerror(errno)));
+		return FALSE;
+	}
+	f->format = sink->format;
+	return TRUE;
+}
+
+/* A file that is not @kept goes: nothing else has it. */
+static void
+sink_close(
+	Sink     *sink,
+	gboolean  kept
+){
+	Fetch *f = sink->f;
+
+	if (sink->fd >= 0) {
+		close(sink->fd);
+		if (!kept && !axis_volume_write_unlink_temp(f->guard, f->dir, sink->temp, sink->inode, TRUE, NULL, NULL))
+			g_debug("books: a file that was not kept goes with its folder");
+	}
+	g_clear_pointer(&sink->md5, g_checksum_free);
+	g_clear_pointer(&sink->sha1, g_checksum_free);
+	g_clear_pointer(&sink->sha256, g_checksum_free);
+	g_clear_pointer(&sink->page, g_byte_array_unref);
+	g_clear_pointer(&sink->temp, g_free);
+	g_clear_pointer(&sink->problem, g_free);
+	g_clear_pointer(&sink->disk_problem, g_free);
+	sink->fd = -1;
+}
+
 /* The last step: the file, written, checked and named.  @reached: the
  * source answered a step before it. */
 static Way
@@ -980,34 +1075,19 @@ fetch_file(
 	gboolean                     reached,
 	GError                     **error
 ){
-	g_autofree gchar *temp = g_strdup_printf(AXIS_VOLUME_TEMP_PREFIX "%" G_GUINT64_FORMAT,
-		((guint64)g_random_int() << 20) ^ (guint64)g_get_real_time());
 	g_autoptr(GError) failure = NULL;
 	g_autoptr(GBytes) empty = NULL;
 	AxisHttpResponse response;
 	AxisBooksSourceAsk ask;
-	struct stat st;
 	Way way = WAY_FAILED;
 	Sink sink;
 	gboolean got;
 
-	memset(&sink, 0, sizeof(sink));
-	sink.f = f;
-	sink.source = source->name;
-	sink.response = &response;
-	sink.noted_us = g_get_monotonic_time();
-	f->got = 0;
-	sink.fd = axis_volume_write_direct_create(f->guard, f->dir, temp, &failure);
-	if (sink.fd < 0 || fstat(sink.fd, &st) != 0) {
-		fault_here(f, g_strdup_printf("The file could not be made on the disk %s: %s", f->disk, failure != NULL ?
-			failure->message : g_strerror(errno)));
-		if (sink.fd >= 0)
-			close(sink.fd);
+	if (!sink_open(&sink, f, source->name)) {
+		sink_close(&sink, FALSE);
 		return WAY_FAILED;
 	}
-	sink.md5 = g_checksum_new(G_CHECKSUM_MD5);
-	sink.sha1 = g_checksum_new(G_CHECKSUM_SHA1);
-	sink.sha256 = g_checksum_new(G_CHECKSUM_SHA256);
+	sink.response = &response;
 	memset(&ask, 0, sizeof(ask));
 	ask.what = AXIS_BOOKS_ASK_FILE;
 	ask.host = request->host;
@@ -1028,21 +1108,13 @@ fetch_file(
 		axis_books_source_fault_clear(&f->fault);
 		axis_books_source_fault_of_page(source, request->host, request->bare, text, &f->fault);
 	} else if (got && sink.problem == NULL && sink_check(&sink)) {
-		g_autofree gchar *name = final_name(f, sink.format);
 		gboolean still = FALSE;
 
-		if (!still_both(f, source, &still, error)) {
+		if (!still_both(f, source, &still, error))
 			way = WAY_BROKEN;
-		} else if (!still) {
-			/* (The fault says so.) */
-		} else if (fsync(sink.fd) != 0 || !axis_volume_write_publish(f->guard, f->dir, temp, (guint64)st.st_ino, name,
-		           &failure)) {
-			fault_here(f, g_strdup_printf("The file could not be kept on the disk %s: %s", f->disk, failure != NULL ?
-				failure->message : g_strerror(errno)));
-		} else {
-			f->format = sink.format;
+		else if (still && sink_publish(&sink))
 			way = WAY_DONE;
-		}
+		/* (Else the fault says so.) */
 	} else if (sink.problem != NULL) {
 		fault_release(f, g_steal_pointer(&sink.problem));
 	} else if (sink.disk_problem != NULL) {
@@ -1057,16 +1129,7 @@ fetch_file(
 		axis_books_source_fault_of(source, request->host, &response, failure, AXIS_BOOKS_ASK_FILE, reached, request->bare,
 			&f->fault);
 	}
-	close(sink.fd);
-	/* A file that did not pass goes: nothing else has it. */
-	if (way != WAY_DONE && !axis_volume_write_unlink_temp(f->guard, f->dir, temp, (guint64)st.st_ino, TRUE, NULL, NULL))
-		g_debug("books: a file that was not kept goes with its folder");
-	g_checksum_free(sink.md5);
-	g_checksum_free(sink.sha1);
-	g_checksum_free(sink.sha256);
-	g_clear_pointer(&sink.page, g_byte_array_unref);
-	g_free(sink.problem);
-	g_free(sink.disk_problem);
+	sink_close(&sink, way == WAY_DONE);
 	axis_http_response_clear(&response);
 	return way;
 }
@@ -1328,10 +1391,8 @@ record(
 		" WHERE id = $1::bigint AND job_id = $2::bigint AND state = 'fetching'", 8, params, NULL, error);
 }
 
-/* The downloads layer looks at the built-in client now, not at its next
- * turn. */
-static void
-poll_now(AxisBooks *books)
+void
+axis_books_source_poll(AxisBooks *books)
 {
 	g_autoptr(GError) error = NULL;
 	gint64 client_id = 0;
@@ -1412,10 +1473,188 @@ axis_books_sources_run_fetch(
 		(void)remove_folder(books, f.id, f.volume_id);
 	if (ok) {
 		axis_job_context_set_progress(context, 1.0, way == WAY_DONE ? "Waiting for its import" : "Not fetched");
-		poll_now(books);
+		axis_books_source_poll(books);
 	}
 	fetch_clear(&f);
 	return ok;
+}
+
+/* ── A file that comes by no HTTP: IRC's ────────────────────────── */
+
+struct _AxisBooksTaking
+{
+	Fetch     f;
+	Sink      sink;
+	gchar    *from;	/* whose file it is */
+	gint64    size;	/* what was offered */
+	gboolean  kept;
+};
+
+gboolean
+axis_books_taking_prove(
+	AxisBooks  *books,
+	gint64      volume_id,
+	gint64      need,
+	gchar     **why
+){
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autofree gchar *disk = NULL;
+
+	*why = NULL;
+	if (volume_id == 0) {
+		*why = g_strdup("The disk that the file was to be fetched to is not known any more.");
+		return FALSE;
+	}
+	guard = guard_for(books, volume_id, &disk, why);
+	if (guard != NULL)
+		*why = no_room(books, axis_volume_guard_get_fd(guard), (guint64)MAX(need, 0), disk);
+	return *why == NULL;
+}
+
+void
+axis_books_taking_free(AxisBooksTaking *taking)
+{
+	if (taking == NULL)
+		return;
+	if (taking->sink.f != NULL)
+		sink_close(&taking->sink, taking->kept);
+	/* (A folder without its file is of no use to anyone.) */
+	if (!taking->kept && taking->f.dir >= 0) {
+		gint64 id = taking->f.id;
+		gint64 volume_id = taking->f.volume_id;
+		AxisBooks *books = taking->f.books;
+
+		fetch_clear(&taking->f);
+		(void)remove_folder(books, id, volume_id);
+	} else {
+		fetch_clear(&taking->f);
+	}
+	g_free(taking->from);
+	g_free(taking);
+}
+
+AxisBooksTaking *
+axis_books_taking_new(
+	AxisBooks                 *books,
+	const AxisBooksTakingFor  *what,
+	gchar                    **why
+){
+	g_autoptr(AxisBooksTaking) taking = g_new0(AxisBooksTaking, 1);
+	Fetch *f = &taking->f;
+
+	*why = NULL;
+	f->books = books;
+	f->work = f->dir = -1;
+	f->id = what->fetch_id;
+	f->id_text = int_text(what->fetch_id);
+	f->format = what->format;
+	/* The size that was offered: what comes is that much, and no more. */
+	f->size_bytes = what->size;
+	f->max_bytes = what->max_bytes;
+	f->fields = g_hash_table_ref(what->fields);
+	f->volume_id = what->volume_id;
+	taking->size = what->size;
+	taking->from = g_strdup(what->from);
+	if (!prepare(f) || !sink_open(&taking->sink, f, taking->from)) {
+		*why = g_strdup(f->fault.text);
+		return NULL;
+	}
+	return g_steal_pointer(&taking);
+}
+
+gint64
+axis_books_taking_missing(const AxisBooksTaking *taking)
+{
+	return taking->size - taking->sink.bytes;
+}
+
+/* What is wrong, once: the file's, or (*@here) the disk's. */
+static gchar *
+taking_problem(
+	AxisBooksTaking *taking,
+	gboolean        *here
+){
+	Sink *sink = &taking->sink;
+
+	*here = sink->disk_problem != NULL;
+	if (*here)
+		return g_steal_pointer(&sink->disk_problem);
+	if (sink->problem != NULL)
+		return g_steal_pointer(&sink->problem);
+	return g_strdup_printf("What %s gave is not a book's file.", taking->from);
+}
+
+gboolean
+axis_books_taking_take(
+	AxisBooksTaking  *taking,
+	const guint8     *data,
+	gsize             length,
+	gchar           **why,
+	gboolean         *here
+){
+	*why = NULL;
+	*here = FALSE;
+	/* (A page is no book, wherever it comes from.) */
+	if (sink_take(data, length, &taking->sink) && taking->sink.page == NULL)
+		return TRUE;
+	*why = taking_problem(taking, here);
+	return FALSE;
+}
+
+gboolean
+axis_books_taking_check(
+	AxisBooksTaking  *taking,
+	gchar           **why,
+	gboolean         *here
+){
+	Sink *sink = &taking->sink;
+	g_autoptr(AxisBookFile) book = NULL;
+	struct stat st;
+	gint fd;
+
+	*why = NULL;
+	*here = FALSE;
+	if ((!sink->looked && !sink_look(sink)) || sink->page != NULL || !sink_check(sink)) {
+		*why = taking_problem(taking, here);
+		return FALSE;
+	}
+	/* With no checksum to go by, it is read once by the reader of its format,
+	 * while another bot can still be asked.  (It is written through a descriptor
+	 * that reads nothing.) */
+	fd = openat(taking->f.dir, sink->temp, O_RDONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0 || fstat(fd, &st) != 0 || (guint64)st.st_ino != sink->inode) {
+		*here = TRUE;
+		*why = g_strdup_printf("The file could not be read back from the disk %s.", taking->f.disk);
+		if (fd >= 0)
+			close(fd);
+		return FALSE;
+	}
+	book = axis_book_file_read_fd(sink->format, fd, (guint64)sink->bytes);
+	close(fd);
+	if (book->state == AXIS_BOOK_FILE_OK)
+		return TRUE;
+	*why = book->state == AXIS_BOOK_FILE_LOCKED ? g_strdup_printf("The file that %s gave is locked by DRM.", taking->from) :
+		g_strdup_printf("The file that %s gave cannot be read as %s: %s.", taking->from, axis_book_format_label(sink->format),
+			book->problem != NULL ? book->problem : "it is broken or cut short");
+	return FALSE;
+}
+
+gboolean
+axis_books_taking_keep(
+	AxisBooksTaking  *taking,
+	AxisBookFormat   *format,
+	gint64           *bytes,
+	gchar           **why
+){
+	*why = NULL;
+	if (!sink_publish(&taking->sink)) {
+		*why = g_strdup(taking->f.fault.text);
+		return FALSE;
+	}
+	taking->kept = TRUE;
+	*format = taking->sink.format;
+	*bytes = taking->sink.bytes;
+	return TRUE;
 }
 
 /* ── Looking after them ─────────────────────────────────────────── */
@@ -1442,10 +1681,13 @@ axis_books_sources_tidy(
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
 		(void)remove_folder(books, row_int(rows, i, 0, 0), row_int(rows, i, 1, 0));
-	return axis_db_pool_exec(books->pool, "DELETE FROM book_source_release WHERE found_at < now() - interval '1 day'", 0,
-			NULL, NULL, error) &&
-		axis_db_pool_exec(books->pool, "DELETE FROM book_source_use WHERE used_at < now() - interval '8 days'", 0, NULL,
-			NULL, error) &&
-		axis_db_pool_exec(books->pool, "DELETE FROM book_source_fetch WHERE updated_at < now() - interval '30 days'"
-			" AND NOT folder AND state NOT IN ('queued', 'fetching')", 0, NULL, NULL, error);
+	if (!axis_db_pool_exec(books->pool, "DELETE FROM book_source_release WHERE found_at < now() - interval '1 day'", 0,
+			NULL, NULL, error) ||
+	    !axis_db_pool_exec(books->pool, "DELETE FROM book_source_use WHERE used_at < now() - interval '8 days'", 0, NULL,
+			NULL, error) ||
+	    !axis_db_pool_exec(books->pool, "DELETE FROM book_source_fetch WHERE updated_at < now() - interval '30 days'"
+			" AND NOT folder AND state NOT IN ('queued', 'fetching')", 0, NULL, NULL, error))
+		return FALSE;
+	/* (Last: what fails there holds up none of the above.) */
+	return axis_books_irc_look(books, error);
 }

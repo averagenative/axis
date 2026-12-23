@@ -38,6 +38,7 @@ test-book-read 6
 test-books 504
 test-books-convert 99
 test-books-import-folder 443
+test-books-irc 345
 test-books-sources 350
 test-compat-db 91
 test-compat-jellyfin 0

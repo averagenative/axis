@@ -20,6 +20,17 @@
  *   POST /books/sources/:id/off
  *   POST /books/sources/:id/remove    confirm=yes
  *
+ * and of the IRC source, whose card is axis-books-irc-page.c's:
+ *
+ *   POST /books/sources/irc/settings  nickname=, network=, channel=,
+ *                                     search_bot=, list_bot=, searches_day=,
+ *                                     files_day=, revision=, saves=
+ *   POST /books/sources/irc/on        revision=, saves=
+ *   POST /books/sources/irc/off
+ *   POST /books/sources/irc/try       Try the connection
+ *   POST /books/sources/irc/trust     sha256=, the certificate that was shown
+ *   POST /books/sources/irc/untrust   certificate=
+ *
  * An installed source's card has the id source-<id>, which its notice links
  * to; one that is not installed shipped-<definition id>.  What a definition
  * says is shown only as text, and its key never.  Nothing on this page asks a
@@ -30,6 +41,7 @@
 
 #include <string.h>
 
+#include "modules/books/axis-books-irc.h"
 #include "modules/books/axis-books-private.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -298,8 +310,9 @@ add_revision(
 /* What a person typed for a host that was refused, which stays in its field. */
 typedef struct
 {
-	gint64       id;
-	const gchar *host;
+	gint64                      id;
+	const gchar                *host;
+	const AxisBooksIrcSettings *irc;	/* nullable: IRC's settings, the same */
 } Typed;
 
 static HtmxNode *
@@ -619,7 +632,15 @@ done_text(
 		{ "limits", "The limits are saved." },
 		{ "on", "Switched on. The next search of a book asks it too." },
 		{ "off", "Switched off. Axis asks it nothing." },
-		{ "removed", "The source is removed." }
+		{ "removed", "The source is removed." },
+		{ "irc-settings", "The settings of IRC are saved." },
+		{ "irc-on", "Switched on. Axis goes to the channel when a book is to be asked for there." },
+		{ "irc-off", "Switched off. Axis leaves the channel, and asks nothing." },
+		{ "irc-try", "Axis tries the connection now. This card says what came of it." },
+		{ "irc-try-soon", "Axis connects once a minute at most, and did a moment ago. It tries the connection when the minute is over: "
+		  "this card says when, and what came of it." },
+		{ "irc-trusted", "The server is trusted. What waits goes on within a minute, or try the connection now." },
+		{ "irc-untrusted", "The server is not trusted any more. Axis asks you when it meets it." }
 	};
 	guint i;
 
@@ -639,6 +660,7 @@ page_respond(
 	HtmxRequest  *request,
 	GPtrArray    *sources,
 	GPtrArray    *shipped,
+	const AxisBooksIrcCard *irc,
 	const gchar  *refused,
 	guint         status,
 	const Typed  *typed
@@ -674,6 +696,12 @@ page_respond(
 		ADD(content, source_card(request, g_ptr_array_index(sources, i), &notice, typed));
 	for (i = 0; i < shipped->len; i++)
 		ADD(content, source_card(request, g_ptr_array_index(shipped, i), &notice, typed));
+	{
+		HtmxNode *card = axis_books_irc_card_node(request, irc, typed != NULL ? typed->irc : NULL);
+
+		axis_web_notice_put(&notice, card, AXIS_BOOKS_IRC_PLACE);
+		ADD(content, card);
+	}
 	ADD(content, install_card(request, &notice));
 	axis_web_notice_end(&notice);
 	response = axis_web_page_respond(request, "Book sources", HTMX_NODE(content));
@@ -692,7 +720,13 @@ typedef enum
 	ACT_LIMITS,
 	ACT_ON,
 	ACT_OFF,
-	ACT_REMOVE
+	ACT_REMOVE,
+	ACT_IRC_SETTINGS,
+	ACT_IRC_ON,
+	ACT_IRC_OFF,
+	ACT_IRC_TRY,
+	ACT_IRC_TRUST,
+	ACT_IRC_UNTRUST
 } Act;
 
 typedef struct
@@ -704,9 +738,13 @@ typedef struct
 	gchar      *text;	/* nullable: the definition's id, the host, the key (a secret) or the name */
 	gint64      numbers[5];	/* the limits, or first the revision shown; -1: not a number, or not sent */
 	gint64      revision;	/* of the source as the form showed it; -1: not sent */
+	gint64      stop_us;	/* when IRC was stopped, as its card showed it; 0: not stopped */
+	AxisBooksIrcSettings settings;	/* IRC's, as typed: borrowed from @words */
+	gchar      *words[5];
 	const gchar *done;	/* what was done, for the redirect */
 	GPtrArray  *sources;
 	GPtrArray  *shipped;
+	AxisBooksIrcCard *irc;
 	GError     *error;
 	GError     *list_error;
 } Work;
@@ -715,12 +753,16 @@ static void
 work_free(gpointer data)
 {
 	Work *work = data;
+	guint i;
 
 	g_free(work->user);
 	g_clear_pointer(&work->file, g_bytes_unref);
 	if (work->text != NULL)
 		memset(work->text, 0, strlen(work->text));
 	g_free(work->text);
+	for (i = 0; i < G_N_ELEMENTS(work->words); i++)
+		g_free(work->words[i]);
+	axis_books_irc_card_free(work->irc);
 	g_clear_pointer(&work->sources, g_ptr_array_unref);
 	g_clear_pointer(&work->shipped, g_ptr_array_unref);
 	g_clear_error(&work->error);
@@ -817,6 +859,49 @@ set_limits(
 		work->done = "limits";
 }
 
+/* Switches IRC on, for what the page showed, or off. */
+static void
+switch_irc(
+	AxisBooks *self,
+	Work      *work,
+	gboolean   on
+){
+	g_autoptr(AxisBooksIrc) irc = NULL;
+
+	if (!axis_books_irc_load(self, &irc, &work->error))
+		return;
+	if (on && work->revision >= 0 && work->revision != irc->source->revision)
+		g_set_error_literal(&work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED, "IRC was changed since you opened this page: "
+			"it has another network, channel or search bot. Look at its card again, and then switch it on.");
+	else if (on && work->settings.saves > 0 && work->settings.saves != irc->saves)
+		g_set_error_literal(&work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED, "IRC was changed since you opened this page: "
+			"somebody saved its settings. Look at what they are now, and then switch it on.");
+	else if (axis_books_sources_set_enabled(self, irc->source->id, on, NULL, work->user, &work->error))
+		work->done = on ? "irc-on" : "irc-off";
+}
+
+/* Try the connection, and whether the minute since the last one is to be waited
+ * for.  A person ends the stop that they looked at, and not one that came since
+ * they opened the page. */
+static void
+try_irc(
+	AxisBooks *self,
+	Work      *work
+){
+	g_autoptr(AxisBooksIrc) seen = NULL;
+	g_autoptr(AxisBooksIrc) irc = NULL;
+
+	if (!axis_books_irc_load(self, &seen, &work->error))
+		return;
+	if (axis_books_irc_stopped_at(seen) != 0 && axis_books_irc_stopped_at(seen) != work->stop_us) {
+		g_set_error(&work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED, "IRC has stopped since you opened this page. %s Look "
+			"at its card, and then decide again.", seen->source->refusal != NULL ? seen->source->refusal : "");
+		return;
+	}
+	if (axis_books_irc_try(self, &work->error) && axis_books_irc_load(self, &irc, &work->error))
+		work->done = axis_books_irc_connects_at(irc) > 0 ? "irc-try-soon" : "irc-try";
+}
+
 static void
 run(
 	AxisBooks *self,
@@ -879,12 +964,32 @@ run(
 		if (axis_books_sources_remove(self, work->id, &work->error))
 			work->done = "removed";
 		break;
+	case ACT_IRC_SETTINGS:
+		if (axis_books_irc_set(self, work->revision, &work->settings, &work->error))
+			work->done = "irc-settings";
+		break;
+	case ACT_IRC_ON:
+	case ACT_IRC_OFF:
+		switch_irc(self, work, work->act == ACT_IRC_ON);
+		break;
+	case ACT_IRC_TRY:
+		try_irc(self, work);
+		break;
+	case ACT_IRC_TRUST:
+		if (axis_books_irc_trust(self, work->text, work->user, &work->error))
+			work->done = "irc-trusted";
+		break;
+	case ACT_IRC_UNTRUST:
+		if (axis_books_irc_untrust(self, work->id, &work->error))
+			work->done = "irc-untrusted";
+		break;
 	default:
 		break;
 	}
 	/* The page: asked for, or after a refusal. */
 	if (work->act == ACT_SHOW || (work->error != NULL && work->error->domain == AXIS_BOOKS_ERROR))
 		(void)(axis_books_sources_list(self, &work->sources, &work->list_error) &&
+			axis_books_irc_card_read(self, &work->irc, &work->list_error) &&
 			axis_books_sources_list_shipped(self, &work->shipped, &work->list_error));
 }
 
@@ -896,13 +1001,14 @@ done(
 ){
 	Work *work = data;
 	g_autofree gchar *place = NULL;
+	gboolean irc = work->act >= ACT_IRC_SETTINGS;
 
 	(void)self;
 	if (work->error != NULL && (work->error->domain != AXIS_BOOKS_ERROR || work->shipped == NULL))
 		return axis_web_internal_error(request, work->error);
 	if (work->list_error != NULL)
 		return axis_web_internal_error(request, work->list_error);
-	if (g_error_matches(work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND))
+	if (!irc && g_error_matches(work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND))
 		return axis_web_error_respond_link(request, 404, "Not found", "There is no such book source: it may have been "
 			"removed.", AXIS_BOOKS_SOURCES_PATH, "Open Book sources");
 	if (work->error != NULL) {
@@ -913,10 +1019,18 @@ done(
 		typed.id = work->id;
 		/* What was typed for a host stays in its field. */
 		typed.host = work->act == ACT_HOST ? work->text : NULL;
-		return page_respond(request, work->sources, work->shipped, message, 400, &typed);
+		/* IRC's fields too, but not for a card that is out of date: what is set
+		 * now is what the person has to look at. */
+		typed.irc = work->act == ACT_IRC_SETTINGS && !g_error_matches(work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED) ?
+			&work->settings : NULL;
+		return page_respond(request, work->sources, work->shipped, work->irc, message, 400, &typed);
 	}
 	if (work->act == ACT_SHOW)
-		return page_respond(request, work->sources, work->shipped, NULL, 200, NULL);
+		return page_respond(request, work->sources, work->shipped, work->irc, NULL, 200, NULL);
+	if (irc) {
+		axis_web_storage_audit(request, "book source IRC: %s", work->done + strlen("irc-"));
+		return axis_web_place_redirect(request, AXIS_BOOKS_SOURCES_PATH, work->done, AXIS_BOOKS_IRC_PLACE);
+	}
 	axis_web_storage_audit(request, "book source %" G_GINT64_FORMAT ": %s", work->id, work->done);
 	place = work->act != ACT_REMOVE ? g_strdup_printf("source-%" G_GINT64_FORMAT, work->id) : NULL;
 	return axis_web_place_redirect(request, AXIS_BOOKS_SOURCES_PATH, work->done, place);
@@ -1101,6 +1215,82 @@ handle_remove(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	return start(request, user_data, work);
 }
 
+/* IRC's forms. */
+static HtmxResponse *
+start_irc(
+	HtmxRequest *request,
+	gpointer     user_data,
+	Act          act
+){
+	static const gchar *const names[] = { "nickname", "network", "channel", "search_bot", "list_bot" };
+	Work *work = g_new0(Work, 1);
+	guint i;
+
+	work->act = act;
+	work->revision = number_of(htmx_request_get_form_value(request, "revision"));
+	/* (A form without it is of no card that is there: -1 is no number of saves.) */
+	work->settings.saves = number_of(htmx_request_get_form_value(request, "saves"));
+	work->stop_us = number_of(htmx_request_get_form_value(request, "stop"));
+	if (act == ACT_IRC_SETTINGS) {
+		for (i = 0; i < G_N_ELEMENTS(names); i++)
+			work->words[i] = g_strdup(htmx_request_get_form_value(request, names[i]));
+		work->settings.nickname = work->words[0];
+		work->settings.network = work->words[1];
+		work->settings.channel = work->words[2];
+		work->settings.search_bot = work->words[3];
+		work->settings.list_bot = work->words[4];
+		work->settings.searches_day = number_of(htmx_request_get_form_value(request, "searches_day"));
+		work->settings.files_day = number_of(htmx_request_get_form_value(request, "files_day"));
+	} else if (act == ACT_IRC_TRUST) {
+		work->text = g_strdup(htmx_request_get_form_value(request, "sha256"));
+	} else if (act == ACT_IRC_UNTRUST) {
+		work->id = number_of(htmx_request_get_form_value(request, "certificate"));
+	}
+	return start(request, user_data, work);
+}
+
+static HtmxResponse *
+handle_irc_settings(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	(void)params;
+	return start_irc(request, user_data, ACT_IRC_SETTINGS);
+}
+
+static HtmxResponse *
+handle_irc_on(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	(void)params;
+	return start_irc(request, user_data, ACT_IRC_ON);
+}
+
+static HtmxResponse *
+handle_irc_off(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	(void)params;
+	return start_irc(request, user_data, ACT_IRC_OFF);
+}
+
+static HtmxResponse *
+handle_irc_try(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	(void)params;
+	return start_irc(request, user_data, ACT_IRC_TRY);
+}
+
+static HtmxResponse *
+handle_irc_trust(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	(void)params;
+	return start_irc(request, user_data, ACT_IRC_TRUST);
+}
+
+static HtmxResponse *
+handle_irc_untrust(HtmxRequest *request, GHashTable *params, gpointer user_data)
+{
+	(void)params;
+	return start_irc(request, user_data, ACT_IRC_UNTRUST);
+}
+
 void
 axis_books_sources_register(
 	AxisBooks *self,
@@ -1111,6 +1301,13 @@ axis_books_sources_register(
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_SOURCES_PATH "/shipped", AXIS_WEB_ROUTE_ADMIN, handle_shipped,
 		self);
+	/* (Before those with an id in its place.) */
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IRC_PATH "/settings", AXIS_WEB_ROUTE_ADMIN, handle_irc_settings, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IRC_PATH "/on", AXIS_WEB_ROUTE_ADMIN, handle_irc_on, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IRC_PATH "/off", AXIS_WEB_ROUTE_ADMIN, handle_irc_off, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IRC_PATH "/try", AXIS_WEB_ROUTE_ADMIN, handle_irc_try, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IRC_PATH "/trust", AXIS_WEB_ROUTE_ADMIN, handle_irc_trust, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_IRC_PATH "/untrust", AXIS_WEB_ROUTE_ADMIN, handle_irc_untrust, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_SOURCES_PATH "/:id/host", AXIS_WEB_ROUTE_ADMIN, handle_host,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_SOURCES_PATH "/:id/key", AXIS_WEB_ROUTE_ADMIN, handle_key, self);

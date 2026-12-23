@@ -152,6 +152,10 @@ static const Case cases[] = {
 	  "Axis no longer keeps the rows of the files found together in the import folder.", F },
 	{ "books.import_folder_group", "7", 5, "module-off", NULL, "Book inbox", 0, NULL, "Axis no longer checks "
 	  "whether the files found together in the import folder Book inbox need you: its module is switched off.", T },
+	{ "books.irc", "irc", 1, "-", NULL, NULL, 0, NULL,
+	  "The IRC source of books can be asked again, is switched off, or has nothing to do now.", T },
+	{ "books.irc", "irc", 1, "module-off", NULL, NULL, 0, NULL,
+	  "Axis no longer checks whether the IRC source of books can be asked: its module is switched off.", T },
 	{ "books.signin", "hardcover", 1, "-", NULL, NULL, 0, NULL,
 	  "Axis is signed in to Hardcover again, or no longer needs to be.", T },
 	{ "books.signin", "hardcover", 1, "module-off", NULL, NULL, 0, NULL,

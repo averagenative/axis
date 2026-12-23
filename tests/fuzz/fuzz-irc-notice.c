@@ -1,0 +1,154 @@
+/*
+ * fuzz-irc-notice.c - libFuzzer target for the question that Axis puts to an
+ * IRC search bot, and for what a bot's notice means
+ * (modules/books/axis-books-irc-words.h)
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The input is four parts with a line feed between: a book's title, its
+ * author's family name, a line of a list, and what a bot says.  Whatever they
+ * are, the code returns without crashing or reading outside them, and:
+ *
+ *  - a question is what book_irc_search takes: 3 to 100 bytes of letters,
+ *    digits, single spaces and apostrophes, with a key of 3 to 100
+ *    characters, and it can be written as a message;
+ *  - a notice that only repeats the question, or the file's name, says
+ *    nothing of it, whatever word is in the title or in the name;
+ *  - one that says that nothing was found, or that the bot refuses, is read as
+ *    that, whatever is in the title or in the name;
+ *  - one that says it of another question is not of the one in hand;
+ *  - the words with which a server closes the connection are those of a kill
+ *    when it says "Killed", whatever is around it.
+ *
+ * Seeds (tests/fuzz/corpus/fuzz-irc-notice): every form of notice that
+ * design.md, section 5b, names, for books whose titles have the bots' words.
+ */
+
+#include <glib.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "irc/axis-irc-text.h"
+#include "modules/books/axis-books-irc-words.h"
+
+int
+LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
+
+#define FAIL(why) do { fprintf(stderr, "fuzz-irc-notice: %s\n", why); abort(); } while (0)
+
+static void
+check_question(const gchar *question)
+{
+	static const gchar *const channel[] = { "#shelf", NULL };
+	g_autofree gchar *key = axis_books_irc_key(question, -1);
+	g_autofree gchar *text = g_strconcat("@search ", question, NULL);
+	g_autofree gchar *line = axis_irc_line_new("PRIVMSG", channel, text);
+	gunichar before = ' ';
+	const gchar *p;
+
+	if (!g_utf8_validate(question, -1, NULL))
+		FAIL("a question that is no UTF-8");
+	if (strlen(question) < 3 || strlen(question) > AXIS_BOOKS_IRC_QUESTION_MAX_BYTES)
+		FAIL("a question out of its bounds");
+	if (strlen(key) < AXIS_BOOKS_IRC_KEY_MIN || strlen(key) > 100)
+		FAIL("a question whose key is out of its bounds");
+	for (p = question; *p != '\0'; p = g_utf8_next_char(p)) {
+		gunichar c = g_utf8_get_char(p);
+
+		if (c != ' ' && c != '\'' && !g_unichar_isalnum(c) && !g_unichar_ismark(c))
+			FAIL("a question with a character that is none of it");
+		if (c == ' ' && before == ' ')
+			FAIL("a question with a space too many");
+		before = c;
+	}
+	if (before == ' ')
+		FAIL("a question that ends with a space");
+	if (line == NULL)
+		FAIL("a question that cannot be sent");
+}
+
+static void
+expect(
+	const gchar      *format,
+	const gchar      *name,
+	const gchar      *question,
+	AxisBooksIrcSaid  said
+){
+	g_auto(GStrv) parts = g_strsplit(format, "%s", 2);
+	g_autofree gchar *whole = g_strconcat(parts[0], name, parts[1], NULL);
+	g_autofree gchar *text = axis_irc_text_plain(whole);
+
+	if (axis_books_irc_said_of_search(text, "search", question) != said) {
+		fprintf(stderr, "of \"%s\": %s\n", question, text);
+		FAIL("a notice of a search is read as something else");
+	}
+}
+
+static void
+check_search(
+	const gchar *question,
+	const gchar *notice
+){
+	g_autofree gchar *other = g_strconcat(question, " zz9", NULL);
+	AxisBooksIrcSaid said = axis_books_irc_said_of_search(notice, "search", question);
+
+	if ((guint)said > AXIS_BOOKS_IRC_SAID_NOT_NOW)
+		FAIL("a search bot refuses no file");
+	expect("Your search for \"%s\" has been accepted. Searching...", question, question, AXIS_BOOKS_IRC_SAID_HEARD);
+	expect("Your search for \"@search %s\" returned 12 matches", question, question, AXIS_BOOKS_IRC_SAID_HEARD);
+	expect("Your search for \"%s\" returned 0 matches", question, question, AXIS_BOOKS_IRC_SAID_NOTHING);
+	expect("Sorry, your search for \"%s\" found nothing", question, question, AXIS_BOOKS_IRC_SAID_NOTHING);
+	expect("Search denied: \"%s\". You have a list to collect", question, question, AXIS_BOOKS_IRC_SAID_NOT_NOW);
+	expect("Sorry, your search for \"%s\" returned 0 matches", other, question, AXIS_BOOKS_IRC_SAID_OTHER);
+}
+
+static void
+check_file(
+	const AxisBooksIrcFile *file,
+	const gchar            *notice
+){
+	g_autofree gchar *heard = g_strdup_printf("You are number 2 in the queue: %s.epub", file->listed);
+	g_autofree gchar *refused = g_strdup_printf("Sorry, %s.epub is not here", file->listed);
+	g_autofree gchar *heard_plain = axis_irc_text_plain(heard);
+	g_autofree gchar *refused_plain = axis_irc_text_plain(refused);
+	AxisBooksIrcSaid said = axis_books_irc_said_of_file(notice, file);
+
+	if (said != AXIS_BOOKS_IRC_SAID_HEARD && said != AXIS_BOOKS_IRC_SAID_REFUSED)
+		FAIL("a file bot says something else");
+	if (axis_books_irc_said_of_file(heard_plain, file) != AXIS_BOOKS_IRC_SAID_HEARD)
+		FAIL("a word of the file's name is read as the bot's");
+	if (axis_books_irc_said_of_file(refused_plain, file) != AXIS_BOOKS_IRC_SAID_REFUSED)
+		FAIL("a refusal is not read");
+}
+
+static void
+check_put_out(const gchar *words)
+{
+	g_autofree gchar *killed = g_strdup_printf("%s (Killed (%s))", words, words);
+
+	(void)axis_books_irc_says_put_out(words);
+	if (!axis_books_irc_says_put_out(killed))
+		FAIL("a kill is not read");
+}
+
+int
+LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+	g_autofree gchar *text = g_strndup((const gchar *)data, size);
+	g_auto(GStrv) parts = g_strsplit(text, "\n", 4);
+	guint n = g_strv_length(parts);
+	g_autofree gchar *notice = axis_irc_text_plain(n > 3 ? parts[3] : text);
+	g_autofree gchar *question = n > 1 ? axis_books_irc_question_new(parts[0], parts[1][0] != '\0' ? parts[1] : NULL) : NULL;
+	g_autoptr(AxisBooksIrcFile) file = n > 2 ? axis_books_irc_file_new(parts[2], strlen(parts[2])) : NULL;
+
+	if (question != NULL) {
+		check_question(question);
+		check_search(question, notice);
+	}
+	if (file != NULL)
+		check_file(file, notice);
+	check_put_out(notice);
+	return 0;
+}

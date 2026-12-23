@@ -44,6 +44,10 @@ axis_test_sources_setup(AxisTestSources *fx)
 	fx->meta = axis_meta_new(fx->t->pool, fx->settings, fx->data, &error);
 	g_assert_no_error(error);
 	fx->ol = axis_test_openlibrary_new();
+	/* (Not held to a request a second: nothing here is about the metadata.) */
+	fx->ol->info.default_rate = 20;
+	fx->ol->info.burst = 20;
+	fx->ol->info.rate_without_contact = 0;
 	g_assert_true(axis_meta_add_provider(fx->meta, &fx->ol->info, &error));
 	memset(&tuning, 0, sizeof(tuning));
 	tuning.request_timeout_ms = 3000;

@@ -13,6 +13,7 @@
  *  - one that is not good has no address, no port and no size that could
  *    be used, and says why;
  *  - what is no offer says nothing;
+ *  - a CTCP message asks for the command that it says;
  *  - an offer is taken for a file only when it is good, of the file's key and
  *    ending, within the largest size and between half and twice the size
  *    listed; and for a list only when it is good, of the question's key and
@@ -113,6 +114,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		    ctcp.text < text || ctcp.text + ctcp.length > text + strlen(text) - 1 ||
 		    memchr(ctcp.text, '\001', ctcp.length) != NULL)
 			FAIL("a CTCP message that is none");
+		if (!axis_irc_ctcp_asks(text, ctcp.command))
+			FAIL("a CTCP message that does not ask for what it says");
 	} else if (ctcp.command[0] != '\0' || ctcp.length != 0) {
 		FAIL("what is no CTCP message says something");
 	}

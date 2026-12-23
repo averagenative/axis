@@ -679,7 +679,7 @@ The definition of Library Genesis SHALL search it by plain HTTPS requests by tit
 - **THEN** the file is fetched from Library Genesis's download pages, and kept only when its MD5 is the one listed
 
 ### Requirement: The IRC source is in its channel only while it has something to do
-While the IRC source is on, Axis SHALL connect to its network and join its channel only when a search or a file waits for it, or when an administrator tries the connection, and SHALL leave when nothing has been in hand or waiting for 10 minutes. The network and the channel SHALL be settings, by default IRCHighway and `#ebooks`. The nickname SHALL be a setting without a default: the source SHALL NOT be switched on without one, and Axis SHALL keep it from one connection to the next. The connection SHALL use TLS, and Axis SHALL send nothing to a server unless its certificate verifies in the usual way or the SHA-256 of that certificate is one that an administrator has trusted. No setting SHALL turn that check off. At any other certificate Axis SHALL close the connection, and the source SHALL rest until a person acts and SHALL show the server's address and the certificate's name, end date and SHA-256, with a button that trusts it and words that say that Axis cannot tell whether it is genuine. At most 16 certificates SHALL be trusted, each shown with its address, when and by whom it was trusted, and a way to remove it; another network SHALL forget them. Axis SHALL connect to the addresses of the trusted ones first. A connection that fails or is lost SHALL be made again after a pause that grows with each failure, while something waits, and only when the network was not reached for an hour while something waits SHALL that be a notice. The source SHALL listen on no port, and one connection to the network SHALL be the most it has.
+While the IRC source is on, Axis SHALL connect to its network and join its channel only when a search or a file waits for it, or when an administrator tries the connection, and SHALL leave when nothing has been in hand or waiting for 10 minutes. The network and the channel SHALL be settings, by default IRCHighway and `#ebooks`. The nickname SHALL be a setting without a default: the source SHALL NOT be switched on without one, and Axis SHALL keep it from one connection to the next. The connection SHALL use TLS, and Axis SHALL send nothing to a server unless its certificate verifies in the usual way or the SHA-256 of that certificate is one that an administrator has trusted. No setting SHALL turn that check off. At any other certificate Axis SHALL close the connection, and the source SHALL rest until a person acts and SHALL show the server's address and the certificate's name, end date and SHA-256, with a button that trusts it and words that say that Axis cannot tell whether it is genuine. At most 16 certificates SHALL be trusted, each shown with its address, when and by whom it was trusted, and a way to remove it; another network SHALL forget them. Axis SHALL connect to the addresses of the trusted ones first. A connection that fails or is lost SHALL be made again after a pause that grows with each failure, while something waits, no connection SHALL be made within a minute of the last one, whatever ended that one and whoever asks for it, and only when the network was not reached for an hour while something waits SHALL that be a notice. The source SHALL listen on no port, and one connection to the network SHALL be the most it has.
 
 #### Scenario: Connected for a search
 - **WHEN** the IRC source is on with a nickname, and an administrator searches by hand for a book
@@ -692,6 +692,10 @@ While the IRC source is on, Axis SHALL connect to its network and join its chann
 #### Scenario: The connection drops
 - **WHEN** the network closes the connection while a search waits
 - **THEN** Axis connects again by itself after a pause that grows with each failure, and no notice is made
+
+#### Scenario: Axis starts again and again
+- **WHEN** the daemon starts six times within a minute while a book waits for IRC
+- **THEN** one connection is made to the network in that minute, and an administrator who tries the connection is told when it will be
 
 #### Scenario: It stays down
 - **WHEN** Axis cannot connect to the network for an hour while a book waits for it
@@ -710,7 +714,7 @@ While the IRC source is on, Axis SHALL connect to its network and join its chann
 - **THEN** the download fails within a minute as the source's fault, and the release is not on the blocklist
 
 ### Requirement: The IRC source says what it is and stops when it is refused
-Axis SHALL answer a request for its version with its own name and version, at a bounded rate, and SHALL offer no setting that changes the answer. It SHALL answer the network's `PING` and nothing else: no person, no service, no invitation, no other request about the client. It SHALL NOT log or store what others say in the channel. When it is kicked from the channel, banned from the channel or the network, or refused the right to speak or to join, the source SHALL stop, send nothing more, show the reason, and be a notice, until a person acts. Axis SHALL NOT come back by itself, and SHALL NOT change its nickname or its answer to come back.
+Axis SHALL answer a request for its version with its own name and version, at a bounded rate, and SHALL offer no setting that changes the answer. It SHALL answer the network's `PING` and nothing else: no person, no service, no invitation, no other request about the client. It SHALL NOT log or store what others say in the channel. When it is kicked from the channel, killed, banned from the channel or the network (also when only the words say so with which the server closes the connection), sent to another channel, or refused the right to speak or to join, the source SHALL stop, send nothing more but its goodbye, show the reason, and be a notice, until an administrator tries the connection. Nothing else SHALL end that stop: no other network, channel, search bot or nickname, no switching off and on, no restart. The stop SHALL be stored before Axis says goodbye, whatever the source's settings are by then; one that cannot be stored SHALL be stored before anything else is done, and no connection SHALL be made before. A refusal of the channel that Axis does not know SHALL be shown in the server's words and SHALL have the source rest for an hour, and the third in a row SHALL stop it so. Axis SHALL NOT come back by itself, and SHALL NOT change its nickname or its answer to come back.
 
 #### Scenario: Asked for its version
 - **WHEN** a member of the channel asks Axis's client for its version, its time and its owner's name
@@ -719,6 +723,14 @@ Axis SHALL answer a request for its version with its own name and version, at a 
 #### Scenario: Removed from the channel
 - **WHEN** an operator removes Axis from the channel with the reason "no scripts please"
 - **THEN** Axis leaves the network and sends nothing more, the source's row shows the reason, and "Needs attention" has a notice that links to the row
+
+#### Scenario: Another network after a kick
+- **WHEN** Axis was removed from the channel, and an administrator sets another network, another channel and another nickname
+- **THEN** the source is still stopped, and says that Try the connection alone ends the stop
+
+#### Scenario: Removed while the database is away
+- **WHEN** Axis is removed from the channel while its database takes no connection, and the database comes back
+- **THEN** the stop is stored first, and Axis does not connect to the network again
 
 ### Requirement: IRC searches are queued and answered in the background
 A search of the IRC source SHALL be queued, and no page SHALL wait for it. The search bot's list SHALL be received, unpacked and read within bounds in the background, each file's name read by the book name reader and matched to the wanted book by the rule for a book's release, and each match judged by the book's profile. Files of one name and format that several bots hold SHALL be one release. The manual search on a book's page SHALL show the releases of the other sources at once, and IRC's beside them as they arrive, each with its verdict, without a script of the page's own. A list SHALL be taken only from the search bot and from one other nickname that an administrator names, and a fitting offer from anyone else SHALL NOT be taken. A list that arrives for a wanted book SHALL have the book searched for once more, also when a search of that book runs as it arrives, so that its best release is grabbed when nothing else was.
@@ -736,7 +748,7 @@ A search of the IRC source SHALL be queued, and no page SHALL wait for it. The s
 - **THEN** the search lists one release of IRC, held by three bots
 
 ### Requirement: The IRC source keeps to the channel's pace
-Axis SHALL send at most one message a minute to the channel, at most 45 searches and 45 requests for a file a UTC day, and the scheduler SHALL ask only while fewer than half of the day's searches, rounded down, are used. An administrator SHALL be able to lower the daily numbers and not to raise them. A list, and an answer that nothing was found, SHALL be kept for 30 days and SHALL answer every search of the book in that time; a person may ask the channel again from a day after. The scheduler SHALL ask the channel only for a book for which the other sources answered with nothing acceptable, and SHALL ask no more for a book after three searches of it.
+Axis SHALL send at most one message a minute to the channel, at most 45 searches and 45 requests for a file a UTC day, and the scheduler SHALL ask only while fewer than half of the day's searches, rounded down, are used. An administrator SHALL be able to lower the daily numbers and not to raise them. A list, and an answer that nothing was found, SHALL be kept for 30 days and SHALL answer every search of the book in that time; a person may ask the channel again from a day after. A clock that is put back SHALL free neither the minute nor the day's numbers. An answer that was kept SHALL NOT count as an answer of the day when every other source failed: such a search SHALL be one that could not be made, as without IRC. The scheduler SHALL ask the channel only for a book for which the other sources answered with nothing acceptable, and SHALL ask no more for a book after three searches of it.
 
 #### Scenario: Spaced
 - **WHEN** thirty books are queued for a search of the IRC source

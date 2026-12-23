@@ -416,7 +416,7 @@ So Axis is quiet, says who it is, keeps one nickname, and stops at the first ref
 | R3 | One message to the channel a minute, 45 searches and 45 requests for files a day. The scheduler asks only while fewer than half of the day's searches are used. | "The pace", below. |
 | R4 | A list is kept for 30 days and answers every search of its book. The scheduler asks only for a book that nothing else has, and stops asking for a book after three searches. | A book is then not asked for twice for nothing. |
 | R5 | The nickname has no default. An administrator chooses it once, and Axis keeps it. This replaces a nickname that is drawn again at each connection. | That is what the operators complained of (question F3). |
-| R6 | Axis answers `VERSION` with its own name and version. No setting changes the answer. When it is kicked, banned or refused, the source stops until a person acts. | The operators judge a program by what it says it is, and the network extends the ban of whoever goes around it. |
+| R6 | Axis answers `VERSION` with its own name and version. No setting changes the answer. When it is kicked, banned or refused, the source stops until a person tries the connection; nothing else ends that stop. | The operators judge a program by what it says it is, and the network extends the ban of whoever goes around it. |
 | R7 | TLS always. A server is accepted when its certificate verifies in the usual way, or when the SHA-256 of the certificate it presents is one that an administrator has trusted. No switch turns the check off. | The network's servers sign their own certificates, and two behind the one host name have different ones. So the usual check always fails there, and one remembered certificate is not enough. A switch would take anybody who answers for the network (question F4). |
 | R8 | An offer is taken only from the bot that was asked, for the file that was asked for, while the request is in hand. Axis only connects outward. | Everything else in the channel comes from strangers who were not asked. |
 | R9 | No DCC RESUME. A transfer that breaks starts again from nothing. | A book is a few megabytes and takes seconds. Two halves of a file with no checksum could be of two files (question F7). |
@@ -443,7 +443,7 @@ The visit runs in its job's thread, with a `GMainContext` of its own, as `axis-h
 ### A visit
 
 1. **Settle**, and then ask whether there is something to do. Settle is below. Something to do is: the source is on and does not rest, the outbound interface is usable, and one of these waits: a fetch of a file, a person's search, or the scheduler's searches when five wait or the oldest has waited for an hour. If not, the job ends.
-2. **Connect**, with TLS 1.2 or later: first to the addresses whose certificate an administrator has trusted, and to the others that the network's host name has only when none of those answers. So Axis does not ask again at each turn of the name's addresses. Everything up to the welcome has 60 seconds.
+2. **Connect**, with TLS 1.2 or later: first to the addresses whose certificate an administrator has trusted, and to the others that the network's host name has only when none of those answers. So Axis does not ask again at each turn of the name's addresses. Everything up to the welcome has 60 seconds. Between two connections there is a minute at least, whatever ended the last one: a daemon that starts again and again would otherwise connect each time. A visit that begins sooner waits for it.
 3. **Register,** once the server is known. Its certificate verifies in the usual way, or the SHA-256 of the certificate is one that an administrator has trusted. With any other, Axis closes the TLS connection before `NICK`, so that nothing is sent, keeps what the certificate says, and the source rests until a person acts, with the reason `certificate`. To a server that it knows, Axis sends `NICK` and `USER`, with the user name `axis` and the real name `Axis`. It sends no password and asks for no IRCv3 capability, so a line stays within 512 bytes. A `PING` is answered at once: some servers welcome nobody who has not answered one.
 4. **Join.** After the end of the server's message of the day, or 10 seconds after the welcome, Axis joins the channel. It keeps the topic and the names of who is there. A channel that has not let it in after 60 seconds counts as a connection that failed.
 5. **Wait 10 seconds** before the first message. The bots ask a client's version in that time.
@@ -452,7 +452,7 @@ The visit runs in its job's thread, with a `GMainContext` of its own, as `axis-h
 
 A click that makes work (a grab, a search by hand, Try the connection) queues the job at once, with the key `books.irc`, so that there is one. The look that runs every minute (`books.follow`) queues it too when something waits and no visit is in hand. It asks the whole question of step 1 first, so that a source that is off or rests gets no job a minute. That covers a search written just as a visit ended, a rest that is over, and a restart. When a person stops the job on the Jobs page, the source rests for an hour, with the reason `stopped`, so that the next look does not queue it again and send once more what was in hand.
 
-**Try the connection** is a button on the source's row. It ends any rest, makes a visit that connects, joins, reads the topic and leaves, and sends no message to the channel.
+**Try the connection** is a button on the source's row. It ends any rest, makes a visit that connects, joins, reads the topic and leaves, and sends no message to the channel. The minute between two connections holds for it too, and the row then says when it will connect.
 
 #### Settle
 
@@ -488,7 +488,7 @@ One pass in the database, with no connection, whatever the state of the source. 
 | Ask the channel again, by a person | From a day after the last answer | A list of this morning is as good as a new one. |
 | Searches of one book by the scheduler | Three that were answered, then no more | It is the complaint of searches that never lead to a download. A person can still ask. |
 
-The numbers are the most that Axis allows. An administrator can lower the two daily numbers, and raise nothing, as for the other direct sources. The minute is kept in `book_source.next_request_at`, and the counts are rows of `book_source_use`, so both survive a restart. As in stage 6, a time that lies further ahead than the wait itself is cut to it, so that a clock that was wrong holds nothing up.
+The numbers are the most that Axis allows. An administrator can lower the two daily numbers, and raise nothing, as for the other direct sources. The minute is kept in `book_source.next_request_at`, and the counts are rows of `book_source_use`, so both survive a restart. As in stage 6, a time that lies further ahead than the wait itself is cut to it, and then waited for, so that a clock that was wrong holds nothing up for longer than a minute. A clock that is put back frees nothing: a use that is dated up to a day ahead counts for its day, and one of years ahead does not.
 
 **When the scheduler asks.** A book's automatic search asks the indexers and the other direct sources first. When it ends with nothing acceptable, and a list of the book's question is not kept already, a search of the channel is written for later. It is not written when the search failed because nothing answered: that says nothing about the book. A book that is not out yet is not searched for at all, as today. **Search now** works the same way, and its search of the channel goes ahead of the scheduler's.
 
@@ -513,20 +513,23 @@ What Axis does with what the server sends. Everything not named here is dropped 
 | Nickname refused (432) | Stops until a person acts. |
 | The network renames Axis (`NICK`) | Goes on under the new name. The row says that the nickname belongs to someone else at the network and that another should be chosen. |
 | Banned from the network (465), or a password asked for (464) | Stops until a person acts. |
-| `ERROR` before the welcome | A connection that failed, with the network's words. The next try is after 30 minutes, since a network that is full, restarting or counting connections from one address says the same. The third in a row stops the source until a person acts. |
-| A connection that ends without a word, or `ERROR` after the welcome | A connection that was lost. |
+| `ERROR` with the words of a kill or a ban (killed, banned, akill, k-lined, g-lined, z-lined and their like, each a word of its own in any case), before the welcome or after it | Stops until a person acts, with the network's words. In doubt it is one: a stop costs a click, and to come back can cost a ban. |
+| Any other `ERROR` before the welcome | A connection that failed, with the network's words. The next try is after 30 minutes, since a network that is full, restarting or counting connections from one address says the same. The third in a row stops the source until a person acts. |
+| A connection that ends without a word, or any other `ERROR` after the welcome ("Ping timeout") | A connection that was lost. |
 | The channel does not let Axis in: banned (474), invitation only (473), a key (475), registered nicknames only (477), other refusals (489, 520) | Stops until a person acts, with the server's reason. |
 | The channel is full or not there (471, 403, 405, 476) | Rests for 30 minutes. |
+| The network sends Axis to another channel (470, or a join of a channel that Axis did not ask for) | Stops until a person acts. Axis leaves the other channel by quitting. |
+| Any other refusal that names the channel while Axis joins it (a number from 400) | Rests for an hour, with the server's words. The third in a row stops the source until a person acts. |
 | Axis cannot speak in the channel (404) | Nothing reached the channel. The message is sent once more after two minutes, since some channels keep newcomers silent for a while. A second 404 stops the source until a person acts. |
-| Axis is kicked (`KICK`), or its connection killed | Stops until a person acts, with the reason given. Axis does not join again by itself. |
-| CTCP `VERSION`, from anyone | Answers `Axis`, its version and the address of the project's page. Once a minute to one nickname, and ten times a minute in all. |
+| Axis is kicked (`KICK`), or its connection killed | Stops until a person acts, with the reason given. Axis does not join again by itself. The same when it comes while Axis is leaving. |
+| CTCP `VERSION`, from anyone, a server by its name too, with its closing mark or without | Answers `Axis`, its version and the address of the project's page. Once a minute to one nickname, and ten times a minute in all. |
 | Any other CTCP (`PING`, `TIME`, `FINGER`, `USERINFO`, `CLIENTINFO`, `DCC CHAT`) | Nothing. A time would tell the installation's time zone. |
 | A message or a notice to Axis, from the search bot or a bot that was asked | See "Words of the bots", below. |
 | Any other message, notice, invitation or offer, and every line of the channel | Nothing. It is not logged and not stored. |
 
 Axis never registers a nickname, never identifies to one, never speaks to the network's services, never answers a person, and never joins a second channel. It sends one line in two seconds at most.
 
-A stop that waits for a person is the rest `refused`, without an end. The row shows the reason in the server's or the operator's own words, and says to ask the channel's operators before Axis comes back. **Try the connection** ends it.
+A stop that waits for a person is the rest `refused`, without an end. The row shows the reason in the server's or the operator's own words, and says to ask the channel's operators before Axis comes back. **Try the connection** ends it, and nothing else does: no other network, channel, search bot or nickname, no switching off and on, no restart. It has to come from a card that shows this stop: one that was opened before it is told so, and ends nothing. It is in the database before Axis says `QUIT`, at whatever revision the source has by then. When the database takes nothing, it is kept in memory and written before anything else is done, and no visit begins before it is.
 
 ### The search and its list
 
@@ -902,9 +905,11 @@ In the shared search, one member is added: `AxisIndexerSearchPart.later`, a sour
 >
 > Axis joins a channel of an IRC network, asks its search bot for a book, and takes the file from a member's bot that has it.
 >
-> Everyone in the channel can see the nickname and each title that Axis asks for. The files come from strangers, unencrypted. Axis checks each one before it keeps it.
+> Everyone in the channel can see the nickname and each title that Axis asks for. Others in the channel may see your internet address, or a part of it. The bot that gives a file always sees it. The files come from strangers, unencrypted. Axis checks each one before it keeps it.
 >
 > The network's rules tolerate programs that do not abuse it, and do not support them. The channel's operators set its rules, name them in its topic, and have banned programs that searched too much. Whether you may use the channel, and what you may take from it, is yours to answer for. [The network's rules]
+
+Of a network that an administrator typed, the second paragraph begins "Axis does not know the rules of this network, which may forbid programs: read them before you switch IRC on.", and there is no link.
 
 - **Nickname.** "The name others in the channel see. Choose one that you use nowhere else, and not your real name. Axis keeps it: the operators dislike names that a program makes up." Without one, Switch on answers: "Choose a nickname first."
 - **Network**, **Channel** and **Search bot**, with their defaults. "Another network, channel or search bot forgets the lists that Axis has kept."
@@ -919,7 +924,8 @@ What the row says of the state, one line of:
 - "Not in the channel: nothing waits. Last there on 2026-12-20 at 14:05."
 - "Not reached since 13:40: the network does not answer. Axis tries again at 14:10."
 - "The server at 192.0.2.7 has a certificate that Axis does not know. Nothing was sent." Below it: the server's address, the certificate's name, its end date ("ended on" when that has passed) and its SHA-256, with the button **Trust this server**. Beside the button: "The servers of this network may sign their own certificates, so that nobody else vouches for them. Axis cannot tell whether this one is genuine: somebody between Axis and the network could be answering in its place. If you trust it, Axis connects to a server that has exactly this certificate, and stops if it ever meets another."
-- "Axis was removed from the channel by one of its operators: "no scripts please". Nothing is sent until you act. Ask the channel's operators before you try again."
+- "Axis was removed from the channel by one of its operators: "no scripts please". Nothing is sent until you act. Ask the channel's operators before you try again. Only Try the connection ends this stop: another network, channel or nickname does not."
+- "Axis connects to the network at 14:05:42 UTC. It connects once a minute at most."
 - "The search bot did not answer the last three searches. Axis asks nothing until 2026-12-23 14:05."
 - "LanternServ offered a list for the last question, and Axis did not take it. If it is the channel's second list bot, enter it as List bot."
 - "The outbound interface tun0 is down. Nothing is sent."
@@ -929,11 +935,11 @@ And below it: today's use ("4 of 45 searches and 2 of 45 files today"), the chan
 **The manual search.** The page of a manual search lists what the other sources have at once. Above the list is IRC's part, which asks for itself every five seconds (`hx-trigger`, as the Hardcover sign-in does) while a search waits or is in hand. It says one of:
 
 - "IRC: waiting for its turn. Axis writes in the channel once a minute at most."
-- "IRC: asked at 14:05. Its files join this list when the answer comes."
+- "IRC: asked at 14:05. Its files join this list when the answer comes; you can also reload the page."
 - "IRC: 37 files, from the answer of 2026-12-20 14:05." From a day after, with the button **Ask the channel again**.
-- "IRC: the search bot found nothing on 2026-12-20 at 14:05." With the same button.
+- "IRC: the search bot found nothing on 2026-12-20 at 14:05." With the same button. Of a list without a line that Axis can use: "IRC: the search bot sent a list on 2026-12-20 at 14:05, and it has no file that Axis can use."
 - "IRC: not asked. The 45 searches of today are used up. The next is possible from 00:00 UTC."
-- "IRC: not asked. The search bot did not answer the last three searches. See Book sources."
+- "IRC: not asked. The search bot did not answer the last three searches. See Book sources." So too when a search of the book waits, for a person, for a silent day to end or for the next day: the part then asks for itself no more.
 
 When the list has come, the search that it queued has a new row, and the part draws the whole list anew. A line of IRC says where it is: "IRC, 4 bots".
 
@@ -949,7 +955,7 @@ When the list has come, the search that it queued has a new row, and the part dr
 
 A silent day, a spent daily limit and a bot that does not answer are on the row, and are no notice. Each notice goes when its cause does.
 
-**The history of a book** says "IRC was asked for it" and what came of it, as for any search.
+**The history of a book** says "IRC was asked for it" and what came of it, as for any search. Before that, the search itself says that IRC was not asked, and why: it is asked later and only when nothing else has the book, it has answered three searches of the book, or its searches of the day are used up.
 
 ### Threats and how each is met
 
@@ -1014,6 +1020,7 @@ Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the
 - That the network's certificate can be verified. Other programs skip the check, and OpenBooks wrote in 2022 that it was self-signed.
 - That the search bot answers to `@search`, sends a ZIP with one text file itself, names it `..._results_for_...`, and refuses a new search while an earlier list was not taken. Where another nickname sends the list, the List bot names it.
 - The words "sorry", "denied" and "returned 0 matches", and that they come as notices.
+- The words with which the network's servers close the connection of a client that was killed or banned.
 - That a request is the whole line of the list, with its size and its identifier, for every form of line.
 - That a bot offers a file under the name that its line gives. If some do not, the rule on the offered name is made looser for them, and stays as strict on the sender, the ending and the size.
 - That bots make active DCC offers, with a port of 1024 or more, and with the address as a number of 32 bits.
@@ -3435,6 +3442,38 @@ What reads the lines, the offers and the lists of strangers, and the connection 
 - **The release's checksum** is of the name's key, a space and the format's word, so that no name and format are another's.
 
 `axis_outbound_connect()` begins TLS with the connection. The mail client's STARTTLS, which begins it later, is left to task 10.16.
+
+### Stage 6b as built, second part
+
+The source itself (tasks 11.6 to 11.9, 11.40 and 11.41): the migration `20261222222105_books_irc.sql`, the visit (`axis-books-irc-visit.c`), what is kept and settled (`axis-books-irc.c`), the words of the bots (`axis-books-irc-words.c`), the card, the manual search's part and the notices (`axis-books-irc-page.c`), and the guide page `docs/38-get-books-from-irc.md`. No real network was used. The stand-in is `tests/axis-test-irc.c`: a server, a channel, a search bot and bots with files on 127.0.0.1, which keeps every line it was sent with its time. What differs from section 5b, or was open there:
+
+- **Seven more columns of `book_irc`.** `refusals` counts the times in a row that the network turned Axis away before its welcome, `not_let_in` the refusals in a row of the channel that Axis does not know, and `silent` the searches in a row that the search bot said nothing to: they must outlast a restart, as must `connected_at`, when Axis last began to connect. `offered_by` and `offered_at` keep who offered a list that Axis did not take, for the card. `saves` counts how often the settings were saved: a form carries it.
+- **What settle ends.** A waiting search ends when its book no longer wants it. One that was sent ends only when the source is off, changed or refused, since its list serves for 30 days whatever became of the book.
+- **A day that is spent, and a fetch that waited for a day,** fail only a fetch with no request in hand. Else the 45th request of a day would be given up at the next look.
+- **A pause is a rest.** A connection that fails or is lost ends the job, and the source rests (`no_answer`) for the pause of the table; the minute's look begins the next visit. No job sleeps through a pause. A search that was lost with the connection waits 15 minutes before it is sent again, as one that the bot did not take.
+- **`VERSION`** is answered when it is asked of the whole channel too, and before the join, since networks ask at the welcome. One nickname gets one answer a minute, and all together ten.
+- **Leaving after a refusal.** After a kick Axis sends `QUIT` and nothing else, and after an `ERROR` nothing. A `KILL`, and a `PART` that the server sends in Axis's name, count as a removal.
+- **A list that cannot be taken.** An offer of the right list by the search bot that is passive, bad or too large ends the question as not answered, and it is sent again after 15 minutes, three times in all.
+- **The bots' words.** "Denied" and "too many" are looked for before "sorry". A word that is in the question or in the file's name counts only when the notice quoted that question and it was taken out once. A notice that quotes another question is about another question.
+- **`AxisIndexerSearchPart.later`** counts as an answer only when nothing else was asked and failed. With an indexer that is down, a search is still one that could not be made, and is tried again soon.
+- **What ends a stop.** After a kick, a ban or a refusal, Try the connection and nothing else: another nickname, network or channel after a ban would be a way around it, and a second host name of the same network is another network to Axis. The stop for a certificate ends by Trust this server or another network. Any rest with an end is ended by another network too.
+- **When nothing is written for a person.** No search is queued when the book has a file, a hand-over or a grab in hand, or is in a Calibre library; when the day is used up; or when the source rests for more than an hour. The page says which. A shorter rest is waited out.
+- **The scheduler's three searches of a book** count every search of it that was answered, a person's too. A request that was lost counts among a fetch's four, and not among a bot's three for a file.
+- **A flood of words.** What is said to Axis, who offered a list, the topic and another nickname are written together once in the time of a line (two seconds), the last of each, so that nobody can have the database written at their pace.
+- **A nickname that the network changed** is said on the card from `book_source.refusal`, without a rest.
+- **Beside the 32 sources.** IRC is not in `axis_books_sources_list()`, does not count among the 32 that can be installed, and cannot be removed. Its settings are changed only by `axis_books_irc_set()`.
+- **The file is read once more** by the reader of its format through a descriptor of its own, on the name that it has in the work area, before it gets its final one.
+- **Fewer states of a file on the card.** What the last bot that gave no file did ("offered the file in a way that Axis does not take") is one line of the card, "The last file that a bot did not give", and is in the download's message. A request that Axis gave up itself is not shown.
+- **Times** on the card and in the manual search have their date always ("2026-12-22 14:05 UTC"), where section 5b's examples leave it out for today.
+- **The manual search's part** asks for itself while a search waits, is in hand, or has come and is not judged yet. When the search with the list has ended, it has the list drawn anew once, sorted and filtered as it was, and then asks no more. Every user who may open the page sees it; "Ask the channel again" is for administrators, and from a day after an answer.
+- **The notices** have one kind, `books.irc`. A stop is "Waiting for you", and a network not reached for an hour "Worth a look". The second needs that Axis was not in the channel since, and that a search or a file waits.
+- **Not told of a file's queue position.** What a bot says to a request is on the card as the last words said to Axis, and not in the download's line.
+
+`design.md` says that files are taken by "IPv4 as a number of 32 bits" only, that DCC RESUME is not used, and that no nickname is registered. That stands, and is in the guide under what Axis does not do yet.
+
+The tests that section 11 of `tasks.md` names "Tests, `web-shell`" are in `tests/test-web-books-sources.c`, beside those of the page that the card is on, and the notices' test is there too (`/web/books/irc-notice`). The live test (task 11.44) is still to come.
+
+The two reviews of pull request 160 (2026-12-23), one of the network's side with 32 probes and one of Axis's side, found these, each answered in the same pull request with a test. *What brought Axis back after it was put out:* an `ERROR` that said "Killed" or "G-lined" was a connection that was lost, and Axis came back a minute later with the same question; its words are read now. A kick was written after the goodbye, for the revision that the visit began with, so that a crash, a database that was away or settings saved a moment before lost it: it is written first, whatever the revision, and kept in memory until it is. Another network ended the stop, and now Try the connection alone does. A daemon that restarted again and again connected each time: `connected_at` holds a minute between two connections, for a person's Try too. A refusal of the channel that Axis did not know was asked again each half hour for ever, without its words, and a forward left Axis in another channel for a minute: see the table. *What was sent too soon:* a clock that was put back freed the minute and the day's 45, and a question could wait behind a `NAMES` for its line's time, past a switch-off. *The rest of the network's side:* one `NAMES` without an answer kept the names of the visit old for good; `VERSION` was not answered to a server's name; two members by turns had the database written once for each offer; the visit's own two connections are now the ones that the test of the outbound interface tries (`axis_books_irc_reach_network()`, `axis_books_irc_reach_bot()`). *Axis's side:* a search that waits for a person said "waiting for its turn" and asked every five seconds for ever; an answer kept for weeks counted as one of today while every other source was down, so that books backed off (`AxisIndexerSearchPart.kept`; such a search is now one that could not be made); the card did not say that others may see the internet address; two administrators overwrote each other's nickname, List bot and numbers (`saves`); "Not reached" was said of a source that was reached; the card did not say that searches wait for the next day, or for good with one search a day; a book's history told that IRC "answers later" when nobody would ask it; the network's rules were described for a network that Axis knows nothing of; an error in IRC's look left the other sources untidied. The rules with a consequence that could be taken out with every test passing have tests. Beyond what the reviews asked: a kick, a kill or a ban that comes while Axis is leaving counts too, a join of a channel that Axis did not ask for counts as a forward, and Try the connection ends the stop that its card showed and no other: the form carries when the source was stopped, so a card that was opened before a kick is told of it. Left as it is: a stop that the database did not take is lost when the daemon dies before the database comes back.
 
 ### Stage 6 as built, second part
 

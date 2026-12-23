@@ -32,6 +32,7 @@
 #include "modules/books/axis-books-calibre.h"
 #include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
+#include "modules/books/axis-books-irc.h"
 #include "modules/books/axis-books-read.h"
 #include "modules/books/axis-books-source.h"
 
@@ -2280,8 +2281,24 @@ manual_read(
 	read->back = book_href(facts->id);
 	read->automatic = g_strdup_printf("/books/%" G_GINT64_FORMAT "#releases", facts->id);
 	read->blocklist = g_strdup_printf("/books/%" G_GINT64_FORMAT "#blocklist", facts->id);
-	return axis_books_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates, &read->running,
-		error);
+	/* (IRC's part before the search: an answer that comes in between is seen by
+	 * the part's next look, and not missed.) */
+	read->more_free = (GDestroyNotify)axis_books_irc_look_free;
+	return axis_books_irc_look_read(self, target->owner_id, (AxisBooksIrcLook **)&read->more, error) &&
+		axis_books_get_search(self, target->owner_id, TRUE, &read->search, &read->candidates, &read->running, error) &&
+		axis_books_irc_where(self, read->candidates, &read->where, error);
+}
+
+/* The IRC source answers later than the others: its part of the page. */
+static HtmxNode *
+manual_more(
+	HtmxRequest               *request,
+	const AxisWebManualTarget *target,
+	const AxisWebManualRead   *read
+){
+	/* (What the page lists: the last search that has ended.) */
+	return read->more != NULL ? axis_books_irc_look_node(request, target->owner_id, read->more, read->search != NULL &&
+		read->search->finished_us > 0 ? read->search->id : 0) : NULL;
 }
 
 static gboolean
@@ -2378,7 +2395,8 @@ static AxisWebManualInfo manual_info = {
 	manual_force_grab,
 	manual_block,
 	AXIS_BOOKS_MODULE_ID,
-	NULL	/* own: the format profile's words, set at registration */
+	NULL,	/* own: the format profile's words, set at registration */
+	manual_more
 };
 
 /* ── Format profiles ────────────────────────────────────────────── */
@@ -3041,7 +3059,8 @@ books_source(
 	    !axis_books_import_folder_attention(self, reading, items, error) ||
 	    !axis_books_follows_attention(self, reading, items, error) ||
 	    /* The direct sources that refuse, or are not themselves (stage 6). */
-	    !axis_books_sources_attention(self, reading, items, error))
+	    !axis_books_sources_attention(self, reading, items, error) ||
+	    !axis_books_irc_attention(self, reading, items, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		const gchar *title = axis_db_result_get_text(result, i, 1);
@@ -3314,6 +3333,7 @@ axis_books_web_register(
 	axis_books_calibre_register(self, web);
 	axis_books_duplicates_register(self, web);
 	axis_books_follows_register(self, web);
+	axis_books_irc_register(self, web);
 	axis_books_sources_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
