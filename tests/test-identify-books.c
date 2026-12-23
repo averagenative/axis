@@ -1766,6 +1766,154 @@ test_read_name(void)
 	g_assert_false(axis_books_path_names_book("Fantasy Pack/Grey Harbor/x.epub", NULL));
 }
 
+/* (Attack on Books, part A, finding 7.)  Each "and" of one title is tried
+ * with each of the other's: two made-up titles of a thousand bytes that are
+ * all "and" are never read as two books, and take no time. */
+static void
+test_pair_bounded(void)
+{
+	GString *a = g_string_new(NULL);
+	g_autofree gchar *b = NULL;
+	gint64 began;
+
+	while (a->len < 1000)
+		g_string_append(a, "a and ");
+	b = g_strconcat(a->str, "b", NULL);
+	began = g_get_monotonic_time();
+	g_assert_false(axis_books_title_pair(a->str, b));
+	g_assert_false(axis_books_title_pair(b, a->str));
+	g_assert_cmpint(g_get_monotonic_time() - began, <, G_USEC_PER_SEC / 5);
+	/* (A pair within the bound still is one.) */
+	g_assert_true(axis_books_title_pair("Grey and the Lantern", "Grey / The Lantern"));
+	g_string_free(a, TRUE);
+}
+
+/* (Attack on Books, part A, findings 1 and 2; design.md section 7, "Which
+ * second copy goes by itself".)  The rule of a second copy, which is stricter
+ * than the match: the table of the guide's page and of the design. */
+static void
+test_copy_of(void)
+{
+	static const struct
+	{
+		const gchar   *copy_title;
+		const gchar   *copy_authors;
+		const gchar   *copy_language;
+		const gchar   *own_title;
+		const gchar   *own_language;
+		const gchar   *title;	/* the book's record */
+		const gchar   *subtitle;
+		AxisBooksCopy  is;
+	} cases[] = {
+		/* What goes by itself. */
+		{ "The Saltmere Ledger", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_YES },
+		{ "Saltmere Ledger", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_YES },
+		{ "Saltmere Ledger, The", "Example, Ann", NULL, "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_YES },
+		{ "The Saltmere Ledger: A Novel", "Ann Example", "en-GB", "The Saltmere Ledger", "eng", "The Saltmere Ledger",
+		  NULL, AXIS_BOOKS_COPY_YES },
+		{ "THE SALTMERE LEDGER", "Ann Example", "und", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_YES },
+		{ "The Saltmere Ledger", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger",
+		  "An Account of the Harbour", AXIS_BOOKS_COPY_YES },
+		{ "The Saltmere Ledger: An Account of the Harbour", "Ann Example", "en", "The Saltmere Ledger", "en",
+		  "The Saltmere Ledger", "An Account of the Harbour", AXIS_BOOKS_COPY_YES },
+		{ "The Saltmere Ledger: Book Two", "Ann Example", "en", "The Saltmere Ledger: Book Two", "en",
+		  "The Saltmere Ledger", NULL, AXIS_BOOKS_COPY_YES },
+		{ "A Quiet Orchard", "Ann Example; Bo Sample", "en", "A Quiet Orchard", "en", "A Quiet Orchard", NULL,
+		  AXIS_BOOKS_COPY_YES },
+		{ "Caf\xc3\xa9 Saltmere", "Ann Example", "fr", "Cafe Saltmere", "fr", "Caf\xc3\xa9 Saltmere", NULL,
+		  AXIS_BOOKS_COPY_YES },
+		/* What waits. */
+		{ NULL, "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_SAYS_NOTHING },
+		{ "Unknown", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_SAYS_NOTHING },
+		{ "The Saltmere Ledger", "Unknown", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_SAYS_NOTHING },
+		{ "The Saltmere Ledger", NULL, "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_SAYS_NOTHING },
+		{ "The Saltmere Ledger", "Cy Placeholder", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_AUTHOR },
+		{ "The Saltmere Ledger", "Ann Example", "en", NULL, "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_OWN_SILENT },
+		{ "The Saltmere Ledger: Embers", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger: Book Two", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger",
+		  NULL, AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger", "Ann Example", "en", "The Saltmere Ledger: Book Two", "en", "The Saltmere Ledger",
+		  NULL, AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger (The Saltmere Ledger #2)", "Ann Example", "en", "The Saltmere Ledger", "en",
+		  "The Saltmere Ledger", NULL, AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger (Saltmere Series Part 2 of 2)", "Ann Example", "en", "The Saltmere Ledger", "en",
+		  "The Saltmere Ledger", NULL, AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger 2", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger II", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger 1-2", "Ann Example", "en", "The Saltmere Ledger 12", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger (Sample)", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger",
+		  NULL, AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger: The Graphic Novel", "Ann Example", "en", "The Saltmere Ledger", "en",
+		  "The Saltmere Ledger", NULL, AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger: Embers", "Ann Example", "en", "The Saltmere Ledger", "en", "The Saltmere Ledger",
+		  "Embers", AXIS_BOOKS_COPY_YES },
+		{ "The Saltmere Ledger: Embers", "Ann Example", "en", "The Saltmere Ledger: Ashes", "en",
+		  "The Saltmere Ledger", "Embers", AXIS_BOOKS_COPY_TITLE },
+		{ "C++ Ledger", "Ann Example", "en", "C Ledger", "en", "C Ledger", NULL, AXIS_BOOKS_COPY_TITLE },
+		{ "The Saltmere Ledger", "Ann Example", "fr", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_LANGUAGE },
+		{ "The Saltmere Ledger", "Ann Example", "French", "The Saltmere Ledger", "eng", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_LANGUAGE },
+		{ "The Saltmere Ledger", "Ann Example", "gsw", "The Saltmere Ledger", "de", "The Saltmere Ledger", NULL,
+		  AXIS_BOOKS_COPY_LANGUAGE },
+	};
+	g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		AxisBooksCopySaid copy = { cases[i].copy_title, cases[i].copy_authors, cases[i].copy_language };
+		AxisBooksCopySaid own = { cases[i].own_title, "Ann Example", cases[i].own_language };
+		AxisBooksCopy is;
+
+		g_ptr_array_set_size(families, 0);
+		axis_books_add_family(families, "Ann Example");
+		if (strstr(cases[i].title, "Orchard") != NULL)
+			axis_books_add_family(families, "Bo Sample");
+		is = axis_books_copy_of(&copy, &own, cases[i].title, cases[i].subtitle, families);
+		if (is != cases[i].is)
+			g_error("\"%s\" by %s (%s) beside \"%s\" (%s): %d, not %d", cases[i].copy_title, cases[i].copy_authors,
+				cases[i].copy_language, cases[i].own_title, cases[i].own_language, is, cases[i].is);
+	}
+	/* The length: counted the same way, a quarter more waits. */
+	g_assert_false(axis_books_copy_longer(AXIS_BOOK_FORMAT_EPUB, 120, AXIS_BOOK_FORMAT_EPUB, 100));
+	g_assert_false(axis_books_copy_longer(AXIS_BOOK_FORMAT_EPUB, 125, AXIS_BOOK_FORMAT_KEPUB, 100));
+	g_assert_true(axis_books_copy_longer(AXIS_BOOK_FORMAT_EPUB, 126, AXIS_BOOK_FORMAT_EPUB, 100));
+	g_assert_true(axis_books_copy_longer(AXIS_BOOK_FORMAT_AZW3, 300, AXIS_BOOK_FORMAT_MOBI, 30));
+	g_assert_false(axis_books_copy_longer(AXIS_BOOK_FORMAT_MOBI, 300, AXIS_BOOK_FORMAT_EPUB, 30));
+	g_assert_false(axis_books_copy_longer(AXIS_BOOK_FORMAT_EPUB, 300, AXIS_BOOK_FORMAT_EPUB, 0));
+	g_assert_false(axis_books_copy_longer(AXIS_BOOK_FORMAT_EPUB, 0, AXIS_BOOK_FORMAT_EPUB, 30));
+	g_assert_false(axis_books_copy_longer(AXIS_BOOK_FORMAT_PDF, 300, AXIS_BOOK_FORMAT_PDF, 30));
+	/* A file's own name that says it is something else than its folder's
+	 * book. */
+	g_assert_true(axis_books_name_tells_other("Ann Example/The Saltmere Ledger/maps.pdf", "The Saltmere Ledger"));
+	g_assert_true(axis_books_name_tells_other("Ann Example/The Saltmere Ledger/Map of Saltmere.pdf",
+		"The Saltmere Ledger"));
+	g_assert_true(axis_books_name_tells_other("Ann Example/The Saltmere Ledger/errata.pdf", "The Saltmere Ledger"));
+	g_assert_true(axis_books_name_tells_other("Ann Example/The Saltmere Ledger/Ann Example - The Saltmere Ledger "
+		"(Teacher's Guide).pdf", "The Saltmere Ledger"));
+	g_assert_true(axis_books_name_tells_other("x/interview with the author.pdf", NULL));
+	g_assert_false(axis_books_name_tells_other("Ann Example/The Map of Salt/The Map of Salt.pdf", "The Map of Salt"));
+	g_assert_false(axis_books_name_tells_other("Ann Example/The Saltmere Ledger/The Saltmere Ledger.pdf",
+		"The Saltmere Ledger"));
+	g_assert_false(axis_books_name_tells_other("Ann Example/The Saltmere Ledger/Mapping Saltmere.pdf",
+		"The Saltmere Ledger"));
+	g_assert_false(axis_books_name_tells_other("Ann Example/The Saltmere Ledger/part 2.pdf", "The Saltmere Ledger"));
+}
+
 /* A text shorter than its bound is itself, and nothing after its end is
  * read (each in a block of its own, for the sanitizer). */
 static void
@@ -2220,6 +2368,8 @@ main(int argc, char **argv)
 	g_test_add_func("/books/match/title-fits", test_title_fits);
 	g_test_add_func("/books/match/title-around", test_title_around);
 	g_test_add_func("/books/match/cut-text", test_cut_text);
+	g_test_add_func("/books/match/pair-bounded", test_pair_bounded);
+	g_test_add_func("/books/match/copy-of", test_copy_of);
 	g_test_add_func("/books/match/number-titles", test_number_titles);
 	g_test_add_func("/books/match/near-titles", test_near_titles);
 	g_test_add_func("/books/match/read-name", test_read_name);

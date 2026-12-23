@@ -1669,8 +1669,15 @@ axis_books_sources_tidy(
 
 	/* The folders of fetches whose download is done with: imported, removed,
 	 * failed or gone.  (A file that was fetched just now may have a download
-	 * whose record is being written.) */
-	if (!axis_db_pool_exec(books->pool, "SELECT f.id, coalesce(f.volume_id, 0) FROM book_source_fetch f WHERE f.folder"
+	 * whose record is being written.)  With where the file is that was filed
+	 * from it, while the library lists one. */
+	if (!axis_db_pool_exec(books->pool, "SELECT f.id, coalesce(f.volume_id, 0), lf.volume_id, r.rel_path, lf.rel_path,"
+	        " lf.inode, lf.size FROM book_source_fetch f LEFT JOIN LATERAL (SELECT x.library_file_id FROM download d"
+	        "  JOIN import i ON i.download_id = d.id AND i.state = 'imported' JOIN import_file x ON x.import_id = i.id"
+	        "  AND x.library_file_id IS NOT NULL WHERE d.protocol = 'direct' AND d.client_ref = f.id::text"
+	        "  ORDER BY i.id DESC, x.id LIMIT 1) filed ON true"
+	        " LEFT JOIN library_file lf ON lf.id = filed.library_file_id AND lf.state = 'present'"
+	        " LEFT JOIN library_root r ON r.id = lf.root_id WHERE f.folder"
 	        " AND f.state NOT IN ('queued', 'fetching') AND f.volume_id IS NOT NULL"
 	        " AND (f.state <> 'fetched' OR f.finished_at < now() - interval '10 minutes' OR EXISTS (SELECT 1"
 	        "  FROM download d WHERE d.protocol = 'direct' AND d.client_ref = f.id::text AND d.state = 'imported'))"
@@ -1679,8 +1686,20 @@ axis_books_sources_tidy(
 	        "  FROM import i WHERE i.download_id = d.id AND i.state = 'running'))) ORDER BY f.id LIMIT 100", 0, NULL, &rows,
 	        error))
 		return FALSE;
-	for (i = 0; i < axis_db_result_get_n_rows(rows); i++)
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		/* (The library lists the filed file, and it is not on its disk: what
+		 * was fetched may be all there is, and stays until a scan says what
+		 * became of the other.  A book that has no file then is wanted, and
+		 * fetched again.) */
+		if (axis_db_result_get_text(rows, i, 3) != NULL &&
+		    !axis_books_file_seen(books, row_int(rows, i, 2, 0), axis_db_result_get_text(rows, i, 3),
+		        axis_db_result_get_text(rows, i, 4), row_int(rows, i, 5, 0), row_int(rows, i, 6, 0))) {
+			g_debug("books: the folder of the fetch %s stays: the file filed from it is not seen on its disk",
+				axis_db_result_get_text(rows, i, 0));
+			continue;
+		}
 		(void)remove_folder(books, row_int(rows, i, 0, 0), row_int(rows, i, 1, 0));
+	}
 	if (!axis_db_pool_exec(books->pool, "DELETE FROM book_source_release WHERE found_at < now() - interval '1 day'", 0,
 			NULL, NULL, error) ||
 	    !axis_db_pool_exec(books->pool, "DELETE FROM book_source_use WHERE used_at < now() - interval '8 days'", 0, NULL,

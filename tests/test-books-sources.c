@@ -21,6 +21,7 @@
  */
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 #include "axis-test-case.h"
@@ -31,7 +32,9 @@
 #include "core/axis-http.h"
 #include "core/axis-outbound.h"
 #include "indexer/def/axis-def-source.h"
+#include "import/axis-import.h"
 #include "modules/books/axis-books-source-private.h"
+#include "storage/axis-volume-write.h"
 
 #define KEY "made-up-member-key-41"
 
@@ -3067,7 +3070,11 @@ shipped_at(
  * takes English alone takes the release, whose language is not stated, and the
  * file is imported when it is in English (0).  One in another language is not
  * filed: its import waits for a person, with the reason (1).  A file that the
- * mirror does not have is the release's fault alone (2).
+ * mirror does not have is the release's fault alone (2).  With
+ * import.take_files "hardlink", the fetch's folder keeps its name of the
+ * file; when the library's file is taken away before a scan, that name may
+ * be the only one there is, and the folder stays (3: attack on Books, part
+ * A, finding 2, the other places).
  */
 static void
 test_pg_fetched(Fixture *fx, gconstpointer data)
@@ -3106,6 +3113,12 @@ test_pg_fetched(Fixture *fx, gconstpointer data)
 		file = axis_test_sources_epub();
 	}
 	axis_test_db_exec(fx->t->db, "UPDATE book_profile SET languages = '{en}'");
+	if (n == 3) {
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK, &error));
+		g_assert_no_error(error);
+	}
 	set_contact(fx, CONTACT);
 	id = shipped_at(fx, "axis-project-gutenberg", NULL, hosts);
 	axis_test_plex_route_full(fx->site, "/ebooks/search.opds/", 200, "application/atom+xml;charset=utf-8", page, NULL);
@@ -3155,10 +3168,29 @@ test_pg_fetched(Fixture *fx, gconstpointer data)
 		memset(&report, 0, sizeof(report));
 		axis_import_run(fx->import, g_ascii_strtoll(import, NULL, 10), NULL, &report, &error);
 		g_assert_no_error(error);
-		g_assert_cmpstr(report.state, ==, n == 0 ? "imported" : "blocked");
+		g_assert_cmpstr(report.state, ==, n != 1 ? "imported" : "blocked");
 		if (n == 1) {
 			text = axis_test_sources_q(fx, "SELECT reason_text FROM import");
 			assert_has(text, "its language (fr) is not one its format profile takes (en)");
+		}
+		if (n == 3) {
+			g_autofree gchar *fetch = axis_test_sources_q(fx, "SELECT id FROM book_source_fetch");
+			g_autofree gchar *filed = axis_test_sources_q(fx, "SELECT r.rel_path || '/' || f.rel_path FROM book_file bf"
+				" JOIN library_file f ON f.id = bf.file_id JOIN library_root r ON r.id = f.root_id");
+			g_autofree gchar *on_disk = g_build_filename(fx->disk, filed, NULL);
+			g_autofree gchar *folder = g_strdup_printf("%s/" AXIS_VOLUME_WORK_DIR "/" AXIS_VOLUME_DIRECT_PREFIX "%s",
+				fx->disk, fetch);
+			g_autofree gchar *kept = NULL;
+
+			g_assert_true(g_file_test(on_disk, G_FILE_TEST_IS_REGULAR));
+			g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+			/* A person's rm, before a scan. */
+			g_assert_cmpint(g_unlink(on_disk), ==, 0);
+			g_assert_true(axis_books_sources_tidy(fx->books, &error));
+			g_assert_no_error(error);
+			g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+			kept = axis_test_sources_q(fx, "SELECT folder FROM book_source_fetch");
+			g_assert_cmpstr(kept, ==, "t");
 		}
 	}
 	axis_test_plex_free(mirror);
@@ -3580,6 +3612,7 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/gutenberg", test_pg_fetched, NULL);
 	ADD_DB("/books/sources/gutenberg/another-language", test_pg_fetched, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/gutenberg/no-such-file", test_pg_fetched, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/gutenberg/folder-kept", test_pg_fetched, GUINT_TO_POINTER(3));
 	ADD_DB("/books/sources/standard-ebooks", test_se_fetched, NULL);
 	ADD_DB("/books/sources/standard-ebooks/no-such-file", test_se_fetched, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/by-md5", test_by_md5, NULL);
