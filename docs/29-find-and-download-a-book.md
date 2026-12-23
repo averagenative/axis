@@ -410,6 +410,10 @@ other formats aren't imported.
 The import is blocked when the download holds no file of a format the
 profile takes, or holds several files of the chosen format, such as a pack
 of several books. For a pack, open the import and choose the book's file.
+The pack's other books aren't filed: they go with the download once its
+import is done, and a Usenet download's folder is removed whole. To keep
+them, copy them out of the download's folder first, for example into an
+[import folder](33-put-books-into-an-import-folder.md) of Books.
 
 ### What Axis reads in the file
 
@@ -486,8 +490,10 @@ To decide:
 A file is locked by DRM when an EPUB holds `META-INF/rights.xml` or
 `META-INF/license.lcpl`, or encrypts more than its fonts, when a MOBI's
 encryption field isn't 0, when it's a KFX file, or when a PDF names an
-`/Encrypt` dictionary in its last trailer or, for a linearized PDF, in the
-first-page trailer near its start. Axis doesn't import a locked file, and
+`/Encrypt` dictionary in its last trailer, in the cross-reference stream that
+its last `startxref` points to (the trailer of a PDF of many objects, such as
+a long textbook), or, for a linearized PDF, in the first-page trailer near
+its start. Axis doesn't import a locked file, and
 there's no **Import anyway** for it. Instead:
 
 - The import is blocked, and says that the file is locked.
@@ -809,7 +815,7 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 | "Axis cannot read the file within its bounds" or "The file is not what its name says" | The file is broken, cut short, or not an ebook. | Dismiss the import, block the release, and search again. |
 | "A file is already at the book's name" | Another file holds the path where Axis would file the book. | Move that file away, then select **Retry this import** on the import's page. |
 | "... is in the library folder ... and Axis could not record it as the book's file" | The file was placed, and recording it failed. The reason says why. | Put right what the reason names, then select **Retry this import**. Or dismiss the import, and the file stays in the library. |
-| "The download holds 2 EPUB files" | The release is a pack, or holds the book twice. | Open the import and choose the book's file. |
+| "The download holds 2 EPUB files" | The release is a pack, or holds the book twice. | Open the import and choose the book's file. The other files go with the download once the import is done: copy any other book that you want out of the download's folder first. |
 
 ## Verified
 
@@ -850,7 +856,9 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   book's page and the book's **Import** line are covered by
   `tests/test-web-books.c`. The readers of EPUB, MOBI and PDF
   are covered by `tests/test-book-file.c` and three fuzz targets, run for
-  60 seconds each.
+  60 seconds each. A PDF locked in the cross-reference stream that its last
+  `startxref` points to, more than 64 KiB from either end, is covered by
+  `tests/test-book-file.c` and a seed of `fuzz-book-pdf` (on 2026-12-23).
 - Not run against a real indexer or a real download client, and not run
   with a real ebook. The **Releases** card, the **Blocklist** card, the
   manual search of a book and the import's page of a book are not covered

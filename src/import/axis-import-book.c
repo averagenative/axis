@@ -273,7 +273,9 @@ axis_import_book_decide(
 	} else if (n_best > 1) {
 		g_autofree gchar *text = g_strdup_printf("The download holds %u %s files: a pack of several books, or one "
 			"book more than once. Axis imports one file of a book; choose the one that is the book, or dismiss the "
-			"import.", n_best, axis_book_format_label(book->book_format));
+			"import. The other files are not filed, and go with the download once its import is done (a Usenet "
+			"download's folder is removed whole): copy any other book that you want out of the download's folder "
+			"first, into an import folder of Books, say.", n_best, axis_book_format_label(book->book_format));
 
 		for (i = 0; i < found->len; i++) {
 			AxisImportFound *f = g_ptr_array_index(found, i);

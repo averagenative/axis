@@ -1577,9 +1577,13 @@ test_import_folder_no_book(Fixture *fx, gconstpointer data)
 	}
 	assert_contains(reply.body, "Put book files here, or folders of them. Axis takes each file once it stops changing, "
 		"checks it, finds its book, and moves it into shelf. Once a book is filed, Axis cleans up after it: a second "
-		"copy of the book, and the covers and other small files left in its folder, go to the recycle folder of the "
-		"disk, and a folder left empty is removed. A file that it cannot match, and a locked or broken file, stay "
-		"here, and Axis lists them on this page.");
+		"copy of the book that Axis knows to be one, and the covers and other small files left in its folder, go to "
+		"the recycle folder of the disk, and a folder left empty is removed. A file that it cannot match, a second "
+		"copy that it does not know to be one, and a locked or broken file, stay here, and Axis lists them on this "
+		"page.");
+	assert_contains(reply.body, "It goes only while Axis sees the book&#39;s file on its disk and knows the copy to be "
+		"a copy of it: the same bytes, or the same title, author and language that the file gives inside it, and not "
+		"clearly longer; any other waits for you, and its card says why.");
 	assert_contains(reply.body, "Where its books are filed");
 	assert_contains(reply.body, "Ebook, any format");
 	assert_contains(reply.body, "Add books that Books does not have yet");
@@ -2356,7 +2360,8 @@ test_import_folder_try_again(Fixture *fx, gconstpointer data)
 		gboolean     offered;
 	} cases[] = {
 		{ "waiting", "no_book", TRUE }, { "waiting", "several", TRUE }, { "waiting", "isbn_differs", TRUE },
-		{ "waiting", "folder_differs", TRUE }, { "waiting", "not_added", TRUE }, { "waiting", "cannot_move", TRUE },
+		{ "waiting", "folder_differs", TRUE }, { "waiting", "folder_alike", TRUE }, { "waiting", "not_added", TRUE },
+		{ "waiting", "cannot_move", TRUE },
 		{ "waiting", "changed", TRUE }, { "waiting", "copy_differs", TRUE }, { "waiting", "copy_failed", TRUE },
 		{ "waiting", "dest_unwritable", TRUE }, { "waiting", "name_taken", TRUE }, { "waiting", "lost", TRUE },
 		{ "waiting", "failed", TRUE }, { "identifying", "provider", TRUE }, { "identifying", "failed", TRUE },
@@ -2388,6 +2393,18 @@ test_import_folder_try_again(Fixture *fx, gconstpointer data)
 		assert_lacks(reply.body, ">Try again</button>");
 		axis_test_reply_clear(&reply);
 	}
+	/* Two files of one folder that say nothing, which Axis cannot tell apart
+	 * (attack on Books, part A, finding 1c): the book is offered on the card
+	 * of each, to be filed with one click. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET state = 'waiting', reason = 'folder_alike',"
+		" reason_text = 'This file and part 2.pdf, in the same folder, give no title of their own.',"
+		" candidates = (SELECT jsonb_build_array(jsonb_build_object('t', id, 'l', 'Tidewater Almanac by Cy Placeholder'))"
+		" FROM meta_title WHERE kind = 'book' ORDER BY id LIMIT 1)");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "This file and part 2.pdf, in the same folder, give no title of their own.");
+	assert_contains(reply.body, ">File it as this book</button>");
+	assert_contains(reply.body, ">Try the import again</button>");
+	axis_test_reply_clear(&reply);
 	/* A file that says nothing, whose name and folder name no book: there is
 	 * nothing to look for; when its folders or its own name do, there is. */
 	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET state = 'waiting', reason = 'no_book', said_title = NULL,"
