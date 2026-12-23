@@ -889,6 +889,15 @@ axis_meta_get_title_for(
 	GError              **error
 );
 
+/* How long until a search of books for @asker (as for
+ * axis_meta_search_page_for()) is within their share: what to say to a person
+ * whose search was held.  Microseconds, 0 for now; takes nothing. */
+gint64
+axis_meta_share_wait_for_search(
+	AxisMeta *self,
+	gint64    asker
+);
+
 /* For tests: the clocks of the people's share of look-ups of books stand at
  * @at_us (microseconds since 1970); 0: they run. */
 void

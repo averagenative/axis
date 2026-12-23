@@ -49,6 +49,13 @@
  *    daemon's version, a role, or an account other than as "asked_by" while
  *    requests.show_who_asked is on, and then only a requester's name (never
  *    that of an account that can log in to the engine's interface).
+ *  - A book (add-books-module, stage 7, design.md section 10, rules P1 to
+ *    P20) is spoken of only to a caller that says that it knows books, or that
+ *    names the kind, and only while the Books module is on; every other answer
+ *    is what it was before the API knew any.  Books are searched and asked
+ *    for; there is no list of them, and no operation reads, sends or gives out
+ *    one, for any account.  A cover that is behind a redirect is never fetched
+ *    for an answer: what an answer starts goes to a provider's own image host.
  *  - The daemon's own limits, counted here from its own records and clocks:
  *    %AXIS_PORTAL_TOKEN_OPS_A_MINUTE operations of any kind a minute for a
  *    token, and %AXIS_PORTAL_PERSON_OPS_A_MINUTE for a person (every
@@ -56,7 +63,9 @@
  *    judged); the login's (web/axis-web-auth-portal.h);
  *    %AXIS_PORTAL_SEARCHES_A_MINUTE searches a minute for a person and
  *    %AXIS_PORTAL_SEARCHES_IN_ALL in all that ask the provider, and the same
- *    search answered from memory for %AXIS_PORTAL_SEARCH_CACHE_S; each
+ *    search answered from memory for %AXIS_PORTAL_SEARCH_CACHE_S; for books
+ *    besides, the share of look-ups that people who are not administrators
+ *    have (meta/axis-meta-share.h), in the name of the proof's person; each
  *    person's quota, the portal's daily ceiling and one person's share of it
  *    (requests/axis-requests.h).  A refusal by a limit is 429 with the time
  *    to wait, and does nothing.  The budgets are kept in memory, at most

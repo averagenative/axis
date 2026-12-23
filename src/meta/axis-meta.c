@@ -1044,6 +1044,23 @@ axis_meta_search_page_for(
 	return lookup_answer(self, entry, kind, lookup, key, year, pending, wait_ms, answer, error);
 }
 
+gint64
+axis_meta_share_wait_for_search(
+	AxisMeta *self,
+	gint64    asker
+){
+	gint64 wait;
+
+	if (asker == 0)
+		return 0;
+	g_mutex_lock(&self->lock);
+	wait = axis_meta_share_wait(self->share, asker, AXIS_META_SHARE_SEARCH, self->share_clock_us != 0 ?
+		self->share_clock_us : g_get_monotonic_time(), self->share_clock_us != 0 ? self->share_clock_us :
+		g_get_real_time());
+	g_mutex_unlock(&self->lock);
+	return wait;
+}
+
 void
 axis_meta_share_set_clock(
 	AxisMeta *self,

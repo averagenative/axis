@@ -76,6 +76,17 @@ axis_meta_share_take(
 	gint64         real_us
 );
 
+/* How long until axis_meta_share_take() would take @questions of @person, 0
+ * for now; takes nothing. */
+gint64
+axis_meta_share_wait(
+	AxisMetaShare *self,
+	gint64         person,
+	guint          questions,
+	gint64         now_us,
+	gint64         real_us
+);
+
 /* What a person reads instead of an answer, with the time to wait: "Axis
  * cannot look up more books for you right now. Try again in 20 seconds".
  * Transfer full. */

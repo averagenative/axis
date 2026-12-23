@@ -969,11 +969,12 @@ gboolean
 axis_requests_list_portal(
 	AxisRequests  *self,
 	gint64         user_id,
+	gboolean       books,
 	guint          limit,
 	GPtrArray    **requests,
 	GError       **error
 ){
-	return list_own(self, user_id, limit, axis_request_kind_in_portal(AXIS_REQUEST_BOOK), requests, error);
+	return list_own(self, user_id, limit, books && axis_requests_kind_on(self, AXIS_REQUEST_BOOK), requests, error);
 }
 
 gboolean

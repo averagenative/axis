@@ -36,6 +36,13 @@ G_BEGIN_DECLS
 
 #define AXIS_PORTAL_QUERY_MAX_CHARS     100
 #define AXIS_PORTAL_OVERVIEW_MAX_CHARS  600
+/* What an answer says of a book, cut to these by the writer. */
+#define AXIS_PORTAL_BOOK_NAME_MAX_CHARS     300
+#define AXIS_PORTAL_BOOK_SUBTITLE_MAX_CHARS 200
+#define AXIS_PORTAL_BOOK_AUTHORS_MAX_CHARS  200
+#define AXIS_PORTAL_BOOK_SERIES_MAX_CHARS   200
+/* So many authors are named, and then "and others". */
+#define AXIS_PORTAL_BOOK_MAX_AUTHORS        5
 #define AXIS_PORTAL_USERNAME_MAX_BYTES  256
 #define AXIS_PORTAL_PASSWORD_MAX_BYTES  1024
 #define AXIS_PORTAL_ADDRESS_MAX_BYTES   64
@@ -85,9 +92,13 @@ axis_portal_op_from_name(
 gboolean
 axis_portal_op_needs_proof(AxisPortalOp op);
 
-/* A kind as the API names it: "movie" (0) or "series" (1). */
+/* A kind as the API names it: "movie" (0), "series" (1) or "book" (2).  A
+ * book is a kind of search and of request alone: there is no list of books to
+ * browse (add-books-module, stage 7, rules P1 and P2). */
 #define AXIS_PORTAL_KIND_MOVIE  0
 #define AXIS_PORTAL_KIND_SERIES 1
+#define AXIS_PORTAL_KIND_BOOK   2
+#define AXIS_PORTAL_N_KINDS     3
 
 /* How a series' seasons are chosen: "all", "first", "latest", or a list of
  * numbers (picked). */
@@ -109,6 +120,10 @@ axis_portal_op_needs_proof(AxisPortalOp op);
  * @username, @password, @client_address, @user_agent, @device: login
  *   (@device nullable; @password wiped when freed)
  * @query: search
+ * @books: hello, whoami, title and requests (optional): the caller says that
+ *   it knows books; the member is true, or it is not there.  An answer to a
+ *   caller that does not say so names no book, and is what it was before the
+ *   API knew any
  * @has_kind, @kind: search (optional), browse and request
  * @page: 1 when the body gives none; a search's at most
  *   %AXIS_PORTAL_SEARCH_MAX_PAGE
@@ -117,7 +132,8 @@ axis_portal_op_needs_proof(AxisPortalOp op);
  *   letters, one to five, each once; %NULL when the body gives none (a
  *   portal of before, or a browser that asked for none): not filtered
  * @id: a title: title, art, request
- * @seasons: request, for a series: AXIS_PORTAL_SEASONS_*; -1 for a movie
+ * @seasons: request, for a series: AXIS_PORTAL_SEASONS_*; -1 for a movie or a
+ *   book
  * @picked, @n_picked: the numbers of AXIS_PORTAL_SEASONS_PICKED, each once
  * @request: withdraw: a request's identifier
  */
@@ -133,6 +149,7 @@ typedef struct
 	gchar        *user_agent;
 	gchar        *device;
 	gchar        *query;
+	gboolean      books;
 	gboolean      has_kind;
 	gint          kind;
 	guint         page;
@@ -204,25 +221,36 @@ typedef struct
  * (cut to %AXIS_PORTAL_OVERVIEW_MAX_CHARS), "has_poster", "state", "asked_by"
  * (only when @asked_by is given), when @with_seasons, "seasons" (each
  * "number", "episodes", "aired", "state"), and "looks_from" and "looks_by"
- * (only when @looks_by is given: see %AxisPortalLooks).  Nothing else.
+ * (only when @looks_by is given: see %AxisPortalLooks).  A book (@book) also
+ * has "subtitle", "authors" and "series", each "" when nothing is known, and
+ * "holds" (only when @holds is given: "several" for a book that holds several
+ * in one, "part" for a part of a book); these and its "name" are cut to the
+ * AXIS_PORTAL_BOOK_*_MAX_CHARS.  Nothing else: not an ISBN, an edition, a
+ * language, a publisher, a provider or its key, a format, a profile, a folder,
+ * a file, a release, a source or a follow.
  */
 /**
  * AxisPortalLooks:
- * @from: "YYYY-MM-DD", or "" when no date is known
+ * @from: "YYYY-MM-DD", or "" when no date is known; of a book also "YYYY-MM"
+ *   or "YYYY", when its provider gives no nearer date
  * @by: (nullable): why that day: "home" (the day the movie comes out to buy,
  *   rent or stream, TMDb's), "cinema" (a while after it was in cinemas),
- *   "release" (the day it is released) or "none" (no date is known, @from
- *   is ""); %NULL: the movie is out, or it is not a movie, and neither
- *   member is written
+ *   "release" (the day it is released, of a book the only word there is) or
+ *   "none" (no date is known, @from is ""); %NULL: the title is out, or it is
+ *   a series, and neither member is written
+ * @known: how many characters of @from are known (a book's: 10 for a day, 7
+ *   for a month, 4 for a year), and no more is written; 0 for all
  *
  * (home-release-date.)  A movie that is not out yet: from which day Axis
  * looks for it.  Written as "looks_from" and "looks_by", both or neither, on
- * a movie of the answer of `title` and on an approved movie's request.
+ * a movie or a book of the answer of `title` and on an approved request for
+ * one.
  */
 typedef struct
 {
 	const gchar *from;
 	const gchar *by;
+	guint        known;
 } AxisPortalLooks;
 
 typedef struct
@@ -239,6 +267,11 @@ typedef struct
 	const AxisPortalSeason *seasons;
 	guint                   n_seasons;
 	AxisPortalLooks         looks;
+	gboolean                book;
+	const gchar            *subtitle;
+	const gchar            *authors;
+	const gchar            *series;
+	const gchar            *holds;
 } AxisPortalTitle;
 
 /**
@@ -248,7 +281,8 @@ typedef struct
  * "name", "year", "seasons", "state", "have" and "of" (when @counts), "cause"
  * (when given), "reason" (when given), "mine", "asked_at" and "changed_at"
  * (seconds since 1970), and "looks_from" and "looks_by" (when @looks.by is
- * given).  Nothing else.
+ * given).  A request for a book (@book) also has "authors", as a title has
+ * it, and its "name" is cut as a title's.  Nothing else.
  */
 typedef struct
 {
@@ -269,6 +303,8 @@ typedef struct
 	gint64       asked_at;
 	gint64       changed_at;
 	AxisPortalLooks looks;
+	gboolean     book;
+	const gchar *authors;
 } AxisPortalRequestView;
 
 /* One kind's quota: "limit", "left" and "window_ends" (seconds since 1970). */
@@ -278,6 +314,14 @@ typedef struct
 	guint  left;
 	gint64 window_ends;
 } AxisPortalAllowance;
+
+/* A book's authors as one text of at most
+ * %AXIS_PORTAL_BOOK_AUTHORS_MAX_CHARS: "Ann Example, Bo Sample", the first
+ * %AXIS_PORTAL_BOOK_MAX_AUTHORS of them at most, fewer when they do not fit,
+ * and then "and others".  @names: (element-type utf8) (nullable), in their
+ * order; "" for none.  Transfer full. */
+gchar *
+axis_portal_authors_text(const GPtrArray *names);
 
 /* The writer: a JSON object being built.  Every answer of the API is made
  * with these, so every string in one is escaped by axis_portal_writer. */

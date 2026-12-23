@@ -18,6 +18,8 @@
 
 G_STATIC_ASSERT(AXIS_PORTAL_KIND_MOVIE == (gint)AXIS_REQUEST_MOVIE);
 G_STATIC_ASSERT(AXIS_PORTAL_KIND_SERIES == (gint)AXIS_REQUEST_SERIES);
+G_STATIC_ASSERT(AXIS_PORTAL_KIND_BOOK == (gint)AXIS_REQUEST_BOOK);
+G_STATIC_ASSERT(AXIS_PORTAL_N_KINDS == AXIS_REQUEST_N_KINDS);
 G_STATIC_ASSERT(AXIS_PORTAL_SEASONS_ALL == (gint)AXIS_REQUEST_SEASONS_ALL);
 G_STATIC_ASSERT(AXIS_PORTAL_SEASONS_FIRST == (gint)AXIS_REQUEST_SEASONS_FIRST);
 G_STATIC_ASSERT(AXIS_PORTAL_SEASONS_LATEST == (gint)AXIS_REQUEST_SEASONS_LATEST);
@@ -481,10 +483,14 @@ typedef struct
 	gint64             token;
 	gchar             *address;
 	gboolean           note_token;
+	/* The caller said that it knows books, or named one: only then may the
+	 * answer.  (`art` cannot say so: it takes a title's number and nothing
+	 * else, and its answer is a picture.) */
+	gboolean           books;
 	/* search: what the memory already holds, for each kind asked. */
-	gboolean           asked[2];
-	GArray            *cached[2];
-	gboolean           cached_more[2];
+	gboolean           asked[AXIS_PORTAL_N_KINDS];
+	GArray            *cached[AXIS_PORTAL_N_KINDS];
+	gboolean           cached_more[AXIS_PORTAL_N_KINDS];
 	/* The answer. */
 	guint              status;
 	gchar             *body;
@@ -493,16 +499,24 @@ typedef struct
 	gint64             wait_s;
 } Work;
 
+/* The kinds of a search, in the order an answer has them; the same numbers as
+ * the API's and the requests layer's. */
+static const AxisMetaKind meta_kinds[AXIS_PORTAL_N_KINDS] = {
+	AXIS_META_KIND_FILM, AXIS_META_KIND_SERIES, AXIS_META_KIND_BOOK
+};
+
 static void
 work_free(Work *work)
 {
+	guint k;
+
 	g_clear_object(&work->deferred);
 	g_clear_pointer(&work->context, g_main_context_unref);
 	axis_portal_request_free(work->req);
 	g_free(work->user_name);
 	g_free(work->address);
-	g_clear_pointer(&work->cached[0], g_array_unref);
-	g_clear_pointer(&work->cached[1], g_array_unref);
+	for (k = 0; k < AXIS_PORTAL_N_KINDS; k++)
+		g_clear_pointer(&work->cached[k], g_array_unref);
 	g_free(work->body);
 	g_clear_pointer(&work->bytes, g_bytes_unref);
 	g_free(work->content_type);
@@ -600,7 +614,11 @@ reply_requests_error(
 		reply_error(work, 429, "portal-share", error->message, until_tomorrow());
 		break;
 	case AXIS_REQUESTS_ERROR_KIND_OFF:
-		reply_error(work, 409, "kind-off", error->message, 0);
+		/* A book's number while Books is off is a number never given. */
+		if (work->op == AXIS_PORTAL_REQUEST && work->req->kind == AXIS_PORTAL_KIND_BOOK)
+			reply_not_found(work);
+		else
+			reply_error(work, 409, "kind-off", error->message, 0);
 		break;
 	case AXIS_REQUESTS_ERROR_CLOSED:
 		reply_error(work, 409, "closed", error->message, 0);
@@ -625,6 +643,8 @@ kind_name(AxisMetaKind kind)
 		return "movie";
 	case AXIS_META_KIND_SERIES:
 		return "series";
+	case AXIS_META_KIND_BOOK:
+		return "book";
 	default:
 		g_return_val_if_reached("");
 	}
@@ -689,16 +709,20 @@ request_state_name(
 	}
 }
 
-/* (home-release-date.)  A movie not out yet, in the API's words: from which
- * day Axis looks for it, and why that day. */
+/* (home-release-date.)  A movie or a book not out yet, in the API's words:
+ * from which day Axis looks for it, and why that day.  @precision: how much of
+ * a book's day its provider gives; a movie's is a day. */
 static void
 fill_looks(
-	AxisRequestOut   out,
-	const gchar     *looks_from,
-	AxisPortalLooks *looks
+	AxisRequestOut          out,
+	const gchar            *looks_from,
+	AxisMetaDatePrecision   precision,
+	AxisPortalLooks        *looks
 ){
 	looks->from = NULL;
 	looks->by = NULL;
+	looks->known = precision == AXIS_META_DATE_YEAR ? strlen("YYYY") : precision == AXIS_META_DATE_MONTH ?
+		strlen("YYYY-MM") : 0;
 	switch (out) {
 	case AXIS_REQUEST_OUT_HOME:
 		looks->by = "home";
@@ -719,12 +743,117 @@ fill_looks(
 	looks->from = looks_from;
 }
 
+/* "{1,2,3}" of gint64 values. */
+static gchar *
+id_array_text(const GArray *ids)
+{
+	GString *text = g_string_new("{");
+	guint i;
+
+	for (i = 0; i < ids->len; i++)
+		g_string_append_printf(text, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(ids, gint64, i));
+	g_string_append_c(text, '}');
+	return g_string_free(text, FALSE);
+}
+
+/* What an answer says of a book beside its stored record: its authors and the
+ * first of its series, each as one text. */
+typedef struct
+{
+	GPtrArray *names;	/* utf8: the authors, one more than are named at most */
+	gchar     *authors;
+	gchar     *series;
+} BookTexts;
+
+static void
+book_texts_free(gpointer data)
+{
+	BookTexts *texts = data;
+
+	g_ptr_array_unref(texts->names);
+	g_free(texts->authors);
+	g_free(texts->series);
+	g_free(texts);
+}
+
+/* The texts of @ids (books alone; none asks nothing), by title id. */
+static gboolean
+load_book_texts(
+	AxisPortalApi  *self,
+	const GArray   *ids,
+	GHashTable    **all,
+	GError        **error
+){
+	g_autofree gchar *array = id_array_text(ids);
+	g_autoptr(AxisDbResult) authors = NULL;
+	g_autoptr(AxisDbResult) series = NULL;
+	const gchar *params[] = { array };
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	*all = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, book_texts_free);
+	if (ids->len == 0)
+		return TRUE;
+	for (i = 0; i < ids->len; i++) {
+		gint64 *key = g_new(gint64, 1);
+		BookTexts *texts = g_new0(BookTexts, 1);
+
+		*key = g_array_index(ids, gint64, i);
+		texts->names = g_ptr_array_new_with_free_func(g_free);
+		g_hash_table_replace(*all, key, texts);
+	}
+	if (!axis_db_pool_exec(self->pool, "SELECT c.title_id, a.name FROM meta_book_credit c JOIN meta_book_author a"
+	        " ON a.id = c.author_id WHERE c.title_id = ANY ($1::bigint[]) AND c.role = 'author'"
+	        " ORDER BY c.title_id, c.position", 1, params, &authors, error) ||
+	    !axis_db_pool_exec(self->pool, "SELECT DISTINCT ON (m.title_id) m.title_id, s.name, m.position"
+	        " FROM meta_book_series_member m JOIN meta_book_series s ON s.id = m.series_id"
+	        " WHERE m.title_id = ANY ($1::bigint[]) ORDER BY m.title_id, m.main DESC, s.name, s.id", 1, params, &series,
+	        error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(authors); i++) {
+		BookTexts *texts;
+		gint64 id = 0;
+
+		axis_db_result_get_int64(authors, i, 0, &id);
+		texts = g_hash_table_lookup(*all, &id);
+		if (texts != NULL && texts->names->len <= AXIS_PORTAL_BOOK_MAX_AUTHORS)
+			g_ptr_array_add(texts->names, g_strdup(axis_db_result_get_text(authors, i, 1)));
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(series); i++) {
+		const gchar *place = axis_db_result_get_text(series, i, 2);
+		BookTexts *texts;
+		gint64 id = 0;
+
+		axis_db_result_get_int64(series, i, 0, &id);
+		texts = g_hash_table_lookup(*all, &id);
+		if (texts == NULL)
+			continue;
+		/* "Saltmere Cycle, book 3", as Axis's own page of the title says it. */
+		texts->series = place != NULL && place[0] != '\0' ? g_strdup_printf("%s, %s %s",
+			axis_db_result_get_text(series, i, 1), strchr(place, '-') != NULL ? "books" : "book", place) :
+			g_strdup(axis_db_result_get_text(series, i, 1));
+	}
+	g_hash_table_iter_init(&iter, *all);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		BookTexts *texts = value;
+
+		texts->authors = axis_portal_authors_text(texts->names);
+	}
+	return TRUE;
+}
+
+/* @texts: (nullable): of the books among the answer's requests
+ * (load_book_texts()). */
 static void
 fill_view(
 	const AxisRequestInfo *info,
 	gint64                 viewer,
+	GHashTable            *texts,
 	AxisPortalRequestView *view
 ){
+	const BookTexts *of_book = texts != NULL ? g_hash_table_lookup(texts, &info->title_id) : NULL;
+
 	memset(view, 0, sizeof(*view));
 	view->id = info->public_id;
 	view->title = info->title_id;
@@ -742,8 +871,12 @@ fill_view(
 	if (info->state == AXIS_REQUEST_STATE_DECLINED)
 		view->reason = info->decline_reason;
 	view->mine = info->requested_by == viewer ? "made" : "followed";
-	if (info->kind == AXIS_REQUEST_MOVIE && info->state == AXIS_REQUEST_STATE_APPROVED)
-		fill_looks(info->out, info->looks_from, &view->looks);
+	/* (Not of a book that an administrator stopped: Axis looks for it on no
+	 * day.) */
+	if (info->kind != AXIS_REQUEST_SERIES && info->state == AXIS_REQUEST_STATE_APPROVED && !info->stopped)
+		fill_looks(info->out, info->looks_from, info->looks_precision, &view->looks);
+	view->book = info->kind == AXIS_REQUEST_BOOK;
+	view->authors = of_book != NULL ? of_book->authors : NULL;
 	view->asked_at = info->created_us / G_USEC_PER_SEC;
 	view->changed_at = (info->decided_us != 0 ? info->decided_us : info->created_us) / G_USEC_PER_SEC;
 	/* A follower is told when they asked (began to follow), and of a change
@@ -756,13 +889,36 @@ fill_view(
 	}
 }
 
+/* The requests of an answer that are for books, for load_book_texts(). */
+static gboolean
+load_request_texts(
+	AxisPortalApi    *self,
+	const GPtrArray  *requests,
+	GHashTable      **texts,
+	GError          **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint i;
+
+	for (i = 0; i < requests->len; i++) {
+		const AxisRequestInfo *info = g_ptr_array_index(requests, i);
+
+		if (info->kind == AXIS_REQUEST_BOOK)
+			g_array_append_val(ids, info->title_id);
+	}
+	return load_book_texts(self, ids, texts, error);
+}
+
+/* @books: the answer may speak of books. */
 static void
 write_quota(
 	AxisPortalWriter       *w,
-	const AxisRequestQuota *quota
+	const AxisRequestQuota *quota,
+	gboolean                books
 ){
 	AxisPortalAllowance movies;
 	AxisPortalAllowance seasons;
+	AxisPortalAllowance of_books;
 
 	movies.limit = quota->movies.limit;
 	movies.left = quota->movies.left;
@@ -772,19 +928,12 @@ write_quota(
 	seasons.window_ends = quota->end_us / G_USEC_PER_SEC;
 	axis_portal_write_allowance(w, "movies", &movies);
 	axis_portal_write_allowance(w, "seasons", &seasons);
-}
-
-/* "{1,2,3}" of gint64 values. */
-static gchar *
-id_array_text(const GArray *ids)
-{
-	GString *text = g_string_new("{");
-	guint i;
-
-	for (i = 0; i < ids->len; i++)
-		g_string_append_printf(text, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", g_array_index(ids, gint64, i));
-	g_string_append_c(text, '}');
-	return g_string_free(text, FALSE);
+	if (books) {
+		of_books.limit = quota->books.limit;
+		of_books.left = quota->books.left;
+		of_books.window_ends = quota->end_us / G_USEC_PER_SEC;
+		axis_portal_write_allowance(w, "books", &of_books);
+	}
 }
 
 /* The ids of @sql's first column, for the one parameter @ids, as a set. */
@@ -833,19 +982,50 @@ adult_titles(
 		error);
 }
 
-/* Whether a stored title may be in an answer at all: its mark is known and
- * says not adult, and its kind can be asked for now. */
+/* Whether a stored title may be in @work's answer at all: its mark is known
+ * and says not adult, its kind can be asked for now, and a book only for a
+ * caller that knows books. */
 static gboolean
 title_shown(
-	AxisPortalApi       *self,
+	Work                *work,
 	const AxisMetaTitle *title
 ){
+	AxisRequests *requests = work->api->requests;
+
 	if (title->adult || !title->adult_known)
 		return FALSE;
-	if (title->kind == AXIS_META_KIND_FILM)
-		return axis_requests_kind_on(self->requests, AXIS_REQUEST_MOVIE);
-	if (title->kind == AXIS_META_KIND_SERIES)
-		return axis_requests_kind_on(self->requests, AXIS_REQUEST_SERIES);
+	switch (title->kind) {
+	case AXIS_META_KIND_FILM:
+		return axis_requests_kind_on(requests, AXIS_REQUEST_MOVIE);
+	case AXIS_META_KIND_SERIES:
+		return axis_requests_kind_on(requests, AXIS_REQUEST_SERIES);
+	case AXIS_META_KIND_BOOK:
+		return work->books && axis_requests_kind_on(requests, AXIS_REQUEST_BOOK);
+	default:
+		return FALSE;
+	}
+}
+
+/*
+ * Whether @provider keeps its pictures behind a redirect to other hosts (Open
+ * Library's covers are at the Internet Archive).  What a portal starts follows
+ * no redirect (add-books-module, rule P16): such a picture is never fetched
+ * for a portal's answer, and is in one once Axis holds it, from its own pages
+ * or from a book that was added.
+ */
+static gboolean
+behind_redirect(
+	AxisMeta    *meta,
+	const gchar *provider
+){
+	guint i;
+
+	for (i = 0; i < axis_meta_n_providers(meta); i++) {
+		const AxisMetaProviderInfo *info = axis_meta_provider_at(meta, i);
+
+		if (g_strcmp0(info->name, provider) == 0)
+			return info->image_hosts != NULL && info->image_hosts[0] != NULL;
+	}
 	return FALSE;
 }
 
@@ -872,16 +1052,20 @@ write_titles(
 ){
 	AxisPortalApi *self = work->api;
 	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) books = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(GHashTable) states = NULL;
 	g_autoptr(GHashTable) adult = NULL;
 	g_autoptr(GHashTable) requesters = NULL;
+	g_autoptr(GHashTable) texts = NULL;
 	g_autoptr(GPtrArray) record_seasons = NULL;
 	g_autofree const gchar **providers = g_new0(const gchar *, titles->len + 1);
 	g_autofree const gchar **refs = g_new0(const gchar *, titles->len + 1);
+	g_autofree const gchar **fetched = g_new0(const gchar *, titles->len + 1);	/* those that may be fetched */
 	g_autofree gchar **hashes = g_new0(gchar *, titles->len + 1);
 	g_autofree AxisPortalTitle *out = g_new0(AxisPortalTitle, titles->len + 1);
 	g_autofree AxisPortalSeason *seasons = NULL;
 	gboolean show_who = axis_requests_show_who(self->requests);
+	gboolean held_only = FALSE;
 	guint n = 0;
 	guint i;
 
@@ -890,10 +1074,17 @@ write_titles(
 		const AxisMetaTitle *title = g_ptr_array_index(titles, i);
 
 		g_array_append_val(ids, title->id);
-		providers[i] = title->provider;
+		if (title->kind == AXIS_META_KIND_BOOK)
+			g_array_append_val(books, title->id);
+		/* (A book's cover can be another provider's than its record.) */
+		providers[i] = axis_meta_title_poster_provider(title);
 		refs[i] = title->poster_ref;
+		if (title->kind == AXIS_META_KIND_BOOK && behind_redirect(self->meta, providers[i]))
+			held_only = held_only || refs[i] != NULL;
+		else
+			fetched[i] = refs[i];
 	}
-	if (!adult_titles(self, ids, &adult, error) ||
+	if (!adult_titles(self, ids, &adult, error) || !load_book_texts(self, books, &texts, error) ||
 	    !axis_requests_title_states(self->requests, ids, &states, error))
 		return FALSE;
 	/* Whose names an answer may carry: a requester's only.  The name of an
@@ -927,7 +1118,7 @@ write_titles(
 	if (titles->len > 0) {
 		guint round;
 
-		axis_meta_artwork_find_many(self->meta, providers, refs, titles->len, AXIS_META_ART_POSTER_SMALL, TRUE, hashes);
+		axis_meta_artwork_find_many(self->meta, providers, fetched, titles->len, AXIS_META_ART_POSTER_SMALL, TRUE, hashes);
 		guint before = G_MAXUINT;
 		guint idle = 0;
 
@@ -935,7 +1126,7 @@ write_titles(
 			guint missing = 0;
 
 			for (i = 0; i < titles->len; i++)
-				missing += refs[i] != NULL && hashes[i] == NULL ? 1 : 0;
+				missing += fetched[i] != NULL && hashes[i] == NULL ? 1 : 0;
 			/* None to wait for, or none came for a while (a provider that
 			 * has no such picture, or is slow): the answer does not wait. */
 			idle = missing < before ? 0 : idle + 1;
@@ -943,6 +1134,13 @@ write_titles(
 			if (missing == 0 || idle >= POSTER_WAIT_IDLE_ROUNDS)
 				break;
 			g_usleep(POSTER_WAIT_ROUND_US);
+			for (i = 0; i < titles->len; i++)
+				g_clear_pointer(&hashes[i], g_free);
+			axis_meta_artwork_find_many(self->meta, providers, fetched, titles->len, AXIS_META_ART_POSTER_SMALL, FALSE,
+				hashes);
+		}
+		/* And those that are only ever looked for. */
+		if (held_only) {
 			for (i = 0; i < titles->len; i++)
 				g_clear_pointer(&hashes[i], g_free);
 			axis_meta_artwork_find_many(self->meta, providers, refs, titles->len, AXIS_META_ART_POSTER_SMALL, FALSE,
@@ -958,7 +1156,7 @@ write_titles(
 
 		/* Marked, not known, or of a kind that cannot be asked for: as if
 		 * it did not exist. */
-		if (g_hash_table_contains(adult, &title->id) || !title_shown(self, title))
+		if (g_hash_table_contains(adult, &title->id) || !title_shown(work, title))
 			continue;
 		item = &out[n++];
 		item->id = title->id;
@@ -975,10 +1173,20 @@ write_titles(
 			axis_request_title_view(state, work->user_id, FALSE, TRUE, &view);
 			item->asked_by = view.asked_by;
 		}
-		/* Its own page: a movie not out yet says from when Axis looks for
-		 * it, before anyone asks. */
-		if (single && title->kind == AXIS_META_KIND_FILM && state != NULL)
-			fill_looks(state->out, state->looks_from, &item->looks);
+		/* Its own page: a movie or a book not out yet says from when Axis
+		 * looks for it, before anyone asks. */
+		if (single && title->kind != AXIS_META_KIND_SERIES && state != NULL)
+			fill_looks(state->out, state->looks_from, state->looks_precision, &item->looks);
+		if (title->kind == AXIS_META_KIND_BOOK) {
+			const BookTexts *of_book = g_hash_table_lookup(texts, &title->id);
+
+			item->book = TRUE;
+			item->subtitle = title->book != NULL ? title->book->subtitle : NULL;
+			item->authors = of_book != NULL ? of_book->authors : NULL;
+			item->series = of_book != NULL ? of_book->series : NULL;
+			item->holds = title->book == NULL ? NULL : title->book->compilation ? "several" : title->book->partial ?
+				"part" : NULL;
+		}
 		if (single && title->kind == AXIS_META_KIND_SERIES) {
 			g_autofree gchar *shown = NULL;
 			guint k;
@@ -1072,25 +1280,28 @@ op_hello(Work *work)
 {
 	AxisPortalApi *self = work->api;
 	AxisPortalWriter *w = axis_portal_writer_new();
-	const gchar *kinds[3] = { NULL, NULL, NULL };
+	const gchar *kinds[AXIS_PORTAL_N_KINDS + 1] = { NULL };
 	const gchar *lists[AXIS_META_N_LISTS + 1];
 	guint n_kinds = 0;
 	guint n_lists = 0;
 	guint k;
 
 	memset(lists, 0, sizeof(lists));
-	for (k = 0; k < 2; k++) {
-		AxisRequestKind kind = k == 0 ? AXIS_REQUEST_MOVIE : AXIS_REQUEST_SERIES;
-		AxisMetaKind meta_kind = k == 0 ? AXIS_META_KIND_FILM : AXIS_META_KIND_SERIES;
+	for (k = 0; k < AXIS_PORTAL_N_KINDS; k++) {
+		AxisRequestKind kind = (AxisRequestKind)k;
+		AxisMetaKind meta_kind = meta_kinds[k];
 		const AxisMetaProviderInfo *provider;
 		AxisMetaList offered[AXIS_META_N_LISTS];
 		guint n;
 		guint i;
 		guint j;
 
-		if (!axis_requests_kind_on(self->requests, kind))
+		if (!axis_requests_kind_on(self->requests, kind) || (kind == AXIS_REQUEST_BOOK && !work->books))
 			continue;
 		kinds[n_kinds++] = axis_request_kind_name(kind);
+		/* (There are no lists of books to browse, whatever is stored.) */
+		if (kind == AXIS_REQUEST_BOOK)
+			continue;
 		provider = self->discover != NULL ? axis_discover_provider(self->discover, meta_kind, NULL) : NULL;
 		n = provider != NULL ? axis_discover_lists(provider, meta_kind, offered) : 0;
 		for (i = 0; i < n; i++) {
@@ -1131,7 +1342,7 @@ op_whoami(Work *work)
 	}
 	w = axis_portal_writer_new();
 	axis_portal_write_string(w, "name", work->user_name);
-	write_quota(w, &quota);
+	write_quota(w, &quota, work->books && axis_requests_kind_on(work->api->requests, AXIS_REQUEST_BOOK));
 	reply_json(work, 200, axis_portal_writer_finish(w));
 }
 
@@ -1199,6 +1410,39 @@ cache_get(
 	return ids;
 }
 
+/* Asks @provider for the search of @work, in the name of the person who asks:
+ * a search of books is held to their share of look-ups, whatever provider
+ * would answer.  A provider of books that a person signs in to (Hardcover) and
+ * that did not answer gives way to the next one, as in Axis's own search; one
+ * that was not asked because the share is used up does not. */
+static gboolean
+ask_provider(
+	Work                        *work,
+	const AxisMetaProviderInfo  *provider,
+	AxisMetaKind                 kind,
+	AxisMetaSearchAnswer        *answer,
+	GError                     **error
+){
+	AxisMeta *meta = work->api->meta;
+	const AxisMetaProviderInfo *next;
+	AxisMetaSearchAnswer other;
+
+	memset(answer, 0, sizeof(*answer));
+	if (!axis_meta_search_page_for(meta, work->user_id, provider->name, kind, work->req->query, 0, work->req->page,
+	        AXIS_META_DEFAULT_WAIT_MS, answer, error))
+		return FALSE;
+	if (kind != AXIS_META_KIND_BOOK || !answer->saved || answer->held || provider->signin == NULL)
+		return TRUE;
+	next = axis_meta_provider_for_kind(meta, kind, provider);
+	memset(&other, 0, sizeof(other));
+	if (next != NULL && axis_meta_search_page_for(meta, work->user_id, next->name, kind, work->req->query, 0,
+	        work->req->page, AXIS_META_DEFAULT_WAIT_MS, &other, NULL)) {
+		axis_meta_search_answer_clear(answer);
+		*answer = other;
+	}
+	return TRUE;
+}
+
 static void
 op_search(Work *work)
 {
@@ -1211,11 +1455,12 @@ op_search(Work *work)
 	guint written = 0;
 	guint k;
 
-	for (k = 0; k < 2; k++) {
-		AxisMetaKind kind = k == 0 ? AXIS_META_KIND_FILM : AXIS_META_KIND_SERIES;
+	for (k = 0; k < AXIS_PORTAL_N_KINDS; k++) {
+		AxisMetaKind kind = meta_kinds[k];
 		const AxisMetaProviderInfo *provider;
 		AxisMetaSearchAnswer answer;
 		g_autoptr(GArray) ids = NULL;
+		gboolean another = FALSE;
 		guint i;
 
 		if (!work->asked[k])
@@ -1238,9 +1483,7 @@ op_search(Work *work)
 			stale = TRUE;
 			continue;
 		}
-		memset(&answer, 0, sizeof(answer));
-		if (!axis_meta_search_page(self->meta, provider->name, kind, work->req->query, 0, work->req->page,
-		                           AXIS_META_DEFAULT_WAIT_MS, &answer, &error)) {
+		if (!ask_provider(work, provider, kind, &answer, &error)) {
 			if (g_error_matches(error, AXIS_META_ERROR, AXIS_META_ERROR_INVALID)) {
 				reply_error(work, 422, "invalid", "there is nothing to look for in the query", 0);
 			} else {
@@ -1248,19 +1491,32 @@ op_search(Work *work)
 			}
 			return;
 		}
+		/* Nothing was sent: the person, or all of them together, have used
+		 * their share of look-ups of books. */
+		if (answer.held) {
+			axis_meta_search_answer_clear(&answer);
+			reply_error(work, 429, "books-limit", "too many look-ups of books; wait",
+				wait_seconds(axis_meta_share_wait_for_search(self->meta, work->user_id)));
+			return;
+		}
 		ids = g_array_new(FALSE, FALSE, sizeof(gint64));
 		for (i = 0; answer.titles != NULL && i < answer.titles->len; i++)
 			g_array_append_val(ids, ((const AxisMetaTitle *)g_ptr_array_index(answer.titles, i))->id);
-		/* The provider did not answer: what was saved before, marked. */
-		if (answer.saved || answer.stale) {
+		/* Whether there is a second page: a provider of books says so. */
+		another = work->req->page == 1 && (kind == AXIS_META_KIND_BOOK ? answer.more :
+			ids->len >= AXIS_PORTAL_TITLES_A_PAGE);
+		/* The provider did not answer: what was saved before, marked.  (So is
+		 * an answer of which no book could be read: it is not "nothing was
+		 * found".) */
+		if (answer.saved || answer.stale || (kind == AXIS_META_KIND_BOOK && answer.partly && ids->len == 0)) {
 			stale = TRUE;
 		} else {
 			gchar *key = cache_key(k, work->req->page, work->req->query);
 
 			if (key != NULL)
-				cache_put(self, key, ids, work->req->page == 1 && ids->len >= AXIS_PORTAL_TITLES_A_PAGE);
+				cache_put(self, key, ids, another);
 		}
-		more = more || (work->req->page == 1 && ids->len >= AXIS_PORTAL_TITLES_A_PAGE);
+		more = more || another;
 		while (answer.titles != NULL && answer.titles->len > 0)
 			g_ptr_array_add(all, g_ptr_array_steal_index(answer.titles, 0));
 		axis_meta_search_answer_clear(&answer);
@@ -1357,6 +1613,30 @@ op_title(Work *work)
 			reply_not_found(work);
 		return;
 	}
+	/* A book's whole record (what it is about, its series, whether it holds
+	 * several books), which a search does not bring: asked for on the person's
+	 * share, for a book the answer may name and for no other.  Beyond the
+	 * share, or without an answer, the page has what the store holds. */
+	if (title->kind == AXIS_META_KIND_BOOK && title_shown(work, title)) {
+		g_autoptr(GError) local = NULL;
+		AxisMetaTitleAnswer answer;
+
+		if (axis_meta_get_title_for(work->api->meta, work->user_id, title->id, AXIS_META_DEFAULT_WAIT_MS, &answer,
+		        &local))
+			axis_meta_title_answer_clear(&answer);
+		else
+			g_debug("portal API: the record of title %" G_GINT64_FORMAT " was not read", title->id);
+		/* By its number again: what was asked for, or nothing. */
+		axis_meta_title_free(title);
+		title = load_title(work->api, work->req->id, &error);
+		if (title == NULL) {
+			if (error != NULL)
+				reply_busy(work, error);
+			else
+				reply_not_found(work);
+			return;
+		}
+	}
 	g_ptr_array_add(titles, title);
 	w = axis_portal_writer_new();
 	if (!write_titles(work, w, titles, TRUE, &written, &error)) {
@@ -1398,14 +1678,15 @@ op_art(Work *work)
 	}
 	/* Marked, not known, or of a kind that cannot be asked for: as for a
 	 * number never given. */
-	if (title == NULL || !title_shown(self, title) || g_hash_table_contains(adult, &work->req->id) ||
+	if (title == NULL || !title_shown(work, title) || g_hash_table_contains(adult, &work->req->id) ||
 	    title->poster_ref == NULL) {
 		reply_not_found(work);
 		return;
 	}
 	/* From the artwork the daemon holds, by the title: nothing is fetched,
 	 * and no address, file name or hash is taken from the caller. */
-	hash = axis_meta_artwork_find(self->meta, title->provider, title->poster_ref, AXIS_META_ART_POSTER_SMALL, FALSE);
+	hash = axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title), title->poster_ref,
+		AXIS_META_ART_POSTER_SMALL, FALSE);
 	if (hash == NULL || !axis_meta_artwork_read(self->meta, hash, &data, &type, NULL) || data == NULL) {
 		reply_not_found(work);
 		return;
@@ -1469,13 +1750,21 @@ op_request(Work *work)
 	axis_portal_write_string(w, "outcome", outcome);
 	if (made.public_id != NULL && axis_requests_get(self->requests, made.public_id, work->user_id, FALSE, &info, NULL) &&
 	    info != NULL) {
-		fill_view(info, work->user_id, &view);
+		g_autoptr(GPtrArray) one = g_ptr_array_new();
+		g_autoptr(GHashTable) texts = NULL;
+		g_autoptr(GError) local = NULL;
+
+		g_ptr_array_add(one, info);
+		/* (The request is made: a text that cannot be read is left out.) */
+		if (!load_request_texts(self, one, &texts, &local))
+			g_debug("portal API: a book's authors could not be read: %s", local->message);
+		fill_view(info, work->user_id, texts, &view);
 		axis_portal_write_request(w, "request", &view);
 	}
 	axis_portal_write_left_out(w, "left_out", (const gint *)(gpointer)made.left_available->data,
 		made.left_available->len, (const gint *)(gpointer)made.left_requested->data, made.left_requested->len);
 	axis_portal_write_int(w, "followed", made.n_followed);
-	write_quota(w, &made.quota);
+	write_quota(w, &made.quota, work->books);
 	g_message("portal API: request by %s for title %" G_GINT64_FORMAT ": %s", work->user_name, req->id, outcome);
 	axis_request_made_clear(&made);
 	reply_json(work, 200, axis_portal_writer_finish(w));
@@ -1489,6 +1778,7 @@ op_requests(Work *work)
 	guint first = (page - 1) * AXIS_PORTAL_REQUESTS_A_PAGE;
 	guint limit = MIN(page * AXIS_PORTAL_REQUESTS_A_PAGE + 1, AXIS_REQUESTS_PAGE_MAX);
 	g_autoptr(GPtrArray) requests = NULL;
+	g_autoptr(GHashTable) texts = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree AxisPortalRequestView *views = NULL;
 	AxisPortalWriter *w;
@@ -1496,18 +1786,22 @@ op_requests(Work *work)
 	guint i;
 
 	/* The caller's, made and followed: the layer lists no other, and no
-	 * member of the body could name another person.  Of the kinds the portal
-	 * knows: a request for a book is left out of the list and of its pages
-	 * (add-books-module, stage 7, part 2 brings them). */
+	 * member of the body could name another person.  For a portal that does
+	 * not know books, a request for one is left out of the list and of its
+	 * pages. */
 	if (first >= AXIS_REQUESTS_PAGE_MAX) {
 		requests = g_ptr_array_new();
-	} else if (!axis_requests_list_portal(self->requests, work->user_id, limit, &requests, &error)) {
+	} else if (!axis_requests_list_portal(self->requests, work->user_id, work->books, limit, &requests, &error)) {
 		reply_requests_error(work, error);
+		return;
+	}
+	if (!load_request_texts(self, requests, &texts, &error)) {
+		reply_busy(work, error);
 		return;
 	}
 	views = g_new0(AxisPortalRequestView, AXIS_PORTAL_REQUESTS_A_PAGE + 1);
 	for (i = first; i < requests->len && n < AXIS_PORTAL_REQUESTS_A_PAGE; i++)
-		fill_view(g_ptr_array_index(requests, i), work->user_id, &views[n++]);
+		fill_view(g_ptr_array_index(requests, i), work->user_id, texts, &views[n++]);
 	w = axis_portal_writer_new();
 	axis_portal_write_requests(w, "requests", views, n);
 	axis_portal_write_int(w, "page", page);
@@ -1518,19 +1812,12 @@ op_requests(Work *work)
 static void
 op_withdraw(Work *work)
 {
-	g_autoptr(AxisRequestInfo) info = NULL;
 	g_autoptr(GError) error = NULL;
 	gboolean handed = FALSE;
 
-	/* One of a kind the portal does not know (a book, asked for in Axis's own
-	 * pages) does not exist here. */
-	if (axis_requests_get(work->api->requests, work->req->request, work->user_id, FALSE, &info, NULL) &&
-	    !axis_request_kind_in_portal(info->kind)) {
-		reply_not_found(work);
-		return;
-	}
-	/* The layer answers a request the person did not make as one that does
-	 * not exist: the same answer as for an identifier never issued. */
+	/* The layer answers a request the person did not make, and one for a book
+	 * while Books is off, as one that does not exist: the same answer as for
+	 * an identifier never issued. */
 	if (!axis_requests_withdraw(work->api->requests, work->req->request, work->user_id, &handed, &error)) {
 		reply_requests_error(work, error);
 		return;
@@ -1721,7 +2008,7 @@ search_admit(
 		return refusal(429, "search-limit", "too many searches for this person; wait",
 			(wait + G_USEC_PER_SEC - 1) / G_USEC_PER_SEC);
 
-	for (k = 0; k < 2; k++) {
+	for (k = 0; k < AXIS_PORTAL_N_KINDS; k++) {
 		g_autofree gchar *key = NULL;
 
 		if (!work->asked[k])
@@ -1837,6 +2124,7 @@ handle_operation(
 	gsize length = 0;
 	gint64 user_id = 0;
 	Work *work;
+	guint k;
 
 	/* Only what the gate let through, as the operation the path names. */
 	if (gate == NULL || gate->token == 0)
@@ -1891,18 +2179,25 @@ handle_operation(
 		return json_response(200, "{}");
 	}
 
+	/* Asks nobody, and takes nothing of the search budgets. */
+	if (op == AXIS_PORTAL_SEARCH && req->has_kind && req->kind == AXIS_PORTAL_KIND_BOOK &&
+	    !axis_requests_kind_on(self->requests, AXIS_REQUEST_BOOK))
+		return refusal(409, "kind-off", "books cannot be requested here", 0);
+
 	work = g_new0(Work, 1);
 	work->api = self;
 	work->op = op;
+	work->books = op == AXIS_PORTAL_ART || req->books || (req->has_kind && req->kind == AXIS_PORTAL_KIND_BOOK);
 	work->user_id = user_id;
 	work->user_name = g_steal_pointer(&name);
 	work->token = gate->token;
 	work->address = g_strdup(gate->address);
 	if (op == AXIS_PORTAL_SEARCH) {
-		work->asked[0] = !req->has_kind || req->kind == AXIS_PORTAL_KIND_MOVIE;
-		work->asked[1] = !req->has_kind || req->kind == AXIS_PORTAL_KIND_SERIES;
-		work->asked[0] = work->asked[0] && axis_requests_kind_on(self->requests, AXIS_REQUEST_MOVIE);
-		work->asked[1] = work->asked[1] && axis_requests_kind_on(self->requests, AXIS_REQUEST_SERIES);
+		/* A search that names no kind is for movies and series: books are
+		 * asked for by name alone. */
+		for (k = 0; k < AXIS_PORTAL_N_KINDS; k++)
+			work->asked[k] = (req->has_kind ? (guint)req->kind == k : k != AXIS_PORTAL_KIND_BOOK) &&
+				axis_requests_kind_on(self->requests, (AxisRequestKind)k);
 		work->req = g_steal_pointer(&req);
 		refused = search_admit(self, work);
 		if (refused != NULL) {
