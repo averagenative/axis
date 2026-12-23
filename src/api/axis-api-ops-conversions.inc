@@ -92,7 +92,7 @@ static const AxisApiMember trial_members[] = {
 		"played, or removed." },
 	{ "passed", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "Every check passed, or was not made (quick checks)." },
 	{ "quick_checked", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "Checks 4 to 8 were not made (quick checks "
-		"only): the trial counts toward proving only while that setting is on." },
+		"only): the trial never counts toward proving, which needs the full checks." },
 	{ "counts_against", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "A rejection that keeps the version from being "
 		"proven." },
 	{ "set_aside", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "An administrator set the trial aside." },
@@ -723,7 +723,9 @@ static const AxisApiErrorUse resume_errors[] = {
 		CONVERSIONS_AREA, \
 		"Resume conversion work.", \
 		"Conversion work waits after every restart of Axis (unless the setting says otherwise) until a person " \
-		"resumes it, as the button on the page Conversion workers does. This resumes it.", \
+		"resumes it, as the button on the page Conversion workers does. This resumes it. When work that " \
+		"replaces originals waits (a replacing conversion, or a replacing run that runs or waits for new " \
+		"files), it needs a token of the scope replace.", \
 		"changes conversion work", NULL, 200, &resume_schema, resume_errors, \
 		"{}", "/api/v1/conversion-work/resume", \
 		"{\"was_held\": true}", \

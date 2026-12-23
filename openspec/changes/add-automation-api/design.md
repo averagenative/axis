@@ -435,7 +435,7 @@ A **"Read and act"** token can, besides:
 
 It **cannot**:
 
-- Delete anything: a file, a library folder, a download, its data, a title, a recycled file. No operation exists for it. (add-conversion-api: a token of the scope `replace`, which "act" never implies, can start a run that replaces originals, each deleted once its conversion passes its checks. A token of "Read and act" cannot.)
+- Delete anything: a file, a library folder, a download, its data, a title, a recycled file. No operation exists for it. (add-conversion-api: a token of the scope `replace`, which "act" never implies, can start a run that replaces originals, each deleted once its conversion passes its checks, and resume conversion work while replacing work waits. A token of "Read and act" cannot.)
 - Grab a release the profile rejects, a release that Axis's own search of that title did not list, or grab by hand or by force.
 - Name a path, an address, an indexer, a download client or a file. Every input is an identifier Axis gave, a number, a boolean, a word from a fixed list, or the title query, which goes only to the details provider.
 - Approve or decline a request, change monitoring, edit a profile, a library folder, a setting, an account or a token: no operation in 1.1.

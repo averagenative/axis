@@ -2501,7 +2501,7 @@
       "post" : {
         "operationId" : "resume_conversion_work",
         "summary" : "Resume conversion work.",
-        "description" : "Conversion work waits after every restart of Axis (unless the setting says otherwise) until a person resumes it, as the button on the page Conversion workers does. This resumes it.",
+        "description" : "Conversion work waits after every restart of Axis (unless the setting says otherwise) until a person resumes it, as the button on the page Conversion workers does. This resumes it. When work that replaces originals waits (a replacing conversion, or a replacing run that runs or waits for new files), it needs a token of the scope replace.",
         "tags" : [
           "Conversions"
         ],
@@ -4901,7 +4901,7 @@
           },
           "quick_checked" : {
             "type" : "boolean",
-            "description" : "Checks 4 to 8 were not made (quick checks only): the trial counts toward proving only while that setting is on."
+            "description" : "Checks 4 to 8 were not made (quick checks only): the trial never counts toward proving, which needs the full checks."
           },
           "counts_against" : {
             "type" : "boolean",

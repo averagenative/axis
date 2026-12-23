@@ -119,7 +119,9 @@ parameters and answers.
    ```
 
 5. Conversion work waits after every restart of Axis until it is resumed.
-   Resume it:
+   When what waits replaces originals (a replacing run that runs or waits
+   for new files), resuming it needs a token of the scope **Read, act and
+   replace originals**. Resume it:
 
    ```sh
    curl -sS -X POST -H "Authorization: Bearer $AXIS_TOKEN" -H "Content-Type: application/json" \
@@ -127,6 +129,8 @@ parameters and answers.
    ```
 
 6. List the trials. Each has a `page` in Axis where its trial file is played.
+   A trial with `quick_checked` true was made with **Quick checks only** on
+   and never proves a version: prove with trials made with the full checks.
    **A person plays them**, on the devices that matter: an agent asks you to,
    and waits for your word.
 

@@ -255,6 +255,52 @@ test_mapped_module_off(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* With Player compatibility on, a library that maps the folder only in
+ * part (a second folder of it on a disk Axis does not manage) gives no
+ * verdict for it; the folder is still mapped, and its own acceptance does
+ * not count at the gate. */
+static void
+test_mapped_in_part(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisCompatReport) report = NULL;
+	AxisCompatPollSummary summary;
+	gchar *accepted = NULL;
+	guint libraries = 0;
+	guint verdicts = 99;
+	gint version;
+
+	SKIP_WITHOUT_DB(fx);
+	version = version_of(fx, "space_saver");
+	g_assert_true(axis_compat_accept_folder(fx->t->compat, fx->t->s.films_a, "space_saver", version, "alice",
+		&error));
+	g_assert_no_error(error);
+	axis_compat_set_enabled(fx->t->compat, TRUE);
+	axis_test_compat_connect(fx->t);
+	axis_test_compat_map_standard(fx->t);
+	g_assert_true(axis_compat_poll(fx->t->compat, TRUE, NULL, &summary, &error));
+	g_assert_no_error(error);
+	/* The movie library gains a folder that no path map reaches. */
+	axis_test_db_exec(fx->t->lib->db, "UPDATE compat_library SET folders = folders || '/elsewhere/movies'::text "
+		"WHERE kind = 'movie'");
+
+	g_assert_true(axis_compat_compute_report(fx->t->compat, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(axis_compat_report_folder_libraries(report, fx->t->s.films_a), >, 0);
+	(void)axis_compat_report_root_verdict_accepted(report, fx->t->s.films_a, "space_saver", &verdicts, NULL);
+	g_assert_cmpuint(verdicts, ==, 0);
+	g_assert_true(axis_compat_folder_mapped(fx->t->compat, fx->t->s.films_a, &libraries, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(libraries, >, 0);
+	g_assert_cmpint(gate_verdict(fx, fx->t->s.films_a, "space_saver", &accepted), ==, AXIS_VERDICT_UNKNOWN);
+	g_assert_null(accepted);
+	g_assert_true(axis_compat_withdraw_folder(fx->t->compat, fx->t->s.films_a, "space_saver", &error));
+	g_assert_no_error(error);
+	g_assert_false(axis_compat_accept_folder(fx->t->compat, fx->t->s.films_a, "space_saver", version, "alice",
+		&error));
+	g_assert_error(error, AXIS_COMPAT_ERROR, AXIS_COMPAT_ERROR_INVALID);
+}
+
 /* A folder that is removed takes its acceptance with it. */
 static void
 test_folder_removed(Fixture *fx, gconstpointer data)
@@ -284,6 +330,8 @@ main(
 		fixture_teardown);
 	g_test_add("/compat/folder/mapped", Fixture, NULL, fixture_setup, test_mapped_folder, fixture_teardown);
 	g_test_add("/compat/folder/mapped-module-off", Fixture, NULL, fixture_setup, test_mapped_module_off,
+		fixture_teardown);
+	g_test_add("/compat/folder/mapped-in-part", Fixture, NULL, fixture_setup, test_mapped_in_part,
 		fixture_teardown);
 	g_test_add("/compat/folder/removed", Fixture, NULL, fixture_setup, test_folder_removed, fixture_teardown);
 

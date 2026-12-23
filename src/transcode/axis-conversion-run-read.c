@@ -429,8 +429,7 @@ axis_conversion_runs_get(
 	 * finished conversions came to beside their estimates. */
 	params[0] = revision;
 	{
-		g_autofree gchar *passed = axis_conversion_passed_trial_sql(axis_conversion_setting_boolean(self->conversions,
-			AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE));
+		g_autofree gchar *passed = axis_conversion_passed_trial_sql();
 		g_autofree gchar *bad = axis_conversion_bad_trial_sql();
 		g_autofree gchar *sql = g_strconcat("SELECT"
 			" (SELECT count(DISTINCT c.file_id) FROM conversion c WHERE c.revision_id = $1::bigint AND c.file_id IS NOT NULL"

@@ -14,7 +14,7 @@ Resume conversion work.
 | Destructive | no |
 | Success | 200 |
 
-Conversion work waits after every restart of Axis (unless the setting says otherwise) until a person resumes it, as the button on the page Conversion workers does. This resumes it.
+Conversion work waits after every restart of Axis (unless the setting says otherwise) until a person resumes it, as the button on the page Conversion workers does. This resumes it. When work that replaces originals waits (a replacing conversion, or a replacing run that runs or waits for new files), it needs a token of the scope replace.
 
 ## Example
 

@@ -1813,20 +1813,18 @@ axis_conversion_bad_trial_sql(void)
 }
 
 gchar *
-axis_conversion_passed_trial_sql(gboolean quick_checks)
+axis_conversion_passed_trial_sql(void)
 {
 	/* A passed check row for each (one checked before a check was added has
-	 * fewer, and is not one).  A check not made (quick checks) counts as
-	 * passed only while quick checks are on: switched off, such a trial
-	 * proves nothing. */
+	 * fewer, and is not one).  A check not made (quick checks) is not
+	 * passed: such a trial never proves, as the proof trigger of
+	 * 0036_conversion_copied_tracks holds too. */
 	GString *sql = g_string_new("(c.outcome = 'trial' AND c.state = 'done' AND (SELECT count(*) FROM conversion_check k"
-		" WHERE k.conversion_id = c.id AND ");
+		" WHERE k.conversion_id = c.id AND k.result = 'passed') = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS));
 	const AxisConversionMark *marks;
 	guint n;
 	guint i;
 
-	g_string_append(sql, quick_checks ? "k.result IN ('passed', 'not_made')" : "k.result = 'passed'");
-	g_string_append(sql, ") = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS));
 
 	marks = axis_conversion_marks(&n);
 	for (i = 0; i < n; i++)
@@ -1846,8 +1844,7 @@ axis_conversions_trial_revisions(
 	GError          **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *passed = axis_conversion_passed_trial_sql(
-		axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE));
+	g_autofree gchar *passed = axis_conversion_passed_trial_sql();
 	g_autofree gchar *bad = axis_conversion_bad_trial_sql();
 	g_autofree gchar *sql = NULL;
 	guint needed = (guint)axis_conversion_setting_integer(self, AXIS_CONVERSION_SETTING_PROVE_TRIALS, 3);
@@ -1889,8 +1886,7 @@ axis_conversions_versions_waiting(
 	guint            *needed,
 	GError          **error
 ){
-	g_autofree gchar *passed = axis_conversion_passed_trial_sql(
-		axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE));
+	g_autofree gchar *passed = axis_conversion_passed_trial_sql();
 	g_autofree gchar *bad = axis_conversion_bad_trial_sql();
 	g_autofree gchar *sql = NULL;
 
@@ -1938,8 +1934,7 @@ axis_conversions_proving(
 	g_autoptr(AxisDbResult) bad = NULL;
 	g_autofree gchar *id = axis_conversion_int_text(revision_id);
 	g_autofree gchar *bad_sql = axis_conversion_bad_trial_sql();
-	g_autofree gchar *passed_sql = axis_conversion_passed_trial_sql(
-		axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE));
+	g_autofree gchar *passed_sql = axis_conversion_passed_trial_sql();
 	g_autofree gchar *count_sql = NULL;
 	g_autofree gchar *where = NULL;
 	g_autoptr(GPtrArray) all = NULL;

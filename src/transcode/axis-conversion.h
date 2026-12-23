@@ -224,10 +224,10 @@ gchar *
 axis_conversion_bad_trial_sql(void);
 
 /* SQL over "c": a trial that passed every check and counts towards proving
- * (no lenient mark voids it).  A check not made (quick checks) counts as
- * passed only when @quick_checks, the setting convert.quick_checks now. */
+ * (no lenient mark voids it).  A trial with a check not made (quick checks)
+ * never does: a version is proven with the full checks. */
 gchar *
-axis_conversion_passed_trial_sql(gboolean quick_checks);
+axis_conversion_passed_trial_sql(void);
 
 /* Tests only: @marks (@n_marks of them, kept by the caller) in place of the
  * build's, or the build's again with NULL. */
@@ -1055,7 +1055,7 @@ typedef struct
 	gboolean counts_against;	/* a trial rejected by checks 3 to 8 that counts against proving */
 	gint     checks_version;	/* the version of the checks' rules it was judged by, 0 for unknown */
 	gboolean all_passed;	/* every check passed, or was not made (quick checks) */
-	gboolean quick_checked;	/* a check was not made: quick checks only */
+	gboolean quick_checked;	/* a check was not made: quick checks only; it never proves */
 	const AxisConversionMark *cleared_by;	/* a rejection by checks 3 to 8 a strict mark clears, or NULL */
 	const AxisConversionMark *voided_by;	/* a trial's pass a lenient mark voids, or NULL */
 	gboolean convert_kept;	/* asked for with the choice to convert kept files */

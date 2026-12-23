@@ -1175,8 +1175,8 @@ one_done(
 		HtmxNode *list = axis_web_browser_facts_new();
 
 		axis_web_browser_fact(list, "Quick-checked", "Checks 4 to 8 were not made (Settings, \"Quick checks "
-			"only\"). The trial counts toward proving only while that setting is on; switched off, it proves "
-			"nothing.");
+			"only\"), so this trial never counts toward proving: a profile version is proven with the full checks. "
+			"Its trial file can still be played.");
 		ADD(aside, list);
 		ADD(content, aside);
 	}
@@ -2238,14 +2238,14 @@ axis_web_conversions_compat_verdict(
 		if (libraries > 0)
 			return verdict;
 		g_clear_pointer(accepted, g_free);
-	} else if (axis_compat_report_folder_libraries(report, root_id) > 0) {
-		/* Player compatibility is off, and a stored library maps the
-		 * folder: nothing is known of its players, and the folder's own
-		 * acceptance never stands in for its libraries' (as before the
-		 * acceptance of a folder, no acceptance counts while the module is
-		 * off). */
-		return AXIS_VERDICT_UNKNOWN;
 	}
+	/* A stored library maps the folder, but gives no verdict for it: the
+	 * module is off, or the library maps it only in part (a folder of the
+	 * library on a disk Axis does not manage).  Nothing is known of its
+	 * players, and the folder's own acceptance never stands in for its
+	 * libraries'. */
+	if (axis_compat_report_folder_libraries(report, root_id) > 0)
+		return AXIS_VERDICT_UNKNOWN;
 	/* No media server library maps the folder: its verdict is unknown, and
 	 * counts as accepted only with an acceptance of the folder itself for
 	 * the profile's current version (add-conversion-api). */

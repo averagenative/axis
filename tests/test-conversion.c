@@ -5264,17 +5264,14 @@ test_quick_checks(Fixture *fx, gconstpointer data)
 		G_GINT64_FORMAT " AND result = 'not_made' AND number BETWEEN 4 AND 8", id), ==, 5);
 	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion_check WHERE conversion_id = %"
 		G_GINT64_FORMAT " AND result = 'passed'", id), ==, AXIS_CONVERSION_N_CHECKS - 5);
-	/* It counts toward proving while quick checks are on, and not once
-	 * they are off. */
+	/* It never counts toward proving, whether quick checks are on or off:
+	 * a version is proven with the full checks. */
 	{
-		g_autofree gchar *on = axis_conversion_passed_trial_sql(TRUE);
-		g_autofree gchar *off = axis_conversion_passed_trial_sql(FALSE);
+		g_autofree gchar *passed = axis_conversion_passed_trial_sql();
 		g_autoptr(AxisConversionRecord) record = NULL;
 
 		g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion c WHERE c.id = %"
-			G_GINT64_FORMAT " AND %s", id, on), ==, 1);
-		g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion c WHERE c.id = %"
-			G_GINT64_FORMAT " AND %s", id, off), ==, 0);
+			G_GINT64_FORMAT " AND %s", id, passed), ==, 0);
 		g_assert_true(axis_conversions_get(fx->conv, id, &record, NULL, &error));
 		g_assert_no_error(error);
 		g_assert_true(record->all_passed);

@@ -3293,6 +3293,31 @@ test_api_take_out(Fixture *fx, gconstpointer data)
 	api_rig_close(&rig);
 }
 
+/* resume_conversion_work with a "Read and act" token: refused with scope
+ * while a replacing run runs, resumed once none does. */
+static void
+test_api_resume_replacing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	ApiRig rig;
+
+	api_rig_open(fx, &rig);
+	sql = g_strdup_printf("INSERT INTO conversion_run (revision_id, scope, scope_text, state, outcome, created_by, "
+		"started_by, started_at, confirmed_by, confirmed_at) VALUES (%" G_GINT64_FORMAT ", 'movies', 'Movies', "
+		"'running', 'replace', 'root', 'root', now(), 'root', now())", fx->space_saver);
+	axis_test_db_exec(fx->db, sql);
+	reply = api_call(fx, &rig, "POST", "/api/v1/conversion-work/resume", "{}");
+	g_assert_cmpuint(reply.status, ==, 403);
+	assert_contains(reply.body, "\"scope\"");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET state = 'finished', finished_at = now()");
+	reply = api_call(fx, &rig, "POST", "/api/v1/conversion-work/resume", "{}");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	api_rig_close(&rig);
+}
+
 /* The main listener answers the API's paths with other-listener, before
  * any credential is read; the page API access is for administrators, and
  * offers the three scopes, replace said to delete originals. */
@@ -3340,6 +3365,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept", Fixture, NULL, test_kept);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-take-out", Fixture, NULL, test_api_take_out);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-listener-and-page", Fixture, NULL, test_api_listener_and_page);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-resume-replacing", Fixture, NULL, test_api_resume_replacing);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-notice", Fixture, NULL, test_kept_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-single", Fixture, NULL, test_kept_single);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-replacing", Fixture, NULL, test_kept_replacing);

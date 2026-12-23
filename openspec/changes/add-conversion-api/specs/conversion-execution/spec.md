@@ -10,3 +10,31 @@ A replacement SHALL require, besides its other conditions, a player verdict for 
 #### Scenario: A folder no media server maps, not accepted
 - **WHEN** the same replacement is requested and no acceptance is in force
 - **THEN** it is refused, as before
+
+#### Scenario: Read-only storage
+- **WHEN** storage is read-only
+- **THEN** no conversion can be requested and nothing is written
+
+#### Scenario: Locked profile
+- **WHEN** a replacement is requested with a revision that has not been proven
+- **THEN** it is refused, at request, at claim and before placement
+
+#### Scenario: Unknown verdict
+- **WHEN** a replacement is requested and the player check's verdict for the file's root is unknown or risky
+- **THEN** it is refused
+
+#### Scenario: Trial with a locked profile
+- **WHEN** a trial is requested with a revision that has not been proven
+- **THEN** it is accepted
+
+#### Scenario: Gate fails later
+- **WHEN** a file becomes pinned after its conversion was requested
+- **THEN** the conversion stops before placement, its output is removed and the original is unchanged
+
+#### Scenario: Not enough space
+- **WHEN** the estimated output would take the volume below its free-space floor
+- **THEN** the conversion is refused
+
+#### Scenario: Two requests for one file
+- **WHEN** a conversion of a file is requested while another of it is in flight
+- **THEN** the second is refused

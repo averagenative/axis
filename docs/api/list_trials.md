@@ -43,7 +43,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
   - `state` (word): The conversion's state, such as queued, encoding, verifying, done, rejected or failed.
   - `trial_state` (word, or null): Whether the trial file is kept to be played, or removed.
   - `passed` (boolean): Every check passed, or was not made (quick checks).
-  - `quick_checked` (boolean): Checks 4 to 8 were not made (quick checks only): the trial counts toward proving only while that setting is on.
+  - `quick_checked` (boolean): Checks 4 to 8 were not made (quick checks only): the trial never counts toward proving, which needs the full checks.
   - `counts_against` (boolean): A rejection that keeps the version from being proven.
   - `set_aside` (boolean): An administrator set the trial aside.
   - `size_before_bytes` (integer): The original's size.

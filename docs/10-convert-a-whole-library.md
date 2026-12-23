@@ -532,9 +532,10 @@ would. The checks that take no time are still made, since they are what
 keep an original from being lost: the file is there (1), the original did
 not change meanwhile (2), the streams are the planned ones (3), it is
 smaller by the profile's saving (9), and the request's gates hold just
-before placement (10). A trial passes on those, and is marked
-quick-checked; it counts toward proving its version only while the setting
-is on, and proves nothing once it is switched off.
+before placement (10). A trial passes on those and is marked
+quick-checked, but it never counts toward proving: a profile version is
+proven with the full checks, so make its trials with the setting off, and
+switch it on afterwards to speed up the work that follows.
 
 ## Leave out cover pictures
 

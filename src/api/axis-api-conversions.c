@@ -1398,6 +1398,26 @@ axis_api_op_resume_conversion_work(AxisApiCall *call)
 		axis_api_call_busy(call, NULL);
 		return;
 	}
+	/* Resuming restarts what waits; when that replaces originals (a
+	 * replacing conversion in flight, or a replacing run that runs or
+	 * waits for new files), the token needs the scope replace. */
+	if (axis_api_call_token(call)->scope < AXIS_API_SCOPE_REPLACE) {
+		g_autoptr(AxisDbResult) result = NULL;
+		gboolean replacing = FALSE;
+
+		if (!axis_db_pool_exec(engine->pool, "SELECT EXISTS (SELECT 1 FROM conversion WHERE outcome = 'replace' AND "
+		        "state IN ('queued', 'encoding', 'verifying', 'placing')) OR EXISTS (SELECT 1 FROM conversion_run "
+		        "WHERE outcome = 'replace' AND state IN ('running', 'idle'))", 0, NULL, &result, &error)) {
+			axis_api_call_busy(call, error);
+			return;
+		}
+		axis_db_result_get_boolean(result, 0, 0, &replacing);
+		if (replacing) {
+			axis_api_call_error(call, 403, "scope", "Work that replaces originals waits: resuming it needs a token "
+				"of the scope \"Read, act and replace originals\".", NULL);
+			return;
+		}
+	}
 	if (!axis_conversions_resume(engine->conversions, axis_api_call_actor(call), &was_held, &error)) {
 		engine_error(call, error);
 		return;
