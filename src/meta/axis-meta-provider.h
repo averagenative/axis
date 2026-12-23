@@ -54,6 +54,9 @@ G_BEGIN_DECLS
  * @AXIS_META_ERROR_REFUSED: an image was not one Axis keeps
  * @AXIS_META_ERROR_CANCELLED: the daemon or the job is stopping
  * @AXIS_META_ERROR_FAILED: anything else (the data directory, the store)
+ * @AXIS_META_ERROR_SHARE: a person who is not an administrator has used
+ *   their share of look-ups of books, or all of them together theirs
+ *   (meta/axis-meta-share.h): nothing was sent
  */
 typedef enum
 {
@@ -65,7 +68,8 @@ typedef enum
 	AXIS_META_ERROR_INVALID,
 	AXIS_META_ERROR_REFUSED,
 	AXIS_META_ERROR_CANCELLED,
-	AXIS_META_ERROR_FAILED
+	AXIS_META_ERROR_FAILED,
+	AXIS_META_ERROR_SHARE
 } AxisMetaError;
 
 GQuark
@@ -456,6 +460,11 @@ struct _AxisMetaProviderInfo
  * characters with an "@", none of them a space or one of ()<>;,"\. */
 gboolean
 axis_meta_contact_valid(const gchar *contact);
+
+/* The User-Agent of a request to a service that asks programs whom to
+ * contact: "Axis/<version> (<contact>)", for a valid one (transfer full). */
+gchar *
+axis_meta_contact_agent(const gchar *contact);
 
 /* A token got by a login is renewed after this long (TheTVDB's are valid a
  * month). */

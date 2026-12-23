@@ -18,7 +18,7 @@ The work is in ten stages (1 to 7; 2b, which the owner added on 2026-12-15 right
 | 9 | 5 | 7 | |
 | 10 | 6, Library Genesis first | 8 | **(review)** |
 | 11 | 6b, IRC | 11 | **(review)** of its design before any code, and of its code. |
-| 12 | 7 | 9 | **(review)** |
+| 12 | 7 | 9 | **(review)** of each of its two pull requests. |
 
 Section 12, the adversarial check of the whole module, is not a stage: it is done before the release that carries Books and again after stages 6, 6b and 7.
 
@@ -431,7 +431,7 @@ Tests, `books`, `helper-sandbox` and storage:
 - [x] 13.86 `/books/convert/interrupted`: Three runs ended by the daemon's death, each start's self-tests passing, make `interrupted` at the third strike; a failing self-test at a start counts nothing; a clean stop counts nothing.
 - [x] 13.87 `/books/convert/converter-notice`: One notice for the converter, not one for each book, ended by a result of the book.
 - [x] 13.88 `/web/books/locked-after-import`: A locked file found after import: In library, Download, no Read or Send.
-- [x] 13.89 `/books/convert/prc-not-taken`: A `.prc` file is no book's file and is not converted.
+- [x] 13.89 `/books/convert/prc-not-taken`: There is no format PRC (since 20.6 a `.prc` file is a MOBI or no book's file).
 - [ ] 13.90 `/book-file/kindle-fix/converted-copy-clean`: The repair finds no fault in a converted copy. With task 10.8.
 - [x] 13.91 `/books/convert/no-transaction-held`: No lock held while the helpers run.
 - [x] 13.92 `/probe-run/cpu-limit-signal` (in `tests/test-probe-run.c`): A busy loop at a CPU limit of 1 second ends by SIGXCPU, and one that ignores it by SIGKILL 5 seconds later; neither SIGXCPU nor SIGXFSZ is a crash.
@@ -673,7 +673,7 @@ Before the second pull request (needs the owner):
 Build, second pull request:
 
 - [x] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal. Install refuses an id that begins with `axis.`, which is the IRC source's. What was built differently is in `design.md`, "Stage 6 as built, second part".
-- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, which is built, then Project Gutenberg and Standard Ebooks, which come in a third pull request.
+- [x] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, then Project Gutenberg (`data/definitions/books/axis-project-gutenberg.yml`) and Standard Ebooks (`axis-standard-ebooks.yml`), in a third pull request, with the contact address that Project Gutenberg asks for (8.100 to 8.106). What was built differently is in `design.md`, "Stage 6 as built, third part".
 - [x] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, and, while a book waits for it, a quota or a daily limit spent.
 - [x] 8.7 The guide page "Get books from a direct source" (`docs/37-get-books-from-a-direct-source.md`, written), and the review by someone who did not write it (pull request 153; its findings fixed with tests 8.80 to 8.99, and recorded in `design.md`, "Stage 6 as built, second part").
 - [x] 8.31 The definition of Library Genesis (`data/definitions/books/axis-library-genesis.yml`): its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the file checked against the listed MD5; the host a setting with no default.
@@ -763,9 +763,63 @@ The owner's wish of 2026-12-23, a link to a page that shows which addresses answ
 - [x] 8.98 `/books/sources/definition/read`: A definition's `host-status` is an HTTPS address with a sentence, and any other address keeps the definition from use.
 - [x] 8.99 `/web/books/sources-library-genesis`: The card links to it beside the host, for a source installed from an earlier version of the definition too.
 
+The third pull request (design.md, "Stage 6 as built, third part"):
+
+- [x] 8.100 `/books/sources/definition/contact`: A definition names those of its own hosts that ask for a contact address, and no other; one whose host is a setting names none. Fuzzed with the rest of the form.
+- [x] 8.101 `/books/sources/contact/needed`, `/contact/taken-away/search`, `/fetch` and `/request`: Without a contact address the source is not switched on, and one that is on is asked nothing, a request about to be made included, which is held against neither the release nor the source.
+- [x] 8.102 `/books/sources/contact/told/...` and `/contact/sent-on`: The address goes to the hosts that ask, and not to another listed host, an address that an answer gave (at the host that asks too), a host that a redirect names, or a source that does not ask; and it is in no row of the source's.
+- [x] 8.103 `/books/sources/gutenberg-search`, `/books/sources/gutenberg`, `/gutenberg/another-language` and `/gutenberg/no-such-file`: What the definition of Project Gutenberg asks and reads, the entries that are no books, the empty search, the file from the mirror, a file in a language that the profile does not take, and a 404 of the mirror, with a list of its shape made up (`tests/fixtures/sources`).
+- [x] 8.104 `/books/sources/standard-ebooks-search`, `/books/sources/standard-ebooks` and `/standard-ebooks/no-such-file`: The same of Standard Ebooks: two requests and no more, and a path that leads out of its books is none.
+- [x] 8.105 `/books/sources/shipped/public-domain` and `/builtin/check-book-source`: What the two definitions say of themselves: their hosts, terms and limits, and who gets the address.
+- [x] 8.106 `/web/books/sources-public-domain`: Their cards: the contact address that is asked for, where it is set, who gets it said before the switch, and why nothing is asked once it is taken away.
+- [ ] 8.107 A first search and a first file of each by an administrator of a real installation, which settles what was not seen (design.md, "Believed and not confirmed").
+
 Tests, `web-shell`:
 
 - [x] 8.42 Dropped on 2026-12-22: `/web/books/sources-members-key-where`.
+
+## 9. Stage 7: requests (hard, after stages 1 and 3)
+
+`design.md`, section 10. Two pull requests, each reviewed by someone who did not write it. Part 2 is built by the rules P1 to P20, which are written so that each can be broken by a test.
+
+Part 1, the requests and Axis's own pages. Build:
+
+- [x] 9.1 Migration `books_requests`: the kind `book` on `request` and `request_closed_title`; `book_id` and `book_profile_id` with their indexes; the seven reasons to wait; one open request for each book; the switch and the limit on `app_user`; the two triggers that learn a book.
+- [x] 9.2 The kinds as a table in `src/requests/`: every branch on movie or series has its third answer, and a kind that is not known fails the read.
+- [x] 9.3 The Books module gives the facts of works, the works it has without managing them, the works that look like the same book, and an add inside the caller's transaction.
+- [x] 9.4 Asking, following, the quota, approving with the add in one transaction, declining, closing, withdrawing, an account that goes, and the books that always wait.
+- [x] 9.5 The Books module off or absent: nothing asked for, nothing shown to requesters, rows kept, a decline taken and an approval refused.
+- [x] 9.6 The share of look-ups of books for people who are not administrators, in the metadata layer; pictures give way to questions; no background search of books for the other tabs.
+- [x] 9.7 The pages: Request on the search results, on a book's title page and own page, and beside each book of a followed series or author; the Requests page, My requests and a request's own page; the defaults; People who ask and the new accounts' switches; the title page of a book says that it is a book.
+- [x] 9.8 The notices: one for each waiting request for a book, the missing defaults, the User accounts page.
+- [x] 9.9 The portal and its API refuse a book and leave requests for books out.
+- [x] 9.10 The guide page [Let other people ask for titles](../../../docs/20-let-other-people-ask-for-titles.md) covers books, with its Verified note, and every shared page that speaks of requests.
+- [x] 9.11 From the review of part 1: pictures wait in threads of their own and take their turn after 8 seconds; no automatic approval without the work's whole record; works without an author compared by their titles; the whole record read after a request, and by an administrator's look; an approval that looks again for the same book and names it before it adds; the share's three searches at once; an ask that runs again after a deadlock; no automatic approval that undoes a stop; an approval that meets a removal; closed titles among the works compared; a managed book's own folder and profile on the form; each title folded once.
+- [ ] 9.12 A work that a search lists and whose provider then answers "not found": the refresh job writes `detail_fetched_at` for it (`mark_checked()`), so that it is not asked for at each run, and the request then takes its brief record for a whole one. Such a work can be approved automatically although a translation of it is in Books. It needs a mark of its own for "asked for and not there".
+
+Part 1, tests:
+
+- [x] 9.20 `/requests/book/*` (`tests/test-requests-books.c`): asked for, followed, the limit apart from the others, available in each of its ways, managed, stopped, approved with the add in one transaction, an add refused that decides nothing, a folder of another kind, declined and closed, withdrawn and handed over, two at the same moment, a book removed, two records merged, an unknown kind.
+- [x] 9.21 `/requests/book/waits/*`: each of the reasons, the same book through two works managed, requested, had, removed and closed to requests, a work without an author, a translation by an edition's title, two automatic approvals at the same moment.
+- [x] 9.22 `/requests/book/off/*`: the module off and absent.
+- [x] 9.23 `/web/requests/book/*` (`tests/test-web-requests.c`): the cards, the title page, the lists, the defaults kept while Books is off, the people, the notices.
+- [x] 9.24 `/web/requests/book/asked` and `/web/requests/book/follows` (`tests/test-web-requests.c`, whose fixture has both modules): a book's own page, and the books of a series and an author, for a person, for an administrator and for a person whose limit is none.
+- [x] 9.25 `/meta-unit/share/*`, `/meta-unit/limit/spare` and `/meta-unit/limit/patience` (`tests/test-meta-unit.c`): the share of one person, of all, of the day, the picture that waits, and the one that has waited long enough; `/web/requests/book/share` (`tests/test-web-requests.c`): what is sent and what costs nothing.
+- [x] 9.26 `/portal/api/fields/no-books` (`tests/test-portal-api.c`): the kind refused, a book's number as a movie, a person's requests without the book, a book's request not withdrawn.
+- [x] 9.27 `/requests/book/record/*`, `/requests/book/meets/*` and `/requests/book/keeps-its-own` (`tests/test-requests-books.c`, the first with a stand-in for Hardcover): the whole record read, not answered and beyond the share, read after a request and by an administrator's look, a few at a time; an approval that looks again; an ask or an approval that meets a stop, a removal and a deadlock; a managed book's folder and profile. `/requests/follow/deadlock` (`tests/test-requests.c`): the same for a series. `/web/requests/book/rows` and `/web/requests/book/read` (`tests/test-web-requests.c`).
+- [x] 9.28 `/meta/limit/pictures-and-questions` and `/meta/limit/pictures-stopped` (`tests/test-meta.c`): searches answered and posters fetched while a job runs, and a stop while pictures wait. `/meta/hardcover/share-at-once` (`tests/test-meta-hardcover.c`): an administrator's search after a person's six.
+
+Part 2, the portal and its API. Build:
+
+- [ ] 9.40 The API: the member `books`, the kind `book` of `search` and `request`, the members of a book, its state, covers by the number of the title (P1 to P17).
+- [ ] 9.41 The limits: the share of 9.6 with the person of the proof, the portal's own, the quota for books in `whoami` (P18, P19).
+- [ ] 9.42 The portal: the Books tab, a book's page, books in My requests, its reader of the new members, and a daemon that does not know `books`.
+- [ ] 9.43 The guide page and the portal's deployment guide.
+
+Part 2, tests:
+
+- [ ] 9.50 One test for each of the rules P1 to P20, named by its number, in `tests/test-portal-api.c` and `tests/test-portal.c`.
+- [ ] 9.51 Seeds of the two fuzz targets for each new member.
 
 ## 11. Stage 6b: IRC (hard, after stage 6)
 
@@ -795,7 +849,7 @@ Build, second pull request (the source; after task 8.5, whose page it joins):
 After the review, with the owner:
 
 - [x] 11.43 Dropped on 2026-12-22, by the owner's decision on question F1: the channel's operators told about Axis by a person.
-- [ ] 11.44 The live test of `design.md`, section 5b, after the review of the second pull request's code: at most seven messages, the owner's present tool stopped meanwhile, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values.
+- [ ] 11.44 The live test of `design.md`, section 5b, after the review of the second pull request's code: at most seven messages, the owner's present tool stopped meanwhile, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values. (2026-12-23: the first step, a visit without a message, is made and written down. The channel's topic asks people not to test scripts there, so the test stopped; it goes on only on the owner's word.)
 
 Tests of the readers, in `tests/test-irc.c`:
 
@@ -939,6 +993,37 @@ Tests, `books` and `metadata`:
 - [x] 16.13 `/books/import-folder/newer-rules`: A file stopped by older rules is matched once more, one by the rules of now is not, and one dismissed is left alone.
 - [x] 16.14 `/books/match/cut-text`: A text kept for a Calibre library or a book file (`axis_books_cut_text()`) is cut to its bound, and one shorter than the bound is read no further than its end (`src/modules/books/axis-books-calibre.c`, `axis-books-identify.c`).
 
+## 19. The name of the file, and what comes close (simple, after section 16)
+
+`design.md`, "The name of the file, and what comes close". On 2026-12-22 a second large batch left files waiting whose names, or a second look, told what they were. No migration.
+
+Build:
+
+- [x] 19.1 `axis_books_read_name()`: the title, the author and the series that the name of a file gives, by the reader of releases' names.
+- [x] 19.2 What in a name may tell another book than its title (a volume, a sample, a comic, a range, a year outside brackets): such a name only offers.
+- [x] 19.3 `search_name()`: the name after the file's own words and before the folders' names; taken only for a file with no title, or with only the series and the number that the name gives; at most two more lookups for a file (`MORE_LOOKUPS`).
+- [x] 19.4 `other_form()` knows notes, companions and guides, and reads the work's subtitle; an ISBN's work of another form is never the file's, and the novel is offered first.
+- [x] 19.5 `axis_books_title_slip()`: a slip of one or two letters is offered, from the answers there are or from the author's books.
+- [x] 19.6 `axis_books_title_pair()`: two books in one title; "First / Second" asked for when the ISBN is that of the first alone.
+- [x] 19.7 `axis_books_no_person()` and "23. Title by Author" in `axis_books_folder_names()`.
+- [x] 19.8 `axis_books_other_number()`: a title that is a number, in comparing and in asking.
+- [x] 19.9 `AXIS_BOOKS_FOUND_NEAR` with its text in the import folder and its reason in identification; `AXIS_BOOKS_MATCH_RULES` is 4, so the files that wait are matched once more; the guides 29, 33 and 34.
+- [x] 19.21 The name as Axis writes it, `Title - Subtitle - Author` in `Author/Title - Subtitle`, gives that author and that title, by the file's own author or by the folder above; `Author - Kind - 1999 - Title` gives the title after the year; a number is no author (found by reading the names of a real library, before the merge).
+
+Tests, `metadata` and `books`, each with the words that Hardcover was asked for:
+
+- [x] 19.10 `/meta/hardcover/match-name`: A file that says nothing, by every form of name; another author, a part, a range and a summary are only offered or not found.
+- [x] 19.11 `/meta/hardcover/match-name`: A title that is only a series and a number, with and without an ISBN; another volume, series or author, and a title of its own, are only offered.
+- [x] 19.12 `/meta/hardcover/match-folder`: The folders' book with no more lookups than before; a pack's folder; a name that gives another book or volume than its folder.
+- [x] 19.13 `/meta/hardcover/match-number`: Both ways of writing a number, asked for only when needed; another number, and a title that merely holds one.
+- [x] 19.14 `/meta/hardcover/match-guide`: The novel first and the guide or comic last, neither taken; a guide that says it is one, and a novel whose subtitle reads like a guide's, by the ISBN.
+- [x] 19.15 `/meta/hardcover/match-pair`: The collection offered first and not taken; a file of the first novel with the ISBN of both.
+- [x] 19.16 `/meta/hardcover/match-slip`: The work offered from the file's own search, from the author's books and from the name; not for another author, another volume or a short title.
+- [x] 19.17 `/books/match/read-name`, `/books/match/number-titles` and `/books/match/near-titles`: The rules of 19.1, 19.2 and 19.5 to 19.8, each with what it must not take.
+- [x] 19.18 `/books/import-folder/named-by-file`: Two files filed by their names, one of them stopped by the rules before these; two offered with their text; one whose name names nothing.
+- [x] 19.19 `/identify/books/loose-file-by-name`: A loose file of a Books folder offered by its name, and one by its title with a slip; neither linked.
+- [x] 19.20 `/meta/hardcover/match-unanswered`: A search by the name that is not answered is asked again later; one for a slip is let go.
+
 ## 17. A book's names keep its subtitle (simple, after section 16)
 
 The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("Decisions for the owner"): without the subtitle, the books of a series that share a title differed only by a year, or not at all.
@@ -949,3 +1034,75 @@ The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("De
 Tests, `books`:
 
 - [x] 17.3 `/books/import/names-keep-the-subtitle`: Two books of one title with two subtitles, a publisher's label, a long title, and two titles that make one name.
+
+## 18. Force import: a second copy in place of the book's file (risky, after section 17)
+
+The owner's words of 2026-12-22, `design.md`, section 7, "Force import"; migration `books_force_import`.
+
+Build:
+
+- [x] 18.1 `book_import_replace` and the trigger `book_import_item_word`; `axis_books_import_item_force_review()` and `axis_books_import_item_force()`; the run's part (`olds_check()`, `swap_in()`, `resume_filed()`, `old_retire()`, `replaced_run()`) in `src/modules/books/axis-books-import-folder.c`; `axis_volume_write_import_stage()` and `_unstage()`.
+- [x] 18.2 The page that asks, Force import on the row of a second copy, and what became of the replaced files in "Moved in the last hour".
+- [x] 18.3 Each button names what it tries: "Try the import again" (only where it can end another way), "Try the EPUB copy again", "Try adding it again" and "Try the plugin again".
+- [x] 18.4 The guide pages 33, 07, 20, 24 and 31.
+- [x] 18.5 The review by someone who did not write it. **(review)** (2026-12-22, 14 findings: the fixes are 18.13 to 18.17, and what was left is under "Known".)
+
+Tests, `books`, in `tests/test-books-import-folder.c` unless named:
+
+- [x] 18.6 `/books/import-folder/force/other-name`, `other-disk`, `same-name`, `same-name-copy`: The file waits a week with nothing replaced; once forced it is the book's one file, and the old one is whole in the recycle folder of its disk, recorded for two days with the book's name and the person; at each step the old file or the new one is whole at its place, the book has a file in the library, and nothing is searched for.
+- [x] 18.7 `/books/import-folder/force/stop-*` (the same four, and two files of the same bytes): A stop at each step, and the next run finishes the import once.
+- [x] 18.8 `/books/import-folder/force/changed-*` (the same four): A stop before the new file is in its place, and the book's file changed before the next run: what was begun is undone, both files are where they were, and the row says why.
+- [x] 18.9 `/books/import-folder/force/outdated` and `word-ends`: A file, a file of the book or a destination that is not what the page showed; a dismiss; read-only storage, before and after the word; the clean-up switched on.
+- [x] 18.10 `/books/import-folder/force/old-later`, `old-changed-stays`, `new-gone-old-stays`, `moved-then-new-gone`, `no-second-name`, `no-second-name-copy` and `emptied-meanwhile`: An old file that cannot go yet, one that changed, one whose new file is gone, and a second name taken out of the recycle folder before and after the exchange.
+- [x] 18.11 `/books/import-folder/force/several-files`, `linked-elsewhere`, `linked-elsewhere-same-name`, `put-back`, `put-back-same-name`, `plugin-denies`, `plugin-cannot-say`, `what-hangs-on-it`, `what-hangs-on-the-name`, `with-cleanup`, `worse-and-none`, `retention` and `retention-same-name`; `/storage/write/import-stage` in `tests/test-volume-write.c`.
+- [x] 18.12 `/web/books/import-folder/force` and `/web/books/import-folder/try-again` in `tests/test-web-books.c`: The link offered and not offered, the page's words, names that hold markup, an outdated form, a viewer and a post without the token refused, and the reasons whose import can be tried again.
+
+From the review of 2026-12-22:
+
+- [x] 18.13 A Force import that a stop left between its two files waits, and says for what, in place of being forgotten: `/books/import-folder/force/folder-unreadable`, `folder-renamed`, `unseen` and `neither-has-the-name` (these four also with `-copy`, for another disk), `folder-refuses`, `place-away`, `given-back` and `old-gone`.
+- [x] 18.14 Nothing is recorded while the temporary name leads to the old file, and no name of the old file goes before the new one is on the disk: `temporary-stays`, `flush-same-name` (both also with `-copy`), `flush-other-name`, `emptied-with-another-link` and `emptied-in-the-run`; `axis_volume_write_flush_file()` in `/storage/write/import-stage`.
+- [x] 18.15 The Books folder and the book are not removed while a file is on its way: `nothing-removed`, `nothing-removed-other-name`, and `/books/import-folder/review2/whole-copy-kept` for a copy that Axis keeps.
+- [x] 18.16 The page that asks names the other files that wait for the book, and says of each what becomes of it: `others-go`, `others-stay`, and `/web/books/import-folder/force-others`, which also covers the card of a file that waits, a refused removal of its book, and the pages' words with a retention of 0.
+- [x] 18.17 A test for each check that could be taken out unnoticed, seen to fail without it: `book-changed`, `book-changed-other-name`, `edited-during-copy`, `before-the-claim`, `new-unlinked`, `database-fails`, `waits-for-no-better`, `waits-for-none-beside`, `other-in-recycle`, `second-name-left` and `own-file`. (Two have none: `drop_partial()` meets no temporary name of an old file any more, and keeps its check, for it may be the one name of a person's file; the look at a taken name beside a file of the same name was taken out, since the exchange itself looks.)
+
+Known, and left as it is:
+
+- A disk that goes read-only, or goes away, while a copy to it waits to be exchanged or published keeps that copy in the Books folder as `.axis-partial-<number>`. The file it was copied from stays Axis's or goes back to the person, so nothing is lost; `axisd --check-database` lists the copy.
+- A disk that goes read-only right after the new file was claimed leaves that file in `.axis-work` (`held`), where its row says that a person has to move it. Waiting, as after a stop, would be kinder.
+- A disk that is away altogether, not only read-only, when a Force import is undone keeps the old file's second name in the recycle folder with no row: `import.cleanup` finds the file at its place later, and forgets the name. The book's file is not touched; the space of that file is freed only once that name is deleted by hand.
+- A second name left so, when the same file is later replaced by one of its own name and a stop falls between the two steps: the recycle folder's row may name the older of the two second names, and the newer one stays. Both are names of the replaced file.
+- A file that is filed without Force import, on one disk, and stops right after it got its place, still ends as "lost" when its folder cannot be opened on the next run. The file is in the library folder under its name, and the next scan finds it. This is as it was before Force import.
+- A Books folder can be given another kind while a file is on its way into it, when the import folder files elsewhere by then and the folder holds no file that Axis lists. Its removal is refused; the change of its kind is not.
+
+## 20. The card of a file in the import folder (simple, after sections 18 and 19)
+
+`design.md`, section 7, "What the card of a file tells". The owner could not tell from two cards which books their files were: several novels in one, under the name of one of them. Migration `books_import_cards`.
+
+Build:
+
+- [x] 20.1 The card's order: what the file says it is or its name, one line of facts, the reason, the contents, the books offered, the path; what the buttons do once above the cards.
+- [x] 20.2 `axis_book_file_inside()`: the length from the stated sizes, within bounds, and of an EPUB no more than its counted text makes; "That is long for one novel" from 1,500 pages on.
+- [x] 20.3 The first 12 top entries of an EPUB's contents, closed under "What is in it"; `look_inside()` for the files that waited before.
+- [x] 20.4 `axis_books_why_offered()` and what the store knows of each book offered; the ISBN's text says it once.
+- [x] 20.5 `axis_book_file_blank_fd()`: a refused file with blank parts says that its download did not finish.
+- [x] 20.6 A `.prc` file that is a MOBI inside is taken as one, in the import folder, in its clean-up and in downloads; any other is passed by.
+- [x] 20.7 `axis_books_search_words()`: Choose the book opens with the search for the title done.
+- [x] 20.8 "Try the import again" for a file that says nothing asks whether its name or its folders name a book (done before this section, by the pull request of section 19).
+- [x] 20.9 The guides 29, 31 and 33, `design.md` and the spec.
+
+Tests, each guard seen to fail a test when it is taken out:
+
+- [x] 20.10 `/book-file/inside/pages`, `markup`, `impossible-sizes`, `mobi`, `contents` and `seeds`: Rounding and the bounds; entries that are not text; a directory and a header that state what cannot be; the navigation document, the NCX, one entry over the others, markup and marks of direction, twelve of twenty, a document past its bound.
+- [x] 20.11 `/book-file/blank` and `/book-file/prc`: A tenth and just under it, a last part of a block, no file; `.prc` by its first bytes, and one that cannot be read.
+- [x] 20.12 The fuzz targets of EPUB and MOBI look inside too, with three seeds (`ok-contents-nav`, `ok-contents-ncx`, `ok-long`).
+- [x] 20.13 `/books/match/why-offered` and `/books/match/search-words`.
+- [x] 20.14 `/books/import-folder/card/length-and-contents`: Kept with the row; not read by a look for a file that waited before, only when it is looked for again; nothing of a file that was replaced or changed.
+- [x] 20.15 `/books/import-folder/card/blank-parts`: Broken and not its format; few blank blocks; nothing said before it is refused.
+- [x] 20.16 `/books/import-folder/prc/filed-or-passed-by` and `beside-a-book`: Filed as a MOBI; passed by once, with no notice, also when it is small; changed into a book; the covers beside each.
+- [x] 20.17 `/books/import/prc-mobi`, `/books/import/prc-other` and `/books/import/fake-release-prc`.
+- [x] 20.18 `/web/books/import-folder/cards`: The three cards in their order, markup as text, no request to the provider, and Choose the book with its search done.
+
+Open:
+
+- [ ] 20.19 The contents of a MOBI: old Mobipocket files have them as a page of links in the text and KF8 ones as an index, and both need the text unpacked, which only the converter's helper does, in its sandbox.
+- [ ] 20.20 The pages of an edition beside a book that is offered: neither provider's reader takes them, and the store has no place for them.

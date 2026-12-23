@@ -1,0 +1,37 @@
+id: feedshelf
+name: Feed Shelf
+version: 1
+source: books
+kind: public-domain
+terms: {address: "https://shelf.example.org/terms", automated: route}
+hosts: [shelf.example.org, files.example.org]
+contact: [shelf.example.org]
+limits: {searches: {minute: 3, day: 100}, fetches: {minute: 1, day: 20}, wait: 2}
+search:
+  keywordsfilters:
+    - name: re_replace
+      args: ["[^\\p{L}\\p{N}]+", " "]
+  paths:
+    - path: "/search.opds/?query={{ .Keywords }}"
+      response: {type: xml}
+  rows:
+    selector: "feed > entry"
+    expect: 'feed[xmlns="http://www.w3.org/2005/Atom"]'
+  fields:
+    title: {selector: title}
+    authors: {selector: content, optional: true}
+    format: {text: epub}
+    id:
+      selector: 'link[href^="/books/"]'
+      attribute: href
+      optional: true
+      filters: [{name: regexp, args: "^/books/([1-9][0-9]{0,9})\\.opds$"}]
+fetch:
+  - host: files.example.org
+    path: "/epub/{{ .Result.id }}/b{{ .Result.id }}.epub"
+%%%%
+<?xml version="1.0"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>All</title>
+<entry><title>Authors</title><link href="/books/author/7.opds"/></entry>
+<entry><title>The Saltmere Ledger</title><content type="text">Ann Example</content><link rel="subsection" href="/books/90017.opds"/></entry>
+</feed>

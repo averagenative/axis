@@ -26,6 +26,15 @@
 # These are the mean of the runs of four pull requests of 2026-12-21, each
 # shard's job once; test-tv, stopped at its limit in three of them, is
 # set from the time its tests took (776 s for 155 of its 165 tests).
+# test-books-import-folder, which has had 69 more tests since (Force
+# import), is set from its earlier time and what they took beside the
+# others on one machine.
+# test-books-irc is the mean of six runs on GitHub: 349, 426, 485, 575 and
+# 618 seconds, and one that was stopped at the limit of 690 seconds after
+# 133 of its 141 tests with nothing wrong.
+# test-meta and test-requests-books are set from their earlier times and
+# what the tests they got since (pictures, a book's whole record) took
+# beside the others on one machine.
 
 test-analysis 75
 test-analysis-name 0
@@ -37,8 +46,8 @@ test-book-normalise 49
 test-book-read 6
 test-books 504
 test-books-convert 99
-test-books-import-folder 443
-test-books-irc 345
+test-books-import-folder 990
+test-books-irc 525
 test-books-sources 350
 test-compat-db 91
 test-compat-jellyfin 0
@@ -111,7 +120,7 @@ test-library-name 0
 test-library-scan 207
 test-log 0
 test-log-files 10
-test-meta 59
+test-meta 75
 test-meta-hardcover 44
 test-meta-openlibrary 39
 test-meta-sources 33
@@ -146,6 +155,7 @@ test-quality 0
 test-quality-db 13
 test-release 3
 test-requests 229
+test-requests-books 150
 test-sandbox 0
 test-settings 23
 test-size 0
@@ -194,7 +204,7 @@ test-web-preview-unit 0
 test-web-probe 32
 test-web-profiles 27
 test-web-quality 34
-test-web-requests 69
+test-web-requests 115
 test-web-savings 44
 test-web-search 81
 test-web-settings 75

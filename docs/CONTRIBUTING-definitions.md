@@ -242,6 +242,14 @@ When you write or repair one:
   keeps a page that shows which of its hosts answer, name that page:
   `host-status: {address: "https://status.example.org/", says: One sentence.}`.
   Axis shows a link to it beside the field, and never asks it itself.
+- **Say when a source asks who to contact.** Some sites take requests from
+  programs only when each one gives a contact address. List those of the
+  source's `hosts` that ask in `contact`, such as
+  `contact: [shelf.example.org]`. Axis then says `Axis/VERSION (ADDRESS)` to
+  those hosts and to no other, with the address that the administrator set, and
+  asks the source nothing while none is set. This sends a person's address to
+  somebody else, so list a host only when its terms ask for it. A source with
+  `host: setting` can't have it.
 - **State the limits that the source publishes.** When it publishes none, choose
   ones that fit one person's use.
 - **An id that begins with `axis.` or `axis-` is refused.** `axis.` is kept for

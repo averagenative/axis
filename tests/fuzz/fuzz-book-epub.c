@@ -16,14 +16,17 @@
  *  - what is kept of it with a book's file (axis_book_file_stored()) fits
  *    book_file's checks: texts within their columns' lengths, an ISBN of
  *    thirteen ASCII digits, nothing of a file that was not read;
- *  - reading the same bytes twice gives the same reading.
+ *  - reading the same bytes twice gives the same reading;
+ *  - what a page tells of the file besides (axis_book_file_inside(): its
+ *    length and the first entries of its contents) is within its bounds.
  *
  * Seeds (tests/fuzz/corpus/fuzz-book-epub): EPUBs that are read, locked
  * (rights.xml, license.lcpl, an encryption of the content), a ZIP bomb (an
  * entry that inflates to 4 MiB, and the same with its directory stating a
  * small size), a package document that declares an entity, an entry named
  * "../../outside.txt", an ISBN with an X inside thirteen characters
- * (ok-isbn-x: read, with no ISBN), and files that are no EPUB.
+ * (ok-isbn-x: read, with no ISBN), one with a navigation document and
+ * thirty pages, one with an NCX, and files that are no EPUB.
  * test-book-file reads each of them and checks the state its name begins
  * with.
  */
@@ -159,6 +162,46 @@ same(
 	return TRUE;
 }
 
+/* What a page tells of it besides: a length within its bounds, to two figures;
+ * at most AXIS_BOOK_FILE_MAX_CONTENTS entries, each a text as the title is,
+ * of at most AXIS_BOOK_FILE_MAX_ENTRY characters; the same twice; and nothing
+ * of a file that is locked or of another format. */
+static void
+check_inside(
+	AxisBookFormat       format,
+	const AxisBookFile  *file,
+	const uint8_t       *data,
+	size_t               size
+){
+	g_autoptr(AxisBookFileInside) inside = axis_book_file_inside_bytes(format, data, size);
+	g_autoptr(AxisBookFileInside) again = axis_book_file_inside_bytes(format, data, size);
+	guint unit = 1;
+	guint i;
+
+	if (inside->pages != 0 && (inside->pages < AXIS_BOOK_FILE_MIN_PAGES || inside->pages > AXIS_BOOK_FILE_MAX_PAGES))
+		FAIL("a length out of its bounds");
+	while (inside->pages / unit >= 100)
+		unit *= 10;
+	if (inside->pages % unit != 0)
+		FAIL("a length of more than two figures");
+	if (inside->contents->len > AXIS_BOOK_FILE_MAX_CONTENTS)
+		FAIL("too many entries of the contents");
+	if (inside->pages != again->pages || inside->contents->len != again->contents->len)
+		FAIL("two looks inside the same bytes differ");
+	for (i = 0; i < inside->contents->len; i++) {
+		const gchar *entry = g_ptr_array_index(inside->contents, i);
+
+		if (entry == NULL || g_utf8_strlen(entry, -1) > AXIS_BOOK_FILE_MAX_ENTRY)
+			FAIL("an entry of the contents that is none or too long");
+		check_text(entry);
+		if (strcmp(entry, g_ptr_array_index(again->contents, i)) != 0)
+			FAIL("two looks inside the same bytes differ");
+	}
+	if (file->state != AXIS_BOOK_FILE_OK && file->state != AXIS_BOOK_FILE_UNREADABLE &&
+	    (inside->pages != 0 || inside->contents->len != 0))
+		FAIL("something told of a file that is locked or no EPUB");
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -186,5 +229,6 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	kepub = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_KEPUB, data, size);
 	if (!same(file, problem, kepub))
 		FAIL("a KEPUB is not read as an EPUB");
+	check_inside(AXIS_BOOK_FORMAT_EPUB, file, data, size);
 	return 0;
 }

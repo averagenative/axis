@@ -123,10 +123,9 @@ book's own file, as for any book.
   Download the file and read it in the program that it was sold for.
 - A print replica isn't converted. The page says "Axis does not convert
   this kind of MOBI file (such as a print replica)."
-- A KFX file and a file named `.prc` aren't filed as books, so they aren't
-  converted either.
-  A Mobipocket file named `.prc` can be renamed `.mobi`; Axis then takes it
-  as a MOBI.
+- A KFX file isn't filed as a book, so it isn't converted either.
+- A file named `.prc` is filed as a MOBI, and converted, when it's a
+  Mobipocket book inside. Axis doesn't take any other `.prc` file.
 - The **Never converted** choice of the **Keep list** doesn't hold back
   the EPUB copy: Axis makes a copy of a book on the list too, because the
   book's own file stays as it is. See
@@ -181,7 +180,7 @@ the MOBI file.
 Some problems are the book's: the file is locked, broken, or too large for
 the converter. Axis then makes no copy, says why on the book's page, and
 tries again only when a newer Axis comes with a newer converter. An
-administrator can click **Try again** on the book's page.
+administrator can click **Try the EPUB copy again** on the book's page.
 
 Other problems are Axis's, and Axis waits and tries again by itself:
 
@@ -262,6 +261,7 @@ a user with **May read and send books** on.
 | The book's page has no **Read** card. | You are a user without **May read and send books**, the book has no file yet, or its file is in an ingest folder. | Ask an administrator to allow it under **Users**, or wait for the book's file. |
 | "You may not read or download books: an administrator can allow it under Users." | The switch is off for your account. | Ask an administrator to turn it on. |
 | "Axis cannot show this book: ..." on the **Read** card | Axis can't read the book's file: for example, it is locked by DRM, or it isn't a whole EPUB. | Download the file and read it in another program, if it can. |
+| "Axis cannot show this book: Axis cannot open its file now" | The user that Axis runs as may not read the file or its folder, or the disk gives an error. | Let that user read the file and its folder, or check the disk. Then open the page again. |
 | A MOBI, AZW or AZW3 book has no **Start reading** | Axis hasn't made its EPUB copy yet, or couldn't. The **Read** card says which. | Open **Contents** to put the copy first, and reload after a few seconds. When the card says why the copy can't be made, download the file. |
 | "This file is locked by DRM, and Axis does not convert it." | The book's file is locked. Axis never removes DRM. | Download the file and read it in the program that it was sold for. |
 | "Axis's converter is not working; an administrator has a notice." | The converter's programs are missing, aren't of this Axis, or don't pass their self-test. | An administrator opens **System**, then **Health**, then **Helper programs**, and reads the **The book converter** card. |

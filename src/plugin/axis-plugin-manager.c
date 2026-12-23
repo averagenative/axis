@@ -1889,7 +1889,8 @@ load(
 		return TRUE;
 	*state = AXIS_PLUGIN_BROKEN;
 	if (self->start_until != 0 && g_get_monotonic_time() > self->start_until) {
-		*problem = g_strdup("It was not loaded, so that Axis could start: the plugins before it took too long. Try it again.");
+		*problem = g_strdup("It was not loaded, so that Axis could start: the plugins before it took too long. "
+			"Select Try the plugin again.");
 		return FALSE;
 	}
 	object = object_of(plugin, bytes, recompile, problem);

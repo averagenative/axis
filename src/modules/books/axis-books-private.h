@@ -131,6 +131,19 @@ axis_books_names_family(
 	const gchar     *text
 );
 
+/* The words of @text (folded) that axis_books_names_family() looks for a
+ * family name in, for a text that is compared with many: (transfer full)
+ * (element-type utf8), empty for a text that has none.
+ * axis_books_words_name_family() is the comparison. */
+GPtrArray *
+axis_books_family_words(const gchar *text);
+
+gboolean
+axis_books_words_name_family(
+	const GPtrArray *families,
+	const GPtrArray *words
+);
+
 /* A language code (ISO 639, two or three letters) as two letters when it
  * has them. */
 const gchar *
@@ -178,6 +191,8 @@ axis_books_web_register(
  * @path: (nullable): its path within its folder, in the stored form, for
  *   its folders' names ("Author/Title/file" or "Author - Title/file")
  * @use_folders: whether its folders' names may be used
+ * @only_certain: only a work that Axis takes by itself is of use: the
+ *   provider is not asked for what could only be offered to a person
  */
 typedef struct
 {
@@ -187,6 +202,7 @@ typedef struct
 	const GPtrArray *identifiers;
 	const gchar     *path;
 	gboolean         use_folders;
+	gboolean         only_certain;
 } AxisBooksSaid;
 
 typedef enum
@@ -195,8 +211,9 @@ typedef enum
 	AXIS_BOOKS_FOUND_ONE,
 	AXIS_BOOKS_FOUND_SEVERAL,
 	AXIS_BOOKS_FOUND_NO_ANSWER,	/* the provider did not answer: try again later */
-	AXIS_BOOKS_FOUND_ISBN_DIFFERS,	/* the ISBN's work is not the one it says it is (first in fit) */
-	AXIS_BOOKS_FOUND_FOLDER_DIFFERS	/* nothing fits what it says, and its folders name another book */
+	AXIS_BOOKS_FOUND_ISBN_DIFFERS,	/* the ISBN's work, one of fit, is not the one it says it is */
+	AXIS_BOOKS_FOUND_FOLDER_DIFFERS,	/* nothing fits what it says, and its folders name another book */
+	AXIS_BOOKS_FOUND_NEAR	/* nothing fits what it says, and fit comes close: a person tells */
 } AxisBooksFound;
 
 typedef enum
@@ -205,6 +222,7 @@ typedef enum
 	AXIS_BOOKS_BY_ISBN,
 	AXIS_BOOKS_BY_IDENTIFIER,
 	AXIS_BOOKS_BY_TITLE,	/* its title and authors */
+	AXIS_BOOKS_BY_NAME,	/* its own name: it gives no title, or only its series and number */
 	AXIS_BOOKS_BY_FOLDERS	/* its folders' names alone */
 } AxisBooksMatchHow;
 
@@ -217,8 +235,9 @@ typedef enum
  *
  * Finds the work of a file: its ISBN, when the ISBN's work is the one it
  * says it is; another identifier the store knows; its title and authors;
- * its folders' names when they fit what it says.  Reads on @conn; asks the
- * provider (the store keeps its answers).
+ * its own name; its folders' names when they fit what it says.  Reads on
+ * @conn; asks the provider (the store keeps its answers), at most twice more
+ * for a file that is not found than for one that is.
  */
 gboolean
 axis_books_match(
@@ -265,12 +284,40 @@ axis_books_match_full(
  * groups that name a series: the whole titles alike, or the same title
  * before a subtitle that one of them lacks or that both have.  Two
  * different subtitles never fit ("Saga: Book One" is not "Saga: Book
- * Two").  A note of the edition is no matter only where the caller asks
- * with a file's title without it (axis_books_bare_title()). */
+ * Two").  A title that is a number is the same in digits and in words
+ * ("1931", "Nineteen Thirty-One").  A note of the edition is no matter only
+ * where the caller asks with a file's title without it
+ * (axis_books_bare_title()). */
 gboolean
 axis_books_title_fits(
 	const gchar *title,
 	const gchar *other
+);
+
+/* What axis_books_title_fits() compares of a title, for one that is compared
+ * with many: the whole, the part before a subtitle, and the subtitle, folded
+ * (each %NULL for none).  The two functions after it are title_fits() in two
+ * steps. */
+typedef struct
+{
+	gchar *whole;
+	gchar *head;
+	gchar *subtitle;
+} AxisBooksTitleKeys;
+
+void
+axis_books_title_keys_init(
+	AxisBooksTitleKeys *keys,
+	const gchar        *title
+);
+
+void
+axis_books_title_keys_clear(AxisBooksTitleKeys *keys);
+
+gboolean
+axis_books_title_keys_fit(
+	const AxisBooksTitleKeys *keys,
+	const AxisBooksTitleKeys *other
 );
 
 /* Whether what @title holds after one of its " - " or ":" fits @other
@@ -287,6 +334,111 @@ axis_books_title_ends_with(
  * of "Saltmere 2 - Grey" and "Saltmere Trilogy: Grey"; %NULL for none. */
 gchar *
 axis_books_title_after_series(const gchar *title);
+
+/* A title that is a number, before a subtitle, written the other way:
+ * "1931" for "Nineteen Thirty-One", and the reverse; %NULL for any other. */
+gchar *
+axis_books_other_number(const gchar *title);
+
+/* Whether the two titles, of eight letters or more, differ by a slip of one
+ * or two letters ("Soulf of the Tide"), never when their numbers differ
+ * ("Saltmere 2", "Saltmere 3") or when they fit. */
+gboolean
+axis_books_title_slip(
+	const gchar *title,
+	const gchar *other
+);
+
+/* Whether both titles name the same two books ("Grey and the Lantern",
+ * "Grey / The Lantern"). */
+gboolean
+axis_books_title_pair(
+	const gchar *title,
+	const gchar *other
+);
+
+/* Whether @name, a folder's, is no person's: "Top 100 Tales of the Sea",
+ * "Ebooks 2019", "Fantasy Pack", "Various". */
+gboolean
+axis_books_no_person(const gchar *name);
+
+/**
+ * AxisBooksNamed:
+ * @title: the title, without its series, its version and notes of its edition
+ * @author: (nullable): the author, "First Last"
+ * @series: (nullable): the key of the series it places the book in
+ * @number: the number in @series
+ * @either_order: nothing tells which of @author and @title is which
+ * @sure: %FALSE when it holds words that may tell another book than @title
+ *   ("(Part 2)", "[Saltmere 01-03]", "Summary of ...")
+ *
+ * What the name of a file says of its book.
+ */
+typedef struct
+{
+	gchar    *title;
+	gchar    *author;
+	gchar    *series;
+	guint     number;
+	gboolean  either_order;
+	gboolean  sure;
+} AxisBooksNamed;
+
+void
+axis_books_named_clear(AxisBooksNamed *named);
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(AxisBooksNamed, axis_books_named_clear)
+
+/* Reads the name of the file at @path: "Author - [SERIES 06] - Title
+ * (v5.0).mobi", "[SERIES 06] - Title", "06. Title by Author", "Author -
+ * Title", "Title - Author".  @authors (nullable), what the file says of its
+ * authors, tells the last two apart.  %FALSE when it gives no title; @named
+ * is cleared by the caller either way. */
+gboolean
+axis_books_read_name(
+	const gchar    *path,
+	const gchar    *authors,
+	AxisBooksNamed *named
+);
+
+/* Whether the name of the file at @path, or of its folders, gives both a
+ * title and an author (@authors, nullable: what the file says). */
+gboolean
+axis_books_path_names_book(
+	const gchar *path,
+	const gchar *authors
+);
+
+/* Why a person is offered a work for a file. */
+typedef enum
+{
+	AXIS_BOOKS_WHY_SEARCH,	/* only that a search for the file's words finds it */
+	AXIS_BOOKS_WHY_ISBN,	/* the file's ISBN is that of an edition of it */
+	AXIS_BOOKS_WHY_TITLE,	/* it has the title that the file gives */
+	AXIS_BOOKS_WHY_BOTH,	/* it holds the two books that the title names */
+	AXIS_BOOKS_WHY_SLIP,	/* its title differs by a letter or two */
+	AXIS_BOOKS_WHY_NAME,	/* the file's own name gives it */
+	AXIS_BOOKS_WHY_FOLDERS	/* the names of its folders do */
+} AxisBooksWhy;
+
+/* Why the matcher offers the work titled @title (nullable) for the file that
+ * says @said, by the same rules; @isbn: whether the file's ISBN is the
+ * work's.  The first of the enumeration that holds after its fallback. */
+AxisBooksWhy
+axis_books_why_offered(
+	const AxisBooksSaid *said,
+	const gchar         *title,
+	gboolean             isbn
+);
+
+/* What to look for to find the book of the file that says @said, as a person
+ * would type it: "Grey Harbor Ann Example".  Its title and first author; when
+ * it gives no title, or only its series and its number, those that its
+ * folders or its own name give, as the matcher takes them; its ISBN when none
+ * gives a title.  At most %AXIS_META_QUERY_MAX_CHARS characters.  %NULL when
+ * nothing does. */
+gchar *
+axis_books_search_words(const AxisBooksSaid *said);
 
 /* Whether @authors (nullable) names nobody: "Unknown", "Various". */
 gboolean
@@ -314,7 +466,7 @@ axis_books_query_author(const gchar *author);
 /* The version of the rules by which a file is matched, raised by one with
  * each change that lets a file fit a book it did not: a file of the import
  * folder that waits for a person by older rules is matched once more. */
-#define AXIS_BOOKS_MATCH_RULES 3
+#define AXIS_BOOKS_MATCH_RULES 4
 
 /* @title as it is matched: without the trailing bracketed groups that name
  * a position or a series ("Grey (Saltmere Cycle #3)") and, when it begins with
@@ -358,8 +510,9 @@ axis_books_cut_text(
 gchar *
 axis_books_name_words(const gchar *name);
 
-/* The names of the folders a file is in: "Author/Title/file" or
- * "Author - Title/file"; %NULL each otherwise. */
+/* The names of the folders a file is in: "Author/Title/file", "Author -
+ * Title/file" or "23. Title by Author/file"; %NULL each otherwise, and when
+ * the author's is no person's (axis_books_no_person()). */
 void
 axis_books_folder_names(
 	const gchar  *path,

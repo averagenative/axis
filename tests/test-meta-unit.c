@@ -19,6 +19,7 @@
 #include "meta/axis-meta-image.h"
 #include "meta/axis-meta-limit.h"
 #include "meta/axis-meta-model.h"
+#include "meta/axis-meta-share.h"
 
 /* ── The model ──────────────────────────────────────────────────── */
 
@@ -557,6 +558,141 @@ test_freshness_rules(void)
 	g_assert_cmpint(axis_meta_title_period(series, &f, "2026-11-13"), ==, 4);
 }
 
+/* A picture leaves half of the burst: with five of ten taken by pictures, no
+ * more go, and five questions still go at once. */
+static void
+test_limiter_spare(void)
+{
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(0.01, 10);
+	gint64 now = g_get_monotonic_time();
+	gint64 later = now + 60 * G_USEC_PER_SEC;
+	guint i;
+
+	for (i = 0; i < 5; i++)
+		g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, later, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, later, now, NULL, NULL), ==, AXIS_META_LIMIT_DEADLINE);
+	for (i = 0; i < 5; i++)
+		g_assert_cmpint(axis_meta_limiter_acquire(limiter, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(axis_meta_limiter_acquire(limiter, now, NULL, NULL), ==, AXIS_META_LIMIT_DEADLINE);
+	axis_meta_limiter_free(limiter);
+	/* A bucket of one still lets a picture through. */
+	limiter = axis_meta_limiter_new(0.01, 1);
+	now = g_get_monotonic_time();
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, now + 60 * G_USEC_PER_SEC, now, NULL, NULL), ==,
+		AXIS_META_LIMIT_OK);
+	axis_meta_limiter_free(limiter);
+}
+
+/* A picture that has waited long enough takes any token, and not before; and
+ * its wait is not longer than it may be. */
+static void
+test_limiter_patience(void)
+{
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(0.01, 10);
+	gint64 now = g_get_monotonic_time();
+	guint i;
+
+	for (i = 0; i < 6; i++)
+		g_assert_cmpint(axis_meta_limiter_acquire(limiter, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, now + 60 * G_USEC_PER_SEC, now + G_USEC_PER_SEC, NULL, NULL),
+		==, AXIS_META_LIMIT_DEADLINE);
+	now = g_get_monotonic_time();
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, now + 200 * 1000, now + 60 * G_USEC_PER_SEC, NULL, NULL), ==,
+		AXIS_META_LIMIT_OK);
+	g_assert_cmpint(g_get_monotonic_time() - now, >=, 200 * 1000);
+	axis_meta_limiter_free(limiter);
+}
+
+/* ── The people's share of look-ups of books ────────────────────── */
+
+#define SHARE_NOW G_GINT64_CONSTANT(1795521600000000)	/* noon, UTC */
+
+static void
+test_share_minute(void)
+{
+	g_autoptr(AxisMetaShare) share = axis_meta_share_new();
+	gint64 now = 50 * G_USEC_PER_SEC;
+	gint64 wait;
+	guint i;
+
+	/* Three searches at once, and then one each ten seconds. */
+	for (i = 0; i < 3; i++)
+		g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, 0);
+	wait = axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW);
+	g_assert_cmpint(wait, >, 9 * G_USEC_PER_SEC);
+	g_assert_cmpint(wait, <=, 10 * G_USEC_PER_SEC);
+	/* A refusal takes nothing: the wait does not grow. */
+	g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, wait);
+	/* All of them together have the same nine at once, and one more search
+	 * each six seconds: another person waits that long. */
+	wait = axis_meta_share_take(share, 2, AXIS_META_SHARE_SEARCH, now, SHARE_NOW);
+	g_assert_cmpint(wait, >, 5 * G_USEC_PER_SEC);
+	g_assert_cmpint(wait, <=, 6 * G_USEC_PER_SEC);
+	g_assert_cmpint(axis_meta_share_take(share, 2, AXIS_META_SHARE_SEARCH, now + wait, SHARE_NOW), ==, 0);
+	/* A minute later everything is whole: nine, of any kind. */
+	now += 2 * 60 * G_USEC_PER_SEC;
+	for (i = 0; i < 9; i++)
+		g_assert_cmpint(axis_meta_share_take(share, 3, AXIS_META_SHARE_OTHER, now, SHARE_NOW), ==, 0);
+	g_assert_cmpint(axis_meta_share_take(share, 3, AXIS_META_SHARE_OTHER, now, SHARE_NOW), >, 0);
+	/* In a minute without pause: 18 more for one person, 30 for all. */
+	{
+		gint64 end = now + 60 * G_USEC_PER_SEC;
+		gint64 at = now;
+		guint one = 0;
+		guint all = 0;
+
+		for (; at <= end; at += G_USEC_PER_SEC / 10) {
+			one += axis_meta_share_take(share, 3, AXIS_META_SHARE_OTHER, at, SHARE_NOW) == 0 ? 1 : 0;
+			all += axis_meta_share_take(share, 4, AXIS_META_SHARE_OTHER, at, SHARE_NOW) == 0 ? 1 : 0;
+		}
+		all += one;
+		g_assert_cmpuint(one, <=, 18);
+		g_assert_cmpuint(all, >=, 28);
+		g_assert_cmpuint(all, <=, 30);
+	}
+}
+
+static void
+test_share_day(void)
+{
+	g_autoptr(AxisMetaShare) share = axis_meta_share_new();
+	gint64 now = 0;
+	gint64 wait;
+	guint taken = 0;
+	guint person;
+
+	/* One person's day: 500 questions, at any pace. */
+	while (axis_meta_share_take(share, 1, AXIS_META_SHARE_OTHER, now, SHARE_NOW) == 0) {
+		taken++;
+		now += 60 * G_USEC_PER_SEC;
+	}
+	g_assert_cmpuint(taken, ==, AXIS_META_SHARE_PERSON_A_DAY);
+	/* Until the UTC day turns. */
+	wait = axis_meta_share_take(share, 1, AXIS_META_SHARE_OTHER, now, SHARE_NOW);
+	g_assert_cmpint(wait, ==, G_GINT64_CONSTANT(12) * 3600 * G_USEC_PER_SEC);
+	/* All of them together: 1,500. */
+	for (person = 2; person < 9; person++) {
+		while (axis_meta_share_take(share, person, AXIS_META_SHARE_OTHER, now, SHARE_NOW) == 0) {
+			taken++;
+			now += 60 * G_USEC_PER_SEC;
+		}
+	}
+	g_assert_cmpuint(taken, ==, AXIS_META_SHARE_ALL_A_DAY);
+	g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_OTHER, now, SHARE_NOW + wait), ==, 0);
+}
+
+static void
+test_share_words(void)
+{
+	g_autofree gchar *soon = axis_meta_share_words(19 * G_USEC_PER_SEC + 1);
+	g_autofree gchar *one = axis_meta_share_words(1);
+	g_autofree gchar *day = axis_meta_share_words(G_GINT64_CONSTANT(7) * 3600 * G_USEC_PER_SEC);
+
+	g_assert_cmpstr(soon, ==, "Axis cannot look up more books for you right now. Try again in 20 seconds");
+	g_assert_cmpstr(one, ==, "Axis cannot look up more books for you right now. Try again in 1 second");
+	g_assert_cmpstr(day, ==, "Axis cannot look up more books for you today. Try again tomorrow");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -573,6 +709,11 @@ main(int argc, char **argv)
 	g_test_add_func("/meta-unit/limit/rate", test_limiter_rate);
 	g_test_add_func("/meta-unit/limit/pause-and-backoff", test_limiter_pause_and_backoff);
 	g_test_add_func("/meta-unit/limit/cancel", test_limiter_cancel);
+	g_test_add_func("/meta-unit/limit/spare", test_limiter_spare);
+	g_test_add_func("/meta-unit/limit/patience", test_limiter_patience);
+	g_test_add_func("/meta-unit/share/minute", test_share_minute);
+	g_test_add_func("/meta-unit/share/day", test_share_day);
+	g_test_add_func("/meta-unit/share/words", test_share_words);
 	g_test_add_func("/meta-unit/fixture/results", test_fixture_results);
 	g_test_add_func("/meta-unit/fixture/title-and-season", test_fixture_title_and_season);
 	g_test_add_func("/meta-unit/fixture/malformed", test_fixture_malformed);

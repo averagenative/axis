@@ -9,8 +9,9 @@
  * statements: the movies of those titles (the module's own facts, one
  * statement), the movies on disk Axis does not manage (one), the records of
  * the movies it neither manages nor has, for whether each is out yet (one),
- * the last grab of each managed movie (one), and the seasons of the managed
- * series with their episodes counted by the database (one).
+ * the last grab of each managed movie (one), the seasons of the managed
+ * series with their episodes counted by the database (one), and the works of
+ * the books, which their module reads (axis_books_works(), two).
  */
 
 #include "requests/axis-requests-private.h"
@@ -35,6 +36,18 @@ axis_requests_facts_clear(AxisRequestsFacts *facts)
 {
 	g_clear_pointer(&facts->movies, g_hash_table_unref);
 	g_clear_pointer(&facts->series, g_hash_table_unref);
+	g_clear_pointer(&facts->books, g_hash_table_unref);
+}
+
+const AxisRequestsWholeFact *
+axis_requests_whole_fact(
+	const AxisRequestsFacts *facts,
+	AxisRequestKind          kind,
+	gint64                   title_id
+){
+	GHashTable *of_kind = kind == AXIS_REQUEST_MOVIE ? facts->movies : kind == AXIS_REQUEST_BOOK ? facts->books : NULL;
+
+	return of_kind != NULL ? g_hash_table_lookup(of_kind, &title_id) : NULL;
 }
 
 static gint64 *
@@ -74,7 +87,7 @@ static void
 note_out(
 	const AxisMovieFacts  *film,
 	const AxisMovieRules  *rules,
-	AxisRequestsMovieFact *fact
+	AxisRequestsWholeFact *fact
 ){
 	g_autofree gchar *from = NULL;
 
@@ -116,7 +129,7 @@ load_unmanaged_out(
 		return FALSE;
 	axis_movies_get_rules(self->movies, &rules);
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-		AxisRequestsMovieFact *fact;
+		AxisRequestsWholeFact *fact;
 		AxisMovieFacts film;
 		gint64 id = 0;
 
@@ -127,7 +140,7 @@ load_unmanaged_out(
 		film.release_date = (gchar *)axis_db_result_get_text(result, i, 1);
 		film.home_release_date = (gchar *)axis_db_result_get_text(result, i, 2);
 		film.status = axis_meta_status_from_string(axis_db_result_get_text(result, i, 3));
-		fact = g_new0(AxisRequestsMovieFact, 1);
+		fact = g_new0(AxisRequestsWholeFact, 1);
 		note_out(&film, &rules, fact);
 		if (fact->out == AXIS_REQUEST_OUT_YES) {
 			g_free(fact);
@@ -162,10 +175,10 @@ load_movie_facts(
 		return FALSE;
 	for (i = 0; i < films->len; i++) {
 		const AxisMovieFacts *film = g_ptr_array_index(films, i);
-		AxisRequestsMovieFact *fact = g_new0(AxisRequestsMovieFact, 1);
+		AxisRequestsWholeFact *fact = g_new0(AxisRequestsWholeFact, 1);
 		AxisMovieState state = axis_movie_derive(film, &rules, NULL);
 
-		fact->movie_id = film->id;
+		fact->managed_id = film->id;
 		fact->on_disk = film->n_files > 0;
 		fact->blocked = !fact->on_disk && film->grab_id != 0 && g_strcmp0(film->import_state, "blocked") == 0;
 		fact->in_flight = !fact->on_disk && (state == AXIS_MOVIE_DOWNLOADING || state == AXIS_MOVIE_TO_IMPORT ||
@@ -186,7 +199,7 @@ load_movie_facts(
 			return FALSE;
 		for (i = 0; i < on_disk->len; i++) {
 			const AxisMovieFacts *film = g_ptr_array_index(on_disk, i);
-			AxisRequestsMovieFact *fact = g_new0(AxisRequestsMovieFact, 1);
+			AxisRequestsWholeFact *fact = g_new0(AxisRequestsWholeFact, 1);
 
 			fact->on_disk = TRUE;
 			g_hash_table_insert(facts->movies, key_of(film->title_id), fact);
@@ -214,7 +227,7 @@ load_movie_facts(
 		        &result, error))
 			return FALSE;
 		for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-			AxisRequestsMovieFact *fact;
+			AxisRequestsWholeFact *fact;
 			gint64 movie_id = 0;
 			gboolean failed = FALSE;
 
@@ -343,18 +356,61 @@ load_series_ids(
 	return TRUE;
 }
 
+/* What Books has of these works, as a movie's fact says it: read whether the
+ * module is on or off, so that an administrator sees a request as it is. */
+static gboolean
+load_book_facts(
+	AxisRequests       *self,
+	const GArray       *titles,
+	AxisRequestsFacts  *facts,
+	GError            **error
+){
+	g_autoptr(GHashTable) works = NULL;
+	GHashTableIter iter;
+	gpointer value;
+
+	if (self->books == NULL)
+		return TRUE;
+	facts->books = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	if (titles->len == 0)
+		return TRUE;
+	if (!axis_books_works(self->books, titles, &works, error))
+		return FALSE;
+	g_hash_table_iter_init(&iter, works);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		const AxisBooksWork *work = value;
+		AxisRequestsWholeFact *fact = g_new0(AxisRequestsWholeFact, 1);
+
+		fact->managed_id = work->book_id;
+		fact->on_disk = work->had;
+		fact->in_flight = work->in_flight;
+		fact->blocked = work->blocked;
+		fact->failed = work->failed;
+		fact->stopped = work->book_id != 0 && !work->looked_for && !work->had && !work->in_flight && !work->blocked;
+		if (work->future && work->published != NULL && !work->had && !work->in_flight && !work->blocked) {
+			fact->out = AXIS_REQUEST_OUT_RELEASE;
+			fact->looks_precision = work->precision;
+			g_strlcpy(fact->looks_from, work->published, sizeof(fact->looks_from));
+		}
+		g_hash_table_insert(facts->books, key_of(work->title_id), fact);
+	}
+	return TRUE;
+}
+
 gboolean
 axis_requests_facts_load(
 	AxisRequests       *self,
 	const GArray       *films,
 	const GArray       *series,
+	const GArray       *books,
 	AxisRequestsFacts  *facts,
 	GError            **error
 ){
+	facts->books = NULL;
 	facts->movies = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
 	facts->series = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, series_fact_free);
 	if (!load_movie_facts(self, films, facts, error) || !load_series_facts(self, series, facts, error) ||
-	    !load_series_ids(self, series, facts, error)) {
+	    !load_series_ids(self, series, facts, error) || !load_book_facts(self, books, facts, error)) {
 		axis_requests_facts_clear(facts);
 		return FALSE;
 	}
@@ -397,9 +453,13 @@ derive_info(
 		info->state = AXIS_REQUEST_STATE_APPROVED;
 		break;
 	}
-	if (info->kind == AXIS_REQUEST_MOVIE) {
-		const AxisRequestsMovieFact *fact = g_hash_table_lookup(facts->movies, &info->title_id);
+	if (info->kind != AXIS_REQUEST_SERIES) {
+		const AxisRequestsWholeFact *fact = axis_requests_whole_fact(facts, info->kind, info->title_id);
 
+		/* No Books module here: what became of the book is not known. */
+		if (info->kind == AXIS_REQUEST_BOOK && facts->books == NULL)
+			return;
+		info->stopped = fact != NULL && fact->stopped;
 		if (info->decision == AXIS_REQUEST_WAITING) {
 			info->would_look_for = fact != NULL && fact->on_disk ? 0 : 1;
 			info->look_known = TRUE;
@@ -414,7 +474,7 @@ derive_info(
 				info->state = AXIS_REQUEST_STATE_FAILED;
 				info->cause = AXIS_REQUEST_CAUSE_NOT_ADDED;
 			}
-		} else if (fact == NULL || fact->movie_id == 0) {
+		} else if (fact == NULL || fact->managed_id == 0) {
 			/* Removed between the request's read and the facts' (the
 			 * database closes the request itself a moment later). */
 			info->state = AXIS_REQUEST_STATE_REMOVED;
@@ -430,6 +490,7 @@ derive_info(
 		/* Approved and not out yet: said with the day (issue 80). */
 		if (info->state == AXIS_REQUEST_STATE_APPROVED && fact != NULL && fact->out != AXIS_REQUEST_OUT_YES) {
 			info->out = fact->out;
+			info->looks_precision = fact->looks_precision;
 			g_strlcpy(info->looks_from, fact->looks_from, sizeof(info->looks_from));
 		}
 		return;
@@ -501,6 +562,12 @@ axis_request_info_free(AxisRequestInfo *info)
 	g_free(info->decline_reason);
 	g_clear_pointer(&info->seasons, g_array_unref);
 	g_free(info->add_error);
+	g_free(info->authors);
+	g_clear_pointer(&info->alike, g_ptr_array_unref);
+	g_clear_pointer(&info->alike_closed, g_array_unref);
+	g_free(info->own_folder);
+	g_free(info->own_profile);
+	g_free(info->language);
 	g_free(info);
 }
 
@@ -526,25 +593,33 @@ decision_from(const gchar *name)
 	" EXISTS (SELECT 1 FROM request_follower f WHERE f.request_id = r.id AND f.user_id = $1::bigint)," \
 	" (SELECT count(*) FROM request d WHERE d.title_id = r.title_id AND d.kind = r.kind" \
 	"  AND d.decision IN ('declined', 'replaced') AND d.id < r.id)," \
-	" coalesce(r.root_id, 0), coalesce(r.quality_profile_id, 0), coalesce(r.movie_id, 0), coalesce(r.series_id, 0)," \
+	" coalesce(r.root_id, 0), coalesce(r.quality_profile_id, r.book_profile_id, 0), coalesce(r.movie_id, 0)," \
+	" coalesce(r.series_id, 0)," \
 	" " AXIS_REQUESTS_US("r.added_at") ", r.add_error," \
 	" " AXIS_REQUESTS_US("(SELECT f.followed_at FROM request_follower f WHERE f.request_id = r.id" \
-	"  AND f.user_id = $1::bigint)") \
+	"  AND f.user_id = $1::bigint)") ", coalesce(r.book_id, 0)," \
+	" (SELECT string_agg(a.name, ', ' ORDER BY c.position) FROM meta_book_credit c" \
+	"  JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = r.title_id AND c.role = 'author')," \
+	" t.compilation, t.partial_book, t.kind = 'book' AND t.detail_fetched_at IS NULL" \
 	" FROM request r JOIN meta_title t ON t.id = r.title_id"
 
+/* %NULL with @error for a row of a kind this version does not know. */
 static AxisRequestInfo *
 info_from_row(
-	AxisDbResult *result,
-	guint         row
+	AxisDbResult  *result,
+	guint          row,
+	GError       **error
 ){
-	AxisRequestInfo *info = g_new0(AxisRequestInfo, 1);
-	AxisRequestKind kind = AXIS_REQUEST_MOVIE;
+	AxisRequestInfo *info;
+	AxisRequestKind kind;
 	gint64 number = 0;
 
+	if (!axis_requests_kind_of_row(axis_db_result_get_text(result, row, 3), &kind, error))
+		return NULL;
+	info = g_new0(AxisRequestInfo, 1);
 	axis_db_result_get_int64(result, row, 0, &info->id);
 	info->public_id = g_strdup(axis_db_result_get_text(result, row, 1));
 	axis_db_result_get_int64(result, row, 2, &info->title_id);
-	axis_request_kind_from_name(axis_db_result_get_text(result, row, 3), &kind);
 	info->kind = kind;
 	info->title = g_strdup(axis_db_result_get_text(result, row, 4));
 	axis_db_result_get_int64(result, row, 5, &number);
@@ -576,6 +651,11 @@ info_from_row(
 	info->no_tvdb_order = info->kind == AXIS_REQUEST_SERIES && info->add_error != NULL &&
 		g_str_has_prefix(info->add_error, AXIS_TV_NO_ORDER_LEAD);
 	axis_db_result_get_int64(result, row, 25, &info->followed_us);
+	axis_db_result_get_int64(result, row, 26, &info->book_id);
+	info->authors = g_strdup(axis_db_result_get_text(result, row, 27));
+	axis_db_result_get_boolean(result, row, 28, &info->compilation);
+	axis_db_result_get_boolean(result, row, 29, &info->partial);
+	axis_db_result_get_boolean(result, row, 30, &info->no_record);
 	return info;
 }
 
@@ -640,35 +720,184 @@ count_would_look_for(
 }
 
 static gboolean
+holds(
+	const GArray *ids,
+	gint64        id
+){
+	guint i;
+
+	for (i = 0; ids != NULL && i < ids->len; i++) {
+		if (g_array_index(ids, gint64, i) == id)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * What an administrator should know of the books that wait, before deciding:
+ * the works that look like the same book as each, as they stand now, that a
+ * person removed one before, that its editions are in no language of the
+ * profile for requested books, and what Books has for one that it manages.  A
+ * few statements for the page.
+ */
+static gboolean
+note_books(
+	AxisRequests  *self,
+	GPtrArray     *infos,
+	GError       **error
+){
+	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) open = NULL;
+	g_autoptr(GArray) closed = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GHashTable) alike = NULL;
+	g_autoptr(GHashTable) works = NULL;
+	g_autoptr(GHashTable) books = NULL;
+	g_autoptr(GHashTable) languages = NULL;
+	g_autoptr(AxisDbResult) result = NULL;
+	AxisDbConn *conn;
+	gboolean ok;
+	guint i;
+	guint j;
+
+	for (i = 0; self->books != NULL && i < infos->len; i++) {
+		const AxisRequestInfo *info = g_ptr_array_index(infos, i);
+
+		if (info->decision == AXIS_REQUEST_WAITING && info->kind == AXIS_REQUEST_BOOK)
+			g_array_append_val(ids, info->title_id);
+	}
+	if (ids->len == 0)
+		return TRUE;
+	if (!axis_books_works(self->books, ids, &works, error) || !axis_books_find_titles(self->books, ids, &books, error))
+		return FALSE;
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_requests_compared_books(conn, 0, &open, error) &&
+		axis_db_conn_exec(conn, "SELECT title_id FROM request_closed_title WHERE kind = 'book'", 0, NULL, &result, error) &&
+		axis_books_find_alike(self->books, conn, ids, open, &alike, error) &&
+		axis_books_other_languages(self->books, conn, ids, axis_requests_setting_int(self,
+			AXIS_REQUESTS_SETTING_BOOKS_PROFILE, 0), &languages, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!ok)
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 id = 0;
+
+		axis_db_result_get_int64(result, i, 0, &id);
+		g_array_append_val(closed, id);
+	}
+	for (i = 0; i < infos->len; i++) {
+		AxisRequestInfo *info = g_ptr_array_index(infos, i);
+		const AxisBooksWork *work;
+		const AxisBookFacts *book;
+		GPtrArray *found;
+
+		if (info->decision != AXIS_REQUEST_WAITING || info->kind != AXIS_REQUEST_BOOK)
+			continue;
+		work = g_hash_table_lookup(works, &info->title_id);
+		info->removed_before = work != NULL && work->removed && work->book_id == 0;
+		found = g_hash_table_lookup(alike, &info->title_id);
+		if (found != NULL) {
+			info->alike = g_ptr_array_ref(found);
+			info->alike_closed = g_array_new(FALSE, FALSE, sizeof(gint64));
+			for (j = 0; j < found->len; j++) {
+				gint64 other = ((const AxisBooksAlike *)g_ptr_array_index(found, j))->title_id;
+
+				if (holds(closed, other))
+					g_array_append_val(info->alike_closed, other);
+			}
+		}
+		book = g_hash_table_lookup(books, &info->title_id);
+		if (book != NULL) {
+			info->own_folder = g_strdup(book->root);
+			info->own_profile = g_strdup(book->profile != NULL ? book->profile : "");
+		}
+		info->language = g_strdup(g_hash_table_lookup(languages, &info->title_id));
+	}
+	return TRUE;
+}
+
+/* ── The whole records of the books that wait ───────────────────── */
+
+/* At most so many records are asked for when an administrator looks. */
+#define READ_AT_ONCE 3
+
+void
+axis_requests_read_record(
+	AxisRequests *self,
+	gint64        asker,
+	gint64        title_id
+){
+	g_autoptr(GError) error = NULL;
+	AxisMetaTitleAnswer answer;
+
+	if (axis_meta_get_title_for(self->meta, asker, title_id, 0, &answer, &error))
+		axis_meta_title_answer_clear(&answer);
+	else
+		g_debug("requests: a book's record was not asked for: %s", error->message);
+}
+
+void
+axis_requests_read_records(
+	AxisRequests    *self,
+	const GPtrArray *requests
+){
+	g_autoptr(GArray) missing = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint first;
+	guint i;
+
+	for (i = 0; requests != NULL && i < requests->len; i++) {
+		const AxisRequestInfo *info = g_ptr_array_index(requests, i);
+
+		if (info->decision == AXIS_REQUEST_WAITING && info->no_record && !info->kind_off)
+			g_array_append_val(missing, info->title_id);
+	}
+	if (missing->len == 0)
+		return;
+	/* The same few for a minute, which is as long as a question may be on its
+	 * way (one that is, is not asked again), and then the next: records that
+	 * never come do not keep the others away. */
+	first = (guint)((g_get_monotonic_time() / G_TIME_SPAN_MINUTE * READ_AT_ONCE) % missing->len);
+	for (i = 0; i < READ_AT_ONCE && i < missing->len; i++)
+		axis_requests_read_record(self, 0, g_array_index(missing, gint64, (first + i) % missing->len));
+}
+
+static gboolean
 read_infos(
 	AxisRequests  *self,
 	const gchar   *sql,
 	guint          n_params,
 	const gchar  **params,
+	gboolean       notes,
 	GPtrArray    **requests,
 	GError       **error
 ){
 	g_autoptr(GPtrArray) infos = g_ptr_array_new_with_free_func((GDestroyNotify)axis_request_info_free);
 	g_autoptr(GArray) films = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(GArray) series = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) books = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(AxisDbResult) result = NULL;
-	AxisRequestsFacts facts = { NULL, NULL };
+	AxisRequestsFacts facts = { NULL, NULL, NULL };
 	guint i;
 
 	if (!axis_db_pool_exec(self->pool, sql, n_params, params, &result, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-		AxisRequestInfo *info = info_from_row(result, i);
+		AxisRequestInfo *info = info_from_row(result, i, error);
 
+		if (info == NULL)
+			return FALSE;
+		info->kind_off = !axis_requests_kind_on(self, info->kind);
 		g_ptr_array_add(infos, info);
-		g_array_append_val(info->kind == AXIS_REQUEST_SERIES ? series : films, info->title_id);
+		g_array_append_val(info->kind == AXIS_REQUEST_SERIES ? series : info->kind == AXIS_REQUEST_BOOK ? books : films,
+			info->title_id);
 	}
-	if (!axis_requests_facts_load(self, films, series, &facts, error))
+	if (!axis_requests_facts_load(self, films, series, books, &facts, error))
 		return FALSE;
 	for (i = 0; i < infos->len; i++)
 		derive_info(g_ptr_array_index(infos, i), &facts, axis_requests_now(self));
 	axis_requests_facts_clear(&facts);
-	if (!count_would_look_for(self, infos, error))
+	if (!count_would_look_for(self, infos, error) || (notes && !note_books(self, infos, error)))
 		return FALSE;
 	*requests = g_steal_pointer(&infos);
 	return TRUE;
@@ -699,7 +928,28 @@ axis_requests_list_all(
 	 * decided, the latest first. */
 	return read_infos(self, INFO_SELECT " ORDER BY (r.decision = 'waiting') DESC,"
 		" CASE WHEN r.decision = 'waiting' THEN r.created_at END ASC,"
-		" coalesce(r.decided_at, r.created_at) DESC, r.id DESC LIMIT $2::integer", 2, params, requests, error);
+		" coalesce(r.decided_at, r.created_at) DESC, r.id DESC LIMIT $2::integer", 2, params, TRUE, requests, error);
+}
+
+static gboolean
+list_own(
+	AxisRequests  *self,
+	gint64         user_id,
+	guint          limit,
+	gboolean       with_books,
+	GPtrArray    **requests,
+	GError       **error
+){
+	g_autofree gchar *user = axis_requests_int_text(user_id);
+	g_autofree gchar *count = axis_requests_int_text(CLAMP(limit, 1, AXIS_REQUESTS_PAGE_MAX));
+	const gchar *params[] = { user, count, with_books ? "t" : "f" };
+
+	/* What they made and what they follow; a declined request asked for
+	 * again is shown as the newer one. */
+	return read_infos(self, INFO_SELECT " WHERE r.decision <> 'replaced' AND (r.kind <> 'book' OR $3::boolean)"
+		" AND (r.requested_by = $1::bigint"
+		" OR EXISTS (SELECT 1 FROM request_follower m WHERE m.request_id = r.id AND m.user_id = $1::bigint))"
+		" ORDER BY r.created_at DESC, r.id DESC LIMIT $2::integer", 3, params, FALSE, requests, error);
 }
 
 gboolean
@@ -710,15 +960,20 @@ axis_requests_list_mine(
 	GPtrArray    **requests,
 	GError       **error
 ){
-	g_autofree gchar *user = axis_requests_int_text(user_id);
-	g_autofree gchar *count = axis_requests_int_text(CLAMP(limit, 1, AXIS_REQUESTS_PAGE_MAX));
-	const gchar *params[] = { user, count };
+	/* While Books is off, nobody but an administrator is told of a request
+	 * for a book; it shows again when Books is on. */
+	return list_own(self, user_id, limit, axis_requests_kind_on(self, AXIS_REQUEST_BOOK), requests, error);
+}
 
-	/* What they made and what they follow; a declined request asked for
-	 * again is shown as the newer one. */
-	return read_infos(self, INFO_SELECT " WHERE r.decision <> 'replaced' AND (r.requested_by = $1::bigint"
-		" OR EXISTS (SELECT 1 FROM request_follower m WHERE m.request_id = r.id AND m.user_id = $1::bigint))"
-		" ORDER BY r.created_at DESC, r.id DESC LIMIT $2::integer", 2, params, requests, error);
+gboolean
+axis_requests_list_portal(
+	AxisRequests  *self,
+	gint64         user_id,
+	guint          limit,
+	GPtrArray    **requests,
+	GError       **error
+){
+	return list_own(self, user_id, limit, axis_request_kind_in_portal(AXIS_REQUEST_BOOK), requests, error);
 }
 
 gboolean
@@ -740,11 +995,12 @@ axis_requests_get(
 		g_set_error_literal(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_NOT_FOUND, "there is no such request");
 		return FALSE;
 	}
-	if (!read_infos(self, INFO_SELECT " WHERE r.public_id = $2", 2, params, &found, error))
+	if (!read_infos(self, INFO_SELECT " WHERE r.public_id = $2", 2, params, viewer_admin, &found, error))
 		return FALSE;
 	one = found->len > 0 ? g_ptr_array_index(found, 0) : NULL;
 	/* Another person's request is answered as one that does not exist. */
-	if (one == NULL || (!viewer_admin && one->requested_by != viewer_id && !one->follows)) {
+	if (one == NULL || (!viewer_admin && ((one->requested_by != viewer_id && !one->follows) ||
+	    (one->kind == AXIS_REQUEST_BOOK && one->kind_off)))) {
 		g_set_error_literal(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_NOT_FOUND, "there is no such request");
 		return FALSE;
 	}
@@ -767,20 +1023,6 @@ axis_request_title_state_free(AxisRequestTitleState *state)
 	g_clear_pointer(&state->followers, g_array_unref);
 	g_clear_pointer(&state->reason_people, g_array_unref);
 	g_free(state);
-}
-
-static gboolean
-holds(
-	const GArray *ids,
-	gint64        id
-){
-	guint i;
-
-	for (i = 0; ids != NULL && i < ids->len; i++) {
-		if (g_array_index(ids, gint64, i) == id)
-			return TRUE;
-	}
-	return FALSE;
 }
 
 void
@@ -892,10 +1134,11 @@ name_request(
 	state->asked_by_id = row->by;
 }
 
+/* The state of a title that is asked for whole: a movie or a book. */
 static void
-movie_title_state(
+whole_title_state(
 	AxisRequestTitleState       *state,
-	const AxisRequestsMovieFact *fact,
+	const AxisRequestsWholeFact *fact,
 	const GPtrArray             *rows,
 	gboolean                     closed
 ){
@@ -926,6 +1169,7 @@ movie_title_state(
 	}
 	if (fact != NULL && fact->out != AXIS_REQUEST_OUT_YES) {
 		state->out = fact->out;
+		state->looks_precision = fact->looks_precision;
 		g_strlcpy(state->looks_from, fact->looks_from, sizeof(state->looks_from));
 	}
 	if (fact != NULL && fact->on_disk)
@@ -1064,10 +1308,11 @@ axis_requests_title_states(
 	g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func(counting_free);
 	g_autoptr(GArray) films = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(GArray) series = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) books = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autofree gchar *array = axis_requests_array_text(title_ids);
 	g_autoptr(AxisDbResult) titles = NULL;
 	g_autoptr(AxisDbResult) requests = NULL;
-	AxisRequestsFacts facts = { NULL, NULL };
+	AxisRequestsFacts facts = { NULL, NULL, NULL };
 	const gchar *params[] = { array };
 	GHashTableIter iter;
 	gpointer value;
@@ -1085,22 +1330,29 @@ axis_requests_title_states(
 	for (i = 0; i < axis_db_result_get_n_rows(titles); i++) {
 		AxisRequestTitleState *state;
 		const gchar *kind = axis_db_result_get_text(titles, i, 1);
+		const AxisRequestsKindInfo *info = NULL;
 		gboolean is_closed = FALSE;
 		gint64 id = 0;
+		guint k;
 
 		axis_db_result_get_int64(titles, i, 0, &id);
 		axis_db_result_get_boolean(titles, i, 2, &is_closed);
-		if (g_strcmp0(kind, "film") != 0 && g_strcmp0(kind, "series") != 0)
+		for (k = 0; info == NULL && k < AXIS_REQUEST_N_KINDS; k++) {
+			if (g_strcmp0(kind, axis_requests_kind_info((AxisRequestKind)k)->meta_kind) == 0)
+				info = axis_requests_kind_info((AxisRequestKind)k);
+		}
+		if (info == NULL)
 			continue;
 		state = g_new0(AxisRequestTitleState, 1);
 		state->title_id = id;
-		state->kind = g_strcmp0(kind, "series") == 0 ? AXIS_REQUEST_SERIES : AXIS_REQUEST_MOVIE;
+		state->kind = info->kind;
 		state->seasons = g_array_new(FALSE, FALSE, sizeof(AxisRequestSeasonState));
 		state->makers = g_array_new(FALSE, FALSE, sizeof(gint64));
 		state->followers = g_array_new(FALSE, FALSE, sizeof(gint64));
 		state->reason_people = g_array_new(FALSE, FALSE, sizeof(gint64));
 		g_hash_table_insert(out, key_of(id), state);
-		g_array_append_val(state->kind == AXIS_REQUEST_SERIES ? series : films, id);
+		g_array_append_val(state->kind == AXIS_REQUEST_SERIES ? series : state->kind == AXIS_REQUEST_BOOK ? books : films,
+			id);
 		if (is_closed)
 			g_hash_table_add(closed, key_of(id));
 	}
@@ -1155,15 +1407,15 @@ axis_requests_title_states(
 			g_array_append_val(list, season);
 		}
 	}
-	if (!axis_requests_facts_load(self, films, series, &facts, error))
+	if (!axis_requests_facts_load(self, films, series, books, &facts, error))
 		return FALSE;
 	g_hash_table_iter_init(&iter, out);
 	while (g_hash_table_iter_next(&iter, NULL, &value)) {
 		AxisRequestTitleState *state = value;
 		gboolean is_closed = g_hash_table_contains(closed, &state->title_id);
 
-		if (state->kind == AXIS_REQUEST_MOVIE) {
-			movie_title_state(state, g_hash_table_lookup(facts.movies, &state->title_id), rows, is_closed);
+		if (state->kind != AXIS_REQUEST_SERIES) {
+			whole_title_state(state, axis_requests_whole_fact(&facts, state->kind, state->title_id), rows, is_closed);
 		} else {
 			const AxisRequestsSeriesFact *fact = g_hash_table_lookup(facts.series, &state->title_id);
 			GArray *list = g_hash_table_lookup(numbers, &state->title_id);
@@ -1194,6 +1446,29 @@ axis_requests_title_states(
 
 /* ── The quota, the defaults, the people, the closed titles ─────── */
 
+/* One kind's allowance: the person's own limit, else the installation's. */
+static void
+fill_allowance(
+	AxisRequests         *self,
+	AxisDbResult         *result,
+	AxisRequestKind       kind,
+	guint                 limit_column,
+	guint                 used_column,
+	gboolean              admin,
+	AxisRequestAllowance *allowance
+){
+	gint64 limit = axis_requests_setting_int(self, axis_requests_kind_info(kind)->limit_setting, 5);
+	gint64 used = 0;
+
+	if (!axis_db_result_is_null(result, 0, limit_column))
+		axis_db_result_get_int64(result, 0, limit_column, &limit);
+	axis_db_result_get_int64(result, 0, used_column, &used);
+	allowance->unlimited = admin;
+	allowance->limit = (guint)CLAMP(limit, 0, AXIS_REQUESTS_MAX_LIMIT);
+	allowance->used = (guint)used;
+	allowance->left = allowance->used < allowance->limit ? allowance->limit - allowance->used : 0;
+}
+
 gboolean
 axis_requests_quota_on(
 	AxisRequests      *self,
@@ -1209,9 +1484,6 @@ axis_requests_quota_on(
 	g_autofree gchar *end = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[3];
-	gint64 movies_used = 0;
-	gint64 seasons_used = 0;
-	gint64 limit = 0;
 	gboolean admin = FALSE;
 	gboolean disabled = FALSE;
 
@@ -1228,12 +1500,16 @@ axis_requests_quota_on(
 	 * not withdraw.  A declined request keeps its count; what they follow
 	 * was never theirs. */
 	if (!axis_db_conn_exec(conn, "SELECT u.role = 'admin', u.disabled, u.request_movies_limit, u.request_seasons_limit,"
+	        " u.request_books_limit,"
 	        " (SELECT count(*) FROM request r WHERE r.requested_by = u.id AND r.kind = 'movie'"
 	        "   AND r.decision <> 'withdrawn' AND r.counted_at >= " AXIS_REQUESTS_TS(2)
 	        "   AND r.counted_at < " AXIS_REQUESTS_TS(3) "),"
 	        " (SELECT count(*) FROM request_season s JOIN request r ON r.id = s.request_id"
 	        "   WHERE r.requested_by = u.id AND r.kind = 'series' AND r.decision <> 'withdrawn'"
-	        "   AND r.counted_at >= " AXIS_REQUESTS_TS(2) " AND r.counted_at < " AXIS_REQUESTS_TS(3) ")"
+	        "   AND r.counted_at >= " AXIS_REQUESTS_TS(2) " AND r.counted_at < " AXIS_REQUESTS_TS(3) "),"
+	        " (SELECT count(*) FROM request r WHERE r.requested_by = u.id AND r.kind = 'book'"
+	        "   AND r.decision <> 'withdrawn' AND r.counted_at >= " AXIS_REQUESTS_TS(2)
+	        "   AND r.counted_at < " AXIS_REQUESTS_TS(3) ")"
 	        " FROM app_user u WHERE u.id = $1::bigint", 3, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
@@ -1243,22 +1519,9 @@ axis_requests_quota_on(
 	if (disabled)
 		return TRUE;
 	*found = TRUE;
-	axis_db_result_get_int64(result, 0, 4, &movies_used);
-	axis_db_result_get_int64(result, 0, 5, &seasons_used);
-	quota->movies.unlimited = admin;
-	quota->seasons.unlimited = admin;
-	limit = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MOVIES, 5);
-	if (!axis_db_result_is_null(result, 0, 2))
-		axis_db_result_get_int64(result, 0, 2, &limit);
-	quota->movies.limit = (guint)CLAMP(limit, 0, AXIS_REQUESTS_MAX_LIMIT);
-	limit = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_SEASONS, 5);
-	if (!axis_db_result_is_null(result, 0, 3))
-		axis_db_result_get_int64(result, 0, 3, &limit);
-	quota->seasons.limit = (guint)CLAMP(limit, 0, AXIS_REQUESTS_MAX_LIMIT);
-	quota->movies.used = (guint)movies_used;
-	quota->seasons.used = (guint)seasons_used;
-	quota->movies.left = quota->movies.used < quota->movies.limit ? quota->movies.limit - quota->movies.used : 0;
-	quota->seasons.left = quota->seasons.used < quota->seasons.limit ? quota->seasons.limit - quota->seasons.used : 0;
+	fill_allowance(self, result, AXIS_REQUEST_MOVIE, 2, 5, admin, &quota->movies);
+	fill_allowance(self, result, AXIS_REQUEST_SERIES, 3, 6, admin, &quota->seasons);
+	fill_allowance(self, result, AXIS_REQUEST_BOOK, 4, 7, admin, &quota->books);
 	return TRUE;
 }
 
@@ -1285,6 +1548,32 @@ axis_requests_get_quota(
 }
 
 gboolean
+axis_requests_default_of(
+	const AxisRequestDefaults *defaults,
+	AxisRequestKind            kind,
+	gint64                    *root_id,
+	gint64                    *profile_id
+){
+	*root_id = 0;
+	*profile_id = 0;
+	switch (kind) {
+	case AXIS_REQUEST_MOVIE:
+		*root_id = defaults->movies_root;
+		*profile_id = defaults->movies_profile;
+		return defaults->movies_ok;
+	case AXIS_REQUEST_SERIES:
+		*root_id = defaults->series_root;
+		*profile_id = defaults->series_profile;
+		return defaults->series_ok;
+	case AXIS_REQUEST_BOOK:
+		*root_id = defaults->books_root;
+		*profile_id = defaults->books_profile;
+		return defaults->books_ok;
+	}
+	g_return_val_if_reached(FALSE);
+}
+
+gboolean
 axis_requests_defaults_read(
 	AxisRequests         *self,
 	AxisDbConn           *conn,
@@ -1295,32 +1584,46 @@ axis_requests_defaults_read(
 	g_autofree gchar *movies_profile = NULL;
 	g_autofree gchar *series_root = NULL;
 	g_autofree gchar *series_profile = NULL;
+	g_autofree gchar *books_root = NULL;
+	g_autofree gchar *books_profile = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[4];
+	const gchar *params[6];
 
 	memset(defaults, 0, sizeof(*defaults));
 	defaults->movies_root = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MOVIES_ROOT, 0);
 	defaults->movies_profile = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MOVIES_PROFILE, 0);
 	defaults->series_root = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_SERIES_ROOT, 0);
 	defaults->series_profile = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_SERIES_PROFILE, 0);
+	defaults->books_root = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_BOOKS_ROOT, 0);
+	defaults->books_profile = axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_BOOKS_PROFILE, 0);
 	params[0] = movies_root = axis_requests_int_text(defaults->movies_root);
 	params[1] = movies_profile = axis_requests_int_text(defaults->movies_profile);
 	params[2] = series_root = axis_requests_int_text(defaults->series_root);
 	params[3] = series_profile = axis_requests_int_text(defaults->series_profile);
+	params[4] = books_root = axis_requests_int_text(defaults->books_root);
+	params[5] = books_profile = axis_requests_int_text(defaults->books_profile);
 	/* A default that was set and whose folder or profile was removed since
-	 * is gone: a request then waits, and its page says why. */
+	 * is gone: a request then waits, and its page says why.  (A Books folder
+	 * that became an import folder or a Calibre library is no place for a
+	 * requested book either.) */
 	if (!axis_db_conn_exec(conn, "SELECT"
 	        " EXISTS (SELECT 1 FROM library_root WHERE id = $1::bigint AND media_type = 'movies'),"
 	        " EXISTS (SELECT 1 FROM quality_profile WHERE id = $2::bigint),"
 	        " EXISTS (SELECT 1 FROM library_root WHERE id = $3::bigint AND media_type = 'tv'),"
-	        " EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint)", 4, params, &result, error))
+	        " EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint),"
+	        " EXISTS (SELECT 1 FROM library_root WHERE id = $5::bigint AND media_type = 'books'"
+	        "  AND mode IN ('keep', 'handover')),"
+	        " EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint)", 6, params, &result, error))
 		return FALSE;
 	axis_db_result_get_boolean(result, 0, 0, &defaults->movies_root_ok);
 	axis_db_result_get_boolean(result, 0, 1, &defaults->movies_profile_ok);
 	axis_db_result_get_boolean(result, 0, 2, &defaults->series_root_ok);
 	axis_db_result_get_boolean(result, 0, 3, &defaults->series_profile_ok);
+	axis_db_result_get_boolean(result, 0, 4, &defaults->books_root_ok);
+	axis_db_result_get_boolean(result, 0, 5, &defaults->books_profile_ok);
 	defaults->movies_ok = defaults->movies_root_ok && defaults->movies_profile_ok;
 	defaults->series_ok = defaults->series_root_ok && defaults->series_profile_ok;
+	defaults->books_ok = defaults->books_root_ok && defaults->books_profile_ok;
 	return TRUE;
 }
 
@@ -1361,7 +1664,8 @@ axis_requests_list_people(
 
 	if (!axis_db_pool_exec(self->pool, "SELECT id, username, role = 'admin', disabled, request_auto_movies,"
 	        " request_auto_series, coalesce(request_movies_limit, -1), coalesce(request_seasons_limit, -1),"
-	        " role = 'requester' FROM app_user ORDER BY username LIMIT 1000", 0, NULL, &result, error))
+	        " role = 'requester', request_auto_books, coalesce(request_books_limit, -1)"
+	        " FROM app_user ORDER BY username LIMIT 1000", 0, NULL, &result, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		AxisRequestPerson *person = g_new0(AxisRequestPerson, 1);
@@ -1379,6 +1683,10 @@ axis_requests_list_people(
 		axis_db_result_get_int64(result, i, 7, &limit);
 		person->seasons_limit = (gint)limit;
 		axis_db_result_get_boolean(result, i, 8, &person->requester);
+		axis_db_result_get_boolean(result, i, 9, &person->auto_books);
+		limit = -1;
+		axis_db_result_get_int64(result, i, 10, &limit);
+		person->books_limit = (gint)limit;
 		g_ptr_array_add(list, person);
 	}
 	*people = g_steal_pointer(&list);
@@ -1390,37 +1698,40 @@ axis_requests_people_without(
 	AxisRequests  *self,
 	GArray       **no_movies,
 	GArray       **no_series,
+	GArray       **no_books,
 	GError       **error
 ){
 	g_autofree gchar *movies = axis_requests_int_text(axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_MOVIES, 5));
 	g_autofree gchar *seasons = axis_requests_int_text(axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_SEASONS,
 		5));
-	g_autoptr(GArray) without_movies = g_array_new(FALSE, FALSE, sizeof(gint64));
-	g_autoptr(GArray) without_series = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autofree gchar *books = axis_requests_int_text(axis_requests_setting_int(self, AXIS_REQUESTS_SETTING_BOOKS, 5));
+	GArray *without[AXIS_REQUEST_N_KINDS];
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[] = { movies, seasons };
+	const gchar *params[] = { movies, seasons, books };
 	guint i;
+	guint k;
 
-	if (!axis_db_pool_exec(self->pool, "SELECT id, coalesce(request_movies_limit, $1::integer) = 0,"
-	        " coalesce(request_seasons_limit, $2::integer) = 0 FROM app_user WHERE role <> 'admin'"
-	        " AND (coalesce(request_movies_limit, $1::integer) = 0 OR coalesce(request_seasons_limit, $2::integer) = 0)"
-	        " ORDER BY id LIMIT 1000", 2, params, &result, error))
+	if (!axis_db_pool_exec(self->pool, "SELECT * FROM (SELECT id, coalesce(request_movies_limit, $1::integer) = 0 AS m,"
+	        " coalesce(request_seasons_limit, $2::integer) = 0 AS s, coalesce(request_books_limit, $3::integer) = 0 AS b"
+	        " FROM app_user WHERE role <> 'admin') w WHERE m OR s OR b ORDER BY id LIMIT 1000", 3, params, &result, error))
 		return FALSE;
+	for (k = 0; k < AXIS_REQUEST_N_KINDS; k++)
+		without[k] = g_array_new(FALSE, FALSE, sizeof(gint64));
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
 		gint64 id = 0;
-		gboolean none_movies = FALSE;
-		gboolean none_series = FALSE;
 
 		axis_db_result_get_int64(result, i, 0, &id);
-		axis_db_result_get_boolean(result, i, 1, &none_movies);
-		axis_db_result_get_boolean(result, i, 2, &none_series);
-		if (none_movies)
-			g_array_append_val(without_movies, id);
-		if (none_series)
-			g_array_append_val(without_series, id);
+		for (k = 0; k < AXIS_REQUEST_N_KINDS; k++) {
+			gboolean none = FALSE;
+
+			axis_db_result_get_boolean(result, i, 1 + k, &none);
+			if (none)
+				g_array_append_val(without[k], id);
+		}
 	}
-	*no_movies = g_steal_pointer(&without_movies);
-	*no_series = g_steal_pointer(&without_series);
+	*no_movies = without[AXIS_REQUEST_MOVIE];
+	*no_series = without[AXIS_REQUEST_SERIES];
+	*no_books = without[AXIS_REQUEST_BOOK];
 	return TRUE;
 }
 

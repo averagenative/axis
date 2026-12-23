@@ -101,6 +101,12 @@ axis_web_meta_param(
 HtmxNode *
 axis_web_meta_attribution(const AxisMetaProviderInfo *info);
 
+/* A book's people and what is odd about it, for a card or its page: "by Ann
+ * Example", and "Several books in one" or "A part of a book" when its provider
+ * marks it so.  %NULL for another kind and for a book with nothing to say. */
+HtmxNode *
+axis_web_meta_book_lines(const AxisMetaTitle *title);
+
 /* The link of a provider's notice (it must have an attribution_url): its
  * name, to its address, opened elsewhere. */
 HtmxNode *

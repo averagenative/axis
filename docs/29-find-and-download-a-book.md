@@ -72,20 +72,28 @@ at the top of every page gets a **Books** choice in **Search in**.
 While the module is off, Axis asks Open Library nothing, and the books you
 added stay with their history until you switch it on again.
 
-## Give Open Library a contact address
+## Give book services a contact address
 
-Open Library asks the applications that use it to say who to contact. With
-a contact address, Axis asks Open Library up to three times a second.
-Without one, Axis asks at most once a second, so a search can take a few
-seconds longer.
+Some services ask the applications that use them to say who to contact:
+
+- **Open Library.** With a contact address, Axis asks Open Library up to three
+  times a second. Without one, Axis asks at most once a second, so a search can
+  take a few seconds longer.
+- **Project Gutenberg**, a [direct source](37-get-books-from-a-direct-source.md)
+  that is off until you switch it on. Without a contact address, Axis asks it
+  nothing.
+
+To set the address:
 
 1. Open **System**, then **General**, then **Settings**.
 2. In the **Books** card, type an email address of yours in **Contact
-   address for Open Library**, such as `books@example.com`.
+   address for book services that ask for one**, such as `books@example.com`.
 3. Select **Save**.
 
-Axis sends the address with each request to Open Library, and to no one
-else.
+Axis sends the address with each request to Open Library, and to each direct
+source that asks for one while you have that source switched on. Of the sources
+that come with Axis, only Project Gutenberg asks. The card of a source says so
+before you switch it on. Axis sends the address to no one else.
 
 ## Sign Axis in to Hardcover
 
@@ -395,8 +403,9 @@ Axis takes one file of the download: of the formats that the book's format
 profile takes, the first one that the download holds. Under **Ebook, EPUB
 first**, an EPUB is taken before an AZW3, and an AZW3 before a MOBI. Axis
 recognizes a file by its name: `.epub`, `.kepub.epub`, `.kepub`, `.azw3`,
-`.azw`, `.mobi` and `.pdf`. Covers, `.opf` files and the other formats
-aren't imported.
+`.azw`, `.mobi` and `.pdf`. It also takes a `.prc` file that is a Mobipocket
+book inside, as a MOBI, and files it as `.mobi`. Covers, `.opf` files and the
+other formats aren't imported.
 
 The import is blocked when the download holds no file of a format the
 profile takes, or holds several files of the chosen format, such as a pack
@@ -710,12 +719,58 @@ When no book fits the title that way, Axis reads the file otherwise:
 - **No author.** When the file says "Unknown" or nothing, Axis takes the
   author that the file's name gives beside the title, as in `008 Grey
   Harbor - Ann Example.epub`.
+- **A title that is a number.** "1931" and "Nineteen Thirty-One" are the
+  same title. When no book has the title as the file writes it, Axis looks
+  up the other way of writing it too. A title that only contains a number,
+  such as "Saltmere Two", stays as it is.
+
+When the file's own words find no book, Axis reads the name of the file, in
+one of these forms:
+
+- `Ann Example - [SALTMERE 06] - Grey Harbor (v5.0).mobi`
+- `[SALTMERE 06] - Grey Harbor.epub`
+- `23. Grey Harbor by Ann Example.mobi`
+- `Ann Example - Grey Harbor.epub` or `Grey Harbor - Ann Example.epub`
+- `Grey Harbor - A Tale of Saltmere - Ann Example.epub`, as Axis names the
+  file of a book with a subtitle
+- `Ann Example - Stories - 1999 - Grey Harbor.epub`
+
+The name never overrides what the file says of itself. Axis takes a book by
+the file's name only when the book has exactly that title and that author,
+and one of these is true:
+
+- The file gives no title.
+- The file gives only its series and number as its title, and its name gives
+  the same ones, such as "Saltmere VI, The" beside `[SALTMERE, THE 06]`.
+
+In every other case, Axis offers the book, and you choose. It also only
+offers the book when the name has words that can mean another book, such as
+"(Part 2)", "(Sample)" or `[SALTMERE 01-03]`.
+
+The names of the folders come after the name of the file. A folder that
+can't be a person's, such as `Top 100 Tales of the Sea`, `Ebooks 2019` or
+`Fantasy Pack`, isn't an author.
+
+Axis also offers, and never takes by itself, a book that comes close:
+
+- **A slip in the title.** The titles differ by one or two letters, such as
+  "Soulf of the Tide" and "Soul of the Tide", and the author is exactly the
+  same. Axis doesn't do this for a title of fewer than eight letters, or
+  when the numbers in the titles differ, such as "Saltmere 2" and "Saltmere
+  3".
+- **Two books in one file.** For a file titled "Grey & Lantern Hours", Axis
+  offers the book "Grey / Lantern Hours". When the file's ISBN is that of
+  "Grey" alone, Axis looks the two up together.
 
 An ISBN that the file gives settles more: its book is the file's when one
 of the two titles ends with the other after a series, as "Saltmere 7 -
 Grey" does with "Grey", and when the author, misspelled inside the file, is
 right in the file's name. A volume alone, such as "Book Two", settles
 nothing.
+
+An ISBN can also be that of a comic, a play or a study guide of the novel
+that the file says it is, such as "Notes on Grey" for a file titled "Grey".
+Axis then looks the novel up and offers it first, and you choose.
 
 ## The checklist on the dashboard
 
@@ -814,6 +869,11 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   (`tests/test-web-books.c`). A title with a note of its edition is covered
   by `tests/test-identify-books.c` and `tests/test-meta-hardcover.c`, and
   the import folder's reason by `tests/test-books-import-folder.c`.
+- The name of a file as the source of its book, titles that are numbers,
+  folders that aren't an author's, slips in a title, two books in one file
+  and the ISBN of a study guide are covered by the same three programs on
+  2026-12-23, with made-up names and a stand-in Hardcover. Not run against
+  the real Hardcover, or with real files.
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,

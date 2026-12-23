@@ -65,7 +65,9 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_MODULE_ID              "books"
 
 /* The address Axis names in its requests to Open Library (with it Open
- * Library takes three requests a second, without it one). */
+ * Library takes three requests a second, without it one), and to the hosts of a
+ * direct source whose definition says that they ask for one, while that source
+ * is on. */
 #define AXIS_BOOKS_SETTING_CONTACT        "books.contact"
 
 /* The Hardcover client: the id of the Axis project's own client at
@@ -123,7 +125,8 @@ G_BEGIN_DECLS
  *   such profile or folder); the message names the field
  * @AXIS_BOOKS_ERROR_REFUSED: a grab refused by a rule, or one that needs a
  *   tick it did not have
- * @AXIS_BOOKS_ERROR_IN_FLIGHT: a grab of the book is in flight
+ * @AXIS_BOOKS_ERROR_IN_FLIGHT: a grab of the book is in flight, or a file
+ *   of an import folder is on its way to it
  * @AXIS_BOOKS_ERROR_UNUSABLE: no usable download client, or the book's
  *   folder is not online
  * @AXIS_BOOKS_ERROR_EXPIRED: the search that found the release has expired
@@ -218,7 +221,7 @@ axis_book_state_label(AxisBookState state);
  * @monitored: whether Axis looks for it
  * @profile_id, @profile: its format profile
  * @root_id, @root: (nullable): its library folder, 0 and %NULL for none
- * @added_how: "hand" (later stages: "series", "author", "request")
+ * @added_how: "hand", "series", "author", "import_folder" or "request"
  * @added_by: (nullable): who added it
  * @added_us: when it was added (real time)
  * @searching: a search of it is queued or running (not a manual search's)
@@ -443,9 +446,11 @@ axis_books_hardcover_client_choose(
 	const gchar *built_in
 );
 
-/* Whether a contact for Open Library is set. */
-gboolean
-axis_books_contact_set(AxisBooks *self);
+/* The contact address that is told to the services which ask programs for one
+ * (Open Library, and a direct source whose definition says so); %NULL when none
+ * is set, or not a valid one (transfer full). */
+gchar *
+axis_books_contact(AxisBooks *self);
 
 /* The provider books are looked up with: the first that serves books and
  * is able to answer (Hardcover while Axis is signed in to it with budget
@@ -488,6 +493,8 @@ axis_books_cover_provider(AxisBooks *self);
  * @stored_only: add it from what is stored, asking no provider for its
  *   whole record or a cover (a follow, which keeps to its share of the
  *   provider's day; the record is fetched when its page is opened)
+ * @by_request: (stage 7) an approved request adds it: it is added as
+ *   'request'
  */
 typedef struct
 {
@@ -498,6 +505,7 @@ typedef struct
 	gint64       follow_id;
 	const gchar *how;
 	gboolean     stored_only;
+	gboolean     by_request;
 } AxisBooksAdd;
 
 /**
@@ -521,6 +529,61 @@ axis_books_add(
 	GError             **error
 );
 
+/**
+ * axis_books_add_prepare:
+ * @asker: the account of a person who is not an administrator and for whom
+ *   the work is read (axis_meta_get_title_for()); 0 for anyone else
+ *
+ * The part of an add that asks the providers: the work's whole record and a
+ * cover, when they answer in time.  Call it before axis_books_add_on(), with
+ * no connection held.  Fails with %AXIS_BOOKS_ERROR_NOT_FOUND for no such
+ * title and with %AXIS_BOOKS_ERROR_INVALID for one that is not a book.
+ */
+gboolean
+axis_books_add_prepare(
+	AxisBooks  *self,
+	gint64      asker,
+	gint64      title_id,
+	GError    **error
+);
+
+/**
+ * axis_books_add_on:
+ * @conn: a connection with a transaction open, which the caller ends
+ *
+ * The part of an add that writes, inside the caller's transaction, so that
+ * what the caller records commits with the book or not at all (stage 7: an
+ * approved request).  Fails as axis_books_add(); after a refusal
+ * (%AXIS_BOOKS_ERROR_INVALID, %AXIS_BOOKS_ERROR_EXISTS with @book_id set)
+ * nothing was written and the transaction can go on, after any other failure
+ * it must be rolled back.
+ */
+gboolean
+axis_books_add_on(
+	AxisBooks           *self,
+	AxisDbConn          *conn,
+	const AxisBooksAdd  *add,
+	const gchar         *user,
+	gint64              *book_id,
+	GError             **error
+);
+
+/* Lets a managed book be looked for again, inside the caller's transaction,
+ * with @text in its history: one that a person stopped is monitored, and one
+ * with no library folder gets @root_id.  Nothing for one that is looked for;
+ * a folder that it has stays.  Fails with %AXIS_BOOKS_ERROR_NOT_FOUND, with
+ * nothing written, for a book that is not there (any more). */
+gboolean
+axis_books_look_again_on(
+	AxisBooks    *self,
+	AxisDbConn   *conn,
+	gint64        book_id,
+	gint64        root_id,
+	const gchar  *user,
+	const gchar  *text,
+	GError      **error
+);
+
 /* Changes a book's profile, folder (0: none) and monitoring; recorded in
  * its history when anything changed. */
 gboolean
@@ -535,7 +598,9 @@ axis_books_edit(
 );
 
 /* Stops managing a book (its work stays in the metadata layer); its
- * history keeps its name. */
+ * history keeps its name.  Refused with %AXIS_BOOKS_ERROR_IN_FLIGHT, saying
+ * what to wait for, while Axis moves a file of an import folder to the book,
+ * or a file of it that one replaced to the recycle folder. */
 gboolean
 axis_books_remove(
 	AxisBooks    *self,
@@ -626,6 +691,119 @@ axis_books_find_titles(
 	GArray       *title_ids,
 	GHashTable  **books,
 	GError      **error
+);
+
+/**
+ * AxisBooksWork:
+ * @title_id: a stored work
+ * @book_id: its managed book, 0 for none
+ * @looked_for: that book is monitored and has a library folder, without
+ *   which nothing is searched for it
+ * @had: a file of it is in the library or was handed over, or, for a work
+ *   that is not managed, identification found a file of it in a Books folder
+ *   or a Calibre library that Axis reads holds it
+ * @in_flight: it is downloading, or its download or hand-over is on its way
+ * @blocked: only a person can go on: its import is blocked, or its file was
+ *   not taken from the ingest folder in time
+ * @failed: its last grab failed, and nothing of the above holds
+ * @removed: a person removed a book of it from Books at some time
+ * @future, @published, @precision: its first publication is after today, and
+ *   when it is (as AxisBookFacts)
+ *
+ * (Stage 7.)  What Books has of a work, for the requests layer.
+ */
+typedef struct
+{
+	gint64                 title_id;
+	gint64                 book_id;
+	gboolean               looked_for;
+	gboolean               had;
+	gboolean               in_flight;
+	gboolean               blocked;
+	gboolean               failed;
+	gboolean               removed;
+	gboolean               future;
+	gchar                 *published;
+	AxisMetaDatePrecision  precision;
+} AxisBooksWork;
+
+void
+axis_books_work_free(AxisBooksWork *work);
+
+/* What Books has of the stored works @title_ids: a table of title id
+ * (gint64 *) to AxisBooksWork, one for each that is a book.  Two statements,
+ * read from the tables whether the module is on or off. */
+gboolean
+axis_books_works(
+	AxisBooks     *self,
+	const GArray  *title_ids,
+	GHashTable   **works,
+	GError       **error
+);
+
+/**
+ * AxisBooksAlike:
+ * @title_id: a work that looks like the same book as another
+ * @book_id: its managed book, 0 for none
+ * @removed: a person removed its book from Books, and none is managed now
+ * @label: "The Saltmere Ledger by Ann Example"
+ */
+typedef struct
+{
+	gint64    title_id;
+	gint64    book_id;
+	gboolean  removed;
+	gchar    *label;
+} AxisBooksAlike;
+
+void
+axis_books_alike_free(AxisBooksAlike *alike);
+
+/**
+ * axis_books_find_alike:
+ * @conn: the connection to read on
+ * @title_ids: (element-type gint64): the works to look for
+ * @others: (nullable) (element-type gint64): works to compare with besides
+ *   those that Books manages, has or had and a person removed
+ * @alike: (out): title id (gint64 *) -> GPtrArray of AxisBooksAlike, the
+ *   managed ones first, at most five; no entry for a work with none
+ *
+ * (Stage 7.)  The works that look like the same book as each of @title_ids:
+ * an author's family name in common, and titles that fit
+ * (axis_books_title_fits()), or the title of one is that of an edition of the
+ * other (a translation listed as a work of its own).  Where one of the two
+ * names no author, the titles alone decide.  Evidence for a person: two books
+ * can have one title and one author.
+ */
+gboolean
+axis_books_find_alike(
+	AxisBooks     *self,
+	AxisDbConn    *conn,
+	const GArray  *title_ids,
+	const GArray  *others,
+	GHashTable   **alike,
+	GError       **error
+);
+
+/**
+ * axis_books_other_languages:
+ * @profile_id: a format profile; 0 for none
+ * @languages: (out): title id (gint64 *) -> the languages of the work's
+ *   editions in words ("French", "French and German"), for each work of
+ *   @title_ids whose editions are all in languages that @profile_id does not
+ *   take; none when the profile takes any
+ *
+ * (Stage 7.)  A search with that profile finds nothing for such a work: a
+ * translation, most often.
+ */
+gboolean
+axis_books_other_languages(
+	AxisBooks     *self,
+	AxisDbConn    *conn,
+	const GArray  *title_ids,
+	gint64         profile_id,
+	GHashTable   **languages,
+	GError       **error
 );
 
 /**

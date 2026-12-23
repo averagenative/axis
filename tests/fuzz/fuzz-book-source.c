@@ -11,6 +11,7 @@
  *
  *  - a definition is read or refused with a reason, never both, and is
  *    usable exactly when it names no need;
+ *  - the hosts that are told a contact address are of its own list, each once;
  *  - its limits, hosts and steps are within their bounds, a last step reads
  *    nothing, and a redirect is expected of the step before it alone, which
  *    reads nothing either and whose address the last step asks;
@@ -104,6 +105,23 @@ check_source(const AxisDefSource *source)
 	}
 	if (!axis_def_source_same_hosts(source, source))
 		fail(__LINE__);
+	if (source->contacts->len > source->hosts->len || (source->contacts->len > 0) !=
+	    axis_def_source_tells_contact(source, NULL))
+		fail(__LINE__);
+	for (i = 0; i < source->contacts->len; i++) {
+		const gchar *host = g_ptr_array_index(source->contacts, i);
+		guint k;
+		guint n = 0;
+
+		for (k = 0; k < source->hosts->len; k++)
+			n += strcmp(g_ptr_array_index(source->hosts, k), host) == 0 ? 1 : 0;
+		if (n == 0 || !axis_def_source_tells_contact(source, host))
+			fail(__LINE__);
+		for (k = 0; k < i; k++) {
+			if (strcmp(g_ptr_array_index(source->contacts, k), host) == 0)
+				fail(__LINE__);
+		}
+	}
 	if (!axis_def_usable(source->def))
 		return;
 	if (source->wait_s > axis_def_source_longest_wait(source) || (source->def->paths->len > 1 &&

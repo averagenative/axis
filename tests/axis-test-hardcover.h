@@ -75,6 +75,10 @@ struct _AxisTestHardcover
 	gchar                *author_body;	/* (nullable) the answer for the first page of 8100001 instead */
 	gchar                *work_body;	/* (nullable) the answer for the work 9100003 instead */
 	gchar                *books_body;	/* (nullable) the answer for the books of any search instead */
+	GHashTable           *searches;	/* (nullable) the plain search's words -> the books it finds; any other
+					 * words then find none */
+	gchar                *searched;	/* the words of the last plain search */
+	GString              *asked;	/* the words of every plain search, "; " between them */
 	gboolean              signin_in_errors;	/* a token it does not take is answered as Hasura does: a 200
 					 * with an "invalid-jwt" error, not a 401 */
 	guint                 author_pages;	/* the author 8100002 ("Bea Sample"): this many full pages of
@@ -128,6 +132,19 @@ axis_test_hardcover_set_answer(
 	gboolean           books,
 	const gchar       *body
 );
+
+/* From the first call on, a search finds only what these calls say: the
+ * books @body (an answer's text) for exactly the words @words. */
+void
+axis_test_hardcover_set_search(
+	AxisTestHardcover *self,
+	const gchar       *words,
+	const gchar       *body
+);
+
+/* The words of every search since the last call, "; " between them. */
+gchar *
+axis_test_hardcover_take_asked(AxisTestHardcover *self);
 
 /* Sets signin_in_errors under the lock. */
 void

@@ -7540,7 +7540,7 @@ test_default_source(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "and TheTVDB lists no episode of it");
 	assert_contains(reply.body, "value=\"tmdb\"");
 	assert_contains(reply.body, "numbering</button>");
-	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, ">Try adding it again</button>");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT, kumo), ==, 0);
 	/* The offered add: TMDb's numbering for this one. */
@@ -7653,7 +7653,7 @@ order_arrives(
 /*
  * tvdb-keys-and-default-source: TheTVDB's whole order has a wait of its own,
  * and when it does not come in time the add says so, as a wait that ended,
- * and offers "Try again" beside TMDb's numbering: the order arrives
+ * and offers "Try adding it again" beside TMDb's numbering: the order arrives
  * meanwhile and the add then follows TheTVDB.  A TMDb record that could not
  * be read in time is said as such, never as "names no TheTVDB series".
  */
@@ -7683,11 +7683,11 @@ test_default_source_waits(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 409);
 	assert_contains(reply.body, "and TheTVDB did not give its episodes just now (TheTVDB did not answer within 1 s)");
 	assert_lacks(reply.body, "names no TheTVDB series");
-	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, ">Try adding it again</button>");
 	assert_contains(reply.body, "Add it with TMDb's numbering</button>");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT, title), ==, 0);
-	/* The fetch went on; "Try again" posts the same add, and it follows
+	/* The fetch went on; "Try adding it again" posts the same add, and it follows
 	 * TheTVDB now. */
 	g_assert_true(order_arrives(fx, title));
 	reply = post_as(fx, fx->admin, page, "/series", form);
@@ -7742,7 +7742,7 @@ test_default_source_waits(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(reply.status, ==, 409);
 	assert_contains(reply.body, "TMDb's record of it, which names its TheTVDB series, could not be read just now (");
 	assert_lacks(reply.body, "names no TheTVDB series for it");
-	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, ">Try adding it again</button>");
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(qi(fx, "SELECT count(*) FROM series WHERE title_id = %" G_GINT64_FORMAT, hung), ==, 0);
 	g_assert_true(axis_settings_set(fx->settings, AXIS_TV_SETTING_NEW_SOURCE, "tmdb", &error));

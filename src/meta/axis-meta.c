@@ -306,6 +306,7 @@ axis_meta_new(
 	g_cond_init(&self->done);
 	self->inflight = g_hash_table_new(g_str_hash, g_str_equal);
 	self->answered = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	self->share = axis_meta_share_new();
 	return self;
 }
 
@@ -353,6 +354,10 @@ axis_meta_stop(AxisMeta *self)
 			g_thread_pool_free(entry->threads, TRUE, TRUE);
 			entry->threads = NULL;
 		}
+		if (entry->art_threads != NULL) {
+			g_thread_pool_free(entry->art_threads, TRUE, TRUE);
+			entry->art_threads = NULL;
+		}
 		if (entry->signin != NULL)
 			axis_meta_signin_stop(entry);
 	}
@@ -371,6 +376,7 @@ axis_meta_unref(AxisMeta *self)
 	g_ptr_array_unref(self->providers);
 	g_ptr_array_unref(self->references);
 	g_hash_table_unref(self->inflight);
+	axis_meta_share_free(self->share);
 	g_hash_table_unref(self->answered);
 	g_mutex_clear(&self->lock);
 	g_cond_clear(&self->done);
@@ -948,6 +954,7 @@ lookup_answer(
 	} else if (wait_ms > 0) {
 		answer->saved = TRUE;
 		answer->problem = problem_text(asked);
+		answer->held = g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_SHARE);
 		if (g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE))
 			answer->unreadable = axis_meta_fetch_unreadable_why(asked, entry->info);
 	}
@@ -977,6 +984,22 @@ axis_meta_search(
 gboolean
 axis_meta_search_page(
 	AxisMeta              *self,
+	const gchar           *provider,
+	AxisMetaKind           kind,
+	const gchar           *text,
+	gint                   year,
+	guint                  page,
+	guint                  wait_ms,
+	AxisMetaSearchAnswer  *answer,
+	GError               **error
+){
+	return axis_meta_search_page_for(self, 0, provider, kind, text, year, page, wait_ms, answer, error);
+}
+
+gboolean
+axis_meta_search_page_for(
+	AxisMeta              *self,
+	gint64                 asker,
 	const gchar           *provider,
 	AxisMetaKind           kind,
 	const gchar           *text,
@@ -1017,7 +1040,18 @@ axis_meta_search_page(
 	pending->query = g_strdup(key);
 	pending->number = year;
 	pending->page = page;
+	pending->asker = asker;
 	return lookup_answer(self, entry, kind, lookup, key, year, pending, wait_ms, answer, error);
+}
+
+void
+axis_meta_share_set_clock(
+	AxisMeta *self,
+	gint64    at_us
+){
+	g_mutex_lock(&self->lock);
+	self->share_clock_us = at_us;
+	g_mutex_unlock(&self->lock);
 }
 
 gboolean
@@ -1140,6 +1174,7 @@ answered_us(
 static gboolean
 title_answer(
 	AxisMeta              *self,
+	gint64                 asker,
 	AxisMetaProviderEntry *entry,
 	AxisMetaKind           kind,
 	const gchar           *id,
@@ -1168,6 +1203,7 @@ title_answer(
 		AxisMetaPending *pending = axis_meta_pending_new(AXIS_META_ASK_TITLE, entry);
 
 		pending->began_us = began;
+		pending->asker = asker;
 		pending->key = g_strdup_printf("title:%s:%d:%s", entry->info->name, (gint)kind, id);
 		pending->kind = kind;
 		pending->text = g_strdup(id);
@@ -1181,6 +1217,7 @@ title_answer(
 		} else if (wait_ms > 0) {
 			answer->saved = TRUE;
 			answer->problem = problem_text(asked);
+			answer->held = g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_SHARE);
 		}
 	}
 	if (answer->title != NULL) {
@@ -1213,12 +1250,24 @@ axis_meta_lookup(
 		return FALSE;
 	if (!axis_meta_id_valid(entry->info->name, id))
 		return invalid(error, "that is not one of the provider's identifiers");
-	return title_answer(self, entry, kind, id, wait_ms, answer, error);
+	return title_answer(self, 0, entry, kind, id, wait_ms, answer, error);
 }
 
 gboolean
 axis_meta_get_title(
 	AxisMeta             *self,
+	gint64                title_id,
+	guint                 wait_ms,
+	AxisMetaTitleAnswer  *answer,
+	GError              **error
+){
+	return axis_meta_get_title_for(self, 0, title_id, wait_ms, answer, error);
+}
+
+gboolean
+axis_meta_get_title_for(
+	AxisMeta             *self,
+	gint64                asker,
 	gint64                title_id,
 	guint                 wait_ms,
 	AxisMetaTitleAnswer  *answer,
@@ -1256,7 +1305,7 @@ axis_meta_get_title(
 			answer->fetched_us = answer->title->fetched_us;
 		return ok;
 	}
-	return title_answer(self, entry, stored->kind, stored->provider_id, wait_ms, answer, error);
+	return title_answer(self, asker, entry, stored->kind, stored->provider_id, wait_ms, answer, error);
 }
 
 gboolean

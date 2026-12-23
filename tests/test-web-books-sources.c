@@ -9,7 +9,8 @@
  * this page.  And the page as an administrator uses it: a source that Axis
  * ships installed, its host set, confirmed and switched on; one installed from
  * a file, and files that are refused; a key that is never shown; lower
- * limits; the source removed.  And of the IRC source (web-shell: An IRC
+ * limits; the source removed; and Project Gutenberg and Standard Ebooks from the
+ * page alone, with the contact address that the first asks for.  And of the IRC source (web-shell: An IRC
  * network; books: Results as they arrive): its card, its forms, its notices and
  * its part of a book's manual search, with no connection to anything.
  */
@@ -419,6 +420,137 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	g_free(n);
 	n = axis_test_sources_q(&fx->s, "SELECT enabled FROM book_source WHERE kind <> 'irc'");
 	g_assert_cmpstr(n, ==, "f");
+}
+
+/* A definition that Axis ships, installed from its card; its row. */
+static gint64
+install_shipped(
+	Fixture     *fx,
+	const gchar *definition
+){
+	g_autofree gchar *form = g_strconcat("definition=", definition, NULL);
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM book_source WHERE definition_id = '%s'", definition);
+	g_autofree gchar *id = NULL;
+	AxisTestReply reply = post_as(fx, fx->admin, PAGE "/shipped", form);
+
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	id = axis_test_sources_q(&fx->s, "%s", sql);
+	g_assert_nonnull(id);
+	return g_ascii_strtoll(id, NULL, 10);
+}
+
+/*
+ * Project Gutenberg from the page alone (spec: A contact address that is asked
+ * for).  Its card says what its terms permit, that it wants a contact address,
+ * which host gets it, and where it is set; it is not switched on without one,
+ * however it is asked; the card says that the address goes there before the
+ * switch; and when it is taken away, the card says why nothing is asked.
+ * Standard Ebooks asks for none, and says nothing of one.
+ */
+static void
+test_public_domain(Fixture *fx, gconstpointer data)
+{
+	static const gchar link[] = "<a href=\"/admin/settings#module-books\">Set the contact address in Settings</a>";
+	g_autofree gchar *before = page_as(fx, fx->admin, PAGE);
+	g_autofree gchar *offered = card_of(before, "shipped-axis-project-gutenberg");
+	g_autofree gchar *offered_other = card_of(before, "shipped-axis-standard-ebooks");
+	g_autofree gchar *card_id = NULL;
+	g_autofree gchar *other_id = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+	gint64 other;
+
+	/* By name. */
+	g_assert_true(strstr(before, "id=\"shipped-axis-library-genesis\"") < strstr(before, "id=\"shipped-axis-project-gutenberg\""));
+	g_assert_true(strstr(before, "id=\"shipped-axis-project-gutenberg\"") < strstr(before, "id=\"shipped-axis-standard-ebooks\""));
+	assert_has(offered, "Not installed");
+	assert_has(offered, "In your country a book may still be under copyright: that is yours to check.");
+	assert_has(offered, "Public domain");
+	assert_has(offered, "Its terms permit automated clients by a stated route, which this definition takes.");
+	assert_has(offered, "href=\"https://www.gutenberg.org/policy/terms_of_use.html\"");
+	assert_has(offered, "www.gutenberg.org, gutenberg.pglaf.org");
+	assert_has(offered, "At most 100 a day and 3 a minute");
+	assert_has(offered, "At most 20 a day and 1 a minute");
+	assert_has(offered, "None is set. The source asks programs for one, and Axis would send it to www.gutenberg.org alone.");
+	assert_has(offered, "Installed, it is off: you then set your contact address, and switch it on.");
+	assert_has(offered, link);
+	assert_has(offered_other, "Not installed");
+	assert_has(offered_other, "Its terms do not say whether automated clients are permitted.");
+	assert_has(offered_other, "In your country a book may still be under copyright: that is yours to check.");
+	assert_has(offered_other, "Installed, it is off until you switch it on.");
+	assert_lacks(offered_other, "contact address");
+
+	id = install_shipped(fx, "axis-project-gutenberg");
+	other = install_shipped(fx, "axis-standard-ebooks");
+	card_id = g_strdup_printf("source-%" G_GINT64_FORMAT, id);
+	other_id = g_strdup_printf("source-%" G_GINT64_FORMAT, other);
+	{
+		g_autofree gchar *page = page_as(fx, fx->admin, PAGE);
+		g_autofree gchar *card = card_of(page, card_id);
+		g_autofree gchar *second = card_of(page, other_id);
+
+		assert_has(card, "Off: Axis asks it nothing.");
+		assert_has(card, "Project Gutenberg asks programs for a contact address, and none is set. Set yours in Settings: until "
+			"then, Axis asks Project Gutenberg nothing.");
+		assert_has(card, link);
+		assert_lacks(card, "Switch Project Gutenberg on");
+		assert_has(second, "Switch Standard Ebooks on, although its terms do not say whether programs such as Axis are "
+			"permitted");
+		assert_lacks(second, "contact address");
+	}
+	refused_for(fx, id, "on", "", "Project Gutenberg asks programs for a contact address, and none is set.");
+	refused_for(fx, id, "on", "confirm=yes&name=Project+Gutenberg", "and none is set.");
+	refused_for(fx, other, "on", "", "The terms of Standard Ebooks do not say");
+	act(fx, other, "on", "confirm=yes&name=Standard+Ebooks", "on");
+
+	g_assert_true(axis_settings_set(fx->s.settings, AXIS_BOOKS_SETTING_CONTACT, "ledgers@books.example", &error));
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *page = page_as(fx, fx->admin, PAGE);
+		g_autofree gchar *card = card_of(page, card_id);
+		g_autofree gchar *second = card_of(page, other_id);
+
+		assert_has(card, "ledgers@books.example. The source asks programs for one: once it is on, Axis sends it to "
+			"www.gutenberg.org with each request there, and to no other host.");
+		/* Said once more where it is decided. */
+		assert_has(card, "It also sends www.gutenberg.org your contact address, ledgers@books.example, with each request, "
+			"because Project Gutenberg asks programs whom to contact. You can change the address in ");
+		assert_has(card, "Switch Project Gutenberg on");
+		assert_lacks(card, "and none is set");
+		assert_lacks(card, link);
+		assert_lacks(second, "ledgers@books.example");
+	}
+	act(fx, id, "on", "", "on");
+	{
+		g_autofree gchar *page = page_as(fx, fx->admin, PAGE);
+		g_autofree gchar *card = card_of(page, card_id);
+
+		assert_has(card, ">On</span>");
+		assert_has(card, "ledgers@books.example. The source asks programs for one: Axis sends it to www.gutenberg.org with "
+			"each request there, and to no other host.");
+	}
+	/* Taken away: it stays on, and the card says why it is asked nothing. */
+	g_assert_true(axis_settings_set(fx->s.settings, AXIS_BOOKS_SETTING_CONTACT, "", &error));
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *page = page_as(fx, fx->admin, PAGE);
+		g_autofree gchar *card = card_of(page, card_id);
+
+		assert_has(card, "On, and not asked now");
+		assert_has(card, "Project Gutenberg asks programs for a contact address, and none is set.");
+		assert_has(card, link);
+		assert_has(card, "Switch Project Gutenberg off");
+	}
+	/* What the setting says of itself names who gets the address. */
+	{
+		const AxisSettingInfo *setting = axis_settings_lookup(fx->s.settings, AXIS_BOOKS_SETTING_CONTACT, NULL);
+
+		assert_has(setting->help, "Open Library");
+		assert_has(setting->help, "Project Gutenberg");
+		assert_has(setting->help, "The address goes nowhere else.");
+	}
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->s.site), ==, 0);
 }
 
 /* A newer version of a definition that Axis ships is offered, and installed
@@ -1510,6 +1642,7 @@ main(int argc, char **argv)
 
 	ADD_DB("/web/books/sources-switched-on", test_switched_on, NULL);
 	ADD_DB("/web/books/sources-library-genesis", test_library_genesis, NULL);
+	ADD_DB("/web/books/sources-public-domain", test_public_domain, NULL);
 	ADD_DB("/web/books/sources-newer", test_newer, NULL);
 	ADD_DB("/web/books/sources-from-file", test_from_file, NULL);
 	ADD_DB("/web/books/sources-key", test_key, NULL);

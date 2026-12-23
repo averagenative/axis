@@ -174,7 +174,11 @@ Axis SHALL convert a book's file only when it is of the MOBI family (Mobipocket,
 - **THEN** no copy is made, the book stays In library, and its page says that the file is locked by DRM and that Axis does not convert it, and offers Download of the file and no Read or Send
 
 #### Scenario: A PRC file
-- **WHEN** a download of "Copper Lanterns" holds only a file named `copper-lanterns.prc`
+- **WHEN** a download of "Copper Lanterns" holds only a file named `copper-lanterns.prc`, which is a Mobipocket book inside
+- **THEN** it is filed as a MOBI, named `.mobi`, and its EPUB copy is made
+
+#### Scenario: A PRC file that is no Mobipocket book
+- **WHEN** a download of "Copper Lanterns" holds only a file named `copper-lanterns.prc`, which does not begin as a Mobipocket book does
 - **THEN** it gives no book's file, and nothing is converted
 
 ### Requirement: The converter runs only in the helpers' sandbox
@@ -468,7 +472,7 @@ A PDF SHALL NOT be read in the browser, and a file of the MOBI family SHALL be r
 - **THEN** its page offers Download of the MOBI and no Read, and says why the copy could not be made
 
 ### Requirement: Books already on disk are known
-Identification SHALL read each book file in a Books folder that Axis keeps as the import reads it, filed as `Author/Title` or loose (at the folder's top, or in a folder of any other name), and SHALL match it to a work by its ISBN first, then by its title and authors, then, for a file filed as `Author/Title/` at the folder's top, by its folders' names. Two titles SHALL fit when they are the same folded, or when only one of them has a subtitle; two different subtitles SHALL NOT fit; a leading article on one side, and an author written "Last, First", SHALL be no matter; nor SHALL a trailing bracket that names a series, which SHALL also be left out of what the provider is asked. A trailing bracket of the file's own title that is only a note of the edition (it holds a word such as "bonus", "edition", "unabridged", "tie-in", "illustrated", "anniversary" or "deluxe", or starts with "with", "includes", "including", "plus" or "featuring" and names what comes with the book) SHALL be left out only when no work fits the title as the file writes it; a provider's title SHALL NOT be cut. A bracket that names a sample, an excerpt, a preview, an omnibus, a box set, a volume or a number other than a year or an anniversary SHALL stay. A file whose lookup the provider does not answer, or answers in a shape Axis cannot read, or answers with books left out of which none fits, SHALL wait with its own back-off while the other files are identified, its reason saying which. A match by an ISBN of an edition of the work, or by title and authors that only one work fits, SHALL be sure and linked. Of several works that fit, the one with exactly the file's title and one of its authors SHALL be taken; of two or more of those, the one that Books manages, else the first, and only from a provider that gives the most read first. A comic, a play or a guide of a book SHALL NOT be taken for the book. Only when no work fits SHALL the title be read without the series that starts it, and then the file's title and author swapped, for exactly that title and that name. Any other file SHALL wait for a person with what it says, and a file of the import folder that waits for its book SHALL be matched once more by newer rules of matching. A managed book with a linked file SHALL be In library and SHALL NOT be searched for. Identification SHALL change nothing on disk, and SHALL NOT move a loose file.
+Identification SHALL read each book file in a Books folder that Axis keeps as the import reads it, filed as `Author/Title` or loose (at the folder's top, or in a folder of any other name), and SHALL match it to a work by its ISBN first, then by its title and authors, then, for a file filed as `Author/Title/` at the folder's top, by its folders' names. Two titles SHALL fit when they are the same folded, or when only one of them has a subtitle; two different subtitles SHALL NOT fit; a leading article on one side, and an author written "Last, First", SHALL be no matter; nor SHALL a trailing bracket that names a series, which SHALL also be left out of what the provider is asked. A trailing bracket of the file's own title that is only a note of the edition (it holds a word such as "bonus", "edition", "unabridged", "tie-in", "illustrated", "anniversary" or "deluxe", or starts with "with", "includes", "including", "plus" or "featuring" and names what comes with the book) SHALL be left out only when no work fits the title as the file writes it; a provider's title SHALL NOT be cut. A bracket that names a sample, an excerpt, a preview, an omnibus, a box set, a volume or a number other than a year or an anniversary SHALL stay. A file whose lookup the provider does not answer, or answers in a shape Axis cannot read, or answers with books left out of which none fits, SHALL wait with its own back-off while the other files are identified, its reason saying which. A match by an ISBN of an edition of the work, or by title and authors that only one work fits, SHALL be sure and linked. Of several works that fit, the one with exactly the file's title and one of its authors SHALL be taken; of two or more of those, the one that Books manages, else the first, and only from a provider that gives the most read first. A comic, a play or a guide of a book SHALL NOT be taken for the book. Only when no work fits SHALL the title be read without the series that starts it, and then the file's title and author swapped, for exactly that title and that name. A title that is a number SHALL be the same title in digits and in words, and SHALL be asked for both ways when no one work has it as the file writes it. When nothing fits what the file says, its own name SHALL be read for a title, an author and a series, before its folders' names; the work with exactly that title and that author SHALL be taken only when the file names no other author and gives no title, or gives as its title only the series and the number that its name gives too, and in a Books folder it SHALL wait to be confirmed. A folder whose name is no person's SHALL NOT be an author. A work found by the name otherwise, a work by the same author whose title of eight letters or more differs by one or two letters and not in its numbers, and a work that names the same two books as the file's title SHALL be offered and SHALL NOT be taken. When the file's ISBN is that of a comic, a play or a guide of the book that the file says it is, the book SHALL be looked for and offered first, and neither SHALL be taken. A file that is not found SHALL cost the provider at most two lookups more than one that is. Any other file SHALL wait for a person with what it says, and a file of the import folder that waits for its book SHALL be matched once more by newer rules of matching. A managed book with a linked file SHALL be In library and SHALL NOT be searched for. Identification SHALL change nothing on disk, and SHALL NOT move a loose file.
 
 #### Scenario: Linked by ISBN
 - **WHEN** a Books folder holds an EPUB whose package document gives the ISBN of an edition of "The Saltmere Ledger"
@@ -497,6 +501,18 @@ Identification SHALL read each book file in a Books folder that Axis keeps as th
 #### Scenario: A title and an author swapped
 - **WHEN** a file says "Ann Example" by "The Copperfen Gate", and the provider lists "The Copperfen Gate" by Ann Example
 - **THEN** the file is matched to that work, and a file that says "Bo Example" by "The Copperfen Gate" waits for a person
+
+#### Scenario: A file named after its book
+- **WHEN** a file of the import folder named `Ann Example - [SALTMERE, THE 06] - Grey Harbor (v5.0).mobi` says it is "Saltmere VI, The" by Ann Example, and the provider lists "Grey Harbor" by Ann Example
+- **THEN** the file is filed as "Grey Harbor"; one that says "Saltmere VII, The", or "Tidewater", waits for a person with "Grey Harbor" offered
+
+#### Scenario: The ISBN of a study guide
+- **WHEN** a file says "Nineteen Thirty-One" by Ann Example with the ISBN of "Made-up Notes on Nineteen Thirty-One", and the provider lists the novel as "1931"
+- **THEN** the file waits for a person, with "1931" offered first and the study guide last
+
+#### Scenario: A slip of the pen
+- **WHEN** a file says "Soulf of the Tide" by Ann Example, and the provider lists "Soul of the Tide" by Ann Example
+- **THEN** the file waits for a person with that work offered; for a file that says "Saltmere 3", "Saltmere 2" is not offered
 
 #### Scenario: An answer with a book left out that no book fits
 - **WHEN** the provider's answer for a file of the import folder left out a book it could not read, and none of the others fits the file
@@ -556,7 +572,7 @@ An administrator SHALL be able to make a Books library folder of the kind "An im
 - **THEN** it is filed as it is, and its EPUB copy is made afterwards without holding the move up
 
 ### Requirement: An import folder moves nothing but what it filed
-Axis SHALL NOT move, rename, change or delete in an import folder a file that cannot be matched, a file of a book that already has a file, a file that its checks refuse (a file locked by DRM, broken, too large or too small, or of a format the profile does not take), a file that changed while Axis read or moved it, an archive, anything that is not a regular file, or a folder, even one that Axis emptied. A file of a book that already has a file SHALL NOT replace that file, and SHALL be listed on Duplicates beside it. A symbolic link SHALL NOT be followed. A move SHALL first rename the file into its volume's work area under a name that holds the item and the run, compare its device, inode, size and SHA-256 with what was checked, and give it back under its first name when they differ; a move to another disk SHALL be a copy whose SHA-256 is checked before the file in the import folder is removed.
+Axis SHALL NOT move, rename, change or delete in an import folder a file that cannot be matched, a file of a book that already has a file, a file that its checks refuse (a file locked by DRM, broken, too large or too small, or of a format the profile does not take), a file that changed while Axis read or moved it, an archive, anything that is not a regular file, or a folder, even one that Axis emptied. A file of a book that already has a file SHALL NOT replace that file unless a person asks for it for that one file (the requirement "A second copy replaces its book's file only when a person forces it"), and SHALL be listed on Duplicates beside it. A symbolic link SHALL NOT be followed. A move SHALL first rename the file into its volume's work area under a name that holds the item and the run, compare its device, inode, size and SHA-256 with what was checked, and give it back under its first name when they differ; a move to another disk SHALL be a copy whose SHA-256 is checked before the file in the import folder is removed.
 
 #### Scenario: A second file of a book
 - **WHEN** a person puts an AZW3 of "The Saltmere Ledger" into the import folder, and the book already has an EPUB
@@ -574,12 +590,63 @@ Axis SHALL NOT move, rename, change or delete in an import folder a file that ca
 - **WHEN** a file is replaced by another of the same name after its check and before its move
 - **THEN** the replacement is not moved, and the Import folder page says that the file changed while Axis moved it
 
+### Requirement: A second copy replaces its book's file only when a person forces it
+For a file in an import folder whose book already has a file in a Books folder that Axis keeps, an administrator SHALL be able to have Axis file it in place of the book's files ("Force import"), after a page that names the file, each file of the book that it replaces (every one that Axis lists as present), where those go and for how long, and what goes with them. Axis SHALL do it only for that file and for the files as the page showed them: a file, a file of the book or a destination that is not what the page showed any more SHALL be refused with a sentence, with nothing moved, both when the person confirms and when Axis begins. The word SHALL end with a change of any of these files, a dismiss, or a failure that leaves the file waiting, which the page SHALL say. At every moment, a stop included, the book's place SHALL hold its old file or the new one, whole; the old file SHALL go to the recycle folder of its own disk only once the new one is filed and recorded, or, when both have the same name, have its name in the recycle folder before the two names are exchanged at once. The book SHALL never be without a file in the library meanwhile, so that nothing is searched for, and its history SHALL say what was replaced by what, from where and by whom. When a stop left the two files in the middle and Axis cannot tell which of them has the book's name, it SHALL forget neither: it SHALL wait, say on the file's row what it waits for and what a person can do, and go on by itself once it can. Axis SHALL NOT say that the book keeps its file when that file is not at its place. While a file is on its way to a book, or a replaced one to the recycle folder, Axis SHALL refuse to remove the book, and the Books folder, and say what to wait for. The page that asks SHALL also name each other file that waits for the book and goes to the recycle folder because of this one, and for how long it is kept there, and SHALL say of those that stay that they do. Axis SHALL NOT replace a book's file from an import folder in any other way.
+
+#### Scenario: An EPUB in place of a MOBI
+- **WHEN** "The Saltmere Ledger" has a MOBI, an EPUB of it waits in the import folder, and a person selects Force import and confirms
+- **THEN** the EPUB is filed as the book's file, then the MOBI is moved to the recycle folder of its disk and deleted from there after `import.recycle_retention`, no search is queued, and the book's history names both files and the person
+
+#### Scenario: The same name
+- **WHEN** the book's file is an EPUB, and a person forces another EPUB that gets the same name
+- **THEN** the two are exchanged at once, the old one is in the recycle folder of its disk, and no other name of either is left
+
+#### Scenario: Something changed after the page was shown
+- **WHEN** the book's file changes on its disk after the page showed it, and the person confirms
+- **THEN** the page says that it is out of date, and neither file is moved
+
+#### Scenario: A stop in the middle
+- **WHEN** the daemon stops at any step of a forced import
+- **THEN** the book has its old file or the new one at its place, whole and listed in the library, and the next run finishes the import, or undoes what was begun when the book's file changed meanwhile
+
+#### Scenario: The book's folder is away after a stop
+- **WHEN** the daemon stops while two files of one name are being exchanged, and the book's folder is renamed, or cannot be opened, before the next run
+- **THEN** the file's row says that Axis waits for that folder and what to do, both files stay where they are, neither the book nor the Books folder can be removed, and the import ends within a minute of the folder being back
+
+#### Scenario: Another file that waits for the book
+- **WHEN** two EPUBs wait for "The Saltmere Ledger", which has a MOBI, "Clean up after filing" is on, and a person opens Force import for one of them
+- **THEN** the page names the other one and says that it goes to the recycle folder once the new file is filed, and for how long it is kept there; with the setting off, the page says that it stays
+
+#### Scenario: Never by itself
+- **WHEN** a better format of a book that has a file waits in the import folder and no person acts
+- **THEN** the book keeps its file, however long the other one waits
+
 ### Requirement: What an import folder cannot file waits for a person
-The Import folder page (`/books/import-folder`, for administrators) SHALL list each file in an import folder that needs a person, with its name, its folder, its format, its size, what it says of itself and the reason. For a file that cannot be matched, a person SHALL be able to choose its book by search, after which it SHALL be moved as a matched file, or to dismiss it, after which Axis SHALL leave it where it is and not look at it again while it stays unchanged. A provider that cannot be reached SHALL make a file wait and be tried again, never matched by a guess. Each file that needs a person, except an archive, SHALL be one notice that names the file and links to its row on that page.
+The Import folder page (`/books/import-folder`, for administrators) SHALL list each file in an import folder that needs a person, so that a person who has never seen the file can tell which book it is: headed by what the file says it is, or by its name when it gives no title, with its format, its size, about how many pages its text makes when the sizes that it states can be so, its ISBN, the reason, the first entries of an EPUB's contents, and its whole path. Each book that is offered for a file SHALL be shown with why it is offered and with what Axis has stored of its year, its series and the files that Books has of it; no provider SHALL be asked to show the page. What a file says SHALL be shown as text. For a file that cannot be matched, a person SHALL be able to choose its book by search, after which it SHALL be moved as a matched file, or to dismiss it, after which Axis SHALL leave it where it is and not look at it again while it stays unchanged. Trying the import of the same file again SHALL be offered only for a reason that can end another way without a change of the file. A provider that cannot be reached SHALL make a file wait and be tried again, never matched by a guess. Each file that needs a person, except an archive, SHALL be one notice that names the file and links to its row on that page.
 
 #### Scenario: No book found
 - **WHEN** the import folder holds `notes-17.epub`, whose package document gives no ISBN and the title "Untitled"
-- **THEN** the Import folder page lists it as "No book found", offers to choose the book or to dismiss it, and "Waiting for you" has one notice that names `notes-17.epub` and links to its row
+- **THEN** the Import folder page lists it, says that Axis found no book for it, offers to choose the book, with the search for its title done, or to dismiss it, and "Waiting for you" has one notice that names `notes-17.epub` and links to its row
+
+#### Scenario: Several novels in one file
+- **WHEN** an EPUB named `Harbor One.epub` says that it is "Harbor Nights" by Ann Example, gives the ISBN of "The Saltmere Ledger", holds the text of about 1,800 pages, and lists three novels in its contents
+- **THEN** its card is headed "Harbor Nights" by Ann Example, says that it has about 1,800 pages and may hold several books, lists the three novels under "What is in it", and offers "The Saltmere Ledger" with "The ISBN in the file is this book's"
+
+#### Scenario: Sizes that cannot be so
+- **WHEN** the directory of an EPUB states that an entry of 2,000 packed bytes unpacks to 40 MB
+- **THEN** the card tells no length, and nothing was unpacked to find that out
+
+#### Scenario: A download that did not finish
+- **WHEN** a file that its checks refuse as broken holds only zero bytes in a tenth or more of its blocks of 4 KiB
+- **THEN** its reason says that parts of the file are blank, as in a download that did not finish, and to get it again
+
+#### Scenario: A PRC file that is no book
+- **WHEN** the import folder holds a `.prc` file that does not begin as a Mobipocket book does
+- **THEN** the page lists it as passed by, it makes no notice, and it stays where it is
+
+#### Scenario: Nothing to try again
+- **WHEN** a file waits because it is locked by DRM, or because its book has a file
+- **THEN** its row does not offer to try the import again, and the second offers Force import
 
 #### Scenario: Chosen by hand
 - **WHEN** a person chooses "The Saltmere Ledger" for `notes-17.epub`
@@ -674,6 +741,40 @@ The host of a source whose domains move SHALL be a setting with no default: the 
 #### Scenario: A parked host
 - **WHEN** the host set for Library Genesis, `books-mirror.example`, answers a search with a page that has none of the parts that its definition reads
 - **THEN** the search is not recorded as "nothing found", the source is not asked for an hour, and its row says that `books-mirror.example` does not answer as Library Genesis does and may be parked or seized
+
+### Requirement: A direct source gets a contact address only when it asks for one
+A definition MAY name those of its listed hosts that ask programs for a contact address; one that names a host outside its list, or whose host is a setting, SHALL NOT be usable with it. Such a source SHALL be asked with a User-Agent that names Axis, its version and the address in `books.contact`, and only at the hosts so named: no other host of the source, no address that an answer gave, whatever its host, and no source whose definition does not ask SHALL be sent the address. While no valid address is set, the source SHALL NOT be switched on, and one that is on SHALL be asked nothing at any of its hosts, a request about to be made included; its row on Book sources SHALL say why and link to the setting. The row SHALL say before the switch which address goes to which host, and the setting SHALL name who gets it. Axis SHALL have no address of its own to send instead.
+
+#### Scenario: A contact address that is asked for
+- **WHEN** an administrator installs Project Gutenberg while `books.contact` is not set
+- **THEN** it cannot be switched on, and its row says that it asks programs for a contact address and links to the setting; once the address is set, the row says that it goes to `www.gutenberg.org` before it offers the switch
+
+#### Scenario: The contact address is taken away
+- **WHEN** Project Gutenberg is on, a release of it was grabbed, and the administrator empties `books.contact`
+- **THEN** no request is made to any of its hosts, the fetch fails without blame on the release or the source, and the row says why nothing is asked
+
+#### Scenario: Who is not told
+- **WHEN** a contact address is set, and Axis asks Standard Ebooks, the mirror of Project Gutenberg, or a file server that a source's answer named
+- **THEN** the User-Agent says "Axis" and no address
+
+### Requirement: Project Gutenberg and Standard Ebooks are asked as a person would
+The definition of Project Gutenberg SHALL ask its catalog feed for one page of results for each search, by the words of the first author and the title, and SHALL fetch the EPUB from a mirror. The definition of Standard Ebooks SHALL ask its public search page once for each search, by the title, and SHALL fetch the recommended EPUB. Neither SHALL ask any other address, and no link of a page SHALL be followed. Each SHALL be limited to at most 3 searches a minute and 100 a day, 1 file a minute and 20 a day, and 2 seconds between two requests, and its row SHALL say that its books may still be under copyright outside the United States. An entry of Project Gutenberg's list that is no book SHALL be left out. What a list does not state SHALL NOT be stated by Axis: a release of Project Gutenberg has no language, a profile takes it as any release that states none, and the import SHALL compare the language in the file with the profile.
+
+#### Scenario: From Project Gutenberg
+- **WHEN** its list has "The Saltmere Ledger" by Ann Example among authors, subjects and other books, and the book's profile takes English alone
+- **THEN** that release alone is accepted, its EPUB is fetched from the mirror by the book's number, and the file is imported when it says that it is in English
+
+#### Scenario: A book in another language
+- **WHEN** the file that came from Project Gutenberg says that it is in French, and the book's profile takes English alone
+- **THEN** its import is blocked and says so, and no file is filed
+
+#### Scenario: From Standard Ebooks
+- **WHEN** its search lists "The Saltmere Ledger" by Ann Example, and the release is grabbed
+- **THEN** exactly two requests are made, the search and the EPUB, and the hidden link on its pages is not asked
+
+#### Scenario: A file that is not there
+- **WHEN** the mirror, or Standard Ebooks, answers 404 for the file of a book that the source lists
+- **THEN** the release goes on the book's blocklist, and the source does not rest
 
 ### Requirement: Library Genesis is searched by plain requests and lists each file's MD5
 The definition of Library Genesis SHALL search it by plain HTTPS requests by title, author and ISBN, and SHALL read from each result the file's MD5, format, size, language, title and authors, and its ISBN where the result gives one. A result SHALL be a release of the book, judged by its profile as any release. The release SHALL be fetched from Library Genesis's own download pages, and the fetched file SHALL be checked against the MD5 that Library Genesis listed.

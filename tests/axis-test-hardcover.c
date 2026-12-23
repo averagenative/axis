@@ -127,6 +127,31 @@ axis_test_hardcover_set_answer(
 }
 
 void
+axis_test_hardcover_set_search(
+	AxisTestHardcover *self,
+	const gchar       *words,
+	const gchar       *body
+){
+	g_mutex_lock(&self->lock);
+	if (self->searches == NULL)
+		self->searches = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_hash_table_insert(self->searches, g_strdup(words), g_strdup(body));
+	g_mutex_unlock(&self->lock);
+}
+
+gchar *
+axis_test_hardcover_take_asked(AxisTestHardcover *self)
+{
+	gchar *asked;
+
+	g_mutex_lock(&self->lock);
+	asked = g_strdup(self->asked->str);
+	g_string_truncate(self->asked, 0);
+	g_mutex_unlock(&self->lock);
+	return asked;
+}
+
+void
 axis_test_hardcover_set_signin_in_errors(
 	AxisTestHardcover *self,
 	gboolean           in_errors
@@ -405,14 +430,27 @@ handle_query(
 		gboolean authors = strstr(body, "author_names") != NULL;
 		gboolean gus = q != NULL && strstr(q, "gus") != NULL;
 
-		if (gus && (g_strcmp0(page, "1") == 0 || g_strcmp0(page, "2") == 0))
+		if (!authors) {
+			g_free(self->searched);
+			self->searched = g_strdup(q);
+			g_string_append_printf(self->asked, "%s%s", self->asked->len > 0 ? "; " : "", q != NULL ? q : "");
+		}
+		if (self->searches != NULL)
+			name = g_strdup(q != NULL && g_hash_table_contains(self->searches, q) ? "search.json" :
+				"search-empty.json");
+		else if (gus && (g_strcmp0(page, "1") == 0 || g_strcmp0(page, "2") == 0))
 			name = g_strdup_printf("%s-gus-%s.json", authors ? "author" : "search", page);
 		else if (authors || gus || (q != NULL && strstr(q, "nothing") != NULL))
 			name = g_strdup("search-empty.json");
 		else
 			name = g_strdup("search.json");
 	} else if (strstr(body, "books(where") != NULL) {
-		if (self->books_body != NULL && strstr(body, "91003") == NULL)
+		const gchar *found = self->searches != NULL && self->searched != NULL ?
+			g_hash_table_lookup(self->searches, self->searched) : NULL;
+
+		if (found != NULL)
+			answer_json(answer, 200, g_bytes_new(found, strlen(found)));
+		else if (self->books_body != NULL && strstr(body, "91003") == NULL)
 			answer_json(answer, 200, g_bytes_new(self->books_body, strlen(self->books_body)));
 		else
 			name = g_strdup(strstr(body, "91003") != NULL ? "books-gus.json" :
@@ -499,6 +537,7 @@ axis_test_hardcover_new(void)
 	g_mutex_init(&self->lock);
 	self->spent = g_ptr_array_new_with_free_func(g_free);
 	self->given = g_ptr_array_new_with_free_func(g_free);
+	self->asked = g_string_new(NULL);
 	self->day_remaining = 4231;
 	self->api = axis_test_plex_new();
 	self->origin = axis_test_plex_base(self->api);
@@ -525,6 +564,9 @@ axis_test_hardcover_free(AxisTestHardcover *self)
 	g_free(self->author_body);
 	g_free(self->work_body);
 	g_free(self->books_body);
+	g_clear_pointer(&self->searches, g_hash_table_unref);
+	g_free(self->searched);
+	g_string_free(self->asked, TRUE);
 	g_ptr_array_unref(self->spent);
 	g_ptr_array_unref(self->given);
 	g_mutex_clear(&self->lock);

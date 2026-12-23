@@ -88,7 +88,7 @@ axis_books_convert_queue_in(
 
 /*
  * A conversion that someone waits on (a person's Read, an administrator's
- * Make an EPUB copy or Try again, a copy found gone), in its own
+ * Make an EPUB copy or Try the EPUB copy again, a copy found gone), in its own
  * transaction: the file's open one gets its job books.convert-now:<id>; with
  * none, a new one is made when the retry rule allows it, or always with
  * @try_again.  *@conversion_id: the conversion, 0 when none was made.

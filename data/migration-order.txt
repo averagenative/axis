@@ -144,5 +144,8 @@
 20261222040157_books_match_rules.sql
 20261222063247_books_sources.sql
 20261222222105_books_irc.sql
+20261223024431_books_force_import.sql
+20261223080124_books_import_cards.sql
+20261223111735_books_requests.sql
 20261223063840_api_tokens.sql
 20261223063940_folder_verdict_acceptance.sql

@@ -158,7 +158,8 @@ axis_web_actions_render(
 			htmx_element_add_class(HTMX_ELEMENT(area), place == AXIS_WEB_ACTION_PAGE ? "title-actions" :
 				place == AXIS_WEB_ACTION_DETAIL ? "title-detail" : place == AXIS_WEB_ACTION_NOTICE ?
 				"title-notices" : place == AXIS_WEB_ACTION_DISCOVER ? "discover-state" :
-				place == AXIS_WEB_ACTION_BAR ? "add-defaults-bar" : "card-actions");
+				place == AXIS_WEB_ACTION_BAR ? "add-defaults-bar" : place == AXIS_WEB_ACTION_OWN_PAGE ?
+				"title-actions" : place == AXIS_WEB_ACTION_ROW ? "row-actions" : "card-actions");
 		}
 		htmx_node_add_child(HTMX_NODE(area), piece);
 		g_object_unref(piece);

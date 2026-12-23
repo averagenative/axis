@@ -8137,7 +8137,8 @@ program_carries_name(
 		AxisImportFileKind kind = axis_import_file_kind(f->name, length);
 
 		if (kind == AXIS_IMPORT_FILE_VIDEO || kind == AXIS_IMPORT_FILE_SUBTITLE || kind == AXIS_IMPORT_FILE_ARCHIVE ||
-		    axis_book_file_format_of_name(f->name, length) != AXIS_BOOK_FORMAT_NONE)
+		    axis_book_file_format_of_name(f->name, length) != AXIS_BOOK_FORMAT_NONE ||
+		    axis_book_file_name_is_prc(f->name, length))
 			length -= strlen(more);
 	}
 	stem = g_strndup(f->name, length);

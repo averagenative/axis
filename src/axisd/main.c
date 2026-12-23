@@ -1688,10 +1688,10 @@ serve(
 	axis_web_browser_set_folder_titles(browser_ui, AXIS_MEDIA_MOVIES, AXIS_IDENTIFY_MODULE_ID,
 		axis_web_identify_folder_titles, identify);
 	axis_web_browser_set_folder_titles(browser_ui, AXIS_MEDIA_TV, AXIS_TV_MODULE_ID, axis_tv_folder_titles, tv);
-	/* Requests: a person who is not an administrator asks for a movie or for
-	 * seasons of a series, and an administrator decides.  An approval adds
-	 * the title through the two modules above, unchanged. */
-	requests = axis_requests_new(pool, settings, meta, movies, tv, storage, quality);
+	/* Requests: a person who is not an administrator asks for a movie, for
+	 * seasons of a series or for a book, and an administrator decides.  An
+	 * approval adds the title through the three modules above, unchanged. */
+	requests = axis_requests_new(pool, settings, meta, movies, tv, books, storage, quality);
 	/* Its page "Request portal" makes and revokes the portal's tokens. */
 	axis_requests_set_portal(requests, portal_tokens, axis_config_get_portal_port(config));
 	if (!axis_module_registry_register(registry, axis_requests_get_module(), requests, error))

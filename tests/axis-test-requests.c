@@ -134,7 +134,9 @@ axis_test_requests_new(void)
 	r->movies = axis_movies_new(r->t->pool, r->settings, r->meta, r->indexers, r->downloads, r->t->storage, r->quality);
 	r->tv = axis_tv_new(r->t->pool, r->settings, r->meta, r->indexers, r->downloads, r->t->storage, r->quality);
 	axis_tv_set_clock(r->tv, AXIS_TEST_REQUESTS_NOW_US);
-	r->requests = axis_requests_new(r->t->pool, r->settings, r->meta, r->movies, r->tv, r->t->storage, r->quality);
+	r->books = axis_books_new(r->t->pool, r->settings, r->meta, r->indexers, r->downloads, r->t->storage);
+	r->requests = axis_requests_new(r->t->pool, r->settings, r->meta, r->movies, r->tv, r->books, r->t->storage,
+		r->quality);
 	axis_requests_set_clock(r->requests, AXIS_TEST_REQUESTS_NOW_US);
 	axis_requests_set_zone(r->requests, utc);
 
@@ -182,6 +184,8 @@ axis_test_requests_declare(AxisTestRequests *r)
 	g_assert_true(axis_settings_add_table(r->settings, AXIS_MOVIES_MODULE_ID, axis_movies_get_module()->settings,
 		&error));
 	g_assert_true(axis_settings_add_table(r->settings, AXIS_TV_MODULE_ID, axis_tv_get_module()->settings, &error));
+	g_assert_true(axis_settings_add_table(r->settings, AXIS_BOOKS_MODULE_ID, axis_books_get_module()->settings,
+		&error));
 	g_assert_true(axis_settings_add_table(r->settings, AXIS_REQUESTS_MODULE_ID, axis_requests_get_module()->settings,
 		&error));
 	g_assert_no_error(error);
@@ -211,6 +215,8 @@ axis_test_requests_ready(AxisTestRequests *r)
 	g_assert_no_error(error);
 	r->profile_id = axis_test_requests_n(r, "SELECT id FROM quality_profile ORDER BY id LIMIT 1");
 	g_assert_cmpint(r->profile_id, >, 0);
+	r->book_profile = axis_test_requests_n(r, "SELECT id FROM book_profile ORDER BY id LIMIT 1");
+	g_assert_cmpint(r->book_profile, >, 0);
 	r->admin = axis_test_requests_person(r, "root", TRUE);
 	r->robin = axis_test_requests_person(r, "robin", FALSE);
 	r->sam = axis_test_requests_person(r, "sam", FALSE);
@@ -224,6 +230,7 @@ axis_test_requests_free(AxisTestRequests *r)
 	axis_requests_unref(r->requests);
 	axis_movies_unref(r->movies);
 	axis_tv_unref(r->tv);
+	axis_books_unref(r->books);
 	axis_downloads_stop(r->downloads);
 	axis_indexers_stop(r->indexers);
 	axis_meta_stop(r->meta);
@@ -272,8 +279,119 @@ axis_test_requests_set_defaults(AxisTestRequests *r)
 	defaults.movies_profile = r->profile_id;
 	defaults.series_root = r->series_root;
 	defaults.series_profile = r->profile_id;
+	defaults.keep_books = TRUE;
 	g_assert_true(axis_requests_set_defaults(r->requests, &defaults, &error));
 	g_assert_no_error(error);
+}
+
+/* The first value of a statement with parameters, as a number. */
+static gint64
+book_value(
+	AxisTestRequests *r,
+	const gchar      *sql,
+	guint             n_params,
+	const gchar     **params
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 value = 0;
+
+	g_assert_true(axis_db_pool_exec(r->t->pool, sql, n_params, params, &result, &error));
+	g_assert_no_error(error);
+	if (axis_db_result_get_n_rows(result) > 0)
+		axis_db_result_get_int64(result, 0, 0, &value);
+	return value;
+}
+
+gint64
+axis_test_requests_book(
+	AxisTestRequests *r,
+	const gchar      *title,
+	const gchar      *authors,
+	gint              year
+){
+	static guint made = 0;
+	g_autofree gchar *key = g_strdup_printf("OL%uW", 9100000 + ++made);
+	g_autofree gchar *year_text = g_strdup_printf("%d", year);
+	g_autofree gchar *id_text = NULL;
+	g_auto(GStrv) names = g_strsplit(authors != NULL ? authors : "", ", ", -1);
+	const gchar *title_params[] = { title, year_text, key };
+	const gchar *id_params[2];
+	gint64 id;
+	guint i;
+
+	id = book_value(r, "INSERT INTO meta_title (kind, title, year, release_date, date_precision, provider, provider_id,"
+		" detail_fetched_at, adult, overview) VALUES ('book', $1, $2::integer, make_date($2::integer, 3, 1), 'year',"
+		" 'openlibrary', $3, now(), false, 'A made-up book.') RETURNING id", 3, title_params);
+	id_text = g_strdup_printf("%" G_GINT64_FORMAT, id);
+	id_params[0] = id_text;
+	id_params[1] = key;
+	book_value(r, "INSERT INTO meta_external_id (title_id, kind, scheme, value) VALUES ($1::bigint, 'book', 'openlibrary',"
+		" $2) RETURNING title_id", 2, id_params);
+	for (i = 0; names[i] != NULL && names[i][0] != '\0'; i++) {
+		g_autofree gchar *position = g_strdup_printf("%u", i);
+		const gchar *credit_params[] = { id_text, position, names[i] };
+
+		book_value(r, "WITH known AS (SELECT id FROM meta_book_author WHERE name = $3 LIMIT 1),"
+			" fresh AS (INSERT INTO meta_book_author (name) SELECT $3 WHERE NOT EXISTS (SELECT 1 FROM known) RETURNING id)"
+			" INSERT INTO meta_book_credit (title_id, position, author_id, role) SELECT $1::bigint, $2::integer, id,"
+			" 'author' FROM (SELECT id FROM known UNION ALL SELECT id FROM fresh) a RETURNING author_id", 3, credit_params);
+	}
+	return id;
+}
+
+void
+axis_test_requests_edition(
+	AxisTestRequests *r,
+	gint64            title_id,
+	const gchar      *printed,
+	const gchar      *language
+){
+	g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, title_id);
+	const gchar *params[] = { id, printed, language };
+
+	book_value(r, "INSERT INTO meta_book_edition (title_id, title, language, format) VALUES ($1::bigint, $2, $3, 'ebook')"
+		" RETURNING id", 3, params);
+}
+
+gint64
+axis_test_requests_books_folder(AxisTestRequests *r)
+{
+	if (r->books_root == 0)
+		r->books_root = axis_test_library_add_root(r->t, r->volume_id, r->disk, "books", AXIS_MEDIA_BOOKS);
+	return r->books_root;
+}
+
+void
+axis_test_requests_set_book_defaults(AxisTestRequests *r)
+{
+	g_autoptr(GError) error = NULL;
+	AxisRequestDefaults defaults;
+
+	g_assert_true(axis_requests_get_defaults(r->requests, &defaults, &error));
+	g_assert_no_error(error);
+	defaults.books_root = axis_test_requests_books_folder(r);
+	defaults.books_profile = r->book_profile;
+	g_assert_true(axis_requests_set_defaults(r->requests, &defaults, &error));
+	g_assert_no_error(error);
+}
+
+gint64
+axis_test_requests_add_book(
+	AxisTestRequests *r,
+	gint64            title_id
+){
+	g_autoptr(GError) error = NULL;
+	AxisBooksAdd add;
+	gint64 id = 0;
+
+	memset(&add, 0, sizeof(add));
+	add.title_id = title_id;
+	add.root_id = axis_test_requests_books_folder(r);
+	add.monitored = TRUE;
+	g_assert_true(axis_books_add(r->books, &add, "root", &id, &error));
+	g_assert_no_error(error);
+	return id;
 }
 
 gchar *
@@ -375,6 +493,31 @@ axis_test_requests_movie_file(
 
 	axis_test_requests_n(r, "INSERT INTO movie_file (file_id, movie_id, quality) VALUES (%" G_GINT64_FORMAT ", %"
 		G_GINT64_FORMAT ", 'bluray_1080p') RETURNING file_id", file, movie_id);
+}
+
+void
+axis_test_requests_book_file(
+	AxisTestRequests *r,
+	gint64            book_id
+){
+	g_autofree gchar *path = g_strdup_printf("Made Up %" G_GINT64_FORMAT "/book", book_id);
+	gint64 file = library_file(r, axis_test_requests_books_folder(r), path);
+
+	axis_test_requests_n(r, "INSERT INTO book_file (book_id, file_id, format, size_bytes, came) VALUES (%"
+		G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'epub', 20000, 'import') RETURNING file_id", book_id, file);
+}
+
+gint64
+axis_test_requests_book_grab(
+	AxisTestRequests *r,
+	gint64            book_id,
+	const gchar      *close_reason
+){
+	g_autofree gchar *closed = close_reason != NULL ? g_strdup_printf("now(), '%s'", close_reason) : g_strdup("NULL, NULL");
+
+	return axis_test_requests_n(r, "INSERT INTO book_grab (book_id, release_name, protocol, name_key, closed_at,"
+		" close_reason) VALUES (%" G_GINT64_FORMAT ", 'Ann Example - Made Up [epub]', 'usenet', 'made-up-key', %s)"
+		" RETURNING id", book_id, closed);
 }
 
 void

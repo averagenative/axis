@@ -1,11 +1,11 @@
 /*
  * axis-requests.h - requests: a person who is not an administrator asks for
- * a movie or for seasons of a series, and an administrator decides
+ * a movie, for seasons of a series or for a book, and an administrator decides
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * (add-request-portal, slice P1: requests inside the engine.)  A request is a
- * person, a title, a kind (movie or series) and, for a series, a list of
- * seasons (0083_requests.sql).  The promises this layer keeps:
+ * person, a title, a kind (movie, series or book) and, for a series, a list of
+ * seasons (0083_requests.sql, books_requests).  The promises this layer keeps:
  *
  *  - A request carries nothing a person typed: a title's id, a kind, and
  *    seasons chosen as the whole series, the first, the latest or picked
@@ -41,6 +41,24 @@
  * No connection is held while another module is called: a decision is
  * recorded and committed first, and the title is placed after.
  *
+ * A book (add-books-module, stage 7, design.md section 10) is one work, never
+ * a series or an author, and differs in this:
+ *
+ *  - The Books module adds it inside the transaction that records the
+ *    decision: the two commit together or not at all, and a request whose
+ *    book cannot be added still waits.  There is no "could not be added".
+ *  - The switch never approves a work that is odd: a compilation, a part of a
+ *    book, one with no author, one a person removed from Books or stopped
+ *    there, one that looks like the same book as another that Books has or
+ *    that is asked for or closed to requests, or one whose whole record could
+ *    not be read, so that nobody can tell.  An administrator sees each of
+ *    them, and why; and an approval by hand adds no book that looks like
+ *    another which the administrator was not shown.
+ *  - While the Books module is off, rows of books are kept: administrators
+ *    read them and can decline one, and nobody else is told of them.
+ *  - The request portal does not know books yet: a request for one cannot be
+ *    made, listed or withdrawn through it.
+ *
  * Threads: everything here blocks on the database (and placing may ask the
  * details provider): call it from a worker thread.  Create, register and free
  * on the main thread.
@@ -55,6 +73,7 @@
 #include "core/axis-settings.h"
 #include "db/axis-db-pool.h"
 #include "meta/axis-meta.h"
+#include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies.h"
 #include "modules/tv/axis-tv.h"
 #include "quality/axis-quality-store.h"
@@ -67,15 +86,19 @@ G_BEGIN_DECLS
 #define AXIS_REQUESTS_SETTING_WINDOW         "requests.window"
 #define AXIS_REQUESTS_SETTING_MOVIES         "requests.movies_per_window"
 #define AXIS_REQUESTS_SETTING_SEASONS        "requests.seasons_per_window"
+#define AXIS_REQUESTS_SETTING_BOOKS          "requests.books_per_window"
 #define AXIS_REQUESTS_SETTING_AUTO_SEASONS   "requests.auto_max_seasons"
 #define AXIS_REQUESTS_SETTING_NEW_AUTO_MOVIES "requests.new_auto_movies"
 #define AXIS_REQUESTS_SETTING_NEW_AUTO_SERIES "requests.new_auto_series"
+#define AXIS_REQUESTS_SETTING_NEW_AUTO_BOOKS "requests.new_auto_books"
 #define AXIS_REQUESTS_SETTING_SHOW_WHO       "requests.show_who_asked"
 #define AXIS_REQUESTS_SETTING_PLUGINS_APPROVE "requests.plugins_may_approve"
 #define AXIS_REQUESTS_SETTING_MOVIES_ROOT    "requests.movies_root"
 #define AXIS_REQUESTS_SETTING_MOVIES_PROFILE "requests.movies_profile"
 #define AXIS_REQUESTS_SETTING_SERIES_ROOT    "requests.series_root"
 #define AXIS_REQUESTS_SETTING_SERIES_PROFILE "requests.series_profile"
+#define AXIS_REQUESTS_SETTING_BOOKS_ROOT     "requests.books_root"
+#define AXIS_REQUESTS_SETTING_BOOKS_PROFILE  "requests.books_profile"
 #define AXIS_REQUESTS_SETTING_PORTAL_DAY     "requests.portal_per_day"
 
 /* The default of requests.portal_per_day: what all requests made through the
@@ -112,7 +135,8 @@ G_BEGIN_DECLS
  * @AXIS_REQUESTS_ERROR_DECIDED: the request no longer waits (it was approved,
  *   declined or withdrawn already)
  * @AXIS_REQUESTS_ERROR_PLACEMENT: an approval needs a library folder and a
- *   quality profile, and neither the form nor the defaults gave both
+ *   quality profile (a book: a format profile), and neither the form nor the
+ *   defaults gave both
  * @AXIS_REQUESTS_ERROR_TOO_MANY: the person made %AXIS_REQUESTS_MAX_A_DAY
  *   requests in the last 24 hours, whatever became of them
  * @AXIS_REQUESTS_ERROR_PORTAL_FULL: the request came through the portal API,
@@ -122,6 +146,9 @@ G_BEGIN_DECLS
  *   and what the person's own such requests count today (withdrawn ones
  *   included) has reached AXIS_REQUESTS_PORTAL_SHARE_OF() of
  *   requests.portal_per_day: one person cannot use up the portal's day
+ * @AXIS_REQUESTS_ERROR_SAME_BOOK: an approval would add a book that looks like
+ *   the same book as another which the administrator was not shown; the
+ *   message names it
  */
 typedef enum
 {
@@ -134,7 +161,8 @@ typedef enum
 	AXIS_REQUESTS_ERROR_PLACEMENT,
 	AXIS_REQUESTS_ERROR_TOO_MANY,
 	AXIS_REQUESTS_ERROR_PORTAL_FULL,
-	AXIS_REQUESTS_ERROR_PORTAL_SHARE
+	AXIS_REQUESTS_ERROR_PORTAL_SHARE,
+	AXIS_REQUESTS_ERROR_SAME_BOOK
 } AxisRequestsError;
 
 /* One person's share of requests.portal_per_day (@ceiling): a third of it, at
@@ -149,10 +177,13 @@ axis_requests_error_quark(void);
 typedef enum
 {
 	AXIS_REQUEST_MOVIE,
-	AXIS_REQUEST_SERIES
+	AXIS_REQUEST_SERIES,
+	AXIS_REQUEST_BOOK
 } AxisRequestKind;
 
-/* "movie", "series" (stored, posted). */
+#define AXIS_REQUEST_N_KINDS 3
+
+/* "movie", "series", "book" (stored, posted). */
 const gchar *
 axis_request_kind_name(AxisRequestKind kind);
 
@@ -161,6 +192,13 @@ axis_request_kind_from_name(
 	const gchar     *name,
 	AxisRequestKind *kind
 );
+
+/* Whether the request portal and its API know @kind: movies and series, and
+ * not books yet (add-books-module, stage 7, part 2).  A request of another
+ * kind is refused, left out of a person's list and answered as one that does
+ * not exist there. */
+gboolean
+axis_request_kind_in_portal(AxisRequestKind kind);
 
 /**
  * AxisRequestDecision:
@@ -264,6 +302,7 @@ typedef enum
  * managed one's own, else movies.default_min_availability), and when it is
  * not, which day Axis looks for it from.
  * @AXIS_REQUEST_OUT_YES: out, or nothing to say (on disk, in flight, a series)
+ * (A book is out from its first publication on: %AXIS_REQUEST_OUT_RELEASE.)
  * @AXIS_REQUEST_OUT_HOME: from its home release date, TMDb's date to buy,
  *   rent or stream it
  * @AXIS_REQUEST_OUT_CINEMA: from its release date plus movies.released_after
@@ -345,7 +384,15 @@ typedef struct
 	gint64               end_us;
 	AxisRequestAllowance movies;
 	AxisRequestAllowance seasons;
+	AxisRequestAllowance books;
 } AxisRequestQuota;
+
+/* The allowance of @quota for @kind. */
+const AxisRequestAllowance *
+axis_request_quota_of(
+	const AxisRequestQuota *quota,
+	AxisRequestKind         kind
+);
 
 /* "2 of 5 left this week" ("today", "this month"); "No limit" for an
  * administrator; "None: you cannot ask for movies" for a limit of 0 (@kind
@@ -374,6 +421,8 @@ typedef struct _AxisRequests AxisRequests;
  * @movies: (nullable): the movies module; without it movies cannot be asked
  *   for
  * @tv: (nullable): the TV module; without it series cannot be asked for
+ * @books: (nullable): the Books module; without it books cannot be asked for,
+ *   and the rows there are of books are read, declined and withdrawn
  * @storage, @quality: (nullable): for the choices an approval offers
  *
  * Registers the requested and the closed titles as references of the metadata
@@ -388,6 +437,7 @@ axis_requests_new(
 	AxisMeta         *meta,
 	AxisMovies       *movies,
 	AxisTv           *tv,
+	AxisBooks        *books,
 	AxisStorage      *storage,
 	AxisQualityStore *quality
 );
@@ -578,7 +628,10 @@ typedef enum
  * @decision: its decision now (waiting, or approved without waiting)
  * @approved_how: (nullable): "auto", "existing" when it was approved at once
  * @wait_reason: (nullable): why it waits although the person's switch is on:
- *   "no_defaults", "defaults_gone", "too_many_seasons"
+ *   "no_defaults", "defaults_gone", "too_many_seasons"; of a book also
+ *   "compilation", "partial_book", "same_book", "removed_before",
+ *   "not_monitored", "unknown_author", "no_record".  An administrator's to
+ *   read
  * @seasons: (element-type gint): the seasons it lists
  * @left_available: (element-type gint): seasons left out because they are in
  *   the library
@@ -694,10 +747,18 @@ axis_requests_account_gone(
  *   neither given nor set as a default
  * @added: (out) (optional): the title was added (or found) and its search
  *   queued; %FALSE: the request is approved and its title could not be added
- *   (its add_error says why, for "Try again")
+ *   (its add_error says why, for "Try adding it again")
  *
  * Approves a request that waits (DECIDED when it no longer does; of two
  * decisions at the same moment one gets that), then places its title.
+ *
+ * A book is added in the transaction that approves its request: when it
+ * cannot be (INVALID with the Books module's reason, KIND_OFF while that
+ * module is off) nothing is decided and the request still waits; *@added is
+ * %TRUE whenever this succeeds.  A book that Books manages already keeps its
+ * own folder and format profile, and needs neither of them here.  One that
+ * looks like the same book as another is SAME_BOOK: axis_requests_approve_seen()
+ * approves it.
  */
 gboolean
 axis_requests_approve(
@@ -706,6 +767,21 @@ axis_requests_approve(
 	const gchar   *admin,
 	gint64         root_id,
 	gint64         profile_id,
+	gboolean      *added,
+	GError       **error
+);
+
+/* As axis_requests_approve(), by an administrator who was shown that the works
+ * @seen (nullable; gint64 title ids) look like the same book as the one asked
+ * for (AxisRequestInfo.alike): only another is SAME_BOOK. */
+gboolean
+axis_requests_approve_seen(
+	AxisRequests  *self,
+	const gchar   *public_id,
+	const gchar   *admin,
+	gint64         root_id,
+	gint64         profile_id,
+	const GArray  *seen,
 	gboolean      *added,
 	GError       **error
 );
@@ -776,9 +852,11 @@ axis_requests_set_title_closed(
 
 /**
  * AxisRequestPerson:
- * @auto_movies, @auto_series: the two switches
- * @movies_limit, @seasons_limit: the person's own limits, -1 for the
- *   installation's
+ * @auto_movies, @auto_series, @auto_books: the three switches
+ * @movies_limit, @seasons_limit, @books_limit: the person's own limits, -1
+ *   for the installation's
+ * @keep_books: for axis_requests_set_person(): what is set for books stays as
+ *   it is (a form that showed none of it, while the Books module is off)
  */
 typedef struct
 {
@@ -789,8 +867,11 @@ typedef struct
 	gboolean  disabled;
 	gboolean  auto_movies;
 	gboolean  auto_series;
+	gboolean  auto_books;
 	gint      movies_limit;
 	gint      seasons_limit;
+	gint      books_limit;
+	gboolean  keep_books;
 } AxisRequestPerson;
 
 void
@@ -804,7 +885,7 @@ axis_requests_list_people(
 	GError       **error
 );
 
-/* Sets a person's switches and limits (@person's id and the four values are
+/* Sets a person's switches and limits (@person's id and the six values are
  * read; a limit above %AXIS_REQUESTS_MAX_LIMIT is INVALID). */
 gboolean
 axis_requests_set_person(
@@ -849,6 +930,7 @@ typedef struct
 	gint64               profile_id;
 	gint64               movie_id;
 	gint64               series_id;
+	gint64               book_id;
 	gint64               added_us;
 	gchar               *add_error;		/* (nullable) the engine's own reason */
 	/* @add_error says the series was not added for lack of TheTVDB's aired
@@ -864,10 +946,30 @@ typedef struct
 	 * (a movie: 1), when the title's record says (@look_known). */
 	guint                would_look_for;
 	gboolean             look_known;
-	/* An approved movie (@state APPROVED) that is not out yet: from which
-	 * day Axis looks for it ("YYYY-MM-DD"; "" with UNKNOWN). */
+	/* An approved movie or book (@state APPROVED) that is not out yet: from
+	 * which day Axis looks for it ("YYYY-MM-DD"; "" with UNKNOWN), and how
+	 * much of a book's day is known. */
 	AxisRequestOut       out;
 	gchar                looks_from[11];
+	AxisMetaDatePrecision looks_precision;
+
+	/* A book's. */
+	gchar               *authors;		/* (nullable) "Ann Example, Bo Sample" */
+	gboolean             kind_off;		/* its module is off, or not there */
+	gboolean             stopped;		/* Books manages it and does not look for it: stopped, or with no folder */
+	/* A book that waits: what an administrator should know before deciding
+	 * (axis_requests_list_all(), and axis_requests_get() for one). */
+	gboolean             compilation;	/* it holds several books in one */
+	gboolean             partial;		/* it is a part of a book */
+	gboolean             removed_before;	/* a person removed it from Books */
+	gboolean             no_record;		/* its whole record is not read (yet): @alike may lack a translation */
+	GPtrArray           *alike;		/* (nullable) AxisBooksAlike: works that look like the same book */
+	GArray              *alike_closed;	/* (nullable) gint64: the title ids among them closed to requests */
+	/* (Nullable.)  Books manages it already: its own library folder
+	 * (%NULL for none) and format profile, which an approval keeps. */
+	gchar               *own_folder;
+	gchar               *own_profile;
+	gchar               *language;		/* (nullable) "French": no edition in a language of the default profile */
 } AxisRequestInfo;
 
 void
@@ -909,9 +1011,31 @@ axis_requests_list_all(
 	GError       **error
 );
 
+/* Starts reading the whole records that waiting books among @requests
+ * (AxisRequestInfo, as just read for an administrator) do not have, a few at a
+ * time and in the administrator's name: those that the person's share of
+ * look-ups had no room for.  Waits for none of them; the next look at the
+ * page has what came. */
+void
+axis_requests_read_records(
+	AxisRequests    *self,
+	const GPtrArray *requests
+);
+
 /* The requests @user_id made and the ones they follow, the newest first. */
 gboolean
 axis_requests_list_mine(
+	AxisRequests  *self,
+	gint64         user_id,
+	guint          limit,
+	GPtrArray    **requests,
+	GError       **error
+);
+
+/* axis_requests_list_mine() for the portal's API: the requests of the kinds it
+ * knows (axis_request_kind_in_portal()), paged without the others. */
+gboolean
+axis_requests_list_portal(
 	AxisRequests  *self,
 	gint64         user_id,
 	guint          limit,
@@ -977,8 +1101,9 @@ typedef struct
 	GArray           *makers;
 	GArray           *followers;
 	GArray           *reason_people;
-	AxisRequestOut    out;		/* a movie not on disk nor in flight */
+	AxisRequestOut    out;		/* a movie or a book not on disk nor in flight */
 	gchar             looks_from[11];	/* with @out: "YYYY-MM-DD", or "" */
+	AxisMetaDatePrecision looks_precision;	/* with @out, of a book */
 } AxisRequestTitleState;
 
 void
@@ -1023,7 +1148,7 @@ axis_request_title_view(
  * axis_requests_title_states:
  * @title_ids: (element-type gint64): stored titles (a page of them)
  * @states: (out) (transfer full): title id (gint64 *) -> AxisRequestTitleState,
- *   one for each title that is a movie or a series
+ *   one for each title that is a movie, a series or a book
  *
  * The state of each title, in a bounded number of statements whatever their
  * number and the library's size.
@@ -1041,8 +1166,10 @@ axis_requests_title_states(
  *
  * The administrator's defaults for placing a requested title: 0 for one that
  * is not set.  @movies_ok and @series_ok: both are set and still exist.
- * @movies_root_ok and the three after it: that one is set and still exists
- * (a library folder of its kind), so that what is missing can be named.
+ * @movies_root_ok and the five after it: that one is set and still exists
+ * (a library folder of its kind; for books one that Axis keeps or hands over
+ * from), so that what is missing can be named.  @keep_books: for
+ * axis_requests_set_defaults(): the two of books stay as they are.
  */
 typedef struct
 {
@@ -1050,12 +1177,18 @@ typedef struct
 	gint64   movies_profile;
 	gint64   series_root;
 	gint64   series_profile;
+	gint64   books_root;
+	gint64   books_profile;
 	gboolean movies_ok;
 	gboolean series_ok;
+	gboolean books_ok;
 	gboolean movies_root_ok;
 	gboolean movies_profile_ok;
 	gboolean series_root_ok;
 	gboolean series_profile_ok;
+	gboolean books_root_ok;
+	gboolean books_profile_ok;
+	gboolean keep_books;
 } AxisRequestDefaults;
 
 gboolean
@@ -1065,7 +1198,7 @@ axis_requests_get_defaults(
 	GError              **error
 );
 
-/* Stores the four defaults (0: none), each checked to exist. */
+/* Stores the six defaults (0: none), each checked to exist. */
 gboolean
 axis_requests_set_defaults(
 	AxisRequests               *self,
@@ -1081,6 +1214,14 @@ axis_requests_set_new_account_switches(
 	AxisRequests  *self,
 	gboolean       movies,
 	gboolean       series,
+	GError       **error
+);
+
+/* The third of them (requests.new_auto_books). */
+gboolean
+axis_requests_set_new_account_books(
+	AxisRequests  *self,
+	gboolean       books,
 	GError       **error
 );
 

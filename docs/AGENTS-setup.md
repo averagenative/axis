@@ -92,7 +92,7 @@ After that, each of these is optional and has its own page:
 | --- | --- |
 | Find and download ebooks, hand them to Calibre-Web-Automated, or read them in the browser | [Find and download a book](29-find-and-download-a-book.md), [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md), [Read or download a book](31-read-or-download-a-book.md) |
 | Have Axis add every book of a series, or each new book of an author | [Follow a book series](35-follow-a-book-series.md), [Follow an author](36-follow-an-author.md); both need Axis signed in to Hardcover |
-| Have Axis search a site such as Library Genesis for ebooks, and fetch them from it itself | [Get books from a direct source](37-get-books-from-a-direct-source.md); the person gives the site's address and switches it on themselves |
+| Have Axis search a site for ebooks (Project Gutenberg, Standard Ebooks or Library Genesis), and fetch them from it itself | [Get books from a direct source](37-get-books-from-a-direct-source.md); the person gives the address of the Library Genesis site, or a contact address for Project Gutenberg, and switches the source on themselves |
 | Have Axis ask an IRC channel for ebooks | [Get books from IRC](38-get-books-from-irc.md); the person chooses the nickname, switches it on, and decides about each server that Axis doesn't know |
 | Move from Radarr and Sonarr | [Migrate from Radarr and Sonarr](16-migrate-from-radarr-and-sonarr.md) |
 | Let other people ask for titles, with or without the request portal | [Let other people ask for titles](20-let-other-people-ask-for-titles.md) |
@@ -109,8 +109,9 @@ After that, each of these is optional and has its own page:
   download and import. Axis reads them through their own APIs and changes
   nothing in them. Do not stop or remove them unless the person asks.
 - **Books are a module that is off.** Ask the person whether they want books,
-  then switch the Books module on with them. Axis does not read Readarr, or
-  take requests for books yet. Following a series or an author needs Axis
+  then switch the Books module on with them. Axis does not read Readarr.
+  People can ask for a book in Axis's own pages, and not in the request
+  portal yet. Following a series or an author needs Axis
   signed in to Hardcover, which the person approves.
   [The modules](README.md#modules) lists what each module does not do.
 - **A direct source of books is the person's decision.** Don't install one or
@@ -118,6 +119,8 @@ After that, each of these is optional and has its own page:
   is the person's to answer for. Axis has no address of Library Genesis:
   don't look for one or suggest one. The person gives it. The source's card
   links to a page that shows which addresses answer, for the person to open.
+  Project Gutenberg gets an email address of the person's with each search:
+  ask which one to use, say who gets it, and never make one up.
 - **IRC is the person's decision, and more so.** Everyone in the channel sees
   the nickname and the titles, and programs have been banned there. Don't choose
   the nickname, switch IRC on, or trust a server for the person. Others in the

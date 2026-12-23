@@ -52,8 +52,10 @@ column	app_user.created_at	type=timestamp with time zone	null=no	default=now()	i
 column	app_user.disabled	type=boolean	null=no	default=false	identity=	generated=
 column	app_user.id	type=bigint	null=no	default=	identity=always	generated=
 column	app_user.password_hash	type=text	null=no	default=	identity=	generated=
+column	app_user.request_auto_books	type=boolean	null=no	default=false	identity=	generated=
 column	app_user.request_auto_movies	type=boolean	null=no	default=false	identity=	generated=
 column	app_user.request_auto_series	type=boolean	null=no	default=false	identity=	generated=
+column	app_user.request_books_limit	type=integer	null=yes	default=	identity=	generated=
 column	app_user.request_movies_limit	type=integer	null=yes	default=	identity=	generated=
 column	app_user.request_seasons_limit	type=integer	null=yes	default=	identity=	generated=
 column	app_user.role	type=text	null=no	default=	identity=	generated=
@@ -449,6 +451,7 @@ column	book_import_item.book_file_id	type=bigint	null=yes	default=	identity=	gen
 column	book_import_item.book_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_import_item.candidates	type=jsonb	null=yes	default=	identity=	generated=
 column	book_import_item.claim_name	type=text	null=yes	default=	identity=	generated=
+column	book_import_item.contents	type=jsonb	null=yes	default=	identity=	generated=
 column	book_import_item.copy_judged	type=boolean	null=no	default=false	identity=	generated=
 column	book_import_item.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
 column	book_import_item.ctime_ns	type=bigint	null=no	default=0	identity=	generated=
@@ -469,6 +472,7 @@ column	book_import_item.match_rules	type=integer	null=no	default=0	identity=	gen
 column	book_import_item.mtime_ns	type=bigint	null=no	default=0	identity=	generated=
 column	book_import_item.next_try_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_import_item.notice_group	type=bigint	null=yes	default=	identity=	generated=
+column	book_import_item.pages	type=integer	null=yes	default=	identity=	generated=
 column	book_import_item.path	type=text	null=no	default=	identity=	generated=	collation=C
 column	book_import_item.reason	type=text	null=yes	default=	identity=	generated=
 column	book_import_item.reason_text	type=text	null=yes	default=	identity=	generated=
@@ -497,6 +501,22 @@ column	book_import_removal.kind	type=text	null=no	default=	identity=	generated=
 column	book_import_removal.path	type=text	null=no	default=	identity=	generated=	collation=C
 column	book_import_removal.recycle_id	type=bigint	null=no	default=	identity=	generated=
 column	book_import_removal.root_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.by_user	type=text	null=no	default=	identity=	generated=
+column	book_import_replace.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_import_replace.ctime_ns	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.file_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.format	type=text	null=no	default=	identity=	generated=
+column	book_import_replace.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_import_replace.inode	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.item_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.mtime_ns	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.note	type=text	null=yes	default=	identity=	generated=
+column	book_import_replace.recycle_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_import_replace.rel_path	type=text	null=no	default=	identity=	generated=	collation=C
+column	book_import_replace.root_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.size_bytes	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.state	type=text	null=no	default='asked'::text	identity=	generated=
+column	book_import_replace.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.calibre_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.ingest_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.set_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -2131,6 +2151,8 @@ column	quality_profile.updated_by	type=text	null=yes	default=	identity=	generate
 column	request.add_error	type=text	null=yes	default=	identity=	generated=
 column	request.added_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	request.approved_how	type=text	null=yes	default=	identity=	generated=
+column	request.book_id	type=bigint	null=yes	default=	identity=	generated=
+column	request.book_profile_id	type=bigint	null=yes	default=	identity=	generated=
 column	request.counted_at	type=timestamp with time zone	null=no	default=	identity=	generated=
 column	request.created_at	type=timestamp with time zone	null=no	default=	identity=	generated=
 column	request.decided_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
@@ -2479,6 +2501,7 @@ constraint	api_token_use.api_token_use_token_id_fkey	type=foreign key	columns=to
 constraint	app_user.app_user_add_defaults_object	type=check	definition=CHECK jsonb_typeofadd_defaults = 'object'::text	deferrable=no	valid=yes
 constraint	app_user.app_user_password_is_argon2id	type=check	definition=CHECK password_hash ~~ '$argon2id$%'::text	deferrable=no	valid=yes
 constraint	app_user.app_user_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	app_user.app_user_request_books_limit	type=check	definition=CHECK request_books_limit IS NULL OR request_books_limit >= 0 AND request_books_limit <= 1000	deferrable=no	valid=yes
 constraint	app_user.app_user_request_limits	type=check	definition=CHECK request_movies_limit IS NULL OR request_movies_limit >= 0 AND request_movies_limit <= 1000 AND request_seasons_limit IS NULL OR request_seasons_limit >= 0 AND request_seasons_limit <= 1000	deferrable=no	valid=yes
 constraint	app_user.app_user_role_known	type=check	definition=CHECK role = ANY ARRAY['admin'::text, 'user'::text, 'requester'::text]	deferrable=no	valid=yes
 constraint	app_user.app_user_theme_form	type=check	definition=CHECK theme IS NULL OR theme ~ '^[a-z][a-z0-9_-]{0,31}$'::text	deferrable=no	valid=yes
@@ -2638,8 +2661,9 @@ constraint	book_import_folder.book_import_folder_profile_id_fkey	type=foreign ke
 constraint	book_import_folder.book_import_folder_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_book_file_id_fkey	type=foreign key	columns=book_file_id	references=book_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
-constraint	book_import_item.book_import_item_form	type=check	definition=CHECK kind = ANY ARRAY['book'::text, 'archive'::text, 'link'::text, 'not_file'::text, 'too_deep'::text, 'too_long'::text] AND state = ANY ARRAY['settling'::text, 'checking'::text, 'identifying'::text, 'waiting'::text, 'duplicate'::text, 'refused'::text, 'placing'::text, 'held'::text, 'done'::text, 'dismissed'::text, 'gone'::text] AND format IS NULL OR format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND path <> ''::text AND octet_lengthpath <= 4096 AND path !~ '^/|/$|//'::text AND size_bytes >= 0 AND looks_still >= 0 AND tries >= 0 AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND reason IS NULL OR reason ~ '^[a-z_]{1,40}$'::text AND reason_text IS NULL OR char_lengthreason_text <= 2000 AND said_title IS NULL OR char_lengthsaid_title >= 1 AND char_lengthsaid_title <= 1000 AND said_authors IS NULL OR char_lengthsaid_authors >= 1 AND char_lengthsaid_authors <= 2000 AND said_language IS NULL OR char_lengthsaid_language >= 1 AND char_lengthsaid_language <= 1000 AND said_isbn IS NULL OR said_isbn ~ '^97[89][0-9]{10}$'::text AND candidates IS NULL OR jsonb_typeofcandidates = 'array'::text AND claim_name IS NULL OR claim_name ~ '^\.axis-import-[1-9][0-9]{0,18}-[0-9a-f]{32}$'::text AND dest_dir IS NULL OR octet_lengthdest_dir <= 4096 AND dest_dir !~ '^/|/$|//'::text AND dest_name IS NULL OR dest_name <> ''::text AND dest_name !~ '/'::text AND octet_lengthdest_name <= 1024 AND dest_temp IS NULL OR dest_temp ~ '^\.axis-partial-[0-9]{1,20}$'::text AND step IS NULL OR step = ANY ARRAY['claimed'::text, 'copied'::text, 'published'::text] AND state <> 'placing'::text OR token IS NOT NULL AND sha256 IS NOT NULL AND claim_name IS NULL OR state = ANY ARRAY['placing'::text, 'held'::text, 'done'::text] AND state <> 'held'::text OR claim_name IS NOT NULL OR dest_temp IS NOT NULL AND notice_group IS NULL OR notice_group > 0 AND state = ANY ARRAY['done'::text, 'dismissed'::text, 'gone'::text] = finished_at IS NOT NULL	deferrable=no	valid=yes
+constraint	book_import_item.book_import_item_form	type=check	definition=CHECK kind = ANY ARRAY['book'::text, 'archive'::text, 'not_book'::text, 'link'::text, 'not_file'::text, 'too_deep'::text, 'too_long'::text] AND state = ANY ARRAY['settling'::text, 'checking'::text, 'identifying'::text, 'waiting'::text, 'duplicate'::text, 'refused'::text, 'placing'::text, 'held'::text, 'done'::text, 'dismissed'::text, 'gone'::text] AND format IS NULL OR format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND path <> ''::text AND octet_lengthpath <= 4096 AND path !~ '^/|/$|//'::text AND size_bytes >= 0 AND looks_still >= 0 AND tries >= 0 AND sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'::text AND reason IS NULL OR reason ~ '^[a-z_]{1,40}$'::text AND reason_text IS NULL OR char_lengthreason_text <= 2000 AND said_title IS NULL OR char_lengthsaid_title >= 1 AND char_lengthsaid_title <= 1000 AND said_authors IS NULL OR char_lengthsaid_authors >= 1 AND char_lengthsaid_authors <= 2000 AND said_language IS NULL OR char_lengthsaid_language >= 1 AND char_lengthsaid_language <= 1000 AND said_isbn IS NULL OR said_isbn ~ '^97[89][0-9]{10}$'::text AND candidates IS NULL OR jsonb_typeofcandidates = 'array'::text AND claim_name IS NULL OR claim_name ~ '^\.axis-import-[1-9][0-9]{0,18}-[0-9a-f]{32}$'::text AND dest_dir IS NULL OR octet_lengthdest_dir <= 4096 AND dest_dir !~ '^/|/$|//'::text AND dest_name IS NULL OR dest_name <> ''::text AND dest_name !~ '/'::text AND octet_lengthdest_name <= 1024 AND dest_temp IS NULL OR dest_temp ~ '^\.axis-partial-[0-9]{1,20}$'::text AND step IS NULL OR step = ANY ARRAY['claimed'::text, 'copied'::text, 'published'::text] AND state <> 'placing'::text OR token IS NOT NULL AND sha256 IS NOT NULL AND claim_name IS NULL OR state = ANY ARRAY['placing'::text, 'held'::text, 'done'::text] AND state <> 'held'::text OR claim_name IS NOT NULL OR dest_temp IS NOT NULL AND notice_group IS NULL OR notice_group > 0 AND state = ANY ARRAY['done'::text, 'dismissed'::text, 'gone'::text] = finished_at IS NOT NULL	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_import_id_fkey	type=foreign key	columns=import_id	references=import (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	book_import_item.book_import_item_inside	type=check	definition=CHECK pages IS NULL OR pages >= 10 AND pages <= 20000 AND contents IS NULL OR jsonb_typeofcontents = 'array'::text AND jsonb_array_lengthcontents <= 12 AND octet_lengthcontents::text <= 16384	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_import_item.book_import_item_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_import_removal.book_import_removal_form	type=check	definition=CHECK kind = ANY ARRAY['second_copy'::text, 'companion'::text, 'person'::text] AND path <> ''::text AND octet_lengthpath <= 4096 AND path !~ '^/|/$|//'::text AND by_user IS NULL OR char_lengthby_user >= 1 AND char_lengthby_user <= 200 AND kind = 'person'::text OR by_user IS NULL	deferrable=no	valid=yes
@@ -2647,6 +2671,11 @@ constraint	book_import_removal.book_import_removal_item_id_fkey	type=foreign key
 constraint	book_import_removal.book_import_removal_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_import_removal.book_import_removal_recycle_id_fkey	type=foreign key	columns=recycle_id	references=import_recycle (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_import_removal.book_import_removal_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_form	type=check	definition=CHECK state = ANY ARRAY['asked'::text, 'recycled'::text, 'left'::text] AND format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND rel_path <> ''::text AND octet_lengthrel_path <= 16384 AND rel_path !~ '^/|/$|//'::text AND inode > 0 AND size_bytes >= 0 AND char_lengthby_user >= 1 AND char_lengthby_user <= 200 AND note IS NULL OR char_lengthnote >= 1 AND char_lengthnote <= 1000	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_item_id_fkey	type=foreign key	columns=item_id	references=book_import_item (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_once	type=unique	columns=item_id, file_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_recycle_id_fkey	type=foreign key	columns=recycle_id	references=import_recycle (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_calibre_root_id_fkey	type=foreign key	columns=calibre_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_form	type=check	definition=CHECK ingest_root_id <> calibre_root_id AND set_by IS NULL OR char_lengthset_by >= 1 AND char_lengthset_by <= 200	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_ingest_root_id_fkey	type=foreign key	columns=ingest_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
@@ -3392,9 +3421,13 @@ constraint	quality_profile.quality_profile_slug_unique	type=unique	columns=slug	
 constraint	quality_profile.quality_profile_updated_by	type=check	definition=CHECK updated_by IS NULL OR char_lengthupdated_by >= 1 AND char_lengthupdated_by <= 200	deferrable=no	valid=yes
 constraint	request.request_approved	type=check	definition=CHECK decision <> 'approved'::text OR approved_how IS NOT NULL	deferrable=no	valid=yes
 constraint	request.request_approved_how	type=check	definition=CHECK approved_how IS NULL OR approved_how = ANY ARRAY['admin'::text, 'auto'::text, 'existing'::text]	deferrable=no	valid=yes
+constraint	request.request_book_approved	type=check	definition=CHECK kind <> 'book'::text OR decision <> 'approved'::text OR book_id IS NOT NULL AND added_at IS NOT NULL	deferrable=no	valid=yes
+constraint	request.request_book_id_fkey	type=foreign key	columns=book_id	references=book (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	request.request_book_only	type=check	definition=CHECK CASE WHEN kind = 'book'::text THEN movie_id IS NULL AND series_id IS NULL AND quality_profile_id IS NULL ELSE book_id IS NULL AND book_profile_id IS NULL END	deferrable=no	valid=yes
+constraint	request.request_book_profile_id_fkey	type=foreign key	columns=book_profile_id	references=book_profile (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	request.request_decision	type=check	definition=CHECK decision = ANY ARRAY['waiting'::text, 'approved'::text, 'declined'::text, 'withdrawn'::text, 'replaced'::text, 'removed'::text]	deferrable=no	valid=yes
 constraint	request.request_form	type=check	definition=CHECK char_lengthrequested_name >= 1 AND char_lengthrequested_name <= 64 AND decided_by IS NULL OR char_lengthdecided_by >= 1 AND char_lengthdecided_by <= 200 AND decline_reason IS NULL OR char_lengthdecline_reason <= 300 AND add_error IS NULL OR char_lengthadd_error <= 500	deferrable=no	valid=yes
-constraint	request.request_kind	type=check	definition=CHECK kind = ANY ARRAY['movie'::text, 'series'::text]	deferrable=no	valid=yes
+constraint	request.request_kind	type=check	definition=CHECK kind = ANY ARRAY['movie'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	request.request_made_by_fkey	type=foreign key	columns=made_by	references=app_user (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	request.request_movie_id_fkey	type=foreign key	columns=movie_id	references=movie (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	request.request_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -3406,10 +3439,10 @@ constraint	request.request_root_id_fkey	type=foreign key	columns=root_id	referen
 constraint	request.request_series_id_fkey	type=foreign key	columns=series_id	references=series (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	request.request_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	request.request_via	type=check	definition=CHECK via = ANY ARRAY['web'::text, 'portal'::text]	deferrable=no	valid=yes
-constraint	request.request_wait_reason	type=check	definition=CHECK wait_reason IS NULL OR wait_reason = ANY ARRAY['no_defaults'::text, 'defaults_gone'::text, 'too_many_seasons'::text]	deferrable=no	valid=yes
-constraint	request.request_waiting	type=check	definition=CHECK decision <> 'waiting'::text OR decided_at IS NULL AND approved_how IS NULL AND added_at IS NULL AND movie_id IS NULL AND series_id IS NULL	deferrable=no	valid=yes
+constraint	request.request_wait_reason	type=check	definition=CHECK wait_reason IS NULL OR wait_reason = ANY ARRAY['no_defaults'::text, 'defaults_gone'::text, 'too_many_seasons'::text, 'compilation'::text, 'partial_book'::text, 'same_book'::text, 'removed_before'::text, 'not_monitored'::text, 'unknown_author'::text, 'no_record'::text]	deferrable=no	valid=yes
+constraint	request.request_waiting	type=check	definition=CHECK decision <> 'waiting'::text OR decided_at IS NULL AND approved_how IS NULL AND added_at IS NULL AND movie_id IS NULL AND series_id IS NULL AND book_id IS NULL	deferrable=no	valid=yes
 constraint	request_closed_title.request_closed_title_by	type=check	definition=CHECK closed_by IS NULL OR char_lengthclosed_by >= 1 AND char_lengthclosed_by <= 200	deferrable=no	valid=yes
-constraint	request_closed_title.request_closed_title_kind	type=check	definition=CHECK kind = ANY ARRAY['movie'::text, 'series'::text]	deferrable=no	valid=yes
+constraint	request_closed_title.request_closed_title_kind	type=check	definition=CHECK kind = ANY ARRAY['movie'::text, 'series'::text, 'book'::text]	deferrable=no	valid=yes
 constraint	request_closed_title.request_closed_title_pkey	type=primary key	columns=title_id	nulls=distinct	deferrable=no	valid=yes
 constraint	request_closed_title.request_closed_title_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	request_follower.request_follower_pkey	type=primary key	columns=request_id, user_id	nulls=distinct	deferrable=no	valid=yes
@@ -3574,6 +3607,7 @@ function	attention_tell(p_items jsonb, p_unknown jsonb, p_whole boolean, p_now t
 function	attention_unknown(p_unknown jsonb, p_kind text, p_subject text)	returns=boolean	language=sql	volatility=immutable	strict=no	security=invoker	body=7cdecf1cde447c584f6ae56f28a2d12fe4c515013e90612df3ebf6456c593712
 function	book_file_conversion_source()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=56d7bb21b4ce0a85708e6a9b42d380163db8ad15846fc8c3c412046141564248
 function	book_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=62808f064eb31857e94e87f92e93e2d3465270e4ee07c0b67666ac99c126508a
+function	book_import_item_word()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=5604cacbf94c2b556211ca2afa632f131db8a7e0deab81d1110314fa19425bdf
 function	conversion_profile_guard()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=0a311cccef9c2bd731ed12c54f2108774d8d3bdc21ce379a434b18d9dab7053f
 function	conversion_profile_proof_check()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=445f66fb272feeaeac0e3399a9b820c87e3e4220e91163edf471615e378a0aa0
 function	conversion_profile_revision_add()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=beae7325080aa726d1f2f830de12cdca43378e4a9551da7762a279797a1c6676
@@ -3625,7 +3659,7 @@ function	quality_profile_guard()	returns=trigger	language=plpgsql	volatility=vol
 function	quality_profile_no_truncate()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=2f2b5d6dac8b3f1bce760ac7edfaf5a66a5277a9a398cb63577191f9e5346452
 function	request_decided()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=fa71fa90c21487493bb67e9bd4c50bc48345d6b616ef8c522cf9586919b4aab0
 function	request_follow_merged(lost bigint, kept bigint)	returns=void	language=sql	volatility=volatile	strict=no	security=invoker	body=da4b92518b4310a8375b4fc67f9b3ee88e48dbed5d005e3bd9c5f82d30334d38
-function	request_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=654a26d72f4d4479b08b02a5f47ecb8334a2df5189a859be834d68a96ccc2cae
+function	request_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=b1c31b1e59297882e5b78444badee46548d8d832625d7427557c41314bb65b5e
 function	request_title_removed()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=fecfbfda3a46bb6830105b822cfe59df1a5aebea0bb0d82004739f8377a85e8b
 function	series_default_source()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=e49836ebf3467d6b98fa8cf86541aa52044dbe2b1ac3792486a425c05f380c69
 function	series_episode_default_source()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=c6e6ebeb54331abefb96ee439e3e5f1b0616355d752347514af80c9c102747f0
@@ -3703,6 +3737,8 @@ index	book_import_item.book_import_item_tidy	unique=no	definition=USING btree (r
 index	book_import_removal.book_import_removal_item	unique=no	definition=USING btree (item_id)	valid=yes
 index	book_import_removal.book_import_removal_recycle	unique=yes	definition=USING btree (recycle_id)	valid=yes
 index	book_import_removal.book_import_removal_root	unique=no	definition=USING btree (root_id)	valid=yes
+index	book_import_replace.book_import_replace_asked	unique=no	definition=USING btree (item_id) WHERE (state = 'asked'::text)	valid=yes
+index	book_import_replace.book_import_replace_recycle	unique=no	definition=USING btree (recycle_id) WHERE (recycle_id IS NOT NULL)	valid=yes
 index	book_ingest_calibre.book_ingest_calibre_library	unique=no	definition=USING btree (calibre_root_id)	valid=yes
 index	book_irc_certificate.book_irc_certificate_met	unique=yes	definition=USING btree (source_id) WHERE (trusted_at IS NULL)	valid=yes
 index	book_irc_certificate.book_irc_certificate_sha256	unique=yes	definition=USING btree (source_id, sha256)	valid=yes
@@ -3917,9 +3953,12 @@ index	plugin_hold.plugin_hold_seen	unique=no	definition=USING btree (seen_at)	va
 index	plugin_run.plugin_run_plugin	unique=no	definition=USING btree (plugin_id, id)	valid=yes
 index	plugin_run.plugin_run_started	unique=no	definition=USING btree (started_at)	valid=yes
 index	plugin_subscription.plugin_subscription_plugin	unique=no	definition=USING btree (plugin_id)	valid=yes
+index	request.request_book	unique=no	definition=USING btree (book_id) WHERE (book_id IS NOT NULL)	valid=yes
+index	request.request_book_profile	unique=no	definition=USING btree (book_profile_id) WHERE (book_profile_id IS NOT NULL)	valid=yes
 index	request.request_made	unique=no	definition=USING btree (made_by, created_at)	valid=yes
 index	request.request_movie	unique=no	definition=USING btree (movie_id) WHERE (movie_id IS NOT NULL)	valid=yes
 index	request.request_not_added	unique=no	definition=USING btree (id) WHERE ((decision = 'approved'::text) AND (added_at IS NULL))	valid=yes
+index	request.request_one_open_book	unique=yes	definition=USING btree (title_id) WHERE ((kind = 'book'::text) AND (decision = ANY (ARRAY['waiting'::text, 'approved'::text])))	valid=yes
 index	request.request_one_open_movie	unique=yes	definition=USING btree (title_id) WHERE ((kind = 'movie'::text) AND (decision = ANY (ARRAY['waiting'::text, 'approved'::text])))	valid=yes
 index	request.request_person	unique=no	definition=USING btree (requested_by, counted_at)	valid=yes
 index	request.request_quality_profile	unique=no	definition=USING btree (quality_profile_id) WHERE (quality_profile_id IS NOT NULL)	valid=yes
@@ -3987,6 +4026,7 @@ sequence	book_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775
 sequence	book_handover.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_item.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_removal.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_import_replace.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_irc_certificate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_irc_request.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_irc_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -4087,6 +4127,7 @@ table	book_handover
 table	book_import_folder
 table	book_import_item
 table	book_import_removal
+table	book_import_replace
 table	book_ingest_calibre
 table	book_irc
 table	book_irc_certificate
@@ -4236,6 +4277,7 @@ table	youtube_video
 trigger	book_file.book_file_conversion_source	timing=after	events=update	columns=	level=row	function=book_file_conversion_source	arguments=	when=	enabled=yes
 trigger	book_file.plugin_book_file	timing=after	events=insert	columns=	level=row	function=plugin_on_book_file	arguments=	when=(new.came <> 'import'::text)	enabled=yes
 trigger	book_grab.plugin_book_grab	timing=after	events=insert, update	columns=sent_at, close_reason	level=row	function=plugin_on_grab	arguments=	when=	enabled=yes
+trigger	book_import_item.book_import_item_word	timing=after	events=update	columns=state, book_id	level=row	function=book_import_item_word	arguments=	when=((new.state <> ALL (ARRAY['identifying'::text, 'placing'::text, 'done'::text])) OR (new.book_id IS DISTINCT FROM old.book_id))	enabled=yes
 trigger	conversion.plugin_conversion_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
 trigger	conversion.plugin_conversion_update	timing=after	events=update	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
 trigger	conversion_profile.conversion_profile_guarded	timing=before	events=update, delete	columns=	level=row	function=conversion_profile_guard	arguments=	when=	enabled=yes
@@ -4278,7 +4320,7 @@ trigger	quality_profile.quality_profile_guarded	timing=before	events=update, del
 trigger	quality_profile.quality_profile_kept	timing=before	events=truncate	columns=	level=statement	function=quality_profile_no_truncate	arguments=	when=	enabled=yes
 trigger	request.plugin_request_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_request	arguments=	when=	enabled=yes
 trigger	request.plugin_request_update	timing=after	events=update	columns=	level=statement	function=plugin_on_request	arguments=	when=	enabled=yes
-trigger	request.request_closes_when_removed	timing=before	events=update	columns=	level=row	function=request_title_removed	arguments=	when=((old.decision = 'approved'::text) AND (new.decision = 'approved'::text) AND (old.added_at IS NOT NULL) AND (((old.movie_id IS NOT NULL) AND (new.movie_id IS NULL)) OR ((old.series_id IS NOT NULL) AND (new.series_id IS NULL))))	enabled=yes
+trigger	request.request_closes_when_removed	timing=before	events=update	columns=	level=row	function=request_title_removed	arguments=	when=((old.decision = 'approved'::text) AND (new.decision = 'approved'::text) AND (old.added_at IS NOT NULL) AND (((old.movie_id IS NOT NULL) AND (new.movie_id IS NULL)) OR ((old.series_id IS NOT NULL) AND (new.series_id IS NULL)) OR ((old.book_id IS NOT NULL) AND (new.book_id IS NULL))))	enabled=yes
 trigger	request.request_decision_closes_seasons	timing=after	events=update	columns=	level=row	function=request_decided	arguments=	when=(new.decision IS DISTINCT FROM old.decision)	enabled=yes
 trigger	series.plugin_series_delete	timing=after	events=delete	columns=	level=statement	function=plugin_on_series	arguments=	when=	enabled=yes
 trigger	series.plugin_series_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_series	arguments=	when=	enabled=yes

@@ -21,6 +21,7 @@
 #include <libsoup/soup.h>
 #include <stdarg.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "axis-test-books.h"
 #include "axis-test-case.h"
@@ -934,6 +935,44 @@ test_read_not_epub(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * /web/books/read-unopened: a file that Axis may not open is the reason that
+ * the book's page and the reader give, and takes neither page away.
+ */
+static void
+test_read_unopened(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *file = g_build_filename(fx->disk, "books", "Ann Example", "The Saltmere Ledger",
+		"The Saltmere Ledger.epub", NULL);
+	static const gchar *const rests[] = { "", "/read" };
+	guint i;
+
+	if (geteuid() == 0) {
+		g_test_skip("root opens every file");
+		return;
+	}
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*could not be opened to be read*");
+	g_assert_cmpint(g_chmod(file, 0), ==, 0);
+	for (i = 0; i < G_N_ELEMENTS(rests); i++) {
+		g_autofree gchar *path = path_of(fx->ledger, rests[i]);
+		AxisTestReply reply = get_as(fx, fx->reader, path);
+
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, "Axis cannot show this book: Axis cannot open its file now.");
+		assert_lacks(reply.body, "Download it to read it");
+		assert_lacks(reply.body, "Start reading");
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpint(g_chmod(file, 0644), ==, 0);
+	{
+		g_autofree gchar *path = path_of(fx->ledger, "");
+		AxisTestReply reply = get_as(fx, fx->reader, path);
+
+		assert_contains(reply.body, "Start reading");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/*
  * /web/books/read-csp: every reader page carries AXIS_WEB_CSP unchanged and
  * alone; the image answers, and the file's 200, 206 and HEAD answers, carry
  * it and the sandbox policy as two policies.  And /book-read/image/checked
@@ -1459,7 +1498,7 @@ test_converted_read(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "This book is a MOBI file. Axis reads it, and offers it as EPUB, through an EPUB copy");
 	assert_contains(reply.body, "An EPUB copy that Axis made on ");
 	assert_contains(reply.body, copy_param);
-	assert_lacks(reply.body, "Try again");
+	assert_lacks(reply.body, "Try the EPUB copy again");
 	axis_test_reply_clear(&reply);
 
 	/* The contents, and a chapter: every address names the copy. */
@@ -1609,7 +1648,7 @@ test_converted_read(Fixture *fx, gconstpointer data)
 
 /* /web/books/convert-state (13.56) and /web/books/locked-after-import
  * (13.88): a MOBI whose copy could not be made (locked) stays In library:
- * its page says why, offers Download of the file and no Read; Try again for
+ * its page says why, offers Download of the file and no Read; Try the EPUB copy again for
  * administrators only, which makes a new conversion. */
 static void
 test_convert_state(Fixture *fx, gconstpointer data)
@@ -1645,10 +1684,10 @@ test_convert_state(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, ">Download<");
 	assert_lacks(reply.body, "Start reading");
 	assert_lacks(reply.body, "Download as EPUB");
-	assert_lacks(reply.body, "Try again");
+	assert_lacks(reply.body, "Try the EPUB copy again");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, page);
-	assert_contains(reply.body, "Try again");
+	assert_contains(reply.body, "Try the EPUB copy again");
 	axis_test_reply_clear(&reply);
 	/* Not for a person who is not an administrator. */
 	g_free(post_as(fx, fx->reader, page, action, &status));
@@ -1710,6 +1749,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-place", Fixture, NULL, test_read_place);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-rights", Fixture, NULL, test_read_rights);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-not-epub", Fixture, NULL, test_read_not_epub);
+	AXIS_TEST_ADD_DB_CASE("/web/books/read-unopened", Fixture, NULL, test_read_unopened);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-csp", Fixture, NULL, test_read_csp);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-no-history", Fixture, NULL, test_read_no_history);
 	AXIS_TEST_ADD_DB_CASE("/web/books/read-busy", Fixture, NULL, test_read_busy);

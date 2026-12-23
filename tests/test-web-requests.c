@@ -18,6 +18,7 @@
 #include <libsoup/soup.h>
 #include <string.h>
 
+#include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-plex.h"
@@ -34,6 +35,7 @@
 #include "web/axis-web-hub.h"
 #include "web/axis-web-indexers.h"
 #include "web/axis-web-jobs.h"
+#include "modules/books/axis-books-follows.h"
 #include "web/axis-web-meta.h"
 #include "web/axis-web-quality.h"
 #include "web/axis-web-settings.h"
@@ -61,6 +63,7 @@ typedef struct
 	gchar              *robin;
 	gchar              *sam;
 	gint64              marked_root;
+	AxisTestOpenLibrary *library;	/* (nullable) WITH_BOOKS */
 	gboolean            real;
 } Fixture;
 
@@ -71,6 +74,10 @@ typedef struct
 /* The fixture with TheTVDB beside the fixture provider (a stand-in, without
  * its key until the test sets it). */
 #define WITH_TVDB      2
+/* The fixture with the Books module on, and a stand-in Open Library that
+ * answers for books (tests/axis-test-books.h).  Without it the module is
+ * there and off, as in a new installation. */
+#define WITH_BOOKS     3
 #define ADMIN_PASSWORD "a made-up password of the tests"
 
 /* The cookies a reply sets, as a Cookie header's value, added to @have
@@ -164,6 +171,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 		return;
 	if (GPOINTER_TO_UINT(data) == WITH_TVDB)
 		axis_test_requests_add_tvdb(r);
+	if (GPOINTER_TO_UINT(data) == WITH_BOOKS) {
+		fx->library = axis_test_openlibrary_new();
+		g_assert_true(axis_meta_add_provider(r->meta, &fx->library->info, &error));
+	}
 	fx->web_settings = axis_web_settings_new(r->settings, r->t->pool);
 	fx->meta_ui = axis_web_meta_new(r->meta);
 	fx->indexers_ui = axis_web_indexers_new(r->indexers);
@@ -180,6 +191,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_quality_get_module(), fx->quality_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_movies_get_module(), r->movies, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), r->tv, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), r->books, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_requests_get_module(), r->requests, &error));
 	fx->hub = axis_web_hub_new(NULL);
 	fx->jobs = axis_web_jobs_new(r->t->pool, fx->hub);
@@ -211,6 +223,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_web_hub_install(fx->hub, fx->web, fx->auth);
 	g_assert_true(htmx_server_start(fx->server, &error));
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+	if (fx->library != NULL)
+		g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
 	g_assert_no_error(error);
 	/* The sessions' accounts are the database's, by their ids: the first
 	 * three accounts of each, made in the same order. */
@@ -254,6 +268,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_requests_stop(fx->r->requests);
 	axis_movies_stop(fx->r->movies);
 	axis_tv_stop(fx->r->tv);
+	axis_books_stop(fx->r->books);
 	axis_web_meta_stop(fx->meta_ui);
 	axis_web_downloads_stop(fx->downloads_ui);
 	axis_web_indexers_stop(fx->indexers_ui);
@@ -277,6 +292,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	g_free(fx->robin);
 	g_free(fx->sam);
 	axis_test_requests_free(fx->r);
+	axis_test_openlibrary_free(fx->library);
 	axis_test_log_reset();
 }
 
@@ -915,7 +931,7 @@ test_try_again(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(N("SELECT count(*) FROM movie"), ==, 0);
 	reply = get_as(fx, fx->admin, "/requests");
 	assert_contains(reply.body, "The library folder chosen for it no longer exists.");
-	assert_contains(reply.body, "Try again");
+	assert_contains(reply.body, "Try adding it again");
 	assert_contains(reply.body, retry);
 	axis_test_reply_clear(&reply);
 	/* The person who asked sees that it could not be added, and not why. */
@@ -934,7 +950,8 @@ test_try_again(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(N("SELECT count(*) FROM movie WHERE title_id = %" G_GINT64_FORMAT, orchard), ==, 1);
 	g_assert_cmpint(N("SELECT count(*) FROM job WHERE kind = 'movies.search'"), ==, 1);
-	/* Added and in Axis: a crafted "Try again" changes nothing. */
+	/* Added and in Axis: a crafted "Try adding it again" changes
+	 * nothing. */
 	reply = post_as(fx, fx->admin, "/requests", retry, good);
 	g_assert_cmpuint(reply.status, ==, 409);
 	axis_test_reply_clear(&reply);
@@ -1057,7 +1074,7 @@ test_tvdb_order_missing(Fixture *fx, gconstpointer data)
 	/* Said, with both ways out, to an administrator. */
 	reply = get_as(fx, fx->admin, "/requests");
 	assert_contains(reply.body, "The series was not added: it was to follow TheTVDB&#39;s aired order");
-	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, ">Try adding it again</button>");
 	assert_contains(reply.body, "name=\"numbering\" value=\"tmdb\"");
 	assert_contains(reply.body, "Add it with TMDb");
 	assert_contains(reply.body, "s numbering</button>");
@@ -1078,7 +1095,7 @@ test_tvdb_order_missing(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&reply);
 	}
 
-	/* TheTVDB answers again: "Try again" adds the first, under TheTVDB's
+	/* TheTVDB answers again: "Try adding it again" adds the first, under TheTVDB's
 	 * numbering. */
 	axis_test_tvdb_expire(fx->r->tvdb, 0);
 	{
@@ -1841,6 +1858,702 @@ test_adult_title(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(N("SELECT count(*) FROM request_follower"), ==, 0);
 }
 
+/* ── Books (add-books-module, stage 7, tasks 9.23 and 9.24) ─────── */
+
+static gint64
+ledger(Fixture *fx)
+{
+	return axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1931);
+}
+
+static gchar *
+ask_form(gint64 title)
+{
+	return g_strdup_printf("title=%" G_GINT64_FORMAT "&kind=book", title);
+}
+
+/* Asks for a book through the model; the request's public identifier. */
+static gchar *
+ask_book(
+	Fixture *fx,
+	gint64   user,
+	gint64   title
+){
+	g_autoptr(GError) error = NULL;
+	AxisRequestMade made;
+	AxisRequestAsk ask;
+	gchar *id;
+
+	memset(&ask, 0, sizeof(ask));
+	ask.user_id = user;
+	ask.title_id = title;
+	ask.kind = AXIS_REQUEST_BOOK;
+	g_assert_true(axis_requests_ask(fx->r->requests, &ask, &made, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(made.outcome, ==, AXIS_REQUEST_MADE);
+	id = g_strdup(made.public_id);
+	axis_request_made_clear(&made);
+	return id;
+}
+
+/* A person asks from a search result, from the title's page and from the
+ * book's own page; an administrator is offered Add, not Request. */
+static void
+test_book_asked(Fixture *fx, gconstpointer data)
+{
+	AxisTestReply reply = get_as(fx, fx->robin, "/search?q=saltmere&kind=book");
+	g_autofree gchar *card = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *form = NULL;
+	gint64 title = N("SELECT id FROM meta_title WHERE title = 'The Saltmere Ledger'");
+	gint64 managed;
+
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpint(title, >, 0);
+	card = card_of(reply.body, title);
+	assert_contains(card, "by Ann Example");
+	assert_contains(card, "Can be requested");
+	assert_contains(card, "name=\"kind\" value=\"book\"");
+	assert_contains(card, ">Request<");
+	assert_lacks(card, "Add to Books");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/search?q=saltmere&kind=book");
+	assert_contains(reply.body, "Add to Books");
+	assert_lacks(reply.body, ">Request<");
+	axis_test_reply_clear(&reply);
+
+	/* The title's page says what it is, and whose. */
+	page = title_path(title);
+	reply = get_as(fx, fx->robin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<li>Book</li>");
+	assert_lacks(reply.body, "<li>Movie</li>");
+	assert_contains(reply.body, "Details of this book");
+	assert_contains(reply.body, "by Ann Example");
+	assert_contains(reply.body, ">Request<");
+	axis_test_reply_clear(&reply);
+
+	/* Nothing else of the form is taken, and seasons are no book's. */
+	form = ask_form(title);
+	{
+		static const gchar *const extras[] = { "root=1", "profile=1", "seasons=all", "season-1=yes", "format=epub",
+			"isbn=9780000000019", "note=please" };
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(extras); i++) {
+			g_autofree gchar *with = g_strdup_printf("%s&%s", form, extras[i]);
+
+			reply = post_as(fx, fx->robin, page, "/requests", with);
+			g_assert_cmpuint(reply.status, ==, 400);
+			axis_test_reply_clear(&reply);
+		}
+	}
+	reply = post_as(fx, fx->robin, NULL, "/requests", form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N("SELECT count(*) FROM request"), ==, 0);
+	reply = post_as(fx, fx->robin, page, "/requests", form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE kind = 'book' AND decision = 'waiting'"), ==, 1);
+	reply = get_as(fx, fx->robin, page);
+	assert_contains(reply.body, "Requested: robin asked for it");
+	assert_contains(reply.body, "You asked for it.");
+	assert_lacks(reply.body, "action=\"/requests\"");
+	axis_test_reply_clear(&reply);
+
+	/* A book that Books has with no file: its own page has Request, for a
+	 * person, and comes back there. */
+	managed = axis_test_requests_add_book(fx->r, axis_test_requests_book(fx->r, "Grey Harbor", "Bo Sample", 1960));
+	own = g_strdup_printf("/books/%" G_GINT64_FORMAT, managed);
+	reply = get_as(fx, fx->robin, own);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, ">Request<");
+	{
+		g_autofree gchar *back = g_strdup_printf("name=\"back\" value=\"%s\"", own);
+
+		assert_contains(reply.body, back);
+	}
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, own);
+	assert_lacks(reply.body, "action=\"/requests\"");
+	assert_lacks(reply.body, "Can be requested");
+	axis_test_reply_clear(&reply);
+	axis_test_requests_book_file(fx->r, managed);
+	reply = get_as(fx, fx->robin, own);
+	assert_contains(reply.body, "In library");
+	assert_lacks(reply.body, "action=\"/requests\"");
+	axis_test_reply_clear(&reply);
+}
+
+/* Two marks on a card tell a requester what the work is. */
+static void
+test_book_odd_on_card(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	g_autofree gchar *page = title_path(title);
+	AxisTestReply reply;
+
+	N("UPDATE meta_title SET compilation = true, subtitle = 'Three Tales' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		title);
+	reply = get_as(fx, fx->robin, page);
+	assert_contains(reply.body, "Several books in one.");
+	assert_contains(reply.body, "Three Tales");
+	axis_test_reply_clear(&reply);
+	N("UPDATE meta_title SET compilation = false, partial_book = true WHERE id = %" G_GINT64_FORMAT " RETURNING id", title);
+	reply = get_as(fx, fx->robin, page);
+	assert_contains(reply.body, "A part of a book.");
+	/* They may ask for it, and are not told that it always waits. */
+	assert_contains(reply.body, ">Request<");
+	axis_test_reply_clear(&reply);
+}
+
+/* Scenario: A series is not offered.  Each book of a followed series and of a
+ * followed author has its own. */
+static void
+test_book_follows(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const paths[] = { AXIS_BOOKS_SERIES_PATH, AXIS_BOOKS_AUTHORS_PATH };
+	gint64 one = ledger(fx);
+	gint64 two = axis_test_requests_book(fx->r, "Saltmere Tides", "Ann Example", 1933);
+	gint64 series_id = N("INSERT INTO meta_book_series (name, works) VALUES ('Saltmere Cycle', 2) RETURNING id");
+	gint64 author = N("SELECT id FROM meta_book_author WHERE name = 'Ann Example'");
+	gint64 profile = fx->r->book_profile;
+	gint64 follow;
+	gint64 other;
+	AxisTestReply reply;
+	guint i;
+
+	N("INSERT INTO meta_book_series_member (series_id, title_id, position, sort_key, main) VALUES (%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT ", '1', 1, true), (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", '2', 2, true) RETURNING title_id",
+		series_id, one, series_id, two);
+	follow = N("INSERT INTO book_follow (kind, series_id, name, profile_id, started_at) VALUES ('series', %" G_GINT64_FORMAT
+		", 'Saltmere Cycle', %" G_GINT64_FORMAT ", now()) RETURNING id", series_id, profile);
+	other = N("INSERT INTO book_follow (kind, author_id, name, mode, profile_id, started_at) VALUES ('author', %"
+		G_GINT64_FORMAT ", 'Ann Example', 'all', %" G_GINT64_FORMAT ", now()) RETURNING id", author, profile);
+	N("INSERT INTO book_follow_work (follow_id, title_id, state, reason) SELECT f, t, 'skipped', 'A made-up reason.' FROM"
+		" unnest(ARRAY[%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT "]::bigint[]) f, unnest(ARRAY[%" G_GINT64_FORMAT ", %"
+		G_GINT64_FORMAT "]::bigint[]) t RETURNING title_id", follow, other, one, two);
+	for (i = 0; i < G_N_ELEMENTS(paths); i++) {
+		g_autofree gchar *first = g_strdup_printf("name=\"title\" value=\"%" G_GINT64_FORMAT "\"", one);
+		g_autofree gchar *second = g_strdup_printf("name=\"title\" value=\"%" G_GINT64_FORMAT "\"", two);
+		g_auto(GStrv) forms = NULL;
+
+		reply = get_as(fx, fx->robin, paths[i]);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_contains(reply.body, first);
+		assert_contains(reply.body, second);
+		assert_contains(reply.body, "aria-label=\"Request The Saltmere Ledger\"");
+		/* One for each book, and none for the series or the author. */
+		forms = g_strsplit(reply.body, "action=\"/requests\"", -1);
+		g_assert_cmpuint(g_strv_length(forms), ==, 3);
+		assert_csp_clean(reply.body);
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->admin, paths[i]);
+		assert_lacks(reply.body, "action=\"/requests\"");
+		axis_test_reply_clear(&reply);
+	}
+	/* Posted from the list: back in the list, at the book. */
+	{
+		g_autofree gchar *place = g_strdup_printf("title-%" G_GINT64_FORMAT, one);
+		g_autofree gchar *form = g_strdup_printf("title=%" G_GINT64_FORMAT "&kind=book&back=%%2Fbooks%%2Fseries&at=%s", one,
+			place);
+		g_autofree gchar *want = g_strdup_printf("/books/series?done=requested&at=%s#%s", place, place);
+		const gchar *location;
+
+		reply = post_as(fx, fx->robin, AXIS_BOOKS_SERIES_PATH, "/requests", form);
+		g_assert_cmpuint(reply.status, ==, 303);
+		location = soup_message_headers_get_one(soup_message_get_response_headers(reply.message), "Location");
+		g_assert_cmpstr(location, ==, want);
+		axis_test_reply_clear(&reply);
+		reply = get_as(fx, fx->robin, want);
+		assert_contains(reply.body, "Requested. It waits for an administrator.");
+		assert_contains(reply.body, "Requested: robin asked for it");
+		axis_test_reply_clear(&reply);
+	}
+	/* The follow's own page has the same. */
+	{
+		g_autofree gchar *page = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, follow);
+
+		reply = get_as(fx, fx->sam, page);
+		assert_contains(reply.body, "action=\"/requests\"");
+		axis_test_reply_clear(&reply);
+	}
+	/* A person whose limit is none is offered none, and the table has no
+	 * empty column for it. */
+	N("UPDATE app_user SET request_books_limit = 0 WHERE username = 'sam' RETURNING id");
+	N("DELETE FROM request RETURNING id");
+	reply = get_as(fx, fx->sam, AXIS_BOOKS_SERIES_PATH);
+	assert_lacks(reply.body, "action=\"/requests\"");
+	assert_lacks(reply.body, "data-label=\"Request\"");
+	axis_test_reply_clear(&reply);
+}
+
+/* The administrator's list, an approval with folder and profile, a decline,
+ * and what the person reads. */
+static void
+test_book_decided(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	gint64 twin = axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1932);
+	gint64 folder = axis_test_requests_books_folder(fx->r);
+	gint64 drop = axis_test_library_add_root(fx->r->t, fx->r->volume_id, fx->r->disk, "zq-drop", AXIS_MEDIA_BOOKS);
+	g_autofree gchar *first = ask_book(fx, fx->r->robin, title);
+	g_autofree gchar *second = ask_book(fx, fx->r->sam, twin);
+	g_autofree gchar *approve = g_strdup_printf("/requests/%s/approve", first);
+	g_autofree gchar *decline = g_strdup_printf("/requests/%s/decline", second);
+	g_autofree gchar *one = g_strdup_printf("/requests/%s", first);
+	g_autofree gchar *form = g_strdup_printf("root=%" G_GINT64_FORMAT "&profile=%" G_GINT64_FORMAT, folder,
+		fx->r->book_profile);
+	g_autofree gchar *again = g_strdup_printf("%s&seen=%" G_GINT64_FORMAT, form, twin);
+	g_autofree gchar *seen = g_strdup_printf("name=\"seen\" value=\"%" G_GINT64_FORMAT "\"", twin);
+	g_autofree gchar *twin_link = g_strdup_printf("href=\"/title/%" G_GINT64_FORMAT "\"", twin);
+	g_autofree gchar *chosen = g_strdup_printf("<option selected=\"selected\" value=\"%" G_GINT64_FORMAT "\"", folder);
+	g_autofree gchar *wrong = g_strdup_printf("root=%" G_GINT64_FORMAT "&profile=%" G_GINT64_FORMAT "&seen=%"
+		G_GINT64_FORMAT, drop, fx->r->book_profile, twin);
+	g_autofree gchar *book_link = NULL;
+	AxisTestReply reply;
+
+	N("UPDATE library_root SET mode = 'import' WHERE id = %" G_GINT64_FORMAT " RETURNING id", drop);
+	reply = get_as(fx, fx->admin, "/requests");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Saltmere Ledger (1931) by Ann Example");
+	assert_contains(reply.body, ">Book</td>");
+	assert_contains(reply.body, "An approval adds the book to Books, and Axis looks for it.");
+	assert_contains(reply.body, "It looks like the same book as ");
+	assert_contains(reply.body, seen);
+	assert_contains(reply.body, "Format profile");
+	assert_contains(reply.body, "Ebook, EPUB first");
+	/* An import folder is no place for it. */
+	assert_lacks(reply.body, "zq-drop");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Only an administrator decides. */
+	reply = post_as(fx, fx->sam, "/requests", approve, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* Refused with nothing decided, and why. */
+	reply = post_as(fx, fx->admin, "/requests", approve, wrong);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "That is not a library folder for Books.");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests", approve, "");
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Choose a library folder and a format profile for it.");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE decision = 'waiting'"), ==, 2);
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 0);
+	/* The person reads neither the folder nor that it looks like another. */
+	reply = get_as(fx, fx->sam, "/requests");
+	assert_contains(reply.body, "The Saltmere Ledger (1932) by Ann Example");
+	assert_contains(reply.body, "Books: 4 of 5 left this week.");
+	assert_lacks(reply.body, "looks like the same book");
+	assert_lacks(reply.body, "Format profile");
+	axis_test_reply_clear(&reply);
+
+	/* A press that does not say that the other work was seen adds nothing:
+	 * the page comes again with the sentence and with what was chosen, and a
+	 * second press approves. */
+	reply = post_as(fx, fx->admin, "/requests", approve, form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Not approved yet: it looks like the same book as another, which this page now names.");
+	assert_contains(reply.body, "It looks like the same book as ");
+	assert_contains(reply.body, twin_link);
+	assert_contains(reply.body, seen);
+	assert_contains(reply.body, chosen);
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE decision = 'waiting'"), ==, 2);
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 0);
+	reply = post_as(fx, fx->admin, "/requests", approve, again);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_nonnull(strstr(soup_message_headers_get_one(soup_message_get_response_headers(reply.message), "Location"),
+		"done=approved_book"));
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N("SELECT count(*) FROM book WHERE added_how = 'request' AND added_by = 'root'"), ==, 1);
+	reply = post_as(fx, fx->admin, "/requests", decline, "reason=We+have+it&close=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->sam, "/requests");
+	assert_contains(reply.body, "Reason: We have it");
+	axis_test_reply_clear(&reply);
+	/* The request leads to the book's own page. */
+	book_link = Q("SELECT 'href=\"/books/' || id || '\"' FROM book");
+	reply = get_as(fx, fx->robin, "/requests");
+	assert_contains(reply.body, book_link);
+	assert_contains(reply.body, "Approved: Axis is looking for it");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->robin, one);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The Saltmere Ledger (1931) by Ann Example");
+	axis_test_reply_clear(&reply);
+	/* One that is a stranger's. */
+	reply = get_as(fx, fx->sam, one);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+}
+
+static void
+wait_asked(
+	Fixture     *fx,
+	const gchar *path,
+	guint        n
+){
+	guint tries;
+
+	for (tries = 0; tries < 500 && axis_test_plex_count(fx->library->api, path) < n; tries++)
+		g_usleep(10 * 1000);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, path), ==, n);
+}
+
+/* An administrator's look at the Requests page, and at the request's own,
+ * starts reading the details that are missing; a person's does not. */
+static void
+test_book_read(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	g_autofree gchar *id = ask_book(fx, fx->r->robin, title);
+	g_autofree gchar *one = g_strdup_printf("/requests/%s", id);
+	g_autofree gchar *path = Q("SELECT '/works/' || provider_id || '.json' FROM meta_title WHERE id = %" G_GINT64_FORMAT,
+		title);
+	AxisTestReply reply;
+
+	/* (The stand-in has no such work, so the details stay missing.) */
+	N("UPDATE meta_title SET detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", title);
+	reply = get_as(fx, fx->robin, "/requests");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->robin, one);
+	axis_test_reply_clear(&reply);
+	g_usleep(200 * 1000);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, path), ==, 0);
+	reply = get_as(fx, fx->admin, "/requests");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	wait_asked(fx, path, 1);
+	g_usleep(200 * 1000);
+	reply = get_as(fx, fx->admin, one);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	wait_asked(fx, path, 2);
+}
+
+/* What the row says of a book whose details were not read, of one that
+ * another closed record is like, and of one that Books has: its own folder and
+ * profile, and no field for either. */
+static void
+test_book_rows(Fixture *fx, gconstpointer data)
+{
+	gint64 unread = axis_test_requests_book(fx->r, "Grey Harbor", "Bo Sample", 1960);
+	gint64 closed = axis_test_requests_book(fx->r, "The Copperfen Gate", "Cy Placeholder", 1961);
+	gint64 managed = ledger(fx);
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *third = NULL;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *three = NULL;
+	g_autofree gchar *approve = NULL;
+	g_autofree gchar *link = g_strdup_printf("href=\"/title/%" G_GINT64_FORMAT "\"", closed);
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	/* (Of a provider that is not here, so that the look cannot read it.) */
+	N("UPDATE meta_title SET detail_fetched_at = NULL, provider = 'madeup' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		unread);
+	id = ask_book(fx, fx->r->robin, unread);
+	one = g_strdup_printf("/requests/%s", id);
+	reply = get_as(fx, fx->admin, one);
+	assert_contains(reply.body, "Axis could not read its details, so it cannot tell whether Books has it already.");
+	axis_test_reply_clear(&reply);
+	N("UPDATE request SET wait_reason = 'no_record' RETURNING id");
+	reply = get_as(fx, fx->admin, one);
+	assert_contains(reply.body, "Axis could not read its details, so it cannot tell whether Books has it already.");
+	assert_contains(reply.body, "but a book like this waits for you.");
+	axis_test_reply_clear(&reply);
+	/* Read since: what it says is of then. */
+	N("UPDATE meta_title SET detail_fetched_at = now() WHERE id = %" G_GINT64_FORMAT " RETURNING id", unread);
+	reply = get_as(fx, fx->admin, one);
+	assert_lacks(reply.body, "so it cannot tell whether Books has it already.");
+	assert_contains(reply.body, "but Axis could not read its details when it was asked for.");
+	axis_test_reply_clear(&reply);
+
+	/* Another record of a title that is closed to requests. */
+	g_assert_true(axis_requests_set_title_closed(fx->r->requests, closed, TRUE, "root", &error));
+	g_assert_no_error(error);
+	second = ask_book(fx, fx->r->robin, axis_test_requests_book(fx->r, "The Copperfen Gate", "Cy Placeholder", 1962));
+	two = g_strdup_printf("/requests/%s", second);
+	reply = get_as(fx, fx->admin, two);
+	assert_contains(reply.body, link);
+	assert_contains(reply.body, ", which was closed to requests.");
+	axis_test_reply_clear(&reply);
+
+	/* A book that Books has, stopped. */
+	axis_test_requests_add_book(fx->r, managed);
+	N("UPDATE book SET monitored = false RETURNING id");
+	third = ask_book(fx, fx->r->robin, managed);
+	three = g_strdup_printf("/requests/%s", third);
+	approve = g_strdup_printf("%s/approve", three);
+	reply = get_as(fx, fx->admin, three);
+	assert_contains(reply.body, "Books has it already. It keeps its library folder, books, and its format profile, Ebook, "
+		"EPUB first.");
+	assert_lacks(reply.body, "name=\"root\"");
+	assert_lacks(reply.body, "name=\"profile\"");
+	axis_test_reply_clear(&reply);
+	/* With no default set, nothing else is needed. */
+	reply = post_as(fx, fx->admin, three, approve, "");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N("SELECT count(*) FROM book WHERE monitored"), ==, 1);
+	/* One with no folder is given one. */
+	N("UPDATE book SET monitored = false, root_id = NULL RETURNING id");
+	N("DELETE FROM request WHERE kind = 'book' AND book_id IS NOT NULL RETURNING id");
+	g_clear_pointer(&third, g_free);
+	g_clear_pointer(&three, g_free);
+	third = ask_book(fx, fx->r->robin, managed);
+	three = g_strdup_printf("/requests/%s", third);
+	reply = get_as(fx, fx->admin, three);
+	assert_contains(reply.body, "Books has it already, with no library folder. It keeps its format profile, Ebook, EPUB "
+		"first.");
+	assert_contains(reply.body, "name=\"root\"");
+	assert_lacks(reply.body, "name=\"profile\"");
+	axis_test_reply_clear(&reply);
+}
+
+/* The defaults, the people and the new accounts; and that a form drawn while
+ * Books is off changes nothing of books. */
+static void
+test_book_settings(Fixture *fx, gconstpointer data)
+{
+	gint64 folder = axis_test_requests_books_folder(fx->r);
+	g_autofree gchar *defaults = g_strdup_printf("books_root=%" G_GINT64_FORMAT "&books_profile=%" G_GINT64_FORMAT, folder,
+		fx->r->book_profile);
+	g_autofree gchar *person = g_strdup_printf("/requests/people/%" G_GINT64_FORMAT, fx->r->robin);
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_contains(reply.body, "Library folder for requested books");
+	assert_contains(reply.body, "Format profile for requested books");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests", "/requests/defaults", defaults);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *stored = Q("SELECT value::text FROM setting WHERE key = 'requests.books_root'");
+		g_autofree gchar *want = g_strdup_printf("%" G_GINT64_FORMAT, folder);
+
+		g_assert_cmpstr(stored, ==, want);
+	}
+	reply = get_as(fx, fx->admin, "/requests/people");
+	assert_contains(reply.body, "Books a week");
+	assert_contains(reply.body, "5 movies, 5 seasons and 5 books a week");
+	assert_contains(reply.body, "Approve robin's book requests automatically");
+	assert_contains(reply.body, "name=\"new_auto_books\"");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests/people", person, "with_books=yes&auto_books=yes&books_limit=2");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests/people", person, "with_books=yes&auto_books=yes&books_limit=1001");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests/people", "/requests/people/new-accounts", "with_books=yes&new_auto_books=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_get_boolean(fx->r->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_BOOKS));
+
+	/* Off: none of it is shown, and forms without it keep it. */
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_lacks(reply.body, "for requested books");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/requests/people");
+	assert_lacks(reply.body, "Books a week");
+	assert_lacks(reply.body, "new_auto_books");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests", "/requests/defaults", "movies_root=");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests/people", person, "movies_limit=3");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests/people", "/requests/people/new-accounts", "new_auto_movies=yes");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *kept = Q("SELECT request_movies_limit || '|' || request_books_limit || '|' || request_auto_books"
+			" FROM app_user WHERE username = 'robin'");
+		AxisRequestDefaults read;
+
+		g_assert_cmpstr(kept, ==, "3|2|true");
+		g_assert_true(axis_requests_get_defaults(fx->r->requests, &read, &error));
+		g_assert_true(read.books_ok);
+		g_assert_true(axis_settings_get_boolean(fx->r->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_BOOKS));
+	}
+}
+
+/* Scenarios: The module is off; On again; Declined meanwhile, on the pages. */
+static void
+test_book_off(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	g_autofree gchar *id = ask_book(fx, fx->r->robin, title);
+	g_autofree gchar *page = title_path(title);
+	g_autofree gchar *one = g_strdup_printf("/requests/%s", id);
+	g_autofree gchar *approve = g_strdup_printf("/requests/%s/approve", id);
+	g_autofree gchar *form = ask_form(title);
+	g_autofree gchar *placement = g_strdup_printf("root=%" G_GINT64_FORMAT "&profile=%" G_GINT64_FORMAT,
+		axis_test_requests_books_folder(fx->r), fx->r->book_profile);
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	reply = get_as(fx, fx->sam, page);
+	assert_lacks(reply.body, "action=\"/requests\"");
+	assert_lacks(reply.body, "request-mark");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->sam, "/requests", "/requests", form);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "Books cannot be requested here.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->robin, "/requests");
+	assert_lacks(reply.body, "The Saltmere Ledger");
+	assert_lacks(reply.body, "Books:");
+	assert_lacks(reply.body, "a book");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->robin, one);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	reply = get_as(fx, fx->admin, "/requests");
+	assert_contains(reply.body, "The Saltmere Ledger (1931) by Ann Example");
+	assert_contains(reply.body, "The Books module is switched off");
+	assert_contains(reply.body, "href=\"/admin/modules\"");
+	assert_lacks(reply.body, approve);
+	assert_contains(reply.body, ">Decline<");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/requests", approve, placement);
+	g_assert_cmpuint(reply.status, ==, 409);
+	assert_contains(reply.body, "switch it on to approve the request, or decline it.");
+	axis_test_reply_clear(&reply);
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
+	reply = get_as(fx, fx->robin, "/requests");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_contains(reply.body, ">Withdraw<");
+	axis_test_reply_clear(&reply);
+}
+
+/* Scenario: One book waits; more than five are one notice; none while Books
+ * is off. */
+static void
+test_book_attention(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *link = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	axis_requests_set_clock(fx->r->requests, 0);
+	N("UPDATE app_user SET request_books_limit = 50 WHERE username = 'robin' RETURNING id");
+	id = ask_book(fx, fx->r->robin, ledger(fx));
+	link = g_strdup_printf("href=\"/requests/%s\"", id);
+	N("UPDATE request SET created_at = now() - interval '2 hours 5 minutes' RETURNING id");
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "The book ");
+	assert_contains(reply.body, "The Saltmere Ledger by Ann Example");
+	assert_contains(reply.body, ", asked for by robin, waits for approval, for 2 hours.");
+	assert_contains(reply.body, link);
+	/* It is no part of the number that movies and series have. */
+	assert_lacks(reply.body, "1 request waits");
+	/* The three kinds lack their defaults. */
+	assert_contains(reply.body, "The default library folder or profile is missing for requested movies, for requested "
+		"series, and for requested books, so every request waits for you");
+	axis_test_reply_clear(&reply);
+
+	for (i = 0; i < 5; i++) {
+		g_autofree gchar *name = g_strdup_printf("Made Up Volume %c", 'A' + i);
+		g_autofree gchar *author = g_strdup_printf("Person %cson", 'A' + i);
+
+		g_free(ask_book(fx, fx->r->robin, axis_test_requests_book(fx->r, name, author, 1950)));
+	}
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "6 requests for books wait for approval, the oldest for 2 hours.");
+	assert_lacks(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, FALSE, &error));
+	g_assert_no_error(error);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_lacks(reply.body, "wait for approval");
+	assert_lacks(reply.body, "for requested books");
+	axis_test_reply_clear(&reply);
+}
+
+/* Scenarios: One person searches without pause; Movies are not held up.  What
+ * the stand-in is asked is counted: beyond a person's share nothing is. */
+static void
+test_book_share(Fixture *fx, gconstpointer data)
+{
+	guint before;
+	guint i;
+	AxisTestReply reply;
+
+	/* (The stand-in is asked at Open Library's pace: the share's clock
+	 * stands, so that no question comes back meanwhile.) */
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	/* Behind the tab of movies no books are asked for, at a person's
+	 * expense; at an administrator's they are. */
+	reply = get_as(fx, fx->robin, "/search?q=lantern&kind=film");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_usleep(200 * 1000);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, "/search.json"), ==, 0);
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *path = g_strdup_printf("/search?q=tide+%c&kind=book", 'a' + i);
+
+		reply = get_as(fx, fx->robin, path);
+		g_assert_cmpuint(reply.status, ==, 200);
+		assert_lacks(reply.body, "cannot look up more books");
+		axis_test_reply_clear(&reply);
+	}
+	before = axis_test_plex_count(fx->library->api, "/search.json");
+	g_assert_cmpuint(before, >, 0);
+	reply = get_as(fx, fx->robin, "/search?q=tide+z&kind=book");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "Axis cannot look up more books for you right now. Try again in ");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, "/search.json"), ==, before);
+	/* What the store holds is still theirs, and so are the movies. */
+	reply = get_as(fx, fx->robin, "/search?q=tide+a&kind=book");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	assert_lacks(reply.body, "cannot look up more books");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->robin, "/search?q=lantern");
+	assert_contains(reply.body, "The Lantern Orchard");
+	assert_contains(reply.body, "cannot look up more books");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, "/search.json"), ==, before);
+	/* An administrator is not held to it. */
+	reply = get_as(fx, fx->admin, "/search?q=tide+z&kind=book");
+	assert_contains(reply.body, "The Saltmere Ledger");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, "/search.json"), >, before);
+	/* And a minute later the person may go on. */
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US + G_TIME_SPAN_MINUTE);
+	reply = get_as(fx, fx->robin, "/search?q=tide+y&kind=book");
+	assert_lacks(reply.body, "cannot look up more books");
+	axis_test_reply_clear(&reply);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1862,6 +2575,16 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/attention/requests", Fixture, NULL, test_attention);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/nothing-typed-is-logged", Fixture, NULL, test_nothing_typed_is_logged);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/account-goes", Fixture, GUINT_TO_POINTER(REAL_ACCOUNTS), test_account_goes);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/asked", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_asked);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/odd", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_odd_on_card);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/follows", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_follows);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/decided", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_decided);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/rows", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_rows);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/read", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_read);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/settings", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_settings);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/off", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_off);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/attention", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_attention);
+	AXIS_TEST_ADD_DB_CASE("/web/requests/book/share", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_book_share);
 	AXIS_TEST_ADD_DB_CASE("/web/requests/users-warning", Fixture, GUINT_TO_POINTER(REAL_ACCOUNTS),
 		test_users_warning);
 

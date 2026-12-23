@@ -12,7 +12,10 @@
  * source; a key and a quota; a file fetched by the MD5 another source
  * listed, and whose fault it is when neither has it; the name of a release;
  * how long a search waits for its turn; a source whose host or definition
- * changed; a step that expects a redirect; the notices, and when each goes.
+ * changed; a step that expects a redirect; the notices, and when each goes;
+ * the contact address, who is told it, and that nothing is asked without it
+ * where it is needed; and Project Gutenberg and Standard Ebooks, by the
+ * definitions that Axis ships.
  * "Public Shelf" is made up, and its server is a stand-in on
  * loopback (tests/axis-test-sources.h).
  */
@@ -22,6 +25,7 @@
 
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-epub.h"
 #include "axis-test-jobs.h"
 #include "axis-test-sources.h"
 #include "core/axis-http.h"
@@ -274,7 +278,7 @@ test_definition_seeds(void)
 		const gchar *needs;	/* NULL: usable */
 	} seeds[] = {
 		{ "html-setting-md5", NULL }, { "json-steps", NULL }, { "members-any-host", NULL }, { "names-by-id", NULL },
-		{ "redirect-any-host", NULL }, { "redirect-key", NULL },
+		{ "redirect-any-host", NULL }, { "redirect-key", NULL }, { "contact-feed", NULL }, { "contact-page", NULL },
 		{ "key-kept-in", "It puts the key into what its search finds, which Axis does not do; it reads the key into an address "
 		  "that may leave its hosts, which Axis does not do; it also needs request headers of its own (search.headers), the "
 		  "row filter andmatch." }
@@ -293,6 +297,58 @@ test_definition_seeds(void)
 		*strstr(text, "%%%%") = '\0';
 		source = load(text, &needs);
 		g_assert_cmpstr(needs, ==, seeds[i].needs);
+	}
+}
+
+/* A source that asks programs for a contact address names the hosts that ask,
+ * each of its own list: no other can be told a person's address. */
+static void
+test_definition_contact(void)
+{
+	static const struct
+	{
+		const gchar *contact;
+		const gchar *needs;	/* NULL: usable */
+		guint        n;
+	} cases[] = {
+		{ "[shelf.example.org]", NULL, 1 },
+		{ "['Files.Example.org', shelf.example.org, shelf.example.org]", NULL, 2 },
+		{ "[mirror.example.org]", "It sends a contact address to a host that is not among its hosts, which Axis does not do", 0 },
+		{ "[shelf.example.org, mirror.example.org]", "It sends a contact address to a host that is not among its hosts", 1 },
+		{ "[shelf.example.org:8443]", "It sends a contact address to a host that is not among its hosts", 0 },
+		{ "needed", "a list of those of its hosts that ask for a contact address (contact)", 0 },
+		{ "[]", "a list of those of its hosts that ask for a contact address (contact)", 0 }
+	};
+	g_autofree gchar *text = axis_test_sources_definition("shelf.example.org", 20, NULL);
+	g_autofree gchar *setting = axis_test_sources_definition(NULL, 20, "contact: [shelf.example.org]\n");
+	g_auto(GStrv) parts = g_strsplit(text, "hosts: ['shelf.example.org']\n", 2);
+	g_autofree gchar *none = NULL;
+	g_autofree gchar *moves = NULL;
+	g_autoptr(AxisDefSource) plain = load(text, &none);
+	g_autoptr(AxisDefSource) moved = load(setting, &moves);
+	guint i;
+
+	g_assert_cmpstr(none, ==, NULL);
+	g_assert_cmpuint(plain->contacts->len, ==, 0);
+	g_assert_false(axis_def_source_tells_contact(plain, NULL));
+	g_assert_false(axis_def_source_tells_contact(plain, "shelf.example.org"));
+	/* A host that a person sets later is not one that the definition can speak
+	 * for. */
+	assert_has(moves, "It sends a contact address to a host that is not among its hosts");
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *with = g_strdup_printf("%shosts: [shelf.example.org, files.example.org]\ncontact: %s\n%s", parts[0],
+			cases[i].contact, parts[1]);
+		g_autofree gchar *needs = NULL;
+		g_autoptr(AxisDefSource) source = load(with, &needs);
+
+		if (cases[i].needs == NULL)
+			g_assert_cmpstr(needs, ==, NULL);
+		else
+			assert_has(needs, cases[i].needs);
+		g_assert_cmpuint(source->contacts->len, ==, cases[i].n);
+		g_assert_cmpint(axis_def_source_tells_contact(source, NULL), ==, cases[i].n > 0);
+		g_assert_cmpint(axis_def_source_tells_contact(source, "files.example.org"), ==, cases[i].n == 2);
+		g_assert_false(axis_def_source_tells_contact(source, "mirror.example.org"));
 	}
 }
 
@@ -2137,6 +2193,68 @@ test_shipped(void)
 	g_assert_null(axis_books_sources_shipped_text(NULL));
 }
 
+/* The two of books in the public domain name their hosts, their terms and
+ * their limits, and only the one that asks for a contact address gets it, at
+ * the one host that asks. */
+static void
+test_shipped_public_domain(void)
+{
+	static const struct
+	{
+		const gchar        *id;
+		const gchar        *name;
+		AxisDefSourceTerms  terms;
+		const gchar        *address;
+		const gchar        *hosts[3];
+		const gchar        *contact;	/* nullable */
+	} shipped[] = {
+		{ "axis-project-gutenberg", "Project Gutenberg", AXIS_DEF_SOURCE_ROUTE,
+		  "https://www.gutenberg.org/policy/terms_of_use.html", { "www.gutenberg.org", "gutenberg.pglaf.org", NULL },
+		  "www.gutenberg.org" },
+		{ "axis-standard-ebooks", "Standard Ebooks", AXIS_DEF_SOURCE_NOT_STATED,
+		  "https://standardebooks.org/about/standard-ebooks-and-the-public-domain", { "standardebooks.org", NULL }, NULL }
+	};
+	guint i;
+	guint k;
+
+	for (i = 0; i < G_N_ELEMENTS(shipped); i++) {
+		const gchar *text = axis_books_sources_shipped_text(shipped[i].id);
+		g_autofree gchar *needs = NULL;
+		g_autoptr(AxisDefSource) source = NULL;
+
+		g_assert_nonnull(text);
+		source = load(text, &needs);
+		g_assert_cmpstr(needs, ==, NULL);
+		g_assert_cmpstr(source->def->id, ==, shipped[i].id);
+		g_assert_cmpstr(source->def->name, ==, shipped[i].name);
+		g_assert_cmpint(source->def->version, ==, 1);
+		g_assert_cmpint(source->kind, ==, AXIS_DEF_SOURCE_PUBLIC_DOMAIN);
+		g_assert_cmpint(source->terms, ==, shipped[i].terms);
+		g_assert_cmpstr(source->terms_address, ==, shipped[i].address);
+		assert_has(source->def->description, "In your country a book may still be under copyright: that is yours to check.");
+		/* (Whole, and not cut at its longest.) */
+		g_assert_true(g_str_has_suffix(source->def->description, "."));
+		g_assert_true(g_str_has_suffix(source->terms_says, "."));
+		g_assert_false(source->host_setting);
+		g_assert_false(source->takes_key);
+		g_assert_cmpuint(source->hosts->len, ==, g_strv_length((gchar **)shipped[i].hosts));
+		for (k = 0; k < source->hosts->len; k++) {
+			g_assert_cmpstr(g_ptr_array_index(source->hosts, k), ==, shipped[i].hosts[k]);
+			g_assert_cmpint(axis_def_source_tells_contact(source, shipped[i].hosts[k]), ==,
+				g_strcmp0(shipped[i].hosts[k], shipped[i].contact) == 0);
+		}
+		g_assert_cmpint(axis_def_source_tells_contact(source, NULL), ==, shipped[i].contact != NULL);
+		/* A household's use: one request for a search, and one for a file. */
+		g_assert_cmpuint(source->def->paths->len, ==, 1);
+		g_assert_cmpuint(source->steps->len, ==, 1);
+		g_assert_cmpuint(source->searches_minute, ==, 3);
+		g_assert_cmpuint(source->searches_day, ==, 100);
+		g_assert_cmpuint(source->fetches_minute, ==, 1);
+		g_assert_cmpuint(source->fetches_day, ==, 20);
+		g_assert_cmpuint(source->wait_s, ==, 2);
+	}
+}
+
 /* A search's page has half a minute, and a page on the way to a file two
  * minutes, since a download page took more than 40 seconds: they are not
  * the other's, and a page has the whole of its time to begin while a file's
@@ -2442,6 +2560,657 @@ test_lg_own_pages(Fixture *fx, gconstpointer data)
 	axis_test_plex_free(server);
 }
 
+/* ── Project Gutenberg and Standard Ebooks ──────────────────────── */
+
+#define CONTACT "ledgers@books.example"
+
+/* What a definition that Axis ships reads of @page, the answer to its one
+ * request for a search: how many results, or a page that is not the source's
+ * as -1. */
+static gint
+read_page(
+	AxisDefSourceSearch *search,
+	const gchar         *page,
+	GPtrArray           *results
+){
+	g_autofree gchar *problem = NULL;
+	AxisDefMeaning means;
+	AxisDefVerdict verdict;
+
+	g_ptr_array_set_size(results, 0);
+	verdict = axis_def_source_search_read(search, 0, page, strlen(page), results, &means, &problem);
+	g_assert_cmpint(means, ==, AXIS_DEF_MEANS_NOTHING);
+	if (verdict == AXIS_DEF_ANSWER_READ)
+		return (gint)results->len;
+	g_assert_cmpint(verdict, ==, AXIS_DEF_ANSWER_DRIFT);
+	g_assert_cmpuint(results->len, ==, 0);
+	return -1;
+}
+
+/* The one request that fetches @result's file. */
+static void
+assert_fetched_at(
+	const AxisDefSourceSite   *site,
+	const AxisDefSourceResult *result,
+	const gchar               *host,
+	const gchar               *path
+){
+	g_autofree gchar *problem = NULL;
+	g_autoptr(AxisDefSourceFetch) fetch = axis_def_source_fetch_new(site, result->fields, &problem);
+	AxisDefSourceRequest request;
+
+	g_assert_nonnull(fetch);
+	if (!axis_def_source_fetch_next(fetch, &request, NULL, &problem))
+		g_error("%s: %s", path, problem);
+	g_assert_cmpstr(request.host, ==, host);
+	g_assert_cmpstr(request.path, ==, path);
+	g_assert_true(request.file);
+	g_assert_false(request.bare);
+	g_assert_false(request.redirect);
+	axis_def_source_request_clear(&request);
+}
+
+/* What is asked of Project Gutenberg's catalog and read of an answer of its
+ * shape: the books alone, with no language, size or year said that the list
+ * does not say. */
+static void
+test_pg_search(void)
+{
+	static const struct
+	{
+		const gchar *title;
+		const gchar *authors;
+		const gchar *id;
+	} rows[] = {
+		{ "The Saltmere Ledger", "Ann Example", "90017" },
+		{ "The Saltmere Ledger & Other Tales", "Example, Ann", "90018" },
+		/* (What stands there for a book without an author is read as one, and
+		 * names nobody.) */
+		{ "The Saltmere Ledger", "Being an Account of the Harbour", "90019" },
+		{ "Copper Lanterns", NULL, "90020" }
+	};
+	static const gchar *const not_books[] = { "/ebooks/author/7.opds", "/ebooks/7.opds?x=1", "/ebooks/07.opds", "/ebooks/7",
+		"/ebooks/7a.opds", "/ebooks/../7.opds", "/ebooks/12345678901.opds", "https://elsewhere.example.net/ebooks/7.opds" };
+	g_autofree gchar *page = lg_page("project-gutenberg-search.xml", "", "");
+	g_autofree gchar *needs = NULL;
+	g_autofree gchar *problem = NULL;
+	g_autoptr(AxisDefSource) source = load(axis_books_sources_shipped_text("axis-project-gutenberg"), &needs);
+	g_autoptr(AxisDefSourceSearch) search = NULL;
+	g_autoptr(GPtrArray) results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_def_source_result_free);
+	AxisDefSourceSite site;
+	guint i;
+
+	memset(&site, 0, sizeof(site));
+	site.source = source;
+	/* One request, for one page.  Its search box reads "a." and "l." as fields:
+	 * the initials of an author write none. */
+	search = axis_def_source_search_new(&site, "Saltmere: Ashes & Ann's Half-Light - ", "A. L. Example", "9780000000026",
+		&problem);
+	g_assert_cmpstr(problem, ==, NULL);
+	g_assert_cmpuint(axis_def_source_search_n_requests(search), ==, 1);
+	g_assert_cmpstr(axis_def_source_search_path(search, 0), ==, "/ebooks/search.opds/?query=A+L+Example+Saltmere+Ashes+"
+		"Ann%27s+Half-Light");
+
+	g_assert_cmpint(read_page(search, page, results), ==, G_N_ELEMENTS(rows));
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		AxisDefSourceResult *result = g_ptr_array_index(results, i);
+		g_autofree gchar *path = g_strdup_printf("/cache/epub/%s/pg%s-images-3.epub", rows[i].id, rows[i].id);
+
+		g_assert_cmpstr(result->title, ==, rows[i].title);
+		g_assert_cmpstr(result->authors, ==, rows[i].authors);
+		g_assert_cmpstr(result->id, ==, rows[i].id);
+		g_assert_cmpstr(result->format, ==, "epub");
+		g_assert_cmpstr(result->language, ==, NULL);
+		g_assert_cmpint(result->year, ==, 0);
+		g_assert_cmpint(result->size_bytes, ==, -1);
+		g_assert_true(axis_books_source_take_result(result));
+		assert_fetched_at(&site, result, "gutenberg.pglaf.org", path);
+	}
+	/* An entry that leads to anything but a book by its number is none, and is no
+	 * sign that the source is not itself. */
+	for (i = 0; i < G_N_ELEMENTS(not_books); i++) {
+		g_autofree gchar *other = g_strdup_printf("<feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><title>A</title><link "
+			"rel=\"subsection\" href=\"%s\"/></entry><entry><title>B</title><link rel=\"subsection\" href=\"%s\"/></entry>"
+			"</feed>", not_books[i], not_books[i]);
+
+		if (read_page(search, other, results) != 0)
+			g_error("%s was taken for a book", not_books[i]);
+	}
+	/* Nothing found, and what is never taken for it. */
+	g_assert_cmpint(read_page(search, "<?xml version=\"1.0\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><title>None"
+		"</title></feed>", results), ==, 0);
+	g_assert_cmpint(read_page(search, "<html><body><h1>This domain is for sale</h1></body></html>", results), ==, -1);
+	g_assert_cmpint(read_page(search, "<feed><entry><title>Another feed</title></entry></feed>", results), ==, -1);
+	g_assert_cmpint(read_page(search, "", results), ==, -1);
+}
+
+/* The same of Standard Ebooks: its search and its file are all that is asked,
+ * and the path of its file is built from the book's own. */
+static void
+test_se_search(void)
+{
+	static const struct
+	{
+		const gchar *title;
+		const gchar *authors;
+		const gchar *path;
+	} rows[] = {
+		{ "The Saltmere Ledger", "Ann Example", "/ebooks/ann-example/the-saltmere-ledger/bo-sample/downloads/"
+		  "ann-example_the-saltmere-ledger_bo-sample.epub?source=feed" },
+		{ "Salt & Ledgers", "Cy Placeholder", "/ebooks/cy-placeholder_dee-mockname/salt-and-ledgers/downloads/"
+		  "cy-placeholder_dee-mockname_salt-and-ledgers.epub?source=feed" }
+	};
+	static const gchar *const not_books[] = { "/honeypot", "/ebooks/../honeypot", "/ebooks/ann-example", "/ebooks/a/b/../c",
+		"/ebooks/a/b?c", "/ebooks//b", "https://elsewhere.example.net/ebooks/a/b", "/ebooks/a/b/" };
+	g_autofree gchar *page = lg_page("standard-ebooks-search.xhtml", "", "");
+	g_autofree gchar *needs = NULL;
+	g_autofree gchar *problem = NULL;
+	g_autoptr(AxisDefSource) source = load(axis_books_sources_shipped_text("axis-standard-ebooks"), &needs);
+	g_autoptr(AxisDefSourceSearch) search = NULL;
+	g_autoptr(GPtrArray) results = g_ptr_array_new_with_free_func((GDestroyNotify)axis_def_source_result_free);
+	AxisDefSourceSite site;
+	guint i;
+
+	memset(&site, 0, sizeof(site));
+	site.source = source;
+	search = axis_def_source_search_new(&site, "Saltmere: Ashes & Ann's Half-Light!", "Ann Example", "9780000000026", &problem);
+	g_assert_cmpstr(problem, ==, NULL);
+	g_assert_cmpuint(axis_def_source_search_n_requests(search), ==, 1);
+	g_assert_cmpstr(axis_def_source_search_path(search, 0), ==, "/ebooks?query=Saltmere+Ashes+Ann%27s+Half-Light&per-page=48"
+		"&page=1");
+
+	/* (The third of the page leads out of the books, and is left out.) */
+	g_assert_cmpint(read_page(search, page, results), ==, G_N_ELEMENTS(rows));
+	for (i = 0; i < G_N_ELEMENTS(rows); i++) {
+		AxisDefSourceResult *result = g_ptr_array_index(results, i);
+
+		g_assert_cmpstr(result->title, ==, rows[i].title);
+		g_assert_cmpstr(result->authors, ==, rows[i].authors);
+		g_assert_cmpstr(result->format, ==, "epub");
+		g_assert_cmpstr(result->language, ==, "en");
+		g_assert_cmpint(result->size_bytes, ==, -1);
+		g_assert_true(axis_books_source_take_result(result));
+		assert_fetched_at(&site, result, "standardebooks.org", rows[i].path);
+	}
+	for (i = 0; i < G_N_ELEMENTS(not_books); i++) {
+		g_autofree gchar *other = g_strdup_printf("<html><body><ol class=\"ebooks-list\"><li typeof=\"schema:Book\" about=\"%s\">"
+			"<a property=\"schema:url\"><span property=\"schema:name\">A</span></a></li></ol></body></html>", not_books[i]);
+
+		if (read_page(search, other, results) != 0)
+			g_error("%s was taken for a book", not_books[i]);
+	}
+	/* A search without a hit says so; a page of the site that does not, or one of
+	 * another site, is none. */
+	g_assert_cmpint(read_page(search, "<html><body><form/><p class=\"no-results\">Nothing.</p></body></html>", results), ==, 0);
+	g_assert_cmpint(read_page(search, "<html><body><a href=\"/honeypot\" hidden=\"hidden\">No</a><p>Another page.</p></body>"
+		"</html>", results), ==, -1);
+	g_assert_cmpint(read_page(search, "<html><body><h1>This domain is for sale</h1><form><input name=\"query\"/></form></body>"
+		"</html>", results), ==, -1);
+	g_assert_cmpint(read_page(search, "", results), ==, -1);
+}
+
+/* The contact address, set or (NULL) taken away. */
+static void
+set_contact(
+	Fixture     *fx,
+	const gchar *contact
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_CONTACT, contact != NULL ? contact : "", &error));
+	g_assert_no_error(error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+}
+
+/* Another stand-in, over TLS as the first. */
+static AxisTestPlex *
+second_server(gchar **host)
+{
+	AxisTestPlex *server = axis_test_plex_new_tls("tests/fixtures/compat/tls/cert.pem", "tests/fixtures/compat/tls/key.pem");
+
+	g_assert_nonnull(server);
+	*host = g_strdup_printf("127.0.0.1:%u", axis_test_plex_port(server));
+	return server;
+}
+
+/* What the latest request for @path said it is: "Axis", or with the contact
+ * address and Axis's version. */
+static void
+assert_agent(
+	AxisTestPlex *server,
+	const gchar  *path,
+	gboolean      told
+){
+	g_autofree gchar *agent = axis_test_plex_last_header(server, path, "User-Agent");
+
+	if (told) {
+		g_assert_true(g_str_has_prefix(agent, "Axis/"));
+		g_assert_true(g_str_has_suffix(agent, " (" CONTACT ")"));
+	} else {
+		g_assert_cmpstr(agent, ==, "Axis");
+	}
+}
+
+/*
+ * Who is told the contact address: of a source that asks for one, the hosts
+ * that its definition names, at a search, a step and a file (0); not another
+ * host of its list (1); not the address that an answer gave, whether it leads
+ * to another host (2) or to the very host that asks (3); and no host of a
+ * source that does not ask (4).
+ */
+static void
+test_contact_told(Fixture *fx, gconstpointer data)
+{
+	guint n = GPOINTER_TO_UINT(data);
+	g_autofree gchar *second = NULL;
+	AxisTestPlex *server = second_server(&second);
+	g_autofree gchar *plain = axis_test_sources_definition(fx->host, 20, NULL);
+	g_autofree gchar *hosts = g_strdup_printf("hosts: ['%s']\n", fx->host);
+	g_autofree gchar *last = n == 1 ? g_strdup_printf("  - {host: '%s', path: /files/s1}\n", second) :
+		g_strdup(n == 2 || n == 3 ? "  - {address: link, any-host: true}\n" : "  - address: link\n");
+	g_autofree gchar *link = g_strdup_printf("{\"link\": \"https://%s/files/s1\"}", n == 2 ? second : fx->host);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 0, NULL);
+	g_autoptr(GBytes) body = g_bytes_new(link, strlen(link));
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autoptr(GString) text = g_string_new(plain);
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *kept = NULL;
+	gint64 book = axis_test_sources_book(fx);
+
+	if (n < 4) {
+		g_autofree gchar *with = g_strdup_printf("hosts: ['%s', '%s']\ncontact: ['%s']\n", fx->host, second, fx->host);
+
+		g_assert_cmpuint(g_string_replace(text, hosts, with, 0), ==, 1);
+	}
+	g_assert_cmpuint(g_string_replace(text, "  - address: link\n", last, 0), ==, 1);
+	set_contact(fx, CONTACT);
+	(void)axis_test_sources_install(fx, text->str, TRUE);
+	axis_test_sources_lists(fx, result);
+	axis_test_plex_route_full(fx->site, "/file/s1", 200, "application/json", body, NULL);
+	axis_test_plex_route_full(fx->site, "/files/s1", 200, "application/epub+zip", file, NULL);
+	axis_test_plex_route_full(server, "/files/s1", 200, "application/epub+zip", file, NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	axis_test_sources_settle(fx);
+	state = axis_test_sources_q(fx, "SELECT state FROM book_source_fetch");
+	g_assert_cmpstr(state, ==, "fetched");
+	assert_agent(fx->site, "/search.json", n < 4);
+	assert_agent(fx->site, "/file/s1", n < 4);
+	if (n == 1 || n == 2)
+		assert_agent(server, "/files/s1", FALSE);
+	else
+		assert_agent(fx->site, "/files/s1", n == 0);
+	if (n == 1 || n == 2) {
+		g_autofree gchar *there = axis_test_plex_transcript(server);
+
+		g_assert_cmpuint(axis_test_plex_n_requests(server), ==, 1);
+		assert_lacks(there, CONTACT);
+	} else {
+		g_assert_cmpuint(axis_test_plex_n_requests(server), ==, 0);
+	}
+	if (n == 4) {
+		g_autofree gchar *here = axis_test_plex_transcript(fx->site);
+
+		assert_lacks(here, CONTACT);
+	}
+	/* It is a setting, and is in no row of the source's. */
+	kept = axis_test_sources_q(fx, "SELECT count(*) FROM (SELECT s::text AS t FROM book_source s UNION ALL"
+		" SELECT f::text FROM book_source_fetch f UNION ALL SELECT r::text FROM book_source_release r) x"
+		" WHERE position('" CONTACT "' in x.t) > 0");
+	g_assert_cmpstr(kept, ==, "0");
+	axis_test_plex_free(server);
+}
+
+/* The definition of "Public Shelf" that asks for a contact address. */
+static gchar *
+asks_for_contact(Fixture *fx)
+{
+	g_autofree gchar *more = g_strdup_printf("contact: ['%s']\n", fx->host);
+
+	return axis_test_sources_definition(fx->host, 20, more);
+}
+
+/* A source that asks for a contact address is not switched on without one, and
+ * says so; with one it is, and is asked. */
+static void
+test_contact_needed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = asks_for_contact(fx);
+	g_autoptr(AxisBooksSourceInfo) without = NULL;
+	g_autoptr(AxisBooksSourceInfo) with = NULL;
+	g_autoptr(GPtrArray) offered = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 id = axis_test_sources_install(fx, text, FALSE);
+
+	axis_test_sources_lists(fx, "");
+	without = axis_test_sources_info(fx, id);
+	g_assert_cmpstr(without->contact_hosts, ==, fx->host);
+	g_assert_cmpstr(without->contact, ==, NULL);
+	g_assert_cmpstr(without->needs, ==, "Public Shelf asks programs for a contact address, and none is set. Set yours in "
+		"Settings: until then, Axis asks Public Shelf nothing.");
+	refused(fx, id, NULL, AXIS_BOOKS_ERROR_INVALID, "Public Shelf asks programs for a contact address, and none is set.");
+	refused(fx, id, "Public Shelf", AXIS_BOOKS_ERROR_INVALID, "and none is set.");
+	axis_test_sources_search(fx, book, "manual");
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
+	/* What is no address of a person is not set at all. */
+	g_assert_false(axis_settings_set(fx->settings, AXIS_BOOKS_SETTING_CONTACT, "nobody) (x", &error));
+	g_clear_error(&error);
+	refused(fx, id, NULL, AXIS_BOOKS_ERROR_INVALID, "and none is set.");
+
+	set_contact(fx, CONTACT);
+	with = axis_test_sources_info(fx, id);
+	g_assert_cmpstr(with->contact, ==, CONTACT);
+	g_assert_cmpstr(with->needs, ==, NULL);
+	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "nothing_found");
+	assert_agent(fx->site, "/search.json", TRUE);
+	/* Of those that Axis ships, by name, one asks for it. */
+	g_assert_true(axis_books_sources_list_shipped(fx->books, &offered, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(offered->len, ==, 3);
+	{
+		static const gchar *const names[] = { "Library Genesis", "Project Gutenberg", "Standard Ebooks" };
+		guint i;
+
+		for (i = 0; i < offered->len; i++) {
+			const AxisBooksSourceInfo *info = g_ptr_array_index(offered, i);
+
+			g_assert_cmpstr(info->name, ==, names[i]);
+			g_assert_cmpstr(info->contact_hosts, ==, i == 1 ? "www.gutenberg.org" : NULL);
+			g_assert_cmpstr(info->contact, ==, i == 1 ? CONTACT : NULL);
+		}
+	}
+}
+
+/*
+ * The contact address is taken away while the source is on: the source stays
+ * on, its card says why it is asked nothing, a search passes it over (0), a
+ * file that was grabbed is not asked for, which is held against neither the
+ * release nor the source (1), and a request that was about to be sent is not,
+ * though the source was loaded while there was one (2).  Set again, it is asked
+ * again.
+ */
+static void
+test_contact_taken_away(Fixture *fx, gconstpointer data)
+{
+	guint n = GPOINTER_TO_UINT(data);
+	g_autofree gchar *text = asks_for_contact(fx);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 0, NULL);
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autoptr(AxisBooksSourceInfo) info = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 id;
+
+	set_contact(fx, CONTACT);
+	id = axis_test_sources_install(fx, text, TRUE);
+	axis_test_sources_lists(fx, result);
+	axis_test_sources_gives(fx, "s1", file, "application/epub+zip");
+	if (n == 0) {
+		g_autofree gchar *said = NULL;
+		g_autofree gchar *used = NULL;
+
+		set_contact(fx, NULL);
+		g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "indexer_error");
+		said = axis_test_sources_q(fx, "SELECT outcome_text FROM book_search ORDER BY id DESC LIMIT 1");
+		assert_has(said, "Public Shelf: asks programs for a contact address, and none is set.");
+		used = axis_test_sources_q(fx, "SELECT count(*) FROM book_source_use");
+		g_assert_cmpstr(used, ==, "0");
+	} else if (n == 1) {
+		g_autofree gchar *how = NULL;
+
+		g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+		axis_test_plex_reset_requests(fx->site);
+		set_contact(fx, NULL);
+		axis_test_sources_start_queue(fx);
+		axis_test_sources_settle(fx);
+		how = axis_test_sources_q(fx, "SELECT state || ' ' || fault || ' ' || counted || ' ' || message || ' ' ||"
+			" (SELECT count(*) FROM book_blocklist) || ' ' || (SELECT coalesce(max(rest_reason), 'none') FROM book_source)"
+			" FROM book_source_fetch");
+		g_assert_cmpstr(how, ==, "failed source false Public Shelf asks programs for a contact address, and none is set. Set yours "
+			"in Settings: until then, Axis asks Public Shelf nothing. 0 none");
+	} else {
+		g_autoptr(GPtrArray) loaded = NULL;
+		g_autoptr(GBytes) body = NULL;
+		AxisHttpResponse response;
+		AxisBooksSourceAsk ask;
+		guint bare;
+
+		g_assert_true(axis_books_source_load(fx->books, "s.kind <> 'irc'", NULL, &loaded, &error));
+		g_assert_no_error(error);
+		set_contact(fx, NULL);
+		/* (Nor its other hosts, which are never told it.) */
+		for (bare = 0; bare < 2; bare++) {
+			memset(&ask, 0, sizeof(ask));
+			ask.what = AXIS_BOOKS_ASK_STEP;
+			ask.host = fx->host;
+			ask.path = "/search.json";
+			ask.bare = bare == 1;
+			ask.max_bytes = 10000;
+			g_assert_false(axis_books_source_ask(fx->books, g_ptr_array_index(loaded, 0), &ask, NULL, &body, &response, &error));
+			g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED);
+			assert_has(error->message, "asks programs for a contact address, and none is set.");
+			g_clear_error(&error);
+			axis_http_response_clear(&response);
+		}
+	}
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 0);
+	info = axis_test_sources_info(fx, id);
+	g_assert_true(info->enabled);
+	assert_has(info->trouble, "Public Shelf asks programs for a contact address, and none is set.");
+	g_assert_cmpint(info->trouble_until_us, ==, 0);
+	set_contact(fx, CONTACT);
+	g_clear_pointer(&info, axis_books_source_info_free);
+	info = axis_test_sources_info(fx, id);
+	g_assert_cmpstr(info->trouble, ==, NULL);
+	if (n == 0) {
+		g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "grabbed");
+		assert_agent(fx->site, "/search.json", TRUE);
+	}
+}
+
+/* A host that asks for the contact address sends Axis on to another: the
+ * redirect is not followed, and nobody there learns it. */
+static void
+test_contact_sent_on(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *second = NULL;
+	AxisTestPlex *server = second_server(&second);
+	g_autofree gchar *text = asks_for_contact(fx);
+	g_autofree gchar *there = g_strdup_printf("https://%s/search.json", second);
+	const gchar *headers[] = { "Location", there, NULL };
+	g_autoptr(GBytes) none = g_bytes_new_static("", 0);
+	gint64 book = axis_test_sources_book(fx);
+
+	set_contact(fx, CONTACT);
+	(void)axis_test_sources_install(fx, text, TRUE);
+	axis_test_plex_route_full(fx->site, "/search.json", 302, "text/html", none, headers);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "manual").outcome, ==, "indexer_error");
+	g_assert_cmpuint(axis_test_plex_count(fx->site, "/search.json"), ==, 1);
+	g_assert_cmpuint(axis_test_plex_n_requests(server), ==, 0);
+	axis_test_plex_free(server);
+}
+
+/* Installs the definition @id that Axis ships and switches it on, asked at the
+ * stand-ins (@hosts: its host, then the stand-in's, ... NULL) and with no wait
+ * between two requests.  (A file may not take the id of a shipped definition:
+ * its row is changed.) */
+static gint64
+shipped_at(
+	Fixture            *fx,
+	const gchar        *id,
+	const gchar        *name,
+	const gchar *const *hosts
+){
+	g_autoptr(GString) text = g_string_new(axis_books_sources_shipped_text(id));
+	g_autofree gchar *sql = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 source = axis_test_sources_install(fx, text->str, FALSE);
+	guint i;
+
+	for (i = 0; hosts[i] != NULL; i += 2)
+		g_assert_cmpuint(g_string_replace(text, hosts[i], hosts[i + 1], 0), >, 0);
+	g_assert_cmpuint(g_string_replace(text, "\n  wait: 2\n", "\n  wait: 0\n", 0), ==, 1);
+	sql = g_strdup_printf("UPDATE book_source SET definition = $axis$%s$axis$ WHERE kind <> 'irc'", text->str);
+	axis_test_db_exec(fx->t->db, sql);
+	g_assert_true(axis_books_sources_set_enabled(fx->books, source, TRUE, name, "root", &error));
+	g_assert_no_error(error);
+	return source;
+}
+
+/*
+ * Spec (books): From Project Gutenberg.  One request of its catalog, which
+ * says who asks, and the file from the mirror, which does not.  A profile that
+ * takes English alone takes the release, whose language is not stated, and the
+ * file is imported when it is in English (0).  One in another language is not
+ * filed: its import waits for a person, with the reason (1).  A file that the
+ * mirror does not have is the release's fault alone (2).
+ */
+static void
+test_pg_fetched(Fixture *fx, gconstpointer data)
+{
+	guint n = GPOINTER_TO_UINT(data);
+	g_autofree gchar *mirror_host = NULL;
+	AxisTestPlex *mirror = second_server(&mirror_host);
+	const gchar *hosts[] = { "www.gutenberg.org", fx->host, "gutenberg.pglaf.org", mirror_host, NULL };
+	static const gchar path[] = "/cache/epub/90017/pg90017-images-3.epub";
+	g_autofree gchar *listed = lg_page("project-gutenberg-search.xml", "", "");
+	g_autoptr(GBytes) page = g_bytes_new(listed, strlen(listed));
+	g_autoptr(GBytes) file = NULL;
+	g_autofree gchar *release = NULL;
+	g_autofree gchar *how = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 id;
+
+	if (n == 1) {
+		/* (The title is put into the package document as it is, and the first
+		 * language counts.) */
+		g_autofree gchar *chapter = axis_test_epub_chapter("<p>Une ligne.</p>");
+		g_autofree gchar *long_one = g_strnfill(20000, ' ');
+		AxisTestEpubPart parts[2];
+
+		memset(parts, 0, sizeof(parts));
+		parts[0].name = "OEBPS/one.xhtml";
+		parts[0].media_type = "application/xhtml+xml";
+		parts[0].spine = TRUE;
+		parts[0].data = chapter;
+		parts[1].name = "OEBPS/blank.css";
+		parts[1].media_type = "text/css";
+		parts[1].data = long_one;
+		file = g_byte_array_free_to_bytes(axis_test_epub_build("The Saltmere Ledger</dc:title><dc:language>fr</dc:language>"
+			"<dc:title>", NULL, parts, 2, NULL));
+	} else {
+		file = axis_test_sources_epub();
+	}
+	axis_test_db_exec(fx->t->db, "UPDATE book_profile SET languages = '{en}'");
+	set_contact(fx, CONTACT);
+	id = shipped_at(fx, "axis-project-gutenberg", NULL, hosts);
+	axis_test_plex_route_full(fx->site, "/ebooks/search.opds/", 200, "application/atom+xml;charset=utf-8", page, NULL);
+	if (n != 2)
+		axis_test_plex_route_full(mirror, path, 200, "application/epub+zip", file, NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	/* The one whose title and author fit; the others are refused, and none for
+	 * its language. */
+	{
+		g_autofree gchar *judged = axis_test_sources_q(fx, "SELECT string_agg(CASE WHEN accepted THEN 'accepted' ELSE"
+			" reasons->0->>'c' END, ', ' ORDER BY position) FROM book_candidate");
+
+		g_assert_cmpstr(judged, ==, "accepted, no_match, no_match, no_match");
+	}
+	release = axis_test_sources_q(fx, "SELECT release_name FROM book_grab");
+	g_assert_true(g_str_has_prefix(release, "Ann Example - The Saltmere Ledger (epub) [axis-project-gutenberg "));
+	axis_test_sources_settle(fx);
+	{
+		g_autofree gchar *asked = axis_test_plex_transcript(fx->site);
+		g_autofree gchar *there = axis_test_plex_transcript(mirror);
+
+		g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 1);
+		assert_has(asked, "/ebooks/search.opds/?query=Ann+Example+The+Saltmere+Ledger");
+		assert_agent(fx->site, "/ebooks/search.opds/", TRUE);
+		g_assert_cmpuint(axis_test_plex_n_requests(mirror), ==, 1);
+		assert_has(there, path);
+		assert_agent(mirror, path, FALSE);
+		assert_lacks(there, CONTACT);
+	}
+	how = axis_test_sources_q(fx, "SELECT state || ' ' || coalesce(fault, '-') || ' ' || coalesce(message, '-') || ' ' ||"
+		" (SELECT count(*) FROM book_blocklist) FROM book_source_fetch");
+	if (n == 2) {
+		g_autoptr(AxisBooksSourceInfo) info = axis_test_sources_info(fx, id);
+
+		g_assert_cmpstr(how, ==, "failed release Project Gutenberg does not have the file (it answered 404). 1");
+		g_assert_cmpstr(info->trouble, ==, NULL);
+		assert_no_notice(fx);
+	} else {
+		g_autofree gchar *import = axis_test_sources_q(fx, "SELECT id FROM import WHERE module = 'books' AND state = 'waiting'");
+		g_autofree gchar *text = NULL;
+		g_autoptr(GError) error = NULL;
+		AxisImportReport report;
+
+		g_assert_cmpstr(how, ==, "fetched - - 0");
+		g_assert_nonnull(import);
+		memset(&report, 0, sizeof(report));
+		axis_import_run(fx->import, g_ascii_strtoll(import, NULL, 10), NULL, &report, &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(report.state, ==, n == 0 ? "imported" : "blocked");
+		if (n == 1) {
+			text = axis_test_sources_q(fx, "SELECT reason_text FROM import");
+			assert_has(text, "its language (fr) is not one its format profile takes (en)");
+		}
+	}
+	axis_test_plex_free(mirror);
+}
+
+/*
+ * Spec (books): From Standard Ebooks.  A search and a file, and nothing else is
+ * asked of it: the hidden link of its pages is followed by nobody.  It is not
+ * told the contact address, though one is set.  A book that is listed and has
+ * no file is the release's fault alone (1).
+ */
+static void
+test_se_fetched(Fixture *fx, gconstpointer data)
+{
+	guint n = GPOINTER_TO_UINT(data);
+	const gchar *hosts[] = { "standardebooks.org", fx->host, NULL };
+	static const gchar path[] = "/ebooks/ann-example/the-saltmere-ledger/bo-sample/downloads/"
+		"ann-example_the-saltmere-ledger_bo-sample.epub";
+	g_autofree gchar *listed = lg_page("standard-ebooks-search.xhtml", "", "");
+	g_autoptr(GBytes) page = g_bytes_new(listed, strlen(listed));
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autofree gchar *release = NULL;
+	g_autofree gchar *asked = NULL;
+	g_autofree gchar *how = NULL;
+	gint64 book = axis_test_sources_book(fx);
+
+	set_contact(fx, CONTACT);
+	(void)shipped_at(fx, "axis-standard-ebooks", "Standard Ebooks", hosts);
+	axis_test_plex_route_full(fx->site, "/ebooks", 200, "application/xhtml+xml; charset=utf-8", page, NULL);
+	if (n == 0)
+		axis_test_plex_route_full(fx->site, path, 200, "application/epub+zip", file, NULL);
+	axis_test_sources_start_queue(fx);
+	g_assert_cmpstr(axis_test_sources_search(fx, book, "scheduled").outcome, ==, "grabbed");
+	release = axis_test_sources_q(fx, "SELECT release_name FROM book_grab");
+	g_assert_true(g_str_has_prefix(release, "Ann Example - The Saltmere Ledger [en] (epub) [axis-standard-ebooks "));
+	axis_test_sources_settle(fx);
+	asked = axis_test_plex_transcript(fx->site);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->site), ==, 2);
+	assert_has(asked, "/ebooks?query=The+Saltmere+Ledger&per-page=48&page=1");
+	assert_has(asked, "bo-sample.epub?source=feed");
+	assert_lacks(asked, "honeypot");
+	assert_lacks(asked, CONTACT);
+	assert_lacks(asked, "Referer");
+	assert_lacks(asked, "Cookie");
+	assert_agent(fx->site, "/ebooks", FALSE);
+	how = axis_test_sources_q(fx, "SELECT state || ' ' || coalesce(fault, '-') || ' ' || coalesce(message, '-') || ' ' ||"
+		" (SELECT count(*) FROM book_blocklist) || ' ' || (SELECT coalesce(max(rest_reason), 'none') FROM book_source)"
+		" FROM book_source_fetch");
+	g_assert_cmpstr(how, ==, n == 0 ? "fetched - - 0 none" : "failed release Standard Ebooks does not have the file (it answered "
+		"404). 1 none");
+}
+
 /* ── Two ways to a file ─────────────────────────────────────────── */
 
 /* The definition of "Member Desk", which fetches by an MD5 at the stand-in
@@ -2741,11 +3510,15 @@ main(int argc, char **argv)
 	g_test_add_func("/books/sources/definition/refused", test_definition_refused);
 	g_test_add_func("/books/sources/definition/bounds", test_definition_bounds);
 	g_test_add_func("/books/sources/definition/seeds", test_definition_seeds);
+	g_test_add_func("/books/sources/definition/contact", test_definition_contact);
 	g_test_add_func("/books/sources/definition/hosts", test_hosts);
 	g_test_add_func("/books/sources/definition/search", test_definition_search);
 	g_test_add_func("/books/sources/definition/fetch", test_definition_fetch);
 	g_test_add_func("/books/sources/definition/redirect", test_definition_redirect);
 	g_test_add_func("/books/sources/shipped", test_shipped);
+	g_test_add_func("/books/sources/shipped/public-domain", test_shipped_public_domain);
+	g_test_add_func("/books/sources/gutenberg-search", test_pg_search);
+	g_test_add_func("/books/sources/standard-ebooks-search", test_se_search);
 	g_test_add_func("/books/sources/libgen-search", test_lg_search);
 	g_test_add_func("/books/sources/libgen-isbns", test_lg_isbns);
 	g_test_add_func("/books/sources/deadlines", test_deadlines);
@@ -2794,6 +3567,21 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/libgen-own-pages/no-redirect", test_lg_own_pages, GUINT_TO_POINTER(3));
 	ADD_DB("/books/sources/libgen-own-pages/sent-on", test_lg_own_pages, GUINT_TO_POINTER(4));
 	ADD_DB("/books/sources/libgen-own-pages/no-such-file", test_lg_own_pages, GUINT_TO_POINTER(5));
+	ADD_DB("/books/sources/contact/needed", test_contact_needed, NULL);
+	ADD_DB("/books/sources/contact/told", test_contact_told, NULL);
+	ADD_DB("/books/sources/contact/told/other-listed-host", test_contact_told, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/contact/told/any-host", test_contact_told, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/contact/told/any-host-back", test_contact_told, GUINT_TO_POINTER(3));
+	ADD_DB("/books/sources/contact/told/not-asked-for", test_contact_told, GUINT_TO_POINTER(4));
+	ADD_DB("/books/sources/contact/taken-away/search", test_contact_taken_away, NULL);
+	ADD_DB("/books/sources/contact/taken-away/fetch", test_contact_taken_away, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/contact/taken-away/request", test_contact_taken_away, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/contact/sent-on", test_contact_sent_on, NULL);
+	ADD_DB("/books/sources/gutenberg", test_pg_fetched, NULL);
+	ADD_DB("/books/sources/gutenberg/another-language", test_pg_fetched, GUINT_TO_POINTER(1));
+	ADD_DB("/books/sources/gutenberg/no-such-file", test_pg_fetched, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/standard-ebooks", test_se_fetched, NULL);
+	ADD_DB("/books/sources/standard-ebooks/no-such-file", test_se_fetched, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/by-md5", test_by_md5, NULL);
 	ADD_DB("/books/sources/by-md5/falls-back", test_by_md5, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/by-md5/once", test_md5_once, NULL);

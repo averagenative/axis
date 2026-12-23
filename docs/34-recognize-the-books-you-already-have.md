@@ -91,8 +91,9 @@ complete scan, as it does for movies and series.
    Axis uses the names of a file's folders only for a file filed as
    `Author/Title/` at the top of the Books folder. A loose file, one at the
    top of the folder, in a folder such as `Ann Example - The Saltmere
-   Ledger/`, or deeper down, is matched by what it says of itself only.
-   Axis doesn't move it.
+   Ledger/`, or deeper down, is matched by what it says of itself and by its
+   own name only. Axis doesn't move it. A book that Axis finds by a name
+   alone waits for you to confirm it.
 4. Review what waits. For each file, select **Confirm** for the book that
    Axis offers, **Choose this book** beside the right one, **Search for the
    book** (by title, author or ISBN), or **Mark as not a book**.
