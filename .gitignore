@@ -5,6 +5,7 @@ build/
 *.so
 *.so.*
 *.d
+__pycache__/
 
 # Editor files
 *.swp
