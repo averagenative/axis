@@ -546,12 +546,12 @@ media servers show their own artwork. Fonts and other attachments are kept
 either way, and an MP4 output carries its covers as before. The setting is
 read when a conversion is planned, and again before it starts.
 
-## Re-encode audio to Vorbis, as compress_video does
+## Re-encode audio to Vorbis
 
 A profile copies every audio track untouched unless you choose otherwise.
 On a remux with many dubbed tracks, the audio can be most of the converted
 file. To make it smaller, edit the profile and choose **re-encode every
-track to Vorbis (quality 4, as compress_video)** under **Audio**. Each kept
+track to Vorbis (quality 4)** under **Audio**. Each kept
 track is then re-encoded to Vorbis at quality 4 (`-q:a 4`), with its
 channels kept; a track with more than eight channels is copied. It is for
 Matroska (mkv) profiles only, and no built-in profile uses it, so nothing

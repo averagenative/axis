@@ -1316,7 +1316,7 @@ test_clean_text(void)
 	g_assert_null(f);
 }
 
-/* Vorbis audio (as compress_video): a profile's choice, Matroska only, with
+/* Vorbis audio: a profile's choice, Matroska only, with
  * no stereo bitrate; written and read back as "vorbis". */
 static void
 test_vorbis_audio(void)

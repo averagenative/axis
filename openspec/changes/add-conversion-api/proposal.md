@@ -8,17 +8,25 @@ Setting it up on a real installation found a gap that is not the API's: a librar
 
 ## What Changes
 
-- **Thirteen operations** in the API's one table, in the area "Conversions", each calling the engine function its page calls, as `<maker> via API (<token>)`:
-  `list_profiles`, `get_profile` (with where proving its current version stands), `copy_profile`, `edit_profile` (the whole definition, read by the profile form's own strict parser), `list_trials`, `prove_profile`, `list_library_folders`, `accept_folder_verdict`, `withdraw_folder_verdict`, `plan_conversion_run`, `get_conversion_run`, `start_conversion_run`, `resume_conversion_work`.
+- **Twenty operations** in the API's one table, in the area "Conversions", each calling the engine function its page calls, as `<maker> via API (<token>)`:
+  `list_profiles`, `get_profile` (with where proving its current version stands), `copy_profile`, `edit_profile` (the whole definition, read by the profile form's own strict parser), `list_trials`, `prove_profile`, `list_library_folders`, `accept_folder_verdict`, `withdraw_folder_verdict`, `plan_conversion_run`, `get_conversion_run`, `start_conversion_run`, `pause_conversion_run`, `cancel_conversion_run`, `list_conversion_run_units`, `list_conversion_run_files`, `take_out_of_conversion_run`, `resume_conversion_work`, `list_conversion_settings`, `set_conversion_setting` (the `convert.*` settings only, never a secret).
 - **What a page asks a person to tick, a call must send as true**: `played_them` to prove a profile (a person played the trial files), `accept_unknown` to accept a verdict, `confirm_replace` to replace originals. Each description tells an agent to ask first.
 - **The acceptance of a folder's unknown verdict**: kept for a library folder and a profile, given for the profile's current version (`compat_folder_acceptance`), on the profile's pairing card ("Assign conversion profiles to library folders") and through the API. The gate of a replacement (condition 10) counts it only while no media server library maps the folder; once one does, the libraries' verdicts decide as before. It never passes risky (a folder no library maps cannot be risky), and never another version.
 - **A new kind of parameter**, `DOCUMENT`: an object that an engine reads by strict rules of its own (a profile's definition), passed whole, at most 8 KiB, with no member twice at any depth.
 
-- **Convert by size alone** (the owner's request, 2026-12-20): a setting, `convert.any_picture`, off by default, under which Dolby Vision is converted to its base layer, HDR10+ to HDR10, unclassified HDR by its transfer, and a scan type not known as progressive. Dolby Vision profile 5, HDR that cannot be told, interlaced pictures and hard-linked files stay left out. With the setting off, nothing changes.
+- **Convert by size alone**: a setting, `convert.any_picture`, off by default, under which Dolby Vision is converted to its base layer, HDR10+ to HDR10, unclassified HDR by its transfer, and a scan type not known as progressive. Dolby Vision profile 5, HDR that cannot be told, interlaced pictures and hard-linked files stay left out. With the setting off, nothing changes.
 
-- **Vorbis audio** (the owner's request, 2026-12-20): a fourth audio choice of a video profile, re-encoding every kept track to Vorbis at quality 4 as `compress_video` does. No built-in profile has it.
+- **Vorbis audio**: a fourth audio choice of a video profile, re-encoding every kept track to Vorbis at quality 4 (`-q:a 4`), as common re-encoding scripts do. No built-in profile has it.
 
-What stays out: deleting anything, changing settings or workers, assigning profiles, the per-run limits, cancelling or pausing a run, setting a trial aside, single-file conversions, and listing a library's files.
+- **Quick checks only** (`convert.quick_checks`, off by default): checks 4 to 8, which read or decode the whole of both files, are recorded as not made, and a trial passes on checks 1 to 3, 9 and 10. For an installation that wants a plain transcode and trusts ffmpeg as a script would.
+
+- **Leave out cover pictures** (`convert.drop_covers`, off by default): a cover picture (an embedded poster) is left out of a Matroska output instead of refusing the file, since ffmpeg writes it into Matroska as a video track. Fonts and other attachments are kept.
+
+- **The worker's memory for an encode** (`encode_memory`, `AXIS_WORKER_ENCODE_MEMORY`, 1 to 256 GiB, default 8, as before): a 4K x265 encode reserves more than 8 GiB.
+
+- **Fixes found on a real installation**: an encode of hours is no longer stopped once its progress output passes 4 MB (the first 4 MB are kept); check 4 copies only the picture's first frames, where it failed every HDR10 file with more than 256 MiB of picture; `start_conversion_run` resumes a paused run with the outcome it started with; the estimator loads the Dolby Vision base layer it reads.
+
+What stays out: deleting anything, settings other than `convert.*`, workers, assigning profiles, setting a trial aside (a person writes why), choosing single files for a run other than by taking the rest out, and listing a library's files.
 
 ## Capabilities
 
@@ -31,7 +39,9 @@ What stays out: deleting anything, changing settings or workers, assigning profi
 ## Impact
 
 - **Database.** `20261223063940_folder_verdict_acceptance`: one new table. Safe on a live database.
-- **Daemon.** `src/api/axis-api-conversions.c` and `axis-api-ops-conversions.inc`; `src/compat/axis-compat-folder.c`; `axis_web_conversions_compat_verdict()`; the pairing card in `src/web/axis-web-profiles-pages.c`.
+- **Daemon.** `src/api/axis-api-conversions.c` and `axis-api-ops-conversions.inc`; `src/compat/axis-compat-folder.c`; `axis_web_conversions_compat_verdict()`; the pairing card in `src/web/axis-web-profiles-pages.c`; the conversion settings in `src/transcode/axis-conversion.c`, the plan (`axis-convert-plan.c`), the picture's HDR (`axis-convert-picture.c`), the checks (`axis-conversion-verify.c`), the estimator; the worker's `encode_memory`.
+- **Behaviour without the new settings.** Unchanged: every new setting is off by default, the Vorbis choice is in no built-in profile, and `encode_memory` defaults to the 8 GiB it was.
 - **Docs.** The reference (generated), `docs/35-drive-axis-from-an-agent-or-script.md`, `docs/10-convert-a-whole-library.md`.
 - **Review.** It deletes originals: by the rule of the project, it is reviewed by someone who did not write it before it is merged. Written by an agent, Claude Opus 5.5; not reviewed by a person yet.
+- **Run on a real installation** (2026-12-21 to 12-23): trials of a 4K Dolby Vision profile 7 film (converted to HDR10, Vorbis audio, 31 streams and 20 chapters kept), a 1080p TV episode, and replacements of three films (one 1080p H.264, two 4K HEVC, one with a cover picture), with `convert.any_picture`, `convert.quick_checks` and `convert.drop_covers` on, driven through the API; each trial file was played by a person.
 - **Depends on** `add-automation-api` slice A1 (tokens, the listener, the table), built on the same branch.

@@ -594,7 +594,7 @@ edit_form(
 	static const gchar *const encoder_labels[] = { "(none)", "software (x265, x264)", "NVIDIA NVENC", "VA-API", NULL };
 	static const gchar *const audio_labels[] = {
 		"copy every track", "copy, and add a stereo AAC track", "a stereo AAC track first, the original after",
-		"re-encode every track to Vorbis (quality 4, as compress_video)", NULL
+		"re-encode every track to Vorbis (quality 4)", NULL
 	};
 	static const gchar *const resolution_labels[] = { "(any)", "SD", "720p", "1080p", "2160p", "other", NULL };
 	g_autofree gchar *action = g_strdup_printf("/profiles/%s/edit", rev->slug);

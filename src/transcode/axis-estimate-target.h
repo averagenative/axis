@@ -141,7 +141,7 @@ typedef enum
 	AXIS_AUDIO_STEREO_FIRST,	/* a stereo AAC track first, the original kept after it */
 	AXIS_AUDIO_CONVERT,		/* audio targets: the track converted */
 	/* Every kept track re-encoded to Vorbis at quality 4, its channels
-	 * kept, as compress_video does (Matroska only).  Chosen by a profile;
+	 * kept (Matroska only).  Chosen by a profile;
 	 * no built-in profile has it. */
 	AXIS_AUDIO_VORBIS
 } AxisAudioHandling;

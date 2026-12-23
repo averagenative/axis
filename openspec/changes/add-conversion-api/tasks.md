@@ -17,35 +17,45 @@
 - [x] 2.4 The reference regenerated (`make api-docs`).
 - [ ] 2.5 Tests of each operation against a test daemon with conversions (today: the table's rules, the examples against their schemas, and the operations called by hand against a copy of one installation's database).
 
-## 2b. Convert by size alone (owner's request, 2026-12-20)
+## 2b. Convert by size alone
 
 - [x] 2b.1 The setting `convert.any_picture` (off by default): with it off, nothing changes.
 - [x] 2b.2 `axis_convert_picture_hdr()`: Dolby Vision to its base layer by its compatibility id (profile 5 stays refused), HDR10+ to HDR10, unclassified HDR by its transfer.
 - [x] 2b.3 The eligibility and the plan take a picture's HDR so with it on, and a scan type not known as progressive; interlaced is still refused. The plan carries the HDR it makes, so the checks expect it.
 - [x] 2b.4 `-dolbyvision 0` for x265 with a Dolby Vision source, and the arguments' validator takes that value only.
 - [x] 2b.5 Tests: `/estimate/any-picture`, `/convert/any-picture`.
-- [ ] 2b.6 A real Dolby Vision file converted, checked and played.
+- [x] 2b.6 A real Dolby Vision file converted, checked and played (a 4K profile 7 film to HDR10, 2026-12-22; played by a person).
 
-## 2c. Vorbis audio, as compress_video (owner's request, 2026-12-20)
+## 2c. Vorbis audio
 
 - [x] 2c.1 A fourth audio choice of a video profile, `vorbis`: every kept track re-encoded to Vorbis at quality 4 with its channels (more than eight: copied); Matroska only; no built-in profile has it, so nothing changes unless a profile chooses it.
 - [x] 2c.2 The estimate (each kept track at about 56 kbit/s a channel), the plan (`-c libvorbis -q 4`), the validator (that quality only), the verifier's words, the profile form.
 - [x] 2c.3 Tests: `/profile/vorbis-audio`, `/convert/vorbis`.
-- [ ] 2c.4 A real file converted with it, checked and played.
+- [x] 2c.4 A real file converted with it, checked and played (the same film, and a TV episode; played by a person).
 
-## 2d. Runs and settings (owner's request, 2026-12-20)
+## 2d. Runs and settings
 
 - [x] 2d.1 `pause_conversion_run`, `cancel_conversion_run`: the run page's engine functions.
 - [x] 2d.2 `list_conversion_settings`, `set_conversion_setting`: the conversion settings (`convert.*`) only, never a secret, checked by the setting's own rules (`axis_settings_set()`); an audit line. A list setting cannot be given (a value is one line).
 - [x] 2d.3 Tests: `/api/conversions/settings`; the reference regenerated.
-- [x] 2d.4 `list_conversion_run_units`, `list_conversion_run_files`, `take_out_of_conversion_run` (owner's request, 2026-12-22): a run's list read a page at a time, and movies, series or single episodes taken out with the run page's own engine functions; `keep_units` keeps only those named, and a position not in the list takes out nothing.
+- [x] 2d.4 `list_conversion_run_units`, `list_conversion_run_files`, `take_out_of_conversion_run`: a run's list read a page at a time, and movies, series or single episodes taken out with the run page's own engine functions; `keep_units` keeps only those named, and a position not in the list takes out nothing.
 - [x] 2d.5 Tests: `/web/conversion-runs/api-take-out`; the reference regenerated.
+
+## 2e. Found on a real installation
+
+- [x] 2e.1 The worker's `encode_memory` (`AXIS_WORKER_ENCODE_MEMORY`), default 8 GiB as before; the daemon's own worker is given it.
+- [x] 2e.2 `start_conversion_run` resumes a paused run with the outcome it started with.
+- [x] 2e.3 An encode's progress output past 4 MB is dropped, not a failure. Test: the conversion test that writes 5 MB of it.
+- [x] 2e.4 `convert.quick_checks` (off by default): checks 4 to 8 not made. Test: a trial with it on and off.
+- [x] 2e.5 Check 4 copies only the picture's first frames (it failed every HDR10 file with more than 256 MiB of picture).
+- [x] 2e.6 `convert.drop_covers` (off by default): a cover into Matroska left out. Test: `/convert/drop-covers`.
+- [x] 2e.7 The branch's two migrations renamed to sort after main's (`20261223063840_api_tokens`, `20261223063940_folder_verdict_acceptance`).
 
 ## 3. Documentation
 
 - [x] 3.1 `docs/35-drive-axis-from-an-agent-or-script.md`: the walk-through from a built-in profile to a standing run, with the Verified note.
 - [x] 3.2 `docs/10-convert-a-whole-library.md`: replacing originals in a folder no media server maps.
-- [ ] 3.3 `openspec/project.md`: the known limits.
+- [x] 3.3 `openspec/project.md`: the known limits (under "Conversions").
 
 ## 4. Review
 
