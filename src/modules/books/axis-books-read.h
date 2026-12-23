@@ -80,6 +80,7 @@ typedef struct
 	gchar    *format;	/* its format word ("epub"), or NULL */
 	gboolean  readable;	/* EPUB or KEPUB, and its container read */
 	gchar    *problem;	/* why an EPUB cannot be read, or NULL */
+	gboolean  unopened;	/* and its file cannot be opened: no download either */
 	gchar    *read_href;	/* Continue or Start reading */
 	gboolean  continues;	/* the place kept, in this file */
 	/* A file of the MOBI family (stage 2c): read through its EPUB copy. */

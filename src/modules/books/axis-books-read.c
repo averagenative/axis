@@ -550,6 +550,7 @@ typedef struct
 	AxisBookSource     src;
 	AxisBookEpub      *epub;
 	gchar             *problem;	/* the book cannot be read: why */
+	gboolean           unopened;	/* for its file cannot be opened now */
 	GError            *error;
 } Opened;
 
@@ -601,6 +602,16 @@ open_book(
 		}
 	} else {
 		o->fd = open_row_file(self, &o->row, &st, &status, &o->error);
+		/* The disk's refusal (no permission, an error in reading) is the
+		 * reason that the pages give: it does not take the book's page away. */
+		if (o->fd < 0 && o->error != NULL && o->error->domain == G_IO_ERROR) {
+			g_warning("books: %s", o->error->message);
+			g_clear_error(&o->error);
+			o->problem = g_strdup("Axis cannot open its file now. Check that the user Axis runs as can read it, and that "
+				"its disk is well");
+			o->unopened = TRUE;
+			return FALSE;
+		}
 	}
 	if (o->fd < 0) {
 		o->status = status;
@@ -1168,7 +1179,7 @@ contents_run(
 		g_autofree gchar *why = g_strdup_printf("Axis cannot show this book: %s.", o->problem);
 
 		add(wrapper, para(NULL, why));
-		if (o->may_download)
+		if (o->may_download && !o->unopened)
 			add(wrapper, download_link(o->book_id));
 		work->content = wrapper;
 		return;
@@ -1867,6 +1878,7 @@ axis_books_read_offer(
 			return TRUE;
 		}
 		offer->problem = g_steal_pointer(&o.problem);
+		offer->unopened = o.unopened || o.status == 503;
 		if (offer->problem == NULL && o.status == 503)
 			offer->problem = g_strdup("the disk that holds its file is offline");
 		opened_clear(&o);
@@ -1919,8 +1931,8 @@ axis_books_read_offer_card(
 			add(card, para(NULL, offer->copy_text));
 		/* (Send to Kindle, which would send the copy, is not built yet.) */
 	} else if (offer->problem != NULL) {
-		g_autofree gchar *text = g_strdup_printf("Axis cannot show this book: %s. Download it to read it.",
-			offer->problem);
+		g_autofree gchar *text = g_strdup_printf("Axis cannot show this book: %s.%s", offer->problem,
+			offer->unopened ? "" : " Download it to read it.");
 
 		add(card, para(NULL, text));
 	}
