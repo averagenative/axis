@@ -1547,8 +1547,9 @@ axis_conversion_verify(
 					goto rejected;
 				}
 				for (k = 4; k <= 8; k++) {
-					if (!record(&v, k, TRUE, "Not made: quick checks only (Settings, \"Quick checks only\"); the "
-					        "converted file is trusted as ffmpeg wrote it.", error))
+					if (!axis_conversion_record_check_pool(self->pool, row->id, k, "not_made", "Not made: quick "
+					        "checks only (Settings, \"Quick checks only\"); the converted file is trusted as ffmpeg "
+					        "wrote it.", error))
 						goto out;
 				}
 				n = 8;

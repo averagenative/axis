@@ -11,6 +11,7 @@ Edit a conversion profile's definition.
 | Scope | `act` |
 | Area | Conversions |
 | Effects | changes conversion profiles |
+| Destructive | no |
 | Success | 200 |
 
 Saves a new version of a profile that is not built in, read by the profile form's own strict rules. A version whose definition changed is locked until proven again, unless its proof carries; one that changes nothing makes no version.

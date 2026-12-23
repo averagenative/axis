@@ -11,6 +11,7 @@ List the conversion profiles.
 | Scope | `read` |
 | Area | Conversions |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 Every conversion profile at its current version, with its definition and whether that version is proven. Built-in profiles cannot be edited: copy one with copy_profile and edit the copy.

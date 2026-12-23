@@ -2,7 +2,7 @@
 -- replace, which act never implies
 -- SPDX-License-Identifier: AGPL-3.0-or-later
 --
--- (add-conversion-api, design.md section "The scope replace".)  A token of
+-- (add-conversion-api, proposal.md, "The scope replace".)  A token of
 -- the scope act could prove a conversion profile, accept a folder's unknown
 -- playback verdict and start a run that replaces originals, and so delete
 -- them, which the design of the API promised a scope of its own.  A token

@@ -11,6 +11,7 @@ Read the token this request presents.
 | Scope | `read` |
 | Area | The API itself |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 Says which token the request presents, what it may do, whom it acts as and when it ends. Call it first to check that a token works. It reads nothing but the token.

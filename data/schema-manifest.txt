@@ -2823,7 +2823,7 @@ constraint	conversion.conversion_verdict_accepted	type=check	definition=CHECK ve
 constraint	conversion.conversion_verifier_form	type=check	definition=CHECK verifier IS NULL OR verifier ~ '^[a-z][a-z0-9-]{0,47}$'::text	deferrable=no	valid=yes
 constraint	conversion.conversion_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_check.conversion_check_conversion_id_fkey	type=foreign key	columns=conversion_id	references=conversion (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	conversion_check.conversion_check_form	type=check	definition=CHECK number >= 1 AND number <= 10 AND result = ANY ARRAY['passed'::text, 'failed'::text, 'skipped'::text] AND char_lengthdetail <= 2000	deferrable=no	valid=yes
+constraint	conversion_check.conversion_check_form	type=check	definition=CHECK number >= 1 AND number <= 10 AND result = ANY ARRAY['passed'::text, 'failed'::text, 'skipped'::text, 'not_made'::text] AND char_lengthdetail <= 2000	deferrable=no	valid=yes
 constraint	conversion_check.conversion_check_pkey	type=primary key	columns=conversion_id, number	nulls=distinct	deferrable=no	valid=yes
 constraint	conversion_leftover.conversion_leftover_form	type=check	definition=CHECK octet_lengthname >= 1 AND octet_lengthname <= 1020 AND size >= 0	deferrable=no	valid=yes
 constraint	conversion_leftover.conversion_leftover_pkey	type=primary key	columns=volume_id, name	nulls=distinct	deferrable=no	valid=yes

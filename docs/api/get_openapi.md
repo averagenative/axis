@@ -11,6 +11,7 @@ Read the OpenAPI 3.1 description of this API.
 | Scope | `read` |
 | Area | The API itself |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 Answers with the OpenAPI 3.1 description of every operation this Axis has, written from the same table that makes the routes, so it cannot differ from what Axis does. Point an agent or a client generator at it. Text that comes from outside Axis is marked x-axis-untrusted.

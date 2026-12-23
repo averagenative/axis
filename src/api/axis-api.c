@@ -28,6 +28,7 @@ struct _AxisApi
 	AxisApiEngine       engine;
 	AxisLoginThrottle  *by_address;	/* wrong tokens, per client address */
 	GHashTable         *budget;	/* gint64* token -> gint64* when its budget is whole (main loop) */
+	GHashTable         *acts;	/* the same, for its acting calls */
 	AxisApiServingFunc  serving;
 	gpointer            serving_data;
 	gint64              time_offset_us;
@@ -175,35 +176,36 @@ busy(void)
  * until a call may be made (and nothing is taken). */
 static gint64
 budget_take(
-	AxisApi *self,
-	gint64   key,
-	gint64   now
+	GHashTable *budget,
+	gint        a_minute,
+	gint64      key,
+	gint64      now
 ){
-	gint64 interval = MINUTE_US / AXIS_API_TOKEN_CALLS_A_MINUTE;
+	gint64 interval = MINUTE_US / a_minute;
 	gint64 tolerance = MINUTE_US - interval;
-	gint64 *whole = g_hash_table_lookup(self->budget, &key);
+	gint64 *whole = g_hash_table_lookup(budget, &key);
 	gint64 next;
 
 	if (whole == NULL) {
 		gint64 *stored;
 
-		if (g_hash_table_size(self->budget) >= AXIS_API_BUDGET_MAX_KEYS) {
+		if (g_hash_table_size(budget) >= AXIS_API_BUDGET_MAX_KEYS) {
 			GHashTableIter iter;
 			gpointer value;
 
-			g_hash_table_iter_init(&iter, self->budget);
+			g_hash_table_iter_init(&iter, budget);
 			while (g_hash_table_iter_next(&iter, NULL, &value)) {
 				if (*(const gint64 *)value <= now)
 					g_hash_table_iter_remove(&iter);
 			}
 		}
-		if (g_hash_table_size(self->budget) >= AXIS_API_BUDGET_MAX_KEYS)
+		if (g_hash_table_size(budget) >= AXIS_API_BUDGET_MAX_KEYS)
 			return interval;
 		stored = g_new(gint64, 1);
 		*stored = key;
 		whole = g_new(gint64, 1);
 		*whole = now;
-		g_hash_table_insert(self->budget, stored, whole);
+		g_hash_table_insert(budget, stored, whole);
 	}
 	next = MAX(*whole, now);
 	if (next - now > tolerance)
@@ -397,7 +399,7 @@ api_gate(
 		return;
 	}
 	/* 7. The token's budget: every call, whatever it asks. */
-	wait = budget_take(self, info.id, now);
+	wait = budget_take(self->budget, AXIS_API_TOKEN_CALLS_A_MINUTE, info.id, now);
 	if (wait > 0) {
 		if (self->noted_us == 0 || now - self->noted_us >= MINUTE_US) {
 			self->noted_us = now;
@@ -450,6 +452,16 @@ api_gate(
 				"This token may not replace originals; this operation needs the scope \"Read, act and replace "
 				"originals\"." : "This token may read only; this operation acts."));
 			return;
+		}
+		/* An acting call takes from a budget of its own as well. */
+		if (op->scope >= AXIS_API_SCOPE_ACT) {
+			wait = budget_take(self->acts, AXIS_API_TOKEN_ACTS_A_MINUTE, info.id, now);
+			if (wait > 0) {
+				axis_api_token_info_clear(&info);
+				htmx_context_set_response(context, refusal_full(429, "act-limit", "Too many acting calls with this "
+					"token; wait.", NULL, wait_seconds(wait)));
+				return;
+			}
 		}
 		body = htmx_request_get_body_bytes(request);
 		if (body != NULL)
@@ -595,7 +607,11 @@ use_begin(
 	params[1] = call->op->id;
 	params[2] = target;
 	params[3] = call->address != NULL && *call->address != '\0' && strlen(call->address) <= 64 ? call->address : NULL;
-	if (!axis_db_pool_exec(call->api->engine.pool, "INSERT INTO api_token_use (token_id, operation, target, address) "
+	/* The token's rows older than AXIS_API_USE_KEPT_DAYS go with the new
+	 * one (by api_token_use_token_started_idx). */
+	if (!axis_db_pool_exec(call->api->engine.pool, "WITH old AS (DELETE FROM api_token_use WHERE token_id = $1::bigint "
+	        "AND started_at < now() - interval '" G_STRINGIFY(AXIS_API_USE_KEPT_DAYS) " days') "
+	        "INSERT INTO api_token_use (token_id, operation, target, address) "
 	        "VALUES ($1::bigint, $2, $3, $4) RETURNING id", 4, params, &result, error))
 		return 0;
 	axis_db_result_get_int64(result, 0, 0, &id);
@@ -698,7 +714,11 @@ checked:
 	}
 	if (use != 0) {
 		use_end(call, use, outcome_of(call));
-		g_message("audit: API %s by %s ended: %s", call->op->id, call->actor, outcome_of(call));
+		/* The target as the handler set it, and the token's number, which
+		 * stays when a revoked token's name is given again. */
+		g_message("audit: API %s by %s (token %" G_GINT64_FORMAT ")%s%s ended: %s", call->op->id, call->actor,
+			call->token.id, call->target != NULL ? " on " : "", call->target != NULL ? call->target : "",
+			outcome_of(call));
 	}
 
 done:
@@ -897,6 +917,7 @@ axis_api_new(const AxisApiEngine *engine)
 	self->by_address = axis_login_throttle_new(AXIS_API_TOKEN_FREE_FAILURES, THROTTLE_BASE_US, THROTTLE_MAX_US,
 		THROTTLE_FORGET_US, THROTTLE_MAX_KEYS);
 	self->budget = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
+	self->acts = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
 	self->threads = g_thread_pool_new(work_thread, self, AXIS_API_THREADS, FALSE, NULL);
 	return self;
 }
@@ -994,6 +1015,7 @@ axis_api_free(AxisApi *self)
 	g_thread_pool_free(self->threads, FALSE, TRUE);
 	axis_login_throttle_free(self->by_address);
 	g_hash_table_unref(self->budget);
+	g_hash_table_unref(self->acts);
 	g_free(self);
 }
 

@@ -461,6 +461,7 @@ build_trial(
 	add_text(b, "state", r->state);
 	add_text(b, "trial_state", r->trial_state);
 	add_bool(b, "passed", r->all_passed);
+	add_bool(b, "quick_checked", r->quick_checked);
 	add_bool(b, "counts_against", r->counts_against);
 	add_bool(b, "set_aside", r->set_aside_us > 0);
 	add_int(b, "size_before_bytes", r->src_size);

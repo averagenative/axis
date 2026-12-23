@@ -35,7 +35,13 @@ administrator who made it, limited by its scope:
 | Scope | What it may call |
 | --- | --- |
 | `read` | every `GET` operation |
-| `act` | every `GET` and every `POST` operation |
+| `act` | every `GET` and every `POST` operation but the three below |
+| `replace` | all of them, also `prove_profile`, `accept_folder_verdict`, and `start_conversion_run` replacing originals |
+
+`act` never implies `replace`: replacing deletes originals, and a token may
+do it only when it was made with the scope **Read, act and replace
+originals**. An operation that may delete is marked `x-axis-destructive` in
+the description.
 
 A token ends at its expiry, and is revoked by hand, when its maker's account
 is disabled, deleted or no longer an administrator's, and when it is seen in
@@ -45,8 +51,11 @@ and the query string of a request are never written to a log.
 
 Wrong tokens are counted against the client's address: after 10, the
 address waits, from 2 seconds doubling to 15 minutes (429 `throttled`). A
-valid token is never held to its address's count. A token has a budget of
-300 calls a minute (429 `token-limit`).
+valid token is never held to its address's count, even from an address that
+waits: the throttle slows the guessing of tokens by counting wrong ones, and
+a token of 256 random bits cannot be guessed. A token has a budget of 300
+calls a minute (429 `token-limit`), and of those 30 acting calls (`POST`, 429
+`act-limit`). An acting call's row on **API access** is kept 90 days.
 
 The API refuses every request a browser sends: one with a `Cookie`, an
 `Origin` or a `Sec-Fetch-Site` header is answered 403 `browser`. No answer
@@ -65,7 +74,9 @@ request from, or for, one of the request portal's addresses is answered 403
   number in a string, `1` for `true`), out of its bounds, not one of its
   words, or missing when required is refused (400 `invalid`, with `field`).
 - No operation takes a path, an address, the name of an indexer or a
-  download client, or a file name.
+  download client, or a file name. `set_conversion_setting` changes only
+  the settings listed `settable` (403 `page-only` for the others), so the
+  programs' paths and the safeguards of originals are never the API's.
 - What a page asks a person to tick, a call must send as `true`:
   `played_them` to prove a profile, `accept_unknown` to accept an unknown
   playback verdict, `confirm_replace` to start replacing originals. An agent
@@ -118,9 +129,11 @@ Each operation's page lists its errors. These can come from any operation:
 | 403 | `browser` | The request carries what a browser sends |
 | 403 | `portal-address` | The request comes from, or for, the request portal |
 | 404 | `not-found` | No such operation or object |
+| 403 | `scope` | The token's scope does not allow the operation |
 | 405 | `method` | A method the path does not take |
 | 429 | `throttled` | Too many wrong tokens from this address |
 | 429 | `token-limit` | The token's budget for a minute is spent |
+| 429 | `act-limit` | The token's budget of acting calls for a minute is spent |
 | 503 | `busy` | Axis does not hold its database, or the API's queue is full |
 | 500 | `internal` | A fault of Axis; its log has it |
 
@@ -137,4 +150,5 @@ The first slice of the design (`openspec/changes/add-automation-api`) also
 plans reads and acts for titles, movies, series and downloads, long-running
 operations with `Prefer: wait`, cursors for paging, daily ceilings, notices
 under **Needs attention** for tokens, and a **Try it** form. None of these is
-built yet.
+built yet. An ended token keeps its name until it is revoked, though it no
+longer counts among the 16 active ones.

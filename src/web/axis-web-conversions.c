@@ -935,6 +935,7 @@ checks_card(GPtrArray *checks)
 		HtmxNode *badge = g_strcmp0(c->result, "passed") == 0 ? axis_web_browser_badge("Passed", "badge-succeeded") :
 			g_strcmp0(c->result, "failed") == 0 ? axis_web_browser_badge("Failed", "badge-failed") :
 			g_strcmp0(c->result, "skipped") == 0 ? axis_web_browser_badge("Not run", "badge-note") :
+			g_strcmp0(c->result, "not_made") == 0 ? axis_web_browser_badge("Not made", "badge-note") :
 			axis_web_browser_badge("To come", "badge-note");
 
 		ADD(row, cell_text(label));
@@ -1166,6 +1167,17 @@ one_done(
 			ADD(form, axis_web_auth_button("Set this trial aside", NULL));
 			ADD(aside, form);
 		}
+		ADD(content, aside);
+	}
+	/* A trial whose checks 4 to 8 were not made (quick checks). */
+	if (!replace && r->quick_checked) {
+		HtmxNode *aside = axis_web_storage_card("Whether this trial counts toward proving");
+		HtmxNode *list = axis_web_browser_facts_new();
+
+		axis_web_browser_fact(list, "Quick-checked", "Checks 4 to 8 were not made (Settings, \"Quick checks "
+			"only\"). The trial counts toward proving only while that setting is on; switched off, it proves "
+			"nothing.");
+		ADD(aside, list);
 		ADD(content, aside);
 	}
 	/* A trial that passed by a rule found too lenient since. */

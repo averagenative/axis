@@ -51,6 +51,18 @@
 - [x] 2e.6 `convert.drop_covers` (off by default): a cover into Matroska left out. Test: `/convert/drop-covers`.
 - [x] 2e.7 The branch's two migrations renamed to sort after main's (`20261223151021_api_tokens`, `20261223151121_folder_verdict_acceptance`).
 
+## 2f. The first review (PR 171)
+
+- [x] 2f.1 `set_conversion_setting` changes five tuning settings only, 403 `page-only` for every other; `settable` in the list. Tests: `/api/conversions/settings`, `/api/conversions/settings-lists`.
+- [x] 2f.2 The scope `replace`, never implied by act, for `prove_profile`, `accept_folder_verdict` and replacing with `start_conversion_run`; migration `api_token_replace_scope`; the token form. Test: `/api/gate/replace-scope`.
+- [x] 2f.3 A folder a stored library maps stays mapped with Player compatibility off. Test: `/compat/folder/mapped-module-off`.
+- [x] 2f.4 Quick checks record `not_made`, not passed; such a trial counts toward proving only while the setting is on, and says it was quick-checked; migration `conversion_check_not_made`. Test: `/conversion/quick-checks`.
+- [x] 2f.5 An acting budget of 30 calls a minute a token (429 `act-limit`); `api_token_use` rows older than 90 days pruned. Test: `/api/act/budget`.
+- [x] 2f.6 Tests of the three refusals through the API, the main listener's `other-listener`, the page API access (administrators only, the three scopes) and the pairing card's acceptance and withdrawal.
+- [x] 2f.7 The reader's fuzz target, `tests/fuzz/fuzz-api-request.c`, with seeds (A1 task 1.13). Built and its seeds replayed with gcc's sanitizers here; not run under libFuzzer (no clang).
+- [x] 2f.8 `x-axis-untrusted` on a run's titles and paths; `x-axis-destructive` on what may delete; the folders' list computes the report once; `busy-later` in the error lists.
+- [x] 2f.9 The decisions for Axis's owner, and what changes for every installation, in the proposal.
+
 ## 3. Documentation
 
 - [x] 3.1 `docs/35-drive-axis-from-an-agent-or-script.md`: the walk-through from a built-in profile to a standing run, with the Verified note.

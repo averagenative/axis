@@ -11,6 +11,7 @@ Take movies, series or files out of a conversion run.
 | Scope | `act` |
 | Area | Conversions |
 | Effects | changes conversion runs |
+| Destructive | no |
 | Success | 200 |
 
 As Take out of the run on the run's page: what is taken out is never converted by this run. Name units or file_ids to take out, or keep_units to keep only those and take out every other. Only files that wait can be taken out; what is being converted or done stays.
@@ -100,6 +101,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No such run, movie, series or file in it. |
 | 405 | `method` | A method the path does not take. |
+| 409 | `busy-later` | Axis is busy with the run or its list; ask again later. |
 | 409 | `state` | The run is not in a state that allows it, or a file named no longer waits. |
 | 413 | `too-large` | The body is over 16 KiB. |
 | 415 | `content-type` | The body is not application/json. |

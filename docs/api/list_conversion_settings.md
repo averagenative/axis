@@ -11,6 +11,7 @@ List the conversion settings.
 | Scope | `read` |
 | Area | Conversions |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 Every conversion setting (convert.*) with its value, its default and what it takes, as the Settings page shows them. Secrets are never listed.

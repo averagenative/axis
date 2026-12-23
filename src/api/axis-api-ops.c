@@ -159,6 +159,12 @@ axis_api_method_name(AxisApiMethod method)
 	return method == AXIS_API_POST ? "POST" : "GET";
 }
 
+gboolean
+axis_api_operation_destructive(const AxisApiOperation *op)
+{
+	return op != NULL && op->effects != NULL && strstr(op->effects, "delete") != NULL;
+}
+
 const gchar *
 axis_api_scope_name(AxisApiScope scope)
 {

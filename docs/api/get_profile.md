@@ -11,6 +11,7 @@ Read a conversion profile and where proving it stands.
 | Scope | `read` |
 | Area | Conversions |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 One profile at its current version, with its definition, and for a video profile how many trials of that version passed and whether one counts against it.

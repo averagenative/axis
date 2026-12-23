@@ -204,9 +204,15 @@ axis_api_operation_match(
 const gchar *
 axis_api_method_name(AxisApiMethod method);
 
-/* "read" or "act". */
+/* "read", "act" or "replace". */
 const gchar *
 axis_api_scope_name(AxisApiScope scope);
+
+/* Whether @op may delete something the person keeps (originals): its
+ * effects say "delete".  The description's x-axis-destructive, and an MCP
+ * bridge's destructiveHint. */
+gboolean
+axis_api_operation_destructive(const AxisApiOperation *op);
 
 /**
  * axis_api_table_problems:

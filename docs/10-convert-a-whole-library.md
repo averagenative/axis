@@ -521,27 +521,29 @@ is planned: plan a new run after you change the setting.
 
 ## Quick checks only: a plain transcode
 
-Off by default. **Settings → Conversions → "Quick checks only (a plain
-transcode)"** (`convert.quick_checks`, also through the API's
-set_conversion_setting) skips the five checks that read or decode the
+Off by default. **Quick checks only (a plain transcode)** under
+**System**, **Settings**, in the conversion settings
+(`convert.quick_checks`, on that page only) skips the five checks that read or decode the
 whole of both files: 4 (the picture's own HDR values), 5 (a complete
 decode), 6 (the packets), 7 (the copied tracks bit for bit) and 8 (the
 picture's similarity). Each is recorded on the conversion's page as "Not
-made", and the file is trusted as ffmpeg wrote it, as a plain script
+made", not as passed, and the file is trusted as ffmpeg wrote it, as a plain script
 would. The checks that take no time are still made, since they are what
 keep an original from being lost: the file is there (1), the original did
 not change meanwhile (2), the streams are the planned ones (3), it is
 smaller by the profile's saving (9), and the request's gates hold just
-before placement (10). A trial passes, and proves its version, on those.
+before placement (10). A trial passes on those, and is marked
+quick-checked; it counts toward proving its version only while the setting
+is on, and proves nothing once it is switched off.
 
 ## Leave out cover pictures
 
 Off by default. A file with a cover picture (an embedded poster, often
 `poster.jpg` in a Matroska release) is not converted into Matroska, because
 ffmpeg would write the picture as a second video track, which players can
-take for the film. **Settings → Conversions → "Leave out cover pictures"**
-(`convert.drop_covers`, also through the API's set_conversion_setting)
-converts such a file and leaves the cover picture out of the new one;
+take for the film. **Leave out cover pictures** under **System**,
+**Settings**, in the conversion settings (`convert.drop_covers`, on that
+page only), converts such a file and leaves the cover picture out of the new one;
 media servers show their own artwork. Fonts and other attachments are kept
 either way, and an MP4 output carries its covers as before. The setting is
 read when a conversion is planned, and again before it starts.

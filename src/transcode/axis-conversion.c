@@ -1297,14 +1297,15 @@ axis_conversions_request_tidy(
 	" vj.state::text, coalesce(vj.progress, -1), vj.progress_message, CASE WHEN vj.state = 'running' THEN vj.worker_id END," \
 	" coalesce(c.run_id, 0), coalesce((extract(epoch FROM c.set_aside_at) * 1000000)::bigint, 0), c.set_aside_by," \
 	" c.set_aside_reason, (SELECT count(*) FROM conversion_check k WHERE k.conversion_id = c.id" \
-	" AND k.result = 'passed') = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS) ", coalesce(c.checks_version, 0)," \
+	" AND k.result IN ('passed', 'not_made')) = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS) ", coalesce(c.checks_version, 0)," \
 	" c.convert_kept," \
 	" CASE WHEN j.state = 'running' AND j.started_at IS NOT NULL" \
 	"  THEN greatest(extract(epoch FROM now() - j.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN vj.state = 'running' AND vj.started_at IS NOT NULL" \
 	"  THEN greatest(extract(epoch FROM now() - vj.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN c.state IN ('queued', 'encoding', 'verifying', 'placing') THEN coalesce((SELECT mi.duration_ms" \
-	"  FROM media_info mi WHERE mi.file_id = c.file_id), 0) ELSE 0 END, c.verdict_accepted"
+	"  FROM media_info mi WHERE mi.file_id = c.file_id), 0) ELSE 0 END, c.verdict_accepted," \
+	" EXISTS (SELECT 1 FROM conversion_check k WHERE k.conversion_id = c.id AND k.result = 'not_made')"
 
 #define RECORD_FROM \
 	" FROM conversion c JOIN conversion_profile_revision pr ON pr.id = c.revision_id" \
@@ -1442,6 +1443,7 @@ record_from(
 	r->verify_running_s = cell_int(result, i, 54);
 	r->duration_ms = cell_int(result, i, 55);
 	r->verdict_accepted = cell_text(result, i, 56);
+	axis_db_result_get_boolean(result, i, 57, &r->quick_checked);
 	/* What it counts for in proving its revision, by the marks. */
 	if (g_strcmp0(r->outcome, "trial") == 0) {
 		if (g_strcmp0(r->state, "rejected") == 0 && r->failed_check >= 3 && r->failed_check <= 8) {
@@ -1811,15 +1813,20 @@ axis_conversion_bad_trial_sql(void)
 }
 
 gchar *
-axis_conversion_passed_trial_sql(void)
+axis_conversion_passed_trial_sql(gboolean quick_checks)
 {
 	/* A passed check row for each (one checked before a check was added has
-	 * fewer, and is not one). */
+	 * fewer, and is not one).  A check not made (quick checks) counts as
+	 * passed only while quick checks are on: switched off, such a trial
+	 * proves nothing. */
 	GString *sql = g_string_new("(c.outcome = 'trial' AND c.state = 'done' AND (SELECT count(*) FROM conversion_check k"
-		" WHERE k.conversion_id = c.id AND k.result = 'passed') = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS));
+		" WHERE k.conversion_id = c.id AND ");
 	const AxisConversionMark *marks;
 	guint n;
 	guint i;
+
+	g_string_append(sql, quick_checks ? "k.result IN ('passed', 'not_made')" : "k.result = 'passed'");
+	g_string_append(sql, ") = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS));
 
 	marks = axis_conversion_marks(&n);
 	for (i = 0; i < n; i++)
@@ -1839,7 +1846,8 @@ axis_conversions_trial_revisions(
 	GError          **error
 ){
 	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *passed = axis_conversion_passed_trial_sql();
+	g_autofree gchar *passed = axis_conversion_passed_trial_sql(
+		axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE));
 	g_autofree gchar *bad = axis_conversion_bad_trial_sql();
 	g_autofree gchar *sql = NULL;
 	guint needed = (guint)axis_conversion_setting_integer(self, AXIS_CONVERSION_SETTING_PROVE_TRIALS, 3);
@@ -1881,7 +1889,8 @@ axis_conversions_versions_waiting(
 	guint            *needed,
 	GError          **error
 ){
-	g_autofree gchar *passed = axis_conversion_passed_trial_sql();
+	g_autofree gchar *passed = axis_conversion_passed_trial_sql(
+		axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE));
 	g_autofree gchar *bad = axis_conversion_bad_trial_sql();
 	g_autofree gchar *sql = NULL;
 
@@ -1929,7 +1938,8 @@ axis_conversions_proving(
 	g_autoptr(AxisDbResult) bad = NULL;
 	g_autofree gchar *id = axis_conversion_int_text(revision_id);
 	g_autofree gchar *bad_sql = axis_conversion_bad_trial_sql();
-	g_autofree gchar *passed_sql = axis_conversion_passed_trial_sql();
+	g_autofree gchar *passed_sql = axis_conversion_passed_trial_sql(
+		axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_QUICK_CHECKS, FALSE));
 	g_autofree gchar *count_sql = NULL;
 	g_autofree gchar *where = NULL;
 	g_autoptr(GPtrArray) all = NULL;

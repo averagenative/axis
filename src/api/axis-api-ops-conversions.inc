@@ -90,7 +90,9 @@ static const AxisApiMember trial_members[] = {
 		"verifying, done, rejected or failed." },
 	{ "trial_state", AXIS_API_TYPE_WORD, AXIS_API_NULLABLE, NULL, TRUE, NULL, 0, "Whether the trial file is kept to be "
 		"played, or removed." },
-	{ "passed", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "Every check passed." },
+	{ "passed", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "Every check passed, or was not made (quick checks)." },
+	{ "quick_checked", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "Checks 4 to 8 were not made (quick checks "
+		"only): the trial counts toward proving only while that setting is on." },
 	{ "counts_against", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "A rejection that keeps the version from being "
 		"proven." },
 	{ "set_aside", AXIS_API_TYPE_BOOLEAN, 0, NULL, FALSE, NULL, 0, "An administrator set the trial aside." },
@@ -213,12 +215,12 @@ static const AxisApiMember run_unit_members[] = {
 	{ "position", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its place in the run's list: what "
 		"take_out_of_conversion_run's units and keep_units take, and list_conversion_run_files' path." },
 	{ "kind", AXIS_API_TYPE_WORD, 0, NULL, TRUE, NULL, 0, "What the unit is: a movie, a series, or a file of no title." },
-	{ "title", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "The movie's or series' title, when "
-		"the unit is one." },
+	{ "title", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE | AXIS_API_UNTRUSTED, NULL, FALSE, NULL, 0, "The movie's or "
+		"series' title, when the unit is one, from the details provider." },
 	{ "year", AXIS_API_TYPE_INTEGER, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Its year, when known." },
 	{ "library_folder", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "The library folder's name." },
-	{ "path", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "Its folder or file within the library "
-		"folder." },
+	{ "path", AXIS_API_TYPE_STRING, AXIS_API_NULLABLE | AXIS_API_UNTRUSTED, NULL, FALSE, NULL, 0, "Its folder or "
+		"file within the library folder; names come from releases." },
 	{ "files", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its files in the list." },
 	{ "size", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Their size in bytes." },
 	{ "estimate", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Their estimated size after, in bytes." },
@@ -253,7 +255,8 @@ static const AxisApiMember run_file_members[] = {
 	{ "id", AXIS_API_TYPE_ID, 0, NULL, FALSE, NULL, 0, "The file's entry in the run: what "
 		"take_out_of_conversion_run's file_ids take." },
 	{ "position", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its place in the run's list." },
-	{ "path", AXIS_API_TYPE_STRING, 0, NULL, FALSE, NULL, 0, "The file within its library folder." },
+	{ "path", AXIS_API_TYPE_STRING, AXIS_API_UNTRUSTED, NULL, FALSE, NULL, 0, "The file within its library folder; "
+		"names come from releases." },
 	{ "season", AXIS_API_TYPE_INTEGER, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "An episode's season." },
 	{ "episode", AXIS_API_TYPE_INTEGER, AXIS_API_NULLABLE, NULL, FALSE, NULL, 0, "An episode's number." },
 	{ "size", AXIS_API_TYPE_INTEGER, 0, NULL, FALSE, NULL, 0, "Its size in bytes." },
@@ -485,6 +488,7 @@ static const AxisApiErrorUse prove_errors[] = {
 	{ 404, "not-found", "No such profile or trial." },
 	{ 409, "conflict", "The version given is not the current one." },
 	{ 409, "refused", "The trials do not prove it: too few passed, on too few files, or one counts against it." },
+	{ 409, "busy-later", "Axis is busy with conversions of the profile; ask again later." },
 	{ 0, NULL, NULL }
 };
 
@@ -499,6 +503,7 @@ static const AxisApiErrorUse run_errors[] = {
 	{ 409, "exists", "The same run is planned already; id names it." },
 	{ 409, "refused", "A rule refuses it, such as a standing run with a version that is not proven." },
 	{ 409, "state", "The run is not in a state that allows it." },
+	{ 409, "busy-later", "Axis is busy with the run or its list; ask again later." },
 	{ 0, NULL, NULL }
 };
 
@@ -506,6 +511,7 @@ static const AxisApiErrorUse take_out_errors[] = {
 	{ 400, "invalid", "Nothing named, or units with keep_units." },
 	{ 404, "not-found", "No such run, movie, series or file in it." },
 	{ 409, "state", "The run is not in a state that allows it, or a file named no longer waits." },
+	{ 409, "busy-later", "Axis is busy with the run or its list; ask again later." },
 	{ 0, NULL, NULL }
 };
 
@@ -598,7 +604,7 @@ static const AxisApiErrorUse resume_errors[] = {
 		"", "/api/v1/profiles/8/trials", \
 		"{\"version\": 2, \"items\": [{\"id\": 311, \"file_id\": 9031, \"library_folder\": \"Movies\", " \
 		"\"file\": \"The Quiet Orchard (2031)/The Quiet Orchard (2031).mkv\", \"version\": 2, \"state\": \"done\", " \
-		"\"trial_state\": \"kept\", \"passed\": true, \"counts_against\": false, \"set_aside\": false, " \
+		"\"trial_state\": \"kept\", \"passed\": true, \"quick_checked\": false, \"counts_against\": false, \"set_aside\": false, " \
 		"\"size_before_bytes\": 8100000000, \"size_after_bytes\": 3900000000, \"result\": null, " \
 		"\"finished_at\": \"2031-03-02T01:10:00Z\", \"page\": \"/conversions/311\"}]}", \
 		"Ask a person to play the trial files, then prove_profile.", \

@@ -11,6 +11,7 @@ Withdraw a folder's acceptance of its unknown verdict.
 | Scope | `act` |
 | Area | Conversions |
 | Effects | changes playback verdicts |
+| Destructive | no |
 | Success | 200 |
 
 From now on replacements with the profile stop at the folder, until it is accepted again.

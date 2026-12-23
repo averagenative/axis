@@ -698,6 +698,41 @@ test_act_recorded(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(logged("audit: API resume_conversion_work by alice via API (home-agent)"), >=, 1);
 }
 
+/* An acting call takes from a budget of its own, 30 a minute, whatever it
+ * answers; reading is not held to it.  The token's rows older than 90 days
+ * go with a new one. */
+static void
+test_act_budget(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *old = NULL;
+	g_autofree gchar *rows = NULL;
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	SKIP_WITHOUT_DB(fx);
+	sql = g_strdup_printf("INSERT INTO api_token_use (token_id, operation, started_at, ended_at, outcome) VALUES "
+		"(%" G_GINT64_FORMAT ", 'copy_profile', now() - interval '91 days', now() - interval '91 days', 'ok')",
+		fx->token_id);
+	axis_test_db_exec(fx->db, sql);
+	for (i = 0; i < AXIS_API_TOKEN_ACTS_A_MINUTE; i++) {
+		reply = call(fx, "POST", "/api/v1/conversion-work/resume", fx->token, "{}", NULL);
+		assert_error(&reply, 503, "busy");
+		axis_test_reply_clear(&reply);
+	}
+	reply = call(fx, "POST", "/api/v1/conversion-work/resume", fx->token, "{}", NULL);
+	assert_error(&reply, 429, "act-limit");
+	axis_test_reply_clear(&reply);
+	/* Reading goes on. */
+	reply = call(fx, "GET", "/api/v1/token", fx->token, NULL, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	rows = query(fx, "SELECT count(*) FROM api_token_use");
+	g_assert_cmpstr(rows, ==, G_STRINGIFY(AXIS_API_TOKEN_ACTS_A_MINUTE));
+	old = query(fx, "SELECT count(*) FROM api_token_use WHERE started_at < now() - interval '90 days'");
+	g_assert_cmpstr(old, ==, "0");
+}
+
 static void
 test_served(Fixture *fx, gconstpointer data)
 {
@@ -863,6 +898,7 @@ main(
 	ADD("/api/gate/scope", test_scope);
 	ADD("/api/gate/strict-input", test_strict_input);
 	ADD("/api/act/recorded", test_act_recorded);
+	ADD("/api/act/budget", test_act_budget);
 	ADD("/api/describe/served", test_served);
 	ADD("/api/conversions/settings", test_conversion_settings);
 	ADD("/api/gate/replace-scope", test_replace_scope);

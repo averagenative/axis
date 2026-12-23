@@ -28,6 +28,11 @@ typedef struct
 } Entry;
 
 /* A token's widest scope, as an integer of AxisApiScope, from its scopes. */
+/* A token that is active: neither revoked nor ended.  An ended token keeps
+ * no place among the 16; it keeps its name until it is revoked, as the
+ * unique index api_token_active_name_idx holds names of unrevoked tokens. */
+#define ACTIVE "(revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))"
+
 G_STATIC_ASSERT(AXIS_API_SCOPE_READ == 0 && AXIS_API_SCOPE_ACT == 1 && AXIS_API_SCOPE_REPLACE == 2);
 #define SCOPE_OF(column) "(CASE WHEN 'replace' = ANY (" column ") THEN 2 WHEN 'act' = ANY (" column ") THEN 1 ELSE 0 END)"
 
@@ -379,7 +384,7 @@ axis_api_tokens_create(
 	ok = axis_db_conn_begin(conn, error) &&
 	     axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock(hashtext('axis.api.token'), 0)", 0, NULL, NULL,
 	                       error) &&
-	     axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM api_token WHERE revoked_at IS NULL) < "
+	     axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM api_token WHERE " ACTIVE ") < "
 	                       G_STRINGIFY(AXIS_API_TOKENS_MAX_ACTIVE) ", EXISTS (SELECT 1 FROM api_token WHERE "
 	                       "revoked_at IS NULL AND name = $1)", 1, &params[1], &result, error);
 	if (ok) {

@@ -11,6 +11,7 @@ Copy a conversion profile.
 | Scope | `act` |
 | Area | Conversions |
 | Effects | changes conversion profiles |
+| Destructive | no |
 | Success | 201 |
 
 Makes a new profile with the source's definition and a name of its own. Its first version is locked until proven, unless the source's proof carries.

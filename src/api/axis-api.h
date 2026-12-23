@@ -29,8 +29,10 @@
  *  7. The token's budget, %AXIS_API_TOKEN_CALLS_A_MINUTE calls a minute: 429
  *     "token-limit".
  *  8. The method (GET or POST, else 405 "method"), the route (404
- *     "not-found"), the scope (403 "scope"), a POST's content type (415) and
- *     size (413), and the parameters (400 "invalid" or "unknown-member").
+ *     "not-found"), the scope (403 "scope"), for an acting operation the
+ *     token's acting budget (%AXIS_API_TOKEN_ACTS_A_MINUTE a minute: 429
+ *     "act-limit"), a POST's content type (415) and size (413), and the
+ *     parameters (400 "invalid" or "unknown-member").
  *
  * Then, on the API's own threads (%AXIS_API_THREADS, at most
  * %AXIS_API_MAX_PENDING running or waiting: 503 "busy" beyond): the maker
@@ -61,6 +63,10 @@ G_BEGIN_DECLS
 #define AXIS_API_MAX_PENDING         32
 #define AXIS_API_MAX_REQUEST_BYTES   (16 * 1024)
 #define AXIS_API_TOKEN_CALLS_A_MINUTE 300
+/* Of those, the acting ones (POST). */
+#define AXIS_API_TOKEN_ACTS_A_MINUTE 30
+/* An acting call's row in api_token_use is kept this many days. */
+#define AXIS_API_USE_KEPT_DAYS       90
 #define AXIS_API_BUDGET_MAX_KEYS     64
 /* Wrong tokens: an address gets this many before it waits. */
 #define AXIS_API_TOKEN_FREE_FAILURES 10

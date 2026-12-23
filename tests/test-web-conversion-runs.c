@@ -47,6 +47,7 @@
 #include "transcode/axis-estimator.h"
 #include "transcode/axis-profile-store.h"
 #include "web/axis-password.h"
+#include "web/axis-web-api-access.h"
 #include "web/axis-secret.h"
 #include "web/axis-session-store.h"
 #include "web/axis-user-store.h"
@@ -3292,6 +3293,45 @@ test_api_take_out(Fixture *fx, gconstpointer data)
 	api_rig_close(&rig);
 }
 
+/* The main listener answers the API's paths with other-listener, before
+ * any credential is read; the page API access is for administrators, and
+ * offers the three scopes, replace said to delete originals. */
+static void
+test_api_listener_and_page(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisApiTokens) tokens = axis_api_tokens_new();
+	g_autoptr(AxisWebApiAccess) page = NULL;
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, "/api/v1/token");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "\"error\":\"other-listener\"");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/api/v1/conversion-settings", "{}");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "other-listener");
+	axis_test_reply_clear(&reply);
+
+	page = axis_web_api_access_register(fx->web, fx->pool, tokens, "127.0.0.1", 0);
+	reply = get_as(fx, fx->viewer, AXIS_WEB_API_ACCESS_PATH);
+	g_assert_cmpuint(reply.status, !=, 200);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "value=\"read\"");
+	assert_contains(reply.body, "value=\"act\"");
+	assert_contains(reply.body, "value=\"replace\"");
+	assert_contains(reply.body, "Read, act and replace originals");
+	assert_contains(reply.body, "which deletes each original");
+	axis_test_reply_clear(&reply);
+	/* A scope the form does not offer: nothing is made. */
+	reply = post_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH "/tokens", "name=home-agent&scope=delete&days=90");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM api_token"), ==, 0);
+	axis_web_api_access_stop(page);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3299,6 +3339,7 @@ main(int argc, char **argv)
 
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept", Fixture, NULL, test_kept);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-take-out", Fixture, NULL, test_api_take_out);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-listener-and-page", Fixture, NULL, test_api_listener_and_page);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-notice", Fixture, NULL, test_kept_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-single", Fixture, NULL, test_kept_single);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-replacing", Fixture, NULL, test_kept_replacing);

@@ -11,6 +11,7 @@ Cancel a conversion run.
 | Scope | `act` |
 | Area | Conversions |
 | Effects | changes conversion runs |
+| Destructive | no |
 | Success | 200 |
 
 A ready, running or paused run ends: what waits for a worker or is being converted is cancelled, and its output removed; what is being checked or put in place finishes. Originals already replaced stay replaced.
@@ -96,6 +97,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No such run or profile. |
 | 405 | `method` | A method the path does not take. |
+| 409 | `busy-later` | Axis is busy with the run or its list; ask again later. |
 | 409 | `exists` | The same run is planned already; id names it. |
 | 409 | `refused` | A rule refuses it, such as a standing run with a version that is not proven. |
 | 409 | `state` | The run is not in a state that allows it. |

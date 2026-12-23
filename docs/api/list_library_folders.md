@@ -11,6 +11,7 @@ List the library folders.
 | Scope | `read` |
 | Area | Conversions |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 Every library folder with what it holds, how many media server libraries map it, and its acceptances of an unknown playback verdict. No answer names a place on a disk.

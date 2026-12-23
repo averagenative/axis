@@ -11,6 +11,7 @@ Change a conversion setting.
 | Scope | `act` |
 | Area | Conversions |
 | Effects | changes settings |
+| Destructive | no |
 | Success | 200 |
 
 Sets one of the conversion settings that tune the work (those listed with settable true: the software encoder's preset, the encoders' order, the threads of this server's worker and of the checks, and how long trial files are kept), checked by the setting's own rules as on the Settings page. Every other setting, such as those that guard originals, hold work for a person or name a program, is changed on the Settings page only.

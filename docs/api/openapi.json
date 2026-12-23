@@ -35,6 +35,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "get_openapi, to learn every operation.",
         "parameters" : [],
         "responses" : {
@@ -160,6 +161,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "Any operation it lists.",
         "parameters" : [],
         "responses" : {
@@ -281,6 +283,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "get_profile for where proving stands.",
         "parameters" : [
           {
@@ -426,6 +429,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "list_trials, then prove_profile once a person has played the trial files.",
         "parameters" : [
           {
@@ -577,6 +581,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion profiles",
+        "x-axis-destructive" : false,
         "x-axis-next" : "edit_profile, to change the copy's definition.",
         "parameters" : [
           {
@@ -773,6 +778,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion profiles",
+        "x-axis-destructive" : false,
         "x-axis-next" : "plan_conversion_run with the outcome trial, to make trials of the new version.",
         "parameters" : [
           {
@@ -1004,6 +1010,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "Ask a person to play the trial files, then prove_profile.",
         "parameters" : [
           {
@@ -1038,6 +1045,7 @@
                       "state" : "done",
                       "trial_state" : "kept",
                       "passed" : true,
+                      "quick_checked" : false,
                       "counts_against" : false,
                       "set_aside" : false,
                       "size_before_bytes" : 8100000000,
@@ -1151,6 +1159,7 @@
         ],
         "x-axis-scope" : "replace",
         "x-axis-effects" : "changes conversion profiles",
+        "x-axis-destructive" : false,
         "x-axis-next" : "accept_folder_verdict where no media server maps the folder, then plan_conversion_run.",
         "parameters" : [
           {
@@ -1301,7 +1310,7 @@
             }
           },
           "409" : {
-            "description" : "`conflict`: The version given is not the current one. `refused`: The trials do not prove it: too few passed, on too few files, or one counts against it.",
+            "description" : "`busy-later`: Axis is busy with conversions of the profile; ask again later. `conflict`: The version given is not the current one. `refused`: The trials do not prove it: too few passed, on too few files, or one counts against it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -1380,6 +1389,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "accept_folder_verdict for a folder no media server maps.",
         "parameters" : [],
         "responses" : {
@@ -1504,6 +1514,7 @@
         ],
         "x-axis-scope" : "replace",
         "x-axis-effects" : "changes playback verdicts",
+        "x-axis-destructive" : false,
         "x-axis-next" : "plan_conversion_run.",
         "parameters" : [
           {
@@ -1715,6 +1726,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes playback verdicts",
+        "x-axis-destructive" : false,
         "x-axis-next" : "list_library_folders.",
         "parameters" : [
           {
@@ -1904,6 +1916,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion runs",
+        "x-axis-destructive" : false,
         "x-axis-next" : "get_conversion_run until its state is ready, then start_conversion_run.",
         "parameters" : [],
         "requestBody" : {
@@ -2053,7 +2066,7 @@
             }
           },
           "409" : {
-            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -2132,6 +2145,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "start_conversion_run when it is ready.",
         "parameters" : [
           {
@@ -2230,7 +2244,7 @@
             }
           },
           "409" : {
-            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -2289,6 +2303,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion runs; may delete originals",
+        "x-axis-destructive" : true,
         "x-axis-next" : "get_conversion_run, and resume_conversion_work if the work is held.",
         "parameters" : [
           {
@@ -2420,7 +2435,7 @@
             }
           },
           "409" : {
-            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -2499,6 +2514,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion work",
+        "x-axis-destructive" : false,
         "x-axis-next" : "get_conversion_run, to watch a run.",
         "parameters" : [],
         "requestBody" : {
@@ -2659,6 +2675,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion runs",
+        "x-axis-destructive" : false,
         "x-axis-next" : "start_conversion_run to resume it.",
         "parameters" : [
           {
@@ -2771,7 +2788,7 @@
             }
           },
           "409" : {
-            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -2850,6 +2867,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion runs",
+        "x-axis-destructive" : false,
         "x-axis-next" : "plan_conversion_run, for another run.",
         "parameters" : [
           {
@@ -2962,7 +2980,7 @@
             }
           },
           "409" : {
-            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -3041,6 +3059,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "list_conversion_run_files for a series' episodes; take_out_of_conversion_run.",
         "parameters" : [
           {
@@ -3162,7 +3181,7 @@
             }
           },
           "409" : {
-            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -3221,6 +3240,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "take_out_of_conversion_run with file_ids.",
         "parameters" : [
           {
@@ -3347,7 +3367,7 @@
             }
           },
           "409" : {
-            "description" : "`exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `exists`: The same run is planned already; id names it. `refused`: A rule refuses it, such as a standing run with a version that is not proven. `state`: The run is not in a state that allows it.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -3406,6 +3426,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes conversion runs",
+        "x-axis-destructive" : false,
         "x-axis-next" : "list_conversion_run_units to see what is left, then start_conversion_run.",
         "parameters" : [
           {
@@ -3553,7 +3574,7 @@
             }
           },
           "409" : {
-            "description" : "`state`: The run is not in a state that allows it, or a file named no longer waits.",
+            "description" : "`busy-later`: Axis is busy with the run or its list; ask again later. `state`: The run is not in a state that allows it, or a file named no longer waits.",
             "content" : {
               "application/json" : {
                 "schema" : {
@@ -3632,6 +3653,7 @@
         ],
         "x-axis-scope" : "read",
         "x-axis-effects" : "reads",
+        "x-axis-destructive" : false,
         "x-axis-next" : "set_conversion_setting.",
         "parameters" : [],
         "responses" : {
@@ -3758,6 +3780,7 @@
         ],
         "x-axis-scope" : "act",
         "x-axis-effects" : "changes settings",
+        "x-axis-destructive" : false,
         "x-axis-next" : "list_conversion_settings.",
         "parameters" : [],
         "requestBody" : {
@@ -4107,7 +4130,8 @@
           },
           "path" : {
             "type" : "string",
-            "description" : "The file within its library folder."
+            "description" : "The file within its library folder; names come from releases.",
+            "x-axis-untrusted" : true
           },
           "season" : {
             "type" : [
@@ -4213,7 +4237,8 @@
               "string",
               "null"
             ],
-            "description" : "The movie's or series' title, when the unit is one."
+            "description" : "The movie's or series' title, when the unit is one, from the details provider.",
+            "x-axis-untrusted" : true
           },
           "year" : {
             "type" : [
@@ -4234,7 +4259,8 @@
               "string",
               "null"
             ],
-            "description" : "Its folder or file within the library folder."
+            "description" : "Its folder or file within the library folder; names come from releases.",
+            "x-axis-untrusted" : true
           },
           "files" : {
             "type" : "integer",
@@ -4815,6 +4841,7 @@
           "state",
           "trial_state",
           "passed",
+          "quick_checked",
           "counts_against",
           "set_aside",
           "size_before_bytes",
@@ -4870,7 +4897,11 @@
           },
           "passed" : {
             "type" : "boolean",
-            "description" : "Every check passed."
+            "description" : "Every check passed, or was not made (quick checks)."
+          },
+          "quick_checked" : {
+            "type" : "boolean",
+            "description" : "Checks 4 to 8 were not made (quick checks only): the trial counts toward proving only while that setting is on."
           },
           "counts_against" : {
             "type" : "boolean",

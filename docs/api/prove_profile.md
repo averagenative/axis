@@ -11,6 +11,7 @@ Prove a profile's current version by its trials.
 | Scope | `replace` |
 | Area | Conversions |
 | Effects | changes conversion profiles |
+| Destructive | no |
 | Success | 200 |
 
 Proves the version by hand, as the page "Prove a conversion profile version by hand" does, with the same checks of the trials. It says that a person played the trial files: an agent asks first, and sends played_them only when told so. A proven version may replace originals.
@@ -104,6 +105,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No such profile or trial. |
 | 405 | `method` | A method the path does not take. |
+| 409 | `busy-later` | Axis is busy with conversions of the profile; ask again later. |
 | 409 | `conflict` | The version given is not the current one. |
 | 409 | `refused` | The trials do not prove it: too few passed, on too few files, or one counts against it. |
 | 413 | `too-large` | The body is over 16 KiB. |

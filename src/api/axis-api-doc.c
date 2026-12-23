@@ -287,6 +287,8 @@ operation_object(
 	json_builder_add_string_value(b, axis_api_scope_name(op->scope));
 	json_builder_set_member_name(b, "x-axis-effects");
 	json_builder_add_string_value(b, op->effects);
+	json_builder_set_member_name(b, "x-axis-destructive");
+	json_builder_add_boolean_value(b, axis_api_operation_destructive(op));
 	json_builder_set_member_name(b, "x-axis-next");
 	json_builder_add_string_value(b, op->next);
 
@@ -714,7 +716,8 @@ operation_page(const AxisApiOperation *op)
 	g_string_append_printf(out, "# %s\n\n%s\n\n", op->id, op->summary);
 	g_string_append_printf(out, "`%s %s`\n\n", axis_api_method_name(op->method), op->path);
 	g_string_append_printf(out, "| | |\n|---|---|\n| Scope | `%s` |\n| Area | %s |\n| Effects | %s |\n"
-		"| Success | %u |\n\n", axis_api_scope_name(op->scope), op->area, op->effects, op->status);
+		"| Destructive | %s |\n| Success | %u |\n\n", axis_api_scope_name(op->scope), op->area, op->effects,
+		axis_api_operation_destructive(op) ? "yes" : "no", op->status);
 	g_string_append_printf(out, "%s\n\n", op->description);
 
 	any = FALSE;

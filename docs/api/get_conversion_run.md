@@ -11,6 +11,7 @@ Read a conversion run.
 | Scope | `read` |
 | Area | Conversions |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 A run's state, its list's totals, and why it is paused or what it waits for, in Axis's words.
@@ -93,6 +94,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No such run or profile. |
 | 405 | `method` | A method the path does not take. |
+| 409 | `busy-later` | Axis is busy with the run or its list; ask again later. |
 | 409 | `exists` | The same run is planned already; id names it. |
 | 409 | `refused` | A rule refuses it, such as a standing run with a version that is not proven. |
 | 409 | `state` | The run is not in a state that allows it. |

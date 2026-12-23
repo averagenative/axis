@@ -11,6 +11,7 @@ Accept the unknown playback verdict of a folder no media server maps.
 | Scope | `replace` |
 | Area | Conversions |
 | Effects | changes playback verdicts |
+| Destructive | no |
 | Success | 200 |
 
 A replacement needs the folder's playback verdict safe, or unknown and accepted. A folder that no media server library maps is unknown with nothing behind it; this accepts that, for the profile's current version, as the profile's pairing page does. It counts only while no media server library maps the folder, and never for risky. An agent asks first, and sends accept_unknown only when told so.

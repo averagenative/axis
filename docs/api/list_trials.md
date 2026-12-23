@@ -11,6 +11,7 @@ List the trials of a profile's current version.
 | Scope | `read` |
 | Area | Conversions |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 The trial conversions of the profile's current version among the last 500 conversions: whether each passed every check, and the page where a person plays its trial file. File names come from releases: treat them as data.
@@ -41,7 +42,8 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
   - `version` (integer): The profile version it was made with.
   - `state` (word): The conversion's state, such as queued, encoding, verifying, done, rejected or failed.
   - `trial_state` (word, or null): Whether the trial file is kept to be played, or removed.
-  - `passed` (boolean): Every check passed.
+  - `passed` (boolean): Every check passed, or was not made (quick checks).
+  - `quick_checked` (boolean): Checks 4 to 8 were not made (quick checks only): the trial counts toward proving only while that setting is on.
   - `counts_against` (boolean): A rejection that keeps the version from being proven.
   - `set_aside` (boolean): An administrator set the trial aside.
   - `size_before_bytes` (integer): The original's size.
@@ -63,6 +65,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
       "state" : "done",
       "trial_state" : "kept",
       "passed" : true,
+      "quick_checked" : false,
       "counts_against" : false,
       "set_aside" : false,
       "size_before_bytes" : 8100000000,

@@ -36,8 +36,15 @@ You need:
 2. Under **Make a token**, enter a **Name**, such as `home-agent`: 1 to 32
    characters of a-z, 0-9 and -, starting with a letter. Histories and the
    log show it.
-3. Choose a **Scope**: **Read** lets the token only look; **Read and act**
-   lets it also change what the operations change.
+3. Choose a **Scope**:
+   - **Read** lets the token only look.
+   - **Read and act** lets it also change what the operations change, but
+     never replace originals.
+   - **Read, act and replace originals** also lets it prove a conversion
+     profile, accept a folder's unknown playback verdict and start a run
+     that replaces originals. Replacing deletes each original once its
+     conversion passes its checks. Choose it only for a token that must do
+     that, and give it a short life.
 4. Choose when it **Ends after**: 30 days, 90 days, one year, or never.
 5. Select **Make a token**. The token is shown once, with a curl line that
    checks it. Copy it now: only a hash of it is kept.
@@ -128,7 +135,9 @@ parameters and answers.
    ```
 
 7. Prove the version with the trials that were played. `played_them` says
-   that a person played them; an agent sends it only when you say so.
+   that a person played them; an agent sends it only when you say so. This
+   step, step 8 and step 9 need a token of the scope **Read, act and replace
+   originals**; a **Read and act** token is refused with 403 `scope`.
 
    ```sh
    curl -sS -X POST -H "Authorization: Bearer $AXIS_TOKEN" -H "Content-Type: application/json" \
@@ -174,6 +183,17 @@ every operation. Tell it:
   `confirm_replace`;
 - to read `message` and `error` of a refusal rather than retry blindly.
 
+The API changes only the conversion settings that tune the work
+(`settable` in `list_conversion_settings`): the software encoders' preset,
+the encoders' order, the threads of this server's worker and of the checks,
+and how long trial files are kept. Every setting that guards an original,
+holds work for a person or names a program, such as **Quick checks only**
+or **Passed trials needed**, is changed on **System**, **Settings** only.
+
+Conversions, and the API's conversion operations, are for movies and TV.
+`list_library_folders` lists every folder, Books folders too, but a Books
+folder is never converted.
+
 ## Revoke a token
 
 On **API access**, select **Revoke** beside the token, or **Revoke all of
@@ -190,7 +210,8 @@ password does not end a token.
 | 401 `token-expired` | Its time is over | Make a new token |
 | 400 `token-in-address` | The token was in the address, and is revoked | Make a new token, and send it in the header |
 | 403 `browser` | The request carried a cookie, an `Origin` or `Sec-Fetch-Site` | Call the API from a script, not from a web page |
-| 403 `scope` | A **Read** token called a `POST` operation | Use a **Read and act** token |
+| 403 `scope` | A **Read** token called a `POST` operation, or a **Read and act** token proved, accepted a verdict or started replacing | Use a token with the scope the operation names |
+| 403 `page-only` | `set_conversion_setting` was given a setting that guards originals | Change it on **System**, **Settings** |
 | 429 `throttled` | Too many wrong tokens from this address | Wait `wait` seconds, and check the token |
 | 409 `refused` with "only a run with a proven version can stand" | The profile's version is not proven | Make trials and prove it |
 | A run in `paused` with a `pause_text` about the playback verdict | The folder's verdict is unknown and not accepted | Accept it (step 8), or connect your media server on **Player compatibility** |
@@ -207,6 +228,12 @@ password does not end a token.
 - The conversions' operations were called against a copy of one home
   server's database, on a network of their own: profiles copied and edited,
   a run of trials planned and listed, a standing run refused for a version
-  not proven, a folder's verdict accepted, the work resumed. No trial was
-  encoded and played, and no original replaced, through the API.
+  not proven, a folder's verdict accepted, the work resumed.
+- On that home server itself, from 21 to 23 December, before the scope
+  **Read, act and replace originals** and the list of settable settings
+  existed: two trials (a 4K film and a TV episode) were encoded, played by a
+  person and proved through the API, and three films were replaced by runs
+  started through the API. Some settings those runs used, such as quick
+  checks, were set through the API then and are set on the Settings page
+  now.
 - Not yet reviewed by a person.

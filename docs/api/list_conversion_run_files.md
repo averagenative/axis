@@ -11,6 +11,7 @@ List the files of a movie or series in a conversion run.
 | Scope | `read` |
 | Area | Conversions |
 | Effects | reads |
+| Destructive | no |
 | Success | 200 |
 
 A unit's files a page at a time, such as a series' episodes, with what became of each.
@@ -38,7 +39,7 @@ curl -sS -H "Authorization: Bearer $AXIS_TOKEN" \
 - `items` (list of objects): The unit's files in list order, after the position given.
   - `id` (identifier): The file's entry in the run: what take_out_of_conversion_run's file_ids take.
   - `position` (integer): Its place in the run's list.
-  - `path` (text): The file within its library folder.
+  - `path` (text, untrusted): The file within its library folder; names come from releases.
   - `season` (integer, or null): An episode's season.
   - `episode` (integer, or null): An episode's number.
   - `size` (integer): Its size in bytes.
@@ -84,6 +85,7 @@ Every error has the members `error`, `message`, `field`, `wait` and `id` ([conve
 | 404 | `not-found` | No such operation, or no such object. |
 | 404 | `not-found` | No such run or profile. |
 | 405 | `method` | A method the path does not take. |
+| 409 | `busy-later` | Axis is busy with the run or its list; ask again later. |
 | 409 | `exists` | The same run is planned already; id names it. |
 | 409 | `refused` | A rule refuses it, such as a standing run with a version that is not proven. |
 | 409 | `state` | The run is not in a state that allows it. |

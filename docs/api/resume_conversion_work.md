@@ -11,6 +11,7 @@ Resume conversion work.
 | Scope | `act` |
 | Area | Conversions |
 | Effects | changes conversion work |
+| Destructive | no |
 | Success | 200 |
 
 Conversion work waits after every restart of Axis (unless the setting says otherwise) until a person resumes it, as the button on the page Conversion workers does. This resumes it.

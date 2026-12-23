@@ -22,7 +22,7 @@ Build:
 - [ ] 1.10 The page "API access" (`/admin/api`, under System): the listener's state, the form (name, scope, expiry), the token shown once with its curl line, the list, revoke, "Revoke all of mine"; and the sentence on the account page after a password change.
 - [x] 1.11 `get_token` and `get_openapi`.
 - [x] 1.12 The OpenAPI writer and the Markdown writer from the table; `make api-docs` and the program it runs (linked without the database client); `docs/api/` written for the first time.
-- [ ] 1.13 `tests/fuzz/fuzz-api-request.c` through every operation's reader, its seeds and dictionary, and the reader in `FUZZ_LIB_SOURCES`.
+- [x] 1.13 `tests/fuzz/fuzz-api-request.c` through every operation's reader, its seeds and dictionary, and the reader in `FUZZ_LIB_SOURCES`. (Through four operations of its own, which have every type and place of parameter the table's operations have, so that it links the reader alone. Built and its seeds replayed with gcc's sanitizers; not run under libFuzzer, for want of clang where it was written.)
 - [ ] 1.14 Confirm "Believed and not confirmed", the first item: the headers sent by Node's built-in `fetch`, Python's `requests` and `httpx`, Go's `net/http`, curl and one MCP SDK client, and by Chromium and Firefox from a page to another port. Record what was run in `design.md`, and adjust the browser rule if it was wrong.
 
 Documentation:
