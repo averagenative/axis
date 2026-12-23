@@ -1864,6 +1864,9 @@ test_copy_of(void)
 		{ "The Saltmere Ledger: Embers", "Ann Example", "en", "The Saltmere Ledger: Ashes", "en",
 		  "The Saltmere Ledger", "Embers", AXIS_BOOKS_COPY_TITLE },
 		{ "C++ Ledger", "Ann Example", "en", "C Ledger", "en", "C Ledger", NULL, AXIS_BOOKS_COPY_TITLE },
+		/* (Found by fuzz-books-copy: a label is the label word for word.) */
+		{ "The Saltmere Ledger: A Nove\xef\xbf\xbdl", "Ann Example", "en", "The Saltmere Ledger", "en",
+		  "The Saltmere Ledger", NULL, AXIS_BOOKS_COPY_TITLE },
 		{ "The Saltmere Ledger", "Ann Example", "fr", "The Saltmere Ledger", "en", "The Saltmere Ledger", NULL,
 		  AXIS_BOOKS_COPY_LANGUAGE },
 		{ "The Saltmere Ledger", "Ann Example", "French", "The Saltmere Ledger", "eng", "The Saltmere Ledger", NULL,

@@ -794,6 +794,22 @@ end_word(
 	*marked = FALSE;
 }
 
+/* @title without a last subtitle that is exactly a publisher's label, word
+ * for word ("Grey: A Novel"): stricter than axis_books_without_label(), which
+ * the match uses and which takes "A Nove*l" for the label too. */
+static gchar *
+without_label_words(const gchar *title)
+{
+	static const gchar *const labels[] = { "a novel", "a novella", "a thriller", "a memoir", "a mystery", "a romance",
+		NULL };
+	const gchar *colon = strrchr(title, ':');
+	g_autofree gchar *words = colon != NULL && colon != title ? axis_meta_book_words(colon + 1) : NULL;
+
+	if (words == NULL || !g_strv_contains(labels, words))
+		return g_strdup(title);
+	return g_strchomp(g_strndup(title, (gsize)(colon - title)));
+}
+
 /* The whole of @title for axis_books_title_same(): each of its words folded,
  * one space between two, without its article and a publisher's label at its
  * end.  What a title key runs together stays apart ("Grey 1-2" is not "Grey
@@ -802,7 +818,7 @@ end_word(
 static gchar *
 whole_words(const gchar *title)
 {
-	g_autofree gchar *unlabelled = axis_books_without_label(title);
+	g_autofree gchar *unlabelled = without_label_words(title);
 	g_autofree gchar *own = unlabelled != NULL ? without_articles(unlabelled, -1) : NULL;
 	g_autofree gchar *plain = own != NULL ? g_utf8_normalize(own, -1, G_NORMALIZE_NFKD) : NULL;
 	g_autoptr(GString) out = g_string_new(NULL);
