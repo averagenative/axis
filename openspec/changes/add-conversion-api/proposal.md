@@ -38,7 +38,7 @@ What stays out: deleting anything, settings other than `convert.*`, workers, ass
 
 ## Impact
 
-- **Database.** `20261223063940_folder_verdict_acceptance`: one new table. Safe on a live database.
+- **Database.** `20261223151121_folder_verdict_acceptance`: one new table. Safe on a live database.
 - **Daemon.** `src/api/axis-api-conversions.c` and `axis-api-ops-conversions.inc`; `src/compat/axis-compat-folder.c`; `axis_web_conversions_compat_verdict()`; the pairing card in `src/web/axis-web-profiles-pages.c`; the conversion settings in `src/transcode/axis-conversion.c`, the plan (`axis-convert-plan.c`), the picture's HDR (`axis-convert-picture.c`), the checks (`axis-conversion-verify.c`), the estimator; the worker's `encode_memory`.
 - **Behaviour without the new settings.** Unchanged: every new setting is off by default, the Vorbis choice is in no built-in profile, and `encode_memory` defaults to the 8 GiB it was.
 - **Docs.** The reference (generated), `docs/35-drive-axis-from-an-agent-or-script.md`, `docs/10-convert-a-whole-library.md`.
