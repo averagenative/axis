@@ -5987,8 +5987,8 @@ copy_verdict(
 		*why = g_strdup_printf("This book has a file in the library's index, %s, but Axis cannot see it on its disk "
 			"now: %s. So this file may be the only copy of the book there is, and Axis does not move it to the "
 			"recycle folder. Scan the library folder %s, then try again: Axis looks at this file again by itself once "
-			"the library's files change, and in an hour. Meanwhile you can select Force import to file this one in "
-			"place of the book's file, delete it, or dismiss it.", unseen != NULL ? unseen : "a file", unseen_why !=
+			"the library's files change, and in an hour. Until then this file stays here.", unseen != NULL ? unseen :
+			"a file", unseen_why !=
 			NULL ? unseen_why : "its disk cannot be read", unseen_root != NULL ? unseen_root : "");
 		return TRUE;
 	}
