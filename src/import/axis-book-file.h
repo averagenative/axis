@@ -32,8 +32,9 @@
  * of a PDF is read: it says nothing of its title here.
  *
  * What a page of the import folder tells of a file besides
- * (axis_book_file_inside()): how long it is, from the sizes that it states,
- * with nothing unpacked for it, and the first entries of an EPUB's contents.
+ * (axis_book_file_inside()): how long it is, from the sizes that it states and
+ * at most AXIS_BOOK_FILE_MAX_COUNTED bytes of an EPUB's text, and the first
+ * entries of an EPUB's contents.
  *
  * GLib and GIO only, no file of its own opened: the caller hands the bytes
  * through a reader (axis_book_file_read()), so the fuzz targets read memory
@@ -72,6 +73,10 @@ G_BEGIN_DECLS
  * page), and the lengths that are told: a file of less is no book, and one of
  * more states what cannot be so. */
 #define AXIS_BOOK_FILE_PAGE_BYTES    2160
+/* The same page in characters that a person reads (measured on some 200 EPUBs), and
+ * how much of an EPUB's text is unpacked to count them. */
+#define AXIS_BOOK_FILE_PAGE_CHARACTERS 1650
+#define AXIS_BOOK_FILE_MAX_COUNTED   (8 * 1024 * 1024)
 #define AXIS_BOOK_FILE_MIN_PAGES     10
 #define AXIS_BOOK_FILE_MAX_PAGES     20000
 
@@ -205,9 +210,10 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBookFileInside, axis_book_file_inside_free)
  * @format: as for axis_book_file_read(), which has read the file
  *
  * What helps a person to tell which book a file is.  Its length is reckoned
- * from sizes alone: for an EPUB, those that the ZIP's directory states of its
- * entries named .xhtml, .html and .htm; for the MOBI family, the length of
- * its text in the PalmDOC header.  None is told of a PDF, nor from sizes that
+ * from sizes: for an EPUB, those that the ZIP's directory states of its
+ * entries named .xhtml, .html and .htm, but no more than the characters in
+ * them that are not markup make; for the MOBI family, the length of its text
+ * in the PalmDOC header.  None is told of a PDF, nor from sizes that
  * cannot be so: more than the packed bytes can hold, or than
  * %AXIS_BOOK_FILE_MAX_PAGES.  The contents are an EPUB's: the top entries of
  * its navigation document, else of its NCX, or those one level below when

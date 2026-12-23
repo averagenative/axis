@@ -786,6 +786,31 @@ contents_of(
 	return g_steal_pointer(&entries);
 }
 
+/* About how many pages the text of @epub has: by the sizes that its directory
+ * states, but no more than the text that a person reads in it makes, for some
+ * have pictures written into their text, or a tag at each sentence. */
+static guint
+epub_pages(
+	const Source *src,
+	AxisBookEpub *epub
+){
+	guint64 bytes = axis_book_epub_get_text_size(epub, src->size);
+	guint64 unpacked = 0;
+	guint64 read;
+
+	/* (Nothing is unpacked of what is no book by its sizes.) */
+	if (pages_of(bytes) == 0)
+		return 0;
+	read = axis_book_epub_count_text(epub, src, AXIS_BOOK_FILE_MAX_COUNTED, &unpacked);
+	if (unpacked > 0) {
+		/* (At most 8 MiB, times the bytes of 20,000 pages: no overflow.) */
+		guint64 characters = read * bytes / unpacked;
+
+		bytes = MIN(bytes, characters * AXIS_BOOK_FILE_PAGE_BYTES / AXIS_BOOK_FILE_PAGE_CHARACTERS);
+	}
+	return pages_of(bytes);
+}
+
 static void
 epub_inside(
 	const Source       *src,
@@ -800,7 +825,7 @@ epub_inside(
 
 	if (axis_book_epub_open(src, &epub, &problem) != AXIS_BOOK_FILE_OK)
 		return;
-	inside->pages = pages_of(axis_book_epub_get_text_size(epub, src->size));
+	inside->pages = epub_pages(src, epub);
 	if (axis_book_epub_read_structure(epub, &problem) != AXIS_BOOK_FILE_OK)
 		return;
 	entries = contents_of(src, epub, axis_book_epub_get_nav(epub), AXIS_BOOK_CONTENTS_NAV);

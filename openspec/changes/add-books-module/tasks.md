@@ -1027,7 +1027,7 @@ Known, and left as it is:
 Build:
 
 - [x] 20.1 The card's order: what the file says it is or its name, one line of facts, the reason, the contents, the books offered, the path; what the buttons do once above the cards.
-- [x] 20.2 `axis_book_file_inside()`: the length from the stated sizes, within bounds; "That is long for one novel" from 1,200 pages on.
+- [x] 20.2 `axis_book_file_inside()`: the length from the stated sizes, within bounds, and of an EPUB no more than its counted text makes; "That is long for one novel" from 1,500 pages on.
 - [x] 20.3 The first 12 top entries of an EPUB's contents, closed under "What is in it"; `look_inside()` for the files that waited before.
 - [x] 20.4 `axis_books_why_offered()` and what the store knows of each book offered; the ISBN's text says it once.
 - [x] 20.5 `axis_book_file_blank_fd()`: a refused file with blank parts says that its download did not finish.
@@ -1038,7 +1038,7 @@ Build:
 
 Tests, each guard seen to fail a test when it is taken out:
 
-- [x] 20.10 `/book-file/inside/pages`, `impossible-sizes`, `mobi`, `contents` and `seeds`: Rounding and the bounds; entries that are not text; a directory and a header that state what cannot be; the navigation document, the NCX, one entry over the others, markup and marks of direction, twelve of twenty, a document past its bound.
+- [x] 20.10 `/book-file/inside/pages`, `markup`, `impossible-sizes`, `mobi`, `contents` and `seeds`: Rounding and the bounds; entries that are not text; a directory and a header that state what cannot be; the navigation document, the NCX, one entry over the others, markup and marks of direction, twelve of twenty, a document past its bound.
 - [x] 20.11 `/book-file/blank` and `/book-file/prc`: A tenth and just under it, a last part of a block, no file; `.prc` by its first bytes, and one that cannot be read.
 - [x] 20.12 The fuzz targets of EPUB and MOBI look inside too, with three seeds (`ok-contents-nav`, `ok-contents-ncx`, `ok-long`).
 - [x] 20.13 `/books/match/why-offered` and `/books/match/search-words`.

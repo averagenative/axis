@@ -951,6 +951,77 @@ test_inside_pages(void)
 	g_assert_cmpuint(pages_of_text(1150 * PAGE), ==, 1200);
 }
 
+/* The length that is told of an EPUB with one chapter: @before, @n times
+ * @text, and @after. */
+static guint
+pages_of_chapter(
+	const gchar *before,
+	const gchar *text,
+	gsize        n,
+	const gchar *after
+){
+	g_autoptr(GString) chapter = g_string_new(before);
+	AxisTestEpubPart part = { "OEBPS/one.xhtml", "application/xhtml+xml", NULL, TRUE, FALSE, NULL, 0 };
+	g_autoptr(GByteArray) epub = NULL;
+	g_autoptr(AxisBookFileInside) inside = NULL;
+	gsize i;
+
+	for (i = 0; i < n; i++)
+		g_string_append(chapter, text);
+	g_string_append(chapter, after);
+	part.data = chapter->str;
+	part.length = chapter->len;
+	epub = axis_test_epub_build("Saltmere Nights", NULL, &part, 1, NULL);
+	inside = axis_book_file_inside_bytes(AXIS_BOOK_FORMAT_EPUB, epub->data, epub->len);
+	return inside->pages;
+}
+
+/* A chapter with far more markup than text is as long as its text: a picture
+ * written into it, its styles, a tag at each word.  Each holds 300 pages of
+ * ten characters at a time, and 3,000,000 bytes that nobody reads. */
+static void
+test_inside_markup(void)
+{
+	const gsize n = 300 * AXIS_BOOK_FILE_PAGE_CHARACTERS / 10;
+	g_autofree gchar *fill = g_strnfill(3000000, 'x');
+	g_autofree gchar *blank = g_strnfill(3000000, ' ');
+	g_autofree gchar *picture = g_strdup_printf("<p><img src=\"data:image/png;base64,%s\"/>", fill);
+	g_autofree gchar *head = g_strdup_printf("<html><HEAD lang=\"en\"><title>%s</title></HEAD>", fill);
+	g_autofree gchar *style = g_strdup_printf("<style>%s</style>", fill);
+	g_autofree gchar *script = g_strdup_printf("<Script type=\"a\">%s</sCRIPT>", fill);
+	g_autofree gchar *comment = g_strdup_printf("<!-- <p>%s -->", fill);
+	g_autofree gchar *spaces = g_strdup_printf("<script src=\"a.js\"/>%s", blank);
+	g_autofree gchar *header = g_strdup_printf("<header>%s", blank);
+	g_autofree gchar *open_style = g_strdup_printf("<style>%s", fill);
+	g_autofree gchar *open_comment = g_strdup_printf("<!--%s", fill);
+	g_autofree gchar *open_tag = g_strdup_printf("<p class=\"%s", fill);
+
+	g_assert_cmpuint(pages_of_chapter(picture, "Saltmere, ", n, "</p>"), ==, 300);
+	g_assert_cmpuint(pages_of_chapter(head, "Saltmere, ", n, ""), ==, 300);
+	g_assert_cmpuint(pages_of_chapter(style, "Saltmere, ", n, ""), ==, 300);
+	g_assert_cmpuint(pages_of_chapter(script, "Saltmere, ", n, ""), ==, 300);
+	g_assert_cmpuint(pages_of_chapter(comment, "Saltmere, ", n, ""), ==, 300);
+	/* A script that holds nothing, and what only begins as a head does. */
+	g_assert_cmpuint(pages_of_chapter(spaces, "Saltmere, ", n, ""), ==, 300);
+	g_assert_cmpuint(pages_of_chapter(header, "Saltmere, ", n, "</header>"), ==, 300);
+	/* What does not end takes the rest. */
+	g_assert_cmpuint(pages_of_chapter("", "Saltmere, ", n, open_style), ==, 300);
+	g_assert_cmpuint(pages_of_chapter("", "Saltmere, ", n, open_comment), ==, 300);
+	g_assert_cmpuint(pages_of_chapter("", "Saltmere, ", n, open_tag), ==, 300);
+	/* Ten characters each, of more bytes: letters of two bytes, entities, a
+	 * run of white space. */
+	g_assert_cmpuint(pages_of_chapter("", "<span class=\"word\">\303\211t\303\251\303\251</span> <i>s&amp;t&#160;</i>\r\n\t  ", n,
+		""), ==, 300);
+	/* An "&" that begins no entity is itself, with a ";" further on: 22
+	 * characters. */
+	g_assert_cmpuint(pages_of_chapter(picture, "Salt & me, as it was; ", n * 10 / 22, "</p>"), ==, 300);
+	/* More than Axis unpacks: the rest is taken to be as the part it saw,
+	 * five characters of fifteen bytes. */
+	g_assert_cmpuint(pages_of_chapter("", "<b>four</b>    ", 800 * 1024, ""), ==, 2500);
+	/* None is told of a chapter with nothing to read. */
+	g_assert_cmpuint(pages_of_chapter(picture, "", 0, "</p>"), ==, 0);
+}
+
 /* What is told of the seeds of the fuzz targets that are there for it. */
 static void
 test_inside_seeds(void)
@@ -1363,6 +1434,7 @@ main(int argc, char **argv)
 	g_test_add_func("/book-file/epub/colliding-names", test_epub_colliding_names);
 	g_test_add_func("/book-file/inside/pages", test_inside_pages);
 	g_test_add_func("/book-file/inside/seeds", test_inside_seeds);
+	g_test_add_func("/book-file/inside/markup", test_inside_markup);
 	g_test_add_func("/book-file/inside/impossible-sizes", test_inside_impossible_sizes);
 	g_test_add_func("/book-file/inside/mobi", test_inside_mobi);
 	g_test_add_func("/book-file/inside/contents", test_inside_contents);

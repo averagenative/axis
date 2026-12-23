@@ -49,7 +49,7 @@
 #define HEADING_TITLE   200
 #define HEADING_AUTHORS 100
 /* From this many pages on, a file is long for one novel. */
-#define LONG_PAGES 1200
+#define LONG_PAGES 1500
 
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
@@ -747,7 +747,7 @@ formats_words(const gchar *formats)
 		const gchar *label = axis_book_format_from_name(names[i], &format) ? axis_book_format_label(format) : names[i];
 
 		g_string_append_printf(text, "%s%s %s", i == 0 ? "" : i + 1 == n ? " and " : ", ",
-			strchr("AEM", label[0]) != NULL ? "an" : "a", label);
+			strchr("AE", label[0]) != NULL ? "an" : "a", label);
 	}
 	return g_string_free(g_steal_pointer(&text), FALSE);
 }

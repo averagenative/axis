@@ -2305,9 +2305,11 @@ test_import_folder_cards(Fixture *fx, gconstpointer data)
 
 	/* Below the length that is told of, and for a file that waited before
 	 * Axis looked inside: neither the words nor the contents. */
-	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET pages = 1100, contents = NULL WHERE pages IS NOT NULL");
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET pages = 1400, contents = NULL WHERE pages IS NOT NULL");
+	axis_test_db_exec(fx->t->db, "UPDATE book_file SET format = 'mobi' WHERE said_title = 'The Saltmere Ledger'");
 	reply = get_as(fx, fx->admin, "/books/import-folder");
-	assert_contains(reply.body, ", about 1,100 pages, ISBN");
+	assert_contains(reply.body, ", about 1,400 pages, ISBN");
+	assert_contains(reply.body, "book 3; in Books, with a MOBI.</p>");
 	assert_lacks(reply.body, "That is long for one novel");
 	assert_lacks(reply.body, "What is in it");
 	axis_test_reply_clear(&reply);

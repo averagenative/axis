@@ -373,8 +373,8 @@ card of the **Import folder** page lists it. For each file, you see:
 - What the file says it is, such as "The Saltmere Ledger" by Ann Example.
   When the file gives no title, you see its name instead.
 - Its format, its size, about how many pages it has, and its ISBN. Axis
-  reckons the pages from the sizes that the file states, so take them as a
-  hint. A file of 1,200 pages or more may hold several books, and its card
+  reckons the pages from the length of the text, so take them as a hint.
+  A file of 1,500 pages or more may hold several books, and its card
   says so. The length is missing for a PDF file, for a file of less than 10
   pages, and for a file whose sizes can't be right.
 - Why the file waits.
@@ -499,7 +499,7 @@ file without reading it, until fewer wait.
 | "The file is locked by DRM" | Axis doesn't remove DRM. | Select **Delete this file**, or **Dismiss** it. |
 | "Axis cannot read the file within its bounds ... it is broken, or was cut short" | The file is broken, or its copy stopped part of the way. | Copy the file again. Axis takes the new file. |
 | "Parts of this file are blank, as in a download that did not finish" | At least a tenth of the file holds nothing but zeros. The download or the copy that made it stopped before its end. | Get the file again, and copy it into the folder. Repairing the file you have doesn't bring the missing parts back. |
-| "That is long for one novel: it may hold several books" | The file has about 1,200 pages or more. | Open **What is in it**. If the file is a collection, select **Choose the book** and look for the collection, not for its first novel. |
+| "That is long for one novel: it may hold several books" | The file has about 1,500 pages or more. | Open **What is in it**. If the file is a collection, select **Choose the book** and look for the collection, not for its first novel. |
 | "A .prc file that is not a Mobipocket book" | The name `.prc` is also used for programs and data of Palm handhelds. | Nothing: Axis leaves the file. Remove it if you don't need it. |
 | "The file is not what its name says" | The name's ending doesn't match what is inside. | Rename the file to its real format, or remove it. |
 | "The format profile ... does not take ... files" or "... larger than the format profile ... takes" | The folder's format profile refuses the format or the size. | Choose another profile for the folder and save it: Axis then checks the file again. When you change the profile itself, select **Try the import again**. |

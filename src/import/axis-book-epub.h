@@ -224,6 +224,17 @@ axis_book_epub_get_text_size(
 	guint64       file_size
 );
 
+/* The characters that a person reads in the same entries, without their
+ * markup, of the first @max bytes that they unpack to, and in *@unpacked how
+ * many bytes those were.  An entry that cannot be read is left out. */
+guint64
+axis_book_epub_count_text(
+	AxisBookEpub         *self,
+	const AxisBookSource *src,
+	gsize                 max,
+	guint64              *unpacked
+);
+
 /**
  * axis_book_epub_resolve:
  * @base: the entry's name of the document that holds the address
