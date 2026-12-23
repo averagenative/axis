@@ -5526,6 +5526,9 @@ test_books_hidden_title_fetches_nothing(Fixture *fx, gconstpointer data)
 	gint64 adult = axis_test_requests_book(fx->r, "Second Tide", "Ann Example", 1933);
 	gint64 off = axis_test_requests_book(fx->r, "Third Tide", "Ann Example", 1934);
 	g_autofree gchar *never = NULL;
+	g_autofree gchar *unsaid = NULL;
+	g_autofree gchar *marked = NULL;
+	g_autofree gchar *switched_off = NULL;
 	guint images;
 	guint asked;
 
@@ -5543,11 +5546,14 @@ test_books_hidden_title_fetches_nothing(Fixture *fx, gconstpointer data)
 	images = axis_test_plex_n_requests(fx->hc->api);
 	asked = book_questions(fx);
 	/* A book, for a caller that does not say books; marked as adult, saying so. */
-	g_assert_cmpstr(tell(fx, robin, "title", 404, ID, plain), ==, never);
-	g_assert_cmpstr(tell(fx, robin, "title", 404, ID BOOKS, adult), ==, never);
+	unsaid = tell(fx, robin, "title", 404, ID, plain);
+	g_assert_cmpstr(unsaid, ==, never);
+	marked = tell(fx, robin, "title", 404, ID BOOKS, adult);
+	g_assert_cmpstr(marked, ==, never);
 	/* While Books is off. */
 	books_on(fx, FALSE);
-	g_assert_cmpstr(tell(fx, robin, "title", 404, ID BOOKS, off), ==, never);
+	switched_off = tell(fx, robin, "title", 404, ID BOOKS, off);
+	g_assert_cmpstr(switched_off, ==, never);
 	g_assert_cmpuint(axis_test_plex_n_requests(fx->hc->api), ==, images);
 	g_assert_cmpuint(book_questions(fx), ==, asked);
 	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/editions/7700001/a.jpg"), ==, 0);
