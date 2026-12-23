@@ -163,7 +163,7 @@ guard_for(
 	AxisVolumeGuard *guard;
 
 	*why = NULL;
-	*disk = g_strdup(volume != NULL ? volume->name : "of the downloads folder");
+	*disk = g_strdup(volume != NULL ? volume->name : "of the library folder");
 	guard = axis_volume_guard_acquire(books->storage, volume_id, AXIS_VOLUME_INTENT_WRITE, &error);
 	if (guard != NULL)
 		return guard;
@@ -177,7 +177,11 @@ guard_for(
 }
 
 /* The volume that a fetch of @need bytes works on: a downloads folder's, the
- * book's own disk (@prefer) when it has one; 0 with why not. */
+ * book's own disk (@prefer) first; and where no downloads folder is among the
+ * library folders (the download clients may write elsewhere, which their path
+ * mappings say), the disk of the folder that the book is filed in, or of
+ * another Books folder that Axis keeps, where the import works too.  0 with why
+ * not. */
 static gint64
 choose_volume(
 	AxisBooks  *books,
@@ -187,12 +191,15 @@ choose_volume(
 	GError    **error
 ){
 	g_autoptr(GPtrArray) roots = NULL;
+	gboolean downloads = FALSE;
 	guint pass;
 	guint i;
 
 	*why = NULL;
 	if (!axis_storage_list_roots(books->storage, 0, &roots, error))
 		return 0;
+	for (i = 0; i < roots->len; i++)
+		downloads = downloads || ((const AxisRootInfo *)g_ptr_array_index(roots, i))->media_type == AXIS_MEDIA_DOWNLOADS;
 	for (pass = 0; pass < 2; pass++) {
 		for (i = 0; i < roots->len; i++) {
 			const AxisRootInfo *root = g_ptr_array_index(roots, i);
@@ -200,7 +207,13 @@ choose_volume(
 			g_autofree gchar *disk = NULL;
 			g_autofree gchar *said = NULL;
 
-			if (root->media_type != AXIS_MEDIA_DOWNLOADS || (pass == 0) != (root->volume_id == prefer))
+			/* (Any folder on the book's own disk will do for that disk: a Books
+			 * folder whose files are handed over is not one to file in, and its
+			 * disk is still the one the import works on.) */
+			if (downloads ? root->media_type != AXIS_MEDIA_DOWNLOADS : root->media_type != AXIS_MEDIA_BOOKS ||
+			    (root->mode != AXIS_ROOT_MODE_KEEP && root->volume_id != prefer))
+				continue;
+			if ((pass == 0) != (root->volume_id == prefer))
 				continue;
 			guard = guard_for(books, root->volume_id, &disk, &said);
 			if (guard != NULL)
@@ -214,8 +227,8 @@ choose_volume(
 		}
 	}
 	if (*why == NULL)
-		*why = g_strdup("There is no downloads folder: a direct source's file is fetched to the disk of one. Add one "
-			"under Library folders.");
+		*why = g_strdup("There is no disk to fetch the file to: Axis uses the disk of the library folder that the book is "
+			"filed in. Add a folder for Books under Library folders.");
 	return 0;
 }
 

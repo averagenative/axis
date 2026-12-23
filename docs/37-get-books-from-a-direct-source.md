@@ -183,7 +183,6 @@ has arrived is imported as ever, and the books that you have stay.
 | "Library Genesis sent Axis to files7.example.net for the file, which could not be reached: ..." | The host that you set answered, and sent Axis to another server for the file, which is down, slow or refused. The server isn't one that you set, and its name changes. | Nothing, and don't change the host. Axis tries again after an hour, and gives up on the release after three such failures within a week. |
 | "Library Genesis does not have the file." | The source lists the release, and says that it has no such file. | Nothing. The release goes on the book's blocklist, and Axis takes the next best. |
 | "The file the source gave is not the one it listed." | The file didn't have the checksum that the source listed. Axis deleted it. | Nothing. The release is on the book's blocklist, and Axis takes the next best. |
-| "There is no downloads folder" | Axis has no disk to fetch the file to. | Add a library folder of the kind **Downloads**. |
 | "The outbound interface tun0 is down: nothing is sent to Library Genesis until it is back." | Axis is tied to a VPN that is down. | Bring the VPN up. |
 | The source is never asked | It's off, it rests after a failure, or its searches of the day are used up. | Read its card, which says which. |
 
