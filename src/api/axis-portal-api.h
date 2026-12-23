@@ -98,6 +98,15 @@ G_BEGIN_DECLS
 
 #define AXIS_PORTAL_API_MAX_PENDING    32
 #define AXIS_PORTAL_API_THREADS        4
+/* How many of those threads may wait at once for a book's record from its
+ * provider (up to AXIS_META_DEFAULT_WAIT_MS each).  A page of a book is held
+ * only to the person's operations a minute, and a question that is already on
+ * its way costs nothing of the share, so one person who asks for the same page
+ * again and again could hold every thread and make the others wait.  Beyond
+ * this number the question is asked with a wait of 0: it is queued, and the
+ * page has what the store holds.  Half of the threads at most, so that two are
+ * always free for everything else. */
+#define AXIS_PORTAL_API_BOOK_WAITS     2
 #define AXIS_PORTAL_TOKEN_OPS_A_MINUTE  600
 /* (After the security review, F5: 120 refused the posters of a sixth home
  * page in a minute.  A home page whose 20 posters the portal does not hold

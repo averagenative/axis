@@ -1203,13 +1203,20 @@ title_answer(
 	g_autofree gchar *today = NULL;
 	g_autoptr(GError) asked = NULL;
 	gboolean negative = FALSE;
+	gboolean mark;
 	gint64 asked_us = 0;
 	gint64 period;
 	gint64 began = g_get_monotonic_time();
 
 	axis_meta_get_freshness(self, &freshness);
 	answer->provider = entry->info;
-	if (!read_title(self, entry, kind, id, TRUE, &answer->title, &negative, &today, &asked_us, error))
+	/* A book that a person who is not an administrator only looks at is not
+	 * marked as viewed: the refresh job would ask the provider about it on
+	 * nobody's share.  (Viewed_at only decides which stored titles the job
+	 * reads again; a book that somebody asked for is kept current as a
+	 * request refers to it.) */
+	mark = asker == 0 || kind != AXIS_META_KIND_BOOK;
+	if (!read_title(self, entry, kind, id, mark, &answer->title, &negative, &today, &asked_us, error))
 		return FALSE;
 	period = answer->title != NULL ? axis_meta_title_period(answer->title, &freshness, today) : 0;
 	if (negative && answer->title == NULL) {
@@ -1227,7 +1234,7 @@ title_answer(
 		if (axis_meta_ask(self, pending, wait_ms, &asked)) {
 			g_clear_pointer(&answer->title, axis_meta_title_free);
 			/* Viewed now, if it was not stored before. */
-			if (!read_title(self, entry, kind, id, TRUE, &answer->title, &negative, &today, &asked_us, error))
+			if (!read_title(self, entry, kind, id, mark, &answer->title, &negative, &today, &asked_us, error))
 				return FALSE;
 		} else if (g_error_matches(asked, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND)) {
 			answer->not_found = TRUE;
@@ -1316,7 +1323,8 @@ axis_meta_get_title_for(
 		if (conn == NULL)
 			return FALSE;
 		ok = axis_meta_store_load_title(conn, title_id, TRUE, &answer->title, error) &&
-			axis_meta_store_mark_viewed(conn, title_id, error);
+			((asker != 0 && stored->kind == AXIS_META_KIND_BOOK) ||
+			 axis_meta_store_mark_viewed(conn, title_id, error));
 		axis_db_pool_release(self->pool, conn);
 		if (ok && answer->title != NULL)
 			answer->fetched_us = answer->title->fetched_us;

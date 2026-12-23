@@ -43,6 +43,21 @@ A book in an answer SHALL carry its number, kind, name, subtitle, authors, serie
 - **WHEN** a body of `request` names the number of a book and the kind `movie`
 - **THEN** the answer is the one for a number never given
 
+### Requirement: One person cannot make the others wait
+The portal API SHALL let at most two of its threads wait at once for a book's record from a provider. Beyond that, a request for a book's page SHALL ask with a wait of 0, SHALL answer with what the store holds, and SHALL NOT make another call wait. A title that the answer may not name SHALL be answered as a number never given before anything is fetched or waited for. A page of a book that a person who is not an administrator opens SHALL NOT mark the book as viewed. A search of books that the share of look-ups refuses SHALL NOT use up the portal's searches for movies and series, and SHALL still count in the person's operations a minute.
+
+#### Scenario: The same page, four times at once
+- **WHEN** one person opens the page of one book four times at once while its provider does not answer
+- **THEN** two of the calls are answered at once with what the store holds, and the others wait for the provider and then are answered
+
+#### Scenario: A book that is hidden
+- **WHEN** a person asks for the title of a book marked as adult, or of a book without saying `books`, or while Books is off
+- **THEN** the answer is the one for a number never given, and nobody is asked for its record or its cover
+
+#### Scenario: Searches that the share refuses
+- **WHEN** people whose share of look-ups is used up search for books many times, and one of them then searches for a movie
+- **THEN** the search of the movie is answered
+
 ### Requirement: The portal gives out no book
 No operation of the portal API SHALL read, send or give out a book's file, a part of it or a person's place in it, for any account, and the portal SHALL offer no Read, no Download and no Send.
 

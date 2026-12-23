@@ -5353,6 +5353,37 @@ test_books_limit(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Found by the review of books in the portal: a session that waits (the
+ * daemon refused it by the person's limit a moment ago) while the portal does
+ * not know whose it is answered a search with the plain page and lost what was
+ * typed; it is the search page again, as every other refusal of a search. */
+static void
+test_books_waiting_search(Fixture *fx, gconstpointer data)
+{
+	static const gchar path[] = "/search?q=zq-typed&kind=book";
+	g_autofree gchar *cookie = login_robin(fx);
+	AxisTestReply reply;
+
+	/* whoami itself is refused: the person is not known here. */
+	script(fx, "whoami", 429, "{\"error\":\"person-limit\",\"message\":\"x\",\"wait\":7}");
+	reply = get(fx, path, cookie);
+	assert_status(&reply, 429);
+	axis_test_reply_clear(&reply);
+	/* The session waits now, and still nobody is known: the same page, with
+	 * what was typed, and the time to wait. */
+	reply = get(fx, path, cookie);
+	assert_status(&reply, 429);
+	g_assert_nonnull(axis_test_reply_header(&reply, "Retry-After"));
+	assert_has(reply.body, "There were too many requests. Try again in ");
+	assert_has(reply.body, "value=\"zq-typed\"");
+	axis_test_reply_clear(&reply);
+	/* Another page of the same session is still the plain refusal. */
+	reply = get(fx, "/requests", cookie);
+	assert_status(&reply, 429);
+	assert_lacks(reply.body, "zq-typed");
+	axis_test_reply_clear(&reply);
+}
+
 /* P2: a portal of after with a daemon of before.  The stand-in refuses a body
  * with a member it does not define, in that daemon's own words
  * (tests/fixtures/portal/before-books.txt), and answers the others as it did.
@@ -5573,6 +5604,7 @@ main(int argc, char **argv)
 	ADD("/portal/books/p11-not-out", MODE_PROXY, test_books_not_out);
 	ADD("/portal/books/p12-text", MODE_PROXY, test_books_text);
 	ADD("/portal/books/p18-p19-limits", MODE_PROXY, test_books_limit);
+	ADD("/portal/books/waiting-search-keeps-text", MODE_PROXY, test_books_waiting_search);
 	ADD("/portal/books/p20-log", MODE_PROXY, test_books_log);
 
 	return g_test_run();

@@ -174,6 +174,7 @@ struct _AxisPortalApi
 	gint64                    frozen_us;	/* tests: the clock stopped there; 0: it runs */
 	GThreadPool              *threads;	/* the operations' own */
 	guint                     pending;	/* requests being handled */
+	gint                      book_waits;	/* (atomic) threads that wait for a book's record now */
 	gboolean                  stopping;
 	/* Every operation's budgets (main loop). */
 	Budget                    by_token;
@@ -491,6 +492,14 @@ typedef struct
 	gboolean           asked[AXIS_PORTAL_N_KINDS];
 	GArray            *cached[AXIS_PORTAL_N_KINDS];
 	gboolean           cached_more[AXIS_PORTAL_N_KINDS];
+	/* search: what search_admit() counted (when, and how many questions to the
+	 * providers), how many of them were sent, and whether the share refused
+	 * one: the refusal gives back what was not sent (main loop, once the
+	 * answer is given). */
+	gint64             counted_us;
+	guint              counted_asks;
+	guint              sent;
+	gboolean           share_refused;
 	/* The answer. */
 	guint              status;
 	gchar             *body;
@@ -1492,13 +1501,16 @@ op_search(Work *work)
 			return;
 		}
 		/* Nothing was sent: the person, or all of them together, have used
-		 * their share of look-ups of books. */
+		 * their share of look-ups of books.  (What this call counts of the
+		 * search budgets is given back when the answer is given.) */
 		if (answer.held) {
 			axis_meta_search_answer_clear(&answer);
+			work->share_refused = TRUE;
 			reply_error(work, 429, "books-limit", "too many look-ups of books; wait",
 				wait_seconds(axis_meta_share_wait_for_search(self->meta, work->user_id)));
 			return;
 		}
+		work->sent++;
 		ids = g_array_new(FALSE, FALSE, sizeof(gint64));
 		for (i = 0; answer.titles != NULL && i < answer.titles->len; i++)
 			g_array_append_val(ids, ((const AxisMetaTitle *)g_ptr_array_index(answer.titles, i))->id);
@@ -1613,16 +1625,44 @@ op_title(Work *work)
 			reply_not_found(work);
 		return;
 	}
+	/* What the answer may not name (marked as adult, or its mark not known, a
+	 * kind that cannot be asked for, a book for a caller that does not know
+	 * books) is answered as a number never given before anything is fetched
+	 * or waited for, so that the time does not tell the two apart, as for
+	 * art. */
+	{
+		g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+		g_autoptr(GHashTable) adult = NULL;
+
+		g_array_append_val(ids, work->req->id);
+		if (!adult_titles(work->api, ids, &adult, &error)) {
+			axis_meta_title_free(title);
+			reply_busy(work, error);
+			return;
+		}
+		if (!title_shown(work, title) || g_hash_table_contains(adult, &work->req->id)) {
+			axis_meta_title_free(title);
+			reply_not_found(work);
+			return;
+		}
+	}
 	/* A book's whole record (what it is about, its series, whether it holds
 	 * several books), which a search does not bring: asked for on the person's
 	 * share, for a book the answer may name and for no other.  Beyond the
-	 * share, or without an answer, the page has what the store holds. */
-	if (title->kind == AXIS_META_KIND_BOOK && title_shown(work, title)) {
+	 * share, or without an answer, the page has what the store holds.  At
+	 * most AXIS_PORTAL_API_BOOK_WAITS threads wait for it at once: for the
+	 * others the question is asked with a wait of 0, queued, and the page has
+	 * what the store holds. */
+	if (title->kind == AXIS_META_KIND_BOOK) {
 		g_autoptr(GError) local = NULL;
 		AxisMetaTitleAnswer answer;
+		gboolean waits = g_atomic_int_add(&work->api->book_waits, 1) < AXIS_PORTAL_API_BOOK_WAITS;
+		gboolean read = axis_meta_get_title_for(work->api->meta, work->user_id, title->id,
+			waits ? AXIS_META_DEFAULT_WAIT_MS : 0, &answer, &local);
 
-		if (axis_meta_get_title_for(work->api->meta, work->user_id, title->id, AXIS_META_DEFAULT_WAIT_MS, &answer,
-		        &local))
+		/* Given back on every way out of the wait. */
+		g_atomic_int_add(&work->api->book_waits, -1);
+		if (read)
 			axis_meta_title_answer_clear(&answer);
 		else
 			g_debug("portal API: the record of title %" G_GINT64_FORMAT " was not read", title->id);
@@ -1842,6 +1882,7 @@ note_token(Work *work)
 }
 
 static gboolean work_finished(gpointer user_data);
+static void times_give_back(GQueue *times, guint n, gint64 when);
 
 /* On a thread of the API's own pool. */
 static void
@@ -1902,6 +1943,20 @@ work_finished(gpointer user_data)
 	Work *work = user_data;
 	HtmxResponse *response;
 
+	/* A search that the share of look-ups of books refused gives back what it
+	 * counted of the portal's searches: what was not sent to a provider is no
+	 * search of the portal's, so that a person's refused searches of books
+	 * do not use up the searches of movies of that person or of everybody.
+	 * Only what was not sent: a kind that was already asked stays counted.
+	 * The person's 240 operations a minute counted it, and still do. */
+	if (work->share_refused && work->counted_us != 0) {
+		GQueue *mine = g_hash_table_lookup(work->api->searches_by_person, &work->user_id);
+
+		times_give_back(&work->api->searches, work->counted_asks - MIN(work->sent, work->counted_asks),
+			work->counted_us);
+		if (mine != NULL && work->sent == 0)
+			times_give_back(mine, 1, work->counted_us);
+	}
 	if (work->bytes != NULL) {
 		response = htmx_response_new();
 		htmx_response_set_status(response, 200);
@@ -1969,6 +2024,27 @@ times_add(
 	}
 }
 
+/* Takes back up to @n entries made at @when, newest first. */
+static void
+times_give_back(
+	GQueue *times,
+	guint   n,
+	gint64  when
+){
+	GList *link = g_queue_peek_tail_link(times);
+
+	while (link != NULL && n > 0) {
+		GList *before = link->prev;
+
+		if (*(gint64 *)link->data == when) {
+			g_free(link->data);
+			g_queue_delete_link(times, link);
+			n--;
+		}
+		link = before;
+	}
+}
+
 static void
 times_free(gpointer data)
 {
@@ -2028,6 +2104,8 @@ search_admit(
 	}
 	times_add(mine, 1, now);
 	times_add(&self->searches, to_ask, now);
+	work->counted_us = now;
+	work->counted_asks = to_ask;
 	return NULL;
 }
 

@@ -5342,6 +5342,273 @@ test_books_p20(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── What the review of books in the portal found ───────────────── */
+
+typedef struct
+{
+	SoupMessage *message;
+	gint64       sent_us;
+	gboolean     done;
+	guint        status;
+} Shot;
+
+static void
+on_shot(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	Shot *shot = data;
+	g_autoptr(GError) error = NULL;
+	GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+
+	shot->status = soup_message_get_status(shot->message);
+	shot->done = TRUE;
+	g_clear_pointer(&bytes, g_bytes_unref);
+}
+
+/* An operation sent and not waited for (transfer full; shot_free()). */
+static Shot *
+shoot(
+	Fixture     *fx,
+	SoupSession *session,
+	const gchar *operation,
+	const gchar *body
+){
+	Shot *shot = g_new0(Shot, 1);
+	g_autofree gchar *url = g_strdup_printf("http://127.0.0.1:%u" API "%s", (guint)fx->portal_port, operation);
+	g_autofree gchar *bearer = g_strconcat("Bearer ", fx->token, NULL);
+	g_autoptr(GBytes) payload = g_bytes_new(body, strlen(body));
+
+	shot->message = soup_message_new("POST", url);
+	soup_message_headers_replace(soup_message_get_request_headers(shot->message), "Authorization", bearer);
+	soup_message_set_request_body_from_bytes(shot->message, "application/json", payload);
+	shot->sent_us = g_get_monotonic_time();
+	soup_session_send_and_read_async(session, shot->message, G_PRIORITY_DEFAULT, NULL, on_shot, shot);
+	return shot;
+}
+
+static void
+shot_free(gpointer data)
+{
+	Shot *shot = data;
+
+	g_object_unref(shot->message);
+	g_free(shot);
+}
+
+/* How many of @shots are answered. */
+static guint
+shots_done(GPtrArray *shots)
+{
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < shots->len; i++)
+		n += ((const Shot *)g_ptr_array_index(shots, i))->done ? 1 : 0;
+	return n;
+}
+
+/* Found by the review: the page of a book whose record is not whole waits for
+ * the provider on one of the API's four threads, and a question already on its
+ * way costs nothing of the share, so one person's reloads held every thread.
+ * At most AXIS_PORTAL_API_BOOK_WAITS wait; the others have what the store
+ * holds, at once.  Counted, not timed: while the provider does not answer
+ * (the wait is 4 seconds), exactly that many calls may be answered at all
+ * before the wait ends, and the place is given back for the next round. */
+static void
+test_books_waits(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autoptr(SoupSession) session = soup_session_new_with_options("timeout", 60, "idle-timeout", 60, "max-conns",
+		16, "max-conns-per-host", 16, NULL);
+	/* Of four calls, two wait: written here, not taken from the constant, so
+	 * that raising it fails this test. */
+	const guint quick = 2;
+	guint round;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	for (round = 0; round < 2; round++) {
+		gint64 title = axis_test_requests_book(fx->r, "Slow Tide", "Ann Example", 1950);
+		g_autofree gchar *key = Q("SELECT provider_id FROM meta_title WHERE id = %" G_GINT64_FORMAT, title);
+		g_autofree gchar *route = g_strdup_printf("/works/%s.json", key);
+		g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\"" ID BOOKS "}", robin, title);
+		g_autoptr(GPtrArray) shots = g_ptr_array_new_with_free_func(shot_free);
+		gint64 start;
+		guint i;
+
+		N("UPDATE meta_title SET detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", title);
+		axis_test_plex_route(fx->library->api, route, -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+		/* One person opens the same page four times at once. */
+		for (i = 0; i < AXIS_PORTAL_API_THREADS; i++)
+			g_ptr_array_add(shots, shoot(fx, session, "title", body));
+		start = g_get_monotonic_time();
+		/* The calls beyond the waiting ones are answered long before the
+		 * four seconds are out (three seconds: a generous bound). */
+		while (shots_done(shots) < quick &&
+		       g_get_monotonic_time() - start < 3 * G_USEC_PER_SEC)
+			axis_test_pump_for(20);
+		g_assert_cmpuint(shots_done(shots), ==, quick);
+		for (i = 0; i < shots->len; i++) {
+			const Shot *shot = g_ptr_array_index(shots, i);
+
+			if (shot->done)
+				g_assert_cmpuint(shot->status, ==, 200);
+		}
+		/* The others wait out the provider and then have what the store holds. */
+		while (shots_done(shots) < shots->len && g_get_monotonic_time() - start < 30 * G_USEC_PER_SEC)
+			axis_test_pump_for(20);
+		g_assert_cmpuint(shots_done(shots), ==, shots->len);
+		for (i = 0; i < shots->len; i++)
+			g_assert_cmpuint(((const Shot *)g_ptr_array_index(shots, i))->status, ==, 200);
+	}
+}
+
+/* Found by the review: a book that a person who is not an administrator
+ * opens is not marked as viewed, so that the refresh job does not ask the
+ * provider about every page that was opened beyond the share, on nobody's
+ * share.  An administrator's, and a job's, still counts. */
+static void
+test_books_not_viewed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autoptr(GError) error = NULL;
+	AxisMetaRefreshReport report;
+	AxisMetaTitleAnswer answer;
+	gint64 films[1] = { film(fx, AXIS_TEST_REQUESTS_ORCHARD) };
+	gint64 mine = axis_test_requests_book(fx->r, "Looked At Tide", "Ann Example", 1950);
+	gint64 kept = axis_test_requests_book(fx->r, "Read By Admin Tide", "Ann Example", 1950);
+	guint before;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	N("UPDATE meta_title SET viewed_at = NULL, detail_fetched_at = NULL RETURNING id");
+	/* Through the portal. */
+	g_free(tell(fx, robin, "title", 200, ID BOOKS, mine));
+	g_free(tell(fx, robin, "title", 200, ID, films[0]));
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE id = %" G_GINT64_FORMAT " AND viewed_at IS NOT NULL", mine),
+		==, 0);
+	/* Through the engine, for a person, and for an administrator or a job. */
+	g_assert_true(axis_meta_get_title_for(fx->r->meta, fx->r->robin, mine, 0, &answer, &error));
+	axis_meta_title_answer_clear(&answer);
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE id = %" G_GINT64_FORMAT " AND viewed_at IS NOT NULL", mine),
+		==, 0);
+	g_assert_true(axis_meta_get_title_for(fx->r->meta, 0, kept, 0, &answer, &error));
+	axis_meta_title_answer_clear(&answer);
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE id = %" G_GINT64_FORMAT " AND viewed_at IS NOT NULL", kept),
+		==, 1);
+	/* Many pages opened beyond the share: the job asks about none of them. */
+	N("UPDATE meta_title SET viewed_at = NULL, detail_fetched_at = NULL WHERE kind = 'book' RETURNING id");
+	for (i = 0; i < 12; i++) {
+		gint64 id = axis_test_requests_book(fx->r, "Never Whole Tide", "Ann Example", 1950);
+
+		N("UPDATE meta_title SET detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", id);
+		g_free(tell(fx, robin, "title", 200, ID BOOKS, id));
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE kind = 'book' AND viewed_at IS NOT NULL"), ==, 0);
+	before = book_questions(fx);
+	g_assert_true(axis_meta_run_refresh(fx->r->meta, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(book_questions(fx), ==, before);
+}
+
+/* Found by the review: a title the answer may not name (a book for a caller
+ * that does not say books, one marked as adult, any while Books is off) is
+ * answered as a number never given before anything is fetched: its cover is
+ * not asked of the provider, and no record. */
+static void
+test_books_hidden_title_fetches_nothing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 plain = axis_test_requests_book(fx->r, "First Tide", "Ann Example", 1932);
+	gint64 adult = axis_test_requests_book(fx->r, "Second Tide", "Ann Example", 1933);
+	gint64 off = axis_test_requests_book(fx->r, "Third Tide", "Ann Example", 1934);
+	g_autofree gchar *never = NULL;
+	guint images;
+	guint asked;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	N("UPDATE meta_title SET poster_ref = '/editions/7700001/a.jpg', poster_provider = 'hardcover',"
+		" detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", plain);
+	N("UPDATE meta_title SET poster_ref = '/editions/7700002/a.jpg', poster_provider = 'hardcover', adult = true,"
+		" detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", adult);
+	N("UPDATE meta_title SET poster_ref = '/editions/7700003/a.jpg', poster_provider = 'hardcover',"
+		" detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", off);
+	axis_test_plex_route(fx->hc->api, "/editions/7700001/a.jpg", -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+	axis_test_plex_route(fx->hc->api, "/editions/7700002/a.jpg", -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+	axis_test_plex_route(fx->hc->api, "/editions/7700003/a.jpg", -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+	never = tell(fx, robin, "title", 404, ID BOOKS, (gint64)987654321);
+	images = axis_test_plex_n_requests(fx->hc->api);
+	asked = book_questions(fx);
+	/* A book, for a caller that does not say books; marked as adult, saying so. */
+	g_assert_cmpstr(tell(fx, robin, "title", 404, ID, plain), ==, never);
+	g_assert_cmpstr(tell(fx, robin, "title", 404, ID BOOKS, adult), ==, never);
+	/* While Books is off. */
+	books_on(fx, FALSE);
+	g_assert_cmpstr(tell(fx, robin, "title", 404, ID BOOKS, off), ==, never);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->hc->api), ==, images);
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/editions/7700001/a.jpg"), ==, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/editions/7700002/a.jpg"), ==, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/editions/7700003/a.jpg"), ==, 0);
+}
+
+/* Found by the review: a search of books that the share refuses sent nothing,
+ * and gives its entry in the person's ten and the portal's thirty a minute
+ * back, so that refusals do not use up the searches of movies; the operation
+ * itself still counts in the person's 240 a minute. */
+static void
+test_books_refused_search_not_counted(Fixture *fx, gconstpointer data)
+{
+	const gchar *const people[][2] = { { "sam", SAM_PASSWORD }, { "tess", OTHER_PASSWORD }, { "vic", OTHER_PASSWORD } };
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *sam = login(fx, "sam", SAM_PASSWORD);
+	guint asked;
+	guint p;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	/* The share of all is used up, as by three searches of Axis's own page. */
+	for (i = 0; i < 3; i++)
+		g_free(tell(fx, robin, "search", 200, ",\"query\":\"tide %c\",\"kind\":\"book\"", 'a' + i));
+	asked = book_questions(fx);
+	/* More refusals than the person's ten a minute: each says "books-limit",
+	 * never "search-limit". */
+	for (i = 0; i < AXIS_PORTAL_SEARCHES_A_MINUTE + 5; i++)
+		g_assert_cmpint(wait_of(fx, robin, "tide z", "books-limit"), >, 0);
+	/* And all of the people together, more than the portal's thirty. */
+	for (p = 0; p < G_N_ELEMENTS(people); p++) {
+		g_autofree gchar *proof = login(fx, people[p][0], people[p][1]);
+
+		for (i = 0; i < AXIS_PORTAL_SEARCHES_A_MINUTE; i++)
+			wait_of(fx, proof, "tide z", "books-limit");
+	}
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+	/* A search of a movie, of the same person: not refused. */
+	g_free(tell(fx, robin, "search", 200, ",\"query\":\"lantern\",\"kind\":\"movie\""));
+	g_free(tell(fx, sam, "search", 200, ",\"query\":\"orchard\",\"kind\":\"movie\""));
+	/* Not a way to search without a limit: the person's 240 operations a
+	 * minute count every one, refused or not. */
+	for (i = 0; i < AXIS_PORTAL_PERSON_OPS_A_MINUTE + 5; i++) {
+		g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\",\"query\":\"tide z\",\"kind\":\"book\"}", robin);
+		AxisTestReply reply = call(fx, "search", body);
+		g_autoptr(JsonObject) object = NULL;
+
+		assert_status(&reply, 429);
+		object = object_of(reply.body);
+		if (g_strcmp0(json_object_get_string_member(object, "error"), "person-limit") == 0) {
+			axis_test_reply_clear(&reply);
+			break;
+		}
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpuint(i, <, AXIS_PORTAL_PERSON_OPS_A_MINUTE);
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5403,6 +5670,14 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p18-in-all", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p18_in_all);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p19-quotas", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p19);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p20-log", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p20);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-threads-that-wait", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_waits);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-not-viewed", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_not_viewed);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-hidden-fetches-nothing", Fixture, GUINT_TO_POINTER(WITH_HARDCOVER),
+		test_books_hidden_title_fetches_nothing);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-refused-search-not-counted", Fixture,
+		GUINT_TO_POINTER(WITH_BOOKS), test_books_refused_search_not_counted);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/login/engine-queue-full", Fixture, NULL, test_engine_queue_full);
 
 	return g_test_run();

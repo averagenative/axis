@@ -878,7 +878,8 @@ axis_meta_get_title(
 
 /* As axis_meta_get_title(), for a person: @asker as for
  * axis_meta_search_page_for() (a book's record that must be asked for counts
- * in their share). */
+ * in their share).  A book that a person who is not an administrator opens
+ * does not count as viewed. */
 gboolean
 axis_meta_get_title_for(
 	AxisMeta             *self,

@@ -2442,8 +2442,11 @@ handle_session(
 		frame.came_from = visit->came_from;
 		note(self, NOTE_SESSION_CALLS, "refused a session from %s, which asked the daemon more than %d times in a "
 			"minute", visit->client, AXIS_PORTAL_SESSION_CALLS_A_MINUTE);
-		return who == NULL ? too_many("There were too many requests.", seconds_of(wait)) : too_many_searches(&frame,
-			query, search_kind, "There were too many requests.", seconds_of(wait));
+		/* A search keeps what was typed also when the person is not known
+		 * here: the search page copes with no person (after the review of
+		 * books in the portal). */
+		return who == NULL && query == NULL ? too_many("There were too many requests.", seconds_of(wait)) :
+			too_many_searches(&frame, query, search_kind, "There were too many requests.", seconds_of(wait));
 	}
 	if (self->pending >= AXIS_PORTAL_MAX_PENDING ||
 	    axis_portal_client_get_pending(self->client) >= AXIS_PORTAL_CLIENT_MAX_CALLS) {
