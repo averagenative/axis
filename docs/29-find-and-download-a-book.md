@@ -710,12 +710,58 @@ When no book fits the title that way, Axis reads the file otherwise:
 - **No author.** When the file says "Unknown" or nothing, Axis takes the
   author that the file's name gives beside the title, as in `008 Grey
   Harbor - Ann Example.epub`.
+- **A title that is a number.** "1931" and "Nineteen Thirty-One" are the
+  same title. When no book has the title as the file writes it, Axis looks
+  up the other way of writing it too. A title that only contains a number,
+  such as "Saltmere Two", stays as it is.
+
+When the file's own words find no book, Axis reads the name of the file, in
+one of these forms:
+
+- `Ann Example - [SALTMERE 06] - Grey Harbor (v5.0).mobi`
+- `[SALTMERE 06] - Grey Harbor.epub`
+- `23. Grey Harbor by Ann Example.mobi`
+- `Ann Example - Grey Harbor.epub` or `Grey Harbor - Ann Example.epub`
+- `Grey Harbor - A Tale of Saltmere - Ann Example.epub`, as Axis names the
+  file of a book with a subtitle
+- `Ann Example - Stories - 1999 - Grey Harbor.epub`
+
+The name never overrides what the file says of itself. Axis takes a book by
+the file's name only when the book has exactly that title and that author,
+and one of these is true:
+
+- The file gives no title.
+- The file gives only its series and number as its title, and its name gives
+  the same ones, such as "Saltmere VI, The" beside `[SALTMERE, THE 06]`.
+
+In every other case, Axis offers the book, and you choose. It also only
+offers the book when the name has words that can mean another book, such as
+"(Part 2)", "(Sample)" or `[SALTMERE 01-03]`.
+
+The names of the folders come after the name of the file. A folder that
+can't be a person's, such as `Top 100 Tales of the Sea`, `Ebooks 2019` or
+`Fantasy Pack`, isn't an author.
+
+Axis also offers, and never takes by itself, a book that comes close:
+
+- **A slip in the title.** The titles differ by one or two letters, such as
+  "Soulf of the Tide" and "Soul of the Tide", and the author is exactly the
+  same. Axis doesn't do this for a title of fewer than eight letters, or
+  when the numbers in the titles differ, such as "Saltmere 2" and "Saltmere
+  3".
+- **Two books in one file.** For a file titled "Grey & Lantern Hours", Axis
+  offers the book "Grey / Lantern Hours". When the file's ISBN is that of
+  "Grey" alone, Axis looks the two up together.
 
 An ISBN that the file gives settles more: its book is the file's when one
 of the two titles ends with the other after a series, as "Saltmere 7 -
 Grey" does with "Grey", and when the author, misspelled inside the file, is
 right in the file's name. A volume alone, such as "Book Two", settles
 nothing.
+
+An ISBN can also be that of a comic, a play or a study guide of the novel
+that the file says it is, such as "Notes on Grey" for a file titled "Grey".
+Axis then looks the novel up and offers it first, and you choose.
 
 ## The checklist on the dashboard
 
@@ -814,6 +860,11 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   (`tests/test-web-books.c`). A title with a note of its edition is covered
   by `tests/test-identify-books.c` and `tests/test-meta-hardcover.c`, and
   the import folder's reason by `tests/test-books-import-folder.c`.
+- The name of a file as the source of its book, titles that are numbers,
+  folders that aren't an author's, slips in a title, two books in one file
+  and the ISBN of a study guide are covered by the same three programs on
+  2026-12-23, with made-up names and a stand-in Hardcover. Not run against
+  the real Hardcover, or with real files.
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,

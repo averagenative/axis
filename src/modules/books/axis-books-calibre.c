@@ -1182,6 +1182,7 @@ match_one(
 	said.isbn = axis_db_result_get_text(rows, row, 6);
 	said.identifiers = identifiers;
 	said.use_folders = FALSE;
+	said.only_certain = TRUE;
 	if (g_strcmp0(axis_db_result_get_text(rows, row, 9), "no_book") != 0 &&
 	    (said.title != NULL || said.isbn != NULL || identifiers->len > 0) &&
 	    !axis_books_match(self, conn, provider, &said, &title_id, fit, &found, &by, error))

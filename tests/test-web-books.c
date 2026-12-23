@@ -2208,8 +2208,8 @@ test_import_folder_try_again(Fixture *fx, gconstpointer data)
 		assert_lacks(reply.body, ">Try again</button>");
 		axis_test_reply_clear(&reply);
 	}
-	/* A file that says nothing, in a folder that names no book: there is
-	 * nothing to look for; in folders that do, there is. */
+	/* A file that says nothing, whose name and folder name no book: there is
+	 * nothing to look for; when its folders or its own name do, there is. */
 	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET state = 'waiting', reason = 'no_book', said_title = NULL,"
 		" said_authors = NULL, said_isbn = NULL");
 	reply = get_as(fx, fx->admin, "/books/import-folder");
@@ -2217,6 +2217,10 @@ test_import_folder_try_again(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, ">Choose the book</a>");
 	axis_test_reply_clear(&reply);
 	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET path = 'Dee Nobody/Lantern Hours/x.epub'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, ">Try the import again</button>");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET path = 'Dee Nobody - [SALTMERE 02] - Lantern Hours.epub'");
 	reply = get_as(fx, fx->admin, "/books/import-folder");
 	assert_contains(reply.body, ">Try the import again</button>");
 	axis_test_reply_clear(&reply);

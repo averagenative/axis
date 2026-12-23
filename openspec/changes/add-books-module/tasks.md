@@ -939,6 +939,37 @@ Tests, `books` and `metadata`:
 - [x] 16.13 `/books/import-folder/newer-rules`: A file stopped by older rules is matched once more, one by the rules of now is not, and one dismissed is left alone.
 - [x] 16.14 `/books/match/cut-text`: A text kept for a Calibre library or a book file (`axis_books_cut_text()`) is cut to its bound, and one shorter than the bound is read no further than its end (`src/modules/books/axis-books-calibre.c`, `axis-books-identify.c`).
 
+## 19. The name of the file, and what comes close (simple, after section 16)
+
+`design.md`, "The name of the file, and what comes close". On 2026-12-22 a second large batch left files waiting whose names, or a second look, told what they were. No migration.
+
+Build:
+
+- [x] 19.1 `axis_books_read_name()`: the title, the author and the series that the name of a file gives, by the reader of releases' names.
+- [x] 19.2 What in a name may tell another book than its title (a volume, a sample, a comic, a range, a year outside brackets): such a name only offers.
+- [x] 19.3 `search_name()`: the name after the file's own words and before the folders' names; taken only for a file with no title, or with only the series and the number that the name gives; at most two more lookups for a file (`MORE_LOOKUPS`).
+- [x] 19.4 `other_form()` knows notes, companions and guides, and reads the work's subtitle; an ISBN's work of another form is never the file's, and the novel is offered first.
+- [x] 19.5 `axis_books_title_slip()`: a slip of one or two letters is offered, from the answers there are or from the author's books.
+- [x] 19.6 `axis_books_title_pair()`: two books in one title; "First / Second" asked for when the ISBN is that of the first alone.
+- [x] 19.7 `axis_books_no_person()` and "23. Title by Author" in `axis_books_folder_names()`.
+- [x] 19.8 `axis_books_other_number()`: a title that is a number, in comparing and in asking.
+- [x] 19.9 `AXIS_BOOKS_FOUND_NEAR` with its text in the import folder and its reason in identification; `AXIS_BOOKS_MATCH_RULES` is 4, so the files that wait are matched once more; the guides 29, 33 and 34.
+- [x] 19.21 The name as Axis writes it, `Title - Subtitle - Author` in `Author/Title - Subtitle`, gives that author and that title, by the file's own author or by the folder above; `Author - Kind - 1999 - Title` gives the title after the year; a number is no author (found by reading the names of a real library, before the merge).
+
+Tests, `metadata` and `books`, each with the words that Hardcover was asked for:
+
+- [x] 19.10 `/meta/hardcover/match-name`: A file that says nothing, by every form of name; another author, a part, a range and a summary are only offered or not found.
+- [x] 19.11 `/meta/hardcover/match-name`: A title that is only a series and a number, with and without an ISBN; another volume, series or author, and a title of its own, are only offered.
+- [x] 19.12 `/meta/hardcover/match-folder`: The folders' book with no more lookups than before; a pack's folder; a name that gives another book or volume than its folder.
+- [x] 19.13 `/meta/hardcover/match-number`: Both ways of writing a number, asked for only when needed; another number, and a title that merely holds one.
+- [x] 19.14 `/meta/hardcover/match-guide`: The novel first and the guide or comic last, neither taken; a guide that says it is one, and a novel whose subtitle reads like a guide's, by the ISBN.
+- [x] 19.15 `/meta/hardcover/match-pair`: The collection offered first and not taken; a file of the first novel with the ISBN of both.
+- [x] 19.16 `/meta/hardcover/match-slip`: The work offered from the file's own search, from the author's books and from the name; not for another author, another volume or a short title.
+- [x] 19.17 `/books/match/read-name`, `/books/match/number-titles` and `/books/match/near-titles`: The rules of 19.1, 19.2 and 19.5 to 19.8, each with what it must not take.
+- [x] 19.18 `/books/import-folder/named-by-file`: Two files filed by their names, one of them stopped by the rules before these; two offered with their text; one whose name names nothing.
+- [x] 19.19 `/identify/books/loose-file-by-name`: A loose file of a Books folder offered by its name, and one by its title with a slip; neither linked.
+- [x] 19.20 `/meta/hardcover/match-unanswered`: A search by the name that is not answered is asked again later; one for a slip is let go.
+
 ## 17. A book's names keep its subtitle (simple, after section 16)
 
 The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("Decisions for the owner"): without the subtitle, the books of a series that share a title differed only by a year, or not at all.

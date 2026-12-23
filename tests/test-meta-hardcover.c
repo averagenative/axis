@@ -2190,6 +2190,406 @@ test_match_otherwise(Fixture *fx, gconstpointer data)
 	(void)data;
 }
 
+/* ── A file that its own words do not find (section 19 of the tasks) ─── */
+
+/* What the matcher finds for the file at @path (nullable) that says @title
+ * by @authors, with @isbn (each nullable), its folders' names used: how, and
+ * the titles of the works in their order: "one by title: Grey", "near: Grey,
+ * Silver", "isbn differs: Grey", "none". */
+static gchar *
+matched(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *title,
+	const gchar *authors,
+	const gchar *isbn
+){
+	static const gchar *const founds[] = { "none", "one", "several", "no answer", "isbn differs", "folder differs",
+		"near" };
+	static const gchar *const hows[] = { "", " by isbn", " by identifier", " by title", " by name", " by folders" };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GArray) fit = g_array_new(FALSE, FALSE, sizeof(gint64));
+	AxisDbConn *conn = axis_db_pool_acquire(fx->t->pool, &error);
+	AxisBooksFound found = AXIS_BOOKS_FOUND_NONE;
+	AxisBooksMatchHow how = AXIS_BOOKS_BY_NONE;
+	AxisBooksSaid said;
+	GString *text;
+	gint64 work = 0;
+	guint i;
+
+	g_assert_no_error(error);
+	memset(&said, 0, sizeof(said));
+	said.title = title;
+	said.authors = authors;
+	said.isbn = isbn;
+	said.path = path;
+	said.use_folders = TRUE;
+	g_assert_true(axis_books_match(fx->books, conn, axis_meta_provider_at(fx->meta, 0), &said, &work, fit, &found, &how,
+		&error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	text = g_string_new(NULL);
+	g_string_append_printf(text, "%s%s", founds[found], hows[how]);
+	if (found == AXIS_BOOKS_FOUND_ONE) {
+		g_array_set_size(fit, 0);
+		g_array_append_val(fit, work);
+	}
+	for (i = 0; i < fit->len; i++) {
+		g_autofree gchar *sql = g_strdup_printf("SELECT title FROM meta_title WHERE id = %" G_GINT64_FORMAT,
+			g_array_index(fit, gint64, i));
+		g_autofree gchar *name = axis_test_db_query(fx->t->db, sql);
+
+		g_string_append_printf(text, "%s%s", i == 0 ? ": " : ", ", name);
+	}
+	return g_string_free(text, FALSE);
+}
+
+/* matched() is @expected, and Hardcover was asked for exactly the words
+ * @asked ("; " between two searches).  Nothing of a search is kept from one
+ * check to the next. */
+static void
+check_matched(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *title,
+	const gchar *authors,
+	const gchar *isbn,
+	const gchar *expected,
+	const gchar *asked
+){
+	g_autofree gchar *got = NULL;
+	g_autofree gchar *words = NULL;
+
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_search");
+	g_free(axis_test_hardcover_take_asked(fx->hc));
+	got = matched(fx, path, title, authors, isbn);
+	words = axis_test_hardcover_take_asked(fx->hc);
+	if (g_strcmp0(got, expected) != 0 || g_strcmp0(words, asked) != 0) {
+		g_printerr("# the file \"%s\" that says \"%s\" by \"%s\"\n#   is     \"%s\"\n#   not    \"%s\"\n"
+			"#   asked  \"%s\"\n#   not    \"%s\"\n", path != NULL ? path : "", title != NULL ? title : "",
+			authors != NULL ? authors : "", got, expected, words, asked);
+		g_test_fail();
+	}
+}
+
+#define BOOKS(list) "{\"data\": {\"books\": [" list "]}}"
+
+/* The work of the ISBN AXIS_TEST_HARDCOVER_GATE_ISBN is titled @title from
+ * now on, by @author. */
+static void
+isbn_is(
+	Fixture     *fx,
+	const gchar *title,
+	const gchar *subtitle,
+	const gchar *author
+){
+	g_autofree gchar *sub = subtitle != NULL ? g_strdup_printf("\"subtitle\": \"%s\"", subtitle) :
+		g_strdup("\"subtitle\": null");
+	g_autofree gchar *body = axis_test_hardcover_fixture_text("work-9100003.json", "The Copperfen Gate", title,
+		"\"subtitle\": \"A Saltmere Tale\"", sub, "Ann Example", author, NULL);
+
+	axis_test_hardcover_set_answer(fx->hc, FALSE, body);
+	axis_test_db_exec(fx->t->db, "TRUNCATE meta_title CASCADE");
+}
+
+/*
+ * add-books-module, tasks 19.10 and 19.11.  The name of a file as the
+ * source of its book, after its own words: by itself only for a file that
+ * gives no title, or as its title only the series and the number that the
+ * name gives too, and only for exactly the title and the author; offered
+ * otherwise.
+ */
+static void
+test_match_name(Fixture *fx, gconstpointer data)
+{
+	sign_in(fx);
+	axis_test_hardcover_set_search(fx->hc, "Grey Harbor Ann Example", BOOKS(BOOK_BY_ANN("9100001", "Grey Harbor") ", "
+		BOOK_BY_ANN("9100004", "Grey Harbor and Other Tales")));
+	axis_test_hardcover_set_search(fx->hc, "Ann Example Grey Harbor", BOOKS(BOOK_BY_ANN("9100001", "Grey Harbor")));
+	axis_test_hardcover_set_search(fx->hc, "Silver Ann Example", BOOKS(BOOK_BY_ANN("9100003", "Silver: Ashes")));
+
+	/* A file that says nothing: its name, in every form. */
+	check_matched(fx, "List/Ann Example - [SALTMERE 06] - Grey Harbor (v5.0).mobi", NULL, NULL, NULL,
+		"one by name: Grey Harbor", "Grey Harbor Ann Example");
+	check_matched(fx, "List/Example, Ann - [Saltmere 06] - Grey Harbor (retail).epub", NULL, NULL, NULL,
+		"one by name: Grey Harbor", "Grey Harbor Ann Example");
+	check_matched(fx, "List/06. Grey Harbor by Ann Example.mobi", NULL, NULL, NULL, "one by name: Grey Harbor",
+		"Grey Harbor Ann Example");
+	check_matched(fx, "List/[SALTMERE 06] - Grey Harbor.epub", NULL, "Ann Example", NULL, "one by name: Grey Harbor",
+		"Grey Harbor Ann Example");
+	/* Nothing tells the author from the title: one search, read both ways,
+	 * for exact fits. */
+	check_matched(fx, "List/Ann Example - Grey Harbor.epub", NULL, NULL, NULL, "one by name: Grey Harbor",
+		"Grey Harbor Ann Example");
+	check_matched(fx, "List/Grey Harbor - Ann Example.epub", NULL, NULL, NULL, "one by name: Grey Harbor",
+		"Ann Example Grey Harbor");
+	/* Not exactly the title: offered. */
+	check_matched(fx, "List/Ann Example - [SALTMERE 02] - Silver.epub", NULL, NULL, NULL, "near: Silver: Ashes",
+		"Silver Ann Example");
+	/* Not the author's whole name: offered. */
+	axis_test_hardcover_set_search(fx->hc, "Grey Harbor Bo Example", BOOKS(BOOK_BY_ANN("9100001", "Grey Harbor")));
+	check_matched(fx, "List/Bo Example - [SALTMERE 06] - Grey Harbor.epub", NULL, NULL, NULL, "near: Grey Harbor",
+		"Grey Harbor Bo Example");
+	/* Another author than the file says, a volume or several books: offered. */
+	check_matched(fx, "List/Ann Example - [SALTMERE 06] - Grey Harbor.epub", NULL, "Bo Sample", NULL,
+		"near: Grey Harbor", "Grey Harbor Ann Example");
+	check_matched(fx, "List/Ann Example - Grey Harbor (Part 2).epub", NULL, "Ann Example", NULL, "near: Grey Harbor",
+		"Grey Harbor Ann Example");
+	check_matched(fx, "List/Ann Example - [SALTMERE 01-03] - Grey Harbor.epub", NULL, NULL, NULL, "near: Grey Harbor",
+		"Grey Harbor Ann Example");
+	check_matched(fx, "List/Summary of Grey Harbor - Ann Example.epub", NULL, "Ann Example", NULL, "near: Grey Harbor",
+		"Grey Harbor Ann Example");
+	check_matched(fx, "List/Ann Example - Summary of Grey Harbor.epub", NULL, "Ann Example", NULL, "none",
+		"Summary of Grey Harbor Ann Example; Ann Example");
+
+	/* Its title is only the series and the number that its name gives too. */
+	check_matched(fx, "List/Ann Example - [SALTMERE, THE 06] - Grey Harbor (v5.0).mobi", "Saltmere VI, The",
+		"Ann Example", NULL, "one by name: Grey Harbor",
+		"Saltmere VI, The Ann Example; Ann Example The Saltmere VI; Grey Harbor Ann Example");
+	check_matched(fx, "List/[SALTMERE 06] - Grey Harbor.epub", "Saltmere 06", "Example, Ann", NULL,
+		"one by name: Grey Harbor", "Saltmere 06 Ann Example; Grey Harbor Ann Example");
+	/* Another volume, another series, or another author: offered. */
+	check_matched(fx, "List/Ann Example - [SALTMERE 07] - Grey Harbor.epub", "Saltmere 06", "Ann Example", NULL,
+		"near: Grey Harbor", "Saltmere 06 Ann Example; Grey Harbor Ann Example");
+	check_matched(fx, "List/Ann Example - [EMBER 06] - Grey Harbor.epub", "Saltmere 06", "Ann Example", NULL,
+		"near: Grey Harbor", "Saltmere 06 Ann Example; Grey Harbor Ann Example");
+	check_matched(fx, "List/Ann Example - [SALTMERE 06] - Grey Harbor.epub", "Saltmere 06", "Bo Sample", NULL,
+		"near: Grey Harbor", "Saltmere 06 Bo Sample; Grey Harbor Ann Example");
+	/* A title of its own is never overridden: the author's other book is
+	 * offered. */
+	check_matched(fx, "List/Ann Example - Grey Harbor.epub", "Tidewater", "Ann Example", NULL, "near: Grey Harbor",
+		"Tidewater Ann Example; Grey Harbor Ann Example");
+	/* And a file that its own words find asks nothing more. */
+	check_matched(fx, "List/Ann Example - [SALTMERE 02] - Silver.epub", "Grey Harbor", "Ann Example", NULL,
+		"one by title: Grey Harbor", "Grey Harbor Ann Example");
+
+	/* With an ISBN: its work, when the name gives exactly its title and
+	 * author beside a title that is none. */
+	isbn_is(fx, "Quiet Orchard", NULL, "Ann Example");
+	check_matched(fx, "List/Ann Example - [SALTMERE 06] - Quiet Orchard, The.epub", "Saltmere 06", "Ann Example",
+		AXIS_TEST_HARDCOVER_GATE_ISBN, "one by isbn: Quiet Orchard", "");
+	check_matched(fx, "List/Ann Example - [SALTMERE 05] - Quiet Orchard, The.epub", "Saltmere 06", "Ann Example",
+		AXIS_TEST_HARDCOVER_GATE_ISBN, "isbn differs: Quiet Orchard",
+		"Saltmere 06 Ann Example; Quiet Orchard, The Ann Example");
+	/* The ISBN's book and the name's are two: both are offered. */
+	check_matched(fx, "List/Ann Example - [SALTMERE 06] - Grey Harbor.epub", "Saltmere 06", "Ann Example",
+		AXIS_TEST_HARDCOVER_GATE_ISBN, "isbn differs: Quiet Orchard, Grey Harbor",
+		"Saltmere 06 Ann Example; Grey Harbor Ann Example");
+	(void)data;
+}
+
+/*
+ * add-books-module, task 19.12.  A folder that is no person's is no author,
+ * and a list's folder "23. Title by Author" gives both.  A file that says
+ * nothing is its folders' book as before, and asks no more for it, but not
+ * when its name gives another book of that author or another volume.
+ */
+static void
+test_match_folder(Fixture *fx, gconstpointer data)
+{
+	sign_in(fx);
+	axis_test_hardcover_set_search(fx->hc, "Grey Harbor Ann Example", BOOKS(BOOK_BY_ANN("9100001", "Grey Harbor")));
+	axis_test_hardcover_set_search(fx->hc, "Silver Ann Example", BOOKS(BOOK_BY_ANN("9100003", "Silver")));
+	axis_test_hardcover_set_search(fx->hc, "Saltmere Ann Example", BOOKS(BOOK_BY_ANN("9100004", "Saltmere")));
+
+	check_matched(fx, "Ann Example/Grey Harbor/untitled.epub", NULL, NULL, NULL, "one by folders: Grey Harbor",
+		"Grey Harbor Ann Example");
+	check_matched(fx, "Ann Example/Grey Harbor/Grey Harbor - Ann Example.epub", NULL, NULL, NULL,
+		"one by folders: Grey Harbor", "Grey Harbor Ann Example");
+	check_matched(fx, "Ann Example/Grey Harbor/gate - final.epub", NULL, NULL, NULL, "one by folders: Grey Harbor",
+		"Grey Harbor Ann Example");
+	check_matched(fx, "Top 100 Tales of the Sea/23. Grey Harbor by Ann Example/book.mobi", NULL, NULL, NULL,
+		"one by folders: Grey Harbor", "Grey Harbor Ann Example");
+	/* A pack's folder is no author: nobody is asked for by its name. */
+	check_matched(fx, "Top 100 Tales of the Sea/Grey Harbor/book.epub", NULL, NULL, NULL, "none", "");
+	check_matched(fx, "Fantasy Pack/Grey Harbor/book.epub", "Grey Harbor", NULL, NULL, "none", "");
+
+	/* The name gives another book than the folder. */
+	check_matched(fx, "Ann Example/Saltmere/Ann Example - [SALTMERE 02] - Silver.epub", NULL, NULL, NULL,
+		"one by name: Silver", "Silver Ann Example");
+	check_matched(fx, "Ann Example/Saltmere/Ann Example - Saltmere 3.epub", NULL, NULL, NULL, "near: Saltmere",
+		"Saltmere 3 Ann Example; Saltmere Ann Example");
+	(void)data;
+}
+
+/*
+ * add-books-module, task 19.13.  A title that is a number, in digits or in
+ * words: compared as one, and asked for the other way when no one work has
+ * it as the file writes it.
+ */
+static void
+test_match_number(Fixture *fx, gconstpointer data)
+{
+	sign_in(fx);
+	axis_test_hardcover_set_search(fx->hc, "1931 Ann Example", BOOKS(BOOK_BY_ANN("9100001", "1931")));
+	axis_test_hardcover_set_search(fx->hc, "Nineteen Thirty-One Ann Example", BOOKS(BOOK_BY_ANN("9100004",
+		"Nineteen Thirty-One: The Graphic Novel")));
+	axis_test_hardcover_set_search(fx->hc, "Forty-Two Ann Example", BOOKS(BOOK_BY_ANN("9100003", "42")));
+	axis_test_hardcover_set_search(fx->hc, "1932 Ann Example", BOOKS(BOOK_BY_ANN("9100001", "1931")));
+
+	check_matched(fx, NULL, "Nineteen Thirty-One", "Ann Example", NULL, "one by title: 1931",
+		"Nineteen Thirty-One Ann Example; 1931 Ann Example");
+	check_matched(fx, NULL, "1931", "Ann Example", NULL, "one by title: 1931", "1931 Ann Example");
+	check_matched(fx, NULL, "Forty-Two", "Ann Example", NULL, "one by title: 42", "Forty-Two Ann Example");
+	check_matched(fx, NULL, "42", "Ann Example", NULL, "one by title: 42", "42 Ann Example; Forty-Two Ann Example");
+	/* Another number, and a title that merely holds one. */
+	check_matched(fx, NULL, "1932", "Ann Example", NULL, "none",
+		"1932 Ann Example; Nineteen Thirty-Two Ann Example");
+	check_matched(fx, NULL, "Saltmere Two", "Ann Example", NULL, "none", "Saltmere Two Ann Example; "
+		"Ann Example Saltmere Two; Ann Example");
+	/* No more than two searches beyond those of its own words. */
+	check_matched(fx, "List/Ann Example - Silver.epub", "Nineteen Thirty-Two", "Ann Example", NULL, "none",
+		"Nineteen Thirty-Two Ann Example; 1932 Ann Example; Ann Example Nineteen Thirty-Two; Silver Ann Example");
+	(void)data;
+}
+
+/*
+ * add-books-module, task 19.14.  The ISBN of a study guide, a comic or a
+ * play about the novel that the file says it is: the novel is looked for,
+ * offered first, and never taken by itself.
+ */
+static void
+test_match_guide(Fixture *fx, gconstpointer data)
+{
+	static const gchar isbn[] = AXIS_TEST_HARDCOVER_GATE_ISBN;
+
+	sign_in(fx);
+	axis_test_hardcover_set_search(fx->hc, "1931 Ann Example", BOOKS(BOOK_BY_ANN("9100001", "1931")));
+	axis_test_hardcover_set_search(fx->hc, "Nineteen Thirty-One Ann Example", BOOKS(BOOK_BY_ANN("9100004",
+		"Nineteen Thirty-One: The Graphic Novel")));
+	axis_test_hardcover_set_search(fx->hc, "Grey Ann Example", BOOKS(BOOK_BY_ANN("9100001", "Grey")));
+	axis_test_hardcover_set_search(fx->hc, "Notes on the Tide Ann Example", BOOKS(BOOK_BY_ANN("9100001",
+		"Notes on the Tide")));
+
+	isbn_is(fx, "Made-up Notes on Nineteen Thirty-One", NULL, "Dee Nobody");
+	check_matched(fx, "List/Nineteen Thirty-One - Ann Example.epub", "Nineteen Thirty-One", "Ann Example", isbn,
+		"isbn differs: 1931, Nineteen Thirty-One: The Graphic Novel, Made-up Notes on Nineteen Thirty-One",
+		"Nineteen Thirty-One Ann Example; 1931 Ann Example");
+	/* (The import folder names the ISBN's work, now last, by the store.) */
+	{
+		g_autoptr(GError) error = NULL;
+		gint64 work = 0;
+
+		g_assert_true(axis_meta_find_book_by_isbn(fx->meta, isbn, &work, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(work, ==, work_of(fx, "9100003"));
+	}
+	/* A guide whose title starts as the novel's, by the novel's author. */
+	isbn_is(fx, "Grey: A Reader's Guide", NULL, "Ann Example");
+	check_matched(fx, "List/Grey - Ann Example.epub", "Grey", "Ann Example", isbn,
+		"isbn differs: Grey, Grey: A Reader's Guide", "Grey Ann Example");
+	isbn_is(fx, "Grey", "The Graphic Novel", "Ann Example");
+	check_matched(fx, NULL, "Grey", "Ann Example", isbn, "isbn differs: Grey, Grey", "Grey Ann Example");
+	/* Without an ISBN, a comic whose title alone is the novel's. */
+	axis_test_hardcover_set_search(fx->hc, "Ember Road Ann Example", BOOKS(BOOK_BY_ANN_SUB("9100004", "Ember Road",
+		"\"The Graphic Novel\"")));
+	check_matched(fx, NULL, "Ember Road", "Ann Example", NULL, "several by title: Ember Road",
+		"Ember Road Ann Example");
+	/* A guide that says it is one is the ISBN's, and a novel whose title
+	 * only reads like a guide's is itself. */
+	isbn_is(fx, "Grey: A Reader's Guide", NULL, "Ann Example");
+	check_matched(fx, NULL, "Grey: A Reader's Guide", "Ann Example", isbn, "one by isbn: Grey: A Reader's Guide", "");
+	isbn_is(fx, "Grey", "Notes on a Drowning", "Ann Example");
+	check_matched(fx, NULL, "Grey", "Ann Example", isbn, "one by isbn: Grey", "");
+	check_matched(fx, NULL, "Notes on the Tide", "Ann Example", NULL, "one by title: Notes on the Tide",
+		"Notes on the Tide Ann Example");
+	(void)data;
+}
+
+/*
+ * add-books-module, task 19.15.  Two novels in one file, whose ISBN is that
+ * of the first alone: the work that holds both is asked for and offered,
+ * never taken; the first novel alone, or the collection for a file of the
+ * first, is not taken either.
+ */
+static void
+test_match_pair(Fixture *fx, gconstpointer data)
+{
+	static const gchar isbn[] = AXIS_TEST_HARDCOVER_GATE_ISBN;
+
+	sign_in(fx);
+	axis_test_hardcover_set_search(fx->hc, "Grey / Lantern Hours Ann Example", BOOKS(BOOK_BY_ANN("9100001",
+		"Grey / Lantern Hours") ", " BOOK_BY_ANN("9100004", "Lantern Hours")));
+	axis_test_hardcover_set_search(fx->hc, "Grey and the Lantern Ann Example", BOOKS(BOOK_BY_ANN("9100001",
+		"Grey/The Lantern")));
+	isbn_is(fx, "Grey", NULL, "Ann Example");
+	check_matched(fx, "List/Ann Example - Grey & Lantern Hours.epub", "Grey & Lantern Hours", "Ann Example", isbn,
+		"isbn differs: Grey / Lantern Hours, Grey", "Grey & Lantern Hours Ann Example; Ann Example Grey & Lantern "
+		"Hours; Grey / Lantern Hours Ann Example");
+	/* The first search holds it already: no more is asked. */
+	check_matched(fx, "List/Ann Example - Grey and the Lantern.epub", "Grey and the Lantern", "Ann Example", isbn,
+		"isbn differs: Grey/The Lantern, Grey", "Grey and the Lantern Ann Example; Ann Example Grey and the Lantern");
+	/* Without an ISBN: offered. */
+	check_matched(fx, NULL, "Grey and the Lantern", "Ann Example", NULL, "near: Grey/The Lantern",
+		"Grey and the Lantern Ann Example; Ann Example Grey and the Lantern");
+	/* A file of the first alone, with the ISBN of both. */
+	axis_test_hardcover_set_search(fx->hc, "Grey Ann Example", BOOKS(BOOK_BY_ANN("9100001", "Grey")));
+	isbn_is(fx, "Grey / Lantern Hours", NULL, "Ann Example");
+	check_matched(fx, "List/Ann Example - Grey.epub", "Grey", "Ann Example", isbn,
+		"isbn differs: Grey / Lantern Hours, Grey", "Grey Ann Example");
+	(void)data;
+}
+
+/*
+ * add-books-module, task 19.16.  A title with a slip of the pen, by exactly
+ * the author: the work is offered, never taken, from the file's own search
+ * or, when that finds nothing, from the author's books.
+ */
+static void
+test_match_slip(Fixture *fx, gconstpointer data)
+{
+	sign_in(fx);
+	axis_test_hardcover_set_search(fx->hc, "Ann Example", BOOKS(BOOK_BY_ANN("9100001", "Soul of the Tide") ", "
+		BOOK_BY_ANN("9100003", "Saltmere 2") ", " BOOK_BY_ANN("9100004", "Silver")));
+	axis_test_hardcover_set_search(fx->hc, "Soul of teh Tide Ann Example", BOOKS(BOOK_BY_ANN("9100001",
+		"Soul of the Tide")));
+	axis_test_hardcover_set_search(fx->hc, "Soulf of the Tide Bo Sample", BOOKS(BOOK_BY_ANN("9100001",
+		"Soul of the Tide")));
+	axis_test_hardcover_set_search(fx->hc, "Soul of the Tide Ann Example", BOOKS(BOOK_BY_ANN("9100001",
+		"Soul of the Tide")));
+
+	check_matched(fx, "List/Ann Example - [SALTMERE 05] - Soulf of the Tide.epub", "Soulf of the Tide", "Ann Example",
+		NULL, "near: Soul of the Tide", "Soulf of the Tide Ann Example; Ann Example Soulf of the Tide; Ann Example");
+	check_matched(fx, NULL, "Soul of teh Tide", "Ann Example", NULL, "near: Soul of the Tide",
+		"Soul of teh Tide Ann Example; Ann Example Soul of teh Tide");
+	/* The file's own title has the slip and its name does not: offered. */
+	check_matched(fx, "List/Ann Example - Soul of the Tide.epub", "Soulf of the Tide", "Ann Example", NULL,
+		"near: Soul of the Tide", "Soulf of the Tide Ann Example; Ann Example Soulf of the Tide; "
+		"Soul of the Tide Ann Example");
+	/* Another author, another volume, and a short title: not offered. */
+	check_matched(fx, NULL, "Soulf of the Tide", "Bo Sample", NULL, "none",
+		"Soulf of the Tide Bo Sample; Bo Sample Soulf of the Tide; Bo Sample");
+	check_matched(fx, NULL, "Saltmere 3", "Ann Example", NULL, "none", "Saltmere 3 Ann Example; Ann Example");
+	check_matched(fx, NULL, "Silvre", "Ann Example", NULL, "none", "Silvre Ann Example");
+	(void)data;
+}
+
+/*
+ * add-books-module, task 19.20.  The file's own search was answered, and
+ * Hardcover does not answer the next one: a file that its name may find is
+ * asked for again later; one whose title may only have a slip waits for a
+ * person at once.
+ */
+static void
+test_match_unanswered(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *slip = NULL;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*Hardcover*");
+	sign_in(fx);
+	axis_test_hardcover_set_search(fx->hc, "Ann Example", BOOKS(BOOK_BY_ANN("9100001", "Soul of the Tide")));
+	check_matched(fx, NULL, "Saltmere 06", "Ann Example", NULL, "none", "Saltmere 06 Ann Example; Ann Example");
+	axis_test_db_exec(fx->t->db, "DELETE FROM meta_search WHERE query NOT ILIKE 'saltmere 06%'");
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_BROKEN);
+	name = matched(fx, "[SALTMERE 06] - Grey Harbor.epub", "Saltmere 06", "Ann Example", NULL);
+	g_assert_cmpstr(name, ==, "no answer");
+	slip = matched(fx, NULL, "Saltmere 06", "Ann Example", NULL);
+	g_assert_cmpstr(slip, ==, "none");
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	(void)data;
+}
+
 /*
  * add-books-module, task 15.28.  Hardcover answers a token it does not take
  * as Hasura does, with a 200 whose error is "invalid-jwt": that is its 401.
@@ -3135,6 +3535,13 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/edition-note-works", Fixture, NULL, test_edition_note_works);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-twins", Fixture, NULL, test_match_twins);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-otherwise", Fixture, NULL, test_match_otherwise);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-name", Fixture, NULL, test_match_name);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-folder", Fixture, NULL, test_match_folder);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-number", Fixture, NULL, test_match_number);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-guide", Fixture, NULL, test_match_guide);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-pair", Fixture, NULL, test_match_pair);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-slip", Fixture, NULL, test_match_slip);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-unanswered", Fixture, NULL, test_match_unanswered);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-in-errors", Fixture, NULL, test_signin_in_errors);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signed-in", Fixture, NULL, test_signed_in);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refused", Fixture, NULL, test_refused);

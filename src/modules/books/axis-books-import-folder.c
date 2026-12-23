@@ -1694,6 +1694,21 @@ label_of(
 	return label != NULL ? label : g_strdup("a work");
 }
 
+/* The label of the work of the file's ISBN, which is one of those offered
+ * (@fit), not always the first. */
+static gchar *
+isbn_label_of(
+	Run          *run,
+	const Item   *item,
+	const GArray *fit
+){
+	gint64 work = 0;
+
+	if (!axis_meta_find_book_by_isbn(run->self->meta, item->said_isbn, &work, NULL) || work <= 0)
+		work = g_array_index(fit, gint64, 0);
+	return label_of(run, work);
+}
+
 /* "\"Lantern Hours\" by Ann Example": what the file says it is. */
 static gchar *
 said_label(const Item *item)
@@ -1938,15 +1953,9 @@ identify(
 	gboolean not_added = FALSE;
 	AxisBooksFound found;
 
-	if (item->said_isbn == NULL && item->said_title == NULL) {
-		g_autofree gchar *dir_author = NULL;
-		g_autofree gchar *dir_title = NULL;
-
-		axis_books_folder_names(item->path, &dir_author, &dir_title);
-		if (dir_author == NULL || dir_title == NULL)
-			return item_stop_unchosen(run, item, "waiting", "no_book", "The file gives no ISBN and no title, and its folders "
-				"do not name one: choose its book.", error);
-	}
+	if (item->said_isbn == NULL && item->said_title == NULL && !axis_books_path_names_book(item->path, item->said_authors))
+		return item_stop_unchosen(run, item, "waiting", "no_book", "The file gives no ISBN and no title, and its name "
+			"and its folders do not name its book: choose its book.", error);
 	if (!hook("identify", item->id))
 		return TRUE;
 	if (provider == NULL)
@@ -1971,8 +1980,15 @@ identify(
 			item_stop_unchosen(run, item, "waiting", "several", fit->len == 1 ? "The one book that fits this file is "
 				"another form of it (a comic, a play or a guide): choose the book it is." :
 				"More than one book fits this file: choose the one it is.", error);
+	case AXIS_BOOKS_FOUND_NEAR:
+		return set_candidates(run, item, fit, error) &&
+			item_stop_unchosen(run, item, "waiting", "several", fit->len == 1 ? "No book is exactly what this file "
+				"says it is. The one offered comes close: its title differs by a letter or two, it holds the two books "
+				"that the title names, or it is the one that the file's name gives. Choose it if it is the book." :
+				"No book is exactly what this file says it is, and those offered come close: choose the one it is.",
+				error);
 	case AXIS_BOOKS_FOUND_ISBN_DIFFERS: {
-		g_autofree gchar *isbn_label = label_of(run, g_array_index(fit, gint64, 0));
+		g_autofree gchar *isbn_label = isbn_label_of(run, item, fit);
 		g_autofree gchar *says = said_label(item);
 		g_autofree gchar *text = g_strdup_printf("The file's ISBN %s is that of %s, but the file says it is %s: "
 			"Axis does not trust the ISBN. Choose the book it is.", item->said_isbn, isbn_label, says);
