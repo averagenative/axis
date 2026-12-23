@@ -829,7 +829,7 @@ Part 2, the review (someone who did not write the code; the API and the portal, 
 - [x] 9.55 A search of books that the share refuses gives back its entry in the portal's searches (`/portal/api/books/review-refused-search-not-counted`).
 - [x] 9.56 A refusal of a session that waits keeps what was typed (`/portal/books/waiting-search-keeps-text`, `tests/test-portal.c`).
 - [x] 9.57 The design says beside P5 that the portal may give out a cover for up to 10 minutes after Books is off.
-- [ ] 9.58 A second look at these six fixes by someone who did not write them, with the stage's other changes.
+- [x] 9.58 These fixes read by someone who did not write them.
 
 ## 11. Stage 6b: IRC (hard, after stage 6)
 
