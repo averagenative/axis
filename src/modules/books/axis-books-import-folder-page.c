@@ -616,10 +616,10 @@ add_candidates(
  * what its name says, too small): Axis reads it again by itself once it
  * changes.  Not while its folder has none to file books into, for choosing
  * one tries it, nor for one not read yet.  Not for one that says nothing of
- * itself, in folders that name no book: there is nothing to look for.  A
- * second copy only when its book has no file any more, or its file waits in
- * an ingest folder; while the book has one, the answer is the same, and
- * Force import is what a person may want.  The rest depends on what may
+ * itself and whose name and folders name no book: there is nothing to look
+ * for.  A second copy only when its book has no file any more, or its file
+ * waits in an ingest folder; while the book has one, the answer is the same,
+ * and Force import is what a person may want.  The rest depends on what may
  * change without the file: a disk that did not read it, the profile, the
  * details provider, the books that Axis has, the disk and its folders. */
 static gboolean
@@ -637,13 +637,8 @@ retry_helps(
 	if (g_strcmp0(state, "duplicate") == 0)
 		return !row_bool(items, row, 17);
 	if (g_strcmp0(reason, "no_book") == 0 && axis_db_result_get_text(items, row, 10) == NULL &&
-	    axis_db_result_get_text(items, row, 12) == NULL) {
-		g_autofree gchar *author = NULL;
-		g_autofree gchar *title = NULL;
-
-		axis_books_folder_names(axis_db_result_get_text(items, row, 3), &author, &title);
-		return author != NULL && title != NULL;
-	}
+	    axis_db_result_get_text(items, row, 12) == NULL)
+		return axis_books_path_names_book(axis_db_result_get_text(items, row, 3), axis_db_result_get_text(items, row, 11));
 	return TRUE;
 }
 
