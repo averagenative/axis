@@ -742,6 +742,40 @@ The host of a source whose domains move SHALL be a setting with no default: the 
 - **WHEN** the host set for Library Genesis, `books-mirror.example`, answers a search with a page that has none of the parts that its definition reads
 - **THEN** the search is not recorded as "nothing found", the source is not asked for an hour, and its row says that `books-mirror.example` does not answer as Library Genesis does and may be parked or seized
 
+### Requirement: A direct source gets a contact address only when it asks for one
+A definition MAY name those of its listed hosts that ask programs for a contact address; one that names a host outside its list, or whose host is a setting, SHALL NOT be usable with it. Such a source SHALL be asked with a User-Agent that names Axis, its version and the address in `books.contact`, and only at the hosts so named: no other host of the source, no address that an answer gave, whatever its host, and no source whose definition does not ask SHALL be sent the address. While no valid address is set, the source SHALL NOT be switched on, and one that is on SHALL be asked nothing at any of its hosts, a request about to be made included; its row on Book sources SHALL say why and link to the setting. The row SHALL say before the switch which address goes to which host, and the setting SHALL name who gets it. Axis SHALL have no address of its own to send instead.
+
+#### Scenario: A contact address that is asked for
+- **WHEN** an administrator installs Project Gutenberg while `books.contact` is not set
+- **THEN** it cannot be switched on, and its row says that it asks programs for a contact address and links to the setting; once the address is set, the row says that it goes to `www.gutenberg.org` before it offers the switch
+
+#### Scenario: The contact address is taken away
+- **WHEN** Project Gutenberg is on, a release of it was grabbed, and the administrator empties `books.contact`
+- **THEN** no request is made to any of its hosts, the fetch fails without blame on the release or the source, and the row says why nothing is asked
+
+#### Scenario: Who is not told
+- **WHEN** a contact address is set, and Axis asks Standard Ebooks, the mirror of Project Gutenberg, or a file server that a source's answer named
+- **THEN** the User-Agent says "Axis" and no address
+
+### Requirement: Project Gutenberg and Standard Ebooks are asked as a person would
+The definition of Project Gutenberg SHALL ask its catalog feed for one page of results for each search, by the words of the first author and the title, and SHALL fetch the EPUB from a mirror. The definition of Standard Ebooks SHALL ask its public search page once for each search, by the title, and SHALL fetch the recommended EPUB. Neither SHALL ask any other address, and no link of a page SHALL be followed. Each SHALL be limited to at most 3 searches a minute and 100 a day, 1 file a minute and 20 a day, and 2 seconds between two requests, and its row SHALL say that its books may still be under copyright outside the United States. An entry of Project Gutenberg's list that is no book SHALL be left out. What a list does not state SHALL NOT be stated by Axis: a release of Project Gutenberg has no language, a profile takes it as any release that states none, and the import SHALL compare the language in the file with the profile.
+
+#### Scenario: From Project Gutenberg
+- **WHEN** its list has "The Saltmere Ledger" by Ann Example among authors, subjects and other books, and the book's profile takes English alone
+- **THEN** that release alone is accepted, its EPUB is fetched from the mirror by the book's number, and the file is imported when it says that it is in English
+
+#### Scenario: A book in another language
+- **WHEN** the file that came from Project Gutenberg says that it is in French, and the book's profile takes English alone
+- **THEN** its import is blocked and says so, and no file is filed
+
+#### Scenario: From Standard Ebooks
+- **WHEN** its search lists "The Saltmere Ledger" by Ann Example, and the release is grabbed
+- **THEN** exactly two requests are made, the search and the EPUB, and the hidden link on its pages is not asked
+
+#### Scenario: A file that is not there
+- **WHEN** the mirror, or Standard Ebooks, answers 404 for the file of a book that the source lists
+- **THEN** the release goes on the book's blocklist, and the source does not rest
+
 ### Requirement: Library Genesis is searched by plain requests and lists each file's MD5
 The definition of Library Genesis SHALL search it by plain HTTPS requests by title, author and ISBN, and SHALL read from each result the file's MD5, format, size, language, title and authors, and its ISBN where the result gives one. A result SHALL be a release of the book, judged by its profile as any release. The release SHALL be fetched from Library Genesis's own download pages, and the fetched file SHALL be checked against the MD5 that Library Genesis listed.
 

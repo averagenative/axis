@@ -1,0 +1,115 @@
+---
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Project Gutenberg, a direct source of books that Axis ships (add-books-module,
+# stage 6), written for Axis from what the site's own pages say, read on
+# 2026-12-23.  The form is described in src/indexer/def/axis-def-source.h.
+# Nothing was asked of its search or of its mirror for this definition: what
+# was not seen is said below, and no line of it is copied from the site's
+# software.
+#
+# What it permits, and how this keeps to it:
+#
+#  - Its robot policy says that the site is for people, and that what it takes
+#    for an automated tool is blocked by its address.  Its terms of use make
+#    one exception: an application may use its OPDS feed (a catalogue in Atom)
+#    when it says in its User-Agent what it is and a contact address, and asks
+#    no more than a person with a browser would: for a search, one page of
+#    results.  That is the route that "automated: route" stands for.
+#  - "contact" has Axis name itself and the contact address of the person who
+#    runs it to www.gutenberg.org.  The mirror asks for none, and is told none.
+#    While no address is set, the source is asked nothing.
+#  - Its terms send a program that downloads many books to a mirror.  A
+#    household's few files a day are not many, and are fetched from a mirror
+#    all the same: gutenberg.pglaf.org, which its list of mirrors names as one
+#    that has the generated files (EPUB and others) too.
+#
+# How it is read:
+#
+#  - A search is one request, and its first page is all that is asked for.
+#    Each hit is an entry whose link is /ebooks/NUMBER.opds, with the title and,
+#    as the entry's content, the author.  A book that has no author there has
+#    something else in the content, such as its subtitle: it then names no
+#    author of the book that is searched for, and is not taken.
+#  - Entries that are no books (an author, a subject, a shelf, an order of the
+#    list) are in the same form with other links.  They get no "id", so Axis
+#    leaves them out.
+#  - All words are asked for at once, author and title: a title alone finds too
+#    much here.  The search box of the site reads a letter and a dot ("a.",
+#    "t.", "l.") as "author", "title", "language".  Whether this feed does is
+#    not known, so no such letter is used, and the dots of initials are taken
+#    out of the words so that none is written by accident.
+#  - The list states no language, no year, no size and no checksum.  So none is
+#    said here either: Axis takes a release that states no language for any
+#    profile, and reads the language in the file before it files the book, which
+#    it does not do when the profile does not take that language.
+#  - The format is stated, since the one file that is fetched is the EPUB.
+#  - The file of book N is /cache/epub/N/pgN-images-3.epub on the mirror: the
+#    EPUB 3 with pictures.  The folder is the documented one; the name of the
+#    file is general knowledge, and was not read on a page of the site.  A book
+#    that has none (an audio book, a scan) answers 404, which is the release's
+#    fault alone.
+#  - The book's own feed, /ebooks/N.opds, has its language and its size.  It
+#    would be one more request to the site for each file, so it is not asked.
+#  - Not seen: an answer of the search, an empty one, the order of its hits, and
+#    the file on the mirror.  The shape of the search's answer is the one that
+#    the site's public software describes.
+#  - The XML feeds are to be retired in 2027.  A JSON feed (OPDS 2.0) is there
+#    for testing, on asking the site.  A later version of this definition has to
+#    read that one.
+#
+# To repair it, raise the version.
+id: axis-project-gutenberg
+version: 1
+name: Project Gutenberg
+description: "Free ebooks of older books, whose copyright has ended in the United States. In your country a book may still be under copyright: that is yours to check. Axis searches its catalog by author and title, and fetches the EPUB from a mirror."
+source: books
+kind: public-domain
+terms:
+  address: "https://www.gutenberg.org/policy/terms_of_use.html"
+  automated: route
+  says: "Its website is for people, and it blocks programs that behave otherwise. An application may use its catalog feed when it names itself with a contact address and asks for one page of results for each search. Axis does that, and takes the files from a mirror."
+hosts: [www.gutenberg.org, gutenberg.pglaf.org]
+contact: [www.gutenberg.org]
+limits:
+  # None is published but "no more than a user with a browser".  These are what
+  # one person could do by hand.
+  searches: {minute: 3, day: 100}
+  fetches: {minute: 1, day: 20}
+  wait: 2
+
+search:
+  keywordsfilters:
+    # "Example, A. B.: Saltmere" to its words; an apostrophe and a hyphen
+    # inside a word stay.
+    - name: re_replace
+      args: ["[^\\p{L}\\p{M}\\p{N}'\\x{2019}-]+", " "]
+    - name: re_replace
+      args: ["(^|\\s)['\\x{2019}-]+(?=\\s|$)", " "]
+  paths:
+    - path: "/ebooks/search.opds/?query={{ .Keywords }}"
+      response: {type: xml}
+  rows:
+    selector: "feed > entry"
+    # An empty search is the feed with no book in it.
+    expect: 'feed[xmlns="http://www.w3.org/2005/Atom"]'
+  fields:
+    title:
+      selector: "title"
+    authors:
+      selector: "content"
+      optional: true
+    format:
+      text: epub
+    id:
+      # The book's number.
+      selector: 'link[rel="subsection"][href^="/ebooks/"]'
+      attribute: href
+      optional: true
+      filters:
+        - name: regexp
+          args: "^/ebooks/([1-9][0-9]{0,9})\\.opds$"
+
+fetch:
+  - host: gutenberg.pglaf.org
+    path: "/cache/epub/{{ .Result.id }}/pg{{ .Result.id }}-images-3.epub"

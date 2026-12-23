@@ -124,10 +124,12 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_BOOKS_SETTING_RETENTION, AXIS_SETTING_INTEGER, "Usenet retention for book searches, in days",
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
-	{ AXIS_BOOKS_SETTING_CONTACT, AXIS_SETTING_STRING, "Contact address for Open Library",
-	  "Open Library asks applications to name themselves and a contact in each request. With an e-mail address "
-	  "here, Axis sends it with each request and may ask up to three times a second; without one, Axis asks at most "
-	  "once a second. The address goes to Open Library and nowhere else.", 0, "", 0, 100, 0, 0, NULL },
+	{ AXIS_BOOKS_SETTING_CONTACT, AXIS_SETTING_STRING, "Contact address for book services that ask for one",
+	  "An e-mail address by which a service can reach the person who runs this Axis. Axis sends it with each request "
+	  "to Open Library, and then asks it up to three times a second; without one, at most once a second. Axis also "
+	  "sends it to each direct source that asks programs for one, while that source is switched on: of those that come "
+	  "with Axis, Project Gutenberg, which is asked nothing without it. A source's card on Book sources says when it "
+	  "asks for the address. The address goes nowhere else.", 0, "", 0, 100, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_HARDCOVER_CLIENT, AXIS_SETTING_STRING, "Hardcover client id",
 	  "Leave empty to use the Axis project's own client at Hardcover. Set it only to sign in through a client "
 	  "of your own. The sign-in itself is on the Book details page.", 0, "", 0, 200, 0, 0, NULL },
@@ -198,13 +200,13 @@ axis_books_hardcover_client_choose(
 	return built_in != NULL && built_in[0] != '\0' ? g_strdup(built_in) : NULL;
 }
 
-gboolean
-axis_books_contact_set(AxisBooks *self)
+gchar *
+axis_books_contact(AxisBooks *self)
 {
 	g_autofree gchar *contact = declared(self, AXIS_BOOKS_SETTING_CONTACT) ?
 		axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_CONTACT) : NULL;
 
-	return axis_meta_contact_valid(contact);
+	return axis_meta_contact_valid(contact) ? g_steal_pointer(&contact) : NULL;
 }
 
 /* ── States ─────────────────────────────────────────────────────── */

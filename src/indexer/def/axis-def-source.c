@@ -56,6 +56,7 @@ axis_def_source_free(AxisDefSource *source)
 	g_free(source->terms_address);
 	g_free(source->terms_says);
 	g_ptr_array_unref(source->hosts);
+	g_ptr_array_unref(source->contacts);
 	g_free(source->host_help);
 	g_free(source->host_status);
 	g_free(source->host_status_says);
@@ -479,6 +480,46 @@ axis_def_source_same_hosts(
 	return TRUE;
 }
 
+gboolean
+axis_def_source_tells_contact(
+	const AxisDefSource *source,
+	const gchar         *host
+){
+	guint i;
+
+	for (i = 0; i < source->contacts->len; i++) {
+		if (host == NULL || strcmp(g_ptr_array_index(source->contacts, i), host) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The hosts that ask for a contact address: of the definition's own list, each
+ * by its name, since a person's address goes there. */
+static void
+read_contacts(
+	AxisDefSource      *source,
+	const AxisYamlNode *contact
+){
+	guint i;
+
+	if (contact == NULL)
+		return;
+	for (i = 0; contact->kind == AXIS_YAML_SEQ && i < axis_yaml_length(contact); i++) {
+		g_autofree gchar *clean = axis_def_source_host_clean(axis_yaml_text(axis_yaml_at(contact, i)), NULL);
+
+		if (clean == NULL || !has_host(source, clean)) {
+			axis_def_add_need(source->def, TRUE, "it sends a contact address to a host that is not among its hosts, which "
+				"Axis does not do");
+			return;
+		}
+		if (!axis_def_source_tells_contact(source, clean))
+			g_ptr_array_add(source->contacts, g_steal_pointer(&clean));
+	}
+	if (source->contacts->len == 0)
+		axis_def_add_need(source->def, FALSE, "a list of those of its hosts that ask for a contact address (contact)");
+}
+
 static void
 read_steps(
 	AxisDefSource      *source,
@@ -692,7 +733,8 @@ axis_def_source_load(
 	gchar       **problem
 ){
 	static const gchar *const keys[] = { "id", "name", "description", "version", "source", "kind", "encoding", "terms",
-		"hosts", "host", "host-help", "host-status", "limits", "key", "search", "takes", "fetch", "answers", "quota", NULL };
+		"hosts", "host", "host-help", "host-status", "contact", "limits", "key", "search", "takes", "fetch",
+		"answers", "quota", NULL };
 	static const gchar *const kinds[] = { "public-domain", "members", "other", NULL };
 	g_autoptr(AxisYamlNode) root = NULL;
 	g_autofree gchar *why = NULL;
@@ -729,6 +771,7 @@ axis_def_source_load(
 	source = g_new0(AxisDefSource, 1);
 	source->def = def = axis_def_new_empty();
 	source->hosts = g_ptr_array_new_with_free_func(g_free);
+	source->contacts = g_ptr_array_new_with_free_func(g_free);
 	source->steps = g_ptr_array_new_with_free_func((GDestroyNotify)step_free);
 	source->answers = g_ptr_array_new_with_free_func((GDestroyNotify)answer_free);
 	def->id = g_strdup(axis_yaml_text(axis_yaml_get(root, "id")));
@@ -750,6 +793,7 @@ axis_def_source_load(
 	source->kind = kind < 0 ? AXIS_DEF_SOURCE_OTHER : (AxisDefSourceKind)kind;
 	read_terms(source, axis_yaml_get(root, "terms"));
 	read_hosts(source, root);
+	read_contacts(source, axis_yaml_get(root, "contact"));
 	read_limits(source, axis_yaml_get(root, "limits"));
 	read_key(source, axis_yaml_get(root, "key"));
 	if (axis_yaml_get(root, "takes") != NULL) {

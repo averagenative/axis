@@ -224,6 +224,7 @@ axis_books_source_free(AxisBooksSource *source)
 	if (source->key != NULL)
 		memset(source->key, 0, strlen(source->key));
 	g_free(source->key);
+	g_free(source->contact);
 	g_free(source->last_rest);
 	g_free(source->rest_reason);
 	g_free(source->refusal);
@@ -299,6 +300,8 @@ source_load(
 		source->enabled_us = row_int(rows, i, 7, 0);
 		source->host = g_strdup(axis_db_result_get_text(rows, i, 8));
 		source->key = g_strdup(axis_db_result_get_text(rows, i, 9));
+		if (source->def != NULL && axis_def_source_tells_contact(source->def, NULL))
+			source->contact = axis_books_contact(books);
 		if (source->def != NULL) {
 			source->searches_minute = limit_of(source->def->searches_minute, row_int(rows, i, 10, -1));
 			source->searches_day = limit_of(source->def->searches_day, row_int(rows, i, 11, -1));
@@ -401,6 +404,13 @@ count_of(
 	return g_strdup_printf("%u %s", n, fetch ? (n == 1 ? "file" : "files") : (n == 1 ? "search" : "searches"));
 }
 
+static gchar *
+no_contact(const AxisBooksSource *source)
+{
+	return g_strdup_printf("%s asks programs for a contact address, and none is set. Set yours in Settings: until then, "
+		"Axis asks %s nothing.", source->name, source->name);
+}
+
 /* What keeps a source from being switched on, or (nothing) %NULL. */
 static gchar *
 not_set_up(const AxisBooksSource *source)
@@ -414,6 +424,8 @@ not_set_up(const AxisBooksSource *source)
 			"moves.", source->name);
 	if (source->def->takes_key && source->key == NULL)
 		return g_strdup_printf("It needs a key (%s), and none is set.", source->def->key_label);
+	if (axis_def_source_tells_contact(source->def, NULL) && source->contact == NULL)
+		return no_contact(source);
 	return NULL;
 }
 
@@ -493,7 +505,15 @@ typedef struct
 	AxisDefSource *def;
 } Shipped;
 
-/* Every one, by its file's name; read once, and kept for the process. */
+static gint
+shipped_by_name(
+	gconstpointer a,
+	gconstpointer b
+){
+	return g_ascii_strcasecmp((*(const Shipped *const *)a)->def->def->name, (*(const Shipped *const *)b)->def->def->name);
+}
+
+/* Every one, by its name; read once, and kept for the process. */
 static const GPtrArray *
 shipped_all(void)
 {
@@ -530,6 +550,7 @@ shipped_all(void)
 			one->def = g_steal_pointer(&def);
 			g_ptr_array_add(all, one);
 		}
+		g_ptr_array_sort(all, shipped_by_name);
 		g_once_init_leave(&loaded, 1);
 	}
 	return all;
@@ -579,6 +600,8 @@ axis_books_source_info_free(AxisBooksSourceInfo *info)
 	g_free(info->needs);
 	g_free(info->key_label);
 	g_free(info->key_address);
+	g_free(info->contact_hosts);
+	g_free(info->contact);
 	g_free(info->enabled_by);
 	g_free(info->trouble);
 	g_free(info->refusal);
@@ -596,6 +619,19 @@ page_address(
 	if (page == NULL || page[0] != '/')
 		return g_strdup(page);
 	return hosts->len > 0 ? g_strdup_printf("https://%s%s", (const gchar *)g_ptr_array_index(hosts, 0), page) : NULL;
+}
+
+/* "a.example.org", "a.example.org and b.example.org", "a, b and c". */
+static gchar *
+hosts_words(const GPtrArray *hosts)
+{
+	GString *words = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < hosts->len; i++)
+		g_string_append_printf(words, "%s%s", i == 0 ? "" : i + 1 < hosts->len ? ", " : " and ",
+			(const gchar *)g_ptr_array_index(hosts, i));
+	return g_string_free(words, FALSE);
 }
 
 static AxisBooksSourceInfo *
@@ -670,6 +706,10 @@ info_of(const AxisBooksSource *source)
 		info->key_label = g_strdup(source->def->key_label);
 		info->key_address = page_address(hosts, source->def->key_page);
 		info->key_paid = source->def->key_paid;
+		if (axis_def_source_tells_contact(source->def, NULL)) {
+			info->contact_hosts = hosts_words(source->def->contacts);
+			info->contact = g_strdup(source->contact);
+		}
 		info->takes_md5 = source->def->takes_md5;
 		info->search_requests = source->def->def->paths != NULL ? source->def->def->paths->len : 1;
 		g_ptr_array_add(hosts, NULL);
@@ -711,6 +751,7 @@ axis_books_sources_list_shipped(
 	GError    **error
 ){
 	const GPtrArray *all = shipped_all();
+	g_autofree gchar *contact = axis_books_contact(books);
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autoptr(GHashTable) installed = g_hash_table_new(g_str_hash, g_str_equal);
 	guint i;
@@ -733,6 +774,7 @@ axis_books_sources_list_shipped(
 		source.name = one->def->def->name;
 		source.version = one->def->def->version;
 		source.def = one->def;
+		source.contact = axis_def_source_tells_contact(one->def, NULL) ? contact : NULL;
 		source.searches_minute = one->def->searches_minute;
 		source.searches_day = one->def->searches_day;
 		source.fetches_minute = one->def->fetches_minute;
@@ -1528,6 +1570,7 @@ axis_books_source_ask(
 	GError                   **error
 ){
 	g_autofree gchar *address = g_strconcat("https://", ask->host, NULL);
+	g_autofree gchar *agent = NULL;
 	AxisBooksSourceTuning tuning;
 	AxisHttpOrigin origin;
 	AxisHttpConfig config;
@@ -1537,6 +1580,19 @@ axis_books_source_ask(
 	memset(response, 0, sizeof(*response));
 	if (!take_turn(books, source, ask->patience_ms, cancellable, error))
 		return FALSE;
+	/* As it is set now, and not when the source was loaded: without one, none of
+	 * its hosts is asked anything; with one, those that ask for it are told. */
+	if (axis_def_source_tells_contact(source->def, NULL)) {
+		g_autofree gchar *contact = axis_books_contact(books);
+
+		if (contact == NULL) {
+			g_autofree gchar *why = no_contact(source);
+
+			return fail(error, AXIS_BOOKS_ERROR_REFUSED, "%s", why);
+		}
+		if (!ask->bare && axis_def_source_tells_contact(source->def, ask->host))
+			agent = axis_meta_contact_agent(contact);
+	}
 	if (!axis_http_origin_parse(address, &origin, NULL)) {
 		g_set_error_literal(error, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_CONFIG, "its host cannot be asked");
 		return FALSE;
@@ -1550,7 +1606,7 @@ axis_books_source_ask(
 	config.public_only = TRUE;
 	config.no_redirect = ask->bare || ask->redirect;
 	/* It says what it is, and never that it is a browser. */
-	config.user_agent = "Axis";
+	config.user_agent = agent != NULL ? agent : "Axis";
 	config.accept = ask->bare ? "" : "*/*";
 	/* An address that the source gave is a place of its own: what is said of it
 	 * is not said of the host that a person set. */

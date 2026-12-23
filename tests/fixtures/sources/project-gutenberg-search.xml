@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:opensearch="http://opensearch.example.org/" xmlns:opds="http://opds.example.org/">
+  <id>http://shelf.example.org/ebooks/search.opds/?query=Ann+Example+The+Saltmere+Ledger</id>
+  <updated>2026-01-02T03:04:05Z</updated>
+  <title>All Books (sorted by a made-up order)</title>
+  <link rel="self" title="This Page" type="application/atom+xml;profile=opds-catalog" href="/ebooks/search.opds/?query=Ann+Example+The+Saltmere+Ledger"/>
+  <link rel="search" type="application/opensearchdescription+xml" href="/catalog/osd-books.xml"/>
+  <opensearch:itemsPerPage>25</opensearch:itemsPerPage>
+  <opensearch:startIndex>1</opensearch:startIndex>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/search.opds/?query=Ann+Example+The+Saltmere+Ledger&amp;sort_order=title</id>
+    <title>Sort Alphabetically by Title</title>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/search.opds/?query=Ann+Example+The+Saltmere+Ledger&amp;sort_order=title"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/authors/search.opds/?query=Ann+Example</id>
+    <title>Authors</title>
+    <content type="text">1 author name matches your search.</content>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/authors/search.opds/?query=Ann+Example"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/author/701.opds</id>
+    <title>Example, Ann</title>
+    <content type="text">3 books</content>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/author/701.opds"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/subject/88.opds</id>
+    <title>Salt &amp; harbours -- Fiction</title>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/subject/88.opds"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/bookshelf/12.opds</id>
+    <title>Harbours (Bookshelf)</title>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/bookshelf/12.opds"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/90017.opds</id>
+    <title>The Saltmere Ledger</title>
+    <content type="text">Ann Example</content>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/90017.opds"/>
+    <link type="image/png" rel="http://opds.example.org/image/thumbnail" href="data:image/png;base64,AAAA"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/90018.opds</id>
+    <title>The Saltmere Ledger &amp; Other Tales</title>
+    <content type="text">Example, Ann</content>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/90018.opds"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/90019.opds</id>
+    <title>The Saltmere Ledger</title>
+    <content type="text">Being an Account of the Harbour</content>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/90019.opds"/>
+  </entry>
+  <entry>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <id>https://shelf.example.org/ebooks/90020.opds</id>
+    <title>Copper Lanterns</title>
+    <link type="application/atom+xml;profile=opds-catalog" rel="subsection" href="/ebooks/90020.opds"/>
+  </entry>
+</feed>

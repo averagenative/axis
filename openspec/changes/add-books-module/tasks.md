@@ -673,7 +673,7 @@ Before the second pull request (needs the owner):
 Build, second pull request:
 
 - [x] 8.5 The Book sources page: install from a file, the terms, the switch with its confirmation, who and when, the host when the definition leaves it to a setting, the limits, the use, the quota, the last refusal. Install refuses an id that begins with `axis.`, which is the IRC source's. What was built differently is in `design.md`, "Stage 6 as built, second part".
-- [ ] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, which is built, then Project Gutenberg and Standard Ebooks, which come in a third pull request.
+- [x] 8.6 The definitions of question 3's revisited answer, each off: Library Genesis (8.31) first, then Project Gutenberg (`data/definitions/books/axis-project-gutenberg.yml`) and Standard Ebooks (`axis-standard-ebooks.yml`), in a third pull request, with the contact address that Project Gutenberg asks for (8.100 to 8.106). What was built differently is in `design.md`, "Stage 6 as built, third part".
 - [x] 8.9 The notices of a direct source, each naming it and linking to its row on Book sources: a browser challenge, a host that does not answer as the source does, a key refused, and, while a book waits for it, a quota or a daily limit spent.
 - [x] 8.7 The guide page "Get books from a direct source" (`docs/37-get-books-from-a-direct-source.md`, written), and the review by someone who did not write it (pull request 153; its findings fixed with tests 8.80 to 8.99, and recorded in `design.md`, "Stage 6 as built, second part").
 - [x] 8.31 The definition of Library Genesis (`data/definitions/books/axis-library-genesis.yml`): its search by plain requests by title, author and ISBN; each result's MD5, format, size, language, title, authors and ISBN; its download pages; the file checked against the listed MD5; the host a setting with no default.
@@ -763,6 +763,17 @@ The owner's wish of 2026-12-23, a link to a page that shows which addresses answ
 - [x] 8.98 `/books/sources/definition/read`: A definition's `host-status` is an HTTPS address with a sentence, and any other address keeps the definition from use.
 - [x] 8.99 `/web/books/sources-library-genesis`: The card links to it beside the host, for a source installed from an earlier version of the definition too.
 
+The third pull request (design.md, "Stage 6 as built, third part"):
+
+- [x] 8.100 `/books/sources/definition/contact`: A definition names those of its own hosts that ask for a contact address, and no other; one whose host is a setting names none. Fuzzed with the rest of the form.
+- [x] 8.101 `/books/sources/contact/needed`, `/contact/taken-away/search`, `/fetch` and `/request`: Without a contact address the source is not switched on, and one that is on is asked nothing, a request about to be made included, which is held against neither the release nor the source.
+- [x] 8.102 `/books/sources/contact/told/...` and `/contact/sent-on`: The address goes to the hosts that ask, and not to another listed host, an address that an answer gave (at the host that asks too), a host that a redirect names, or a source that does not ask; and it is in no row of the source's.
+- [x] 8.103 `/books/sources/gutenberg-search`, `/books/sources/gutenberg`, `/gutenberg/another-language` and `/gutenberg/no-such-file`: What the definition of Project Gutenberg asks and reads, the entries that are no books, the empty search, the file from the mirror, a file in a language that the profile does not take, and a 404 of the mirror, with a list of its shape made up (`tests/fixtures/sources`).
+- [x] 8.104 `/books/sources/standard-ebooks-search`, `/books/sources/standard-ebooks` and `/standard-ebooks/no-such-file`: The same of Standard Ebooks: two requests and no more, and a path that leads out of its books is none.
+- [x] 8.105 `/books/sources/shipped/public-domain` and `/builtin/check-book-source`: What the two definitions say of themselves: their hosts, terms and limits, and who gets the address.
+- [x] 8.106 `/web/books/sources-public-domain`: Their cards: the contact address that is asked for, where it is set, who gets it said before the switch, and why nothing is asked once it is taken away.
+- [ ] 8.107 A first search and a first file of each by an administrator of a real installation, which settles what was not seen (design.md, "Believed and not confirmed").
+
 Tests, `web-shell`:
 
 - [x] 8.42 Dropped on 2026-12-22: `/web/books/sources-members-key-where`.
@@ -795,7 +806,7 @@ Build, second pull request (the source; after task 8.5, whose page it joins):
 After the review, with the owner:
 
 - [x] 11.43 Dropped on 2026-12-22, by the owner's decision on question F1: the channel's operators told about Axis by a person.
-- [ ] 11.44 The live test of `design.md`, section 5b, after the review of the second pull request's code: at most seven messages, the owner's present tool stopped meanwhile, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values.
+- [ ] 11.44 The live test of `design.md`, section 5b, after the review of the second pull request's code: at most seven messages, the owner's present tool stopped meanwhile, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values. (2026-12-23: the first step, a visit without a message, is made and written down. The channel's topic asks people not to test scripts there, so the test stopped; it goes on only on the owner's word.)
 
 Tests of the readers, in `tests/test-irc.c`:
 

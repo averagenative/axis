@@ -80,7 +80,7 @@ Requests to Hardcover SHALL keep to 60 a minute with bursts of at most 10, and t
 - **THEN** the follows not yet refreshed wait for the next day, and a person's search is still answered
 
 ### Requirement: Open Library provider
-When the Books module is on, the daemon SHALL provide Open Library as the second provider of books, with no key: a lookup by ISBN-10 or ISBN-13, a search by title or author, a work's editions and covers by cover id. It SHALL be asked for a lookup by ISBN, and for a search when Hardcover is not signed in, refuses or does not answer. Its requests SHALL carry a User-Agent that names Axis and, when `books.contact` is set, that address, and SHALL keep to 3 requests a second with a contact and 1 without. A cover SHALL be fetched by its cover id, never by an ISBN.
+When the Books module is on, the daemon SHALL provide Open Library as the second provider of books, with no key: a lookup by ISBN-10 or ISBN-13, a search by title or author, a work's editions and covers by cover id. It SHALL be asked for a lookup by ISBN, and for a search when Hardcover is not signed in, refuses or does not answer. Its requests SHALL carry a User-Agent that names Axis and, when `books.contact` is set, that address (which a direct source that asks for one gets too, and nobody else), and SHALL keep to 3 requests a second with a contact and 1 without. A cover SHALL be fetched by its cover id, never by an ISBN.
 
 #### Scenario: An ISBN
 - **WHEN** an administrator types an ISBN in the Add form

@@ -457,6 +457,11 @@ struct _AxisMetaProviderInfo
 gboolean
 axis_meta_contact_valid(const gchar *contact);
 
+/* The User-Agent of a request to a service that asks programs whom to
+ * contact: "Axis/<version> (<contact>)", for a valid one (transfer full). */
+gchar *
+axis_meta_contact_agent(const gchar *contact);
+
 /* A token got by a login is renewed after this long (TheTVDB's are valid a
  * month). */
 #define AXIS_META_TOKEN_RENEW_S (25 * 86400)

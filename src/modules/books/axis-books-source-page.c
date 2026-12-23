@@ -184,6 +184,36 @@ terms_node(const AxisBooksSourceInfo *info)
 	return HTMX_NODE(block);
 }
 
+/* Where the contact address is set, for a source that asks for one. */
+#define CONTACT_PAGE "/admin/settings#module-" AXIS_BOOKS_MODULE_ID
+
+/* Who gets the contact address, and which address that is now. */
+static gchar *
+contact_text(const AxisBooksSourceInfo *info)
+{
+	if (info->contact == NULL)
+		return g_strdup_printf("None is set. The source asks programs for one, and Axis would send it to %s alone.",
+			info->contact_hosts);
+	return g_strdup_printf(info->enabled ? "%s. The source asks programs for one: Axis sends it to %s with each request there, "
+		"and to no other host." : "%s. The source asks programs for one: once it is on, Axis sends it to %s with each "
+		"request there, and to no other host.", info->contact, info->contact_hosts);
+}
+
+/* The way to set the contact address that a source lacks. */
+static void
+add_contact_link(
+	HtmxNode                  *card,
+	const AxisBooksSourceInfo *info
+){
+	HtmxP *line;
+
+	if (info->contact_hosts == NULL || info->contact != NULL)
+		return;
+	line = htmx_p_new();
+	ADD(line, axis_web_browser_link(CONTACT_PAGE, "Set the contact address in Settings"));
+	ADD(card, line);
+}
+
 /* "3 of 100 today, and at most 3 a minute" */
 static gchar *
 use_text(
@@ -208,6 +238,11 @@ facts_of(const AxisBooksSourceInfo *info)
 	}
 	axis_web_browser_fact(facts, info->host_setting ? "Host" : "Hosts it is asked at", info->hosts[0] != '\0' ? info->hosts :
 		"Not set");
+	if (info->contact_hosts != NULL) {
+		g_autofree gchar *contact = contact_text(info);
+
+		axis_web_browser_fact(facts, "Your contact address", contact);
+	}
 	if (info->id == 0) {
 		g_autofree gchar *searches = g_strdup_printf("At most %u a day and %u a minute", info->searches_day,
 			info->searches_minute);
@@ -273,11 +308,13 @@ add_state(
 		ADD(card, axis_web_storage_text(NULL, who));
 		if (info->trouble != NULL)
 			ADD(card, axis_web_browser_warning(info->trouble));
+		add_contact_link(card, info);
 		return;
 	}
 	ADD(card, axis_web_storage_text(NULL, "Off: Axis asks it nothing."));
 	if (info->needs != NULL)
 		ADD(card, axis_web_browser_warning(info->needs));
+	add_contact_link(card, info);
 }
 
 /* ── What a person sets ─────────────────────────────────────────── */
@@ -476,9 +513,9 @@ add_switch(
 		return;
 	{
 		g_autofree gchar *on = g_strdup_printf("Switch %s on", info->name);
-		g_autofree gchar *what = g_strdup_printf("Once it is on, Axis sends %s the title, the author and the ISBN of each "
-			"book that it searches for, and fetches a file from it when that is the best release found. What its terms and "
-			"the law allow you is yours to answer for.", info->name);
+		g_autofree gchar *what = g_strdup_printf("Once it is on, Axis asks %s for each book that it searches for, by "
+			"its title, its author or its ISBN, and fetches a file from it when that is the best release found. What its "
+			"terms and the law allow you is yours to answer for.", info->name);
 
 		form = new_form(request, info, "on");
 		if (info->takes_md5)
@@ -486,6 +523,19 @@ add_switch(
 				"their checksums. What its terms and the law allow you is yours to answer for."));
 		else
 			ADD(form, axis_web_storage_text("help", what));
+		/* A person's address goes to somebody else: said here too, where it is
+		 * decided. */
+		if (info->contact_hosts != NULL) {
+			g_autofree gchar *told = g_strdup_printf("It also sends %s your contact address, %s, with each request, because %s "
+				"asks programs whom to contact. You can change the address in ", info->contact_hosts, info->contact, info->name);
+			HtmxP *line = htmx_p_new();
+
+			htmx_element_add_class(HTMX_ELEMENT(line), "help");
+			ADD(line, span_text(told));
+			ADD(line, axis_web_browser_link(CONTACT_PAGE, "Settings"));
+			ADD(line, span_text("."));
+			ADD(form, line);
+		}
 		/* (Another definition since is not what the person read.) */
 		add_revision(form, info);
 		if (info->needs_word) {
@@ -560,8 +610,10 @@ source_card(
 
 		ADD(card, facts_of(info));
 		ADD(card, axis_web_storage_text("help", info->host_setting ? "Its definition comes with Axis. Installed, it is off: "
-			"you then set its host, and switch it on." : "Its definition comes with Axis. Installed, it is off until you "
-			"switch it on."));
+			"you then set its host, and switch it on." : info->contact_hosts != NULL && info->contact == NULL ? "Its definition "
+			"comes with Axis. Installed, it is off: you then set your contact address, and switch it on." : "Its definition comes "
+			"with Axis. Installed, it is off until you switch it on."));
+		add_contact_link(card, info);
 		ADD(card, shipped_form(request, info, label));
 		return card;
 	}

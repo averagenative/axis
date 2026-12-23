@@ -139,6 +139,10 @@ NAMED_HOSTS = (
     # The status page that the card of Library Genesis links to: it shows which
     # addresses answer, so that the project names none.
     "open-slum.org",
+    # The two direct sources of books in the public domain that Axis ships
+    # (add-books-module, stage 6): Project Gutenberg with the mirror that its
+    # files come from, and Standard Ebooks.
+    "gutenberg.org", "gutenberg.pglaf.org", "standardebooks.org",
     # The sites supported by name (A18, A58), the mirrors and caches their
     # design names, and the public trackers a magnet link is given.
     "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "yts.pw", "movies-api.accel.li", "eztvx.to",

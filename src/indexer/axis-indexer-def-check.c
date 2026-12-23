@@ -218,6 +218,14 @@ check_book_source(
 		axis_def_source_terms_label(source->terms), source->host_setting ? "set by the person who installs it" : hosts != NULL ? hosts : "none",
 		source->def->paths != NULL ? source->def->paths->len : 0, source->def->paths != NULL && source->def->paths->len == 1 ?
 		"request" : "requests");
+	if (source->contacts->len > 0) {
+		guint i;
+
+		g_string_append(out, "Contact address: needed, and sent to ");
+		for (i = 0; i < source->contacts->len; i++)
+			g_string_append_printf(out, "%s%s", i > 0 ? ", " : "", (const gchar *)g_ptr_array_index(source->contacts, i));
+		g_string_append_c(out, '\n');
+	}
 	g_string_append(out, "Axis can use it: install it on the Book sources page. Nothing was asked of any site.\n");
 	return 0;
 }
