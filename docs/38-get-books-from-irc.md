@@ -228,8 +228,10 @@ card, and goes when its cause does.
 
 ## Verified
 
-- No real IRC network was used. Nothing here was tried against a real server,
-  channel or bot. How servers and bots answer is taken from the standards of
+- Axis connected to the network once, on 2026-12-23: it trusted a server's
+  certificate, joined the channel, read its topic, and left without a message.
+  The topic asked people not to test scripts there, so no search and no file
+  was tried with a real bot. How bots answer is taken from the standards of
   IRC and from the shape of real lists.
 - The visit, the searches, the lists, the files, the stops and what ends them, a
   restart at each step, a clock that is put back, a database that is away when

@@ -806,7 +806,7 @@ Build, second pull request (the source; after task 8.5, whose page it joins):
 After the review, with the owner:
 
 - [x] 11.43 Dropped on 2026-12-22, by the owner's decision on question F1: the channel's operators told about Axis by a person.
-- [ ] 11.44 The live test of `design.md`, section 5b, after the review of the second pull request's code: at most seven messages, the owner's present tool stopped meanwhile, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values.
+- [ ] 11.44 The live test of `design.md`, section 5b, after the review of the second pull request's code: at most seven messages, the owner's present tool stopped meanwhile, stopped at the first refusal; what it settled written into "Believed and not confirmed", as shapes with made-up values. (2026-12-23: the first step, a visit without a message, is made and written down. The channel's topic asks people not to test scripts there, so the test stopped; it goes on only on the owner's word.)
 
 Tests of the readers, in `tests/test-irc.c`:
 

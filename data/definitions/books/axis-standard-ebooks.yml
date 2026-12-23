@@ -16,22 +16,19 @@
 #    /ebooks/AUTHOR/TITLE, and for some a third part, a translator or a
 #    publisher.  Of several authors the first is read, which is enough to know
 #    the book by.
-#  - The search is asked for the title alone.  How it reads several words (all
-#    of them, any of them, or as one phrase) is not known, and a title and an
-#    author are in different places; the collection is small enough that one
-#    title's hits fit on one page, and Axis compares title and author itself.
+#  - The search is asked for the title alone.  The
+#    collection is small enough that one title's hits fit on one page, and Axis
+#    compares title and author itself.
 #  - The file is the EPUB that the site recommends, at the address that its open
 #    feed of new books gives for it: the book's path, /downloads/, and the path
 #    again with "_" for "/", with source=feed.
 #  - Every page of the site has a hidden link, /honeypot, and an address that
 #    follows it is banned.  Axis follows no link of a page.  It asks the two
-#    addresses below, which it builds itself, and nothing else.  "expect" looks
-#    whether that link is on the page, which asks nothing of the site: it is the
-#    one thing that is known to be on every page of it, a search without a hit
-#    too.
-#  - Not seen: a search without a hit, which is why "expect" takes any page of
-#    the site for one; and a book that is listed before it is made, whose file
-#    would answer 404, the release's fault alone.  No file was fetched.
+#    addresses below, which it builds itself, and nothing else.
+#  - Seen on 2026-12-23: a search with hits, one of two words, and one without a
+#    hit, which has p.no-results in place of the list.  Not seen: a book that is
+#    listed before it is made, whose file would answer 404, the release's fault
+#    alone.  No file was fetched.
 #
 # To repair it, raise the version.
 id: axis-standard-ebooks
@@ -58,7 +55,8 @@ search:
       response: {type: xml}
   rows:
     selector: 'ol.ebooks-list > li[typeof="schema:Book"]'
-    expect: 'ol.ebooks-list, a[href$="/honeypot"]'
+    # The list, or the line that says that nothing matched.
+    expect: 'ol.ebooks-list, p.no-results'
   fields:
     title:
       selector: 'a[property="schema:url"] span[property="schema:name"]'

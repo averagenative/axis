@@ -1027,6 +1027,19 @@ Before it:
 
 Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the owner's present tool. Only the live test settles these. One point left this list on 2026-12-22, when a TLS handshake, after which nothing was sent, settled it: the network's certificate cannot be verified in the usual way. Its servers sign their own certificates, none has a `subjectAltName`, and at least two servers behind the one host name have different ones. So a check of the usual kind always fails, and one remembered certificate is not enough (R7, question F4).
 
+**The first step of the live test** was made on 2026-12-23: one connection, 12 seconds in the channel, and no message sent. It settled these:
+
+- To a server with an unknown certificate Axis sent nothing, and the card asked for it. Once it was trusted, the next visit connected.
+- Nobody asked for `VERSION`, and the server sent no `PING` in that time.
+- The server hides a part of a member's address, and says so (`396`), before Axis joins. The whole address is in the lines that it sends to Axis alone.
+- The search bot and the channel's other bots carry the mark `@`.
+- Others search with `@search` and their words, and ask for a file with the whole line of the list, its size with it.
+- The server ends a connection with `ERROR :Closing link: (user@host) [reason]`. Only the answer to Axis's own `QUIT` was seen: that a kill or a ban has its words in the same place is likely, and not known.
+- The message of the day repeats the network's rule on programs that catch files, and that bots which do no harm are tolerated.
+- **The channel's topic asks people not to test scripts there.** As this section says, the topic decides: the test stopped there, before any message, and the source stays off where it was tried. Whether and how the test goes on is the owner's to say, after this.
+
+These are still believed only:
+
 - That the operators accept Axis. They have accepted one program by name, and banned another for good. The live test shows only whether they refuse it then.
 - That the network's certificate can be verified. Other programs skip the check, and OpenBooks wrote in 2022 that it was self-signed.
 - That the search bot answers to `@search`, sends a ZIP with one text file itself, names it `..._results_for_...`, and refuses a new search while an earlier list was not taken. Where another nickname sends the list, the List bot names it.
@@ -1038,10 +1051,9 @@ Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the
 - That bots send the file though Axis sends nothing back on the connection. Step 3 settles it. If some bot waits for byte counts, they are brought back for it.
 - That the lines that have an identifier of 22 characters end at their size. If some end in other text, step 2 shows it, and the grammar then names what may follow.
 - That a bot that queues a request says so within 10 minutes, and forgets it when Axis leaves.
-- That bots carry a mark in the channel. The rule that only a bot with a mark is asked rests on it, and goes if they do not. And that no bot is sent to a private address by its own router.
+- That every bot that has files carries a mark in the channel: those that were seen do. The rule that only a bot with a mark is asked rests on it. And that no bot is sent to a private address by its own router.
 - That the network takes connections from a VPN's address. It checks for open proxies.
 - That no server of the network blocks DCC until the receiver allows it. Its software has such a feature. Axis would see a silent bot and a server's notice.
-- What the channel's topic says. If its rules forbid what this section does, the topic decides, and this section changes first.
 
 ### Decisions for the owner
 
@@ -3547,7 +3559,7 @@ The review of pull request 153 found these, each answered in the same pull reque
 
 ### Stage 6 as built, third part
 
-Project Gutenberg and Standard Ebooks, and the contact address that the first asks for (task 8.6). No migration. The definitions are `data/definitions/books/axis-project-gutenberg.yml` and `axis-standard-ebooks.yml`. Nothing was asked of either site for them: they are written from what the sites' pages say, read on 2026-12-23, and, for the shape of Project Gutenberg's feed, from what its public software writes. What the plan left open, or was built otherwise:
+Project Gutenberg and Standard Ebooks, and the contact address that the first asks for (task 8.6). No migration. The definitions are `data/definitions/books/axis-project-gutenberg.yml` and `axis-standard-ebooks.yml`. They are written from what the sites' pages say, read on 2026-12-23, and, for the shape of Project Gutenberg's feed, from what its public software writes: nothing was asked of its search or its mirror, which want a contact address. Of Standard Ebooks, three pages of its public search and its open feed of new books were read by hand, and the definition reads those pages as it should. What the plan left open, or was built otherwise:
 
 - **Project Gutenberg by its stated route.** Section 5 named the harvest address and the mirrors as the permitted way. Its terms of use have another: an application may use the OPDS feed when it says what it is, gives a contact address, and asks for one page of results for each search. The definition takes that one for the search (`automated: route`), since a catalogue of the whole collection is a poor fit for one household's books, and takes the files from a mirror of the site's own list.
 - **`contact` in the form of a definition.** It lists hosts, and not a yes or no: Project Gutenberg's own host asks for the address and its mirror does not, and a person's address goes no further than it must. A host outside the definition's list makes the definition unusable. A source whose host is a setting can list none, since the definition does not know whom it would speak for.
@@ -3557,8 +3569,8 @@ Project Gutenberg and Standard Ebooks, and the contact address that the first as
 - **The language is not stated** for a release of Project Gutenberg, because its list does not say it. A profile takes a release that states no language, so one that takes English alone takes it by title and author, and the import reads the language in the file: another one blocks the import, which waits for a person. That happens where a title is the same in two languages. Two other ways were left. The book's own feed has the language, but it is one more request for each file to a site that counts them, at an address whose answer was not seen, and the fetch does not know the profile. The search box's "l." is documented for the site and not for the feed, and a definition does not know the profile either. Should blocked imports of this kind turn out to be common, the book's feed as a fetch step is the way to go.
 - **The format is stated,** EPUB, because it is the one file that either definition fetches. English is stated for Standard Ebooks, which makes books in no other language.
 - **Entries that are no books** in Project Gutenberg's list have no `id` and are left out, without counting as a sign that the site changed.
-- **Standard Ebooks is asked by the title alone.** How its search reads several words was not seen. The collection is small enough for a title's hits to fit on one page, and Axis compares the author itself.
-- **What a search without a hit looks like** at Standard Ebooks was not seen, and most books are not there. So any page of the site counts as one, and the site is known by the one thing that every page of it has, a hidden link that bans whoever follows it. The definition looks whether the link is there. It asks for it as little as for any other link of a page.
+- **Standard Ebooks is asked by the title alone.** The collection is small enough for a title's hits to fit on one page, and Axis compares the author itself.
+- **What a search without a hit looks like** at Standard Ebooks was seen on 2026-12-23: a line that says so (`p.no-results`) in place of the list. A page with neither is not the source's. Every page of the site has a hidden link that bans whoever follows it; Axis follows no link of a page, and the definition does not name it.
 - **By name.** Book sources lists the definitions that Axis ships and that are not installed by name, now that there are several. The text beside the switch no longer says that each source gets the title, the author and the ISBN, since these two get less.
 
 ## What Readarr teaches
@@ -3627,7 +3639,7 @@ Found by reading the code and the outside documents:
 - For stage 3: that Calibre-Web-Automated's way of adding a book writes its `metadata.opf` at once, and that the identifiers in it carry the ISBN when the book has one.
 - For stage 3, the import folder: that a read lease is refused while another process has a file open for writing on the file systems that Axis's disks use (local ones; not on a network file system, where the two looks alone decide); and that a person's copy into the folder changes a file's size, modification time or change time at least once in every two minutes while it is written.
 - For stage 6, of Library Genesis: that a further file of one edition is a row of five cells, which was not seen on 2026-12-22 and came from other programs' notes; and that `topics[]` leaves comics, articles, magazines and standards out of a search as its own form does. What was seen on 2026-12-22, and is no longer believed, is in "Stage 6 as built, second part": the empty search, the ISBNs beside a title, a series before a title, the address that the redirect gives, and the alert for a file that the site does not have.
-- For stage 6, of Project Gutenberg: that its search answers as its public software writes it, an empty one too; that all words of an author and a title are looked for together, and initials without their dots are found; that its mirror has `/cache/epub/N/pgN-images-3.epub` for a book with an EPUB, and answers a plain request without a redirect; and that the User-Agent with an address in brackets is what its terms mean. Of Standard Ebooks: that a plain request to its search is answered; that its search finds a title by its words, with a straight apostrophe too; that every page has the hidden link, a search without a hit too; and that the address of a file with `source=feed` answers the file. The first search and file of an installation settle them (task 8.107).
+- For stage 6, of Project Gutenberg: that its search answers as its public software writes it, an empty one too; that all words of an author and a title are looked for together, and initials without their dots are found; that its mirror has `/cache/epub/N/pgN-images-3.epub` for a book with an EPUB, and answers a plain request without a redirect; and that the User-Agent with an address in brackets is what its terms mean. Of Standard Ebooks: that its search finds a title with a straight apostrophe; and that the address of a file with `source=feed` answers the file. The first search and file of an installation settle them (task 8.107).
 - For stage 6b: the list is in section 5b, "Believed and not confirmed". Nobody connected to an IRC network for this plan. A live test of at most seven messages settles it, after the code is reviewed.
 - That Calibre-Web-Automated never takes a file whose name it has not seen moved in or closed after a write, so that a rename from the work area is seen as one whole file; its watcher reacts to `moved_to`, and its README warns only against downloading into the folder.
 - That EPUB files with DRM carry `META-INF/rights.xml`, `META-INF/license.lcpl`, `META-INF/sinf.xml` or a non-font encryption in `META-INF/encryption.xml`, and that a MOBI's encryption field tells every locked MOBI and AZW3.

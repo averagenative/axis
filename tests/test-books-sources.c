@@ -2739,10 +2739,11 @@ test_se_search(void)
 		if (read_page(search, other, results) != 0)
 			g_error("%s was taken for a book", not_books[i]);
 	}
-	/* Any page of the site without a list is a search without a hit; a page that
-	 * is not of the site is none. */
-	g_assert_cmpint(read_page(search, "<html><body><a href=\"/honeypot\" hidden=\"hidden\">No</a><p>Nothing.</p></body>"
-		"</html>", results), ==, 0);
+	/* A search without a hit says so; a page of the site that does not, or one of
+	 * another site, is none. */
+	g_assert_cmpint(read_page(search, "<html><body><form/><p class=\"no-results\">Nothing.</p></body></html>", results), ==, 0);
+	g_assert_cmpint(read_page(search, "<html><body><a href=\"/honeypot\" hidden=\"hidden\">No</a><p>Another page.</p></body>"
+		"</html>", results), ==, -1);
 	g_assert_cmpint(read_page(search, "<html><body><h1>This domain is for sale</h1><form><input name=\"query\"/></form></body>"
 		"</html>", results), ==, -1);
 	g_assert_cmpint(read_page(search, "", results), ==, -1);

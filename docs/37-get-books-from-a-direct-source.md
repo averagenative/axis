@@ -316,12 +316,13 @@ wrong answer for "nothing found".
 
 ## Verified
 
-- Project Gutenberg and Standard Ebooks: nothing was asked of either site, by
-  Axis or by hand, neither a search nor a file. Their definitions are written
-  from what their pages and Project Gutenberg's public software say, read on
-  2026-12-23. These things weren't seen: an answer of Project Gutenberg's
-  search, the name of a file on its mirror, a search at Standard Ebooks that
-  finds nothing, and a file of either.
+- Standard Ebooks: three pages of its public search were read by hand on
+  2026-12-23, one of them a search that finds nothing, and its definition
+  reads them. No file was fetched.
+- Project Gutenberg: nothing was asked of it, by Axis or by hand. Its
+  definition is written from what its pages and its public software say, read
+  on 2026-12-23. An answer of its search and the name of a file on its mirror
+  weren't seen.
 - Their searches, their files, a file that isn't there, a file in another
   language, and the contact address (not set, set, taken away, and never sent
   to another host or by another source) are covered by the test suite with
