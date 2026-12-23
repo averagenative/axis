@@ -715,11 +715,13 @@ file without reading it, until fewer wait.
   built `axisd` or with real files.
 - The rule of which second copy goes by itself, on 2026-12-23, after an
   attack on the import folder: covered by `tests/test-books-import-folder.c`
-  (each row of the table above, with the copy put into the import folder
-  beside a filed book; the book's file deleted by hand, moved into the import
-  folder, its Books folder renamed and its disk gone; and files that say
-  nothing beside a book, alone, in two parts and beside a map),
-  `tests/test-identify-books.c` (the rule itself, row by row) and the fuzz
-  target `fuzz-books-copy`. Not yet run with a built `axisd` or with real
-  files.
+  (the rows of the table above, with the copy put into the import folder
+  beside a filed book, but the copy by another author and the copy of a book
+  whose file gives no title; the book's file deleted by hand, moved into the
+  import folder, its Books folder renamed and its disk gone; and files that
+  say nothing beside a book, alone, in two parts and beside a map),
+  `tests/test-identify-books.c` (the rule itself, every row of the table
+  included), `tests/test-web-books.c` (the card of two files that say
+  nothing) and the fuzz target `fuzz-books-copy`, run for about 17 minutes.
+  Not yet run with a built `axisd` or with real files.
 - The rest of the page wasn't tried in a browser.
