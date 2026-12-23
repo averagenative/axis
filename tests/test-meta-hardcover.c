@@ -2274,6 +2274,81 @@ check_matched(
 
 #define BOOKS(list) "{\"data\": {\"books\": [" list "]}}"
 
+/* The account of a person who is not an administrator, for the share. */
+#define PERSON 2
+
+typedef struct
+{
+	Fixture     *fx;
+	gint64       asker;
+	const gchar *words;
+	gboolean     answered;
+	gboolean     held;
+} Searcher;
+
+static gpointer
+searcher_main(gpointer data)
+{
+	Searcher *searcher = data;
+	g_autoptr(GError) error = NULL;
+	AxisMetaSearchAnswer answer;
+
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_search_page_for(searcher->fx->meta, searcher->asker, AXIS_META_HARDCOVER_NAME,
+		AXIS_META_KIND_BOOK, searcher->words, 0, 1, 4000, &answer, &error));
+	g_assert_no_error(error);
+	searcher->answered = !answer.saved;
+	searcher->held = answer.held;
+	axis_meta_search_answer_clear(&answer);
+	return NULL;
+}
+
+/* (add-books-module, stage 7.)  At Hardcover's own pace, one a second in
+ * bursts of 10, one person makes six searches at the same moment: three are
+ * sent and answered, and an administrator's after them is answered in the 4
+ * seconds that a page waits.  Another person's is not sent either. */
+static void
+test_share_at_once(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const words[] = { "tide one", "tide two", "tide three", "tide four", "tide five", "tide six" };
+	Searcher people[G_N_ELEMENTS(words)];
+	Searcher other = { fx, PERSON + 1, "tide seven", FALSE, FALSE };
+	Searcher admin = { fx, 0, "harbor", FALSE, FALSE };
+	g_autoptr(GError) error = NULL;
+	GThread *threads[G_N_ELEMENTS(words)];
+	guint answered = 0;
+	guint held = 0;
+	guint before;
+	guint i;
+
+	fx->hc->info.burst = 10;
+	sign_in(fx);
+	g_assert_true(axis_settings_set(fx->settings, "metadata.hardcover_rate", "1", &error));
+	g_assert_no_error(error);
+	/* (The bucket is full again after the sign-in.) */
+	g_usleep(1000 * 1000);
+	before = axis_test_hardcover_count(fx->hc, &fx->hc->queries);
+	for (i = 0; i < G_N_ELEMENTS(people); i++) {
+		people[i] = admin;
+		people[i].asker = PERSON;
+		people[i].words = words[i];
+		threads[i] = g_thread_new("searcher", searcher_main, &people[i]);
+	}
+	g_usleep(200 * 1000);
+	searcher_main(&admin);
+	searcher_main(&other);
+	for (i = 0; i < G_N_ELEMENTS(people); i++) {
+		g_thread_join(threads[i]);
+		answered += people[i].answered ? 1 : 0;
+		held += people[i].held ? 1 : 0;
+	}
+	g_assert_true(admin.answered);
+	g_assert_true(other.held);
+	g_assert_cmpuint(answered, ==, 3);
+	g_assert_cmpuint(held, ==, 3);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->queries), ==, before + 12);
+}
+
 /* The work of the ISBN AXIS_TEST_HARDCOVER_GATE_ISBN is titled @title from
  * now on, by @author. */
 static void
@@ -3548,6 +3623,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/rotation", Fixture, NULL, test_rotation);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/author-pages", Fixture, NULL, test_author_pages);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/budget", Fixture, NULL, test_budget);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/share-at-once", Fixture, NULL, test_share_at_once);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-ends", Fixture, NULL, test_signin_ends);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refresh-share-spent", Fixture, NULL, test_refresh_share_spent);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/author-list-cut", Fixture, NULL, test_author_list_cut);

@@ -86,13 +86,14 @@ axis_meta_limiter_acquire(
 	gint64          *until_us
 );
 
-/* As axis_meta_limiter_acquire(); with @spare, a token is taken only while
- * half of the burst is left after it, for what may wait until nothing else
- * asks (a picture). */
+/* As axis_meta_limiter_acquire(), for what may wait until nothing else asks
+ * (a picture): until the monotonic time @spare_until_us a token is taken only
+ * while half of the burst is left after it, and from then on as any other
+ * (0: from the start). */
 AxisMetaLimitResult
 axis_meta_limiter_acquire_full(
 	AxisMetaLimiter *self,
-	gboolean         spare,
+	gint64           spare_until_us,
 	gint64           deadline_us,
 	GCancellable    *cancellable,
 	gint64          *until_us

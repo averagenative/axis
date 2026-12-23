@@ -12,7 +12,11 @@
  * use: a shared family name of an author, and titles that fit
  * (axis_books_title_fits()).  The titles of a work's editions count too, which
  * is how a translation that the provider keeps as a work of its own is found
- * beside the original.  It is evidence for a person, never a decision.
+ * beside the original.  A work that names no author may be anyone's, so there
+ * the titles alone decide.  It is evidence for a person, never a decision.
+ *
+ * Every title and name is folded once, before the comparing: a page of fifty
+ * works beside an author of a thousand books compares millions of pairs.
  */
 
 #include "modules/books/axis-books-private.h"
@@ -161,14 +165,22 @@ axis_books_alike_free(AxisBooksAlike *alike)
 
 typedef struct
 {
-	gint64      id;
-	gchar      *title;	/* with its subtitle */
-	gchar      *authors;	/* "Ann Example, Bo Sample" (nullable) */
-	GPtrArray  *families;
-	GPtrArray  *printed;	/* the titles of its editions */
-	gint64      book_id;
-	gboolean    removed;
+	gint64              id;
+	gchar              *title;	/* with its subtitle */
+	AxisBooksTitleKeys  keys;	/* that title's */
+	gchar              *authors;	/* "Ann Example, Bo Sample" (nullable) */
+	GPtrArray          *families;	/* their family names; empty: no author is known */
+	GPtrArray          *names;	/* the words of @authors a family name is looked for in */
+	GArray             *printed;	/* AxisBooksTitleKeys, of the titles of its editions */
+	gint64              book_id;
+	gboolean            removed;
 } Work;
+
+static void
+keys_clear(gpointer data)
+{
+	axis_books_title_keys_clear(data);
+}
 
 static void
 work_free(gpointer data)
@@ -176,9 +188,11 @@ work_free(gpointer data)
 	Work *work = data;
 
 	g_free(work->title);
+	axis_books_title_keys_clear(&work->keys);
 	g_free(work->authors);
 	g_ptr_array_unref(work->families);
-	g_ptr_array_unref(work->printed);
+	g_ptr_array_unref(work->names);
+	g_array_unref(work->printed);
 	g_free(work);
 }
 
@@ -216,11 +230,14 @@ works_from(AxisDbResult *rows)
 		axis_db_result_get_int64(rows, i, 0, &work->id);
 		work->title = subtitle[0] == '\0' || strchr(title, ':') != NULL ? g_strdup(title) :
 			g_strdup_printf("%s: %s", title, subtitle);
+		axis_books_title_keys_init(&work->keys, work->title);
 		work->authors = g_strdup(axis_db_result_get_text(rows, i, 3));
 		axis_db_result_get_int64(rows, i, 4, &work->book_id);
 		axis_db_result_get_boolean(rows, i, 5, &work->removed);
 		work->families = g_ptr_array_new_with_free_func(g_free);
-		work->printed = g_ptr_array_new_with_free_func(g_free);
+		work->names = axis_books_family_words(work->authors);
+		work->printed = g_array_new(FALSE, FALSE, sizeof(AxisBooksTitleKeys));
+		g_array_set_clear_func(work->printed, keys_clear);
 		add_families(work->families, work->authors);
 		g_ptr_array_add(works, work);
 	}
@@ -235,14 +252,18 @@ load_printed(
 	GError     **error
 ){
 	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GHashTable) by_id = g_hash_table_new(g_int64_hash, g_int64_equal);
 	g_autoptr(AxisDbResult) rows = NULL;
 	g_autofree gchar *list = NULL;
 	const gchar *params[1];
 	guint i;
-	guint j;
 
-	for (i = 0; i < works->len; i++)
-		g_array_append_val(ids, ((const Work *)g_ptr_array_index(works, i))->id);
+	for (i = 0; i < works->len; i++) {
+		Work *work = g_ptr_array_index(works, i);
+
+		g_array_append_val(ids, work->id);
+		g_hash_table_insert(by_id, &work->id, work);
+	}
 	if (ids->len == 0)
 		return TRUE;
 	params[0] = list = ids_text(ids);
@@ -250,39 +271,43 @@ load_printed(
 	        " WHERE title_id = ANY ($1::bigint[]) AND title IS NOT NULL", 1, params, &rows, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		AxisBooksTitleKeys keys;
+		Work *work;
 		gint64 id = 0;
 
 		axis_db_result_get_int64(rows, i, 0, &id);
-		for (j = 0; j < works->len; j++) {
-			Work *work = g_ptr_array_index(works, j);
-
-			if (work->id == id)
-				g_ptr_array_add(work->printed, g_strdup(axis_db_result_get_text(rows, i, 1)));
-		}
+		work = g_hash_table_lookup(by_id, &id);
+		if (work == NULL)
+			continue;
+		axis_books_title_keys_init(&keys, axis_db_result_get_text(rows, i, 1));
+		g_array_append_val(work->printed, keys);
 	}
 	return TRUE;
 }
 
 static gboolean
 printed_as(
-	const Work  *work,
-	const gchar *title
+	const Work *work,
+	const Work *other
 ){
 	guint i;
 
 	for (i = 0; i < work->printed->len; i++) {
-		if (axis_books_title_fits(g_ptr_array_index(work->printed, i), title))
+		if (axis_books_title_keys_fit(&g_array_index(work->printed, AxisBooksTitleKeys, i), &other->keys))
 			return TRUE;
 	}
 	return FALSE;
 }
 
+/* Whether an author of the one can be an author of the other: a family name
+ * in common, or no author known of one of them. */
 static gboolean
 share_family(
 	const Work *one,
 	const Work *other
 ){
-	return other->authors != NULL && axis_books_names_family(one->families, other->authors);
+	return one->families->len == 0 || other->families->len == 0 ||
+		axis_books_words_name_family(one->families, other->names);
 }
 
 gboolean
@@ -348,8 +373,8 @@ axis_books_find_alike(
 			AxisBooksAlike *one;
 
 			if (other->id == work->id || !share_family(work, other) ||
-			    (!axis_books_title_fits(work->title, other->title) && !printed_as(work, other->title) &&
-			     !printed_as(other, work->title)))
+			    (!axis_books_title_keys_fit(&work->keys, &other->keys) && !printed_as(work, other) &&
+			     !printed_as(other, work)))
 				continue;
 			if (found == NULL) {
 				found = g_ptr_array_new_with_free_func((GDestroyNotify)axis_books_alike_free);
@@ -453,8 +478,19 @@ axis_books_look_again_on(
 	        "  AND mode IN ('keep', 'handover'))) WHERE id = $1::bigint AND (NOT monitored OR root_id IS NULL)"
 	        " RETURNING title_id", 2, params, &changed, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(changed) == 0)
-		return TRUE;
+	if (axis_db_result_get_n_rows(changed) == 0) {
+		g_autoptr(AxisDbResult) there = NULL;
+
+		/* Looked for already; or removed at this moment.  One that is there
+		 * stays there until the caller's transaction ends. */
+		if (!axis_db_conn_exec(conn, "SELECT 1 FROM book WHERE id = $1::bigint FOR KEY SHARE", 1, params, &there, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(there) > 0)
+			return TRUE;
+		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND,
+			"the book was removed from Books at this moment; look at it again");
+		return FALSE;
+	}
 	axis_db_result_get_int64(changed, 0, 0, &title_id);
 	label = axis_books_label_of(conn, title_id, error);
 	return label != NULL && axis_books_store_event(conn, book_id, title_id, label, "changed", text, user, 0, 0, error);

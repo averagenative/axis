@@ -60,6 +60,10 @@
 /* How many requests a page lists. */
 #define PAGE_ROWS 100
 
+/* The field of an approval's form that names the works like the book which the
+ * page showed: title ids with commas between them. */
+#define SEEN_FIELD "seen"
+
 /* ── Work off the main loop ─────────────────────────────────────── */
 
 typedef void (*WorkFunc)(AxisRequests *self, gpointer data);
@@ -772,10 +776,32 @@ typedef struct
 	gchar    *reason;
 	gboolean  close_title;
 	const gchar *numbering;	/* a retry's: "tmdb", or NULL */
+	GArray   *seen;		/* an approval's: the works like the book that its page named (gint64) */
 	gboolean  flag;		/* handed over; added */
 	gboolean  book;		/* an approval's: the title is a book */
+	struct _PageWork *page;	/* (nullable) an approval's that is not made yet: the request's page again */
 	GError   *error;
 } ActWork;
+
+/* (Below, with the pages.) */
+static struct _PageWork *
+page_again_read(
+	AxisRequests *self,
+	const gchar  *public_id,
+	gint64        viewer,
+	gint64        root_id,
+	gint64        profile_id
+);
+
+static HtmxResponse *
+page_again(
+	AxisRequests           *self,
+	HtmxRequest            *request,
+	const struct _PageWork *work
+);
+
+static void
+page_work_free(gpointer data);
 
 static void
 act_work_free(gpointer data)
@@ -785,6 +811,8 @@ act_work_free(gpointer data)
 	g_free(work->public_id);
 	g_free(work->user);
 	g_free(work->reason);
+	g_clear_pointer(&work->seen, g_array_unref);
+	g_clear_pointer(&work->page, page_work_free);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -804,12 +832,14 @@ act_run(
 		axis_requests_unfollow(self, work->public_id, work->user_id, &work->error);
 		break;
 	case ACT_APPROVE:
-		if (axis_requests_approve(self, work->public_id, work->user, work->root_id, work->profile_id, &work->flag,
-		        &work->error)) {
+		if (axis_requests_approve_seen(self, work->public_id, work->user, work->root_id, work->profile_id, work->seen,
+		        &work->flag, &work->error)) {
 			g_autoptr(AxisRequestInfo) info = NULL;
 
 			work->book = axis_requests_get(self, work->public_id, work->user_id, TRUE, &info, NULL) &&
 				info->kind == AXIS_REQUEST_BOOK;
+		} else if (g_error_matches(work->error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_SAME_BOOK)) {
+			work->page = page_again_read(self, work->public_id, work->user_id, work->root_id, work->profile_id);
 		}
 		break;
 	case ACT_DECLINE:
@@ -838,6 +868,8 @@ act_done(
 	g_autofree gchar *place = work->public_id != NULL ? g_strdup_printf("request-%s", work->public_id) : NULL;
 	const gchar *key;
 
+	if (work->page != NULL)
+		return page_again(self, request, work->page);
 	if (work->error != NULL)
 		return refusal(request, headings[work->act], work->error);
 	switch (work->act) {
@@ -901,6 +933,14 @@ start_act(
 	work->profile_id = form_id(request, "profile");
 	work->reason = g_strdup(htmx_request_get_form_value(request, "reason"));
 	work->close_title = axis_web_storage_form_yes(request, "close");
+	if (act == ACT_APPROVE) {
+		const gchar *seen = htmx_request_get_form_value(request, SEEN_FIELD);
+
+		/* (At most five numbers: anything longer names nothing.) */
+		work->seen = g_array_new(FALSE, FALSE, sizeof(gint64));
+		if (seen != NULL && strlen(seen) <= 100)
+			axis_requests_parse_list(seen, TRUE, work->seen);
+	}
 	/* A retry may name TMDb's numbering (a series that could not follow
 	 * TheTVDB's); nothing else. */
 	if (act == ACT_RETRY) {
@@ -975,7 +1015,7 @@ choice_free(gpointer data)
 	g_free(choice);
 }
 
-typedef struct
+typedef struct _PageWork
 {
 	gboolean             admin;
 	gint64               viewer;
@@ -994,6 +1034,7 @@ typedef struct
 	GPtrArray           *closed;
 	GPtrArray           *people;
 	AxisRequestInfo     *one;
+	gboolean             again;		/* shown again, after an approval that was not made */
 	gint64               movies_limit;
 	gboolean             new_movies;
 	gboolean             new_series;
@@ -1116,8 +1157,13 @@ page_run(
 	if (work->public_id != NULL) {
 		if (!axis_requests_get(self, work->public_id, work->viewer, work->admin, &work->one, &work->error))
 			return;
-		if (work->admin && axis_requests_get_defaults(self, &work->defaults, &work->error))
-			read_choices(self, work, &work->error);
+		if (work->admin && axis_requests_get_defaults(self, &work->defaults, &work->error) &&
+		    read_choices(self, work, &work->error)) {
+			g_autoptr(GPtrArray) one = g_ptr_array_new();
+
+			g_ptr_array_add(one, work->one);
+			axis_requests_read_records(self, one);
+		}
 		return;
 	}
 	if (!work->admin) {
@@ -1132,7 +1178,8 @@ page_run(
 	    !axis_requests_get_defaults(self, &work->defaults, &work->error) ||
 	    !read_choices(self, work, &work->error))
 		return;
-	axis_requests_list_closed(self, &work->closed, &work->error);
+	if (axis_requests_list_closed(self, &work->closed, &work->error))
+		axis_requests_read_records(self, work->requests);
 }
 
 static HtmxNode *
@@ -1167,7 +1214,9 @@ choice_select(
 	return HTMX_NODE(field);
 }
 
-/* The folder and the profile of an approval, prefilled with the defaults. */
+/* The folder and the profile of an approval, prefilled with the defaults.  A
+ * book that Books manages keeps its own, so they are shown and not asked for;
+ * one with no folder gets the one that is chosen. */
 static void
 add_placement(
 	HtmxNode              *form,
@@ -1187,20 +1236,37 @@ add_placement(
 		root = info->root_id;
 	if (info->profile_id != 0)
 		profile = info->profile_id;
+	if (info->own_profile != NULL) {
+		g_autofree gchar *kept = info->own_folder != NULL ?
+			g_strdup_printf("Books has it already. It keeps its library folder, %s, and its format profile, %s.",
+				info->own_folder, info->own_profile) :
+			g_strdup_printf("Books has it already, with no library folder. It keeps its format profile, %s.",
+				info->own_profile);
+
+		ADD(form, text("help", kept));
+		if (info->own_folder == NULL)
+			ADD(form, choice_select(root_id, "root", "Library folder", roots, root, "Choose a folder"));
+		return;
+	}
 	ADD(form, choice_select(root_id, "root", "Library folder", roots, root, "Choose a folder"));
 	ADD(form, choice_select(profile_id, "profile", book ? "Format profile" : "Quality profile", book ?
 		work->book_profiles : work->profiles, profile, "Choose a profile"));
 }
 
 static const gchar *
-wait_words(const gchar *reason)
+wait_words(const AxisRequestInfo *info)
 {
+	const gchar *reason = info->wait_reason;
+
 	if (g_strcmp0(reason, "no_defaults") == 0)
 		return "Its requests are approved automatically, but no default folder and profile are set for the kind.";
 	if (g_strcmp0(reason, "defaults_gone") == 0)
 		return "Its requests are approved automatically, but the default folder or profile is missing.";
 	if (g_strcmp0(reason, "too_many_seasons") == 0)
 		return "It lists more seasons than are approved automatically.";
+	/* (The line above says it while the details are missing.) */
+	if (g_strcmp0(reason, "no_record") == 0 && !info->no_record)
+		return "Its requests are approved automatically, but Axis could not read its details when it was asked for.";
 	/* (A book's: what it is, the lines above it say.) */
 	if (reason != NULL)
 		return "Its requests are approved automatically, but a book like this waits for you.";
@@ -1286,6 +1352,15 @@ admin_controls(
 
 			htmx_element_add_class(HTMX_ELEMENT(approve_form), "form");
 			add_placement(approve_form, work, info);
+			if (info->alike != NULL) {
+				g_autoptr(GString) seen = g_string_new(NULL);
+				guint i;
+
+				for (i = 0; i < info->alike->len; i++)
+					g_string_append_printf(seen, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "",
+						((const AxisBooksAlike *)g_ptr_array_index(info->alike, i))->title_id);
+				ADD(approve_form, axis_web_auth_hidden(SEEN_FIELD, seen->str));
+			}
 			ADD(approve_form, axis_web_auth_button("Approve", "button-primary button-small"));
 			ADD(box, approve_form);
 		}
@@ -1350,9 +1425,11 @@ add_book_notes(
 		ADD(td, text("help", "It holds several books in one."));
 	if (info->partial)
 		ADD(td, text("help", "It is a part of a book, not a whole one."));
+	if (info->no_record && !info->kind_off && info->own_profile == NULL)
+		ADD(td, text("help", "Axis could not read its details, so it cannot tell whether Books has it already."));
 	if (info->authors == NULL)
-		ADD(td, text("help", "Its author is not known, so Axis cannot tell its file from another book's, nor whether "
-			"Books has it under another record."));
+		ADD(td, text("help", "Its author is not known, so Axis cannot tell its file from another book's, and compares it "
+			"with other books by its title alone."));
 	if (info->removed_before)
 		ADD(td, text("help", "It was removed from Books before."));
 	if (info->language != NULL) {
@@ -1369,15 +1446,26 @@ add_book_notes(
 		HtmxA *link;
 		g_autofree gchar *href = alike->book_id != 0 && !info->kind_off ? book_href(alike->book_id) :
 			g_strdup_printf("/title/%" G_GINT64_FORMAT, alike->title_id);
+		const gchar *where = alike->book_id != 0 ? ", which is in Books" : alike->removed ?
+			", which was removed from Books" : NULL;
+		g_autofree gchar *rest = NULL;
+		gboolean closed = FALSE;
+		guint j;
 
+		for (j = 0; !closed && info->alike_closed != NULL && j < info->alike_closed->len; j++)
+			closed = g_array_index(info->alike_closed, gint64, j) == alike->title_id;
+		if (closed)
+			rest = where != NULL ? g_strdup_printf("%s and was closed to requests.", where) :
+				g_strdup(", which was closed to requests.");
+		else
+			rest = g_strdup_printf("%s.", where != NULL ? where : ", which was asked for or is in the library");
 		htmx_element_add_class(HTMX_ELEMENT(line), "help");
 		htmx_node_set_text_content(HTMX_NODE(before), "It looks like the same book as ");
 		ADD(line, before);
 		link = htmx_a_new_with_href(href);
 		htmx_node_set_text_content(HTMX_NODE(link), alike->label);
 		ADD(line, link);
-		htmx_node_set_text_content(HTMX_NODE(after), alike->book_id != 0 ? ", which is in Books." : alike->removed ?
-			", which was removed from Books." : ", which was asked for or is in the library.");
+		htmx_node_set_text_content(HTMX_NODE(after), rest);
 		ADD(line, after);
 		ADD(td, line);
 	}
@@ -1394,7 +1482,7 @@ add_admin_notes(
 
 	ADD(td, text(NULL, state));
 	if (info->decision == AXIS_REQUEST_WAITING) {
-		const gchar *why = wait_words(info->wait_reason);
+		const gchar *why = wait_words(info);
 		g_autofree gchar *look = NULL;
 
 		if (!info->look_known)
@@ -1819,6 +1907,9 @@ one_page(
 	htmx_node_add_child(HTMX_NODE(content), HTMX_NODE(heading));
 	htmx_node_set_text_content(HTMX_NODE(back), work->admin ? "All requests" : "My requests");
 	ADD(content, back);
+	if (work->again)
+		ADD(content, axis_web_auth_notice(TRUE, "Not approved yet: it looks like the same book as another, which this page "
+			"now names. Approve it again to add it all the same."));
 	if (work->admin || info->requested_by == work->viewer || axis_requests_show_who(self))
 		asked = g_strdup_printf("Asked by %s, %s.", info->requested_by == work->viewer ? "you" : info->requested_name,
 			when);
@@ -1843,6 +1934,45 @@ one_page(
 	}
 	ADD(content, card);
 	return axis_web_page_respond(request, "A request", HTMX_NODE(content));
+}
+
+/* An approval that would add a book like another which its page did not name:
+ * the request's page as it is now, with the choices that were made. */
+static PageWork *
+page_again_read(
+	AxisRequests *self,
+	const gchar  *public_id,
+	gint64        viewer,
+	gint64        root_id,
+	gint64        profile_id
+){
+	PageWork *work = g_new0(PageWork, 1);
+
+	work->admin = TRUE;
+	work->viewer = viewer;
+	work->public_id = g_strdup(public_id);
+	work->again = TRUE;
+	page_run(self, work);
+	/* (Not read, or changed since: the refusal's own words are the answer.) */
+	if (work->error != NULL || work->one->decision != AXIS_REQUEST_WAITING || work->one->alike == NULL) {
+		page_work_free(work);
+		return NULL;
+	}
+	work->one->root_id = root_id;
+	work->one->profile_id = profile_id;
+	return work;
+}
+
+static HtmxResponse *
+page_again(
+	AxisRequests   *self,
+	HtmxRequest    *request,
+	const PageWork *work
+){
+	HtmxResponse *response = one_page(self, request, work);
+
+	htmx_response_set_status(response, 409);
+	return response;
 }
 
 static HtmxResponse *

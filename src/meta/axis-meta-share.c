@@ -15,7 +15,7 @@
 
 typedef struct
 {
-	gint64 whole_us;	/* when the minute's budget is whole again */
+	gint64 whole_us;	/* when the budget is whole again */
 	guint  today;
 } Person;
 
@@ -56,6 +56,18 @@ after(
 	return MAX(whole_us, now_us) + (gint64)questions * (MINUTE_US / limit);
 }
 
+/* How long until a budget that would be whole at @whole_us has room for it,
+ * when it holds @at_once: not above 0 when it has. */
+static gint64
+wait_for(
+	gint64 whole_us,
+	guint  limit,
+	guint  at_once,
+	gint64 now_us
+){
+	return whole_us - now_us - (gint64)at_once * (MINUTE_US / limit);
+}
+
 static gboolean
 is_whole(
 	gpointer key,
@@ -94,7 +106,7 @@ axis_meta_share_take(
 	gint64 wait;
 
 	g_return_val_if_fail(self != NULL, MINUTE_US);
-	g_return_val_if_fail(questions >= 1 && questions <= AXIS_META_SHARE_PERSON_A_MINUTE, MINUTE_US);
+	g_return_val_if_fail(questions >= 1 && questions <= AXIS_META_SHARE_PERSON_AT_ONCE, MINUTE_US);
 
 	if (day != self->day) {
 		self->day = day;
@@ -118,7 +130,8 @@ axis_meta_share_take(
 		return (day + 1) * DAY_US - real_us;
 	person_whole = after(person->whole_us, AXIS_META_SHARE_PERSON_A_MINUTE, questions, now_us);
 	all_whole = after(self->whole_us, AXIS_META_SHARE_ALL_A_MINUTE, questions, now_us);
-	wait = MAX(person_whole, all_whole) - now_us - MINUTE_US;
+	wait = MAX(wait_for(person_whole, AXIS_META_SHARE_PERSON_A_MINUTE, AXIS_META_SHARE_PERSON_AT_ONCE, now_us),
+		wait_for(all_whole, AXIS_META_SHARE_ALL_A_MINUTE, AXIS_META_SHARE_ALL_AT_ONCE, now_us));
 	if (wait > 0)
 		return wait;
 	person->whole_us = person_whole;

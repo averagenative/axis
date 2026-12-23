@@ -194,21 +194,31 @@ chose a folder that was removed a moment ago, nothing is approved: the page
 says why, and the request still waits. The search follows as for any book you
 add: within 15 minutes, or when the book is out.
 
+If Books has the book already, the row shows the library folder and the format
+profile that the book has, and does not ask for others: an approval keeps them.
+
 The row also says what is unusual about the book, so that you can decide:
 
 | What the row says | What to do |
 | --- | --- |
-| "It looks like the same book as ..., which is in Books." | The details provider can list one book twice, or a translation as a book of its own. Open the link. If it is the same book, decline the request and say so in the reason. Two books can share a title and an author, so Axis does not decide this. |
+| "It looks like the same book as ..., which is in Books." | The details provider can list one book twice, or a translation as a book of its own. Open the link. If it is the same book, decline the request and say so in the reason. Two books can share a title and an author, so Axis does not decide this. The row says so too when the other record was removed from Books, was asked for, or was closed to requests. |
+| "Axis could not read its details, so it cannot tell whether Books has it already." | The details provider did not answer, or the person had used their part of the look-ups. Axis tries again when you open the page: load the page again after some seconds, and the row says what Axis found. You can also approve or decline without the details. |
 | "It holds several books in one." | An omnibus or a box set. Decline it if you want the books one by one. |
 | "It is a part of a book, not a whole one." | Look for the whole book, and decline this one. |
-| "Its author is not known, ..." | Axis matches a file by its author and title, so it is likely to find nothing. |
+| "Its author is not known, ..." | Axis matches a file by its author and title, so it is likely to find nothing. Axis compares such a book with your other books by the title alone, so the row can name a book by someone else. |
 | "It was removed from Books before." | You or another administrator removed it. |
 | "Books has it and does not look for it: ..." | An approval switches **Monitored** on again on the book's page. A book with no library folder gets the one you choose. |
 | "Its editions are in French, which the format profile for requested books does not take." | Choose a format profile that takes the language, or Axis finds nothing. |
 
-A book like the ones in the first six rows always waits for you, also when
+A book like the ones in the first seven rows always waits for you, also when
 the person's requests are approved automatically. The person who asked reads
 only that the request waits for approval.
+
+When you select **Approve**, Axis looks once more for a book that is the same.
+If it finds one that the page did not name, it adds nothing and shows the
+request again with "Not approved yet: it looks like the same book as another,
+which this page now names." Open the link in the row. To add the book all the
+same, select **Approve** again.
 
 ### While the Books module is off
 
@@ -339,12 +349,13 @@ Looking up a book asks a details provider: Hardcover once Axis is signed in
 to it, or Open Library. Hardcover answers 60 questions a minute and 5,000 a
 day for one account, and one search for books is three questions. So that one
 person cannot use them up, the people who are not administrators share a part
-of them: a person can make about 6 searches for books at once and then one
-each 10 seconds, and all of them together 10 at once and then one each 6
-seconds. In a day, one person can make about 160 searches, and all of them
-together about 500. Your own searches, the books you add and the
-series and authors that Axis follows are not held to that part. You cannot
-change these numbers.
+of them: at the same moment, all of them together can make three searches for
+books. After that, one person can make one search each 10 seconds, and all of
+them together one each 6 seconds. In a day, one person can make about 160
+searches, and all of them together about 500. When a person asks for a book,
+Axis reads the book's details, which counts as a third of a search. Your own
+searches, the books you add and the series and authors that Axis follows are
+not held to that part. You cannot change these numbers.
 
 ## What happens when an account goes
 
@@ -650,7 +661,10 @@ ask for the title either.
 | "Books cannot be requested here." | The Books module is off. It is off until an administrator switches it on, on the same page. |
 | "The Books module is switched off, and a book cannot be added while it is; ..." | You approved a request for a book while Books is off. Switch Books on and approve it again, or decline it. |
 | "That is not a library folder for Books." | You approved a request for a book with a folder that was removed, or that became an import folder or a Calibre library. Nothing was approved. Choose another folder. |
-| "Axis cannot look up more books for you right now." | Many books were looked up in a short time. Wait as long as the message says. Books that Axis looked up before are still found. |
+| "The title changed at this moment; ask again." | An administrator added or removed the title while you asked. Nothing was requested. Load the page again, and select **Request** if it is still there. |
+| "The book was removed from Books at this moment; ..." | Another administrator removed the book while you approved its request. Nothing was approved. Open the request again and decide. |
+| "Not approved yet: it looks like the same book as another, which this page now names." | See [Requests for books](#requests-for-books). |
+| "Axis cannot look up more books for you right now." | You, or everyone who is not an administrator together, looked up several books in a short time. Wait as long as the message says. Books that Axis looked up before are still found. |
 | "Axis cannot look up more books for you today." | You, or everyone who is not an administrator together, used the day's look-ups. They begin again at midnight UTC. An administrator can still search for and add a book. |
 | "Choose a library folder and a format profile for it." | No default is set for books, and the approval named none. Choose both and approve again. |
 | "Choose a library folder and a quality profile for it." | No default is set, and the approval named none. Choose both and approve again. |
@@ -664,11 +678,14 @@ ask for the title either.
 ## Verified
 
 - Requests for books and their pages are covered by the test suite, under the
-  sanitizers, with made-up books and a stand-in for Open Library: asking from
-  a search result, a book's page and the lists of a series and an author, the
-  limit, each state, the approval that adds the book in one step, each reason
-  for which a book waits, the module switched off and on, the notices, and the
-  part of the look-ups that people share. Saved copies of the pages, with made-up
+  sanitizers, with made-up books and stand-ins for Open Library and Hardcover:
+  asking from a search result, a book's page and the lists of a series and an
+  author, the limit, each state, the approval that adds the book in one step
+  and that looks once more for the same book, each reason for which a book
+  waits, the module switched off and on, the notices, and the part of the
+  look-ups that people share. An administrator's search was answered within 4
+  seconds after a person's six searches at the same moment, at Hardcover's
+  pace, against the stand-in. Saved copies of the pages, with made-up
   requests, were looked at in Chrome, as wide as a computer and as a phone;
   nobody has clicked through them. No book has been requested against the real Hardcover or Open Library, and none that was requested has
   been downloaded.

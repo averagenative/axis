@@ -8,7 +8,7 @@
  * and 5,000 a day, and one search of books is three.  Everything of the
  * installation shares them, so a person who may only look and ask is held
  * to a share: what one person causes, and what all of them cause together,
- * in a minute and in a UTC day.  A question is counted when it is about to be
+ * at once, in a minute and in a UTC day.  A question is counted when it is about to be
  * sent (axis_meta_ask_partly()): what the store answers, and what is on its
  * way for someone else, costs nothing.
  *
@@ -23,7 +23,12 @@
 
 G_BEGIN_DECLS
 
-/* Questions: at once, and again each minute; and in a UTC day. */
+/* Questions at once: three searches, for one person and for all of them
+ * together, which is less than Hardcover's burst of 10, so that whoever is not
+ * held to the share is still answered.  Then so many a minute, and in a UTC
+ * day. */
+#define AXIS_META_SHARE_PERSON_AT_ONCE  9
+#define AXIS_META_SHARE_ALL_AT_ONCE     9
 #define AXIS_META_SHARE_PERSON_A_MINUTE 18
 #define AXIS_META_SHARE_ALL_A_MINUTE    30
 #define AXIS_META_SHARE_PERSON_A_DAY    500
@@ -52,7 +57,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisMetaShare, axis_meta_share_free)
  * axis_meta_share_take:
  * @person: the account that asks
  * @questions: how many questions it causes (1 to
- *   %AXIS_META_SHARE_PERSON_A_MINUTE)
+ *   %AXIS_META_SHARE_PERSON_AT_ONCE)
  * @now_us: the time by a clock that only goes on (microseconds)
  * @real_us: the time by the calendar (microseconds since 1970)
  *

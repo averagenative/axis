@@ -21,8 +21,14 @@ G_BEGIN_DECLS
  * season a real one (0058_empty_seasons.sql). */
 #define AXIS_META_EMPTY_ANSWERS 3
 
-/* Fetch threads per provider. */
+/* Fetch threads per provider: so many for questions, and as many of their own
+ * for pictures. */
 #define AXIS_META_FETCH_THREADS 2
+
+/* So long a picture leaves half of the provider's burst to questions; then it
+ * takes its turn as they do, so that pictures come while a job keeps the
+ * budget low. */
+#define AXIS_META_ART_PATIENCE_MS 8000
 
 /* One transaction-level advisory lock serialises the writes of titles (so
  * that two answers about one title cannot both insert it), and another the
@@ -36,7 +42,8 @@ typedef struct
 	AxisHttpOrigin              api;
 	AxisHttpOrigin              image;
 	AxisMetaLimiter            *limiter;
-	GThreadPool                *threads;
+	GThreadPool                *threads;	/* questions */
+	GThreadPool                *art_threads;	/* pictures: one that waits holds no question up */
 	const gchar                *key_setting;	/* interned */
 	const gchar                *rate_setting;	/* interned */
 	const gchar                *pin_setting;	/* interned, nullable */

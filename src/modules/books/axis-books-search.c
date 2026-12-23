@@ -252,41 +252,55 @@ axis_books_add_family(
 	g_ptr_array_add(families, g_steal_pointer(&family));
 }
 
+GPtrArray *
+axis_books_family_words(const gchar *text)
+{
+	GPtrArray *found = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *words = axis_books_name_words(text);
+	g_autofree gchar *spaced = axis_meta_book_words(text);
+	g_auto(GStrv) names = NULL;
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	if (words == NULL)
+		return found;
+	names = g_strsplit(words, " ", -1);
+	for (i = 0; names[i] != NULL; i++)
+		g_ptr_array_add(found, g_strdup(names[i]));
+	/* A hyphen written as a space ("Se ri" for "Se-ri"): two words of the
+	 * text joined are the family name. */
+	parts = g_strsplit(spaced != NULL ? spaced : "", " ", -1);
+	for (i = 0; parts[i] != NULL && parts[i + 1] != NULL; i++)
+		g_ptr_array_add(found, g_strconcat(parts[i], parts[i + 1], NULL));
+	return found;
+}
+
+gboolean
+axis_books_words_name_family(
+	const GPtrArray *families,
+	const GPtrArray *words
+){
+	guint i;
+	guint j;
+
+	for (i = 0; i < families->len; i++) {
+		for (j = 0; j < words->len; j++) {
+			if (strcmp(g_ptr_array_index(families, i), g_ptr_array_index(words, j)) == 0)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 /* Whether one of @families is a word of @text (folded). */
 gboolean
 axis_books_names_family(
 	const GPtrArray *families,
 	const gchar     *text
 ){
-	g_autofree gchar *words = axis_books_name_words(text);
-	g_autofree gchar *spaced = axis_meta_book_words(text);
-	g_autofree gchar *padded = NULL;
-	g_auto(GStrv) parts = NULL;
-	guint i;
-	guint k;
+	g_autoptr(GPtrArray) words = axis_books_family_words(text);
 
-	if (words == NULL)
-		return FALSE;
-	padded = g_strdup_printf(" %s ", words);
-	for (i = 0; i < families->len; i++) {
-		const gchar *family = g_ptr_array_index(families, i);
-		g_autofree gchar *word = g_strdup_printf(" %s ", family);
-
-		if (strstr(padded, word) != NULL)
-			return TRUE;
-	}
-	/* A hyphen written as a space ("Se ri" for "Se-ri"): two words of the
-	 * text joined are the family name. */
-	parts = g_strsplit(spaced != NULL ? spaced : "", " ", -1);
-	for (k = 0; parts[k] != NULL && parts[k + 1] != NULL; k++) {
-		g_autofree gchar *joined = g_strconcat(parts[k], parts[k + 1], NULL);
-
-		for (i = 0; i < families->len; i++) {
-			if (strcmp(joined, g_ptr_array_index(families, i)) == 0)
-				return TRUE;
-		}
-	}
-	return FALSE;
+	return axis_books_words_name_family(families, words);
 }
 
 /* An edition's language (ISO 639, two or three letters) as two letters, for

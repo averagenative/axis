@@ -784,7 +784,7 @@ Tests, `web-shell`:
 
 Part 1, the requests and Axis's own pages. Build:
 
-- [x] 9.1 Migration `books_requests`: the kind `book` on `request` and `request_closed_title`; `book_id` and `book_profile_id` with their indexes; the six reasons to wait; one open request for each book; the switch and the limit on `app_user`; the two triggers that learn a book.
+- [x] 9.1 Migration `books_requests`: the kind `book` on `request` and `request_closed_title`; `book_id` and `book_profile_id` with their indexes; the seven reasons to wait; one open request for each book; the switch and the limit on `app_user`; the two triggers that learn a book.
 - [x] 9.2 The kinds as a table in `src/requests/`: every branch on movie or series has its third answer, and a kind that is not known fails the read.
 - [x] 9.3 The Books module gives the facts of works, the works it has without managing them, the works that look like the same book, and an add inside the caller's transaction.
 - [x] 9.4 Asking, following, the quota, approving with the add in one transaction, declining, closing, withdrawing, an account that goes, and the books that always wait.
@@ -794,16 +794,19 @@ Part 1, the requests and Axis's own pages. Build:
 - [x] 9.8 The notices: one for each waiting request for a book, the missing defaults, the User accounts page.
 - [x] 9.9 The portal and its API refuse a book and leave requests for books out.
 - [x] 9.10 The guide page [Let other people ask for titles](../../../docs/20-let-other-people-ask-for-titles.md) covers books, with its Verified note, and every shared page that speaks of requests.
+- [x] 9.11 From the review of part 1: pictures wait in threads of their own and take their turn after 8 seconds; no automatic approval without the work's whole record; works without an author compared by their titles; the whole record read after a request, and by an administrator's look; an approval that looks again for the same book and names it before it adds; the share's three searches at once; an ask that runs again after a deadlock; no automatic approval that undoes a stop; an approval that meets a removal; closed titles among the works compared; a managed book's own folder and profile on the form; each title folded once.
 
 Part 1, tests:
 
 - [x] 9.20 `/requests/book/*` (`tests/test-requests-books.c`): asked for, followed, the limit apart from the others, available in each of its ways, managed, stopped, approved with the add in one transaction, an add refused that decides nothing, a folder of another kind, declined and closed, withdrawn and handed over, two at the same moment, a book removed, two records merged, an unknown kind.
-- [x] 9.21 `/requests/book/waits/*`: each of the six reasons, the same book through two works managed, requested, had and removed, a translation by an edition's title, two automatic approvals at the same moment.
+- [x] 9.21 `/requests/book/waits/*`: each of the reasons, the same book through two works managed, requested, had, removed and closed to requests, a work without an author, a translation by an edition's title, two automatic approvals at the same moment.
 - [x] 9.22 `/requests/book/off/*`: the module off and absent.
 - [x] 9.23 `/web/requests/book/*` (`tests/test-web-requests.c`): the cards, the title page, the lists, the defaults kept while Books is off, the people, the notices.
 - [x] 9.24 `/web/requests/book/asked` and `/web/requests/book/follows` (`tests/test-web-requests.c`, whose fixture has both modules): a book's own page, and the books of a series and an author, for a person, for an administrator and for a person whose limit is none.
-- [x] 9.25 `/meta-unit/share/*` and `/meta-unit/limit/spare` (`tests/test-meta-unit.c`): the share of one person, of all, of the day, and the picture that waits; `/web/requests/book/share` (`tests/test-web-requests.c`): what is sent and what costs nothing.
+- [x] 9.25 `/meta-unit/share/*`, `/meta-unit/limit/spare` and `/meta-unit/limit/patience` (`tests/test-meta-unit.c`): the share of one person, of all, of the day, the picture that waits, and the one that has waited long enough; `/web/requests/book/share` (`tests/test-web-requests.c`): what is sent and what costs nothing.
 - [x] 9.26 `/portal/api/fields/no-books` (`tests/test-portal-api.c`): the kind refused, a book's number as a movie, a person's requests without the book, a book's request not withdrawn.
+- [x] 9.27 `/requests/book/record/*`, `/requests/book/meets/*` and `/requests/book/keeps-its-own` (`tests/test-requests-books.c`, the first with a stand-in for Hardcover): the whole record read, not answered and beyond the share, read after a request and by an administrator's look, a few at a time; an approval that looks again; an ask or an approval that meets a stop, a removal and a deadlock; a managed book's folder and profile. `/requests/follow/deadlock` (`tests/test-requests.c`): the same for a series. `/web/requests/book/rows` and `/web/requests/book/read` (`tests/test-web-requests.c`).
+- [x] 9.28 `/meta/limit/pictures-and-questions` and `/meta/limit/pictures-stopped` (`tests/test-meta.c`): searches answered and posters fetched while a job runs, and a stop while pictures wait. `/meta/hardcover/share-at-once` (`tests/test-meta-hardcover.c`): an administrator's search after a person's six.
 
 Part 2, the portal and its API. Build:
 

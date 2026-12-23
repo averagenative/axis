@@ -8,7 +8,9 @@
  * (add-books-module, stage 7, tasks 9.20 to 9.22; the `requests`
  * specification.)  What a book has in common with a movie is in
  * tests/test-requests.c.  Each test has its own database; the books are made
- * up and written straight into the store, so no provider is asked for them.
+ * up and written straight into the store, so no provider is asked for them,
+ * but in the tests of a work's whole record, which have a stand-in for
+ * Hardcover.
  * The calendar's clock stands still, and a test of a book not out yet uses a
  * year that is far off.
  */
@@ -19,6 +21,7 @@
 #include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-hardcover.h"
 #include "axis-test-plugin.h"
 #include "axis-test-requests.h"
 #include "core/axis-module-state.h"
@@ -29,26 +32,46 @@ AXIS_TEST_PLUGIN_MAIN;
 
 typedef struct
 {
-	AxisTestRequests *r;
+	AxisTestRequests  *r;
+	AxisTestHardcover *hc;	/* (nullable) with a case's data: axis_test_hardcover_new(), signed in to */
 } Fixture;
 
 static void
 fixture_setup(Fixture *fx, gconstpointer data)
 {
+	g_autoptr(GError) error = NULL;
+
 	memset(fx, 0, sizeof(*fx));
 	axis_test_log_init();
 	axis_test_log_reset();
 	fx->r = axis_test_requests_new();
 	if (fx->r == NULL)
 		return;
+	if (data != NULL) {
+		AxisMetaTuning tuning;
+
+		fx->hc = axis_test_hardcover_new();
+		g_assert_true(axis_meta_add_provider(fx->r->meta, &fx->hc->info, &error));
+		g_assert_no_error(error);
+		memset(&tuning, 0, sizeof(tuning));
+		tuning.request_timeout_ms = 5000;
+		tuning.background_ms = 10000;
+		tuning.signin_poll_ms = 20;
+		axis_meta_set_tuning(fx->r->meta, &tuning);
+	}
 	axis_test_requests_declare(fx->r);
 	axis_test_requests_ready(fx->r);
+	if (data != NULL) {
+		axis_meta_set_kind_enabled(fx->r->meta, AXIS_META_KIND_BOOK, TRUE);
+		axis_test_hardcover_sign_in(fx->hc, fx->r->meta);
+	}
 }
 
 static void
 fixture_teardown(Fixture *fx, gconstpointer data)
 {
 	axis_test_requests_free(fx->r);
+	axis_test_hardcover_free(fx->hc);
 	axis_test_log_reset();
 }
 
@@ -1082,6 +1105,488 @@ test_language(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── A work's whole record ──────────────────────────────────────── */
+
+/* A search of books by @asker (0: an administrator); whether it was sent. */
+static gboolean
+search_books(
+	Fixture     *fx,
+	gint64       asker,
+	const gchar *words
+){
+	g_autoptr(GError) error = NULL;
+	AxisMetaSearchAnswer answer;
+	gboolean held;
+
+	memset(&answer, 0, sizeof(answer));
+	g_assert_true(axis_meta_search_page_for(fx->r->meta, asker, "hardcover", AXIS_META_KIND_BOOK, words, 0, 1, 5000,
+		&answer, &error));
+	g_assert_no_error(error);
+	held = answer.held;
+	g_assert_true(held || !answer.saved);
+	axis_meta_search_answer_clear(&answer);
+	return !held;
+}
+
+static guint
+asked_hardcover(Fixture *fx)
+{
+	return axis_test_hardcover_count(fx->hc, &fx->hc->queries);
+}
+
+static gboolean
+has_record(
+	Fixture *fx,
+	gint64   title
+){
+	return N("SELECT count(*) FROM meta_title WHERE id = %" G_GINT64_FORMAT " AND detail_fetched_at IS NOT NULL", title) == 1;
+}
+
+static void
+wait_record(
+	Fixture *fx,
+	gint64   title
+){
+	guint tries;
+
+	for (tries = 0; tries < 1000 && !has_record(fx, title); tries++)
+		g_usleep(10 * 1000);
+	g_assert_true(has_record(fx, title));
+}
+
+#define FRENCH "La Porte de Copperfen by Ann Example"
+
+/* Books manages "La Porte de Copperfen" (@french); and a search stored "The
+ * Copperfen Gate" as searches do, without its editions, one of which is
+ * printed as the French book.  Returns the second. */
+static gint64
+gate_and_french(
+	Fixture *fx,
+	gint64  *french
+){
+	g_autofree gchar *body = axis_test_hardcover_fixture_text("work-9100003.json",
+		"\"title\": \"The Copperfen Gate\",\n     \"edition_format\": \"Paperback\"",
+		"\"title\": \"La Porte de Copperfen\",\n     \"edition_format\": \"Paperback\"", NULL);
+	gint64 gate;
+
+	g_assert_nonnull(strstr(body, "La Porte"));
+	axis_test_hardcover_set_answer(fx->hc, FALSE, body);
+	axis_test_requests_set_book_defaults(fx->r);
+	*french = axis_test_requests_book(fx->r, "La Porte de Copperfen", "Ann Example", 2022);
+	axis_test_requests_add_book(fx->r, *french);
+	g_assert_true(search_books(fx, 0, "copperfen"));
+	gate = N("SELECT id FROM meta_title WHERE provider = 'hardcover' AND provider_id = '" AXIS_TEST_HARDCOVER_GATE "'");
+	g_assert_false(has_record(fx, gate));
+	return gate;
+}
+
+/* The person's three searches at once: nothing more is asked for them while
+ * the share's clock stands. */
+static void
+spend_share(
+	Fixture *fx,
+	gint64   person
+){
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	g_assert_true(search_books(fx, person, "tide one"));
+	g_assert_true(search_books(fx, person, "tide two"));
+	g_assert_true(search_books(fx, person, "tide three"));
+	g_assert_false(search_books(fx, person, "tide four"));
+}
+
+/* The administrator's look at the Requests page. */
+static void
+look(Fixture *fx)
+{
+	g_autoptr(GPtrArray) all = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_requests_list_all(fx->r->requests, 100, &all, NULL, &error));
+	g_assert_no_error(error);
+	axis_requests_read_records(fx->r->requests, all);
+}
+
+/* Q12.  Scenarios: A translation, read in time; Its details cannot be read.
+ * Without the whole record nothing is approved automatically: it was read, or
+ * the person's share is spent, or the provider answers with an error. */
+static void
+test_record(Fixture *fx, gconstpointer data)
+{
+	const gchar *how = data;
+	gint64 french = 0;
+	gint64 gate = gate_and_french(fx, &french);
+	g_autofree gchar *id = NULL;
+
+	set_books(fx, fx->r->robin, TRUE, -1);
+	if (strcmp(how, "read") == 0) {
+		g_free(must_ask(fx, fx->r->robin, gate, AXIS_REQUEST_WAITING, "same_book"));
+		g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 1);
+		return;
+	}
+	if (strcmp(how, "spent") == 0)
+		spend_share(fx, fx->r->robin);
+	else
+		axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_BROKEN);
+	id = must_ask(fx, fx->r->robin, gate, AXIS_REQUEST_WAITING, "no_record");
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 1);
+	assert_alike(id, "");
+	{
+		g_autoptr(AxisRequestInfo) info = info_of(fx, id);
+
+		g_assert_true(info->no_record);
+	}
+	/* The read is not lost: the administrator's look starts it, at nobody's
+	 * expense, and the next look names the book. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_OK);
+	look(fx);
+	wait_record(fx, gate);
+	assert_alike(id, FRENCH);
+	{
+		g_autoptr(AxisRequestInfo) info = info_of(fx, id);
+
+		g_assert_false(info->no_record);
+		g_assert_cmpstr(info->wait_reason, ==, "no_record");
+	}
+}
+
+/* A person without the switch: the record is read after the request, on their
+ * share, so that the row can name the translation and the language. */
+static void
+test_record_background(Fixture *fx, gconstpointer data)
+{
+	gint64 french = 0;
+	gint64 gate = gate_and_french(fx, &french);
+	guint before = asked_hardcover(fx);
+	g_autofree gchar *id = NULL;
+
+	N("UPDATE book_profile SET languages = ARRAY['de'] WHERE id = %" G_GINT64_FORMAT " RETURNING id", fx->r->book_profile);
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	id = must_ask(fx, fx->r->robin, gate, AXIS_REQUEST_WAITING, NULL);
+	wait_record(fx, gate);
+	assert_alike(id, FRENCH);
+	{
+		g_autoptr(AxisRequestInfo) info = info_of(fx, id);
+
+		g_assert_nonnull(info->language);
+	}
+	g_assert_cmpuint(asked_hardcover(fx), ==, before + 1);
+	/* One of robin's nine is gone: two searches go, and a third does not. */
+	g_assert_true(search_books(fx, fx->r->robin, "tide one"));
+	g_assert_true(search_books(fx, fx->r->robin, "tide two"));
+	g_assert_false(search_books(fx, fx->r->robin, "tide three"));
+}
+
+/* The administrator's look asks for a few records at a time, whatever waits,
+ * and never again for one that is on its way. */
+static void
+test_record_few(Fixture *fx, gconstpointer data)
+{
+	guint before;
+	gint64 minute;
+	guint most;
+	guint i;
+
+	spend_share(fx, fx->r->robin);
+	for (i = 0; i < 5; i++) {
+		g_autofree gchar *name = g_strdup_printf("Made Up Volume %c", 'A' + i);
+		gint64 title = axis_test_requests_book(fx->r, name, "Ann Example", 1950);
+
+		N("UPDATE meta_title SET provider = 'hardcover', provider_id = '910080%u', detail_fetched_at = NULL WHERE id = %"
+			G_GINT64_FORMAT " RETURNING id", i, title);
+		N("UPDATE meta_external_id SET scheme = 'hardcover', value = '910080%u' WHERE title_id = %" G_GINT64_FORMAT
+			" RETURNING title_id", i, title);
+		g_free(must_ask(fx, fx->r->robin, title, AXIS_REQUEST_WAITING, NULL));
+	}
+	/* Beyond the person's share their requests asked for nothing. */
+	g_usleep(300 * 1000);
+	before = asked_hardcover(fx);
+	/* The stand-in answers nothing while its lock is held, so that what the
+	 * first look asked is on its way at the second.  (Each minute has its own
+	 * three.) */
+	g_mutex_lock(&fx->hc->lock);
+	minute = g_get_monotonic_time() / G_TIME_SPAN_MINUTE;
+	look(fx);
+	look(fx);
+	most = g_get_monotonic_time() / G_TIME_SPAN_MINUTE == minute ? 3 : 6;
+	g_mutex_unlock(&fx->hc->lock);
+	g_usleep(1000 * 1000);
+	g_assert_cmpuint(asked_hardcover(fx), >, before);
+	g_assert_cmpuint(asked_hardcover(fx), <=, before + most);
+}
+
+/* An approval by hand looks again: a translation that only the whole record
+ * names is told before the book is added, and a second press adds it. */
+static void
+test_approve_looks_again(Fixture *fx, gconstpointer data)
+{
+	gint64 french = 0;
+	gint64 gate = gate_and_french(fx, &french);
+	g_autoptr(GArray) seen = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = NULL;
+
+	spend_share(fx, fx->r->robin);
+	id = must_ask(fx, fx->r->robin, gate, AXIS_REQUEST_WAITING, NULL);
+	assert_alike(id, "");
+	/* (Another work than the one that is like it was shown: no answer.) */
+	g_array_append_val(seen, gate);
+	g_assert_false(axis_requests_approve_seen(fx->r->requests, id, "root", 0, 0, seen, NULL, &error));
+	g_assert_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_SAME_BOOK);
+	g_assert_nonnull(strstr(error->message, "it looks like the same book as " FRENCH));
+	assert_decision(id, "waiting");
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 1);
+	assert_alike(id, FRENCH);
+	g_clear_error(&error);
+	g_array_append_val(seen, french);
+	g_assert_true(axis_requests_approve_seen(fx->r->requests, id, "root", 0, 0, seen, NULL, &error));
+	g_assert_no_error(error);
+	assert_decision(id, "approved");
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 2);
+}
+
+/* An administrator who was told that the details could not be read may approve
+ * all the same: the provider's silence keeps nobody from adding a book. */
+static void
+test_approve_unread(Fixture *fx, gconstpointer data)
+{
+	gint64 french = 0;
+	gint64 gate = gate_and_french(fx, &french);
+	g_autofree gchar *id = NULL;
+
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_BROKEN);
+	id = must_ask(fx, fx->r->robin, gate, AXIS_REQUEST_WAITING, NULL);
+	approve(fx, id);
+	g_assert_false(has_record(fx, gate));
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 2);
+}
+
+/* Where one of two works names no author, the titles alone decide. */
+static void
+test_waits_no_author(Fixture *fx, gconstpointer data)
+{
+	gint64 bare = axis_test_requests_book(fx->r, "The Saltmere Ledger", NULL, 1931);
+	gint64 twin = axis_test_requests_book(fx->r, "Saltmere Ledger", "Ann Example", 1932);
+	gint64 other = axis_test_requests_book(fx->r, "Grey Harbor", "Ann Example", 1933);
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *third = NULL;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	set_books(fx, fx->r->robin, TRUE, -1);
+	first = must_ask(fx, fx->r->robin, bare, AXIS_REQUEST_WAITING, "unknown_author");
+	approve(fx, first);
+	second = must_ask(fx, fx->r->robin, twin, AXIS_REQUEST_WAITING, "same_book");
+	assert_alike(second, "The Saltmere Ledger");
+	/* Another title is another book. */
+	g_free(must_ask(fx, fx->r->robin, other, AXIS_REQUEST_APPROVED, NULL));
+	/* The other way round, on the row of a work without one. */
+	third = must_ask(fx, fx->r->robin, axis_test_requests_book(fx->r, "Grey Harbor", NULL, 1934), AXIS_REQUEST_WAITING,
+		"unknown_author");
+	assert_alike(third, "Grey Harbor by Ann Example");
+}
+
+/* "Do not ask again" holds for another record of the book too: it waits, and
+ * the row says that the other was closed. */
+static void
+test_waits_closed(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	g_autofree gchar *first = must_ask(fx, fx->r->robin, title, AXIS_REQUEST_WAITING, NULL);
+	g_autofree gchar *second = NULL;
+	g_autoptr(AxisRequestInfo) info = NULL;
+	g_autoptr(GError) error = NULL;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	g_assert_true(axis_requests_decline(fx->r->requests, first, "root", "Not in this house", TRUE, &error));
+	g_assert_no_error(error);
+	set_books(fx, fx->r->robin, TRUE, -1);
+	second = must_ask(fx, fx->r->robin, axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1932),
+		AXIS_REQUEST_WAITING, "same_book");
+	info = info_of(fx, second);
+	g_assert_cmpuint(info->alike->len, ==, 1);
+	g_assert_cmpuint(info->alike_closed->len, ==, 1);
+	g_assert_cmpint(g_array_index(info->alike_closed, gint64, 0), ==, title);
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 0);
+}
+
+/* ── At the same moment ─────────────────────────────────────────── */
+
+/* Runs @racer while the test's own connection has done @first in a
+ * transaction, which then does @then and commits once the racer waits for it. */
+static void
+meet(
+	Fixture     *fx,
+	Racer       *racer,
+	const gchar *first,
+	const gchar *then
+){
+	GThread *thread;
+	gint64 waiting = 0;
+	gint go = 1;
+	guint tries;
+
+	axis_test_db_exec(fx->r->t->db, "BEGIN");
+	axis_test_db_exec(fx->r->t->db, first);
+	racer->fx = fx;
+	racer->go = &go;
+	thread = g_thread_new("racer", racer_main, racer);
+	for (tries = 0; tries < 3000 && waiting == 0; tries++) {
+		waiting = N("SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database"
+			" WHERE datname = current_database()) OR NOT granted AND locktype = 'transactionid'");
+		if (waiting == 0)
+			g_usleep(10 * 1000);
+	}
+	if (then != NULL)
+		axis_test_db_exec(fx->r->t->db, then);
+	axis_test_db_exec(fx->r->t->db, "COMMIT");
+	g_thread_join(thread);
+	g_assert_cmpint(waiting, >, 0);
+}
+
+/* An administrator adds the book, stopped, after the look at what Books has
+ * and before the automatic approval: their stop stays, and the person asks
+ * again. */
+static void
+test_stopped_meanwhile(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	g_autofree gchar *add = NULL;
+	Racer racer;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	set_books(fx, fx->r->robin, TRUE, -1);
+	add = g_strdup_printf("INSERT INTO book (title_id, profile_id, root_id, monitored, added_by) VALUES (%" G_GINT64_FORMAT
+		", %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", false, 'root')", title, fx->r->book_profile, fx->r->books_root);
+	memset(&racer, 0, sizeof(racer));
+	racer.what = 2;
+	racer.user = fx->r->robin;
+	racer.title = title;
+	meet(fx, &racer, add, NULL);
+	g_assert_false(racer.ok);
+	g_assert_error(racer.error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID);
+	g_assert_cmpstr(racer.error->message, ==, "the title changed at this moment; ask again");
+	g_clear_error(&racer.error);
+	assert_text("false", "SELECT monitored::text FROM book");
+	g_assert_cmpint(N("SELECT count(*) FROM book_event"), ==, 0);
+	g_assert_cmpint(N("SELECT count(*) FROM request"), ==, 0);
+	/* Asked again, it is what a stopped book is. */
+	g_free(must_ask(fx, fx->r->robin, title, AXIS_REQUEST_WAITING, "not_monitored"));
+}
+
+/* An approval that meets a removal is refused with a sentence, and nothing is
+ * decided. */
+static void
+test_removed_meanwhile(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	gint64 book = axis_test_requests_add_book(fx->r, title);
+	g_autofree gchar *id = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisDbConn *conn;
+	Racer racer;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	N("UPDATE book SET monitored = false RETURNING id");
+	id = must_ask(fx, fx->r->robin, title, AXIS_REQUEST_WAITING, NULL);
+	memset(&racer, 0, sizeof(racer));
+	racer.public_id = id;
+	meet(fx, &racer, "SELECT 1 FROM book FOR UPDATE", "DELETE FROM book");
+	g_assert_false(racer.ok);
+	g_assert_error(racer.error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID);
+	g_assert_cmpstr(racer.error->message, ==,
+		"the book was removed from Books at this moment; look at the request again");
+	g_clear_error(&racer.error);
+	assert_decision(id, "waiting");
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 0);
+
+	/* And the module says so of a book that is not there. */
+	conn = axis_db_pool_acquire(fx->r->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	g_assert_false(axis_books_look_again_on(fx->r->books, conn, book, 0, "root", "Looked for again.", &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+	axis_db_conn_rollback(conn, NULL);
+	axis_db_pool_release(fx->r->t->pool, conn);
+}
+
+/* An ask that the database ends for a deadlock runs again, once more and not
+ * twice: one request, one book, one line of its history, one event of each kind,
+ * counted one. */
+static void
+test_runs_again(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = NULL;
+	AxisRequestQuota quota;
+
+	axis_test_requests_set_book_defaults(fx->r);
+	set_books(fx, fx->r->robin, TRUE, -1);
+	axis_test_db_exec(fx->r->t->db, "INSERT INTO plugin (id) VALUES ('listener')");
+	axis_test_db_exec(fx->r->t->db, "INSERT INTO plugin_subscription (event, plugin_id) VALUES ('request.made', 'listener'),"
+		" ('request.approved', 'listener'), ('request.placed', 'listener')");
+	/* (A sequence keeps its number when the transaction is rolled back.) */
+	axis_test_db_exec(fx->r->t->db, "CREATE SEQUENCE made_up_attempts");
+	axis_test_db_exec(fx->r->t->db, "CREATE FUNCTION made_up_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+		" IF nextval('made_up_attempts') = 1 THEN RAISE EXCEPTION 'a made-up deadlock' USING ERRCODE ="
+		" 'deadlock_detected'; END IF; RETURN NULL; END $$");
+	axis_test_db_exec(fx->r->t->db, "CREATE TRIGGER made_up AFTER INSERT ON request FOR EACH ROW"
+		" EXECUTE FUNCTION made_up_deadlock()");
+	id = must_ask(fx, fx->r->robin, ledger(fx), AXIS_REQUEST_APPROVED, NULL);
+	g_assert_cmpint(N("SELECT last_value FROM made_up_attempts"), ==, 2);
+	g_assert_cmpint(N("SELECT count(*) FROM request"), ==, 1);
+	assert_decision(id, "approved");
+	g_assert_cmpint(N("SELECT count(*) FROM book"), ==, 1);
+	g_assert_cmpint(N("SELECT count(*) FROM book_event"), ==, 1);
+	assert_text("request.approved,request.made,request.placed", "SELECT string_agg(event, ',' ORDER BY event) FROM"
+		" plugin_event");
+	g_assert_true(axis_requests_get_quota(fx->r->requests, fx->r->robin, &quota, &error));
+	g_assert_cmpuint(quota.books.used, ==, 1);
+}
+
+/* A book that Books manages keeps its own folder and format profile: an
+ * approval needs neither, and records what the book has. */
+static void
+test_keeps_its_own(Fixture *fx, gconstpointer data)
+{
+	gint64 title = ledger(fx);
+	gint64 second = axis_test_library_add_root(fx->r->t, fx->r->volume_id, fx->r->disk, "other", AXIS_MEDIA_BOOKS);
+	gint64 own = N("SELECT max(id) FROM book_profile");
+	g_autofree gchar *id = NULL;
+	g_autoptr(GError) error = NULL;
+
+	axis_test_requests_add_book(fx->r, title);
+	g_assert_cmpint(own, !=, fx->r->book_profile);
+	N("UPDATE book SET monitored = false, profile_id = %" G_GINT64_FORMAT " RETURNING id", own);
+	id = must_ask(fx, fx->r->robin, title, AXIS_REQUEST_WAITING, NULL);
+	{
+		g_autoptr(AxisRequestInfo) info = info_of(fx, id);
+		g_autofree gchar *profile = Q("SELECT name FROM book_profile WHERE id = %" G_GINT64_FORMAT, own);
+
+		g_assert_cmpstr(info->own_folder, ==, "books");
+		g_assert_cmpstr(info->own_profile, ==, profile);
+	}
+	/* With no default set, and with others named. */
+	g_assert_true(axis_requests_approve(fx->r->requests, id, "root", second, fx->r->book_profile, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(N("SELECT count(*) FROM request r JOIN book b ON b.id = r.book_id AND b.root_id = r.root_id AND"
+		" b.profile_id = r.book_profile_id WHERE b.root_id = %" G_GINT64_FORMAT " AND b.profile_id = %" G_GINT64_FORMAT
+		" AND b.monitored", fx->r->books_root, own), ==, 1);
+
+	/* Nothing named at all; and one with no folder needs one. */
+	N("UPDATE book SET monitored = false RETURNING id");
+	N("DELETE FROM request RETURNING id");
+	g_free(id);
+	id = must_ask(fx, fx->r->robin, title, AXIS_REQUEST_WAITING, NULL);
+	N("UPDATE book SET root_id = NULL RETURNING id");
+	g_assert_false(axis_requests_approve(fx->r->requests, id, "root", 0, 0, NULL, &error));
+	g_assert_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_PLACEMENT);
+	g_assert_cmpstr(error->message, ==, "choose a library folder for it");
+	g_clear_error(&error);
+	N("UPDATE book SET root_id = %" G_GINT64_FORMAT " RETURNING id", fx->r->books_root);
+	g_assert_true(axis_requests_approve(fx->r->requests, id, "root", 0, 0, NULL, &error));
+	g_assert_no_error(error);
+}
+
 /* ── The defaults and the switches ──────────────────────────────── */
 
 static void
@@ -1336,6 +1841,19 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/requests/book/waits/had-or-removed", Fixture, NULL, test_waits_had_or_removed);
 	AXIS_TEST_ADD_DB_CASE("/requests/book/waits/at-once", Fixture, NULL, test_waits_at_once);
 	AXIS_TEST_ADD_DB_CASE("/requests/book/waits/plugin", Fixture, NULL, test_waits_plugin);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/waits/no-author", Fixture, NULL, test_waits_no_author);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/waits/closed", Fixture, NULL, test_waits_closed);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/record/read", Fixture, "read", test_record);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/record/share-spent", Fixture, "spent", test_record);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/record/not-answered", Fixture, "silent", test_record);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/record/background", Fixture, "hardcover", test_record_background);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/record/few-at-a-time", Fixture, "hardcover", test_record_few);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/record/approve-looks-again", Fixture, "hardcover", test_approve_looks_again);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/record/approve-unread", Fixture, "hardcover", test_approve_unread);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/meets/stopped", Fixture, NULL, test_stopped_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/meets/removed", Fixture, NULL, test_removed_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/meets/deadlock", Fixture, NULL, test_runs_again);
+	AXIS_TEST_ADD_DB_CASE("/requests/book/keeps-its-own", Fixture, NULL, test_keeps_its_own);
 	AXIS_TEST_ADD_DB_CASE("/requests/book/language", Fixture, NULL, test_language);
 	AXIS_TEST_ADD_DB_CASE("/requests/book/defaults", Fixture, NULL, test_defaults);
 	AXIS_TEST_ADD_DB_CASE("/requests/book/off/switched-off", Fixture, NULL, test_off);

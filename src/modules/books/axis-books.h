@@ -571,7 +571,8 @@ axis_books_add_on(
 /* Lets a managed book be looked for again, inside the caller's transaction,
  * with @text in its history: one that a person stopped is monitored, and one
  * with no library folder gets @root_id.  Nothing for one that is looked for;
- * a folder that it has stays. */
+ * a folder that it has stays.  Fails with %AXIS_BOOKS_ERROR_NOT_FOUND, with
+ * nothing written, for a book that is not there (any more). */
 gboolean
 axis_books_look_again_on(
 	AxisBooks    *self,
@@ -770,8 +771,9 @@ axis_books_alike_free(AxisBooksAlike *alike);
  * (Stage 7.)  The works that look like the same book as each of @title_ids:
  * an author's family name in common, and titles that fit
  * (axis_books_title_fits()), or the title of one is that of an edition of the
- * other (a translation listed as a work of its own).  Evidence for a person:
- * two books can have one title and one author.
+ * other (a translation listed as a work of its own).  Where one of the two
+ * names no author, the titles alone decide.  Evidence for a person: two books
+ * can have one title and one author.
  */
 gboolean
 axis_books_find_alike(

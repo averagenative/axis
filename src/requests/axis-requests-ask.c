@@ -17,7 +17,12 @@
  *
  * A book that is approved at once is added in the same transaction
  * (axis_requests_add_book_on()), so the request and the book are both there or
- * neither is; what its add asks the provider is asked before.
+ * neither is; what its add asks the provider is asked before, and without the
+ * work's whole record nothing is approved at once.
+ *
+ * The transaction runs again after a deadlock (axis_db_pool_transact()): the
+ * merge of two records of a title takes the title's lock after its rows, and
+ * an ask takes them the other way round.
  */
 
 #include "requests/axis-requests-private.h"
@@ -202,12 +207,14 @@ book_wait_reason(
 	gboolean partial = FALSE;
 	gboolean author = FALSE;
 	gboolean removed = FALSE;
+	gboolean whole = FALSE;
 
 	*reason = NULL;
 	if (!axis_requests_lock_books(conn, error) ||
 	    !axis_db_conn_exec(conn, "SELECT t.compilation, t.partial_book, EXISTS (SELECT 1 FROM meta_book_credit c"
 	        " WHERE c.title_id = t.id AND c.role = 'author'), EXISTS (SELECT 1 FROM book_event e WHERE e.title_id = t.id"
-	        " AND e.kind = 'removed') FROM meta_title t WHERE t.id = $1::bigint", 1, params, &result, error))
+	        " AND e.kind = 'removed'), t.detail_fetched_at IS NOT NULL FROM meta_title t WHERE t.id = $1::bigint", 1,
+	        params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
 		return refuse(error, AXIS_REQUESTS_ERROR_NOT_FOUND, "there is no such title");
@@ -215,6 +222,7 @@ book_wait_reason(
 	axis_db_result_get_boolean(result, 0, 1, &partial);
 	axis_db_result_get_boolean(result, 0, 2, &author);
 	axis_db_result_get_boolean(result, 0, 3, &removed);
+	axis_db_result_get_boolean(result, 0, 4, &whole);
 	if (!author) {
 		*reason = "unknown_author";
 	} else if (compilation) {
@@ -225,13 +233,17 @@ book_wait_reason(
 		*reason = "removed_before";
 	} else {
 		/* The same book under another record: one that Books manages, has or
-		 * had, or one that is asked for. */
+		 * had, or one that is asked for or closed to requests. */
 		g_array_append_val(mine, title_id);
-		if (!axis_requests_open_books(conn, title_id, &open, error) ||
+		if (!axis_requests_compared_books(conn, title_id, &open, error) ||
 		    !axis_books_find_alike(self->books, conn, mine, open, &alike, error))
 			return FALSE;
+		/* (What a search stores has no editions, and without them a
+		 * translation is not found: nothing alike is no answer then.) */
 		if (g_hash_table_size(alike) > 0)
 			*reason = "same_book";
+		else if (!whole)
+			*reason = "no_record";
 	}
 	return TRUE;
 }
@@ -601,7 +613,9 @@ ask_locked(
 		g_autoptr(GError) local = NULL;
 
 		if (!axis_requests_add_book_on(self, conn, ask->title_id, root_id, profile_id, NULL, &managed_id, &local)) {
-			if (!g_error_matches(local, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID)) {
+			/* (Books has it since the look before the transaction: the next
+			 * ask sees it as it is.) */
+			if (managed_id != 0 || !g_error_matches(local, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID)) {
 				g_propagate_error(error, g_steal_pointer(&local));
 				return FALSE;
 			}
@@ -681,9 +695,10 @@ ask_locked(
  * A book that may be approved at once is added in the ask's transaction, and
  * its whole record is read from the provider before that, when it answers in
  * time: asked for nobody else, and for a person within their share of
- * look-ups.  Nothing of it is a reason to refuse the request.
+ * look-ups.  Nothing of it is a reason to refuse the request, which waits
+ * without the record.  Returns whether the record was asked for.
  */
-static void
+static gboolean
 prepare_book(
 	AxisRequests             *self,
 	const AxisRequestAsk     *ask,
@@ -699,18 +714,53 @@ prepare_book(
 	gboolean admin = FALSE;
 
 	if (fact != NULL && (fact->on_disk || fact->managed_id != 0))
-		return;
+		return FALSE;
 	if (!axis_db_pool_exec(self->pool, "SELECT request_auto_books, role = 'admin' FROM app_user WHERE id = $1::bigint"
 	        " AND NOT disabled", 1, params, &result, &error)) {
 		g_debug("requests: a person's switch could not be read: %s", error->message);
-		return;
+		return FALSE;
 	}
 	if (axis_db_result_get_n_rows(result) == 0)
-		return;
+		return FALSE;
 	axis_db_result_get_boolean(result, 0, 0, &auto_on);
 	axis_db_result_get_boolean(result, 0, 1, &admin);
-	if ((auto_on || plugin_yes) && !axis_books_add_prepare(self->books, admin ? 0 : ask->user_id, ask->title_id, &error))
+	if (!auto_on && !plugin_yes)
+		return FALSE;
+	if (!axis_books_add_prepare(self->books, admin ? 0 : ask->user_id, ask->title_id, &error))
 		g_debug("requests: a book's record was not read before its add: %s", error->message);
+	return TRUE;
+}
+
+static void
+made_init(AxisRequestMade *made)
+{
+	memset(made, 0, sizeof(*made));
+	made->seasons = g_array_new(FALSE, FALSE, sizeof(gint));
+	made->left_available = g_array_new(FALSE, FALSE, sizeof(gint));
+	made->left_requested = g_array_new(FALSE, FALSE, sizeof(gint));
+}
+
+typedef struct
+{
+	AxisRequests             *self;
+	const AxisRequestAsk     *ask;
+	gboolean                  plugin_yes;
+	const AxisRequestsFacts  *facts;
+	AxisRequestMade          *made;
+} Asking;
+
+/* An AxisDbWork: what an attempt before this one filled in is gone. */
+static gboolean
+ask_work(
+	AxisDbConn  *conn,
+	gpointer     data,
+	GError     **error
+){
+	Asking *asking = data;
+
+	axis_request_made_clear(asking->made);
+	made_init(asking->made);
+	return ask_locked(asking->self, conn, asking->ask, asking->plugin_yes, asking->facts, asking->made, error);
 }
 
 gboolean
@@ -724,16 +774,14 @@ axis_requests_ask(
 	g_autoptr(GArray) series = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(GArray) books = g_array_new(FALSE, FALSE, sizeof(gint64));
 	AxisRequestsFacts facts = { NULL, NULL, NULL };
-	AxisDbConn *conn;
+	Asking asking = { self, ask, FALSE, &facts, made };
 	gboolean plugin_yes = FALSE;
+	gboolean prepared = FALSE;
 	gboolean ok;
 	guint i;
 	guint j;
 
-	memset(made, 0, sizeof(*made));
-	made->seasons = g_array_new(FALSE, FALSE, sizeof(gint));
-	made->left_available = g_array_new(FALSE, FALSE, sizeof(gint));
-	made->left_requested = g_array_new(FALSE, FALSE, sizeof(gint));
+	made_init(made);
 
 	if ((guint)ask->kind >= AXIS_REQUEST_N_KINDS || (ask->portal && !axis_request_kind_in_portal(ask->kind)))
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, ask->portal ? "a request is for a movie or a series" :
@@ -802,19 +850,10 @@ axis_requests_ask(
 		plugin_yes = decision.approved && axis_requests_plugins_may_approve(self);
 	}
 	if (ask->kind == AXIS_REQUEST_BOOK)
-		prepare_book(self, ask, &facts, plugin_yes);
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL) {
-		axis_requests_facts_clear(&facts);
-		return FALSE;
-	}
-	ok = axis_db_conn_begin(conn, error) && ask_locked(self, conn, ask, plugin_yes, &facts, made, error);
+		prepared = prepare_book(self, ask, &facts, plugin_yes);
 	/* Refused: nothing of it stays, not even what it began to follow. */
-	if (ok)
-		ok = axis_db_conn_commit(conn, error);
-	else
-		axis_db_conn_rollback(conn, NULL);
-	axis_db_pool_release(self->pool, conn);
+	asking.plugin_yes = plugin_yes;
+	ok = axis_db_pool_transact(self->pool, "asking for a title", ask_work, &asking, error);
 	axis_requests_facts_clear(&facts);
 	if (!ok) {
 		/* Two requests for the same thing cannot both be made: the title's
@@ -843,5 +882,11 @@ axis_requests_ask(
 		if (!axis_requests_get_quota(self, ask->user_id, &made->quota, &local))
 			g_debug("requests: the quota after a request could not be read: %s", local->message);
 	}
+	/* What the administrator's row says of a book that waits (another record
+	 * of it, its language) is in its whole record: read now, with nobody
+	 * waiting for it, on the person's share of look-ups. */
+	if (ask->kind == AXIS_REQUEST_BOOK && !prepared && made->outcome == AXIS_REQUEST_MADE &&
+	    made->decision == AXIS_REQUEST_WAITING)
+		axis_requests_read_record(self, made->quota.books.unlimited ? 0 : ask->user_id, ask->title_id);
 	return TRUE;
 }

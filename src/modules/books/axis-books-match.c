@@ -700,31 +700,55 @@ title_parts(
 		g_clear_pointer(subtitle, g_free);
 }
 
-gboolean
-axis_books_title_fits(
-	const gchar *title,
-	const gchar *other
+void
+axis_books_title_keys_init(
+	AxisBooksTitleKeys *keys,
+	const gchar        *title
 ){
-	g_autofree gchar *whole = NULL;
-	g_autofree gchar *head = NULL;
-	g_autofree gchar *subtitle = NULL;
-	g_autofree gchar *other_whole = NULL;
-	g_autofree gchar *other_head = NULL;
-	g_autofree gchar *other_subtitle = NULL;
+	title_parts(title, TRUE, &keys->whole, &keys->head, &keys->subtitle);
+}
 
-	title_parts(title, TRUE, &whole, &head, &subtitle);
-	title_parts(other, TRUE, &other_whole, &other_head, &other_subtitle);
+void
+axis_books_title_keys_clear(AxisBooksTitleKeys *keys)
+{
+	g_clear_pointer(&keys->whole, g_free);
+	g_clear_pointer(&keys->head, g_free);
+	g_clear_pointer(&keys->subtitle, g_free);
+}
+
+gboolean
+axis_books_title_keys_fit(
+	const AxisBooksTitleKeys *keys,
+	const AxisBooksTitleKeys *other
+){
 	/* The whole titles, folded, alike ("Saga Book One" is "Saga: Book
 	 * One"). */
-	if (whole != NULL && other_whole != NULL && strcmp(whole, other_whole) == 0)
+	if (keys->whole != NULL && other->whole != NULL && strcmp(keys->whole, other->whole) == 0)
 		return TRUE;
 	/* The same title before a subtitle: a subtitle missing on one side, or
 	 * the same on both ("Saga (Saltmere Cycle, Book 1): Ashes"), fits; two
 	 * different subtitles never do ("Saga: Book One" is not "Saga: Book
 	 * Two"). */
-	if (head == NULL || other_head == NULL || strcmp(head, other_head) != 0)
+	if (keys->head == NULL || other->head == NULL || strcmp(keys->head, other->head) != 0)
 		return FALSE;
-	return subtitle == NULL || other_subtitle == NULL || strcmp(subtitle, other_subtitle) == 0;
+	return keys->subtitle == NULL || other->subtitle == NULL || strcmp(keys->subtitle, other->subtitle) == 0;
+}
+
+gboolean
+axis_books_title_fits(
+	const gchar *title,
+	const gchar *other
+){
+	AxisBooksTitleKeys keys;
+	AxisBooksTitleKeys other_keys;
+	gboolean fits;
+
+	axis_books_title_keys_init(&keys, title);
+	axis_books_title_keys_init(&other_keys, other);
+	fits = axis_books_title_keys_fit(&keys, &other_keys);
+	axis_books_title_keys_clear(&keys);
+	axis_books_title_keys_clear(&other_keys);
+	return fits;
 }
 
 /* Whether @text says only which volume or edition of a title it is ("Book

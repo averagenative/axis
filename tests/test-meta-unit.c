@@ -565,11 +565,12 @@ test_limiter_spare(void)
 {
 	AxisMetaLimiter *limiter = axis_meta_limiter_new(0.01, 10);
 	gint64 now = g_get_monotonic_time();
+	gint64 later = now + 60 * G_USEC_PER_SEC;
 	guint i;
 
 	for (i = 0; i < 5; i++)
-		g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, TRUE, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
-	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, TRUE, now, NULL, NULL), ==, AXIS_META_LIMIT_DEADLINE);
+		g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, later, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, later, now, NULL, NULL), ==, AXIS_META_LIMIT_DEADLINE);
 	for (i = 0; i < 5; i++)
 		g_assert_cmpint(axis_meta_limiter_acquire(limiter, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
 	g_assert_cmpint(axis_meta_limiter_acquire(limiter, now, NULL, NULL), ==, AXIS_META_LIMIT_DEADLINE);
@@ -577,7 +578,28 @@ test_limiter_spare(void)
 	/* A bucket of one still lets a picture through. */
 	limiter = axis_meta_limiter_new(0.01, 1);
 	now = g_get_monotonic_time();
-	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, TRUE, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, now + 60 * G_USEC_PER_SEC, now, NULL, NULL), ==,
+		AXIS_META_LIMIT_OK);
+	axis_meta_limiter_free(limiter);
+}
+
+/* A picture that has waited long enough takes any token, and not before; and
+ * its wait is not longer than it may be. */
+static void
+test_limiter_patience(void)
+{
+	AxisMetaLimiter *limiter = axis_meta_limiter_new(0.01, 10);
+	gint64 now = g_get_monotonic_time();
+	guint i;
+
+	for (i = 0; i < 6; i++)
+		g_assert_cmpint(axis_meta_limiter_acquire(limiter, now, NULL, NULL), ==, AXIS_META_LIMIT_OK);
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, now + 60 * G_USEC_PER_SEC, now + G_USEC_PER_SEC, NULL, NULL),
+		==, AXIS_META_LIMIT_DEADLINE);
+	now = g_get_monotonic_time();
+	g_assert_cmpint(axis_meta_limiter_acquire_full(limiter, now + 200 * 1000, now + 60 * G_USEC_PER_SEC, NULL, NULL), ==,
+		AXIS_META_LIMIT_OK);
+	g_assert_cmpint(g_get_monotonic_time() - now, >=, 200 * 1000);
 	axis_meta_limiter_free(limiter);
 }
 
@@ -593,25 +615,41 @@ test_share_minute(void)
 	gint64 wait;
 	guint i;
 
-	/* Six searches at once, and then one each ten seconds. */
-	for (i = 0; i < 6; i++)
+	/* Three searches at once, and then one each ten seconds. */
+	for (i = 0; i < 3; i++)
 		g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, 0);
 	wait = axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW);
 	g_assert_cmpint(wait, >, 9 * G_USEC_PER_SEC);
 	g_assert_cmpint(wait, <=, 10 * G_USEC_PER_SEC);
 	/* A refusal takes nothing: the wait does not grow. */
 	g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, wait);
-	g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now + wait, SHARE_NOW), ==, 0);
-	/* Another person has their own, until all of them together have asked
-	 * thirty: 18 and 3 are gone, 9 are left for a little less than nine. */
-	for (i = 0; i < 3; i++)
-		g_assert_cmpint(axis_meta_share_take(share, 2, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, 0);
-	g_assert_cmpint(axis_meta_share_take(share, 3, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), >, 0);
-	/* A minute later everything is whole. */
+	/* All of them together have the same nine at once, and one more search
+	 * each six seconds: another person waits that long. */
+	wait = axis_meta_share_take(share, 2, AXIS_META_SHARE_SEARCH, now, SHARE_NOW);
+	g_assert_cmpint(wait, >, 5 * G_USEC_PER_SEC);
+	g_assert_cmpint(wait, <=, 6 * G_USEC_PER_SEC);
+	g_assert_cmpint(axis_meta_share_take(share, 2, AXIS_META_SHARE_SEARCH, now + wait, SHARE_NOW), ==, 0);
+	/* A minute later everything is whole: nine, of any kind. */
 	now += 2 * 60 * G_USEC_PER_SEC;
-	for (i = 0; i < 18; i++)
+	for (i = 0; i < 9; i++)
 		g_assert_cmpint(axis_meta_share_take(share, 3, AXIS_META_SHARE_OTHER, now, SHARE_NOW), ==, 0);
 	g_assert_cmpint(axis_meta_share_take(share, 3, AXIS_META_SHARE_OTHER, now, SHARE_NOW), >, 0);
+	/* In a minute without pause: 18 more for one person, 30 for all. */
+	{
+		gint64 end = now + 60 * G_USEC_PER_SEC;
+		gint64 at = now;
+		guint one = 0;
+		guint all = 0;
+
+		for (; at <= end; at += G_USEC_PER_SEC / 10) {
+			one += axis_meta_share_take(share, 3, AXIS_META_SHARE_OTHER, at, SHARE_NOW) == 0 ? 1 : 0;
+			all += axis_meta_share_take(share, 4, AXIS_META_SHARE_OTHER, at, SHARE_NOW) == 0 ? 1 : 0;
+		}
+		all += one;
+		g_assert_cmpuint(one, <=, 18);
+		g_assert_cmpuint(all, >=, 28);
+		g_assert_cmpuint(all, <=, 30);
+	}
 }
 
 static void
@@ -672,6 +710,7 @@ main(int argc, char **argv)
 	g_test_add_func("/meta-unit/limit/pause-and-backoff", test_limiter_pause_and_backoff);
 	g_test_add_func("/meta-unit/limit/cancel", test_limiter_cancel);
 	g_test_add_func("/meta-unit/limit/spare", test_limiter_spare);
+	g_test_add_func("/meta-unit/limit/patience", test_limiter_patience);
 	g_test_add_func("/meta-unit/share/minute", test_share_minute);
 	g_test_add_func("/meta-unit/share/day", test_share_day);
 	g_test_add_func("/meta-unit/share/words", test_share_words);

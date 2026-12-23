@@ -186,6 +186,8 @@ axis_meta_get_setting_table(AxisMeta *self);
  * @request_timeout_ms: one request's deadline (0: the default)
  * @background_ms: how long a fetch nobody waits for may wait for its
  *   provider's budget (0: a minute)
+ * @art_patience_ms: how long a picture leaves half of the budget to questions
+ *   (0: AXIS_META_ART_PATIENCE_MS)
  * @signin_poll_ms: a sign-in's polls are this far apart, and slow_down adds
  *   this (0: as the provider says)
  *
@@ -197,6 +199,7 @@ typedef struct
 	guint background_ms;
 	guint token_renew_s;	/* a login's token is renewed after this (0: AXIS_META_TOKEN_RENEW_S) */
 	guint signin_poll_ms;
+	guint art_patience_ms;
 } AxisMetaTuning;
 
 void

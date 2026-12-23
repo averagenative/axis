@@ -49,8 +49,11 @@
  *    book cannot be added still waits.  There is no "could not be added".
  *  - The switch never approves a work that is odd: a compilation, a part of a
  *    book, one with no author, one a person removed from Books or stopped
- *    there, or one that looks like the same book as another that Books has or
- *    that is asked for.  An administrator sees each of them, and why.
+ *    there, one that looks like the same book as another that Books has or
+ *    that is asked for or closed to requests, or one whose whole record could
+ *    not be read, so that nobody can tell.  An administrator sees each of
+ *    them, and why; and an approval by hand adds no book that looks like
+ *    another which the administrator was not shown.
  *  - While the Books module is off, rows of books are kept: administrators
  *    read them and can decline one, and nobody else is told of them.
  *  - The request portal does not know books yet: a request for one cannot be
@@ -143,6 +146,9 @@ G_BEGIN_DECLS
  *   and what the person's own such requests count today (withdrawn ones
  *   included) has reached AXIS_REQUESTS_PORTAL_SHARE_OF() of
  *   requests.portal_per_day: one person cannot use up the portal's day
+ * @AXIS_REQUESTS_ERROR_SAME_BOOK: an approval would add a book that looks like
+ *   the same book as another which the administrator was not shown; the
+ *   message names it
  */
 typedef enum
 {
@@ -155,7 +161,8 @@ typedef enum
 	AXIS_REQUESTS_ERROR_PLACEMENT,
 	AXIS_REQUESTS_ERROR_TOO_MANY,
 	AXIS_REQUESTS_ERROR_PORTAL_FULL,
-	AXIS_REQUESTS_ERROR_PORTAL_SHARE
+	AXIS_REQUESTS_ERROR_PORTAL_SHARE,
+	AXIS_REQUESTS_ERROR_SAME_BOOK
 } AxisRequestsError;
 
 /* One person's share of requests.portal_per_day (@ceiling): a third of it, at
@@ -623,7 +630,8 @@ typedef enum
  * @wait_reason: (nullable): why it waits although the person's switch is on:
  *   "no_defaults", "defaults_gone", "too_many_seasons"; of a book also
  *   "compilation", "partial_book", "same_book", "removed_before",
- *   "not_monitored", "unknown_author".  An administrator's to read
+ *   "not_monitored", "unknown_author", "no_record".  An administrator's to
+ *   read
  * @seasons: (element-type gint): the seasons it lists
  * @left_available: (element-type gint): seasons left out because they are in
  *   the library
@@ -747,7 +755,10 @@ axis_requests_account_gone(
  * A book is added in the transaction that approves its request: when it
  * cannot be (INVALID with the Books module's reason, KIND_OFF while that
  * module is off) nothing is decided and the request still waits; *@added is
- * %TRUE whenever this succeeds.
+ * %TRUE whenever this succeeds.  A book that Books manages already keeps its
+ * own folder and format profile, and needs neither of them here.  One that
+ * looks like the same book as another is SAME_BOOK: axis_requests_approve_seen()
+ * approves it.
  */
 gboolean
 axis_requests_approve(
@@ -756,6 +767,21 @@ axis_requests_approve(
 	const gchar   *admin,
 	gint64         root_id,
 	gint64         profile_id,
+	gboolean      *added,
+	GError       **error
+);
+
+/* As axis_requests_approve(), by an administrator who was shown that the works
+ * @seen (nullable; gint64 title ids) look like the same book as the one asked
+ * for (AxisRequestInfo.alike): only another is SAME_BOOK. */
+gboolean
+axis_requests_approve_seen(
+	AxisRequests  *self,
+	const gchar   *public_id,
+	const gchar   *admin,
+	gint64         root_id,
+	gint64         profile_id,
+	const GArray  *seen,
 	gboolean      *added,
 	GError       **error
 );
@@ -936,7 +962,13 @@ typedef struct
 	gboolean             compilation;	/* it holds several books in one */
 	gboolean             partial;		/* it is a part of a book */
 	gboolean             removed_before;	/* a person removed it from Books */
+	gboolean             no_record;		/* its whole record is not read (yet): @alike may lack a translation */
 	GPtrArray           *alike;		/* (nullable) AxisBooksAlike: works that look like the same book */
+	GArray              *alike_closed;	/* (nullable) gint64: the title ids among them closed to requests */
+	/* (Nullable.)  Books manages it already: its own library folder
+	 * (%NULL for none) and format profile, which an approval keeps. */
+	gchar               *own_folder;
+	gchar               *own_profile;
 	gchar               *language;		/* (nullable) "French": no edition in a language of the default profile */
 } AxisRequestInfo;
 
@@ -977,6 +1009,17 @@ axis_requests_list_all(
 	GPtrArray    **requests,
 	guint         *n_waiting,
 	GError       **error
+);
+
+/* Starts reading the whole records that waiting books among @requests
+ * (AxisRequestInfo, as just read for an administrator) do not have, a few at a
+ * time and in the administrator's name: those that the person's share of
+ * look-ups had no room for.  Waits for none of them; the next look at the
+ * page has what came. */
+void
+axis_requests_read_records(
+	AxisRequests    *self,
+	const GPtrArray *requests
 );
 
 /* The requests @user_id made and the ones they follow, the newest first. */

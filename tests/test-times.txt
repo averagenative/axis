@@ -32,6 +32,9 @@
 # test-books-irc is the mean of six runs on GitHub: 349, 426, 485, 575 and
 # 618 seconds, and one that was stopped at the limit of 690 seconds after
 # 133 of its 141 tests with nothing wrong.
+# test-meta and test-requests-books are set from their earlier times and
+# what the tests they got since (pictures, a book's whole record) took
+# beside the others on one machine.
 
 test-analysis 75
 test-analysis-name 0
@@ -117,7 +120,7 @@ test-library-name 0
 test-library-scan 207
 test-log 0
 test-log-files 10
-test-meta 59
+test-meta 75
 test-meta-hardcover 44
 test-meta-openlibrary 39
 test-meta-sources 33
@@ -152,7 +155,7 @@ test-quality 0
 test-quality-db 13
 test-release 3
 test-requests 229
-test-requests-books 100
+test-requests-books 150
 test-sandbox 0
 test-settings 23
 test-size 0

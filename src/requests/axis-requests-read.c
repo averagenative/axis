@@ -564,6 +564,9 @@ axis_request_info_free(AxisRequestInfo *info)
 	g_free(info->add_error);
 	g_free(info->authors);
 	g_clear_pointer(&info->alike, g_ptr_array_unref);
+	g_clear_pointer(&info->alike_closed, g_array_unref);
+	g_free(info->own_folder);
+	g_free(info->own_profile);
 	g_free(info->language);
 	g_free(info);
 }
@@ -597,7 +600,7 @@ decision_from(const gchar *name)
 	"  AND f.user_id = $1::bigint)") ", coalesce(r.book_id, 0)," \
 	" (SELECT string_agg(a.name, ', ' ORDER BY c.position) FROM meta_book_credit c" \
 	"  JOIN meta_book_author a ON a.id = c.author_id WHERE c.title_id = r.title_id AND c.role = 'author')," \
-	" t.compilation, t.partial_book" \
+	" t.compilation, t.partial_book, t.kind = 'book' AND t.detail_fetched_at IS NULL" \
 	" FROM request r JOIN meta_title t ON t.id = r.title_id"
 
 /* %NULL with @error for a row of a kind this version does not know. */
@@ -652,6 +655,7 @@ info_from_row(
 	info->authors = g_strdup(axis_db_result_get_text(result, row, 27));
 	axis_db_result_get_boolean(result, row, 28, &info->compilation);
 	axis_db_result_get_boolean(result, row, 29, &info->partial);
+	axis_db_result_get_boolean(result, row, 30, &info->no_record);
 	return info;
 }
 
@@ -715,11 +719,26 @@ count_would_look_for(
 	return TRUE;
 }
 
+static gboolean
+holds(
+	const GArray *ids,
+	gint64        id
+){
+	guint i;
+
+	for (i = 0; ids != NULL && i < ids->len; i++) {
+		if (g_array_index(ids, gint64, i) == id)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /*
  * What an administrator should know of the books that wait, before deciding:
  * the works that look like the same book as each, as they stand now, that a
- * person removed one before, and that its editions are in no language of the
- * profile for requested books.  A few statements for the page.
+ * person removed one before, that its editions are in no language of the
+ * profile for requested books, and what Books has for one that it manages.  A
+ * few statements for the page.
  */
 static gboolean
 note_books(
@@ -729,12 +748,16 @@ note_books(
 ){
 	g_autoptr(GArray) ids = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(GArray) open = NULL;
+	g_autoptr(GArray) closed = g_array_new(FALSE, FALSE, sizeof(gint64));
 	g_autoptr(GHashTable) alike = NULL;
 	g_autoptr(GHashTable) works = NULL;
+	g_autoptr(GHashTable) books = NULL;
 	g_autoptr(GHashTable) languages = NULL;
+	g_autoptr(AxisDbResult) result = NULL;
 	AxisDbConn *conn;
 	gboolean ok;
 	guint i;
+	guint j;
 
 	for (i = 0; self->books != NULL && i < infos->len; i++) {
 		const AxisRequestInfo *info = g_ptr_array_index(infos, i);
@@ -744,21 +767,29 @@ note_books(
 	}
 	if (ids->len == 0)
 		return TRUE;
-	if (!axis_books_works(self->books, ids, &works, error))
+	if (!axis_books_works(self->books, ids, &works, error) || !axis_books_find_titles(self->books, ids, &books, error))
 		return FALSE;
 	conn = axis_db_pool_acquire(self->pool, error);
 	if (conn == NULL)
 		return FALSE;
-	ok = axis_requests_open_books(conn, 0, &open, error) &&
+	ok = axis_requests_compared_books(conn, 0, &open, error) &&
+		axis_db_conn_exec(conn, "SELECT title_id FROM request_closed_title WHERE kind = 'book'", 0, NULL, &result, error) &&
 		axis_books_find_alike(self->books, conn, ids, open, &alike, error) &&
 		axis_books_other_languages(self->books, conn, ids, axis_requests_setting_int(self,
 			AXIS_REQUESTS_SETTING_BOOKS_PROFILE, 0), &languages, error);
 	axis_db_pool_release(self->pool, conn);
 	if (!ok)
 		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 id = 0;
+
+		axis_db_result_get_int64(result, i, 0, &id);
+		g_array_append_val(closed, id);
+	}
 	for (i = 0; i < infos->len; i++) {
 		AxisRequestInfo *info = g_ptr_array_index(infos, i);
 		const AxisBooksWork *work;
+		const AxisBookFacts *book;
 		GPtrArray *found;
 
 		if (info->decision != AXIS_REQUEST_WAITING || info->kind != AXIS_REQUEST_BOOK)
@@ -766,11 +797,69 @@ note_books(
 		work = g_hash_table_lookup(works, &info->title_id);
 		info->removed_before = work != NULL && work->removed && work->book_id == 0;
 		found = g_hash_table_lookup(alike, &info->title_id);
-		if (found != NULL)
+		if (found != NULL) {
 			info->alike = g_ptr_array_ref(found);
+			info->alike_closed = g_array_new(FALSE, FALSE, sizeof(gint64));
+			for (j = 0; j < found->len; j++) {
+				gint64 other = ((const AxisBooksAlike *)g_ptr_array_index(found, j))->title_id;
+
+				if (holds(closed, other))
+					g_array_append_val(info->alike_closed, other);
+			}
+		}
+		book = g_hash_table_lookup(books, &info->title_id);
+		if (book != NULL) {
+			info->own_folder = g_strdup(book->root);
+			info->own_profile = g_strdup(book->profile != NULL ? book->profile : "");
+		}
 		info->language = g_strdup(g_hash_table_lookup(languages, &info->title_id));
 	}
 	return TRUE;
+}
+
+/* ── The whole records of the books that wait ───────────────────── */
+
+/* At most so many records are asked for when an administrator looks. */
+#define READ_AT_ONCE 3
+
+void
+axis_requests_read_record(
+	AxisRequests *self,
+	gint64        asker,
+	gint64        title_id
+){
+	g_autoptr(GError) error = NULL;
+	AxisMetaTitleAnswer answer;
+
+	if (axis_meta_get_title_for(self->meta, asker, title_id, 0, &answer, &error))
+		axis_meta_title_answer_clear(&answer);
+	else
+		g_debug("requests: a book's record was not asked for: %s", error->message);
+}
+
+void
+axis_requests_read_records(
+	AxisRequests    *self,
+	const GPtrArray *requests
+){
+	g_autoptr(GArray) missing = g_array_new(FALSE, FALSE, sizeof(gint64));
+	guint first;
+	guint i;
+
+	for (i = 0; requests != NULL && i < requests->len; i++) {
+		const AxisRequestInfo *info = g_ptr_array_index(requests, i);
+
+		if (info->decision == AXIS_REQUEST_WAITING && info->no_record && !info->kind_off)
+			g_array_append_val(missing, info->title_id);
+	}
+	if (missing->len == 0)
+		return;
+	/* The same few for a minute, which is as long as a question may be on its
+	 * way (one that is, is not asked again), and then the next: records that
+	 * never come do not keep the others away. */
+	first = (guint)((g_get_monotonic_time() / G_TIME_SPAN_MINUTE * READ_AT_ONCE) % missing->len);
+	for (i = 0; i < READ_AT_ONCE && i < missing->len; i++)
+		axis_requests_read_record(self, 0, g_array_index(missing, gint64, (first + i) % missing->len));
 }
 
 static gboolean
@@ -934,20 +1023,6 @@ axis_request_title_state_free(AxisRequestTitleState *state)
 	g_clear_pointer(&state->followers, g_array_unref);
 	g_clear_pointer(&state->reason_people, g_array_unref);
 	g_free(state);
-}
-
-static gboolean
-holds(
-	const GArray *ids,
-	gint64        id
-){
-	guint i;
-
-	for (i = 0; ids != NULL && i < ids->len; i++) {
-		if (g_array_index(ids, gint64, i) == id)
-			return TRUE;
-	}
-	return FALSE;
 }
 
 void

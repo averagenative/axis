@@ -477,7 +477,7 @@ axis_requests_place_numbered(
 /* ── A book, added with the decision ────────────────────────────── */
 
 gboolean
-axis_requests_open_books(
+axis_requests_compared_books(
 	AxisDbConn  *conn,
 	gint64       title_id,
 	GArray     **title_ids,
@@ -490,6 +490,7 @@ axis_requests_open_books(
 
 	*title_ids = NULL;
 	if (!axis_db_conn_exec(conn, "SELECT title_id FROM request WHERE kind = 'book' AND decision IN ('waiting', 'approved')"
+	        " AND title_id <> $1::bigint UNION SELECT title_id FROM request_closed_title WHERE kind = 'book'"
 	        " AND title_id <> $1::bigint", 1, params, &result, error))
 		return FALSE;
 	*title_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
@@ -515,8 +516,6 @@ axis_requests_add_book_on(
 ){
 	g_autofree gchar *how = admin != NULL ? g_strdup_printf("Added by a request that %s approved.", admin) :
 		g_strdup("Added by a request that was approved automatically.");
-	g_autofree gchar *again = admin != NULL ? g_strdup_printf("Looked for again: %s approved a request for it.", admin) :
-		g_strdup("Looked for again: a request for it was approved automatically.");
 	g_autoptr(GError) local = NULL;
 	AxisBooksAdd add;
 
@@ -531,9 +530,17 @@ axis_requests_add_book_on(
 		return TRUE;
 	/* Managed already: that book is it.  One that a person stopped, or that
 	 * has no folder, is looked for again; the folder and the profile that it
-	 * has are its own. */
-	if (g_error_matches(local, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_EXISTS) && *book_id != 0)
-		return axis_books_look_again_on(self->books, conn, *book_id, root_id, admin, again, error);
+	 * has are its own.  Only an administrator does that. */
+	if (g_error_matches(local, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_EXISTS) && *book_id != 0) {
+		g_autofree gchar *again = NULL;
+
+		if (admin == NULL)
+			return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the title changed at this moment; ask again");
+		again = g_strdup_printf("Looked for again: %s approved a request for it.", admin);
+		g_clear_error(&local);
+		if (axis_books_look_again_on(self->books, conn, *book_id, root_id, admin, again, &local))
+			return TRUE;
+	}
 	if (local != NULL && local->domain == AXIS_BOOKS_ERROR) {
 		g_set_error_literal(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID, local->message);
 		return FALSE;
@@ -581,7 +588,85 @@ typedef struct
 	gboolean     again;
 	Ref          ref;
 	const gchar *numbering;	/* a series': "tmdb", or NULL for the default */
+	const GArray *seen;	/* (nullable) gint64: the works like the book that @admin was shown */
+	gboolean     managed;	/* Books managed the book when the approval began */
 } Approval;
+
+/*
+ * Whether another work that looks like the same book as @title_id is one that
+ * the administrator was not shown: refused then, with the work's name, and
+ * nothing is added.  The whole record of a book can come between the page and
+ * the approval, or with the approval, and only it names a translation.
+ */
+static gboolean
+check_alike(
+	AxisRequests    *self,
+	AxisDbConn      *conn,
+	const Approval  *approval,
+	gint64           title_id,
+	GError         **error
+){
+	g_autoptr(GArray) mine = g_array_new(FALSE, FALSE, sizeof(gint64));
+	g_autoptr(GArray) others = NULL;
+	g_autoptr(GHashTable) alike = NULL;
+	const GPtrArray *found;
+	guint i;
+	guint j;
+
+	g_array_append_val(mine, title_id);
+	if (!axis_requests_compared_books(conn, title_id, &others, error) ||
+	    !axis_books_find_alike(self->books, conn, mine, others, &alike, error))
+		return FALSE;
+	found = g_hash_table_lookup(alike, &title_id);
+	for (i = 0; found != NULL && i < found->len; i++) {
+		const AxisBooksAlike *one = g_ptr_array_index(found, i);
+		gboolean shown = FALSE;
+
+		for (j = 0; !shown && approval->seen != NULL && j < approval->seen->len; j++)
+			shown = g_array_index(approval->seen, gint64, j) == one->title_id;
+		if (!shown) {
+			g_set_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_SAME_BOOK,
+				"it looks like the same book as %s; look at the request again, and approve it there to add it all the same",
+				one->label);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/*
+ * A book that Books manages keeps the folder and the format profile that it
+ * has: they are what an approval records, whatever it named, and the book
+ * stays there until the transaction ends.  With no folder of its own it gets
+ * the approval's.
+ */
+static gboolean
+own_placement(
+	AxisDbConn  *conn,
+	Approval    *approval,
+	gint64      *root_id,
+	gint64      *profile_id,
+	gboolean    *managed,
+	GError     **error
+){
+	g_autofree gchar *title = axis_requests_int_text(approval->ref.title_id);
+	g_autoptr(AxisDbResult) book = NULL;
+	const gchar *params[] = { title };
+	gint64 own_root = 0;
+
+	if (!axis_db_conn_exec(conn, "SELECT coalesce(root_id, 0), profile_id FROM book WHERE title_id = $1::bigint"
+	        " FOR KEY SHARE", 1, params, &book, error))
+		return FALSE;
+	*managed = axis_db_result_get_n_rows(book) > 0;
+	if (!*managed)
+		return !approval->managed || refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the book was removed from Books at this "
+			"moment; look at the request again");
+	axis_db_result_get_int64(book, 0, 0, &own_root);
+	axis_db_result_get_int64(book, 0, 1, profile_id);
+	if (own_root != 0)
+		*root_id = own_root;
+	return TRUE;
+}
 
 /* The rest of an approval of a book, its request's row locked: the add and
  * the decision, which the caller's transaction commits together. */
@@ -592,6 +677,7 @@ approve_book_on(
 	const Approval  *approval,
 	gint64           root_id,
 	gint64           profile_id,
+	gboolean         managed,
 	GError         **error
 ){
 	g_autofree gchar *id = axis_requests_int_text(approval->ref.id);
@@ -612,6 +698,8 @@ approve_book_on(
 	axis_db_result_get_int64(row, 0, 0, &title_id);
 	if (title_id != approval->ref.title_id)
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the book's record changed at this moment; approve it again");
+	if (!managed && !check_alike(self, conn, approval, title_id, error))
+		return FALSE;
 	if (!axis_requests_add_book_on(self, conn, title_id, root_id, profile_id, approval->admin, &book_id, error))
 		return FALSE;
 	params[1] = approval->admin;
@@ -645,6 +733,7 @@ approve_body(
 	gint64 root_id = approval->root_id;
 	gint64 profile_id = approval->profile_id;
 	gboolean placed = FALSE;
+	gboolean managed = FALSE;
 
 	if (!find_ref(conn, approval->public_id, &approval->ref, error) ||
 	    !axis_requests_lock_title(conn, approval->ref.title_id, error) ||
@@ -688,6 +777,9 @@ approve_body(
 	}
 	if (g_strcmp0(decision, "waiting") != 0)
 		return refuse(error, AXIS_REQUESTS_ERROR_DECIDED, "the request was already decided");
+	if (approval->ref.kind == AXIS_REQUEST_BOOK &&
+	    !own_placement(conn, approval, &root_id, &profile_id, &managed, error))
+		return FALSE;
 	if (!folder_of_kind(conn, root_id, approval->ref.kind, error))
 		return FALSE;
 	if (root_id == 0 || profile_id == 0) {
@@ -701,11 +793,11 @@ approve_body(
 	}
 	/* Nothing is approved until both are chosen. */
 	if (root_id == 0 || profile_id == 0)
-		return refuse(error, AXIS_REQUESTS_ERROR_PLACEMENT, approval->ref.kind == AXIS_REQUEST_BOOK ?
-			"choose a library folder and a format profile for it" :
+		return refuse(error, AXIS_REQUESTS_ERROR_PLACEMENT, managed ? "choose a library folder for it" :
+			approval->ref.kind == AXIS_REQUEST_BOOK ? "choose a library folder and a format profile for it" :
 			"choose a library folder and a quality profile for it");
 	if (approval->ref.kind == AXIS_REQUEST_BOOK)
-		return approve_book_on(self, conn, approval, root_id, profile_id, error);
+		return approve_book_on(self, conn, approval, root_id, profile_id, managed, error);
 	{
 		const gchar *params[] = {
 			id, approval->admin, now, root = axis_requests_int_text(root_id),
@@ -731,9 +823,9 @@ approve_body(
  */
 static gboolean
 approve_book_ready(
-	AxisRequests    *self,
-	const Approval  *approval,
-	GError         **error
+	AxisRequests  *self,
+	Approval      *approval,
+	GError       **error
 ){
 	g_autoptr(GError) local = NULL;
 	AxisDbConn *conn;
@@ -755,6 +847,7 @@ approve_book_ready(
 			"while it is; switch it on to approve the request, or decline it");
 	if (!find_managed(self, AXIS_REQUEST_BOOK, ref.title_id, &managed_id, error))
 		return FALSE;
+	approval->managed = managed_id != 0;
 	if (managed_id == 0 && !axis_books_add_prepare(self->books, 0, ref.title_id, &local))
 		g_debug("requests: a book's record was not read before its add: %s", local->message);
 	return TRUE;
@@ -795,7 +888,21 @@ axis_requests_approve(
 	gboolean      *added,
 	GError       **error
 ){
-	Approval approval = { public_id, admin, root_id, profile_id, FALSE, { 0, 0, AXIS_REQUEST_MOVIE }, NULL };
+	return axis_requests_approve_seen(self, public_id, admin, root_id, profile_id, NULL, added, error);
+}
+
+gboolean
+axis_requests_approve_seen(
+	AxisRequests  *self,
+	const gchar   *public_id,
+	const gchar   *admin,
+	gint64         root_id,
+	gint64         profile_id,
+	const GArray  *seen,
+	gboolean      *added,
+	GError       **error
+){
+	Approval approval = { public_id, admin, root_id, profile_id, FALSE, { 0, 0, AXIS_REQUEST_MOVIE }, NULL, seen, FALSE };
 
 	return approve(self, &approval, added, error);
 }
@@ -824,7 +931,7 @@ axis_requests_try_again_numbered(
 	gboolean      *added,
 	GError       **error
 ){
-	Approval approval = { public_id, admin, root_id, profile_id, TRUE, { 0, 0, AXIS_REQUEST_MOVIE }, NULL };
+	Approval approval = { public_id, admin, root_id, profile_id, TRUE, { 0, 0, AXIS_REQUEST_MOVIE }, NULL, NULL, FALSE };
 
 	if (numbering != NULL && g_strcmp0(numbering, "tmdb") != 0)
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such numbering");

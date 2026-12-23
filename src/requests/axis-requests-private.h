@@ -308,6 +308,9 @@ axis_requests_place_numbered(
  * asked: everyone reads it, and requests.show_who_asked may say no.  Fails with
  * %AXIS_REQUESTS_ERROR_INVALID and the Books module's reason when it cannot
  * be added, with nothing written; any other failure ends the transaction.
+ * Without @admin a book that Books manages is refused so too, with *@book_id
+ * set: the caller looked before, and what was done to the book since is an
+ * administrator's.
  */
 gboolean
 axis_requests_add_book_on(
@@ -321,14 +324,26 @@ axis_requests_add_book_on(
 	GError       **error
 );
 
-/* The works other than @title_id that have an open request for a book:
- * gint64 title ids (transfer full). */
+/* The works other than @title_id that a request for a book is compared with
+ * besides those of the Books module: those with an open request, and those
+ * that are closed to requests.  gint64 title ids (transfer full). */
 gboolean
-axis_requests_open_books(
+axis_requests_compared_books(
 	AxisDbConn  *conn,
 	gint64       title_id,
 	GArray     **title_ids,
 	GError     **error
+);
+
+/* Starts reading the whole record of the book @title_id from its provider,
+ * when the store does not have it fresh, and waits for nothing.  @asker: the
+ * account of the person whose share of look-ups it counts in, 0 for an
+ * administrator's.  Hold no connection. */
+void
+axis_requests_read_record(
+	AxisRequests *self,
+	gint64        asker,
+	gint64        title_id
 );
 
 /* Withdraws the waiting request @request_id of @title_id, or hands it to its

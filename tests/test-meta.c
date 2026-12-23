@@ -963,6 +963,110 @@ test_rate_limit_under_a_burst(Fixture *fx, gconstpointer data)
 		G_USEC_PER_SEC));
 }
 
+/* TMDb's budget. */
+static const Budget tmdb_budget = { 20.0, 10 };
+
+static gpointer
+job_main(gpointer data)
+{
+	Fixture *fx = data;
+	AxisMetaRefreshReport report;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_meta_run_refresh(fx->meta, NULL, &report, &error));
+	g_assert_no_error(error);
+	return NULL;
+}
+
+static guint
+pictures(Fixture *fx)
+{
+	return axis_test_plex_n_requests(fx->fa->images);
+}
+
+/* A page of posters while a job keeps the provider's budget low: what a
+ * person searches for is answered in the time that a page waits, the posters
+ * come while the job still runs, a few at a time, and all of them in the end. */
+static void
+test_pictures_and_questions(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const words[] = { "lantern", "harbor", "orchard" };
+	GThread *job;
+	AxisMetaTuning tuning;
+	guint during;
+	guint tries;
+	guint i;
+
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.request_timeout_ms = 3000;
+	tuning.background_ms = 60000;
+	tuning.art_patience_ms = 1500;
+	axis_meta_set_tuning(fx->meta, &tuning);
+	/* The refresh of 200 titles, 10 seconds of the budget. */
+	axis_test_db_exec(fx->db, "INSERT INTO meta_title (kind, title, provider, provider_id, viewed_at) SELECT 'film',"
+		" 'Made Up ' || n, 'fixture', (70000 + n)::text, now() FROM generate_series(1, 200) n");
+	job = g_thread_new("job", job_main, fx);
+	g_usleep(1000 * 1000);
+	for (i = 0; i < 20; i++) {
+		g_autofree gchar *ref = g_strdup_printf("/zz%u.png", i);
+		g_autofree gchar *path = g_strdup_printf("/img/w185%s", ref);
+		g_autoptr(GBytes) png = axis_test_meta_png();
+
+		axis_test_plex_route_full(fx->fa->images, path, 200, "image/png", png, NULL);
+		g_free(axis_meta_artwork_find(fx->meta, "fixture", ref, AXIS_META_ART_POSTER_SMALL, TRUE));
+	}
+	g_usleep(300 * 1000);
+	for (i = 0; i < G_N_ELEMENTS(words); i++) {
+		AxisMetaSearchAnswer answer;
+
+		search_ok(fx, "fixture", AXIS_META_KIND_FILM, words[i], 4000, &answer);
+		if (answer.saved)
+			g_error("the search \"%s\" was not answered: %s", words[i], answer.problem);
+		axis_meta_search_answer_clear(&answer);
+	}
+	/* (The job goes on: 1.5 s of patience, and 7 s of its 10 left.) */
+	g_usleep(3000 * 1000);
+	during = pictures(fx);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE provider_id LIKE '70%' AND detail_fetched_at IS"
+		" NULL"), >, 0);
+	g_assert_cmpuint(during, >=, 2);
+	g_assert_cmpuint(during, <, 20);
+	g_thread_join(job);
+	for (tries = 0; tries < 300 && query_int(fx, "SELECT count(*) FROM meta_artwork WHERE sha256 IS NOT NULL") < 20; tries++)
+		g_usleep(100 * 1000);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_artwork WHERE sha256 IS NOT NULL"), ==, 20);
+	g_assert_cmpuint(pictures(fx), ==, 20);
+}
+
+/* The daemon stops while pictures wait for the budget: at once, with none
+ * fetched. */
+static void
+test_pictures_stopped(Fixture *fx, gconstpointer data)
+{
+	gint64 began;
+	guint i;
+
+	/* The burst of 2 is spent, and the next request is 20 s away. */
+	g_assert_true(axis_settings_set(fx->settings, "metadata.fixture_rate", "0.05", NULL));
+	for (i = 0; i < 2; i++) {
+		g_autofree gchar *word = g_strdup_printf("lantern %u", i);
+		AxisMetaSearchAnswer answer;
+
+		search_ok(fx, "fixture", AXIS_META_KIND_FILM, word, WAIT, &answer);
+		axis_meta_search_answer_clear(&answer);
+	}
+	for (i = 0; i < 6; i++) {
+		g_autofree gchar *ref = g_strdup_printf("/zz%u.png", i);
+
+		g_free(axis_meta_artwork_find(fx->meta, "fixture", ref, AXIS_META_ART_POSTER_SMALL, TRUE));
+	}
+	g_usleep(200 * 1000);
+	began = g_get_monotonic_time();
+	axis_meta_stop(fx->meta);
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 3 * G_USEC_PER_SEC);
+	g_assert_cmpuint(pictures(fx), ==, 0);
+}
+
 /* Spec: Told to wait */
 static void
 test_told_to_wait_pauses_one_provider(Fixture *fx, gconstpointer data)
@@ -1550,6 +1654,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/refresh/referenced-only", Fixture, NULL, test_refresh_referenced_only);
 	AXIS_TEST_ADD_DB_CASE("/meta/refresh/held-providers", Fixture, NULL, test_refresh_skips_held_providers);
 	AXIS_TEST_ADD_DB_CASE("/meta/limit/burst", Fixture, &slow_budget, test_rate_limit_under_a_burst);
+	AXIS_TEST_ADD_DB_CASE("/meta/limit/pictures-and-questions", Fixture, &tmdb_budget, test_pictures_and_questions);
+	AXIS_TEST_ADD_DB_CASE("/meta/limit/pictures-stopped", Fixture, &slow_budget, test_pictures_stopped);
 	AXIS_TEST_ADD_DB_CASE("/meta/limit/told-to-wait", Fixture, NULL, test_told_to_wait_pauses_one_provider);
 	AXIS_TEST_ADD_DB_CASE("/meta/sent/only-the-lookup", Fixture, NULL, test_only_the_lookup_leaves);
 	AXIS_TEST_ADD_DB_CASE("/meta/sent/key-stays-put", Fixture, NULL, test_key_stays_put);

@@ -354,6 +354,10 @@ axis_meta_stop(AxisMeta *self)
 			g_thread_pool_free(entry->threads, TRUE, TRUE);
 			entry->threads = NULL;
 		}
+		if (entry->art_threads != NULL) {
+			g_thread_pool_free(entry->art_threads, TRUE, TRUE);
+			entry->art_threads = NULL;
+		}
 		if (entry->signin != NULL)
 			axis_meta_signin_stop(entry);
 	}

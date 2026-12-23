@@ -13,11 +13,12 @@
 --    is removed from Books the request closes as 'removed', as a movie's does.
 --  - request.book_profile_id: the format profile of the approval.  Its library
 --    folder is root_id, as for the other kinds.
---  - request.wait_reason: six more values, why a request for a book waits
+--  - request.wait_reason: seven more values, why a request for a book waits
 --    although its person's requests are approved automatically: the work is a
 --    compilation, or a part of a book; it looks like the same book as another;
---    a person removed it from Books, or stopped it there; or its author is
---    not known.
+--    a person removed it from Books, or stopped it there; its author is not
+--    known; or its whole record could not be read, so that whether Books has it
+--    already is not known (no_record).
 --  - request_one_open_book: one open request for a book, the database's rule.
 --  - app_user.request_auto_books and request_books_limit: a person's switch
 --    (off) and limit (none: the installation's), beside those of the two other
@@ -31,9 +32,8 @@
 -- so no row is rewritten; the checks are added NOT VALID and then validated,
 -- which reads each small table under a lock that lets reads and writes go on;
 -- the three indexes are built on request, which takes no writes for the
--- moment that takes.  An older daemon reads and writes everything it knew as
--- before; it would show a request for a book as a movie's, so do not go back
--- to one with such requests in the database.
+-- moment that takes.  An older daemon does not start on this database: its
+-- migration step refuses a database with a migration that it does not have.
 
 ALTER TABLE request ADD COLUMN book_id bigint REFERENCES book (id) ON DELETE SET NULL;
 ALTER TABLE request ADD COLUMN book_profile_id bigint REFERENCES book_profile (id) ON DELETE SET NULL;
@@ -45,7 +45,7 @@ ALTER TABLE request VALIDATE CONSTRAINT request_kind;
 ALTER TABLE request DROP CONSTRAINT request_wait_reason;
 ALTER TABLE request ADD CONSTRAINT request_wait_reason CHECK (wait_reason IS NULL
 	OR wait_reason IN ('no_defaults', 'defaults_gone', 'too_many_seasons', 'compilation', 'partial_book', 'same_book',
-		'removed_before', 'not_monitored', 'unknown_author')) NOT VALID;
+		'removed_before', 'not_monitored', 'unknown_author', 'no_record')) NOT VALID;
 ALTER TABLE request VALIDATE CONSTRAINT request_wait_reason;
 
 ALTER TABLE request DROP CONSTRAINT request_waiting;
