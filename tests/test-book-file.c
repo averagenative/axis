@@ -284,6 +284,77 @@ test_pdf_linearized(void)
 	}
 }
 
+/* A PDF of many objects (1.5 on) whose trailer is the dictionary of a
+ * cross-reference stream: that dictionary, with its /Encrypt, comes before
+ * the stream's data, which may be more than AXIS_BOOK_FILE_PDF_TAIL bytes
+ * long.  Locked, whatever the length of the stream: its last "startxref" says
+ * where the dictionary is, and the bytes from there are read too.  An offset
+ * that is no number or past the end tells nothing.  (And the seed
+ * locked-xref-stream of fuzz-book-pdf, which each_seed() reads.  Attack on
+ * Books, part A, finding 5.) */
+static void
+test_pdf_xref_stream(void)
+{
+	static const gsize lengths[] = { 1000, AXIS_BOOK_FILE_PDF_TAIL + 20000 };
+	g_autoptr(AxisBookFile) seed = read_seed("fuzz-book-pdf", "locked-xref-stream", AXIS_BOOK_FORMAT_PDF);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(lengths); i++) {
+		g_autoptr(GByteArray) locked = pdf_of("1 0 obj\n<< /Type /Catalog >>\nendobj\n", AXIS_BOOK_FILE_PDF_HEAD + 4000,
+			"");
+		g_autoptr(GByteArray) open = NULL;
+		g_autoptr(GByteArray) lost = NULL;
+		g_autoptr(AxisBookFile) a = NULL;
+		g_autoptr(AxisBookFile) b = NULL;
+		g_autoptr(AxisBookFile) c = NULL;
+		g_autofree gchar *dict = NULL;
+		g_autofree gchar *end = NULL;
+		g_autofree gchar *stream = g_strnfill(lengths[i], 'x');
+		guint at = locked->len;
+
+		dict = g_strdup_printf("9 0 obj\n<< /Type /XRef /Size 10 /W [1 3 1] /Root 1 0 R /Encrypt 8 0 R /Length %"
+			G_GSIZE_FORMAT " >>\nstream\n", lengths[i]);
+		end = g_strdup_printf("\nendstream\nendobj\nstartxref\n%u\n%%%%EOF\n", at);
+		open = g_byte_array_sized_new(locked->len);
+		g_byte_array_append(open, locked->data, locked->len);
+		lost = g_byte_array_sized_new(locked->len);
+		g_byte_array_append(lost, locked->data, locked->len);
+		g_byte_array_append(locked, (const guint8 *)dict, strlen(dict));
+		g_byte_array_append(locked, (const guint8 *)stream, lengths[i]);
+		g_byte_array_append(locked, (const guint8 *)end, strlen(end));
+		a = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_PDF, locked->data, locked->len);
+		g_assert_cmpint(a->state, ==, AXIS_BOOK_FILE_LOCKED);
+		/* (Past the start that is read for a linearized PDF.) */
+		g_assert_cmpuint(at, >, AXIS_BOOK_FILE_PDF_HEAD);
+		if (i == 1)
+			g_assert_nonnull(strstr(a->problem, "cross-reference stream"));
+		/* The same without /Encrypt is read. */
+		{
+			g_autofree gchar *plain = g_strdup_printf("9 0 obj\n<< /Type /XRef /Size 10 /W [1 3 1] /Root 1 0 R"
+				" /Length %" G_GSIZE_FORMAT " >>\nstream\n", lengths[i]);
+
+			g_byte_array_append(open, (const guint8 *)plain, strlen(plain));
+			g_byte_array_append(open, (const guint8 *)stream, lengths[i]);
+			g_byte_array_append(open, (const guint8 *)end, strlen(end));
+			b = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_PDF, open->data, open->len);
+			g_assert_cmpint(b->state, ==, AXIS_BOOK_FILE_OK);
+		}
+		/* An offset past the end, or no number: what the ends say. */
+		{
+			g_autofree gchar *wrong = g_strdup_printf("\nendstream\nendobj\nstartxref\n%s\n%%%%EOF\n", i == 0 ? "x" :
+				"99999999999999999999999");
+
+			g_byte_array_append(lost, (const guint8 *)dict, strlen(dict));
+			g_byte_array_append(lost, (const guint8 *)stream, lengths[i]);
+			g_byte_array_append(lost, (const guint8 *)wrong, strlen(wrong));
+			c = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_PDF, lost->data, lost->len);
+			g_assert_cmpint(c->state, ==, i == 0 ? AXIS_BOOK_FILE_LOCKED : AXIS_BOOK_FILE_OK);
+		}
+	}
+	g_assert_cmpint(seed->state, ==, AXIS_BOOK_FILE_LOCKED);
+	g_assert_nonnull(strstr(seed->problem, "cross-reference stream"));
+}
+
 /* Whether @text is kept as book_file's checks take it: valid UTF-8 of
  * 1 to @max characters, one line, no control character. */
 static void
@@ -1413,6 +1484,7 @@ main(int argc, char **argv)
 	g_test_add_func("/book-file/isbn", test_isbn);
 	g_test_add_func("/book-file/isbn-x-in-file", test_isbn_x_in_file);
 	g_test_add_func("/book-file/pdf-linearized", test_pdf_linearized);
+	g_test_add_func("/book-file/pdf-xref-stream", test_pdf_xref_stream);
 	g_test_add_func("/book-file/stored-fits", test_stored_fits);
 	g_test_add_func("/book-file/format-of-name", test_format_of_name);
 	g_test_add_func("/book-file/epub/mimetype-not-first", test_epub_mimetype_not_first);

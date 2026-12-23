@@ -243,6 +243,8 @@ static const ReasonWords reason_words[] = {
 	{ "several", "file that more than one book fits", "files that more than one book fits" },
 	{ "isbn_differs", "file whose ISBN is another book's", "files whose ISBN is another book's" },
 	{ "folder_differs", "file whose folders name another book", "files whose folders name another book" },
+	{ "folder_alike", "file that Axis cannot tell from another of its folder",
+	  "files that Axis cannot tell from others of their folder" },
 	{ "not_added", "file of a book that Books does not have", "files of books that Books does not have" },
 	{ "no_destination", "file with no folder to be filed into", "files with no folder to be filed into" },
 	{ "too_many", "file not read yet", "files not read yet" },
@@ -535,8 +537,9 @@ folder_card(
 	ADD(card, axis_web_storage_text("help", where));
 	does = cleanup ? g_strdup_printf("Put book files here, or folders of them. Axis takes each file once it stops "
 		"changing, checks it, finds its book, and moves it into %s. Once a book is filed, Axis cleans up after it: "
-		"a second copy of the book, and the covers and other small files left in its folder, go to the recycle "
-		"folder of the disk, and a folder left empty is removed. A file that it cannot match, and a locked or broken "
+		"a second copy of the book that Axis knows to be one, and the covers and other small files left in its "
+		"folder, go to the recycle folder of the disk, and a folder left empty is removed. A file that it cannot "
+		"match, a second copy that it does not know to be one, and a locked or broken "
 		"file, stay here, and Axis lists them on this page.", dest_ok ? axis_db_result_get_text(f, row, 5) :
 		"the folder chosen below") :
 		g_strdup_printf("Put book files here, or folders of them. Axis takes each file once it stops changing, "
@@ -575,8 +578,11 @@ folder_card(
 	ADD(form, axis_web_storage_checkbox_full(cleanup_box, "Clean up after filing", "cleanup", FALSE, cleanup));
 	cleanup_help = g_strdup_printf("Once a book's file is filed, Axis moves a second copy of the same book (the same "
 		"file again, or a format the profile names after the filed one) to the recycle folder, wherever it is in "
-		"this folder, and files the format the profile names first when one drop holds several. A second copy of a "
-		"better format than the filed file waits for you, since Axis never replaces a book's file by itself. When "
+		"this folder, and files the format the profile names first when one drop holds several. It goes only while "
+		"Axis sees the book's file on its disk and knows the copy to be a copy of it: the same bytes, or the same "
+		"title, author and language that the file gives inside it, and not clearly longer; any other waits for you, "
+		"and its card says why. A second copy of a better format than the filed file waits for you too, since Axis "
+		"never replaces a book's file by itself. When "
 		"no book file is left in the folder that held a filed or removed book, Axis moves the small files that go "
 		"with a book from that folder and the folders below it (images, .opf, .nfo, .url, .sfv, .md5, .nzb and "
 		".torrent files, .txt files of 64 KiB at most, Thumbs.db, .DS_Store, desktop.ini and a Mac's ._ files, each "
@@ -984,7 +990,8 @@ item_row(
 	if (contents != NULL)
 		ADD(node, contents);
 	if (g_strcmp0(reason, "several") == 0 || g_strcmp0(reason, "not_added") == 0 ||
-	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0)
+	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0 ||
+	    g_strcmp0(reason, "folder_alike") == 0)
 		add_candidates(request, work, row, HTMX_NODE(node));
 	if (book) {
 		g_autofree gchar *where = g_strdup_printf("In the import folder %s: %s", axis_db_result_get_text(items, row, 2),

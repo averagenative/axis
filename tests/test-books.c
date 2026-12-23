@@ -4424,6 +4424,68 @@ test_delete_keeps_a_file(Fixture *fx, gconstpointer data)
 	(void)data;
 }
 
+/* (Attack on Books, part A, finding 4.)  "Delete this file" deletes a copy
+ * only while another file of the book is seen on its disk now, not only
+ * listed by the library's index: a book has one.epub and two.epub, and
+ * two.epub is taken away before a scan.  The page of one.epub does not say
+ * that two.epub stays, offers no deletion, and the deletion is refused; and
+ * the same while the other one is there again. */
+static void
+test_delete_keeps_a_seen_file(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "one.epub", "two.epub", NULL };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisImportDupGroup) page = NULL;
+	g_autoptr(AxisImportDupGroup) done = NULL;
+	g_autoptr(AxisImportDupGroup) again = NULL;
+	g_autoptr(AxisImportDupGroup) back = NULL;
+	g_autoptr(AxisImportDupGroup) gone = NULL;
+	g_autofree gchar *refusal = NULL;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_autofree gchar *away = NULL;
+	AxisImportDupOutcome outcome;
+	gint64 book;
+
+	switch_on(fx);
+	book = add_with_folder(fx, find_isbn(fx, AXIS_TEST_BOOKS_PAPERBACK));
+	kept_copies(fx, book, names);
+	one = on_disk(fx, "books/Ann Example/The Saltmere Ledger/one.epub");
+	two = on_disk(fx, "books/Ann Example/The Saltmere Ledger/two.epub");
+	away = on_disk(fx, "two.epub.away");
+	/* A page read while both are there, and two.epub taken away after. */
+	g_assert_true(axis_import_file_delete_review(fx->import, kept_file_id(fx, "one.epub"), NULL, NULL, &page, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(page->stays, "keeps its other file: Ann Example/The Saltmere Ledger/two.epub,"));
+	g_assert_cmpint(g_rename(two, away), ==, 0);
+	g_assert_true(axis_import_file_delete(fx->import, kept_file_id(fx, "one.epub"), page->digest, FALSE, "alice", NULL,
+		NULL, &outcome, &refusal, &done, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_DUP_REFUSED);
+	g_assert_nonnull(strstr(refusal, "Axis cannot see the book's other file on its disk now (Ann Example/The Saltmere "
+		"Ledger/two.epub, in the library folder books on the disk Disk one), so this one may be the only one there "
+		"is, and Axis does not delete it. Scan the library, then look again."));
+	g_assert_true(g_file_test(one, G_FILE_TEST_EXISTS));
+	/* Its page says so, and offers no deletion. */
+	g_assert_true(axis_import_file_delete_review(fx->import, kept_file_id(fx, "one.epub"), NULL, NULL, &again, &error));
+	g_assert_no_error(error);
+	g_assert_null(again->stays);
+	g_assert_nonnull(strstr(again->busy, "Axis cannot see the book's other file on its disk now"));
+	/* Back at its place: one.epub can go. */
+	g_assert_cmpint(g_rename(away, two), ==, 0);
+	g_assert_true(axis_import_file_delete_review(fx->import, kept_file_id(fx, "one.epub"), NULL, NULL, &back, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(back->stays);
+	g_clear_pointer(&refusal, g_free);
+	g_assert_true(axis_import_file_delete(fx->import, kept_file_id(fx, "one.epub"), back->digest, FALSE, "alice", NULL,
+		NULL, &outcome, &refusal, &gone, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_DUP_DONE);
+	g_assert_false(g_file_test(one, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(two, G_FILE_TEST_EXISTS));
+	(void)data;
+}
+
 /* A book filed now gets names that Windows can show over a share: each
  * of < > " | ? * is "_", and no name ends in a dot or a space. */
 static void
@@ -4618,6 +4680,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/handover/kind-changed", Fixture, NULL, test_handover_kind_changed);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/work-area", Fixture, NULL, test_handover_work_area);
 	AXIS_TEST_ADD_DB_CASE("/books/duplicates/delete-keeps-a-file", Fixture, NULL, test_delete_keeps_a_file);
+	AXIS_TEST_ADD_DB_CASE("/books/duplicates/delete-keeps-a-seen-file", Fixture, NULL, test_delete_keeps_a_seen_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import/names-windows-can-show", Fixture, NULL, test_names_windows_can_show);
 	AXIS_TEST_ADD_DB_CASE("/books/import/names-keep-the-subtitle", Fixture, NULL, test_names_keep_the_subtitle);
 	g_test_add_func("/books/handover/other-filesystem", test_handover_other_filesystem);

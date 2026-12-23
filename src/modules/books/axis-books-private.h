@@ -10,6 +10,7 @@
 
 #include "core/axis-setting.h"
 #include "db/axis-db-conn.h"
+#include "import/axis-book-file.h"
 #include "modules/books/axis-books.h"
 #include "web/axis-web.h"
 
@@ -162,9 +163,17 @@ axis_books_file_place(
 );
 
 /* The language a book's file gives as its ISO 639-1 code, or %NULL when
- * Axis does not know it (axis-books-import.c). */
+ * Axis does not know it (axis-books-said.c). */
 gchar *
 axis_books_language_of(const gchar *said);
+
+/* Whether the two texts, each what a file gives as its language (nullable),
+ * name two languages.  One that names none ("und") differs from no other. */
+gboolean
+axis_books_language_differs(
+	const gchar *said,
+	const gchar *other
+);
 
 /* The format profile's words and order, for the manual search's page. */
 const AxisAcquireOwnJudge *
@@ -320,6 +329,18 @@ axis_books_title_keys_fit(
 	const AxisBooksTitleKeys *other
 );
 
+/* Whether the two titles are the same, whole: word by word, folded.  A
+ * leading article and a publisher's label at the end ("Grey: A Novel") may
+ * differ, and nothing else is left out: no bracket, number, series, volume or
+ * subtitle that only one of them has.  What axis_books_title_fits() takes for
+ * one book may be two ("Grey" and "Grey: Embers"): this is the comparison
+ * before a file is removed as a second copy. */
+gboolean
+axis_books_title_same(
+	const gchar *title,
+	const gchar *other
+);
+
 /* Whether what @title holds after one of its " - " or ":" fits @other
  * ("Saltmere 7 - Grey" and "Saltmere: Tides: Grey" end with "Grey"); never
  * a volume alone ("Saltmere: Book Two") or a book of an omnibus.  Said of
@@ -350,7 +371,7 @@ axis_books_title_slip(
 );
 
 /* Whether both titles name the same two books ("Grey and the Lantern",
- * "Grey / The Lantern"). */
+ * "Grey / The Lantern"); never one of more than 400 bytes. */
 gboolean
 axis_books_title_pair(
 	const gchar *title,
@@ -399,6 +420,18 @@ axis_books_read_name(
 	const gchar    *path,
 	const gchar    *authors,
 	AxisBooksNamed *named
+);
+
+/* Whether the file's own name (of the file at @path, without its folders)
+ * says that it is something else than the book that its folder's title
+ * @dir_title (nullable) names: a map, errata, a guide, questions, an
+ * interview, a sample.  Words that the folder's title has too ("The Map of
+ * Salt") do not count.  Asked of a file that says nothing of itself, which
+ * its folders' names alone would otherwise make that book. */
+gboolean
+axis_books_name_tells_other(
+	const gchar *path,
+	const gchar *dir_title
 );
 
 /* Whether the name of the file at @path, or of its folders, gives both a
@@ -557,6 +590,71 @@ axis_books_subtitle_key(const gchar *title);
 
 gchar *
 axis_books_author_key(const gchar *authors);
+
+/* ── When a file is a second copy (axis-books-said.c) ───────────── */
+
+/* What a file gives of itself (each nullable), as it writes it. */
+typedef struct
+{
+	const gchar *title;
+	const gchar *authors;
+	const gchar *language;
+} AxisBooksCopySaid;
+
+typedef enum
+{
+	AXIS_BOOKS_COPY_SAYS_NOTHING,	/* it gives no title, or no author, of its own */
+	AXIS_BOOKS_COPY_AUTHOR,		/* none of its authors is one of the book's */
+	AXIS_BOOKS_COPY_OWN_SILENT,	/* the book's file gives no title to compare with */
+	AXIS_BOOKS_COPY_TITLE,		/* its title is not the one of the book's file */
+	AXIS_BOOKS_COPY_LANGUAGE,	/* it is in another language than the book's file */
+	AXIS_BOOKS_COPY_YES
+} AxisBooksCopy;
+
+/* Whether a file that says @copy is a second copy of the book's file that
+ * says @own, as far as the two say so, and what does not hold when not: the
+ * last of the enumeration that was reached.  @title and @subtitle (nullable)
+ * are the book's own, @families the family names of its authors.
+ *
+ * It is stricter than the match, for the match only files or offers a book,
+ * and this deletes a file: in every doubt it is no copy.  Its title is the one
+ * that the book's file gives (axis_books_title_same()), or the book's title
+ * with the book's subtitle, when the book's file gives that title without. */
+AxisBooksCopy
+axis_books_copy_of(
+	const AxisBooksCopySaid *copy,
+	const AxisBooksCopySaid *own,
+	const gchar             *title,
+	const gchar             *subtitle,
+	const GPtrArray         *families
+);
+
+/* Whether a copy of about @pages pages (AxisBookFileInside; 0: not told) is
+ * clearly longer than the book's file of @own_pages, which may then be a
+ * sample, or cut short: more than a quarter longer, when the two lengths are
+ * counted in the same way (two of the EPUB family, or two of the MOBI
+ * family).  Never when either is not told. */
+gboolean
+axis_books_copy_longer(
+	AxisBookFormat format,
+	guint          pages,
+	AxisBookFormat own_format,
+	guint          own_pages
+);
+
+/* Whether the file @rel_path (stored) of the folder @root_path of a disk is
+ * there now, as the library's index records it by its inode and size: looked
+ * at under the disk's guard, never through a link.  %FALSE too when the disk
+ * is away or cannot be read (axis-books-import.c). */
+gboolean
+axis_books_file_seen(
+	AxisBooks   *self,
+	gint64       volume_id,
+	const gchar *root_path,
+	const gchar *rel_path,
+	gint64       ino,
+	gint64       size
+);
 
 /* ── Identification (axis-books-identify.c, stage 3) ───────────── */
 

@@ -674,10 +674,52 @@ read_mobi(
 
 /* ── PDF ────────────────────────────────────────────────────────── */
 
+/* Whether the trailer that the last "startxref" of @tail points to names
+ * /Encrypt: a PDF of many objects (1.5 on) whose trailer is the dictionary of
+ * a cross-reference stream, which comes before that stream's data and may be
+ * more than AXIS_BOOK_FILE_PDF_TAIL bytes from the end.  The
+ * AXIS_BOOK_FILE_PDF_TAIL bytes from the offset that it gives are read; an
+ * offset that is no number, or not within the file, tells nothing. */
+static gboolean
+xref_encrypted(
+	const Source *src,
+	const guint8 *tail,
+	gsize         tail_len
+){
+	static const gchar mark[] = "startxref";
+	const gsize n = sizeof(mark) - 1;
+	g_autofree guint8 *part = NULL;
+	guint64 offset = 0;
+	gboolean digits = FALSE;
+	gboolean found = FALSE;
+	gsize length;
+	gsize at;
+	gsize p;
+
+	/* The last "startxref". */
+	for (at = tail_len >= n ? tail_len - n + 1 : 0; at > 0 && !found; at--)
+		found = memcmp(tail + at - 1, mark, n) == 0;
+	if (!found)
+		return FALSE;
+	for (p = at + n; p < tail_len && (tail[p] == ' ' || tail[p] == '\r' || tail[p] == '\n' || tail[p] == '\t'); p++)
+		;
+	for (; p < tail_len && g_ascii_isdigit(tail[p]) && offset <= src->size; p++) {
+		offset = offset * 10 + (guint64)(tail[p] - '0');
+		digits = TRUE;
+	}
+	if (!digits || offset >= src->size)
+		return FALSE;
+	length = (gsize)MIN(src->size - offset, (guint64)AXIS_BOOK_FILE_PDF_TAIL);
+	part = g_malloc(MAX(length, 1));
+	return read_exact(src, offset, part, length) && find(part, length, "/Encrypt") >= 0;
+}
+
 /* The header in the first 1024 bytes, the end in the last
- * AXIS_BOOK_FILE_PDF_TAIL, and an /Encrypt in either the end's trailer or
- * the first AXIS_BOOK_FILE_PDF_HEAD bytes: a linearized PDF may name it only
- * in its first-page trailer, which comes right after its first object. */
+ * AXIS_BOOK_FILE_PDF_TAIL, and an /Encrypt in the end's trailer, in the first
+ * AXIS_BOOK_FILE_PDF_HEAD bytes (a linearized PDF may name it only in its
+ * first-page trailer, which comes right after its first object), or in the
+ * AXIS_BOOK_FILE_PDF_TAIL bytes from where the last "startxref" points
+ * (xref_encrypted()). */
 static void
 read_pdf(
 	const Source *src,
@@ -701,6 +743,9 @@ read_pdf(
 	else if (find(head, head_len, "/Encrypt") >= 0)
 		refuse(file, AXIS_BOOK_FILE_LOCKED, "its start names an /Encrypt dictionary (the first-page trailer of a "
 			"linearized PDF): it is locked");
+	else if (xref_encrypted(src, tail, tail_len))
+		refuse(file, AXIS_BOOK_FILE_LOCKED, "its cross-reference stream, which is its trailer, names an /Encrypt "
+			"dictionary: it is locked");
 }
 
 /* ── Reading ────────────────────────────────────────────────────── */

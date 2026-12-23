@@ -6755,6 +6755,565 @@ test_force_others(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* ── What goes by itself, and what waits (attack on Books, part A) ── */
+
+/*
+ * (Attack on Books, part A, findings 1 to 3; design.md section 7, "Which
+ * second copy goes by itself".)  The rule that offers or files a book is
+ * not the one that removes a file: a second copy goes by itself only when
+ * Axis knows it to be a copy of a file of its book that it sees on its disk
+ * now (the same SHA-256, or the same title, author and language, given by
+ * the file itself, and not clearly longer).  In every doubt it waits.
+ */
+
+/* An EPUB of @title by Ann Example in @language (two letters). */
+static GByteArray *
+in_language(
+	const gchar *title,
+	const gchar *isbn,
+	const gchar *language,
+	gchar        fill
+){
+	GByteArray *epub = axis_test_books_epub(title, "Ann Example", isbn, NULL, 12000, fill);
+	gchar *at = memmem(epub->data, epub->len, "<dc:language>en", strlen("<dc:language>en"));
+
+	g_assert_nonnull(at);
+	memcpy(at + strlen("<dc:language>"), language, 2);
+	return epub;
+}
+
+/* A PDF of @fill, past 10 KiB: it says nothing of itself. */
+static GByteArray *
+a_pdf(gchar fill)
+{
+	static const gchar end[] = "\ntrailer <</Root 1 0 R>>\nstartxref\n0\n%%EOF\n";
+	GByteArray *pdf = g_byte_array_new();
+	g_autofree gchar *pad = g_strnfill(20000, fill);
+
+	g_byte_array_append(pdf, (const guint8 *)"%PDF-1.4\n%", 10);
+	g_byte_array_append(pdf, (const guint8 *)pad, 20000);
+	g_byte_array_append(pdf, (const guint8 *)end, sizeof(end) - 1);
+	return pdf;
+}
+
+/* @rel of the import folder is there, as it was put, and its row waits:
+ * never "gone second_copy". */
+static void
+expect_kept(
+	Fixture         *fx,
+	const gchar     *rel,
+	const GByteArray *bytes
+){
+	g_autofree gchar *path = inbox_path(fx, rel);
+	g_auto(GStrv) parts = g_strsplit(rel, "'", -1);
+	g_autofree gchar *quoted = g_strjoinv("''", parts);
+	g_autofree gchar *state = state_of(fx, quoted);
+
+	if (!same_bytes(path, bytes->data, bytes->len) || state == NULL || g_str_has_prefix(state, "gone") ||
+	    g_str_has_prefix(state, "done"))
+		g_error("%s: %s, and %s in the import folder", rel, state != NULL ? state : "no row", exists(path) ?
+			"still" : "no longer");
+}
+
+/* Files that are not a second copy of "The Saltmere Ledger", by the same
+ * author, put beside it one at a time: each waits, and none goes to the
+ * recycle folder.  (The stand-in provider knows only the first book, so the
+ * match takes each of them for it, as a provider does for a sequel, a part
+ * or a companion it does not list.) */
+static void
+test_not_a_copy(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *title;
+		const gchar *isbn;
+		const gchar *language;
+		const gchar *why;	/* what the card says, or %NULL for a file that waits otherwise */
+	} drops[] = {
+		{ "The Saltmere Ledger: Embers", NULL, "en", "its title is not the one of the file that Axis has" },
+		{ "The Saltmere Ledger: Book Two", NULL, "en", "its title is not the one" },
+		{ "The Saltmere Ledger (The Saltmere Ledger #2)", NULL, "en", "its title is not the one" },
+		{ "The Saltmere Ledger (Saltmere Series Part 2 of 2)", NULL, "en", "its title is not the one" },
+		{ "The Saltmere Ledger: The Graphic Novel", NULL, "en", NULL },
+		{ "The Saltmere Ledger: The Official Companion", NULL, "en", "its title is not the one" },
+		{ "The Saltmere Ledger: Recipes from the Harbour", NULL, "en", "its title is not the one" },
+		{ "The Saltmere Ledger", NULL, "fr", "it is in another language than the file that Axis has" },
+		{ "Le Registre de Saltmere", AXIS_TEST_BOOKS_EBOOK, "fr", NULL },
+		{ "The Saltmere Ledger 2", NULL, "en", NULL },
+		{ "The Saltmere Ledger, Book Two", NULL, "en", NULL },
+		{ "The Saltmere Ledger II", NULL, "en", NULL },
+		{ "The Saltmere Ledger (Volume 2)", NULL, "en", NULL },
+		{ "The Saltmere Ledger Omnibus", NULL, "en", NULL },
+		{ "The Saltmere Ledger (Sample)", NULL, "en", NULL },
+	};
+	g_autoptr(GByteArray) first = saltmere('a');
+	g_autofree gchar *one = inbox_path(fx, "one.epub");
+	guint i;
+
+	put(one, first->data, first->len);
+	settle(fx);
+	expect_state(fx, "one.epub", "done");
+	for (i = 0; i < G_N_ELEMENTS(drops); i++) {
+		g_autoptr(GByteArray) epub = in_language(drops[i].title, drops[i].isbn, drops[i].language, (gchar)('b' + i));
+		g_autofree gchar *name = g_strdup_printf("drop%02u.epub", i);
+		g_autofree gchar *path = inbox_path(fx, name);
+		g_autofree gchar *state = NULL;
+		g_autofree gchar *text = NULL;
+
+		put(path, epub->data, epub->len);
+		settle(fx);
+		run(fx);
+		state = state_of(fx, name);
+		text = q(fx, "SELECT coalesce(reason_text, '') FROM book_import_item WHERE path = '%s'", name);
+		g_test_message("\"%s\" (%s): %s: %s", drops[i].title, drops[i].language, state, text);
+		expect_kept(fx, name, epub);
+		if (drops[i].why != NULL) {
+			g_assert_cmpstr(state, ==, "duplicate has_file");
+			g_assert_nonnull(strstr(text, "Axis does not move this file to the recycle folder by itself, since it does "
+				"not know that it is a copy of that one: "));
+			g_assert_nonnull(strstr(text, drops[i].why));
+			g_assert_nonnull(strstr(text, "Select Force import to file it in place of the book's file"));
+		}
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_removal"), ==, 0);
+}
+
+/* The real shapes of a second copy, which still go by themselves: the book's
+ * file, then the copy. */
+typedef enum
+{
+	SHAPE_MOBI,		/* the same title in EPUB and MOBI */
+	SHAPE_ARTICLE,		/* "The Saltmere Ledger" beside "Saltmere Ledger" */
+	SHAPE_LABEL,		/* "The Saltmere Ledger: A Novel" beside "The Saltmere Ledger" */
+	SHAPE_RECORD_SUBTITLE,	/* the book's record has a subtitle that neither file gives */
+	SHAPE_BOOK_TWO,		/* "The Saltmere Ledger: Book Two" beside the same */
+	SHAPE_AUTHORS,		/* two authors in another order */
+	SHAPE_SHORTER,		/* the copy is shorter than the book's file */
+	SHAPE_SAME_BYTES,	/* a PDF, which says nothing, with the bytes of the book's file */
+	SHAPE_LONGER,		/* (waits) the copy is clearly longer: the book's file may be a sample */
+	SHAPE_PDF		/* (waits) a PDF beside an EPUB: it says nothing of itself */
+} Shape;
+
+static void
+test_copy_goes(Fixture *fx, gconstpointer data)
+{
+	Shape shape = (Shape)GPOINTER_TO_INT(data);
+	g_autoptr(GByteArray) book = NULL;
+	g_autoptr(GByteArray) copy = NULL;
+	const gchar *book_rel = "first/book.epub";
+	const gchar *copy_rel = "later/copy.epub";
+	gboolean goes = shape != SHAPE_LONGER && shape != SHAPE_PDF;
+	g_autofree gchar *copy_path = NULL;
+	g_autofree gchar *book_path = NULL;
+	g_autofree gchar *text = NULL;
+
+	switch (shape) {
+	case SHAPE_MOBI:
+		book = saltmere('a');
+		copy = saltmere_mobi();
+		copy_rel = "later/copy.mobi";
+		break;
+	case SHAPE_ARTICLE:
+		book = axis_test_books_epub("Saltmere Ledger", "Ann Example", NULL, NULL, 12000, 'a');
+		copy = saltmere('b');
+		break;
+	case SHAPE_LABEL:
+		book = saltmere('a');
+		copy = axis_test_books_epub("The Saltmere Ledger: A Novel", "Ann Example", NULL, NULL, 12000, 'b');
+		break;
+	case SHAPE_RECORD_SUBTITLE:
+		book = saltmere('a');
+		copy = saltmere('b');
+		break;
+	case SHAPE_BOOK_TWO:
+		book = axis_test_books_epub("The Saltmere Ledger: Book Two", "Ann Example", NULL, NULL, 12000, 'a');
+		copy = axis_test_books_epub("The Saltmere Ledger: Book Two", "Ann Example", NULL, NULL, 13000, 'b');
+		break;
+	case SHAPE_AUTHORS:
+		book = axis_test_books_epub("A Quiet Orchard", "Bo Sample; Ann Example", NULL, NULL, 12000, 'a');
+		copy = axis_test_books_epub("A Quiet Orchard", "Ann Example; Bo Sample", NULL, NULL, 12000, 'b');
+		break;
+	case SHAPE_SHORTER:
+		book = three_novels("The Saltmere Ledger", 100);
+		copy = three_novels("The Saltmere Ledger", 30);
+		break;
+	case SHAPE_LONGER:
+		book = three_novels("The Saltmere Ledger", 30);
+		copy = three_novels("The Saltmere Ledger", 100);
+		break;
+	case SHAPE_SAME_BYTES:
+	case SHAPE_PDF:
+	default:
+		book = shape == SHAPE_PDF ? saltmere('a') : a_pdf('a');
+		copy = a_pdf('a');
+		book_rel = shape == SHAPE_PDF ? "Ann Example/The Saltmere Ledger/book.epub" :
+			"Ann Example/The Saltmere Ledger/The Saltmere Ledger.pdf";
+		copy_rel = "Ann Example - The Saltmere Ledger/The Saltmere Ledger.pdf";
+		break;
+	}
+	book_path = inbox_path(fx, book_rel);
+	copy_path = inbox_path(fx, copy_rel);
+	put(book_path, book->data, book->len);
+	settle(fx);
+	expect_state(fx, book_rel, "done");
+	if (shape == SHAPE_RECORD_SUBTITLE)
+		axis_test_db_exec(fx->t->db, "UPDATE meta_title SET subtitle = 'An Account of the Harbour'"
+			" WHERE id = (SELECT title_id FROM book)");
+	put(copy_path, copy->data, copy->len);
+	settle(fx);
+	run(fx);
+	text = q(fx, "SELECT state || ' ' || coalesce(reason, '-') || ': ' || coalesce(reason_text, '')"
+		" FROM book_import_item WHERE path = '%s'", copy_rel);
+	g_test_message("%s", text);
+	if (goes) {
+		expect_state(fx, copy_rel, "gone second_copy");
+		g_assert_true(same_bytes(in_recycle(fx, copy_rel), copy->data, copy->len));
+		g_assert_false(exists(copy_path));
+	} else {
+		expect_kept(fx, copy_rel, copy);
+		g_assert_nonnull(strstr(text, shape == SHAPE_LONGER ? "it is clearly longer than the file that Axis has, which "
+			"may be a sample or cut short" : "it does not give a title and an author of its own, inside it"));
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 1);
+}
+
+/* (Finding 2.)  The book's file is not on its disk, though the library's
+ * index still lists it: taken away by hand since the last scan, moved into
+ * the import folder itself, its library folder away, or its disk dead.  The
+ * copy put into the import folder may be the only one there is: it waits,
+ * its card names the file that Axis cannot see and says to scan the library,
+ * and the run does not take it up again before a file of the book changes in
+ * the index or an hour passes.  Once a scan finds the book's file gone, the
+ * copy is filed as the book's file. */
+typedef enum
+{
+	UNSEEN_REMOVED,		/* a person's rm */
+	UNSEEN_MOVED_IN,	/* the library's own file moved into the import folder */
+	UNSEEN_FOLDER_AWAY,	/* the Books folder renamed */
+	UNSEEN_DISK_DEAD	/* the book's disk gone for good; the import folder files elsewhere now */
+} Unseen;
+
+static void
+test_copy_unseen(Fixture *fx, gconstpointer data)
+{
+	Unseen how = (Unseen)GPOINTER_TO_INT(data);
+	g_autoptr(GByteArray) first = saltmere('a');
+	g_autoptr(GByteArray) second = saltmere('b');
+	g_autofree gchar *one = inbox_path(fx, "one.epub");
+	g_autofree gchar *copy_rel = g_strdup(how == UNSEEN_MOVED_IN ? "again/saltmere.epub" : "backup/saltmere.epub");
+	g_autofree gchar *copy = inbox_path(fx, copy_rel);
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *again = NULL;
+	g_autofree gchar *disk2 = NULL;
+	const GByteArray *put_in = how == UNSEEN_MOVED_IN ? first : second;
+
+	if (how == UNSEEN_DISK_DEAD) {
+		gint64 volume2;
+		gint64 shelf2;
+
+		disk2 = axis_test_library_disk(fx->t, "disk2");
+		volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+		shelf2 = axis_test_library_add_root(fx->t, volume2, disk2, "shelf", AXIS_MEDIA_BOOKS);
+		g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+		files_into(fx, shelf2);
+		g_free(filed);
+		filed = g_build_filename(disk2, "shelf", FILED, NULL);
+	}
+	put(one, first->data, first->len);
+	settle(fx);
+	g_assert_true(same_bytes(filed, first->data, first->len));
+	switch (how) {
+	case UNSEEN_REMOVED:
+		g_assert_cmpint(g_unlink(filed), ==, 0);
+		put(copy, second->data, second->len);
+		break;
+	case UNSEEN_MOVED_IN: {
+		g_autofree gchar *dir = g_path_get_dirname(copy);
+
+		g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+		g_assert_cmpint(g_rename(filed, copy), ==, 0);
+		break;
+	}
+	case UNSEEN_FOLDER_AWAY: {
+		g_autofree gchar *shelf = shelf_path(fx, "");
+		g_autofree gchar *away = g_build_filename(fx->disk, "books.away", NULL);
+
+		g_assert_cmpint(g_rename(shelf, away), ==, 0);
+		put(copy, second->data, second->len);
+		break;
+	}
+	case UNSEEN_DISK_DEAD:
+	default: {
+		g_autofree gchar *dead = g_strconcat(disk2, ".dead", NULL);
+
+		g_assert_cmpint(g_rename(disk2, dead), ==, 0);
+		(void)axis_storage_check_all(fx->t->storage, NULL, NULL);
+		files_into(fx, fx->shelf);
+		/* (files_into() switches the clean-up off; it is on by default.) */
+		axis_test_db_exec(fx->t->db, "UPDATE book_import_folder SET cleanup = true");
+		put(copy, second->data, second->len);
+		break;
+	}
+	}
+	settle(fx);
+	run(fx);
+	expect_kept(fx, copy_rel, put_in);
+	expect_state(fx, copy_rel, "duplicate has_file");
+	text = q(fx, "SELECT reason_text FROM book_import_item WHERE path = '%s'", copy_rel);
+	g_test_message("%s", text);
+	{
+		g_autofree gchar *names = g_strdup_printf("This book has a file in the library's index, %s: Ann Example/The "
+			"Saltmere Ledger/The Saltmere Ledger - Ann Example.epub (EPUB, ", how == UNSEEN_DISK_DEAD ? "shelf" :
+			"books");
+		g_autofree gchar *scan = g_strdup_printf("So this file may be the only copy of the book there is, and Axis "
+			"does not move it to the recycle folder. Scan the library folder %s, then try again: Axis looks at this "
+			"file again by itself once the library's files change, and in an hour.", how == UNSEEN_DISK_DEAD ?
+			"shelf" : "books");
+
+		g_assert_nonnull(strstr(text, names));
+		g_assert_nonnull(strstr(text, "but Axis cannot see it on its disk now: "));
+		g_assert_nonnull(strstr(text, how == UNSEEN_DISK_DEAD ? "Disk two" : "it is not there"));
+		g_assert_nonnull(strstr(text, scan));
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	/* Not taken up again by itself meanwhile. */
+	before = q(fx, "SELECT updated_at FROM book_import_item WHERE path = '%s'", copy_rel);
+	later(fx, 600);
+	run(fx);
+	again = q(fx, "SELECT updated_at FROM book_import_item WHERE path = '%s'", copy_rel);
+	g_assert_cmpstr(before, ==, again);
+	/* An hour on: looked at again, and it still waits. */
+	later(fx, 3600);
+	run(fx);
+	g_free(again);
+	again = q(fx, "SELECT updated_at FROM book_import_item WHERE path = '%s'", copy_rel);
+	g_assert_cmpstr(before, !=, again);
+	expect_kept(fx, copy_rel, put_in);
+	if (how != UNSEEN_REMOVED)
+		return;
+	/* The library scanned: the book's file is gone, and the copy is the
+	 * book's file now. */
+	{
+		g_autoptr(AxisScanResult) one_scan = axis_test_library_scan(fx->t, fx->shelf);
+		g_autoptr(AxisScanResult) two_scan = axis_test_library_scan(fx->t, fx->shelf);
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM library_file WHERE state = 'present' AND rel_path LIKE '%.epub'"), ==,
+		0);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, copy_rel, "done");
+	g_assert_true(same_bytes(filed, second->data, second->len));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+}
+
+/* (Finding 1, b and c.)  Files that say nothing of themselves (PDFs) in the
+ * folder of a book, which its folders' names alone would make that book: a
+ * map, errata, a guide or a part of it waits, and is never taken for a second
+ * copy; of two that fit the book alike, neither is filed; one alone is
+ * filed. */
+static void
+test_says_nothing(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const beside[] = {
+		"Ann Example/The Saltmere Ledger/maps.pdf",
+		"Ann Example/The Saltmere Ledger/errata.pdf",
+		"Ann Example/The Saltmere Ledger/The Saltmere Ledger - Maps.pdf",
+		"Ann Example/The Saltmere Ledger/Workbook/exercises.pdf",
+		"Ann Example/The Saltmere Ledger/Ann Example - The Saltmere Ledger (Teacher's Guide).pdf",
+		"Ann Example - The Saltmere Ledger/interview with the author.pdf",
+		"The Saltmere Ledger - reading group questions.pdf",
+	};
+	g_autoptr(GByteArray) epub = saltmere('a');
+	g_autofree gchar *one = inbox_path(fx, "Ann Example/The Saltmere Ledger/The Saltmere Ledger.epub");
+	guint i;
+
+	put(one, epub->data, epub->len);
+	for (i = 0; i < G_N_ELEMENTS(beside); i++) {
+		g_autoptr(GByteArray) pdf = a_pdf((gchar)('b' + i));
+		g_autofree gchar *path = inbox_path(fx, beside[i]);
+
+		put(path, pdf->data, pdf->len);
+	}
+	for (i = 0; i < 4; i++)
+		settle(fx);
+	expect_state(fx, "Ann Example/The Saltmere Ledger/The Saltmere Ledger.epub", "done");
+	for (i = 0; i < G_N_ELEMENTS(beside); i++) {
+		g_autoptr(GByteArray) pdf = a_pdf((gchar)('b' + i));
+		g_auto(GStrv) parts = g_strsplit(beside[i], "'", -1);
+		g_autofree gchar *quoted = g_strjoinv("''", parts);
+		g_autofree gchar *state = state_of(fx, quoted);
+
+		g_test_message("%-90s %s", beside[i], state);
+		expect_kept(fx, beside[i], pdf);
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 1);
+}
+
+/* A book that is PDF only, in its folder: with a map beside it, the book is
+ * filed and the map waits; in two parts, neither is filed and both say why;
+ * alone, it is filed. */
+static void
+test_pdf_folder(Fixture *fx, gconstpointer data)
+{
+	gint which = GPOINTER_TO_INT(data);
+	const gchar *book = which == 1 ? "Ann Example/The Saltmere Ledger/The Saltmere Ledger, part 1.pdf" :
+		"Ann Example/The Saltmere Ledger/The Saltmere Ledger.pdf";
+	const gchar *extra = which == 0 ? "Ann Example/The Saltmere Ledger/Map of Saltmere.pdf" : which == 1 ?
+		"Ann Example/The Saltmere Ledger/The Saltmere Ledger, part 2.pdf" : NULL;
+	g_autoptr(GByteArray) real = a_pdf('B');
+	g_autoptr(GByteArray) other = a_pdf('m');
+	g_autofree gchar *a = inbox_path(fx, book);
+	g_autofree gchar *filed = shelf_path(fx, "Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.pdf");
+	guint i;
+
+	put(a, real->data, real->len);
+	if (extra != NULL) {
+		g_autofree gchar *b = inbox_path(fx, extra);
+
+		put(b, other->data, other->len);
+	}
+	for (i = 0; i < 3; i++)
+		settle(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	switch (which) {
+	case 0:
+		expect_state(fx, book, "done");
+		g_assert_true(same_bytes(filed, real->data, real->len));
+		expect_kept(fx, extra, other);
+		expect_state(fx, extra, "waiting folder_differs");
+		expect_in(fx, "its name says that it is something else than \"The Saltmere Ledger\" by Ann Example, which its "
+			"folders name", "SELECT reason_text FROM book_import_item WHERE path = '%s'", extra);
+		break;
+	case 1: {
+		g_autofree gchar *one_text = q(fx, "SELECT reason_text FROM book_import_item WHERE path = '%s'", book);
+
+		g_test_message("%s", one_text);
+		expect_kept(fx, book, real);
+		expect_kept(fx, extra, other);
+		expect_state(fx, book, "waiting folder_alike");
+		expect_state(fx, extra, "waiting folder_alike");
+		g_assert_false(exists(filed));
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
+		g_assert_nonnull(strstr(one_text, "This file and The Saltmere Ledger, part 2.pdf, in the same folder, give no "
+			"title of their own, and the folder's names fit them all to The Saltmere Ledger by Ann Example: Axis cannot "
+			"tell which of them is the book (a map or a guide beside it, or a book in parts, say), so it files none of "
+			"them. Choose the book for the file that is it, and delete or dismiss the other."));
+		/* The book offered, and chosen: filed, the other part waits. */
+		g_assert_cmpint(n(fx, "SELECT jsonb_array_length(candidates) FROM book_import_item WHERE path = '"
+			"Ann Example/The Saltmere Ledger/The Saltmere Ledger, part 1.pdf'"), ==, 1);
+		{
+			g_autoptr(GError) error = NULL;
+			gint64 title_id = n(fx, "SELECT (candidates->0->>'t')::bigint FROM book_import_item WHERE path = '"
+				"Ann Example/The Saltmere Ledger/The Saltmere Ledger, part 1.pdf'");
+
+			g_assert_true(axis_books_import_item_choose(fx->books, item_of(fx, book), title_id, "root", &error));
+			g_assert_no_error(error);
+		}
+		run(fx);
+		expect_state(fx, book, "done");
+		expect_state(fx, extra, "waiting folder_alike");
+		break;
+	}
+	default:
+		expect_state(fx, book, "done");
+		g_assert_true(same_bytes(filed, real->data, real->len));
+		break;
+	}
+}
+
+/* (Finding 3.)  An omnibus whose list of editions also names the ISBN of
+ * the novel in it (a librarian's slip, or an ISBN that a publisher used
+ * twice): two works of one provider are never one by an ISBN, so the novel
+ * keeps its record and its file, and the omnibus is a book of its own. */
+#define OMNI_KEY  "OL9300001W"
+#define OMNI_ISBN "9780000000033"
+
+static void
+omni_handle(
+	const AxisTestPlexRequest *request,
+	AxisTestPlexAnswer        *answer,
+	gpointer                   user_data
+){
+	const gchar *asked = request->query != NULL ? request->query : "";
+	const gchar *file = NULL;
+	gchar *text = NULL;
+	gsize length = 0;
+
+	(void)user_data;
+	if (strcmp(request->path, "/search.json") != 0) {
+		answer->status = 404;
+		return;
+	}
+	if (strstr(asked, OMNI_KEY) != NULL)
+		text = g_strdup("{\"numFound\": 1, \"docs\": [{\"key\": \"/works/" OMNI_KEY "\", \"author_name\": [\"Ann Example\"],"
+			" \"author_key\": [\"OL9000001A\"], \"first_publish_year\": 2022}]}");
+	else if (strstr(asked, "q=key:/works/OL9000001W") != NULL)
+		file = "tests/fixtures/openlibrary/people-OL9000001W.json";
+	else
+		file = "tests/fixtures/openlibrary/search-works.json";
+	if (file != NULL)
+		g_assert_true(g_file_get_contents(file, &text, &length, NULL));
+	answer->status = 200;
+	answer->content_type = g_strdup("application/json");
+	answer->body = g_bytes_new_take(text, strlen(text));
+}
+
+static void
+ol_route(
+	Fixture     *fx,
+	const gchar *path,
+	const gchar *text
+){
+	g_autoptr(GBytes) bytes = g_bytes_new(text, strlen(text));
+
+	axis_test_plex_route_full(fx->ol->api, path, 200, "application/json", bytes, NULL);
+}
+
+static void
+test_shared_isbn(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) novel = axis_test_books_epub("The Saltmere Ledger", "Ann Example", AXIS_TEST_BOOKS_PAPERBACK,
+		NULL, 12000, 'n');
+	g_autoptr(GByteArray) omnibus = axis_test_books_epub("The Saltmere Omnibus", "Ann Example", OMNI_ISBN, NULL, 30000,
+		'o');
+	g_autofree gchar *one = inbox_path(fx, "novel.epub");
+	g_autofree gchar *two = inbox_path(fx, "omnibus.epub");
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+
+	axis_test_plex_set_handler(fx->ol->api, omni_handle, NULL);
+	ol_route(fx, "/isbn/" OMNI_ISBN ".json", "{\"key\": \"/books/OL9300101M\", \"title\": \"The Saltmere Omnibus\","
+		" \"works\": [{\"key\": \"/works/" OMNI_KEY "\"}], \"isbn_13\": [\"" OMNI_ISBN "\"]}");
+	ol_route(fx, "/works/" OMNI_KEY ".json", "{\"key\": \"/works/" OMNI_KEY "\", \"title\": \"The Saltmere Omnibus\","
+		" \"authors\": [{\"author\": {\"key\": \"/authors/OL9000001A\"}}], \"type\": {\"key\": \"/type/work\"}}");
+	ol_route(fx, "/works/" OMNI_KEY "/editions.json", "{\"size\": 2, \"entries\": [{\"key\": \"/books/OL9300101M\","
+		" \"title\": \"The Saltmere Omnibus\", \"isbn_13\": [\"" OMNI_ISBN "\"]}, {\"key\": \"/books/OL9300102M\","
+		" \"title\": \"The Saltmere Omnibus\", \"isbn_13\": [\"" AXIS_TEST_BOOKS_PAPERBACK "\"]}]}");
+	put(one, novel->data, novel->len);
+	settle(fx);
+	expect_state(fx, "novel.epub", "done");
+	before = q(fx, "SELECT title || ' ' || provider_id FROM meta_title WHERE id = (SELECT title_id FROM book"
+		" ORDER BY id LIMIT 1)");
+	put(two, omnibus->data, omnibus->len);
+	settle(fx);
+	settle(fx);
+	after = q(fx, "SELECT title || ' ' || provider_id FROM meta_title WHERE id = (SELECT title_id FROM book"
+		" ORDER BY id LIMIT 1)");
+	g_test_message("the first book was \"%s\" and is \"%s\"", before, after);
+	g_assert_cmpstr(before, ==, after);
+	g_assert_cmpstr(before, ==, "The Saltmere Ledger OL9000001W");
+	expect_state(fx, "omnibus.epub", "done");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -6907,6 +7466,37 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/what-hangs-on-the-name", Fixture,
 		GINT_TO_POINTER(FORCE_SAME_NAME), test_force_what_hangs);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/with-cleanup", Fixture, NULL, test_force_with_cleanup);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/not-a-copy", Fixture, NULL, test_not_a_copy);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/mobi", Fixture, GINT_TO_POINTER(SHAPE_MOBI), test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/article", Fixture, GINT_TO_POINTER(SHAPE_ARTICLE),
+		test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/label", Fixture, GINT_TO_POINTER(SHAPE_LABEL), test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/record-subtitle", Fixture,
+		GINT_TO_POINTER(SHAPE_RECORD_SUBTITLE), test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/book-two", Fixture, GINT_TO_POINTER(SHAPE_BOOK_TWO),
+		test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/authors", Fixture, GINT_TO_POINTER(SHAPE_AUTHORS),
+		test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/shorter", Fixture, GINT_TO_POINTER(SHAPE_SHORTER),
+		test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/goes/same-bytes", Fixture, GINT_TO_POINTER(SHAPE_SAME_BYTES),
+		test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/waits/longer", Fixture, GINT_TO_POINTER(SHAPE_LONGER),
+		test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/waits/pdf", Fixture, GINT_TO_POINTER(SHAPE_PDF), test_copy_goes);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/unseen/removed", Fixture, GINT_TO_POINTER(UNSEEN_REMOVED),
+		test_copy_unseen);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/unseen/moved-in", Fixture, GINT_TO_POINTER(UNSEEN_MOVED_IN),
+		test_copy_unseen);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/unseen/folder-away", Fixture, GINT_TO_POINTER(UNSEEN_FOLDER_AWAY),
+		test_copy_unseen);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/copy/unseen/disk-dead", Fixture, GINT_TO_POINTER(UNSEEN_DISK_DEAD),
+		test_copy_unseen);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/says-nothing/beside", Fixture, NULL, test_says_nothing);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/says-nothing/map", Fixture, GINT_TO_POINTER(0), test_pdf_folder);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/says-nothing/parts", Fixture, GINT_TO_POINTER(1), test_pdf_folder);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/says-nothing/alone", Fixture, GINT_TO_POINTER(2), test_pdf_folder);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/shared-isbn", Fixture, NULL, test_shared_isbn);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/worse-and-none", Fixture, NULL, test_force_worse_and_none);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/retention", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
 		test_force_retention);
