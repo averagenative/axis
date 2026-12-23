@@ -821,7 +821,7 @@ Part 2, tests:
 - [x] 9.50 One test for each of the rules P1 to P20, named by its number, in `tests/test-portal-api.c` and `tests/test-portal.c`.
 - [x] 9.51 Seeds of the two fuzz targets for each new member.
 
-Part 2, the review (someone who did not write the code; the API and the portal, by reading and by tests of their own; not fuzzing, a container, clang or a real browser):
+Part 2, the review (an automated reviewer that wrote none of the code; the API and the portal, by reading and by tests of its own; not fuzzing, a container, clang or a real browser):
 
 - [x] 9.52 At most two threads of the API wait for a book's record (`/portal/api/books/review-threads-that-wait`).
 - [x] 9.53 A page of a book that a person who is not an administrator opens is not a view (`/portal/api/books/review-not-viewed`).
@@ -829,7 +829,7 @@ Part 2, the review (someone who did not write the code; the API and the portal, 
 - [x] 9.55 A search of books that the share refuses gives back its entry in the portal's searches (`/portal/api/books/review-refused-search-not-counted`).
 - [x] 9.56 A refusal of a session that waits keeps what was typed (`/portal/books/waiting-search-keeps-text`, `tests/test-portal.c`).
 - [x] 9.57 The design says beside P5 that the portal may give out a cover for up to 10 minutes after Books is off.
-- [x] 9.58 These fixes read by someone who did not write them.
+- [x] 9.58 These fixes read by another session than the one that wrote them.
 
 ## 11. Stage 6b: IRC (hard, after stage 6)
 

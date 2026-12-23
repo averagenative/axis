@@ -1820,12 +1820,13 @@ who did not write the code, not a guarantee.
 - A search that a limit refuses is answered with the search page, which keeps
   what the person typed and says when to try again, and no longer with a page
   of its own.
-- Someone who did not write the code reviewed it, by reading it and by tests
-  of their own against a copy of the daemon and the portal. That review did
-  not cover fuzzing, a container build, another compiler, a real browser or
-  a real provider, and nobody reviewed the changes that followed it. It
-  found nothing by which a person without an account reaches a book, and six
-  smaller things, which are mended: at most two of the API's four threads wait
+- An automated reviewer, an AI agent session that wrote none of the code,
+  reviewed books in the portal on 2026-12-23, by reading and by tests of its
+  own against a copy of the daemon and the portal. No person has reviewed
+  them. The review did not cover fuzzing, a container build, another
+  compiler, a real browser or a real provider. It found nothing by which
+  somebody without an account reaches a book, and six smaller things. Five
+  are mended, and the last point of this list describes the sixth: at most two of the API's four threads wait
   for a book's record at once, so one person's reloads cannot make others
   wait; a page of a book that a person who is not an administrator opens no
   longer makes the refresh job ask a provider about it; a title that an
