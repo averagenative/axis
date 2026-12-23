@@ -7,7 +7,8 @@
 #       What a requester does, as a browser does it: opens the login page of
 #       the portal at BASE (a URL; TLS is not verified), sending HOST as the
 #       Host header (empty: none), logs in as USER, opens the page of the
-#       title numbered TITLE, asks for it (a movie), and opens "My requests".
+#       title numbered TITLE, asks for it (a movie or a book), and opens
+#       "My requests".
 #       With CLIENT, the client plays the reverse proxy itself: every request
 #       carries X-Forwarded-Proto: https and X-Forwarded-For: CLIENT (for a
 #       check that has no proxy; the portal must list this client's address
@@ -123,14 +124,14 @@ def fetch_location(opener, request):
         return 0, ""
 
 
-def csrf_value(page, action):
-    """The _csrf field of the form that posts to @action."""
+def field_value(page, action, name):
+    """The hidden field @name of the form that posts to @action."""
     start = page.find('action="%s"' % action)
     if start < 0:
         return ""
     end = page.find("</form>", start)
     for tag in re.findall(r"<input[^>]*>", page[start : end if end > 0 else len(page)]):
-        if 'name="_csrf"' in tag:
+        if 'name="%s"' % name in tag:
             match = re.search(r'value="([^"]*)"', tag)
             if match:
                 return match.group(1)
@@ -150,7 +151,7 @@ def ask(base, host, user, password, title, client):
     if status != 200:
         return
     form = urllib.parse.urlencode(
-        {"_csrf": csrf_value(page, "/login"), "username": user, "password": password}
+        {"_csrf": field_value(page, "/login", "_csrf"), "username": user, "password": password}
     ).encode()
     status, _ = fetch(
         opener, urllib.request.Request(base + "/login", data=form, headers=headers, method="POST")
@@ -167,7 +168,10 @@ def ask(base, host, user, password, title, client):
     if status != 200:
         return
     form = urllib.parse.urlencode(
-        {"_csrf": csrf_value(page, path + "/request"), "kind": "movie"}
+        {
+            "_csrf": field_value(page, path + "/request", "_csrf"),
+            "kind": field_value(page, path + "/request", "kind"),
+        }
     ).encode()
     status, location = fetch_location(
         opener,

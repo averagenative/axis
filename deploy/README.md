@@ -1583,7 +1583,9 @@ That person can:
 - Ask for titles for those requesters, up to each person's quota and up to
   the daily limit for the portal (30 by default). Each request waits for an
   administrator unless that person is approved automatically.
-- Search for titles, up to 30 searches a minute.
+- Search for titles, up to 30 searches a minute. Searches for books are held
+  to less: the part of the details provider's questions that all people who
+  are not administrators share.
 - Show requesters false pages, and stop the portal.
 
 That person cannot:
@@ -1592,6 +1594,9 @@ That person cannot:
   a download client or a provider. None of them is in the container.
 - Act as an administrator or an ordinary user, or open any page of Axis
   through the portal API.
+- Read, download or send a book, or learn that Axis holds a file of one, its
+  format or where it came from. The portal API has no operation for it, for
+  any account.
 - Approve a request, choose a folder or a quality profile, or change or
   delete a file, a title, a download, an account or a setting.
 - Act for a requester who does not use the portal while it is held. The
@@ -1791,6 +1796,31 @@ who did not write the code, not a guarantee.
   Axis no longer knows, drops what its posts answered. The redirect's
   address holds the title's number and nothing else. A refusal still
   answers the post with its own page.
+
+- The portal and its API know books, while the Books module is on
+  (`add-books-module`, stage 7). No operation was added: there are eleven, and
+  none reads or gives out a book. The members `books`, `subtitle`, `authors`,
+  `series` and `holds` are new, and the kind `book`. `books` is what a portal
+  sends to say that it knows books, and in the answers of `whoami` and
+  `request` it is the person's limit for them. The others describe a book:
+  its subtitle, its authors, its first series with its place in it, and
+  whether it holds several books or is a part of one, each a text of at most
+  200 characters. `looks_from` of a book can be a month or a year. An answer
+  never says an ISBN, an edition, a language, a publisher, a provider, a
+  format, a folder, a file, a release, a source, or why a request waits. The
+  portal reads these members as strictly as the others, refuses a text that
+  is longer than Axis cuts it to, and shows each as text. A portal from before
+  this change keeps working with a newer Axis, and shows no books; so does
+  this portal with an older Axis.
+- A search for books, and the page of a book, ask the details provider in the
+  name of the person who is logged in, within the part of its questions that
+  people who are not administrators share. A cover is asked for by the title's
+  number alone. For the portal, Axis fetches a cover only from the image host
+  that it has for the provider, follows no redirect, and sends no key.
+- A search that a limit refuses is answered with the search page, which keeps
+  what the person typed and says when to try again, and no longer with a page
+  of its own.
+- The security review did not see any of this, and no person has reviewed it.
 
 #### What still holds
 

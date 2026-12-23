@@ -110,8 +110,8 @@ After that, each of these is optional and has its own page:
   nothing in them. Do not stop or remove them unless the person asks.
 - **Books are a module that is off.** Ask the person whether they want books,
   then switch the Books module on with them. Axis does not read Readarr.
-  People can ask for a book in Axis's own pages, and not in the request
-  portal yet. Following a series or an author needs Axis
+  People can then ask for a book as for a movie, in Axis's own pages and in
+  the request portal. Following a series or an author needs Axis
   signed in to Hardcover, which the person approves.
   [The modules](README.md#modules) lists what each module does not do.
 - **A direct source of books is the person's decision.** Don't install one or

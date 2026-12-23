@@ -72,6 +72,7 @@ typedef struct
 	gchar            *robin;	/* robin's proof */
 	gchar            *sam;		/* sam's proof */
 	gboolean          robin_ended;	/* the daemon no longer knows robin's proof */
+	gboolean          before_books;	/* the daemon is one of before its portal API knew books */
 } Fixture;
 
 /* ── The log ────────────────────────────────────────────────────── */
@@ -163,6 +164,10 @@ fill43(const gchar *prefix)
 	"{\"number\":2,\"episodes\":8,\"aired\":8,\"state\":\"requested\"}," \
 	"{\"number\":3,\"episodes\":8,\"aired\":5,\"state\":\"open\"}," \
 	"{\"number\":4,\"episodes\":8,\"aired\":0,\"state\":\"declined\"}]}"
+
+/* What a daemon of before answers to a member it does not know, to the byte. */
+#define NOT_DEFINED "{\"error\":\"invalid\",\"message\":\"the body has a member its operation does not define, or one " \
+	"twice\"}"
 
 /* What the stand-in answers when the test scripted nothing: a small daemon
  * that knows robin and sam, one movie (3) and one series (7). */
@@ -281,7 +286,10 @@ on_daemon_request(
 	/* No connection is kept: a stand-in that goes away is gone at once. */
 	soup_message_headers_replace(soup_server_message_get_response_headers(message), "Connection", "close");
 	answer = g_hash_table_lookup(fx->script, call->op);
-	if (answer != NULL) {
+	if (fx->before_books && strstr(call->body, "\"books\"") != NULL) {
+		soup_server_message_set_status(message, 422, NULL);
+		soup_server_message_set_response(message, "application/json", SOUP_MEMORY_COPY, NOT_DEFINED, strlen(NOT_DEFINED));
+	} else if (answer != NULL) {
 		soup_server_message_set_status(message, answer->status, NULL);
 		soup_server_message_set_response(message, answer->type, SOUP_MEMORY_COPY, answer->body, answer->length);
 	} else {
@@ -1093,13 +1101,13 @@ test_wire_bodies(void)
 	bodies[n].op = AXIS_PORTAL_BROWSE;
 	bodies[n++].body = axis_portal_wire_browse(proof, "top_rated", AXIS_PORTAL_KIND_IS_SERIES, 3, NULL);
 	bodies[n].op = AXIS_PORTAL_TITLE;
-	bodies[n++].body = axis_portal_wire_title(proof, 7);
+	bodies[n++].body = axis_portal_wire_title(proof, 7, FALSE);
 	bodies[n].op = AXIS_PORTAL_REQUEST;
 	bodies[n++].body = axis_portal_wire_request(proof, 3, AXIS_PORTAL_KIND_IS_MOVIE, AXIS_PORTAL_ASK_ALL, NULL, 0);
 	bodies[n].op = AXIS_PORTAL_REQUEST;
 	bodies[n++].body = axis_portal_wire_request(proof, 7, AXIS_PORTAL_KIND_IS_SERIES, AXIS_PORTAL_ASK_PICKED, picked, 3);
 	bodies[n].op = AXIS_PORTAL_REQUESTS;
-	bodies[n++].body = axis_portal_wire_requests(proof, 2);
+	bodies[n++].body = axis_portal_wire_requests(proof, 2, FALSE);
 	bodies[n].op = AXIS_PORTAL_WITHDRAW;
 	bodies[n++].body = axis_portal_wire_withdraw(proof, "reqAAAAAAAAAAAAAAAAAAA");
 	for (i = 0; i < n; i++) {
@@ -1116,13 +1124,13 @@ test_wire_bodies(void)
 	/* What the writer does not write: nothing is sent then. */
 	g_assert_null(axis_portal_wire_proof("short"));
 	g_assert_null(axis_portal_wire_proof(NULL));
-	g_assert_null(axis_portal_wire_title(proof, 0));
-	g_assert_null(axis_portal_wire_title(proof, -4));
-	g_assert_null(axis_portal_wire_title("zz\",\"id\":1,\"x\":\"", 7));
+	g_assert_null(axis_portal_wire_title(proof, 0, FALSE));
+	g_assert_null(axis_portal_wire_title(proof, -4, TRUE));
+	g_assert_null(axis_portal_wire_title("zz\",\"id\":1,\"x\":\"", 7, FALSE));
 	g_assert_null(axis_portal_wire_search(proof, "", -1, 1));
 	g_assert_null(axis_portal_wire_search(proof, "a\nb", -1, 1));
 	g_assert_null(axis_portal_wire_search(proof, "lantern", -1, 3));
-	g_assert_null(axis_portal_wire_search(proof, "lantern", 2, 1));
+	g_assert_null(axis_portal_wire_search(proof, "lantern", 3, 1));
 	g_assert_null(axis_portal_wire_search(proof, "\xff\xfe", -1, 1));
 	g_assert_null(axis_portal_wire_browse(proof, "Popular", AXIS_PORTAL_KIND_IS_MOVIE, 1, NULL));
 	g_assert_null(axis_portal_wire_browse(proof, "popular\",\"kind\":\"x", AXIS_PORTAL_KIND_IS_MOVIE, 1, NULL));
@@ -1278,7 +1286,7 @@ test_wire_answers(void)
 
 		g_assert_nonnull(second);
 		g_assert_true(second->more);
-		page = axis_portal_view_search(NULL, "lantern", -1, second);
+		page = axis_portal_view_search(NULL, "lantern", -1, second, NULL);
 		assert_has(page, "The Lantern Orchard");
 		assert_lacks(page, "page=3");
 		assert_lacks(page, ">More<");
@@ -4418,8 +4426,11 @@ test_search_flood(Fixture *fx, gconstpointer data)
 			assert_headers(&reply);
 			/* (M17) A refusal for a person who is logged in does not tell
 			 * them to log in. */
-			assert_has(reply.body, "Back to the main page");
+			assert_has(reply.body, "Log out");
 			assert_lacks(reply.body, "href=\"/login\"");
+			/* It keeps what was typed, and says when to try again. */
+			assert_has(reply.body, "value=\"lantern ");
+			assert_has(reply.body, "There were too many searches. Try again in ");
 			refused++;
 		} else {
 			assert_status(&reply, 200);
@@ -4654,6 +4665,849 @@ test_log_budget(Fixture *fx, gconstpointer data)
 	assert_has(log_text->str, "more lines of the kind \"login: failed\" were not written in the last minute");
 }
 
+/* ── Books (add-books-module, stage 7, part 2: the rules P1 to P20) ─ */
+
+#define WHO_BOOKS(limit, left) "{\"name\":\"robin\",\"movies\":{\"limit\":5,\"left\":3,\"window_ends\":1900000000}," \
+	"\"seasons\":{\"limit\":10,\"left\":7,\"window_ends\":1900000000}," \
+	"\"books\":{\"limit\":" limit ",\"left\":" left ",\"window_ends\":1900000000}}"
+
+#define HELLO_BOOKS "{\"protocol\":1,\"kinds\":[\"movie\",\"series\",\"book\"],\"lists\":[\"popular\"]," \
+	"\"show_names\":true}"
+
+#define BOOK(name, state, extra) "{\"id\":11,\"kind\":\"book\",\"name\":\"" name "\",\"year\":1931," \
+	"\"overview\":\"Two sisters keep a ledger.\",\"has_poster\":true,\"state\":\"" state "\"" extra "}"
+#define BOOK_FACTS ",\"subtitle\":\"A Novel of the Tide\",\"authors\":\"Ann Example, Bo Sample\"," \
+	"\"series\":\"Saltmere Cycle, book 3\""
+#define TITLE_BOOK "{\"title\":" BOOK("The Saltmere Ledger", "open", BOOK_FACTS ",\"holds\":\"several\"") "}"
+#define SEARCH_BOOKS(more, stale) "{\"titles\":[" BOOK("The Saltmere Ledger", "open", BOOK_FACTS) "," \
+	"{\"id\":12,\"kind\":\"book\",\"name\":\"Grey Harbor\",\"year\":0,\"overview\":\"\",\"has_poster\":false," \
+	"\"state\":\"available\",\"subtitle\":\"\",\"authors\":\"\",\"series\":\"\",\"holds\":\"part\"}]," \
+	"\"page\":1,\"more\":" more ",\"stale\":" stale "}"
+#define REQUEST_BOOK(name, state, extra) "{\"id\":\"reqBBBBBBBBBBBBBBBBBBB\",\"title\":11,\"kind\":\"book\"," \
+	"\"name\":\"" name "\",\"year\":1931,\"seasons\":[],\"state\":\"" state "\",\"mine\":\"made\"," \
+	"\"asked_at\":1800000000,\"changed_at\":1800000000" extra "}"
+#define REQUESTS_BOOK(state, extra) "{\"requests\":[" REQUEST_BOOK("The Saltmere Ledger", state, extra) "]," \
+	"\"page\":1,\"more\":false}"
+
+/* The bodies: each one that may speak of books is one the daemon's reader
+ * takes, with and without the word that says so, and says nothing else (P3,
+ * P15); what is no body is not written. */
+static void
+test_wire_books_bodies(void)
+{
+	g_autofree gchar *proof = fill43("zzProofRobin");
+	guint with;
+
+	for (with = 0; with < 2; with++) {
+		struct
+		{
+			AxisPortalOp  op;
+			gchar        *body;
+		} bodies[] = {
+			{ AXIS_PORTAL_HELLO, axis_portal_wire_hello(with == 1) },
+			{ AXIS_PORTAL_WHOAMI, axis_portal_wire_whoami(proof, with == 1) },
+			{ AXIS_PORTAL_TITLE, axis_portal_wire_title(proof, 11, with == 1) },
+			{ AXIS_PORTAL_REQUESTS, axis_portal_wire_requests(proof, 2, with == 1) }
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(bodies); i++) {
+			g_autoptr(AxisPortalRequest) parsed = axis_portal_request_parse(bodies[i].op, bodies[i].body,
+				strlen(bodies[i].body), NULL);
+
+			g_assert_nonnull(parsed);
+			g_assert_true(parsed->valid);
+			g_assert_cmpint(parsed->books, ==, with);
+			g_assert_cmpint(strstr(bodies[i].body, "book") != NULL, ==, with);
+			axis_portal_wire_free(bodies[i].body);
+		}
+	}
+	{
+		gchar *art = axis_portal_wire_art(proof, 11);
+		gchar *search = axis_portal_wire_search(proof, "saltmere", AXIS_PORTAL_KIND_IS_BOOK, 2);
+		gchar *request = axis_portal_wire_request(proof, 11, AXIS_PORTAL_KIND_IS_BOOK, AXIS_PORTAL_ASK_ALL, NULL, 0);
+		g_autofree gchar *only = g_strdup_printf("{\"proof\":\"%s\",\"id\":11}", proof);
+		g_autofree gchar *asks = g_strdup_printf("{\"proof\":\"%s\",\"id\":11,\"kind\":\"book\"}", proof);
+		g_autoptr(AxisPortalRequest) parsed = axis_portal_request_parse(AXIS_PORTAL_SEARCH, search, strlen(search), NULL);
+
+		g_assert_cmpstr(art, ==, only);
+		g_assert_cmpstr(request, ==, asks);
+		g_assert_true(parsed->valid);
+		g_assert_cmpint(parsed->kind, ==, AXIS_PORTAL_KIND_BOOK);
+		axis_portal_wire_free(art);
+		axis_portal_wire_free(search);
+		axis_portal_wire_free(request);
+	}
+	/* There is no list of books. */
+	g_assert_null(axis_portal_wire_browse(proof, "popular", AXIS_PORTAL_KIND_IS_BOOK, 1, NULL));
+	g_assert_null(axis_portal_wire_search(proof, "saltmere", 3, 1));
+	g_assert_null(axis_portal_wire_search(proof, "saltmere", AXIS_PORTAL_KIND_IS_BOOK, 3));
+}
+
+/* A title's answer of a book with these texts. */
+static AxisPortalTitleInfo *
+book_with(
+	guint name,
+	guint subtitle,
+	guint authors,
+	guint series,
+	guint overview
+){
+	g_autofree gchar *texts[5] = { NULL };
+	g_autofree gchar *json = NULL;
+	const guint lengths[5] = { name, subtitle, authors, series, overview };
+	AxisPortalTitleInfo *title;
+	guint i;
+
+	for (i = 0; i < 5; i++) {
+		GString *text = g_string_new(NULL);
+		guint k;
+
+		/* (Two bytes each: a length is of characters.) */
+		for (k = 0; k < lengths[i]; k++)
+			g_string_append(text, "\303\251");
+		texts[i] = g_string_free(text, FALSE);
+	}
+	json = g_strdup_printf("{\"title\":{\"id\":11,\"kind\":\"book\",\"name\":\"%s\",\"year\":0,\"overview\":\"%s\","
+		"\"has_poster\":false,\"state\":\"open\",\"subtitle\":\"%s\",\"authors\":\"%s\",\"series\":\"%s\"}}", texts[0],
+		texts[4], texts[1], texts[2], texts[3]);
+	title = axis_portal_wire_read_title(json, strlen(json));
+	for (i = 1; i < 5; i++)
+		g_free(g_steal_pointer(&texts[i]));
+	return title;
+}
+
+/* P8, P12: what is read of a book, and that anything else is refused whole: a
+ * text that is longer than the daemon cuts it to, a member that is not a
+ * book's or not of a book, and a word that is not one of the fixed ones. */
+static void
+test_wire_books_answers(void)
+{
+#define T(extra) "{\"title\":" BOOK("x", "open", extra) "}"
+#define THREE ",\"subtitle\":\"a\",\"authors\":\"b\",\"series\":\"c\""
+	static const gchar *const refused[] = {
+		/* One of the three missing, or of another type; `holds` of no word. */
+		T(""), T(",\"subtitle\":\"a\",\"authors\":\"b\""), T(",\"subtitle\":\"a\",\"series\":\"c\""),
+		T(",\"authors\":\"b\",\"series\":\"c\""), T(",\"subtitle\":\"a\",\"authors\":[\"b\"],\"series\":\"c\""),
+		T(",\"subtitle\":null,\"authors\":\"b\",\"series\":\"c\""), T(THREE ",\"holds\":\"\""),
+		T(THREE ",\"holds\":\"two\""), T(THREE ",\"holds\":true"),
+		/* What no answer says of a book (P9), and seasons of one. */
+		T(THREE ",\"isbn\":\"9780000000019\""), T(THREE ",\"format\":\"epub\""), T(THREE ",\"language\":\"fr\""),
+		T(THREE ",\"file\":\"zz\""), T(THREE ",\"seasons\":[]"), T(THREE ",\"authors\":\"b\""),
+		"{\"title\":" BOOK("x", "partly_available", THREE) "}",
+		/* Of a movie. */
+		"{\"title\":{\"id\":3,\"kind\":\"movie\",\"name\":\"x\",\"year\":0,\"overview\":\"\",\"has_poster\":false,"
+			"\"state\":\"open\",\"authors\":\"b\"}}",
+		"{\"title\":{\"id\":3,\"kind\":\"movie\",\"name\":\"x\",\"year\":0,\"overview\":\"\",\"has_poster\":false,"
+			"\"state\":\"open\",\"holds\":\"part\"}}",
+		/* A book is looked for from its release, on a day, in a month or in a
+		 * year (P11); a movie from a day alone. */
+		T(THREE ",\"looks_from\":\"2031-03-09\",\"looks_by\":\"home\""),
+		T(THREE ",\"looks_from\":\"2031-03-09\",\"looks_by\":\"cinema\""),
+		T(THREE ",\"looks_from\":\"2031-13\",\"looks_by\":\"release\""),
+		T(THREE ",\"looks_from\":\"2031-00\",\"looks_by\":\"release\""),
+		T(THREE ",\"looks_from\":\"2031-3\",\"looks_by\":\"release\""),
+		T(THREE ",\"looks_from\":\"20313\",\"looks_by\":\"release\""),
+		T(THREE ",\"looks_from\":\"31\",\"looks_by\":\"release\""),
+		T(THREE ",\"looks_from\":\"0000\",\"looks_by\":\"release\""),
+		T(THREE ",\"looks_from\":\"2031-02-30\",\"looks_by\":\"release\""),
+		T(THREE ",\"looks_from\":\"2031\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031\",\"looks_by\":\"release\""),
+		MOVIE_LOOKS(",\"looks_from\":\"2031-03\",\"looks_by\":\"release\""), NULL
+	};
+	static const gchar *const requests[] = {
+		REQUESTS_BOOK("waiting", ""), REQUESTS_BOOK("waiting", ",\"authors\":7"),
+		REQUESTS_BOOK("waiting", ",\"authors\":\"b\",\"have\":1,\"of\":2"),
+		REQUESTS_BOOK("partly_available", ",\"authors\":\"b\""),
+		REQUESTS_BOOK("waiting", ",\"authors\":\"b\",\"looks_from\":\"2031\",\"looks_by\":\"release\""),
+		REQUESTS_BOOK("approved", ",\"authors\":\"b\",\"looks_from\":\"2031-03-09\",\"looks_by\":\"home\""),
+		REQUESTS_BOOK("waiting", ",\"authors\":\"b\",\"wait_reason\":\"same_book\""),
+		REQUESTS_BOOK("waiting", ",\"authors\":\"b\",\"subtitle\":\"a\""), REQUESTS(",\"authors\":\"b\""), NULL
+	};
+	static const gchar *const bad_whos[] = {
+		"{\"name\":\"robin\",\"movies\":{\"limit\":5,\"left\":3,\"window_ends\":1},\"seasons\":{\"limit\":1,\"left\":1,"
+			"\"window_ends\":1},\"books\":5}",
+		"{\"name\":\"robin\",\"movies\":{\"limit\":5,\"left\":3,\"window_ends\":1},\"seasons\":{\"limit\":1,\"left\":1,"
+			"\"window_ends\":1},\"books\":{\"limit\":1,\"left\":1}}", NULL
+	};
+	g_autoptr(AxisPortalTitleInfo) title = axis_portal_wire_read_title(LIT(TITLE_BOOK));
+	g_autoptr(AxisPortalTitles) titles = axis_portal_wire_read_titles(LIT(SEARCH_BOOKS("true", "false")), TRUE, 1);
+	g_autoptr(AxisPortalWho) who = axis_portal_wire_read_whoami(LIT(WHO_BOOKS("5", "4")));
+	g_autoptr(AxisPortalWho) before = axis_portal_wire_read_whoami(LIT(WHO_ROBIN));
+	g_autoptr(AxisPortalWho) copy = NULL;
+	g_autoptr(AxisPortalHello) hello = axis_portal_wire_read_hello(LIT(HELLO_BOOKS));
+	AxisPortalRefusal refusal;
+	guint i;
+
+	g_assert_nonnull(title);
+	g_assert_cmpint(title->kind, ==, AXIS_PORTAL_KIND_IS_BOOK);
+	g_assert_cmpstr(title->subtitle, ==, "A Novel of the Tide");
+	g_assert_cmpstr(title->authors, ==, "Ann Example, Bo Sample");
+	g_assert_cmpstr(title->series, ==, "Saltmere Cycle, book 3");
+	g_assert_cmpint(title->holds, ==, AXIS_PORTAL_HOLDS_SEVERAL);
+	g_assert_nonnull(titles);
+	g_assert_cmpuint(titles->titles->len, ==, 2);
+	g_assert_nonnull(who);
+	g_assert_true(who->has_books);
+	g_assert_cmpuint(who->books.left, ==, 4);
+	copy = axis_portal_who_copy(who);
+	g_assert_true(copy->has_books && copy->books.limit == 5);
+	g_assert_nonnull(before);
+	g_assert_false(before->has_books);
+	g_assert_nonnull(hello);
+	g_assert_true(hello->movies && hello->series && hello->books);
+	g_assert_null(axis_portal_wire_read_hello(LIT("{\"protocol\":1,\"kinds\":[\"book\",\"book\"],\"lists\":[],"
+		"\"show_names\":true}")));
+
+	for (i = 0; refused[i] != NULL; i++) {
+		AxisPortalTitleInfo *read = axis_portal_wire_read_title(refused[i], strlen(refused[i]));
+
+		if (read != NULL)
+			g_error("this answer of title was read: %s", refused[i]);
+	}
+	for (i = 0; requests[i] != NULL; i++) {
+		AxisPortalRequests *read = axis_portal_wire_read_requests(requests[i], strlen(requests[i]), 1);
+
+		if (read != NULL)
+			g_error("this answer of requests was read: %s", requests[i]);
+	}
+	for (i = 0; bad_whos[i] != NULL; i++)
+		g_assert_null(axis_portal_wire_read_whoami(bad_whos[i], strlen(bad_whos[i])));
+
+	/* P12: each text as long as it may be, and each one character longer. */
+	{
+		const guint most[5] = { 300, 200, 200, 200, 600 };
+
+		for (i = 0; i <= 5; i++) {
+			g_autoptr(AxisPortalTitleInfo) read = book_with(most[0] + (i == 0 ? 1 : 0), most[1] + (i == 1 ? 1 : 0),
+				most[2] + (i == 2 ? 1 : 0), most[3] + (i == 3 ? 1 : 0), most[4] + (i == 4 ? 1 : 0));
+
+			g_assert_cmpint(read != NULL, ==, i == 5);
+		}
+	}
+	g_assert_true(axis_portal_wire_read_refusal(LIT("{\"error\":\"books-limit\",\"message\":\"x\",\"wait\":20}"),
+		&refusal));
+	g_assert_cmpint(refusal.why, ==, AXIS_PORTAL_REFUSED_BOOKS_LIMIT);
+#undef T
+#undef THREE
+}
+
+/* P20: the seeds of the two fuzz targets that speak of books are bodies and
+ * answers that are taken, so that the fuzzer starts from every member a book
+ * adds; and every such member is in one of them. */
+static void
+test_wire_books_seeds(void)
+{
+	static const gchar *const bodies[] = {
+		"hello-books", "whoami-books", "search-book", "title-books", "request-book", "requests-books", NULL
+	};
+	static const gchar *const answers[] = {
+		"hello-books", "whoami-books", "search-books", "title-book", "title-book-year", "asked-book", "requests-books",
+		"refusal-books", NULL
+	};
+	static const gchar *const members[] = {
+		"\"books\":", "\"subtitle\":", "\"authors\":", "\"series\":", "\"holds\":\"several\"", "\"holds\":\"part\"",
+		"\"looks_from\":\"2031\"", "\"looks_from\":\"2031-03\"", "\"looks_from\":\"2031-03-09\"", "\"kind\":\"book\"", NULL
+	};
+	g_autoptr(GString) all = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; bodies[i] != NULL; i++) {
+		g_autofree gchar *path = g_strconcat("tests/fuzz/corpus/fuzz-portal-body/", bodies[i], NULL);
+		g_autofree gchar *text = NULL;
+		g_autoptr(AxisPortalRequest) parsed = NULL;
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		parsed = axis_portal_request_parse((AxisPortalOp)(text[0] - '0'), text + 1, strlen(text + 1), NULL);
+		if (parsed == NULL || !parsed->valid)
+			g_error("the seed %s is not a body that is taken", bodies[i]);
+	}
+	for (i = 0; answers[i] != NULL; i++) {
+		g_autofree gchar *path = g_strconcat("tests/fuzz/corpus/fuzz-portal-answer/", answers[i], NULL);
+		g_autofree gchar *text = NULL;
+		g_autoptr(AxisPortalHello) hello = NULL;
+		g_autoptr(AxisPortalWho) who = NULL;
+		g_autoptr(AxisPortalTitles) titles = NULL;
+		g_autoptr(AxisPortalTitleInfo) title = NULL;
+		g_autoptr(AxisPortalAsked) made = NULL;
+		g_autoptr(AxisPortalRequests) requests = NULL;
+		AxisPortalRefusal refusal;
+		gboolean taken = FALSE;
+		gsize length;
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		length = strlen(text + 1);
+		switch (text[0]) {
+		case '0':
+			taken = (hello = axis_portal_wire_read_hello(text + 1, length)) != NULL && hello->books;
+			break;
+		case '2':
+			taken = (who = axis_portal_wire_read_whoami(text + 1, length)) != NULL && who->has_books;
+			break;
+		case '3':
+			taken = (titles = axis_portal_wire_read_titles(text + 1, length, TRUE, 1)) != NULL;
+			break;
+		case '5':
+			taken = (title = axis_portal_wire_read_title(text + 1, length)) != NULL;
+			break;
+		case '6':
+			taken = (made = axis_portal_wire_read_asked(text + 1, length)) != NULL && made->has_books;
+			break;
+		case '7':
+			taken = (requests = axis_portal_wire_read_requests(text + 1, length, 1)) != NULL;
+			break;
+		default:
+			taken = axis_portal_wire_read_refusal(text + 1, length, &refusal) &&
+				refusal.why == AXIS_PORTAL_REFUSED_BOOKS_LIMIT;
+			break;
+		}
+		if (!taken)
+			g_error("the seed %s is not an answer that is read", answers[i]);
+		g_string_append(all, text);
+	}
+	for (i = 0; members[i] != NULL; i++)
+		assert_has(all->str, members[i]);
+}
+
+/* The stand-in is a daemon that knows books, for robin. */
+static void
+knows_books(Fixture *fx)
+{
+	script(fx, "hello", 200, HELLO_BOOKS);
+	script(fx, "whoami", 200, WHO_BOOKS("5", "4"));
+	script(fx, "title", 200, TITLE_BOOK);
+	script(fx, "search", 200, SEARCH_BOOKS("true", "false"));
+	script(fx, "requests", 200, REQUESTS_BOOK("waiting", ",\"authors\":\"Ann Example, Bo Sample\""));
+	script(fx, "request", 200, "{\"outcome\":\"made\",\"request\":" REQUEST_BOOK("The Saltmere Ledger", "waiting",
+		",\"authors\":\"Ann Example, Bo Sample\"") ",\"left_out\":[],\"followed\":0,"
+		"\"movies\":{\"limit\":5,\"left\":3,\"window_ends\":1900000000},"
+		"\"seasons\":{\"limit\":10,\"left\":7,\"window_ends\":1900000000},"
+		"\"books\":{\"limit\":5,\"left\":3,\"window_ends\":1900000000}}");
+}
+
+/* What the last call of @op was asked with, which the daemon's own reader
+ * takes. */
+static const gchar *
+body_of(
+	Fixture     *fx,
+	const gchar *op
+){
+	const Call *call = last_call(fx, op);
+
+	g_assert_nonnull(call);
+	if (!call->valid)
+		g_error("the daemon's reader refuses the body of %s: %s", op, call->body);
+	return call->body;
+}
+
+/* P1, P5: the Books tab beside Movies and TV while `hello` lists the kind, a
+ * search box and no list; and none of it while it does not. */
+static void
+test_books_tab(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *cookie = login_robin(fx);
+	AxisTestReply reply;
+	guint browsed;
+
+	knows_books(fx);
+	reply = get(fx, "/", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, ">Movies</a><a href=\"/?kind=series\">TV</a><a href=\"/?kind=book\">Books</a></nav>");
+	assert_has(reply.body, "Books: 4 of 5 left.");
+	axis_test_reply_clear(&reply);
+	assert_has(body_of(fx, "hello"), "{\"books\":true}");
+	browsed = asked(fx, "browse");
+	reply = get(fx, "/?kind=book", cookie);
+	assert_status(&reply, 200);
+	assert_headers(&reply);
+	assert_has(reply.body, "<a class=\"here\" href=\"/?kind=book\">Books</a>");
+	assert_has(reply.body, "Type a book&#39;s title, its author, or both, and press Search.");
+	assert_has(reply.body, "<form class=\"search\" method=\"get\" action=\"/search\"><input type=\"hidden\" name=\"kind\" "
+		"value=\"book\">");
+	/* No list, no title, no script; the search is made by the button. */
+	assert_lacks(reply.body, "tabs lists");
+	assert_lacks(reply.body, "class=\"cards\"");
+	assert_lacks(reply.body, "<script");
+	assert_lacks(reply.body, " onchange");
+	assert_lacks(reply.body, " hx-");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(asked(fx, "browse"), ==, browsed);
+	g_assert_cmpuint(asked(fx, "search"), ==, 0);
+	/* The search page offers the kind. */
+	reply = get(fx, "/search", cookie);
+	assert_has(reply.body, "<option value=\"book\">Books</option>");
+	axis_test_reply_clear(&reply);
+	/* Books alone can be asked for. */
+	script(fx, "hello", 200, "{\"protocol\":1,\"kinds\":[\"book\"],\"lists\":[],\"show_names\":true}");
+	reply = get(fx, "/", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "press Search.");
+	assert_lacks(reply.body, ">Movies</a>");
+	axis_test_reply_clear(&reply);
+
+	/* Books is off: no tab, no kind to choose, no quota; an address that was
+	 * kept is answered here, and the daemon is asked for no book. */
+	script(fx, "hello", 200, "{\"protocol\":1,\"kinds\":[\"movie\",\"series\"],\"lists\":[\"popular\"],"
+		"\"show_names\":true}");
+	script(fx, "whoami", 200, WHO_ROBIN);
+	axis_portal_app_set_time_offset(fx->app, (gint64)(AXIS_PORTAL_WHO_SECONDS + 1) * G_USEC_PER_SEC);
+	{
+		static const gchar *const pages[] = { "/", "/?kind=book", "/search", NULL };
+		g_autofree gchar *csrf = NULL;
+		g_autofree gchar *form = NULL;
+		guint i;
+
+		for (i = 0; pages[i] != NULL; i++) {
+			reply = get(fx, pages[i], cookie);
+			assert_status(&reply, 200);
+			assert_lacks(reply.body, "Books");
+			assert_lacks(reply.body, "book");
+			csrf = csrf != NULL ? csrf : hidden_value(reply.body, "_csrf");
+			axis_test_reply_clear(&reply);
+		}
+		reply = get(fx, "/search?q=saltmere&kind=book", cookie);
+		assert_status(&reply, 409);
+		assert_has(reply.body, "Books cannot be requested at the moment.");
+		axis_test_reply_clear(&reply);
+		form = g_strdup_printf("_csrf=%s&kind=book", csrf);
+		reply = post(fx, "/title/11/request", cookie, form);
+		assert_status(&reply, 409);
+		axis_test_reply_clear(&reply);
+		g_assert_cmpuint(asked(fx, "search"), ==, 0);
+		g_assert_cmpuint(asked(fx, "request"), ==, 0);
+	}
+	/* Switched off within the half minute that `whoami` is kept: the daemon
+	 * says so, and the page says it plainly. */
+	knows_books(fx);
+	axis_portal_app_set_time_offset(fx->app, 2 * (gint64)(AXIS_PORTAL_WHO_SECONDS + 1) * G_USEC_PER_SEC);
+	reply = get(fx, "/search", cookie);
+	axis_test_reply_clear(&reply);
+	script(fx, "search", 409, "{\"error\":\"kind-off\",\"message\":\"books cannot be requested here\"}");
+	reply = get(fx, "/search?q=saltmere&kind=book", cookie);
+	assert_status(&reply, 409);
+	assert_has(reply.body, "That cannot be requested at the moment.");
+	axis_test_reply_clear(&reply);
+}
+
+/* Every address a page links to or posts to is one the portal had before. */
+static void
+assert_links(const gchar *html)
+{
+	static const gchar *const known[] = {
+		"/\"", "/?", "/search", "/requests", "/title/11\"", "/title/12\"", "/title/11/request\"", "/logout\"",
+		"/static/", "/art/11\"", "/requests/reqBBBBBBBBBBBBBBBBBBB/withdraw\"", NULL
+	};
+	static const gchar *const attributes[] = { "href=\"", "src=\"", "action=\"", NULL };
+	guint a;
+
+	for (a = 0; attributes[a] != NULL; a++) {
+		const gchar *at = html;
+
+		while ((at = strstr(at, attributes[a])) != NULL) {
+			gboolean found = FALSE;
+			guint i;
+
+			at += strlen(attributes[a]);
+			for (i = 0; known[i] != NULL; i++)
+				found = found || g_str_has_prefix(at, known[i]);
+			if (!found)
+				g_error("a page leads to %.60s", at);
+		}
+	}
+}
+
+/* A person searches for a book, opens it, asks for it, and finds it in My
+ * requests.  P3: what is sent.  P7: nothing to read, open or download.  P8,
+ * P13, P14: what the pages say. */
+static void
+test_books_pages(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const never[] = { "Read", "Download<", "download=", "/file", "/books", "epub", "Send", NULL };
+	g_autofree gchar *cookie = login_robin(fx);
+	g_autofree gchar *csrf = NULL;
+	g_autofree gchar *form = NULL;
+	g_autoptr(GString) all = g_string_new(NULL);
+	AxisTestReply reply;
+	guint i;
+
+	knows_books(fx);
+	reply = get(fx, "/search?kind=book&q=saltmere+ledger", cookie);
+	assert_status(&reply, 200);
+	assert_has(body_of(fx, "search"), ",\"query\":\"saltmere ledger\",\"kind\":\"book\",\"page\":1}");
+	assert_has(reply.body, "<option value=\"book\" selected>Books</option>");
+	assert_has(reply.body, "value=\"saltmere ledger\"");
+	assert_has(reply.body, "<span class=\"name\">The Saltmere Ledger</span></a><span class=\"by\">Ann Example, Bo Sample"
+		"</span><span class=\"facts\">Book, 1931</span>");
+	assert_has(reply.body, "<span class=\"holds\">Part of a book</span>");
+	assert_has(reply.body, "/search?q=saltmere%20ledger&amp;kind=book&amp;page=2\">More</a>");
+	assert_lacks(reply.body, "did not answer");
+	g_string_append(all, reply.body);
+	axis_test_reply_clear(&reply);
+	/* P14: said when the provider was not asked, or gave nothing. */
+	script(fx, "search", 200, SEARCH_BOOKS("false", "true"));
+	reply = get(fx, "/search?kind=book&q=saltmere", cookie);
+	assert_has(reply.body, "The details provider did not answer.");
+	axis_test_reply_clear(&reply);
+
+	reply = get(fx, "/title/11", cookie);
+	assert_status(&reply, 200);
+	assert_has(body_of(fx, "title"), ",\"id\":11,\"books\":true}");
+	assert_has(reply.body, "<h1>The Saltmere Ledger</h1><p class=\"subtitle\">A Novel of the Tide</p>"
+		"<p class=\"by\">By Ann Example, Bo Sample</p><p class=\"facts\">Book, 1931 ");
+	assert_has(reply.body, "<p class=\"facts\">Saltmere Cycle, book 3</p><p class=\"holds\">Several books in one</p>");
+	assert_has(reply.body, "Request this book");
+	assert_has(reply.body, "You can ask for 4 more of 5 books until ");
+	csrf = hidden_value(reply.body, "_csrf");
+	g_string_append(all, reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* The number and the kind, and nothing else a form could hold. */
+	{
+		static const gchar *const refused[] = {
+			"&what=all", "&season=1", "&format=epub", "&profile=1", "&folder=1", "&isbn=9780000000019", "&user=sam",
+			"&note=please", "&kind=book", NULL
+		};
+
+		for (i = 0; refused[i] != NULL; i++) {
+			g_autofree gchar *bad = g_strdup_printf("_csrf=%s&kind=book%s", csrf, refused[i]);
+
+			reply = post(fx, "/title/11/request", cookie, bad);
+			assert_status(&reply, 400);
+			axis_test_reply_clear(&reply);
+		}
+		g_assert_cmpuint(asked(fx, "request"), ==, 0);
+	}
+	form = g_strdup_printf("_csrf=%s&kind=book", csrf);
+	reply = post(fx, "/title/11/request", cookie, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Location"), ==, "/title/11");
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *only = g_strdup_printf("{\"proof\":\"%s\",\"id\":11,\"kind\":\"book\"}", fx->robin);
+
+		g_assert_cmpstr(body_of(fx, "request"), ==, only);
+	}
+	script(fx, "title", 200, "{\"title\":" BOOK("The Saltmere Ledger", "requested", BOOK_FACTS ",\"asked_by\":\"robin\"")
+		"}");
+	reply = get(fx, "/title/11", cookie);
+	assert_has(reply.body, "Your request is made. It waits for the administrator.");
+	assert_has(reply.body, "Asked by robin");
+	/* What is left is what that answer said. */
+	assert_has(reply.body, "Books: 3 of 5 left.");
+	assert_has(reply.body, "Follow this request");
+	g_string_append(all, reply.body);
+	axis_test_reply_clear(&reply);
+
+	reply = get(fx, "/requests", cookie);
+	assert_status(&reply, 200);
+	assert_has(body_of(fx, "requests"), ",\"page\":1,\"books\":true}");
+	assert_has(reply.body, "The Saltmere Ledger</a> (1931) <span class=\"by\">Ann Example, Bo Sample</span></td><td>Book"
+		"</td>");
+	assert_has(reply.body, "/requests/reqBBBBBBBBBBBBBBBBBBB/withdraw");
+	g_string_append(all, reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* A book that is in the library says so, and offers nothing. */
+	script(fx, "title", 200, "{\"title\":" BOOK("The Saltmere Ledger", "available", BOOK_FACTS) "}");
+	reply = get(fx, "/title/11", cookie);
+	assert_has(reply.body, "In the library");
+	assert_lacks(reply.body, "<form class=\"ask\"");
+	g_string_append(all, reply.body);
+	axis_test_reply_clear(&reply);
+	for (i = 0; never[i] != NULL; i++)
+		assert_lacks(all->str, never[i]);
+	assert_links(all->str);
+
+	/* A person whose limit for books is none. */
+	script(fx, "title", 200, TITLE_BOOK);
+	script(fx, "whoami", 200, WHO_BOOKS("0", "0"));
+	axis_portal_app_set_time_offset(fx->app, (gint64)(AXIS_PORTAL_WHO_SECONDS + 1) * G_USEC_PER_SEC);
+	reply = get(fx, "/title/11", cookie);
+	assert_has(reply.body, "You cannot ask for books.");
+	assert_has(reply.body, "Books: none.");
+	assert_lacks(reply.body, "<form class=\"ask\"");
+	axis_test_reply_clear(&reply);
+}
+
+/* P11: a book that is not out, no nearer than the provider says. */
+static void
+test_books_not_out(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *looks;
+		const gchar *page;
+		const gchar *request;
+	} dates[] = {
+		{ ",\"looks_from\":\"2031\",\"looks_by\":\"release\"", "Not out yet. It is expected in 2031, and Axis looks for it "
+		  "from then on.", "Axis looks for it when it is out, expected in 2031." },
+		{ ",\"looks_from\":\"2031-03\",\"looks_by\":\"release\"", "Not out yet. It is expected in March 2031, and Axis "
+		  "looks for it from then on.", "Axis looks for it when it is out, expected in March 2031." },
+		{ ",\"looks_from\":\"2031-03-09\",\"looks_by\":\"release\"", "Not out yet. It is expected on 2031-03-09, and Axis "
+		  "looks for it from then on.", "Axis looks for it when it is out, expected on 2031-03-09." },
+		{ ",\"looks_from\":\"\",\"looks_by\":\"none\"", "Not out yet, and no release date is known.",
+		  "no date is known yet." }
+	};
+	g_autofree gchar *cookie = login_robin(fx);
+	AxisTestReply reply;
+	guint i;
+
+	knows_books(fx);
+	for (i = 0; i < G_N_ELEMENTS(dates); i++) {
+		g_autofree gchar *title = g_strdup_printf("{\"title\":" BOOK("The Saltmere Ledger", "open", BOOK_FACTS "%s") "}",
+			dates[i].looks);
+		g_autofree gchar *requests = g_strdup_printf(REQUESTS_BOOK("approved", ",\"authors\":\"\"%s"), dates[i].looks);
+
+		script(fx, "title", 200, title);
+		script(fx, "requests", 200, requests);
+		reply = get(fx, "/title/11", cookie);
+		assert_status(&reply, 200);
+		assert_has(reply.body, dates[i].page);
+		axis_test_reply_clear(&reply);
+		reply = get(fx, "/requests", cookie);
+		assert_status(&reply, 200);
+		assert_has(reply.body, dates[i].request);
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/* P12: no text of a book becomes markup, a link or a header. */
+static void
+test_books_text(Fixture *fx, gconstpointer data)
+{
+#define EVIL "zz\\\"><a href=//evil.example.net>&\\r\\nSet-Cookie: zz=1<script>"
+#define EVIL_FACTS ",\"subtitle\":\"" EVIL "\",\"authors\":\"" EVIL "\",\"series\":\"" EVIL "\""
+	g_autofree gchar *cookie = login_robin(fx);
+	static const gchar *const pages[] = { "/title/11", "/search?q=zz&kind=book", "/requests", NULL };
+	AxisTestReply reply;
+	guint i;
+
+	knows_books(fx);
+	script(fx, "title", 200, "{\"title\":" BOOK(EVIL, "open", EVIL_FACTS) "}");
+	script(fx, "search", 200, "{\"titles\":[" BOOK(EVIL, "open", EVIL_FACTS) "],\"page\":1,\"more\":false,\"stale\":false}");
+	script(fx, "requests", 200, "{\"requests\":[" REQUEST_BOOK(EVIL, "waiting", ",\"authors\":\"" EVIL "\"") "],"
+		"\"page\":1,\"more\":false}");
+	for (i = 0; pages[i] != NULL; i++) {
+		reply = get(fx, pages[i], cookie);
+		assert_status(&reply, 200);
+		assert_headers(&reply);
+		assert_lacks(reply.body, "<script");
+		assert_lacks(reply.body, "<a href=//evil");
+		assert_has(reply.body, "zz&quot;&gt;&lt;a href=//evil.example.net&gt;&amp;  Set-Cookie: zz=1&lt;script&gt;");
+		g_assert_null(axis_test_reply_header(&reply, "Set-Cookie"));
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/* P18: a search that a limit refuses is the search page again, with what was
+ * typed and when to try again. */
+static void
+test_books_limit(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *cookie = login_robin(fx);
+	AxisTestReply reply;
+	guint i;
+
+	knows_books(fx);
+	script(fx, "search", 429, "{\"error\":\"books-limit\",\"message\":\"zz\",\"wait\":20}");
+	reply = get(fx, "/search?kind=book&q=saltmere+%22ledger%22", cookie);
+	assert_status(&reply, 429);
+	assert_headers(&reply);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Retry-After"), ==, "20");
+	assert_has(reply.body, "<p class=\"notice\">Axis cannot look up more books for you right now. Try again in 20 seconds."
+		"</p>");
+	assert_has(reply.body, "value=\"saltmere &quot;ledger&quot;\"");
+	assert_has(reply.body, "<option value=\"book\" selected>Books</option>");
+	assert_lacks(reply.body, "zz");
+	assert_lacks(reply.body, "Nothing was found");
+	axis_test_reply_clear(&reply);
+	/* The rest of the day is hours. */
+	script(fx, "search", 429, "{\"error\":\"books-limit\",\"message\":\"zz\",\"wait\":25000}");
+	reply = get(fx, "/search?kind=book&q=saltmere", cookie);
+	assert_status(&reply, 429);
+	assert_has(reply.body, "right now. Try again in 7 hours.");
+	axis_test_reply_clear(&reply);
+	/* The portal's own count of the session's searches: the same page. */
+	script(fx, "search", 200, SEARCH_BOOKS("false", "false"));
+	for (i = 2; i < AXIS_PORTAL_SEARCHES_A_MINUTE_HERE; i++) {
+		reply = get(fx, "/search?kind=book&q=saltmere", cookie);
+		assert_status(&reply, 200);
+		axis_test_reply_clear(&reply);
+	}
+	reply = get(fx, "/search?kind=book&q=saltmere", cookie);
+	assert_status(&reply, 429);
+	assert_has(reply.body, "There were too many searches. Try again in ");
+	assert_has(reply.body, "value=\"saltmere\"");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(asked(fx, "search"), ==, AXIS_PORTAL_SEARCHES_A_MINUTE_HERE);
+	/* P19: a request refused by a limit, in plain words. */
+	{
+		g_autofree gchar *csrf = csrf_of(fx, cookie);
+		g_autofree gchar *form = g_strdup_printf("_csrf=%s&kind=book", csrf);
+
+		script(fx, "request", 429, "{\"error\":\"quota\",\"message\":\"zz\",\"wait\":3600}");
+		reply = post(fx, "/title/11/request", cookie, form);
+		assert_status(&reply, 429);
+		assert_has(reply.body, "You have reached your limit for now. Try again in 60 minutes.");
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/* P2: a portal of after with a daemon of before.  The stand-in refuses a body
+ * with a member it does not define, in that daemon's own words
+ * (tests/fixtures/portal/before-books.txt), and answers the others as it did.
+ * Every page is what it was; no page speaks of books; and the second call is
+ * not spent on every page. */
+static void
+test_books_daemon_of_before(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const pages[] = { "/", "/title/3", "/title/7", "/requests", "/search?q=lantern", NULL };
+	g_autofree gchar *cookie = NULL;
+	g_autofree gchar *csrf = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	guint before;
+	guint i;
+
+	{
+		g_autofree gchar *recorded = NULL;
+
+		g_assert_true(g_file_get_contents("tests/fixtures/portal/before-books.txt", &recorded, NULL, NULL));
+		assert_has(recorded, "\n< 422 " NOT_DEFINED "\n");
+	}
+	fx->before_books = TRUE;
+	cookie = login_robin(fx);
+	for (i = 0; pages[i] != NULL; i++) {
+		before = asked(fx, NULL);
+		reply = get(fx, pages[i], cookie);
+		assert_status(&reply, 200);
+		assert_lacks(reply.body, "Books");
+		assert_lacks(reply.body, "book");
+		csrf = csrf != NULL ? csrf : hidden_value(reply.body, "_csrf");
+		axis_test_reply_clear(&reply);
+		/* The first page finds it out, with its first call. */
+		if (i == 0) {
+			g_assert_cmpuint(asked(fx, "whoami"), ==, 2);
+			g_assert_cmpuint(asked(fx, "hello"), ==, 1);
+		} else {
+			g_assert_cmpuint(asked(fx, NULL), ==, before + 1);
+		}
+	}
+	form = g_strdup_printf("_csrf=%s&kind=movie", csrf);
+	reply = post(fx, "/title/3/request", cookie, form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	{
+		g_autofree gchar *withdraw = g_strdup_printf("_csrf=%s", csrf);
+
+		reply = post(fx, "/requests/reqAAAAAAAAAAAAAAAAAAA/withdraw", cookie, withdraw);
+		assert_status(&reply, 303);
+		axis_test_reply_clear(&reply);
+	}
+	reply = get(fx, "/search?q=saltmere&kind=book", cookie);
+	assert_status(&reply, 409);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(count_of(log_text->str, "the daemon is of a version whose portal API has no books"), ==, 1);
+	assert_lacks(log_text->str, "could not be read");
+
+	/* Each of the operations finds it out by itself, and asks twice then:
+	 * who it is was asked just before the time passed, and is kept. */
+	{
+		static const gchar *const firsts[] = { "/requests", "/title/3", "/", "/title/4" };
+		static const gchar *const ops[] = { "requests", "title", "hello", "title" };
+		gint64 found_us = 0;
+
+		for (i = 0; i < G_N_ELEMENTS(firsts); i++) {
+			axis_portal_app_set_time_offset(fx->app, found_us + (AXIS_PORTAL_NO_BOOKS_SECONDS - 10) * G_USEC_PER_SEC);
+			reply = get(fx, "/search", cookie);
+			assert_status(&reply, 200);
+			axis_test_reply_clear(&reply);
+			before = asked(fx, ops[i]);
+			found_us += (AXIS_PORTAL_NO_BOOKS_SECONDS + 10) * G_USEC_PER_SEC;
+			axis_portal_app_set_time_offset(fx->app, found_us);
+			reply = get(fx, firsts[i], cookie);
+			assert_status(&reply, i == 3 ? 404 : 200);
+			axis_test_reply_clear(&reply);
+			g_assert_cmpuint(asked(fx, ops[i]), ==, before + 2);
+		}
+	}
+
+	/* The daemon is updated: its books are offered once the time has passed,
+	 * with no restart of the portal. */
+	fx->before_books = FALSE;
+	knows_books(fx);
+	reply = get(fx, "/", cookie);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpstr(body_of(fx, "hello"), ==, "{}");
+	axis_portal_app_set_time_offset(fx->app, 10 * (gint64)(AXIS_PORTAL_NO_BOOKS_SECONDS + AXIS_PORTAL_WHO_SECONDS) *
+		G_USEC_PER_SEC);
+	reply = get(fx, "/", cookie);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "<a href=\"/?kind=book\">Books</a>");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpstr(body_of(fx, "hello"), ==, "{\"books\":true}");
+
+	/* A 422 that is not about the member is no daemon of before: it is asked
+	 * once more, and the answer is what it is. */
+	script(fx, "title", 422, "{\"error\":\"invalid\",\"message\":\"zz\"}");
+	before = asked(fx, "title");
+	reply = get(fx, "/title/11", cookie);
+	assert_status(&reply, 400);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(asked(fx, "title"), ==, before + 2);
+	reply = get(fx, "/", cookie);
+	assert_has(reply.body, "<a href=\"/?kind=book\">Books</a>");
+	axis_test_reply_clear(&reply);
+}
+
+/* P20: no line of the portal's log carries what was typed, a book's title or
+ * an author; a line names the title's number. */
+static void
+test_books_log(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const paths[] = {
+		"/?kind=book", "/search?kind=book&q=zz-typed-words", "/title/11", "/requests", NULL
+	};
+	g_autofree gchar *cookie = login_robin(fx);
+	g_autofree gchar *csrf = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	guint i;
+
+	knows_books(fx);
+	for (i = 0; paths[i] != NULL; i++) {
+		reply = get(fx, paths[i], cookie);
+		assert_status(&reply, 200);
+		csrf = csrf != NULL ? csrf : hidden_value(reply.body, "_csrf");
+		axis_test_reply_clear(&reply);
+	}
+	form = g_strdup_printf("_csrf=%s&kind=book", csrf);
+	reply = post(fx, "/title/11/request", cookie, form);
+	assert_status(&reply, 303);
+	axis_test_reply_clear(&reply);
+	/* Refused, not read, and from another site: lines of their own. */
+	script(fx, "search", 429, "{\"error\":\"books-limit\",\"message\":\"zz-daemon-words\",\"wait\":20}");
+	reply = get(fx, "/search?kind=book&q=zz-typed-words", cookie);
+	axis_test_reply_clear(&reply);
+	script(fx, "search", 200, "{\"titles\":[{\"id\":11,\"name\":\"The Saltmere Ledger\"}]}");
+	reply = get(fx, "/search?kind=book&q=zz-typed-words", cookie);
+	assert_status(&reply, 503);
+	axis_test_reply_clear(&reply);
+	{
+		static const gchar *const cross_site[] = { "Sec-Fetch-Site", "cross-site", NULL };
+
+		reply = send_from(fx, "GET", "/search?kind=book&q=zz-typed-words", cookie, NULL, NULL, cross_site);
+		assert_status(&reply, 403);
+		axis_test_reply_clear(&reply);
+	}
+	assert_has(log_text->str, "request: robin asked for title 11: made\n");
+	assert_lacks(log_text->str, "zz-typed");
+	assert_lacks(log_text->str, "zz-daemon");
+	assert_lacks(log_text->str, "Saltmere");
+	assert_lacks(log_text->str, "Ann Example");
+	assert_lacks(log_text->str, "Novel of the Tide");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4666,6 +5520,9 @@ main(int argc, char **argv)
 	g_test_add_func("/portal/wire/bodies", test_wire_bodies);
 	g_test_add_func("/portal/wire/answers", test_wire_answers);
 	g_test_add_func("/portal/wire/looks", test_wire_looks);
+	g_test_add_func("/portal/wire/books/bodies", test_wire_books_bodies);
+	g_test_add_func("/portal/wire/books/p8-p12-answers", test_wire_books_answers);
+	g_test_add_func("/portal/wire/books/p20-seeds", test_wire_books_seeds);
 	g_test_add_func("/portal/form/reader", test_form_reader);
 	g_test_add_func("/portal/form/came-from", test_form_came_from);
 
@@ -4710,6 +5567,13 @@ main(int argc, char **argv)
 	ADD("/portal/limits/large-body", MODE_PROXY, test_large_body);
 	ADD("/portal/log/secrets-absent", MODE_PROXY, test_log);
 	ADD("/portal/log/lines-a-minute", MODE_PROXY, test_log_budget);
+	ADD("/portal/books/p1-p5-tab", MODE_PROXY, test_books_tab);
+	ADD("/portal/books/p2-daemon-of-before", MODE_PROXY, test_books_daemon_of_before);
+	ADD("/portal/books/p3-p7-p13-p14-pages", MODE_PROXY, test_books_pages);
+	ADD("/portal/books/p11-not-out", MODE_PROXY, test_books_not_out);
+	ADD("/portal/books/p12-text", MODE_PROXY, test_books_text);
+	ADD("/portal/books/p18-p19-limits", MODE_PROXY, test_books_limit);
+	ADD("/portal/books/p20-log", MODE_PROXY, test_books_log);
 
 	return g_test_run();
 }

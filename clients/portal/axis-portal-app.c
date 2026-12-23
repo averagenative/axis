@@ -368,6 +368,8 @@ struct _AxisPortalApp
 	GHashTable        *posters;	/* &Poster.id -> Poster* (owned by the queue) */
 	GQueue             poster_order;	/* Poster*, oldest first */
 	gsize              poster_bytes;
+	gint64             no_books_until_us;	/* the daemon is one of before books: until then it is not told
+						 * that this portal knows them (AXIS_PORTAL_NO_BOOKS_SECONDS) */
 	guint              pending;	/* pages waiting for the daemon */
 	gboolean           stopping;
 	gboolean           said_https;	/* the line on plain http was written */
@@ -703,20 +705,33 @@ wait_words(gint64 wait_s)
 }
 
 /* A refusal by a limit: 429, with the time to wait.  @frame: (nullable)
- * the person's, when known. */
+ * the person's, when known.  @query: (nullable) what was searched for, among
+ * @search_kind: the answer is then the search page, which keeps it. */
 static HtmxResponse *
-too_many_in(
+too_many_searches(
 	const AxisPortalFrame *frame,
+	const gchar           *query,
+	gint                   search_kind,
 	const gchar           *what,
 	gint64                 wait_s
 ){
 	g_autofree gchar *when = wait_words(MAX(wait_s, 1));
 	g_autofree gchar *text = g_strdup_printf("%s Try again %s.", what, when);
 	g_autofree gchar *seconds = g_strdup_printf("%" G_GINT64_FORMAT, MAX(wait_s, 1));
-	HtmxResponse *response = html_response(429, message_page(frame, "Too many requests", text));
+	HtmxResponse *response = html_response(429, query != NULL ?
+		axis_portal_view_search(frame, query, search_kind, NULL, text) : message_page(frame, "Too many requests", text));
 
 	htmx_response_add_header(response, "Retry-After", seconds);
 	return response;
+}
+
+static HtmxResponse *
+too_many_in(
+	const AxisPortalFrame *frame,
+	const gchar           *what,
+	gint64                 wait_s
+){
+	return too_many_searches(frame, NULL, -1, what, wait_s);
 }
 
 static HtmxResponse *
@@ -1294,6 +1309,9 @@ struct _Page
 	HtmxResponse     *deferred;
 	Visit             visit;
 	PageStep          step;
+	AxisPortalOp      op;		/* the call in flight */
+	gboolean          says_books;	/* and it says that this portal knows books */
+	gboolean          again;	/* and it is made again without, for a daemon of before */
 	gchar            *content_type;	/* of the last answer */
 	AxisPortalWho    *who;
 	/* What the route's steps keep. */
@@ -1301,7 +1319,7 @@ struct _Page
 	AxisPortalKind    kind;
 	gchar            *list;
 	gchar            *query;
-	gint              search_kind;	/* -1: both */
+	gint              search_kind;	/* -1: movies and TV; else an AxisPortalKind */
 	guint             number;	/* the page asked for */
 	AxisPortalAsk     ask;		/* a request for a series: which seasons */
 	gint              picked[AXIS_PORTAL_MAX_SEASONS];
@@ -1363,6 +1381,46 @@ page_say(
 	page_finish(page, html_response(status, axis_portal_view_message(&frame, heading, text)));
 }
 
+/* A refusal by a limit, for the page's person: a search keeps what was
+ * typed. */
+static void
+page_too_many(
+	Page        *page,
+	const gchar *what,
+	gint64       wait_s
+){
+	AxisPortalFrame frame = frame_of(page);
+
+	page_finish(page, too_many_searches(&frame, page->visit.route == AXIS_PORTAL_ROUTE_SEARCH ? page->query : NULL,
+		page->search_kind, what, wait_s));
+}
+
+static void page_call(Page *page, AxisPortalOp op, gchar *json, PageStep step);
+
+/* The body of an operation that takes the member "books", from the page's own
+ * values. */
+static gchar *
+body_with_books(
+	const Page   *page,
+	AxisPortalOp  op,
+	gboolean      books
+){
+	const Visit *visit = &page->visit;
+
+	switch (op) {
+	case AXIS_PORTAL_HELLO:
+		return axis_portal_wire_hello(books);
+	case AXIS_PORTAL_WHOAMI:
+		return axis_portal_wire_whoami(visit->proof, books);
+	case AXIS_PORTAL_TITLE:
+		return axis_portal_wire_title(visit->proof, visit->id, books);
+	case AXIS_PORTAL_REQUESTS:
+		return axis_portal_wire_requests(visit->proof, page->number, books);
+	default:
+		return NULL;
+	}
+}
+
 static void
 on_answer(
 	guint        status,
@@ -1371,7 +1429,24 @@ on_answer(
 	gpointer     user_data
 ){
 	Page *page = user_data;
+	AxisPortalApp *self = page->app;
+	gboolean said = page->says_books;
+	gboolean again = page->again;
 
+	page->says_books = FALSE;
+	page->again = FALSE;
+	/* A daemon of before refuses the member it does not know, and the whole
+	 * body with it: the same question without. */
+	if (said && status == 422) {
+		page->again = TRUE;
+		page_call(page, page->op, body_with_books(page, page->op, FALSE), page->step);
+		return;
+	}
+	if (again && (status == 200 || status == 404)) {
+		self->no_books_until_us = now_us(self) + (gint64)AXIS_PORTAL_NO_BOOKS_SECONDS * G_USEC_PER_SEC;
+		g_message("the daemon is of a version whose portal API has no books: they are left out, and it is asked again "
+			"in %d minutes", AXIS_PORTAL_NO_BOOKS_SECONDS / 60);
+	}
 	g_free(page->content_type);
 	page->content_type = g_strdup(content_type);
 	page->step(page, status, body);
@@ -1394,17 +1469,28 @@ page_call(
 		gint64 wait = shares_take(&self->session_calls, page->visit.session_key, now_us(self));
 
 		if (wait > 0) {
-			AxisPortalFrame frame = frame_of(page);
-
 			axis_portal_wire_free(json);
 			note(self, NOTE_SESSION_CALLS, "refused a session from %s, which asked the daemon more than %d times "
 				"in a minute", page->visit.client, AXIS_PORTAL_SESSION_CALLS_A_MINUTE);
-			page_finish(page, too_many_in(&frame, "There were too many requests.", seconds_of(wait)));
+			page_too_many(page, "There were too many requests.", seconds_of(wait));
 			return;
 		}
 	}
+	page->op = op;
 	page->step = step;
 	axis_portal_client_call(self->client, op, json, on_answer, page);
+}
+
+/* As page_call(), for an operation that may speak of books: the daemon is told
+ * that this portal knows them, unless it was one of before a moment ago. */
+static void
+page_call_books(
+	Page         *page,
+	AxisPortalOp  op,
+	PageStep      step
+){
+	page->says_books = now_us(page->app) >= page->app->no_books_until_us;
+	page_call(page, op, body_with_books(page, op, page->says_books), step);
 }
 
 /* The session's cookie is none the daemon knows: what was kept of it goes,
@@ -1436,6 +1522,8 @@ limit_words(AxisPortalRefusedWhy why)
 		return "You have reached your share of today's requests.";
 	case AXIS_PORTAL_REFUSED_SEARCH_LIMIT:
 		return "There were too many searches.";
+	case AXIS_PORTAL_REFUSED_BOOKS_LIMIT:
+		return "Axis cannot look up more books for you right now.";
 	case AXIS_PORTAL_REFUSED_THROTTLED:
 		return "There were too many failed logins.";
 	default:
@@ -1459,7 +1547,6 @@ page_answered(
 	AxisPortalRefusal refusal;
 	const gchar *data = NULL;
 	gsize length = 0;
-	HtmxResponse *response;
 
 	if (status == 200)
 		return TRUE;
@@ -1502,8 +1589,7 @@ page_answered(
 		if (refusal.why == AXIS_PORTAL_REFUSED_PERSON_LIMIT && page->visit.session_key != NULL)
 			shares_hold(&self->session_calls, page->visit.session_key, now_us(self),
 				MAX(refusal.wait_s, 1) * G_USEC_PER_SEC);
-		response = too_many_in(&frame, limit_words(refusal.why), refusal.wait_s);
-		page_finish(page, response);
+		page_too_many(page, limit_words(refusal.why), refusal.wait_s);
 		break;
 	default:
 		page_finish(page, unavailable_in(&frame));
@@ -1617,7 +1703,8 @@ step_titles(
 		return;
 	}
 	if (search)
-		page_finish(page, html_response(200, axis_portal_view_search(&frame, page->query, page->search_kind, titles)));
+		page_finish(page, html_response(200, axis_portal_view_search(&frame, page->query, page->search_kind, titles,
+			NULL)));
 	else
 		page_finish(page, html_response(200, axis_portal_view_home(&frame, page->hello, page->kind, page->list,
 			titles, page->visit.languages == NULL ? AXIS_PORTAL_LANGUAGES_NONE : page->every_language ?
@@ -1649,10 +1736,18 @@ step_hello(
 	/* The kind and the list asked for, when the daemon offers them; else
 	 * the first it offers.  A name the daemon did not give is never sent. */
 	if (axis_portal_form_kind(axis_portal_form_get(query, "kind"), &wanted) &&
-	    (wanted == AXIS_PORTAL_KIND_IS_SERIES ? page->hello->series : page->hello->movies))
+	    (wanted == AXIS_PORTAL_KIND_IS_SERIES ? page->hello->series : wanted == AXIS_PORTAL_KIND_IS_BOOK ?
+	    page->hello->books : page->hello->movies))
 		page->kind = wanted;
 	else
-		page->kind = page->hello->movies ? AXIS_PORTAL_KIND_IS_MOVIE : AXIS_PORTAL_KIND_IS_SERIES;
+		page->kind = page->hello->movies || (!page->hello->series && !page->hello->books) ? AXIS_PORTAL_KIND_IS_MOVIE :
+			page->hello->series ? AXIS_PORTAL_KIND_IS_SERIES : AXIS_PORTAL_KIND_IS_BOOK;
+	/* Books have no list: their tab is a search box, and nothing is asked. */
+	if (page->kind == AXIS_PORTAL_KIND_IS_BOOK) {
+		page_finish(page, html_response(200, axis_portal_view_home(&frame, page->hello, page->kind, NULL, NULL,
+			AXIS_PORTAL_LANGUAGES_NONE)));
+		return;
+	}
 	for (i = 0; list != NULL && page->hello->lists[i] != NULL; i++) {
 		if (strcmp(page->hello->lists[i], list) == 0)
 			page->list = g_strdup(list);
@@ -1698,6 +1793,8 @@ step_asked(
 	/* What is left is what this answer says. */
 	page->who->movies = page->asked->movies;
 	page->who->seasons = page->asked->seasons;
+	if (page->asked->has_books)
+		page->who->books = page->asked->books;
 	who_keep(self, page->visit.session_key, page->who);
 	confirmed_add(self, page->visit.session_key);
 	told_keep(self, page->visit.session_key, page->visit.id, g_steal_pointer(&page->asked));
@@ -1801,7 +1898,6 @@ page_counted(
 	gboolean  search
 ){
 	AxisPortalApp *self = page->app;
-	AxisPortalFrame frame = frame_of(page);
 	gint64 wait = window_take(search ? &self->searches : &self->asks, page->visit.session_key, now_us(self));
 
 	if (wait == 0)
@@ -1812,8 +1908,7 @@ page_counted(
 	else
 		note(self, NOTE_ASKS, "request: refused a session from %s, which asked %d times in a minute",
 			page->visit.client, AXIS_PORTAL_ASKS_A_MINUTE_HERE);
-	page_finish(page, too_many_in(&frame, search ? "There were too many searches." : "There were too many requests.",
-		seconds_of(wait)));
+	page_too_many(page, search ? "There were too many searches." : "There were too many requests.", seconds_of(wait));
 	return FALSE;
 }
 
@@ -1826,13 +1921,22 @@ page_run(Page *page)
 	AxisPortalFrame frame = frame_of(page);
 	const Poster *poster;
 
+	/* Books are searched and asked for only while the daemon says that they
+	 * can be: a tab that was open when they were switched off, or an address
+	 * that was typed, is answered here. */
+	if (!page->who->has_books &&
+	    ((visit->route == AXIS_PORTAL_ROUTE_SEARCH && page->search_kind == (gint)AXIS_PORTAL_KIND_IS_BOOK) ||
+	     (visit->route == AXIS_PORTAL_ROUTE_ASK && page->kind == AXIS_PORTAL_KIND_IS_BOOK))) {
+		page_say(page, 409, "That cannot be done", "Books cannot be requested at the moment.");
+		return;
+	}
 	switch (visit->route) {
 	case AXIS_PORTAL_ROUTE_HOME:
-		page_call(page, AXIS_PORTAL_HELLO, g_strdup("{}"), step_hello);
+		page_call_books(page, AXIS_PORTAL_HELLO, step_hello);
 		break;
 	case AXIS_PORTAL_ROUTE_SEARCH:
 		if (page->query == NULL) {
-			page_finish(page, html_response(200, axis_portal_view_search(&frame, NULL, page->search_kind, NULL)));
+			page_finish(page, html_response(200, axis_portal_view_search(&frame, NULL, page->search_kind, NULL, NULL)));
 			break;
 		}
 		if (!page_counted(page, TRUE))
@@ -1841,10 +1945,10 @@ page_run(Page *page)
 			page->number), step_titles);
 		break;
 	case AXIS_PORTAL_ROUTE_TITLE:
-		page_call(page, AXIS_PORTAL_TITLE, axis_portal_wire_title(visit->proof, visit->id), step_title);
+		page_call_books(page, AXIS_PORTAL_TITLE, step_title);
 		break;
 	case AXIS_PORTAL_ROUTE_REQUESTS:
-		page_call(page, AXIS_PORTAL_REQUESTS, axis_portal_wire_requests(visit->proof, page->number), step_requests);
+		page_call_books(page, AXIS_PORTAL_REQUESTS, step_requests);
 		break;
 	case AXIS_PORTAL_ROUTE_ASK:
 		if (!page_counted(page, FALSE))
@@ -1863,7 +1967,7 @@ page_run(Page *page)
 		if (poster != NULL)
 			page_finish(page, poster_response(poster->bytes, poster->type));
 		else
-			page_call(page, AXIS_PORTAL_ART, axis_portal_wire_title(visit->proof, visit->id), step_art);
+			page_call(page, AXIS_PORTAL_ART, axis_portal_wire_art(visit->proof, visit->id), step_art);
 		break;
 	default:
 		page_finish(page, not_found());
@@ -2268,7 +2372,7 @@ handle_session(
 		if (text != NULL && strcmp(text, "any") != 0) {
 			if (!axis_portal_form_kind(text, &kind))
 				return bad_request();
-			search_kind = kind == AXIS_PORTAL_KIND_IS_SERIES ? 1 : 0;
+			search_kind = (gint)kind;
 		}
 		text = axis_portal_form_get(visit->query, "q");
 		if (text != NULL) {
@@ -2338,7 +2442,8 @@ handle_session(
 		frame.came_from = visit->came_from;
 		note(self, NOTE_SESSION_CALLS, "refused a session from %s, which asked the daemon more than %d times in a "
 			"minute", visit->client, AXIS_PORTAL_SESSION_CALLS_A_MINUTE);
-		return too_many_in(who != NULL ? &frame : NULL, "There were too many requests.", seconds_of(wait));
+		return who == NULL ? too_many("There were too many requests.", seconds_of(wait)) : too_many_searches(&frame,
+			query, search_kind, "There were too many requests.", seconds_of(wait));
 	}
 	if (self->pending >= AXIS_PORTAL_MAX_PENDING ||
 	    axis_portal_client_get_pending(self->client) >= AXIS_PORTAL_CLIENT_MAX_CALLS) {
@@ -2381,15 +2486,15 @@ handle_session(
 		/* The daemon is asked for the poster, with the proof; or, when the
 		 * portal holds it, who this is. */
 		if (poster_lookup(self, visit->id) != NULL)
-			page_call(page, AXIS_PORTAL_WHOAMI, axis_portal_wire_proof(visit->proof), step_who);
+			page_call_books(page, AXIS_PORTAL_WHOAMI, step_who);
 		else
-			page_call(page, AXIS_PORTAL_ART, axis_portal_wire_title(visit->proof, visit->id), step_art);
+			page_call(page, AXIS_PORTAL_ART, axis_portal_wire_art(visit->proof, visit->id), step_art);
 		break;
 	default:
 		if (page->who != NULL)
 			page_run(page);
 		else
-			page_call(page, AXIS_PORTAL_WHOAMI, axis_portal_wire_proof(visit->proof), step_who);
+			page_call_books(page, AXIS_PORTAL_WHOAMI, step_who);
 		break;
 	}
 	return deferred;

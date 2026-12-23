@@ -119,27 +119,54 @@ check_quota(const AxisPortalQuota *quota)
 }
 
 /* (home-release-date.)  "looks_from" and "looks_by": a word of the list,
- * and with it a day "YYYY-MM-DD" of digits, or "" with UNKNOWN alone. */
+ * and with it a day "YYYY-MM-DD" of digits, or "" with UNKNOWN alone; of a
+ * book from its release, also "YYYY-MM" or "YYYY"; of a series nothing. */
 static void
 check_looks(
+	AxisPortalKind     kind,
 	AxisPortalLooksBy  by,
 	const gchar       *from
 ){
+	gsize length = strlen(from);
 	gsize i;
 
-	if ((guint)by > AXIS_PORTAL_LOOKS_UNKNOWN || strlen(from) > 10)
+	if ((guint)by > AXIS_PORTAL_LOOKS_UNKNOWN || length > 10)
+		abort();
+	if (kind == AXIS_PORTAL_KIND_IS_SERIES && by != AXIS_PORTAL_LOOKS_NONE)
+		abort();
+	if (kind == AXIS_PORTAL_KIND_IS_BOOK && (by == AXIS_PORTAL_LOOKS_HOME || by == AXIS_PORTAL_LOOKS_CINEMA))
 		abort();
 	if (by == AXIS_PORTAL_LOOKS_NONE || by == AXIS_PORTAL_LOOKS_UNKNOWN) {
 		if (from[0] != '\0')
 			abort();
 		return;
 	}
-	if (strlen(from) != 10 || from[4] != '-' || from[7] != '-')
+	if (length != 10 && (kind != AXIS_PORTAL_KIND_IS_BOOK || (length != 7 && length != 4)))
 		abort();
-	for (i = 0; i < 10; i++) {
-		if (i != 4 && i != 7 && !g_ascii_isdigit(from[i]))
+	for (i = 0; i < length; i++) {
+		if (i == 4 || i == 7 ? from[i] != '-' : !g_ascii_isdigit(from[i]))
 			abort();
 	}
+}
+
+/* What only a book has: every text of it within its length, or none at all. */
+static void
+check_book(const AxisPortalTitleInfo *title)
+{
+	if (title->kind != AXIS_PORTAL_KIND_IS_BOOK) {
+		if (title->subtitle != NULL || title->authors != NULL || title->series != NULL ||
+		    title->holds != AXIS_PORTAL_HOLDS_ONE)
+			abort();
+		return;
+	}
+	check_text(title->subtitle, AXIS_PORTAL_WIRE_SUBTITLE_MAX_CHARS);
+	check_text(title->authors, AXIS_PORTAL_WIRE_AUTHORS_MAX_CHARS);
+	check_text(title->series, AXIS_PORTAL_WIRE_SERIES_MAX_CHARS);
+	check_escape(title->subtitle);
+	check_escape(title->authors);
+	check_escape(title->series);
+	if ((guint)title->holds > AXIS_PORTAL_HOLDS_PART || title->state == AXIS_PORTAL_TITLE_PARTLY)
+		abort();
 }
 
 static void
@@ -150,16 +177,17 @@ check_title(
 	guint i;
 	guint j;
 
-	if (title->id < 1 || title->year < 0 || title->year > 9999 || (guint)title->kind > 1 || (guint)title->state > 7)
+	if (title->id < 1 || title->year < 0 || title->year > 9999 || (guint)title->kind > 2 || (guint)title->state > 7)
 		abort();
+	check_book(title);
 	check_text(title->name, AXIS_PORTAL_WIRE_NAME_MAX_CHARS);
 	check_text(title->overview, AXIS_PORTAL_WIRE_OVERVIEW_MAX_CHARS);
 	check_escape(title->name);
 	check_escape(title->overview);
 	if (title->asked_by != NULL)
 		check_username(title->asked_by);
-	check_looks(title->looks_by, title->looks_from);
-	if (title->looks_by != AXIS_PORTAL_LOOKS_NONE && (of_list || title->kind != AXIS_PORTAL_KIND_IS_MOVIE))
+	check_looks(title->kind, title->looks_by, title->looks_from);
+	if (title->looks_by != AXIS_PORTAL_LOOKS_NONE && of_list)
 		abort();
 	if (title->seasons != NULL && (of_list || title->kind != AXIS_PORTAL_KIND_IS_SERIES ||
 	    title->seasons->len > AXIS_PORTAL_WIRE_MAX_TITLE_SEASONS))
@@ -182,15 +210,21 @@ check_request(const AxisPortalRequestInfo *request)
 {
 	guint i;
 
-	if (!axis_portal_wire_is_request_id(request->id) || request->title < 1 || (guint)request->kind > 1 ||
+	if (!axis_portal_wire_is_request_id(request->id) || request->title < 1 || (guint)request->kind > 2 ||
 	    (guint)request->state > 7 || (guint)request->cause > 4 || request->seasons == NULL ||
 	    request->seasons->len > 100 || request->asked_at < 0 || request->changed_at < 0)
 		abort();
 	check_text(request->name, AXIS_PORTAL_WIRE_NAME_MAX_CHARS);
-	check_looks(request->looks_by, request->looks_from);
-	if (request->looks_by != AXIS_PORTAL_LOOKS_NONE &&
-	    (request->kind != AXIS_PORTAL_KIND_IS_MOVIE || request->state != AXIS_PORTAL_REQUEST_APPROVED))
+	check_looks(request->kind, request->looks_by, request->looks_from);
+	if (request->looks_by != AXIS_PORTAL_LOOKS_NONE && request->state != AXIS_PORTAL_REQUEST_APPROVED)
 		abort();
+	if (request->kind == AXIS_PORTAL_KIND_IS_BOOK) {
+		check_text(request->authors, AXIS_PORTAL_WIRE_AUTHORS_MAX_CHARS);
+		if (request->seasons->len > 0 || request->counts || request->state == AXIS_PORTAL_REQUEST_PARTLY)
+			abort();
+	} else if (request->authors != NULL) {
+		abort();
+	}
 	if (request->reason != NULL) {
 		check_text(request->reason, AXIS_PORTAL_WIRE_REASON_MAX_CHARS);
 		check_escape(request->reason);
@@ -204,7 +238,9 @@ check_request(const AxisPortalRequestInfo *request)
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-	static const AxisPortalWho who = { (gchar *)"robin", { 5, 3, 1900000000 }, { 10, 7, 1900000000 } };
+	static const AxisPortalWho who = {
+		(gchar *)"robin", { 5, 3, 1900000000 }, { 10, 7, 1900000000 }, TRUE, { 5, 4, 1900000000 }
+	};
 	AxisPortalFrame frame;
 	const gchar *body;
 	gsize length;
@@ -214,6 +250,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		return 0;
 	body = (const gchar *)data + 1;
 	length = size - 1;
+	memset(&frame, 0, sizeof(frame));
 	frame.who = &who;
 	frame.csrf = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
 
@@ -231,6 +268,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		}
 		check_page(axis_portal_view_home(&frame, hello, hello->movies ? AXIS_PORTAL_KIND_IS_MOVIE :
 			AXIS_PORTAL_KIND_IS_SERIES, hello->lists[0], NULL, AXIS_PORTAL_LANGUAGES_YOURS));
+		if (hello->books)
+			check_page(axis_portal_view_home(&frame, hello, AXIS_PORTAL_KIND_IS_BOOK, NULL, NULL,
+				AXIS_PORTAL_LANGUAGES_NONE));
 		break;
 	}
 	case 1: {
@@ -254,6 +294,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		check_username(read->name);
 		check_quota(&read->movies);
 		check_quota(&read->seasons);
+		check_quota(&read->books);
+		memset(&own, 0, sizeof(own));
 		own.who = read;
 		own.csrf = frame.csrf;
 		check_page(axis_portal_view_message(&own, "A heading", "A text."));
@@ -283,7 +325,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		hello.series = TRUE;
 		hello.lists = lists;
 		if (search) {
-			check_page(axis_portal_view_search(&frame, "what \"was\" <typed>", -1, titles));
+			check_page(axis_portal_view_search(&frame, "what \"was\" <typed>", -1, titles, NULL));
+			check_page(axis_portal_view_search(&frame, "what \"was\" <typed>", AXIS_PORTAL_KIND_IS_BOOK, titles, NULL));
 		} else {
 			check_page(axis_portal_view_home(&frame, &hello, AXIS_PORTAL_KIND_IS_MOVIE, "popular", titles,
 				AXIS_PORTAL_LANGUAGES_YOURS));
@@ -313,6 +356,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			abort();
 		check_quota(&asked->movies);
 		check_quota(&asked->seasons);
+		check_quota(&asked->books);
 		if (asked->request != NULL)
 			check_request(asked->request);
 		memset(&title, 0, sizeof(title));
@@ -346,7 +390,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		if (!axis_portal_wire_read_refusal(body, length, &refusal) &&
 		    (refusal.why != AXIS_PORTAL_REFUSED_OTHER || refusal.wait_s != 0))
 			abort();
-		if (refusal.wait_s < 0 || refusal.wait_s > AXIS_PORTAL_WIRE_MAX_WAIT_S || (guint)refusal.why > 17)
+		if (refusal.wait_s < 0 || refusal.wait_s > AXIS_PORTAL_WIRE_MAX_WAIT_S || (guint)refusal.why > AXIS_PORTAL_REFUSED_BOOKS_LIMIT)
 			abort();
 		break;
 	}
@@ -361,7 +405,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		check_escape(text);
 		check_page(axis_portal_view_message(&frame, text, text));
 		check_page(axis_portal_view_login(text, text, text));
-		check_page(axis_portal_view_search(&frame, text, 1, NULL));
+		check_page(axis_portal_view_search(&frame, text, 1, NULL, NULL));
+		check_page(axis_portal_view_search(&frame, text, AXIS_PORTAL_KIND_IS_BOOK, NULL, text));
 		break;
 	}
 	}

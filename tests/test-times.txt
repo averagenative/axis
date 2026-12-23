@@ -34,7 +34,8 @@
 # 133 of its 141 tests with nothing wrong.
 # test-meta and test-requests-books are set from their earlier times and
 # what the tests they got since (pictures, a book's whole record) took
-# beside the others on one machine.
+# beside the others on one machine.  So are test-portal-api, test-portal and
+# test-portal-process, which got the tests of books in the request portal.
 
 test-analysis 75
 test-analysis-name 0
@@ -142,9 +143,9 @@ test-plugin-providers 105
 test-plugin-quarantine 17
 test-plugin-thread 19
 test-plugin-trust 1
-test-portal 49
-test-portal-api 98
-test-portal-process 46
+test-portal 56
+test-portal-api 215
+test-portal-process 53
 test-probe-job 87
 test-probe-map 0
 test-probe-run 20

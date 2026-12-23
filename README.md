@@ -104,6 +104,12 @@ Each item links to its page in the [user guide](docs/README.md).
   administrators only.
   ([Needs attention](docs/19-see-what-needs-your-attention.md))
 
+- **Let other people ask for titles.** People who are not administrators ask
+  for a movie, for seasons of a series or for a book, and an administrator
+  approves or declines. They ask in Axis's own pages, or in the request
+  portal, a separate small site for people who see nothing else of Axis.
+  ([Requests](docs/20-let-other-people-ask-for-titles.md))
+
 - **Extend it.** Plugins written in C hear what happens, have a say in what
   Axis does, and bring kinds of indexer, download client and details provider.
   Axis brings five: run scripts on events, send notifications, and filter,
@@ -129,8 +135,8 @@ Each item links to its page in the [user guide](docs/README.md).
   [get books from IRC](docs/38-get-books-from-irc.md),
   [read or download a book](docs/31-read-or-download-a-book.md))
 
-Planned and not built: music, the rest of books, audiobooks, games, a request
-portal, moving files between disks, audio conversion and subtitles. The roadmap is in
+Planned and not built: music, the rest of books, audiobooks, games, moving
+files between disks, audio conversion and subtitles. The roadmap is in
 [`openspec/project.md`](openspec/project.md).
 
 ## Status
@@ -337,8 +343,7 @@ make container && make check-examples
 
 - `src/`: the daemon, `axisd`, one directory for each layer (the source
   layout is listed in `openspec/project.md`). `clients/worker/`:
-  `axis-worker`. `clients/portal/`: `axis-portal`, the request portal (built,
-  not yet reviewed for the internet and not yet in the image). `tests/`:
+  `axis-worker`. `clients/portal/`: `axis-portal`, the request portal. `tests/`:
   tests, fixtures and fuzz targets. `deploy/`: the
   image and the examples. `docs/`: the user guide.
 - [`openspec/specs/`](openspec/specs/): what Axis does, one requirement

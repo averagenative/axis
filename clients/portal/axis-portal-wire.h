@@ -37,6 +37,11 @@ G_BEGIN_DECLS
 #define AXIS_PORTAL_WIRE_NAME_MAX_CHARS      300
 #define AXIS_PORTAL_WIRE_OVERVIEW_MAX_CHARS  600
 #define AXIS_PORTAL_WIRE_REASON_MAX_CHARS    300
+/* What an answer says of a book is cut by the daemon to these, and to the
+ * lengths of a name and an overview above: a longer one is refused, not cut. */
+#define AXIS_PORTAL_WIRE_SUBTITLE_MAX_CHARS  200
+#define AXIS_PORTAL_WIRE_AUTHORS_MAX_CHARS   200
+#define AXIS_PORTAL_WIRE_SERIES_MAX_CHARS    200
 #define AXIS_PORTAL_WIRE_MAX_TITLES          200
 #define AXIS_PORTAL_WIRE_MAX_REQUESTS        200
 #define AXIS_PORTAL_WIRE_MAX_TITLE_SEASONS   1000
@@ -51,7 +56,8 @@ G_BEGIN_DECLS
 typedef enum
 {
 	AXIS_PORTAL_KIND_IS_MOVIE,
-	AXIS_PORTAL_KIND_IS_SERIES
+	AXIS_PORTAL_KIND_IS_SERIES,
+	AXIS_PORTAL_KIND_IS_BOOK
 } AxisPortalKind;
 
 /* A title's (or a season's) state. */
@@ -89,8 +95,9 @@ typedef enum
 	AXIS_PORTAL_CAUSE_REMOVED
 } AxisPortalCause;
 
-/* (home-release-date.)  A movie that is not out yet: why Axis looks for it
- * from the day it does ("looks_by"); NONE: it is out, or nothing was said. */
+/* (home-release-date.)  A movie or a book that is not out yet: why Axis looks
+ * for it from the day it does ("looks_by"); NONE: it is out, or nothing was
+ * said.  Of a book RELEASE and UNKNOWN alone. */
 typedef enum
 {
 	AXIS_PORTAL_LOOKS_NONE,
@@ -99,6 +106,15 @@ typedef enum
 	AXIS_PORTAL_LOOKS_RELEASE,	/* the day it is released */
 	AXIS_PORTAL_LOOKS_UNKNOWN	/* no date is known */
 } AxisPortalLooksBy;
+
+/* What a book holds ("holds"): itself, several books in one, or a part of
+ * one. */
+typedef enum
+{
+	AXIS_PORTAL_HOLDS_ONE,
+	AXIS_PORTAL_HOLDS_SEVERAL,
+	AXIS_PORTAL_HOLDS_PART
+} AxisPortalHolds;
 
 typedef enum
 {
@@ -138,7 +154,8 @@ typedef enum
 	AXIS_PORTAL_REFUSED_KIND_OFF,		/* 409 */
 	AXIS_PORTAL_REFUSED_DECIDED,		/* 409: no longer waiting */
 	AXIS_PORTAL_REFUSED_INVALID,		/* 422 */
-	AXIS_PORTAL_REFUSED_BUSY		/* 503 */
+	AXIS_PORTAL_REFUSED_BUSY,		/* 503 */
+	AXIS_PORTAL_REFUSED_BOOKS_LIMIT		/* 429: the look-ups of books */
 } AxisPortalRefusedWhy;
 
 typedef struct
@@ -159,13 +176,16 @@ typedef struct
 	gchar           *name;
 	AxisPortalQuota  movies;
 	AxisPortalQuota  seasons;
+	gboolean         has_books;	/* books can be asked for: the daemon said a quota for them */
+	AxisPortalQuota  books;
 } AxisPortalWho;
 
 typedef struct
 {
 	gboolean   movies;
 	gboolean   series;
-	gchar    **lists;	/* %NULL-ended; each of [a-z0-9_-] */
+	gboolean   books;
+	gchar    **lists;	/* %NULL-ended; each of [a-z0-9_-]: of movies and series */
 	gboolean   show_names;
 } AxisPortalHello;
 
@@ -198,7 +218,13 @@ typedef struct
 	gboolean              has_seasons;
 	GArray               *seasons;		/* AxisPortalSeasonInfo; nullable */
 	AxisPortalLooksBy     looks_by;
-	gchar                 looks_from[11];	/* "YYYY-MM-DD"; "" unless HOME, CINEMA or RELEASE */
+	gchar                 looks_from[11];	/* "YYYY-MM-DD"; "" unless HOME, CINEMA or RELEASE; of a book
+						 * also "YYYY-MM" or "YYYY" */
+	/* A book's: "" for what is not known; %NULL for another kind. */
+	gchar                *subtitle;
+	gchar                *authors;
+	gchar                *series;
+	AxisPortalHolds       holds;
 } AxisPortalTitleInfo;
 
 typedef struct
@@ -226,8 +252,9 @@ typedef struct
 	gboolean                made;		/* else followed */
 	gint64                  asked_at;
 	gint64                  changed_at;
-	AxisPortalLooksBy       looks_by;	/* an approved movie's */
+	AxisPortalLooksBy       looks_by;	/* an approved movie's or book's */
 	gchar                   looks_from[11];
+	gchar                  *authors;	/* a book's; %NULL for another kind */
 } AxisPortalRequestInfo;
 
 typedef struct
@@ -246,6 +273,8 @@ typedef struct
 	guint                  followed;
 	AxisPortalQuota        movies;
 	AxisPortalQuota        seasons;
+	gboolean               has_books;	/* a book was asked for */
+	AxisPortalQuota        books;
 } AxisPortalAsked;
 
 void axis_portal_who_free(AxisPortalWho *who);
@@ -364,11 +393,21 @@ gchar *
 axis_portal_wire_login(const gchar *username, const gchar *password, const gchar *client_address,
                        const gchar *user_agent, const gchar *device);
 
-/* logout, whoami */
+/* The operations that say of books only what they are asked (hello, whoami,
+ * title, requests) take @books: the member "books", which says that this
+ * portal knows them.  A daemon of before refuses a body that has it, and is
+ * asked again without (axis-portal-app.h). */
+gchar *
+axis_portal_wire_hello(gboolean books);
+
+/* logout */
 gchar *
 axis_portal_wire_proof(const gchar *proof);
 
-/* @kind: -1 for both kinds. */
+gchar *
+axis_portal_wire_whoami(const gchar *proof, gboolean books);
+
+/* @kind: -1 for movies and series; books are searched by their kind alone. */
 gchar *
 axis_portal_wire_search(const gchar *proof, const gchar *query, gint kind, guint page);
 
@@ -385,9 +424,11 @@ axis_portal_wire_browse(
 	const gchar *const *languages
 );
 
-/* title, art */
 gchar *
-axis_portal_wire_title(const gchar *proof, gint64 id);
+axis_portal_wire_title(const gchar *proof, gint64 id, gboolean books);
+
+gchar *
+axis_portal_wire_art(const gchar *proof, gint64 id);
 
 /* @ask, @picked and @n_picked are for a series only. */
 gchar *
@@ -395,7 +436,7 @@ axis_portal_wire_request(const gchar *proof, gint64 id, AxisPortalKind kind, Axi
                          guint n_picked);
 
 gchar *
-axis_portal_wire_requests(const gchar *proof, guint page);
+axis_portal_wire_requests(const gchar *proof, guint page, gboolean books);
 
 gchar *
 axis_portal_wire_withdraw(const gchar *proof, const gchar *request_id);

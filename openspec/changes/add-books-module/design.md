@@ -3223,8 +3223,8 @@ A book added by a follow is history, not a notice. It is an event that notices o
 
 A person who is not an administrator asks for a book, and an administrator decides. The model is a film's request (`src/requests/`, the change `add-request-portal`), and what is not said here is as for a film. Stage 7 comes in two pull requests:
 
-- **Part 1**: the request engine, the settings, and Axis's own pages (Requests, People who ask, the search results, a title's page and the Books pages). The portal and its API know nothing of a book: they refuse one and list none.
-- **Part 2**: the portal's Books tab and the portal API, by the rules P1 to P20 below.
+- **Part 1**: the request engine, the settings, and Axis's own pages (Requests, People who ask, the search results, a title's page and the Books pages). In it the portal and its API knew nothing of a book: they refused one and listed none.
+- **Part 2**: the portal's Books tab and the portal API, by the rules P1 to P20 below. What was found while building it, one rule that did not fit the code among them, is under "Part 2 as built".
 
 ### What a request for a book is
 
@@ -3376,6 +3376,21 @@ Limits:
 | P19 | A request for a book is held to the person's quota for books, the ceiling of 24 hours, the portal's day and the person's share of it. The checks are the engine's, in one transaction with the insert: the portal decides nothing. |
 | P20 | No log line of the portal or of its API carries what was typed, a book's title or an author; a line names the title's number. The two readers (the API's body and the portal's answers) keep their fuzz targets, with seeds for each member that a book adds. |
 
+### Part 2 as built
+
+- **P16 did not fit the code, and the safer way was taken.** The rule says that the fetch of a cover follows no redirect. Axis's own fetch follows one, to the hosts that the provider's table names, for one provider: Open Library keeps its covers at the Internet Archive, behind two redirects (`image_hosts`). So a cover of such a provider is never fetched for an answer to a portal: `has_poster` is false until Axis holds it, from its own pages or from a book that was added, and then it is shown. Hardcover's covers are behind no redirect and are fetched as a movie's are. Where Axis is not signed in to Hardcover, most books in the portal have no cover. To lift this is one condition (`behind_redirect()` in `src/api/axis-portal-api.c`), and the owner's to decide (G6): the hosts are fixed names, and no part of an address comes from a portal.
+- **`art` for a portal of before.** P2 names no member for `art`, and P15 gives it none. So the number of a book is answered with its cover to any portal that holds a proof, while Books is on. A portal of before is told no book's number, so only a number that a person typed gets there. The bytes of every other answer to a portal of before are held by a recording of the code before the change (`tests/fixtures/portal/before-books.txt`), refusals of wrong bodies included: `books` is therefore counted apart from an operation's other members.
+- **`books` is true or it is not there.** `false`, another type or a second one is a wrong body (422).
+- **The members of a book in a title (P8).** `subtitle`, `authors` and `series` are always there, empty when nothing is known; `holds` only for the two. `series` is the first one, a main one before others, as Axis's own page orders them. `looks_from` comes with `looks_by`, as a movie's does, and the word is `release` (or `none`).
+- **A request for a book in `requests` and `request`** has the members of a movie's and `authors`, by which My requests tells two books of one name apart. The answer of `request` for a book says what is left of the quota for books, under `books`, as `whoami` does.
+- **The page of a book asks for its whole record** (P18), as Axis's own page of a title does, on the share of the person, and waits 4 seconds at most. Beyond the share, or with no answer, it shows what the store holds: a page is not refused for it. Nothing is asked about a number that is answered 404.
+- **The refusal of the share is a word of its own**, `books-limit`, so that the portal can say what is used up. The time to wait is that of this person's next search.
+- **`stale` of a search of books** is also true when the provider answered and none of its books could be read: "nothing was found" would not be true. When only some were left out, the others are shown and nothing is said.
+- **The portal and a daemon of before.** A 422 to a body with `books` is asked again without it, at once. When that is answered, the portal leaves the word out for five minutes for everyone, so that the second call is not spent on each page, and then says it again: a daemon that was updated meanwhile is found without a restart of the portal.
+- **Where the portal shows books.** The tab is shown when `hello` lists the kind. The choice Books on the search page, and the quota line, are shown when `whoami` gave a limit for books, which the daemon does for the same reason. While it does not, the portal answers a search or a request for a book itself (409).
+- **A search that a limit refuses** is answered with the search page, which keeps what was typed and says when to try again. This is for movies and TV too: it is one page.
+- **On a phone, My requests** is a list of blocks: the table was wider than the screen, and Withdraw was out of sight. The styles alone changed.
+
 ### Left out
 
 Asking for a series or an author. Asking for an edition, a format or a language. Lists of books to browse. A note from the person who asks. Reading and downloading through the portal (open question 10). Telling a requester that Books may have the book under another record.
@@ -3389,6 +3404,7 @@ Each has a default, which this design takes and the owner may change:
 - **G3. Five books in a window,** as movies and seasons have.
 - **G4. An approval waits for the scheduler,** up to 15 minutes, as an add does. The other way: queue the search with the approval, as a film's.
 - **G5. While Books is off, a person's requests for books are hidden from them** and not only marked.
+- **G6. Covers of Open Library in the portal.** Default taken: P16 to the letter, so they are not fetched for the portal, and appear once Axis holds them. The other way: let the fetch follow the redirect to the Internet Archive's hosts, as it does for Axis's own pages.
 
 ## 11. Migrations
 

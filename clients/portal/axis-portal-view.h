@@ -84,9 +84,11 @@ typedef enum
 	AXIS_PORTAL_LANGUAGES_EVERY	/* the person chose every language */
 } AxisPortalLanguages;
 
-/* The lists to browse.  @list: the list shown (one of @hello's), or %NULL
- * when there is none; @titles: its titles, or %NULL; @languages: which
- * languages they are of, for the link that changes it. */
+/* The lists to browse, and the tab of each kind that @hello has.  @list: the
+ * list shown (one of @hello's), or %NULL when there is none; @titles: its
+ * titles, or %NULL; @languages: which languages they are of, for the link that
+ * changes it.  There are no lists of books: their tab is a search box, and
+ * @list, @titles and @languages say nothing there. */
 gchar *
 axis_portal_view_home(
 	const AxisPortalFrame  *frame,
@@ -98,13 +100,17 @@ axis_portal_view_home(
 );
 
 /* The search page.  @query: (nullable) what was looked for; @kind: -1 for
- * both; @titles: (nullable) what was found. */
+ * movies and TV; @titles: (nullable) what was found; @refused: (nullable) why
+ * the search was not made, a sentence above the form, which keeps what was
+ * typed.  Books are among the kinds to choose while @frame's person can ask
+ * for them, or when they are what was searched. */
 gchar *
 axis_portal_view_search(
 	const AxisPortalFrame  *frame,
 	const gchar            *query,
 	gint                    kind,
-	const AxisPortalTitles *titles
+	const AxisPortalTitles *titles,
+	const gchar            *refused
 );
 
 /* A title's page, with its request form.  @asked: (nullable) what the
