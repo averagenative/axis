@@ -138,22 +138,25 @@ axis_test_library_disk(
 	return path;
 }
 
-gint64
-axis_test_library_add_volume(
+/* %FALSE with @why when the volume is refused. */
+static gboolean
+try_add_volume(
 	AxisTestLibrary *t,
 	const gchar     *path,
-	const gchar     *name
+	const gchar     *name,
+	gint64          *id,
+	gchar          **why
 ){
 	g_autoptr(AxisVolumeInspection) inspection = NULL;
 	g_autoptr(GError) error = NULL;
 	AxisVolumeAddRequest request;
-	gint64 id = 0;
 
 	g_assert_true(axis_storage_inspect_volume(t->storage, path, &inspection, &error));
 	g_assert_no_error(error);
-	if (inspection->plan == AXIS_VOLUME_PLAN_REFUSE)
-		g_error("cannot add %s: %s", path, inspection->refusal);
-
+	if (inspection->plan == AXIS_VOLUME_PLAN_REFUSE) {
+		*why = g_strdup_printf("cannot add %s: %s", path, inspection->refusal);
+		return FALSE;
+	}
 	memset(&request, 0, sizeof(request));
 	request.path = inspection->path;
 	request.name = name;
@@ -164,11 +167,27 @@ axis_test_library_add_volume(
 	request.fsid = inspection->fsid;
 	request.total_bytes = inspection->total_bytes;
 	request.not_mount_point_ok = TRUE;
+	if (!axis_storage_add_volume(t->storage, &request, id, &error)) {
+		*why = g_strdup_printf("cannot add the volume at %s: %s", path, error != NULL ? error->message :
+			"no reason given");
+		return FALSE;
+	}
+	g_assert_cmpint(*id, >, 0);
+	return TRUE;
+}
+
+gint64
+axis_test_library_add_volume(
+	AxisTestLibrary *t,
+	const gchar     *path,
+	const gchar     *name
+){
+	g_autofree gchar *why = NULL;
+	gint64 id = 0;
+
 	/* The reason first: a failure here must say why. */
-	if (!axis_storage_add_volume(t->storage, &request, &id, &error))
-		g_error("cannot add the volume at %s: %s", path, error != NULL ? error->message : "no reason given");
-	g_assert_no_error(error);
-	g_assert_cmpint(id, >, 0);
+	if (!try_add_volume(t, path, name, &id, &why))
+		g_error("%s", why);
 	return id;
 }
 
@@ -178,8 +197,22 @@ axis_test_library_add_volume_beside(
 	const gchar     *path,
 	const gchar     *name
 ){
-	axis_test_db_exec(t->db, "UPDATE volume SET fsid = '', device = ''");
-	return axis_test_library_add_volume(t, path, name);
+	guint tries;
+
+	/* The first volume's check of itself writes what it finds of its file
+	 * system back at any moment, also between these two steps, and the new
+	 * volume is then refused as being on the same one: so again. */
+	for (tries = 0;; tries++) {
+		g_autofree gchar *why = NULL;
+		gint64 id = 0;
+
+		axis_test_db_exec(t->db, "UPDATE volume SET fsid = '', device = ''");
+		if (try_add_volume(t, path, name, &id, &why))
+			return id;
+		if (tries >= 50)
+			g_error("%s", why);
+		g_usleep(20000);
+	}
 }
 
 gint64
