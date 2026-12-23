@@ -952,7 +952,13 @@ Anime support is for a well-known series that is found, downloaded and numbered 
 - Changing the four placement defaults is four separate writes of settings, not one.
 - The people's switches and limits are on a page of the Requests module, not on the Users page, which links to it.
 
-### The portal API
+### The API for agents and scripts
+
+- **No independent security review** (`add-automation-api`, slice A1). The listener, its gate and the tokens were written by an agent and tested by the project's own tests; nobody else has reviewed them. Its port is for a home network or a VPN only (`deploy/README.md`, "The API").
+- **Headers of real clients** (task 1.14): the gate refuses any request with a `Cookie`, `Origin` or `Sec-Fetch-Site` header, as a browser sends. That curl, Python, Go, Node and MCP clients send none of them, and that every browser's fetch sends one, is believed and was not confirmed against each.
+- **Not built in A1**: the fuzz target of the reader (1.13), the sentence on the account page after a password change (1.10), and the notices of `attention` (1.80 to 1.83).
+- **A person's word, sent by an agent** (`add-conversion-api`). Proving a profile (`played_them`), accepting a folder's unknown verdict (`accept_unknown`) and replacing originals (`confirm_replace`) need the call to send true. Axis cannot tell whether a person was asked: the descriptions tell an agent to ask, and the audit names the token.
+
 
 - The second slice of `add-request-portal`: the requester role, portal tokens, the portal listener and its eleven operations. No program speaks to it but the tests; `axis-portal` is a later slice. It has not been reviewed by someone who did not write it, and nothing says that it may be reached from the internet.
 - The portal listener is on the main listener's host (`server.host`) unless `server.portal_listen_host` gives it one of its own; no test starts the real daemon on such an address. It speaks plain HTTP, as the main listener does: the token, the passwords and the proofs cross the network between the portal and the daemon unencrypted unless something in front adds TLS.

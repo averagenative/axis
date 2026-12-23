@@ -6,7 +6,7 @@ Test programs: `tests/test-api-unit.c` (the table, the readers, the writer, the 
 
 ## 1. A1: tokens, the listener and the one table
 
-Status (2026-12-20, branch `feat/automation-api-a1`, by Claude Opus 5.5 at the owner's request): the build tasks ticked below are done. Not done: 1.10's sentence on the account page after a password change (the page itself is done); 1.13, the fuzz target; 1.14; 1.23 and 1.24; the notices of `attention` (1.80 to 1.83). Departures: the maker is checked on every call with one query on the API's own thread, as the accounts are not held in memory; the operations' table lives in `src/api/axis-api-ops.c` with the conversions' entries in an included file; the reference is checked by `tests/test-api-docs.c` (`make api-docs` writes it). The tests that exist cover most scenarios of this slice under other names, in `tests/test-api.c` and `tests/test-api-unit.c`; the boxes of the tests are left for the reviewer to tick against them.
+Status (2026-12-20, branch `feat/automation-api-a1`, by Claude Opus 5.5 at the owner's request): the build tasks ticked below are done. Not done: 1.10's sentence on the account page after a password change (the page itself is done); 1.13, the fuzz target; 1.14; the notices of `attention` (1.80 to 1.83). Departures: the maker is checked on every call with one query on the API's own thread, as the accounts are not held in memory; the operations' table lives in `src/api/axis-api-ops.c` with the conversions' entries in an included file; the reference is checked by `tests/test-api-docs.c` (`make api-docs` writes it). The tests that exist cover most scenarios of this slice under other names, in `tests/test-api.c` and `tests/test-api-unit.c`; the boxes of the tests are left for the reviewer to tick against them.
 
 Build:
 
@@ -30,8 +30,8 @@ Documentation:
 - [x] 1.20 `docs/api/conventions.md`: authentication, the answers' conventions, the errors, and the parts not built yet marked as such.
 - [x] 1.21 `docs/api/stability.md`: the promise of "Stability for v1".
 - [x] 1.22 The guide's page, its first part: what you need first, make a token, check it with `get_token`, revoke it; the "Verified" note; linked from `docs/README.md`.
-- [ ] 1.23 `deploy/README.md`, section "The API": the setting and the rule "home network or a VPN only" until A5.
-- [ ] 1.24 The known limits of this slice in `openspec/project.md` (not the "The 1.0 release" table).
+- [x] 1.23 `deploy/README.md`, section "The API": the setting and the rule "home network or a VPN only" until A5.
+- [x] 1.24 The known limits of this slice in `openspec/project.md` (not the "The 1.0 release" table).
 
 Tests, `automation-api` specification:
 

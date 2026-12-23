@@ -1283,7 +1283,27 @@ including NVENC and VA-API test encodes (`make check-hwenc`). Not run: a real
 YouTube fetch, Docker's and Kubernetes' default profiles, an older kernel
 and ARM64.
 
-## The request portal
+## The API
+
+Axis has an API for agents and scripts, off by default. It is served on a
+listener of its own and nowhere else:
+
+- `api_listen_port` in `[server]`, or `AXIS_API_LISTEN_PORT`: its port.
+  0, the default, starts no API listener. It must differ from the main
+  listener's port and the request portal's.
+- `api_listen_host`, or `AXIS_API_LISTEN_HOST`: the address it binds.
+  Unset, the main listener's.
+
+The main listener answers every other path under `/api/` with 404
+`other-listener`, so a token is never accepted on it. Tokens are made on
+**System**, **API access**, by an administrator, and act as that
+administrator; the steps are in
+[Let an agent or a script drive Axis](../docs/35-drive-axis-from-an-agent-or-script.md).
+
+The API has had no independent security review. Publish its port to your
+home network or a VPN only, never to the internet, and do not put it behind
+the proxy that serves the request portal.
+
 
 The request portal (`axis-portal`) is a separate program for people who are
 not administrators. They log in to it, look for a title, ask for it, and see
