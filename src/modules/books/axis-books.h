@@ -65,7 +65,9 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_MODULE_ID              "books"
 
 /* The address Axis names in its requests to Open Library (with it Open
- * Library takes three requests a second, without it one). */
+ * Library takes three requests a second, without it one), and to the hosts of a
+ * direct source whose definition says that they ask for one, while that source
+ * is on. */
 #define AXIS_BOOKS_SETTING_CONTACT        "books.contact"
 
 /* The Hardcover client: the id of the Axis project's own client at
@@ -444,9 +446,11 @@ axis_books_hardcover_client_choose(
 	const gchar *built_in
 );
 
-/* Whether a contact for Open Library is set. */
-gboolean
-axis_books_contact_set(AxisBooks *self);
+/* The contact address that is told to the services which ask programs for one
+ * (Open Library, and a direct source whose definition says so); %NULL when none
+ * is set, or not a valid one (transfer full). */
+gchar *
+axis_books_contact(AxisBooks *self);
 
 /* The provider books are looked up with: the first that serves books and
  * is able to answer (Hardcover while Axis is signed in to it with budget

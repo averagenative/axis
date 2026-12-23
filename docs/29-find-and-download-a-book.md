@@ -72,20 +72,28 @@ at the top of every page gets a **Books** choice in **Search in**.
 While the module is off, Axis asks Open Library nothing, and the books you
 added stay with their history until you switch it on again.
 
-## Give Open Library a contact address
+## Give book services a contact address
 
-Open Library asks the applications that use it to say who to contact. With
-a contact address, Axis asks Open Library up to three times a second.
-Without one, Axis asks at most once a second, so a search can take a few
-seconds longer.
+Some services ask the applications that use them to say who to contact:
+
+- **Open Library.** With a contact address, Axis asks Open Library up to three
+  times a second. Without one, Axis asks at most once a second, so a search can
+  take a few seconds longer.
+- **Project Gutenberg**, a [direct source](37-get-books-from-a-direct-source.md)
+  that is off until you switch it on. Without a contact address, Axis asks it
+  nothing.
+
+To set the address:
 
 1. Open **System**, then **General**, then **Settings**.
 2. In the **Books** card, type an email address of yours in **Contact
-   address for Open Library**, such as `books@example.com`.
+   address for book services that ask for one**, such as `books@example.com`.
 3. Select **Save**.
 
-Axis sends the address with each request to Open Library, and to no one
-else.
+Axis sends the address with each request to Open Library, and to each direct
+source that asks for one while you have that source switched on. Of the sources
+that come with Axis, only Project Gutenberg asks. The card of a source says so
+before you switch it on. Axis sends the address to no one else.
 
 ## Sign Axis in to Hardcover
 

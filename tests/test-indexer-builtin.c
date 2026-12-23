@@ -1179,6 +1179,13 @@ test_check_book_source(void)
 	g_assert_nonnull(strstr(out->str, "A search makes 2 requests.\n"));
 	g_assert_nonnull(strstr(out->str, "Axis can use it: install it on the Book sources page. Nothing was asked of any site."));
 	g_assert_null(strstr(out->str, "It is not an indexer definition"));
+	g_assert_null(strstr(out->str, "Contact address"));
+	/* One that has a person's address sent says to whom. */
+	options.definition = "axis-project-gutenberg";
+	g_string_truncate(out, 0);
+	g_assert_cmpint(axis_indexer_def_check_run(&options, out), ==, 0);
+	g_assert_nonnull(strstr(out->str, "Host: www.gutenberg.org, gutenberg.pglaf.org\n"));
+	g_assert_nonnull(strstr(out->str, "Contact address: needed, and sent to www.gutenberg.org\n"));
 
 	/* A copy to try, under an id of its own, and the same under one that is
 	 * Axis's. */

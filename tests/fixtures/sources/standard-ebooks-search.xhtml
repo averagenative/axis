@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en-US" lang="en-US" prefix="schema: http://schema.example.org/">
+<head prefix="og: http://og.example.org/ns#">
+	<title>Results for: The Saltmere Ledger - Browse Standard Ebooks</title>
+	<meta content="width=device-width, initial-scale=1" name="viewport"/>
+	<link href="/css/web.css" media="screen" rel="stylesheet" type="text/css"/>
+	<script src="/js/made-up.js"/>
+</head>
+<body>
+	<header>
+		<a href="/">Standard Ebooks</a>
+		<nav>
+			<ul>
+				<li><a href="/ebooks">Ebooks</a></li>
+				<li><a href="/about">About</a></li>
+			</ul>
+		</nav>
+	</header>
+	<a href="/honeypot" hidden="hidden">Following this link will ban your address</a>
+	<main class="ebooks">
+		<h1>Results for: The Saltmere Ledger</h1>
+		<form action="/ebooks" method="get" rel="search">
+			<label>Keywords <input type="search" name="query" value="The Saltmere Ledger"/></label>
+			<button>Filter</button>
+		</form>
+		<ol class="ebooks-list grid">
+			<li typeof="schema:Book" about="/ebooks/ann-example/the-saltmere-ledger/bo-sample">
+				<div class="thumbnail-container" aria-hidden="true">
+					<a href="/ebooks/ann-example/the-saltmere-ledger/bo-sample" tabindex="-1" property="schema:image">
+						<picture><img src="/images/covers/made-up.jpg" alt="" property="schema:image" height="335" width="224"/></picture>
+					</a>
+				</div>
+				<p><a href="/ebooks/ann-example/the-saltmere-ledger/bo-sample" property="schema:url"><span property="schema:name">The Saltmere Ledger</span></a></p>
+				<p class="author" typeof="schema:Person" property="schema:author" resource="/ebooks/ann-example"><a href="/ebooks/ann-example" property="schema:url"><span property="schema:name">Ann Example</span></a></p>
+			</li>
+			<li typeof="schema:Book" about="/ebooks/cy-placeholder_dee-mockname/salt-and-ledgers">
+				<div class="thumbnail-container" aria-hidden="true">
+					<a href="/ebooks/cy-placeholder_dee-mockname/salt-and-ledgers" tabindex="-1" property="schema:image">
+						<picture><img src="/images/covers/made-up-2.jpg" alt="" property="schema:image" height="335" width="224"/></picture>
+					</a>
+				</div>
+				<p><a href="/ebooks/cy-placeholder_dee-mockname/salt-and-ledgers" property="schema:url"><span property="schema:name">Salt &amp; Ledgers</span></a></p>
+				<p class="author" typeof="schema:Person" property="schema:author" resource="/ebooks/cy-placeholder"><a href="/ebooks/cy-placeholder" property="schema:url"><span property="schema:name">Cy Placeholder</span></a></p>
+				<p class="author" typeof="schema:Person" property="schema:author" resource="/ebooks/dee-mockname"><a href="/ebooks/dee-mockname" property="schema:url"><span property="schema:name">Dee Mockname</span></a></p>
+			</li>
+			<li typeof="schema:Book" about="/ebooks/../honeypot">
+				<p><a href="/ebooks/../honeypot" property="schema:url"><span property="schema:name">A Path That Leads Out</span></a></p>
+				<p class="author" typeof="schema:Person" property="schema:author" resource="/ebooks/ann-example"><a href="/ebooks/ann-example" property="schema:url"><span property="schema:name">Ann Example</span></a></p>
+			</li>
+		</ol>
+	</main>
+	<footer>
+		<ul>
+			<li><a href="/about">About</a></li>
+			<li><a href="/donate">Donate</a></li>
+		</ul>
+	</footer>
+</body>
+</html>

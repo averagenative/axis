@@ -1,0 +1,26 @@
+id: pageshelf
+name: Page Shelf
+version: 1
+source: books
+kind: public-domain
+terms: {automated: not-stated}
+hosts: [shelf.example.org, files.example.org]
+contact: [Files.example.org, shelf.example.org, shelf.example.org]
+search:
+  paths:
+    - path: '/books?query={{ re_replace .Query.Title `[^\p{L}]+` " " }}'
+      response: {type: xml}
+  rows: {selector: 'ol.list > li[typeof="x:Book"]', expect: 'ol.list, a[href$="/mark"]'}
+  fields:
+    title: {selector: 'span[property="x:name"]'}
+    id: {selector: "li[about]", attribute: about, optional: true, filters: [{name: regexp, args: "^(/books(?:/[a-z][a-z-]*){2})$"}]}
+    who: {selector: "li[about]", attribute: about, optional: true, filters: [{name: regexp, args: "^/books/([^/]+)/"}]}
+    file: {text: '{{ re_replace (re_replace .Result.id `^/books/` "") `/` "_" }}'}
+fetch:
+  - path: "/books/{{ .Result.who }}/{{ .Result.file }}"
+    response: {type: xml}
+    expect: a
+    read: {link: {selector: a, attribute: href}}
+  - {address: link, any-host: true}
+%%%%
+<html><body><a href="https://files.example.org/x.epub">x</a><ol class="list"><li typeof="x:Book" about="/books/ann-example/saltmere"><span property="x:name">Saltmere</span></li></ol></body></html>

@@ -85,6 +85,14 @@ axis_meta_contact_valid(const gchar *contact)
 	return TRUE;
 }
 
+gchar *
+axis_meta_contact_agent(const gchar *contact)
+{
+	g_return_val_if_fail(axis_meta_contact_valid(contact), NULL);
+
+	return g_strdup_printf(USER_AGENT " (%s)", contact);
+}
+
 /* The provider's contact (AxisMetaProviderInfo.contact_setting), when one
  * is set and valid. */
 static gchar *
@@ -114,7 +122,7 @@ axis_meta_fetch_user_agent(
 
 	if (contact == NULL)
 		return g_strdup(USER_AGENT);
-	return g_strdup_printf(USER_AGENT " (%s)", contact);
+	return axis_meta_contact_agent(contact);
 }
 
 gdouble

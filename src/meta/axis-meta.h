@@ -39,7 +39,8 @@
  * What leaves the machine: the search text or a title's identifier, the
  * key (in a header, to its provider's API origin only) and a user agent
  * naming Axis and its version, and for a provider that asks for one the
- * contact address an administrator set (books.contact, for Open Library).
+ * contact address an administrator set (books.contact, for Open Library; the
+ * Books module's direct sources that ask for one get it too).
  * Search text is never logged.
  *
  * Threads: the reads, the jobs and the artwork functions block on the

@@ -21,6 +21,7 @@
  *     says: Programs may read the catalogue, two seconds apart.
  *   hosts: [shelf.example.org, files.example.org]
  *                                # or "host: setting", with no default
+ *   contact: [shelf.example.org] # those that ask programs for a contact address
  *   limits:
  *     searches: {minute: 6, day: 200}
  *     fetches: {minute: 2, day: 20}
@@ -55,6 +56,13 @@
  *   host-status: {address: "https://status.example.org/", says: A sentence.}
  *
  * Axis shows a link to it beside the field, and never asks it itself.
+ *
+ * A source whose terms ask a program to say whom to contact names, in
+ * "contact", those of its listed hosts that ask it.  They, and no other, are
+ * asked with the User-Agent "Axis/<version> (<address>)", the address being the
+ * one that an administrator set for such services; while none is set, the source
+ * is asked nothing at all, its other hosts neither.  A source whose host is a
+ * setting lists none, and cannot ask for one.
  *
  *  - The fields of a result that Axis reads are title (needed), authors,
  *    year, language, format, size, md5, sha1, sha256, isbn and id; every
@@ -236,6 +244,8 @@ typedef struct
  *   @terms_says is (nullable)
  * @hosts: (element-type utf8): the hosts it may reach ("name" or
  *   "name:port", lower case); empty when its host is a setting
+ * @contacts: (element-type utf8): those of @hosts that are told whom to
+ *   contact; empty for a source that asks for no contact address
  * @host_setting: its host is a setting with no default
  * @host_help: (nullable): how a person finds the host to set, in the
  *   definition's words
@@ -263,6 +273,7 @@ typedef struct
 	AxisDefSourceTerms  terms;
 	gchar              *terms_says;
 	GPtrArray          *hosts;
+	GPtrArray          *contacts;
 	gboolean            host_setting;
 	gchar              *host_help;
 	gchar              *host_status;
@@ -324,6 +335,16 @@ gboolean
 axis_def_source_same_hosts(
 	const AxisDefSource *a,
 	const AxisDefSource *b
+);
+
+/* Whether @source is asked with a contact address: @host (nullable: any of its
+ * hosts), as an #AxisDefSourceRequest or the list of its hosts names it.  An
+ * address that an answer gave (AxisDefSourceRequest.bare) is never told one,
+ * whatever its host is. */
+gboolean
+axis_def_source_tells_contact(
+	const AxisDefSource *source,
+	const gchar         *host
 );
 
 /* A host as it is kept ("Shelf.Example.org" -> "shelf.example.org",

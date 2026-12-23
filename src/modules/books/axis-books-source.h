@@ -9,7 +9,8 @@
  *
  *  - A source is off until an administrator switches it on, which records
  *    who and when.  One whose host is a setting is not switched on while the
- *    host is not set, nor one that takes a key without its key, nor one
+ *    host is not set, nor one that takes a key without its key, nor one that
+ *    asks programs for a contact address while none is set, nor one
  *    whose terms do not permit automated clients, or do not say, without a
  *    confirmation that names it.  While it is off nothing is asked of it; with none on, a
  *    book's search, its grabs and its imports are as they are without
@@ -18,6 +19,10 @@
  *    sources: https, a verified certificate, a public address, no redirect to
  *    another host, and only to the hosts of the definition (or the one that
  *    was set).  Its key is sent to those alone, and is in no message.
+ *  - Of a person, a source is told the contact address (books.contact), and
+ *    that only when its definition says that it asks for one: those of its own
+ *    hosts that the definition names get it, in the User-Agent, and no other
+ *    host.  When it is taken away, the source stays on and is asked nothing.
  *  - Its limits a minute and a day are counted from the rows of
  *    book_source_use, a day being a UTC day, and two requests are kept apart
  *    by its wait.
@@ -208,6 +213,10 @@ typedef struct
  *   @key_label, @key_address: (nullable): what it is called, and the page of
  *   the source where a person finds theirs; @key_paid: a paid membership is
  *   needed for it
+ * @contact_hosts: (nullable): those of its hosts that ask for a contact
+ *   address, " and " or ", " between them; %NULL when none does
+ * @contact: (nullable): with @contact_hosts: the address that they are told, as
+ *   it is set now, %NULL for none
  * @takes_md5: it is not searched, and fetches what other sources list
  * @search_requests: how many requests one search of it makes
  * @enabled, @enabled_by, @enabled_us: switched on, and by whom and when
@@ -257,6 +266,8 @@ typedef struct
 	gchar              *key_label;
 	gchar              *key_address;
 	gboolean            key_paid;
+	gchar              *contact_hosts;
+	gchar              *contact;
 	gboolean            takes_md5;
 	guint               search_requests;
 	gboolean            enabled;
@@ -406,8 +417,9 @@ axis_books_sources_set_limits(
  * @user: (nullable): who
  *
  * Switches a source on, recording who and when, or off.  Fails with
- * %AXIS_BOOKS_ERROR_INVALID, and leaves it off, while its host or its key is
- * not set or its definition cannot be used, and with
+ * %AXIS_BOOKS_ERROR_INVALID, and leaves it off, while its host, its key or the
+ * contact address that it asks for is not set or its definition cannot be used,
+ * and with
  * %AXIS_BOOKS_ERROR_REFUSED without the confirmation it needs.
  */
 gboolean

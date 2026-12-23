@@ -46,6 +46,7 @@ typedef struct
 	gint64         enabled_us;
 	gchar         *host;	/* nullable */
 	gchar         *key;	/* nullable, a secret */
+	gchar         *contact;	/* nullable: the contact address, of a source that asks for one */
 	gint           revision;	/* of its host and its definition's text, together */
 	guint          searches_minute;
 	guint          searches_day;
@@ -178,10 +179,13 @@ typedef struct
 } AxisBooksSourceAsk;
 
 /* Makes one request, no sooner than the source's wait after the last one,
- * and only while the source is on and is what @source was loaded as.  On
- * failure *@error is the HTTP client's, or %AXIS_BOOKS_ERROR_REFUSED with a
- * sentence when nothing was sent: the source was switched off, removed or
- * changed meanwhile, or its turn comes later than the patience lasts.  Any
+ * and only while the source is on and is what @source was loaded as.  A source
+ * that asks for a contact address is asked only while one is set, as it is
+ * then, and it is told to those of its hosts that ask for it, never to an
+ * address that an answer gave (@bare).  On failure *@error is the HTTP
+ * client's, or %AXIS_BOOKS_ERROR_REFUSED with a sentence when nothing was sent:
+ * the source was switched off, removed or changed meanwhile, its contact
+ * address was taken away, or its turn comes later than the patience lasts.  Any
  * other is the database's. */
 gboolean
 axis_books_source_ask(

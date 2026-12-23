@@ -2619,7 +2619,11 @@ details_run(
 		break;
 	}
 	work->provider = axis_books_provider(self);
-	work->contact = axis_books_contact_set(self);
+	{
+		g_autofree gchar *contact = axis_books_contact(self);
+
+		work->contact = contact != NULL;
+	}
 	if (work->hardcover != NULL) {
 		axis_meta_signin_get_status(meta, work->hardcover->name, &work->signin);
 		answers_get(meta, work->hardcover, &work->answers);
