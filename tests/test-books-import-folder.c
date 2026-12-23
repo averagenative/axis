@@ -32,6 +32,7 @@
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-library.h"
+#include "axis-test-plugin.h"
 #include "axis-test-storage.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
@@ -47,6 +48,8 @@
 #include "probe/axis-probe.h"
 #include "storage/axis-storage.h"
 #include "storage/axis-volume-write.h"
+
+AXIS_TEST_PLUGIN_MAIN;
 
 #define CORPUS "tests/fuzz/corpus/"
 #define INBOX  "inbox"
@@ -147,6 +150,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_books_import_folder_test_claim_errno(0);
 	axis_volume_write_test_fail_publish_sync(FALSE);
 	axis_volume_write_test_fail_folder_sync(FALSE);
+	axis_volume_write_test_fail_file_sync(FALSE);
 	g_clear_pointer(&fx->paths, g_ptr_array_unref);
 	if (fx->t == NULL) {
 		axis_test_log_reset();
@@ -744,9 +748,9 @@ test_second_file(Fixture *fx, gconstpointer data)
 	}
 	text = q(fx, "SELECT reason_text FROM book_import_item WHERE path = 'b/saltmere.epub'");
 	g_assert_nonnull(strstr(text, "This book already has a file ("));
-	g_assert_nonnull(strstr(text, ": " FILED "), and Axis gives a book one file and never replaces it."));
+	g_assert_nonnull(strstr(text, ": " FILED "), and Axis gives a book one file and never replaces it by itself."));
 	g_assert_nonnull(strstr(text, "The file stays here, since Clean up after filing is off for this folder: delete "
-		"it, or dismiss it."));
+		"it, dismiss it, or select Force import to file it in place of the book's file."));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 1);
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 1);
 	/* A notice that names the file and links to its row. */
@@ -1902,7 +1906,7 @@ test_cannot_move(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(items->len, ==, 2);
 	g_assert_nonnull(strstr(((AxisAttentionItem *)g_ptr_array_index(items, 0))->tail, "Axis cannot move files out of "
 		"the folder it is in"));
-	/* Once the folder lets Axis, Try again files it. */
+	/* Once the folder lets Axis, Try the import again files it. */
 	g_assert_true(axis_books_import_item_retry(fx->books, item_of(fx, "tidewater.epub"), "root", &error));
 	g_assert_no_error(error);
 	run(fx);
@@ -2856,8 +2860,12 @@ test_whole_copy_kept(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(items->len, ==, 1);
 	g_assert_nonnull(strstr(((AxisAttentionItem *)g_ptr_array_index(items, 0))->tail, "keeps the file where the page "
 		"says"));
-	/* A person's buttons are refused for it, and it blocks the folder's and
-	 * the disk's removal. */
+	/* A person's buttons are refused for it, and it blocks the removal of the
+	 * import folder, of the Books folder it is in, and of the disk. */
+	g_assert_false(axis_storage_remove_root(fx->t->storage, shelf2, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_assert_nonnull(strstr(error->message, "or keeps its copy here under a temporary name"));
+	g_clear_error(&error);
 	g_assert_false(axis_books_import_item_dismiss(fx->books, id, "root", &error));
 	g_clear_error(&error);
 	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->inbox, &error));
@@ -3199,8 +3207,8 @@ test_later_copy_never_replaces(Fixture *fx, gconstpointer data)
 	expect_in(fx, "A better format than the file Axis has: Axis never replaces a book's file by itself. This book "
 		"already has a file (", "SELECT reason_text FROM book_import_item WHERE path = 'Later/saltmere.epub'");
 	expect_in(fx, ": Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.mobi, MOBI), and this file is "
-		"EPUB, which the format profile of this folder (Ebook, any format) puts before it. The file stays here: delete "
-		"it if you do not want it, or dismiss it.", "SELECT reason_text FROM book_import_item WHERE path ="
+		"EPUB, which the format profile of this folder (Ebook, any format) puts before it. The file stays here: select "
+		"Force import to file it in place of the book's file, delete it if you do not want it, or dismiss it.", "SELECT reason_text FROM book_import_item WHERE path ="
 		" 'Later/saltmere.epub'");
 	g_assert_true(same_bytes(e, epub->data, epub->len));
 	g_assert_true(exists(in_inbox(fx, "Later/cover.jpg")));
@@ -3898,7 +3906,7 @@ test_best_format_waits_for_stop(Fixture *fx, gconstpointer data)
 	expect_q(fx, "identifying", "SELECT state FROM book_import_item WHERE path = 'Drop/saltmere.mobi'");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
 	g_assert_true(exists(in_inbox(fx, "Drop/saltmere.mobi")));
-	/* The name freed, and Try again. */
+	/* The name freed, and Try the import again. */
 	g_assert_cmpint(g_unlink(filed), ==, 0);
 	g_assert_true(axis_books_import_item_retry(fx->books, item_of(fx, "Drop/saltmere.epub"), "root", &error));
 	g_assert_no_error(error);
@@ -4233,7 +4241,7 @@ test_removal_records_kept(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'moving'"), ==, 1);
 	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->inbox, &error));
 	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
-	g_assert_nonnull(strstr(error->message, "Axis is moving 1 file of this import folder to the recycle folder"));
+	g_assert_nonnull(strstr(error->message, "Axis is moving 1 file of this folder to the recycle folder"));
 	g_clear_error(&error);
 	g_assert_false(axis_storage_set_root_mode(fx->t->storage, fx->inbox, AXIS_ROOT_MODE_KEEP, &error));
 	g_assert_nonnull(strstr(error->message, "to the recycle folder of its disk"));
@@ -4315,6 +4323,2169 @@ test_old_copy_judged_again(Fixture *fx, gconstpointer data)
 	run(fx);
 	expect_state(fx, "b/saltmere.epub", "gone second_copy");
 	g_assert_true(same_bytes(in_recycle(fx, "b/saltmere.epub"), second->data, second->len));
+}
+
+/* ── Force import ───────────────────────────────────────────────── */
+
+/* The MOBI's place in a Books folder. */
+#define FILED_MOBI "Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.mobi"
+
+/* How the old file and the new one of a Force import lie to each other. */
+typedef enum
+{
+	FORCE_OTHER_NAME,	/* a MOBI and an EPUB in one folder of one disk */
+	FORCE_OTHER_DISK,	/* the MOBI on the import folder's disk, the EPUB to another one */
+	FORCE_SAME_NAME,	/* two EPUBs of one name on one disk */
+	FORCE_SAME_NAME_COPY,	/* the same, on another disk than the import folder's */
+	FORCE_SAME_BYTES_COPY	/* and the two files the same, byte for byte */
+} ForceHow;
+
+/* A book that has a file, and a second copy of it that waits. */
+typedef struct
+{
+	Fixture    *fx;
+	ForceHow    how;
+	GByteArray *old;
+	GByteArray *new;
+	gchar      *old_path;	/* the book's file */
+	gchar      *old_recycled;	/* where it goes */
+	gchar      *new_path;	/* where the new one goes */
+	gchar      *dropped;	/* where it waits */
+	gchar      *folder;	/* the book's folder that the new one goes into */
+	gint64      item;
+	gint64      old_shelf;	/* the Books folder of each */
+	gint64      new_shelf;
+	const gchar *stop;	/* the stage to stop at, or NULL */
+	guint       stopped;
+	guint       stages;
+} Forced;
+
+static void
+forced_clear(Forced *f)
+{
+	g_clear_pointer(&f->old, g_byte_array_unref);
+	g_clear_pointer(&f->new, g_byte_array_unref);
+	g_clear_pointer(&f->old_path, g_free);
+	g_clear_pointer(&f->old_recycled, g_free);
+	g_clear_pointer(&f->new_path, g_free);
+	g_clear_pointer(&f->dropped, g_free);
+	g_clear_pointer(&f->folder, g_free);
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(Forced, forced_clear)
+
+/* The import folder's destination, and its Clean up after filing off. */
+static void
+files_into(
+	Fixture *fx,
+	gint64   root_id
+){
+	g_autoptr(GError) error = NULL;
+	AxisBooksImportFolderSettings settings;
+
+	memset(&settings, 0, sizeof(settings));
+	settings.dest_root_id = root_id;
+	settings.add_books = TRUE;
+	settings.cleanup = FALSE;
+	g_assert_true(axis_books_import_folder_set(fx->books, fx->inbox, &settings, "root", &error));
+	g_assert_no_error(error);
+}
+
+static gboolean
+forced_same_name(const Forced *f)
+{
+	return f->how == FORCE_SAME_NAME || f->how == FORCE_SAME_NAME_COPY || f->how == FORCE_SAME_BYTES_COPY;
+}
+
+/* The book's file filed, and the second copy waiting. */
+static void
+force_drop(Forced *f)
+{
+	Fixture *fx = f->fx;
+	g_autofree gchar *old_drop = inbox_path(fx, forced_same_name(f) ? "Old/saltmere.epub" : "Old/saltmere.mobi");
+
+	files_into(fx, f->old_shelf);
+	put(old_drop, f->old->data, f->old->len);
+	settle(fx);
+	g_assert_true(same_bytes(f->old_path, f->old->data, f->old->len));
+	files_into(fx, f->new_shelf);
+	put(f->dropped, f->new->data, f->new->len);
+	later(fx, 60);
+	settle(fx);
+	expect_state(fx, "New/saltmere.epub", forced_same_name(f) ? "duplicate has_file" : "duplicate better_format");
+	f->item = item_of(fx, "New/saltmere.epub");
+	f->stopped = 0;
+	f->stages = 0;
+	f->stop = NULL;
+}
+
+static void
+force_setup(
+	Fixture  *fx,
+	ForceHow  how,
+	Forced   *f
+){
+	g_autofree gchar *disk2 = NULL;
+	const gchar *old_disk = fx->disk;
+	const gchar *new_disk = fx->disk;
+	const gchar *old_shelf = SHELF;
+	const gchar *new_shelf = SHELF;
+	const gchar *old_rel;
+
+	memset(f, 0, sizeof(*f));
+	f->fx = fx;
+	f->how = how;
+	old_rel = forced_same_name(f) ? FILED : FILED_MOBI;
+	f->old = forced_same_name(f) ? saltmere('O') : saltmere_mobi();
+	f->new = saltmere(how == FORCE_SAME_BYTES_COPY ? 'O' : 'N');
+	f->old_shelf = f->new_shelf = fx->shelf;
+	if (how == FORCE_OTHER_DISK || how == FORCE_SAME_NAME_COPY || how == FORCE_SAME_BYTES_COPY) {
+		gint64 volume2;
+
+		disk2 = axis_test_library_disk(fx->t, "disk2");
+		volume2 = axis_test_library_add_volume_beside(fx->t, disk2, "Disk two");
+		f->new_shelf = axis_test_library_add_root(fx->t, volume2, disk2, "shelf", AXIS_MEDIA_BOOKS);
+		new_disk = disk2;
+		new_shelf = "shelf";
+		if (how != FORCE_OTHER_DISK) {
+			f->old_shelf = f->new_shelf;
+			old_disk = disk2;
+			old_shelf = "shelf";
+		}
+	}
+	f->old_path = g_build_filename(old_disk, old_shelf, old_rel, NULL);
+	f->old_recycled = g_build_filename(old_disk, AXIS_VOLUME_RECYCLE_DIR, old_shelf, old_rel, NULL);
+	f->new_path = g_build_filename(new_disk, new_shelf, FILED, NULL);
+	f->folder = g_path_get_dirname(f->new_path);
+	f->dropped = inbox_path(fx, "New/saltmere.epub");
+	force_drop(f);
+}
+
+/* Everything that the last import left taken away, on the disks and in the
+ * database, for the next one of a test that makes several. */
+static void
+force_again(Forced *f)
+{
+	const gchar *const paths[] = { f->old_path, f->old_recycled, f->new_path, f->dropped };
+	guint i;
+
+	axis_test_db_exec(f->fx->t->db, "DELETE FROM book_import_item");
+	axis_test_db_exec(f->fx->t->db, "DELETE FROM import_recycle");
+	axis_test_db_exec(f->fx->t->db, "DELETE FROM import");
+	axis_test_db_exec(f->fx->t->db, "DELETE FROM library_file");
+	axis_test_db_exec(f->fx->t->db, "DELETE FROM book");
+	axis_test_db_exec(f->fx->t->db, "DELETE FROM book_event");
+	for (i = 0; i < G_N_ELEMENTS(paths); i++)
+		(void)g_unlink(paths[i]);
+	g_byte_array_unref(f->old);
+	f->old = forced_same_name(f) ? saltmere('O') : saltmere_mobi();
+	force_drop(f);
+}
+
+/* A person's Force import of @item as the page @page shows it (looked at
+ * now when %NULL). */
+static gboolean
+force_as(
+	Fixture               *fx,
+	gint64                 item,
+	AxisBooksImportForce  *page,
+	GError               **error
+){
+	g_autoptr(AxisBooksImportForce) now = NULL;
+	AxisBooksImportOldShown olds[4];
+	guint i;
+
+	if (page == NULL) {
+		if (!axis_books_import_item_force_review(fx->books, item, &now, error))
+			return FALSE;
+		page = now;
+	}
+	g_assert_cmpuint(page->olds->len, <=, G_N_ELEMENTS(olds));
+	for (i = 0; i < page->olds->len; i++) {
+		const AxisBooksImportOld *old = g_ptr_array_index(page->olds, i);
+
+		olds[i].file_id = old->file_id;
+		olds[i].ino = old->ino;
+		olds[i].size = old->size;
+		olds[i].mtime_ns = old->mtime_ns;
+		olds[i].ctime_ns = old->ctime_ns;
+	}
+	return axis_books_import_item_force(fx->books, item, &page->values, page->dest_root_id, olds, page->olds->len, "root",
+		error);
+}
+
+static void
+force_now(Forced *f)
+{
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(force_as(f->fx, f->item, NULL, &error));
+	g_assert_no_error(error);
+}
+
+/* The two sides of the promise, at every moment: the old file whole at its
+ * place, or the new one whole at its own, and the book with a file in the
+ * library; and nothing searched for. */
+static void
+force_holds(Forced *f)
+{
+	gboolean old = same_bytes(f->old_path, f->old->data, f->old->len);
+	gboolean new = same_bytes(f->new_path, f->new->data, f->new->len);
+
+	g_assert_true(old || new);
+	g_assert_cmpint(n(f->fx, "SELECT count(*) FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.state = 'present'"), >=, 1);
+	g_assert_cmpint(n(f->fx, "SELECT count(*) FROM job WHERE kind LIKE 'books.search%'"), ==, 0);
+	g_assert_cmpint(n(f->fx, "SELECT count(*) FROM book WHERE NOT monitored"), ==, 0);
+}
+
+static gboolean
+force_hook(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	Forced *f = data;
+
+	if (item_id != f->item)
+		return TRUE;
+	f->stages++;
+	force_holds(f);
+	if (f->stop != NULL && strcmp(stage, f->stop) == 0) {
+		f->stopped++;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* The end of a Force import: the new file is the book's one file, the old
+ * one whole in the recycle folder of its disk with no other name, recorded
+ * for two days, and nothing is left over. */
+static void
+force_done_well(Forced *f)
+{
+	Fixture *fx = f->fx;
+	g_autofree gchar *work = g_build_filename(fx->disk, ".axis-work", NULL);
+	g_autofree gchar *dropped_dir = g_path_get_dirname(f->dropped);
+	struct stat st;
+
+	force_holds(f);
+	expect_state(fx, "New/saltmere.epub", "done");
+	g_assert_true(same_bytes(f->new_path, f->new->data, f->new->len));
+	g_assert_true(same_bytes(f->old_recycled, f->old->data, f->old->len));
+	g_assert_cmpint(g_lstat(f->old_recycled, &st), ==, 0);
+	g_assert_cmpuint((guint)st.st_nlink, ==, 1);
+	if (strcmp(f->old_path, f->new_path) != 0)
+		g_assert_false(exists(f->old_path));
+	g_assert_false(exists(f->dropped));
+	g_assert_cmpuint(entries_of(f->folder), ==, 1);
+	g_assert_cmpuint(entries_of(work), ==, 0);
+	expect_q(fx, "epub import_folder 1", "SELECT string_agg(f.format || ' ' || f.came, ',') || ' ' || count(*)"
+		" FROM book_file f JOIN library_file lf ON lf.id = f.file_id WHERE lf.state = 'present'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM library_file"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM library_file lf JOIN book_file f ON f.file_id = lf.id"
+		" JOIN book_import_item i ON i.book_file_id = f.id WHERE f.sha256 = i.sha256 AND lf.size = i.size_bytes"
+		" AND i.path = 'New/saltmere.epub'"), ==, 1);
+	expect_q(fx, "recycled root 1", "SELECT string_agg(state || ' ' || by_user, ',') || ' ' || count(*)"
+		" FROM book_import_replace");
+	/* Recorded in the recycle folder, for two days, and listed with the
+	 * book's name for a person who puts it back. */
+	expect_q(fx, "The Saltmere Ledger by Ann Example root t", "SELECT label || ' ' || by_user || ' ' ||"
+		" CASE WHEN remove_after BETWEEN now() + interval '47 hours' AND now() + interval '49 hours' THEN 't'"
+		" ELSE 'f' END FROM import_recycle WHERE state = 'kept'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 1);
+	/* The history: what was replaced by what, from where and by whom. */
+	expect_q(fx, "root 1", "SELECT max(by_user) || ' ' || count(*) FROM book_event WHERE kind = 'upgraded'");
+	expect_in(fx, "Filed from the import folder Book inbox (New/saltmere.epub) into ",
+		"SELECT text FROM book_event WHERE kind = 'upgraded'");
+	expect_in(fx, ", in place of Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.",
+		"SELECT text FROM book_event WHERE kind = 'upgraded'");
+	expect_in(fx, "): root chose Force import on the Import folder page.",
+		"SELECT text FROM book_event WHERE kind = 'upgraded'");
+	expect_q(fx, "root 1", "SELECT max(by_user) || ' ' || count(*) FROM book_event WHERE kind = 'copy_removed'");
+	expect_in(fx, ", was replaced by " FILED ", as root chose with Force import on the Import folder page: Axis moved it "
+		"to the recycle folder of its disk (.axis-recycle/", "SELECT text FROM book_event WHERE kind = 'copy_removed'");
+}
+
+/* Nothing was replaced: both files where they were, whole, the second copy
+ * waiting with @why, and no word, no row and no name left over. */
+static void
+force_undone(
+	Forced      *f,
+	const gchar *why
+){
+	Fixture *fx = f->fx;
+	g_autofree gchar *work = g_build_filename(fx->disk, ".axis-work", NULL);
+	g_autofree gchar *old_dir = g_path_get_dirname(f->old_path);
+
+	expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+	expect_in(fx, "Axis did not force the import of this file, and the book keeps its file. ", "SELECT reason_text"
+		" FROM book_import_item WHERE path = 'New/saltmere.epub' ORDER BY id DESC LIMIT 1");
+	expect_in(fx, why, "SELECT reason_text FROM book_import_item WHERE path = 'New/saltmere.epub' ORDER BY id DESC"
+		" LIMIT 1");
+	g_assert_true(same_bytes(f->dropped, f->new->data, f->new->len));
+	g_assert_cmpuint(entries_of(old_dir), ==, 1);
+	g_assert_cmpuint(entries_of(work), ==, 0);
+	g_assert_false(exists(f->old_recycled));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_event WHERE kind IN ('upgraded', 'copy_removed')"), ==, 0);
+}
+
+/* The four ways a Force import goes: before the word nothing moves, and
+ * after it the next run files the new file, then recycles the old one; the
+ * promise holds at each stage, and the run after it changes nothing. */
+static void
+test_force_replaces(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(AxisBooksImportForce) page = NULL;
+	g_autoptr(GError) error = NULL;
+	ForceHow how = GPOINTER_TO_INT(data);
+	gboolean same_name;
+	const AxisBooksImportOld *old;
+
+	force_setup(fx, how, &f);
+	same_name = forced_same_name(&f);
+	/* A week on, it still waits: Axis replaces nothing by itself. */
+	later(fx, 7 * 86400);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", same_name ? "duplicate has_file" : "duplicate better_format");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	/* What the page says. */
+	g_assert_true(axis_books_import_item_force_review(fx->books, f.item, &page, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(page->dest_path, ==, FILED);
+	g_assert_null(page->worse);
+	g_assert_cmpuint(page->olds->len, ==, 1);
+	old = g_ptr_array_index(page->olds, 0);
+	g_assert_cmpstr(old->rel_path, ==, same_name ? FILED : FILED_MOBI);
+	g_assert_cmpint(old->format, ==, same_name ? AXIS_BOOK_FORMAT_EPUB : AXIS_BOOK_FORMAT_MOBI);
+	g_assert_cmpuint(old->size, ==, f.old->len);
+	/* The word: nothing moves yet, and it waits for a person no more. */
+	g_assert_true(force_as(fx, f.item, page, &error));
+	g_assert_no_error(error);
+	expect_state(fx, "New/saltmere.epub", "identifying");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_true(exists(f.dropped));
+	{
+		g_autoptr(GPtrArray) items = notices(fx);
+
+		g_assert_cmpuint(items->len, ==, 0);
+	}
+	axis_books_import_folder_test_hook(force_hook, &f);
+	run(fx);
+	g_assert_cmpuint(f.stages, >=, 9);
+	force_done_well(&f);
+	run(fx);
+	later(fx, 3600);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	force_done_well(&f);
+	{
+		g_autoptr(GPtrArray) items = notices(fx);
+
+		g_assert_cmpuint(items->len, ==, 0);
+	}
+	/* Asked for again: it waits no more. */
+	g_assert_false(force_as(fx, f.item, page, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+}
+
+/* The old file edited in place: the same inode and size. */
+static void
+edit_old(Forced *f)
+{
+	gint fd = open(f->old_path, O_WRONLY | O_CLOEXEC);
+
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(pwrite(fd, "Z", 1, 3000), ==, 1);
+	close(fd);
+	f->old->data[3000] = 'Z';
+}
+
+/* The stages that a Force import goes through, by how the two files lie. */
+static const gchar *const force_stages[][11] = {	/* by ForceHow */
+	{ "identified", "claim", "claimed", "place", "placed", "recorded", "retire", "retiring", "retired", NULL },
+	{ "identified", "claim", "claimed", "place", "copy", "placed", "recorded", "retire", "retiring", "retired", NULL },
+	{ "identified", "claim", "claimed", "place", "replace", "linked", "staged", "swapped", "placed", "recorded", NULL },
+	{ "identified", "claim", "claimed", "place", "copy", "replace", "linked", "swapped", "placed", "recorded", NULL },
+	{ "claimed", "copy", "replace", "linked", "swapped", "placed", "recorded", NULL },
+};
+
+/* The run stopped at each stage as if the daemon died there: the book has
+ * its old file or its new one, whole and in the library, and the next run
+ * finishes the import, once. */
+static void
+test_force_stop(Fixture *fx, gconstpointer data)
+{
+	const gchar *const *stage;
+	g_auto(Forced) f;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	for (stage = force_stages[GPOINTER_TO_INT(data)]; *stage != NULL; stage++) {
+		if (stage != force_stages[GPOINTER_TO_INT(data)])
+			force_again(&f);
+		g_test_message("stopped at %s", *stage);
+		force_now(&f);
+		f.stop = *stage;
+		axis_books_import_folder_test_hook(force_hook, &f);
+		run(fx);
+		if (f.stopped != 1)
+			g_error("the stage %s was met %u times", *stage, f.stopped);
+		force_holds(&f);
+		f.stop = NULL;
+		later(fx, 1);
+		run(fx);
+		force_done_well(&f);
+		run(fx);
+		axis_books_import_folder_test_hook(NULL, NULL);
+		force_done_well(&f);
+	}
+}
+
+/* The ones at which the book's file is still the old one. */
+static const gchar *const force_before[][8] = {
+	{ "claimed", NULL },
+	{ "claimed", "copy", NULL },
+	{ "claim", "claimed", "replace", "linked", "staged", NULL },
+	{ "claimed", "copy", "replace", "linked", NULL },
+};
+
+/* A stop before the new file is in its place, and the book's file changed
+ * before the next run: the word does not outlive that.  What was begun is
+ * undone, the new file is back in the import folder, and the book keeps its
+ * file, as it is now. */
+static void
+test_force_stop_changed(Fixture *fx, gconstpointer data)
+{
+	const gchar *const *stage;
+	g_auto(Forced) f;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	for (stage = force_before[GPOINTER_TO_INT(data)]; *stage != NULL; stage++) {
+		if (stage != force_before[GPOINTER_TO_INT(data)])
+			force_again(&f);
+		g_test_message("stopped at %s", *stage);
+		force_now(&f);
+		f.stop = *stage;
+		axis_books_import_folder_test_hook(force_hook, &f);
+		run(fx);
+		axis_books_import_folder_test_hook(NULL, NULL);
+		g_assert_cmpuint(f.stopped, ==, 1);
+		/* Edited in place: the same inode and size, another time and bytes. */
+		edit_old(&f);
+		run(fx);
+		force_undone(&f, "is not the one the page showed any more: it changed, or another file has its name now.");
+		g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+		/* The word is over: nothing happens on a later run. */
+		later(fx, 3600);
+		run(fx);
+		force_undone(&f, "is not the one the page showed any more");
+	}
+	/* The page can be asked again, for the file as it is now. */
+	force_now(&f);
+	run(fx);
+	force_done_well(&f);
+}
+
+/* What is not what the page showed is refused, with nothing moved: the
+ * book's file changed, replaced or joined by another, the file of the import
+ * folder changed, the folder it is filed into changed. */
+static void
+test_force_outdated(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(AxisBooksImportForce) page = NULL;
+	g_autoptr(AxisBooksImportForce) again = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *disk2 = NULL;
+	g_autofree gchar *other = NULL;
+	struct timespec times[2];
+	gint64 shelf2;
+
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	g_assert_true(axis_books_import_item_force_review(fx->books, f.item, &page, &error));
+	g_assert_no_error(error);
+	/* The book's file touched: its times say so. */
+	memset(times, 0, sizeof(times));
+	times[0].tv_nsec = UTIME_OMIT;
+	times[1].tv_sec = 1700000000;
+	g_assert_cmpint(utimensat(AT_FDCWD, f.old_path, times, 0), ==, 0);
+	g_assert_false(force_as(fx, f.item, page, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "The page is out of date: the file, a file of its book or the folder it is "
+		"filed into is not what the page showed any more. Axis moved nothing."));
+	g_clear_error(&error);
+	expect_state(fx, "New/saltmere.epub", "duplicate better_format");
+	/* Another folder to file into. */
+	g_assert_true(axis_books_import_item_force_review(fx->books, f.item, &again, &error));
+	disk2 = axis_test_library_disk(fx->t, "disk2");
+	shelf2 = axis_test_library_add_root(fx->t, axis_test_library_add_volume_beside(fx->t, disk2, "Disk two"), disk2,
+		"shelf", AXIS_MEDIA_BOOKS);
+	files_into(fx, shelf2);
+	g_assert_false(force_as(fx, f.item, again, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_clear_error(&error);
+	files_into(fx, fx->shelf);
+	/* Another file at the book's file's name: not even the page opens. */
+	other = g_strdup_printf("%s.new", f.old_path);
+	put(other, f.old->data, f.old->len);
+	g_assert_cmpint(g_rename(other, f.old_path), ==, 0);
+	g_assert_false(force_as(fx, f.item, again, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "is not on its disk as the library records it (it changed, or it is gone), "
+		"so nothing is replaced: scan the library, then look again."));
+	g_clear_error(&error);
+	/* The file of the import folder changed. */
+	put(f.dropped, f.old->data, f.old->len);
+	g_assert_false(force_as(fx, f.item, again, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "The file is not the one that Axis read any more"));
+	g_clear_error(&error);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	/* No such file waits, and a file that waits for something else. */
+	g_assert_false(force_as(fx, f.item + 1000, NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "settling");
+	g_assert_false(force_as(fx, f.item, NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "does not wait as a second copy of a book any more"));
+}
+
+/* The word ends with a change of either file before the run, with a dismiss,
+ * and with a disk that cannot be written to; what waits again waits for a
+ * person, and nothing is replaced later by itself. */
+static void
+test_force_word_ends(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GError) error = NULL;
+	struct timespec times[2];
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	memset(times, 0, sizeof(times));
+	times[0].tv_nsec = UTIME_OMIT;
+	times[1].tv_sec = 1700000000;
+
+	/* The book's file changed. */
+	force_now(&f);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace WHERE state = 'asked'"), ==, 1);
+	g_assert_cmpint(utimensat(AT_FDCWD, f.old_path, times, 0), ==, 0);
+	run(fx);
+	force_undone(&f, "is not the one the page showed any more: it changed, or another file has its name now.");
+	{
+		g_autoptr(GPtrArray) items = notices(fx);
+		const AxisAttentionItem *notice = notice_of(items, "books.import_folder", f.item);
+
+		g_assert_nonnull(notice);
+		g_assert_nonnull(strstr(notice->tail, "Axis could not file it in place of its book's file, as you asked, and the "
+			"page says why"));
+	}
+	/* The clean-up never takes it for a second copy to remove, though the
+	 * setting is on now. */
+	{
+		AxisBooksImportFolderSettings settings;
+
+		memset(&settings, 0, sizeof(settings));
+		settings.dest_root_id = fx->shelf;
+		settings.add_books = TRUE;
+		settings.cleanup = TRUE;
+		g_assert_true(axis_books_import_folder_set(fx->books, fx->inbox, &settings, "root", &error));
+		g_assert_no_error(error);
+	}
+	later(fx, 86400);
+	run(fx);
+	force_undone(&f, "is not the one the page showed any more");
+
+	/* Dismissed. */
+	force_now(&f);
+	g_assert_true(axis_books_import_item_dismiss(fx->books, f.item, "root", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "dismissed");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_true(same_bytes(f.dropped, f.new->data, f.new->len));
+	files_into(fx, fx->shelf);
+
+	/* The new file changed: read again, and judged as any other. */
+	g_assert_cmpint(g_unlink(f.dropped), ==, 0);
+	later(fx, 60);
+	run(fx);
+	put(f.dropped, f.new->data, f.new->len);
+	settle(fx);
+	expect_state(fx, "New/saltmere.epub", "duplicate has_file");
+	f.item = item_of(fx, "New/saltmere.epub");
+	force_now(&f);
+	g_assert_cmpint(utimensat(AT_FDCWD, f.dropped, times, 0), ==, 0);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "settling");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "duplicate has_file");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+
+	/* The disks read-only: refused at once; and after the word, it is over,
+	 * and nothing is replaced once they are writable again. */
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	g_assert_false(force_as(fx, f.item, NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "so nothing is replaced: "));
+	g_clear_error(&error);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	force_now(&f);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", &error));
+	run(fx);
+	force_undone(&f, "Axis cannot write to the disks now: ");
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	run(fx);
+	later(fx, 3600);
+	run(fx);
+	force_undone(&f, "Axis cannot write to the disks now: ");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+}
+
+typedef struct
+{
+	Forced      *f;
+	const gchar *stage;
+	void       (*act)(Forced *f);
+	gboolean     done;
+} ActAt;
+
+static gboolean
+act_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	ActAt *a = data;
+
+	if (!a->done && item_id == a->f->item && strcmp(stage, a->stage) == 0) {
+		a->done = TRUE;
+		a->act(a->f);
+	}
+	return TRUE;
+}
+
+static void
+read_only_on(Forced *f)
+{
+	g_assert_true(axis_settings_set(f->fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "true", NULL));
+}
+
+static void
+unlink_recycled(Forced *f)
+{
+	g_assert_cmpint(g_unlink(f->old_recycled), ==, 0);
+}
+
+/* Once the new file is filed, an old one that cannot go now goes later: a
+ * disk made read-only keeps it, the page's row says so, the row of the item
+ * stays past its time for it, and the next run that can moves it. */
+static void
+test_force_old_later(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GError) error = NULL;
+	ActAt act;
+
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	force_now(&f);
+	memset(&act, 0, sizeof(act));
+	act.f = &f;
+	act.stage = "recorded";
+	act.act = read_only_on;
+	axis_books_import_folder_test_hook(act_at, &act);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(act.done);
+	expect_state(fx, "New/saltmere.epub", "done");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	expect_q(fx, "asked t", "SELECT state || ' ' || CASE WHEN note IS NOT NULL THEN 't' ELSE 'f' END"
+		" FROM book_import_replace");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	/* Its row is kept for that, long after a done row's time. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET finished_at = now() - interval '30 days'"
+		" WHERE state = 'done'");
+	run(fx);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace WHERE state = 'asked'"), ==, 1);
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, "false", &error));
+	g_assert_no_error(error);
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET finished_at = now() WHERE state = 'done'");
+	run(fx);
+	force_done_well(&f);
+}
+
+/* An old file that changed after the new one was filed stays, and so does
+ * one whose new file was taken away again: the row and the history say why,
+ * once. */
+static void
+test_force_old_left(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	gboolean new_gone = GPOINTER_TO_INT(data) != 0;
+	ActAt act;
+
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	force_now(&f);
+	if (new_gone) {
+		f.stop = "recorded";
+		axis_books_import_folder_test_hook(force_hook, &f);
+		run(fx);
+		axis_books_import_folder_test_hook(NULL, NULL);
+		g_assert_cmpuint(f.stopped, ==, 1);
+		g_assert_cmpint(g_unlink(f.new_path), ==, 0);
+	} else {
+		memset(&act, 0, sizeof(act));
+		act.f = &f;
+		act.stage = "recorded";
+		act.act = edit_old;
+		axis_books_import_folder_test_hook(act_at, &act);
+	}
+	run(fx);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	expect_state(fx, "New/saltmere.epub", "done");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	expect_q(fx, "left", "SELECT state FROM book_import_replace");
+	expect_in(fx, new_gone ? "The file that was filed in its place is not on its disk any more, so this one stays." :
+		"It is not the file that the page showed any more", "SELECT note FROM book_import_replace");
+	expect_q(fx, "1", "SELECT count(*) FROM book_event WHERE kind = 'import_action' AND text LIKE"
+		" 'Axis did not move " FILED_MOBI " (MOBI, %%) to the recycle folder after a Force import: %%'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+		" WHERE lf.state = 'present'"), ==, 2);
+}
+
+/* A stop after the old file was moved, and the new one taken away before the
+ * next run: the old one is in the recycle folder, and is recorded there, so
+ * that a person can put it back and nothing is lost track of. */
+static void
+test_force_moved_then_new_gone(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	force_now(&f);
+	f.stop = "retired";
+	axis_books_import_folder_test_hook(force_hook, &f);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_cmpuint(f.stopped, ==, 1);
+	g_assert_cmpint(g_unlink(f.new_path), ==, 0);
+	run(fx);
+	g_assert_true(same_bytes(f.old_recycled, f.old->data, f.old->len));
+	expect_q(fx, "recycled kept The Saltmere Ledger by Ann Example", "SELECT p.state || ' ' || c.state || ' ' || c.label"
+		" FROM book_import_replace p JOIN import_recycle c ON c.id = p.recycle_id");
+}
+
+/* The old file's second name in the recycle folder gone right before the
+ * names change (B.): nothing is exchanged, for the old file would be left
+ * with a temporary name only. */
+static void
+test_force_no_second_name(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	ActAt act;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	force_now(&f);
+	memset(&act, 0, sizeof(act));
+	act.f = &f;
+	act.stage = "linked";
+	act.act = unlink_recycled;
+	axis_books_import_folder_test_hook(act_at, &act);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(act.done);
+	force_undone(&f, "Axis could not put the file in the place of the book's file: ");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+}
+
+/* The old file's second name taken out of the recycle folder after the names
+ * changed, during a stop or (2) in the run itself: its temporary name, the
+ * only one it has, is moved there, and it is not lost.  The same (1) when it
+ * has another name elsewhere, which is not Axis's to count on. */
+static void
+test_force_emptied_meanwhile(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autofree gchar *recycled = NULL;
+	g_autofree gchar *path = NULL;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	if (GPOINTER_TO_INT(data) == 1) {
+		g_autofree gchar *seed = g_build_filename(fx->t->dir, "still-seeding", NULL);
+
+		g_assert_cmpint(link(f.old_path, seed), ==, 0);
+	}
+	force_now(&f);
+	if (GPOINTER_TO_INT(data) == 2) {
+		ActAt act;
+
+		memset(&act, 0, sizeof(act));
+		act.f = &f;
+		act.stage = "swapped";
+		act.act = unlink_recycled;
+		axis_books_import_folder_test_hook(act_at, &act);
+		run(fx);
+		axis_books_import_folder_test_hook(NULL, NULL);
+		g_assert_true(act.done);
+	} else {
+		f.stop = "swapped";
+		axis_books_import_folder_test_hook(force_hook, &f);
+		run(fx);
+		axis_books_import_folder_test_hook(NULL, NULL);
+		g_assert_cmpuint(f.stopped, ==, 1);
+		unlink_recycled(&f);
+		run(fx);
+	}
+	expect_state(fx, "New/saltmere.epub", "done");
+	g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	g_assert_cmpuint(entries_of(f.folder), ==, 1);
+	recycled = q(fx, "SELECT recycle_path FROM import_recycle WHERE state = 'kept'");
+	g_assert_nonnull(recycled);
+	path = g_build_filename(fx->disk, recycled, NULL);
+	g_assert_true(same_bytes(path, f.old->data, f.old->len));
+	expect_q(fx, "recycled", "SELECT state FROM book_import_replace");
+}
+
+/* A book with several files: every file that Axis lists as present is
+ * replaced, one of them of the new file's own name; a file added since the
+ * page was shown refuses it. */
+static void
+test_force_several(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autoptr(AxisBooksImportForce) page = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *second = shelf_path(fx, FILED_MOBI);
+	g_autofree gchar *second_recycled = g_build_filename(fx->disk, AXIS_VOLUME_RECYCLE_DIR, SHELF, FILED_MOBI, NULL);
+	g_autofree gchar *folder = NULL;
+	AxisDbConn *conn;
+	gint64 file_id = 0;
+	gint dir;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	g_assert_true(axis_books_import_item_force_review(fx->books, f.item, &page, &error));
+	/* A second file of the book, found by a scan. */
+	put(second, mobi->data, mobi->len);
+	folder = g_path_get_dirname(second);
+	dir = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	g_assert_cmpint(dir, >=, 0);
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_import_watch_index_file(conn, fx->shelf, fx->volume_id, dir, strrchr(FILED_MOBI, '/') + 1,
+		FILED_MOBI, &file_id, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	close(dir);
+	{
+		g_autofree gchar *sql = g_strdup_printf("INSERT INTO book_file (book_id, file_id, format, size_bytes, came)"
+			" SELECT b.id, %" G_GINT64_FORMAT ", 'mobi', %u, 'hand' FROM book b", file_id, mobi->len);
+
+		axis_test_db_exec(fx->t->db, sql);
+	}
+	g_assert_false(force_as(fx, f.item, page, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_clear_error(&error);
+	g_clear_pointer(&page, axis_books_import_force_free);
+	g_assert_true(axis_books_import_item_force_review(fx->books, f.item, &page, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(page->olds->len, ==, 2);
+	g_assert_true(force_as(fx, f.item, page, &error));
+	g_assert_no_error(error);
+	/* Stopped between the two: the rest is done by the next run. */
+	f.stop = "retired";
+	axis_books_import_folder_test_hook(force_hook, &f);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_cmpuint(f.stopped, ==, 1);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "done");
+	g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	g_assert_true(same_bytes(f.old_recycled, f.old->data, f.old->len));
+	g_assert_true(same_bytes(second_recycled, mobi->data, mobi->len));
+	g_assert_false(exists(second));
+	g_assert_cmpuint(entries_of(f.folder), ==, 1);
+	expect_q(fx, "recycled,recycled", "SELECT string_agg(state, ',') FROM book_import_replace");
+	expect_q(fx, "epub", "SELECT string_agg(format, ',') FROM book_file");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle WHERE state = 'kept'"), ==, 2);
+	expect_in(fx, FILED " (EPUB, ", "SELECT text FROM book_event WHERE kind = 'upgraded'");
+	expect_in(fx, " and " FILED_MOBI " (MOBI, ", "SELECT text FROM book_event WHERE kind = 'upgraded'");
+}
+
+/* An old file with another name on its disk, as a download that still seeds
+ * has: only the library's name goes to the recycle folder, and the other one
+ * and the bytes stay. */
+static void
+test_force_linked_elsewhere(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autofree gchar *seed = g_build_filename(fx->t->dir, "still-seeding", NULL);
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	g_assert_cmpint(link(f.old_path, seed), ==, 0);
+	force_now(&f);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "done");
+	g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	g_assert_cmpuint(entries_of(f.folder), ==, 1);
+	g_assert_true(same_bytes(seed, f.old->data, f.old->len));
+	g_assert_true(same_bytes(f.old_recycled, f.old->data, f.old->len));
+	expect_q(fx, "recycled kept", "SELECT p.state || ' ' || c.state FROM book_import_replace p JOIN import_recycle c"
+		" ON c.id = p.recycle_id");
+}
+
+/* A plugin that is against a file being replaced, or that has a say in it
+ * and cannot answer: the person's word is refused with who and why, and
+ * nothing is replaced.  Without it, the word is taken. */
+static void
+test_force_plugin(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GError) error = NULL;
+	AxisTestPlugins plugins;
+
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	axis_test_plugins_attach(&plugins, fx->t->db, fx->t->pool, data);
+	g_assert_false(force_as(fx, f.item, NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "The plugin "));
+	run(fx);
+	axis_test_plugins_detach(&plugins);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "duplicate better_format");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_true(same_bytes(f.dropped, f.new->data, f.new->len));
+	force_now(&f);
+	run(fx);
+	force_done_well(&f);
+}
+
+/* A replaced file can be put back from Recycled duplicates, beside the new
+ * one; one that had the new file's name cannot while that name is taken. */
+static void
+test_force_put_back(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisDownloads) downloads = NULL;
+	g_autoptr(AxisProbe) probe = NULL;
+	g_autoptr(AxisImport) import = NULL;
+	g_autoptr(AxisImportRestore) review = NULL;
+	AxisImportRestoreOutcome outcome = AXIS_IMPORT_RESTORE_REFUSED;
+	gint64 row;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	force_now(&f);
+	run(fx);
+	force_done_well(&f);
+	downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	probe = axis_probe_new(fx->t->pool, fx->t->storage, NULL);
+	import = axis_import_new(fx->t->pool, fx->settings, fx->t->storage, downloads, probe);
+	row = n(fx, "SELECT id FROM import_recycle");
+	g_assert_true(axis_import_restore_preview(import, row, &review, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(review->label, ==, "The Saltmere Ledger by Ann Example");
+	if (forced_same_name(&f)) {
+		g_assert_nonnull(review->refused);
+		force_done_well(&f);
+		return;
+	}
+	g_assert_null(review->refused);
+	g_assert_true(axis_import_restore(import, row, review->digest, "root", &outcome, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(outcome, ==, AXIS_IMPORT_RESTORE_DONE);
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	run(fx);
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	expect_q(fx, "restored", "SELECT state FROM import_recycle");
+}
+
+/* What hangs on the old file goes as when a file is removed: the EPUB copy
+ * of a MOBI, and a reader's place, which stays with the book in no file; and,
+ * for two files of one name, the place too.  A file linked by identification
+ * is replaced as any other. */
+static void
+test_force_what_hangs(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(AxisBooksImportForce) page = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean same_name = GPOINTER_TO_INT(data) == FORCE_SAME_NAME;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion"), ==, same_name ? 0 : 1);
+	axis_test_db_exec(fx->t->db, "INSERT INTO app_user (username, password_hash, role) VALUES ('reader', '$argon2id$x',"
+		" 'user')");
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_place (user_id, book_id, book_file_id, item, page) SELECT u.id, b.id,"
+		" f.id, 2, 3 FROM app_user u, book b JOIN book_file f ON f.book_id = b.id WHERE u.username = 'reader'");
+	axis_test_db_exec(fx->t->db, "WITH i AS (INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path)"
+		" SELECT root_id, library_path_hash(''), 'file', rel_path FROM library_file RETURNING id) UPDATE book_file"
+		" SET came = 'identification', identity_id = i.id FROM i");
+	g_assert_true(axis_books_import_item_force_review(fx->books, f.item, &page, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(((const AxisBooksImportOld *)g_ptr_array_index(page->olds, 0))->places, ==, 1);
+	force_now(&f);
+	run(fx);
+	force_done_well(&f);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion"), ==, 0);
+	expect_q(fx, "2 3 t", "SELECT item || ' ' || page || ' ' || CASE WHEN book_file_id IS NULL THEN 't' ELSE 'f' END"
+		" FROM book_place");
+}
+
+/* With Clean up after filing on: a better format waits, is filed when a
+ * person forces it, and its folder is cleaned up as a filed file's; another
+ * second copy of the book is judged again, against the file the book has
+ * now, and goes to the recycle folder. */
+static void
+test_force_with_cleanup(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('W');
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autoptr(GByteArray) third = saltmere('X');
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+	g_autofree gchar *old = shelf_path(fx, FILED_MOBI);
+
+	put(in_inbox(fx, "First/saltmere.mobi"), mobi->data, mobi->len);
+	settle(fx);
+	g_assert_true(exists(old));
+	put(in_inbox(fx, "Later/saltmere.epub"), epub->data, epub->len);
+	put_text(fx, "Later/cover.jpg", "cover");
+	put(in_inbox(fx, "Third/saltmere.epub"), third->data, third->len);
+	later(fx, 60);
+	settle(fx);
+	expect_state(fx, "Later/saltmere.epub", "duplicate better_format");
+	expect_state(fx, "Third/saltmere.epub", "duplicate better_format");
+	g_assert_true(force_as(fx, item_of(fx, "Later/saltmere.epub"), NULL, &error));
+	g_assert_no_error(error);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "Later/saltmere.epub", "done");
+	g_assert_true(same_bytes(filed, epub->data, epub->len));
+	g_assert_false(exists(old));
+	later(fx, 130);
+	run(fx);
+	run(fx);
+	g_assert_false(exists(in_inbox(fx, "Later")));
+	expect_state(fx, "Third/saltmere.epub", "gone second_copy");
+	g_assert_true(same_bytes(in_recycle(fx, "Third/saltmere.epub"), third->data, third->len));
+	g_assert_true(same_bytes(filed, epub->data, epub->len));
+	expect_q(fx, "epub", "SELECT string_agg(format, ',') FROM book_file");
+}
+
+/* A worse format than the book's file can be forced too, and the page says
+ * so; a book handed to an ingest folder, and one without a file, cannot. */
+static void
+test_force_worse_and_none(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('Y');
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autoptr(AxisBooksImportForce) page = NULL;
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+	gint64 item;
+
+	cleanup_off(fx);
+	put(in_inbox(fx, "Old/saltmere.epub"), epub->data, epub->len);
+	settle(fx);
+	put(in_inbox(fx, "New/saltmere.mobi"), mobi->data, mobi->len);
+	later(fx, 60);
+	settle(fx);
+	expect_state(fx, "New/saltmere.mobi", "duplicate has_file");
+	expect_in(fx, "delete it, dismiss it, or select Force import to file it in place of the book's file.",
+		"SELECT reason_text FROM book_import_item WHERE path = 'New/saltmere.mobi'");
+	item = item_of(fx, "New/saltmere.mobi");
+	g_assert_true(axis_books_import_item_force_review(fx->books, item, &page, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(page->worse, ==, "The format profile of this folder (Ebook, any format) names EPUB before MOBI, so "
+		"the book would get a format that the profile likes less than the one it has.");
+	/* Handed over: not offered, and refused. */
+	axis_test_db_exec(fx->t->db, "INSERT INTO book_handover (book_id, volume_id, folder, folder_name, name, format,"
+		" size_bytes, inode, sha256, state, handed_at) SELECT b.id, r.volume_id, 'ingest', 'Reader inbox', 'x.epub',"
+		" 'epub', 1, 1, repeat('a', 64), 'handed', now() FROM book b, library_root r WHERE r.mode = 'import'");
+	g_assert_false(force_as(fx, item, page, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "The book was handed to the ingest folder Reader inbox"));
+	g_clear_error(&error);
+	axis_test_db_exec(fx->t->db, "DELETE FROM book_handover");
+	/* No file any more: the import can be tried again, and nothing is
+	 * replaced. */
+	g_assert_cmpint(g_unlink(filed), ==, 0);
+	axis_test_db_exec(fx->t->db, "DELETE FROM library_file");
+	g_assert_false(force_as(fx, item, page, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_nonnull(strstr(error->message, "The book has no file in a Books folder now, so there is nothing to replace: "
+		"select Try the import again on the Import folder page."));
+	g_clear_error(&error);
+	g_assert_true(axis_books_import_item_retry(fx->books, item, "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_state(fx, "New/saltmere.mobi", "done");
+}
+
+/* The replaced file is deleted from the recycle folder as every other is,
+ * by the hourly import.cleanup once import.recycle_retention has passed, and
+ * with it only its own name there. */
+static void
+test_force_retention(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisDownloads) downloads = NULL;
+	g_autoptr(AxisProbe) probe = NULL;
+	g_autoptr(AxisImport) import = NULL;
+	AxisImportCleanupReport report;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	force_now(&f);
+	/* A stop with the row of the recycle folder still open: the hourly
+	 * clean-up leaves it to the import folder's own run. */
+	f.stop = GPOINTER_TO_INT(data) == FORCE_SAME_NAME ? "placed" : "retired";
+	axis_books_import_folder_test_hook(force_hook, &f);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_cmpuint(f.stopped, ==, 1);
+	/* Neither the import folder nor its disk is removed meanwhile: the rows
+	 * that say where the file is would go with them. */
+	g_assert_false(axis_storage_remove_root(fx->t->storage, fx->inbox, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	g_assert_false(axis_storage_remove_volume(fx->t->storage, fx->volume_id, FALSE, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+	g_clear_error(&error);
+	downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	probe = axis_probe_new(fx->t->pool, fx->t->storage, NULL);
+	import = axis_import_new(fx->t->pool, fx->settings, fx->t->storage, downloads, probe);
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET retired_at = now() - interval '2 days'");
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run_cleanup(import, 0, &report, &error));
+	g_assert_no_error(error);
+	force_holds(&f);
+	expect_q(fx, "moving", "SELECT state FROM import_recycle");
+	run(fx);
+	force_done_well(&f);
+	/* Not yet due: kept. */
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run_cleanup(import, 0, &report, &error));
+	g_assert_no_error(error);
+	force_done_well(&f);
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET remove_after = now() - interval '1 minute'");
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run_cleanup(import, 0, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.removed, ==, 1);
+	g_assert_false(exists(f.old_recycled));
+	g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	expect_q(fx, "removed", "SELECT state FROM import_recycle");
+}
+
+/* A run that stops at @stage, as if the daemon died there. */
+static void
+force_stop_at(
+	Forced      *f,
+	const gchar *stage
+){
+	f->stop = stage;
+	f->stopped = 0;
+	axis_books_import_folder_test_hook(force_hook, f);
+	run(f->fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	if (f->stopped != 1)
+		g_error("the stage %s was met %u times", stage, f->stopped);
+	f->stop = NULL;
+}
+
+/* A run in which @act is done at @stage, and that goes on. */
+static void
+force_act_at(
+	Forced      *f,
+	const gchar *stage,
+	void       (*act)(Forced *f)
+){
+	ActAt at;
+
+	memset(&at, 0, sizeof(at));
+	at.f = f;
+	at.stage = stage;
+	at.act = act;
+	axis_books_import_folder_test_hook(act_at, &at);
+	run(f->fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_true(at.done);
+}
+
+static void
+storage_read_only(
+	Fixture  *fx,
+	gboolean  on
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_settings_set(fx->t->settings, AXIS_STORAGE_SETTING_READ_ONLY, on ? "true" : "false", &error));
+	g_assert_no_error(error);
+}
+
+/* A Force import that waits: its card and its notice say so, with @why, and
+ * say nothing of the book's file that they cannot know; what a run finds the
+ * same says nothing new. */
+static void
+force_waits(
+	Forced      *f,
+	const gchar *why
+){
+	Fixture *fx = f->fx;
+	g_autoptr(GPtrArray) items = NULL;
+	g_autofree gchar *text = q(fx, "SELECT reason_text FROM book_import_item WHERE path = 'New/saltmere.epub'"
+		" ORDER BY id DESC LIMIT 1");
+	g_autofree gchar *stamp = q(fx, "SELECT updated_at::text FROM book_import_item WHERE id = %" G_GINT64_FORMAT,
+		f->item);
+	const AxisAttentionItem *notice;
+
+	expect_state(fx, "New/saltmere.epub", "placing force_waits");
+	g_assert_nonnull(text);
+	if (strstr(text, why) == NULL)
+		g_error("\"%s\" is not in \"%s\"", why, text);
+	g_assert_null(strstr(text, "keeps its file"));
+	items = notices(fx);
+	notice = notice_of(items, "books.import_folder", f->item);
+	g_assert_nonnull(notice);
+	g_assert_nonnull(strstr(notice->tail, "Axis stopped while it put this file in the place of its book's file, and "
+		"waits before it goes on: the page says for what"));
+	run(fx);
+	expect_q(fx, stamp, "SELECT updated_at::text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f->item);
+	/* The rows that say where the two files are: the old one's in the recycle
+	 * folder is open (of another name, it was not touched yet), and the word
+	 * is there. */
+	expect_q(fx, f->how == FORCE_OTHER_NAME ? "asked -" : "asked moving", "SELECT p.state || ' ' || coalesce(c.state, '-')"
+		" FROM book_import_replace p LEFT JOIN import_recycle c ON c.id = p.recycle_id");
+}
+
+/* What a stop leaves of two files of one name, and the book's folder that
+ * cannot be opened, or is not there, on the next run: Axis forgets neither
+ * file, whichever of them has the book's name, says what it waits for, and
+ * ends the import once the folder is back.  (@data: how the files lie, + 100
+ * for a folder that a person renamed.) */
+static void
+test_force_folder_away(Fixture *fx, gconstpointer data)
+{
+	/* (Those at which the exchange may have been made, for all that can be
+	 * told without the folder.  A copy's claimed file is in the work area all
+	 * the while; on one disk, a file that has its claimed name was not put
+	 * beside the other yet, and goes back.) */
+	static const gchar *const on_one_disk[] = { "staged", "swapped", "placed" };
+	static const gchar *const copied[] = { "linked", "swapped", "placed" };
+	ForceHow how = GPOINTER_TO_INT(data) % 100;
+	const gchar *const *stages = how == FORCE_SAME_NAME ? on_one_disk : copied;
+	gboolean renamed = GPOINTER_TO_INT(data) >= 100;
+	g_auto(Forced) f;
+	guint i;
+
+	if (!renamed && geteuid() == 0) {
+		g_test_skip("root opens any folder");
+		return;
+	}
+	force_setup(fx, how, &f);
+	for (i = 0; i < G_N_ELEMENTS(on_one_disk); i++) {
+		g_autofree gchar *aside = g_strdup_printf("%s (second edition)", f.folder);
+		g_autofree gchar *why = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_test_message("stopped at %s", stages[i]);
+		if (i > 0)
+			force_again(&f);
+		force_now(&f);
+		force_stop_at(&f, stages[i]);
+		if (renamed)
+			g_assert_cmpint(g_rename(f.folder, aside), ==, 0);
+		else
+			g_assert_cmpint(g_chmod(f.folder, 0), ==, 0);
+		run(fx);
+		why = renamed ? g_strdup_printf("Axis waits for the folder %s, which is not there now.", f.folder) :
+			g_strdup_printf("Axis waits, since it cannot look into the folder %s now (Permission denied).", f.folder);
+		force_waits(&f, why);
+		later(fx, 7200);
+		run(fx);
+		force_waits(&f, why);
+		/* Neither the Books folder nor the book is let go meanwhile. */
+		g_assert_false(axis_storage_remove_root(fx->t->storage, f.new_shelf, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+		g_clear_error(&error);
+		g_assert_false(axis_books_remove(fx->books, n(fx, "SELECT id FROM book"), "root", &error));
+		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_IN_FLIGHT);
+		g_clear_error(&error);
+		if (renamed)
+			g_assert_cmpint(g_rename(aside, f.folder), ==, 0);
+		else
+			g_assert_cmpint(g_chmod(f.folder, 0755), ==, 0);
+		run(fx);
+		force_done_well(&f);
+		run(fx);
+		force_done_well(&f);
+	}
+}
+
+/* The same for a file that replaces one of another name, stopped when it had
+ * its place and no record of it: the folder closed, or renamed, or the file
+ * not readable.  With an empty folder in its place, the import ends, and says
+ * that the book keeps its file only while that is at its place. */
+static void
+test_force_place_away(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autofree gchar *aside = NULL;
+	g_autofree gchar *moved = NULL;
+
+	if (geteuid() == 0) {
+		g_test_skip("root opens any folder");
+		return;
+	}
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	force_now(&f);
+	force_stop_at(&f, "placed");
+	g_assert_cmpint(g_chmod(f.folder, 0), ==, 0);
+	run(fx);
+	force_waits(&f, "Axis waits, since it cannot look into the folder Ann Example/The Saltmere Ledger of the Books folder "
+		"books now (Permission denied).");
+	g_assert_cmpint(g_chmod(f.folder, 0755), ==, 0);
+	g_assert_cmpint(g_chmod(f.new_path, 0), ==, 0);
+	run(fx);
+	force_waits(&f, "now (the file in it cannot be read).");
+	g_assert_cmpint(g_chmod(f.new_path, 0644), ==, 0);
+	run(fx);
+	force_done_well(&f);
+
+	force_again(&f);
+	force_now(&f);
+	force_stop_at(&f, "placed");
+	aside = g_strdup_printf("%s (second edition)", f.folder);
+	g_assert_cmpint(g_rename(f.folder, aside), ==, 0);
+	run(fx);
+	force_waits(&f, "Axis waits for the folder Ann Example/The Saltmere Ledger of the Books folder books, which is not "
+		"there now.");
+	g_assert_cmpint(g_rename(aside, f.folder), ==, 0);
+	run(fx);
+	force_done_well(&f);
+
+	force_again(&f);
+	force_now(&f);
+	force_stop_at(&f, "placed");
+	g_assert_cmpint(g_rename(f.folder, aside), ==, 0);
+	run(fx);
+	g_assert_cmpint(g_mkdir(f.folder, 0755), ==, 0);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+	expect_in(fx, "Axis did not finish the Force import of this file. Axis cannot find the file it was moving. It looked "
+		"for New/saltmere.epub in the import folder, ", "SELECT reason_text FROM book_import_item WHERE id = %"
+		G_GINT64_FORMAT, f.item);
+	moved = g_build_filename(aside, strrchr(FILED, '/') + 1, NULL);
+	g_assert_true(same_bytes(moved, f.new->data, f.new->len));
+}
+
+static void
+folder_refuses(Forced *f)
+{
+	g_assert_cmpint(g_chmod(f->folder, 0555), ==, 0);
+}
+
+/* No stop at all: the book's folder refuses the exchange, and the way back,
+ * and cannot be opened on a later run.  The new file, beside the other under
+ * a temporary name, is not forgotten. */
+static void
+test_force_folder_refuses(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+
+	if (geteuid() == 0) {
+		g_test_skip("root writes to any folder");
+		return;
+	}
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	force_now(&f);
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*stays under its temporary name for now*");
+	force_act_at(&f, "staged", folder_refuses);
+	run(fx);
+	force_waits(&f, "and cannot take it back out of there now (");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_cmpint(g_chmod(f.folder, 0), ==, 0);
+	run(fx);
+	force_waits(&f, "since it cannot look into the folder ");
+	g_assert_cmpint(g_chmod(f.folder, 0755), ==, 0);
+	run(fx);
+	force_done_well(&f);
+}
+
+/* A disk that is read-only, or a folder that refuses, right after the names
+ * changed: the old file's temporary name cannot go, so nothing is recorded,
+ * and the next run that can take it away ends the import with nothing left
+ * over. */
+static void
+test_force_temporary_stays(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	force_now(&f);
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*the temporary name .axis-partial-* stays*");
+	force_act_at(&f, "swapped", read_only_on);
+	force_holds(&f);
+	g_assert_cmpuint(entries_of(f.folder), ==, 2);
+	expect_q(fx, "asked moving", "SELECT p.state || ' ' || c.state FROM book_import_replace p JOIN import_recycle c"
+		" ON c.id = p.recycle_id");
+	run(fx);
+	g_assert_cmpuint(entries_of(f.folder), ==, 2);
+	storage_read_only(fx, FALSE);
+	run(fx);
+	force_done_well(&f);
+	if (geteuid() == 0)
+		return;
+	force_again(&f);
+	force_now(&f);
+	force_act_at(&f, "swapped", folder_refuses);
+	force_waits(&f, "This file is the book's file now.");
+	g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	g_assert_cmpint(g_chmod(f.folder, 0755), ==, 0);
+	run(fx);
+	force_done_well(&f);
+}
+
+/* The Books folder, and the book, stay in Axis while a file is on its way
+ * into them or out of them: the rows that say where the two files are would
+ * go with them. */
+static void
+test_force_nothing_removed(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		ForceHow     how;
+		const gchar *stage;
+	} cases[] = {
+		{ FORCE_SAME_NAME, "claimed" }, { FORCE_SAME_NAME, "staged" }, { FORCE_SAME_NAME, "swapped" },
+		{ FORCE_OTHER_NAME, "placed" }, { FORCE_OTHER_NAME, "retired" }
+	};
+	const gchar *want = data;
+	g_auto(Forced) f;
+	gboolean any = FALSE;
+	guint i;
+
+	force_setup(fx, strcmp(want, "same") == 0 ? FORCE_SAME_NAME : FORCE_OTHER_NAME, &f);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autoptr(GError) error = NULL;
+		gboolean out = strcmp(cases[i].stage, "retired") == 0;
+		gint64 book;
+
+		if (cases[i].how != f.how)
+			continue;
+		g_test_message("stopped at %s", cases[i].stage);
+		if (any)
+			force_again(&f);
+		any = TRUE;
+		force_now(&f);
+		force_stop_at(&f, cases[i].stage);
+		g_assert_false(axis_storage_remove_root(fx->t->storage, f.new_shelf, &error));
+		g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_REFUSED);
+		g_assert_nonnull(strstr(error->message, out ? "Axis is moving 1 file of this folder to the recycle folder of its "
+			"disk" : "Axis is moving 1 file of an import folder into this folder, "));
+		g_assert_nonnull(strstr(error->message, "then remove it."));
+		g_clear_error(&error);
+		book = n(fx, "SELECT id FROM book");
+		g_assert_false(axis_books_remove(fx->books, book, "root", &error));
+		g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_IN_FLIGHT);
+		g_assert_nonnull(strstr(error->message, out ? "Axis is moving a replaced file of this book to the recycle folder" :
+			"Axis is moving a file of an import folder to this book"));
+		g_assert_nonnull(strstr(error->message, "try again"));
+		g_clear_error(&error);
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM book_event WHERE kind = 'removed'"), ==, 0);
+		run(fx);
+		force_done_well(&f);
+	}
+	/* Once it ended, both go as they always could. */
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_books_remove(fx->books, n(fx, "SELECT id FROM book"), "root", &error));
+		g_assert_no_error(error);
+		g_assert_true(axis_storage_remove_root(fx->t->storage, f.new_shelf, &error));
+		g_assert_no_error(error);
+		g_assert_true(same_bytes(f.new_path, f.new->data, f.new->len));
+	}
+}
+
+static void
+new_taken_away(Forced *f)
+{
+	g_assert_cmpint(g_unlink(f->new_path), ==, 0);
+}
+
+static void
+new_edited(Forced *f)
+{
+	gint fd = open(f->new_path, O_WRONLY | O_CLOEXEC);
+
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_cmpint(pwrite(fd, "Z", 1, 3000), ==, 1);
+	close(fd);
+}
+
+/* A Force import that ended while the book's name led to neither of the two
+ * files: said so, and never that the book keeps its file; the old one is
+ * whole in the recycle folder, by its one name, and a person finds it under
+ * Recycled duplicates; the new one, when it was copied, is back in the import
+ * folder. */
+static void
+force_neither(Forced *f)
+{
+	Fixture *fx = f->fx;
+	g_autofree gchar *work = g_build_filename(fx->disk, ".axis-work", NULL);
+	struct stat st;
+
+	expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+	expect_in(fx, "Axis did not finish the Force import of this file. Axis was putting this file in the place of the "
+		"book's file " FILED " when it stopped, and that name leads to neither of the two now: the file there changed, "
+		"or somebody moved, replaced or removed it. The book's old file is in the recycle folder of its disk "
+		"(.axis-recycle/", "SELECT reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f->item);
+	expect_in(fx, "), and Axis deletes it from there after 2 days. To keep it, open Duplicates, then Recycled duplicates, "
+		"and put it back.", "SELECT reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f->item);
+	g_assert_true(same_bytes(f->old_recycled, f->old->data, f->old->len));
+	g_assert_cmpint(g_lstat(f->old_recycled, &st), ==, 0);
+	g_assert_cmpuint((guint)st.st_nlink, ==, 1);
+	expect_q(fx, "kept root t", "SELECT state || ' ' || by_user || ' ' || CASE WHEN label LIKE '%%/" FILED "' AND"
+		" remove_after > now() + interval '47 hours' THEN 't' ELSE 'f' END FROM import_recycle");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+	g_assert_cmpuint(entries_of(work), ==, 0);
+	if (f->how == FORCE_SAME_NAME_COPY)
+		g_assert_true(same_bytes(f->dropped, f->new->data, f->new->len));
+	else
+		expect_in(fx, "If the book's folder is somewhere else now, this file is in it, under that name or as "
+			".axis-partial-", "SELECT reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f->item);
+}
+
+/* What a person did with the new file after the names changed and before the
+ * next run: taken away, or changed; and the whole folder deleted, for which
+ * Axis waits until there is one again. */
+static void
+test_force_neither(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	force_now(&f);
+	force_stop_at(&f, "swapped");
+	new_taken_away(&f);
+	run(fx);
+	force_neither(&f);
+	g_assert_cmpuint(entries_of(f.folder), ==, 0);
+
+	force_again(&f);
+	force_now(&f);
+	force_stop_at(&f, "placed");
+	new_edited(&f);
+	run(fx);
+	force_neither(&f);
+	g_assert_cmpuint(entries_of(f.folder), ==, 1);
+
+	force_again(&f);
+	force_now(&f);
+	force_stop_at(&f, "swapped");
+	{
+		g_autofree gchar *temp = q(fx, "SELECT dest_temp FROM book_import_item WHERE state = 'placing'");
+		g_autofree gchar *path = g_build_filename(f.folder, temp, NULL);
+
+		g_assert_cmpint(g_unlink(path), ==, 0);
+		new_taken_away(&f);
+		g_assert_cmpint(g_rmdir(f.folder), ==, 0);
+	}
+	run(fx);
+	force_waits(&f, "If you deleted it, make an empty folder of that name: Axis then ends this import, and says where the "
+		"book's old file is.");
+	g_assert_cmpint(g_mkdir(f.folder, 0755), ==, 0);
+	run(fx);
+	force_neither(&f);
+
+	/* And the old one taken out of the recycle folder, too. */
+	force_again(&f);
+	force_now(&f);
+	force_stop_at(&f, "placed");
+	new_taken_away(&f);
+	unlink_recycled(&f);
+	run(fx);
+	expect_in(fx, "removed it. The book's old file is no longer in the recycle folder of its disk either.", "SELECT"
+		" reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f.item);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+}
+
+/* What cannot be looked at for a time after a stop (the file at the book's
+ * name, the recycle folder, the work area): Axis waits, says for what, and
+ * goes on once it can. */
+static void
+test_force_unseen(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autofree gchar *work = g_build_filename(fx->disk, AXIS_VOLUME_WORK_DIR, NULL);
+	g_autofree gchar *recycle = NULL;
+
+	if (geteuid() == 0) {
+		g_test_skip("root reads everything");
+		return;
+	}
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	force_now(&f);
+	force_stop_at(&f, "swapped");
+	g_assert_cmpint(g_chmod(f.new_path, 0), ==, 0);
+	run(fx);
+	force_waits(&f, "Axis waits, since it cannot read the file The Saltmere Ledger - Ann Example.epub in the folder ");
+	g_assert_cmpint(g_chmod(f.new_path, 0644), ==, 0);
+	run(fx);
+	force_done_well(&f);
+
+	force_again(&f);
+	force_now(&f);
+	force_stop_at(&f, "swapped");
+	recycle = g_strndup(f.old_recycled, (gsize)(strstr(f.old_recycled, AXIS_VOLUME_RECYCLE_DIR) - f.old_recycled) +
+		strlen(AXIS_VOLUME_RECYCLE_DIR));
+	g_assert_cmpint(g_chmod(recycle, 0), ==, 0);
+	run(fx);
+	force_waits(&f, "cannot look at the recycle folder of the disk now");
+	g_assert_cmpint(g_chmod(recycle, 0755), ==, 0);
+	run(fx);
+	force_done_well(&f);
+
+	if (f.how != FORCE_SAME_NAME)
+		return;
+	force_again(&f);
+	force_now(&f);
+	force_stop_at(&f, "staged");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*stays under its temporary name for now*");
+	g_assert_cmpint(g_chmod(work, 0600), ==, 0);
+	run(fx);
+	force_waits(&f, "cannot take it back out of there now (Permission denied).");
+	g_assert_cmpint(g_chmod(work, 0700), ==, 0);
+	run(fx);
+	force_done_well(&f);
+}
+
+/* A file that was given back right before a stop has its first name again:
+ * nothing waits for the book's folder, whatever became of that. */
+static void
+test_force_given_back(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autofree gchar *temp = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *aside = NULL;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	force_now(&f);
+	force_stop_at(&f, "staged");
+	temp = q(fx, "SELECT dest_temp FROM book_import_item WHERE state = 'placing'");
+	path = g_build_filename(f.folder, temp, NULL);
+	g_assert_cmpint(g_rename(path, f.dropped), ==, 0);
+	aside = g_strdup_printf("%s aside", f.folder);
+	g_assert_cmpint(g_rename(f.folder, aside), ==, 0);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+	expect_in(fx, "Axis did not finish the Force import of this file. The book's file " FILED " is no longer at its place.",
+		"SELECT reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f.item);
+	g_assert_true(same_bytes(f.dropped, f.new->data, f.new->len));
+	/* (The old file's second name may be its only one, for all that is known
+	 * of the folder: it is kept for its time, and listed.) */
+	g_assert_true(same_bytes(f.old_recycled, f.old->data, f.old->len));
+	expect_q(fx, "kept", "SELECT state FROM import_recycle");
+}
+
+static void
+old_taken_away(Forced *f)
+{
+	g_assert_cmpint(g_unlink(f->old_path), ==, 0);
+}
+
+/* The book's file deleted by a person during a stop that left it a second
+ * name in the recycle folder: that name is its only one, and it stays there
+ * for its time. */
+static void
+test_force_old_gone(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const stages[] = { "linked", "staged", NULL };
+	g_auto(Forced) f;
+	guint i;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	for (i = 0; stages[i] != NULL; i++) {
+		if (i > 0)
+			force_again(&f);
+		force_now(&f);
+		force_stop_at(&f, stages[i]);
+		old_taken_away(&f);
+		run(fx);
+		expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+		expect_in(fx, "Axis did not finish the Force import of this file. The book's file " FILED " is no longer at its "
+			"place.", "SELECT reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f.item);
+		g_assert_true(same_bytes(f.dropped, f.new->data, f.new->len));
+		g_assert_true(same_bytes(f.old_recycled, f.old->data, f.old->len));
+		expect_q(fx, "kept", "SELECT state FROM import_recycle");
+	}
+}
+
+/* The hourly clean-up of the recycle folders, with everything in them due. */
+static void
+recycle_cleanup(Fixture *fx)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisDownloads) downloads = axis_downloads_new(fx->t->pool, fx->t->storage, fx->settings);
+	g_autoptr(AxisProbe) probe = axis_probe_new(fx->t->pool, fx->t->storage, NULL);
+	g_autoptr(AxisImport) import = axis_import_new(fx->t->pool, fx->settings, fx->t->storage, downloads, probe);
+	AxisImportCleanupReport report;
+
+	axis_test_db_exec(fx->t->db, "UPDATE import_recycle SET retired_at = now() - interval '3 days',"
+		" remove_after = CASE WHEN remove_after IS NOT NULL THEN now() - interval '1 minute' END");
+	memset(&report, 0, sizeof(report));
+	g_assert_true(axis_import_run_cleanup(import, 0, &report, &error));
+	g_assert_no_error(error);
+}
+
+/* A disk that is read-only right after the book's file got its second name:
+ * nothing is replaced, the second name is recorded, and goes with the recycle
+ * folder's time, while the book's file stays; and a second name that is still
+ * there when that file is replaced later is not taken for its move. */
+static void
+test_force_second_name_left(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autofree gchar *dir = NULL;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	force_now(&f);
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*was not named back*");
+	force_act_at(&f, "linked", read_only_on);
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	expect_state(fx, "New/saltmere.epub", "held force_failed");
+	expect_q(fx, "kept t", "SELECT state || ' ' || CASE WHEN recycle_path LIKE '.axis-recycle/%%' THEN 't' ELSE 'f' END"
+		" FROM import_recycle");
+	storage_read_only(fx, FALSE);
+	recycle_cleanup(fx);
+	g_assert_false(exists(f.old_recycled));
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	expect_q(fx, "removed", "SELECT state FROM import_recycle");
+	forced_clear(&f);
+
+	/* (A book of its own: what was held stays held.) */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET claim_name = NULL, state = 'gone', finished_at = now()");
+	{
+		g_autofree gchar *work = g_build_filename(fx->disk, AXIS_VOLUME_WORK_DIR, NULL);
+		g_autoptr(GDir) held = g_dir_open(work, 0, NULL);
+		const gchar *name;
+
+		while ((name = g_dir_read_name(held)) != NULL) {
+			g_autofree gchar *path = g_build_filename(work, name, NULL);
+
+			g_assert_cmpint(g_unlink(path), ==, 0);
+		}
+	}
+	axis_test_db_exec(fx->t->db, "DELETE FROM library_file");
+	axis_test_db_exec(fx->t->db, "DELETE FROM book");
+	{
+		g_autofree gchar *filed = shelf_path(fx, FILED);
+
+		g_assert_cmpint(g_unlink(filed), ==, 0);
+	}
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	axis_test_db_exec(fx->t->db, "DELETE FROM import_recycle");
+	axis_test_db_exec(fx->t->db, "DELETE FROM book_event");
+	dir = g_path_get_dirname(f.old_recycled);
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0755), ==, 0);
+	g_assert_cmpint(link(f.old_path, f.old_recycled), ==, 0);
+	axis_test_db_exec(fx->t->db, "INSERT INTO import_recycle (volume_id, original_path, recycle_path, inode, size, how,"
+		" state, label, remove_after) SELECT volume_id, 'books/' || rel_path, '.axis-recycle/books/' || rel_path, inode,"
+		" size, 'linked', 'kept', 'left', now() + interval '1 minute' FROM library_file");
+	force_now(&f);
+	force_stop_at(&f, "retiring");
+	run(fx);
+	expect_q(fx, "gone", "SELECT state FROM import_recycle WHERE label = 'left'");
+	axis_test_db_exec(fx->t->db, "DELETE FROM import_recycle WHERE label = 'left'");
+	force_done_well(&f);
+}
+
+/* The file in the import folder is the book's own, under another name of the
+ * same file: there is nothing to replace, and the page says that, in place of
+ * a change that nobody made. */
+static void
+test_force_own_file(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GError) error = NULL;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	g_assert_cmpint(g_unlink(f.dropped), ==, 0);
+	g_assert_cmpint(link(f.old_path, f.dropped), ==, 0);
+	later(fx, 60);
+	settle(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "duplicate has_file");
+	g_assert_false(force_as(fx, item_of(fx, "New/saltmere.epub"), NULL, &error));
+	g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+	g_assert_cmpstr(error->message, ==, "This file is the book's own file " FILED " under another name (a hard link), so "
+		"there is nothing to replace. If you do not want it in the import folder, delete it there: the book keeps its "
+		"file.");
+}
+
+static void
+folder_flush_fails(Forced *f)
+{
+	axis_volume_write_test_fail_folder_sync(TRUE);
+}
+
+/* No name of the old file goes while the new one, or what says where the old
+ * one is, is not known to be on the disk: before the names change, after it,
+ * and before the old file of another name moves. */
+static void
+test_force_flush(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	gboolean same = GPOINTER_TO_INT(data) != FORCE_OTHER_NAME;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	force_now(&f);
+	if (f.how == FORCE_SAME_NAME_COPY)
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "*the temporary name .axis-partial-* stays*");
+	force_act_at(&f, same ? "swapped" : "recorded", folder_flush_fails);
+	force_holds(&f);
+	if (same) {
+		force_waits(&f, f.how == FORCE_SAME_NAME ? "Axis waits before it records that: a folder that holds the file could "
+			"not be flushed to the disk." : "(its folder in the recycle folder could not be flushed to the disk).");
+		g_assert_cmpuint(entries_of(f.folder), ==, 2);
+	} else {
+		run(fx);
+		g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+		expect_in(fx, "The file that was filed in its place, or its folder, could not be flushed to the disk, so this one "
+			"stays until it can.", "SELECT note FROM book_import_replace WHERE state = 'asked'");
+	}
+	axis_volume_write_test_fail_folder_sync(FALSE);
+	run(fx);
+	force_done_well(&f);
+	if (f.how == FORCE_SAME_NAME_COPY)
+		return;	/* (A copy is flushed as it is made.) */
+
+	/* The new file's own data. */
+	force_again(&f);
+	force_now(&f);
+	axis_volume_write_test_fail_file_sync(TRUE);
+	run(fx);
+	if (same) {
+		force_undone(&f, "Axis could not flush this file to the disk, so it did not put it in the place of the book's "
+			"file.");
+		g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	} else {
+		run(fx);
+		expect_state(fx, "New/saltmere.epub", "done");
+		g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+		expect_in(fx, "could not be flushed to the disk", "SELECT note FROM book_import_replace WHERE state = 'asked'");
+	}
+	axis_volume_write_test_fail_file_sync(FALSE);
+	if (same)
+		force_now(&f);
+	run(fx);
+	force_done_well(&f);
+}
+
+/* A second file of the book, on its disk and in the library's index. */
+static void
+add_book_file(Forced *f)
+{
+	Fixture *fx = f->fx;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *folder = g_path_get_dirname(f->old_path);
+	g_autofree gchar *path = g_build_filename(folder, "added.pdf", NULL);
+	g_autofree gchar *sql = NULL;
+	AxisDbConn *conn;
+	gint64 file_id = 0;
+	gint dir;
+
+	put(path, (const guint8 *)"added", 5);
+	dir = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	g_assert_cmpint(dir, >=, 0);
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	g_assert_true(axis_import_watch_index_file(conn, f->old_shelf, fx->volume_id, dir, "added.pdf",
+		"Ann Example/The Saltmere Ledger/added.pdf", &file_id, &error));
+	g_assert_no_error(error);
+	axis_db_pool_release(fx->t->pool, conn);
+	close(dir);
+	sql = g_strdup_printf("INSERT INTO book_file (book_id, file_id, format, size_bytes, came) SELECT b.id, %"
+		G_GINT64_FORMAT ", 'pdf', 5, 'hand' FROM book b", file_id);
+	axis_test_db_exec(fx->t->db, sql);
+}
+
+static void
+index_other_inode(Forced *f)
+{
+	axis_test_db_exec(f->fx->t->db, "UPDATE library_file SET inode = inode + 1");
+}
+
+static void
+index_other_size(Forced *f)
+{
+	axis_test_db_exec(f->fx->t->db, "UPDATE library_file SET size = size + 1");
+}
+
+/* The book as the library knows it, judged once more with the book held,
+ * right before anything of it is touched: a file added meanwhile, or one that
+ * a scan found to be another, ends the word, and nothing is replaced. */
+static void
+test_force_book_changed(Fixture *fx, gconstpointer data)
+{
+	static void (*const acts[])(Forced *f) = { index_other_inode, index_other_size, add_book_file };
+	g_auto(Forced) f;
+	guint i;
+
+	force_setup(fx, GPOINTER_TO_INT(data), &f);
+	for (i = 0; i < G_N_ELEMENTS(acts); i++) {
+		if (i > 0)
+			force_again(&f);
+		force_now(&f);
+		force_act_at(&f, "place", acts[i]);
+		expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+		expect_in(fx, "The files that Axis lists for the book are not the ones the page showed any more.", "SELECT"
+			" reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f.item);
+		g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+		g_assert_true(same_bytes(f.dropped, f.new->data, f.new->len));
+		g_assert_false(exists(f.old_recycled));
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
+	}
+}
+
+/* The book's file edited while the new one was copied to its disk: not the
+ * file that the page showed, so nothing is replaced. */
+static void
+test_force_edited_during_copy(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+
+	force_setup(fx, FORCE_SAME_NAME_COPY, &f);
+	force_now(&f);
+	force_act_at(&f, "copy", edit_old);
+	force_undone(&f, "is not the one the page showed any more: it changed, or another file has its name now.");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+}
+
+/* What the run looks at before it claims anything: a book's file that changed
+ * since the word, and another folder to file into, stop it with the new file
+ * never moved. */
+static void
+test_force_before_the_claim(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autofree gchar *disk2 = NULL;
+	gint64 shelf2;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	force_now(&f);
+	edit_old(&f);
+	axis_books_import_folder_test_hook(force_hook, &f);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_cmpuint(f.stages, ==, 0);
+	force_undone(&f, "is not the one the page showed any more");
+
+	disk2 = axis_test_library_disk(fx->t, "disk2");
+	shelf2 = axis_test_library_add_root(fx->t, axis_test_library_add_volume_beside(fx->t, disk2, "Disk two"), disk2,
+		"shelf", AXIS_MEDIA_BOOKS);
+	force_now(&f);
+	files_into(fx, shelf2);
+	run(fx);
+	force_undone(&f, "The folder that this import folder's books are filed into is not the one the page showed any more.");
+
+	/* Once it began, it goes where the page said. */
+	files_into(fx, fx->shelf);
+	force_now(&f);
+	force_stop_at(&f, "staged");
+	files_into(fx, shelf2);
+	run(fx);
+	force_done_well(&f);
+}
+
+/* An old file of another name stays when the new one is not the book's any
+ * more: a person took the link away before the next run. */
+static void
+test_force_new_unlinked(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	force_now(&f);
+	force_stop_at(&f, "recorded");
+	axis_test_db_exec(fx->t->db, "DELETE FROM book_file WHERE format = 'epub'");
+	run(fx);
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_false(exists(f.old_recycled));
+	expect_q(fx, "left The file that was filed in its place is not the book's file any more, so this one stays.",
+		"SELECT state || ' ' || note FROM book_import_replace");
+}
+
+/* A failure of the database before anything moved ends the word: the file
+ * waits for the person again, and nothing is replaced an hour on. */
+static void
+test_force_database_fails(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+
+	force_setup(fx, FORCE_SAME_NAME, &f);
+	force_now(&f);
+	axis_test_db_exec(fx->t->db, "CREATE FUNCTION no_move() RETURNS trigger LANGUAGE plpgsql AS"
+		" $$ BEGIN RAISE EXCEPTION 'not now'; END $$");
+	axis_test_db_exec(fx->t->db, "CREATE TRIGGER no_move BEFORE UPDATE ON book_import_item FOR EACH ROW"
+		" WHEN (NEW.state = 'placing') EXECUTE FUNCTION no_move()");
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*a file of an import folder failed*");
+	run(fx);
+	axis_test_db_exec(fx->t->db, "DROP TRIGGER no_move ON book_import_item");
+	expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+	expect_in(fx, "not now", "SELECT reason_text FROM book_import_item WHERE id = %" G_GINT64_FORMAT, f.item);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+	later(fx, 7200);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "duplicate force_failed");
+	g_assert_true(same_bytes(f.old_path, f.old->data, f.old->len));
+	g_assert_true(same_bytes(f.dropped, f.new->data, f.new->len));
+}
+
+/* A forced file waits for no other: not for one beside it that still settles,
+ * and not for a better format of the book that waits for a person. */
+static void
+test_force_waits_for_none(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('Y');
+	g_autoptr(GByteArray) better = saltmere('V');
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+	g_autofree gchar *forced = shelf_path(fx, FILED_MOBI);
+	gboolean settling = GPOINTER_TO_INT(data) != 0;
+
+	cleanup_off(fx);
+	put(in_inbox(fx, "Old/saltmere.epub"), epub->data, epub->len);
+	settle(fx);
+	put(in_inbox(fx, "New/saltmere.mobi"), mobi->data, mobi->len);
+	if (!settling)
+		put(in_inbox(fx, "Better/saltmere.epub"), better->data, better->len);
+	later(fx, 60);
+	settle(fx);
+	expect_state(fx, "New/saltmere.mobi", "duplicate has_file");
+	g_assert_true(force_as(fx, item_of(fx, "New/saltmere.mobi"), NULL, &error));
+	g_assert_no_error(error);
+	if (settling)
+		put(in_inbox(fx, "New/other.epub"), better->data, better->len);
+	else
+		axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET state = 'waiting', reason = 'name_taken'"
+			" WHERE path = 'Better/saltmere.epub'");
+	run(fx);
+	expect_state(fx, "New/saltmere.mobi", "done");
+	g_assert_true(same_bytes(forced, mobi->data, mobi->len));
+	g_assert_false(exists(filed));
+	if (settling)
+		expect_state(fx, "New/other.epub", "settling");
+}
+
+/* Another file of the old one's name and size in the recycle folder is not
+ * taken for it after a stop: the old one is moved there under a name of its
+ * own. */
+static void
+test_force_other_in_recycle(Fixture *fx, gconstpointer data)
+{
+	g_auto(Forced) f;
+	g_autoptr(GByteArray) other = g_byte_array_new();
+	g_autofree gchar *second = NULL;
+
+	force_setup(fx, FORCE_OTHER_NAME, &f);
+	force_now(&f);
+	force_stop_at(&f, "retiring");
+	g_byte_array_append(other, f.old->data, f.old->len);
+	other->data[4000] = 'Q';
+	put(f.old_recycled, other->data, other->len);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "done");
+	g_assert_false(exists(f.old_path));
+	g_assert_true(same_bytes(f.old_recycled, other->data, other->len));
+	second = g_strdup_printf("%s.1", f.old_recycled);
+	g_assert_true(same_bytes(second, f.old->data, f.old->len));
+	expect_q(fx, "recycled t", "SELECT p.state || ' ' || CASE WHEN c.recycle_path LIKE '%%.mobi.1' THEN 't' ELSE 'f' END"
+		" FROM book_import_replace p JOIN import_recycle c ON c.id = p.recycle_id");
+}
+
+/* The other files that wait for the book, as the page that asks says it of
+ * each, and what becomes of them: one that is of no better format than the
+ * new file goes to the recycle folder when Clean up after filing is on, one
+ * of a better format waits on, and with the setting off each stays. */
+static void
+test_force_others(Fixture *fx, gconstpointer data)
+{
+	gboolean cleanup = GPOINTER_TO_INT(data) != 0;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autoptr(GByteArray) first = saltmere('K');
+	g_autoptr(GByteArray) second = saltmere('L');
+	g_autoptr(GByteArray) third = saltmere('M');
+	g_autoptr(AxisBooksImportForce) page = NULL;
+	guint i;
+
+	if (!cleanup)
+		cleanup_off(fx);
+	put(in_inbox(fx, "Old/saltmere.mobi"), mobi->data, mobi->len);
+	settle(fx);
+	put(in_inbox(fx, "New/saltmere.epub"), first->data, first->len);
+	put(in_inbox(fx, "Second/saltmere.epub"), second->data, second->len);
+	put(in_inbox(fx, "Third/saltmere.epub"), third->data, third->len);
+	later(fx, 60);
+	settle(fx);
+	expect_state(fx, "Second/saltmere.epub", "duplicate better_format");
+	expect_state(fx, "Third/saltmere.epub", "duplicate better_format");
+	/* (As a file of a format between the two would wait: the forced one is an
+	 * AZW3 for the rules.) */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET format = 'azw3' WHERE path IN ('New/saltmere.epub',"
+		" 'Second/saltmere.epub')");
+	g_assert_true(axis_books_import_item_force_review(fx->books, item_of(fx, "New/saltmere.epub"), &page, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(page->others->len, ==, 2);
+	g_assert_true(force_as(fx, item_of(fx, "New/saltmere.epub"), page, &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_state(fx, "New/saltmere.epub", "done");
+	for (i = 0; i < 3; i++) {
+		later(fx, 130);
+		run(fx);
+	}
+	for (i = 0; i < page->others->len; i++) {
+		const AxisBooksImportOther *other = g_ptr_array_index(page->others, i);
+		gboolean is_second = strcmp(other->path, "Second/saltmere.epub") == 0;
+		const GByteArray *bytes = is_second ? second : third;
+
+		g_assert_cmpstr(other->folder_name, ==, "Book inbox");
+		g_assert_cmpuint(other->size, ==, bytes->len);
+		g_assert_cmpint(other->format, ==, is_second ? AXIS_BOOK_FORMAT_AZW3 : AXIS_BOOK_FORMAT_EPUB);
+		g_assert_cmpint(other->better, ==, !is_second);
+		g_assert_cmpint(other->recycled, ==, is_second && cleanup);
+		/* What came of it is what the page said. */
+		g_assert_cmpint(same_bytes(in_recycle(fx, other->path), bytes->data, bytes->len), ==, other->recycled);
+		g_assert_cmpint(same_bytes(in_inbox(fx, other->path), bytes->data, bytes->len), ==, !other->recycled);
+		expect_state(fx, other->path, other->recycled ? "gone second_copy" : other->better ? "duplicate better_format" :
+			"duplicate has_file");
+	}
 }
 
 int
@@ -4409,5 +6580,124 @@ main(int argc, char **argv)
 		test_removal_records_kept);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/cleanup-review/old-copy-judged-again", Fixture, NULL,
 		test_old_copy_judged_again);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/other-name", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_replaces);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/other-disk", Fixture, GINT_TO_POINTER(FORCE_OTHER_DISK),
+		test_force_replaces);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/same-name", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_replaces);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/same-name-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_replaces);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/stop-other-name", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_stop);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/stop-other-disk", Fixture, GINT_TO_POINTER(FORCE_OTHER_DISK),
+		test_force_stop);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/stop-same-name", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_stop);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/stop-same-name-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_stop);
+	/* (The old file at the name has the new one's SHA-256, and is not taken
+	 * for the copy.) */
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/stop-same-bytes-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_BYTES_COPY), test_force_stop);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/changed-other-name", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_stop_changed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/changed-other-disk", Fixture, GINT_TO_POINTER(FORCE_OTHER_DISK),
+		test_force_stop_changed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/changed-same-name", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_stop_changed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/changed-same-name-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_stop_changed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/outdated", Fixture, NULL, test_force_outdated);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/word-ends", Fixture, NULL, test_force_word_ends);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/old-later", Fixture, NULL, test_force_old_later);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/old-changed-stays", Fixture, NULL, test_force_old_left);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/new-gone-old-stays", Fixture, GINT_TO_POINTER(1),
+		test_force_old_left);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/moved-then-new-gone", Fixture, NULL,
+		test_force_moved_then_new_gone);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/no-second-name", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_no_second_name);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/no-second-name-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_no_second_name);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/emptied-meanwhile", Fixture, NULL,
+		test_force_emptied_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/several-files", Fixture, NULL, test_force_several);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/linked-elsewhere", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_linked_elsewhere);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/linked-elsewhere-same-name", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME), test_force_linked_elsewhere);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/plugin-denies", Fixture, "replace.before=deny",
+		test_force_plugin);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/plugin-cannot-say", Fixture, "replace.before=segv",
+		test_force_plugin);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/put-back", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_put_back);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/put-back-same-name", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_put_back);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/what-hangs-on-it", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_what_hangs);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/what-hangs-on-the-name", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME), test_force_what_hangs);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/with-cleanup", Fixture, NULL, test_force_with_cleanup);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/worse-and-none", Fixture, NULL, test_force_worse_and_none);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/retention", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_retention);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/retention-same-name", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME), test_force_retention);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/folder-unreadable", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_folder_away);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/folder-unreadable-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_folder_away);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/folder-renamed", Fixture,
+		GINT_TO_POINTER(100 + FORCE_SAME_NAME), test_force_folder_away);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/folder-renamed-copy", Fixture,
+		GINT_TO_POINTER(100 + FORCE_SAME_NAME_COPY), test_force_folder_away);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/place-away", Fixture, NULL, test_force_place_away);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/folder-refuses", Fixture, NULL, test_force_folder_refuses);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/temporary-stays", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_temporary_stays);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/temporary-stays-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_temporary_stays);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/nothing-removed", Fixture, "same", test_force_nothing_removed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/nothing-removed-other-name", Fixture, "other",
+		test_force_nothing_removed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/neither-has-the-name", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_neither);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/neither-has-the-name-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_neither);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/unseen", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_unseen);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/unseen-copy", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME_COPY),
+		test_force_unseen);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/given-back", Fixture, NULL, test_force_given_back);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/old-gone", Fixture, NULL, test_force_old_gone);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/second-name-left", Fixture, NULL, test_force_second_name_left);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/own-file", Fixture, NULL, test_force_own_file);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/flush-same-name", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_flush);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/flush-same-name-copy", Fixture,
+		GINT_TO_POINTER(FORCE_SAME_NAME_COPY), test_force_flush);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/flush-other-name", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
+		test_force_flush);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/book-changed", Fixture, GINT_TO_POINTER(FORCE_SAME_NAME),
+		test_force_book_changed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/book-changed-other-name", Fixture,
+		GINT_TO_POINTER(FORCE_OTHER_NAME), test_force_book_changed);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/edited-during-copy", Fixture, NULL,
+		test_force_edited_during_copy);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/before-the-claim", Fixture, NULL, test_force_before_the_claim);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/new-unlinked", Fixture, NULL, test_force_new_unlinked);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/database-fails", Fixture, NULL, test_force_database_fails);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/waits-for-no-better", Fixture, NULL, test_force_waits_for_none);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/waits-for-none-beside", Fixture, GINT_TO_POINTER(1),
+		test_force_waits_for_none);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/other-in-recycle", Fixture, NULL, test_force_other_in_recycle);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/others-go", Fixture, GINT_TO_POINTER(1), test_force_others);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/others-stay", Fixture, GINT_TO_POINTER(0), test_force_others);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/emptied-with-another-link", Fixture, GINT_TO_POINTER(1),
+		test_force_emptied_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/emptied-in-the-run", Fixture, GINT_TO_POINTER(2),
+		test_force_emptied_meanwhile);
 	return g_test_run();
 }

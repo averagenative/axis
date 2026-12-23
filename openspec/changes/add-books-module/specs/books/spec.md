@@ -568,7 +568,7 @@ An administrator SHALL be able to make a Books library folder of the kind "An im
 - **THEN** it is filed as it is, and its EPUB copy is made afterwards without holding the move up
 
 ### Requirement: An import folder moves nothing but what it filed
-Axis SHALL NOT move, rename, change or delete in an import folder a file that cannot be matched, a file of a book that already has a file, a file that its checks refuse (a file locked by DRM, broken, too large or too small, or of a format the profile does not take), a file that changed while Axis read or moved it, an archive, anything that is not a regular file, or a folder, even one that Axis emptied. A file of a book that already has a file SHALL NOT replace that file, and SHALL be listed on Duplicates beside it. A symbolic link SHALL NOT be followed. A move SHALL first rename the file into its volume's work area under a name that holds the item and the run, compare its device, inode, size and SHA-256 with what was checked, and give it back under its first name when they differ; a move to another disk SHALL be a copy whose SHA-256 is checked before the file in the import folder is removed.
+Axis SHALL NOT move, rename, change or delete in an import folder a file that cannot be matched, a file of a book that already has a file, a file that its checks refuse (a file locked by DRM, broken, too large or too small, or of a format the profile does not take), a file that changed while Axis read or moved it, an archive, anything that is not a regular file, or a folder, even one that Axis emptied. A file of a book that already has a file SHALL NOT replace that file unless a person asks for it for that one file (the requirement "A second copy replaces its book's file only when a person forces it"), and SHALL be listed on Duplicates beside it. A symbolic link SHALL NOT be followed. A move SHALL first rename the file into its volume's work area under a name that holds the item and the run, compare its device, inode, size and SHA-256 with what was checked, and give it back under its first name when they differ; a move to another disk SHALL be a copy whose SHA-256 is checked before the file in the import folder is removed.
 
 #### Scenario: A second file of a book
 - **WHEN** a person puts an AZW3 of "The Saltmere Ledger" into the import folder, and the book already has an EPUB
@@ -586,12 +586,47 @@ Axis SHALL NOT move, rename, change or delete in an import folder a file that ca
 - **WHEN** a file is replaced by another of the same name after its check and before its move
 - **THEN** the replacement is not moved, and the Import folder page says that the file changed while Axis moved it
 
+### Requirement: A second copy replaces its book's file only when a person forces it
+For a file in an import folder whose book already has a file in a Books folder that Axis keeps, an administrator SHALL be able to have Axis file it in place of the book's files ("Force import"), after a page that names the file, each file of the book that it replaces (every one that Axis lists as present), where those go and for how long, and what goes with them. Axis SHALL do it only for that file and for the files as the page showed them: a file, a file of the book or a destination that is not what the page showed any more SHALL be refused with a sentence, with nothing moved, both when the person confirms and when Axis begins. The word SHALL end with a change of any of these files, a dismiss, or a failure that leaves the file waiting, which the page SHALL say. At every moment, a stop included, the book's place SHALL hold its old file or the new one, whole; the old file SHALL go to the recycle folder of its own disk only once the new one is filed and recorded, or, when both have the same name, have its name in the recycle folder before the two names are exchanged at once. The book SHALL never be without a file in the library meanwhile, so that nothing is searched for, and its history SHALL say what was replaced by what, from where and by whom. When a stop left the two files in the middle and Axis cannot tell which of them has the book's name, it SHALL forget neither: it SHALL wait, say on the file's row what it waits for and what a person can do, and go on by itself once it can. Axis SHALL NOT say that the book keeps its file when that file is not at its place. While a file is on its way to a book, or a replaced one to the recycle folder, Axis SHALL refuse to remove the book, and the Books folder, and say what to wait for. The page that asks SHALL also name each other file that waits for the book and goes to the recycle folder because of this one, and for how long it is kept there, and SHALL say of those that stay that they do. Axis SHALL NOT replace a book's file from an import folder in any other way.
+
+#### Scenario: An EPUB in place of a MOBI
+- **WHEN** "The Saltmere Ledger" has a MOBI, an EPUB of it waits in the import folder, and a person selects Force import and confirms
+- **THEN** the EPUB is filed as the book's file, then the MOBI is moved to the recycle folder of its disk and deleted from there after `import.recycle_retention`, no search is queued, and the book's history names both files and the person
+
+#### Scenario: The same name
+- **WHEN** the book's file is an EPUB, and a person forces another EPUB that gets the same name
+- **THEN** the two are exchanged at once, the old one is in the recycle folder of its disk, and no other name of either is left
+
+#### Scenario: Something changed after the page was shown
+- **WHEN** the book's file changes on its disk after the page showed it, and the person confirms
+- **THEN** the page says that it is out of date, and neither file is moved
+
+#### Scenario: A stop in the middle
+- **WHEN** the daemon stops at any step of a forced import
+- **THEN** the book has its old file or the new one at its place, whole and listed in the library, and the next run finishes the import, or undoes what was begun when the book's file changed meanwhile
+
+#### Scenario: The book's folder is away after a stop
+- **WHEN** the daemon stops while two files of one name are being exchanged, and the book's folder is renamed, or cannot be opened, before the next run
+- **THEN** the file's row says that Axis waits for that folder and what to do, both files stay where they are, neither the book nor the Books folder can be removed, and the import ends within a minute of the folder being back
+
+#### Scenario: Another file that waits for the book
+- **WHEN** two EPUBs wait for "The Saltmere Ledger", which has a MOBI, "Clean up after filing" is on, and a person opens Force import for one of them
+- **THEN** the page names the other one and says that it goes to the recycle folder once the new file is filed, and for how long it is kept there; with the setting off, the page says that it stays
+
+#### Scenario: Never by itself
+- **WHEN** a better format of a book that has a file waits in the import folder and no person acts
+- **THEN** the book keeps its file, however long the other one waits
+
 ### Requirement: What an import folder cannot file waits for a person
-The Import folder page (`/books/import-folder`, for administrators) SHALL list each file in an import folder that needs a person, with its name, its folder, its format, its size, what it says of itself and the reason. For a file that cannot be matched, a person SHALL be able to choose its book by search, after which it SHALL be moved as a matched file, or to dismiss it, after which Axis SHALL leave it where it is and not look at it again while it stays unchanged. A provider that cannot be reached SHALL make a file wait and be tried again, never matched by a guess. Each file that needs a person, except an archive, SHALL be one notice that names the file and links to its row on that page.
+The Import folder page (`/books/import-folder`, for administrators) SHALL list each file in an import folder that needs a person, with its name, its folder, its format, its size, what it says of itself and the reason. For a file that cannot be matched, a person SHALL be able to choose its book by search, after which it SHALL be moved as a matched file, or to dismiss it, after which Axis SHALL leave it where it is and not look at it again while it stays unchanged. Trying the import of the same file again SHALL be offered only for a reason that can end another way without a change of the file. A provider that cannot be reached SHALL make a file wait and be tried again, never matched by a guess. Each file that needs a person, except an archive, SHALL be one notice that names the file and links to its row on that page.
 
 #### Scenario: No book found
 - **WHEN** the import folder holds `notes-17.epub`, whose package document gives no ISBN and the title "Untitled"
 - **THEN** the Import folder page lists it as "No book found", offers to choose the book or to dismiss it, and "Waiting for you" has one notice that names `notes-17.epub` and links to its row
+
+#### Scenario: Nothing to try again
+- **WHEN** a file waits because it is locked by DRM, or because its book has a file
+- **THEN** its row does not offer to try the import again, and the second offers Force import
 
 #### Scenario: Chosen by hand
 - **WHEN** a person chooses "The Saltmere Ledger" for `notes-17.epub`

@@ -1751,6 +1751,7 @@ axis_books_remove(
 	GError      **error
 ){
 	g_autoptr(AxisBookFacts) before = NULL;
+	g_autoptr(AxisDbResult) moving = NULL;
 	g_autofree gchar *book = g_strdup_printf("%" G_GINT64_FORMAT, book_id);
 	g_autofree gchar *label = NULL;
 	const gchar *params[1];
@@ -1768,8 +1769,33 @@ axis_books_remove(
 		return FALSE;
 	params[0] = book;
 	label = axis_books_label_of(conn, before->title_id, error);
+	/* Not while Axis moves a file of an import folder to the book, or a file
+	 * that one replaced to the recycle folder: what says where the two are
+	 * goes with the book.  (The book's row first, which waits for a move that
+	 * holds it, and then what is under way, in a statement that sees what the
+	 * move recorded.) */
 	ok = label != NULL && axis_db_conn_begin(conn, error) &&
-		axis_books_store_event(conn, book_id, before->title_id, label, "removed", "Removed: Axis does not manage it "
+		axis_db_conn_exec(conn, "SELECT 1 FROM book WHERE id = $1::bigint FOR UPDATE", 1, params, NULL, error) &&
+		axis_db_conn_exec(conn, "SELECT count(*) FILTER (WHERE i.state = 'placing'), count(*) FILTER (WHERE"
+			" i.state = 'done' AND EXISTS (SELECT 1 FROM book_import_replace p JOIN import_recycle c"
+			"  ON c.id = p.recycle_id WHERE p.item_id = i.id AND p.state = 'asked' AND c.state = 'moving'))"
+			" FROM book_import_item i WHERE i.book_id = $1::bigint", 1, params, &moving, error);
+	if (ok) {
+		gint64 coming = 0;
+		gint64 going = 0;
+
+		(void)axis_db_result_get_int64(moving, 0, 0, &coming);
+		(void)axis_db_result_get_int64(moving, 0, 1, &going);
+		if (coming > 0 || going > 0) {
+			/* (Its page ends the sentence.) */
+			g_set_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_IN_FLIGHT, "Axis is moving %s now, and what says where "
+				"the files are would go with the book. Axis finishes that within a minute or two, unless the Import "
+				"folder page says what it waits for: once it has finished, try again", coming > 0 ?
+				"a file of an import folder to this book" : "a replaced file of this book to the recycle folder");
+			ok = FALSE;
+		}
+	}
+	ok = ok && axis_books_store_event(conn, book_id, before->title_id, label, "removed", "Removed: Axis does not manage it "
 			"any more.", user, 0, 0, error) &&
 		axis_db_conn_exec(conn, "DELETE FROM book WHERE id = $1::bigint", 1, params, NULL, error) &&
 		axis_db_conn_commit(conn, error);

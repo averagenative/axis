@@ -1021,11 +1021,11 @@ A setting SHALL say whose seasons and numbering a new series takes: TMDb's, the 
 
 #### Scenario: TheTVDB cannot give the order
 - **WHEN** a series is to follow TheTVDB's aired order and TheTVDB refuses every request, or lists no episode of it, or TMDb names no TheTVDB series for it
-- **THEN** the series is not added, the page says "Not added" with the reason and offers "Try again" and "Add it with TMDb's numbering", and using the second adds it under TMDb's numbering
+- **THEN** the series is not added, the page says "Not added" with the reason and offers "Try adding it again" and "Add it with TMDb's numbering", and using the second adds it under TMDb's numbering
 
 #### Scenario: TheTVDB slower than the wait
 - **WHEN** a series is to follow TheTVDB's aired order and TheTVDB's pages come after the order's wait
-- **THEN** the page says that TheTVDB did not answer within that time and offers "Try again", and trying again once the pages have come adds the series under TheTVDB's aired order
+- **THEN** the page says that TheTVDB did not answer within that time and offers "Try adding it again", and trying again once the pages have come adds the series under TheTVDB's aired order
 
 #### Scenario: A long order within its wait
 - **WHEN** TheTVDB's order of a series is three pages that together take longer than a page's wait for one answer, and less than the order's
@@ -1033,7 +1033,7 @@ A setting SHALL say whose seasons and numbering a new series takes: TMDb's, the 
 
 #### Scenario: TMDb's record not had in time
 - **WHEN** a series known only from a search is to follow TheTVDB's aired order and TMDb does not answer for its record, which would name its TheTVDB series
-- **THEN** the page says that TMDb's record could not be read just now and offers "Try again", and does not say that TMDb names no TheTVDB series
+- **THEN** the page says that TMDb's record could not be read just now and offers "Try adding it again", and does not say that TMDb names no TheTVDB series
 
 #### Scenario: TheTVDB's named for a series on disk
 - **WHEN** a request to add a series whose files are linked on disk names TheTVDB's aired order
@@ -1041,7 +1041,7 @@ A setting SHALL say whose seasons and numbering a new series takes: TMDb's, the 
 
 #### Scenario: An approved request whose order cannot be had
 - **WHEN** the default is TheTVDB's aired order and TheTVDB refuses every request when a series request is approved
-- **THEN** the request is approved and its series not added, the Requests page says why and offers "Try again" and "Add it with TMDb's numbering", Needs attention counts it, trying again once TheTVDB answers adds it under TheTVDB's aired order, and the other way adds it under TMDb's numbering
+- **THEN** the request is approved and its series not added, the Requests page says why and offers "Try adding it again" and "Add it with TMDb's numbering", Needs attention counts it, trying again once TheTVDB answers adds it under TheTVDB's aired order, and the other way adds it under TMDb's numbering
 
 #### Scenario: The other for one series
 - **WHEN** the default is TMDb's, Axis has a TheTVDB key that works, and an administrator chooses "TheTVDB's aired order, for this series only"

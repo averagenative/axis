@@ -476,6 +476,22 @@ column	book_import_removal.kind	type=text	null=no	default=	identity=	generated=
 column	book_import_removal.path	type=text	null=no	default=	identity=	generated=	collation=C
 column	book_import_removal.recycle_id	type=bigint	null=no	default=	identity=	generated=
 column	book_import_removal.root_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.by_user	type=text	null=no	default=	identity=	generated=
+column	book_import_replace.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	book_import_replace.ctime_ns	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.file_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.format	type=text	null=no	default=	identity=	generated=
+column	book_import_replace.id	type=bigint	null=no	default=	identity=always	generated=
+column	book_import_replace.inode	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.item_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.mtime_ns	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.note	type=text	null=yes	default=	identity=	generated=
+column	book_import_replace.recycle_id	type=bigint	null=yes	default=	identity=	generated=
+column	book_import_replace.rel_path	type=text	null=no	default=	identity=	generated=	collation=C
+column	book_import_replace.root_id	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.size_bytes	type=bigint	null=no	default=	identity=	generated=
+column	book_import_replace.state	type=text	null=no	default='asked'::text	identity=	generated=
+column	book_import_replace.volume_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.calibre_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.ingest_root_id	type=bigint	null=no	default=	identity=	generated=
 column	book_ingest_calibre.set_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
@@ -2602,6 +2618,11 @@ constraint	book_import_removal.book_import_removal_item_id_fkey	type=foreign key
 constraint	book_import_removal.book_import_removal_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_import_removal.book_import_removal_recycle_id_fkey	type=foreign key	columns=recycle_id	references=import_recycle (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_import_removal.book_import_removal_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_form	type=check	definition=CHECK state = ANY ARRAY['asked'::text, 'recycled'::text, 'left'::text] AND format = ANY ARRAY['epub'::text, 'kepub'::text, 'azw3'::text, 'azw'::text, 'mobi'::text, 'pdf'::text] AND rel_path <> ''::text AND octet_lengthrel_path <= 16384 AND rel_path !~ '^/|/$|//'::text AND inode > 0 AND size_bytes >= 0 AND char_lengthby_user >= 1 AND char_lengthby_user <= 200 AND note IS NULL OR char_lengthnote >= 1 AND char_lengthnote <= 1000	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_item_id_fkey	type=foreign key	columns=item_id	references=book_import_item (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_once	type=unique	columns=item_id, file_id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	book_import_replace.book_import_replace_recycle_id_fkey	type=foreign key	columns=recycle_id	references=import_recycle (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_calibre_root_id_fkey	type=foreign key	columns=calibre_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_form	type=check	definition=CHECK ingest_root_id <> calibre_root_id AND set_by IS NULL OR char_lengthset_by >= 1 AND char_lengthset_by <= 200	deferrable=no	valid=yes
 constraint	book_ingest_calibre.book_ingest_calibre_ingest_root_id_fkey	type=foreign key	columns=ingest_root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
@@ -3524,6 +3545,7 @@ function	attention_tell(p_items jsonb, p_unknown jsonb, p_whole boolean, p_now t
 function	attention_unknown(p_unknown jsonb, p_kind text, p_subject text)	returns=boolean	language=sql	volatility=immutable	strict=no	security=invoker	body=7cdecf1cde447c584f6ae56f28a2d12fe4c515013e90612df3ebf6456c593712
 function	book_file_conversion_source()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=56d7bb21b4ce0a85708e6a9b42d380163db8ad15846fc8c3c412046141564248
 function	book_follow_title_merge()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=62808f064eb31857e94e87f92e93e2d3465270e4ee07c0b67666ac99c126508a
+function	book_import_item_word()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=5604cacbf94c2b556211ca2afa632f131db8a7e0deab81d1110314fa19425bdf
 function	conversion_profile_guard()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=0a311cccef9c2bd731ed12c54f2108774d8d3bdc21ce379a434b18d9dab7053f
 function	conversion_profile_proof_check()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=445f66fb272feeaeac0e3399a9b820c87e3e4220e91163edf471615e378a0aa0
 function	conversion_profile_revision_add()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=beae7325080aa726d1f2f830de12cdca43378e4a9551da7762a279797a1c6676
@@ -3650,6 +3672,8 @@ index	book_import_item.book_import_item_tidy	unique=no	definition=USING btree (r
 index	book_import_removal.book_import_removal_item	unique=no	definition=USING btree (item_id)	valid=yes
 index	book_import_removal.book_import_removal_recycle	unique=yes	definition=USING btree (recycle_id)	valid=yes
 index	book_import_removal.book_import_removal_root	unique=no	definition=USING btree (root_id)	valid=yes
+index	book_import_replace.book_import_replace_asked	unique=no	definition=USING btree (item_id) WHERE (state = 'asked'::text)	valid=yes
+index	book_import_replace.book_import_replace_recycle	unique=no	definition=USING btree (recycle_id) WHERE (recycle_id IS NOT NULL)	valid=yes
 index	book_ingest_calibre.book_ingest_calibre_library	unique=no	definition=USING btree (calibre_root_id)	valid=yes
 index	book_irc_certificate.book_irc_certificate_met	unique=yes	definition=USING btree (source_id) WHERE (trusted_at IS NULL)	valid=yes
 index	book_irc_certificate.book_irc_certificate_sha256	unique=yes	definition=USING btree (source_id, sha256)	valid=yes
@@ -3932,6 +3956,7 @@ sequence	book_grab.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775
 sequence	book_handover.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_item.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_import_removal.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	book_import_replace.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_irc_certificate.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_irc_request.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	book_irc_search.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -4030,6 +4055,7 @@ table	book_handover
 table	book_import_folder
 table	book_import_item
 table	book_import_removal
+table	book_import_replace
 table	book_ingest_calibre
 table	book_irc
 table	book_irc_certificate
@@ -4178,6 +4204,7 @@ table	youtube_video
 trigger	book_file.book_file_conversion_source	timing=after	events=update	columns=	level=row	function=book_file_conversion_source	arguments=	when=	enabled=yes
 trigger	book_file.plugin_book_file	timing=after	events=insert	columns=	level=row	function=plugin_on_book_file	arguments=	when=(new.came <> 'import'::text)	enabled=yes
 trigger	book_grab.plugin_book_grab	timing=after	events=insert, update	columns=sent_at, close_reason	level=row	function=plugin_on_grab	arguments=	when=	enabled=yes
+trigger	book_import_item.book_import_item_word	timing=after	events=update	columns=state, book_id	level=row	function=book_import_item_word	arguments=	when=((new.state <> ALL (ARRAY['identifying'::text, 'placing'::text, 'done'::text])) OR (new.book_id IS DISTINCT FROM old.book_id))	enabled=yes
 trigger	conversion.plugin_conversion_insert	timing=after	events=insert	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
 trigger	conversion.plugin_conversion_update	timing=after	events=update	columns=	level=statement	function=plugin_on_conversion	arguments=	when=	enabled=yes
 trigger	conversion_profile.conversion_profile_guarded	timing=before	events=update, delete	columns=	level=row	function=conversion_profile_guard	arguments=	when=	enabled=yes

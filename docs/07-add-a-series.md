@@ -102,9 +102,9 @@ answer within 30 seconds, TMDb's record of the series could not be read just
 now, TMDb names no TheTVDB series for it, or TheTVDB lists no episode of it),
 and offers two buttons:
 
-- **Try again** adds the series with the same choices. Axis keeps fetching
-  TheTVDB's order after the page answers, so a second try a minute later
-  usually works.
+- **Try adding it again** adds the series with the same choices. Axis keeps
+  fetching TheTVDB's order after the page answers, so a second try a minute
+  later usually works.
 - **Add it with TMDb's numbering** adds the series under TMDb's numbering.
   Choose this only if TheTVDB does not list the series.
 
@@ -1443,8 +1443,8 @@ While the job runs:
 - If a disk goes offline or becomes read-only, or an import of the series
   opens, the job stops. The files that it moved are in the recycle folder
   and out of the index. The rest stay where they are, and the history says
-  how many. No folder is removed. To take the rest, select **Retry** on the
-  job's page, or delete again from the series' page.
+  how many. No folder is removed. To take the rest, select **Retry job** on
+  the job's page, or delete again from the series' page.
 
 #### The deletion's job page
 
@@ -1588,12 +1588,12 @@ box: follow the reason's link to deal with it.
 | A release is refused with "it is part 1 of season 2, and its name does not say which episodes that is" | Axis searches for the season's episodes one by one. If you know which episodes the part holds, use **Grab it by force** from the season's **Manual search** and tick them. See [Season packs](#season-packs). |
 | A release is refused with "it names seasons 1, 2 and 4 and does not say it holds those between: a list of seasons is not matched" | Search each season. If you know what the release holds, use **Grab it by force** and tick its episodes, or choose a whole season. |
 | Releases are under **Ruled out** with "its indexer says it is TheTVDB ..., another series than this one" | The indexer states another series' identifier on them. If you have checked that a release is your series, use **Grab it by force**. |
-| **Not added**: "The series was not added: it was to follow TheTVDB's aired order, and ..." | Read the reason. If TheTVDB or TMDb did not answer in time, select **Try again** a minute later. If TheTVDB does not list the series, select **Add it with TMDb's numbering**. The **Requests** page offers the same two buttons for an approved request. |
+| **Not added**: "The series was not added: it was to follow TheTVDB's aired order, and ..." | Read the reason. If TheTVDB or TMDb did not answer in time, select **Try adding it again** a minute later. If TheTVDB does not list the series, select **Add it with TMDb's numbering**. The **Requests** page offers the same two buttons for an approved request. |
 | **Not added**: "its episodes on disk were read under TMDb's numbering" | Add the series with TMDb's numbering. Then use **Change the episode numbering** on its page to move it to TheTVDB's aired order. |
 | The add form says "The default for new series is TheTVDB's aired order, but Axis has no TheTVDB key that TheTVDB accepts" | Set a TheTVDB key and test it on **Movie and TV details**, or set the default back to TMDb. |
 | "Its files cannot be deleted now:" on the page that removes a series, or a season's deletion page says "Nothing can be deleted now." | Read the reason, put it right (for example, wait for the import, or turn off **Read-only storage**), then open the page again. You can still remove the series without its files. |
 | A file of the series stays after **Also delete its files** | The page and the series' history name the file and the reason. To delete it anyway, use its own page, or delete it yourself. |
-| The deletion's job failed with "stopped: the disk ... cannot be written now" | Put the disk right, then select **Retry** on the job's page. The files that went are in the recycle folder; the rest are where they were. |
+| The deletion's job failed with "stopped: the disk ... cannot be written now" | Put the disk right, then select **Retry job** on the job's page. The files that went are in the recycle folder; the rest are where they were. |
 
 ## Verified
 

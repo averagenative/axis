@@ -17,7 +17,7 @@
  * (axis_requests_try_again()): every step finds what an earlier attempt did.
  * A placing never removes what it added: a series whose season could not be
  * monitored stays, with the seasons monitored so far, the request says why,
- * and "Try again" completes it.
+ * and "Try adding it again" completes it.
  */
 
 #include "requests/axis-requests-private.h"
@@ -329,7 +329,7 @@ place_series(
 	 * only ever switched on here, and the series' folder and profile are its
 	 * own.  What fails part-way is left as it is, never removed: the series
 	 * may hold another request's seasons, or an administrator's, by now, and
-	 * "Try again" completes what is left. */
+	 * "Try adding it again" completes what is left. */
 	for (i = 0; i < seasons->len; i++) {
 		if (axis_tv_set_season_monitored(self->tv, *series_id, g_array_index(seasons, gint, i), TRUE, user, &local))
 			continue;

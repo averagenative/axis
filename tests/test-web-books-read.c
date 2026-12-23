@@ -1498,7 +1498,7 @@ test_converted_read(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "This book is a MOBI file. Axis reads it, and offers it as EPUB, through an EPUB copy");
 	assert_contains(reply.body, "An EPUB copy that Axis made on ");
 	assert_contains(reply.body, copy_param);
-	assert_lacks(reply.body, "Try again");
+	assert_lacks(reply.body, "Try the EPUB copy again");
 	axis_test_reply_clear(&reply);
 
 	/* The contents, and a chapter: every address names the copy. */
@@ -1648,7 +1648,7 @@ test_converted_read(Fixture *fx, gconstpointer data)
 
 /* /web/books/convert-state (13.56) and /web/books/locked-after-import
  * (13.88): a MOBI whose copy could not be made (locked) stays In library:
- * its page says why, offers Download of the file and no Read; Try again for
+ * its page says why, offers Download of the file and no Read; Try the EPUB copy again for
  * administrators only, which makes a new conversion. */
 static void
 test_convert_state(Fixture *fx, gconstpointer data)
@@ -1684,10 +1684,10 @@ test_convert_state(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, ">Download<");
 	assert_lacks(reply.body, "Start reading");
 	assert_lacks(reply.body, "Download as EPUB");
-	assert_lacks(reply.body, "Try again");
+	assert_lacks(reply.body, "Try the EPUB copy again");
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, page);
-	assert_contains(reply.body, "Try again");
+	assert_contains(reply.body, "Try the EPUB copy again");
 	axis_test_reply_clear(&reply);
 	/* Not for a person who is not an administrator. */
 	g_free(post_as(fx, fx->reader, page, action, &status));
