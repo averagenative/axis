@@ -30,6 +30,7 @@ struct _AxisBooksIrcCard
 	gboolean               queued;	/* a visit is on its way */
 	gchar                 *down;	/* nullable: the outbound interface's problem */
 	guint                  searches;	/* that wait */
+	guint                  scheduled;	/* of them: the scheduler's */
 	guint                  files;
 	guint                  asked;	/* in hand: searches and files */
 	gint64                 list_us;	/* the last list, 0 for none */
@@ -83,8 +84,8 @@ axis_books_irc_card_read(
 	        "  AND r.state <> 'ended')),"
 	        " (SELECT count(*) FROM book_irc_search WHERE state = 'asked') + (SELECT count(*) FROM book_irc_request"
 	        "  WHERE state <> 'ended'),"
-	        " (SELECT count(*) FROM job WHERE kind = '" AXIS_BOOKS_IRC_KIND "' AND state IN ('queued', 'running'))", 0, NULL, &row,
-	        error) ||
+	        " (SELECT count(*) FROM job WHERE kind = '" AXIS_BOOKS_IRC_KIND "' AND state IN ('queued', 'running')),"
+	        " (SELECT count(*) FROM book_irc_search WHERE state = 'waiting' AND NOT person)", 0, NULL, &row, error) ||
 	    !axis_db_pool_exec(books->pool, "SELECT (extract(epoch FROM ended_at) * 1000000)::bigint, n_lines, n_kept"
 	        " FROM book_irc_search WHERE state = 'listed' AND tries > 0 ORDER BY ended_at DESC LIMIT 1", 0, NULL, &list, error) ||
 	    /* (A bot's fault only: not one that Axis gave up itself.) */
@@ -98,6 +99,7 @@ axis_books_irc_card_read(
 	card->files = (guint)number_at(row, 1);
 	card->asked = (guint)number_at(row, 2);
 	card->queued = number_at(row, 3) > 0;
+	card->scheduled = (guint)number_at(row, 4);
 	if (axis_db_result_get_n_rows(list) > 0) {
 		card->list_us = number_at(list, 0);
 		card->n_lines = (guint)number_at(list, 1);
@@ -148,16 +150,19 @@ new_form(
 	return form;
 }
 
-/* What the person saw: another network, channel or search bot meanwhile, and
- * what they save is not for what they looked at. */
+/* What the person saw: with another network, channel or search bot meanwhile,
+ * or settings that somebody else saved, what they save is not for what they
+ * looked at. */
 static void
 add_revision(
 	HtmxNode           *form,
 	const AxisBooksIrc *irc
 ){
 	g_autofree gchar *revision = g_strdup_printf("%d", irc->source->revision);
+	g_autofree gchar *saves = g_strdup_printf("%d", irc->saves);
 
 	ADD(form, axis_web_auth_hidden("revision", revision));
+	ADD(form, axis_web_auth_hidden("saves", saves));
 }
 
 /* "Axis was removed ..." as "axis was removed ...", after a colon. */
@@ -181,6 +186,39 @@ rests_for(
 	return g_strcmp0(irc->source->rest_reason, reason) == 0;
 }
 
+/* "Axis connects to the network at 14:05:42 UTC." */
+static gchar *
+connects_text(gint64 at_us)
+{
+	g_autoptr(GDateTime) at = g_date_time_new_from_unix_utc((at_us + G_USEC_PER_SEC - 1) / G_USEC_PER_SEC);
+	g_autofree gchar *when = at != NULL ? g_date_time_format(at, "%H:%M:%S UTC") : g_strdup("in a minute");
+
+	return g_strdup_printf("Axis connects to the network at %s. It connects once a minute at most.", when);
+}
+
+/* What waits, and for what: the next visit, or the next day. */
+static gchar *
+waits_text(const AxisBooksIrcCard *card)
+{
+	const AxisBooksSource *source = card->irc->source;
+	guint scheduled = axis_books_irc_scheduled_day(source);
+	g_autofree gchar *searches = g_strdup_printf("%u %s", card->searches, card->searches == 1 ? "search" : "searches");
+	g_autofree gchar *files = g_strdup_printf("%u %s", card->files, card->files == 1 ? "file" : "files");
+	g_autofree gchar *own = g_strdup_printf("%u %s", card->scheduled, card->scheduled == 1 ? "search" : "searches");
+	const gchar *wait = card->scheduled == 1 ? "waits" : "wait";
+
+	if (card->searches > 0 && source->searches_today >= source->searches_day)
+		return g_strdup_printf("Not in the channel. %s and %s wait. The searches of today are used up, and go on from 00:00 UTC.",
+			searches, files);
+	if (card->scheduled > 0 && scheduled == 0)
+		return g_strdup_printf("Not in the channel. %s and %s wait. Axis makes no search by itself with 1 search a day, since half "
+			"of them are for people: %s of its own %s until you set more.", searches, files, own, wait);
+	if (card->scheduled > 0 && source->searches_today >= scheduled)
+		return g_strdup_printf("Not in the channel. %s and %s wait. Half of the day's searches are used, and the others are for "
+			"people: %s that Axis makes by itself %s until 00:00 UTC.", searches, files, own, wait);
+	return g_strdup_printf("Not in the channel. %s and %s wait for the next visit.", searches, files);
+}
+
 /* Where the source stands, in one line. */
 static gchar *
 state_text(const AxisBooksIrcCard *card)
@@ -197,14 +235,16 @@ state_text(const AxisBooksIrcCard *card)
 			card->asked == 1 ? "request is" : "requests are");
 	}
 	if (card->visit.running)
-		return g_strdup("Axis is connecting to the network.");
+		return card->visit.connects_us > 0 ? connects_text(card->visit.connects_us) : g_strdup("Axis is connecting to the network.");
 	if (rests_for(irc, "certificate"))
 		return g_strdup(said);
 	if (rests_for(irc, "refused"))
-		return g_strdup_printf("%s Nothing is sent until you act. Ask the channel's operators before you try again.", said);
+		return g_strdup_printf("%s Nothing is sent until you act. Ask the channel's operators before you try again. Only Try the "
+			"connection ends this stop: another network, channel or nickname does not.", said);
 	if (card->down != NULL)
 		return g_strdup_printf("%c%s. Nothing is sent.", g_ascii_toupper(card->down[0]), card->down + 1);
-	if (source->rest_reason != NULL && irc->failures > 0 && irc->failing_us > 0) {
+	/* (Not of a source that Axis was in the channel of since.) */
+	if (source->rest_reason != NULL && irc->failures > 0 && irc->failing_us > 0 && irc->joined_us < irc->failing_us) {
 		g_autofree gchar *since = axis_books_source_when_text(irc->failing_us);
 		g_autofree gchar *clause = as_clause(said);
 
@@ -212,12 +252,10 @@ state_text(const AxisBooksIrcCard *card)
 	}
 	if (source->rest_reason != NULL)
 		return g_strdup_printf("%s Axis asks nothing until %s.", said, until);
-	if (card->searches + card->files > 0) {
-		g_autofree gchar *searches = g_strdup_printf("%u %s", card->searches, card->searches == 1 ? "search" : "searches");
-		g_autofree gchar *files = g_strdup_printf("%u %s", card->files, card->files == 1 ? "file" : "files");
-
-		return g_strdup_printf("Not in the channel. %s and %s wait for the next visit.", searches, files);
-	}
+	if (card->queued && axis_books_irc_connects_at(irc) > 0)
+		return connects_text(axis_books_irc_connects_at(irc));
+	if (card->searches + card->files > 0)
+		return waits_text(card);
 	if (irc->joined_us > 0) {
 		g_autofree gchar *last = axis_books_source_when_text(irc->joined_us);
 
@@ -311,11 +349,12 @@ number_field(
 	const gchar *label,
 	const gchar *name,
 	gint64       value,
-	guint        most
+	guint        most,
+	const gchar *more
 ){
 	g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT, value);
 	g_autofree gchar *max = g_strdup_printf("%u", most);
-	g_autofree gchar *help = g_strdup_printf("1 to %u. A day begins at 00:00 UTC.", most);
+	g_autofree gchar *help = g_strdup_printf("1 to %u. A day begins at 00:00 UTC.%s", most, more);
 	HtmxDiv *field = htmx_div_new();
 	HtmxLabel *title = htmx_label_new_for(id);
 	HtmxInput *input = htmx_input_new(HTMX_INPUT_NUMBER);
@@ -357,9 +396,10 @@ add_settings(
 	ADD(form, axis_web_storage_text_field("irc-list-bot", "List bot", "list_bot", typed != NULL ? typed->list_bot : irc->list_bot,
 		"", "A second nickname whose list Axis takes. Leave it empty unless this row says that a nickname offered a list."));
 	ADD(form, number_field("irc-searches", "Searches a day", "searches_day", typed != NULL ? typed->searches_day :
-		(gint64)irc->source->searches_day, AXIS_BOOKS_IRC_SEARCHES_DAY));
+		(gint64)irc->source->searches_day, AXIS_BOOKS_IRC_SEARCHES_DAY, " The searches that Axis makes by itself use half of them "
+		"at most, rounded down: with 1, it makes none."));
 	ADD(form, number_field("irc-files", "Files a day", "files_day", typed != NULL ? typed->files_day :
-		(gint64)irc->source->fetches_day, AXIS_BOOKS_IRC_FILES_DAY));
+		(gint64)irc->source->fetches_day, AXIS_BOOKS_IRC_FILES_DAY, ""));
 	ADD(form, axis_web_auth_button("Save the settings", irc->nickname == NULL ? "button-primary" : NULL));
 	ADD(card, form);
 }
@@ -495,12 +535,16 @@ axis_books_irc_card_node(
 	ADD(node, axis_web_storage_text(NULL, "Axis joins a channel of an IRC network, asks its search bot for a book, and takes the "
 		"file from a member's bot that has it."));
 	/* What a person must know before the switch. */
-	ADD(node, axis_web_storage_text(NULL, "Everyone in the channel can see the nickname and each title that Axis asks for. The files "
-		"come from strangers, unencrypted. Axis checks each one before it keeps it."));
-	ADD(rules, span_text("The network's rules tolerate programs that do not abuse it, and do not support them. The channel's "
-		"operators set its rules, name them in its topic, and have banned programs that searched too much. Whether you may use the "
-		"channel, and what you may take from it, is yours to answer for. "));
+	ADD(node, axis_web_storage_text(NULL, "Everyone in the channel can see the nickname and each title that Axis asks for. Others in "
+		"the channel may see your internet address, or a part of it. The bot that gives a file always sees it. The files come from "
+		"strangers, unencrypted. Axis checks each one before it keeps it."));
 	/* (Of another network nothing is known here.) */
+	ADD(rules, span_text(irc->network_set ? "Axis does not know the rules of this network, which may forbid programs: read them before "
+		"you switch IRC on. The channel's operators set its rules, name them in its topic, and can ban a program that searches too "
+		"much. Whether you may use the channel, and what you may take from it, is yours to answer for." : "The network's rules "
+		"tolerate programs that do not abuse it, and do not support them. The channel's operators set its rules, name them in its "
+		"topic, and have banned programs that searched too much. Whether you may use the channel, and what you may take from it, is "
+		"yours to answer for. "));
 	if (!irc->network_set)
 		ADD(rules, link_out(AXIS_BOOKS_IRC_RULES_URL, "The network's rules"));
 	ADD(node, rules);
@@ -564,15 +608,21 @@ look_text(const AxisBooksIrcPart *part)
 
 	if (part->asked_us > 0) {
 		when = axis_books_source_when_text(part->asked_us);
-		return g_strdup_printf("IRC: asked at %s. Its files join this list when the answer comes.", when);
+		return g_strdup_printf("IRC: asked at %s. Its files join this list when the answer comes; you can also reload the page.",
+			when);
 	}
 	if (part->waiting)
 		return g_strdup("IRC: waiting for its turn. Axis writes in the channel once a minute at most.");
 	if (part->answered_us > 0) {
+		g_autofree gchar *again = part->why != NULL ? g_strdup_printf(" It is not asked again. %s", part->why) : g_strdup("");
+
 		when = axis_books_source_when_text(part->answered_us);
+		if (part->files == 0 && part->listed)
+			return g_strdup_printf("IRC: the search bot sent a list on %s, and it has no file that Axis can use.%s", when, again);
 		if (part->files == 0)
-			return g_strdup_printf("IRC: the search bot found nothing on %s.", when);
-		return g_strdup_printf("IRC: %u %s, from the answer of %s.", part->files, part->files == 1 ? "file" : "files", when);
+			return g_strdup_printf("IRC: the search bot found nothing on %s.%s", when, again);
+		return g_strdup_printf("IRC: %u %s, from the answer of %s.%s", part->files, part->files == 1 ? "file" : "files", when,
+			again);
 	}
 	if (part->why != NULL)
 		return g_strdup_printf("IRC: not asked. %s", part->why);

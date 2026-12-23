@@ -24,8 +24,8 @@
  *
  *   POST /books/sources/irc/settings  nickname=, network=, channel=,
  *                                     search_bot=, list_bot=, searches_day=,
- *                                     files_day=, revision=
- *   POST /books/sources/irc/on        revision=
+ *                                     files_day=, revision=, saves=
+ *   POST /books/sources/irc/on        revision=, saves=
  *   POST /books/sources/irc/off
  *   POST /books/sources/irc/try       Try the connection
  *   POST /books/sources/irc/trust     sha256=, the certificate that was shown
@@ -637,6 +637,8 @@ done_text(
 		{ "irc-on", "Switched on. Axis goes to the channel when a book is to be asked for there." },
 		{ "irc-off", "Switched off. Axis leaves the channel, and asks nothing." },
 		{ "irc-try", "Axis tries the connection now. This card says what came of it." },
+		{ "irc-try-soon", "Axis connects once a minute at most, and did a moment ago. It tries the connection when the minute is over: "
+		  "this card says when, and what came of it." },
 		{ "irc-trusted", "The server is trusted. What waits goes on within a minute, or try the connection now." },
 		{ "irc-untrusted", "The server is not trusted any more. Axis asks you when it meets it." }
 	};
@@ -870,8 +872,24 @@ switch_irc(
 	if (on && work->revision >= 0 && work->revision != irc->source->revision)
 		g_set_error_literal(&work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED, "IRC was changed since you opened this page: "
 			"it has another network, channel or search bot. Look at its card again, and then switch it on.");
+	else if (on && work->settings.saves > 0 && work->settings.saves != irc->saves)
+		g_set_error_literal(&work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED, "IRC was changed since you opened this page: "
+			"somebody saved its settings. Look at what they are now, and then switch it on.");
 	else if (axis_books_sources_set_enabled(self, irc->source->id, on, NULL, work->user, &work->error))
 		work->done = on ? "irc-on" : "irc-off";
+}
+
+/* Try the connection, and whether the minute since the last one is to be waited
+ * for. */
+static void
+try_irc(
+	AxisBooks *self,
+	Work      *work
+){
+	g_autoptr(AxisBooksIrc) irc = NULL;
+
+	if (axis_books_irc_try(self, &work->error) && axis_books_irc_load(self, &irc, &work->error))
+		work->done = axis_books_irc_connects_at(irc) > 0 ? "irc-try-soon" : "irc-try";
 }
 
 static void
@@ -945,8 +963,7 @@ run(
 		switch_irc(self, work, work->act == ACT_IRC_ON);
 		break;
 	case ACT_IRC_TRY:
-		if (axis_books_irc_try(self, &work->error))
-			work->done = "irc-try";
+		try_irc(self, work);
 		break;
 	case ACT_IRC_TRUST:
 		if (axis_books_irc_trust(self, work->text, work->user, &work->error))
@@ -992,7 +1009,10 @@ done(
 		typed.id = work->id;
 		/* What was typed for a host stays in its field. */
 		typed.host = work->act == ACT_HOST ? work->text : NULL;
-		typed.irc = work->act == ACT_IRC_SETTINGS ? &work->settings : NULL;
+		/* IRC's fields too, but not for a card that is out of date: what is set
+		 * now is what the person has to look at. */
+		typed.irc = work->act == ACT_IRC_SETTINGS && !g_error_matches(work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED) ?
+			&work->settings : NULL;
 		return page_respond(request, work->sources, work->shipped, work->irc, message, 400, &typed);
 	}
 	if (work->act == ACT_SHOW)
@@ -1198,6 +1218,8 @@ start_irc(
 
 	work->act = act;
 	work->revision = number_of(htmx_request_get_form_value(request, "revision"));
+	/* (A form without it is of no card that is there: -1 is no number of saves.) */
+	work->settings.saves = number_of(htmx_request_get_form_value(request, "saves"));
 	if (act == ACT_IRC_SETTINGS) {
 		for (i = 0; i < G_N_ELEMENTS(names); i++)
 			work->words[i] = g_strdup(htmx_request_get_form_value(request, names[i]));

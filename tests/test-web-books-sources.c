@@ -794,13 +794,13 @@ irc_card(Fixture *fx)
 	return card_of(page, "irc");
 }
 
-/* The revision that the card's form carries, as "&revision=1". */
+/* What the card's form carries of what it was drawn with, as
+ * "&revision=1&saves=1". */
 static gchar *
 irc_revision(Fixture *fx)
 {
-	g_autofree gchar *n = axis_test_sources_q(&fx->s, "SELECT revision FROM book_source WHERE kind = 'irc'");
-
-	return g_strdup_printf("&revision=%s", n);
+	return axis_test_sources_q(&fx->s, "SELECT '&revision=' || s.revision || '&saves=' || i.saves FROM book_source s JOIN book_irc i"
+		" ON i.source_id = s.id");
 }
 
 static void
@@ -808,11 +808,13 @@ irc_act(
 	Fixture     *fx,
 	const gchar *what,
 	const gchar *form,
+	const gchar *seen,
 	const gchar *done
 ){
 	g_autofree gchar *path = g_strconcat(IRC "/", what, NULL);
+	g_autofree gchar *whole = g_strconcat(form, seen, NULL);
 	g_autofree gchar *to = g_strdup_printf(PAGE "?done=%s&at=irc#irc", done);
-	AxisTestReply reply = post_as(fx, fx->admin, path, form);
+	AxisTestReply reply = post_as(fx, fx->admin, path, whole);
 
 	if (reply.status != 303 || g_strcmp0(axis_test_reply_header(&reply, "Location"), to) != 0)
 		g_error("%s: %u to %s: %s", path, reply.status, axis_test_reply_header(&reply, "Location"), reply.body);
@@ -823,11 +825,12 @@ irc_act(
 static void
 irc_on(Fixture *fx)
 {
-	g_autofree gchar *revision = irc_revision(fx);
-	g_autofree gchar *form = g_strconcat(SETTINGS, revision, NULL);
+	g_autofree gchar *seen = irc_revision(fx);
+	g_autofree gchar *now = NULL;
 
-	irc_act(fx, "settings", form, "irc-settings");
-	irc_act(fx, "on", "", "irc-on");
+	irc_act(fx, "settings", SETTINGS, seen, "irc-settings");
+	now = irc_revision(fx);
+	irc_act(fx, "on", "", now, "irc-on");
 }
 
 #define IRC_SQL(fx, set) axis_test_db_exec((fx)->s.t->db, "UPDATE book_source SET " set " WHERE kind = 'irc'")
@@ -850,8 +853,11 @@ test_irc_where(Fixture *fx, gconstpointer data)
 	assert_has(before, ">Off</span>");
 	assert_has(before, "Axis joins a channel of an IRC network, asks its search bot for a book, and takes the file from a member"
 		"&#39;s bot that has it.");
-	assert_has(before, "Everyone in the channel can see the nickname and each title that Axis asks for. The files come from "
-		"strangers, unencrypted.");
+	assert_has(before, "Everyone in the channel can see the nickname and each title that Axis asks for. Others in the channel may see "
+		"your internet address, or a part of it. The bot that gives a file always sees it. The files come from strangers, "
+		"unencrypted.");
+	assert_has(before, "The network&#39;s rules tolerate programs that do not abuse it");
+	assert_has(before, "with 1, it makes none.");
 	assert_has(before, "have banned programs that searched too much. Whether you may use the channel, and what you may take from "
 		"it, is yours to answer for. ");
 	assert_has(before, ">The network&#39;s rules</a>");
@@ -874,7 +880,24 @@ test_irc_where(Fixture *fx, gconstpointer data)
 	refused(fx, IRC "/settings", form, 400, "A nickname has 3 to 24 letters");
 	refused(fx, IRC "/settings", form, 400, "value=\"salt mere\"");
 	refused(fx, IRC "/settings", SETTINGS "&revision=99", 400, "IRC was changed since you opened this page");
+	/* Switched on for what the card showed, and no other. */
+	irc_act(fx, "settings", "nickname=saltmere_reader&network=irc.example.net&channel=%23shelf&search_bot=&list_bot=&searches_day=45"
+		"&files_day=45", revision, "irc-settings");
+	refused(fx, IRC "/on", revision, 400, "IRC was changed since you opened this page: it has another network, channel or search bot. "
+		"Look at its card again, and then switch it on.");
+	{
+		g_autofree gchar *n = axis_test_sources_q(&fx->s, "SELECT enabled FROM book_source WHERE kind = 'irc'");
+
+		g_assert_cmpstr(n, ==, "f");
+	}
 	irc_on(fx);
+	/* It is built in, and none of the sources that are installed. */
+	{
+		g_autofree gchar *page = page_as(fx, fx->admin, PAGE);
+		g_autofree gchar *id = axis_test_sources_q(&fx->s, "SELECT 'source-' || id FROM book_source WHERE kind = 'irc'");
+
+		assert_lacks(page, id);
+	}
 	{
 		g_autofree gchar *on = irc_card(fx);
 
@@ -887,6 +910,8 @@ test_irc_where(Fixture *fx, gconstpointer data)
 		assert_has(on, "Switch IRC off");
 		/* (The rules of another network are not known here.) */
 		assert_lacks(on, ">The network&#39;s rules</a>");
+		assert_lacks(on, "The network&#39;s rules tolerate");
+		assert_has(on, "Axis does not know the rules of this network, which may forbid programs");
 		/* Nothing follows a visit that is not there. */
 		assert_lacks(on, "hx-trigger");
 	}
@@ -918,10 +943,11 @@ test_irc_where(Fixture *fx, gconstpointer data)
 
 		assert_has(stopped, "On, and not asked now");
 		assert_has(stopped, "Axis was removed from the channel #shelf by one of its operators: &quot;no scripts please&quot;. "
-			"Nothing is sent until you act. Ask the channel&#39;s operators before you try again.");
+			"Nothing is sent until you act. Ask the channel&#39;s operators before you try again. Only Try the connection ends this "
+			"stop: another network, channel or nickname does not.");
 	}
 	/* Try the connection ends it, and queues one visit. */
-	irc_act(fx, "try", "", "irc-try");
+	irc_act(fx, "try", "", "", "irc-try");
 	{
 		g_autofree gchar *n = axis_test_sources_q(&fx->s, "SELECT (rest_reason IS NULL) || ' ' || (SELECT count(*) || ' ' ||"
 			" min(payload::text) FROM job WHERE kind = 'books.irc') FROM book_source WHERE kind = 'irc'");
@@ -929,7 +955,31 @@ test_irc_where(Fixture *fx, gconstpointer data)
 
 		g_assert_cmpstr(n, ==, "true 1 {\"try\": true}");
 		assert_has(waits, "hx-get=\"/books/sources/irc/state\"");
+		assert_lacks(waits, "Axis connects to the network at");
 	}
+	/* Within a minute of the last connection, it says when it will connect. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc SET connected_at = now() - interval '5 seconds'");
+	irc_act(fx, "try", "", "", "irc-try-soon");
+	{
+		g_autofree gchar *waits = irc_card(fx);
+		g_autofree gchar *page = page_as(fx, fx->admin, PAGE "?done=irc-try-soon&at=irc");
+		g_autofree gchar *when = axis_test_sources_q(&fx->s, "SELECT to_char(date_trunc('second', connected_at) + interval '61 seconds',"
+			" 'HH24:MI:SS') FROM (SELECT connected_at AT TIME ZONE 'UTC' AS connected_at FROM book_irc) i");
+		g_autofree gchar *says = g_strdup_printf("Axis connects to the network at %s UTC. It connects once a minute at most.", when);
+
+		assert_has(waits, says);
+		assert_has(page, "Axis connects once a minute at most, and did a moment ago.");
+	}
+	/* So does one that waits for its minute. */
+	g_assert_true(axis_books_irc_visit_begin(fx->s.books, &error));
+	axis_books_irc_visit_waits(fx->s.books, G_GINT64_CONSTANT(1800000000) * G_USEC_PER_SEC);
+	{
+		g_autofree gchar *waits = page_as(fx, fx->admin, IRC "/state");
+
+		assert_has(waits, "Axis connects to the network at 08:00:00 UTC.");
+	}
+	g_assert_true(axis_books_irc_visit_end(fx->s.books, &error));
+	g_assert_no_error(error);
 	axis_test_db_exec(fx->s.t->db, "DELETE FROM job");
 
 	/* A server that is not known, and the button for the one that was seen. */
@@ -953,7 +1003,7 @@ test_irc_where(Fixture *fx, gconstpointer data)
 	{
 		g_autofree gchar *that = g_strconcat("sha256=", sha, NULL);
 
-		irc_act(fx, "trust", that, "irc-trusted");
+		irc_act(fx, "trust", that, "", "irc-trusted");
 	}
 	{
 		g_autofree gchar *trusted = irc_card(fx);
@@ -963,7 +1013,7 @@ test_irc_where(Fixture *fx, gconstpointer data)
 		assert_has(trusted, "Axis asks you again when it meets this server.");
 		assert_lacks(trusted, "Trust this server");
 		assert_lacks(trusted, "On, and not asked now");
-		irc_act(fx, "untrust", id, "irc-untrusted");
+		irc_act(fx, "untrust", id, "", "irc-untrusted");
 		refused(fx, IRC "/untrust", id, 400, "That server is not trusted any more.");
 	}
 
@@ -977,6 +1027,17 @@ test_irc_where(Fixture *fx, gconstpointer data)
 		assert_has(down, "Not reached since 20");
 		assert_has(down, ": the network does not answer: it timed out. Axis tries again at 20");
 	}
+	/* Reached since, and then stopped by a person: that is no network that does
+	 * not answer. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc SET joined_at = now() - interval '5 minutes'");
+	IRC_SQL(fx, "rest_reason = 'stopped', rest_until = now() + interval '1 hour', refusal = 'A person stopped the visit to the channel on "
+		"the Jobs page.'");
+	{
+		g_autofree gchar *stopped = irc_card(fx);
+
+		assert_lacks(stopped, "Not reached since");
+		assert_has(stopped, "A person stopped the visit to the channel on the Jobs page. Axis asks nothing until 20");
+	}
 	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc SET failures = 0, failing_since = NULL");
 	IRC_SQL(fx, "refusal = 'The search bot did not answer the last three searches.', rest_until = now() + interval '1 day'");
 	{
@@ -985,6 +1046,40 @@ test_irc_where(Fixture *fx, gconstpointer data)
 		assert_has(silent, "The search bot did not answer the last three searches. Axis asks nothing until 20");
 	}
 	IRC_SQL(fx, "rest_reason = NULL, rest_until = NULL, refusal = NULL");
+	/* What waits, and for what. */
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_irc_search (source_id, revision, question, question_key, person, for_grab)"
+		" SELECT id, revision, 'Lantern Sample', k, k = 'lanternone', true FROM book_source, unnest(ARRAY['lanternone', 'lanterntwo'])"
+		" k WHERE kind = 'irc'");
+	{
+		g_autofree gchar *waits = irc_card(fx);
+
+		assert_has(waits, "Not in the channel. 2 searches and 0 files wait for the next visit.");
+	}
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'search' FROM book_source,"
+		" generate_series(1, 22) WHERE kind = 'irc'");
+	{
+		g_autofree gchar *waits = irc_card(fx);
+
+		assert_has(waits, "Not in the channel. 2 searches and 0 files wait. Half of the day&#39;s searches are used, and the others are "
+			"for people: 1 search that Axis makes by itself waits until 00:00 UTC.");
+	}
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_source_use (source_id, kind) SELECT id, 'search' FROM book_source,"
+		" generate_series(1, 23) WHERE kind = 'irc'");
+	{
+		g_autofree gchar *waits = irc_card(fx);
+
+		assert_has(waits, "2 searches and 0 files wait. The searches of today are used up, and go on from 00:00 UTC.");
+	}
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_source_use");
+	IRC_SQL(fx, "searches_day = 1");
+	{
+		g_autofree gchar *waits = irc_card(fx);
+
+		assert_has(waits, "2 searches and 0 files wait. Axis makes no search by itself with 1 search a day, since half of them are for "
+			"people: 1 search of its own waits until you set more.");
+	}
+	IRC_SQL(fx, "searches_day = NULL");
+	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_irc_search");
 	{
 		AxisOutboundTarget target;
 		g_autofree gchar *problem = NULL;
@@ -1027,13 +1122,47 @@ test_irc_where(Fixture *fx, gconstpointer data)
 		assert_lacks(said, "was not wanted any more");
 		assert_has(said, "Not in the channel: nothing waits. Last there on 20");
 	}
-	irc_act(fx, "off", "", "irc-off");
+	irc_act(fx, "off", "", "", "irc-off");
 	{
 		g_autofree gchar *off = irc_card(fx);
 
 		assert_has(off, "Off: Axis holds no connection and asks nothing.");
 		assert_has(off, "Switch IRC on");
 	}
+}
+
+/* Two administrators with the same card: what the second saves is not for what
+ * the first has made of it, whichever setting that was.  They are told so, and
+ * see what is set now. */
+static void
+test_irc_two(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *seen = NULL;
+	g_autofree gchar *now = NULL;
+
+	irc_on(fx);
+	seen = irc_revision(fx);
+	irc_act(fx, "settings", "nickname=other_reader&network=irc.example.org&channel=%23shelf&search_bot=&list_bot=ListServ&searches_day=5"
+		"&files_day=5", seen, "irc-settings");
+	{
+		g_autofree gchar *form = g_strconcat(SETTINGS, seen, NULL);
+
+		refused(fx, IRC "/settings", form, 400, "IRC was changed since you opened this page: somebody saved its settings. Look at what "
+			"they are now, and then try again.");
+		refused(fx, IRC "/settings", form, 400, "value=\"other_reader\"");
+		refused(fx, IRC "/settings", form, 400, "value=\"ListServ\"");
+	}
+	refused(fx, IRC "/on", seen, 400, "somebody saved its settings. Look at what they are now, and then switch it on.");
+	/* A form that does not say what it was drawn with saves nothing. */
+	{
+		g_autofree gchar *n = axis_test_sources_q(&fx->s, "SELECT revision FROM book_source WHERE kind = 'irc'");
+		g_autofree gchar *form = g_strconcat(SETTINGS "&revision=", n, NULL);
+
+		refused(fx, IRC "/settings", form, 400, "somebody saved its settings.");
+	}
+	now = axis_test_sources_q(&fx->s, "SELECT nickname || ' ' || list_bot || ' ' || searches_day || ' ' || fetches_day FROM book_irc"
+		" JOIN book_source s ON s.id = source_id");
+	g_assert_cmpstr(now, ==, "other_reader ListServ 5 5");
 }
 
 /* Its forms are an administrator's, and each needs its token. */
@@ -1170,7 +1299,7 @@ test_irc_results_arrive(Fixture *fx, gconstpointer data)
 		g_autofree gchar *asked = page_as(fx, fx->admin, part);
 
 		assert_has(asked, "IRC: asked at 20");
-		assert_has(asked, "Its files join this list when the answer comes.");
+		assert_has(asked, "Its files join this list when the answer comes; you can also reload the page.");
 		assert_has(asked, "hx-trigger=\"every 5s\"");
 	}
 	/* The list has come, and the search with it has not run: it goes on asking. */
@@ -1246,6 +1375,15 @@ test_irc_results_arrive(Fixture *fx, gconstpointer data)
 
 		assert_has(nothing, "IRC: the search bot found nothing on 20");
 	}
+	/* It sent a list, of which Axis can use no line: that is not nothing. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_irc_search SET state = 'listed', n_lines = 4, n_kept = 0");
+	{
+		g_autofree gchar *unusable = page_as(fx, fx->admin, path);
+
+		assert_has(unusable, "IRC: the search bot sent a list on 20");
+		assert_has(unusable, ", and it has no file that Axis can use.");
+		assert_lacks(unusable, "found nothing");
+	}
 	axis_test_db_exec(fx->s.t->db, "DELETE FROM book_irc_search");
 	/* And why it is not asked. */
 	IRC_SQL(fx, "searches_day = 1");
@@ -1254,7 +1392,7 @@ test_irc_results_arrive(Fixture *fx, gconstpointer data)
 	{
 		g_autofree gchar *used = page_as(fx, fx->admin, path);
 
-		assert_has(used, "IRC: not asked. The 1 searches of today are used up. The next is possible from 00:00 UTC.");
+		assert_has(used, "IRC: not asked. The one search of today is used up. The next is possible from 00:00 UTC.");
 	}
 	IRC_SQL(fx, "rest_reason = 'no_answer', rest_until = now() + interval '1 day', refusal = 'The search bot did not answer the last "
 		"three searches.'");
@@ -1263,6 +1401,67 @@ test_irc_results_arrive(Fixture *fx, gconstpointer data)
 
 		assert_has(silent, "IRC: not asked. The search bot did not answer the last three searches. See Book sources.");
 		assert_lacks(silent, "every 5s");
+	}
+}
+
+/* A search that waits for a person, for a silent day to end or for the next
+ * day is not waiting for its turn: the page says why the channel is not asked,
+ * and asks no more itself. */
+static void
+test_irc_part_waits(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *sql;
+		const gchar *says;	/* nullable: it waits for its turn */
+	} cases[] = {
+		{ "SELECT 1", NULL },
+		{ "UPDATE book_source SET rest_reason = 'certificate', rest_until = 'infinity', refusal = 'The server at 192.0.2.7 has a "
+		  "certificate that Axis does not know. Nothing was sent.' WHERE kind = 'irc'", "IRC: not asked. The server at 192.0.2.7 has a "
+		  "certificate that Axis does not know. Nothing was sent. See Book sources." },
+		{ "UPDATE book_source SET rest_reason = 'no_answer', rest_until = now() + interval '1 day', refusal = 'The search bot did not "
+		  "answer the last three searches.' WHERE kind = 'irc'", "IRC: not asked. The search bot did not answer the last three searches. "
+		  "See Book sources." },
+		/* A rest that is over soon is waited for. */
+		{ "UPDATE book_source SET rest_until = now() + interval '10 minutes' WHERE kind = 'irc'", NULL },
+		{ "UPDATE book_source SET rest_reason = NULL, rest_until = NULL, refusal = NULL WHERE kind = 'irc'; INSERT INTO book_source_use"
+		  " (source_id, kind) SELECT id, 'search' FROM book_source, generate_series(1, 45) WHERE kind = 'irc'",
+		  "IRC: not asked. The 45 searches of today are used up. The next is possible from 00:00 UTC." }
+	};
+	gint64 book = axis_test_sources_book(&fx->s);
+	g_autofree gchar *part = g_strdup_printf("/books/%" G_GINT64_FORMAT "/irc", book);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	irc_on(fx);
+	g_assert_cmpstr(axis_test_sources_search(&fx->s, book, "list").outcome, ==, "listed");
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *state = NULL;
+		g_autofree gchar *says = NULL;
+
+		axis_test_db_exec(fx->s.t->db, "DELETE FROM job WHERE kind = 'books.irc'");
+		axis_test_db_exec(fx->s.t->db, cases[i].sql);
+		g_assert_true(axis_books_irc_look(fx->s.books, &error));
+		g_assert_no_error(error);
+		state = axis_test_sources_q(&fx->s, "SELECT state FROM book_irc_search");
+		g_assert_cmpstr(state, ==, "waiting");
+		says = page_as(fx, fx->admin, part);
+		assert_has(says, cases[i].says != NULL ? cases[i].says : "IRC: waiting for its turn.");
+		if (cases[i].says != NULL)
+			assert_lacks(says, "every 5s");
+		else
+			assert_has(says, "every 5s");
+	}
+	/* The same with an older answer that is kept, whose files are listed. */
+	axis_test_db_exec(fx->s.t->db, "INSERT INTO book_irc_search (source_id, revision, book_id, question, question_key, person, state,"
+		" tries, ended_at, list, n_lines, n_kept) SELECT source_id, revision, NULL, question, question_key, true, 'listed', 1, now() -"
+		" interval '2 days', 'x', 2, 2 FROM book_irc_search");
+	{
+		g_autofree gchar *says = page_as(fx, fx->admin, part);
+
+		assert_has(says, "IRC: 2 files, from the answer of 20");
+		assert_has(says, " It is not asked again. The 45 searches of today are used up.");
+		assert_lacks(says, "every 5s");
 	}
 }
 
@@ -1285,8 +1484,10 @@ main(int argc, char **argv)
 	ADD_DB("/web/books/sources-forms-need-a-token", test_forms_need_a_token, NULL);
 	ADD_DB("/web/books/sources-viewer", test_viewer, NULL);
 	ADD_DB("/web/books/irc-where", test_irc_where, NULL);
+	ADD_DB("/web/books/irc-two-administrators", test_irc_two, NULL);
 	ADD_DB("/web/books/irc-forms", test_irc_forms, NULL);
 	ADD_DB("/web/books/irc-notice", test_irc_notice, NULL);
 	ADD_DB("/web/books/irc-results-arrive", test_irc_results_arrive, NULL);
+	ADD_DB("/web/books/irc-results-wait", test_irc_part_waits, NULL);
 	return g_test_run();
 }
