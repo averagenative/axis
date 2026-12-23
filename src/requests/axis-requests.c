@@ -70,12 +70,6 @@ axis_requests_kind_of_row(
 	return FALSE;
 }
 
-gboolean
-axis_request_kind_in_portal(AxisRequestKind kind)
-{
-	return kind == AXIS_REQUEST_MOVIE || kind == AXIS_REQUEST_SERIES;
-}
-
 static const gchar *const decision_names[] = { "waiting", "approved", "declined", "withdrawn", "replaced", "removed" };
 
 const gchar *
@@ -536,8 +530,8 @@ static const AxisSettingInfo settings_table[] = {
 	  "On: a new account starts with automatic approval of its book requests switched on. Off: its book requests "
 	  "wait for an administrator. Changing this changes nothing for accounts that exist: change theirs on the "
 	  "Requests page, under People. Automatic approval still needs the default library folder and format profile for "
-	  "books and is still bounded by the person's limit. A book that holds several books, that is a part of one, or "
-	  "that looks like one Axis has always waits for an administrator.", 0, "false", 0, 0, 0, 0, NULL },
+	  "books and is still bounded by the person's limit. Books with a possible issue, for example a duplicate or a box "
+	  "set, always need an administrator's approval.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_SHOW_WHO, AXIS_SETTING_BOOLEAN, "Show people who asked for a title",
 	  "On: beside a requested title, everyone who can ask sees the name of the person who asked. Off: only "
 	  "administrators and that person do.", 0, "true", 0, 0, 0, 0, NULL },
@@ -561,8 +555,8 @@ static const AxisSettingInfo settings_table[] = {
 	{ AXIS_REQUESTS_SETTING_BOOKS_PROFILE, AXIS_SETTING_INTEGER, "Format profile for requested books (its number)",
 	  "Set on the Requests page, under Defaults, while the Books module is on. 0: none.", 0, "0", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_PORTAL_DAY, AXIS_SETTING_INTEGER, "Requests through the request portal in one day",
-	  "What all requests made through the request portal may count in one calendar day, whoever made them: a movie "
-	  "counts one and each season one. Beyond it the portal's requests are refused until the next day. It bounds what "
+	  "What all requests made through the request portal may count in one calendar day, whoever made them: a movie or a "
+	  "book counts one and each season one. Beyond it the portal's requests are refused until the next day. It bounds what "
 	  "a portal in the wrong hands can ask for. One person's requests may count a third of it at most, withdrawn ones "
 	  "included. 0: no request can be made through the portal.", 0, "30", 0, 10000, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }

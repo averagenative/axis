@@ -681,6 +681,38 @@ test_share_day(void)
 	g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_OTHER, now, SHARE_NOW + wait), ==, 0);
 }
 
+/* How long somebody would wait is what a take would say, and takes nothing. */
+static void
+test_share_wait(void)
+{
+	g_autoptr(AxisMetaShare) share = axis_meta_share_new();
+	const gint64 now = 50 * G_USEC_PER_SEC;
+	const gint64 hours = G_GINT64_CONSTANT(3600) * G_USEC_PER_SEC;
+	gint64 wait;
+	guint i;
+
+	for (i = 0; i < 3; i++) {
+		/* (Also of somebody nothing is remembered of, however often.) */
+		g_assert_cmpint(axis_meta_share_wait(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, 0);
+		g_assert_cmpint(axis_meta_share_wait(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, 0);
+		g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, 0);
+	}
+	wait = axis_meta_share_wait(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW);
+	g_assert_cmpint(wait, >, 0);
+	g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_SEARCH, now, SHARE_NOW), ==, wait);
+	/* All of them together have asked as much: another person waits too. */
+	wait = axis_meta_share_wait(share, 2, AXIS_META_SHARE_SEARCH, now, SHARE_NOW);
+	g_assert_cmpint(wait, >, 0);
+	g_assert_cmpint(axis_meta_share_wait(share, 2, AXIS_META_SHARE_SEARCH, now + wait, SHARE_NOW), ==, 0);
+	/* The day's end, and the day after it. */
+	for (i = 9; i < AXIS_META_SHARE_PERSON_A_DAY; i++)
+		g_assert_cmpint(axis_meta_share_take(share, 1, AXIS_META_SHARE_OTHER, now + (gint64)i * 60 * G_USEC_PER_SEC,
+			SHARE_NOW), ==, 0);
+	g_assert_cmpint(axis_meta_share_wait(share, 1, AXIS_META_SHARE_OTHER, now + hours * 24, SHARE_NOW), ==, 12 * hours);
+	g_assert_cmpint(axis_meta_share_wait(share, 1, AXIS_META_SHARE_OTHER, now + hours * 24, SHARE_NOW + 12 * hours), ==,
+		0);
+}
+
 static void
 test_share_words(void)
 {
@@ -713,6 +745,7 @@ main(int argc, char **argv)
 	g_test_add_func("/meta-unit/limit/patience", test_limiter_patience);
 	g_test_add_func("/meta-unit/share/minute", test_share_minute);
 	g_test_add_func("/meta-unit/share/day", test_share_day);
+	g_test_add_func("/meta-unit/share/wait", test_share_wait);
 	g_test_add_func("/meta-unit/share/words", test_share_words);
 	g_test_add_func("/meta-unit/fixture/results", test_fixture_results);
 	g_test_add_func("/meta-unit/fixture/title-and-season", test_fixture_title_and_season);

@@ -878,7 +878,8 @@ axis_meta_get_title(
 
 /* As axis_meta_get_title(), for a person: @asker as for
  * axis_meta_search_page_for() (a book's record that must be asked for counts
- * in their share). */
+ * in their share).  A book that a person who is not an administrator opens
+ * does not count as viewed. */
 gboolean
 axis_meta_get_title_for(
 	AxisMeta             *self,
@@ -887,6 +888,15 @@ axis_meta_get_title_for(
 	guint                 wait_ms,
 	AxisMetaTitleAnswer  *answer,
 	GError              **error
+);
+
+/* How long until a search of books for @asker (as for
+ * axis_meta_search_page_for()) is within their share: what to say to a person
+ * whose search was held.  Microseconds, 0 for now; takes nothing. */
+gint64
+axis_meta_share_wait_for_search(
+	AxisMeta *self,
+	gint64    asker
 );
 
 /* For tests: the clocks of the people's share of look-ups of books stand at

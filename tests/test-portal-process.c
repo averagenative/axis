@@ -65,6 +65,9 @@
 
 #define START_TIMEOUT_US (G_GINT64_CONSTANT(40) * G_USEC_PER_SEC)
 
+/* The fixture with the Books module on, and a book. */
+#define WITH_BOOKS 1
+
 typedef struct
 {
 	AxisTestDb  *db;
@@ -84,6 +87,7 @@ typedef struct
 	gint64       robin;
 	gint64       sam;
 	gint64       film;		/* a title that can be asked for */
+	gint64       book;		/* and a book, with the Books module on (WITH_BOOKS) */
 	const gchar *const *extra_env;	/* (nullable) more for start_portal(): names and values */
 } Fixture;
 
@@ -588,6 +592,16 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->film = insert(fx, "INSERT INTO meta_title (kind, title, year, overview, provider, provider_id, adult,"
 		" detail_fetched_at) VALUES ('film', 'The Lantern Orchard', 2019, 'A made-up film about lanterns.', 'tmdb',"
 		" '990001', false, now()) RETURNING id");
+	/* The Books module on, and a book. */
+	if (GPOINTER_TO_INT(data) == WITH_BOOKS) {
+		insert(fx, "INSERT INTO module_state (module_id, enabled) VALUES ('books', true) RETURNING 1");
+		fx->book = insert(fx, "INSERT INTO meta_title (kind, title, subtitle, year, overview, provider, provider_id, adult,"
+			" detail_fetched_at) VALUES ('book', 'The Saltmere Ledger', 'A Novel of the Tide', 1931, 'Two sisters keep a"
+			" ledger.', 'openlibrary', 'OL9000001W', false, now()) RETURNING id");
+		insert(fx, "WITH a AS (INSERT INTO meta_book_author (name) VALUES ('Ann Example') RETURNING id) INSERT INTO"
+			" meta_book_credit (title_id, position, author_id, role) SELECT %" G_GINT64_FORMAT ", 0, id, 'author' FROM a"
+			" RETURNING title_id", fx->book);
+	}
 	fx->token_file = g_build_filename(fx->scratch, "portal-token", NULL);
 	g_assert_true(g_file_set_contents(fx->token_file, fx->token, -1, NULL));
 
@@ -1220,6 +1234,65 @@ test_logout(Fixture *fx, gconstpointer data)
 	browser_clear(&robin);
 }
 
+/* A book (add-books-module, stage 7, part 2), through the real daemon: the
+ * Books tab, the book's page, a request for it and My requests; and while the
+ * daemon says that this person cannot ask for books, no form for one. */
+static void
+test_books(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *csrf = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *ask = NULL;
+	Browser robin;
+	Reply reply;
+
+	if (fx->db == NULL)
+		return;
+	path = g_strdup_printf("/title/%" G_GINT64_FORMAT, fx->book);
+	ask = g_strconcat(path, "/request", NULL);
+	start_portal(fx, NULL, NULL);
+	g_assert_cmpuint(portal_login(fx, "robin", ROBIN_PASSWORD, OUTSIDE, NULL, &robin), ==, 303);
+	csrf = csrf_of(fx, &robin);
+
+	reply = page(fx, "GET", "/?kind=book", robin.session, NULL);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "<a class=\"here\" href=\"/?kind=book\">Books</a>");
+	assert_has(reply.body, "and press Search.");
+	reply_clear(&reply);
+	/* The network is not there for this daemon: a search says so. */
+	reply = page(fx, "GET", "/search?kind=book&q=saltmere", robin.session, NULL);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "The details provider did not answer.");
+	reply_clear(&reply);
+	reply = page(fx, "GET", path, robin.session, NULL);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "<h1>The Saltmere Ledger</h1>");
+	assert_has(reply.body, "By Ann Example");
+	assert_has(reply.body, "Request this book");
+	reply_clear(&reply);
+	form = g_strdup_printf("_csrf=%s&kind=book", csrf);
+	reply = page(fx, "POST", ask, robin.session, form);
+	assert_status(&reply, 303);
+	g_assert_cmpstr(reply.location, ==, path);
+	reply_clear(&reply);
+	reply = page(fx, "GET", path, robin.session, NULL);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "Your request is made.");
+	assert_has(reply.body, "Books: 4 of 5 left.");
+	reply_clear(&reply);
+	reply = page(fx, "GET", "/requests", robin.session, NULL);
+	assert_status(&reply, 200);
+	assert_has(reply.body, "The Saltmere Ledger</a> (1931)");
+	assert_has(reply.body, "Waiting for approval");
+	reply_clear(&reply);
+	g_assert_cmpint(insert(fx, "SELECT count(*) FROM request WHERE kind = 'book' AND via = 'portal' AND requested_by = %"
+		G_GINT64_FORMAT, fx->robin), ==, 1);
+
+	g_assert_cmpint(stop(&fx->portal), ==, 0);
+	browser_clear(&robin);
+}
+
 /* Spec (portal): The owner still gets in -- robin logged in from a browser
  * once; a stranger then fails for robin until the username is delayed, and
  * is refused even with the right password, while robin logs in from the
@@ -1514,6 +1587,8 @@ main(int argc, char **argv)
 		fixture_teardown);
 	g_test_add("/portal/process/logout", Fixture, NULL, fixture_setup, test_logout, fixture_teardown);
 	g_test_add("/portal/process/owner-gets-in", Fixture, NULL, fixture_setup, test_devices, fixture_teardown);
+	g_test_add("/portal/process/books", Fixture, GINT_TO_POINTER(WITH_BOOKS), fixture_setup, test_books,
+		fixture_teardown);
 	g_test_add("/portal/process/nothing-writable", Fixture, NULL, fixture_setup, test_nothing_writable,
 		fixture_teardown);
 

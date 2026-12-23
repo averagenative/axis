@@ -69,7 +69,7 @@ check_unset(const AxisPortalRequest *r)
 {
 	if (r->username != NULL || r->password != NULL || r->client_address != NULL || r->user_agent != NULL ||
 	    r->device != NULL || r->query != NULL || r->list != NULL || r->request != NULL || r->has_kind || r->id != 0 ||
-	    r->n_picked != 0 || r->seasons != -1 || r->page != 1)
+	    r->n_picked != 0 || r->seasons != -1 || r->page != 1 || r->books)
 		abort();
 }
 
@@ -82,7 +82,15 @@ check_valid(const AxisPortalRequest *r)
 
 	if (r->problem != NULL || r->page < 1 || r->page > AXIS_PORTAL_MAX_PAGE)
 		abort();
-	if (r->has_kind && r->kind != AXIS_PORTAL_KIND_MOVIE && r->kind != AXIS_PORTAL_KIND_SERIES)
+	if (r->has_kind && r->kind != AXIS_PORTAL_KIND_MOVIE && r->kind != AXIS_PORTAL_KIND_SERIES &&
+	    r->kind != AXIS_PORTAL_KIND_BOOK)
+		abort();
+	/* A book is a kind of search and of request; and who knows books is said
+	 * where an answer may speak of them, and nowhere else. */
+	if (r->has_kind && r->kind == AXIS_PORTAL_KIND_BOOK && r->op != AXIS_PORTAL_SEARCH && r->op != AXIS_PORTAL_REQUEST)
+		abort();
+	if (r->books && r->op != AXIS_PORTAL_HELLO && r->op != AXIS_PORTAL_WHOAMI && r->op != AXIS_PORTAL_TITLE &&
+	    r->op != AXIS_PORTAL_REQUESTS)
 		abort();
 	/* Only what the operation defines. */
 	if (r->op != AXIS_PORTAL_LOGIN && (r->username != NULL || r->password != NULL || r->client_address != NULL ||
@@ -140,7 +148,7 @@ check_valid(const AxisPortalRequest *r)
 	case AXIS_PORTAL_REQUEST:
 		if (r->id < 1 || r->id > AXIS_PORTAL_MAX_ID || !r->has_kind)
 			abort();
-		if (r->kind == AXIS_PORTAL_KIND_MOVIE && (r->seasons != -1 || r->n_picked != 0))
+		if (r->kind != AXIS_PORTAL_KIND_SERIES && (r->seasons != -1 || r->n_picked != 0))
 			abort();
 		if (r->kind == AXIS_PORTAL_KIND_SERIES && (r->seasons < AXIS_PORTAL_SEASONS_ALL ||
 		    r->seasons > AXIS_PORTAL_SEASONS_PICKED))
@@ -165,8 +173,22 @@ check_valid(const AxisPortalRequest *r)
 	}
 }
 
+/* A text of a book as an answer carries it: at most so many characters. */
+static void
+check_cut(
+	const AxisJsonNode *title,
+	const gchar        *member,
+	glong               max_chars
+){
+	const gchar *text = axis_json_string(axis_json_member(title, member));
+
+	if (text == NULL || g_utf8_strlen(text, -1) > max_chars)
+		abort();
+}
+
 /* Whatever text an answer is given, what is written is one line of ASCII
- * JSON without markup, and reads back as the text. */
+ * JSON without markup, and reads back as the text; and what it says of a book
+ * is no longer than it may be. */
 static void
 check_writer(
 	const gchar *text,
@@ -180,7 +202,17 @@ check_writer(
 	const gchar *back;
 	const guchar *p;
 	AxisPortalTitle title;
+	const AxisJsonNode *book;
+	g_auto(GStrv) lines = g_strsplit(clean, "\n", 12);
+	g_autoptr(GPtrArray) names = g_ptr_array_new();
+	g_autofree gchar *authors = NULL;
+	guint i;
 
+	for (i = 0; lines[i] != NULL; i++)
+		g_ptr_array_add(names, lines[i]);
+	authors = axis_portal_authors_text(names);
+	if (g_utf8_strlen(authors, -1) > AXIS_PORTAL_BOOK_AUTHORS_MAX_CHARS)
+		abort();
 	memset(&title, 0, sizeof(title));
 	title.id = 7;
 	title.kind = "movie";
@@ -190,6 +222,13 @@ check_writer(
 	title.asked_by = clean;
 	axis_portal_write_string(w, "text", clean);
 	axis_portal_write_title(w, "title", &title);
+	title.book = TRUE;
+	title.kind = "book";
+	title.subtitle = clean;
+	title.authors = clean;
+	title.series = clean;
+	title.holds = "part";
+	axis_portal_write_title(w, "book", &title);
 	json = axis_portal_writer_finish(w);
 	for (p = (const guchar *)json; *p != '\0'; p++) {
 		if (*p < 0x20 || *p == 0x7f || *p == '<' || *p == '>' || *p == '&')
@@ -207,6 +246,12 @@ check_writer(
 		abort();
 	if (axis_json_type(axis_json_member(axis_json_doc_get_root(doc), "title")) != AXIS_JSON_OBJECT)
 		abort();
+	book = axis_json_member(axis_json_doc_get_root(doc), "book");
+	check_cut(book, "name", AXIS_PORTAL_BOOK_NAME_MAX_CHARS);
+	check_cut(book, "subtitle", AXIS_PORTAL_BOOK_SUBTITLE_MAX_CHARS);
+	check_cut(book, "authors", AXIS_PORTAL_BOOK_AUTHORS_MAX_CHARS);
+	check_cut(book, "series", AXIS_PORTAL_BOOK_SERIES_MAX_CHARS);
+	check_cut(book, "overview", AXIS_PORTAL_OVERVIEW_MAX_CHARS);
 	axis_json_doc_free(doc);
 }
 

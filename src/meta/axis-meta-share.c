@@ -91,6 +91,59 @@ forget_day(
 	return is_whole(key, value, data);
 }
 
+/* How long until @questions more fit: 0 when they do now.  @person:
+ * (nullable): what is remembered of the person, %NULL for nothing; the day's
+ * counts are @real_us's. */
+static gint64
+wait_of(
+	const AxisMetaShare *self,
+	const Person        *person,
+	guint                questions,
+	gint64               now_us,
+	gint64               real_us
+){
+	guint today = person != NULL ? person->today : 0;
+	gint64 person_whole = after(person != NULL ? person->whole_us : 0, AXIS_META_SHARE_PERSON_A_MINUTE, questions,
+		now_us);
+	gint64 all_whole = after(self->whole_us, AXIS_META_SHARE_ALL_A_MINUTE, questions, now_us);
+
+	if (today + questions > AXIS_META_SHARE_PERSON_A_DAY || self->today + questions > AXIS_META_SHARE_ALL_A_DAY)
+		return (real_us / DAY_US + 1) * DAY_US - real_us;
+	return MAX(MAX(wait_for(person_whole, AXIS_META_SHARE_PERSON_A_MINUTE, AXIS_META_SHARE_PERSON_AT_ONCE, now_us),
+		wait_for(all_whole, AXIS_META_SHARE_ALL_A_MINUTE, AXIS_META_SHARE_ALL_AT_ONCE, now_us)), 0);
+}
+
+/* The day's counts begin again when the UTC day turns. */
+static void
+turn_day(
+	AxisMetaShare *self,
+	gint64         now_us,
+	gint64         real_us
+){
+	gint64 day = real_us / DAY_US;
+
+	if (day == self->day)
+		return;
+	self->day = day;
+	self->today = 0;
+	g_hash_table_foreach_remove(self->people, forget_day, &now_us);
+}
+
+gint64
+axis_meta_share_wait(
+	AxisMetaShare *self,
+	gint64         person_id,
+	guint          questions,
+	gint64         now_us,
+	gint64         real_us
+){
+	g_return_val_if_fail(self != NULL, MINUTE_US);
+	g_return_val_if_fail(questions >= 1 && questions <= AXIS_META_SHARE_PERSON_AT_ONCE, MINUTE_US);
+
+	turn_day(self, now_us, real_us);
+	return wait_of(self, g_hash_table_lookup(self->people, &person_id), questions, now_us, real_us);
+}
+
 gint64
 axis_meta_share_take(
 	AxisMetaShare *self,
@@ -99,20 +152,13 @@ axis_meta_share_take(
 	gint64         now_us,
 	gint64         real_us
 ){
-	gint64 day = real_us / DAY_US;
 	Person *person;
-	gint64 person_whole;
-	gint64 all_whole;
 	gint64 wait;
 
 	g_return_val_if_fail(self != NULL, MINUTE_US);
 	g_return_val_if_fail(questions >= 1 && questions <= AXIS_META_SHARE_PERSON_AT_ONCE, MINUTE_US);
 
-	if (day != self->day) {
-		self->day = day;
-		self->today = 0;
-		g_hash_table_foreach_remove(self->people, forget_day, &now_us);
-	}
+	turn_day(self, now_us, real_us);
 	person = g_hash_table_lookup(self->people, &person_id);
 	if (person == NULL) {
 		gint64 *key;
@@ -126,17 +172,12 @@ axis_meta_share_take(
 		person = g_new0(Person, 1);
 		g_hash_table_insert(self->people, key, person);
 	}
-	if (person->today + questions > AXIS_META_SHARE_PERSON_A_DAY || self->today + questions > AXIS_META_SHARE_ALL_A_DAY)
-		return (day + 1) * DAY_US - real_us;
-	person_whole = after(person->whole_us, AXIS_META_SHARE_PERSON_A_MINUTE, questions, now_us);
-	all_whole = after(self->whole_us, AXIS_META_SHARE_ALL_A_MINUTE, questions, now_us);
-	wait = MAX(wait_for(person_whole, AXIS_META_SHARE_PERSON_A_MINUTE, AXIS_META_SHARE_PERSON_AT_ONCE, now_us),
-		wait_for(all_whole, AXIS_META_SHARE_ALL_A_MINUTE, AXIS_META_SHARE_ALL_AT_ONCE, now_us));
+	wait = wait_of(self, person, questions, now_us, real_us);
 	if (wait > 0)
 		return wait;
-	person->whole_us = person_whole;
+	person->whole_us = after(person->whole_us, AXIS_META_SHARE_PERSON_A_MINUTE, questions, now_us);
 	person->today += questions;
-	self->whole_us = all_whole;
+	self->whole_us = after(self->whole_us, AXIS_META_SHARE_ALL_A_MINUTE, questions, now_us);
 	self->today += questions;
 	return 0;
 }

@@ -91,6 +91,10 @@ typedef struct
 	/* Asks for work, by name; nullable. */
 	gboolean    (*request)(const gchar *what, const gchar *subject, gpointer data);
 	gpointer      request_data;
+	/* (nullable, atomic) Not 0: Axis was told to stop, before the manager was
+	 * there for axis_plugin_manager_cancel(%NULL) to find; set it before that
+	 * call. */
+	const gint   *stop;
 } AxisPluginConfig;
 
 /* A copy for a page. */

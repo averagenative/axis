@@ -332,6 +332,8 @@ axis_portal_form_kind(
 		*kind = AXIS_PORTAL_KIND_IS_MOVIE;
 	else if (g_strcmp0(text, "series") == 0)
 		*kind = AXIS_PORTAL_KIND_IS_SERIES;
+	else if (g_strcmp0(text, "book") == 0)
+		*kind = AXIS_PORTAL_KIND_IS_BOOK;
 	else
 		return FALSE;
 	return TRUE;

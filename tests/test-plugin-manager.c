@@ -134,6 +134,24 @@ test_shape(Fixture *fx, gconstpointer data)
 		AXIS_PLUGIN_QUARANTINED : shape->state);
 }
 
+/* A stop that came before there was a manager to cancel is heard as soon as
+ * there is one: a plugin that never finishes loading is not waited for. */
+static void
+test_stopped_before(Fixture *fx, gconstpointer data)
+{
+	gint64 began;
+
+	fx->load_ms = 1000;
+	axis_test_plugins_put(fx, "test-ctor-hang");
+	axis_test_plugins_start(fx);
+	g_assert_cmpint(axis_test_plugins_enable(fx, "test-ctor-hang"), ==, AXIS_PLUGIN_BROKEN);
+	fx->load_ms = 60000;
+	fx->stop = 1;
+	began = g_get_monotonic_time();
+	restart(fx);
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 30 * G_USEC_PER_SEC);
+}
+
 /* One that loads a library by its path: what is there is not what was
  * approved. */
 static void
@@ -2450,6 +2468,7 @@ main(
 	ADD("hold/deny", test_hold_deny);
 	ADD("hold/unrecorded", test_hold_unrecorded);
 	ADD("blocks", test_blocks);
+	ADD("stopped-before", test_stopped_before);
 	ADD("provide", test_provide);
 	ADD("deliver/one", test_deliver);
 	ADD("deliver/unwanted", test_unwanted);

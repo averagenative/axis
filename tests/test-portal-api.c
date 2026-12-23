@@ -31,8 +31,10 @@
 #include "api/axis-portal-api.h"
 #include "api/axis-portal-proto.h"
 #include "api/axis-portal-tokens.h"
+#include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-hardcover.h"
 #include "axis-test-jobs.h"
 #include "axis-test-plex.h"
 #include "axis-test-requests.h"
@@ -95,6 +97,8 @@ typedef struct
 	gint64              dana;
 	gint64              tess;
 	gint64              vic;
+	AxisTestHardcover   *hc;	/* a provider of books, signed in to (WITH_HARDCOVER) */
+	AxisTestOpenLibrary *library;	/* a provider of books, with the Books module on (WITH_BOOKS, WITH_HARDCOVER) */
 } Fixture;
 
 /* The fixture with a session row of the engine's interface written from
@@ -103,6 +107,10 @@ typedef struct
 /* The fixture whose daemon believes two reverse proxies about the client:
  * 127.0.0.1 and 127.0.0.2. */
 #define BEHIND_PROXIES  2
+/* The fixture with the Books module on and a stand-in for Open Library. */
+#define WITH_BOOKS      3
+/* And one for Hardcover before it, signed in to. */
+#define WITH_HARDCOVER  4
 
 /* The portal's address in these tests (server.portal_peers), and the address
  * the people of these tests log in to Axis from. */
@@ -179,6 +187,21 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->r = r = axis_test_requests_new();
 	if (r == NULL)
 		return;
+	if (GPOINTER_TO_UINT(data) == WITH_HARDCOVER) {
+		AxisMetaTuning tuning;
+
+		fx->hc = axis_test_hardcover_new();
+		g_assert_true(axis_meta_add_provider(r->meta, &fx->hc->info, &error));
+		memset(&tuning, 0, sizeof(tuning));
+		tuning.request_timeout_ms = 5000;
+		tuning.background_ms = 10000;
+		tuning.signin_poll_ms = 20;
+		axis_meta_set_tuning(r->meta, &tuning);
+	}
+	if (GPOINTER_TO_UINT(data) == WITH_BOOKS || GPOINTER_TO_UINT(data) == WITH_HARDCOVER) {
+		fx->library = axis_test_openlibrary_new();
+		g_assert_true(axis_meta_add_provider(r->meta, &fx->library->info, &error));
+	}
 	fx->web_settings = axis_web_settings_new(r->settings, r->t->pool);
 	fx->meta_ui = axis_web_meta_new(r->meta);
 	fx->indexers_ui = axis_web_indexers_new(r->indexers);
@@ -250,7 +273,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_web_get(fx->web, "/zz-new-route", handle_new_route, NULL);
 	g_assert_true(htmx_server_start(fx->server, &error));
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+	if (fx->library != NULL)
+		g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
 	g_assert_no_error(error);
+	if (fx->hc != NULL)
+		axis_test_hardcover_sign_in(fx->hc, r->meta);
 	fx->port = axis_test_web_port(fx->server);
 
 	fx->discover = axis_discover_new(r->t->pool, r->settings, r->meta);
@@ -304,6 +331,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_requests_stop(fx->r->requests);
 	axis_movies_stop(fx->r->movies);
 	axis_tv_stop(fx->r->tv);
+	axis_books_stop(fx->r->books);
 	axis_web_meta_stop(fx->meta_ui);
 	axis_web_downloads_stop(fx->downloads_ui);
 	axis_web_indexers_stop(fx->indexers_ui);
@@ -330,6 +358,8 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_secret_free(fx->token);
 	axis_secret_free(fx->outside);
 	axis_test_requests_free(fx->r);
+	axis_test_openlibrary_free(fx->library);
+	axis_test_hardcover_free(fx->hc);
 	axis_test_log_reset();
 }
 
@@ -3891,89 +3921,1698 @@ test_limit_notice(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
-/* Scenarios: A portal from before; Before part 2 (add-books-module, stage 7):
- * with the Books module on, a book is no kind the API knows, its number is a
- * number never given, and a request for one made in Axis's own pages is
- * neither listed nor withdrawn here. */
-static void
-test_no_books(Fixture *fx, gconstpointer data)
-{
-	gint64 book = axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1931);
-	gint64 orchard = axis_test_requests_title(fx->r, AXIS_META_KIND_FILM, AXIS_TEST_REQUESTS_ORCHARD);
-	g_autofree gchar *robin = NULL;
-	g_autofree gchar *asked = NULL;
-	g_autofree gchar *never = NULL;
+/* ── Books (add-books-module, stage 7, part 2: the rules P1 to P20) ─ */
+
+/* Asks for @title in Axis's own pages, as @user; the request's public id. */
+static gchar *
+ask_in_axis(
+	Fixture         *fx,
+	gint64           user,
+	gint64           title,
+	AxisRequestKind  kind
+){
 	g_autoptr(GError) error = NULL;
 	AxisRequestMade made;
 	AxisRequestAsk ask;
-	guint i;
+	gchar *id;
 
-	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
-	g_assert_no_error(error);
-	robin = login(fx, "robin", ROBIN_PASSWORD);
-	/* The same person's request, made in Axis's own pages. */
 	memset(&ask, 0, sizeof(ask));
-	ask.user_id = fx->r->robin;
-	ask.title_id = book;
-	ask.kind = AXIS_REQUEST_BOOK;
+	ask.user_id = user;
+	ask.title_id = title;
+	ask.kind = kind;
 	g_assert_true(axis_requests_ask(fx->r->requests, &ask, &made, &error));
 	g_assert_no_error(error);
-	asked = g_strdup(made.public_id);
+	g_assert_cmpint(made.outcome, ==, AXIS_REQUEST_MADE);
+	id = g_strdup(made.public_id);
 	axis_request_made_clear(&made);
-	g_free(ask_movie(fx, robin, orchard, 200));
+	return id;
+}
 
-	/* The kind is one it does not know. */
-	{
-		g_autofree gchar *request = g_strdup_printf("{\"proof\":\"%s\",\"id\":%" G_GINT64_FORMAT ",\"kind\":\"book\"}",
-			robin, book);
-		g_autofree gchar *search = g_strdup_printf("{\"proof\":\"%s\",\"query\":\"saltmere\",\"kind\":\"book\"}", robin);
-		g_autofree gchar *browse = g_strdup_printf("{\"proof\":\"%s\",\"list\":\"trending\",\"kind\":\"book\"}", robin);
+/* What was said between a portal of before and the daemon, as text, with
+ * what is random or a number of this database written as a name. */
+typedef struct
+{
+	Fixture    *fx;
+	GString    *text;
+	GPtrArray  *names;	/* pairs: what is found, what is written for it */
+} Talk;
 
-		g_free(expect(fx, "request", request, 422));
-		g_free(expect(fx, "search", search, 422));
-		g_free(expect(fx, "browse", browse, 422));
-	}
-	/* Its number is one never given: the same answer, whatever is asked. */
-	{
-		static const gchar *const operations[] = { "title", "art", "request", "request" };
-		static const gchar *const rest[] = { "", "", ",\"kind\":\"movie\"", ",\"kind\":\"series\",\"seasons\":\"all\"" };
+static void
+talk_name(
+	Talk        *talk,
+	const gchar *found,
+	const gchar *written
+){
+	g_ptr_array_add(talk->names, g_strdup(found));
+	g_ptr_array_add(talk->names, g_strdup(written));
+}
 
-		for (i = 0; i < G_N_ELEMENTS(operations); i++) {
-			g_autofree gchar *real = g_strdup_printf("{\"proof\":\"%s\",\"id\":%" G_GINT64_FORMAT "%s}", robin, book,
-				rest[i]);
-			g_autofree gchar *none = g_strdup_printf("{\"proof\":\"%s\",\"id\":%d%s}", robin, 987654321, rest[i]);
-			g_autofree gchar *a = expect(fx, operations[i], real, 404);
-			g_autofree gchar *b = expect(fx, operations[i], none, 404);
+static void
+talk_name_title(
+	Talk        *talk,
+	gint64       id,
+	const gchar *name
+){
+	static const gchar *const members[] = { "id", "title" };
+	guint i;
 
-			g_assert_cmpstr(a, ==, b);
+	for (i = 0; i < G_N_ELEMENTS(members); i++) {
+		static const gchar ends[] = ",}";
+		guint e;
+
+		for (e = 0; e < 2; e++) {
+			g_autofree gchar *found = g_strdup_printf("\"%s\":%" G_GINT64_FORMAT "%c", members[i], id, ends[e]);
+			g_autofree gchar *written = g_strdup_printf("\"%s\":%s%c", members[i], name, ends[e]);
+
+			talk_name(talk, found, written);
 		}
 	}
-	/* hello and whoami say nothing of books. */
+}
+
+/* Asks @operation with @body and writes both down; the answer (transfer
+ * full). */
+static gchar *
+talk_say(
+	Talk        *talk,
+	const gchar *operation,
+	const gchar *body
+){
+	AxisTestReply reply = call(talk->fx, operation, body);
+	gchar *answer = g_strdup(reply.body);
+
+	assert_api_reply(&reply);
+	g_string_append_printf(talk->text, "> %s %s\n< %u %s\n", operation, body, reply.status, reply.body);
+	axis_test_reply_clear(&reply);
+	return answer;
+}
+
+/*
+ * P2: a portal of before with a daemon of after.  The recording is what the
+ * code before this change (b2d98c3) answered to these very calls, with the
+ * Books module on, a book in the store and a request for it by the person who
+ * asks: made by this test, run on that code with AXIS_TEST_PORTAL_RECORD set
+ * to the file's name.  Every answer to a caller that does not say that it
+ * knows books is the same to the byte.
+ */
+#define BEFORE_BOOKS "tests/fixtures/portal/before-books.txt"
+
+static void
+test_books_portal_of_before(Fixture *fx, gconstpointer data)
+{
+	const gchar *record = g_getenv("AXIS_TEST_PORTAL_RECORD");
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *recorded = NULL;
+	gint64 orchard = film(fx, AXIS_TEST_REQUESTS_ORCHARD);
+	gint64 harbour = series(fx, AXIS_TEST_REQUESTS_HARBOUR);
+	gint64 book = axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1931);
+	g_autofree gchar *of_book = ask_in_axis(fx, fx->r->robin, book, AXIS_REQUEST_BOOK);
+	g_autofree gchar *login = NULL;
+	g_autofree gchar *proof = NULL;
+	g_autofree gchar *device = NULL;
+	Talk talk = { fx, g_string_new(NULL), g_ptr_array_new_with_free_func(g_free) };
+	guint i;
+
+	g_free(talk_say(&talk, "hello", "{}"));
+	login = talk_say(&talk, "login", "{\"username\":\"robin\",\"password\":\"" ROBIN_PASSWORD "\","
+		"\"client_address\":\"198.51.100.20\",\"user_agent\":\"a test browser\"}");
+	proof = string_of(login, "proof");
+	device = string_of(login, "device");
+	talk_name(&talk, proof, "PROOF");
+	talk_name(&talk, device, "DEVICE");
+	talk_name(&talk, of_book, "REQUEST-FOR-THE-BOOK");
+	talk_name_title(&talk, orchard, "ORCHARD");
+	talk_name_title(&talk, harbour, "HARBOUR");
+	talk_name_title(&talk, book, "BOOK");
+
+	/* Each body is the proof and these members. */
 	{
-		g_autofree gchar *hello = expect(fx, "hello", "{}", 200);
-		g_autofree gchar *who = proof_body(robin);
-		g_autofree gchar *whoami = expect(fx, "whoami", who, 200);
-		g_autofree gchar *list = expect(fx, "requests", who, 200);
-		g_autoptr(JsonObject) object = object_of(list);
+		static const struct
+		{
+			const gchar *operation;
+			const gchar *rest;	/* '@': the title's number comes in its place */
+			gint         title;	/* 0: none, 1: the movie, 2: the series, 3: the book, 4: none there is */
+		} calls[] = {
+			{ "whoami", "", 0 },
+			{ "whoami", ",\"zz\":1", 0 },
+			{ "search", ",\"query\":\"lantern\"", 0 },
+			{ "search", ",\"query\":\"lantern\",\"kind\":\"movie\",\"page\":1", 0 },
+			{ "search", ",\"query\":\"harbour\",\"kind\":\"series\"", 0 },
+			{ "search", ",\"query\":\"harbour\",\"kind\":\"episode\"", 0 },
+			{ "search", ",\"query\":\"harbour\",\"kind\":\"movie\",\"page\":3", 0 },
+			{ "browse", ",\"list\":\"popular\",\"kind\":\"movie\"", 0 },
+			{ "browse", ",\"list\":\"popular\",\"kind\":\"book\"", 0 },
+			{ "title", ",\"id\":@", 1 },
+			{ "title", ",\"id\":@", 2 },
+			{ "title", ",\"id\":@", 3 },
+			{ "title", ",\"id\":@", 4 },
+			{ "title", ",\"id\":@,\"zz\":1", 1 },
+			{ "title", ",\"id\":@,\"zz\":1,\"yy\":2", 1 },
+			{ "art", ",\"id\":@", 1 },
+			{ "art", ",\"id\":@", 3 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 1 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 1 },
+			{ "request", ",\"id\":@,\"kind\":\"series\",\"seasons\":[1,2]", 2 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 2 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 3 },
+			{ "request", ",\"id\":@,\"kind\":\"series\",\"seasons\":\"all\"", 3 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\",\"seasons\":\"all\"", 1 },
+			{ "request", ",\"id\":@,\"kind\":\"episode\"", 1 },
+			{ "whoami", "", 0 },
+			{ "requests", "", 0 },
+			{ "requests", ",\"page\":2", 0 },
+			{ "requests", ",\"zz\":1", 0 },
+			{ "withdraw", ",\"request\":\"AAAAAAAAAAAAAAAAAAAAAA\"", 0 }
+		};
+		const gint64 titles[] = { 0, orchard, harbour, book, 987654321 };
+
+		for (i = 0; i < G_N_ELEMENTS(calls); i++) {
+			g_auto(GStrv) parts = g_strsplit(calls[i].rest, "@", 2);
+			g_autoptr(GString) body = g_string_new(NULL);
+			g_autofree gchar *answer = NULL;
+			g_autofree gchar *made = NULL;
+
+			g_string_append_printf(body, "{\"proof\":\"%s\"%s", proof, parts[0] != NULL ? parts[0] : "");
+			if (calls[i].title != 0)
+				g_string_append_printf(body, "%" G_GINT64_FORMAT "%s", titles[calls[i].title], parts[1]);
+			g_string_append_c(body, '}');
+			answer = talk_say(&talk, calls[i].operation, body->str);
+			/* A request it made has a random name. */
+			if (strcmp(calls[i].operation, "request") == 0 && strstr(answer, "\"outcome\":\"made\"") != NULL) {
+				made = made_id(answer);
+				talk_name(&talk, made, calls[i].title == 1 ? "REQUEST-FOR-THE-MOVIE" : "REQUEST-FOR-THE-SERIES");
+			}
+		}
+	}
+	/* Its own request withdrawn. */
+	for (i = 0; i < talk.names->len; i += 2) {
+		if (strcmp(g_ptr_array_index(talk.names, i + 1), "REQUEST-FOR-THE-MOVIE") == 0) {
+			g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\",\"request\":\"%s\"}", proof,
+				(const gchar *)g_ptr_array_index(talk.names, i));
+
+			g_free(talk_say(&talk, "withdraw", body));
+			break;
+		}
+	}
+	{
+		g_autofree gchar *body = proof_body(proof);
+
+		g_free(talk_say(&talk, "requests", body));
+		g_free(talk_say(&talk, "logout", body));
+		g_free(talk_say(&talk, "whoami", body));
+	}
+	/* Nobody was asked for a book. */
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->library->api), ==, 0);
+
+	for (i = 0; i < talk.names->len; i += 2)
+		g_string_replace(talk.text, g_ptr_array_index(talk.names, i), g_ptr_array_index(talk.names, i + 1), 0);
+	if (record != NULL) {
+		g_assert_true(g_file_set_contents(record, talk.text->str, -1, &error));
+	} else {
+		g_auto(GStrv) now = NULL;
+		g_auto(GStrv) then = NULL;
+
+		g_assert_true(g_file_get_contents(BEFORE_BOOKS, &recorded, NULL, &error));
+		g_assert_no_error(error);
+		now = g_strsplit(talk.text->str, "\n", -1);
+		then = g_strsplit(recorded, "\n", -1);
+		for (i = 0; now[i] != NULL && then[i] != NULL; i++)
+			g_assert_cmpstr(now[i], ==, then[i]);
+		g_assert_cmpstr(talk.text->str, ==, recorded);
+	}
+	g_string_free(talk.text, TRUE);
+	g_ptr_array_unref(talk.names);
+}
+
+/* A call of @proof's person with the members @format adds (each begins with a
+ * comma), expecting @status; the answer (transfer full). */
+static gchar *
+tell(
+	Fixture     *fx,
+	const gchar *proof,
+	const gchar *operation,
+	guint        status,
+	const gchar *format,
+	...
+) G_GNUC_PRINTF(5, 6);
+
+static gchar *
+tell(
+	Fixture     *fx,
+	const gchar *proof,
+	const gchar *operation,
+	guint        status,
+	const gchar *format,
+	...
+){
+	g_autofree gchar *members = NULL;
+	g_autofree gchar *body = NULL;
+	va_list args;
+
+	va_start(args, format);
+	members = g_strdup_vprintf(format, args);
+	va_end(args);
+	body = g_strdup_printf("{\"proof\":\"%s\"%s}", proof, members);
+	return expect(fx, operation, body, status);
+}
+
+#define ID ",\"id\":%" G_GINT64_FORMAT
+#define BOOKS ",\"books\":true"
+
+static gint64
+ledger(Fixture *fx)
+{
+	return axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1931);
+}
+
+static void
+books_on(
+	Fixture  *fx,
+	gboolean  on
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, on, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(axis_requests_kind_on(fx->r->requests, AXIS_REQUEST_BOOK), ==, on);
+}
+
+/* How many questions the books providers were sent, searches and records. */
+static guint
+book_questions(Fixture *fx)
+{
+	return (fx->library != NULL ? axis_test_plex_n_requests(fx->library->api) : 0) +
+		(fx->hc != NULL ? axis_test_hardcover_count(fx->hc, &fx->hc->queries) : 0);
+}
+
+/* The object @member of the JSON object @json. */
+static JsonObject *
+member_of(
+	const gchar *json,
+	const gchar *member
+){
+	g_autoptr(JsonObject) object = object_of(json);
+
+	g_assert_true(json_object_has_member(object, member));
+	return json_object_ref(json_object_get_object_member(object, member));
+}
+
+/* The operations of the portal's API, and that a book adds none to them.
+ * P1: no operation is added, and `browse` has no books.  P7: nothing reads,
+ * sends or gives out a book. */
+static void
+test_books_p1_p7(Fixture *fx, gconstpointer data)
+{
+	/* What a book can do in Axis's own pages, and what an attacker would try. */
+	static const gchar *const never[] = {
+		"read", "download", "send", "file", "chapter", "place", "book", "books", "devices", "follow", "formats", NULL
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *operations = g_strjoinv(" ", (gchar **)axis_portal_api_operations());
+	gint64 title = ledger(fx);
+	guint asked = book_questions(fx);
+	guint i;
+
+	g_assert_cmpstr(operations, ==, "hello login logout whoami search browse title art request requests withdraw");
+	g_free(tell(fx, robin, "browse", 422, ",\"list\":\"popular\",\"kind\":\"book\""));
+	g_free(tell(fx, robin, "browse", 422, ",\"list\":\"popular\",\"kind\":\"movie\"" BOOKS));
+	for (i = 0; never[i] != NULL; i++)
+		g_free(tell(fx, robin, never[i], 404, ID BOOKS, title));
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+
+	/* A book that is in the library, with a file, for a person who may read
+	 * and download books in Axis's own pages: nothing says that there is a
+	 * file, or offers it. */
+	axis_test_requests_books_folder(fx->r);
+	axis_test_requests_book_file(fx->r, axis_test_requests_add_book(fx->r, title));
+	N("UPDATE app_user SET books_in_hand = true WHERE username = 'robin' RETURNING id");
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+		g_autofree gchar *asked_for = tell(fx, robin, "request", 200, ID ",\"kind\":\"book\"", title);
+		g_autofree gchar *all = g_strconcat(shown, asked_for, NULL);
+		static const gchar *const words[] = { "file", "epub", "read", "download", "send", "/books", "size", "path", NULL };
+
+		assert_holds(shown, "\"state\":\"available\"");
+		assert_holds(asked_for, "\"outcome\":\"available\"");
+		for (i = 0; words[i] != NULL; i++)
+			assert_lacks(all, words[i]);
+	}
+}
+
+/* P2: a caller that says that it knows books is told of them, and `books` is
+ * said in one way, where it is defined. */
+static void
+test_books_p2_says_so(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const values[] = { "false", "1", "\"true\"", "null", "[]", "true,\"books\":true", NULL };
+	static const gchar *const takes[] = { "whoami", "requests", NULL };
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 title = ledger(fx);
+	gint64 orchard = film(fx, AXIS_TEST_REQUESTS_ORCHARD);
+	g_autofree gchar *of_book = ask_in_axis(fx, fx->r->robin, title, AXIS_REQUEST_BOOK);
+	g_autofree gchar *of_movie = ask_in_axis(fx, fx->r->robin, orchard, AXIS_REQUEST_MOVIE);
+	guint i;
+	guint o;
+
+	{
+		g_autofree gchar *hello = expect(fx, "hello", "{\"books\":true}", 200);
+		g_autofree gchar *plain = expect(fx, "hello", "{}", 200);
+		g_autofree gchar *whoami = tell(fx, robin, "whoami", 200, BOOKS);
+		g_autofree gchar *requests = tell(fx, robin, "requests", 200, BOOKS);
+		g_autofree gchar *without = tell(fx, robin, "requests", 200, "%s", "");
+		g_autoptr(JsonObject) me = object_of(whoami);
+		g_autofree gchar *members = members_of(me);
+
+		assert_holds(hello, "\"kinds\":[\"movie\",\"series\",\"book\"]");
+		assert_lacks(plain, "book");
+		g_assert_cmpstr(members, ==, "books,movies,name,seasons");
+		g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(me, "books"), "limit"), ==, 5);
+		g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(me, "books"), "left"), ==, 4);
+		assert_holds(requests, of_book);
+		assert_holds(requests, of_movie);
+		assert_lacks(without, of_book);
+		assert_holds(without, of_movie);
+	}
+	g_free(tell(fx, robin, "title", 404, ID, title));
+	g_free(tell(fx, robin, "title", 200, ID BOOKS, title));
+	/* Pages of the requests, with the books and without them: 60 books among
+	 * 60 movies are three pages of 50 for the one, and two for the other. */
+	N("WITH t AS (INSERT INTO meta_title (kind, title, year, provider, provider_id, adult) SELECT CASE WHEN n %% 2 = 0"
+		" THEN 'book' ELSE 'film' END, 'Made-up ' || n, 1990, 'fixture', 'zz' || n, false FROM generate_series(1, 120) n"
+		" RETURNING id, kind), r AS (INSERT INTO request (public_id, title_id, kind, requested_by, requested_name, made_by,"
+		" via, created_at, counted_at, decision) SELECT lpad(id::text, 22, 'z'), id, CASE kind WHEN 'film' THEN 'movie' ELSE"
+		" 'book' END, %" G_GINT64_FORMAT ", 'robin', %" G_GINT64_FORMAT ", 'web', now(), now(), 'withdrawn' FROM t"
+		" RETURNING 1) SELECT count(*) FROM r", fx->r->robin, fx->r->robin);
+	for (o = 0; o < 2; o++) {
+		static const guint lengths[2][3] = { { 50, 11, 0 }, { 50, 50, 22 } };
+
+		for (i = 0; i < 3; i++) {
+			g_autofree gchar *page = tell(fx, robin, "requests", 200, ",\"page\":%u%s", i + 1, o == 1 ? BOOKS : "");
+			g_autoptr(JsonObject) object = object_of(page);
+
+			g_assert_cmpuint(json_array_get_length(json_object_get_array_member(object, "requests")), ==, lengths[o][i]);
+			g_assert_cmpint(json_object_get_boolean_member(object, "more"), ==, i + 1 < 3 && lengths[o][i + 1] > 0);
+			if (o == 0)
+				assert_lacks(page, "book");
+		}
+	}
+
+	/* Said as true, once, and only where it is defined. */
+	for (i = 0; values[i] != NULL; i++) {
+		g_autofree gchar *hello = g_strdup_printf("{\"books\":%s}", values[i]);
+
+		g_free(expect(fx, "hello", hello, 422));
+		for (o = 0; takes[o] != NULL; o++)
+			g_free(tell(fx, robin, takes[o], 422, ",\"books\":%s", values[i]));
+		g_free(tell(fx, robin, "title", 422, ID ",\"books\":%s", title, values[i]));
+	}
+	g_free(tell(fx, robin, "search", 422, ",\"query\":\"tide\",\"kind\":\"book\"" BOOKS));
+	g_free(tell(fx, robin, "art", 422, ID BOOKS, title));
+	g_free(tell(fx, robin, "request", 422, ID ",\"kind\":\"book\"" BOOKS, title));
+	g_free(tell(fx, robin, "withdraw", 422, ",\"request\":\"%s\"" BOOKS, of_book));
+	g_free(tell(fx, robin, "logout", 422, BOOKS));
+}
+
+/* P3: a request for a book is its number and its kind.  P19 is held by the
+ * engine; here, that nothing else can be said. */
+static void
+test_books_p3(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const foreign[] = {
+		"format", "profile", "profile_id", "folder", "root", "root_id", "edition", "isbn", "series", "author", "authors",
+		"language", "user", "user_id", "url", "address", "books", "note", "file", "source", "follow", "seasons", NULL
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 title = ledger(fx);
+	g_autofree gchar *made = NULL;
+	guint i;
+
+	for (i = 0; foreign[i] != NULL; i++) {
+		g_free(tell(fx, robin, "request", 422, ID ",\"kind\":\"book\",\"%s\":\"all\"", title, foreign[i]));
+		g_free(tell(fx, robin, "request", 422, ID ",\"kind\":\"book\",\"%s\":[1]", title, foreign[i]));
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM request"), ==, 0);
+	made = tell(fx, robin, "request", 200, ID ",\"kind\":\"book\"", title);
+	{
+		g_autoptr(JsonObject) object = object_of(made);
+		g_autofree gchar *members = members_of(object);
+		g_autofree gchar *of_request = members_of(json_object_get_object_member(object, "request"));
+
+		g_assert_cmpstr(json_object_get_string_member(object, "outcome"), ==, "made");
+		g_assert_cmpstr(members, ==, "books,followed,left_out,movies,outcome,request,seasons");
+		g_assert_cmpstr(of_request, ==, "asked_at,authors,changed_at,id,kind,mine,name,seasons,state,title,year");
+		g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(object, "books"), "left"), ==, 4);
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE kind = 'book' AND via = 'portal' AND requested_by = %"
+		G_GINT64_FORMAT, fx->r->robin), ==, 1);
+}
+
+/* P4: what is no book that can be asked for is answered as a number never
+ * given, and nobody is asked about it. */
+static void
+test_books_p4(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const as[] = {
+		"\"kind\":\"book\"", "\"kind\":\"movie\"", "\"kind\":\"series\",\"seasons\":\"all\"", NULL
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 title = ledger(fx);
+	gint64 marked = axis_test_requests_book(fx->r, "Grey Harbor", "Bo Sample", 1960);
+	gint64 not_known = axis_test_requests_book(fx->r, "Lantern Hours", "Cy Placeholder", 1961);
+	gint64 orchard = film(fx, AXIS_TEST_REQUESTS_ORCHARD);
+	gint64 harbour = series(fx, AXIS_TEST_REQUESTS_HARBOUR);
+	g_autofree gchar *none = tell(fx, robin, "title", 404, ID BOOKS, (gint64)987654321);
+	const gint64 hidden[] = { 987654321, marked, not_known };
+	guint asked;
+	guint i;
+	guint k;
+
+	g_assert_cmpstr(none, ==, "{\"error\":\"not-found\",\"message\":\"there is no such thing\"}");
+	N("UPDATE meta_title SET adult = true, detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", marked);
+	N("UPDATE meta_title SET adult = NULL, detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		not_known);
+	asked = book_questions(fx);
+	for (i = 0; i < G_N_ELEMENTS(hidden); i++) {
+		g_autofree gchar *shown = tell(fx, robin, "title", 404, ID BOOKS, hidden[i]);
+		g_autofree gchar *art = tell(fx, robin, "art", 404, ID, hidden[i]);
+
+		g_assert_cmpstr(shown, ==, none);
+		g_assert_cmpstr(art, ==, none);
+		for (k = 0; as[k] != NULL; k++) {
+			g_autofree gchar *refused = tell(fx, robin, "request", 404, ID ",%s", hidden[i], as[k]);
+
+			g_assert_cmpstr(refused, ==, none);
+		}
+	}
+	/* A book as another kind, and another kind as a book. */
+	{
+		g_autofree gchar *a = tell(fx, robin, "request", 404, ID ",%s", title, as[1]);
+		g_autofree gchar *b = tell(fx, robin, "request", 404, ID ",%s", title, as[2]);
+		g_autofree gchar *c = tell(fx, robin, "request", 404, ID ",%s", orchard, as[0]);
+		g_autofree gchar *d = tell(fx, robin, "request", 404, ID ",%s", harbour, as[0]);
+
+		g_assert_cmpstr(a, ==, none);
+		g_assert_cmpstr(b, ==, none);
+		g_assert_cmpstr(c, ==, none);
+		g_assert_cmpstr(d, ==, none);
+	}
+	/* Any book while Books is off. */
+	books_on(fx, FALSE);
+	{
+		g_autofree gchar *a = tell(fx, robin, "title", 404, ID BOOKS, title);
+		g_autofree gchar *b = tell(fx, robin, "art", 404, ID, title);
+
+		g_assert_cmpstr(a, ==, none);
+		g_assert_cmpstr(b, ==, none);
+		for (k = 0; as[k] != NULL; k++) {
+			g_autofree gchar *refused = tell(fx, robin, "request", 404, ID ",%s", title, as[k]);
+
+			g_assert_cmpstr(refused, ==, none);
+		}
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM request"), ==, 0);
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+	/* The book itself is there all the while. */
+	books_on(fx, TRUE);
+	g_free(tell(fx, robin, "title", 200, ID BOOKS, title));
+}
+
+/* P5: while Books is off, a portal that knows books is told of none.  P6:
+ * requests and withdraw reach the caller's own. */
+static void
+test_books_p5_p6(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *sam = login(fx, "sam", SAM_PASSWORD);
+	gint64 title = ledger(fx);
+	g_autofree gchar *made = tell(fx, robin, "request", 200, ID ",\"kind\":\"book\"", title);
+	g_autofree gchar *id = made_id(made);
+	g_autofree gchar *none = tell(fx, robin, "withdraw", 404, ",\"request\":\"AAAAAAAAAAAAAAAAAAAAAA\"");
+	guint asked;
+	guint i;
+
+	/* Someone else's is neither listed nor withdrawn. */
+	{
+		g_autofree gchar *others = tell(fx, sam, "requests", 200, BOOKS);
+		g_autofree gchar *refused = tell(fx, sam, "withdraw", 404, ",\"request\":\"%s\"", id);
+
+		assert_lacks(others, "Saltmere");
+		g_assert_cmpstr(refused, ==, none);
+	}
+
+	books_on(fx, FALSE);
+	/* (With the mark of a search that would ask, and the person's share at a
+	 * stand: neither is looked at.) */
+	asked = book_questions(fx);
+	{
+		g_autofree gchar *hello = expect(fx, "hello", "{\"books\":true}", 200);
+		g_autofree gchar *whoami = tell(fx, robin, "whoami", 200, BOOKS);
+		g_autofree gchar *requests = tell(fx, robin, "requests", 200, BOOKS);
+		g_autofree gchar *refused = tell(fx, robin, "withdraw", 404, ",\"request\":\"%s\"", id);
 
 		assert_lacks(hello, "book");
 		assert_lacks(whoami, "book");
-		assert_lacks(list, asked);
-		assert_lacks(list, "Saltmere");
-		g_assert_cmpuint(json_array_get_length(json_object_get_array_member(object, "requests")), ==, 1);
+		assert_holds(requests, "\"requests\":[]");
+		g_assert_cmpstr(refused, ==, none);
 	}
-	/* Nor is it withdrawn here, by the person who made it. */
-	{
-		g_autofree gchar *own = g_strdup_printf("{\"proof\":\"%s\",\"request\":\"%s\"}", robin, asked);
-		g_autofree gchar *other = g_strdup_printf("{\"proof\":\"%s\",\"request\":\"%s\"}", robin,
-			"AAAAAAAAAAAAAAAAAAAAAA");
-		g_autofree gchar *a = expect(fx, "withdraw", own, 404);
+	/* Refused for what it is, however often: no budget counts it. */
+	for (i = 0; i < 2 * AXIS_PORTAL_SEARCHES_A_MINUTE; i++) {
+		g_autofree gchar *search = tell(fx, robin, "search", 409, ",\"query\":\"tide %u\",\"kind\":\"book\"", i);
 
-		never = expect(fx, "withdraw", other, 404);
-		g_assert_cmpstr(a, ==, never);
+		assert_holds(search, "\"error\":\"kind-off\"");
 	}
-	g_assert_cmpint(N("SELECT count(*) FROM request WHERE kind = 'book' AND decision = 'waiting'"), ==, 1);
-	g_assert_cmpint(N("SELECT count(*) FROM request WHERE via = 'portal'"), ==, 1);
+	g_free(tell(fx, robin, "search", 200, ",\"query\":\"lantern\",\"kind\":\"movie\""));
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE decision = 'waiting'"), ==, 1);
+
+	/* On again: as before, and its own person withdraws it. */
+	books_on(fx, TRUE);
+	{
+		g_autofree gchar *requests = tell(fx, robin, "requests", 200, BOOKS);
+
+		assert_holds(requests, id);
+	}
+	g_free(tell(fx, robin, "withdraw", 200, ",\"request\":\"%s\"", id));
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE decision = 'withdrawn'"), ==, 1);
+}
+
+#define BOOK_MEMBERS "authors,has_poster,holds,id,kind,name,overview,series,state,subtitle,year"
+
+/* P8: the members of a book with every fact in the store.  P9: what no answer
+ * says of one.  P13: who asked. */
+static void
+test_books_p8_p9_p13(Fixture *fx, gconstpointer data)
+{
+	/* Each of them is in the database, on the book or beside it. */
+	static const gchar *const never[] = {
+		"9780000000019", "0000000019", "zq-asin", "zq-printed", "zq-publisher", "zq-lang", "\"fr\"", "openlibrary",
+		"hardcover", "OL91", "zqkey", FOLDER_MARK, PROFILE_MARK, "zq-format", "epub", "azw3", "zq-release", "zq-indexer",
+		"zq-event", "zq-error", "root", "uma", "hand", "book_id", "isbn", "edition", "language", "publisher", "provider",
+		"format", "profile", "folder", "path", "file", "release", "indexer", "source", "follow\"", "added", "wait_reason",
+		"same_book", "compilation", "no_record", "attention", "calibre", "handover", NULL
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *sam = login(fx, "sam", SAM_PASSWORD);
+	gint64 title = axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example, Bo Sample", 1931);
+	gint64 twin = ledger(fx);
+	gint64 book;
+	gint64 root;
+	g_autofree gchar *made = NULL;
+	g_autofree gchar *all = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	N("UPDATE meta_title SET subtitle = 'A Novel of the Tide', compilation = true, original_title = 'zq-printed',"
+		" overview = 'Two sisters keep a ledger.', original_language = 'fr' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		title);
+	N("WITH s AS (INSERT INTO meta_book_series (name, works) VALUES ('Saltmere Cycle', 5) RETURNING id),"
+		" k AS (INSERT INTO meta_book_series_key (scheme, value, series_id) SELECT 'hardcover', 'zqkey', id FROM s"
+		" RETURNING series_id) INSERT INTO meta_book_series_member (series_id, title_id, position, sort_key, main)"
+		" SELECT id, %" G_GINT64_FORMAT ", '3', 3, true FROM s RETURNING title_id", title);
+	/* A second series, not the one the book is a main book of: not said. */
+	N("WITH s AS (INSERT INTO meta_book_series (name, works) VALUES ('Another Shelf', 9) RETURNING id)"
+		" INSERT INTO meta_book_series_member (series_id, title_id, position, sort_key, main)"
+		" SELECT id, %" G_GINT64_FORMAT ", '7', 7, false FROM s RETURNING title_id", title);
+	N("INSERT INTO meta_book_edition (title_id, isbn13, isbn10, title, language, format, publisher)"
+		" VALUES (%" G_GINT64_FORMAT ", '9780000000019', '0000000019', 'zq-printed', 'fr', 'ebook', 'zq-publisher')"
+		" RETURNING id", title);
+	root = axis_test_library_add_root(fx->r->t, fx->r->volume_id, fx->r->disk, FOLDER_MARK, AXIS_MEDIA_BOOKS);
+	N("UPDATE book_profile SET name = '" PROFILE_MARK "' WHERE id = %" G_GINT64_FORMAT " RETURNING id",
+		fx->r->book_profile);
+
+	/* Before anyone asks: the members, and each one's text. */
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+		g_autoptr(JsonObject) object = object_of(shown);
+		g_autoptr(JsonObject) of = member_of(shown, "title");
+		g_autofree gchar *outer = members_of(object);
+		g_autofree gchar *members = members_of(of);
+
+		g_assert_cmpstr(outer, ==, "title");
+		g_assert_cmpstr(members, ==, BOOK_MEMBERS);
+		g_assert_cmpstr(json_object_get_string_member(of, "kind"), ==, "book");
+		g_assert_cmpstr(json_object_get_string_member(of, "name"), ==, "The Saltmere Ledger");
+		g_assert_cmpstr(json_object_get_string_member(of, "subtitle"), ==, "A Novel of the Tide");
+		g_assert_cmpstr(json_object_get_string_member(of, "authors"), ==, "Ann Example, Bo Sample");
+		g_assert_cmpstr(json_object_get_string_member(of, "series"), ==, "Saltmere Cycle, book 3");
+		g_assert_cmpstr(json_object_get_string_member(of, "holds"), ==, "several");
+		g_assert_cmpstr(json_object_get_string_member(of, "state"), ==, "open");
+		g_assert_cmpstr(json_object_get_string_member(of, "overview"), ==, "Two sisters keep a ledger.");
+		g_assert_cmpint(json_object_get_int_member(of, "year"), ==, 1931);
+	}
+	/* A part of a book, and a book that is whole. */
+	N("UPDATE meta_title SET compilation = false, partial_book = true WHERE id = %" G_GINT64_FORMAT " RETURNING id", title);
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+		g_autofree gchar *whole = tell(fx, robin, "title", 200, ID BOOKS, twin);
+
+		assert_holds(shown, "\"holds\":\"part\"");
+		assert_lacks(whole, "holds");
+		/* Of what is not known, nothing: the member is there. */
+		assert_holds(whole, "\"subtitle\":\"\",\"authors\":\"Ann Example\",\"series\":\"\"");
+	}
+
+	/* sam asks, and it waits, since it looks like the same book as another
+	 * that Books has: nobody is told so. */
+	axis_test_requests_set_book_defaults(fx->r);
+	axis_test_requests_add_book(fx->r, twin);
+	N("UPDATE app_user SET request_auto_books = true WHERE username = 'sam' RETURNING id");
+	made = tell(fx, sam, "request", 200, ID ",\"kind\":\"book\"", title);
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE wait_reason IS NOT NULL AND decision = 'waiting'"), ==, 1);
+	assert_holds(made, "\"state\":\"waiting\"");
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+
+		assert_holds(shown, "\"state\":\"requested\",\"asked_by\":\"sam\"");
+	}
+	/* Approved into the marked folder, and grabbed; then it needs a person. */
+	{
+		g_autofree gchar *id = made_id(made);
+		gboolean added = FALSE;
+		g_autoptr(GArray) seen = g_array_new(FALSE, FALSE, sizeof(gint64));
+
+		g_array_append_val(seen, twin);
+		g_assert_true(axis_requests_approve_seen(fx->r->requests, id, "root", root, fx->r->book_profile, seen, &added,
+			&error));
+		g_assert_no_error(error);
+		book = N("SELECT book_id FROM request WHERE public_id = '%s'", id);
+	}
+	{
+		g_autofree gchar *mine = NULL;
+		g_autofree gchar *shown = NULL;
+		g_autofree gchar *grabbed = NULL;
+		g_autofree gchar *failed = NULL;
+		g_autofree gchar *whoami = tell(fx, sam, "whoami", 200, BOOKS);
+		g_autofree gchar *hello = expect(fx, "hello", "{\"books\":true}", 200);
+
+		axis_test_requests_book_grab(fx->r, book, NULL);
+		N("INSERT INTO book_event (book_id, title_id, title_label, kind, text) VALUES (%" G_GINT64_FORMAT ", %"
+			G_GINT64_FORMAT ", 'zq-event', 'changed', 'zq-event') RETURNING id", book, title);
+		grabbed = tell(fx, sam, "requests", 200, BOOKS);
+		assert_holds(grabbed, "\"state\":\"downloading\"");
+		N("UPDATE book_grab SET closed_at = now(), close_reason = 'failed' RETURNING id");
+		failed = tell(fx, sam, "requests", 200, BOOKS);
+		assert_holds(failed, "\"state\":\"failed\",\"cause\":\"download_failed\"");
+		axis_test_requests_book_file(fx->r, book);
+		mine = tell(fx, sam, "requests", 200, BOOKS);
+		shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+		assert_holds(mine, "\"state\":\"available\"");
+		assert_holds(shown, "\"state\":\"available\"");
+		all = g_strconcat(made, grabbed, failed, mine, shown, whoami, hello, NULL);
+	}
+	for (i = 0; never[i] != NULL; i++)
+		assert_lacks(all, never[i]);
+	assert_lacks(all, fx->r->disk);
+
+	/* P13: a name only while names are shown, and only a requester's. */
+	{
+		gint64 other = axis_test_requests_book(fx->r, "Grey Harbor", "Di Mockname", 1960);
+		g_autofree gchar *of_uma = ask_in_axis(fx, fx->uma, other, AXIS_REQUEST_BOOK);
+		g_autofree gchar *by_uma = tell(fx, robin, "title", 200, ID BOOKS, other);
+		g_autofree gchar *on = tell(fx, robin, "title", 200, ID BOOKS, title);
+		g_autofree gchar *off = NULL;
+		g_autofree gchar *reason = NULL;
+		g_autofree gchar *not_told = NULL;
+		g_autofree gchar *own = NULL;
+
+		assert_lacks(by_uma, "asked_by");
+		assert_lacks(by_uma, "uma");
+		assert_holds(on, "\"asked_by\":\"sam\"");
+		g_assert_true(axis_settings_set(fx->r->settings, AXIS_REQUESTS_SETTING_SHOW_WHO, "false", &error));
+		off = tell(fx, robin, "title", 200, ID BOOKS, title);
+		assert_lacks(off, "asked_by");
+		assert_lacks(off, "sam");
+		/* A decline's reason: to the person who asked and to followers. */
+		{
+			gint64 third = axis_test_requests_book(fx->r, "Copperfen Gate", "Cy Placeholder", 1962);
+			g_autofree gchar *asked = tell(fx, sam, "request", 200, ID ",\"kind\":\"book\"", third);
+			g_autofree gchar *id = NULL;
+
+			N("UPDATE request SET decision = 'waiting', approved_how = NULL, decided_at = NULL, book_id = NULL, root_id ="
+				" NULL, book_profile_id = NULL, added_at = NULL WHERE title_id = %" G_GINT64_FORMAT " RETURNING id", third);
+			id = made_id(asked);
+			g_assert_true(axis_requests_decline(fx->r->requests, id, "root", "zq-reason", FALSE, &error));
+			g_assert_no_error(error);
+			reason = tell(fx, sam, "requests", 200, BOOKS);
+			own = tell(fx, sam, "title", 200, ID BOOKS, third);
+			not_told = tell(fx, robin, "title", 200, ID BOOKS, third);
+			assert_holds(reason, "\"reason\":\"zq-reason\"");
+			assert_lacks(own, "zq-reason");
+			assert_lacks(not_told, "zq-reason");
+		}
+	}
+}
+
+/* P10: one word for a book that is had in any of its ways, and no word of
+ * where a download comes from. */
+static void
+test_books_p10(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "Filed Tide", "Handed Tide", "Shelved Tide", "Lent Tide" };
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 titles[4];
+	gint64 root = axis_test_requests_books_folder(fx->r);
+	g_autofree gchar *first = NULL;
+	gint64 book;
+	guint i;
+
+	for (i = 0; i < 4; i++)
+		titles[i] = axis_test_requests_book(fx->r, names[i], "Ann Example", 1960);
+	axis_test_requests_book_file(fx->r, axis_test_requests_add_book(fx->r, titles[0]));
+	/* Handed to a library application, which took it. */
+	book = axis_test_requests_add_book(fx->r, titles[1]);
+	N("INSERT INTO book_handover (book_id, root_id, volume_id, folder, folder_name, name, format, size_bytes, inode, sha256,"
+		" state, handed_at, taken_at) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'books',"
+		" 'books', 'b.epub', 'epub', 20000, 1, repeat('a', 64), 'taken', now(), now()) RETURNING id", book, root,
+		fx->r->volume_id);
+	/* Found on disk, managed by nobody. */
+	N("WITH f AS (INSERT INTO library_file (root_id, volume_id, rel_path, kind, size, mtime_sec, mtime_nsec, ctime_sec,"
+		" ctime_nsec, inode, nlink, pinned, pinned_links, pinned_downloads, first_seen_generation, last_seen_generation,"
+		" changed_generation) VALUES (%" G_GINT64_FORMAT ", %" G_GINT64_FORMAT ", 'Ann Example/Shelved Tide/l.epub',"
+		" 'book', 20000, 1, 0, 1, 0, 77001, 1, false, false, false, 1, 1, 1) RETURNING id),"
+		" i AS (INSERT INTO library_identity (root_id, scope_hash, unit_kind, rel_path, state, title_id) VALUES (%"
+		G_GINT64_FORMAT ", '\\x01', 'file', 'Ann Example/Shelved Tide/l.epub', 'linked', %" G_GINT64_FORMAT
+		") RETURNING id)"
+		" INSERT INTO library_identity_file (identity_id, file_id) SELECT i.id, f.id FROM i, f RETURNING file_id",
+		root, fx->r->volume_id, root, titles[2]);
+	/* In a Calibre library that Axis reads. */
+	N("INSERT INTO book_calibre_book (root_id, path, from_opf, fingerprint, state, match_state, matched_how, title_id)"
+		" VALUES (%" G_GINT64_FORMAT ", 'Ann Example/Lent Tide (1)', true, repeat('f', 32), 'ok', 'matched', 'title', %"
+		G_GINT64_FORMAT ") RETURNING id", root, titles[3]);
+	for (i = 0; i < 4; i++) {
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, titles[i]);
+		g_autofree gchar *id = g_strdup_printf("\"id\":%" G_GINT64_FORMAT, titles[i]);
+		g_autoptr(GString) same = g_string_new(shown);
+
+		assert_holds(shown, "\"state\":\"available\"");
+		g_string_replace(same, id, "\"id\":N", 0);
+		g_string_replace(same, names[i], "NAME", 0);
+		if (first == NULL)
+			first = g_strdup(same->str);
+		g_assert_cmpstr(same->str, ==, first);
+	}
+}
+
+/* P11: a book that is not out: the date with the precision that is known,
+ * before anyone asks and on an approved request; never in a list. */
+static void
+test_books_p11(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *precision;
+		const gchar *date;
+		const gchar *said;
+	} dates[] = {
+		{ "year", "2031-01-01", "\"looks_from\":\"2031\",\"looks_by\":\"release\"" },
+		{ "month", "2031-03-01", "\"looks_from\":\"2031-03\",\"looks_by\":\"release\"" },
+		{ "day", "2031-03-09", "\"looks_from\":\"2031-03-09\",\"looks_by\":\"release\"" }
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 title = ledger(fx);
+	gboolean added = FALSE;
+	guint round;
+	guint i;
+
+	for (round = 0; round < 2; round++) {
+		for (i = 0; i < G_N_ELEMENTS(dates); i++) {
+			g_autofree gchar *shown = NULL;
+			g_autofree gchar *mine = NULL;
+
+			N("UPDATE meta_title SET release_date = '%s', date_precision = '%s', year = 2031 WHERE id = %" G_GINT64_FORMAT
+				" RETURNING id", dates[i].date, dates[i].precision, title);
+			shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+			mine = tell(fx, robin, "requests", 200, BOOKS);
+			assert_holds(shown, dates[i].said);
+			if (round == 1)
+				assert_holds(mine, dates[i].said);
+			else
+				assert_lacks(mine, "looks_");
+		}
+		if (round == 0) {
+			g_autoptr(GError) error = NULL;
+			g_autofree gchar *made = tell(fx, robin, "request", 200, ID ",\"kind\":\"book\"", title);
+			g_autofree gchar *id = made_id(made);
+
+			assert_lacks(made, "looks_");
+			g_assert_true(axis_requests_approve(fx->r->requests, id, "root", axis_test_requests_books_folder(fx->r),
+				fx->r->book_profile, &added, &error));
+			g_assert_no_error(error);
+		}
+	}
+	/* Stopped by an administrator: Axis looks for it on no day. */
+	N("UPDATE book SET monitored = false RETURNING id");
+	{
+		g_autofree gchar *mine = tell(fx, robin, "requests", 200, BOOKS);
+
+		assert_holds(mine, "\"state\":\"approved\"");
+		assert_lacks(mine, "looks_");
+	}
+	/* Out: neither member. */
+	N("UPDATE book SET monitored = true RETURNING id");
+	N("UPDATE meta_title SET release_date = '1931-01-01', date_precision = 'year' WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", title);
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+
+		assert_lacks(shown, "looks_");
+	}
+}
+
+/* P12: the lengths, in characters of any size, and that no text is markup. */
+static void
+test_books_p12(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	/* Two bytes each, and one that markup is made of at the start. */
+	g_autofree gchar *many = g_strdup("<");
+	gint64 title;
+	guint i;
+
+	for (i = 0; i < 480; i++) {
+		gchar *more = g_strconcat(many, "\303\251", NULL);
+
+		g_free(many);
+		many = more;
+	}
+	title = axis_test_requests_book(fx->r, "The Saltmere Ledger",
+		"Ann Example, Bo Sample, Cy Placeholder, Di Mockname, Ed Specimen, Fay Trial, Gil Test", 1931);
+	N("UPDATE meta_title SET title = left('%s', 480), subtitle = left('%s', 480), overview = repeat('%s', 3)"
+		" WHERE id = %" G_GINT64_FORMAT " RETURNING id", many, many, many, title);
+	N("WITH s AS (INSERT INTO meta_book_series (name, works) VALUES (left('%s', 290), 5) RETURNING id)"
+		" INSERT INTO meta_book_series_member (series_id, title_id, position, sort_key, main)"
+		" SELECT id, %" G_GINT64_FORMAT ", '3', 3, true FROM s RETURNING title_id", many, title);
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+		g_autofree gchar *made = tell(fx, robin, "request", 200, ID ",\"kind\":\"book\"", title);
+		g_autofree gchar *mine = tell(fx, robin, "requests", 200, BOOKS);
+		g_autoptr(JsonObject) of = member_of(shown, "title");
+		g_autoptr(JsonObject) asked = member_of(made, "request");
+
+		g_assert_cmpint(g_utf8_strlen(json_object_get_string_member(of, "name"), -1), ==, 300);
+		g_assert_cmpint(g_utf8_strlen(json_object_get_string_member(of, "subtitle"), -1), ==, 200);
+		g_assert_cmpint(g_utf8_strlen(json_object_get_string_member(of, "series"), -1), ==, 200);
+		g_assert_cmpint(g_utf8_strlen(json_object_get_string_member(of, "overview"), -1), ==, 600);
+		g_assert_cmpstr(json_object_get_string_member(of, "authors"), ==,
+			"Ann Example, Bo Sample, Cy Placeholder, Di Mockname, Ed Specimen and others");
+		g_assert_cmpint(g_utf8_strlen(json_object_get_string_member(asked, "name"), -1), ==, 300);
+		assert_lacks(shown, "<");
+		assert_lacks(made, "<");
+		assert_lacks(mine, "<");
+		assert_holds(shown, "\\u003c");
+	}
+}
+
+/* P12: the authors as one text, without a database. */
+static void
+test_books_authors_text(void)
+{
+	g_autoptr(GPtrArray) names = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *none = axis_portal_authors_text(NULL);
+	guint i;
+
+	g_assert_cmpstr(none, ==, "");
+	for (i = 1; i <= 7; i++) {
+		g_autofree gchar *text = NULL;
+
+		g_ptr_array_add(names, g_strdup_printf("Author %u", i));
+		text = axis_portal_authors_text(names);
+		g_assert_cmpstr(text, ==, i == 1 ? "Author 1" : i == 2 ? "Author 1, Author 2" : i == 3 ?
+			"Author 1, Author 2, Author 3" : i == 4 ? "Author 1, Author 2, Author 3, Author 4" : i == 5 ?
+			"Author 1, Author 2, Author 3, Author 4, Author 5" :
+			"Author 1, Author 2, Author 3, Author 4, Author 5 and others");
+	}
+	/* Whole names while they fit, with room for the words after them. */
+	g_ptr_array_set_size(names, 0);
+	for (i = 0; i < 3; i++) {
+		gchar *name = g_strnfill(90, (gchar)('a' + i));
+
+		g_ptr_array_add(names, name);
+	}
+	{
+		g_autofree gchar *text = axis_portal_authors_text(names);
+
+		g_assert_cmpuint(strlen(text), ==, 90 + 2 + 90 + strlen(" and others"));
+		g_assert_true(g_str_has_suffix(text, "b and others"));
+	}
+	/* One name longer than the text may be, alone and with another. */
+	g_ptr_array_set_size(names, 0);
+	g_ptr_array_add(names, g_strnfill(280, 'x'));
+	{
+		g_autofree gchar *alone = axis_portal_authors_text(names);
+		g_autofree gchar *with = NULL;
+
+		g_assert_cmpuint(strlen(alone), ==, 200);
+		g_ptr_array_add(names, g_strdup("Ann Example"));
+		with = axis_portal_authors_text(names);
+		g_assert_cmpuint(strlen(with), ==, 200);
+		g_assert_true(g_str_has_suffix(with, "x and others"));
+	}
+}
+
+/* The members of each title of a search's answer; how many there are. */
+static guint
+assert_found(
+	const gchar *answer,
+	const gchar *with
+){
+	g_autoptr(JsonObject) object = object_of(answer);
+	g_autofree gchar *outer = members_of(object);
+	JsonArray *titles = json_object_get_array_member(object, "titles");
+	gboolean there = with == NULL;
+	guint i;
+
+	g_assert_cmpstr(outer, ==, "more,page,stale,titles");
+	for (i = 0; i < json_array_get_length(titles); i++) {
+		JsonObject *title = json_array_get_object_element(titles, i);
+		g_autofree gchar *members = members_of(title);
+
+		json_object_remove_member(title, "holds");
+		g_free(members);
+		members = members_of(title);
+		g_assert_cmpstr(members, ==, "authors,has_poster,id,kind,name,overview,series,state,subtitle,year");
+		g_assert_cmpstr(json_object_get_string_member(title, "kind"), ==, "book");
+		there = there || strcmp(json_object_get_string_member(title, "name"), with) == 0;
+	}
+	g_assert_true(there);
+	return json_array_get_length(titles);
+}
+
+/* P14: a search that could not be asked says so, with what the store holds,
+ * and nothing of who did not answer or why. */
+static void
+test_books_p14(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const never[] = {
+		"ardcover", "ibrary", "budget", "minute", "second", "token", "sign", "503", "500", "error", "problem", NULL
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *fresh = NULL;
+	g_autofree gchar *other = NULL;
+	g_autofree gchar *saved = NULL;
+	g_autofree gchar *empty = NULL;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	fresh = tell(fx, robin, "search", 200, ",\"query\":\"saltmere\",\"kind\":\"book\"");
+	assert_holds(fresh, "\"stale\":false");
+	g_assert_cmpuint(assert_found(fresh, "The Saltmere Ledger"), >, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, "/search.json"), ==, 0);
+
+	/* The first provider (one a person signs in to) does not answer: the
+	 * other one is asked, as in Axis's own search, and its answer is fresh. */
+	axis_test_hardcover_set_modes(fx->hc, AXIS_TEST_HARDCOVER_OK, AXIS_TEST_HARDCOVER_BROKEN);
+	other = tell(fx, robin, "search", 200, ",\"query\":\"copperfen\",\"kind\":\"book\"");
+	assert_holds(other, "\"stale\":false");
+	g_assert_cmpuint(assert_found(other, NULL), >, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->library->api, "/search.json"), >, 0);
+
+	/* Neither answers: what was saved, marked. */
+	{
+		g_autoptr(GBytes) none = g_bytes_new_static("", 0);
+
+		axis_test_plex_set_handler(fx->library->api, NULL, NULL);
+		axis_test_plex_route_full(fx->library->api, "/search.json", 503, "text/plain", none, NULL);
+	}
+	axis_portal_api_set_time_offset(fx->api, (gint64)(AXIS_PORTAL_SEARCH_CACHE_S + 60) * G_USEC_PER_SEC);
+	N("UPDATE meta_search SET fetched_at = now() - interval '40 days' RETURNING 1");
+	/* (The person's share is not what is looked at here.) */
+	axis_meta_share_set_clock(fx->r->meta, g_get_real_time() + G_TIME_SPAN_HOUR);
+	saved = tell(fx, robin, "search", 200, ",\"query\":\"copperfen\",\"kind\":\"book\"");
+	assert_holds(saved, "\"stale\":true");
+	g_assert_cmpuint(assert_found(saved, NULL), >, 0);
+	axis_meta_share_set_clock(fx->r->meta, g_get_real_time() + 2 * G_TIME_SPAN_HOUR);
+	empty = tell(fx, robin, "search", 200, ",\"query\":\"never asked before\",\"kind\":\"book\"");
+	assert_holds(empty, "\"titles\":[]");
+	assert_holds(empty, "\"stale\":true");
+	for (i = 0; never[i] != NULL; i++) {
+		assert_lacks(saved, never[i]);
+		assert_lacks(empty, never[i]);
+	}
+}
+
+/* Hardcover's cover of the stand-in's "The Copperfen Gate", another of the
+ * same host, and one that is no picture. */
+#define COVER       AXIS_TEST_HARDCOVER_GATE_COVER
+#define COVER_MOVED "/editions/6100098/made-up-moved.jpg"
+#define COVER_TEXT  "/editions/6100099/made-up-text.jpg"
+
+/* P15: a cover is asked for by the title's number alone, and comes from the
+ * provider that owns it.  P16: `art` fetches nothing.  P17: for a person. */
+static void
+test_books_p15_p16_p17(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const foreign[] = {
+		"url", "address", "ref", "reference", "hash", "size", "provider", "kind", "books", "file", "path", NULL
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *art = NULL;
+	g_autofree gchar *no_proof = NULL;
+	g_autofree gchar *wrong = NULL;
+	gint64 title = ledger(fx);
+	guint i;
+	AxisTestReply reply;
+
+	/* The record is one provider's (Open Library's), the cover another's. */
+	N("UPDATE meta_title SET poster_ref = '" COVER "', poster_provider = 'hardcover' WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", title);
+	art = g_strdup_printf("{\"proof\":\"%s\",\"id\":%" G_GINT64_FORMAT "}", robin, title);
+	no_proof = g_strdup_printf("{\"id\":%" G_GINT64_FORMAT "}", title);
+	wrong = g_strdup_printf("{\"proof\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"id\":%" G_GINT64_FORMAT "}", title);
+
+	/* Not held: asking for it does not fetch it. */
+	g_free(expect(fx, "art", art, 404));
+	axis_test_pump_for(200);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->images), ==, 0);
+	for (i = 0; foreign[i] != NULL; i++)
+		g_free(tell(fx, robin, "art", 422, ID ",\"%s\":\"zz\"", title, foreign[i]));
+
+	/* A page that shows the title has it fetched, from the image host of the
+	 * cover's own provider and no other. */
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+
+		assert_holds(shown, "\"has_poster\":true");
+		assert_lacks(shown, "6100003");
+	}
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->images), ==, 1);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->library->images), ==, 0);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->r->fa->images), ==, 0);
+	reply = call(fx, "art", art);
+	assert_status(&reply, 200);
+	g_assert_cmpstr(axis_test_reply_header(&reply, "Content-Type"), ==, "image/png");
+	g_assert_cmpint(memcmp(reply.body, "\x89PNG", 4), ==, 0);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->images), ==, 1);
+
+	/* P17: held, and still for a person alone. */
+	g_free(expect(fx, "art", no_proof, 401));
+	g_free(expect(fx, "art", wrong, 401));
+	{
+		g_autofree gchar *body = proof_body(robin);
+
+		g_free(expect(fx, "logout", body, 200));
+		g_free(expect(fx, "art", art, 401));
+	}
+}
+
+/* P16: the fetch that a search or a title starts goes to the image host of
+ * the provider and to no other, whatever that host answers, without the
+ * account's token; what is no picture is not kept; and a provider that keeps
+ * its covers behind a redirect is not asked for one at all. */
+static void
+test_books_p16_fetch(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *found = tell(fx, robin, "search", 200, ",\"query\":\"saltmere\",\"kind\":\"book\"");
+	AxisTestPlex *elsewhere = axis_test_plex_new();
+	g_autofree gchar *origin = axis_test_plex_base(elsewhere);
+	g_autofree gchar *away = g_strconcat(origin, "/zz.png", NULL);
+	g_autofree gchar *hash = NULL;
+	g_autoptr(GBytes) page = g_bytes_new_static("<html>not a picture</html>", 26);
+	g_autoptr(GError) error = NULL;
+	gint64 moved = axis_test_requests_book(fx->r, "Moved Tide", "Ann Example", 1960);
+	gint64 text = axis_test_requests_book(fx->r, "Written Tide", "Ann Example", 1961);
+	gint64 archived = axis_test_requests_book(fx->r, "Archived Tide", "Ann Example", 1962);
+	gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	/* Hardcover's, with its token: it is not sent for a picture. */
+	assert_holds(found, "\"kind\":\"book\"");
+	while (axis_test_hardcover_count(fx->hc, &fx->hc->images) == 0 && g_get_monotonic_time() < deadline)
+		axis_test_pump_for(50);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->images), >, 0);
+	g_assert_cmpuint(axis_test_hardcover_count(fx->hc, &fx->hc->images_with_auth), ==, 0);
+
+	/* A redirect to another host, and a page where a picture should be. */
+	N("UPDATE meta_title SET poster_ref = '" COVER_MOVED "', poster_provider = 'hardcover' WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", moved);
+	N("UPDATE meta_title SET poster_ref = '" COVER_TEXT "', poster_provider = 'hardcover' WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", text);
+	axis_test_plex_route(fx->hc->api, COVER_MOVED, -1, AXIS_TEST_PLEX_REDIRECT, 302, away, 0);
+	axis_test_plex_route_full(fx->hc->api, COVER_TEXT, 200, "image/png", page, NULL);
+	{
+		g_autofree gchar *a = tell(fx, robin, "title", 200, ID BOOKS, moved);
+		g_autofree gchar *b = tell(fx, robin, "title", 200, ID BOOKS, text);
+
+		assert_holds(a, "\"has_poster\":false");
+		assert_holds(b, "\"has_poster\":false");
+	}
+	deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while ((axis_test_plex_count(fx->hc->api, COVER_MOVED) == 0 || axis_test_plex_count(fx->hc->api, COVER_TEXT) == 0) &&
+	       g_get_monotonic_time() < deadline)
+		axis_test_pump_for(50);
+	axis_test_pump_for(300);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, COVER_MOVED), >, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, COVER_TEXT), >, 0);
+	g_assert_cmpuint(axis_test_plex_n_requests(elsewhere), ==, 0);
+	g_free(tell(fx, robin, "art", 404, ID, moved));
+	g_free(tell(fx, robin, "art", 404, ID, text));
+	axis_test_plex_free(elsewhere);
+
+	/* Open Library's covers are behind a redirect: none is fetched for a
+	 * portal, and one that Axis holds is shown. */
+	N("UPDATE meta_title SET poster_ref = '/b/id/9000001' WHERE id = %" G_GINT64_FORMAT " RETURNING id", archived);
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, archived);
+
+		assert_holds(shown, "\"has_poster\":false");
+	}
+	axis_test_pump_for(300);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->library->images), ==, 0);
+	g_free(tell(fx, robin, "art", 404, ID, archived));
+	g_assert_true(axis_meta_artwork_fetch(fx->r->meta, "openlibrary", "/b/id/9000001", AXIS_META_ART_POSTER_SMALL, &hash,
+		&error));
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, archived);
+		AxisTestReply reply;
+		g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\"" ID "}", robin, archived);
+
+		assert_holds(shown, "\"has_poster\":true");
+		reply = call(fx, "art", body);
+		assert_status(&reply, 200);
+		axis_test_reply_clear(&reply);
+	}
+}
+
+/* The seconds to wait that a refusal says, in its body and its header. */
+static gint64
+wait_of(
+	Fixture     *fx,
+	const gchar *proof,
+	const gchar *query,
+	const gchar *word
+){
+	g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\",\"query\":\"%s\",\"kind\":\"book\"}", proof, query);
+	AxisTestReply reply = call(fx, "search", body);
+	g_autoptr(JsonObject) object = NULL;
+	const gchar *header = axis_test_reply_header(&reply, "Retry-After");
+	gint64 wait;
+
+	assert_status(&reply, 429);
+	assert_api_reply(&reply);
+	object = object_of(reply.body);
+	g_assert_cmpstr(json_object_get_string_member(object, "error"), ==, word);
+	wait = json_object_get_int_member(object, "wait");
+	g_assert_nonnull(header);
+	g_assert_cmpint(g_ascii_strtoll(header, NULL, 10), ==, wait);
+	axis_test_reply_clear(&reply);
+	return wait;
+}
+
+/* P18: the share of look-ups, in the name of the proof's person, and the
+ * portal's own limits. */
+static void
+test_books_p18(Fixture *fx, gconstpointer data)
+{
+	const gint64 start = AXIS_TEST_REQUESTS_NOW_US;
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *sam = login(fx, "sam", SAM_PASSWORD);
+	g_autofree gchar *long_query = g_strnfill(101, 'q');
+	gint64 title = ledger(fx);
+	gint64 wait;
+	guint asked;
+	guint i;
+
+	/* The share's clock stands, so that no question comes back meanwhile. */
+	axis_meta_share_set_clock(fx->r->meta, start);
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *found = tell(fx, robin, "search", 200, ",\"query\":\"tide %c\",\"kind\":\"book\"", 'a' + i);
+
+		assert_holds(found, "\"stale\":false");
+	}
+	asked = book_questions(fx);
+	g_assert_cmpuint(asked, >, 0);
+	/* The fourth: refused with the time to wait, and nothing is sent; for
+	 * anyone, since all of them together have asked as much. */
+	wait = wait_of(fx, robin, "tide z", "books-limit");
+	g_assert_cmpint(wait, ==, 10);
+	g_assert_cmpint(wait_of(fx, sam, "tide z", "books-limit"), ==, 6);
+	/* What the memory and the store hold costs nothing, and movies go on. */
+	g_free(tell(fx, sam, "search", 200, ",\"query\":\"tide a\",\"kind\":\"book\""));
+	g_free(tell(fx, robin, "search", 200, ",\"query\":\"lantern\",\"kind\":\"movie\""));
+	/* The page of a book whose record is not whole asks, and counts: beyond
+	 * the share it has what the store holds. */
+	N("UPDATE meta_title SET detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", title);
+	{
+		g_autofree gchar *shown = tell(fx, robin, "title", 200, ID BOOKS, title);
+
+		assert_holds(shown, "The Saltmere Ledger");
+	}
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+
+	/* After the time that was said, that person's search is asked; and then
+	 * it is theirs that is used up, not sam's: the person of the proof is who
+	 * asks. */
+	axis_meta_share_set_clock(fx->r->meta, start + wait * G_USEC_PER_SEC);
+	g_free(tell(fx, robin, "search", 200, ",\"query\":\"tide z\",\"kind\":\"book\""));
+	g_assert_cmpint(wait_of(fx, robin, "tide y", "books-limit"), ==, 10);
+	axis_meta_share_set_clock(fx->r->meta, start + (wait + 6) * G_USEC_PER_SEC);
+	g_assert_cmpint(wait_of(fx, robin, "tide y", "books-limit"), ==, 4);
+	g_free(tell(fx, sam, "search", 200, ",\"query\":\"tide y\",\"kind\":\"book\""));
+
+	/* A title's page counts one: of the nine questions at once, nine pages,
+	 * and the tenth asks nobody. */
+	axis_meta_share_set_clock(fx->r->meta, start + G_TIME_SPAN_HOUR);
+	for (i = 0; i < 10; i++) {
+		gint64 brief = axis_test_requests_book(fx->r, "Made-up Tide", "Ann Example", 1950);
+
+		N("UPDATE meta_title SET detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", brief);
+		asked = book_questions(fx);
+		g_free(tell(fx, robin, "title", 200, ID BOOKS, brief));
+		if (i < 9)
+			g_assert_cmpuint(book_questions(fx), >, asked);
+		else
+			g_assert_cmpuint(book_questions(fx), ==, asked);
+	}
+
+	/* The portal's own: ten searches a minute for a person, whatever they
+	 * cost; 100 characters; two pages. */
+	axis_portal_api_set_time_offset(fx->api, 5 * G_TIME_SPAN_MINUTE);
+	for (i = 0; i < AXIS_PORTAL_SEARCHES_A_MINUTE; i++)
+		g_free(tell(fx, robin, "search", 200, ",\"query\":\"tide a\",\"kind\":\"book\""));
+	g_assert_cmpint(wait_of(fx, robin, "tide a", "search-limit"), >, 0);
+	asked = book_questions(fx);
+	g_free(tell(fx, sam, "search", 422, ",\"query\":\"%s\",\"kind\":\"book\"", long_query));
+	g_free(tell(fx, sam, "search", 422, ",\"query\":\"tide\",\"kind\":\"book\",\"page\":3"));
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+}
+
+/* P18: thirty searches a minute that ask a provider, of every kind together. */
+static void
+test_books_p18_in_all(Fixture *fx, gconstpointer data)
+{
+	const gchar *const people[][2] = { { "sam", SAM_PASSWORD }, { "tess", OTHER_PASSWORD }, { "vic", OTHER_PASSWORD } };
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	guint asked;
+	guint p;
+	guint i;
+
+	for (p = 0; p < G_N_ELEMENTS(people); p++) {
+		g_autofree gchar *proof = login(fx, people[p][0], people[p][1]);
+
+		for (i = 0; i < AXIS_PORTAL_SEARCHES_A_MINUTE; i++)
+			g_free(tell(fx, proof, "search", 200, ",\"query\":\"made-up %u of %u\",\"kind\":\"movie\"", i, p));
+	}
+	asked = book_questions(fx);
+	g_assert_cmpint(wait_of(fx, robin, "tide", "search-limit"), >, 0);
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+}
+
+/* P19: the person's quota for books, their ceiling of a day, the portal's day
+ * and their share of it: the engine's, whatever the caller does. */
+static void
+test_books_p19(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *sam = login(fx, "sam", SAM_PASSWORD);
+	g_autofree gchar *tess = login(fx, "tess", OTHER_PASSWORD);
+	g_autofree gchar *vic = login(fx, "vic", OTHER_PASSWORD);
+	gint64 titles[6];
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(titles); i++) {
+		g_autofree gchar *name = g_strdup_printf("Made-up Tide %u", i);
+
+		titles[i] = axis_test_requests_book(fx->r, name, "Ann Example", 1950 + (gint)i);
+	}
+	/* Their own limit for books, apart from movies: said by whoami, and held. */
+	N("UPDATE app_user SET request_books_limit = 1 WHERE username = 'robin' RETURNING id");
+	g_free(tell(fx, robin, "request", 200, ID ",\"kind\":\"book\"", titles[0]));
+	for (i = 0; i < 3; i++) {
+		g_autofree gchar *refused = tell(fx, robin, "request", 429, ID ",\"kind\":\"book\"", titles[1]);
+
+		assert_holds(refused, "\"error\":\"quota\"");
+		assert_holds(refused, "\"wait\":");
+	}
+	{
+		g_autofree gchar *whoami = tell(fx, robin, "whoami", 200, BOOKS);
+
+		assert_holds(whoami, "\"books\":{\"limit\":1,\"left\":0,");
+		assert_holds(whoami, "\"movies\":{\"limit\":5,\"left\":5,");
+	}
+	g_free(ask_movie(fx, robin, film(fx, AXIS_TEST_REQUESTS_ORCHARD), 200));
+	/* None at all: nothing is followed either. */
+	N("UPDATE app_user SET request_books_limit = 0 WHERE username = 'vic' RETURNING id");
+	{
+		g_autofree gchar *refused = tell(fx, vic, "request", 429, ID ",\"kind\":\"book\"", titles[0]);
+
+		assert_holds(refused, "\"error\":\"quota\"");
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM request_follower"), ==, 0);
+	/* The person's share of the portal's day (a third of 3), and the day. */
+	g_assert_true(axis_settings_set(fx->r->settings, AXIS_REQUESTS_SETTING_PORTAL_DAY, "4", &error));
+	g_assert_no_error(error);
+	g_free(tell(fx, sam, "request", 200, ID ",\"kind\":\"book\"", titles[2]));
+	{
+		g_autofree gchar *refused = tell(fx, sam, "request", 429, ID ",\"kind\":\"book\"", titles[3]);
+
+		assert_holds(refused, "\"error\":\"portal-share\"");
+	}
+	g_assert_true(axis_settings_set(fx->r->settings, AXIS_REQUESTS_SETTING_PORTAL_DAY, "3", &error));
+	g_assert_no_error(error);
+	{
+		g_autofree gchar *refused = tell(fx, tess, "request", 429, ID ",\"kind\":\"book\"", titles[3]);
+
+		assert_holds(refused, "\"error\":\"portal-limit\"");
+	}
+	/* The ceiling of 24 hours, which a withdrawal does not give back. */
+	g_assert_true(axis_settings_set(fx->r->settings, AXIS_REQUESTS_SETTING_PORTAL_DAY, "1000", &error));
+	g_assert_no_error(error);
+	N("WITH r AS (INSERT INTO request (public_id, title_id, kind, requested_by, requested_name, made_by, via, created_at,"
+		" counted_at, decision) SELECT lpad(n::text, 22, 'z'), %" G_GINT64_FORMAT ", 'book', %" G_GINT64_FORMAT ", 'tess', %"
+		G_GINT64_FORMAT ", 'web', 'epoch'::timestamptz + %" G_GINT64_FORMAT "::bigint * interval '1 microsecond', now(),"
+		" 'withdrawn' FROM generate_series(1, %d) n RETURNING 1) SELECT count(*) FROM r", titles[5], fx->tess, fx->tess,
+		(gint64)AXIS_TEST_REQUESTS_NOW_US - G_TIME_SPAN_HOUR, AXIS_REQUESTS_MAX_A_DAY);
+	{
+		g_autofree gchar *refused = tell(fx, tess, "request", 429, ID ",\"kind\":\"book\"", titles[4]);
+
+		assert_holds(refused, "\"error\":\"too-many\"");
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE kind = 'book' AND via = 'portal'"), ==, 2);
+	/* Another person's request is followed, and counts nothing. */
+	{
+		g_autofree gchar *follow = tell(fx, tess, "request", 200, ID ",\"kind\":\"book\"", titles[2]);
+
+		assert_holds(follow, "\"outcome\":\"followed\"");
+		assert_holds(follow, "\"books\":{\"limit\":5,\"left\":5,");
+	}
+}
+
+/* P20: no line of the log carries what was typed, a book's title or an
+ * author; a line names the title's number. */
+static void
+test_books_p20(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const never[] = { "*zq-typed*", "*Saltmere*", "*Ann Example*", "*Novel of the Tide*" };
+	static const GLogLevelFlags levels[] = {
+		G_LOG_LEVEL_DEBUG, G_LOG_LEVEL_INFO, G_LOG_LEVEL_MESSAGE, G_LOG_LEVEL_WARNING
+	};
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 title = ledger(fx);
+	g_autofree gchar *line = g_strdup_printf("*request by robin for title %" G_GINT64_FORMAT ": made*", title);
+	g_autofree gchar *made = NULL;
+	g_autofree gchar *id = NULL;
+	guint i;
+	guint k;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	N("UPDATE meta_title SET subtitle = 'A Novel of the Tide', detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT
+		" RETURNING id", title);
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	for (i = 0; i < 3; i++)
+		g_free(tell(fx, robin, "search", 200, ",\"query\":\"zq-typed %u\",\"kind\":\"book\"", i));
+	g_free(tell(fx, robin, "search", 429, ",\"query\":\"zq-typed 9\",\"kind\":\"book\""));
+	g_free(tell(fx, robin, "title", 200, ID BOOKS, title));
+	made = tell(fx, robin, "request", 200, ID ",\"kind\":\"book\"", title);
+	g_free(tell(fx, robin, "requests", 200, BOOKS));
+	id = made_id(made);
+	g_free(tell(fx, robin, "withdraw", 200, ",\"request\":\"%s\"", id));
+	g_free(tell(fx, robin, "request", 422, ID ",\"kind\":\"book\",\"zq-typed\":\"zq-typed\"", title));
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MESSAGE, line), ==, 1);
+	for (i = 0; i < G_N_ELEMENTS(never); i++) {
+		for (k = 0; k < G_N_ELEMENTS(levels); k++) {
+			if (axis_test_log_count(levels[k], never[i]) != 0) {
+				g_autofree gchar *found = axis_test_log_find(levels[k], never[i]);
+
+				g_error("a line of the log holds %s: %s", never[i], found);
+			}
+		}
+	}
+}
+
+/* ── What the review of books in the portal found ───────────────── */
+
+typedef struct
+{
+	SoupMessage *message;
+	gint64       sent_us;
+	gboolean     done;
+	guint        status;
+} Shot;
+
+static void
+on_shot(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	Shot *shot = data;
+	g_autoptr(GError) error = NULL;
+	GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
+
+	shot->status = soup_message_get_status(shot->message);
+	shot->done = TRUE;
+	g_clear_pointer(&bytes, g_bytes_unref);
+}
+
+/* An operation sent and not waited for (transfer full; shot_free()). */
+static Shot *
+shoot(
+	Fixture     *fx,
+	SoupSession *session,
+	const gchar *operation,
+	const gchar *body
+){
+	Shot *shot = g_new0(Shot, 1);
+	g_autofree gchar *url = g_strdup_printf("http://127.0.0.1:%u" API "%s", (guint)fx->portal_port, operation);
+	g_autofree gchar *bearer = g_strconcat("Bearer ", fx->token, NULL);
+	g_autoptr(GBytes) payload = g_bytes_new(body, strlen(body));
+
+	shot->message = soup_message_new("POST", url);
+	soup_message_headers_replace(soup_message_get_request_headers(shot->message), "Authorization", bearer);
+	soup_message_set_request_body_from_bytes(shot->message, "application/json", payload);
+	shot->sent_us = g_get_monotonic_time();
+	soup_session_send_and_read_async(session, shot->message, G_PRIORITY_DEFAULT, NULL, on_shot, shot);
+	return shot;
+}
+
+static void
+shot_free(gpointer data)
+{
+	Shot *shot = data;
+
+	g_object_unref(shot->message);
+	g_free(shot);
+}
+
+/* How many of @shots are answered. */
+static guint
+shots_done(GPtrArray *shots)
+{
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < shots->len; i++)
+		n += ((const Shot *)g_ptr_array_index(shots, i))->done ? 1 : 0;
+	return n;
+}
+
+/* Found by the review: the page of a book whose record is not whole waits for
+ * the provider on one of the API's four threads, and a question already on its
+ * way costs nothing of the share, so one person's reloads held every thread.
+ * At most AXIS_PORTAL_API_BOOK_WAITS wait; the others have what the store
+ * holds, at once.  Counted, not timed: while the provider does not answer
+ * (the wait is 4 seconds), exactly that many calls may be answered at all
+ * before the wait ends, and the place is given back for the next round. */
+static void
+test_books_waits(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autoptr(SoupSession) session = soup_session_new_with_options("timeout", 60, "idle-timeout", 60, "max-conns",
+		16, "max-conns-per-host", 16, NULL);
+	/* Of four calls, two wait: written here, not taken from the constant, so
+	 * that raising it fails this test. */
+	const guint quick = 2;
+	guint round;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	for (round = 0; round < 2; round++) {
+		gint64 title = axis_test_requests_book(fx->r, "Slow Tide", "Ann Example", 1950);
+		g_autofree gchar *key = Q("SELECT provider_id FROM meta_title WHERE id = %" G_GINT64_FORMAT, title);
+		g_autofree gchar *route = g_strdup_printf("/works/%s.json", key);
+		g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\"" ID BOOKS "}", robin, title);
+		g_autoptr(GPtrArray) shots = g_ptr_array_new_with_free_func(shot_free);
+		gint64 start;
+		guint i;
+
+		N("UPDATE meta_title SET detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", title);
+		axis_test_plex_route(fx->library->api, route, -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+		/* One person opens the same page four times at once. */
+		for (i = 0; i < AXIS_PORTAL_API_THREADS; i++)
+			g_ptr_array_add(shots, shoot(fx, session, "title", body));
+		start = g_get_monotonic_time();
+		/* The calls beyond the waiting ones are answered long before the
+		 * four seconds are out (three seconds: a generous bound). */
+		while (shots_done(shots) < quick &&
+		       g_get_monotonic_time() - start < 3 * G_USEC_PER_SEC)
+			axis_test_pump_for(20);
+		g_assert_cmpuint(shots_done(shots), ==, quick);
+		for (i = 0; i < shots->len; i++) {
+			const Shot *shot = g_ptr_array_index(shots, i);
+
+			if (shot->done)
+				g_assert_cmpuint(shot->status, ==, 200);
+		}
+		/* The others wait out the provider and then have what the store holds. */
+		while (shots_done(shots) < shots->len && g_get_monotonic_time() - start < 30 * G_USEC_PER_SEC)
+			axis_test_pump_for(20);
+		g_assert_cmpuint(shots_done(shots), ==, shots->len);
+		for (i = 0; i < shots->len; i++)
+			g_assert_cmpuint(((const Shot *)g_ptr_array_index(shots, i))->status, ==, 200);
+	}
+}
+
+/* Found by the review: a book that a person who is not an administrator
+ * opens is not marked as viewed, so that the refresh job does not ask the
+ * provider about every page that was opened beyond the share, on nobody's
+ * share.  An administrator's, and a job's, still counts. */
+static void
+test_books_not_viewed(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autoptr(GError) error = NULL;
+	AxisMetaRefreshReport report;
+	AxisMetaTitleAnswer answer;
+	gint64 films[1] = { film(fx, AXIS_TEST_REQUESTS_ORCHARD) };
+	gint64 mine = axis_test_requests_book(fx->r, "Looked At Tide", "Ann Example", 1950);
+	gint64 kept = axis_test_requests_book(fx->r, "Read By Admin Tide", "Ann Example", 1950);
+	guint before;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	N("UPDATE meta_title SET viewed_at = NULL, detail_fetched_at = NULL RETURNING id");
+	/* Through the portal. */
+	g_free(tell(fx, robin, "title", 200, ID BOOKS, mine));
+	g_free(tell(fx, robin, "title", 200, ID, films[0]));
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE id = %" G_GINT64_FORMAT " AND viewed_at IS NOT NULL", mine),
+		==, 0);
+	/* Through the engine, for a person, and for an administrator or a job. */
+	g_assert_true(axis_meta_get_title_for(fx->r->meta, fx->r->robin, mine, 0, &answer, &error));
+	axis_meta_title_answer_clear(&answer);
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE id = %" G_GINT64_FORMAT " AND viewed_at IS NOT NULL", mine),
+		==, 0);
+	g_assert_true(axis_meta_get_title_for(fx->r->meta, 0, kept, 0, &answer, &error));
+	axis_meta_title_answer_clear(&answer);
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE id = %" G_GINT64_FORMAT " AND viewed_at IS NOT NULL", kept),
+		==, 1);
+	/* Many pages opened beyond the share: the job asks about none of them. */
+	N("UPDATE meta_title SET viewed_at = NULL, detail_fetched_at = NULL WHERE kind = 'book' RETURNING id");
+	for (i = 0; i < 12; i++) {
+		gint64 id = axis_test_requests_book(fx->r, "Never Whole Tide", "Ann Example", 1950);
+
+		N("UPDATE meta_title SET detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", id);
+		g_free(tell(fx, robin, "title", 200, ID BOOKS, id));
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM meta_title WHERE kind = 'book' AND viewed_at IS NOT NULL"), ==, 0);
+	before = book_questions(fx);
+	g_assert_true(axis_meta_run_refresh(fx->r->meta, NULL, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(book_questions(fx), ==, before);
+}
+
+/* Found by the review: a title the answer may not name (a book for a caller
+ * that does not say books, one marked as adult, any while Books is off) is
+ * answered as a number never given before anything is fetched: its cover is
+ * not asked of the provider, and no record. */
+static void
+test_books_hidden_title_fetches_nothing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	gint64 plain = axis_test_requests_book(fx->r, "First Tide", "Ann Example", 1932);
+	gint64 adult = axis_test_requests_book(fx->r, "Second Tide", "Ann Example", 1933);
+	gint64 off = axis_test_requests_book(fx->r, "Third Tide", "Ann Example", 1934);
+	g_autofree gchar *never = NULL;
+	g_autofree gchar *unsaid = NULL;
+	g_autofree gchar *marked = NULL;
+	g_autofree gchar *switched_off = NULL;
+	guint images;
+	guint asked;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	N("UPDATE meta_title SET poster_ref = '/editions/7700001/a.jpg', poster_provider = 'hardcover',"
+		" detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", plain);
+	N("UPDATE meta_title SET poster_ref = '/editions/7700002/a.jpg', poster_provider = 'hardcover', adult = true,"
+		" detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", adult);
+	N("UPDATE meta_title SET poster_ref = '/editions/7700003/a.jpg', poster_provider = 'hardcover',"
+		" detail_fetched_at = NULL WHERE id = %" G_GINT64_FORMAT " RETURNING id", off);
+	axis_test_plex_route(fx->hc->api, "/editions/7700001/a.jpg", -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+	axis_test_plex_route(fx->hc->api, "/editions/7700002/a.jpg", -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+	axis_test_plex_route(fx->hc->api, "/editions/7700003/a.jpg", -1, AXIS_TEST_PLEX_HANG, 200, NULL, 0);
+	never = tell(fx, robin, "title", 404, ID BOOKS, (gint64)987654321);
+	images = axis_test_plex_n_requests(fx->hc->api);
+	asked = book_questions(fx);
+	/* A book, for a caller that does not say books; marked as adult, saying so. */
+	unsaid = tell(fx, robin, "title", 404, ID, plain);
+	g_assert_cmpstr(unsaid, ==, never);
+	marked = tell(fx, robin, "title", 404, ID BOOKS, adult);
+	g_assert_cmpstr(marked, ==, never);
+	/* While Books is off. */
+	books_on(fx, FALSE);
+	switched_off = tell(fx, robin, "title", 404, ID BOOKS, off);
+	g_assert_cmpstr(switched_off, ==, never);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->hc->api), ==, images);
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/editions/7700001/a.jpg"), ==, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/editions/7700002/a.jpg"), ==, 0);
+	g_assert_cmpuint(axis_test_plex_count(fx->hc->api, "/editions/7700003/a.jpg"), ==, 0);
+}
+
+/* Found by the review: a search of books that the share refuses sent nothing,
+ * and gives its entry in the person's ten and the portal's thirty a minute
+ * back, so that refusals do not use up the searches of movies; the operation
+ * itself still counts in the person's 240 a minute. */
+static void
+test_books_refused_search_not_counted(Fixture *fx, gconstpointer data)
+{
+	const gchar *const people[][2] = { { "sam", SAM_PASSWORD }, { "tess", OTHER_PASSWORD }, { "vic", OTHER_PASSWORD } };
+	g_autofree gchar *robin = login(fx, "robin", ROBIN_PASSWORD);
+	g_autofree gchar *sam = login(fx, "sam", SAM_PASSWORD);
+	guint asked;
+	guint p;
+	guint i;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	axis_meta_share_set_clock(fx->r->meta, AXIS_TEST_REQUESTS_NOW_US);
+	/* The share of all is used up, as by three searches of Axis's own page. */
+	for (i = 0; i < 3; i++)
+		g_free(tell(fx, robin, "search", 200, ",\"query\":\"tide %c\",\"kind\":\"book\"", 'a' + i));
+	asked = book_questions(fx);
+	/* More refusals than the person's ten a minute: each says "books-limit",
+	 * never "search-limit". */
+	for (i = 0; i < AXIS_PORTAL_SEARCHES_A_MINUTE + 5; i++)
+		g_assert_cmpint(wait_of(fx, robin, "tide z", "books-limit"), >, 0);
+	/* And all of the people together, more than the portal's thirty. */
+	for (p = 0; p < G_N_ELEMENTS(people); p++) {
+		g_autofree gchar *proof = login(fx, people[p][0], people[p][1]);
+
+		for (i = 0; i < AXIS_PORTAL_SEARCHES_A_MINUTE; i++)
+			wait_of(fx, proof, "tide z", "books-limit");
+	}
+	g_assert_cmpuint(book_questions(fx), ==, asked);
+	/* A search of a movie, of the same person: not refused. */
+	g_free(tell(fx, robin, "search", 200, ",\"query\":\"lantern\",\"kind\":\"movie\""));
+	g_free(tell(fx, sam, "search", 200, ",\"query\":\"orchard\",\"kind\":\"movie\""));
+	/* Not a way to search without a limit: the person's 240 operations a
+	 * minute count every one, refused or not. */
+	for (i = 0; i < AXIS_PORTAL_PERSON_OPS_A_MINUTE + 5; i++) {
+		g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\",\"query\":\"tide z\",\"kind\":\"book\"}", robin);
+		AxisTestReply reply = call(fx, "search", body);
+		g_autoptr(JsonObject) object = NULL;
+
+		assert_status(&reply, 429);
+		object = object_of(reply.body);
+		if (g_strcmp0(json_object_get_string_member(object, "error"), "person-limit") == 0) {
+			axis_test_reply_clear(&reply);
+			break;
+		}
+		axis_test_reply_clear(&reply);
+	}
+	g_assert_cmpuint(i, <, AXIS_PORTAL_PERSON_OPS_A_MINUTE);
+	g_assert_cmpuint(book_questions(fx), ==, asked);
 }
 
 int
@@ -4013,7 +5652,38 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/follower-asked-at", Fixture, NULL, test_follower_asked_at);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/mark-not-known", Fixture, NULL, test_mark_not_known);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/kind-off", Fixture, NULL, test_kind_off);
-	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/no-books", Fixture, NULL, test_no_books);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p2-portal-of-before", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_portal_of_before);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p1-p7-operations", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p1_p7);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p2-says-so", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p2_says_so);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p3-request", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p3);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p4-a-number-never-given", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_p4);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p5-p6-off-and-anothers", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_p5_p6);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p8-p9-p13-members", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_p8_p9_p13);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p10-available", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p10);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p11-not-out", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p11);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p12-lengths", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p12);
+	g_test_add_func("/portal/api/books/p12-authors", test_books_authors_text);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p14-not-answered", Fixture, GUINT_TO_POINTER(WITH_HARDCOVER),
+		test_books_p14);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p15-p16-p17-covers", Fixture, GUINT_TO_POINTER(WITH_HARDCOVER),
+		test_books_p15_p16_p17);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p16-fetch", Fixture, GUINT_TO_POINTER(WITH_HARDCOVER), test_books_p16_fetch);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p18-share", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p18);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p18-in-all", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p18_in_all);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p19-quotas", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p19);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p20-log", Fixture, GUINT_TO_POINTER(WITH_BOOKS), test_books_p20);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-threads-that-wait", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_waits);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-not-viewed", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_not_viewed);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-hidden-fetches-nothing", Fixture, GUINT_TO_POINTER(WITH_HARDCOVER),
+		test_books_hidden_title_fetches_nothing);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/review-refused-search-not-counted", Fixture,
+		GUINT_TO_POINTER(WITH_BOOKS), test_books_refused_search_not_counted);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/login/engine-queue-full", Fixture, NULL, test_engine_queue_full);
 
 	return g_test_run();

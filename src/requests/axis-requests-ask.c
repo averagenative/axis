@@ -313,9 +313,10 @@ ask_locked(
 			return refuse(error, AXIS_REQUESTS_ERROR_NOT_FOUND, "there is no such title");
 		kind = axis_db_result_get_text(result, 0, 0);
 		if (g_strcmp0(kind, kind_info->meta_kind) != 0) {
-			/* The portal knows no books: one asked for there as something
-			 * else is a number never given. */
-			if (ask->portal && g_strcmp0(kind, "book") == 0)
+			/* Through the portal, a book asked for as something else, and
+			 * something else asked for as a book, is a number never given
+			 * (add-books-module, rule P4). */
+			if (ask->portal && (g_strcmp0(kind, "book") == 0 || ask->kind == AXIS_REQUEST_BOOK))
 				return refuse(error, AXIS_REQUESTS_ERROR_NOT_FOUND, "there is no such title");
 			g_set_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID, "the title is not %s", kind_info->a);
 			return FALSE;
@@ -783,9 +784,8 @@ axis_requests_ask(
 
 	made_init(made);
 
-	if ((guint)ask->kind >= AXIS_REQUEST_N_KINDS || (ask->portal && !axis_request_kind_in_portal(ask->kind)))
-		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, ask->portal ? "a request is for a movie or a series" :
-			"a request is for a movie, a series or a book");
+	if ((guint)ask->kind >= AXIS_REQUEST_N_KINDS)
+		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "a request is for a movie, a series or a book");
 	if (!axis_requests_kind_on(self, ask->kind)) {
 		g_set_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_KIND_OFF, "%s cannot be requested here",
 			axis_requests_kind_info(ask->kind)->many);

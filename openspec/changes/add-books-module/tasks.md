@@ -805,21 +805,31 @@ Part 1, tests:
 - [x] 9.23 `/web/requests/book/*` (`tests/test-web-requests.c`): the cards, the title page, the lists, the defaults kept while Books is off, the people, the notices.
 - [x] 9.24 `/web/requests/book/asked` and `/web/requests/book/follows` (`tests/test-web-requests.c`, whose fixture has both modules): a book's own page, and the books of a series and an author, for a person, for an administrator and for a person whose limit is none.
 - [x] 9.25 `/meta-unit/share/*`, `/meta-unit/limit/spare` and `/meta-unit/limit/patience` (`tests/test-meta-unit.c`): the share of one person, of all, of the day, the picture that waits, and the one that has waited long enough; `/web/requests/book/share` (`tests/test-web-requests.c`): what is sent and what costs nothing.
-- [x] 9.26 `/portal/api/fields/no-books` (`tests/test-portal-api.c`): the kind refused, a book's number as a movie, a person's requests without the book, a book's request not withdrawn.
+- [x] 9.26 `/portal/api/fields/no-books` (`tests/test-portal-api.c`): the kind refused, a book's number as a movie, a person's requests without the book, a book's request not withdrawn. (Part 2 replaced it: what a portal of before is told is held by `/portal/api/books/p2-portal-of-before`.)
 - [x] 9.27 `/requests/book/record/*`, `/requests/book/meets/*` and `/requests/book/keeps-its-own` (`tests/test-requests-books.c`, the first with a stand-in for Hardcover): the whole record read, not answered and beyond the share, read after a request and by an administrator's look, a few at a time; an approval that looks again; an ask or an approval that meets a stop, a removal and a deadlock; a managed book's folder and profile. `/requests/follow/deadlock` (`tests/test-requests.c`): the same for a series. `/web/requests/book/rows` and `/web/requests/book/read` (`tests/test-web-requests.c`).
 - [x] 9.28 `/meta/limit/pictures-and-questions` and `/meta/limit/pictures-stopped` (`tests/test-meta.c`): searches answered and posters fetched while a job runs, and a stop while pictures wait. `/meta/hardcover/share-at-once` (`tests/test-meta-hardcover.c`): an administrator's search after a person's six.
 
 Part 2, the portal and its API. Build:
 
-- [ ] 9.40 The API: the member `books`, the kind `book` of `search` and `request`, the members of a book, its state, covers by the number of the title (P1 to P17).
-- [ ] 9.41 The limits: the share of 9.6 with the person of the proof, the portal's own, the quota for books in `whoami` (P18, P19).
-- [ ] 9.42 The portal: the Books tab, a book's page, books in My requests, its reader of the new members, and a daemon that does not know `books`.
-- [ ] 9.43 The guide page and the portal's deployment guide.
+- [x] 9.40 The API: the member `books`, the kind `book` of `search` and `request`, the members of a book, its state, covers by the number of the title (P1 to P17).
+- [x] 9.41 The limits: the share of 9.6 with the person of the proof, the portal's own, the quota for books in `whoami` (P18, P19).
+- [x] 9.42 The portal: the Books tab, a book's page, books in My requests, its reader of the new members, and a daemon that does not know `books`.
+- [x] 9.43 The guide page and the portal's deployment guide.
 
 Part 2, tests:
 
-- [ ] 9.50 One test for each of the rules P1 to P20, named by its number, in `tests/test-portal-api.c` and `tests/test-portal.c`.
-- [ ] 9.51 Seeds of the two fuzz targets for each new member.
+- [x] 9.50 One test for each of the rules P1 to P20, named by its number, in `tests/test-portal-api.c` and `tests/test-portal.c`.
+- [x] 9.51 Seeds of the two fuzz targets for each new member.
+
+Part 2, the review (an automated reviewer that wrote none of the code; the API and the portal, by reading and by tests of its own; not fuzzing, a container, clang or a real browser):
+
+- [x] 9.52 At most two threads of the API wait for a book's record (`/portal/api/books/review-threads-that-wait`).
+- [x] 9.53 A page of a book that a person who is not an administrator opens is not a view (`/portal/api/books/review-not-viewed`).
+- [x] 9.54 A title that the answer may not name is a 404 before anything is fetched, for movies and TV too (`/portal/api/books/review-hidden-fetches-nothing`).
+- [x] 9.55 A search of books that the share refuses gives back its entry in the portal's searches (`/portal/api/books/review-refused-search-not-counted`).
+- [x] 9.56 A refusal of a session that waits keeps what was typed (`/portal/books/waiting-search-keeps-text`, `tests/test-portal.c`).
+- [x] 9.57 The design says beside P5 that the portal may give out a cover for up to 10 minutes after Books is off.
+- [x] 9.58 These fixes read by another session than the one that wrote them.
 
 ## 11. Stage 6b: IRC (hard, after stage 6)
 
