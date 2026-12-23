@@ -1783,6 +1783,75 @@ test_newer_rules(Fixture *fx, gconstpointer data)
 	g_assert_true(exists(dropped));
 }
 
+/* Section 19 of the tasks: a file that says nothing, or as its title only the
+ * series and the number that its name gives too, is filed by its name; one
+ * whose own title is another, or has a slip of the pen, waits with the book
+ * offered, under a text that is true of it.  The first of them waited by the
+ * rules before these, and is looked up once more by itself. */
+static void
+test_named_by_file(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const first = "Cy Placeholder - [TIDES 03] - Tidewater Almanac (v5.0).epub";
+	static const gchar *const second = "Bo Sample - [ORCHARDS, THE 06] - Quiet Orchard, A.epub";
+	static const gchar *const other = "Cy Placeholder - Tidewater Almanac.epub";
+	static const gchar *const near = "No book is exactly what this file says it is. The one offered comes close: its "
+		"title differs by a letter or two, it holds the two books that the title names, or it is the one that the file's "
+		"name gives. Choose it if it is the book.";
+	g_autoptr(GByteArray) nothing = axis_test_books_epub(NULL, NULL, NULL, NULL, 12000, 'J');
+	g_autoptr(GByteArray) place = axis_test_books_epub("Orchards VI, The", "Bo Sample", NULL, NULL, 12000, 'K');
+	g_autoptr(GByteArray) silver = axis_test_books_epub("Silver Harbor", "Cy Placeholder", NULL, NULL, 12000, 'L');
+	g_autoptr(GByteArray) slip = axis_test_books_epub("Tidewater Almanack", "Cy Placeholder", NULL, NULL, 12000, 'M');
+	g_autoptr(GByteArray) nameless = axis_test_books_epub(NULL, NULL, NULL, NULL, 12000, 'N');
+	g_autofree gchar *first_path = inbox_path(fx, first);
+	g_autofree gchar *second_path = inbox_path(fx, second);
+	g_autofree gchar *other_path = inbox_path(fx, other);
+	g_autofree gchar *slip_path = inbox_path(fx, "slip.epub");
+	g_autofree gchar *nameless_path = inbox_path(fx, "nameless.epub");
+
+	put(other_path, silver->data, silver->len);
+	put(slip_path, slip->data, slip->len);
+	put(nameless_path, nameless->data, nameless->len);
+	settle(fx);
+	expect_state(fx, other, "waiting several");
+	expect_text(fx, other, near);
+	expect_q(fx, "Tidewater Almanac by Cy Placeholder", "SELECT string_agg(c->>'l', '; ') FROM book_import_item i,"
+		" jsonb_array_elements(i.candidates) c WHERE i.path = 'Cy Placeholder - Tidewater Almanac.epub'");
+	expect_state(fx, "slip.epub", "waiting several");
+	expect_text(fx, "slip.epub", near);
+	expect_q(fx, "Tidewater Almanac by Cy Placeholder", "SELECT string_agg(c->>'l', '; ') FROM book_import_item i,"
+		" jsonb_array_elements(i.candidates) c WHERE i.path = 'slip.epub'");
+	expect_state(fx, "nameless.epub", "waiting no_book");
+	expect_text(fx, "nameless.epub", "The file gives no ISBN and no title, and its name and its folders do not name its "
+		"book: choose its book.");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+
+	/* The first, read and stopped (the folder adds no book), as the rules
+	 * before these left it. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_folder SET add_books = false");
+	put(first_path, nothing->data, nothing->len);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, first, "waiting not_added");
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_folder SET add_books = true");
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET reason = 'no_book', candidates = NULL,"
+		" match_rules = 3 WHERE reason = 'not_added'");
+	run(fx);
+	expect_state(fx, first, "done");
+
+	put(second_path, place->data, place->len);
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, second, "done");
+	g_assert_false(exists(first_path));
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 2);
+	expect_state(fx, other, "waiting several");
+	g_assert_true(exists(other_path));
+}
+
 /* R2 and item 4: a file that Axis cannot move out of its folder waits once,
  * saying why, and is not read again each run: a folder Axis may not write
  * (permission denied), and one mounted apart from its disk. */
@@ -4278,6 +4347,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/storage/import-folder/kind-refused", Fixture, NULL, test_kind_refused);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/folder-names-differ", Fixture, NULL, test_folder_names_differ);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/isbn-differs", Fixture, NULL, test_isbn_differs);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/named-by-file", Fixture, NULL, test_named_by_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/newer-rules", Fixture, NULL, test_newer_rules);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/cannot-move", Fixture, NULL, test_cannot_move);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/review/claim-held", Fixture, NULL, test_claim_held);

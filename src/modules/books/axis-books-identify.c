@@ -278,6 +278,11 @@ on_examine(
 			verdict->confidence = AXIS_IDENTIFY_SURE;
 			axis_identify_add_reason(verdict->reasons, "title", "Only this book fits its title and authors (%s)",
 				label);
+		} else if (how == AXIS_BOOKS_BY_NAME) {
+			/* Its name alone: never sure. */
+			verdict->confidence = AXIS_IDENTIFY_LIKELY;
+			axis_identify_add_reason(verdict->reasons, "name", "The file gives no title of the book, and exactly this "
+				"book has the title and the author that its name gives; a person confirms it");
 		} else {
 			/* Its folders' names alone: never sure. */
 			verdict->confidence = AXIS_IDENTIFY_LIKELY;
@@ -290,6 +295,12 @@ on_examine(
 		add_fit(verdict, fit);
 		axis_identify_add_reason(verdict->reasons, "several", "%u books fit what it says (%s); a person chooses",
 			fit->len, label);
+		break;
+	case AXIS_BOOKS_FOUND_NEAR:
+		verdict->confidence = AXIS_IDENTIFY_UNKNOWN;
+		add_fit(verdict, fit);
+		axis_identify_add_reason(verdict->reasons, "near", "No book is exactly what it says (%s), and what is offered "
+			"comes close; a person chooses", label);
 		break;
 	case AXIS_BOOKS_FOUND_ISBN_DIFFERS:
 		verdict->confidence = AXIS_IDENTIFY_UNKNOWN;

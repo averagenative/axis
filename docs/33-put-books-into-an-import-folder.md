@@ -161,6 +161,9 @@ aren't books. Axis takes them away only when it cleans up after a book. See
      it's found by its folders' names. A file whose title Axis doesn't find,
      in folders that name another book, waits for you, and Axis doesn't
      file it by its folders.
+   - Before the folders' names, Axis reads the file's own name, such as
+     `Ann Example - [SALTMERE 06] - Grey Harbor (v5.0).mobi`. A book that
+     only comes close to what the file says is offered to you, never filed.
 3. **Adds the book** when Books doesn't have it and the folder adds books:
    monitored, into the chosen Books folder, with the folder's format
    profile. The book's history says "Added by the import folder Book
@@ -386,6 +389,7 @@ file without reading it, until fewer wait.
 | --- | --- | --- |
 | "Choose where this folder's books are filed" on the folder's card | No Books folder that Axis keeps is chosen. | Choose one in **Where its books are filed**, and select **Save**. |
 | "Axis found no book that this file's ISBN, title and authors fit, or its folders' names" | The details provider knows no work that fits. | Select **Choose the book**, or put the file into a folder named `Author/Title`. |
+| "No book is exactly what this file says it is" | The books offered come close: a letter or two of the title differs, the book holds the two books that the title names, or only the file's name gives it. | Select **File it as this book** if it's the book, otherwise **Choose the book**. |
 | "More than one book fits this file" | The title and author fit more than one work, and none stands out. | Select **File it as this book** beside the right one. |
 | "The one book that fits this file is another form of it" | The details provider lists only a comic, a play or a guide of the book. | Select **File it as this book** if the file is that, otherwise **Choose the book**. |
 | "... which Books does not have, and this import folder does not add books" | **Add books that Books does not have yet** is cleared. | Select **File it as this book**, or select the option and **Try again**. |
