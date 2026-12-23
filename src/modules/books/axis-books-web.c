@@ -44,6 +44,7 @@
 #include "web/axis-web-manual.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
+#include "web/axis-web-private.h"
 #include "web/axis-web-meta-private.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
@@ -843,6 +844,8 @@ typedef struct
 	gboolean               admin;
 	gboolean               may_read;	/* reads, downloads and sends books (axis-books-read.c) */
 	gint64                 user_id;
+	AxisWeb               *web;		/* the shell: borrowed */
+	AxisWebActionRun      *actions;		/* what the other modules say of the work (a request for it) */
 	AxisBooksReadOffer     offer;
 	AxisBooksBookFollows   follows;	/* its series and authors, and the follow that added it */
 	GError                *error;
@@ -863,6 +866,7 @@ book_work_free(gpointer data)
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	axis_books_read_offer_clear(&work->offer);
+	axis_web_actions_run_free(work->actions);
 	axis_books_book_follows_clear(&work->follows);
 	g_clear_error(&work->error);
 	g_free(work);
@@ -880,7 +884,8 @@ book_run(
 		return;
 	/* What is stored is shown at once; a stale record is fetched again in
 	 * the background, for the next time. */
-	if (!axis_meta_get_title(self->meta, work->facts->title_id, 0, &work->answer, &local))
+	if (!axis_meta_get_title_for(self->meta, work->admin ? 0 : work->user_id, work->facts->title_id, 0, &work->answer,
+	        &local))
 		g_debug("books: the record of book %" G_GINT64_FORMAT " could not be read: %s", work->id, local->message);
 	if (work->answer.title != NULL)
 		work->poster = axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(work->answer.title),
@@ -900,6 +905,12 @@ book_run(
 	if (work->may_read && work->facts->has_file &&
 	    !axis_books_read_offer(self, work->id, work->user_id, &work->offer, &work->error))
 		return;
+	if (work->answer.title != NULL && work->web != NULL) {
+		g_autoptr(GPtrArray) shown = g_ptr_array_new();
+
+		g_ptr_array_add(shown, work->answer.title);
+		work->actions = axis_web_actions_collect(axis_web_get_actions(work->web), shown, AXIS_WEB_ACTION_OWN_PAGE);
+	}
 }
 
 /* "EPUB" for a stored format word. */
@@ -1406,6 +1417,13 @@ book_done(
 	}
 	if (title != NULL && title->overview != NULL)
 		ADD(words, text_node(HTMX_NODE(htmx_p_new()), "title-overview", title->overview));
+	/* Request, for a person who may ask for it, and what became of one. */
+	if (work->actions != NULL && title != NULL) {
+		HtmxNode *actions = axis_web_actions_render(work->actions, request, AXIS_WEB_ACTION_OWN_PAGE, title);
+
+		if (actions != NULL)
+			ADD(words, actions);
+	}
 	ADD(head, words);
 	ADD(content, head);
 
@@ -1563,6 +1581,7 @@ handle_book(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work->admin = axis_web_request_is_admin(request);
 	work->may_read = axis_web_request_may_handle_books(request);
 	work->user_id = axis_web_request_get_user_id(request);
+	work->web = axis_web_from_request(request);
 	return axis_books_web_dispatch(user_data, request, book_run, book_done, work, book_work_free);
 }
 
@@ -1757,24 +1776,6 @@ add_pager(const AddWork *work)
 	return HTMX_NODE(foot);
 }
 
-/* "by Ann Example" under a card's overview. */
-static HtmxNode *
-people_line(const AxisMetaTitle *title)
-{
-	g_autoptr(GString) text = NULL;
-	guint i;
-
-	if (title->book == NULL || title->book->credits == NULL || title->book->credits->len == 0)
-		return NULL;
-	text = g_string_new("by ");
-	for (i = 0; i < title->book->credits->len && i < 3; i++) {
-		const AxisMetaBookCredit *credit = g_ptr_array_index(title->book->credits, i);
-
-		g_string_append_printf(text, "%s%s", i > 0 ? ", " : "", credit->name);
-	}
-	return text_node(HTMX_NODE(htmx_p_new()), "card-people", text->str);
-}
-
 static HtmxResponse *
 add_done(
 	AxisBooks   *self,
@@ -1896,7 +1897,8 @@ add_done(
 			} else {
 				corner = NULL;
 			}
-			ADD(grid, axis_web_meta_card_new_full(title, poster, corner, FALSE, NULL, NULL, people_line(title)));
+			ADD(grid, axis_web_meta_card_new_full(title, poster, corner, FALSE, NULL, NULL,
+				axis_web_meta_book_lines(title)));
 		}
 		ADD(form, grid);
 		ADD(content, form);

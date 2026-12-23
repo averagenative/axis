@@ -15,6 +15,7 @@
 
 #include <string.h>
 
+#include "meta/axis-meta-book.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
 
@@ -200,6 +201,34 @@ card_line(const AxisMetaTitle *title)
 	g_autofree gchar *text = title->year > 0 ? g_strdup_printf("%s, %d", kind, title->year) : g_strdup(kind);
 
 	return axis_web_storage_text("title-card-line", text);
+}
+
+HtmxNode *
+axis_web_meta_book_lines(const AxisMetaTitle *title)
+{
+	const AxisMetaBook *book = title->kind == AXIS_META_KIND_BOOK ? title->book : NULL;
+	guint n = book != NULL && book->credits != NULL ? book->credits->len : 0;
+	HtmxDiv *lines;
+	guint i;
+
+	if (book == NULL || (n == 0 && !book->compilation && !book->partial))
+		return NULL;
+	lines = htmx_div_new();
+	if (n > 0) {
+		g_autoptr(GString) text = g_string_new("by ");
+
+		for (i = 0; i < n && i < 3; i++) {
+			const AxisMetaBookCredit *credit = g_ptr_array_index(book->credits, i);
+
+			g_string_append_printf(text, "%s%s", i > 0 ? ", " : "", credit->name);
+		}
+		ADD(lines, axis_web_storage_text("card-people", text->str));
+	}
+	if (book->compilation)
+		ADD(lines, axis_web_storage_text("help", "Several books in one."));
+	else if (book->partial)
+		ADD(lines, axis_web_storage_text("help", "A part of a book."));
+	return HTMX_NODE(lines);
 }
 
 HtmxNode *

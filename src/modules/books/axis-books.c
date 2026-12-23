@@ -1503,8 +1503,41 @@ find_cover(
 }
 
 gboolean
-axis_books_add(
+axis_books_add_prepare(
+	AxisBooks  *self,
+	gint64      asker,
+	gint64      title_id,
+	GError    **error
+){
+	g_autoptr(GError) local = NULL;
+	AxisMetaTitleAnswer answer;
+	gboolean ok;
+
+	/* Its whole record (its people and its editions), when its provider
+	 * answers in time; what is stored is enough when it does not. */
+	if (!axis_meta_get_title_for(self->meta, asker, title_id, AXIS_BOOKS_META_WAIT_MS, &answer, &local)) {
+		if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND)) {
+			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such title");
+			return FALSE;
+		}
+		g_propagate_error(error, g_steal_pointer(&local));
+		return FALSE;
+	}
+	ok = answer.title != NULL && answer.title->kind == AXIS_META_KIND_BOOK;
+	/* (Not for a person beyond their share of look-ups: nothing more is asked
+	 * for them.) */
+	if (ok && !answer.held)
+		find_cover(self, answer.title);
+	axis_meta_title_answer_clear(&answer);
+	if (!ok)
+		return invalid(error, "that title is not a book");
+	return TRUE;
+}
+
+gboolean
+axis_books_add_on(
 	AxisBooks           *self,
+	AxisDbConn          *conn,
 	const AxisBooksAdd  *add,
 	const gchar         *user,
 	gint64              *book_id,
@@ -1518,58 +1551,16 @@ axis_books_add(
 	g_autofree gchar *text = NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	g_autoptr(AxisDbResult) followed = NULL;
-	g_autoptr(GError) local = NULL;
-	AxisMetaTitleAnswer answer;
 	const gchar *params[7];
 	gint64 profile_id = add->profile_id;
-	AxisDbConn *conn;
 	gboolean ok;
 
-	g_return_val_if_fail(self != NULL && add != NULL && book_id != NULL, FALSE);
+	g_return_val_if_fail(self != NULL && conn != NULL && add != NULL && book_id != NULL, FALSE);
 
 	*book_id = 0;
-	/* A follow's: what is stored, of the kind book. */
-	if (add->stored_only) {
-		g_autoptr(AxisDbResult) kind = NULL;
-
-		title = g_strdup_printf("%" G_GINT64_FORMAT, add->title_id);
-		params[0] = title;
-		if (!axis_db_pool_exec(self->pool, "SELECT kind FROM meta_title WHERE id = $1::bigint", 1, params, &kind,
-		        error))
-			return FALSE;
-		if (axis_db_result_get_n_rows(kind) == 0) {
-			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such title");
-			return FALSE;
-		}
-		if (g_strcmp0(axis_db_result_get_text(kind, 0, 0), "book") != 0)
-			return invalid(error, "that title is not a book");
-		g_clear_pointer(&title, g_free);
-		goto stored;
-	}
-	/* Its whole record (its people and its editions), when its provider
-	 * answers in time; what is stored is enough when it does not. */
-	if (!axis_meta_get_title(self->meta, add->title_id, AXIS_BOOKS_META_WAIT_MS, &answer, &local)) {
-		if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND)) {
-			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such title");
-			return FALSE;
-		}
-		g_propagate_error(error, g_steal_pointer(&local));
-		return FALSE;
-	}
-	ok = answer.title != NULL && answer.title->kind == AXIS_META_KIND_BOOK;
-	if (ok)
-		find_cover(self, answer.title);
-	axis_meta_title_answer_clear(&answer);
-	if (!ok)
-		return invalid(error, "that title is not a book");
-
-stored:
-	conn = axis_db_pool_acquire(self->pool, error);
-	if (conn == NULL)
-		return FALSE;
 	title = g_strdup_printf("%" G_GINT64_FORMAT, add->title_id);
 	params[0] = title;
-	ok = axis_db_conn_begin(conn, error) && check_choices(self, conn, &profile_id, add->root_id, error);
+	ok = check_choices(self, conn, &profile_id, add->root_id, error);
 	/* A follow's book: the follow is locked until the book and its record
 	 * are kept, so that a follow that ends meanwhile either waits for them
 	 * or has ended before, and then adds nothing. */
@@ -1581,8 +1572,6 @@ stored:
 		ok = axis_db_conn_exec(conn, "SELECT kind FROM book_follow WHERE id = $1::bigint FOR SHARE", 1, one,
 			&followed, error);
 		if (ok && axis_db_result_get_n_rows(followed) == 0) {
-			axis_db_conn_rollback(conn, NULL);
-			axis_db_pool_release(self->pool, conn);
 			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "the follow has ended");
 			return FALSE;
 		}
@@ -1599,7 +1588,7 @@ stored:
 			user : NULL;
 		params[5] = follow;
 		/* A follow's book is added as its kind ('series', 'author'). */
-		params[6] = followed != NULL ? axis_db_result_get_text(followed, 0, 0) : "hand";
+		params[6] = followed != NULL ? axis_db_result_get_text(followed, 0, 0) : add->by_request ? "request" : "hand";
 		ok = axis_db_conn_exec(conn, "INSERT INTO book (title_id, profile_id, root_id, monitored, added_by, follow_id,"
 			" added_how) VALUES ($1::bigint, $2::bigint, nullif($3::bigint, 0), $4::boolean, $5,"
 			" nullif($6::bigint, 0), $7) ON CONFLICT (title_id) DO NOTHING RETURNING id", 7, params, &result, error);
@@ -1607,11 +1596,10 @@ stored:
 	if (ok && axis_db_result_get_n_rows(result) == 0) {
 		g_autoptr(AxisDbResult) existing = NULL;
 
-		axis_db_conn_rollback(conn, NULL);
-		if (axis_db_conn_exec(conn, "SELECT id FROM book WHERE title_id = $1::bigint", 1, params, &existing, NULL) &&
-		    axis_db_result_get_n_rows(existing) == 1)
+		if (!axis_db_conn_exec(conn, "SELECT id FROM book WHERE title_id = $1::bigint", 1, params, &existing, error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(existing) == 1)
 			axis_db_result_get_int64(existing, 0, 0, book_id);
-		axis_db_pool_release(self->pool, conn);
 		g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_EXISTS, "Axis manages that book already");
 		return FALSE;
 	}
@@ -1670,11 +1658,54 @@ stored:
 			ok = axis_books_calibre_recheck(conn, ids, error);
 		}
 	}
-	ok = ok && axis_db_conn_commit(conn, error);
-	if (!ok) {
-		axis_db_conn_rollback(conn, NULL);
+	if (!ok)
+		*book_id = 0;
+	return ok;
+}
+
+gboolean
+axis_books_add(
+	AxisBooks           *self,
+	const AxisBooksAdd  *add,
+	const gchar         *user,
+	gint64              *book_id,
+	GError             **error
+){
+	AxisDbConn *conn;
+	gboolean ok;
+
+	g_return_val_if_fail(self != NULL && add != NULL && book_id != NULL, FALSE);
+
+	*book_id = 0;
+	/* A follow's: what is stored, of the kind book. */
+	if (add->stored_only) {
+		g_autoptr(AxisDbResult) kind = NULL;
+		g_autofree gchar *title = g_strdup_printf("%" G_GINT64_FORMAT, add->title_id);
+		const gchar *params[] = { title };
+
+		if (!axis_db_pool_exec(self->pool, "SELECT kind FROM meta_title WHERE id = $1::bigint", 1, params, &kind,
+		        error))
+			return FALSE;
+		if (axis_db_result_get_n_rows(kind) == 0) {
+			g_set_error_literal(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_NOT_FOUND, "there is no such title");
+			return FALSE;
+		}
+		if (g_strcmp0(axis_db_result_get_text(kind, 0, 0), "book") != 0)
+			return invalid(error, "that title is not a book");
+	} else if (!axis_books_add_prepare(self, 0, add->title_id, error)) {
+		return FALSE;
+	}
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	ok = axis_db_conn_begin(conn, error) && axis_books_add_on(self, conn, add, user, book_id, error);
+	if (ok && !axis_db_conn_commit(conn, error)) {
+		ok = FALSE;
 		*book_id = 0;
 	}
+	/* (Refused because Axis manages it already: the book is named.) */
+	if (!ok)
+		axis_db_conn_rollback(conn, NULL);
 	axis_db_pool_release(self->pool, conn);
 	return ok;
 }

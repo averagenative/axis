@@ -12,10 +12,32 @@ G_DEFINE_QUARK(axis-requests-error-quark, axis_requests_error)
 
 /* ── Names and words ────────────────────────────────────────────── */
 
+static const AxisRequestsKindInfo kind_infos[AXIS_REQUEST_N_KINDS] = {
+	{ AXIS_REQUEST_MOVIE, "movie", "film", AXIS_META_KIND_FILM, AXIS_MOVIES_MODULE_ID, "Movies", "movies", "movie",
+	  "a movie", "movies", AXIS_REQUESTS_SETTING_MOVIES, AXIS_REQUESTS_SETTING_MOVIES_ROOT,
+	  AXIS_REQUESTS_SETTING_MOVIES_PROFILE },
+	{ AXIS_REQUEST_SERIES, "series", "series", AXIS_META_KIND_SERIES, AXIS_TV_MODULE_ID, "TV", "tv", "series",
+	  "a series", "series", AXIS_REQUESTS_SETTING_SEASONS, AXIS_REQUESTS_SETTING_SERIES_ROOT,
+	  AXIS_REQUESTS_SETTING_SERIES_PROFILE },
+	{ AXIS_REQUEST_BOOK, "book", "book", AXIS_META_KIND_BOOK, AXIS_BOOKS_MODULE_ID, "Books", "books", "book",
+	  "a book", "books", AXIS_REQUESTS_SETTING_BOOKS, AXIS_REQUESTS_SETTING_BOOKS_ROOT,
+	  AXIS_REQUESTS_SETTING_BOOKS_PROFILE }
+};
+
+const AxisRequestsKindInfo *
+axis_requests_kind_info(AxisRequestKind kind)
+{
+	g_return_val_if_fail((guint)kind < AXIS_REQUEST_N_KINDS, NULL);
+
+	return &kind_infos[kind];
+}
+
 const gchar *
 axis_request_kind_name(AxisRequestKind kind)
 {
-	return kind == AXIS_REQUEST_SERIES ? "series" : "movie";
+	const AxisRequestsKindInfo *info = axis_requests_kind_info(kind);
+
+	return info != NULL ? info->name : NULL;
 }
 
 gboolean
@@ -23,13 +45,35 @@ axis_request_kind_from_name(
 	const gchar     *name,
 	AxisRequestKind *kind
 ){
-	if (g_strcmp0(name, "movie") == 0)
-		*kind = AXIS_REQUEST_MOVIE;
-	else if (g_strcmp0(name, "series") == 0)
-		*kind = AXIS_REQUEST_SERIES;
-	else
-		return FALSE;
-	return TRUE;
+	guint i;
+
+	for (i = 0; name != NULL && i < AXIS_REQUEST_N_KINDS; i++) {
+		if (strcmp(name, kind_infos[i].name) == 0) {
+			*kind = kind_infos[i].kind;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+gboolean
+axis_requests_kind_of_row(
+	const gchar      *name,
+	AxisRequestKind  *kind,
+	GError          **error
+){
+	if (axis_request_kind_from_name(name, kind))
+		return TRUE;
+	/* (A row that a newer version wrote.) */
+	g_set_error(error, AXIS_DB_ERROR, AXIS_DB_ERROR_QUERY, "a request is of the kind \"%s\", which this version of Axis "
+		"does not know", name != NULL ? name : "");
+	return FALSE;
+}
+
+gboolean
+axis_request_kind_in_portal(AxisRequestKind kind)
+{
+	return kind == AXIS_REQUEST_MOVIE || kind == AXIS_REQUEST_SERIES;
 }
 
 static const gchar *const decision_names[] = { "waiting", "approved", "declined", "withdrawn", "replaced", "removed" };
@@ -138,10 +182,22 @@ axis_request_info_words(const AxisRequestInfo *info)
 	case AXIS_REQUEST_STATE_APPROVED: {
 		const gchar *approved = g_strcmp0(info->approved_how, "auto") == 0 ? "Approved automatically" : "Approved";
 
+		/* (A book's.)  Never that Axis looks for it when it does not. */
+		if (info->kind == AXIS_REQUEST_BOOK && info->kind_off)
+			return g_strdup(approved);
+		if (info->stopped)
+			return g_strdup_printf("%s: Axis is not looking for it at the moment", approved);
 		/* Not out yet: when Axis looks for it, not that it does (issue
 		 * 80). */
 		if (info->out == AXIS_REQUEST_OUT_UNKNOWN)
 			return g_strdup_printf("%s: Axis looks for it when it is released; no date is known yet", approved);
+		if (info->out != AXIS_REQUEST_OUT_YES && info->kind == AXIS_REQUEST_BOOK) {
+			g_autofree gchar *when = axis_book_date_text(info->looks_from, info->looks_precision);
+
+			/* No nearer than the provider says: "in March 2027". */
+			return g_strdup_printf("%s: Axis looks for it when it is out, expected %s %s", approved,
+				info->looks_precision == AXIS_META_DATE_DAY ? "on" : "in", when != NULL ? when : info->looks_from);
+		}
 		if (info->out != AXIS_REQUEST_OUT_YES)
 			return g_strdup_printf("%s: Axis looks for it when it is released, expected %s", approved,
 				info->looks_from);
@@ -255,17 +311,34 @@ window_this(AxisRequestWindow window)
 	}
 }
 
+const AxisRequestAllowance *
+axis_request_quota_of(
+	const AxisRequestQuota *quota,
+	AxisRequestKind         kind
+){
+	switch (kind) {
+	case AXIS_REQUEST_MOVIE:
+		return &quota->movies;
+	case AXIS_REQUEST_SERIES:
+		return &quota->seasons;
+	case AXIS_REQUEST_BOOK:
+		return &quota->books;
+	}
+	g_return_val_if_reached(NULL);
+}
+
 gchar *
 axis_request_quota_words(
 	const AxisRequestQuota *quota,
 	AxisRequestKind         kind
 ){
-	const AxisRequestAllowance *allowance = kind == AXIS_REQUEST_SERIES ? &quota->seasons : &quota->movies;
+	const AxisRequestAllowance *allowance = axis_request_quota_of(quota, kind);
 
+	g_return_val_if_fail(allowance != NULL, NULL);
 	if (allowance->unlimited)
 		return g_strdup("No limit");
 	if (allowance->limit == 0)
-		return g_strdup_printf("None: you cannot ask for %s", kind == AXIS_REQUEST_SERIES ? "series" : "movies");
+		return g_strdup_printf("None: you cannot ask for %s", axis_requests_kind_info(kind)->many);
 	return g_strdup_printf("%u of %u left %s", allowance->left, allowance->limit, window_this(quota->window));
 }
 
@@ -333,6 +406,15 @@ axis_requests_lock_title(
 	const gchar *params[] = { id };
 
 	return axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock(" LOCK_KEY("axis.request.title") ")", 1, params, NULL,
+		error);
+}
+
+gboolean
+axis_requests_lock_books(
+	AxisDbConn  *conn,
+	GError     **error
+){
+	return axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock(hashtext('axis.request.books'), 0)", 0, NULL, NULL,
 		error);
 }
 
@@ -433,6 +515,9 @@ static const AxisSettingInfo settings_table[] = {
 	  "How many seasons of series a person may ask for in one window: a request for three seasons counts three. 0: "
 	  "nobody can ask for series unless they have a limit of their own.", 0, "5", 0, AXIS_REQUESTS_MAX_LIMIT, 0, 0,
 	  NULL },
+	{ AXIS_REQUESTS_SETTING_BOOKS, AXIS_SETTING_INTEGER, "Book requests for each person in that time",
+	  "How many books a person may ask for in one window, while the Books module is on. 0: nobody can ask for books "
+	  "unless they have a limit of their own.", 0, "5", 0, AXIS_REQUESTS_MAX_LIMIT, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_AUTO_SEASONS, AXIS_SETTING_INTEGER, "Most seasons approved automatically in one request",
 	  "For a person whose series requests are approved automatically: a request that lists more seasons than this "
 	  "waits for an administrator.", 0, "3", 1, AXIS_REQUESTS_MAX_SEASONS, 0, 0, NULL },
@@ -447,6 +532,12 @@ static const AxisSettingInfo settings_table[] = {
 	  "the Requests page, under People. Automatic approval still needs the default library folder and quality "
 	  "profile for series and is still bounded by the person's limit and by the most seasons approved automatically "
 	  "in one request.", 0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_REQUESTS_SETTING_NEW_AUTO_BOOKS, AXIS_SETTING_BOOLEAN, "Approve book requests automatically for new accounts",
+	  "On: a new account starts with automatic approval of its book requests switched on. Off: its book requests "
+	  "wait for an administrator. Changing this changes nothing for accounts that exist: change theirs on the "
+	  "Requests page, under People. Automatic approval still needs the default library folder and format profile for "
+	  "books and is still bounded by the person's limit. A book that holds several books, that is a part of one, or "
+	  "that looks like one Axis has always waits for an administrator.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_SHOW_WHO, AXIS_SETTING_BOOLEAN, "Show people who asked for a title",
 	  "On: beside a requested title, everyone who can ask sees the name of the person who asked. Off: only "
 	  "administrators and that person do.", 0, "true", 0, 0, 0, 0, NULL },
@@ -464,6 +555,11 @@ static const AxisSettingInfo settings_table[] = {
 	  "administrator.", 0, "0", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_SERIES_PROFILE, AXIS_SETTING_INTEGER, "Quality profile for requested series (its number)",
 	  "Set on the Requests page, under Defaults. 0: none.", 0, "0", 0, 0, 0, 0, NULL },
+	{ AXIS_REQUESTS_SETTING_BOOKS_ROOT, AXIS_SETTING_INTEGER, "Library folder for requested books (its number)",
+	  "Set on the Requests page, under Defaults, while the Books module is on. 0: none, so every book request asks "
+	  "the approving administrator.", 0, "0", 0, 0, 0, 0, NULL },
+	{ AXIS_REQUESTS_SETTING_BOOKS_PROFILE, AXIS_SETTING_INTEGER, "Format profile for requested books (its number)",
+	  "Set on the Requests page, under Defaults, while the Books module is on. 0: none.", 0, "0", 0, 0, 0, 0, NULL },
 	{ AXIS_REQUESTS_SETTING_PORTAL_DAY, AXIS_SETTING_INTEGER, "Requests through the request portal in one day",
 	  "What all requests made through the request portal may count in one calendar day, whoever made them: a movie "
 	  "counts one and each season one. Beyond it the portal's requests are refused until the next day. It bounds what "
@@ -525,6 +621,7 @@ axis_requests_new(
 	AxisMeta         *meta,
 	AxisMovies       *movies,
 	AxisTv           *tv,
+	AxisBooks        *books,
 	AxisStorage      *storage,
 	AxisQualityStore *quality
 ){
@@ -541,6 +638,7 @@ axis_requests_new(
 	self->meta = axis_meta_ref(meta);
 	self->movies = movies != NULL ? axis_movies_ref(movies) : NULL;
 	self->tv = tv != NULL ? axis_tv_ref(tv) : NULL;
+	self->books = books != NULL ? axis_books_ref(books) : NULL;
 	self->storage = storage != NULL ? axis_storage_ref(storage) : NULL;
 	self->quality = quality != NULL ? axis_quality_store_ref(quality) : NULL;
 	/* A requested title, and one closed to requests, is kept and kept fresh. */
@@ -566,6 +664,7 @@ axis_requests_unref(AxisRequests *self)
 	g_clear_pointer(&self->meta, axis_meta_unref);
 	g_clear_pointer(&self->movies, axis_movies_unref);
 	g_clear_pointer(&self->tv, axis_tv_unref);
+	g_clear_pointer(&self->books, axis_books_unref);
 	g_clear_pointer(&self->storage, axis_storage_unref);
 	g_clear_pointer(&self->quality, axis_quality_store_unref);
 	g_clear_pointer(&self->zone, g_time_zone_unref);
@@ -682,10 +781,10 @@ axis_requests_portal_today(
 	axis_request_window_bounds(local, axis_requests_now(self), AXIS_REQUEST_WINDOW_DAY, &start, &end);
 	from = axis_requests_int_text(start);
 	params[0] = from;
-	/* As the ask's own count (axis-requests-ask.c): a movie one, a season one
-	 * each, whoever made them and whatever became of them. */
-	if (!axis_db_pool_exec(self->pool, "SELECT coalesce(sum(CASE WHEN r.kind = 'movie' THEN 1 ELSE (SELECT count(*) FROM"
-	        " request_season s WHERE s.request_id = r.id) END), 0) FROM request r WHERE r.via = 'portal'"
+	/* As the ask's own count (axis-requests-ask.c): a season one each, any
+	 * other title one, whoever made them and whatever became of them. */
+	if (!axis_db_pool_exec(self->pool, "SELECT coalesce(sum(CASE WHEN r.kind = 'series' THEN (SELECT count(*) FROM"
+	        " request_season s WHERE s.request_id = r.id) ELSE 1 END), 0) FROM request r WHERE r.via = 'portal'"
 	        " AND r.created_at >= " AXIS_REQUESTS_TS(1), 1, params, &result, error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, counted);
@@ -697,11 +796,23 @@ axis_requests_kind_on(
 	AxisRequests    *self,
 	AxisRequestKind  kind
 ){
-	const gchar *id = kind == AXIS_REQUEST_SERIES ? AXIS_TV_MODULE_ID : AXIS_MOVIES_MODULE_ID;
+	const AxisRequestsKindInfo *info = axis_requests_kind_info(kind);
+	gconstpointer module = NULL;
 
-	if (kind == AXIS_REQUEST_SERIES ? self->tv == NULL : self->movies == NULL)
+	switch (kind) {
+	case AXIS_REQUEST_MOVIE:
+		module = self->movies;
+		break;
+	case AXIS_REQUEST_SERIES:
+		module = self->tv;
+		break;
+	case AXIS_REQUEST_BOOK:
+		module = self->books;
+		break;
+	}
+	if (info == NULL || module == NULL)
 		return FALSE;
-	return self->registry == NULL || axis_module_registry_is_enabled(self->registry, id);
+	return self->registry == NULL || axis_module_registry_is_enabled(self->registry, info->module_id);
 }
 
 void
@@ -782,10 +893,10 @@ axis_requests_get_module(void)
 		info.name = "Requests";
 		info.register_routes = register_routes;
 		info.nav_entries = nav_entries;
-		info.description = "People who are not administrators ask for a movie or for seasons of a series, and an "
-			"administrator approves or declines on the Requests page. An approved request adds the title with "
-			"the folder and the quality profile the administrator set, and starts its search. Each person has a "
-			"limit for each kind over a day, a week or a month.";
+		info.description = "People who are not administrators ask for a movie, for seasons of a series or, while the "
+			"Books module is on, for a book, and an administrator approves or declines on the Requests page. An "
+			"approved request adds the title with the folder and the profile the administrator set, and Axis "
+			"searches for it. Each person has a limit for each kind over a day, a week or a month.";
 		info.settings = settings_table;
 		info.depends_on = depends;
 	}

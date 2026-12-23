@@ -378,6 +378,16 @@ static const Case cases[] = {
 	{ "requests.portal_peers_overlap", "", 1, "-", NULL, NULL, 0, NULL,
 	  "The request portal and the trusted reverse proxies no longer share an address.", T },
 	{ "requests.waiting", "", 2, "-", NULL, NULL, 0, NULL, "No request waits for approval now, down from 2.", T },
+	{ "requests.waiting_book", "4", 1, "-", NULL, "Gull", 0, NULL, "The request for the book Gull no longer waits for "
+	  "approval.", T },
+	{ "requests.waiting_book", "4", 1, "-", NULL, NULL, 0, NULL, "The request for the book no longer waits for approval.",
+	  F },
+	{ "requests.waiting_book", "4", 1, "grouped", NULL, "Gull", 0, NULL, "The book Gull no longer has a notice of its "
+	  "own: more than five requests for books wait for approval, and one notice counts them all.", T },
+	{ "requests.waiting_book", "", 6, "split", NULL, NULL, 0, NULL,
+	  "Five or fewer requests for books wait for approval now, down from 6, and each has its own notice.", T },
+	{ "requests.waiting_book", "", 6, "-", NULL, NULL, 0, NULL, "No request for a book waits for approval now, down from "
+	  "6.", T },
 	{ "sandbox.partial", "", 1, "-", NULL, NULL, 0, NULL, "Axis no longer runs the helper programs in a partial sandbox.",
 	  T },
 	{ "sandbox.refused", "", 1, "-", NULL, NULL, 0, NULL, "The sandbox no longer stops the helper programs from running.",

@@ -18,6 +18,10 @@
  * A placing never removes what it added: a series whose season could not be
  * monitored stays, with the seasons monitored so far, the request says why,
  * and "Try adding it again" completes it.
+ *
+ * A book is not placed after the commit: its module adds it on the decision's
+ * own connection (axis_requests_add_book_on()), so an approval that cannot
+ * add decides nothing, and there is nothing to try again.
  */
 
 #include "requests/axis-requests-private.h"
@@ -69,8 +73,7 @@ find_ref(
 		return no_such_request(error);
 	axis_db_result_get_int64(result, 0, 0, &ref->id);
 	axis_db_result_get_int64(result, 0, 1, &ref->title_id);
-	axis_request_kind_from_name(axis_db_result_get_text(result, 0, 2), &ref->kind);
-	return TRUE;
+	return axis_requests_kind_of_row(axis_db_result_get_text(result, 0, 2), &ref->kind, error);
 }
 
 /* The request's row locked, inside a transaction with its title locked:
@@ -90,7 +93,7 @@ lock_request(
 	const gchar *params[] = { id };
 
 	if (!axis_db_conn_exec(conn, "SELECT decision, coalesce(requested_by, 0),"
-	        " added_at IS NOT NULL AND coalesce(movie_id, series_id) IS NOT NULL FROM request WHERE id = $1::bigint"
+	        " added_at IS NOT NULL AND coalesce(movie_id, series_id, book_id) IS NOT NULL FROM request WHERE id = $1::bigint"
 	        " FOR UPDATE", 1, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
@@ -200,13 +203,14 @@ find_managed(
 	gint64          *managed_id,
 	GError         **error
 ){
+	const AxisRequestsKindInfo *info = axis_requests_kind_info(kind);
 	g_autofree gchar *title = axis_requests_int_text(title_id);
+	g_autofree gchar *sql = g_strdup_printf("SELECT id FROM %s WHERE title_id = $1::bigint", info->table);
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[] = { title };
 
 	*managed_id = 0;
-	if (!axis_db_pool_exec(self->pool, kind == AXIS_REQUEST_SERIES ? "SELECT id FROM series WHERE title_id = $1::bigint" :
-	        "SELECT id FROM movie WHERE title_id = $1::bigint", 1, params, &result, error))
+	if (!axis_db_pool_exec(self->pool, sql, 1, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) > 0)
 		axis_db_result_get_int64(result, 0, 0, managed_id);
@@ -383,7 +387,11 @@ place_locked(
 	if (axis_db_result_get_n_rows(result) == 0)
 		return TRUE;
 	axis_db_result_get_int64(result, 0, 0, &title_id);
-	axis_request_kind_from_name(axis_db_result_get_text(result, 0, 1), &kind);
+	if (!axis_requests_kind_of_row(axis_db_result_get_text(result, 0, 1), &kind, error))
+		return FALSE;
+	/* (Nobody asks for this: a book is added with its request's approval.) */
+	if (kind == AXIS_REQUEST_BOOK)
+		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "a book is added when its request is approved");
 	axis_db_result_get_int64(result, 0, 2, &root_id);
 	axis_db_result_get_int64(result, 0, 3, &profile_id);
 	user = g_strdup(axis_db_result_get_text(result, 0, 4));
@@ -391,8 +399,7 @@ place_locked(
 	g_clear_pointer(&result, axis_db_result_free);
 
 	if (!axis_requests_kind_on(self, kind)) {
-		problem = g_strdup(kind == AXIS_REQUEST_SERIES ? "The TV module is switched off." :
-			"The Movies module is switched off.");
+		problem = g_strdup_printf("The %s module is switched off.", axis_requests_kind_info(kind)->module_name);
 	} else {
 		/* A title Axis has already needs no folder: it keeps its own. */
 		if (!find_managed(self, kind, title_id, &managed_id, error))
@@ -467,11 +474,80 @@ axis_requests_place_numbered(
 	return ok;
 }
 
+/* ── A book, added with the decision ────────────────────────────── */
+
+gboolean
+axis_requests_open_books(
+	AxisDbConn  *conn,
+	gint64       title_id,
+	GArray     **title_ids,
+	GError     **error
+){
+	g_autofree gchar *title = axis_requests_int_text(title_id);
+	g_autoptr(AxisDbResult) result = NULL;
+	const gchar *params[] = { title };
+	guint i;
+
+	*title_ids = NULL;
+	if (!axis_db_conn_exec(conn, "SELECT title_id FROM request WHERE kind = 'book' AND decision IN ('waiting', 'approved')"
+	        " AND title_id <> $1::bigint", 1, params, &result, error))
+		return FALSE;
+	*title_ids = g_array_new(FALSE, FALSE, sizeof(gint64));
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		gint64 id = 0;
+
+		axis_db_result_get_int64(result, i, 0, &id);
+		g_array_append_val(*title_ids, id);
+	}
+	return TRUE;
+}
+
+gboolean
+axis_requests_add_book_on(
+	AxisRequests  *self,
+	AxisDbConn    *conn,
+	gint64         title_id,
+	gint64         root_id,
+	gint64         profile_id,
+	const gchar   *admin,
+	gint64        *book_id,
+	GError       **error
+){
+	g_autofree gchar *how = admin != NULL ? g_strdup_printf("Added by a request that %s approved.", admin) :
+		g_strdup("Added by a request that was approved automatically.");
+	g_autofree gchar *again = admin != NULL ? g_strdup_printf("Looked for again: %s approved a request for it.", admin) :
+		g_strdup("Looked for again: a request for it was approved automatically.");
+	g_autoptr(GError) local = NULL;
+	AxisBooksAdd add;
+
+	memset(&add, 0, sizeof(add));
+	add.title_id = title_id;
+	add.root_id = root_id;
+	add.profile_id = profile_id;
+	add.monitored = TRUE;
+	add.how = how;
+	add.by_request = TRUE;
+	if (axis_books_add_on(self->books, conn, &add, admin, book_id, &local))
+		return TRUE;
+	/* Managed already: that book is it.  One that a person stopped, or that
+	 * has no folder, is looked for again; the folder and the profile that it
+	 * has are its own. */
+	if (g_error_matches(local, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_EXISTS) && *book_id != 0)
+		return axis_books_look_again_on(self->books, conn, *book_id, root_id, admin, again, error);
+	if (local != NULL && local->domain == AXIS_BOOKS_ERROR) {
+		g_set_error_literal(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID, local->message);
+		return FALSE;
+	}
+	g_propagate_error(error, g_steal_pointer(&local));
+	return FALSE;
+}
+
 /* ── Approving ──────────────────────────────────────────────────── */
 
 /* A folder given for an approval must be one of the request's kind.  One that
  * does not exist (any more) passes: it is recorded as none, and the request
- * then says that its folder is gone. */
+ * then says that its folder is gone.  (A book's is refused then, by the
+ * Books module, as is an import folder's or a Calibre library's.) */
 static gboolean
 folder_of_kind(
 	AxisDbConn       *conn,
@@ -488,9 +564,11 @@ folder_of_kind(
 	if (!axis_db_conn_exec(conn, "SELECT media_type FROM library_root WHERE id = $1::bigint", 1, params, &found, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(found) > 0 &&
-	    g_strcmp0(axis_db_result_get_text(found, 0, 0), kind == AXIS_REQUEST_SERIES ? "tv" : "movies") != 0)
-		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, kind == AXIS_REQUEST_SERIES ?
-			"that library folder is not one for series" : "that library folder is not one for movies");
+	    g_strcmp0(axis_db_result_get_text(found, 0, 0), axis_requests_kind_info(kind)->media) != 0) {
+		g_set_error(error, AXIS_REQUESTS_ERROR, AXIS_REQUESTS_ERROR_INVALID, "that library folder is not one for %s",
+			axis_requests_kind_info(kind)->many);
+		return FALSE;
+	}
 	return TRUE;
 }
 
@@ -504,6 +582,48 @@ typedef struct
 	Ref          ref;
 	const gchar *numbering;	/* a series': "tmdb", or NULL for the default */
 } Approval;
+
+/* The rest of an approval of a book, its request's row locked: the add and
+ * the decision, which the caller's transaction commits together. */
+static gboolean
+approve_book_on(
+	AxisRequests    *self,
+	AxisDbConn      *conn,
+	const Approval  *approval,
+	gint64           root_id,
+	gint64           profile_id,
+	GError         **error
+){
+	g_autofree gchar *id = axis_requests_int_text(approval->ref.id);
+	g_autofree gchar *now = axis_requests_int_text(axis_requests_now(self));
+	g_autofree gchar *root = axis_requests_int_text(root_id);
+	g_autofree gchar *profile = axis_requests_int_text(profile_id);
+	g_autofree gchar *book = NULL;
+	g_autoptr(AxisDbResult) row = NULL;
+	const gchar *params[6];
+	gint64 title_id = 0;
+	gint64 book_id = 0;
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT title_id FROM request WHERE id = $1::bigint", 1, params, &row, error))
+		return FALSE;
+	/* (Its record was joined to another between the look and the lock: the
+	 * next press finds it there.) */
+	axis_db_result_get_int64(row, 0, 0, &title_id);
+	if (title_id != approval->ref.title_id)
+		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the book's record changed at this moment; approve it again");
+	if (!axis_requests_add_book_on(self, conn, title_id, root_id, profile_id, approval->admin, &book_id, error))
+		return FALSE;
+	params[1] = approval->admin;
+	params[2] = now;
+	params[3] = root;
+	params[4] = profile;
+	params[5] = book = axis_requests_int_text(book_id);
+	return axis_db_conn_exec(conn, "UPDATE request SET decision = 'approved', approved_how = 'admin', decided_by = $2,"
+		" decided_at = " AXIS_REQUESTS_TS(3) ", wait_reason = NULL, added_at = " AXIS_REQUESTS_TS(3) ","
+		" root_id = $4::bigint, book_profile_id = $5::bigint, book_id = $6::bigint WHERE id = $1::bigint", 6, params, NULL,
+		error);
+}
 
 static gboolean
 approve_body(
@@ -520,6 +640,8 @@ approve_body(
 	g_autofree gchar *now = axis_requests_int_text(axis_requests_now(self));
 	const gchar *media = NULL;
 	AxisRequestDefaults defaults;
+	gint64 default_root = 0;
+	gint64 default_profile = 0;
 	gint64 root_id = approval->root_id;
 	gint64 profile_id = approval->profile_id;
 	gboolean placed = FALSE;
@@ -529,15 +651,16 @@ approve_body(
 	    !lock_request(conn, &approval->ref, &decision, NULL, &placed, error))
 		return FALSE;
 	id = axis_requests_int_text(approval->ref.id);
-	media = approval->ref.kind == AXIS_REQUEST_SERIES ? "tv" : "movies";
+	media = axis_requests_kind_info(approval->ref.kind)->media;
 	if (approval->again) {
 		const gchar *params[4];
 
 		if (g_strcmp0(decision, "approved") != 0)
 			return refuse(error, AXIS_REQUESTS_ERROR_DECIDED, "the request is not an approved one");
 		/* Only a title that was never added, or is gone: what an
-		 * administrator changed since was changed on purpose. */
-		if (placed)
+		 * administrator changed since was changed on purpose.  (An approved
+		 * request for a book always has its book.) */
+		if (placed || approval->ref.kind == AXIS_REQUEST_BOOK)
 			return refuse(error, AXIS_REQUESTS_ERROR_DECIDED, "its title was added and is still in Axis");
 		if (!folder_of_kind(conn, root_id, approval->ref.kind, error) ||
 		    !axis_requests_defaults_read(self, conn, &defaults, error))
@@ -555,10 +678,9 @@ approve_body(
 			return FALSE;
 		g_clear_pointer(&root, g_free);
 		g_clear_pointer(&profile, g_free);
-		params[1] = root = axis_requests_int_text(approval->ref.kind == AXIS_REQUEST_SERIES ? defaults.series_root :
-			defaults.movies_root);
-		params[2] = profile = axis_requests_int_text(approval->ref.kind == AXIS_REQUEST_SERIES ? defaults.series_profile :
-			defaults.movies_profile);
+		axis_requests_default_of(&defaults, approval->ref.kind, &default_root, &default_profile);
+		params[1] = root = axis_requests_int_text(default_root);
+		params[2] = profile = axis_requests_int_text(default_profile);
 		return axis_db_conn_exec(conn, "UPDATE request SET"
 			" root_id = coalesce(root_id, (SELECT id FROM library_root WHERE id = $2::bigint AND media_type = $4)),"
 			" quality_profile_id = coalesce(quality_profile_id, (SELECT id FROM quality_profile WHERE id = $3::bigint))"
@@ -571,14 +693,19 @@ approve_body(
 	if (root_id == 0 || profile_id == 0) {
 		if (!axis_requests_defaults_read(self, conn, &defaults, error))
 			return FALSE;
+		axis_requests_default_of(&defaults, approval->ref.kind, &default_root, &default_profile);
 		if (root_id == 0)
-			root_id = approval->ref.kind == AXIS_REQUEST_SERIES ? defaults.series_root : defaults.movies_root;
+			root_id = default_root;
 		if (profile_id == 0)
-			profile_id = approval->ref.kind == AXIS_REQUEST_SERIES ? defaults.series_profile : defaults.movies_profile;
+			profile_id = default_profile;
 	}
 	/* Nothing is approved until both are chosen. */
 	if (root_id == 0 || profile_id == 0)
-		return refuse(error, AXIS_REQUESTS_ERROR_PLACEMENT, "choose a library folder and a quality profile for it");
+		return refuse(error, AXIS_REQUESTS_ERROR_PLACEMENT, approval->ref.kind == AXIS_REQUEST_BOOK ?
+			"choose a library folder and a format profile for it" :
+			"choose a library folder and a quality profile for it");
+	if (approval->ref.kind == AXIS_REQUEST_BOOK)
+		return approve_book_on(self, conn, approval, root_id, profile_id, error);
 	{
 		const gchar *params[] = {
 			id, approval->admin, now, root = axis_requests_int_text(root_id),
@@ -596,6 +723,43 @@ approve_body(
 	}
 }
 
+/*
+ * Before the approval of a book, while no connection is held: its module is
+ * on, and its whole record is read when its provider answers in time.  A
+ * request that is not a book's, or that is not there, is the transaction's to
+ * answer.
+ */
+static gboolean
+approve_book_ready(
+	AxisRequests    *self,
+	const Approval  *approval,
+	GError         **error
+){
+	g_autoptr(GError) local = NULL;
+	AxisDbConn *conn;
+	gint64 managed_id = 0;
+	gboolean found;
+	Ref ref;
+
+	conn = axis_db_pool_acquire(self->pool, error);
+	if (conn == NULL)
+		return FALSE;
+	found = find_ref(conn, approval->public_id, &ref, error);
+	axis_db_pool_release(self->pool, conn);
+	if (!found)
+		return FALSE;
+	if (ref.kind != AXIS_REQUEST_BOOK || approval->again)
+		return TRUE;
+	if (!axis_requests_kind_on(self, AXIS_REQUEST_BOOK))
+		return refuse(error, AXIS_REQUESTS_ERROR_KIND_OFF, "the Books module is switched off, and a book cannot be added "
+			"while it is; switch it on to approve the request, or decline it");
+	if (!find_managed(self, AXIS_REQUEST_BOOK, ref.title_id, &managed_id, error))
+		return FALSE;
+	if (managed_id == 0 && !axis_books_add_prepare(self->books, 0, ref.title_id, &local))
+		g_debug("requests: a book's record was not read before its add: %s", local->message);
+	return TRUE;
+}
+
 static gboolean
 approve(
 	AxisRequests  *self,
@@ -607,10 +771,17 @@ approve(
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "an approval is an administrator's");
 	if (approval->root_id < 0 || approval->profile_id < 0)
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such folder or profile");
-	if (!in_transaction(self, "approving a request", approve_body, approval, error))
+	if (!approve_book_ready(self, approval, error) ||
+	    !in_transaction(self, "approving a request", approve_body, approval, error))
 		return FALSE;
 	if (approval->numbering != NULL && approval->ref.kind != AXIS_REQUEST_SERIES)
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "a movie has no numbering");
+	/* A book was added with the decision. */
+	if (approval->ref.kind == AXIS_REQUEST_BOOK) {
+		if (added != NULL)
+			*added = TRUE;
+		return TRUE;
+	}
 	return axis_requests_place_numbered(self, approval->ref.id, approval->numbering, added, error);
 }
 
@@ -685,8 +856,8 @@ close_on(
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[] = { title, admin, now };
 
-	if (!axis_db_conn_exec(conn, "WITH t AS (SELECT id, CASE kind WHEN 'series' THEN 'series' ELSE 'movie' END AS kind"
-	        " FROM meta_title WHERE id = $1::bigint AND kind IN ('film', 'series')),"
+	if (!axis_db_conn_exec(conn, "WITH t AS (SELECT id, CASE kind WHEN 'film' THEN 'movie' ELSE kind END AS kind"
+	        " FROM meta_title WHERE id = $1::bigint AND kind IN ('film', 'series', 'book')),"
 	        " i AS (INSERT INTO request_closed_title (title_id, kind, closed_by, closed_at)"
 	        "  SELECT t.id, t.kind, $2, " AXIS_REQUESTS_TS(3) " FROM t ON CONFLICT (title_id) DO NOTHING)"
 	        " SELECT count(*) FROM t", 3, params, &result, error))
@@ -825,7 +996,7 @@ axis_requests_withdraw_locked(
 			if (!axis_requests_lock_person(conn, follower_id, error) ||
 			    !axis_requests_quota_on(self, conn, follower_id, &quota, &found, error))
 				return FALSE;
-			allowance = kind == AXIS_REQUEST_SERIES ? &quota.seasons : &quota.movies;
+			allowance = axis_request_quota_of(&quota, kind);
 			if (found && (allowance->unlimited || need <= allowance->left)) {
 				g_autofree gchar *user = axis_requests_int_text(follower_id);
 				const gchar *take[] = { id, user, axis_db_result_get_text(follower, 0, 1), now };
@@ -873,8 +1044,10 @@ withdraw_body(
 	if (!find_ref(conn, withdrawal->public_id, &ref, error) || !axis_requests_lock_title(conn, ref.title_id, error) ||
 	    !lock_request(conn, &ref, &decision, &by, NULL, error))
 		return FALSE;
-	/* Another person's request: the answer of one that does not exist. */
-	if (by != withdrawal->user_id || withdrawal->user_id == 0)
+	/* Another person's request: the answer of one that does not exist.  Also
+	 * a person's own for a book while Books is off: nobody is told of it. */
+	if (by != withdrawal->user_id || withdrawal->user_id == 0 ||
+	    (ref.kind == AXIS_REQUEST_BOOK && !axis_requests_kind_on(self, ref.kind)))
 		return no_such_request(error);
 	if (g_strcmp0(decision, "waiting") != 0)
 		return refuse(error, AXIS_REQUESTS_ERROR_DECIDED, "the request is no longer waiting");
@@ -907,12 +1080,13 @@ axis_requests_unfollow(
 ){
 	g_autofree gchar *user = axis_requests_int_text(user_id);
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[] = { public_id, user };
+	const gchar *params[] = { public_id, user, axis_requests_kind_on(self, AXIS_REQUEST_BOOK) ? "t" : "f" };
 
 	if (public_id == NULL || strlen(public_id) != 22 || !g_utf8_validate(public_id, -1, NULL))
 		return no_such_request(error);
 	if (!axis_db_pool_exec(self->pool, "DELETE FROM request_follower f USING request r WHERE r.id = f.request_id"
-	        " AND r.public_id = $1 AND f.user_id = $2::bigint", 2, params, &result, error))
+	        " AND r.public_id = $1 AND f.user_id = $2::bigint AND (r.kind <> 'book' OR $3::boolean)", 3, params, &result,
+	        error))
 		return FALSE;
 	if (axis_db_result_get_affected_rows(result) == 0)
 		return no_such_request(error);
@@ -971,7 +1145,8 @@ axis_requests_account_gone(
 		gone.user_id = user_id;
 		axis_db_result_get_int64(waiting, i, 0, &gone.ref.id);
 		axis_db_result_get_int64(waiting, i, 1, &gone.ref.title_id);
-		axis_request_kind_from_name(axis_db_result_get_text(waiting, i, 2), &gone.ref.kind);
+		if (!axis_requests_kind_of_row(axis_db_result_get_text(waiting, i, 2), &gone.ref.kind, error))
+			return FALSE;
 		if (!in_transaction(self, "withdrawing the requests of a deleted account", gone_body, &gone, error))
 			return FALSE;
 	}
@@ -991,17 +1166,23 @@ axis_requests_set_person(
 	g_autofree gchar *id = axis_requests_int_text(person->id);
 	g_autofree gchar *movies = person->movies_limit >= 0 ? axis_requests_int_text(person->movies_limit) : NULL;
 	g_autofree gchar *seasons = person->seasons_limit >= 0 ? axis_requests_int_text(person->seasons_limit) : NULL;
+	g_autofree gchar *books = person->books_limit >= 0 ? axis_requests_int_text(person->books_limit) : NULL;
 	g_autoptr(AxisDbResult) result = NULL;
 	const gchar *params[] = {
-		id, person->auto_movies ? "t" : "f", person->auto_series ? "t" : "f", movies, seasons
+		id, person->auto_movies ? "t" : "f", person->auto_series ? "t" : "f", movies, seasons,
+		person->keep_books ? "t" : "f", person->auto_books ? "t" : "f", books
 	};
 
 	if (person->movies_limit > AXIS_REQUESTS_MAX_LIMIT || person->seasons_limit > AXIS_REQUESTS_MAX_LIMIT ||
-	    person->movies_limit < -1 || person->seasons_limit < -1)
+	    person->movies_limit < -1 || person->seasons_limit < -1 ||
+	    (!person->keep_books && (person->books_limit > AXIS_REQUESTS_MAX_LIMIT || person->books_limit < -1)))
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "a limit is a number from 0 to 1000");
 	if (!axis_db_pool_exec(self->pool, "UPDATE app_user SET request_auto_movies = $2::boolean,"
 	        " request_auto_series = $3::boolean, request_movies_limit = $4::integer,"
-	        " request_seasons_limit = $5::integer, updated_at = now() WHERE id = $1::bigint", 5, params, &result, error))
+	        " request_seasons_limit = $5::integer,"
+	        " request_auto_books = CASE WHEN $6::boolean THEN request_auto_books ELSE $7::boolean END,"
+	        " request_books_limit = CASE WHEN $6::boolean THEN request_books_limit ELSE $8::integer END,"
+	        " updated_at = now() WHERE id = $1::bigint", 8, params, &result, error))
 		return FALSE;
 	if (axis_db_result_get_affected_rows(result) == 0)
 		return refuse(error, AXIS_REQUESTS_ERROR_NOT_FOUND, "there is no such account");
@@ -1023,6 +1204,18 @@ axis_requests_set_new_account_switches(
 }
 
 gboolean
+axis_requests_set_new_account_books(
+	AxisRequests  *self,
+	gboolean       books,
+	GError       **error
+){
+	if (self->settings == NULL ||
+	    axis_settings_lookup(self->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_BOOKS, NULL) == NULL)
+		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "the settings are not available");
+	return axis_settings_set(self->settings, AXIS_REQUESTS_SETTING_NEW_AUTO_BOOKS, books ? "true" : "false", error);
+}
+
+gboolean
 axis_requests_set_defaults(
 	AxisRequests               *self,
 	const AxisRequestDefaults  *defaults,
@@ -1030,17 +1223,21 @@ axis_requests_set_defaults(
 ){
 	static const gchar *const keys[] = {
 		AXIS_REQUESTS_SETTING_MOVIES_ROOT, AXIS_REQUESTS_SETTING_MOVIES_PROFILE, AXIS_REQUESTS_SETTING_SERIES_ROOT,
-		AXIS_REQUESTS_SETTING_SERIES_PROFILE
+		AXIS_REQUESTS_SETTING_SERIES_PROFILE, AXIS_REQUESTS_SETTING_BOOKS_ROOT, AXIS_REQUESTS_SETTING_BOOKS_PROFILE
 	};
 	const gint64 values[] = {
-		defaults->movies_root, defaults->movies_profile, defaults->series_root, defaults->series_profile
+		defaults->movies_root, defaults->movies_profile, defaults->series_root, defaults->series_profile,
+		defaults->keep_books ? 0 : defaults->books_root, defaults->keep_books ? 0 : defaults->books_profile
 	};
+	guint n = defaults->keep_books ? 4 : G_N_ELEMENTS(keys);
 	g_autofree gchar *movies_root = axis_requests_int_text(defaults->movies_root);
 	g_autofree gchar *movies_profile = axis_requests_int_text(defaults->movies_profile);
 	g_autofree gchar *series_root = axis_requests_int_text(defaults->series_root);
 	g_autofree gchar *series_profile = axis_requests_int_text(defaults->series_profile);
+	g_autofree gchar *books_root = axis_requests_int_text(values[4]);
+	g_autofree gchar *books_profile = axis_requests_int_text(values[5]);
 	g_autoptr(AxisDbResult) result = NULL;
-	const gchar *params[] = { movies_root, movies_profile, series_root, series_profile };
+	const gchar *params[] = { movies_root, movies_profile, series_root, series_profile, books_root, books_profile };
 	gboolean ok = FALSE;
 	guint i;
 
@@ -1055,13 +1252,16 @@ axis_requests_set_defaults(
 	        " ($1::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $1::bigint AND media_type = 'movies'))"
 	        " AND ($2::bigint = 0 OR EXISTS (SELECT 1 FROM quality_profile WHERE id = $2::bigint))"
 	        " AND ($3::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $3::bigint AND media_type = 'tv'))"
-	        " AND ($4::bigint = 0 OR EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint))", 4, params, &result,
+	        " AND ($4::bigint = 0 OR EXISTS (SELECT 1 FROM quality_profile WHERE id = $4::bigint))"
+	        " AND ($5::bigint = 0 OR EXISTS (SELECT 1 FROM library_root WHERE id = $5::bigint AND media_type = 'books'"
+	        "  AND mode IN ('keep', 'handover')))"
+	        " AND ($6::bigint = 0 OR EXISTS (SELECT 1 FROM book_profile WHERE id = $6::bigint))", 6, params, &result,
 	        error))
 		return FALSE;
 	axis_db_result_get_boolean(result, 0, 0, &ok);
 	if (!ok)
 		return refuse(error, AXIS_REQUESTS_ERROR_INVALID, "there is no such folder or profile");
-	for (i = 0; i < G_N_ELEMENTS(keys); i++) {
+	for (i = 0; i < n; i++) {
 		if (!axis_settings_set(self->settings, keys[i], params[i], error))
 			return FALSE;
 	}

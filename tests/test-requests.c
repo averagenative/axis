@@ -374,7 +374,7 @@ test_module_off(Fixture *fx, gconstpointer data)
 {
 	gint64 harbour = series(fx, AXIS_TEST_REQUESTS_HARBOUR);
 	g_autoptr(AxisRequests) without = axis_requests_new(fx->r->t->pool, fx->r->settings, fx->r->meta, fx->r->movies, NULL,
-		NULL, NULL);
+		NULL, NULL, NULL);
 	g_autoptr(GError) error = NULL;
 	AxisRequestMade made;
 	AxisRequestAsk ask;

@@ -680,6 +680,25 @@ conversion_trial_rejected(
 	return say("The rejected trial no longer holds back %s.", version);
 }
 
+/* Approved, declined, withdrawn or at rest while Books is off: the request's
+ * own page says which. */
+static gchar *
+requests_waiting_book(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	g_autofree gchar *book = NULL;
+
+	if (is_many(end))
+		return counted(end, end->split ? "Five or fewer requests for books wait for approval now%s, and each has its own "
+			"notice." : "No request for a book waits for approval now%s.");
+	book = thing(end, "book", alone);
+	if (end->grouped)
+		return say("%s no longer has a notice of its own: more than five requests for books wait for approval, and one "
+			"notice counts them all.", book);
+	return say("The request for %s no longer waits for approval.", book);
+}
+
 static gchar *
 conversion_run(
 	const AxisAttentionEnd *end,
@@ -1097,6 +1116,8 @@ static const Kind catalogue[] = {
 	  "Axis no longer checks the request portal's addresses", NULL, NULL },
 	{ { "requests.waiting", "the requests", NULL, ALONE }, NULL, "No request waits for approval now%s.",
 	  "Axis no longer counts the requests that wait for approval", NULL, NULL },
+	{ { "requests.waiting_book", "the requests", NULL, NAMED }, requests_waiting_book, NULL,
+	  "Axis no longer checks whether the request for %s waits for approval", "book", "books" },
 	{ { "sandbox.partial", "the helper programs' sandbox", NULL, ALONE }, NULL,
 	  "Axis no longer runs the helper programs in a partial sandbox.",
 	  "Axis no longer checks whether the helper programs' sandbox is partial", NULL, NULL },

@@ -152,6 +152,7 @@ test-quality 0
 test-quality-db 13
 test-release 3
 test-requests 229
+test-requests-books 100
 test-sandbox 0
 test-settings 23
 test-size 0
@@ -200,7 +201,7 @@ test-web-preview-unit 0
 test-web-probe 32
 test-web-profiles 27
 test-web-quality 34
-test-web-requests 69
+test-web-requests 115
 test-web-savings 44
 test-web-search 81
 test-web-settings 75

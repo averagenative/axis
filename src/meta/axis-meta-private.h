@@ -10,6 +10,7 @@
 #include "core/axis-http-origin.h"
 #include "db/axis-db-conn.h"
 #include "meta/axis-meta.h"
+#include "meta/axis-meta-share.h"
 
 G_BEGIN_DECLS
 
@@ -93,6 +94,8 @@ struct _AxisMeta
 	GCond          done;		/* (lock) a pending fetch ended */
 	GHashTable    *inflight;	/* (lock) key -> AxisMetaPending */
 	GHashTable    *answered;	/* (lock) key -> when it was last answered (monotonic us, boxed) */
+	AxisMetaShare *share;		/* (lock) what people who are not administrators may ask about books */
+	gint64         share_clock_us;	/* (lock) tests: where the share's clocks stand; 0: they run */
 };
 
 /* Whether every kind @entry serves is switched off
@@ -132,6 +135,7 @@ typedef struct
 	AxisMetaAsk            ask;
 	AxisMetaProviderEntry *provider;
 	gint64                 began_us;	/* monotonic: when the caller began looking (before it read the store) */
+	gint64                 asker;		/* the account of a person who is not an administrator and causes it; 0: anyone else */
 	AxisMetaKind           kind;
 	gchar                 *text;		/* search: what is sent; title, season, order: the provider's id; find: the scheme */
 	gchar                 *query;		/* search: the saved search's key; find: the value; season, order: the source */

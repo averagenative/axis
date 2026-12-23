@@ -86,6 +86,18 @@ axis_meta_limiter_acquire(
 	gint64          *until_us
 );
 
+/* As axis_meta_limiter_acquire(); with @spare, a token is taken only while
+ * half of the burst is left after it, for what may wait until nothing else
+ * asks (a picture). */
+AxisMetaLimitResult
+axis_meta_limiter_acquire_full(
+	AxisMetaLimiter *self,
+	gboolean         spare,
+	gint64           deadline_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+);
+
 /* The provider asked to be left alone for @seconds (negative: it did not
  * say how long, so AXIS_META_LIMIT_DEFAULT_PAUSE_S); @message (nullable,
  * already safe to show) is kept as the last error. */

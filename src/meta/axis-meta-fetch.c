@@ -198,17 +198,18 @@ held_beyond(
 	return held;
 }
 
-/* Waits for the provider's budget, as long as @fetch may. */
-gboolean
-axis_meta_fetch_take_token(
+static gboolean
+take_token(
 	AxisMetaFetch  *fetch,
+	gboolean        spare,
 	GError        **error
 ){
 	const AxisMetaProviderInfo *info = fetch->provider->info;
 	gint64 until = 0;
 
 	apply_rate(fetch->meta, fetch->provider);
-	switch (axis_meta_limiter_acquire(fetch->provider->limiter, fetch->deadline_us, fetch->cancellable, &until)) {
+	switch (axis_meta_limiter_acquire_full(fetch->provider->limiter, spare, fetch->deadline_us, fetch->cancellable,
+	        &until)) {
 	case AXIS_META_LIMIT_OK:
 		return TRUE;
 	case AXIS_META_LIMIT_CANCELLED:
@@ -223,6 +224,25 @@ axis_meta_fetch_take_token(
 			"%s's request limit leaves no room for this in time", info->label);
 		return FALSE;
 	}
+}
+
+/* Waits for the provider's budget, as long as @fetch may. */
+gboolean
+axis_meta_fetch_take_token(
+	AxisMetaFetch  *fetch,
+	GError        **error
+){
+	return take_token(fetch, FALSE, error);
+}
+
+/* The same for a picture, which leaves half of the burst to questions: a
+ * page of covers never makes the next question wait. */
+static gboolean
+take_spare_token(
+	AxisMetaFetch  *fetch,
+	GError        **error
+){
+	return take_token(fetch, TRUE, error);
 }
 
 /* What a failed request means for the provider and the caller. */
@@ -330,7 +350,7 @@ send_one(
 	*status = 0;
 	if (content_type != NULL)
 		*content_type = NULL;
-	if (!axis_meta_fetch_take_token(fetch, error))
+	if (!(image ? take_spare_token(fetch, error) : axis_meta_fetch_take_token(fetch, error)))
 		return FALSE;
 	if (!image && secret != NULL)
 		auth = g_strconcat(info->key_prefix != NULL ? info->key_prefix : "", secret, NULL);
@@ -1591,6 +1611,23 @@ axis_meta_ask_partly(
 		pending = existing;
 		g_atomic_int_inc(&pending->refs);
 	} else {
+		/* About to be sent: a question about a book that a person who is
+		 * not an administrator causes is within their share, or it is not
+		 * sent (add-books-module, stage 7). */
+		if (pending->asker != 0 && pending->kind == AXIS_META_KIND_BOOK) {
+			gint64 wait = axis_meta_share_take(self->share, pending->asker, pending->ask == AXIS_META_ASK_SEARCH ?
+				AXIS_META_SHARE_SEARCH : AXIS_META_SHARE_OTHER, self->share_clock_us != 0 ? self->share_clock_us :
+				g_get_monotonic_time(), self->share_clock_us != 0 ? self->share_clock_us : g_get_real_time());
+
+			if (wait > 0) {
+				g_autofree gchar *words = axis_meta_share_words(wait);
+
+				g_mutex_unlock(&self->lock);
+				axis_meta_pending_unref(self, pending);
+				g_set_error_literal(error, AXIS_META_ERROR, AXIS_META_ERROR_SHARE, words);
+				return FALSE;
+			}
+		}
 		/* The thread's reference; the table borrows it. */
 		g_atomic_int_inc(&pending->refs);
 		g_hash_table_insert(self->inflight, pending->key, pending);

@@ -731,6 +731,11 @@ axis_web_title_more_new(
  *   way to add it in one step (collected for a list of titles, as for
  *   %AXIS_WEB_ACTION_CARD).  A form there carries axis_web_back_field(), so
  *   that the add comes back to the page.
+ * @AXIS_WEB_ACTION_OWN_PAGE: on the page that a module has of its own for a
+ *   title (a book's, /books/<id>): what the other modules have to say of it.
+ *   The module whose page it is draws nothing here
+ * @AXIS_WEB_ACTION_ROW: beside a title in a list on a module's own page (the
+ *   books of a followed series): the same, small (collected for the list)
  * @AXIS_WEB_ACTION_BAR: above such a list (Discover's, the search results),
  *   once per kind: where the person's Adds from it go (drawn with the
  *   figures collected for the list; the title passed only names the kind,
@@ -743,7 +748,9 @@ typedef enum
 	AXIS_WEB_ACTION_DETAIL,
 	AXIS_WEB_ACTION_NOTICE,
 	AXIS_WEB_ACTION_DISCOVER,
-	AXIS_WEB_ACTION_BAR
+	AXIS_WEB_ACTION_BAR,
+	AXIS_WEB_ACTION_OWN_PAGE,
+	AXIS_WEB_ACTION_ROW
 } AxisWebActionPlace;
 
 /**

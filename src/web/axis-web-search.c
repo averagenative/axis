@@ -46,7 +46,11 @@
  * placeholder stays, with no further request.  Without htmx the
  * placeholder stays.
  *
- * Who may search: anyone logged in, a limited number of times (below).
+ * Who may search: anyone logged in, a limited number of times (below).  A
+ * search of books by a person who is not an administrator is held to a share
+ * of the books providers' budget besides (meta/axis-meta-share.h): beyond it
+ * the books are those of the store, with the reason, and the rest of the
+ * page is as ever; and no books are asked for behind another kind's tab.
  * What was typed goes to the provider and nowhere else; it is not logged.
  */
 
@@ -338,6 +342,7 @@ typedef struct
 	guint             page;
 	Found             found[N_KINDS];
 	gboolean          any_provider;
+	gint64            asker;	/* the account of a person who is not an administrator, 0 for one who is */
 	GPtrArray        *shown;	/* AxisMetaTitle *, borrowed from the answers */
 	AxisWebActionRun *actions;
 	GError           *error;
@@ -420,7 +425,7 @@ ask_waiting(
 
 	found->waited = TRUE;
 	found->known = TRUE;
-	if (!axis_meta_search(self->meta, found->provider->name, found->kind, work->query, 0,
+	if (!axis_meta_search_page_for(self->meta, work->asker, found->provider->name, found->kind, work->query, 0, 1,
 	        AXIS_META_DEFAULT_WAIT_MS, &found->answer, &local)) {
 		if (!g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_INVALID)) {
 			found->error = g_steal_pointer(&local);
@@ -432,13 +437,13 @@ ask_waiting(
 	}
 	/* A provider a person signs in to (Hardcover) that did not answer:
 	 * the next one (Open Library) is asked instead. */
-	if (found->answer.saved && found->provider->signin != NULL) {
+	if (found->answer.saved && !found->answer.held && found->provider->signin != NULL) {
 		const AxisMetaProviderInfo *next = axis_meta_provider_for_kind(self->meta, found->kind, found->provider);
 		AxisMetaSearchAnswer other;
 
 		memset(&other, 0, sizeof(other));
-		if (next != NULL && axis_meta_search(self->meta, next->name, found->kind, work->query, 0,
-		        AXIS_META_DEFAULT_WAIT_MS, &other, NULL)) {
+		if (next != NULL && axis_meta_search_page_for(self->meta, work->asker, next->name, found->kind, work->query, 0,
+		        1, AXIS_META_DEFAULT_WAIT_MS, &other, NULL)) {
 			axis_meta_search_answer_clear(&found->answer);
 			found->answer = other;
 			found->provider = next;
@@ -457,8 +462,8 @@ ask_queued(
 ){
 	g_autoptr(GError) local = NULL;
 
-	if (!axis_meta_search(self->meta, found->provider->name, found->kind, work->query, 0, 0, &found->answer,
-	        &local)) {
+	if (!axis_meta_search_page_for(self->meta, work->asker, found->provider->name, found->kind, work->query, 0, 1, 0,
+	        &found->answer, &local)) {
 		axis_meta_search_answer_clear(&found->answer);
 		return;
 	}
@@ -518,6 +523,10 @@ search_run(
 			jobs[n_jobs].wait = FALSE;
 			found->deferred = TRUE;
 		}
+		/* Books that nobody asked to see are not looked up at a person's
+		 * expense: their tab shows no count. */
+		if (!jobs[n_jobs].wait && !found->deferred && found->kind == AXIS_META_KIND_BOOK && work->asker != 0)
+			continue;
 		n_jobs++;
 	}
 
@@ -832,6 +841,15 @@ group_new(
 			extra = HTMX_NODE(htmx_div_new());
 			axis_web_notice_put(placed, extra, place);
 		}
+		/* Whose book it is: two books of one title are told apart by it. */
+		if (title->kind == AXIS_META_KIND_BOOK) {
+			HtmxNode *lines = axis_web_meta_book_lines(title);
+
+			if (extra == NULL)
+				extra = lines;
+			else if (lines != NULL)
+				ADD(extra, lines);
+		}
 		card = axis_web_meta_card_new_full(title, poster, axis_web_actions_render(work->actions, request,
 			AXIS_WEB_ACTION_CARD, title), FALSE, href, NULL, extra);
 		if (title->id > 0)
@@ -1067,6 +1085,7 @@ handle_search(
 	guint retry = 0;
 
 	work->web = axis_web_from_request(request);
+	work->asker = axis_web_request_is_admin(request) ? 0 : axis_web_request_get_user_id(request);
 	work->books = books_on(request);
 	work->tab = TAB_ALL;
 	if (g_strcmp0(kind, "film") == 0)
@@ -1190,6 +1209,7 @@ handle_section(
 	guint retry = 0;
 
 	work->web = axis_web_from_request(request);
+	work->asker = axis_web_request_is_admin(request) ? 0 : axis_web_request_get_user_id(request);
 	work->books = books_on(request);
 	work->tab = TAB_ALL;
 	work->section = TRUE;

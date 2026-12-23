@@ -784,26 +784,26 @@ Tests, `web-shell`:
 
 Part 1, the requests and Axis's own pages. Build:
 
-- [ ] 9.1 Migration `books_requests`: the kind `book` on `request` and `request_closed_title`; `book_id` and `book_profile_id` with their indexes; the six reasons to wait; one open request for each book; the switch and the limit on `app_user`; the two triggers that learn a book.
-- [ ] 9.2 The kinds as a table in `src/requests/`: every branch on movie or series has its third answer, and a kind that is not known fails the read.
-- [ ] 9.3 The Books module gives the facts of works, the works it has without managing them, the works that look like the same book, and an add inside the caller's transaction.
-- [ ] 9.4 Asking, following, the quota, approving with the add in one transaction, declining, closing, withdrawing, an account that goes, and the books that always wait.
-- [ ] 9.5 The Books module off or absent: nothing asked for, nothing shown to requesters, rows kept, a decline taken and an approval refused.
-- [ ] 9.6 The share of look-ups of books for people who are not administrators, in the metadata layer; pictures give way to questions; no background search of books for the other tabs.
-- [ ] 9.7 The pages: Request on the search results, on a book's title page and own page, and beside each book of a followed series or author; the Requests page, My requests and a request's own page; the defaults; People who ask and the new accounts' switches; the title page of a book says that it is a book.
-- [ ] 9.8 The notices: one for each waiting request for a book, the missing defaults, the User accounts page.
-- [ ] 9.9 The portal and its API refuse a book and leave requests for books out.
-- [ ] 9.10 The guide page [Let other people ask for titles](../../../docs/20-let-other-people-ask-for-titles.md) covers books, with its Verified note, and every shared page that speaks of requests.
+- [x] 9.1 Migration `books_requests`: the kind `book` on `request` and `request_closed_title`; `book_id` and `book_profile_id` with their indexes; the six reasons to wait; one open request for each book; the switch and the limit on `app_user`; the two triggers that learn a book.
+- [x] 9.2 The kinds as a table in `src/requests/`: every branch on movie or series has its third answer, and a kind that is not known fails the read.
+- [x] 9.3 The Books module gives the facts of works, the works it has without managing them, the works that look like the same book, and an add inside the caller's transaction.
+- [x] 9.4 Asking, following, the quota, approving with the add in one transaction, declining, closing, withdrawing, an account that goes, and the books that always wait.
+- [x] 9.5 The Books module off or absent: nothing asked for, nothing shown to requesters, rows kept, a decline taken and an approval refused.
+- [x] 9.6 The share of look-ups of books for people who are not administrators, in the metadata layer; pictures give way to questions; no background search of books for the other tabs.
+- [x] 9.7 The pages: Request on the search results, on a book's title page and own page, and beside each book of a followed series or author; the Requests page, My requests and a request's own page; the defaults; People who ask and the new accounts' switches; the title page of a book says that it is a book.
+- [x] 9.8 The notices: one for each waiting request for a book, the missing defaults, the User accounts page.
+- [x] 9.9 The portal and its API refuse a book and leave requests for books out.
+- [x] 9.10 The guide page [Let other people ask for titles](../../../docs/20-let-other-people-ask-for-titles.md) covers books, with its Verified note, and every shared page that speaks of requests.
 
 Part 1, tests:
 
-- [ ] 9.20 `/requests/book/*` (`tests/test-requests.c`): asked for, followed, the limit apart from the others, available in each of its ways, managed, stopped, approved with the add in one transaction, an add refused that decides nothing, a folder of another kind, declined and closed, withdrawn and handed over, two at the same moment, a book removed, two records merged, an unknown kind.
-- [ ] 9.21 `/requests/book/waits/*`: each of the six reasons, the same book through two works managed, requested, had and removed, a translation by an edition's title, two automatic approvals at the same moment.
-- [ ] 9.22 `/requests/book/off/*`: the module off and absent.
-- [ ] 9.23 `/web/requests/book/*` (`tests/test-web-requests.c`): the cards, the title page, the lists, the defaults kept while Books is off, the people, the notices.
-- [ ] 9.24 `/web/books/requests/*` (`tests/test-web-books.c`): a book's own page, and the books of a series and an author, for a person, an administrator and with no Requests module.
-- [ ] 9.25 `/meta/share/*` (`tests/test-meta.c`): the share of one person, of all, of the day, what costs nothing, and the picture that waits.
-- [ ] 9.26 `/portal-api/book/*` (`tests/test-portal-api.c`): the kind refused, a book's number as a movie, a person's requests without the book, a book's request not withdrawn.
+- [x] 9.20 `/requests/book/*` (`tests/test-requests-books.c`): asked for, followed, the limit apart from the others, available in each of its ways, managed, stopped, approved with the add in one transaction, an add refused that decides nothing, a folder of another kind, declined and closed, withdrawn and handed over, two at the same moment, a book removed, two records merged, an unknown kind.
+- [x] 9.21 `/requests/book/waits/*`: each of the six reasons, the same book through two works managed, requested, had and removed, a translation by an edition's title, two automatic approvals at the same moment.
+- [x] 9.22 `/requests/book/off/*`: the module off and absent.
+- [x] 9.23 `/web/requests/book/*` (`tests/test-web-requests.c`): the cards, the title page, the lists, the defaults kept while Books is off, the people, the notices.
+- [x] 9.24 `/web/requests/book/asked` and `/web/requests/book/follows` (`tests/test-web-requests.c`, whose fixture has both modules): a book's own page, and the books of a series and an author, for a person, for an administrator and for a person whose limit is none.
+- [x] 9.25 `/meta-unit/share/*` and `/meta-unit/limit/spare` (`tests/test-meta-unit.c`): the share of one person, of all, of the day, and the picture that waits; `/web/requests/book/share` (`tests/test-web-requests.c`): what is sent and what costs nothing.
+- [x] 9.26 `/portal/api/fields/no-books` (`tests/test-portal-api.c`): the kind refused, a book's number as a movie, a person's requests without the book, a book's request not withdrawn.
 
 Part 2, the portal and its API. Build:
 

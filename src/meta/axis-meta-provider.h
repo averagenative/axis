@@ -54,6 +54,9 @@ G_BEGIN_DECLS
  * @AXIS_META_ERROR_REFUSED: an image was not one Axis keeps
  * @AXIS_META_ERROR_CANCELLED: the daemon or the job is stopping
  * @AXIS_META_ERROR_FAILED: anything else (the data directory, the store)
+ * @AXIS_META_ERROR_SHARE: a person who is not an administrator has used
+ *   their share of look-ups of books, or all of them together theirs
+ *   (meta/axis-meta-share.h): nothing was sent
  */
 typedef enum
 {
@@ -65,7 +68,8 @@ typedef enum
 	AXIS_META_ERROR_INVALID,
 	AXIS_META_ERROR_REFUSED,
 	AXIS_META_ERROR_CANCELLED,
-	AXIS_META_ERROR_FAILED
+	AXIS_META_ERROR_FAILED,
+	AXIS_META_ERROR_SHARE
 } AxisMetaError;
 
 GQuark

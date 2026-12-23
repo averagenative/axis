@@ -18,7 +18,7 @@ When the Books module is on, a person who may make requests SHALL be able to ask
 - **THEN** the request is refused, the refusal says until when, and their limits for movies and seasons are as they were
 
 ### Requirement: A request for a book reads as the book's own state
-A request's state after its decision SHALL be worked out from the records of the Books module and SHALL NOT be stored. A work SHALL be Available when it is In library or Handed over, when identification found a file of it in a Books folder, or when a Calibre library that Axis reads holds it, and asking for such a work SHALL make no request. A work that Books manages, has no file of and looks for SHALL be approved at once. A work that an administrator stopped SHALL wait, and its approval SHALL monitor it again. A row whose kind Axis does not know SHALL fail the read and SHALL NOT be shown as a movie or a series.
+A request's state after its decision SHALL be worked out from the records of the Books module and SHALL NOT be stored. A work SHALL be Available when it is In library or Handed over, when identification found a file of it in a Books folder, or when a Calibre library that Axis reads holds it, and asking for such a work SHALL make no request. A work that Books manages, has no file of and looks for SHALL be approved at once. A work that Books manages and does not look for, because an administrator stopped it or it has no library folder, SHALL wait, and its approval SHALL let Books look for it again. A book's history SHALL NOT name the person who asked. A row whose kind Axis does not know SHALL fail the read and SHALL NOT be shown as a movie or a series.
 
 #### Scenario: Handed over
 - **WHEN** the file of a requested book was handed to an ingest folder and taken
@@ -78,7 +78,7 @@ The questions about books that people who are not administrators cause SHALL be 
 
 #### Scenario: One person searches without pause
 - **WHEN** a person who is not an administrator makes a seventh different search of books within a few seconds
-- **THEN** the provider is not asked, the page says that they have looked up as many books as Axis allows for now, and an administrator's search is answered
+- **THEN** the provider is not asked, the page says that Axis cannot look up more books for them right now and when to try again, and an administrator's search is answered
 
 #### Scenario: Movies are not held up
 - **WHEN** a person is beyond their share of look-ups of books and searches for a title in movies, TV and books
