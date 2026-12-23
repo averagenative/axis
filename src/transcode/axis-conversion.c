@@ -190,6 +190,11 @@ static const AxisSettingInfo setting_table[] = {
 	  "(2), the streams are the planned ones (3), it is smaller by the profile's saving (9), and the request's "
 	  "gates hold just before placement (10). The checks are then made on this server, never handed to a "
 	  "worker.", 0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_DROP_COVERS, AXIS_SETTING_BOOLEAN, "Leave out cover pictures",
+	  "Off (the default): a file with a cover picture (an embedded poster) is not converted into Matroska, where "
+	  "ffmpeg would write the picture as a second video track. On: the cover picture is left out of the converted "
+	  "file, and the file is converted; media servers show their own artwork. Fonts and other attachments are kept "
+	  "either way, and an MP4 output carries its covers as before.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_PROVE_TRIALS, AXIS_SETTING_INTEGER, "Passed trials needed to prove a conversion profile version",
 	  "How many passed trials of a conversion profile version, on as many different files, an administrator needs before "
 	  "marking it proven (which allows replacing files with it).", 0, "3", 1, 20, 0, 0, NULL },
@@ -441,6 +446,7 @@ axis_conversion_options(
 	if (!axis_convert_family_order_parse(order, options->family_order, &options->n_family_order, NULL))
 		options->n_family_order = 0;
 	options->any_picture = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
+	options->drop_covers = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_DROP_COVERS, FALSE);
 }
 
 void

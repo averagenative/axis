@@ -488,6 +488,7 @@ check_file(
 	const AxisProfileDefinition *def,
 	const AxisMediaInfo         *info,
 	gboolean                     any_picture,
+	gboolean                     drop_covers,
 	const AxisMediaStream      **main_out,
 	AxisHdrFormat               *hdr_out,
 	Colour                      *colour
@@ -589,6 +590,8 @@ picture_known:
 		case AXIS_STREAM_VIDEO:
 			if (!s->attached_pic)
 				break;
+			if (!mp4 && drop_covers)
+				break;	/* left out of the plan */
 			if (!mp4)
 				return AXIS_CONVERT_REFUSE_COVER_IN_MATROSKA;
 			if (!in_list(s->codec, mp4_covers))
@@ -766,7 +769,8 @@ axis_convert_plan_build(
 		refusal = AXIS_CONVERT_REFUSE_OPTIONS;
 		goto refuse;
 	}
-	refusal = check_file(def, info, given != NULL && given->any_picture, &main, &hdr, &colour);
+	refusal = check_file(def, info, given != NULL && given->any_picture, given != NULL && given->drop_covers,
+		&main, &hdr, &colour);
 	if (refusal != AXIS_CONVERT_OK)
 		goto refuse;
 	mp4 = def->container == AXIS_CONTAINER_MP4;
@@ -977,7 +981,13 @@ axis_convert_plan_build(
 		const AxisMediaStream *s = g_ptr_array_index(info->streams, i);
 
 		if (s->kind == AXIS_STREAM_ATTACHMENT || (s->kind == AXIS_STREAM_VIDEO && s->attached_pic)) {
-			AxisConvertStream *out = add_stream(plan, s, AXIS_CONVERT_COPY, s->codec);
+			AxisConvertStream *out;
+
+			/* convert.drop_covers: a cover into Matroska is left out
+			 * (check_file refuses it otherwise). */
+			if (s->kind == AXIS_STREAM_VIDEO && !mp4 && given != NULL && given->drop_covers)
+				continue;
+			out = add_stream(plan, s, AXIS_CONVERT_COPY, s->codec);
 
 			if (s->kind == AXIS_STREAM_ATTACHMENT) {
 				out->is_default = FALSE;

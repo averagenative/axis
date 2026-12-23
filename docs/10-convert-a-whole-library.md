@@ -534,6 +534,18 @@ not change meanwhile (2), the streams are the planned ones (3), it is
 smaller by the profile's saving (9), and the request's gates hold just
 before placement (10). A trial passes, and proves its version, on those.
 
+## Leave out cover pictures
+
+Off by default. A file with a cover picture (an embedded poster, often
+`poster.jpg` in a Matroska release) is not converted into Matroska, because
+ffmpeg would write the picture as a second video track, which players can
+take for the film. **Settings → Conversions → "Leave out cover pictures"**
+(`convert.drop_covers`, also through the API's set_conversion_setting)
+converts such a file and leaves the cover picture out of the new one;
+media servers show their own artwork. Fonts and other attachments are kept
+either way, and an MP4 output carries its covers as before. The setting is
+read when a conversion is planned, and again before it starts.
+
 ## Re-encode audio to Vorbis, as compress_video does
 
 A profile copies every audio track untouched unless you choose otherwise.

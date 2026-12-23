@@ -2650,6 +2650,52 @@ test_any_picture(void)
 	}
 }
 
+/* ── Leave out cover pictures (convert.drop_covers) ───────────── */
+
+/* A cover into Matroska is left out of the plan and the arguments, the
+ * rest planned as ever (a font attachment kept); without the option it is
+ * refused (test_refusals). */
+static void
+test_drop_covers(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = film();
+	g_autoptr(AxisConvertPlan) plan = NULL;
+	AxisProfileDefinition space;
+	AxisConvertOptions options;
+	AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+	gboolean font = FALSE;
+	guint i;
+
+	builtin("space_saver", &space);
+	axis_test_convert_cover(info, 6, "mjpeg");
+	axis_test_convert_attachment(info, 7, "ttf");
+	g_assert_cmpint(refusal_of(&space, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps), ==,
+		AXIS_CONVERT_REFUSE_COVER_IN_MATROSKA);
+
+	memset(&options, 0, sizeof(options));
+	options.drop_covers = TRUE;
+	g_assert_true(axis_convert_plan_build(&space, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, &plan,
+		&refusal));
+	g_assert_cmpint(refusal, ==, AXIS_CONVERT_OK);
+	g_assert_true(axis_convert_args_valid((const gchar *const *)plan->args, info, NULL));
+	for (i = 0; i < plan->streams->len; i++) {
+		const AxisConvertStream *s = g_ptr_array_index(plan->streams, i);
+
+		g_assert_false(s->attached_pic);
+		g_assert_cmpint(s->source, !=, 6);
+		if (s->kind == AXIS_STREAM_ATTACHMENT && s->source == 7)
+			font = TRUE;
+	}
+	g_assert_true(font);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_null(strstr(line, "-map 0:6 "));
+		g_assert_nonnull(strstr(line, "-map 0:7 "));
+	}
+}
+
 /* Vorbis audio: every kept track re-encoded at quality 4 with its channels;
  * the validator takes that quality only. */
 static void
@@ -2743,6 +2789,7 @@ main(int argc, char **argv)
 	g_test_add_func("/convert/refusal-names", test_refusal_names);
 	g_test_add_func("/convert/any-picture", test_any_picture);
 	g_test_add_func("/convert/vorbis", test_vorbis_plan);
+	g_test_add_func("/convert/drop-covers", test_drop_covers);
 
 	return g_test_run();
 }

@@ -367,6 +367,7 @@ axis_conversion_plan_recorded(
 	axis_conversion_options_recorded(row->plan_preset, (guint)MAX(row->plan_threads, 0), row->encoder, &options);
 	/* The setting as it is now: a plan made again is judged by it. */
 	options.any_picture = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
+	options.drop_covers = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_DROP_COVERS, FALSE);
 	return plan_with(facts, caps, &options, refusal);
 }
 
