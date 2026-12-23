@@ -678,7 +678,7 @@ test_two_at_once(Fixture *fx, gconstpointer data)
  * one lists a season the series' record has lost since it was made, the other
  * a season it has.  Neither undoes the other: the series is added once and
  * stays, the season that exists is monitored, the request that could not be
- * completed says why, and "Try again" completes it on the same series once
+ * completed says why, and "Try adding it again" completes it on the same series once
  * the season is there.
  */
 static void
@@ -2075,7 +2075,7 @@ test_could_not_be_added(Fixture *fx, gconstpointer data)
 
 /* A daemon that stopped between a decision and the placing of its title
  * leaves an approved request with no title and no reason: it reads as not
- * added once the placing has had its time, and "Try again" completes it. */
+ * added once the placing has had its time, and "Try adding it again" completes it. */
 static void
 test_stopped_before_placing(Fixture *fx, gconstpointer data)
 {

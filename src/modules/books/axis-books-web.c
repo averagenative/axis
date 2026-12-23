@@ -1504,12 +1504,13 @@ book_done(
 	if (work->may_read && work->offer.has_file) {
 		HtmxNode *actions = NULL;
 
-		/* An administrator's Try again, or Make an EPUB copy (stage 2c). */
+		/* An administrator's Try the EPUB copy again, or Make an EPUB copy
+		 * (stage 2c). */
 		if (work->admin && work->offer.family && (work->offer.may_try_again || work->offer.may_make)) {
 			g_autofree gchar *action = g_strdup_printf("/books/%" G_GINT64_FORMAT "/convert", work->id);
 			HtmxForm *form = post_form(request, action);
 
-			ADD(form, submit_button(work->offer.may_try_again ? "Try again" : "Make an EPUB copy", NULL));
+			ADD(form, submit_button(work->offer.may_try_again ? "Try the EPUB copy again" : "Make an EPUB copy", NULL));
 			actions = HTMX_NODE(form);
 		}
 		ADD(content, axis_books_read_offer_card(work->id, &work->offer, actions));

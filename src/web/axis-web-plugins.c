@@ -818,7 +818,7 @@ show_page(
 		ADD(card, form);
 	}
 	if (view->enabled && view->state != AXIS_PLUGIN_ACTIVE && view->state != AXIS_PLUGIN_CHANGED)
-		ADD(card, button_form(work->request, retry, "Try it again", NULL));
+		ADD(card, button_form(work->request, retry, "Try the plugin again", NULL));
 	if (view->enabled && view->source)
 		ADD(card, button_form(work->request, recompile, "Compile it again", "button-quiet"));
 	if (view->enabled)

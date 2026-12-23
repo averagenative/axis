@@ -499,6 +499,10 @@ axis_volume_write_test_fail_publish_sync(gboolean fail);
 void
 axis_volume_write_test_fail_folder_sync(gboolean fail);
 
+/* Tests: while @fail, axis_volume_write_flush_file() fails (as with EIO). */
+void
+axis_volume_write_test_fail_file_sync(gboolean fail);
+
 /* Tests: while @refuse, axis_volume_write_settle() is refused the change of
  * owner and group (as with EPERM), even of a file that has them already. */
 void
@@ -527,6 +531,16 @@ gboolean
 axis_volume_write_flush_dir(
 	AxisVolumeGuard *guard,
 	gint             dir
+);
+
+/* Flushes the data of the regular file @fd (on the guard's filesystem; open
+ * for reading is enough) to the disk: for a file that another program wrote,
+ * and that Axis moves by a rename, before the file that it replaces loses a
+ * name.  Changes nothing.  %FALSE when it could not be flushed. */
+gboolean
+axis_volume_write_flush_file(
+	AxisVolumeGuard *guard,
+	gint             fd
 );
 
 /**
@@ -997,6 +1011,36 @@ axis_volume_write_import_place(
 	guint64           ino,
 	gint              dir,
 	const gchar      *final_name,
+	GError          **error
+);
+
+/* A claimed file (@claim_name in the work area, the regular file @ino) gets
+ * the temporary name @temp_name (axis_volume_write_temp_name_valid()) in @dir,
+ * a library folder on the same filesystem, never replacing a name: to be
+ * exchanged with the book's file there that a person asked Axis to replace
+ * (axis_volume_write_swap()).  It has one of the two names at every moment. */
+gboolean
+axis_volume_write_import_stage(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *temp_name,
+	GError          **error
+);
+
+/* The undo of axis_volume_write_import_stage(), the same way: the file gets
+ * its claimed name back (%G_IO_ERROR_EXISTS when something has it: the
+ * temporary name is left as it is). */
+gboolean
+axis_volume_write_import_unstage(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	guint64           ino,
+	gint              work,
+	const gchar      *claim_name,
 	GError          **error
 );
 

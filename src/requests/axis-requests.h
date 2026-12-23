@@ -694,7 +694,7 @@ axis_requests_account_gone(
  *   neither given nor set as a default
  * @added: (out) (optional): the title was added (or found) and its search
  *   queued; %FALSE: the request is approved and its title could not be added
- *   (its add_error says why, for "Try again")
+ *   (its add_error says why, for "Try adding it again")
  *
  * Approves a request that waits (DECIDED when it no longer does; of two
  * decisions at the same moment one gets that), then places its title.

@@ -143,7 +143,7 @@ them, unless it looks at `AXIS_IS_TEST`.
 | **On** | It runs. | |
 | **Off** | It is not loaded. | |
 | **Not started** | It did not accept its settings, or another plugin it needs is not on. | Read the reason on its page. |
-| **Faulted** | It crashed or did not return, and was taken out of service. | Read **Last fault**. Tell its author. **Try it again**. |
+| **Faulted** | It crashed or did not return, and was taken out of service. | Read **Last fault**. Tell its author. Select **Try the plugin again**. |
 | **In quarantine** | It crashed, or Axis ended while it was being called, and it is not loaded at a start. | The same. |
 | **File changed** | Its file is not the one you approved. | If you changed it, **Approve the changed file**. If you did not, find out who did. Its page shows the name, events and decisions of the file approved before: Axis runs none of the new file's code until you approve it. |
 | **Cannot be loaded** | It is not a plugin, or for another version of Axis. | Read the reason on its page. |

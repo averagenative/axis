@@ -137,7 +137,7 @@ axis_tv_sync_batch(gint64 n_series);
 /* How long adding a series waits for TheTVDB's whole order
  * (tvdb-keys-and-default-source): a login and every page, one after another
  * at the limiter's rate, and a long series has several pages of 500.  What
- * is not had by then is still fetched, for a "Try again". */
+ * is not had by then is still fetched, for a "Try adding it again". */
 #define AXIS_TV_TVDB_ORDER_WAIT_MS     30000
 
 #define AXIS_TV_ERROR (axis_tv_error_quark())

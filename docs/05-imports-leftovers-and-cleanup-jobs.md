@@ -845,11 +845,14 @@ To find a removed file again, open **Duplicates**, then **Recycled
 duplicates**. The list shows each removed file, the movie or episode it
 was a file of, who removed it and when, where it is now, and when it is
 deleted. It also lists the files deleted from their own page (see
-[Delete or replace one file](#delete-or-replace-one-file)), and the files
+[Delete or replace one file](#delete-or-replace-one-file)), the files
 deleted with a movie, a series or a season (see
-[Remove a series, or delete the files of a season](07-add-a-series.md#remove-a-series-or-delete-the-files-of-a-season)).
-A file deleted with a removed movie or series comes back as a file of no
-title.
+[Remove a series, or delete the files of a season](07-add-a-series.md#remove-a-series-or-delete-the-files-of-a-season)),
+and a book's files that you replaced with **Force import** (see
+[Replace a book's file with a second copy](33-put-books-into-an-import-folder.md#replace-a-books-file-with-a-second-copy)).
+A file deleted with a removed movie or series, and a book's file, comes back
+as a file of no title. Axis then looks for the book of a book's file, as it
+does for any book file that it finds in a Books folder.
 
 ### Put a removed duplicate back
 

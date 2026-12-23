@@ -949,3 +949,42 @@ The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("De
 Tests, `books`:
 
 - [x] 17.3 `/books/import/names-keep-the-subtitle`: Two books of one title with two subtitles, a publisher's label, a long title, and two titles that make one name.
+
+## 18. Force import: a second copy in place of the book's file (risky, after section 17)
+
+The owner's words of 2026-12-22, `design.md`, section 7, "Force import"; migration `books_force_import`.
+
+Build:
+
+- [x] 18.1 `book_import_replace` and the trigger `book_import_item_word`; `axis_books_import_item_force_review()` and `axis_books_import_item_force()`; the run's part (`olds_check()`, `swap_in()`, `resume_filed()`, `old_retire()`, `replaced_run()`) in `src/modules/books/axis-books-import-folder.c`; `axis_volume_write_import_stage()` and `_unstage()`.
+- [x] 18.2 The page that asks, Force import on the row of a second copy, and what became of the replaced files in "Moved in the last hour".
+- [x] 18.3 Each button names what it tries: "Try the import again" (only where it can end another way), "Try the EPUB copy again", "Try adding it again" and "Try the plugin again".
+- [x] 18.4 The guide pages 33, 07, 20, 24 and 31.
+- [x] 18.5 The review by someone who did not write it. **(review)** (2026-12-22, 14 findings: the fixes are 18.13 to 18.17, and what was left is under "Known".)
+
+Tests, `books`, in `tests/test-books-import-folder.c` unless named:
+
+- [x] 18.6 `/books/import-folder/force/other-name`, `other-disk`, `same-name`, `same-name-copy`: The file waits a week with nothing replaced; once forced it is the book's one file, and the old one is whole in the recycle folder of its disk, recorded for two days with the book's name and the person; at each step the old file or the new one is whole at its place, the book has a file in the library, and nothing is searched for.
+- [x] 18.7 `/books/import-folder/force/stop-*` (the same four, and two files of the same bytes): A stop at each step, and the next run finishes the import once.
+- [x] 18.8 `/books/import-folder/force/changed-*` (the same four): A stop before the new file is in its place, and the book's file changed before the next run: what was begun is undone, both files are where they were, and the row says why.
+- [x] 18.9 `/books/import-folder/force/outdated` and `word-ends`: A file, a file of the book or a destination that is not what the page showed; a dismiss; read-only storage, before and after the word; the clean-up switched on.
+- [x] 18.10 `/books/import-folder/force/old-later`, `old-changed-stays`, `new-gone-old-stays`, `moved-then-new-gone`, `no-second-name`, `no-second-name-copy` and `emptied-meanwhile`: An old file that cannot go yet, one that changed, one whose new file is gone, and a second name taken out of the recycle folder before and after the exchange.
+- [x] 18.11 `/books/import-folder/force/several-files`, `linked-elsewhere`, `linked-elsewhere-same-name`, `put-back`, `put-back-same-name`, `plugin-denies`, `plugin-cannot-say`, `what-hangs-on-it`, `what-hangs-on-the-name`, `with-cleanup`, `worse-and-none`, `retention` and `retention-same-name`; `/storage/write/import-stage` in `tests/test-volume-write.c`.
+- [x] 18.12 `/web/books/import-folder/force` and `/web/books/import-folder/try-again` in `tests/test-web-books.c`: The link offered and not offered, the page's words, names that hold markup, an outdated form, a viewer and a post without the token refused, and the reasons whose import can be tried again.
+
+From the review of 2026-12-22:
+
+- [x] 18.13 A Force import that a stop left between its two files waits, and says for what, in place of being forgotten: `/books/import-folder/force/folder-unreadable`, `folder-renamed`, `unseen` and `neither-has-the-name` (these four also with `-copy`, for another disk), `folder-refuses`, `place-away`, `given-back` and `old-gone`.
+- [x] 18.14 Nothing is recorded while the temporary name leads to the old file, and no name of the old file goes before the new one is on the disk: `temporary-stays`, `flush-same-name` (both also with `-copy`), `flush-other-name`, `emptied-with-another-link` and `emptied-in-the-run`; `axis_volume_write_flush_file()` in `/storage/write/import-stage`.
+- [x] 18.15 The Books folder and the book are not removed while a file is on its way: `nothing-removed`, `nothing-removed-other-name`, and `/books/import-folder/review2/whole-copy-kept` for a copy that Axis keeps.
+- [x] 18.16 The page that asks names the other files that wait for the book, and says of each what becomes of it: `others-go`, `others-stay`, and `/web/books/import-folder/force-others`, which also covers the card of a file that waits, a refused removal of its book, and the pages' words with a retention of 0.
+- [x] 18.17 A test for each check that could be taken out unnoticed, seen to fail without it: `book-changed`, `book-changed-other-name`, `edited-during-copy`, `before-the-claim`, `new-unlinked`, `database-fails`, `waits-for-no-better`, `waits-for-none-beside`, `other-in-recycle`, `second-name-left` and `own-file`. (Two have none: `drop_partial()` meets no temporary name of an old file any more, and keeps its check, for it may be the one name of a person's file; the look at a taken name beside a file of the same name was taken out, since the exchange itself looks.)
+
+Known, and left as it is:
+
+- A disk that goes read-only, or goes away, while a copy to it waits to be exchanged or published keeps that copy in the Books folder as `.axis-partial-<number>`. The file it was copied from stays Axis's or goes back to the person, so nothing is lost; `axisd --check-database` lists the copy.
+- A disk that goes read-only right after the new file was claimed leaves that file in `.axis-work` (`held`), where its row says that a person has to move it. Waiting, as after a stop, would be kinder.
+- A disk that is away altogether, not only read-only, when a Force import is undone keeps the old file's second name in the recycle folder with no row: `import.cleanup` finds the file at its place later, and forgets the name. The book's file is not touched; the space of that file is freed only once that name is deleted by hand.
+- A second name left so, when the same file is later replaced by one of its own name and a stop falls between the two steps: the recycle folder's row may name the older of the two second names, and the newer one stays. Both are names of the replaced file.
+- A file that is filed without Force import, on one disk, and stops right after it got its place, still ends as "lost" when its folder cannot be opened on the next run. The file is in the library folder under its name, and the next scan finds it. This is as it was before Force import.
+- A Books folder can be given another kind while a file is on its way into it, when the import folder files elsewhere by then and the folder holds no file that Axis lists. Its removal is refused; the change of its kind is not.

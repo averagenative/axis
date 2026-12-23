@@ -2044,7 +2044,7 @@ not_added_offer_tmdb(
 	ADD(content, title);
 	ADD(content, axis_web_storage_text("notice notice-warning", message));
 	htmx_element_add_class(HTMX_ELEMENT(ways), "actions");
-	ADD(ways, add_again_form(request, work, work->spec.source, "Try again", "button-primary"));
+	ADD(ways, add_again_form(request, work, work->spec.source, "Try adding it again", "button-primary"));
 	ADD(ways, add_again_form(request, work, "tmdb", "Add it with TMDb's numbering", NULL));
 	ADD(content, ways);
 	ADD(content, axis_web_browser_link(work->back != NULL ? work->back : page, "Back, without adding it"));

@@ -1142,7 +1142,7 @@ admin_controls(
 
 		htmx_element_add_class(HTMX_ELEMENT(retry_form), "form");
 		add_placement(retry_form, work, info);
-		ADD(retry_form, axis_web_auth_button("Try again", "button-primary button-small"));
+		ADD(retry_form, axis_web_auth_button("Try adding it again", "button-primary button-small"));
 		/* A series that could not follow TheTVDB's aired order: the other way
 		 * out the Add form offers too (tvdb-keys-and-default-source), with the
 		 * same folder and profile; only this button sends "numbering". */

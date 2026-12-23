@@ -254,10 +254,11 @@ sync_dir(gint dir)
 }
 
 /* Tests: the directory fsyncs after a publish or a swap fail; those of a
- * folder made, and of a folder flushed for what is in it, fail; settling a
- * work-area file is refused its owner. */
+ * folder made, and of a folder flushed for what is in it, fail; the flush of
+ * a file's data fails; settling a work-area file is refused its owner. */
 static gint fail_publish_sync;
 static gint fail_folder_sync;
+static gint fail_file_sync;
 static gint refuse_owner;
 
 void
@@ -270,6 +271,12 @@ void
 axis_volume_write_test_fail_folder_sync(gboolean fail)
 {
 	g_atomic_int_set(&fail_folder_sync, fail ? 1 : 0);
+}
+
+void
+axis_volume_write_test_fail_file_sync(gboolean fail)
+{
+	g_atomic_int_set(&fail_file_sync, fail ? 1 : 0);
 }
 
 void
@@ -309,6 +316,26 @@ axis_volume_write_flush_dir(
 	if (guard == NULL || !on_guard_fs(guard, dir, NULL))
 		return FALSE;
 	return sync_folder(dir);
+}
+
+gboolean
+axis_volume_write_flush_file(
+	AxisVolumeGuard *guard,
+	gint             fd
+){
+	struct stat st;
+
+	if (guard == NULL || !on_guard_fs(guard, fd, NULL) || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+		return FALSE;
+	if (g_atomic_int_get(&fail_file_sync)) {
+		g_debug("storage: fsync of a file failed: %s (a test's)", g_strerror(EIO));
+		return FALSE;
+	}
+	if (fsync(fd) != 0 && errno != EINVAL) {
+		g_debug("storage: fsync of a file failed: %s", g_strerror(errno));
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /* ── Directories ────────────────────────────────────────────────── */
@@ -2134,6 +2161,40 @@ axis_volume_write_import_place(
 	if (!library_name_valid(final_name) || !axis_volume_write_import_claim_name_valid(claim_name))
 		return invalid(error, "A name to place is not allowed.");
 	return rename_checked(guard, work, claim_name, ino, dir, final_name, error);
+}
+
+gboolean
+axis_volume_write_import_stage(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *temp_name,
+	GError          **error
+){
+	if (!may_write(guard, dir, error) || !is_work_area(guard, work, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name) || !axis_volume_write_import_claim_name_valid(claim_name))
+		return invalid(error, "A name to replace a file with is not allowed.");
+	return rename_checked(guard, work, claim_name, ino, dir, temp_name, error);
+}
+
+gboolean
+axis_volume_write_import_unstage(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	guint64           ino,
+	gint              work,
+	const gchar      *claim_name,
+	GError          **error
+){
+	if (!may_write(guard, dir, error) || !is_work_area(guard, work, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name) || !axis_volume_write_import_claim_name_valid(claim_name))
+		return invalid(error, "A name to take a file back by is not allowed.");
+	return rename_checked(guard, dir, temp_name, ino, work, claim_name, error);
 }
 
 gint

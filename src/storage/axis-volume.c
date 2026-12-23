@@ -1046,18 +1046,22 @@ axis_storage_remove_volume(
 	 * or a Books folder, on this disk or to it: the folder's rows are the one
 	 * record of where they are, and removing the disk would remove them; and
 	 * files of an import folder of it that Axis is moving to the recycle
-	 * folder.  The import folders of the disk are locked first, which waits
-	 * for a move that claims a file now, or a removal that records its move
-	 * (each holds the folder's row shared). */
-	if (!axis_db_conn_exec(conn, "SELECT 1 FROM library_root WHERE volume_id = $1::bigint AND mode = 'import'"
-	                       " FOR UPDATE", 1, params, &result, error))
+	 * folder.  The folders of the disk are locked first, which waits for a
+	 * move that claims a file now, or a removal that records its move (each
+	 * holds the import folder's row shared, and then a move that of the folder
+	 * it files into: in the same order here). */
+	if (!axis_db_conn_exec(conn, "SELECT 1 FROM library_root WHERE volume_id = $1::bigint"
+	                       " ORDER BY mode <> 'import', id FOR UPDATE", 1, params, &result, error))
 		goto fail;
 	g_clear_pointer(&result, axis_db_result_free);
 	if (!axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM book_import_item WHERE (state IN ('placing', 'held')"
 	                       " OR claim_name IS NOT NULL) AND (volume_id = $1::bigint OR dest_root_id IN"
 	                       " (SELECT id FROM library_root WHERE volume_id = $1::bigint)))"
 	                       " + (SELECT count(*) FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id"
-	                       " WHERE c.state = 'moving' AND c.volume_id = $1::bigint)", 1, params, &result, error))
+	                       " WHERE c.state = 'moving' AND c.volume_id = $1::bigint)"
+	                       " + (SELECT count(*) FROM book_import_replace p JOIN book_import_item i ON i.id = p.item_id"
+	                       " JOIN import_recycle c ON c.id = p.recycle_id WHERE i.state = 'done' AND c.state = 'moving'"
+	                       " AND (c.volume_id = $1::bigint OR i.volume_id = $1::bigint))", 1, params, &result, error))
 		goto fail;
 	{
 		gint64 moving = 0;
