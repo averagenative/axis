@@ -111,6 +111,29 @@ test_definition(void)
 	g_assert_cmpstr(more, ==, NULL);
 	g_assert_true(moved->host_setting);
 	g_assert_cmpuint(moved->hosts->len, ==, 0);
+	g_assert_cmpstr(moved->host_status, ==, NULL);
+	/* A page that shows which of its hosts answer. */
+	{
+		static const gchar *const pages[] = { "https://status.example.org/books", "http://status.example.org/", "/status",
+			"https://root:word@status.example.org/", "status.example.org", "javascript:alert(1)" };
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(pages); i++) {
+			g_autofree gchar *with = g_strdup_printf("%shost-status: {address: \"%s\", says: It lists others too.}\n", setting,
+				pages[i]);
+			g_autofree gchar *lacks = NULL;
+			g_autoptr(AxisDefSource) watched = load(with, &lacks);
+
+			if (i == 0) {
+				g_assert_cmpstr(lacks, ==, NULL);
+				g_assert_cmpstr(watched->host_status, ==, pages[i]);
+				g_assert_cmpstr(watched->host_status_says, ==, "It lists others too.");
+			} else {
+				assert_has(lacks, "the address of its host-status (https)");
+				g_assert_cmpstr(watched->host_status, ==, NULL);
+			}
+		}
+	}
 	/* An indexer's definition is not one. */
 	g_assert_null(axis_def_source_load("id: a\nname: A\nlinks: [https://a.example/]\n", 41, &problem));
 	assert_has(problem, "source: books");
@@ -2102,8 +2125,11 @@ test_shipped(void)
 		g_assert_cmpstr(source->terms_address, ==, NULL);
 		g_assert_cmpint(source->terms, ==, AXIS_DEF_SOURCE_NOT_STATED);
 		/* (Its help says "between https:// and the next slash", and no
-		 * more of one.) */
-		g_assert_false(g_regex_match_simple("https?://[a-z0-9]", text, G_REGEX_CASELESS, 0));
+		 * more of one.  The one address in it is that of a page which shows
+		 * what answers, and that is no host of the source's.) */
+		g_assert_cmpstr(source->host_status, ==, "https://open-slum.org/");
+		assert_has(source->host_status_says, "shows as UP");
+		g_assert_false(g_regex_match_simple("https?://(?!open-slum\\.org/\")[a-z0-9]", text, G_REGEX_CASELESS, 0));
 		/* Within a definition's own bounds. */
 		g_assert_cmpuint(source->wait_s, <=, axis_def_source_longest_wait(source));
 	}

@@ -661,7 +661,11 @@ Axis SHALL ask a direct source and fetch from it only over HTTPS, only at the ho
 - **THEN** the source is passed over, the search says from when it is asked again, and the searches that wait behind it go on
 
 ### Requirement: A source whose host moves takes it from a setting
-The host of a source whose domains move SHALL be a setting with no default: the definition of Library Genesis leaves its host so, and the project names no address of it. While that setting is empty, the source SHALL NOT be switched on, and its row on Book sources SHALL say to set the host. An answer that is not of the shape that the source's definition reads, an empty one and a 404 to a search included, SHALL NOT be taken for "nothing found": the source SHALL rest for an hour, its row SHALL say that the host it names does not answer as the source does and may be parked or seized, and a notice SHALL link to the row. Axis SHALL NOT look for another host by itself.
+The host of a source whose domains move SHALL be a setting with no default: the definition of Library Genesis leaves its host so, and the project names no address of it. While that setting is empty, the source SHALL NOT be switched on, and its row on Book sources SHALL say to set the host. An answer that is not of the shape that the source's definition reads, an empty one and a 404 to a search included, SHALL NOT be taken for "nothing found": the source SHALL rest for an hour, its row SHALL say that the host it names does not answer as the source does and may be parked or seized, and a notice SHALL link to the row. Axis SHALL NOT look for another host by itself. A definition MAY name a page of somebody else that shows which of the source's hosts answer, at an HTTPS address: the row SHALL link to it beside the host, and Axis SHALL NOT ask that page anything.
+
+#### Scenario: Which addresses answer
+- **WHEN** an administrator looks at the card of Library Genesis, installed from this version of its definition or an earlier one
+- **THEN** a link beside the host opens a page of somebody else that shows which addresses answer, in a new tab, and Axis has sent that page no request
 
 #### Scenario: No host
 - **WHEN** an administrator switches on Library Genesis while its host is not set

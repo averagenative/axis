@@ -57,6 +57,8 @@ axis_def_source_free(AxisDefSource *source)
 	g_free(source->terms_says);
 	g_ptr_array_unref(source->hosts);
 	g_free(source->host_help);
+	g_free(source->host_status);
+	g_free(source->host_status_says);
 	g_free(source->key_label);
 	g_free(source->key_page);
 	g_ptr_array_unref(source->steps);
@@ -218,6 +220,17 @@ bad:
 	return NULL;
 }
 
+/* Whether @text is the address of a page that a person may be sent to: https,
+ * with a host and no name or password in it. */
+static gboolean
+is_page(const gchar *text)
+{
+	g_autoptr(GUri) uri = g_uri_parse(text, G_URI_FLAGS_NONE, NULL);
+
+	return uri != NULL && g_uri_get_host(uri) != NULL && g_uri_get_host(uri)[0] != '\0' &&
+		g_ascii_strcasecmp(g_uri_get_scheme(uri), "https") == 0 && g_uri_get_userinfo(uri) == NULL;
+}
+
 static void
 read_terms(
 	AxisDefSource      *source,
@@ -243,16 +256,33 @@ read_terms(
 		source->terms_says = axis_def_clean_text(says, 500);
 	/* A page of the source's, or a path on the host that is set.  A source
 	 * that states no terms may have no page of them. */
-	if (address != NULL && strlen(address) <= 512) {
-		g_autoptr(GUri) uri = address[0] == '/' ? NULL : g_uri_parse(address, G_URI_FLAGS_NONE, NULL);
-
-		if ((address[0] == '/' && address[1] != '/') || (uri != NULL && g_uri_get_host(uri) != NULL &&
-		    g_uri_get_host(uri)[0] != '\0' && g_ascii_strcasecmp(g_uri_get_scheme(uri), "https") == 0 &&
-		    g_uri_get_userinfo(uri) == NULL))
-			source->terms_address = axis_def_clean_text(address, 512);
-	}
+	if (address != NULL && strlen(address) <= 512 && (address[0] == '/' ? address[1] != '/' : is_page(address)))
+		source->terms_address = axis_def_clean_text(address, 512);
 	if (source->terms_address == NULL && (address != NULL || source->terms != AXIS_DEF_SOURCE_NOT_STATED))
 		axis_def_add_need(source->def, FALSE, "the address of its terms (https)");
+}
+
+/* The page of somebody else that says which of the source's hosts answer: Axis
+ * shows a link to it, and asks it nothing. */
+static void
+read_host_status(
+	AxisDefSource      *source,
+	const AxisYamlNode *status
+){
+	static const gchar *const keys[] = { "address", "says", NULL };
+	const gchar *address = axis_yaml_text(axis_yaml_get(status, "address"));
+	const gchar *says = axis_yaml_text(axis_yaml_get(status, "says"));
+
+	if (status == NULL)
+		return;
+	if (address == NULL || strlen(address) > 512 || !is_page(address)) {
+		axis_def_add_need(source->def, FALSE, "the address of its host-status (https)");
+		return;
+	}
+	axis_def_check_keys(source->def, status, keys, "host-status");
+	source->host_status = axis_def_clean_text(address, 512);
+	if (says != NULL)
+		source->host_status_says = axis_def_clean_text(says, 300);
 }
 
 static void
@@ -268,6 +298,7 @@ read_hosts(
 
 	if (help != NULL)
 		source->host_help = axis_def_clean_text(help, 500);
+	read_host_status(source, axis_yaml_get(root, "host-status"));
 	if (host != NULL) {
 		if (g_strcmp0(axis_yaml_text(host), "setting") == 0 && hosts == NULL)
 			source->host_setting = TRUE;
@@ -661,7 +692,7 @@ axis_def_source_load(
 	gchar       **problem
 ){
 	static const gchar *const keys[] = { "id", "name", "description", "version", "source", "kind", "encoding", "terms",
-		"hosts", "host", "host-help", "limits", "key", "search", "takes", "fetch", "answers", "quota", NULL };
+		"hosts", "host", "host-help", "host-status", "limits", "key", "search", "takes", "fetch", "answers", "quota", NULL };
 	static const gchar *const kinds[] = { "public-domain", "members", "other", NULL };
 	g_autoptr(AxisYamlNode) root = NULL;
 	g_autofree gchar *why = NULL;

@@ -199,7 +199,9 @@ typedef struct
  *   that was set, and %NULL while none is
  * @hosts: the hosts it may reach, ", " between them ("" when none is set)
  * @host_setting: its host is a setting, @host (nullable) what it is set to,
- *   @host_help (nullable) how a person finds it
+ *   @host_help (nullable) how a person finds it, and @host_status,
+ *   @host_status_says (nullable) the page of somebody else that shows which
+ *   hosts answer, and what to know of it
  * @needs: (nullable): what keeps it from being switched on, a sentence or two
  * @needs_word: it is switched on only with its name confirmed
  * @takes_key: it takes a key; @key_set: one is stored (never what it is);
@@ -246,6 +248,8 @@ typedef struct
 	gboolean            host_setting;
 	gchar              *host;
 	gchar              *host_help;
+	gchar              *host_status;
+	gchar              *host_status_says;
 	gchar              *needs;
 	gboolean            needs_word;
 	gboolean            takes_key;

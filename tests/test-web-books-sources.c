@@ -358,6 +358,23 @@ test_library_genesis(Fixture *fx, gconstpointer data)
 	assert_has(installed, "Its host is not set. Set the host of Library Genesis first");
 	assert_has(installed, "Axis has no address of Library Genesis and does not look for one.");
 	assert_has(installed, "Where to find it: ");
+	/* The page that shows which addresses answer, which learns nothing of where
+	 * its link was followed. */
+	assert_has(installed, "Which addresses answer now: see ");
+	assert_has(installed, "href=\"https://open-slum.org/\"");
+	assert_has(installed, "rel=\"noreferrer noopener\"");
+	assert_has(installed, ">open-slum.org</a>");
+	/* One that was installed before the definition had the link has it too. */
+	axis_test_db_exec(fx->s.t->db, "UPDATE book_source SET definition = regexp_replace(definition,"
+		" E'\\nhost-status:\\n  address:[^\\n]*\\n  says:[^\\n]*', '') WHERE kind <> 'irc'");
+	{
+		g_autofree gchar *has = axis_test_sources_q(&fx->s, "SELECT count(*) FROM book_source"
+			" WHERE position('host-status:' in definition) > 0");
+		g_autofree gchar *earlier = page_as(fx, fx->admin, PAGE);
+
+		g_assert_cmpstr(has, ==, "0");
+		assert_has(earlier, "href=\"https://open-slum.org/\"");
+	}
 	/* A search is two requests, and the count of searches says so. */
 	assert_has(installed, "0 of 200 today, and at most 5 a minute. Each search is 2 requests.");
 	assert_lacks(installed, "Switch Library Genesis on");

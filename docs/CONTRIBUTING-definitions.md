@@ -238,7 +238,10 @@ When you write or repair one:
   with `redirect: file`, which gives the last step that address
   (`address: file`). Axis sends nothing of its own there but its User-Agent.
 - **Don't name the address of a source whose hosts move.** Write
-  `host: setting`, and say in `host-help` how a person finds it.
+  `host: setting`, and say in `host-help` how a person finds it. When somebody
+  keeps a page that shows which of its hosts answer, name that page:
+  `host-status: {address: "https://status.example.org/", says: One sentence.}`.
+  Axis shows a link to it beside the field, and never asks it itself.
 - **State the limits that the source publishes.** When it publishes none, choose
   ones that fit one person's use.
 - **An id that begins with `axis.` or `axis-` is refused.** `axis.` is kept for

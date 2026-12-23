@@ -758,6 +758,11 @@ The review of pull request 153 (design.md, "Stage 6 as built, second part"):
 - [x] 8.96 `/web/books/sources-fetching-count`: The files being fetched are counted on the card.
 - [x] 8.97 `/web/books/sources-forms-need-a-token`: Every form is refused without its token.
 
+The owner's wish of 2026-12-23, a link to a page that shows which addresses answer (`host-status`):
+
+- [x] 8.98 `/books/sources/definition/read`: A definition's `host-status` is an HTTPS address with a sentence, and any other address keeps the definition from use.
+- [x] 8.99 `/web/books/sources-library-genesis`: The card links to it beside the host, for a source installed from an earlier version of the definition too.
+
 Tests, `web-shell`:
 
 - [x] 8.42 Dropped on 2026-12-22: `/web/books/sources-members-key-where`.
