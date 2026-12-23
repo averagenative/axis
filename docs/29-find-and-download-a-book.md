@@ -722,6 +722,9 @@ one of these forms:
 - `[SALTMERE 06] - Grey Harbor.epub`
 - `23. Grey Harbor by Ann Example.mobi`
 - `Ann Example - Grey Harbor.epub` or `Grey Harbor - Ann Example.epub`
+- `Grey Harbor - A Tale of Saltmere - Ann Example.epub`, as Axis names the
+  file of a book with a subtitle
+- `Ann Example - Stories - 1999 - Grey Harbor.epub`
 
 The name never overrides what the file says of itself. Axis takes a book by
 the file's name only when the book has exactly that title and that author,

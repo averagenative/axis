@@ -1989,6 +1989,46 @@ take_series(
 	g_free(part);
 }
 
+/* "Grey - A Tale of Saltmere - Ann Example", as Axis names its files: the
+ * author, the last part, in *@author, and the title, all before it, in
+ * *@title, when the author is one of @authors and nothing in brackets is
+ * between the two. */
+static gboolean
+title_then_author(
+	const gchar  *text,
+	const gchar  *authors,
+	gchar       **author,
+	gchar       **title
+){
+	const gchar *last = g_strrstr(text, " - ");
+	g_autofree gchar *before = last != NULL ? g_strndup(text, (gsize)(last - text)) : NULL;
+	g_auto(GStrv) parts = NULL;
+
+	if (before == NULL || before[0] == '\0' || last[3] == '\0' || strpbrk(before, "([{") != NULL ||
+	    strstr(before, " - ") == NULL || !author_fits(authors, last + 3))
+		return FALSE;
+	parts = g_strsplit(before, " - ", 2);
+	g_free(*author);
+	g_free(*title);
+	*author = g_strstrip(g_strdup(last + 3));
+	*title = g_strjoinv(": ", parts);
+	return TRUE;
+}
+
+/* What follows the year of @title, for an author's books sorted by kind and
+ * year ("Stories - 1999 - Grey"); %NULL for any other. */
+static gchar *
+after_kind_and_year(const gchar *title)
+{
+	const gchar *dash = strstr(title, " - ");
+	const gchar *year = dash != NULL ? dash + 3 : NULL;
+
+	if (year == NULL || dash == title || strspn(year, "0123456789") != 4 || !g_str_has_prefix(year + 4, " - ") ||
+	    year[7] == '\0' || strcspn(title, "0123456789") < (gsize)(dash - title))
+		return NULL;
+	return g_strstrip(g_strdup(year + 7));
+}
+
 /* @text without what it has in brackets. */
 static gchar *
 outside_brackets(const gchar *text)
@@ -2156,6 +2196,24 @@ axis_books_read_name(
 			}
 		}
 	}
+	/* The author the file names is the last part, and what was taken for one
+	 * starts the title. */
+	if (known && (author == NULL || !author_fits(authors, author)) && title_then_author(text, authors, &author, &title)) {
+		g_clear_pointer(&named->series, g_free);
+		named->number = 0;
+		named->either_order = FALSE;
+	}
+	if (author != NULL && !named->either_order) {
+		gchar *rest = after_kind_and_year(title);
+
+		if (rest != NULL) {
+			g_free(title);
+			title = rest;
+		}
+		/* A number is no author. */
+		if (author[strcspn(author, "0123456789")] != '\0' && axis_books_no_person(author))
+			g_clear_pointer(&author, g_free);
+	}
 	{
 		g_autofree gchar *cleaned = axis_books_clean_title(title, author);
 
@@ -2220,15 +2278,25 @@ axis_books_folder_names(
 	n = g_strv_length(parts);
 	if (n >= 2) {
 		g_autofree gchar *parent = axis_library_name_display(parts[n - 2]);
+		g_autofree gchar *above = n >= 3 ? axis_library_name_display(parts[n - 3]) : NULL;
+		g_autofree gchar *name = name_of(path);
+		g_autofree gchar *own = above != NULL ? g_strdup_printf("%s - %s", parent, above) : NULL;
 		const gchar *dash = strstr(parent, " - ");
 
-		if (title_by_author(parent, FALSE, author, title)) {
+		if (own != NULL && g_strcmp0(name, own) == 0) {
+			g_auto(GStrv) halves = g_strsplit(parent, " - ", 2);
+
+			/* "Ann Example/Grey - A Tale/Grey - A Tale - Ann Example.epub": as
+			 * Axis files "Grey: A Tale", for a name has no colon. */
+			*author = g_steal_pointer(&above);
+			*title = g_strjoinv(": ", halves);
+		} else if (title_by_author(parent, FALSE, author, title)) {
 			/* (Both set.) */
 		} else if (dash != NULL && dash != parent && dash[3] != '\0') {
 			*author = g_strstrip(g_strndup(parent, (gsize)(dash - parent)));
 			*title = g_strstrip(g_strdup(dash + 3));
 		} else if (n >= 3) {
-			*author = axis_library_name_display(parts[n - 3]);
+			*author = g_steal_pointer(&above);
 			*title = g_strdup(parent);
 		}
 		/* A pack's or a list's folder ("Top 100 Tales of the Sea") is no

@@ -1622,6 +1622,8 @@ test_near_titles(void)
 		{ "Ebooks 2019/Grey Harbor/x.epub", NULL, NULL },
 		{ "Fantasy Pack - Grey Harbor/x.epub", NULL, NULL },
 		{ "Ann Example/x.epub", NULL, NULL },
+		{ "Ann Example/Grey - A Tale/Grey - A Tale - Ann Example.epub", "Ann Example", "Grey: A Tale" },
+		{ "Shelf/Ann Example - Grey/Ann Example - Grey.epub", "Ann Example", "Grey" },
 		{ "x.epub", NULL, NULL }
 	};
 	guint i;
@@ -1687,6 +1689,19 @@ test_read_name(void)
 		{ "008 Grey Harbor by Ann Example.mobi", NULL, "Grey Harbor|Ann Example|" },
 		{ "23 - Ann Example - Grey Harbor.epub", "Ann Example", "Grey Harbor|Ann Example|" },
 		{ "Ann Example - 1999 - Grey Harbor.epub", NULL, "Grey Harbor|Ann Example|" },
+		{ "Ann Example - Stories - 1999 - Grey Harbor.epub", NULL, "Grey Harbor|Ann Example|" },
+		{ "Ann Example - Stories of 1999 - Grey Harbor.epub", NULL, "Stories of 1999 - Grey Harbor|Ann Example|" },
+		/* As Axis names a book with a subtitle: the author, the one that the
+		 * file names, is last. */
+		{ "Grey Harbor - A Tale of Saltmere - Ann Example.epub", "Example, Ann",
+		  "Grey Harbor: A Tale of Saltmere|Ann Example|" },
+		{ "3001 - The Last Harbor - Ann Example.epub", "Ann Example", "3001: The Last Harbor|Ann Example|" },
+		{ "Saltmere - The Grey Harbor #1 - Ann Example.epub", "Ann Example",
+		  "Saltmere: The Grey Harbor #1|Ann Example|" },
+		{ "Saltmere 06 - Grey Harbor - Ann Example.epub", "Ann Example", "Grey Harbor|Ann Example|saltmere 6" },
+		/* A number is no author, even when the name gives none that the file
+		 * names. */
+		{ "3001 - Grey Harbor - Part One.epub", "Ann Example", "Grey Harbor - Part One||" },
 		/* Which is the author: the file, a title's form or a name's tells. */
 		{ "Ann Example - Grey Harbor.epub", NULL, "Grey Harbor|Ann Example||either" },
 		{ "Ann Example - Grey Harbor.epub", "Example, Ann", "Grey Harbor|Ann Example|" },

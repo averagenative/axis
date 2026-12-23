@@ -954,6 +954,7 @@ Build:
 - [x] 19.7 `axis_books_no_person()` and "23. Title by Author" in `axis_books_folder_names()`.
 - [x] 19.8 `axis_books_other_number()`: a title that is a number, in comparing and in asking.
 - [x] 19.9 `AXIS_BOOKS_FOUND_NEAR` with its text in the import folder and its reason in identification; `AXIS_BOOKS_MATCH_RULES` is 4, so the files that wait are matched once more; the guides 29, 33 and 34.
+- [x] 19.21 The name as Axis writes it, `Title - Subtitle - Author` in `Author/Title - Subtitle`, gives that author and that title, by the file's own author or by the folder above; `Author - Kind - 1999 - Title` gives the title after the year; a number is no author (found by reading the names of a real library, before the merge).
 
 Tests, `metadata` and `books`, each with the words that Hardcover was asked for:
 
