@@ -135,6 +135,31 @@ formats_text(const AxisImportTarget *target)
 	return g_string_free(out, FALSE);
 }
 
+/* The format of @file: as its name states, and for a .prc file, which may be
+ * any of Palm's databases, MOBI when its first bytes are a Mobipocket book's.
+ * One that cannot be read now goes for a book: reading it says why, and is
+ * tried again. */
+static AxisBookFormat
+format_of(
+	AxisVolumeGuard  *source,
+	const gchar      *source_path,
+	AxisImportFound  *file
+){
+	gsize length = strlen(file->name);
+	gint dir = -1;
+	gint fd = -1;
+	gint mobi;
+
+	if (!axis_book_file_name_is_prc(file->name, length))
+		return axis_book_file_format_of_name(file->name, length);
+	if (!axis_import_open_found(source, source_path, file, &dir, &fd, NULL))
+		return AXIS_BOOK_FORMAT_MOBI;
+	mobi = axis_book_file_prc_is_mobi_fd(fd);
+	close(fd);
+	close(dir);
+	return mobi != 0 ? AXIS_BOOK_FORMAT_MOBI : AXIS_BOOK_FORMAT_NONE;
+}
+
 /* Reads @file: what it says, and the SHA-256 of it.  %FALSE when it could
  * not be opened (gone, or no longer the file found), with *@why. */
 static gboolean
@@ -186,7 +211,7 @@ axis_import_book_decide(
 	verdict->disc_index = -1;
 	verdict->quality = AXIS_QUALITY_UNKNOWN;
 
-	/* What each file is, by its name. */
+	/* What each file is, by its name (a .prc file by its first bytes too). */
 	for (i = 0; i < found->len; i++) {
 		AxisImportFound *f = g_ptr_array_index(found, i);
 		gint place;
@@ -195,7 +220,7 @@ axis_import_book_decide(
 		f->role = NULL;
 		if (f->type != AXIS_IMPORT_FOUND_FILE)
 			continue;
-		f->book_format = axis_book_file_format_of_name(f->name, strlen(f->name));
+		f->book_format = format_of(source, source_path, f);
 		if (f->book_format == AXIS_BOOK_FORMAT_NONE) {
 			archives = archives || f->kind == AXIS_IMPORT_FILE_ARCHIVE;
 			continue;

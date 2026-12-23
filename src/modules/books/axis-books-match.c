@@ -3001,6 +3001,108 @@ match(
 	return TRUE;
 }
 
+/* Whether @title is the title @other as the file @cleaned gives it: whole,
+ * without a note of its edition, or after its series, on either side. */
+static gboolean
+gives_title(
+	const gchar *cleaned,
+	const gchar *title
+){
+	g_autofree gchar *bare = axis_books_bare_title(cleaned);
+
+	return cleaned != NULL && (axis_books_title_fits(cleaned, title) || axis_books_title_fits(bare, title) ||
+		axis_books_title_ends_with(bare, title) || axis_books_title_ends_with(title, bare));
+}
+
+AxisBooksWhy
+axis_books_why_offered(
+	const AxisBooksSaid *said,
+	const gchar         *title,
+	gboolean             isbn
+){
+	g_autofree gchar *cleaned = axis_books_clean_title(said->title, said->authors);
+	g_autofree gchar *dir_author = NULL;
+	g_autofree gchar *dir_title = NULL;
+	g_auto(AxisBooksNamed) named = { 0 };
+
+	if (isbn)
+		return AXIS_BOOKS_WHY_ISBN;
+	if (title == NULL)
+		return AXIS_BOOKS_WHY_SEARCH;
+	if (gives_title(cleaned, title))
+		return AXIS_BOOKS_WHY_TITLE;
+	if (axis_books_title_pair(cleaned, title))
+		return AXIS_BOOKS_WHY_BOTH;
+	if (cleaned != NULL && axis_books_title_slip(cleaned, title))
+		return AXIS_BOOKS_WHY_SLIP;
+	axis_books_folder_names(said->path, &dir_author, &dir_title);
+	/* (Which of two parts is the title may not be told.) */
+	if (axis_books_read_name(said->path, !axis_books_no_author(said->authors) ? said->authors : dir_author, &named) &&
+	    (axis_books_title_fits(named.title, title) || axis_books_title_slip(named.title, title) ||
+	     (named.either_order && axis_books_title_fits(named.author, title))))
+		return AXIS_BOOKS_WHY_NAME;
+	if (dir_title != NULL && axis_books_title_fits(dir_title, title))
+		return AXIS_BOOKS_WHY_FOLDERS;
+	return AXIS_BOOKS_WHY_SEARCH;
+}
+
+gchar *
+axis_books_search_words(const AxisBooksSaid *said)
+{
+	g_autofree gchar *author = !axis_books_no_author(said->authors) ? axis_books_first_author(said->authors) : NULL;
+	g_autofree gchar *cleaned = axis_books_clean_title(said->title, said->authors);
+	g_autofree gchar *title = axis_books_bare_title(cleaned);
+	g_autofree gchar *dir_author = NULL;
+	g_autofree gchar *dir_title = NULL;
+	g_autofree gchar *asked = NULL;
+	g_auto(AxisBooksNamed) named = { 0 };
+	gboolean has_name;
+	glong room;
+
+	axis_books_folder_names(said->path, &dir_author, &dir_title);
+	has_name = axis_books_read_name(said->path, author != NULL ? said->authors : dir_author, &named);
+	/* For a file that gives no title: its folders', unless its name gives
+	 * another book, as the matcher takes them; the name's for one that gives
+	 * only its series and its number. */
+	if (title == NULL && dir_title != NULL && !(has_name && name_contradicts(&named, dir_author, dir_title))) {
+		title = g_steal_pointer(&dir_title);
+		if (author == NULL)
+			author = g_strdup(dir_author);
+	} else if (has_name && (title == NULL || only_place(said->title, &named))) {
+		g_free(title);
+		title = g_strdup(named.title);
+		if (author == NULL)
+			author = g_strdup(named.author);
+	}
+	/* (A name with no author, "scan 1", says less than an ISBN.) */
+	if (said->title == NULL && said->isbn != NULL && (title == NULL || author == NULL))
+		return g_strdup(said->isbn);
+	if (title == NULL)
+		return NULL;
+	if (author == NULL)
+		author = axis_books_name_author(said->path, title);
+	if (author == NULL)
+		author = g_strdup(dir_author);
+	/* (The author is asked for with a long title too: it is the title that
+	 * is cut, after a whole word.) */
+	if (author != NULL) {
+		g_autofree gchar *whole = axis_books_query_author(author);
+
+		asked = axis_books_cut_text(whole, AXIS_META_QUERY_MAX_CHARS / 2);
+	}
+	room = AXIS_META_QUERY_MAX_CHARS - (asked != NULL ? g_utf8_strlen(asked, -1) + 1 : 0);
+	if (g_utf8_strlen(title, -1) > room) {
+		gchar *cut = axis_books_cut_text(title, room);
+		gchar *space = strrchr(cut, ' ');
+
+		if (space != NULL && space != cut)
+			*space = '\0';
+		g_free(title);
+		title = cut;
+	}
+	return asked != NULL ? g_strdup_printf("%s %s", title, asked) : g_steal_pointer(&title);
+}
+
 gchar *
 axis_books_title_key(const gchar *title)
 {

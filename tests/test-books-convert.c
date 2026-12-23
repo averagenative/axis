@@ -1951,7 +1951,7 @@ test_tidy(Fixture *fx, gconstpointer data)
  * /books/convert/prc-not-taken (13.89) and /books/convert/upgraded (13.48):
  * a file just recorded is converted at priority 5, one that someone waits
  * on at 10 and first, the check's backlog at 0; only the MOBI family is
- * converted; a .prc is no book's file; a newer normaliser remakes the
+ * converted; there is no format prc; a newer normaliser remakes the
  * copies at books.convert_remakes_per_hour; with books.convert off, the
  * check makes no conversion and Read still asks for one. */
 static void
@@ -2001,7 +2001,8 @@ test_check_and_priority(Fixture *fx, gconstpointer data)
 	check(fx, &report);
 	g_assert_cmpuint(report.made, ==, 0);
 	g_assert_cmpuint(report.queued, ==, 0);
-	/* A .prc is no book's file at all. */
+	/* A file named .prc is a MOBI or no book's file (test-books-import-folder.c
+	 * and test-books.c): never of a format of its own. */
 	{
 		x(fx, "DO $$ BEGIN UPDATE book_file SET format = 'prc' WHERE id = %" G_GINT64_FORMAT
 			"; EXCEPTION WHEN check_violation THEN RAISE NOTICE 'refused'; END $$", files[0]);

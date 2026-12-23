@@ -10,14 +10,15 @@
  * valid UTF-8 without a control character, at most AXIS_BOOK_FILE_MAX_TEXT
  * bytes; bounded authors and ISBN-13s of thirteen ASCII digits beginning
  * 978 or 979; what is kept of it with a book's file fits book_file's
- * checks; the same reading twice.
+ * checks; the same reading twice; and the length that a page tells of it
+ * (axis_book_file_inside()) within its bounds.
  *
  * Seeds (tests/fuzz/corpus/fuzz-book-mobi): a MOBI and a KF8 book that are
  * read, one whose encryption field is 2, one whose record list points
  * outside the file, a PalmDOC text that is no MOBI, the heads of two KFX
  * files (one locked), and one whose EXTH ISBN has an X inside thirteen
- * characters (ok-isbn-x: read, with no ISBN).  test-book-file reads each
- * of them.
+ * characters (ok-isbn-x: read, with no ISBN), and one that states thirty
+ * pages of text (ok-long).  test-book-file reads each of them.
  */
 
 #include <glib.h>
@@ -147,6 +148,43 @@ same(
 	return TRUE;
 }
 
+/* What a page tells of it besides: a length within its bounds, to two figures;
+ * at most AXIS_BOOK_FILE_MAX_CONTENTS entries, each a text as the title is,
+ * of at most AXIS_BOOK_FILE_MAX_ENTRY characters; and the same twice. */
+static void
+check_inside(
+	AxisBookFormat  format,
+	const uint8_t  *data,
+	size_t          size
+){
+	g_autoptr(AxisBookFileInside) inside = axis_book_file_inside_bytes(format, data, size);
+	g_autoptr(AxisBookFileInside) again = axis_book_file_inside_bytes(format, data, size);
+	guint unit = 1;
+	guint i;
+
+	if (inside->pages != 0 && (inside->pages < AXIS_BOOK_FILE_MIN_PAGES || inside->pages > AXIS_BOOK_FILE_MAX_PAGES))
+		FAIL("a length out of its bounds");
+	while (inside->pages / unit >= 100)
+		unit *= 10;
+	if (inside->pages % unit != 0)
+		FAIL("a length of more than two figures");
+	if (inside->contents->len > AXIS_BOOK_FILE_MAX_CONTENTS)
+		FAIL("too many entries of the contents");
+	if (inside->pages != again->pages || inside->contents->len != again->contents->len)
+		FAIL("two looks inside the same bytes differ");
+	for (i = 0; i < inside->contents->len; i++) {
+		const gchar *entry = g_ptr_array_index(inside->contents, i);
+
+		if (entry == NULL || g_utf8_strlen(entry, -1) > AXIS_BOOK_FILE_MAX_ENTRY)
+			FAIL("an entry of the contents that is none or too long");
+		check_text(entry);
+		if (strcmp(entry, g_ptr_array_index(again->contents, i)) != 0)
+			FAIL("two looks inside the same bytes differ");
+	}
+	if (inside->contents->len != 0)
+		FAIL("contents of a MOBI");
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -158,6 +196,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (g_get_monotonic_time() - start > BOUND_US)
 		FAIL("a read that took too long");
 	check(file);
+	check_inside(AXIS_BOOK_FORMAT_MOBI, data, size);
 	again = axis_book_file_read_bytes(AXIS_BOOK_FORMAT_MOBI, data, size);
 	if (!same(file, again))
 		FAIL("two readings of the same bytes differ");

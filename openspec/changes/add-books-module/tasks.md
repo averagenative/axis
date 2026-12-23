@@ -431,7 +431,7 @@ Tests, `books`, `helper-sandbox` and storage:
 - [x] 13.86 `/books/convert/interrupted`: Three runs ended by the daemon's death, each start's self-tests passing, make `interrupted` at the third strike; a failing self-test at a start counts nothing; a clean stop counts nothing.
 - [x] 13.87 `/books/convert/converter-notice`: One notice for the converter, not one for each book, ended by a result of the book.
 - [x] 13.88 `/web/books/locked-after-import`: A locked file found after import: In library, Download, no Read or Send.
-- [x] 13.89 `/books/convert/prc-not-taken`: A `.prc` file is no book's file and is not converted.
+- [x] 13.89 `/books/convert/prc-not-taken`: There is no format PRC (since 20.6 a `.prc` file is a MOBI or no book's file).
 - [ ] 13.90 `/book-file/kindle-fix/converted-copy-clean`: The repair finds no fault in a converted copy. With task 10.8.
 - [x] 13.91 `/books/convert/no-transaction-held`: No lock held while the helpers run.
 - [x] 13.92 `/probe-run/cpu-limit-signal` (in `tests/test-probe-run.c`): A busy loop at a CPU limit of 1 second ends by SIGXCPU, and one that ignores it by SIGKILL 5 seconds later; neither SIGXCPU nor SIGXFSZ is a crash.
@@ -1019,3 +1019,36 @@ Known, and left as it is:
 - A second name left so, when the same file is later replaced by one of its own name and a stop falls between the two steps: the recycle folder's row may name the older of the two second names, and the newer one stays. Both are names of the replaced file.
 - A file that is filed without Force import, on one disk, and stops right after it got its place, still ends as "lost" when its folder cannot be opened on the next run. The file is in the library folder under its name, and the next scan finds it. This is as it was before Force import.
 - A Books folder can be given another kind while a file is on its way into it, when the import folder files elsewhere by then and the folder holds no file that Axis lists. Its removal is refused; the change of its kind is not.
+
+## 20. The card of a file in the import folder (simple, after sections 18 and 19)
+
+`design.md`, section 7, "What the card of a file tells". The owner could not tell from two cards which books their files were: several novels in one, under the name of one of them. Migration `books_import_cards`.
+
+Build:
+
+- [x] 20.1 The card's order: what the file says it is or its name, one line of facts, the reason, the contents, the books offered, the path; what the buttons do once above the cards.
+- [x] 20.2 `axis_book_file_inside()`: the length from the stated sizes, within bounds, and of an EPUB no more than its counted text makes; "That is long for one novel" from 1,500 pages on.
+- [x] 20.3 The first 12 top entries of an EPUB's contents, closed under "What is in it"; `look_inside()` for the files that waited before.
+- [x] 20.4 `axis_books_why_offered()` and what the store knows of each book offered; the ISBN's text says it once.
+- [x] 20.5 `axis_book_file_blank_fd()`: a refused file with blank parts says that its download did not finish.
+- [x] 20.6 A `.prc` file that is a MOBI inside is taken as one, in the import folder, in its clean-up and in downloads; any other is passed by.
+- [x] 20.7 `axis_books_search_words()`: Choose the book opens with the search for the title done.
+- [x] 20.8 "Try the import again" for a file that says nothing asks whether its name or its folders name a book (done before this section, by the pull request of section 19).
+- [x] 20.9 The guides 29, 31 and 33, `design.md` and the spec.
+
+Tests, each guard seen to fail a test when it is taken out:
+
+- [x] 20.10 `/book-file/inside/pages`, `markup`, `impossible-sizes`, `mobi`, `contents` and `seeds`: Rounding and the bounds; entries that are not text; a directory and a header that state what cannot be; the navigation document, the NCX, one entry over the others, markup and marks of direction, twelve of twenty, a document past its bound.
+- [x] 20.11 `/book-file/blank` and `/book-file/prc`: A tenth and just under it, a last part of a block, no file; `.prc` by its first bytes, and one that cannot be read.
+- [x] 20.12 The fuzz targets of EPUB and MOBI look inside too, with three seeds (`ok-contents-nav`, `ok-contents-ncx`, `ok-long`).
+- [x] 20.13 `/books/match/why-offered` and `/books/match/search-words`.
+- [x] 20.14 `/books/import-folder/card/length-and-contents`: Kept with the row; not read by a look for a file that waited before, only when it is looked for again; nothing of a file that was replaced or changed.
+- [x] 20.15 `/books/import-folder/card/blank-parts`: Broken and not its format; few blank blocks; nothing said before it is refused.
+- [x] 20.16 `/books/import-folder/prc/filed-or-passed-by` and `beside-a-book`: Filed as a MOBI; passed by once, with no notice, also when it is small; changed into a book; the covers beside each.
+- [x] 20.17 `/books/import/prc-mobi`, `/books/import/prc-other` and `/books/import/fake-release-prc`.
+- [x] 20.18 `/web/books/import-folder/cards`: The three cards in their order, markup as text, no request to the provider, and Choose the book with its search done.
+
+Open:
+
+- [ ] 20.19 The contents of a MOBI: old Mobipocket files have them as a page of links in the text and KF8 ones as an index, and both need the text unpacked, which only the converter's helper does, in its sandbox.
+- [ ] 20.20 The pages of an edition beside a book that is offered: neither provider's reader takes them, and the store has no place for them.

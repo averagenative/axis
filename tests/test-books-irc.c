@@ -213,6 +213,24 @@ minute(Fixture *fx)
 	g_assert_no_error(error);
 }
 
+/* @sql answers @want, with the minute's look once a second meanwhile: a grab
+ * made while a visit ends is seen to by the next look, as in the daemon. */
+static gboolean
+minutes_until(
+	Fixture     *fx,
+	const gchar *sql,
+	const gchar *want
+){
+	guint i;
+
+	for (i = 0; i < WAIT / 1000; i++) {
+		if (axis_test_wait_query(fx->s.t->db, sql, want, 1000))
+			return TRUE;
+		minute(fx);
+	}
+	return FALSE;
+}
+
 /* No visit is queued or runs. */
 static void
 visit_over(Fixture *fx)
@@ -2717,7 +2735,7 @@ test_by_itself(Fixture *fx, gconstpointer data)
 	later(fx, 3600);
 	axis_test_sources_start_queue_searching(&fx->s);
 	minute(fx);
-	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT state FROM book_source_fetch", "fetched", WAIT));
+	g_assert_true(minutes_until(fx, "SELECT state FROM book_source_fetch", "fetched"));
 	visit_over(fx);
 	g_assert_cmpuint(axis_test_irc_count(fx->irc, "PRIVMSG"), ==, 2);
 	assert_q(fx, "arrived grabbed", "SELECT cause || ' ' || outcome FROM book_search ORDER BY id DESC LIMIT 1");

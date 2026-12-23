@@ -35,6 +35,7 @@
 #include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-epub.h"
 #include "axis-test-hardcover.h"
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
@@ -1584,8 +1585,8 @@ test_import_folder_no_book(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Add books that Books does not have yet");
 	row = g_strdup_printf("id=\"item-%s\"", item);
 	assert_contains(reply.body, row);
-	assert_contains(reply.body, "<h3>lantern.epub</h3>");
-	assert_contains(reply.body, "It says: &quot;Lantern Hours&quot; by Dee Nobody.");
+	assert_contains(reply.body, "<h3>&quot;Lantern Hours&quot; by Dee Nobody</h3><p class=\"help\">EPUB, 12.8\302\240KiB.</p>");
+	assert_contains(reply.body, "<p class=\"import-path\">In the import folder inbox: lantern.epub</p>");
 	assert_contains(reply.body, "Axis found no book that this file&#39;s ISBN, title and authors fit, or its folders&#39; "
 		"names: choose its book.");
 	choose = g_strdup_printf("href=\"/books/import-folder/%s/choose\"", item);
@@ -1865,7 +1866,8 @@ test_import_folder_force(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, link);
 	}
 	assert_lacks(reply.body, "Try the import again");
-	assert_contains(reply.body, "<h3>new &lt;b&gt;saltmere.epub</h3>");
+	assert_contains(reply.body, "<h3>&quot;The Saltmere Ledger&quot; by Ann Example</h3>");
+	assert_contains(reply.body, "In the import folder inbox: new &lt;b&gt;saltmere.epub</p>");
 	assert_contains(reply.body, "The file stays here: select Force import to file it in place of the book&#39;s file, "
 		"delete it if you do not want it, or dismiss it.");
 	assert_contains(reply.body, "Force import asks first, then files this file in place of the file that its book has, "
@@ -2164,6 +2166,184 @@ test_import_folder_force_others(Fixture *fx, gconstpointer data)
 	axis_books_import_folder_test_clock(0);
 }
 
+/* The card of @path's file, from its heading to the next card's. */
+static gchar *
+card_of(
+	Fixture     *fx,
+	const gchar *html,
+	const gchar *path
+){
+	g_autofree gchar *sql = g_strdup_printf("SELECT 'id=\"item-' || id || '\"' FROM book_import_item WHERE path = '%s'"
+		" ORDER BY id DESC LIMIT 1", path);
+	g_autofree gchar *id = axis_test_db_query(fx->t->db, sql);
+	const gchar *start;
+	const gchar *end;
+
+	g_assert_nonnull(id);
+	start = strstr(html, id);
+	g_assert_nonnull(start);
+	end = strstr(start + 1, "id=\"item-");
+	return end != NULL ? g_strndup(start, (gsize)(end - start)) : g_strdup(start);
+}
+
+/* That @html holds each of the words @..., in this order (a NULL ends them). */
+static void G_GNUC_NULL_TERMINATED
+assert_in_order(
+	const gchar *html,
+	...
+){
+	const gchar *at = html;
+	const gchar *words;
+	va_list args;
+
+	va_start(args, html);
+	while ((words = va_arg(args, const gchar *)) != NULL) {
+		at = strstr(at, words);
+		if (at == NULL)
+			g_error("\"%s\" is missing, or not in its place, in:\n%s", words, html);
+		at += strlen(words);
+	}
+	va_end(args);
+}
+
+/*
+ * Section 20 of the tasks: the card of a file that waits says which book it
+ * is, or what is odd about it, to a person who has never seen the file: what
+ * it says it is, or its name; its format, size and length, and that it is long
+ * for one novel; why it waits; what is in it, closed; each book offered with
+ * why it is and what Axis knows of it; and its whole path, small.  What a file
+ * says is text.  No provider is asked for the page.  Choose the book opens
+ * with the search for the file's title done.
+ */
+static void
+test_import_folder_cards(Fixture *fx, gconstpointer data)
+{
+	static const gchar nav[] = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">"
+		"<body><nav epub:type=\"toc\"><ol><li><a href=\"a\">Harbor One</a></li><li><a href=\"b\">Harbor &lt;b&gt;Two</a>"
+		"</li><li><a href=\"c\">Harbor Three</a></li></ol></nav></body></html>";
+	/* (A title, then an ISBN beside it: the paperback's of the ledger.) */
+	static const gchar title[] = "Harbor &lt;i&gt;Nights: Novels 1-3</dc:title><dc:identifier>urn:isbn:"
+		AXIS_TEST_BOOKS_PAPERBACK "</dc:identifier><dc:title>x";
+	static const gchar *const omnibus = "Top 100 Tales/Ann Example - [SALTMERE 07] - Harbor <u>One.epub";
+	g_autofree gchar *text = g_strnfill(1800 * (gsize)AXIS_BOOK_FILE_PAGE_BYTES, 'a');
+	g_autofree gchar *folder = g_build_filename(fx->disk, "inbox", "Top 100 Tales", NULL);
+	AxisTestEpubPart parts[] = {
+		{ "OEBPS/nav.xhtml", "application/xhtml+xml", "nav", FALSE, FALSE, nav, 0 },
+		{ "OEBPS/one.xhtml", "application/xhtml+xml", NULL, TRUE, FALSE, text, 0 }
+	};
+	g_autoptr(GByteArray) ledger = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 12000, 'p');
+	g_autoptr(GByteArray) orchard = axis_test_books_epub("A Quiet Orchard", "Bo Sample", NULL, NULL, 12000, 's');
+	g_autoptr(GByteArray) novels = axis_test_epub_build(title, NULL, parts, G_N_ELEMENTS(parts), NULL);
+	g_autoptr(GByteArray) slip = axis_test_books_epub("Tidewater Almanack", "Cy Placeholder", NULL, NULL, 12000, 'q');
+	g_autoptr(GByteArray) nothing = axis_test_books_epub(NULL, "Ann Example", NULL, NULL, 12000, 'r');
+	g_autofree gchar *item = NULL;
+	g_autofree gchar *choose = NULL;
+	AxisTestReply reply;
+	gint64 offset = 0;
+	guint asked;
+
+	(void)import_folders(fx);
+	drop_book(fx, "ledger.epub", ledger);
+	drop_book(fx, "orchard.epub", orchard);
+	import_settle(fx, &offset);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 2);
+	/* (Another book's, of another format.) */
+	axis_test_db_exec(fx->t->db, "UPDATE book_file SET format = 'mobi' WHERE said_title = 'A Quiet Orchard'");
+	axis_test_db_exec(fx->t->db, "WITH s AS (INSERT INTO meta_book_series (name) VALUES ('Saltmere <Cycle>') RETURNING id)"
+		" INSERT INTO meta_book_series_member (series_id, title_id, position, main) SELECT s.id, b.title_id, '3', true"
+		" FROM s, book b JOIN meta_title t ON t.id = b.title_id WHERE t.title = 'The Saltmere Ledger'");
+	g_assert_cmpint(g_mkdir(folder, 0755), ==, 0);
+	drop_book(fx, omnibus, novels);
+	drop_book(fx, "slip.epub", slip);
+	drop_book(fx, "scan <i>1.epub", nothing);
+	import_settle(fx, &offset);
+
+	asked = axis_test_plex_n_requests(fx->ol->api);
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->ol->api), ==, asked);
+	{
+		g_autofree gchar *card = card_of(fx, reply.body, omnibus);
+
+		assert_in_order(card, "<h3>&quot;Harbor &lt;i&gt;Nights: Novels 1-3&quot; by Ann Example</h3>",
+			"<p class=\"help\">EPUB, 3.7\302\240MiB, about 1,800 pages, ISBN " AXIS_TEST_BOOKS_PAPERBACK ". That is long for one "
+			"novel: it may hold several books.</p>", "The file&#39;s ISBN is that of another book than the file says it is, so "
+			"Axis does not trust the ISBN: choose the book it is.</p>", "<details class=\"import-inside\"><summary>What is in "
+			"it</summary><ul><li>Harbor One</li><li>Harbor &lt;b&gt;Two</li><li>Harbor Three</li></ul></details>",
+			"The Saltmere Ledger by Ann Example</span>", ">File it as this book</button>", "<p class=\"help\">The ISBN in the "
+			"file is this book&#39;s. From 2019; Saltmere &lt;Cycle&gt;, book 3; in Books, with an EPUB.</p>",
+			"<p class=\"import-path\">In the import folder inbox: Top 100 Tales/Ann Example - [SALTMERE 07] - Harbor "
+			"&lt;u&gt;One.epub</p>", ">Choose the book</a>", NULL);
+		assert_lacks(card, "Dismiss leaves");
+	}
+	{
+		g_autofree gchar *card = card_of(fx, reply.body, "slip.epub");
+
+		assert_in_order(card, "<h3>&quot;Tidewater Almanack&quot; by Cy Placeholder</h3>", "EPUB, 12.8\302\240KiB.</p>",
+			"the one offered comes close. Choose it if it is the book.</p>", "Tidewater Almanac by Cy Placeholder</span>",
+			"<p class=\"help\">Its title differs from the file&#39;s by a letter or two.</p>",
+			"In the import folder inbox: slip.epub</p>", NULL);
+		assert_lacks(card, "What is in it");
+		assert_lacks(card, "pages");
+		assert_lacks(card, "in Books");
+	}
+	{
+		g_autofree gchar *card = card_of(fx, reply.body, "scan <i>1.epub");
+
+		assert_in_order(card, "<h3>scan &lt;i&gt;1.epub</h3>", "EPUB, 12.7\302\240KiB. The file gives no title, only its author, Ann "
+			"Example.</p>", "In the import folder inbox: scan &lt;i&gt;1.epub</p>", NULL);
+	}
+	/* What the buttons do is said once. */
+	assert_in_order(reply.body, "Waiting for you</h2>", "Dismiss leaves the file where it is", "id=\"item-", NULL);
+	assert_lacks(strstr(reply.body, "id=\"item-"), "Dismiss leaves the file where it is");
+	assert_lacks(reply.body, "<i>Nights");
+	assert_lacks(reply.body, "<b>Two");
+	assert_lacks(reply.body, "<u>One");
+	assert_csp_clean(reply.body);
+	save_page("import-folder-cards.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Below the length that is told of, and for a file that waited before
+	 * Axis looked inside: neither the words nor the contents. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET pages = 1400, contents = NULL WHERE pages IS NOT NULL");
+	axis_test_db_exec(fx->t->db, "UPDATE book_file SET format = 'mobi' WHERE said_title = 'The Saltmere Ledger'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, ", about 1,400 pages, ISBN");
+	assert_contains(reply.body, "book 3; in Books, with a MOBI.</p>");
+	assert_lacks(reply.body, "That is long for one novel");
+	assert_lacks(reply.body, "What is in it");
+	axis_test_reply_clear(&reply);
+
+	/* The ISBN's book is known by the provider's answer too, for a provider
+	 * may give an edition with another of its ISBNs. */
+	axis_test_db_exec(fx->t->db, "UPDATE meta_book_edition SET isbn13 = NULL, isbn10 = NULL");
+	axis_test_db_exec(fx->t->db, "INSERT INTO meta_search (provider, kind, lookup, query, year, result_ids) SELECT"
+		" 'openlibrary', 'book', 'find', 'isbn:" AXIS_TEST_BOOKS_PAPERBACK "', 0, ARRAY[id] FROM meta_title WHERE title ="
+		" 'The Saltmere Ledger'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "The ISBN in the file is this book&#39;s.");
+	axis_test_reply_clear(&reply);
+
+	/* Books has the book, whose file is gone from its disk. */
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET state = 'missing', missing_at = now(), suspected_at = now(),"
+		" suspected_scan_id = 1");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "; in Books, with no file.</p>");
+	axis_test_reply_clear(&reply);
+
+	/* Choose the book: searched by the title, not by the ISBN, which is
+	 * another book's. */
+	item = axis_test_db_query(fx->t->db, "SELECT id FROM book_import_item WHERE reason = 'isbn_differs'");
+	choose = g_strdup_printf("/books/import-folder/%s/choose", item);
+	reply = get_as(fx, fx->admin, choose);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "name=\"q\" value=\"Harbor <i>Nights: Novels 1-3 Ann Example\"");
+	assert_contains(reply.body, "Tidewater Almanac");
+	assert_contains(reply.body, ">File it as this book</button>");
+	axis_test_reply_clear(&reply);
+	axis_books_import_folder_test_clock(0);
+}
+
 /* "Try the import again" is offered only for a file whose import can end
  * another way: by what the file waits for. */
 static void
@@ -2199,7 +2379,7 @@ test_import_folder_try_again(Fixture *fx, gconstpointer data)
 
 		axis_test_db_exec(fx->t->db, sql);
 		reply = get_as(fx, fx->admin, "/books/import-folder");
-		assert_contains(reply.body, "<h3>lantern.epub</h3>");
+		assert_contains(reply.body, "<h3>&quot;Lantern Hours&quot; by Dee Nobody</h3>");
 		if ((strstr(reply.body, ">Try the import again</button>") != NULL) != cases[i].offered)
 			g_error("%s %s: the import can%s be tried again", cases[i].state, cases[i].reason, cases[i].offered ? "" :
 				"not");
@@ -3901,6 +4081,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/force", Fixture, NULL, test_import_folder_force);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/force-others", Fixture, NULL, test_import_folder_force_others);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/try-again", Fixture, NULL, test_import_folder_try_again);
+	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/cards", Fixture, NULL, test_import_folder_cards);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/cleanup-setting", Fixture, NULL,
 		test_import_folder_cleanup_setting);
 	AXIS_TEST_ADD_DB_CASE("/books/series/four", Fixture, NULL, test_series_four);

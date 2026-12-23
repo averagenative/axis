@@ -174,7 +174,11 @@ Axis SHALL convert a book's file only when it is of the MOBI family (Mobipocket,
 - **THEN** no copy is made, the book stays In library, and its page says that the file is locked by DRM and that Axis does not convert it, and offers Download of the file and no Read or Send
 
 #### Scenario: A PRC file
-- **WHEN** a download of "Copper Lanterns" holds only a file named `copper-lanterns.prc`
+- **WHEN** a download of "Copper Lanterns" holds only a file named `copper-lanterns.prc`, which is a Mobipocket book inside
+- **THEN** it is filed as a MOBI, named `.mobi`, and its EPUB copy is made
+
+#### Scenario: A PRC file that is no Mobipocket book
+- **WHEN** a download of "Copper Lanterns" holds only a file named `copper-lanterns.prc`, which does not begin as a Mobipocket book does
 - **THEN** it gives no book's file, and nothing is converted
 
 ### Requirement: The converter runs only in the helpers' sandbox
@@ -618,11 +622,27 @@ For a file in an import folder whose book already has a file in a Books folder t
 - **THEN** the book keeps its file, however long the other one waits
 
 ### Requirement: What an import folder cannot file waits for a person
-The Import folder page (`/books/import-folder`, for administrators) SHALL list each file in an import folder that needs a person, with its name, its folder, its format, its size, what it says of itself and the reason. For a file that cannot be matched, a person SHALL be able to choose its book by search, after which it SHALL be moved as a matched file, or to dismiss it, after which Axis SHALL leave it where it is and not look at it again while it stays unchanged. Trying the import of the same file again SHALL be offered only for a reason that can end another way without a change of the file. A provider that cannot be reached SHALL make a file wait and be tried again, never matched by a guess. Each file that needs a person, except an archive, SHALL be one notice that names the file and links to its row on that page.
+The Import folder page (`/books/import-folder`, for administrators) SHALL list each file in an import folder that needs a person, so that a person who has never seen the file can tell which book it is: headed by what the file says it is, or by its name when it gives no title, with its format, its size, about how many pages its text makes when the sizes that it states can be so, its ISBN, the reason, the first entries of an EPUB's contents, and its whole path. Each book that is offered for a file SHALL be shown with why it is offered and with what Axis has stored of its year, its series and the files that Books has of it; no provider SHALL be asked to show the page. What a file says SHALL be shown as text. For a file that cannot be matched, a person SHALL be able to choose its book by search, after which it SHALL be moved as a matched file, or to dismiss it, after which Axis SHALL leave it where it is and not look at it again while it stays unchanged. Trying the import of the same file again SHALL be offered only for a reason that can end another way without a change of the file. A provider that cannot be reached SHALL make a file wait and be tried again, never matched by a guess. Each file that needs a person, except an archive, SHALL be one notice that names the file and links to its row on that page.
 
 #### Scenario: No book found
 - **WHEN** the import folder holds `notes-17.epub`, whose package document gives no ISBN and the title "Untitled"
-- **THEN** the Import folder page lists it as "No book found", offers to choose the book or to dismiss it, and "Waiting for you" has one notice that names `notes-17.epub` and links to its row
+- **THEN** the Import folder page lists it, says that Axis found no book for it, offers to choose the book, with the search for its title done, or to dismiss it, and "Waiting for you" has one notice that names `notes-17.epub` and links to its row
+
+#### Scenario: Several novels in one file
+- **WHEN** an EPUB named `Harbor One.epub` says that it is "Harbor Nights" by Ann Example, gives the ISBN of "The Saltmere Ledger", holds the text of about 1,800 pages, and lists three novels in its contents
+- **THEN** its card is headed "Harbor Nights" by Ann Example, says that it has about 1,800 pages and may hold several books, lists the three novels under "What is in it", and offers "The Saltmere Ledger" with "The ISBN in the file is this book's"
+
+#### Scenario: Sizes that cannot be so
+- **WHEN** the directory of an EPUB states that an entry of 2,000 packed bytes unpacks to 40 MB
+- **THEN** the card tells no length, and nothing was unpacked to find that out
+
+#### Scenario: A download that did not finish
+- **WHEN** a file that its checks refuse as broken holds only zero bytes in a tenth or more of its blocks of 4 KiB
+- **THEN** its reason says that parts of the file are blank, as in a download that did not finish, and to get it again
+
+#### Scenario: A PRC file that is no book
+- **WHEN** the import folder holds a `.prc` file that does not begin as a Mobipocket book does
+- **THEN** the page lists it as passed by, it makes no notice, and it stays where it is
 
 #### Scenario: Nothing to try again
 - **WHEN** a file waits because it is locked by DRM, or because its book has a file

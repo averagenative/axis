@@ -129,6 +129,8 @@ at once, Axis files them over several minutes.
 Axis passes by, and doesn't list, a name that begins with a dot and a name
 that ends in `.part`, `.partial`, `.crdownload`, `.download`, `.tmp`,
 `.temp` or `~`, which programs use for a file they're still writing.
+A `.prc` file is a book when it's a Mobipocket book inside: Axis then files
+it as `.mobi`. The **Passed by** card lists any other `.prc` file.
 The folder's card counts the covers, `.opf` files and other files that
 aren't books. Axis takes them away only when it cleans up after a book. See
 [Clean up after filing](#clean-up-after-filing).
@@ -366,11 +368,34 @@ Axis never replaces a file that a book already has unless you select
 link, and never runs anything that it finds.
 
 A file that Axis can't file stays where it is, and the **Waiting for you**
-card of the **Import folder** page lists it with the reason, what the file
-says of itself, and what you can do:
+card of the **Import folder** page lists it. For each file, you see:
 
-- **Choose the book** opens a search, as **Add a book** does. Select **File
-  it as this book** beside the right book. Axis adds the book if Books
+- What the file says it is, such as "The Saltmere Ledger" by Ann Example.
+  When the file gives no title, you see its name instead.
+- Its format, its size, about how many pages it has, and its ISBN. Axis
+  reckons the pages from the length of the text, so take them as a hint.
+  A file of 1,500 pages or more may hold several books, and its card
+  says so. The length is missing for a PDF file, for a file of less than 10
+  pages, and for a file whose sizes can't be right.
+- Why the file waits.
+- **What is in it**, for an EPUB file that has a table of contents. Select it
+  to see the first 12 entries. The titles of several novels there tell you
+  that the file is a collection.
+- Each book that Axis offers, with why it's offered, and the year, the series,
+  and whether Books has the book already. For example: "The ISBN in the file
+  is this book's. From 2019; Saltmere Cycle, book 3; in Books, with an EPUB."
+- Where the file is.
+
+A file that waited before you updated to a version of Axis that shows the
+pages and the contents gets them when Axis next looks for its book. To have
+that done now, select **Try the import again**.
+
+What you can do with the file:
+
+- **Choose the book** opens a search, as **Add a book** does, for the title
+  that the file or its name gives. If the right book isn't there, change the
+  words and select **Find**. Select **File it as this book** beside the right
+  book. Axis adds the book if Books
   doesn't have it, even when the folder adds no books, and files the file
   within a minute.
 - **File it as this book** is beside each book that fits, when more than
@@ -464,7 +489,7 @@ file without reading it, until fewer wait.
 | --- | --- | --- |
 | "Choose where this folder's books are filed" on the folder's card | No Books folder that Axis keeps is chosen. | Choose one in **Where its books are filed**, and select **Save**. |
 | "Axis found no book that this file's ISBN, title and authors fit, or its folders' names" | The details provider knows no work that fits. | Select **Choose the book**, or put the file into a folder named `Author/Title`. |
-| "No book is exactly what this file says it is" | The books offered come close: a letter or two of the title differs, the book holds the two books that the title names, or only the file's name gives it. | Select **File it as this book** if it's the book, otherwise **Choose the book**. |
+| "No book is exactly what this file says it is" | The books offered come close: a letter or two of the title differs, the book holds the two books that the title names, or only the file's name gives it. The line under each book says which. | Select **File it as this book** if it's the book, otherwise **Choose the book**. |
 | "More than one book fits this file" | The title and author fit more than one work, and none stands out. | Select **File it as this book** beside the right one. |
 | "The one book that fits this file is another form of it" | The details provider lists only a comic, a play or a guide of the book. | Select **File it as this book** if the file is that, otherwise **Choose the book**. |
 | "... which Books does not have, and this import folder does not add books" | **Add books that Books does not have yet** is cleared. | Select **File it as this book**, or select the option and save it: Axis then tries the file again. |
@@ -473,6 +498,9 @@ file without reading it, until fewer wait.
 | "This book's file was handed to the ingest folder ... and waits to be taken" | The library application hasn't taken the book's file yet. | Wait until it has, or take the file back on the book's page. Then select **Try the import again**, or **Dismiss**. |
 | "The file is locked by DRM" | Axis doesn't remove DRM. | Select **Delete this file**, or **Dismiss** it. |
 | "Axis cannot read the file within its bounds ... it is broken, or was cut short" | The file is broken, or its copy stopped part of the way. | Copy the file again. Axis takes the new file. |
+| "Parts of this file are blank, as in a download that did not finish" | At least a tenth of the file holds nothing but zeros. The download or the copy that made it stopped before its end. | Get the file again, and copy it into the folder. Repairing the file you have doesn't bring the missing parts back. |
+| "That is long for one novel: it may hold several books" | The file has about 1,500 pages or more. | Open **What is in it**. If the file is a collection, select **Choose the book** and look for the collection, not for its first novel. |
+| "A .prc file that is not a Mobipocket book" | The name `.prc` is also used for programs and data of Palm handhelds. | Nothing: Axis leaves the file. Remove it if you don't need it. |
 | "The file is not what its name says" | The name's ending doesn't match what is inside. | Rename the file to its real format, or remove it. |
 | "The format profile ... does not take ... files" or "... larger than the format profile ... takes" | The folder's format profile refuses the format or the size. | Choose another profile for the folder and save it: Axis then checks the file again. When you change the profile itself, select **Try the import again**. |
 | "The file is smaller than 10 KiB" | No book is that small. | Remove the file. |
@@ -482,7 +510,7 @@ file without reading it, until fewer wait.
 | "The file changed while Axis moved it" | A program wrote to the file during the move. Axis put it back under its name. | Nothing: Axis takes it once it stops changing. |
 | "A file named ... is in the folder ... already" | A file has the book's name in the Books folder. Axis never replaces a file by itself. | Move or rename that file, then select **Try the import again**. |
 | "Axis cannot find the file it was moving" | The file was removed or moved during the move. | Nothing, if you removed it. Otherwise look in the places the reason names. |
-| "The file's ISBN ... is that of ..., but the file says it is ..." | The ISBN's book doesn't fit the file's own title and authors. | Select **File it as this book** beside the right one. |
+| "The file's ISBN is that of another book than the file says it is" | The ISBN's book doesn't fit the file's own title and authors. A collection often has the ISBN of its first novel. | Select **File it as this book** beside the right one, or **Choose the book** if it isn't there. |
 | "The file says it is ..., which Axis did not find, and its folders name ..." | The folders' names don't fit the file's own title. | Select **File it as this book** beside the right one, or **Choose the book**. |
 | "Axis cannot move files out of this folder: permission denied" | The user that Axis runs as can't write to the folder that holds the file. | Let that user write to the folder, then select **Try the import again**. |
 | "Axis cannot move files out of this folder: the folder is on another mount" | The folder is mounted on its own, for example by a bind mount, so it isn't on the same mount as the work area at the disk's top. | Mount the disk's top instead, or add the folder's mount as a disk of its own, then select **Try the import again**. |
@@ -574,4 +602,11 @@ file without reading it, until fewer wait.
   and the kind refused where it can't be.
 - The page, **Choose the book**, **Try the import again**, **Dismiss** and the
   notice are covered by `tests/test-web-books.c`.
-- Not tried in a browser.
+- What the page tells of a file that waits, on 2026-12-23: its length, its
+  contents, why each book is offered, blank parts, and `.prc` files are
+  covered by `tests/test-book-file.c`, `tests/test-identify-books.c`,
+  `tests/test-books-import-folder.c` and `tests/test-web-books.c`, with
+  made-up files. The cards of three made-up files were looked at in Chrome,
+  400 and 1,400 pixels wide, from pages that a test saved. Not yet run with a
+  built `axisd` or with real files.
+- The rest of the page wasn't tried in a browser.

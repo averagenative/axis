@@ -1607,7 +1607,12 @@ beside_the_book(
 static void
 test_import_fake_release(Fixture *fx, gconstpointer data)
 {
+	const gchar *program = data;
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = g_strdup_printf("dismissed/fake_release: Fake release: the download held a program (%s).",
+		program);
+	g_autofree gchar *listed = g_strdup_printf(EPUB "|fake|Fake release: the download held a program: %s. Axis imported "
+		"nothing from it.", program);
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *blocked = NULL;
 	g_autofree gchar *kinds = NULL;
@@ -1618,13 +1623,12 @@ test_import_fake_release(Fixture *fx, gconstpointer data)
 
 	ref = q(fx, "SELECT d.client_ref FROM book_grab g JOIN download d ON d.id = g.download_id WHERE g.closed_at IS NULL");
 	import = arrive(fx, book, "fuzz-book-epub", "ok-saltmere", "The Saltmere Ledger.epub");
-	beside_the_book(fx, "The Saltmere Ledger.pdf.exe", "a made-up program\n");
+	beside_the_book(fx, program, "a made-up program\n");
 	beside_the_book(fx, "cover.jpg", "a made-up picture\n");
 
 	g_assert_cmpstr(run_import(fx, import), ==, "dismissed");
 	text = q(fx, "SELECT state || '/' || reason || ': ' || reason_text FROM import WHERE id = %" G_GINT64_FORMAT, import);
-	g_assert_nonnull(strstr(text, "dismissed/fake_release: Fake release: the download held a program (The Saltmere "
-		"Ledger.pdf.exe)."));
+	g_assert_nonnull(strstr(text, said));
 	{
 		g_autofree gchar *taken = q(fx, "SELECT count(*) FROM import_file WHERE import_id = %" G_GINT64_FORMAT
 			" AND role IS NOT NULL", import);
@@ -1640,8 +1644,7 @@ test_import_fake_release(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(follow.failed, ==, 1);
 	blocked = q(fx, "SELECT release_name || '|' || reason || '|' || reason_text FROM book_blocklist WHERE book_id = %"
 		G_GINT64_FORMAT, book);
-	g_assert_cmpstr(blocked, ==, EPUB "|fake|Fake release: the download held a program: The Saltmere Ledger.pdf.exe. "
-		"Axis imported nothing from it.");
+	g_assert_cmpstr(blocked, ==, listed);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab WHERE closed_at IS NULL"), ==, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab WHERE close_reason = 'fake'"), ==, 1);
 	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", ref), ==, 1);
@@ -1952,6 +1955,37 @@ test_mobi_not_searched(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(schedule.queued, ==, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_BOOKS_SEARCH_KIND "'"
 		" AND state = 'queued'"), ==, 0);
+}
+
+/* A download whose one file is named .prc: a Mobipocket book inside is the
+ * book's file, filed as .mobi, and its EPUB copy is queued; anything else is
+ * no book's file. */
+static void
+test_import_prc(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { MOBI, NULL };
+	g_autofree gchar *filed = on_disk(fx, FILED_DIR "/The Saltmere Ledger - Ann Example.mobi");
+	g_autofree gchar *format = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 book = saltmere(fx, names);
+	gint64 import;
+
+	g_assert_cmpstr(search(fx, book, "scheduled").outcome, ==, "grabbed");
+	if (data != NULL) {
+		import = arrive(fx, book, "fuzz-book-mobi", "ok-saltmere", "The Saltmere Ledger.PRC");
+		g_assert_cmpstr(run_import(fx, import), ==, "imported");
+		g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+		format = q(fx, "SELECT format FROM book_file WHERE book_id = %" G_GINT64_FORMAT, book);
+		g_assert_cmpstr(format, ==, "mobi");
+		g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_conversion"), ==, 1);
+		return;
+	}
+	import = arrive(fx, book, "fuzz-book-mobi", "notformat-palmdoc", "The Saltmere Ledger.prc");
+	g_assert_cmpstr(run_import(fx, import), ==, "blocked");
+	text = q(fx, "SELECT state || ' ' || reason || ': ' || reason_text FROM import WHERE id = %" G_GINT64_FORMAT, import);
+	g_assert_nonnull(strstr(text, "blocked no_book: The download holds no book file (EPUB, KEPUB, AZW3, AZW, MOBI or PDF)"));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	g_assert_false(g_file_test(filed, G_FILE_TEST_EXISTS));
 }
 
 /* /books/convert/after-import (13.42), its other half: the conversion's
@@ -4544,13 +4578,16 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/right-book", Fixture, NULL, test_import_right_book);
 	AXIS_TEST_ADD_DB_CASE("/books/import/another-book", Fixture, NULL, test_import_another_book);
 	AXIS_TEST_ADD_DB_CASE("/books/import/drm", Fixture, NULL, test_import_drm);
-	AXIS_TEST_ADD_DB_CASE("/books/import/fake-release", Fixture, NULL, test_import_fake_release);
+	AXIS_TEST_ADD_DB_CASE("/books/import/fake-release", Fixture, "The Saltmere Ledger.pdf.exe", test_import_fake_release);
+	AXIS_TEST_ADD_DB_CASE("/books/import/fake-release-prc", Fixture, "The Saltmere Ledger.prc.exe", test_import_fake_release);
 	AXIS_TEST_ADD_DB_CASE("/books/import/program-marker", Fixture, NULL, test_import_program_marker);
 	AXIS_TEST_ADD_DB_CASE("/books/import/fake-release-not-caught", Fixture, NULL, test_import_fake_release_not_caught);
 	AXIS_TEST_ADD_DB_CASE("/books/import/hostile", Fixture, NULL, test_import_hostile);
 	AXIS_TEST_ADD_DB_CASE("/books/import/filed", Fixture, NULL, test_import_filed);
 	AXIS_TEST_ADD_DB_CASE("/books/import/name-taken", Fixture, NULL, test_import_name_taken);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/mobi-not-searched", Fixture, NULL, test_mobi_not_searched);
+	AXIS_TEST_ADD_DB_CASE("/books/import/prc-mobi", Fixture, "mobi", test_import_prc);
+	AXIS_TEST_ADD_DB_CASE("/books/import/prc-other", Fixture, NULL, test_import_prc);
 	AXIS_TEST_ADD_DB_CASE("/books/convert/after-import", Fixture, NULL, test_convert_after_import);
 	AXIS_TEST_ADD_DB_CASE("/books/convert/locked-at-import", Fixture, NULL, test_convert_locked_import);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/original-not-converted", Fixture, NULL, test_handover_mobi_not_converted);

@@ -752,6 +752,152 @@ axis_book_epub_get_item_size(
 	return ((const AxisBookZipEntry *)g_ptr_array_index(self->zip.entries, (guint)it->entry))->size;
 }
 
+/* The most bytes that deflate makes of one: 258 of the two bits of a length
+ * and a distance. */
+#define DEFLATE_MOST 1032
+
+static gboolean
+is_text_name(const gchar *name)
+{
+	static const gchar *const endings[] = { ".xhtml", ".html", ".htm" };
+	gsize length = strlen(name);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(endings); i++) {
+		gsize n = strlen(endings[i]);
+
+		if (length > n && g_ascii_strcasecmp(name + length - n, endings[i]) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+guint64
+axis_book_epub_get_text_size(
+	AxisBookEpub *self,
+	guint64       file_size
+){
+	guint64 total = 0;
+	guint64 packed = 0;
+	guint i;
+
+	/* (At most AXIS_BOOK_FILE_MAX_ENTRIES sums of 32 bits: no overflow.) */
+	for (i = 0; i < self->zip.entries->len; i++) {
+		const AxisBookZipEntry *entry = g_ptr_array_index(self->zip.entries, i);
+
+		if (!is_text_name(entry->name))
+			continue;
+		if (entry->method == 0 ? entry->size != entry->packed : (guint64)entry->size > (guint64)entry->packed * DEFLATE_MOST)
+			return 0;
+		total += entry->size;
+		packed += entry->packed;
+	}
+	return packed <= file_size ? total : 0;
+}
+
+/* Where @name, a tag's name in small letters after its "<" or "</", begins in
+ * @bytes from @at on; @length when it does not.  "<header" is not "<head". */
+static gsize
+find_tag(
+	const gchar *bytes,
+	gsize        length,
+	gsize        at,
+	const gchar *name
+){
+	gsize n = strlen(name);
+
+	for (; at + n < length; at++) {
+		if (bytes[at] == '<' && g_ascii_strncasecmp(bytes + at, name, n) == 0 && !g_ascii_isalnum(bytes[at + n]) &&
+		    bytes[at + n] != '-')
+			return at;
+	}
+	return length;
+}
+
+/* How many characters a person reads of the document @bytes: without its
+ * tags and comments, its head, styles and scripts, a run of white space and an
+ * entity one each.  One pass: what does not end takes the rest. */
+static gsize
+count_characters(
+	const gchar *bytes,
+	gsize        length
+){
+	static const struct
+	{
+		const gchar *start;
+		const gchar *end;
+	} unread[] = { { "<head", "</head" }, { "<style", "</style" }, { "<script", "</script" } };
+	gsize count = 0;
+	gsize at = 0;
+	gboolean space = TRUE;
+
+	while (at < length) {
+		const gchar *end;
+		guint i;
+
+		if (bytes[at] == '<') {
+			if (length - at >= 4 && memcmp(bytes + at, "<!--", 4) == 0) {
+				end = g_strstr_len(bytes + at + 4, (gssize)(length - at - 4), "-->");
+				at = end != NULL ? (gsize)(end - bytes) + 3 : length;
+				continue;
+			}
+			end = memchr(bytes + at, '>', length - at);
+			if (end == NULL)
+				break;
+			for (i = 0; i < G_N_ELEMENTS(unread); i++) {
+				/* (<script src="x"/> holds nothing.) */
+				if (end[-1] != '/' && find_tag(bytes, MIN(length, at + strlen(unread[i].start) + 1), at,
+				        unread[i].start) == at)
+					break;
+			}
+			at = (gsize)(end - bytes) + 1;
+			if (i < G_N_ELEMENTS(unread))
+				at = find_tag(bytes, length, at, unread[i].end);
+			continue;
+		}
+		if (g_ascii_isspace(bytes[at])) {
+			count += space ? 0 : 1;
+			space = TRUE;
+			at++;
+			continue;
+		}
+		if (bytes[at] == '&' && (end = memchr(bytes + at, ';', MIN(length - at, 10))) != NULL)
+			at = (gsize)(end - bytes);
+		/* (The bytes of a character after its first are none.) */
+		if (((guchar)bytes[at] & 0xc0) != 0x80)
+			count++;
+		space = FALSE;
+		at++;
+	}
+	return count;
+}
+
+guint64
+axis_book_epub_count_text(
+	AxisBookEpub         *self,
+	const AxisBookSource *src,
+	gsize                 max,
+	guint64              *unpacked
+){
+	guint64 count = 0;
+	guint i;
+
+	*unpacked = 0;
+	for (i = 0; i < self->zip.entries->len && *unpacked < max; i++) {
+		const AxisBookZipEntry *entry = g_ptr_array_index(self->zip.entries, i);
+		g_autofree guint8 *bytes = NULL;
+		const gchar *problem = NULL;
+		gsize length = 0;
+
+		if (!is_text_name(entry->name) || entry->size == 0 || axis_book_zip_read_head(src, entry,
+		        (gsize)(max - *unpacked), &bytes, &length, &problem) != AXIS_BOOK_FILE_OK)
+			continue;
+		*unpacked += length;
+		count += count_characters((const gchar *)bytes, length);
+	}
+	return count;
+}
+
 AxisBookFileState
 axis_book_epub_read_item(
 	AxisBookEpub          *self,

@@ -370,6 +370,37 @@ axis_books_path_names_book(
 	const gchar *authors
 );
 
+/* Why a person is offered a work for a file. */
+typedef enum
+{
+	AXIS_BOOKS_WHY_SEARCH,	/* only that a search for the file's words finds it */
+	AXIS_BOOKS_WHY_ISBN,	/* the file's ISBN is that of an edition of it */
+	AXIS_BOOKS_WHY_TITLE,	/* it has the title that the file gives */
+	AXIS_BOOKS_WHY_BOTH,	/* it holds the two books that the title names */
+	AXIS_BOOKS_WHY_SLIP,	/* its title differs by a letter or two */
+	AXIS_BOOKS_WHY_NAME,	/* the file's own name gives it */
+	AXIS_BOOKS_WHY_FOLDERS	/* the names of its folders do */
+} AxisBooksWhy;
+
+/* Why the matcher offers the work titled @title (nullable) for the file that
+ * says @said, by the same rules; @isbn: whether the file's ISBN is the
+ * work's.  The first of the enumeration that holds after its fallback. */
+AxisBooksWhy
+axis_books_why_offered(
+	const AxisBooksSaid *said,
+	const gchar         *title,
+	gboolean             isbn
+);
+
+/* What to look for to find the book of the file that says @said, as a person
+ * would type it: "Grey Harbor Ann Example".  Its title and first author; when
+ * it gives no title, or only its series and its number, those that its
+ * folders or its own name give, as the matcher takes them; its ISBN when none
+ * gives a title.  At most %AXIS_META_QUERY_MAX_CHARS characters.  %NULL when
+ * nothing does. */
+gchar *
+axis_books_search_words(const AxisBooksSaid *said);
+
 /* Whether @authors (nullable) names nobody: "Unknown", "Various". */
 gboolean
 axis_books_no_author(const gchar *authors);

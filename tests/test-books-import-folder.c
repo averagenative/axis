@@ -31,6 +31,7 @@
 #include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
+#include "axis-test-epub.h"
 #include "axis-test-library.h"
 #include "axis-test-plugin.h"
 #include "axis-test-storage.h"
@@ -1736,10 +1737,14 @@ test_isbn_differs(Fixture *fx, gconstpointer data)
 	put(dropped, wrong->data, wrong->len);
 	settle(fx);
 	expect_state(fx, "lantern-hours.epub", "waiting isbn_differs");
-	expect_text(fx, "lantern-hours.epub", "The file's ISBN " AXIS_TEST_BOOKS_EBOOK " is that of The Saltmere Ledger by "
-		"Ann Example, but the file says it is \"Lantern Hours\" by Dee Nobody: Axis does not trust the ISBN. Choose "
-		"the book it is.");
+	expect_text(fx, "lantern-hours.epub", "The file's ISBN is that of another book than the file says it is, so Axis does "
+		"not trust the ISBN: choose the book it is.");
 	expect_q(fx, "The Saltmere Ledger by Ann Example", "SELECT candidates->0->>'l' FROM book_import_item");
+	/* The provider's answer about the ISBN, by which the page tells which of
+	 * the books offered it is the ISBN of. */
+	expect_q(fx, "t", "SELECT result_ids[1] = (SELECT (candidates->0->>'t')::bigint FROM book_import_item) FROM meta_search"
+		" WHERE provider = 'openlibrary' AND kind = 'book' AND lookup = 'find' AND query = 'isbn:" AXIS_TEST_BOOKS_EBOOK "'"
+		" AND year = 0");
 	g_assert_true(exists(dropped));
 	g_assert_false(exists(filed));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
@@ -1798,9 +1803,8 @@ test_named_by_file(Fixture *fx, gconstpointer data)
 	static const gchar *const first = "Cy Placeholder - [TIDES 03] - Tidewater Almanac (v5.0).epub";
 	static const gchar *const second = "Bo Sample - [ORCHARDS, THE 06] - Quiet Orchard, A.epub";
 	static const gchar *const other = "Cy Placeholder - Tidewater Almanac.epub";
-	static const gchar *const near = "No book is exactly what this file says it is. The one offered comes close: its "
-		"title differs by a letter or two, it holds the two books that the title names, or it is the one that the file's "
-		"name gives. Choose it if it is the book.";
+	static const gchar *const near = "No book is exactly what this file says it is, but the one offered comes close. "
+		"Choose it if it is the book.";
 	g_autoptr(GByteArray) nothing = axis_test_books_epub(NULL, NULL, NULL, NULL, 12000, 'J');
 	g_autoptr(GByteArray) place = axis_test_books_epub("Orchards VI, The", "Bo Sample", NULL, NULL, 12000, 'K');
 	g_autoptr(GByteArray) silver = axis_test_books_epub("Silver Harbor", "Cy Placeholder", NULL, NULL, 12000, 'L');
@@ -3337,6 +3341,246 @@ test_waiting_keeps_folder(Fixture *fx, gconstpointer data)
 	run(fx);
 	g_assert_false(exists(folder));
 	g_assert_true(exists(in_recycle(fx, "Shelf/cover.jpg")));
+}
+
+/* ── What the card of a file tells (section 20 of the tasks) ────── */
+
+/* An EPUB by Ann Example of @pages pages, with contents that name three
+ * novels. */
+static GByteArray *
+three_novels(
+	const gchar *title,
+	guint        pages
+){
+	static const gchar nav[] = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">"
+		"<body><nav epub:type=\"toc\"><ol><li><a href=\"a\">Harbor \"One\"</a><ol><li><a href=\"b\">Chapter 1</a></li></ol>"
+		"</li><li><a href=\"c\">Harbor &lt;Two&gt;</a></li><li><a href=\"d\">Harbor Three</a></li></ol></nav></body></html>";
+	g_autofree gchar *text = g_strnfill(pages * (gsize)AXIS_BOOK_FILE_PAGE_BYTES - strlen(nav), 'a');
+	AxisTestEpubPart parts[] = {
+		{ "OEBPS/nav.xhtml", "application/xhtml+xml", "nav", FALSE, FALSE, nav, 0 },
+		{ "OEBPS/one.xhtml", "application/xhtml+xml", NULL, TRUE, FALSE, text, 0 }
+	};
+
+	return axis_test_epub_build(title, NULL, parts, G_N_ELEMENTS(parts), NULL);
+}
+
+#define NOVELS "[\"Harbor \\\"One\\\"\", \"Harbor <Two>\", \"Harbor Three\"]"
+#define INSIDE "SELECT coalesce(pages::text, '-') || ' ' || coalesce(contents::text, '-') FROM book_import_item" \
+	" WHERE path = '%s' ORDER BY id DESC LIMIT 1"
+
+/* The file at @path (%NULL once done) with another in its place when the first
+ * file of a run is identified. */
+typedef struct
+{
+	const gchar *path;
+	GByteArray  *with;
+} Replaced;
+
+static gboolean
+replaced_at(
+	const gchar *stage,
+	gint64       item_id,
+	gpointer     data
+){
+	Replaced *r = data;
+
+	(void)item_id;
+	if (r->path != NULL && strcmp(stage, "identify") == 0) {
+		put(r->path, r->with->data, r->with->len);
+		r->path = NULL;
+	}
+	return TRUE;
+}
+
+/* A file that is read has its length and the first entries of its contents
+ * kept; one that has none, that it has none.  One that waited before Axis
+ * kept them is not read for them by a look, only when it is looked for again,
+ * and only while it is the file that was read; a file that changes loses
+ * them until it is read again. */
+static void
+test_length_and_contents(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) novels = three_novels("Harbor Nights", 1500);
+	g_autoptr(GByteArray) shorter = three_novels("Harbor Nights", 300);
+	g_autoptr(GByteArray) plain = axis_test_books_epub("Lantern Hours", "Dee Nobody", NULL, NULL, 12000, 'P');
+	g_autoptr(GError) error = NULL;
+	const gchar *path = in_inbox(fx, "harbor.epub");
+	Replaced change;
+	gint64 id;
+
+	put(path, novels->data, novels->len);
+	put(in_inbox(fx, "a.epub"), plain->data, plain->len);
+	settle(fx);
+	expect_state(fx, "harbor.epub", "waiting no_book");
+	expect_q(fx, "1500 " NOVELS, INSIDE, "harbor.epub");
+	expect_q(fx, "- []", INSIDE, "a.epub");
+
+	/* As the migration leaves the files that wait. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET pages = NULL, contents = NULL");
+	later(fx, 130);
+	run(fx);
+	expect_q(fx, "- -", INSIDE, "harbor.epub");
+	id = item_of(fx, "harbor.epub");
+	g_assert_true(axis_books_import_item_retry(fx->books, id, "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_state(fx, "harbor.epub", "waiting no_book");
+	expect_q(fx, "1500 " NOVELS, INSIDE, "harbor.epub");
+	expect_q(fx, "- -", INSIDE, "a.epub");
+
+	/* Another file than the one that was read, put there after the run
+	 * looked at the folder: nothing of it is kept. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET pages = NULL, contents = NULL, state = 'identifying',"
+		" reason = NULL, reason_text = NULL");
+	change.path = path;
+	change.with = shorter;
+	axis_books_import_folder_test_hook(replaced_at, &change);
+	run(fx);
+	axis_books_import_folder_test_hook(NULL, NULL);
+	g_assert_null(change.path);
+	expect_q(fx, "- []", INSIDE, "a.epub");
+	expect_q(fx, "- -", INSIDE, "harbor.epub");
+
+	/* A file that changed is read again, and nothing of the read before
+	 * stays meanwhile. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET pages = 1500, contents = '[\"Old\"]'"
+		" WHERE state NOT IN ('done', 'dismissed', 'gone')");
+	put(path, novels->data, novels->len);
+	run(fx);
+	expect_q(fx, "- -", INSIDE, "harbor.epub");
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_q(fx, "1500 " NOVELS, INSIDE, "harbor.epub");
+}
+
+/* A file refused as broken, or as not its format, that has blank parts says
+ * so, and that it has to be got again; not one that has few, nor before it is
+ * refused. */
+static void
+test_blank_parts(Fixture *fx, gconstpointer data)
+{
+	const gsize block = AXIS_BOOK_FILE_BLANK_BLOCK;
+	g_autoptr(GByteArray) epub = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 40 * block, 'h');
+	g_autoptr(GByteArray) mobi = g_byte_array_new();
+
+	/* Without its end, and from the tenth block on five or two blank
+	 * blocks. */
+	g_byte_array_set_size(epub, 40 * block);
+	memset(epub->data + 10 * block, 0, 5 * block);
+	put(in_inbox(fx, "holes.epub"), epub->data, epub->len);
+	memset(epub->data + 12 * block, 'h', 3 * block);
+	put(in_inbox(fx, "cut.epub"), epub->data, epub->len);
+	/* Its start is blank: no MOBI header. */
+	g_byte_array_set_size(mobi, 10 * block);
+	memset(mobi->data, 'm', mobi->len);
+	memset(mobi->data, 0, block);
+	put(in_inbox(fx, "start.mobi"), mobi->data, mobi->len);
+	settle(fx);
+	expect_state(fx, "holes.epub", "settling");
+	expect_q(fx, "0", "SELECT count(*) FROM book_import_item WHERE path = 'holes.epub' AND reason_text IS NOT NULL");
+	expect_state(fx, "start.mobi", "refused not_format");
+	expect_text(fx, "start.mobi", "Parts of this file are blank, as in a download that did not finish: get it again. Axis "
+		"does not file it: it is not a Mobipocket book: it has no BOOKMOBI header.");
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "holes.epub", "refused broken");
+	expect_in(fx, "Parts of this file are blank, as in a download that did not finish: get it again. Axis does not file it: "
+		"its ZIP ", "SELECT reason_text FROM book_import_item WHERE path = 'holes.epub'");
+	expect_state(fx, "cut.epub", "refused broken");
+	expect_in(fx, "it is broken, or was cut short", "SELECT reason_text FROM book_import_item WHERE path = 'cut.epub'");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item WHERE path = 'cut.epub' AND reason_text LIKE '%blank%'"), ==,
+		0);
+}
+
+/* A .prc file that is a Mobipocket book inside is filed as a MOBI, whose EPUB
+ * copy is queued; any other is passed by and listed so, with no notice,
+ * whatever its size, and is not read again while it stays as it is. */
+static void
+test_prc(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const listed = "SELECT kind || ' ' || state || ' ' || reason || ' ' || coalesce(format, '-')"
+		" FROM book_import_item WHERE path = 'program.PRC' ORDER BY id DESC LIMIT 1";
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autofree gchar *filed = shelf_path(fx, "Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann Example.mobi");
+	g_autofree gchar *other = g_strnfill(12000, 'x');
+	g_autofree gchar *before = NULL;
+	g_autoptr(GPtrArray) items = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+
+	put(in_inbox(fx, "Saltmere/saltmere.prc"), mobi->data, mobi->len);
+	put(in_inbox(fx, "program.PRC"), (const guint8 *)other, 2000);
+	settle(fx);
+	g_assert_false(exists(in_inbox(fx, "Saltmere/saltmere.prc")));
+	g_assert_true(same_bytes(filed, mobi->data, mobi->len));
+	expect_q(fx, "mobi import_folder", "SELECT format || ' ' || came FROM book_file");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_conversion"), ==, 1);
+	expect_q(fx, "not_book refused not_book -", "%s", listed);
+	expect_text(fx, "program.PRC", "A .prc file that is not a Mobipocket book, but something else of a Palm handheld, such "
+		"as a program: passed by.");
+	items = notices(fx);
+	g_assert_cmpuint(items->len, ==, 0);
+
+	/* The next looks find it as it was, also once it is dismissed. */
+	before = q(fx, "SELECT id || ' ' || updated_at FROM book_import_item WHERE path = 'program.PRC'");
+	later(fx, 130);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_q(fx, before, "SELECT id || ' ' || updated_at FROM book_import_item WHERE path = 'program.PRC'");
+	id = item_of(fx, "program.PRC");
+	g_assert_true(axis_books_import_item_dismiss(fx->books, id, "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	g_assert_cmpint(item_of(fx, "program.PRC"), ==, id);
+
+	/* Changed into a book: a second copy of this one, which goes. */
+	put(in_inbox(fx, "program.PRC"), mobi->data, mobi->len);
+	run(fx);
+	expect_state(fx, "program.PRC", "settling");
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "program.PRC", "gone second_copy");
+	g_assert_true(exists(in_recycle(fx, "program.PRC")));
+}
+
+/* The clean-up after a filed book: a .prc file that is no book stays, as any
+ * file that Axis does not know, and the covers beside it go; one that is a
+ * book, which a person dismissed, keeps its folder as it is. */
+static void
+test_prc_beside(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) tide = axis_test_books_epub("Tidewater Almanac", "Cy Placeholder", NULL, NULL, 12000, 'u');
+	g_autoptr(GByteArray) orchard = axis_test_books_epub("A Quiet Orchard", "Bo Sample", NULL, NULL, 12000, 'v');
+	g_autoptr(GByteArray) mobi = saltmere_mobi();
+	g_autofree gchar *other = g_strnfill(12000, 'x');
+	g_autoptr(GError) error = NULL;
+
+	put(in_inbox(fx, "Tide/tidewater.epub"), tide->data, tide->len);
+	put(in_inbox(fx, "Tide/program.prc"), (const guint8 *)other, 12000);
+	put_text(fx, "Tide/cover.jpg", "cover");
+	settle(fx);
+	expect_state(fx, "Tide/tidewater.epub", "done");
+	expect_state(fx, "Tide/program.prc", "refused not_book");
+	g_assert_false(exists(in_inbox(fx, "Tide/cover.jpg")));
+	g_assert_true(exists(in_recycle(fx, "Tide/cover.jpg")));
+	g_assert_true(exists(in_inbox(fx, "Tide/program.prc")));
+
+	/* A person dismissed it: it is no file that waits, but a book's. */
+	put(in_inbox(fx, "Orchard/saltmere.prc"), mobi->data, mobi->len);
+	put_text(fx, "Orchard/cover.jpg", "cover");
+	run(fx);
+	g_assert_true(axis_books_import_item_dismiss(fx->books, item_of(fx, "Orchard/saltmere.prc"), "root", &error));
+	g_assert_no_error(error);
+	put(in_inbox(fx, "Orchard/orchard.epub"), orchard->data, orchard->len);
+	run(fx);
+	later(fx, 130);
+	run(fx);
+	expect_state(fx, "Orchard/orchard.epub", "done");
+	g_assert_true(exists(in_inbox(fx, "Orchard/cover.jpg")));
+	g_assert_true(exists(in_inbox(fx, "Orchard/saltmere.prc")));
 }
 
 /* 5.84: A file Axis does not know, a large image, a .txt file over 64 KiB
@@ -6699,5 +6943,9 @@ main(int argc, char **argv)
 		test_force_emptied_meanwhile);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/emptied-in-the-run", Fixture, GINT_TO_POINTER(2),
 		test_force_emptied_meanwhile);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/card/length-and-contents", Fixture, NULL, test_length_and_contents);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/card/blank-parts", Fixture, NULL, test_blank_parts);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/prc/filed-or-passed-by", Fixture, NULL, test_prc);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/prc/beside-a-book", Fixture, NULL, test_prc_beside);
 	return g_test_run();
 }
