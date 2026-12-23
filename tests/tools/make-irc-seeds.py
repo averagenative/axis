@@ -239,6 +239,10 @@ def notice_seeds():
         "closed-killed": one(b"Closing Link: saltmere_reader[home.example.net] (Killed (Warden (no bots please)))"),
         "closed-glined": one(b"Closing Link: saltmere_reader[home.example.net] (G-lined: programs are not allowed)"),
         "closed-timeout": one(b"Closing Link: the_banned_reader[home.example.net] (Ping timeout: 240 seconds)"),
+        # The usual words of a ban, with the nickname and the address in them
+        # (task 12.2.2); the third part is taken as Axis's nickname too.
+        "kept-ban-words": one(b"Closing Link: saltmere_reader[~axis@198.51.100.23] (G-lined: no bots from 198.51.100.23"
+                              b" or 2001:db8::23)", file=b"saltmere_reader"),
         "too-many": one(b"Sorry, too many searches are running. Try again later."),
         "earlier-question": one(b"Sorry, your search for \"copper lanterns sample\" returned 0 matches"),
         "earlier-question-alike": one(b"Sorry, your search for \"search for copper\" returned 0 matches", b"Search For", b""),

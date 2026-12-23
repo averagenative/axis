@@ -1966,6 +1966,83 @@ test_judged(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(refused_for, ==, "book_format, no_match, no_match, too_large");
 }
 
+/* A source that gives its key back, with the key in mixed case as the
+ * person typed it (add-books-module, task 12.5). */
+#define MIXED_KEY "Made-Up-Member-Key-41"
+
+typedef struct
+{
+	const gchar *what;
+	const gchar *title;
+	const gchar *link;	/* the step's answer; NULL: a redirect to @to */
+	const gchar *to;
+} GivenBack;
+
+static const GivenBack given_back[] = {
+	{ "a host made of the key, from the step's answer", "The Saltmere Ledger", "https://" MIXED_KEY ".example.net/d", NULL },
+	{ "a redirect of the step to a host made of the key", "The Saltmere Ledger", NULL, "https://" MIXED_KEY ".example.net/d" },
+	{ "a title with the key in it", "The Saltmere Ledger " MIXED_KEY, "/files/s1", NULL },
+};
+
+/*
+ * add-books-module, task 12.5.  The step before the file gives the source's
+ * key back, as the host of the address of the file (which Axis writes small)
+ * or in a title that it lists: the key is in no table but the source's own
+ * row (where it is the key, and not in its last refusal), and in no log
+ * line; a listed row that holds it is left out.
+ */
+static void
+test_key_given_back(Fixture *fx, gconstpointer data)
+{
+	const GivenBack *echo = data;
+	g_autofree gchar *base = axis_test_sources_definition(fx->host, 20, "key: {label: Member's key, page: /account/, paid: true}\n");
+	g_auto(GStrv) parts = g_strsplit(base, "  - path: '/file/{{ .Result.ref }}'\n", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "  - path: '/file/{{ .Result.ref }}'\n    inputs: {key: '{{ .Config.key }}'}\n",
+		parts[1], NULL);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autofree gchar *result = axis_test_sources_result(echo->title, "Ann Example", "s1", "epub",
+		(gint64)g_bytes_get_size(file), NULL);
+	g_autofree gchar *tables = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *listed = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 id = axis_test_sources_install(fx, text, FALSE);
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	g_assert_true(axis_books_sources_set_key(fx->books, id, -1, MIXED_KEY, &error));
+	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
+	g_assert_no_error(error);
+	axis_test_sources_lists(fx, result);
+	axis_test_sources_start_queue(fx);
+	if (echo->link != NULL) {
+		g_autofree gchar *json = g_strdup_printf("{\"link\": \"%s\"}", echo->link);
+		g_autoptr(GBytes) one = g_bytes_new(json, strlen(json));
+
+		axis_test_plex_route_full(fx->site, "/file/s1", 200, "application/json", one, NULL);
+		axis_test_plex_route_full(fx->site, "/files/s1", 200, "application/epub+zip", file, NULL);
+	} else {
+		axis_test_plex_route(fx->site, "/file/s1", -1, AXIS_TEST_PLEX_REDIRECT, 302, echo->to, 0);
+	}
+	g_test_message("%s: the search: %s", echo->what, axis_test_sources_search(fx, book, "manual").outcome);
+	axis_test_sources_settle(fx);
+	tables = axis_test_sources_q(fx, "SELECT coalesce(string_agg(t.table_name::text, ',' ORDER BY t.table_name), '')"
+		" FROM information_schema.tables t WHERE t.table_schema = current_schema() AND t.table_type = 'BASE TABLE'"
+		" AND t.table_name <> 'book_source' AND query_to_xml(format('SELECT * FROM %%I', t.table_name), true, false, '')::text"
+		" ILIKE '%%" MIXED_KEY "%%'");
+	g_assert_cmpstr(tables, ==, "");
+	kept = axis_test_sources_q(fx, "SELECT count(*) FROM book_source WHERE coalesce(refusal, '') ILIKE '%%" MIXED_KEY "%%'");
+	g_assert_cmpstr(kept, ==, "0");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*made-up-member-key-41*"), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*" MIXED_KEY "*"), ==, 0);
+	/* What was not left out says that something was blanked or nothing at all. */
+	listed = axis_test_sources_q(fx, "SELECT count(*) FROM book_source_release");
+	if (echo->link != NULL && strstr(echo->title, MIXED_KEY) != NULL)
+		g_assert_cmpstr(listed, ==, "0");
+	else
+		g_assert_cmpstr(listed, !=, "0");
+}
+
 /* The key goes to the source's host alone, and is in no message, row, job or
  * log line; refused, it stops the source until it is set again.  The quota
  * is read from an answer; none left, and the releases wait. */
@@ -3561,6 +3638,9 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/key/sent", test_key_and_quota, NULL);
 	ADD_DB("/books/sources/key/quota-spent", test_key_and_quota, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/key/refused", test_key_and_quota, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/key/given-back/host", test_key_given_back, &given_back[0]);
+	ADD_DB("/books/sources/key/given-back/redirect", test_key_given_back, &given_back[1]);
+	ADD_DB("/books/sources/key/given-back/title", test_key_given_back, &given_back[2]);
 	ADD_DB("/books/sources/libgen-own-pages", test_lg_own_pages, NULL);
 	ADD_DB("/books/sources/libgen-own-pages/another-file", test_lg_own_pages, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/libgen-own-pages/empty-page", test_lg_own_pages, GUINT_TO_POINTER(2));

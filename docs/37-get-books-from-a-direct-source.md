@@ -229,7 +229,10 @@ To ask a source less often, open **Its limits** on its card. You can set
 lower limits than the source's definition, and not higher ones.
 
 A source that takes a key has a field for it, and a link to the page where
-you find yours. Axis never shows a key again after you save it.
+you find yours. Axis never shows a key again after you save it. If the source
+gives the key back, such as in the address of a file or in a title, Axis
+blanks it out of everything it keeps and logs, and leaves a listed file whose
+details hold it out of the list.
 
 ## Install a source from a file
 
@@ -341,6 +344,9 @@ wrong answer for "nothing found".
   on and off, a key that is never shown, limits, a file that is refused, removing
   a source, and a user who isn't an administrator are covered by the test suite,
   with a real database (`tests/test-web-books-sources.c`).
+- A key that the source gives back, in the host of a file's address, in a
+  redirect, or in a title, is covered by the test suite with made-up pages
+  (`tests/test-books-sources.c`, `/books/sources/key/given-back`).
 - A search, a download page and a redirect to a second server, with the file kept
   only when its checksum is the one listed, are covered by the test suite with
   made-up pages of the same shape

@@ -24,7 +24,7 @@ G_DEFINE_QUARK(axis-http-error-quark, axis_http_error)
 #define READ_CHUNK 8192
 
 /* Strings shorter than this are not blanked out of messages. */
-#define MIN_SECRET_BYTES 4
+#define MIN_SECRET_BYTES AXIS_HTTP_MIN_SECRET_BYTES
 
 struct _AxisHttpSession
 {
@@ -116,22 +116,43 @@ blank(
 	return joined;
 }
 
+/* The longer of @n and @text's bytes. */
+static gsize
+longer(
+	gsize        n,
+	const gchar *text
+){
+	return text != NULL ? MAX(n, strlen(text)) : n;
+}
+
+/* How far past the cut a text is cleaned before its secrets are blanked out:
+ * one that begins before the cut ends within this. */
+static guint
+room_for(
+	guint  max_chars,
+	gsize  secret_bytes
+){
+	return (guint)MIN((gsize)max_chars + secret_bytes, (gsize)G_MAXUINT / 8);
+}
+
 gchar *
 axis_http_scrub(
 	const gchar *text,
 	const gchar *token,
 	guint        max_chars
 ){
-	g_autofree gchar *clean = axis_library_text_clean(text != NULL ? text : "", max_chars);
+	g_autofree gchar *clean = NULL;
+	g_autofree gchar *joined = NULL;
 	gchar **parts;
-	gchar *joined;
 
 	if (token == NULL || token[0] == '\0')
-		return g_steal_pointer(&clean);
+		return axis_library_text_clean(text != NULL ? text : "", max_chars);
+	/* Blanked before the cut: a token that the cut ends is found no more. */
+	clean = axis_library_text_clean(text != NULL ? text : "", room_for(max_chars, strlen(token)));
 	parts = g_strsplit(clean, token, -1);
 	joined = g_strjoinv("***", parts);
 	g_strfreev(parts);
-	return joined;
+	return axis_library_text_clean(joined, max_chars);
 }
 
 gchar *
@@ -159,10 +180,26 @@ scrub_message(
 	Run         *run,
 	const gchar *text
 ){
-	gchar *out = axis_http_scrub(text, run->config->token, 300);
+	gsize longest = 0;
+	gchar *out;
+	gchar *cut;
 	const gchar *query;
 	guint i;
 
+	longest = longer(longest, run->config->token);
+	longest = longer(longest, run->config->auth_value);
+	longest = longer(longest, run->body_secret);
+	longest = longer(longest, run->path);
+	longest = longer(longest, run->offsite_url);
+	if (run->session != NULL) {
+		for (i = 0; i < run->session->secrets->len; i++)
+			longest = longer(longest, g_ptr_array_index(run->session->secrets, i));
+		if (run->session->cookies != NULL)
+			longest = MAX(longest, (gsize)AXIS_HTTP_MAX_COOKIE_VALUE);
+	}
+	/* Every secret is blanked out before the cut at 300 characters: one that
+	 * the cut ends would no longer be found whole. */
+	out = axis_http_scrub(text, run->config->token, room_for(300, longest));
 	out = blank(out, run->config->auth_value);
 	out = blank(out, run->body_secret);
 	if (run->path != NULL && (query = strchr(run->path, '?')) != NULL && query[1] != '\0')
@@ -184,7 +221,9 @@ scrub_message(
 			out = scrubbed;
 		}
 	}
-	return out;
+	cut = axis_library_text_clean(out, 300);
+	g_free(out);
+	return cut;
 }
 
 void
@@ -1146,11 +1185,11 @@ send_request(
  * session keeps its own), no decoding. */
 static SoupSession *
 new_soup(
-	const AxisHttpConfig *config,
-	guint                 timeout_ms
+	const gchar *user_agent,
+	guint        timeout_ms
 ){
 	SoupSession *soup = soup_session_new_with_options("proxy-resolver", (GProxyResolver *)NULL,
-		"user-agent", config->user_agent != NULL ? config->user_agent : "axisd",
+		"user-agent", user_agent != NULL ? user_agent : "axisd",
 		"timeout", (guint)((timeout_ms + 999) / 1000), NULL);
 
 	soup_session_remove_feature_by_type(soup, SOUP_TYPE_CONTENT_DECODER);
@@ -1262,7 +1301,10 @@ send_offsite(Run *run)
 {
 	/* A second hop (an image's) gets a session of its own again. */
 	g_clear_object(&run->offsite_soup);
-	run->offsite_soup = new_soup(run->config, run->timeout_ms);
+	/* (Not the contact address that the origin asked for: another host gets
+	 * Axis's plain name.) */
+	run->offsite_soup = new_soup(run->config->offsite_user_agent != NULL ? run->config->offsite_user_agent :
+		run->config->user_agent, run->timeout_ms);
 	use_testing_database(run->offsite_soup);
 	g_clear_object(&run->message);
 	run->message = soup_message_new(SOUP_METHOD_GET, run->offsite_url);
@@ -1465,7 +1507,7 @@ request(
 	run.timeout_ms = timeout_ms;
 
 	g_main_context_push_thread_default(run.context);
-	run.soup = new_soup(config, config->public_only && config->idle_ms != 0 ? MIN(config->idle_ms, timeout_ms) :
+	run.soup = new_soup(config->user_agent, config->public_only && config->idle_ms != 0 ? MIN(config->idle_ms, timeout_ms) :
 		timeout_ms);
 	if (config->public_only)
 		use_testing_database(run.soup);

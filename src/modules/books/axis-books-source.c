@@ -10,6 +10,7 @@
 #include "modules/books/axis-books-source-private.h"
 #include "modules/books/axis-books-calibre.h"
 #include "modules/books/axis-books-irc.h"
+#include "modules/books/axis-books-irc-words.h"
 
 #include <json-glib/json-glib.h>
 #include <string.h>
@@ -449,7 +450,9 @@ axis_books_source_ready(
 		return FALSE;
 	if (source->rest_reason != NULL) {
 		g_autofree gchar *when = source->rest_until_us > 0 ? axis_books_source_when_text(source->rest_until_us) : NULL;
-		const gchar *said = source->refusal != NULL ? source->refusal : "It refused.";
+		/* (Of IRC, Axis's own words: what the network said is its card's alone.) */
+		g_autofree gchar *plain = source->irc ? axis_books_irc_refusal_plain(source->refusal) : NULL;
+		const gchar *said = plain != NULL ? plain : source->refusal != NULL && !source->irc ? source->refusal : "It refused.";
 
 		*until_us = source->rest_until_us;
 		if (source->irc && source->rest_until_us == 0)
@@ -1633,12 +1636,32 @@ axis_books_source_fault_clear(AxisBooksSourceFault *fault)
 	memset(fault, 0, sizeof(*fault));
 }
 
+void
+axis_books_source_fault_blank(
+	const AxisBooksSource *source,
+	AxisBooksSourceFault  *fault
+){
+	if (source != NULL && fault->text != NULL)
+		fault->text = axis_books_source_without_key(source, fault->text);
+}
+
+gchar *
+axis_books_source_without_key(
+	const AxisBooksSource *source,
+	gchar                 *text
+){
+	/* In any case of letters: a host that the source made of it is written
+	 * small. */
+	return source != NULL ? axis_http_blank_secret(text, source->key, 0, TRUE) : text;
+}
+
 static void
 fault_set(
-	AxisBooksSourceFault *fault,
-	const gchar          *reason,
-	gint64                rest_s,
-	gchar                *text
+	AxisBooksSourceFault  *fault,
+	const AxisBooksSource *source,
+	const gchar           *reason,
+	gint64                 rest_s,
+	gchar                 *text
 ){
 	g_free(fault->text);
 	fault->release = reason == NULL && rest_s < 0;
@@ -1646,7 +1669,9 @@ fault_set(
 	fault->counts = FALSE;
 	fault->reason = reason;
 	fault->rest_s = MAX(rest_s, 0);
-	fault->text = text;
+	/* What the source said, or an address that it gave, may hold its key: it
+	 * is in no text that is kept or logged. */
+	fault->text = axis_books_source_without_key(source, text);
 }
 
 /* The release's own fault. */
@@ -1679,14 +1704,14 @@ fault_of_meaning(
 ){
 	switch (means) {
 	case AXIS_DEF_MEANS_KEY_REFUSED:
-		fault_set(fault, "key", 0, g_strdup_printf("%s refused its key.%s", source->name, source->def->key_paid ?
+		fault_set(fault, source, "key", 0, g_strdup_printf("%s refused its key.%s", source->name, source->def->key_paid ?
 			" It takes the key of a paid membership." : ""));
 		return TRUE;
 	case AXIS_DEF_MEANS_QUOTA_SPENT:
-		fault_set(fault, "quota", source->def->quota_renews_s, g_strdup_printf("%s has no downloads left.", source->name));
+		fault_set(fault, source, "quota", source->def->quota_renews_s, g_strdup_printf("%s has no downloads left.", source->name));
 		return TRUE;
 	case AXIS_DEF_MEANS_FILE_UNKNOWN:
-		fault_set(fault, RELEASE_FAULT, g_strdup_printf("%s does not have the file.", source->name));
+		fault_set(fault, source, RELEASE_FAULT, g_strdup_printf("%s does not have the file.", source->name));
 		return TRUE;
 	default:
 		return FALSE;
@@ -1707,11 +1732,11 @@ axis_books_source_fault_of_answer(
 	case AXIS_DEF_ANSWER_READ:
 		return FALSE;
 	case AXIS_DEF_ANSWER_CHALLENGE:
-		fault_set(fault, "challenge", AXIS_BOOKS_SOURCE_REST_S, g_strdup_printf("%s answered with a browser challenge, "
+		fault_set(fault, source, "challenge", AXIS_BOOKS_SOURCE_REST_S, g_strdup_printf("%s answered with a browser challenge, "
 			"which Axis does not pass.", source->name));
 		return TRUE;
 	default:
-		fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
+		fault_set(fault, source, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
 		fault->counts = TRUE;
 		return TRUE;
 	}
@@ -1737,7 +1762,7 @@ axis_books_source_fault_of_page(
 	}
 	/* (An address that the source gave is not one that a person can set.) */
 	whose = bare ? g_strdup_printf("%s sent Axis to %s for it.", source->name, host) : not_itself(source, host);
-	fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, g_strdup_printf("A page came in place of the file. %s", whose));
+	fault_set(fault, source, "not_itself", AXIS_BOOKS_SOURCE_REST_S, g_strdup_printf("A page came in place of the file. %s", whose));
 	fault->counts = TRUE;
 }
 
@@ -1772,16 +1797,16 @@ axis_books_source_fault_of(
 			return;
 	}
 	if (status == 429 || (status == 503 && response->retry_after_s >= 0)) {
-		fault_set(fault, "asked", CLAMP(response->retry_after_s >= 0 ? response->retry_after_s : AXIS_BOOKS_SOURCE_REST_S, 60,
+		fault_set(fault, source, "asked", CLAMP(response->retry_after_s >= 0 ? response->retry_after_s : AXIS_BOOKS_SOURCE_REST_S, 60,
 			86400), g_strdup_printf("%s asked Axis to wait (it answered %u).", source->name, status));
 	} else if (search && (status == 404 || status == 410)) {
 		/* The page that every search asks for is not there: another site's. */
-		fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
+		fault_set(fault, source, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
 	} else if (status == 404 || status == 410) {
-		fault_set(fault, RELEASE_FAULT, g_strdup_printf("%s does not have the file (it answered %u).", source->name,
+		fault_set(fault, source, RELEASE_FAULT, g_strdup_printf("%s does not have the file (it answered %u).", source->name,
 			status));
 	} else if (status > 0) {
-		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, bare ? g_strdup_printf("%s sent Axis to %s for the file, which "
+		fault_set(fault, source, "no_answer", AXIS_BOOKS_SOURCE_REST_S, bare ? g_strdup_printf("%s sent Axis to %s for the file, which "
 			"answered %u.", source->name, host, status) : g_strdup_printf("%s answered %u.", source->name, status));
 		fault->counts = TRUE;
 	} else if (g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_REDIRECT) && bare && !search) {
@@ -1792,7 +1817,7 @@ axis_books_source_fault_of(
 		g_autofree gchar *other = uri != NULL && g_uri_get_host(uri) != NULL ?
 			axis_def_source_host_clean(g_uri_get_host(uri), NULL) : NULL;
 
-		fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, other != NULL ? g_strdup_printf("%s sent Axis to %s for the "
+		fault_set(fault, source, "no_answer", AXIS_BOOKS_SOURCE_REST_S, other != NULL ? g_strdup_printf("%s sent Axis to %s for the "
 			"file, which sends it on to %s. Axis does not follow that, and nothing was fetched from there.", source->name, host,
 			other) : g_strdup_printf("%s sent Axis to %s for the file, which sends it on elsewhere. Axis does not follow "
 			"that, and nothing was fetched from there.", source->name, host));
@@ -1804,16 +1829,16 @@ axis_books_source_fault_of(
 			axis_def_source_host_clean(g_uri_get_host(uri), NULL) : NULL;
 
 		if (search)
-			fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
+			fault_set(fault, source, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
 		else
-			fault_set(fault, RELEASE_FAULT, other != NULL ? g_strdup_printf("%s leads to %s, which is not one of its hosts. "
+			fault_set(fault, source, RELEASE_FAULT, other != NULL ? g_strdup_printf("%s leads to %s, which is not one of its hosts. "
 				"Nothing was fetched from there.", source->name, other) : g_strdup_printf("%s leads elsewhere, which Axis does "
 				"not follow. Nothing was fetched from there.", source->name));
 	} else if (g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_TOO_LARGE)) {
 		if (what == AXIS_BOOKS_ASK_FILE) {
-			fault_set(fault, RELEASE_FAULT, g_strdup("The file is larger than the format profile takes."));
+			fault_set(fault, source, RELEASE_FAULT, g_strdup("The file is larger than the format profile takes."));
 		} else {
-			fault_set(fault, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
+			fault_set(fault, source, "not_itself", AXIS_BOOKS_SOURCE_REST_S, not_itself(source, host));
 			fault->counts = !search;
 		}
 	} else {
@@ -1822,7 +1847,7 @@ axis_books_source_fault_of(
 		/* The outbound interface went down: Axis's own, and the source has
 		 * done nothing. */
 		if (down != NULL) {
-			fault_set(fault, NULL, 0, response->status > 0 ? g_strdup_printf("The answer of %s broke off: %s.", source->name,
+			fault_set(fault, source, NULL, 0, response->status > 0 ? g_strdup_printf("The answer of %s broke off: %s.", source->name,
 				down) : g_strdup_printf("Nothing was sent to %s: %s.", source->name, down));
 			fault->here = TRUE;
 			return;
@@ -1832,7 +1857,7 @@ axis_books_source_fault_of(
 		 * at all says nothing. */
 		g_autofree gchar *named = bare ? g_strdup_printf("%s sent Axis to %s for the file, ", source->name, host) : NULL;
 
-		fault_set(fault, "no_answer", g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_TIMEOUT) ?
+		fault_set(fault, source, "no_answer", g_error_matches(failure, AXIS_HTTP_ERROR, AXIS_HTTP_ERROR_TIMEOUT) ?
 			AXIS_BOOKS_SOURCE_SLOW_S : AXIS_BOOKS_SOURCE_REST_S, named != NULL ? g_strdup_printf(response->status > 0 ?
 			"%sand its answer broke off: %s%s" : "%swhich could not be reached: %s%s", named, said,
 			g_str_has_suffix(said, ".") ? "" : ".") : g_strdup_printf(response->status > 0 ?
@@ -1850,7 +1875,7 @@ axis_books_source_fault_of_address(
 	AxisBooksSourceFault   *fault
 ){
 	/* (What the source's own host answered: not what a person set.) */
-	fault_set(fault, "no_answer", AXIS_BOOKS_SOURCE_REST_S, elsewhere != NULL ? g_strdup_printf("%s leads to %s, which is not "
+	fault_set(fault, source, "no_answer", AXIS_BOOKS_SOURCE_REST_S, elsewhere != NULL ? g_strdup_printf("%s leads to %s, which is not "
 		"one of its hosts. Nothing was fetched from there.", source->name, elsewhere) : g_strdup_printf("%s answered, and %s.",
 		source->name, problem != NULL ? problem : "its answer gave an address of the file that cannot be used"));
 	fault->counts = TRUE;
@@ -1883,7 +1908,7 @@ axis_books_source_note(
 	g_autofree gchar *id = int_text(source->id);
 	g_autofree gchar *revision = int_text(source->revision);
 	g_autofree gchar *rest = int_text(fault->rest_s);
-	g_autofree gchar *text = axis_download_text_clean(fault->text, 500);
+	g_autofree gchar *text = axis_books_source_without_key(source, axis_download_text_clean(fault->text, 500));
 	const gchar *params[5];
 
 	/* Only what the source itself did: not the release's fault, the disk's or
@@ -2564,8 +2589,11 @@ ask_source(
 		} else {
 			verdict = axis_def_source_search_read(search, i, g_bytes_get_data(body, NULL), g_bytes_get_size(body), results,
 				&means, &why);
-			if (why != NULL)
-				g_debug("books: %s: %s", source->name, why);
+			if (why != NULL) {
+				g_autofree gchar *said = axis_books_source_without_key(source, g_strdup(why));
+
+				g_debug("books: %s: %s", source->name, said);
+			}
 			bad = axis_books_source_fault_of_answer(source, host, verdict, search_means(means), &fault);
 		}
 		axis_http_response_clear(&response);

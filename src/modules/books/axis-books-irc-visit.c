@@ -744,6 +744,15 @@ keep_words(Visit *v)
 		return;
 	v->kept_us = g_get_monotonic_time();
 	said = g_steal_pointer(&v->said);
+	/* (As what puts Axis out: without its nickname or the address that the
+	 * network saw, which the card would show.) */
+	if (said != NULL) {
+		const gchar *nicks[3] = { v->nick, v->irc->nickname, NULL };
+		gchar *kept = axis_books_irc_words_kept(said, v->nick != NULL ? nicks : nicks + 1);
+
+		g_free(said);
+		said = kept;
+	}
 	if (said != NULL && !stored(v, axis_books_irc_note_said(v->books, v->irc, v->said_by, said, DB_ERROR(v))))
 		return;
 	if (v->offered && !stored(v, axis_books_irc_note_offered(v->books, v->irc, v->offered_by, DB_ERROR(v))))
@@ -887,12 +896,19 @@ on_message(
 /* ── The session ────────────────────────────────────────────────── */
 
 /* What the server or an operator said, for a sentence: in quotation marks
- * after a colon, or nothing. */
+ * after a colon, or nothing.  Never with Axis's nickname or the address
+ * that the network saw, which a ban's words name: these stay with the
+ * network (axis_books_irc_words_kept()), and only the card on Book sources
+ * shows the words at all (axis_books_irc_refusal_plain()). */
 static gchar *
-quoted(const AxisIrcLine *line)
-{
+quoted(
+	const Visit       *v,
+	const AxisIrcLine *line
+){
+	const gchar *nicks[3] = { v->nick, v->irc->nickname, NULL };
 	g_autofree gchar *plain = line->n_params > 0 ? axis_irc_text_plain(line->params[line->n_params - 1]) : NULL;
-	g_autofree gchar *cut = axis_download_text_clean(plain, 200);
+	g_autofree gchar *kept = plain != NULL ? axis_books_irc_words_kept(plain, v->nick != NULL ? nicks : nicks + 1) : NULL;
+	g_autofree gchar *cut = axis_download_text_clean(kept, 200);
 
 	return cut != NULL ? g_strdup_printf(": \"%s\".", cut) : g_strdup(".");
 }
@@ -903,7 +919,7 @@ refused(
 	const AxisIrcLine *line,
 	const gchar       *what
 ){
-	g_autofree gchar *said = quoted(line);
+	g_autofree gchar *said = quoted(v, line);
 
 	finish(v, END_REFUSED, g_strdup_printf("%s%s", what, said));
 }
@@ -941,7 +957,7 @@ not_let_in(
 	Visit             *v,
 	const AxisIrcLine *line
 ){
-	g_autofree gchar *said = quoted(line);
+	g_autofree gchar *said = quoted(v, line);
 
 	if (v->phase == PHASE_JOINING && names_channel(v, line))
 		finish(v, END_NOT_LET_IN, g_strdup_printf("The channel %s did not let Axis in%s", v->irc->channel, said));
@@ -966,8 +982,9 @@ nick_taken(Visit *v)
 	if (v->phase != PHASE_REGISTERING)
 		return;
 	if (++v->nick_try >= NICKS) {
-		finish(v, END_LATER, g_strdup_printf("The nickname %s is in use at the network, and so are its variants.",
-			v->irc->nickname));
+		/* (Not the nickname: it goes where the network's words go, and the
+		 * card shows it.) */
+		finish(v, END_LATER, g_strdup("Axis's nickname is in use at the network, and so are its variants."));
 		return;
 	}
 	{
@@ -1129,7 +1146,7 @@ on_number(
 	case 471:
 	case 476:
 		if (here && v->phase == PHASE_JOINING) {
-			g_autofree gchar *said = quoted(line);
+			g_autofree gchar *said = quoted(v, line);
 
 			finish(v, END_LATER, g_strdup_printf("The channel %s cannot be joined now%s", v->irc->channel, said));
 		}
@@ -1159,7 +1176,7 @@ on_put_out(
 		refused(v, line, "The network has banned Axis");
 	} else if (strcmp(line->command, "KICK") == 0) {
 		if (line->n_params > 1 && same_nick(line->params[0], v->irc->channel) && same_nick(line->params[1], v->nick)) {
-			g_autofree gchar *said = line->n_params > 2 ? quoted(line) : g_strdup(".");
+			g_autofree gchar *said = line->n_params > 2 ? quoted(v, line) : g_strdup(".");
 
 			finish(v, END_REFUSED, g_strdup_printf("Axis was removed from the channel %s by one of its operators%s",
 				v->irc->channel, said));
@@ -1203,7 +1220,7 @@ on_line(
 	} else if (strcmp(line->command, "PRIVMSG") == 0 || strcmp(line->command, "NOTICE") == 0) {
 		on_message(v, line, line->command[0] == 'N');
 	} else if (strcmp(line->command, "ERROR") == 0) {
-		g_autofree gchar *said = quoted(line);
+		g_autofree gchar *said = quoted(v, line);
 
 		if (v->phase <= PHASE_REGISTERING)
 			finish(v, END_TURNED_AWAY, g_strdup_printf("The network turned Axis away%s", said));

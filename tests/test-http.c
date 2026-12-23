@@ -39,8 +39,10 @@
 
 #include "axis-test-db.h"
 #include "axis-test-plex.h"
+#include "axis-version.h"
 #include "core/axis-http.h"
 #include "core/axis-http-cookie.h"
+#include "meta/axis-meta-private.h"
 
 #define TOKEN "secret-token-0123456789abcdef"
 
@@ -553,6 +555,55 @@ test_scrub_blanks_the_token(void)
 	g_assert_nonnull(strstr(text, "***"));
 }
 
+/* add-books-module, task 12.5.  A token where the cut ends the text is
+ * blanked out before the cut, so that no part of it is left after it: an
+ * indexer's key, a download client's password and a media server's token
+ * all go through this. */
+static void
+test_scrub_before_the_cut(void)
+{
+	g_autofree gchar *pad = g_strnfill(90, 'w');
+	g_autofree gchar *text = g_strconcat(pad, TOKEN, NULL);
+	g_autofree gchar *scrubbed = axis_http_scrub(text, TOKEN, 100);
+	g_autofree gchar *start = g_strndup(TOKEN, 10);
+
+	g_assert_null(strstr(scrubbed, start));
+	g_assert_true(g_str_has_suffix(scrubbed, "***"));
+	g_assert_cmpuint(g_utf8_strlen(scrubbed, -1), <=, 100);
+}
+
+/* What a secret is blanked out of: whole, and in part from @min_part bytes;
+ * in any case of letters when asked; never one of fewer than four bytes. */
+static void
+test_blank_secret(void)
+{
+	static const gchar key[] = "MadeUpMemberKey41";
+	gchar *text;
+
+	text = axis_http_blank_secret(g_strdup("Public Shelf leads to madeupmemberkey41.example.net."), key, 0, TRUE);
+	g_assert_cmpstr(text, ==, "Public Shelf leads to ***.example.net.");
+	g_free(text);
+	text = axis_http_blank_secret(g_strdup("Public Shelf leads to madeupmemberkey41.example.net."), key, 0, FALSE);
+	g_assert_cmpstr(text, ==, "Public Shelf leads to madeupmemberkey41.example.net.");
+	g_free(text);
+	/* A part of 12 bytes or more, and not one of 11. */
+	text = axis_http_blank_secret(g_strdup("began MadeUpMember and UpMemberKey4 and MadeUpMembe."), key, 12, FALSE);
+	g_assert_cmpstr(text, ==, "began *** and *** and MadeUpMembe.");
+	g_free(text);
+	/* Twice, and side by side. */
+	text = axis_http_blank_secret(g_strdup("MadeUpMemberKey41MadeUpMemberKey41 MadeUpMemberKey41"), key, 0, FALSE);
+	g_assert_cmpstr(text, ==, "*** ***");
+	g_free(text);
+	text = axis_http_blank_secret(g_strdup("abc abc"), "abc", 0, TRUE);
+	g_assert_cmpstr(text, ==, "abc abc");
+	g_free(text);
+	g_assert_null(axis_http_blank_secret(NULL, key, 12, TRUE));
+	g_assert_true(axis_http_holds_secret("x MADEUPMEMBERKEY41 y", key, TRUE));
+	g_assert_false(axis_http_holds_secret("x MADEUPMEMBERKEY41 y", key, FALSE));
+	g_assert_false(axis_http_holds_secret("x MadeUpMemberKey4 y", key, TRUE));
+	g_assert_false(axis_http_holds_secret("x abc y", "abc", TRUE));
+}
+
 /* TLS: a certificate that does not verify is refused unless allowed. */
 static void
 test_untrusted_certificate(void)
@@ -1058,6 +1109,64 @@ test_image_hosts_followed(void)
 	transcript = axis_test_plex_transcript(os.site);
 	g_assert_null(strstr(transcript, "from-the-caller"));
 	g_assert_null(strstr(transcript, "X-Extra"));
+	offsite_teardown(&os);
+}
+
+/*
+ * add-books-module, task 12.5.  The contact address that Open Library asks
+ * for goes to Open Library alone: a cover behind its redirect to the
+ * Internet Archive is asked there as plain "Axis/<version>", with the config
+ * that the metadata layer makes for a cover (axis_meta_fetch_config()).
+ */
+static void
+test_image_hosts_no_contact(void)
+{
+	static const gchar *const hosts[] = { "127.0.0.1", NULL };
+	g_autofree gchar *agent = axis_meta_contact_agent("books@example.com");
+	struct _AxisMeta meta;
+	AxisMetaProviderInfo info;
+	AxisMetaProviderEntry entry;
+	AxisMetaFetch fetch;
+	Offsite os;
+	AxisHttpConfig config;
+	AxisHttpResponse response;
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GBytes) image = g_bytes_new_static(IMAGE_BYTES, strlen(IMAGE_BYTES));
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *transcript = NULL;
+	g_autofree gchar *asked = NULL;
+
+	if (!offsite_setup(&os)) {
+		g_test_skip("the TLS test server could not start");
+		return;
+	}
+	axis_http_set_offsite_testing(TRUE, os.database);
+	first = site_path(&os, "127.0.0.1", "/download/archive/cover.jpg");
+	axis_test_plex_route(os.plex, "/b/id/1-S.jpg", -1, AXIS_TEST_PLEX_REDIRECT, 302, first, 0);
+	axis_test_plex_route_full(os.site, "/download/archive/cover.jpg", 200, "image/jpeg", image, NULL);
+	memset(&meta, 0, sizeof(meta));
+	memset(&info, 0, sizeof(info));
+	memset(&entry, 0, sizeof(entry));
+	memset(&fetch, 0, sizeof(fetch));
+	info.label = "Open Library";
+	info.image_hosts = hosts;
+	entry.info = &info;
+	entry.image = os.origin;
+	fetch.meta = &meta;
+	fetch.provider = &entry;
+	config = axis_meta_fetch_config(&fetch, TRUE, NULL, NULL, agent);
+	config.timeout_ms = 5000;
+	g_assert_true(axis_http_get_full(&config, "/b/id/1-S.jpg", NULL, &body, &response, &error));
+	g_assert_no_error(error);
+	g_assert_true(response.offsite);
+	axis_http_response_clear(&response);
+	/* Open Library is told whom to contact; the host it sends Axis on to is not. */
+	asked = axis_test_plex_last_header(os.plex, "/b/id/1-S.jpg", "User-Agent");
+	g_assert_cmpstr(asked, ==, agent);
+	transcript = axis_test_plex_transcript(os.site);
+	g_assert_null(strstr(transcript, "books@example.com"));
+	g_assert_nonnull(strstr(transcript, "Axis/" AXIS_VERSION));
 	offsite_teardown(&os);
 }
 
@@ -2855,6 +2964,8 @@ main(int argc, char **argv)
 	g_test_add_func("/http/retry-after", test_retry_after_forms);
 	g_test_add_func("/http/ratelimit-reset", test_ratelimit_reset_forms);
 	g_test_add_func("/http/scrub", test_scrub_blanks_the_token);
+	g_test_add_func("/http/scrub-before-the-cut", test_scrub_before_the_cut);
+	g_test_add_func("/http/blank-secret", test_blank_secret);
 	g_test_add_func("/http/scrub-queries", test_scrub_queries);
 	g_test_add_func("/http/tls-error-classification", test_tls_error_classification);
 	g_test_add_func("/http/cookie-jar", test_cookie_jar);
@@ -2872,6 +2983,7 @@ main(int argc, char **argv)
 	g_test_add_func("/http/offsite/limits", test_offsite_limits);
 	g_test_add_func("/http/image-hosts/followed", test_image_hosts_followed);
 	g_test_add_func("/http/image-hosts/refused", test_image_hosts_refused);
+	g_test_add_func("/http/image-hosts/no-contact", test_image_hosts_no_contact);
 	g_test_add_func("/http/tls/untrusted", test_untrusted_certificate);
 	return g_test_run();
 }

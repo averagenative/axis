@@ -344,3 +344,220 @@ axis_books_irc_says_put_out(const gchar *text)
 	}
 	return FALSE;
 }
+
+/* ── What is kept of what a server said ─────────────────────────── */
+
+/* Whether @c ends a nickname, for one too short to be blanked wherever it
+ * stands. */
+static gboolean
+is_of_nick(gchar c)
+{
+	return g_ascii_isalnum(c) || c == '_' || c == '-';
+}
+
+/* @text with each of @nicks, in any case, as "Axis". */
+static gchar *
+without_nicks(
+	const gchar        *text,
+	const gchar *const *nicks
+){
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+	guint i;
+
+	for (p = text; *p != '\0'; ) {
+		gsize found = 0;
+
+		/* (The longest that is there: "nick_1" before "nick".) */
+		for (i = 0; nicks != NULL && nicks[i] != NULL; i++) {
+			const gchar *nick = nicks[i];
+			gsize n = strlen(nick);
+
+			/* (One of a letter or two only as a word of its own; never inside
+			 * a character.) */
+			if (n == 0 || n <= found || g_ascii_strncasecmp(p, nick, n) != 0 || ((guchar)p[0] & 0xc0) == 0x80 ||
+			    ((guchar)p[n] & 0xc0) == 0x80)
+				continue;
+			if (n < 3 && ((p > text && is_of_nick(p[-1])) || is_of_nick(p[n])))
+				continue;
+			found = n;
+		}
+		if (found > 0) {
+			g_string_append(out, "Axis");
+			p += found;
+		} else {
+			g_string_append_c(out, *p++);
+		}
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* The length of the IPv4 address at @p (four numbers of one to three digits,
+ * with dots between), 0 for none. */
+static gsize
+ipv4_at(const gchar *p)
+{
+	gsize n = 0;
+	guint part;
+
+	for (part = 0; part < 4; part++) {
+		gsize digits = 0;
+
+		while (g_ascii_isdigit(p[n]) && digits < 4) {
+			n++;
+			digits++;
+		}
+		if (digits == 0 || digits > 3)
+			return 0;
+		if (part < 3) {
+			if (p[n] != '.')
+				return 0;
+			n++;
+		}
+	}
+	return g_ascii_isdigit(p[n]) || (p[n] == '.' && g_ascii_isdigit(p[n + 1])) ? 0 : n;
+}
+
+static gboolean
+is_of_address(gchar c)
+{
+	return g_ascii_isxdigit(c) || c == ':' || c == '.';
+}
+
+/* The length of the IPv6 address at @p: hexadecimal digits and colons, and
+ * "::" or five colons at least, so that a time ("12:30:45") is none; 0 for
+ * none. */
+static gsize
+ipv6_at(const gchar *p)
+{
+	gsize n = 0;
+	guint colons = 0;
+	gboolean hex = FALSE;
+	gboolean twice = FALSE;
+
+	while (is_of_address(p[n])) {
+		if (p[n] == ':') {
+			colons++;
+			twice = twice || p[n + 1] == ':';
+		} else if (p[n] != '.') {
+			hex = TRUE;
+		}
+		n++;
+	}
+	/* (A full stop after it ends the sentence.) */
+	while (n > 0 && p[n - 1] == '.')
+		n--;
+	if (g_ascii_isalnum(p[n]) || !hex || (!twice && colons < 5))
+		return 0;
+	return n;
+}
+
+/* @text with each address in it as "***". */
+static gchar *
+without_addresses(const gchar *text)
+{
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = text; *p != '\0'; ) {
+		gboolean start = p == text || !(g_ascii_isalnum(p[-1]) || p[-1] == ':' || p[-1] == '.');
+		gsize n = start ? ipv4_at(p) : 0;
+
+		if (start && n == 0)
+			n = ipv6_at(p);
+		if (n > 0) {
+			g_string_append(out, "***");
+			p += n;
+		} else {
+			g_string_append_c(out, *p++);
+		}
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* @word as it is kept: a bracket with a "@" in it left out, and "***" for a
+ * word with a "@" outside one. */
+static void
+append_word(
+	GString     *out,
+	const gchar *word,
+	gsize        n
+){
+	g_autofree gchar *copy = g_strndup(word, n);
+	gchar *at = strchr(copy, '@');
+	gchar *open;
+	gchar *close;
+
+	if (at == NULL) {
+		g_string_append(out, copy);
+		return;
+	}
+	*at = '\0';
+	open = strrchr(copy, '[');
+	*at = '@';
+	close = open != NULL ? strchr(at, ']') : NULL;
+	if (open != NULL && close != NULL) {
+		g_autofree gchar *rest = g_strdup(close + 1);
+
+		*open = '\0';
+		g_string_append(out, copy);
+		if (strchr(rest, '@') != NULL)
+			g_string_append(out, "***");
+		else
+			g_string_append(out, rest);
+		return;
+	}
+	g_string_append(out, "***");
+}
+
+gchar *
+axis_books_irc_words_kept(
+	const gchar        *text,
+	const gchar *const *nicks
+){
+	g_autofree gchar *named = without_nicks(text != NULL ? text : "", nicks);
+	GString *out = g_string_new(NULL);
+	const gchar *p = named;
+	gboolean link = FALSE;
+
+	while (*p != '\0') {
+		gsize n = strcspn(p, " \t");
+
+		if (n == 0) {
+			g_string_append_c(out, *p++);
+			continue;
+		}
+		/* "Closing Link: <the name that the network knew Axis by> (why)": a
+		 * name with its bracket, or one that the reason follows, and not the
+		 * words of "Closing Link: too many connections". */
+		if (link && (memchr(p, '[', n) != NULL || p[n + strspn(p + n, " \t")] == '(' ||
+		             p[n + strspn(p + n, " \t")] == '\0')) {
+			g_string_append(out, "Axis");
+			link = FALSE;
+		} else {
+			append_word(out, p, n);
+			link = n == 5 && g_ascii_strncasecmp(p, "link:", 5) == 0 && out->len >= 13 &&
+				g_ascii_strncasecmp(out->str + out->len - 13, "closing link:", 13) == 0;
+		}
+		p += n;
+	}
+	{
+		g_autofree gchar *words = g_string_free(out, FALSE);
+
+		return without_addresses(words);
+	}
+}
+
+gchar *
+axis_books_irc_refusal_plain(const gchar *refusal)
+{
+	const gchar *words;
+
+	if (refusal == NULL || refusal[0] == '\0')
+		return NULL;
+	/* (Axis's sentence ends where what the network said begins.) */
+	words = strstr(refusal, ": \"");
+	if (words == NULL)
+		return g_strdup(refusal);
+	return g_strdup_printf("%.*s.", (gint)(words - refusal), refusal);
+}

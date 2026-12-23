@@ -109,6 +109,45 @@ axis_books_irc_said_of_file(
 gboolean
 axis_books_irc_says_put_out(const gchar *text);
 
+/**
+ * axis_books_irc_words_kept:
+ * @text: what a server or an operator said, plain
+ * @nicks: (nullable) (array zero-terminated=1): Axis's nicknames: the one
+ *   set, and the one that it has at the network
+ *
+ * What a server or an operator said, as the card on Book sources keeps it:
+ * without Axis's nickname and without the household's address, which a
+ * ban's words name ("Closing Link: nick[~axis@198.51.100.23] (G-lined)").
+ * Each of @nicks, in any case, is "Axis"; so is the name after "Closing
+ * Link:" (Axis's nickname, or the address that it came from); a bracket with
+ * a "@" in it (the user and the host that the network saw) is left out; any
+ * other word with a "@" in it, and an IPv4 or IPv6 address, is "***".  A host
+ * name that the network found for the address is not known as one where it
+ * stands alone.
+ *
+ * Returns: (transfer full): the words
+ */
+gchar *
+axis_books_irc_words_kept(
+	const gchar        *text,
+	const gchar *const *nicks
+);
+
+/**
+ * axis_books_irc_refusal_plain:
+ * @refusal: (nullable): why the IRC source stopped or rests, as it is kept:
+ *   Axis's own sentence, and what the network said after a colon, in
+ *   quotation marks
+ *
+ * Axis's own sentence alone ("The network put Axis out."), for the people who
+ * are not administrators and for the notices: the network's words, even
+ * blanked, stay on the card on Book sources.
+ *
+ * Returns: (transfer full) (nullable): the sentence, %NULL for none
+ */
+gchar *
+axis_books_irc_refusal_plain(const gchar *refusal);
+
 G_END_DECLS
 
 #endif /* AXIS_BOOKS_IRC_WORDS_H */
