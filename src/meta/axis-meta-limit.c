@@ -116,6 +116,17 @@ axis_meta_limiter_acquire(
 	GCancellable    *cancellable,
 	gint64          *until_us
 ){
+	return axis_meta_limiter_acquire_full(self, 0, deadline_us, cancellable, until_us);
+}
+
+AxisMetaLimitResult
+axis_meta_limiter_acquire_full(
+	AxisMetaLimiter *self,
+	gint64           spare_until_us,
+	gint64           deadline_us,
+	GCancellable    *cancellable,
+	gint64          *until_us
+){
 	AxisMetaLimitResult result;
 	gulong handler = 0;
 
@@ -127,6 +138,7 @@ axis_meta_limiter_acquire(
 	for (;;) {
 		gint64 now = g_get_monotonic_time();
 		gint64 held = MAX(self->paused_until, self->backoff_until);
+		gboolean spare = now < spare_until_us;
 		gint64 earliest;
 
 		if (g_cancellable_is_cancelled(cancellable)) {
@@ -144,13 +156,19 @@ axis_meta_limiter_acquire(
 			g_cond_wait_until(&self->changed, &self->lock, held);
 			continue;
 		}
-		earliest = axis_meta_gcra(&self->tat, now, self->interval_us, self->burst, TRUE);
+		/* (A smaller bucket of the same tokens: what it leaves is half of
+		 * the burst.) */
+		earliest = axis_meta_gcra(&self->tat, now, self->interval_us, spare ? self->burst - self->burst / 2 : self->burst,
+			TRUE);
 		if (earliest == now) {
 			self->requests++;
 			self->last_request_real = g_get_real_time();
 			result = AXIS_META_LIMIT_OK;
 			break;
 		}
+		/* It has waited long enough then, and takes any token. */
+		if (spare)
+			earliest = MIN(earliest, spare_until_us);
 		if (earliest > deadline_us) {
 			result = AXIS_META_LIMIT_DEADLINE;
 			break;

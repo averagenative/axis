@@ -616,10 +616,18 @@ reply_requests_error(
 
 /* ── What an answer says of a title and of a request ────────────── */
 
+/* Of a title that title_shown() lets into an answer: never of another. */
 static const gchar *
 kind_name(AxisMetaKind kind)
 {
-	return kind == AXIS_META_KIND_SERIES ? "series" : "movie";
+	switch (kind) {
+	case AXIS_META_KIND_FILM:
+		return "movie";
+	case AXIS_META_KIND_SERIES:
+		return "series";
+	default:
+		g_return_val_if_reached("");
+	}
 }
 
 /* A title's (or a season's) one state, in the API's words. */
@@ -1488,10 +1496,12 @@ op_requests(Work *work)
 	guint i;
 
 	/* The caller's, made and followed: the layer lists no other, and no
-	 * member of the body could name another person. */
+	 * member of the body could name another person.  Of the kinds the portal
+	 * knows: a request for a book is left out of the list and of its pages
+	 * (add-books-module, stage 7, part 2 brings them). */
 	if (first >= AXIS_REQUESTS_PAGE_MAX) {
 		requests = g_ptr_array_new();
-	} else if (!axis_requests_list_mine(self->requests, work->user_id, limit, &requests, &error)) {
+	} else if (!axis_requests_list_portal(self->requests, work->user_id, limit, &requests, &error)) {
 		reply_requests_error(work, error);
 		return;
 	}
@@ -1508,9 +1518,17 @@ op_requests(Work *work)
 static void
 op_withdraw(Work *work)
 {
+	g_autoptr(AxisRequestInfo) info = NULL;
 	g_autoptr(GError) error = NULL;
 	gboolean handed = FALSE;
 
+	/* One of a kind the portal does not know (a book, asked for in Axis's own
+	 * pages) does not exist here. */
+	if (axis_requests_get(work->api->requests, work->req->request, work->user_id, FALSE, &info, NULL) &&
+	    !axis_request_kind_in_portal(info->kind)) {
+		reply_not_found(work);
+		return;
+	}
 	/* The layer answers a request the person did not make as one that does
 	 * not exist: the same answer as for an identifier never issued. */
 	if (!axis_requests_withdraw(work->api->requests, work->req->request, work->user_id, &handed, &error)) {

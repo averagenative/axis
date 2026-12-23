@@ -186,6 +186,8 @@ axis_meta_get_setting_table(AxisMeta *self);
  * @request_timeout_ms: one request's deadline (0: the default)
  * @background_ms: how long a fetch nobody waits for may wait for its
  *   provider's budget (0: a minute)
+ * @art_patience_ms: how long a picture leaves half of the budget to questions
+ *   (0: AXIS_META_ART_PATIENCE_MS)
  * @signin_poll_ms: a sign-in's polls are this far apart, and slow_down adds
  *   this (0: as the provider says)
  *
@@ -197,6 +199,7 @@ typedef struct
 	guint background_ms;
 	guint token_renew_s;	/* a login's token is renewed after this (0: AXIS_META_TOKEN_RENEW_S) */
 	guint signin_poll_ms;
+	guint art_patience_ms;
 } AxisMetaTuning;
 
 void
@@ -680,6 +683,9 @@ axis_meta_title_period(
  * @unreadable: (nullable): with @saved, the provider did answer, but its
  *   answer could not be read: why, in short and safe to show (as
  *   AxisMetaProviderStatus.unreadable_why); %NULL when it did not answer
+ * @held: with @saved, nothing was sent: the person who asks has used their
+ *   share of look-ups of books (axis_meta_search_page_for()), and no other
+ *   provider is to be asked in its place
  * @partly: the answer shown was read with books left out of it (of a shape
  *   Axis does not read): @titles are not all the provider gave, and no
  *   "nothing fits" may be concluded from them.  Such an answer is stored,
@@ -700,6 +706,7 @@ typedef struct
 	gint64                      total;
 	gboolean                    more;
 	gchar                      *unreadable;
+	gboolean                    held;
 	gboolean                    partly;
 	guint                       left_out;
 	gchar                      *left_out_why;
@@ -759,6 +766,31 @@ axis_meta_search_page(
 	GError               **error
 );
 
+/**
+ * axis_meta_search_page_for:
+ * @asker: the account of a person who is not an administrator and for whom
+ *   the search is made; 0 for an administrator or a job
+ *
+ * As axis_meta_search_page().  A search of books for such a person is held to
+ * a share of the books providers' budget (meta/axis-meta-share.h): beyond it
+ * nothing is sent, and @answer is what the store holds, with @saved, @held and
+ * the words to show in @problem.  An answer that is fresh in the store costs
+ * nothing.  Films and series are not held to it.
+ */
+gboolean
+axis_meta_search_page_for(
+	AxisMeta              *self,
+	gint64                 asker,
+	const gchar           *provider,
+	AxisMetaKind           kind,
+	const gchar           *text,
+	gint                   year,
+	guint                  page,
+	guint                  wait_ms,
+	AxisMetaSearchAnswer  *answer,
+	GError               **error
+);
+
 /* As axis_meta_search(), for the titles @provider knows under @scheme:@value
  * (an IMDb id, say). */
 gboolean
@@ -797,8 +829,8 @@ axis_meta_find_book_by_isbn(
  *   seasons; %NULL when there is none
  * @not_found: the provider said it has no such title (an answer kept for
  *   metadata.fresh_negative)
- * @fetched_us, @stale, @saved, @problem: as in AxisMetaSearchAnswer, for
- *   the title's full record
+ * @fetched_us, @stale, @saved, @problem, @held: as in AxisMetaSearchAnswer,
+ *   for the title's full record
  */
 typedef struct
 {
@@ -809,6 +841,7 @@ typedef struct
 	gboolean                    stale;
 	gboolean                    saved;
 	gchar                      *problem;
+	gboolean                    held;
 } AxisMetaTitleAnswer;
 
 void
@@ -841,6 +874,27 @@ axis_meta_get_title(
 	guint                 wait_ms,
 	AxisMetaTitleAnswer  *answer,
 	GError              **error
+);
+
+/* As axis_meta_get_title(), for a person: @asker as for
+ * axis_meta_search_page_for() (a book's record that must be asked for counts
+ * in their share). */
+gboolean
+axis_meta_get_title_for(
+	AxisMeta             *self,
+	gint64                asker,
+	gint64                title_id,
+	guint                 wait_ms,
+	AxisMetaTitleAnswer  *answer,
+	GError              **error
+);
+
+/* For tests: the clocks of the people's share of look-ups of books stand at
+ * @at_us (microseconds since 1970); 0: they run. */
+void
+axis_meta_share_set_clock(
+	AxisMeta *self,
+	gint64    at_us
 );
 
 typedef struct

@@ -1,11 +1,12 @@
 /*
  * axis-test-requests.h - test support for requests: the layers a request
- * needs (metadata with made-up titles, the movies and the TV module), a few
- * accounts, and files and grabs written straight into the engine's records
+ * needs (metadata with made-up titles, the movies, the TV and the Books
+ * module), a few accounts, and files and grabs written straight into the
+ * engine's records
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Shared by tests/test-requests.c (the model) and tests/test-web-requests.c
- * (the pages).  Every database, directory and port is the test's own.
+ * Shared by tests/test-requests.c and tests/test-requests-books.c (the model)
+ * and tests/test-web-requests.c (the pages).  Every database, directory and port is the test's own.
  */
 
 #ifndef AXIS_TEST_REQUESTS_H
@@ -50,6 +51,8 @@ typedef struct
 	gint64               volume_id;
 	gint64               films_root;
 	gint64               series_root;
+	gint64               books_root;	/* 0 until axis_test_requests_books_folder() */
+	gint64               book_profile;	/* the first built-in format profile */
 	AxisDataDir         *data;
 	AxisSettings        *settings;
 	AxisTestMetaFixture *fa;
@@ -60,6 +63,7 @@ typedef struct
 	AxisQualityStore    *quality;
 	AxisMovies          *movies;
 	AxisTv              *tv;
+	AxisBooks           *books;
 	AxisRequests        *requests;
 	gint64               profile_id;
 	gint64               admin;	/* the account "root" */
@@ -104,6 +108,58 @@ axis_test_requests_title(
 	AxisTestRequests *r,
 	AxisMetaKind      kind,
 	const gchar      *provider_id
+);
+
+/* A made-up book as a provider's answer stores it, written straight into the
+ * store (no provider is asked for it): a work of its own at every call.
+ * @authors: (nullable): its authors, ", " between them; one author is one
+ * row whatever the calls. */
+gint64
+axis_test_requests_book(
+	AxisTestRequests *r,
+	const gchar      *title,
+	const gchar      *authors,
+	gint              year
+);
+
+/* An edition of the work, with the title it is printed with (nullable) and
+ * its language (nullable: "fr"). */
+void
+axis_test_requests_edition(
+	AxisTestRequests *r,
+	gint64            title_id,
+	const gchar      *printed,
+	const gchar      *language
+);
+
+/* The library folder for Books, made at the first call; its id. */
+gint64
+axis_test_requests_books_folder(AxisTestRequests *r);
+
+/* The two defaults for requested books: that folder and the first profile. */
+void
+axis_test_requests_set_book_defaults(AxisTestRequests *r);
+
+/* Adds the work to Books as an administrator would; its id. */
+gint64
+axis_test_requests_add_book(
+	AxisTestRequests *r,
+	gint64            title_id
+);
+
+/* A book file in the library linked to the book. */
+void
+axis_test_requests_book_file(
+	AxisTestRequests *r,
+	gint64            book_id
+);
+
+/* As axis_test_requests_movie_grab(), of a book. */
+gint64
+axis_test_requests_book_grab(
+	AxisTestRequests *r,
+	gint64            book_id,
+	const gchar      *close_reason
 );
 
 /* A further account; its id. */

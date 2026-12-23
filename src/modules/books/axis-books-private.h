@@ -131,6 +131,19 @@ axis_books_names_family(
 	const gchar     *text
 );
 
+/* The words of @text (folded) that axis_books_names_family() looks for a
+ * family name in, for a text that is compared with many: (transfer full)
+ * (element-type utf8), empty for a text that has none.
+ * axis_books_words_name_family() is the comparison. */
+GPtrArray *
+axis_books_family_words(const gchar *text);
+
+gboolean
+axis_books_words_name_family(
+	const GPtrArray *families,
+	const GPtrArray *words
+);
+
 /* A language code (ISO 639, two or three letters) as two letters when it
  * has them. */
 const gchar *
@@ -279,6 +292,32 @@ gboolean
 axis_books_title_fits(
 	const gchar *title,
 	const gchar *other
+);
+
+/* What axis_books_title_fits() compares of a title, for one that is compared
+ * with many: the whole, the part before a subtitle, and the subtitle, folded
+ * (each %NULL for none).  The two functions after it are title_fits() in two
+ * steps. */
+typedef struct
+{
+	gchar *whole;
+	gchar *head;
+	gchar *subtitle;
+} AxisBooksTitleKeys;
+
+void
+axis_books_title_keys_init(
+	AxisBooksTitleKeys *keys,
+	const gchar        *title
+);
+
+void
+axis_books_title_keys_clear(AxisBooksTitleKeys *keys);
+
+gboolean
+axis_books_title_keys_fit(
+	const AxisBooksTitleKeys *keys,
+	const AxisBooksTitleKeys *other
 );
 
 /* Whether what @title holds after one of its " - " or ":" fits @other

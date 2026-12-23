@@ -197,6 +197,7 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_quality_get_module(), fx->quality_ui, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_movies_get_module(), r->movies, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_tv_get_module(), r->tv, &error));
+	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), r->books, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_requests_get_module(), r->requests, &error));
 	fx->hub = axis_web_hub_new(NULL);
 	fx->jobs = axis_web_jobs_new(r->t->pool, fx->hub);
@@ -3890,6 +3891,91 @@ test_limit_notice(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* Scenarios: A portal from before; Before part 2 (add-books-module, stage 7):
+ * with the Books module on, a book is no kind the API knows, its number is a
+ * number never given, and a request for one made in Axis's own pages is
+ * neither listed nor withdrawn here. */
+static void
+test_no_books(Fixture *fx, gconstpointer data)
+{
+	gint64 book = axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1931);
+	gint64 orchard = axis_test_requests_title(fx->r, AXIS_META_KIND_FILM, AXIS_TEST_REQUESTS_ORCHARD);
+	g_autofree gchar *robin = NULL;
+	g_autofree gchar *asked = NULL;
+	g_autofree gchar *never = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisRequestMade made;
+	AxisRequestAsk ask;
+	guint i;
+
+	g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
+	g_assert_no_error(error);
+	robin = login(fx, "robin", ROBIN_PASSWORD);
+	/* The same person's request, made in Axis's own pages. */
+	memset(&ask, 0, sizeof(ask));
+	ask.user_id = fx->r->robin;
+	ask.title_id = book;
+	ask.kind = AXIS_REQUEST_BOOK;
+	g_assert_true(axis_requests_ask(fx->r->requests, &ask, &made, &error));
+	g_assert_no_error(error);
+	asked = g_strdup(made.public_id);
+	axis_request_made_clear(&made);
+	g_free(ask_movie(fx, robin, orchard, 200));
+
+	/* The kind is one it does not know. */
+	{
+		g_autofree gchar *request = g_strdup_printf("{\"proof\":\"%s\",\"id\":%" G_GINT64_FORMAT ",\"kind\":\"book\"}",
+			robin, book);
+		g_autofree gchar *search = g_strdup_printf("{\"proof\":\"%s\",\"query\":\"saltmere\",\"kind\":\"book\"}", robin);
+		g_autofree gchar *browse = g_strdup_printf("{\"proof\":\"%s\",\"list\":\"trending\",\"kind\":\"book\"}", robin);
+
+		g_free(expect(fx, "request", request, 422));
+		g_free(expect(fx, "search", search, 422));
+		g_free(expect(fx, "browse", browse, 422));
+	}
+	/* Its number is one never given: the same answer, whatever is asked. */
+	{
+		static const gchar *const operations[] = { "title", "art", "request", "request" };
+		static const gchar *const rest[] = { "", "", ",\"kind\":\"movie\"", ",\"kind\":\"series\",\"seasons\":\"all\"" };
+
+		for (i = 0; i < G_N_ELEMENTS(operations); i++) {
+			g_autofree gchar *real = g_strdup_printf("{\"proof\":\"%s\",\"id\":%" G_GINT64_FORMAT "%s}", robin, book,
+				rest[i]);
+			g_autofree gchar *none = g_strdup_printf("{\"proof\":\"%s\",\"id\":%d%s}", robin, 987654321, rest[i]);
+			g_autofree gchar *a = expect(fx, operations[i], real, 404);
+			g_autofree gchar *b = expect(fx, operations[i], none, 404);
+
+			g_assert_cmpstr(a, ==, b);
+		}
+	}
+	/* hello and whoami say nothing of books. */
+	{
+		g_autofree gchar *hello = expect(fx, "hello", "{}", 200);
+		g_autofree gchar *who = proof_body(robin);
+		g_autofree gchar *whoami = expect(fx, "whoami", who, 200);
+		g_autofree gchar *list = expect(fx, "requests", who, 200);
+		g_autoptr(JsonObject) object = object_of(list);
+
+		assert_lacks(hello, "book");
+		assert_lacks(whoami, "book");
+		assert_lacks(list, asked);
+		assert_lacks(list, "Saltmere");
+		g_assert_cmpuint(json_array_get_length(json_object_get_array_member(object, "requests")), ==, 1);
+	}
+	/* Nor is it withdrawn here, by the person who made it. */
+	{
+		g_autofree gchar *own = g_strdup_printf("{\"proof\":\"%s\",\"request\":\"%s\"}", robin, asked);
+		g_autofree gchar *other = g_strdup_printf("{\"proof\":\"%s\",\"request\":\"%s\"}", robin,
+			"AAAAAAAAAAAAAAAAAAAAAA");
+		g_autofree gchar *a = expect(fx, "withdraw", own, 404);
+
+		never = expect(fx, "withdraw", other, 404);
+		g_assert_cmpstr(a, ==, never);
+	}
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE kind = 'book' AND decision = 'waiting'"), ==, 1);
+	g_assert_cmpint(N("SELECT count(*) FROM request WHERE via = 'portal'"), ==, 1);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3927,6 +4013,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/follower-asked-at", Fixture, NULL, test_follower_asked_at);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/mark-not-known", Fixture, NULL, test_mark_not_known);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/kind-off", Fixture, NULL, test_kind_off);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/no-books", Fixture, NULL, test_no_books);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/login/engine-queue-full", Fixture, NULL, test_engine_queue_full);
 
 	return g_test_run();

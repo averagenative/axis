@@ -807,7 +807,7 @@ Fields: `file_id`, `file_path`, `library`, `title`, `size_bytes`, `by`
 
 ### `request.decide`
 
-A person asks for a title. **No** refuses it; nothing said, and **yes**, leave it to the rules. **Approve** (`AXIS_PLUGIN_APPROVE`) approves it, but only where an administrator switched on **Let plugins approve requests** (**System**, then **General**, then **Settings**, Requests; off by default). The person's limits hold whatever is said, and adult titles are not asked about.
+A person asks for a title: a movie, a series or, while the Books module is on, a book (`title_kind` is `book`). **No** refuses it; nothing said, and **yes**, leave it to the rules. **Approve** (`AXIS_PLUGIN_APPROVE`) approves it, but only where an administrator switched on **Let plugins approve requests** (**System**, then **General**, then **Settings**, Requests; off by default). The person's limits hold whatever is said, a book that always waits for an administrator waits all the same, and adult titles are not asked about.
 
 When a plugin cannot answer: left to the rules and to a person.
 

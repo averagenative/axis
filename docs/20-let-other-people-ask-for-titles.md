@@ -1,11 +1,12 @@
 # Let other people ask for titles
 
 This page shows you how people who are not administrators ask Axis for a
-movie or for seasons of a series, and how you, as an administrator, approve
-or decline what they ask for. Allow about 15 minutes.
+movie, for seasons of a series or for a book, and how you, as an
+administrator, approve or decline what they ask for. Allow about 15 minutes.
 
-Requests are for movies and series. Books cannot be requested yet, in Axis
-or in the request portal.
+Books can be requested in Axis's own pages, while the **Books** module is
+on. They cannot be requested in the request portal yet: a book does not
+appear there, and neither does a request for one.
 
 A request is a person, a title, and for a series a list of seasons. A person
 never types anything into a request, and never chooses a library folder or a
@@ -29,13 +30,19 @@ by a person (the deployment guide, "The security review"). See
   **System**, then **General**, then **Modules**.
 - To approve a movie request, Axis needs a library folder for movies and a
   quality profile. To approve a series request, it needs a library folder
-  for TV. See [Add disks and library folders](02-add-disks-and-library-folders.md).
+  for TV. To approve a book request, it needs a library folder for books and a
+  format profile. See [Add disks and library folders](02-add-disks-and-library-folders.md).
+- For requests for books, the **Books** module must be on. It is off by
+  default. See [Find and download a book](29-find-and-download-a-book.md).
 
 ## Set where approved titles go (administrators)
 
 1. Open **Media**, then **Requests**.
 2. In the **Defaults** card, choose a **Library folder for requested movies**
    and a **Quality profile for requested movies**. Do the same for series.
+   While the **Books** module is on, choose a **Library folder for requested
+   books** and a **Format profile for requested books** too. An import folder
+   and a Calibre library are not in the list, because no book is filed there.
 3. Select **Save the defaults**. Axis shows "The defaults were saved."
 
 Each approval starts with these choices, and you can change them for one
@@ -60,8 +67,8 @@ the profile, and no request is approved automatically.
    | **Closed to requests** | An administrator decided that nobody can ask for it. |
 
    On a card in search results and on **Discover**, a title that is in the
-   library or being downloaded shows the state of the **Movies** or **TV**
-   page in place of **Available** or **Downloading**, for example **In
+   library or being downloaded shows the state of the **Movies**, **TV** or
+   **Books** page in place of **Available** or **Downloading**, for example **In
    library**: one mark, not two with the same meaning. The title's own page
    shows both.
 
@@ -97,14 +104,46 @@ Seasons that are in the library, or that someone asked for already, are left
 out of your request. You follow the requests that hold them. You cannot ask
 for a single episode.
 
+## Ask for a book (users)
+
+You can ask for a book while the **Books** module is on.
+
+1. Find the book with the search box at the top of any page. Choose **Books**
+   beside the box to look for books only. The result shows the author under
+   the title, so that you can tell two books of the same name apart.
+2. Select **Request** on the result, or open the book's page and select it
+   there. On the pages **Series** and **Authors** of **Books**, each book of
+   a series or an author that Axis follows has its own **Request** button.
+
+You ask for one book at a time. You cannot ask for a whole series, for an
+author, or for a certain edition or format: the administrator's format
+profile decides which file Axis takes.
+
+A result can say "Several books in one." or "A part of a book." You can ask
+for it, but check first whether the book itself is listed too.
+
+A book that is in the library, that was handed to another library
+application, or that is in a Calibre library that Axis reads is
+**Available**, and there is nothing to ask for.
+
+A book that is not out yet says so once it is approved, for example
+"Approved: Axis looks for it when it is out, expected in March 2031". Axis
+says no more than the details provider knows: a year, a month or a day.
+
+If you search for many books in a short time, Axis can say "Axis cannot look
+up more books for you right now. Try again in 20 seconds." Books that Axis
+looked up before are still shown, and you can search for movies and TV as
+before. The service that knows the books answers a limited number of
+questions, and everyone who uses this Axis shares them.
+
 ## See what became of your requests (users)
 
 Open **Media**, then **Requests**. The page is called **My requests**.
 
 - **What you can still ask for** shows what is left of your limits, for
   example "Movies: 2 of 5 left this week."
-- **What you asked for** lists each request with its **Title**, **Seasons**,
-  **State** and when you asked.
+- **What you asked for** lists each request with its **Title**, **What** you
+  asked for (a movie, seasons or a book), its **State** and when you asked.
 
 A request that failed says why in one of three sentences:
 
@@ -133,8 +172,8 @@ that was approved.
 ## Approve or decline a request (administrators)
 
 1. Open **Media**, then **Requests**. The **Waiting for you** card lists the
-   requests that wait, the oldest first. Each row shows who asked, the
-   seasons, how many other people asked for the same thing, how many aired
+   requests that wait, the oldest first. Each row shows who asked, what for
+   (a movie, seasons or a book), how many other people asked for the same thing, how many aired
    episodes an approval looks for, and how often the title was declined
    before.
 2. To approve, check the **Library folder** and the **Quality profile**, and
@@ -146,6 +185,51 @@ that was approved.
    select **Decline**. The person who asked sees the reason, and so does
    everyone who follows the request. Nobody else does.
 
+### Requests for books
+
+A book's row has a **Format profile** in place of the quality profile. When
+you select **Approve**, Axis adds the book to **Books** and approves the
+request in one step. If the book cannot be added, for example because you
+chose a folder that was removed a moment ago, nothing is approved: the page
+says why, and the request still waits. The search follows as for any book you
+add: within 15 minutes, or when the book is out.
+
+If Books has the book already, the row shows the library folder and the format
+profile that the book has, and does not ask for others: an approval keeps them.
+
+The row also says what is unusual about the book, so that you can decide:
+
+| What the row says | What to do |
+| --- | --- |
+| "It looks like the same book as ..., which is in Books." | The details provider can list one book twice, or a translation as a book of its own. Open the link. If it is the same book, decline the request and say so in the reason. Two books can share a title and an author, so Axis does not decide this. The row says so too when the other record was removed from Books, was asked for, or was closed to requests. |
+| "Axis could not read its details, so it cannot tell whether Books has it already." | The details provider did not answer, or the person had used their part of the look-ups. Axis tries again when you open the page: load the page again after some seconds, and the row says what Axis found. You can also approve or decline without the details. |
+| "It holds several books in one." | An omnibus or a box set. Decline it if you want the books one by one. |
+| "It is a part of a book, not a whole one." | Look for the whole book, and decline this one. |
+| "Its author is not known, ..." | Axis matches a file by its author and title, so it is likely to find nothing. Axis compares such a book with your other books by the title alone, so the row can name a book by someone else. |
+| "It was removed from Books before." | You or another administrator removed it. |
+| "Books has it and does not look for it: ..." | An approval switches **Monitored** on again on the book's page. A book with no library folder gets the one you choose. |
+| "Its editions are in French, which the format profile for requested books does not take." | Choose a format profile that takes the language, or Axis finds nothing. |
+
+A book like the ones in the first seven rows always waits for you, also when
+the person's requests are approved automatically. The person who asked reads
+only that the request waits for approval.
+
+When you select **Approve**, Axis looks once more for a book that is the same.
+If it finds one that the page did not name, it adds nothing and shows the
+request again with "Not approved yet: it looks like the same book as another,
+which this page now names." Open the link in the row. To add the book all the
+same, select **Approve** again.
+
+### While the Books module is off
+
+If you switch the **Books** module off, nobody can ask for a book, and the
+people who asked do not see their requests for books. You still see them on
+the **Requests** page. You can decline one, and the person reads your reason
+when Books is on again. You cannot approve one until then. No request is
+lost: when you switch Books on, everything is as it was.
+
+### Close a title to requests
+
 To stop requests for a title for good, tick **Do not ask again: close the
 title to requests** when you decline, or select **Close the title to
 requests** on the row. The **Closed to requests** card lists the closed
@@ -156,6 +240,9 @@ decision counts. The other administrator sees "The request was already
 decided."
 
 ## Try again when a title could not be added (administrators)
+
+This is for movies and series. A book is added with its approval, or nothing
+is approved (see [Requests for books](#requests-for-books)).
 
 An approved request stays approved when Axis cannot add its title, for
 example because the library folder was removed or its disk is offline. The
@@ -184,12 +271,12 @@ you stop monitoring) stays as you left it.
    **Users**, and select **Request limits** on the person's row.
 2. On the person's row, set any of the following and select **Save**:
 
-   - **Movies a week** and **Seasons a week**: how many the person may ask
-     for. The heading says a day or a month when you chose that window. Leave
+   - **Movies a week**, **Seasons a week** and, while the **Books** module is
+     on, **Books a week**: how many the person may ask for. The heading says a day or a month when you chose that window. Leave
      a field empty to use the limit for everyone, which the empty field
      shows. Enter 0 so that the person cannot ask for that kind.
-   - **Approve automatically**, once for movies and once for series. Both are
-     off for a new account unless you change that (see the next procedure).
+   - **Approve automatically**, once for each kind. They are off for a new
+     account unless you change that (see the next procedure).
      With a switch on, that person's requests of that kind are approved when
      they are made, with the default folder and profile.
 
@@ -199,7 +286,8 @@ you stop monitoring) stays as you left it.
 An automatic approval is bounded. The person's limit still applies. A series
 request that lists more than three seasons waits for you. A request also
 waits when no default folder and profile are set, or when one of them was
-removed. The request's row says why it waits.
+removed. A book that is unusual always waits: see [Requests for
+books](#requests-for-books). The request's row says why it waits.
 
 When a switch is on and a default that it needs is missing, Axis says so in
 three places, each with the link **Set the defaults** to the **Defaults**
@@ -219,16 +307,16 @@ To have new accounts start with automatic approval, use the **New accounts**
 card at the end of the same page:
 
 1. Select **Approve movie requests automatically for new accounts**,
-   **Approve series requests automatically for new accounts**, or both, and
-   select **Save**. The same two settings are on the **Settings** page, under
-   **Requests**.
+   **Approve series requests automatically for new accounts** and, while the
+   **Books** module is on, **Approve book requests automatically for new
+   accounts**, whichever you want, and select **Save**. The same settings are
+   on the **Settings** page, under **Requests**.
 2. Accounts that you create after that start with those switches on. Accounts
    that exist keep theirs: change those on their rows. Switching a setting
    off later does not switch anything off for an account made while it was
    on.
 
-The bounds above apply as before: a default folder and quality profile are
-required, the person's limit applies, and a series request of more than the
+The bounds above apply as before: a default folder and profile are required, the person's limit applies, and a series request of more than the
 most seasons approved automatically in one request still waits for you.
 
 To change the limits for everyone, open **System**, then **General**, then
@@ -239,6 +327,7 @@ To change the limits for everyone, open **System**, then **General**, then
 | **A person's request limits count over** | A week, from Monday | The calendar window, in the server's local time. |
 | **Movie requests for each person in that time** | 5 | A movie counts as one. |
 | **Season requests for each person in that time** | 5 | Each season of a request counts as one. |
+| **Book requests for each person in that time** | 5 | A book counts as one. |
 | **Most seasons approved automatically in one request** | 3 | A longer request waits for you. |
 | **Show people who asked for a title** | On | When off, only administrators and the person who asked see the name. |
 
@@ -254,6 +343,20 @@ database by asking and withdrawing again and again.
 A person whose limit for a kind is 0 cannot follow another person's request
 of that kind either.
 
+### How much people can look up
+
+Looking up a book asks a details provider: Hardcover once Axis is signed in
+to it, or Open Library. Hardcover answers 60 questions a minute and 5,000 a
+day for one account, and one search for books is three questions. So that one
+person cannot use them up, the people who are not administrators share a part
+of them: at the same moment, all of them together can make three searches for
+books. After that, one person can make one search each 10 seconds, and all of
+them together one each 6 seconds. In a day, one person can make about 160
+searches, and all of them together about 500. When a person asks for a book,
+Axis reads the book's details, which counts as a third of a search. Your own
+searches, the books you add and the series and authors that Axis follows are
+not held to that part. You cannot change these numbers.
+
 ## What happens when an account goes
 
 When you disable or delete an account on the **Users** page, Axis withdraws
@@ -267,6 +370,9 @@ The request portal is a separate program, `axis-portal`, with pages of its
 own: a login, a search, a page for each title, and **My requests**. A person
 who uses it needs a **Requester** account, and sees nothing else of Axis. You
 do not need the portal to use requests inside Axis's own pages.
+
+The portal is for movies and series. It does not offer books yet, and it does
+not show a request for a book. Nobody can read or download a book through it.
 
 The portal, its interface to Axis and the **Requester** role had a security
 review, made by automated reviewers and not by a person. The deployment guide
@@ -552,8 +658,17 @@ ask for the title either.
 | "Its title was added and is still in Axis." | **Try adding it again** applies only to a title that was never added. |
 | "The title is closed to requests." | An administrator closed the title. Only an administrator can open it again. |
 | "Series cannot be requested here." | The TV module is off. An administrator can switch it on under **System**, then **General**, then **Modules**. |
+| "Books cannot be requested here." | The Books module is off. It is off until an administrator switches it on, on the same page. |
+| "The Books module is switched off, and a book cannot be added while it is; ..." | You approved a request for a book while Books is off. Switch Books on and approve it again, or decline it. |
+| "That is not a library folder for Books." | You approved a request for a book with a folder that was removed, or that became an import folder or a Calibre library. Nothing was approved. Choose another folder. |
+| "The title changed at this moment; ask again." | An administrator added or removed the title while you asked. Nothing was requested. Load the page again, and select **Request** if it is still there. |
+| "The book was removed from Books at this moment; ..." | Another administrator removed the book while you approved its request. Nothing was approved. Open the request again and decide. |
+| "Not approved yet: it looks like the same book as another, which this page now names." | See [Requests for books](#requests-for-books). |
+| "Axis cannot look up more books for you right now." | You, or everyone who is not an administrator together, looked up several books in a short time. Wait as long as the message says. Books that Axis looked up before are still found. |
+| "Axis cannot look up more books for you today." | You, or everyone who is not an administrator together, used the day's look-ups. They begin again at midnight UTC. An administrator can still search for and add a book. |
+| "Choose a library folder and a format profile for it." | No default is set for books, and the approval named none. Choose both and approve again. |
 | "Choose a library folder and a quality profile for it." | No default is set, and the approval named none. Choose both and approve again. |
-| A request waits although the person's requests are approved automatically | No default library folder and quality profile are set for that kind, or one of them was removed. The request's row, the **People who ask** page and a notice under **Worth a look** say so, with the link **Set the defaults**. Set them in the **Defaults** card. Approve by hand the requests that wait already. |
+| A request waits although the person's requests are approved automatically | No default library folder and profile are set for that kind, or one of them was removed; or it is a book that always waits (see [Requests for books](#requests-for-books)). The request's row, the **People who ask** page and a notice under **Worth a look** say so, with the link **Set the defaults**. Set them in the **Defaults** card. Approve by hand the requests that wait already. |
 | "The request is no longer waiting." | An administrator decided it before you withdrew it. |
 | "Request refused": "This request could not be verified. Load the page again and try again." | The portal refused a form that came from a page opened before your last login, or that your browser says another site sent. Nothing was asked for. Load the title's page again; it shows whether your request exists. Select **Request** again if it does not. |
 | A request stays **Requested** although automatic approval is on | The row on the **Requests** page says why: no defaults are set, a default is missing, or the request lists too many seasons. |
@@ -562,6 +677,18 @@ ask for the title either.
 
 ## Verified
 
+- Requests for books and their pages are covered by the test suite, under the
+  sanitizers, with made-up books and stand-ins for Open Library and Hardcover:
+  asking from a search result, a book's page and the lists of a series and an
+  author, the limit, each state, the approval that adds the book in one step
+  and that looks once more for the same book, each reason for which a book
+  waits, the module switched off and on, the notices, and the part of the
+  look-ups that people share. An administrator's search was answered within 4
+  seconds after a person's six searches at the same moment, at Hardcover's
+  pace, against the stand-in. Saved copies of the pages, with made-up
+  requests, were looked at in Chrome, as wide as a computer and as a phone;
+  nobody has clicked through them. No book has been requested against the real Hardcover or Open Library, and none that was requested has
+  been downloaded.
 - The portal's lists in the viewer's languages, read from the browser's
   `Accept-Language` header, are covered by the test suite and by one minute of fuzzing, with a
   stand-in for Axis and made-up titles. They have not been tried in a real

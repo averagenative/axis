@@ -28,6 +28,7 @@
 
 #include <string.h>
 
+#include "meta/axis-meta-book.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-back.h"
 #include "web/axis-web-browser-private.h"
@@ -210,6 +211,7 @@ typedef struct
 	gchar               *followed;	/* (nullable) the numbering the title is followed in */
 	gint64               series_id;	/* its managed series, 0 for none */
 	gboolean             admin;
+	gint64               asker;	/* the account of a person who is not an administrator, 0 for one who is */
 	AxisWebActionRun    *actions;
 	GError              *error;
 } TitleWork;
@@ -394,7 +396,7 @@ title_run(
 	const AxisMetaTitle *title;
 	g_autoptr(GPtrArray) shown = NULL;
 
-	if (!axis_meta_get_title(self->meta, work->id, AXIS_META_DEFAULT_WAIT_MS, &work->answer, &local)) {
+	if (!axis_meta_get_title_for(self->meta, work->asker, work->id, AXIS_META_DEFAULT_WAIT_MS, &work->answer, &local)) {
 		if (g_error_matches(local, AXIS_META_ERROR, AXIS_META_ERROR_NOT_FOUND))
 			work->missing = TRUE;
 		else
@@ -409,7 +411,8 @@ title_run(
 	/* What is kept is shown; what is not is fetched in the background, for
 	 * the next time (the poster, which is too late for this page, comes
 	 * through the placeholder). */
-	work->poster = axis_meta_artwork_find(self->meta, title->provider, title->poster_ref, AXIS_META_ART_POSTER, TRUE);
+	work->poster = axis_meta_artwork_find(self->meta, axis_meta_title_poster_provider(title), title->poster_ref,
+		AXIS_META_ART_POSTER, TRUE);
 	work->backdrop = axis_meta_artwork_find(self->meta, title->provider, title->backdrop_ref, AXIS_META_ART_BACKDROP,
 		TRUE);
 	if (title->kind == AXIS_META_KIND_SERIES)
@@ -460,7 +463,8 @@ title_line(const AxisMetaTitle *title)
 	const gchar *status = status_label(title->status);
 
 	htmx_element_add_class(HTMX_ELEMENT(list), "title-line");
-	line_item(HTMX_NODE(list), title->kind == AXIS_META_KIND_SERIES ? "TV series" : "Movie");
+	line_item(HTMX_NODE(list), title->kind == AXIS_META_KIND_SERIES ? "TV series" : title->kind == AXIS_META_KIND_BOOK ?
+		"Book" : "Movie");
 	if (year != NULL)
 		line_item(HTMX_NODE(list), year);
 	if (runtime != NULL)
@@ -501,6 +505,15 @@ hero_new(
 
 		ADD(info, axis_web_storage_text("title-original", text));
 	}
+	/* A book's subtitle, whose it is, and whether it is several or a part. */
+	if (title->kind == AXIS_META_KIND_BOOK) {
+		HtmxNode *lines = axis_web_meta_book_lines(title);
+
+		if (title->book != NULL && title->book->subtitle != NULL)
+			ADD(info, axis_web_storage_text("title-subtitle", title->book->subtitle));
+		if (lines != NULL)
+			ADD(info, lines);
+	}
 	ADD(info, title_line(title));
 	if (title->overview != NULL)
 		ADD(info, axis_web_storage_text("title-overview", title->overview));
@@ -512,11 +525,34 @@ hero_new(
 	return HTMX_NODE(hero);
 }
 
+/* "Saltmere Cycle, book 3", for each series of a book. */
+static void
+add_book_series(
+	HtmxNode           *facts,
+	const AxisMetaBook *book
+){
+	g_autoptr(GString) text = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; book != NULL && book->series != NULL && i < book->series->len; i++) {
+		const AxisMetaBookSeries *series = g_ptr_array_index(book->series, i);
+
+		g_string_append_printf(text, "%s%s", i > 0 ? "; " : "", series->name);
+		if (series->position != NULL)
+			g_string_append_printf(text, ", %s %s", strchr(series->position, '-') != NULL ? "books" : "book",
+				series->position);
+	}
+	if (text->len > 0)
+		axis_web_browser_fact(facts, "Series", text->str);
+}
+
 static HtmxNode *
 facts_card(const AxisMetaTitle *title)
 {
 	gboolean series = title->kind == AXIS_META_KIND_SERIES;
-	HtmxNode *card = axis_web_storage_card(series ? "Details of this series" : "Details of this movie");
+	gboolean book = title->kind == AXIS_META_KIND_BOOK;
+	HtmxNode *card = axis_web_storage_card(series ? "Details of this series" : book ? "Details of this book" :
+		"Details of this movie");
 	HtmxNode *facts = axis_web_browser_facts_new();
 	HtmxNode *links = axis_web_meta_id_links(title);
 	guint i;
@@ -530,6 +566,18 @@ facts_card(const AxisMetaTitle *title)
 			axis_web_browser_fact(facts, "First aired", title->first_air_date);
 		if (title->last_air_date != NULL)
 			axis_web_browser_fact(facts, "Last aired", title->last_air_date);
+	} else if (book) {
+		AxisMetaDatePrecision precision = title->book != NULL ? title->book->precision : AXIS_META_DATE_UNKNOWN;
+
+		/* No nearer than the provider says: the first of a month or of a
+		 * year stands for all of it. */
+		if (title->release_date != NULL) {
+			g_autofree gchar *when = g_strndup(title->release_date, precision == AXIS_META_DATE_YEAR ? 4 :
+				precision == AXIS_META_DATE_MONTH ? 7 : 10);
+
+			axis_web_browser_fact(facts, "First published", when);
+		}
+		add_book_series(facts, title->book);
 	} else {
 		if (title->release_date != NULL)
 			axis_web_browser_fact(facts, "Released", title->release_date);
@@ -869,6 +917,7 @@ handle_title(
 	if (season != NULL && !parse_season(season, &work->open_season))
 		work->open_season = -1;
 	work->admin = axis_web_request_is_admin(request);
+	work->asker = work->admin ? 0 : axis_web_request_get_user_id(request);
 	{
 		const gchar *numbering = htmx_request_get_query_param(request, "numbering");
 

@@ -41,6 +41,7 @@
 #include "modules/books/axis-books-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 
@@ -278,6 +279,90 @@ hardcover_line(const AxisMetaSigninStatus *status)
 
 /* ── The Series and Authors pages ───────────────────────────────── */
 
+/*
+ * What the other modules draw beside a book of a follow, for a person who is
+ * not an administrator: Request, and what became of a request (the title
+ * actions of web/axis-web.h, which this module only places).  Each work has
+ * its own; the series and the author have none.
+ */
+typedef struct
+{
+	GHashTable       *titles;	/* title id -> AxisMetaTitle: the works listed */
+	AxisWebActionRun *run;
+} Beside;
+
+static void
+beside_clear(Beside *beside)
+{
+	g_clear_pointer(&beside->run, axis_web_actions_run_free);
+	g_clear_pointer(&beside->titles, g_hash_table_unref);
+}
+
+/* On the page's worker thread. */
+static void
+beside_collect(
+	Beside          *beside,
+	AxisWeb         *web,
+	const GPtrArray *follows
+){
+	g_autoptr(GPtrArray) shown = g_ptr_array_new();
+	guint i;
+	guint j;
+
+	if (web == NULL)
+		return;
+	beside->titles = g_hash_table_new_full(g_int64_hash, g_int64_equal, NULL, (GDestroyNotify)axis_meta_title_free);
+	for (i = 0; i < follows->len; i++) {
+		const AxisBooksFollowInfo *info = g_ptr_array_index(follows, i);
+
+		for (j = 0; info->works != NULL && j < info->works->len; j++) {
+			const AxisBooksFollowWork *book = g_ptr_array_index(info->works, j);
+			AxisMetaTitle *title;
+
+			if (g_hash_table_contains(beside->titles, &book->title_id))
+				continue;
+			title = axis_meta_title_new(AXIS_META_KIND_BOOK);
+			title->id = book->title_id;
+			title->title = g_strdup(book->title);
+			title->year = book->year;
+			g_hash_table_insert(beside->titles, &title->id, title);
+			g_ptr_array_add(shown, title);
+		}
+	}
+	if (shown->len > 0)
+		beside->run = axis_web_actions_collect(axis_web_get_actions(web), shown, AXIS_WEB_ACTION_ROW);
+}
+
+/* The pieces of @info's works, in their order (nullable HtmxNode *, each the
+ * caller's); %NULL when no work has one, so that the table has no column for
+ * them (the Requests module is off, or the person may ask for no book). */
+static GPtrArray *
+beside_render_all(
+	const Beside              *beside,
+	HtmxRequest               *request,
+	const AxisBooksFollowInfo *info
+){
+	GPtrArray *pieces;
+	gboolean any = FALSE;
+	guint i;
+
+	if (beside->titles == NULL || beside->run == NULL)
+		return NULL;
+	pieces = g_ptr_array_new();
+	for (i = 0; i < info->works->len; i++) {
+		const AxisBooksFollowWork *book = g_ptr_array_index(info->works, i);
+		const AxisMetaTitle *title = g_hash_table_lookup(beside->titles, &book->title_id);
+		HtmxNode *piece = title != NULL ? axis_web_actions_render(beside->run, request, AXIS_WEB_ACTION_ROW, title) :
+			NULL;
+
+		any = any || piece != NULL;
+		g_ptr_array_add(pieces, piece);
+	}
+	if (!any)
+		g_clear_pointer(&pieces, g_ptr_array_unref);
+	return pieces;
+}
+
 typedef struct
 {
 	AxisBooksFollowKind   kind;
@@ -285,6 +370,8 @@ typedef struct
 	GPtrArray            *follows;
 	GPtrArray            *candidates;
 	AxisMetaSigninStatus  status;
+	AxisWeb              *web;	/* the shell: borrowed */
+	Beside                beside;
 	GError               *error;
 } PageWork;
 
@@ -296,6 +383,7 @@ page_work_free(gpointer data)
 	g_clear_pointer(&work->follows, g_ptr_array_unref);
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	axis_meta_signin_status_clear(&work->status);
+	beside_clear(&work->beside);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -310,6 +398,8 @@ page_run(
 	axis_meta_signin_get_status(self->meta, AXIS_META_HARDCOVER_NAME, &work->status);
 	if (!axis_books_follows_list(self, work->kind, &work->follows, &work->error))
 		return;
+	if (!work->admin)
+		beside_collect(&work->beside, work->web, work->follows);
 	(void)axis_books_follow_candidates(self, work->kind, &work->candidates, &work->error);
 }
 
@@ -350,8 +440,11 @@ why_words(const AxisBooksFollowWork *book)
 }
 
 static HtmxNode *
-works_table(const AxisBooksFollowInfo *info)
-{
+works_table(
+	HtmxRequest               *request,
+	const Beside              *beside,
+	const AxisBooksFollowInfo *info
+){
 	static const AxisWebColumn series_columns[] = {
 		{ "Place", AXIS_WEB_COL_TEXT },
 		{ "Book", AXIS_WEB_COL_NAME },
@@ -366,9 +459,27 @@ works_table(const AxisBooksFollowInfo *info)
 		{ "Why it is not taken", AXIS_WEB_COL_WIDE },
 		{ NULL, 0 }
 	};
+	/* The same for a person who may ask for a book. */
+	static const AxisWebColumn series_ask_columns[] = {
+		{ "Place", AXIS_WEB_COL_TEXT },
+		{ "Book", AXIS_WEB_COL_NAME },
+		{ "State", AXIS_WEB_COL_TEXT },
+		{ "Why it is not taken", AXIS_WEB_COL_WIDE },
+		{ "Request", AXIS_WEB_COL_CONTROLS },
+		{ NULL, 0 }
+	};
+	static const AxisWebColumn author_ask_columns[] = {
+		{ "Book", AXIS_WEB_COL_NAME },
+		{ "First published", AXIS_WEB_COL_TEXT },
+		{ "State", AXIS_WEB_COL_TEXT },
+		{ "Why it is not taken", AXIS_WEB_COL_WIDE },
+		{ "Request", AXIS_WEB_COL_CONTROLS },
+		{ NULL, 0 }
+	};
 	gboolean series = info->kind == AXIS_BOOKS_FOLLOW_SERIES;
-	HtmxNode *table = axis_web_table_new(series ? "follow-series-books" : "follow-author-books", series ?
-		series_columns : author_columns);
+	g_autoptr(GPtrArray) pieces = beside_render_all(beside, request, info);
+	HtmxNode *table = axis_web_table_new(series ? "follow-series-books" : "follow-author-books", pieces != NULL ?
+		(series ? series_ask_columns : author_ask_columns) : series ? series_columns : author_columns);
 	HtmxTbody *body = htmx_tbody_new();
 	guint i;
 
@@ -402,6 +513,14 @@ works_table(const AxisBooksFollowInfo *info)
 			ADD(row, htmx_td_new_with_text(year));
 		ADD(row, htmx_td_new_with_text(state));
 		ADD(row, htmx_td_new_with_text(book->book_id != 0 ? "" : why_words(book)));
+		if (pieces != NULL) {
+			HtmxTd *ask = htmx_td_new();
+			HtmxNode *piece = g_ptr_array_index(pieces, i);
+
+			if (piece != NULL)
+				ADD(ask, piece);
+			ADD(row, ask);
+		}
 		ADD(body, row);
 	}
 	ADD(table, body);
@@ -463,7 +582,7 @@ follow_card(
 		ADD(card, axis_web_storage_text(NULL, series ? "Hardcover lists no book of it yet." :
 			"No book of the author's is new since the follow began."));
 	else
-		ADD(card, works_table(info));
+		ADD(card, works_table(request, &work->beside, info));
 	if (!series && info->earlier > 0) {
 		g_autofree gchar *text = g_strdup_printf("%u earlier book%s of the author's %s not taken: Hardcover listed "
 			"them before the follow began.", info->earlier, info->earlier == 1 ? "" : "s",
@@ -631,6 +750,7 @@ start_page(
 
 	work->kind = kind;
 	work->admin = axis_web_request_is_admin(request);
+	work->web = axis_web_from_request(request);
 	return axis_books_web_dispatch(self, request, page_run, page_done, work, page_work_free);
 }
 
@@ -656,6 +776,8 @@ typedef struct
 	gboolean              admin;
 	AxisBooksFollowInfo  *info;
 	AxisMetaSigninStatus  status;
+	AxisWeb              *web;	/* the shell: borrowed */
+	Beside                beside;
 	GError               *error;
 } OneWork;
 
@@ -664,6 +786,7 @@ one_work_free(gpointer data)
 {
 	OneWork *work = data;
 
+	beside_clear(&work->beside);
 	axis_books_follow_info_free(work->info);
 	axis_meta_signin_status_clear(&work->status);
 	g_clear_error(&work->error);
@@ -678,7 +801,12 @@ one_run(
 	OneWork *work = data;
 
 	axis_meta_signin_get_status(self->meta, AXIS_META_HARDCOVER_NAME, &work->status);
-	(void)axis_books_follow_get(self, work->id, &work->info, &work->error);
+	if (axis_books_follow_get(self, work->id, &work->info, &work->error) && work->info != NULL && !work->admin) {
+		g_autoptr(GPtrArray) follows = g_ptr_array_new();
+
+		g_ptr_array_add(follows, work->info);
+		beside_collect(&work->beside, work->web, follows);
+	}
 }
 
 static HtmxResponse *
@@ -720,6 +848,7 @@ one_done(
 	memset(&page, 0, sizeof(page));
 	page.kind = work->info->kind;
 	page.admin = work->admin;
+	page.beside = work->beside;	/* (borrowed) */
 	ADD(content, follow_card(request, &page, work->info));
 	return axis_web_page_respond(request, heading, HTMX_NODE(content));
 }
@@ -736,6 +865,7 @@ handle_follow_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work = g_new0(OneWork, 1);
 	work->id = id;
 	work->admin = axis_web_request_is_admin(request);
+	work->web = axis_web_from_request(request);
 	return axis_books_web_dispatch(user_data, request, one_run, one_done, work, one_work_free);
 }
 

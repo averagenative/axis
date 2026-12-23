@@ -374,7 +374,7 @@ test_module_off(Fixture *fx, gconstpointer data)
 {
 	gint64 harbour = series(fx, AXIS_TEST_REQUESTS_HARBOUR);
 	g_autoptr(AxisRequests) without = axis_requests_new(fx->r->t->pool, fx->r->settings, fx->r->meta, fx->r->movies, NULL,
-		NULL, NULL);
+		NULL, NULL, NULL);
 	g_autoptr(GError) error = NULL;
 	AxisRequestMade made;
 	AxisRequestAsk ask;
@@ -1413,6 +1413,41 @@ test_follow_race(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(N("SELECT count(*) FROM request WHERE title_id = %" G_GINT64_FORMAT, ledger), ==, 1);
 	g_assert_cmpint(N("SELECT count(*) FROM request_follower"), ==, 1);
 	g_assert_cmpuint(quota_of(fx, fx->r->robin).movies.used + quota_of(fx, fx->r->sam).movies.used, ==, 2);
+}
+
+/* An ask that the database ends for a deadlock runs again, and what the first
+ * attempt had filled in is not counted twice: the seasons and the request
+ * that is followed are those of one ask. */
+static void
+test_follow_deadlock(Fixture *fx, gconstpointer data)
+{
+	gint64 harbour = axis_test_requests_title(fx->r, AXIS_META_KIND_SERIES, AXIS_TEST_REQUESTS_HARBOUR);
+	gint first = 1;
+	g_autoptr(GError) error = NULL;
+	AxisRequestMade made;
+
+	g_assert_true(ask_series(fx, fx->r->sam, harbour, AXIS_REQUEST_SEASONS_PICKED, &first, 1, &made, &error));
+	g_assert_no_error(error);
+	axis_request_made_clear(&made);
+	/* (A sequence keeps its number when the transaction is rolled back.) */
+	axis_test_db_exec(fx->r->t->db, "CREATE SEQUENCE made_up_attempts");
+	axis_test_db_exec(fx->r->t->db, "CREATE FUNCTION made_up_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+		" IF nextval('made_up_attempts') = 1 THEN RAISE EXCEPTION 'a made-up deadlock' USING ERRCODE ="
+		" 'deadlock_detected'; END IF; RETURN NULL; END $$");
+	axis_test_db_exec(fx->r->t->db, "CREATE TRIGGER made_up AFTER INSERT ON request_season FOR EACH STATEMENT"
+		" EXECUTE FUNCTION made_up_deadlock()");
+	g_assert_true(ask_series(fx, fx->r->robin, harbour, AXIS_REQUEST_SEASONS_ALL, NULL, 0, &made, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(N("SELECT last_value FROM made_up_attempts"), ==, 2);
+	g_assert_cmpint(made.outcome, ==, AXIS_REQUEST_MADE);
+	g_assert_cmpuint(made.seasons->len, ==, 2);
+	g_assert_cmpuint(made.left_requested->len, ==, 1);
+	g_assert_cmpuint(made.n_followed, ==, 1);
+	g_assert_cmpuint(made.quota.seasons.used, ==, 2);
+	axis_request_made_clear(&made);
+	g_assert_cmpint(N("SELECT count(*) FROM request"), ==, 2);
+	g_assert_cmpint(N("SELECT count(*) FROM request_season"), ==, 3);
+	g_assert_cmpint(N("SELECT count(*) FROM request_follower"), ==, 1);
 }
 
 /* Scenarios: Seasons are left out, not refused; Nothing remains; Seasons of
@@ -2928,6 +2963,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/requests/follow/movie", Fixture, NULL, test_follow_movie);
 	AXIS_TEST_ADD_DB_CASE("/requests/follow/asked-twice", Fixture, NULL, test_follow_race);
 	AXIS_TEST_ADD_DB_CASE("/requests/follow/seasons-left-out", Fixture, NULL, test_follow_seasons);
+	AXIS_TEST_ADD_DB_CASE("/requests/follow/deadlock", Fixture, NULL, test_follow_deadlock);
 	AXIS_TEST_ADD_DB_CASE("/requests/follow/already-in-library", Fixture, NULL, test_follow_engine);
 	AXIS_TEST_ADD_DB_CASE("/requests/declined/asked-again", Fixture, NULL, test_declined);
 	AXIS_TEST_ADD_DB_CASE("/requests/withdraw/while-waiting", Fixture, NULL, test_withdraw);

@@ -879,6 +879,12 @@ col.col-actions {
 	margin: 0 0 0 0.25rem;
 }
 
+.limit-auto {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+
 .limit-line label {
 	margin: 0;
 	font-weight: 400;
@@ -4148,6 +4154,11 @@ a:focus-visible .chart-bar {
 
 .request-form select {
 	max-width: 100%;
+}
+
+/* Beside a book in a followed series' or author's list. */
+.row-actions {
+	margin-top: 0.25rem;
 }
 
 /* A book's own states, and its mark as the way to its page. */
