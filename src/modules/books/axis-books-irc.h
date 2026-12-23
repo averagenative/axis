@@ -188,6 +188,11 @@ axis_books_irc_load(
 gint64
 axis_books_irc_connects_at(const AxisBooksIrc *irc);
 
+/* When the network or the channel put Axis out, 0 when the source is not
+ * stopped for that. */
+gint64
+axis_books_irc_stopped_at(const AxisBooksIrc *irc);
+
 /* How many of the day's searches the scheduler may use: half, rounded down. */
 guint
 axis_books_irc_scheduled_day(const AxisBooksSource *source);

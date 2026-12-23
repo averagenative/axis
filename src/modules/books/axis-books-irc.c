@@ -883,6 +883,12 @@ axis_books_irc_connect_take(
 }
 
 gint64
+axis_books_irc_stopped_at(const AxisBooksIrc *irc)
+{
+	return g_strcmp0(irc->source->rest_reason, "refused") == 0 ? irc->source->refused_us : 0;
+}
+
+gint64
 axis_books_irc_connects_at(const AxisBooksIrc *irc)
 {
 	gint64 at = MIN(irc->connected_us, irc->source->now_us) + (gint64)AXIS_BOOKS_IRC_APART_S * G_USEC_PER_SEC;

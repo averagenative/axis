@@ -738,6 +738,7 @@ typedef struct
 	gchar      *text;	/* nullable: the definition's id, the host, the key (a secret) or the name */
 	gint64      numbers[5];	/* the limits, or first the revision shown; -1: not a number, or not sent */
 	gint64      revision;	/* of the source as the form showed it; -1: not sent */
+	gint64      stop_us;	/* when IRC was stopped, as its card showed it; 0: not stopped */
 	AxisBooksIrcSettings settings;	/* IRC's, as typed: borrowed from @words */
 	gchar      *words[5];
 	const gchar *done;	/* what was done, for the redirect */
@@ -880,14 +881,23 @@ switch_irc(
 }
 
 /* Try the connection, and whether the minute since the last one is to be waited
- * for. */
+ * for.  A person ends the stop that they looked at, and not one that came since
+ * they opened the page. */
 static void
 try_irc(
 	AxisBooks *self,
 	Work      *work
 ){
+	g_autoptr(AxisBooksIrc) seen = NULL;
 	g_autoptr(AxisBooksIrc) irc = NULL;
 
+	if (!axis_books_irc_load(self, &seen, &work->error))
+		return;
+	if (axis_books_irc_stopped_at(seen) != 0 && axis_books_irc_stopped_at(seen) != work->stop_us) {
+		g_set_error(&work->error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_REFUSED, "IRC has stopped since you opened this page. %s Look "
+			"at its card, and then decide again.", seen->source->refusal != NULL ? seen->source->refusal : "");
+		return;
+	}
 	if (axis_books_irc_try(self, &work->error) && axis_books_irc_load(self, &irc, &work->error))
 		work->done = axis_books_irc_connects_at(irc) > 0 ? "irc-try-soon" : "irc-try";
 }
@@ -1220,6 +1230,7 @@ start_irc(
 	work->revision = number_of(htmx_request_get_form_value(request, "revision"));
 	/* (A form without it is of no card that is there: -1 is no number of saves.) */
 	work->settings.saves = number_of(htmx_request_get_form_value(request, "saves"));
+	work->stop_us = number_of(htmx_request_get_form_value(request, "stop"));
 	if (act == ACT_IRC_SETTINGS) {
 		for (i = 0; i < G_N_ELEMENTS(names); i++)
 			work->words[i] = g_strdup(htmx_request_get_form_value(request, names[i]));

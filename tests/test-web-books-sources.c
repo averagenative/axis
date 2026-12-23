@@ -946,8 +946,29 @@ test_irc_where(Fixture *fx, gconstpointer data)
 			"Nothing is sent until you act. Ask the channel&#39;s operators before you try again. Only Try the connection ends this "
 			"stop: another network, channel or nickname does not.");
 	}
-	/* Try the connection ends it, and queues one visit. */
-	irc_act(fx, "try", "", "", "irc-try");
+	/* A card that was opened before it does not end a stop that nobody has seen
+	 * on it. */
+	refused(fx, IRC "/try", "stop=0", 400, "IRC has stopped since you opened this page. Axis was removed from the channel #shelf by "
+		"one of its operators");
+	refused(fx, IRC "/try", "", 400, "IRC has stopped since you opened this page.");
+	{
+		g_autofree gchar *n = axis_test_sources_q(&fx->s, "SELECT rest_reason || ' ' || (SELECT count(*) FROM job WHERE kind ="
+			" 'books.irc') FROM book_source WHERE kind = 'irc'");
+
+		g_assert_cmpstr(n, ==, "refused 0");
+	}
+	/* Try the connection on the card that shows it ends it, and queues one
+	 * visit. */
+	{
+		g_autofree gchar *stopped = irc_card(fx);
+		g_autofree gchar *at = axis_test_sources_q(&fx->s, "SELECT (extract(epoch FROM refused_at) * 1000000)::bigint FROM book_source"
+			" WHERE kind = 'irc'");
+		g_autofree gchar *field = g_strdup_printf("name=\"stop\" value=\"%s\"", at);
+		g_autofree gchar *stop = g_strconcat("stop=", at, NULL);
+
+		assert_has(stopped, field);
+		irc_act(fx, "try", stop, "", "irc-try");
+	}
 	{
 		g_autofree gchar *n = axis_test_sources_q(&fx->s, "SELECT (rest_reason IS NULL) || ' ' || (SELECT count(*) || ' ' ||"
 			" min(payload::text) FROM job WHERE kind = 'books.irc') FROM book_source WHERE kind = 'irc'");

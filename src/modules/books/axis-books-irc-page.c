@@ -452,7 +452,11 @@ add_switch(
 	HtmxNode *form;
 
 	if (irc->source->enabled) {
+		/* (The stop that this card shows: one that came after it is not ended.) */
+		g_autofree gchar *stop = g_strdup_printf("%" G_GINT64_FORMAT, axis_books_irc_stopped_at(irc));
+
 		form = new_form(request, "try");
+		ADD(form, axis_web_auth_hidden("stop", stop));
 		ADD(form, axis_web_storage_text("help", "Axis connects, joins the channel, reads its topic and leaves. It sends no message to "
 			"the channel. This ends a rest, and a stop that waits for you."));
 		ADD(form, axis_web_auth_button("Try the connection", NULL));

@@ -164,7 +164,9 @@ say what happened, in the operator's or the server's own words.
 
 1. Read what the card says, and the channel's rules.
 2. Ask the channel's operators whether Axis may come back.
-3. If they permit it, select **Try the connection**. That ends the stop.
+3. If they permit it, select **Try the connection**. That ends the stop. If you opened the
+   page before Axis was removed, it shows the reason first: read it, and then
+   decide again.
 
 Nothing else ends it: not another network, channel, search bot or nickname, not
 switching IRC off and on, and not a restart of Axis. If the operators don't
