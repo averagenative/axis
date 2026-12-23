@@ -555,7 +555,7 @@ no_order(
 	GError      **error,
 	const gchar  *why
 ){
-	g_set_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_ORDER, AXIS_TV_NO_ORDER_LEAD "%s. Try again, or add it with "
+	g_set_error(error, AXIS_TV_ERROR, AXIS_TV_ERROR_NO_ORDER, AXIS_TV_NO_ORDER_LEAD "%s. Try adding it again, or add it with "
 		"TMDb's numbering instead", why);
 	return FALSE;
 }

@@ -159,22 +159,23 @@ decided."
 
 An approved request stays approved when Axis cannot add its title, for
 example because the library folder was removed or its disk is offline. The
-row in the **Decided** card shows the reason and a **Try again** button.
+row in the **Decided** card shows the reason and a **Try adding it again**
+button.
 
 1. Choose another **Library folder** or **Quality profile** if the reason
    says that one is missing.
-2. Select **Try again**. Axis shows "The title was added and its search
-   started."
+2. Select **Try adding it again**. Axis shows "The title was added and its
+   search started."
 
 Axis never removes what an approval added, even when the approval fails part
 of the way. A series request can fail after Axis added the series and
 monitored some of its seasons, for example when a season that the request
 lists is no longer in the series' details. The series then stays in **TV**
-with those seasons monitored, and **Try again** monitors the rest.
+with those seasons monitored, and **Try adding it again** monitors the rest.
 
-**Try again** is offered only while the title was never added. Once the
-title is in Axis, what you change on its own page (for example a season you
-stop monitoring) stays as you left it.
+**Try adding it again** is offered only while the title was never added. Once
+the title is in Axis, what you change on its own page (for example a season
+you stop monitoring) stays as you left it.
 
 ## Set limits and automatic approval for a person (administrators)
 
@@ -548,7 +549,7 @@ ask for the title either.
 | "You cannot ask for series." | An administrator set your limit for that kind to 0. |
 | "You made 100 requests in the last 24 hours, withdrawn ones included, and that is the most anyone may; ask again later." | You reached the daily ceiling. Wait until your oldest request of the last 24 hours is a day old. |
 | "That library folder is not one for movies." | You chose a folder for TV to approve a movie, or the other way round. Choose a folder of the request's kind. |
-| "Its title was added and is still in Axis." | **Try again** applies only to a title that was never added. |
+| "Its title was added and is still in Axis." | **Try adding it again** applies only to a title that was never added. |
 | "The title is closed to requests." | An administrator closed the title. Only an administrator can open it again. |
 | "Series cannot be requested here." | The TV module is off. An administrator can switch it on under **System**, then **General**, then **Modules**. |
 | "Choose a library folder and a quality profile for it." | No default is set, and the approval named none. Choose both and approve again. |

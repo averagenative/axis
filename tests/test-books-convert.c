@@ -1431,7 +1431,7 @@ test_outcome_versions(Fixture *fx, gconstpointer data)
 		if ((made > 0) != cases[i].allowed)
 			g_error("%s at %s with %s differing: %s", cases[i].reason, cases[i].stage, d[0] != '\0' ? d : "nothing",
 				made > 0 ? "made again, and should not be" : "not made again, and should be");
-		/* Try again, an administrator's, always makes one. */
+		/* Try the EPUB copy again, an administrator's, always makes one. */
 		if (made == 0)
 			g_assert_cmpint(ask(fx, file, TRUE), >, 0);
 	}

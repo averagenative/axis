@@ -915,7 +915,7 @@ test_try_again(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(N("SELECT count(*) FROM movie"), ==, 0);
 	reply = get_as(fx, fx->admin, "/requests");
 	assert_contains(reply.body, "The library folder chosen for it no longer exists.");
-	assert_contains(reply.body, "Try again");
+	assert_contains(reply.body, "Try adding it again");
 	assert_contains(reply.body, retry);
 	axis_test_reply_clear(&reply);
 	/* The person who asked sees that it could not be added, and not why. */
@@ -934,7 +934,8 @@ test_try_again(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	g_assert_cmpint(N("SELECT count(*) FROM movie WHERE title_id = %" G_GINT64_FORMAT, orchard), ==, 1);
 	g_assert_cmpint(N("SELECT count(*) FROM job WHERE kind = 'movies.search'"), ==, 1);
-	/* Added and in Axis: a crafted "Try again" changes nothing. */
+	/* Added and in Axis: a crafted "Try adding it again" changes
+	 * nothing. */
 	reply = post_as(fx, fx->admin, "/requests", retry, good);
 	g_assert_cmpuint(reply.status, ==, 409);
 	axis_test_reply_clear(&reply);
@@ -1057,7 +1058,7 @@ test_tvdb_order_missing(Fixture *fx, gconstpointer data)
 	/* Said, with both ways out, to an administrator. */
 	reply = get_as(fx, fx->admin, "/requests");
 	assert_contains(reply.body, "The series was not added: it was to follow TheTVDB&#39;s aired order");
-	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, ">Try adding it again</button>");
 	assert_contains(reply.body, "name=\"numbering\" value=\"tmdb\"");
 	assert_contains(reply.body, "Add it with TMDb");
 	assert_contains(reply.body, "s numbering</button>");
@@ -1078,7 +1079,7 @@ test_tvdb_order_missing(Fixture *fx, gconstpointer data)
 		axis_test_reply_clear(&reply);
 	}
 
-	/* TheTVDB answers again: "Try again" adds the first, under TheTVDB's
+	/* TheTVDB answers again: "Try adding it again" adds the first, under TheTVDB's
 	 * numbering. */
 	axis_test_tvdb_expire(fx->r->tvdb, 0);
 	{

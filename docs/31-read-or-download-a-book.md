@@ -181,7 +181,7 @@ the MOBI file.
 Some problems are the book's: the file is locked, broken, or too large for
 the converter. Axis then makes no copy, says why on the book's page, and
 tries again only when a newer Axis comes with a newer converter. An
-administrator can click **Try again** on the book's page.
+administrator can click **Try the EPUB copy again** on the book's page.
 
 Other problems are Axis's, and Axis waits and tries again by itself:
 
