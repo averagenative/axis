@@ -31,6 +31,7 @@
 #include "api/axis-portal-api.h"
 #include "api/axis-portal-proto.h"
 #include "api/axis-portal-tokens.h"
+#include "axis-test-books.h"
 #include "axis-test-case.h"
 #include "axis-test-db.h"
 #include "axis-test-jobs.h"
@@ -95,6 +96,7 @@ typedef struct
 	gint64              dana;
 	gint64              tess;
 	gint64              vic;
+	AxisTestOpenLibrary *library;	/* a provider of books, with the Books module on (WITH_BOOKS) */
 } Fixture;
 
 /* The fixture with a session row of the engine's interface written from
@@ -103,6 +105,8 @@ typedef struct
 /* The fixture whose daemon believes two reverse proxies about the client:
  * 127.0.0.1 and 127.0.0.2. */
 #define BEHIND_PROXIES  2
+/* The fixture with the Books module on and a stand-in for Open Library. */
+#define WITH_BOOKS      3
 
 /* The portal's address in these tests (server.portal_peers), and the address
  * the people of these tests log in to Axis from. */
@@ -179,6 +183,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->r = r = axis_test_requests_new();
 	if (r == NULL)
 		return;
+	if (GPOINTER_TO_UINT(data) == WITH_BOOKS) {
+		fx->library = axis_test_openlibrary_new();
+		g_assert_true(axis_meta_add_provider(r->meta, &fx->library->info, &error));
+	}
 	fx->web_settings = axis_web_settings_new(r->settings, r->t->pool);
 	fx->meta_ui = axis_web_meta_new(r->meta);
 	fx->indexers_ui = axis_web_indexers_new(r->indexers);
@@ -250,6 +258,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	axis_web_get(fx->web, "/zz-new-route", handle_new_route, NULL);
 	g_assert_true(htmx_server_start(fx->server, &error));
 	g_assert_true(axis_module_registry_start_all(fx->registry, &error));
+	if (fx->library != NULL)
+		g_assert_true(axis_module_registry_set_enabled(fx->registry, AXIS_BOOKS_MODULE_ID, TRUE, &error));
 	g_assert_no_error(error);
 	fx->port = axis_test_web_port(fx->server);
 
@@ -304,6 +314,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_requests_stop(fx->r->requests);
 	axis_movies_stop(fx->r->movies);
 	axis_tv_stop(fx->r->tv);
+	axis_books_stop(fx->r->books);
 	axis_web_meta_stop(fx->meta_ui);
 	axis_web_downloads_stop(fx->downloads_ui);
 	axis_web_indexers_stop(fx->indexers_ui);
@@ -330,6 +341,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 	axis_secret_free(fx->token);
 	axis_secret_free(fx->outside);
 	axis_test_requests_free(fx->r);
+	axis_test_openlibrary_free(fx->library);
 	axis_test_log_reset();
 }
 
@@ -3976,6 +3988,228 @@ test_no_books(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(N("SELECT count(*) FROM request WHERE via = 'portal'"), ==, 1);
 }
 
+/* ── Books (add-books-module, stage 7, part 2: the rules P1 to P20) ─ */
+
+/* Asks for @title in Axis's own pages, as @user; the request's public id. */
+static gchar *
+ask_in_axis(
+	Fixture         *fx,
+	gint64           user,
+	gint64           title,
+	AxisRequestKind  kind
+){
+	g_autoptr(GError) error = NULL;
+	AxisRequestMade made;
+	AxisRequestAsk ask;
+	gchar *id;
+
+	memset(&ask, 0, sizeof(ask));
+	ask.user_id = user;
+	ask.title_id = title;
+	ask.kind = kind;
+	g_assert_true(axis_requests_ask(fx->r->requests, &ask, &made, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(made.outcome, ==, AXIS_REQUEST_MADE);
+	id = g_strdup(made.public_id);
+	axis_request_made_clear(&made);
+	return id;
+}
+
+/* What was said between a portal of before and the daemon, as text, with
+ * what is random or a number of this database written as a name. */
+typedef struct
+{
+	Fixture    *fx;
+	GString    *text;
+	GPtrArray  *names;	/* pairs: what is found, what is written for it */
+} Talk;
+
+static void
+talk_name(
+	Talk        *talk,
+	const gchar *found,
+	const gchar *written
+){
+	g_ptr_array_add(talk->names, g_strdup(found));
+	g_ptr_array_add(talk->names, g_strdup(written));
+}
+
+static void
+talk_name_title(
+	Talk        *talk,
+	gint64       id,
+	const gchar *name
+){
+	static const gchar *const members[] = { "id", "title" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(members); i++) {
+		static const gchar ends[] = ",}";
+		guint e;
+
+		for (e = 0; e < 2; e++) {
+			g_autofree gchar *found = g_strdup_printf("\"%s\":%" G_GINT64_FORMAT "%c", members[i], id, ends[e]);
+			g_autofree gchar *written = g_strdup_printf("\"%s\":%s%c", members[i], name, ends[e]);
+
+			talk_name(talk, found, written);
+		}
+	}
+}
+
+/* Asks @operation with @body and writes both down; the answer (transfer
+ * full). */
+static gchar *
+talk_say(
+	Talk        *talk,
+	const gchar *operation,
+	const gchar *body
+){
+	AxisTestReply reply = call(talk->fx, operation, body);
+	gchar *answer = g_strdup(reply.body);
+
+	assert_api_reply(&reply);
+	g_string_append_printf(talk->text, "> %s %s\n< %u %s\n", operation, body, reply.status, reply.body);
+	axis_test_reply_clear(&reply);
+	return answer;
+}
+
+/*
+ * P2: a portal of before with a daemon of after.  The recording is what the
+ * code before this change (b2d98c3) answered to these very calls, with the
+ * Books module on, a book in the store and a request for it by the person who
+ * asks: made by this test, run on that code with AXIS_TEST_PORTAL_RECORD set
+ * to the file's name.  Every answer to a caller that does not say that it
+ * knows books is the same to the byte.
+ */
+#define BEFORE_BOOKS "tests/fixtures/portal/before-books.txt"
+
+static void
+test_books_portal_of_before(Fixture *fx, gconstpointer data)
+{
+	const gchar *record = g_getenv("AXIS_TEST_PORTAL_RECORD");
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *recorded = NULL;
+	gint64 orchard = film(fx, AXIS_TEST_REQUESTS_ORCHARD);
+	gint64 harbour = series(fx, AXIS_TEST_REQUESTS_HARBOUR);
+	gint64 book = axis_test_requests_book(fx->r, "The Saltmere Ledger", "Ann Example", 1931);
+	g_autofree gchar *of_book = ask_in_axis(fx, fx->r->robin, book, AXIS_REQUEST_BOOK);
+	g_autofree gchar *login = NULL;
+	g_autofree gchar *proof = NULL;
+	g_autofree gchar *device = NULL;
+	Talk talk = { fx, g_string_new(NULL), g_ptr_array_new_with_free_func(g_free) };
+	guint i;
+
+	g_free(talk_say(&talk, "hello", "{}"));
+	login = talk_say(&talk, "login", "{\"username\":\"robin\",\"password\":\"" ROBIN_PASSWORD "\","
+		"\"client_address\":\"198.51.100.20\",\"user_agent\":\"a test browser\"}");
+	proof = string_of(login, "proof");
+	device = string_of(login, "device");
+	talk_name(&talk, proof, "PROOF");
+	talk_name(&talk, device, "DEVICE");
+	talk_name(&talk, of_book, "REQUEST-FOR-THE-BOOK");
+	talk_name_title(&talk, orchard, "ORCHARD");
+	talk_name_title(&talk, harbour, "HARBOUR");
+	talk_name_title(&talk, book, "BOOK");
+
+	/* Each body is the proof and these members. */
+	{
+		static const struct
+		{
+			const gchar *operation;
+			const gchar *rest;	/* '@': the title's number comes in its place */
+			gint         title;	/* 0: none, 1: the movie, 2: the series, 3: the book, 4: none there is */
+		} calls[] = {
+			{ "whoami", "", 0 },
+			{ "whoami", ",\"zz\":1", 0 },
+			{ "search", ",\"query\":\"lantern\"", 0 },
+			{ "search", ",\"query\":\"lantern\",\"kind\":\"movie\",\"page\":1", 0 },
+			{ "search", ",\"query\":\"harbour\",\"kind\":\"series\"", 0 },
+			{ "search", ",\"query\":\"harbour\",\"kind\":\"episode\"", 0 },
+			{ "search", ",\"query\":\"harbour\",\"kind\":\"movie\",\"page\":3", 0 },
+			{ "browse", ",\"list\":\"popular\",\"kind\":\"movie\"", 0 },
+			{ "browse", ",\"list\":\"popular\",\"kind\":\"book\"", 0 },
+			{ "title", ",\"id\":@", 1 },
+			{ "title", ",\"id\":@", 2 },
+			{ "title", ",\"id\":@", 3 },
+			{ "title", ",\"id\":@", 4 },
+			{ "title", ",\"id\":@,\"zz\":1", 1 },
+			{ "title", ",\"id\":@,\"zz\":1,\"yy\":2", 1 },
+			{ "art", ",\"id\":@", 1 },
+			{ "art", ",\"id\":@", 3 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 1 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 1 },
+			{ "request", ",\"id\":@,\"kind\":\"series\",\"seasons\":[1,2]", 2 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 2 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\"", 3 },
+			{ "request", ",\"id\":@,\"kind\":\"series\",\"seasons\":\"all\"", 3 },
+			{ "request", ",\"id\":@,\"kind\":\"movie\",\"seasons\":\"all\"", 1 },
+			{ "request", ",\"id\":@,\"kind\":\"episode\"", 1 },
+			{ "whoami", "", 0 },
+			{ "requests", "", 0 },
+			{ "requests", ",\"page\":2", 0 },
+			{ "requests", ",\"zz\":1", 0 },
+			{ "withdraw", ",\"request\":\"AAAAAAAAAAAAAAAAAAAAAA\"", 0 }
+		};
+		const gint64 titles[] = { 0, orchard, harbour, book, 987654321 };
+
+		for (i = 0; i < G_N_ELEMENTS(calls); i++) {
+			g_auto(GStrv) parts = g_strsplit(calls[i].rest, "@", 2);
+			g_autoptr(GString) body = g_string_new(NULL);
+			g_autofree gchar *answer = NULL;
+			g_autofree gchar *made = NULL;
+
+			g_string_append_printf(body, "{\"proof\":\"%s\"%s", proof, parts[0] != NULL ? parts[0] : "");
+			if (calls[i].title != 0)
+				g_string_append_printf(body, "%" G_GINT64_FORMAT "%s", titles[calls[i].title], parts[1]);
+			g_string_append_c(body, '}');
+			answer = talk_say(&talk, calls[i].operation, body->str);
+			/* A request it made has a random name. */
+			if (strcmp(calls[i].operation, "request") == 0 && strstr(answer, "\"outcome\":\"made\"") != NULL) {
+				made = made_id(answer);
+				talk_name(&talk, made, calls[i].title == 1 ? "REQUEST-FOR-THE-MOVIE" : "REQUEST-FOR-THE-SERIES");
+			}
+		}
+	}
+	/* Its own request withdrawn. */
+	for (i = 0; i < talk.names->len; i += 2) {
+		if (strcmp(g_ptr_array_index(talk.names, i + 1), "REQUEST-FOR-THE-MOVIE") == 0) {
+			g_autofree gchar *body = g_strdup_printf("{\"proof\":\"%s\",\"request\":\"%s\"}", proof,
+				(const gchar *)g_ptr_array_index(talk.names, i));
+
+			g_free(talk_say(&talk, "withdraw", body));
+			break;
+		}
+	}
+	{
+		g_autofree gchar *body = proof_body(proof);
+
+		g_free(talk_say(&talk, "requests", body));
+		g_free(talk_say(&talk, "logout", body));
+		g_free(talk_say(&talk, "whoami", body));
+	}
+	/* Nobody was asked for a book. */
+	g_assert_cmpuint(axis_test_plex_n_requests(fx->library->api), ==, 0);
+
+	for (i = 0; i < talk.names->len; i += 2)
+		g_string_replace(talk.text, g_ptr_array_index(talk.names, i), g_ptr_array_index(talk.names, i + 1), 0);
+	if (record != NULL) {
+		g_assert_true(g_file_set_contents(record, talk.text->str, -1, &error));
+	} else {
+		g_auto(GStrv) now = NULL;
+		g_auto(GStrv) then = NULL;
+
+		g_assert_true(g_file_get_contents(BEFORE_BOOKS, &recorded, NULL, &error));
+		g_assert_no_error(error);
+		now = g_strsplit(talk.text->str, "\n", -1);
+		then = g_strsplit(recorded, "\n", -1);
+		for (i = 0; now[i] != NULL && then[i] != NULL; i++)
+			g_assert_cmpstr(now[i], ==, then[i]);
+		g_assert_cmpstr(talk.text->str, ==, recorded);
+	}
+	g_string_free(talk.text, TRUE);
+	g_ptr_array_unref(talk.names);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -4014,6 +4248,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/mark-not-known", Fixture, NULL, test_mark_not_known);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/kind-off", Fixture, NULL, test_kind_off);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/fields/no-books", Fixture, NULL, test_no_books);
+	AXIS_TEST_ADD_DB_CASE("/portal/api/books/p2-portal-of-before", Fixture, GUINT_TO_POINTER(WITH_BOOKS),
+		test_books_portal_of_before);
 	AXIS_TEST_ADD_DB_CASE("/portal/api/login/engine-queue-full", Fixture, NULL, test_engine_queue_full);
 
 	return g_test_run();

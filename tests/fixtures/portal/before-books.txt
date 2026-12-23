@@ -1,0 +1,72 @@
+> hello {}
+< 200 {"protocol":1,"kinds":["movie","series"],"lists":[],"show_names":true}
+> login {"username":"robin","password":"lantern-orchard-pass","client_address":"198.51.100.20","user_agent":"a test browser"}
+< 200 {"proof":"PROOF","name":"robin","expires_in":2592000,"device":"DEVICE"}
+> whoami {"proof":"PROOF"}
+< 200 {"name":"robin","movies":{"limit":5,"left":5,"window_ends":1795996800},"seasons":{"limit":5,"left":5,"window_ends":1795996800}}
+> whoami {"proof":"PROOF","zz":1}
+< 422 {"error":"invalid","message":"the body has a member its operation does not define, or one twice"}
+> search {"proof":"PROOF","query":"lantern"}
+< 200 {"titles":[{"id":ORCHARD,"kind":"movie","name":"The Lantern Orchard","year":2019,"overview":"A made-up film about \u003cb\u003elanterns\u003c/b\u003e \u0026 an orchard.","has_poster":false,"state":"open"},{"id":4,"kind":"movie","name":"Saltmarsh Ledger","year":2015,"overview":"","has_poster":false,"state":"open"},{"id":5,"kind":"movie","name":"Paper Kiln","year":2011,"overview":"","has_poster":false,"state":"open"},{"id":7,"kind":"movie","name":"Quarry Bells","year":2008,"overview":"","has_poster":false,"state":"open"},{"id":HARBOUR,"kind":"series","name":"Harbour of Glass","year":2020,"overview":"A made-up series.","has_poster":false,"state":"open"}],"page":1,"more":false,"stale":false}
+> search {"proof":"PROOF","query":"lantern","kind":"movie","page":1}
+< 200 {"titles":[{"id":ORCHARD,"kind":"movie","name":"The Lantern Orchard","year":2019,"overview":"A made-up film about \u003cb\u003elanterns\u003c/b\u003e \u0026 an orchard.","has_poster":false,"state":"open"},{"id":4,"kind":"movie","name":"Saltmarsh Ledger","year":2015,"overview":"","has_poster":false,"state":"open"},{"id":5,"kind":"movie","name":"Paper Kiln","year":2011,"overview":"","has_poster":false,"state":"open"},{"id":7,"kind":"movie","name":"Quarry Bells","year":2008,"overview":"","has_poster":false,"state":"open"}],"page":1,"more":false,"stale":false}
+> search {"proof":"PROOF","query":"harbour","kind":"series"}
+< 200 {"titles":[{"id":HARBOUR,"kind":"series","name":"Harbour of Glass","year":2020,"overview":"A made-up series.","has_poster":false,"state":"open"}],"page":1,"more":false,"stale":false}
+> search {"proof":"PROOF","query":"harbour","kind":"episode"}
+< 422 {"error":"invalid","message":"the kind is neither movie nor series"}
+> search {"proof":"PROOF","query":"harbour","kind":"movie","page":3}
+< 422 {"error":"invalid","message":"a search has two pages at most"}
+> browse {"proof":"PROOF","list":"popular","kind":"movie"}
+< 200 {"titles":[],"page":1,"more":false}
+> browse {"proof":"PROOF","list":"popular","kind":"book"}
+< 422 {"error":"invalid","message":"the kind is neither movie nor series"}
+> title {"proof":"PROOF","id":ORCHARD}
+< 200 {"title":{"id":ORCHARD,"kind":"movie","name":"The Lantern Orchard","year":2019,"overview":"A made-up film about \u003cb\u003elanterns\u003c/b\u003e \u0026 an orchard.","has_poster":false,"state":"open"}}
+> title {"proof":"PROOF","id":HARBOUR}
+< 200 {"title":{"id":HARBOUR,"kind":"series","name":"Harbour of Glass","year":2020,"overview":"A made-up series.","has_poster":false,"state":"open","seasons":[{"number":0,"episodes":1,"aired":0,"state":"open"},{"number":1,"episodes":2,"aired":0,"state":"open"},{"number":2,"episodes":2,"aired":0,"state":"open"},{"number":3,"episodes":2,"aired":0,"state":"open"}]}}
+> title {"proof":"PROOF","id":BOOK}
+< 404 {"error":"not-found","message":"there is no such thing"}
+> title {"proof":"PROOF","id":987654321}
+< 404 {"error":"not-found","message":"there is no such thing"}
+> title {"proof":"PROOF","id":ORCHARD,"zz":1}
+< 422 {"error":"invalid","message":"the body has a member its operation does not define, or one twice"}
+> title {"proof":"PROOF","id":ORCHARD,"zz":1,"yy":2}
+< 422 {"error":"invalid","message":"the body has a member its operation does not define, or one twice"}
+> art {"proof":"PROOF","id":ORCHARD}
+< 404 {"error":"not-found","message":"there is no such thing"}
+> art {"proof":"PROOF","id":BOOK}
+< 404 {"error":"not-found","message":"there is no such thing"}
+> request {"proof":"PROOF","id":ORCHARD,"kind":"movie"}
+< 200 {"outcome":"made","request":{"id":"REQUEST-FOR-THE-MOVIE","title":ORCHARD,"kind":"movie","name":"The Lantern Orchard","year":2019,"seasons":[],"state":"waiting","mine":"made","asked_at":1795521600,"changed_at":1795521600},"left_out":[],"followed":0,"movies":{"limit":5,"left":4,"window_ends":1795996800},"seasons":{"limit":5,"left":5,"window_ends":1795996800}}
+> request {"proof":"PROOF","id":ORCHARD,"kind":"movie"}
+< 200 {"outcome":"unchanged","left_out":[],"followed":0,"movies":{"limit":5,"left":4,"window_ends":1795996800},"seasons":{"limit":5,"left":5,"window_ends":1795996800}}
+> request {"proof":"PROOF","id":HARBOUR,"kind":"series","seasons":[1,2]}
+< 200 {"outcome":"made","request":{"id":"REQUEST-FOR-THE-SERIES","title":HARBOUR,"kind":"series","name":"Harbour of Glass","year":2020,"seasons":[1,2],"state":"waiting","have":0,"of":0,"mine":"made","asked_at":1795521600,"changed_at":1795521600},"left_out":[],"followed":0,"movies":{"limit":5,"left":4,"window_ends":1795996800},"seasons":{"limit":5,"left":3,"window_ends":1795996800}}
+> request {"proof":"PROOF","id":HARBOUR,"kind":"movie"}
+< 422 {"error":"invalid","message":"the title is not a movie"}
+> request {"proof":"PROOF","id":BOOK,"kind":"movie"}
+< 404 {"error":"not-found","message":"there is no such thing"}
+> request {"proof":"PROOF","id":BOOK,"kind":"series","seasons":"all"}
+< 404 {"error":"not-found","message":"there is no such thing"}
+> request {"proof":"PROOF","id":ORCHARD,"kind":"movie","seasons":"all"}
+< 422 {"error":"invalid","message":"a request for a movie has no seasons"}
+> request {"proof":"PROOF","id":ORCHARD,"kind":"episode"}
+< 422 {"error":"invalid","message":"the kind is neither movie nor series"}
+> whoami {"proof":"PROOF"}
+< 200 {"name":"robin","movies":{"limit":5,"left":4,"window_ends":1795996800},"seasons":{"limit":5,"left":3,"window_ends":1795996800}}
+> requests {"proof":"PROOF"}
+< 200 {"requests":[{"id":"REQUEST-FOR-THE-SERIES","title":HARBOUR,"kind":"series","name":"Harbour of Glass","year":2020,"seasons":[1,2],"state":"waiting","have":0,"of":0,"mine":"made","asked_at":1795521600,"changed_at":1795521600},{"id":"REQUEST-FOR-THE-MOVIE","title":ORCHARD,"kind":"movie","name":"The Lantern Orchard","year":2019,"seasons":[],"state":"waiting","mine":"made","asked_at":1795521600,"changed_at":1795521600}],"page":1,"more":false}
+> requests {"proof":"PROOF","page":2}
+< 200 {"requests":[],"page":2,"more":false}
+> requests {"proof":"PROOF","zz":1}
+< 422 {"error":"invalid","message":"the body has a member its operation does not define"}
+> withdraw {"proof":"PROOF","request":"AAAAAAAAAAAAAAAAAAAAAA"}
+< 404 {"error":"not-found","message":"there is no such thing"}
+> withdraw {"proof":"PROOF","request":"REQUEST-FOR-THE-MOVIE"}
+< 200 {}
+> requests {"proof":"PROOF"}
+< 200 {"requests":[{"id":"REQUEST-FOR-THE-SERIES","title":HARBOUR,"kind":"series","name":"Harbour of Glass","year":2020,"seasons":[1,2],"state":"waiting","have":0,"of":0,"mine":"made","asked_at":1795521600,"changed_at":1795521600},{"id":"REQUEST-FOR-THE-MOVIE","title":ORCHARD,"kind":"movie","name":"The Lantern Orchard","year":2019,"seasons":[],"state":"withdrawn","mine":"made","asked_at":1795521600,"changed_at":1795521600}],"page":1,"more":false}
+> logout {"proof":"PROOF"}
+< 200 {}
+> whoami {"proof":"PROOF"}
+< 401 {"error":"proof","message":"a valid session proof is required"}
