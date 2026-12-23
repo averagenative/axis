@@ -33,6 +33,8 @@
 /* The most lookups made for a file beyond those of its own words and its
  * folders' names (design.md, "The name of the file"). */
 #define MORE_LOOKUPS 2
+/* The longest title, in bytes, that is read as the titles of two books. */
+#define PAIR_MAX 400
 
 static gchar *
 int_text(gint64 value)
@@ -110,20 +112,18 @@ without_article(const gchar *text)
 	return p;
 }
 
-/* The key of @text (@length bytes, -1: all) without a leading article;
- * %NULL when it folds to nothing. */
+/* @text (@length bytes, -1: all) without a leading article, or one written
+ * after it: "Quiet Orchard, The" is "Quiet Orchard". */
 static gchar *
-part_key(
+without_articles(
 	const gchar *text,
 	gssize       length
 ){
 	static const gchar *const articles[] = { ", the", ", an", ", a" };
 	g_autofree gchar *part = g_strchomp(length < 0 ? g_strdup(text) : g_strndup(text, (gsize)length));
 	gsize n = strlen(part);
-	gchar *key;
 	guint i;
 
-	/* "Quiet Orchard, The" is "Quiet Orchard". */
 	for (i = 0; i < G_N_ELEMENTS(articles); i++) {
 		gsize a = strlen(articles[i]);
 
@@ -132,7 +132,19 @@ part_key(
 			break;
 		}
 	}
-	key = axis_release_title_key(without_article(part));
+	return g_strdup(without_article(part));
+}
+
+/* The key of @text (@length bytes, -1: all) without its article; %NULL when
+ * it folds to nothing. */
+static gchar *
+part_key(
+	const gchar *text,
+	gssize       length
+){
+	g_autofree gchar *part = without_articles(text, length);
+	gchar *key = axis_release_title_key(part);
+
 	if (key != NULL && key[0] == '\0')
 		g_clear_pointer(&key, g_free);
 	return key;
@@ -751,6 +763,93 @@ axis_books_title_fits(
 	return fits;
 }
 
+/* A mark on a letter of the scripts that are written without it too ("Cafe"),
+ * and an apostrophe: no matter when two titles are compared. */
+static gboolean
+small_mark(gunichar c)
+{
+	return (c >= 0x0300 && c <= 0x036f) || c == '\'' || c == '`' || c == 0x2018 || c == 0x2019 || c == 0x02bc;
+}
+
+/* Ends the word @word of whole_words(): as its title key ("II" is "2"), or
+ * folded when it has a mark that the key would leave out, which in some
+ * scripts is a vowel. */
+static void
+end_word(
+	GString  *out,
+	GString  *word,
+	gboolean *marked
+){
+	g_autofree gchar *folded = NULL;
+
+	if (word->len == 0)
+		return;
+	folded = *marked ? NULL : axis_release_title_key(word->str);
+	if (folded == NULL || folded[0] == '\0') {
+		g_free(folded);
+		folded = g_utf8_casefold(word->str, (gssize)word->len);
+	}
+	g_string_append_printf(out, "%s%s", out->len > 0 ? " " : "", folded);
+	g_string_truncate(word, 0);
+	*marked = FALSE;
+}
+
+/* The whole of @title for axis_books_title_same(): each of its words folded,
+ * one space between two, without its article and a publisher's label at its
+ * end.  What a title key runs together stays apart ("Grey 1-2" is not "Grey
+ * 12"), and what it leaves out and may tell two titles apart stays ("C++",
+ * "C#").  %NULL for a title without a word. */
+static gchar *
+whole_words(const gchar *title)
+{
+	g_autofree gchar *unlabelled = axis_books_without_label(title);
+	g_autofree gchar *own = unlabelled != NULL ? without_articles(unlabelled, -1) : NULL;
+	g_autofree gchar *plain = own != NULL ? g_utf8_normalize(own, -1, G_NORMALIZE_NFKD) : NULL;
+	g_autoptr(GString) out = g_string_new(NULL);
+	g_autoptr(GString) word = g_string_new(NULL);
+	gboolean marked = FALSE;
+	const gchar *p;
+
+	for (p = plain != NULL ? plain : ""; *p != '\0'; p = g_utf8_next_char(p)) {
+		gunichar c = g_utf8_get_char(p);
+
+		if (small_mark(c))
+			continue;
+		if (g_unichar_isalnum(c) || g_unichar_ismark(c)) {
+			marked = marked || g_unichar_ismark(c);
+			g_string_append_unichar(word, c);
+			continue;
+		}
+		end_word(out, word, &marked);
+		switch (g_unichar_type(c)) {
+		case G_UNICODE_MATH_SYMBOL:
+		case G_UNICODE_CURRENCY_SYMBOL:
+		case G_UNICODE_OTHER_SYMBOL:
+			g_string_append_unichar(g_string_append_c(out, ' '), c);
+			break;
+		default:
+			if (c == '&')
+				g_string_append(out, out->len > 0 ? " and" : "and");
+			else if (c == '#' || c == '%' || c == '@')
+				g_string_append_printf(out, " %c", (gchar)c);
+			break;
+		}
+	}
+	end_word(out, word, &marked);
+	return out->len > 0 ? g_string_free(g_steal_pointer(&out), FALSE) : NULL;
+}
+
+gboolean
+axis_books_title_same(
+	const gchar *title,
+	const gchar *other
+){
+	g_autofree gchar *a = title != NULL ? whole_words(title) : NULL;
+	g_autofree gchar *b = other != NULL ? whole_words(other) : NULL;
+
+	return a != NULL && b != NULL && strcmp(a, b) == 0 && axis_books_title_fits(title, other);
+}
+
 /* Whether @text says only which volume or edition of a title it is ("Book
  * Two", "Part 2", "03", "Volume III", "Deluxe Edition"): no title of its
  * own. */
@@ -1047,7 +1146,8 @@ axis_books_title_pair(
 	gchar *a = NULL;
 	gchar *b = NULL;
 
-	if (title == NULL || other == NULL)
+	/* (Each "and" of the one is tried with each of the other.) */
+	if (title == NULL || other == NULL || strlen(title) > PAIR_MAX || strlen(other) > PAIR_MAX)
 		return FALSE;
 	while (halves(title, &at, &a, &b)) {
 		g_autofree gchar *first = a;
@@ -1155,6 +1255,49 @@ name_of(const gchar *path)
 	if (dot != NULL && dot != name && strlen(dot) <= 6 && strchr(dot, ' ') == NULL)
 		*dot = '\0';
 	return name;
+}
+
+/* Whether the words @words (axis_meta_book_words()) hold @piece, one word or
+ * several, as whole words. */
+static gboolean
+has_words(
+	const gchar *words,
+	const gchar *piece
+){
+	gsize n = strlen(piece);
+	const gchar *at;
+
+	for (at = words != NULL ? strstr(words, piece) : NULL; at != NULL; at = strstr(at + 1, piece)) {
+		if ((at == words || at[-1] == ' ') && (at[n] == '\0' || at[n] == ' '))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+gboolean
+axis_books_name_tells_other(
+	const gchar *path,
+	const gchar *dir_title
+){
+	/* What comes with a book as a file of its own: what the study-guide
+	 * rule knows (other_form()), and the plain cases of the attack on the
+	 * import folder (part A, finding 1b). */
+	static const gchar *const pieces[] = { "map", "maps", "errata", "erratum", "corrections", "guide", "guides",
+		"study guide", "study notes", "revision notes", "reading guide", "readers guide", "reader s guide",
+		"teacher s guide", "teachers guide", "workbook", "exercises", "questions", "discussion", "answers",
+		"answer key", "interview", "companion", "notes", "glossary", "appendix", "supplement", "extras", "bonus",
+		"sample", "excerpt", "extract", "preview", "cover", "poster", "artwork", "illustrations", "timeline",
+		"family tree", "graphic novel", "screenplay", "summary", "analysis" };
+	g_autofree gchar *name = name_of(path);
+	g_autofree gchar *words = name != NULL ? axis_meta_book_words(name) : NULL;
+	g_autofree gchar *dir_words = dir_title != NULL ? axis_meta_book_words(dir_title) : NULL;
+	guint i;
+
+	for (i = 0; words != NULL && i < G_N_ELEMENTS(pieces); i++) {
+		if (has_words(words, pieces[i]) && !has_words(dir_words, pieces[i]))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 /* @text without a number that starts it ("008 Grey" is "Grey"). */
@@ -2799,6 +2942,7 @@ match(
 	gboolean has_name;
 	gboolean answered = TRUE;
 	gboolean by_folders;
+	gboolean other_thing;
 	gboolean folders_last;
 	gboolean fits = FALSE;
 	gboolean other = FALSE;
@@ -2815,7 +2959,17 @@ match(
 	if (said->use_folders)
 		axis_books_folder_names(said->path, &dir_author, &dir_title);
 	by_folders = folders_fit(said, dir_author, dir_title);
+	/* A file that says nothing of itself, whose own name says that it is
+	 * something else than the book its folders name (a map, errata, a
+	 * guide): neither its folders nor its name make it a book; the folders'
+	 * book is only offered (attack on Books, part A, finding 1b). */
+	other_thing = said->title == NULL && said->isbn == NULL && said->path != NULL &&
+		axis_books_name_tells_other(said->path, dir_title);
+	if (other_thing)
+		by_folders = FALSE;
 	has_name = axis_books_read_name(said->path, author != NULL ? said->authors : dir_author, &named);
+	if (has_name && other_thing)
+		named.sure = FALSE;
 	if (has_name)
 		tell_order(&named, cleaned != NULL ? cleaned : dir_title);
 	/* A file that names no author ("Unknown"): the one its own name gives

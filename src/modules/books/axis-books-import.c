@@ -38,15 +38,19 @@
 
 #include "modules/books/axis-books-private.h"
 
+#include <fcntl.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#include "disc/axis-disc.h"
 #include "import/axis-import.h"
 #include "library/axis-library-hand.h"
 #include "library/axis-library-name.h"
 #include "modules/books/axis-books-convert.h"
 #include "release/axis-release.h"
 #include "release/axis-release-book.h"
+#include "storage/axis-storage-open.h"
+#include "storage/axis-volume-guard.h"
 
 /* The longest author's and title's part of a name, in bytes, so that
  * "<Title> - <Author>.kepub.epub" fits the import's budget. */
@@ -467,54 +471,6 @@ resolve(
 	return TRUE;
 }
 
-/* The language a file gives ("en", "en-US", "eng", "English") as its ISO
- * 639-1 code, or %NULL when Axis does not know it: "und" (undetermined),
- * "mul", an empty or odd tag ("English (US)", "x-1"), a code or a name of
- * none of its tables.  Such a language is taken as not stated. */
-static gchar *
-language_of(const gchar *said)
-{
-	g_autofree gchar *lower = NULL;
-	const gchar *code;
-	gchar *cut;
-	gsize n;
-	gsize i;
-
-	if (said == NULL)
-		return NULL;
-	lower = g_ascii_strdown(said, -1);
-	g_strstrip(lower);
-	/* "en-GB", "pt_BR": the language before its region. */
-	cut = strpbrk(lower, "-_");
-	if (cut != NULL)
-		*cut = '\0';
-	n = strlen(lower);
-	for (i = 0; i < n; i++) {
-		if (!g_ascii_isalpha(lower[i]))
-			return NULL;
-	}
-	/* Two letters: a code of ISO 639-1 (the table of the languages discs
-	 * name, which has all of them). */
-	if (n == 2)
-		return axis_disc_language_code(lower) != NULL ? g_strdup(lower) : NULL;
-	/* Three: the codes of an edition's language. */
-	if (n == 3) {
-		code = axis_books_language_two(lower);
-		if (code != NULL && strlen(code) == 2)
-			return g_strdup(code);
-	}
-	/* A language's name, or a three-letter code, as a release's name gives
-	 * it ("english", "deutsch", "ger"). */
-	code = axis_release_book_language(lower);
-	return code != NULL ? g_strdup(code) : NULL;
-}
-
-gchar *
-axis_books_language_of(const gchar *said)
-{
-	return language_of(said);
-}
-
 static gboolean
 book_judge(
 	gpointer                data,
@@ -577,7 +533,7 @@ book_judge(
 	/* Its language: one Axis does not know is not stated, and an ISBN of an
 	 * edition of the work outweighs it. */
 	if (!ours && said->language != NULL && check->languages[0] != NULL) {
-		g_autofree gchar *two = language_of(said->language);
+		g_autofree gchar *two = axis_books_language_of(said->language);
 
 		if (two != NULL && !g_strv_contains((const gchar *const *)check->languages, two)) {
 			g_autofree gchar *taken = g_strjoinv(", ", check->languages);
@@ -777,7 +733,7 @@ link_file(
 	if (!no_open_handover(conn, target, book, import, error))
 		return FALSE;
 	axis_book_file_stored(linked->book, &said);
-	language = language_of(said.language);
+	language = axis_books_language_of(said.language);
 	params[0] = book;
 	params[1] = file;
 	params[2] = format[0] != '\0' ? format : NULL;
@@ -966,19 +922,78 @@ block_state(
 	return TRUE;
 }
 
+gboolean
+axis_books_file_seen(
+	AxisBooks   *self,
+	gint64       volume_id,
+	const gchar *root_path,
+	const gchar *rel_path,
+	gint64       ino,
+	gint64       size
+){
+	const gchar *slash = strrchr(rel_path, '/');
+	g_autofree gchar *parent = slash != NULL ? g_strndup(rel_path, (gsize)(slash - rel_path)) : g_strdup("");
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(GString) name = NULL;
+	struct stat st;
+	gboolean seen;
+	gint saved = 0;
+	gint dir = -1;
+
+	if (!axis_library_name_decode(slash != NULL ? slash + 1 : rel_path, &name) || name->len == 0)
+		return FALSE;
+	guard = axis_volume_guard_acquire(self->storage, volume_id, AXIS_VOLUME_INTENT_READ, NULL);
+	if (guard == NULL || axis_storage_open_dir_beneath(axis_volume_guard_get_fd(guard), root_path, parent, &dir, &saved) !=
+	    AXIS_STORAGE_OPEN_OK)
+		return FALSE;
+	seen = fstatat(dir, name->str, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode) && (gint64)st.st_ino == ino &&
+		(gint64)st.st_size == size;
+	close(dir);
+	return seen;
+}
+
 /* The present files of the book @book other than @file (its book_file
- * rows): the file's path, its folder's name and its disk's. */
+ * rows): the file's path, its folder's name and its disk's; and where it is,
+ * to look at it (is_seen()). */
 #define OTHER_FILES_SQL \
-	"SELECT f.rel_path, r.name, v.name FROM book_file bf JOIN library_file f ON f.id = bf.file_id" \
+	"SELECT f.rel_path, r.name, v.name, f.volume_id, r.rel_path, f.inode, f.size FROM book_file bf" \
+	" JOIN library_file f ON f.id = bf.file_id" \
 	" JOIN library_root r ON r.id = f.root_id JOIN volume v ON v.id = r.volume_id" \
 	" WHERE bf.book_id = $1::bigint AND f.state = 'present' AND bf.file_id <> ALL($2::bigint[])" \
 	" ORDER BY f.id"
 
+/* Whether the file at @row of OTHER_FILES_SQL is on its disk now. */
+static gboolean
+is_seen(
+	AxisBooks    *self,
+	AxisDbResult *others,
+	guint         row
+){
+	return axis_books_file_seen(self, row_int(others, row, 3), axis_db_result_get_text(others, row, 4),
+		axis_db_result_get_text(others, row, 0), row_int(others, row, 5), row_int(others, row, 6));
+}
+
+/* That a file of the book is not deleted because the other, or the others,
+ * that the library lists for it are not on their disks: the first of
+ * @others is named. */
+static gchar *
+none_seen_text(AxisDbResult *others)
+{
+	g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(others, 0, 0));
+	guint n = axis_db_result_get_n_rows(others);
+
+	return g_strdup_printf("Axis cannot see the book's other file%s on %s disk now (%s, in the library folder %s on the "
+		"disk %s%s), so this one may be the only one there is, and Axis does not delete it. Scan the library, then look "
+		"again.", n == 1 ? "" : "s", n == 1 ? "its" : "their", shown, axis_db_result_get_text(others, 0, 1),
+		axis_db_result_get_text(others, 0, 2), n == 1 ? "" : n == 2 ? ", and one more" : ", and more");
+}
+
 /* (Stage 3, Duplicates of books.)  On @conn: the book the library file
  * @file_id is a file of, for the page of the file and its deletion; Axis
  * asks no search of a book from there.  The file can be deleted from its
- * page only while another file of the book stays: the review says which,
- * and that nothing is searched for. */
+ * page only while another file of the book stays, seen on its disk now (this
+ * is asked again in the deletion's transaction): the review says which, and
+ * that nothing is searched for. */
 static gboolean
 file_title(
 	gpointer              data,
@@ -993,8 +1008,10 @@ file_title(
 	g_autofree gchar *book = NULL;
 	g_autofree gchar *files = NULL;
 	const gchar *params[2];
+	guint first = 0;
+	guint seen = 0;
+	guint i;
 
-	(void)data;
 	params[0] = file;
 	if (!axis_db_conn_exec(conn, "SELECT b.id, b.title_id FROM book_file bf JOIN book b ON b.id = bf.book_id"
 	        " WHERE bf.file_id = $1::bigint", 1, params, &row, error))
@@ -1019,14 +1036,25 @@ file_title(
 		title->kept_why = g_strdup_printf("This is the last file of %s that Axis has, so Axis does not delete it from "
 			"here: the book would be left with no file. To be rid of the book, remove it on its page.",
 			title->title_label);
+		return TRUE;
+	}
+	/* Those that are on their disks now: what the index lists may be gone
+	 * since the last scan, and this file the only one. */
+	for (i = 0; i < axis_db_result_get_n_rows(others); i++) {
+		if (!is_seen(data, others, i))
+			continue;
+		if (seen++ == 0)
+			first = i;
+	}
+	if (seen == 0) {
+		title->kept_why = none_seen_text(others);
 	} else {
-		g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(others, 0, 0));
-		guint n = axis_db_result_get_n_rows(others);
+		g_autofree gchar *shown = axis_library_name_display(axis_db_result_get_text(others, first, 0));
 
 		title->stays = g_strdup_printf("%s keeps %s: %s, in the library folder %s on the disk %s%s. So the book stays "
-			"in the library, and Axis searches for nothing.", title->title_label, n == 1 ? "its other file" :
-			"its other files", shown, axis_db_result_get_text(others, 0, 1), axis_db_result_get_text(others, 0, 2),
-			n == 1 ? "" : n == 2 ? ", and one more" : ", and more");
+			"in the library, and Axis searches for nothing.", title->title_label, seen == 1 ? "its other file" :
+			"its other files", shown, axis_db_result_get_text(others, first, 1), axis_db_result_get_text(others, first, 2),
+			seen == 1 ? "" : seen == 2 ? ", and one more" : ", and more");
 	}
 	return TRUE;
 }
@@ -1054,7 +1082,6 @@ dup_guard(
 	const gchar *params[2];
 	guint i;
 
-	(void)data;
 	(void)item_id;
 	(void)others;
 	*refusal = NULL;
@@ -1089,6 +1116,12 @@ dup_guard(
 	else if (axis_db_result_get_n_rows(left) == 0)
 		*refusal = g_strdup("This is the last file of the book that Axis has: nothing was deleted, so that the book "
 			"keeps a file. To be rid of the book, remove it on its page.");
+	else {
+		for (i = 0; i < axis_db_result_get_n_rows(left) && !is_seen(data, left, i); i++)
+			;
+		if (i == axis_db_result_get_n_rows(left))
+			*refusal = none_seen_text(left);
+	}
 	return TRUE;
 }
 

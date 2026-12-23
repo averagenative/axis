@@ -243,6 +243,8 @@ static const ReasonWords reason_words[] = {
 	{ "several", "file that more than one book fits", "files that more than one book fits" },
 	{ "isbn_differs", "file whose ISBN is another book's", "files whose ISBN is another book's" },
 	{ "folder_differs", "file whose folders name another book", "files whose folders name another book" },
+	{ "folder_alike", "file that Axis cannot tell from another of its folder",
+	  "files that Axis cannot tell from others of their folder" },
 	{ "not_added", "file of a book that Books does not have", "files of books that Books does not have" },
 	{ "no_destination", "file with no folder to be filed into", "files with no folder to be filed into" },
 	{ "too_many", "file not read yet", "files not read yet" },
@@ -984,7 +986,8 @@ item_row(
 	if (contents != NULL)
 		ADD(node, contents);
 	if (g_strcmp0(reason, "several") == 0 || g_strcmp0(reason, "not_added") == 0 ||
-	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0)
+	    g_strcmp0(reason, "isbn_differs") == 0 || g_strcmp0(reason, "folder_differs") == 0 ||
+	    g_strcmp0(reason, "folder_alike") == 0)
 		add_candidates(request, work, row, HTMX_NODE(node));
 	if (book) {
 		g_autofree gchar *where = g_strdup_printf("In the import folder %s: %s", axis_db_result_get_text(items, row, 2),

@@ -12,7 +12,10 @@
  * Seeds (tests/fuzz/corpus/fuzz-book-pdf): a PDF that is read, one whose
  * trailer names /Encrypt, a linearized one that names it only in its
  * first-page trailer near its start, more than 64 KiB before its end
- * (locked-linearized), one cut short and a file that is no PDF.
+ * (locked-linearized), one whose trailer is the dictionary of a
+ * cross-reference stream more than 64 KiB from either end, which its last
+ * "startxref" points to (locked-xref-stream), one cut short and a file that
+ * is no PDF.
  * test-book-file reads each of them.
  */
 

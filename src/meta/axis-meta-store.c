@@ -832,11 +832,16 @@ store_title_in_transaction(
 
 		/* A work another provider's record holds an edition of, by its
 		 * ISBN, is that work (add-books-module: found twice): the oldest
-		 * such. */
+		 * such.  Never one that the answering provider has an id of its own
+		 * for: that is another of its works, which an ISBN that a publisher
+		 * used twice, or a slip in a list of editions, names as well (an
+		 * omnibus and the novel in it), and two works stay two books. */
 		g_ptr_array_set_size(params, 0);
 		g_ptr_array_add(params, isbns);
+		g_ptr_array_add(params, title->provider);
 		if (!exec(conn, "SELECT t.id, t.provider FROM meta_book_edition e JOIN meta_title t ON t.id = e.title_id"
-		        " WHERE e.isbn13 = ANY ($1::text[]) AND t.kind = 'book' ORDER BY t.id LIMIT 1", params, &by_isbn, error))
+		        " WHERE e.isbn13 = ANY ($1::text[]) AND t.kind = 'book' AND NOT EXISTS (SELECT 1 FROM meta_external_id x"
+		        "  WHERE x.title_id = t.id AND x.scheme = $2) ORDER BY t.id LIMIT 1", params, &by_isbn, error))
 			return FALSE;
 		if (axis_db_result_get_n_rows(by_isbn) > 0) {
 			keep = result_int(by_isbn, 0, 0);
