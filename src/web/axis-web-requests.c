@@ -1259,17 +1259,17 @@ wait_words(const AxisRequestInfo *info)
 	const gchar *reason = info->wait_reason;
 
 	if (g_strcmp0(reason, "no_defaults") == 0)
-		return "Its requests are approved automatically, but no default folder and profile are set for the kind.";
+		return "It would be approved automatically, but no default folder and profile are set.";
 	if (g_strcmp0(reason, "defaults_gone") == 0)
-		return "Its requests are approved automatically, but the default folder or profile is missing.";
+		return "It would be approved automatically, but the default folder or profile is missing.";
 	if (g_strcmp0(reason, "too_many_seasons") == 0)
 		return "It lists more seasons than are approved automatically.";
 	/* (The line above says it while the details are missing.) */
 	if (g_strcmp0(reason, "no_record") == 0 && !info->no_record)
-		return "Its requests are approved automatically, but Axis could not read its details when it was asked for.";
+		return "It would be approved automatically, but Axis could not read its details when it was asked for.";
 	/* (A book's: what it is, the lines above it say.) */
 	if (reason != NULL)
-		return "Its requests are approved automatically, but a book like this waits for you.";
+		return "It would be approved automatically, but a book with a possible issue needs your approval.";
 	return NULL;
 }
 
@@ -2376,9 +2376,8 @@ people_done(
 		"the person's limit.", usual_books, window);
 	ADD(card, text("help", usual));
 	if (work->books)
-		ADD(card, text("help", "A book that holds several books, that is a part of one, whose author is not known, that "
-			"was removed from Books or stopped there, or that looks like one Axis has or was asked for always waits for "
-			"you."));
+		ADD(card, text("help", "Books with a possible issue always need your approval, for example a duplicate, a box set, "
+			"an unknown author, or a book that was removed before. The request tells you why."));
 	table = axis_web_table_new("request-people", work->books ? with_books : columns);
 	body = htmx_tbody_new();
 	for (i = 0; i < work->people->len; i++) {

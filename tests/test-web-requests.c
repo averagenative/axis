@@ -1536,7 +1536,7 @@ test_people(Fixture *fx, gconstpointer data)
 		g_assert_cmpint(N("SELECT count(*) FROM request WHERE public_id = '%s' AND decision = 'waiting'"
 			" AND wait_reason = 'no_defaults'", waits), ==, 1);
 		reply = get_as(fx, fx->admin, "/requests");
-		assert_contains(reply.body, "no default folder and profile are set for the kind");
+		assert_contains(reply.body, "no default folder and profile are set");
 		axis_test_reply_clear(&reply);
 		/* The person who asked is not told the administrator's arrangements. */
 		reply = get_as(fx, fx->robin, "/requests");
@@ -2271,7 +2271,7 @@ test_book_rows(Fixture *fx, gconstpointer data)
 	N("UPDATE request SET wait_reason = 'no_record' RETURNING id");
 	reply = get_as(fx, fx->admin, one);
 	assert_contains(reply.body, "Axis could not read its details, so it cannot tell whether Books has it already.");
-	assert_contains(reply.body, "but a book like this waits for you.");
+	assert_contains(reply.body, "but a book with a possible issue needs your approval.");
 	axis_test_reply_clear(&reply);
 	/* Read since: what it says is of then. */
 	N("UPDATE meta_title SET detail_fetched_at = now() WHERE id = %" G_GINT64_FORMAT " RETURNING id", unread);
@@ -2349,6 +2349,8 @@ test_book_settings(Fixture *fx, gconstpointer data)
 	}
 	reply = get_as(fx, fx->admin, "/requests/people");
 	assert_contains(reply.body, "Books a week");
+	assert_contains(reply.body, "Books with a possible issue always need your approval, for example a duplicate, a box set, "
+		"an unknown author, or a book that was removed before. The request tells you why.");
 	assert_contains(reply.body, "5 movies, 5 seasons and 5 books a week");
 	assert_contains(reply.body, "Approve robin's book requests automatically");
 	assert_contains(reply.body, "name=\"new_auto_books\"");

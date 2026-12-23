@@ -197,7 +197,7 @@ add: within 15 minutes, or when the book is out.
 If Books has the book already, the row shows the library folder and the format
 profile that the book has, and does not ask for others: an approval keeps them.
 
-The row also says what is unusual about the book, so that you can decide:
+The row also names each possible issue with the book, so that you can decide:
 
 | What the row says | What to do |
 | --- | --- |
@@ -210,9 +210,9 @@ The row also says what is unusual about the book, so that you can decide:
 | "Books has it and does not look for it: ..." | An approval switches **Monitored** on again on the book's page. A book with no library folder gets the one you choose. |
 | "Its editions are in French, which the format profile for requested books does not take." | Choose a format profile that takes the language, or Axis finds nothing. |
 
-A book like the ones in the first seven rows always waits for you, also when
-the person's requests are approved automatically. The person who asked reads
-only that the request waits for approval.
+A book with an issue from the first seven rows always needs your approval,
+even when the person's requests are approved automatically. The person who
+asked reads only that the request waits for approval.
 
 When you select **Approve**, Axis looks once more for a book that is the same.
 If it finds one that the page did not name, it adds nothing and shows the
@@ -286,8 +286,9 @@ you stop monitoring) stays as you left it.
 An automatic approval is bounded. The person's limit still applies. A series
 request that lists more than three seasons waits for you. A request also
 waits when no default folder and profile are set, or when one of them was
-removed. A book that is unusual always waits: see [Requests for
-books](#requests-for-books). The request's row says why it waits.
+removed. A book with a possible issue always needs your approval: see
+[Requests for books](#requests-for-books). The request's row says why it
+waits.
 
 When a switch is on and a default that it needs is missing, Axis says so in
 three places, each with the link **Set the defaults** to the **Defaults**
