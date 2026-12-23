@@ -1590,6 +1590,51 @@ test_words_put_out(void)
 	}
 }
 
+/* What is kept of what a server or an operator said (add-books-module, task
+ * 12.2.2): Axis's nicknames, the name after "Closing Link:" and the address
+ * that the network saw are not; and what a person who is not an
+ * administrator is told is Axis's own sentence alone. */
+static void
+test_words_kept(void)
+{
+	static const gchar *const nicks[] = { "saltmere_reader_1", "saltmere_reader", NULL };
+	static const struct
+	{
+		const gchar *said;
+		const gchar *kept;
+	} words[] = {
+		{ "Closing Link: saltmere_reader_1[~axis@198.51.100.23] (G-lined: no bots)", "Closing Link: Axis (G-lined: no bots)" },
+		{ "Closing Link: c-198-51-100-23.example.net (Excess Flood)", "Closing Link: Axis (Excess Flood)" },
+		{ "Closing link: 198.51.100.23", "Closing link: Axis" },
+		{ "Closing link: (axis@198.51.100.23) [no bots]", "Closing link: *** [no bots]" },
+		{ "Closing Link: too many connections from your address", "Closing Link: too many connections from your address" },
+		{ "SALTMERE_READER is a bot, from 198.51.100.23 and 2001:db8::23.", "Axis is a bot, from *** and ***." },
+		{ "banned *!*@198.51.100.23 until 12:30:45 by Warden", "banned *** until 12:30:45 by Warden" },
+		{ "ip=198.51.100.23, v6 2001:0db8:0000:0000:0000:ff00:0042:8329 end", "ip=***, v6 *** end" },
+		{ "Version 1.2.3 of the rules, and room 10.5", "Version 1.2.3 of the rules, and room 10.5" },
+		{ "no scripts please", "no scripts please" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(words); i++) {
+		g_autofree gchar *kept = axis_books_irc_words_kept(words[i].said, nicks);
+
+		if (strcmp(kept, words[i].kept) != 0)
+			g_error("\"%s\" is kept as \"%s\", not \"%s\"", words[i].said, kept, words[i].kept);
+	}
+	{
+		static const gchar *const short_nick[] = { "ab", NULL };
+		g_autofree gchar *none = axis_books_irc_words_kept("a short nick ab, and abc", short_nick);
+		g_autofree gchar *put_out = axis_books_irc_refusal_plain("The network put Axis out: \"Closing Link: Axis (G-lined)\".");
+		g_autofree gchar *own = axis_books_irc_refusal_plain("Axis was taken out of the channel #shelf.");
+
+		g_assert_cmpstr(none, ==, "a short nick Axis, and abc");
+		g_assert_cmpstr(put_out, ==, "The network put Axis out.");
+		g_assert_cmpstr(own, ==, "Axis was taken out of the channel #shelf.");
+		g_assert_null(axis_books_irc_refusal_plain(NULL));
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1624,6 +1669,7 @@ main(int argc, char **argv)
 	g_test_add_func("/irc/words/search", test_words_search);
 	g_test_add_func("/irc/words/file", test_words_file);
 	g_test_add_func("/irc/words/put-out", test_words_put_out);
+	g_test_add_func("/irc/words/kept", test_words_kept);
 
 	return g_test_run();
 }

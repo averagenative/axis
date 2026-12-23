@@ -680,27 +680,27 @@ test_parse_graphql_errors(void)
 		};
 		AxisMetaGraphqlRefusal kind = AXIS_META_GRAPHQL_SCHEMA;
 
-		g_assert_true(axis_meta_json_graphql_answered("Hardcover", "{\"data\": {}}", 12, &kind, &error));
+		g_assert_true(axis_meta_json_graphql_answered("Hardcover", "{\"data\": {}}", 12, NULL, &kind, &error));
 		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_ANSWERED);
-		g_assert_true(axis_meta_json_graphql_answered("Hardcover", "not json \"errors\"", 17, &kind, &error));
+		g_assert_true(axis_meta_json_graphql_answered("Hardcover", "not json \"errors\"", 17, NULL, &kind, &error));
 		g_assert_no_error(error);
-		g_assert_false(axis_meta_json_graphql_answered("Hardcover", busy, strlen(busy), &kind, &error));
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", busy, strlen(busy), NULL, &kind, &error));
 		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
 		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_TROUBLE);
 		g_clear_error(&error);
-		g_assert_false(axis_meta_json_graphql_answered("Hardcover", old, strlen(old), &kind, &error));
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", old, strlen(old), NULL, &kind, &error));
 		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNREADABLE);
 		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_SCHEMA);
 		g_clear_error(&error);
 		/* Hasura's codes of a refused sign-in: as an HTTP 401 (15.28). */
-		g_assert_false(axis_meta_json_graphql_answered("Hardcover", jwt, strlen(jwt), &kind, &error));
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", jwt, strlen(jwt), NULL, &kind, &error));
 		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
 		g_assert_cmpstr(error->message, ==, "Hardcover refused Axis's access token (invalid-jwt): Could not verify JWT: "
 			"JWTExpired");
 		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_SIGNIN);
 		g_clear_error(&error);
 		for (i = 0; i < G_N_ELEMENTS(signin); i++) {
-			g_assert_false(axis_meta_json_graphql_answered("Hardcover", signin[i], strlen(signin[i]), &kind, &error));
+			g_assert_false(axis_meta_json_graphql_answered("Hardcover", signin[i], strlen(signin[i]), NULL, &kind, &error));
 			g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_SIGNIN);
 			g_clear_error(&error);
 		}
@@ -708,6 +708,91 @@ test_parse_graphql_errors(void)
 		g_assert_false(axis_meta_hardcover_parse_work(jwt, strlen(jwt), AXIS_TEST_HARDCOVER_GATE, &title, &canonical,
 			NULL, &error));
 		g_assert_error(error, AXIS_META_ERROR, AXIS_META_ERROR_UNAVAILABLE);
+	}
+}
+
+/* Whether @text holds a part of @secret of @least bytes or more. */
+static gboolean
+holds_part(
+	const gchar *text,
+	const gchar *secret,
+	gsize        least
+){
+	gsize n = strlen(secret);
+	gsize i;
+
+	if (text == NULL)
+		return FALSE;
+	for (i = 0; i + least <= n; i++) {
+		g_autofree gchar *part = g_strndup(secret + i, least);
+
+		if (strstr(text, part) != NULL)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* add-books-module, task 12.5.  Hardcover gives a token back in an error of
+ * an answer of 200: its message keeps none of Axis's tokens, whole, cut by
+ * the cut at 200 characters, or given back in part, whatever the error's
+ * code; a code that holds one is no code. */
+static void
+test_graphql_secrets(void)
+{
+	static const gchar access[] = "made-up-access-token-0123456789abcdefghijklmnop";
+	static const gchar refresh[] = "made-up-refresh-token-9876543210zyxwvutsrqponm";
+	static const gchar *const codes[] = { "validation-failed", "unexpected", "access-denied", NULL };
+	const gchar *const secrets[] = { access, refresh, NULL };
+	g_autofree gchar *pad = g_strnfill(AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS - 20, 'w');
+	g_autofree gchar *head = g_strndup(access, 20);
+	g_autofree gchar *short_part = g_strndup(access + 5, AXIS_META_SECRET_PART_BYTES - 1);
+	const gchar *said[5];
+	g_autoptr(GError) error = NULL;
+	AxisMetaGraphqlRefusal kind;
+	guint i;
+	guint j;
+
+	said[0] = "cannot parse the header 'Bearer " "made-up-access-token-0123456789abcdefghijklmnop" "'";
+	said[1] = NULL;	/* the token where the cut ends it: below */
+	said[2] = NULL;	/* its first 20 bytes alone */
+	said[3] = "the refresh token " "made-up-refresh-token-9876543210zyxwvutsrqponm" " is spent";
+	said[4] = NULL;
+	for (i = 0; codes[i] != NULL; i++) {
+		for (j = 0; j < G_N_ELEMENTS(said) - 1; j++) {
+			g_autofree gchar *message = j == 1 ? g_strconcat(pad, access, NULL) : j == 2 ?
+				g_strdup_printf("the header began with %s and then", head) : g_strdup(said[j]);
+			g_autofree gchar *body = g_strdup_printf("{\"errors\": [{\"message\": \"%s\", \"extensions\": {\"code\": "
+				"\"%s\"}}]}", message, codes[i]);
+
+			g_assert_false(axis_meta_json_graphql_answered("Hardcover", body, strlen(body), secrets, &kind, &error));
+			g_assert_nonnull(error);
+			g_assert_false(holds_part(error->message, access, AXIS_META_SECRET_PART_BYTES));
+			g_assert_false(holds_part(error->message, refresh, AXIS_META_SECRET_PART_BYTES));
+			g_assert_nonnull(strstr(error->message, "***"));
+			g_assert_cmpuint(g_utf8_strlen(error->message, -1), <=, 80 + AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS);
+			g_clear_error(&error);
+		}
+	}
+	/* A part shorter than 12 bytes is no token: kept as it was said. */
+	{
+		g_autofree gchar *body = g_strdup_printf("{\"errors\": [{\"message\": \"made up %s\", \"extensions\": "
+			"{\"code\": \"unexpected\"}}]}", short_part);
+
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", body, strlen(body), secrets, &kind, &error));
+		g_assert_nonnull(strstr(error->message, short_part));
+		g_clear_error(&error);
+	}
+	/* A code that holds a token: none, so not a refused sign-in. */
+	{
+		g_autofree gchar *body = g_strdup_printf("{\"errors\": [{\"message\": \"made up\", \"extensions\": "
+			"{\"code\": \"%s\"}}]}", "made-up-access-token-0123456789");
+		const gchar *const code_secret[] = { "made-up-access-token-0123456789", NULL };
+
+		g_assert_false(axis_meta_json_graphql_answered("Hardcover", body, strlen(body), code_secret, &kind, &error));
+		g_assert_cmpint(kind, ==, AXIS_META_GRAPHQL_TROUBLE);
+		g_assert_null(strstr(error->message, "made-up-access-token"));
+		g_assert_null(strstr(error->message, "token-0123"));
+		g_clear_error(&error);
 	}
 }
 
@@ -2733,6 +2818,52 @@ test_signin_in_errors(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * add-books-module, task 12.5.  Hardcover gives Axis's tokens back in the
+ * error of an answer of 200, of a question that no longer fits
+ * ("validation-failed") or of any other trouble ("unexpected"): whole, where
+ * the cut at 200 characters ends one, and in part.  The search's problem
+ * holds no part of 12 bytes or more of either token, and the tokens are in
+ * no page, log line or table.
+ */
+static void
+test_token_given_back(Fixture *fx, gconstpointer data)
+{
+	const gchar *code = data;
+	g_autofree gchar *access = NULL;
+	g_autofree gchar *refresh = NULL;
+	g_autofree gchar *pad = g_strnfill(AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS - 40, 'w');
+	g_autofree gchar *body = NULL;
+	AxisMetaSearchAnswer answer;
+	AxisTestReply reply;
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "Hardcover's answer*");
+	sign_in(fx);
+	g_mutex_lock(&fx->hc->lock);
+	access = g_strdup(fx->hc->access);
+	g_mutex_unlock(&fx->hc->lock);
+	refresh = axis_test_hardcover_refresh(fx->hc);
+	g_assert_nonnull(access);
+	g_assert_nonnull(refresh);
+	body = g_strdup_printf("{\"errors\": [{\"message\": \"the refresh token %s %.14s %s %sBearer %s\", \"extensions\": "
+		"{\"code\": \"%s\"}}]}", refresh, access, access, pad, access, code);
+	axis_test_hardcover_set_search(fx->hc, "made up given back", body);
+	search_hardcover(fx, "made up given back", &answer);
+	g_assert_true(answer.problem != NULL || answer.unreadable != NULL);
+	g_assert_false(holds_part(answer.problem, access, AXIS_META_SECRET_PART_BYTES));
+	g_assert_false(holds_part(answer.problem, refresh, AXIS_META_SECRET_PART_BYTES));
+	g_assert_false(holds_part(answer.unreadable, access, AXIS_META_SECRET_PART_BYTES));
+	g_assert_false(holds_part(answer.unreadable, refresh, AXIS_META_SECRET_PART_BYTES));
+	axis_meta_search_answer_clear(&answer);
+	reply = get_as_admin(fx, "/books/details");
+	g_assert_false(holds_part(reply.body, access, AXIS_META_SECRET_PART_BYTES));
+	axis_test_reply_clear(&reply);
+	reply = get_as_admin(fx, "/books/add?q=made+up+given+back");
+	g_assert_false(holds_part(reply.body, access, AXIS_META_SECRET_PART_BYTES));
+	axis_test_reply_clear(&reply);
+	assert_secrets_kept(fx);
+}
+
+/*
  * Spec (metadata): Signed in.  An administrator starts the sign-in on the
  * Book details page, which shows the code and Hardcover's address and
  * follows the sign-in by itself (htmx, no script of its own), and approves
@@ -3597,6 +3728,7 @@ main(int argc, char **argv)
 	g_test_add_func("/meta/hardcover/parse/refusals", test_parse_refusals);
 	g_test_add_func("/meta/hardcover/parse/left-out", test_parse_left_out);
 	g_test_add_func("/meta/hardcover/parse/graphql-errors", test_parse_graphql_errors);
+	g_test_add_func("/meta/hardcover/parse/graphql-secrets", test_graphql_secrets);
 	g_test_add_func("/meta/hardcover/parse/image", test_parse_image);
 	g_test_add_func("/meta/hardcover/words", test_words);
 	g_test_add_func("/meta/hardcover/merge", test_merge);
@@ -3618,6 +3750,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-slip", Fixture, NULL, test_match_slip);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/match-unanswered", Fixture, NULL, test_match_unanswered);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signin-in-errors", Fixture, NULL, test_signin_in_errors);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/token-given-back/schema", Fixture, "validation-failed", test_token_given_back);
+	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/token-given-back/other", Fixture, "unexpected", test_token_given_back);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/signed-in", Fixture, NULL, test_signed_in);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/refused", Fixture, NULL, test_refused);
 	AXIS_TEST_ADD_DB_CASE("/meta/hardcover/rotation", Fixture, NULL, test_rotation);

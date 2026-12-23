@@ -21,6 +21,7 @@
  */
 
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
 #include "axis-test-case.h"
@@ -31,7 +32,9 @@
 #include "core/axis-http.h"
 #include "core/axis-outbound.h"
 #include "indexer/def/axis-def-source.h"
+#include "import/axis-import.h"
 #include "modules/books/axis-books-source-private.h"
+#include "storage/axis-volume-write.h"
 
 #define KEY "made-up-member-key-41"
 
@@ -1966,6 +1969,83 @@ test_judged(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(refused_for, ==, "book_format, no_match, no_match, too_large");
 }
 
+/* A source that gives its key back, with the key in mixed case as the
+ * person typed it (add-books-module, task 12.5). */
+#define MIXED_KEY "Made-Up-Member-Key-41"
+
+typedef struct
+{
+	const gchar *what;
+	const gchar *title;
+	const gchar *link;	/* the step's answer; NULL: a redirect to @to */
+	const gchar *to;
+} GivenBack;
+
+static const GivenBack given_back[] = {
+	{ "a host made of the key, from the step's answer", "The Saltmere Ledger", "https://" MIXED_KEY ".example.net/d", NULL },
+	{ "a redirect of the step to a host made of the key", "The Saltmere Ledger", NULL, "https://" MIXED_KEY ".example.net/d" },
+	{ "a title with the key in it", "The Saltmere Ledger " MIXED_KEY, "/files/s1", NULL },
+};
+
+/*
+ * add-books-module, task 12.5.  The step before the file gives the source's
+ * key back, as the host of the address of the file (which Axis writes small)
+ * or in a title that it lists: the key is in no table but the source's own
+ * row (where it is the key, and not in its last refusal), and in no log
+ * line; a listed row that holds it is left out.
+ */
+static void
+test_key_given_back(Fixture *fx, gconstpointer data)
+{
+	const GivenBack *echo = data;
+	g_autofree gchar *base = axis_test_sources_definition(fx->host, 20, "key: {label: Member's key, page: /account/, paid: true}\n");
+	g_auto(GStrv) parts = g_strsplit(base, "  - path: '/file/{{ .Result.ref }}'\n", 2);
+	g_autofree gchar *text = g_strconcat(parts[0], "  - path: '/file/{{ .Result.ref }}'\n    inputs: {key: '{{ .Config.key }}'}\n",
+		parts[1], NULL);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) file = axis_test_sources_epub();
+	g_autofree gchar *result = axis_test_sources_result(echo->title, "Ann Example", "s1", "epub",
+		(gint64)g_bytes_get_size(file), NULL);
+	g_autofree gchar *tables = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *listed = NULL;
+	gint64 book = axis_test_sources_book(fx);
+	gint64 id = axis_test_sources_install(fx, text, FALSE);
+
+	axis_test_log_allow(G_LOG_LEVEL_WARNING, "*");
+	g_assert_true(axis_books_sources_set_key(fx->books, id, -1, MIXED_KEY, &error));
+	g_assert_true(axis_books_sources_set_enabled(fx->books, id, TRUE, NULL, "root", &error));
+	g_assert_no_error(error);
+	axis_test_sources_lists(fx, result);
+	axis_test_sources_start_queue(fx);
+	if (echo->link != NULL) {
+		g_autofree gchar *json = g_strdup_printf("{\"link\": \"%s\"}", echo->link);
+		g_autoptr(GBytes) one = g_bytes_new(json, strlen(json));
+
+		axis_test_plex_route_full(fx->site, "/file/s1", 200, "application/json", one, NULL);
+		axis_test_plex_route_full(fx->site, "/files/s1", 200, "application/epub+zip", file, NULL);
+	} else {
+		axis_test_plex_route(fx->site, "/file/s1", -1, AXIS_TEST_PLEX_REDIRECT, 302, echo->to, 0);
+	}
+	g_test_message("%s: the search: %s", echo->what, axis_test_sources_search(fx, book, "manual").outcome);
+	axis_test_sources_settle(fx);
+	tables = axis_test_sources_q(fx, "SELECT coalesce(string_agg(t.table_name::text, ',' ORDER BY t.table_name), '')"
+		" FROM information_schema.tables t WHERE t.table_schema = current_schema() AND t.table_type = 'BASE TABLE'"
+		" AND t.table_name <> 'book_source' AND query_to_xml(format('SELECT * FROM %%I', t.table_name), true, false, '')::text"
+		" ILIKE '%%" MIXED_KEY "%%'");
+	g_assert_cmpstr(tables, ==, "");
+	kept = axis_test_sources_q(fx, "SELECT count(*) FROM book_source WHERE coalesce(refusal, '') ILIKE '%%" MIXED_KEY "%%'");
+	g_assert_cmpstr(kept, ==, "0");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*made-up-member-key-41*"), ==, 0);
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "*" MIXED_KEY "*"), ==, 0);
+	/* What was not left out says that something was blanked or nothing at all. */
+	listed = axis_test_sources_q(fx, "SELECT count(*) FROM book_source_release");
+	if (echo->link != NULL && strstr(echo->title, MIXED_KEY) != NULL)
+		g_assert_cmpstr(listed, ==, "0");
+	else
+		g_assert_cmpstr(listed, !=, "0");
+}
+
 /* The key goes to the source's host alone, and is in no message, row, job or
  * log line; refused, it stops the source until it is set again.  The quota
  * is read from an answer; none left, and the releases wait. */
@@ -3067,7 +3147,11 @@ shipped_at(
  * takes English alone takes the release, whose language is not stated, and the
  * file is imported when it is in English (0).  One in another language is not
  * filed: its import waits for a person, with the reason (1).  A file that the
- * mirror does not have is the release's fault alone (2).
+ * mirror does not have is the release's fault alone (2).  With
+ * import.take_files "hardlink", the fetch's folder keeps its name of the
+ * file; when the library's file is taken away before a scan, that name may
+ * be the only one there is, and the folder stays (3: attack on Books, part
+ * A, finding 2, the other places).
  */
 static void
 test_pg_fetched(Fixture *fx, gconstpointer data)
@@ -3106,6 +3190,12 @@ test_pg_fetched(Fixture *fx, gconstpointer data)
 		file = axis_test_sources_epub();
 	}
 	axis_test_db_exec(fx->t->db, "UPDATE book_profile SET languages = '{en}'");
+	if (n == 3) {
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(axis_settings_set(fx->settings, AXIS_IMPORT_SETTING_TAKE, AXIS_IMPORT_TAKE_HARDLINK, &error));
+		g_assert_no_error(error);
+	}
 	set_contact(fx, CONTACT);
 	id = shipped_at(fx, "axis-project-gutenberg", NULL, hosts);
 	axis_test_plex_route_full(fx->site, "/ebooks/search.opds/", 200, "application/atom+xml;charset=utf-8", page, NULL);
@@ -3155,10 +3245,29 @@ test_pg_fetched(Fixture *fx, gconstpointer data)
 		memset(&report, 0, sizeof(report));
 		axis_import_run(fx->import, g_ascii_strtoll(import, NULL, 10), NULL, &report, &error);
 		g_assert_no_error(error);
-		g_assert_cmpstr(report.state, ==, n == 0 ? "imported" : "blocked");
+		g_assert_cmpstr(report.state, ==, n != 1 ? "imported" : "blocked");
 		if (n == 1) {
 			text = axis_test_sources_q(fx, "SELECT reason_text FROM import");
 			assert_has(text, "its language (fr) is not one its format profile takes (en)");
+		}
+		if (n == 3) {
+			g_autofree gchar *fetch = axis_test_sources_q(fx, "SELECT id FROM book_source_fetch");
+			g_autofree gchar *filed = axis_test_sources_q(fx, "SELECT r.rel_path || '/' || f.rel_path FROM book_file bf"
+				" JOIN library_file f ON f.id = bf.file_id JOIN library_root r ON r.id = f.root_id");
+			g_autofree gchar *on_disk = g_build_filename(fx->disk, filed, NULL);
+			g_autofree gchar *folder = g_strdup_printf("%s/" AXIS_VOLUME_WORK_DIR "/" AXIS_VOLUME_DIRECT_PREFIX "%s",
+				fx->disk, fetch);
+			g_autofree gchar *kept = NULL;
+
+			g_assert_true(g_file_test(on_disk, G_FILE_TEST_IS_REGULAR));
+			g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+			/* A person's rm, before a scan. */
+			g_assert_cmpint(g_unlink(on_disk), ==, 0);
+			g_assert_true(axis_books_sources_tidy(fx->books, &error));
+			g_assert_no_error(error);
+			g_assert_true(g_file_test(folder, G_FILE_TEST_IS_DIR));
+			kept = axis_test_sources_q(fx, "SELECT folder FROM book_source_fetch");
+			g_assert_cmpstr(kept, ==, "t");
 		}
 	}
 	axis_test_plex_free(mirror);
@@ -3561,6 +3670,9 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/key/sent", test_key_and_quota, NULL);
 	ADD_DB("/books/sources/key/quota-spent", test_key_and_quota, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/key/refused", test_key_and_quota, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/key/given-back/host", test_key_given_back, &given_back[0]);
+	ADD_DB("/books/sources/key/given-back/redirect", test_key_given_back, &given_back[1]);
+	ADD_DB("/books/sources/key/given-back/title", test_key_given_back, &given_back[2]);
 	ADD_DB("/books/sources/libgen-own-pages", test_lg_own_pages, NULL);
 	ADD_DB("/books/sources/libgen-own-pages/another-file", test_lg_own_pages, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/libgen-own-pages/empty-page", test_lg_own_pages, GUINT_TO_POINTER(2));
@@ -3580,6 +3692,7 @@ main(int argc, char **argv)
 	ADD_DB("/books/sources/gutenberg", test_pg_fetched, NULL);
 	ADD_DB("/books/sources/gutenberg/another-language", test_pg_fetched, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/gutenberg/no-such-file", test_pg_fetched, GUINT_TO_POINTER(2));
+	ADD_DB("/books/sources/gutenberg/folder-kept", test_pg_fetched, GUINT_TO_POINTER(3));
 	ADD_DB("/books/sources/standard-ebooks", test_se_fetched, NULL);
 	ADD_DB("/books/sources/standard-ebooks/no-such-file", test_se_fetched, GUINT_TO_POINTER(1));
 	ADD_DB("/books/sources/by-md5", test_by_md5, NULL);

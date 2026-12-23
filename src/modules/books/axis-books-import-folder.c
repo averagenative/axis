@@ -498,6 +498,7 @@ typedef struct
 	gint64                 next_try_at;	/* us, 0 for none */
 	gint64                 dest_root_id;	/* where the move was recorded to go, 0 for none */
 	gboolean               looked_inside;	/* its length and contents were looked for */
+	guint                  pages;	/* about how many pages it has (AxisBookFileInside), 0: not told */
 	GPtrArray             *olds;	/* AxisBooksImportOld: what a person's Force import replaces, still to be
 					 * dealt with (olds_load()); %NULL for none */
 	gboolean               displaced;	/* a file of @olds is not at its place: taken away, or changed names
@@ -531,7 +532,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(Item, item_free)
 	" coalesce((extract(epoch FROM cut_at) * 1000000)::bigint, 0), said_title, said_authors, said_language," \
 	" said_isbn, coalesce(book_id, 0), added_book, claim_name, dest_dir, dest_name, dest_temp, tries," \
 	" coalesce((extract(epoch FROM next_try_at) * 1000000)::bigint, 0), coalesce(dest_root_id, 0)," \
-	" contents IS NOT NULL" \
+	" contents IS NOT NULL, coalesce(pages, 0)" \
 	" FROM book_import_item"
 
 static Item *
@@ -571,6 +572,7 @@ item_of(
 	item->next_try_at = row_int(result, row, 25);
 	item->dest_root_id = row_int(result, row, 26);
 	item->looked_inside = row_bool(result, row, 27);
+	item->pages = (guint)MAX(row_int(result, row, 28), 0);
 	return item;
 }
 
@@ -1911,6 +1913,7 @@ book_of_work(
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *shown = NULL;
 	g_autofree gchar *book = NULL;
+	g_autoptr(AxisDbResult) kind = NULL;
 	g_autoptr(AxisDbResult) existing = NULL;
 	g_autoptr(AxisDbResult) made = NULL;
 	g_autoptr(AxisDbResult) marked = NULL;
@@ -1922,6 +1925,13 @@ book_of_work(
 
 	*not_added = FALSE;
 	params[0] = title;
+	/* A film or a series is no book, whichever way its id comes (a person's
+	 * Choose too): as the add form refuses it. */
+	if (!axis_db_conn_exec(run->conn, "SELECT 1 FROM meta_title WHERE id = $1::bigint AND kind = 'book'", 1, params, &kind,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(kind) == 0)
+		return invalid(error, "that title is not a book");
 	if (!axis_db_conn_exec(run->conn, "SELECT id FROM book WHERE title_id = $1::bigint", 1, params, &existing, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(existing) == 0) {
@@ -2115,8 +2125,14 @@ identify(
 		g_autofree gchar *text = NULL;
 
 		axis_books_folder_names(item->path, &dir_author, &dir_title);
-		text = g_strdup_printf("The file says it is %s, which Axis did not find, and its folders name \"%s\" by "
-			"%s: Axis does not file it by its folders' names. Choose its book.", says, dir_title, dir_author);
+		if (item->said_title == NULL && item->said_isbn == NULL)
+			text = g_strdup_printf("The file gives no title of its own, and its name says that it is something else "
+				"than \"%s\" by %s, which its folders name (a map, errata or a guide, say): Axis does not file it by "
+				"its folders' names. Choose its book if it is that one, or delete or dismiss it.", dir_title,
+				dir_author);
+		else
+			text = g_strdup_printf("The file says it is %s, which Axis did not find, and its folders name \"%s\" by "
+				"%s: Axis does not file it by its folders' names. Choose its book.", says, dir_title, dir_author);
 		return set_candidates(run, item, fit, error) && item_stop_unchosen(run, item, "waiting", "folder_differs", text,
 			error);
 	}
@@ -3285,7 +3301,8 @@ book_refusal(
 		*text = run->cleanup ?
 			g_strdup_printf("This book already has a file (%s: %s), and Axis gives a book one file and never "
 				"replaces it by itself. This file is a second copy, so Axis moves it to the recycle folder of its "
-				"disk.", axis_db_result_get_text(other, 0, 0), shown) :
+				"disk once it has seen the book's file on its disk and knows this one to be a copy of it.",
+				axis_db_result_get_text(other, 0, 0), shown) :
 			g_strdup_printf("This book already has a file (%s: %s), and Axis gives a book one file and never "
 				"replaces it by itself. The file stays here, since Clean up after filing is off for this folder: "
 				"delete it, dismiss it, or select Force import to file it in place of the book's file.",
@@ -5800,6 +5817,7 @@ typedef enum
 	REMOVAL_VERDICT,	/* a second copy that its book's file no longer makes one: *why and *verdict say why */
 	REMOVAL_GONE,		/* not at its name */
 	REMOVAL_FAILED,		/* the disk refused: left, *why says why */
+	REMOVAL_WAITS,		/* a second copy that Axis does not know to be one now: left, *why says why */
 	REMOVAL_STOPPED		/* a test stopped the run */
 } RemovalOutcome;
 
@@ -5814,6 +5832,182 @@ typedef struct
 	const gchar           *sha256;	/* (nullable) as read, compared too */
 	const gchar           *user;	/* a person's */
 } Removal;
+
+/* Why a second copy waits, said of the rule that did not hold
+ * (axis_books_copy_of()), in the words of the import folder's page. */
+static const gchar *
+copy_why(AxisBooksCopy copy)
+{
+	switch (copy) {
+	case AXIS_BOOKS_COPY_SAYS_NOTHING:
+		return "it does not give a title and an author of its own, inside it, and its name and its folders are not "
+			"enough to tell";
+	case AXIS_BOOKS_COPY_AUTHOR:
+		return "none of the authors that it gives is one of the book's";
+	case AXIS_BOOKS_COPY_OWN_SILENT:
+		return "the file that Axis has gives no title of its own to compare it with";
+	case AXIS_BOOKS_COPY_TITLE:
+		return "its title is not the one of the file that Axis has: it may be another part, volume, edition or book";
+	case AXIS_BOOKS_COPY_LANGUAGE:
+		return "it is in another language than the file that Axis has";
+	case AXIS_BOOKS_COPY_YES:
+	default:
+		return "it is clearly longer than the file that Axis has, which may be a sample or cut short";
+	}
+}
+
+/* The length of the book's file @old, open as @name in @dir, as
+ * axis_book_file_inside() tells it (0: not told): only while it is the file
+ * that was seen. */
+static guint
+own_pages(
+	const AxisBooksImportOld *old,
+	gint                      dir,
+	const gchar              *name
+){
+	g_autoptr(AxisBookFileInside) inside = NULL;
+	struct stat st;
+	gint fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+
+	if (fd < 0)
+		return 0;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (guint64)st.st_ino != old->ino ||
+	    (guint64)st.st_size != old->size) {
+		close(fd);
+		return 0;
+	}
+	inside = axis_book_file_inside_fd(old->format, fd, (guint64)st.st_size);
+	close(fd);
+	return inside->pages;
+}
+
+/*
+ * (Attack on Books, part A, findings 1 and 2; design.md section 7, "Which
+ * second copy goes by itself".)  Whether the second copy @item may go to the
+ * recycle folder by itself: only when Axis knows that it is a copy of a file
+ * of its book that it sees on its disk now.  Each of @files (present_files():
+ * what the library's index lists) is looked at on its disk, under the disk's
+ * read guard, never through a link, as Force import looks at them
+ * (old_look()); and the copy is that file when its SHA-256 is the one
+ * recorded of it, or when what the two say of themselves make it a copy
+ * (axis_books_copy_of(), axis_books_copy_longer()).  The match that filed the
+ * book is not enough: it may take a sequel, a part or a translation for the
+ * book.
+ *
+ * *@why: %NULL when the copy may go; else why it waits, a sentence for its
+ * card.  In the transaction of the removal, the book held.
+ */
+static gboolean
+copy_verdict(
+	Run          *run,
+	const Item   *item,
+	GPtrArray    *files,
+	gchar       **why,
+	GError      **error
+){
+	g_autoptr(AxisDbResult) book = NULL;
+	g_autoptr(AxisDbResult) credits = NULL;
+	g_autoptr(AxisDbResult) own = NULL;
+	g_autoptr(GPtrArray) families = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *unseen = NULL;
+	g_autofree gchar *unseen_why = NULL;
+	g_autofree gchar *unseen_root = NULL;
+	g_autofree gchar *id = int_text(item->book_id);
+	g_autofree gchar *first = NULL;
+	const AxisBooksImportOld *shown = NULL;
+	AxisBooksCopy best = AXIS_BOOKS_COPY_SAYS_NOTHING;
+	AxisBooksCopySaid copy;
+	const gchar *params[1];
+	guint seen = 0;
+	guint i;
+	guint j;
+
+	*why = NULL;
+	params[0] = id;
+	if (!axis_db_conn_exec(run->conn, "SELECT t.title, t.subtitle FROM book b JOIN meta_title t ON t.id = b.title_id"
+	        " WHERE b.id = $1::bigint", 1, params, &book, error) ||
+	    !axis_db_conn_exec(run->conn, "SELECT a.name FROM book b JOIN meta_book_credit c ON c.title_id = b.title_id"
+	        " JOIN meta_book_author a ON a.id = c.author_id WHERE b.id = $1::bigint AND c.role = 'author'"
+	        " ORDER BY c.position LIMIT 20", 1, params, &credits, error) ||
+	    !axis_db_conn_exec(run->conn, "SELECT file_id, sha256, said_title, said_authors, said_language"
+	        " FROM book_file WHERE book_id = $1::bigint ORDER BY file_id LIMIT 200", 1, params, &own, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(credits); i++)
+		axis_books_add_family(families, axis_db_result_get_text(credits, i, 0));
+	copy.title = item->said_title;
+	copy.authors = item->said_authors;
+	copy.language = item->said_language;
+	for (i = 0; i < files->len; i++) {
+		const AxisBooksImportOld *old = g_ptr_array_index(files, i);
+		g_autoptr(AxisVolumeGuard) guard = NULL;
+		g_autoptr(GError) local = NULL;
+		g_autofree gchar *name = NULL;
+		AxisBooksCopySaid said;
+		AxisBooksCopy verdict;
+		OldLook look = OLD_UNSEEN;
+		gint dir = -1;
+
+		guard = axis_volume_guard_acquire(run->self->storage, old->volume_id, AXIS_VOLUME_INTENT_READ, &local);
+		if (guard != NULL)
+			look = old_look(guard, old, OLD_BY_INODE, &dir, &name, NULL, &local);
+		if (look != OLD_THERE) {
+			if (unseen == NULL) {
+				g_autofree gchar *words = old_words(old);
+				g_autofree gchar *problem = local != NULL ? why_of(local) : NULL;
+
+				unseen = g_strdup_printf("%s: %s", old->root_name != NULL ? old->root_name : "a library folder", words);
+				unseen_why = g_strdup(look == OLD_GONE ? "it is not there" : look == OLD_CHANGED ? "another file is at "
+					"its place" : problem != NULL ? problem : "its disk cannot be read");
+				unseen_root = g_strdup(old->root_name != NULL ? old->root_name : "");
+			}
+			continue;
+		}
+		seen++;
+		for (j = 0; j < axis_db_result_get_n_rows(own) && row_int(own, j, 0) != old->file_id; j++)
+			;
+		if (j == axis_db_result_get_n_rows(own)) {
+			close(dir);
+			continue;
+		}
+		/* The very bytes of the book's file. */
+		if (item->sha256 != NULL && g_strcmp0(axis_db_result_get_text(own, j, 1), item->sha256) == 0) {
+			close(dir);
+			return TRUE;
+		}
+		said.title = axis_db_result_get_text(own, j, 2);
+		said.authors = axis_db_result_get_text(own, j, 3);
+		said.language = axis_db_result_get_text(own, j, 4);
+		verdict = axis_books_copy_of(&copy, &said, axis_db_result_get_text(book, 0, 0), axis_db_result_get_text(book,
+			0, 1), families);
+		if (verdict == AXIS_BOOKS_COPY_YES &&
+		    !axis_books_copy_longer(item->format, item->pages, old->format, own_pages(old, dir, name))) {
+			close(dir);
+			return TRUE;
+		}
+		close(dir);
+		/* (A copy that is clearly longer is AXIS_BOOKS_COPY_YES here.) */
+		if (shown == NULL || verdict > best) {
+			best = verdict;
+			shown = old;
+		}
+	}
+	if (seen == 0) {
+		*why = g_strdup_printf("This book has a file in the library's index, %s, but Axis cannot see it on its disk "
+			"now: %s. So this file may be the only copy of the book there is, and Axis does not move it to the "
+			"recycle folder. Scan the library folder %s, then try again: Axis looks at this file again by itself once "
+			"the library's files change, and in an hour. Until then this file stays here.", unseen != NULL ? unseen :
+			"a file", unseen_why !=
+			NULL ? unseen_why : "its disk cannot be read", unseen_root != NULL ? unseen_root : "");
+		return TRUE;
+	}
+	first = shown != NULL ? old_words(shown) : g_strdup("a file");
+	*why = g_strdup_printf("This book already has a file (%s: %s), and Axis gives a book one file and never replaces "
+		"it by itself. Axis does not move this file to the recycle folder by itself, since it does not know that it "
+		"is a copy of that one: %s. Select Force import to file it in place of the book's file, delete it if you do "
+		"not want it, or dismiss it.", shown != NULL && shown->root_name != NULL ? shown->root_name : "Books", first,
+		copy_why(best));
+	return TRUE;
+}
 
 /* Moves one file into the recycle folder of its disk: the very file judged,
  * at its name (a link or anything but a regular file is never touched), its
@@ -5973,33 +6167,40 @@ remove_file(
 			return TRUE;
 		}
 		/* A second copy: judged again, its book held, by the book's files
-		 * now (a better format than the book's file is never removed). */
+		 * now (a better format than the book's file is never removed); and
+		 * only while one of them is seen on its disk now, and Axis knows the
+		 * copy to be a copy of it (copy_verdict()). */
 		if (copy && r->item != NULL) {
-			g_autoptr(AxisDbResult) present = NULL;
+			g_autoptr(GPtrArray) files = NULL;
 			g_autofree gchar *reason = NULL;
 			g_autofree gchar *text = NULL;
-			g_autofree gchar *book = int_text(r->item->book_id);
+			g_autofree gchar *waits = NULL;
 
-			if (!book_refusal(run, folder, r->item, TRUE, &reason, &text, error)) {
+			if (!book_refusal(run, folder, r->item, TRUE, &reason, &text, error) ||
+			    (g_strcmp0(reason, "has_file") == 0 && !present_files(run->conn, r->item->book_id, &files, error))) {
 				axis_db_conn_rollback(run->conn, NULL);
 				close_fd(&dir);
 				return FALSE;
 			}
-			params[0] = book;
-			if (g_strcmp0(reason, "has_file") == 0 &&
-			    !axis_db_conn_exec(run->conn, "SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
-			        " WHERE f.book_id = $1::bigint AND lf.state = 'present' LIMIT 1", 1, params, &present, error)) {
-				axis_db_conn_rollback(run->conn, NULL);
-				close_fd(&dir);
-				return FALSE;
-			}
-			if (g_strcmp0(reason, "has_file") != 0 || axis_db_result_get_n_rows(present) != 1) {
+			if (g_strcmp0(reason, "has_file") != 0 || files == NULL) {
 				axis_db_conn_rollback(run->conn, NULL);
 				close_fd(&dir);
 				*outcome = REMOVAL_VERDICT;
 				*why = g_steal_pointer(&text);
 				if (verdict != NULL)
 					*verdict = g_steal_pointer(&reason);
+				return TRUE;
+			}
+			if (!copy_verdict(run, r->item, files, &waits, error)) {
+				axis_db_conn_rollback(run->conn, NULL);
+				close_fd(&dir);
+				return FALSE;
+			}
+			if (waits != NULL) {
+				axis_db_conn_rollback(run->conn, NULL);
+				close_fd(&dir);
+				*outcome = REMOVAL_WAITS;
+				*why = g_steal_pointer(&waits);
 				return TRUE;
 			}
 		}
@@ -6153,13 +6354,41 @@ copy_kept(
 		" AND state = 'duplicate'", 3, params, NULL, error);
 }
 
+/* A second copy that Axis does not know to be one now (copy_verdict()):
+ * said on its row, and judged again once a file of its book changes in the
+ * library's index (second_copies_run()), or an hour on. */
+static gboolean
+copy_waits(
+	Run          *run,
+	const Item   *item,
+	const gchar  *why,
+	GError      **error
+){
+	g_autofree gchar *id = int_text(item->id);
+	g_autofree gchar *next = us_text(run->now + (gint64)AXIS_BOOKS_IMPORT_FAILED_RETRY_S * G_USEC_PER_SEC);
+	g_autofree gchar *text = g_utf8_make_valid(why, -1);
+	const gchar *params[3];
+
+	params[0] = id;
+	params[1] = text;
+	params[2] = next;
+	return axis_db_conn_exec(run->conn, "UPDATE book_import_item SET reason_text = left($2, 2000),"
+		" next_try_at = to_timestamp($3::double precision), waiting_since = coalesce(waiting_since, now()),"
+		" updated_at = now() WHERE id = $1::bigint AND state = 'duplicate' AND reason = 'has_file'", 3, params, NULL,
+		error);
+}
+
 /* The second copies of the folder's books (the clean-up's rule 2): each a
  * file checked, matched with the certainty a move needs (one book found, or
  * a person's choice), and refused only because its book has a file of its
  * own now, of the copy's format or a better one in the folder's profile
  * (judged again, the book held, right before the move: a better format
  * than the book's file waits for a person); never a file whose book waits
- * for a file handed over.  A second copy judged otherwise (before this
+ * for a file handed over.  It goes only while a file of its book is seen on
+ * its disk and Axis knows the copy to be a copy of it (copy_verdict()); one
+ * that waits so is judged again an hour on, or once a file of its book
+ * changes in the library's index (a scan found it gone, say: then it is
+ * filed as the book's file).  A second copy judged otherwise (before this
  * clean-up was built, or while it was off) is identified again first. */
 static gboolean
 second_copies_run(
@@ -6188,9 +6417,12 @@ second_copies_run(
 	if (!axis_db_conn_exec(run->conn, ITEM_COLUMNS " WHERE root_id = $1::bigint AND kind = 'book'"
 	        " AND state = 'duplicate' AND reason = 'has_file' AND copy_judged AND claim_name IS NULL"
 	        " AND sha256 IS NOT NULL AND book_id IS NOT NULL"
-	        " AND (next_try_at IS NULL OR next_try_at <= to_timestamp($2::double precision))"
-	        " AND EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
-	        "  WHERE f.book_id = book_import_item.book_id AND lf.state = 'present')"
+	        " AND (((next_try_at IS NULL OR next_try_at <= to_timestamp($2::double precision))"
+	        "  AND EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+	        "  WHERE f.book_id = book_import_item.book_id AND lf.state = 'present'))"
+	        " OR EXISTS (SELECT 1 FROM book_file f JOIN library_file lf ON lf.id = f.file_id"
+	        "  WHERE f.book_id = book_import_item.book_id AND greatest(f.linked_at, lf.content_changed_at, lf.moved_at,"
+	        "  lf.suspected_at, lf.missing_at) > book_import_item.updated_at))"
 	        " ORDER BY path, id LIMIT 200", 2, params, &copies, error))
 		return FALSE;
 	for (i = 0; i < axis_db_result_get_n_rows(copies) && !run->stopped; i++) {
@@ -6224,8 +6456,9 @@ second_copies_run(
 			if (verdict == NULL) {
 				/* Its book has no file now: it is moved as a file of its own. */
 				if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'identifying', reason = NULL,"
-				        " reason_text = NULL, waiting_since = NULL, copy_judged = false, updated_at = now()"
-				        " WHERE id = $1::bigint AND state = 'duplicate' AND claim_name IS NULL", 1, params, NULL, error))
+				        " reason_text = NULL, waiting_since = NULL, next_try_at = NULL, copy_judged = false,"
+				        " updated_at = now() WHERE id = $1::bigint AND state = 'duplicate' AND claim_name IS NULL", 1, params,
+				        NULL, error))
 					return FALSE;
 			} else if (!item_stop(run, item, refusal_state(verdict), verdict, why, error)) {
 				return FALSE;
@@ -6233,6 +6466,10 @@ second_copies_run(
 			break;
 		case REMOVAL_FAILED:
 			if (!copy_kept(run, item, why != NULL ? why : "the disk refused", error))
+				return FALSE;
+			break;
+		case REMOVAL_WAITS:
+			if (!copy_waits(run, item, why, error))
 				return FALSE;
 			break;
 		case REMOVAL_STOPPED:
@@ -7118,6 +7355,114 @@ place_holds(
 	return TRUE;
 }
 
+/* (Attack on Books, part A, finding 1c.)  The files of the run that say
+ * nothing of themselves (no title and no ISBN inside them, as a PDF never
+ * does), whose book Axis found by the names of their folder or by their own:
+ * when two or more of one folder are of one book, Axis cannot tell which of
+ * them is the book (a map beside it, a book in two parts), and files none of
+ * them.  Each waits for a person ("folder_alike"), with the book offered,
+ * and is taken out of @items.  Not a file of a person's Force import, nor
+ * one at the top of the import folder, which no folder names. */
+static gboolean
+alike_wait(
+	Run        *run,
+	GPtrArray  *items,
+	GError    **error
+){
+	g_autoptr(GHashTable) groups = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+		(GDestroyNotify)g_ptr_array_unref);
+	guint i;
+
+	/* The files that say nothing, by book and folder: their paths. */
+	for (i = 0; i < items->len; i++) {
+		Item *item = g_ptr_array_index(items, i);
+		const gchar *slash = strrchr(item->path, '/');
+		g_autofree gchar *key = NULL;
+		GPtrArray *paths;
+
+		if (item->said_title != NULL || item->said_isbn != NULL || slash == NULL)
+			continue;
+		if (!olds_load(run, item, error))
+			return FALSE;
+		if (item->olds != NULL)
+			continue;
+		key = g_strdup_printf("%" G_GINT64_FORMAT "/%.*s", item->book_id, (gint)(slash - item->path), item->path);
+		paths = g_hash_table_lookup(groups, key);
+		if (paths == NULL) {
+			paths = g_ptr_array_new_with_free_func(g_free);
+			g_hash_table_insert(groups, g_steal_pointer(&key), paths);
+		}
+		g_ptr_array_add(paths, g_strdup(item->path));
+	}
+	for (i = items->len; i > 0; i--) {
+		Item *item = g_ptr_array_index(items, i - 1);
+		const gchar *slash = strrchr(item->path, '/');
+		g_autofree gchar *key = NULL;
+		g_autofree gchar *id = NULL;
+		g_autofree gchar *book_text = NULL;
+		g_autofree gchar *label = NULL;
+		g_autofree gchar *other = NULL;
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *json = NULL;
+		g_autoptr(AxisDbResult) book = NULL;
+		g_autoptr(JsonArray) list = NULL;
+		g_autoptr(JsonNode) node = NULL;
+		const gchar *other_path = NULL;
+		const gchar *params[3];
+		GPtrArray *paths;
+		gint64 title_id;
+		guint j;
+
+		if (item->said_title != NULL || item->said_isbn != NULL || slash == NULL || item->olds != NULL)
+			continue;
+		key = g_strdup_printf("%" G_GINT64_FORMAT "/%.*s", item->book_id, (gint)(slash - item->path), item->path);
+		paths = g_hash_table_lookup(groups, key);
+		if (paths == NULL || paths->len < 2)
+			continue;
+		for (j = 0; j < paths->len && other_path == NULL; j++) {
+			if (strcmp(g_ptr_array_index(paths, j), item->path) != 0)
+				other_path = g_ptr_array_index(paths, j);
+		}
+		if (other_path == NULL)
+			continue;
+		book_text = int_text(item->book_id);
+		params[0] = book_text;
+		if (!axis_db_conn_exec(run->conn, "SELECT title_id FROM book WHERE id = $1::bigint", 1, params, &book, error))
+			return FALSE;
+		title_id = axis_db_result_get_n_rows(book) > 0 ? row_int(book, 0, 0) : 0;
+		label = title_id > 0 ? label_of(run, title_id) : g_strdup("one book");
+		other = shown_path(strrchr(other_path, '/') != NULL ? strrchr(other_path, '/') + 1 : other_path);
+		text = g_strdup_printf("This file and %s%s, in the same folder, give no title of their own, and the folder's "
+			"names fit them all to %s: Axis cannot tell which of them is the book (a map or a guide beside it, or a "
+			"book in parts, say), so it files none of them. Choose the book for the file that is it, and delete or "
+			"dismiss the other%s.", other, paths->len > 2 ? paths->len == 3 ? " and one more file" : " and more files" :
+			"", label, paths->len > 2 ? "s" : "");
+		list = json_array_new();
+		node = json_node_new(JSON_NODE_ARRAY);
+		if (title_id > 0) {
+			JsonObject *o = json_object_new();
+
+			json_object_set_int_member(o, "t", title_id);
+			json_object_set_string_member(o, "l", label);
+			json_array_add_object_element(list, o);
+		}
+		json_node_set_array(node, list);
+		json = json_to_string(node, FALSE);
+		id = int_text(item->id);
+		params[0] = id;
+		params[1] = text;
+		params[2] = json;
+		if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'waiting', reason = 'folder_alike',"
+		        " reason_text = left($2, 2000), book_id = NULL, candidates = $3::jsonb, copy_judged = false,"
+		        " match_rules = " G_STRINGIFY(AXIS_BOOKS_MATCH_RULES) ", waiting_since = coalesce(waiting_since, now()),"
+		        " updated_at = now() WHERE id = $1::bigint AND state = 'identifying' AND claim_name IS NULL", 3, params,
+		        NULL, error))
+			return FALSE;
+		g_ptr_array_remove_index(items, i - 1);
+	}
+	return TRUE;
+}
+
 /* The files of the run whose book is known, moved: of several files of one
  * book, the one whose format comes first in the folder's format profile
  * first (EPUB before AZW3, MOBI and PDF in the built-in profiles), so that
@@ -7160,6 +7505,8 @@ place_ready(
 	for (i = 0; i < axis_db_result_get_n_rows(result); i++)
 		g_ptr_array_add(items, item_of(result, i));
 	if (!place_holds(run, folder, ids->str, settling, pending, error))
+		return FALSE;
+	if (!alike_wait(run, items, error))
 		return FALSE;
 	by.folder = folder;
 	g_ptr_array_sort_with_data(items, by_book_and_format, &by);
@@ -7374,7 +7721,7 @@ folder_run(
 	if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET state = 'identifying', reason = NULL,"
 	        " reason_text = NULL, tries = 0, next_try_at = NULL, candidates = NULL, updated_at = now()"
 	        " WHERE root_id = $1::bigint AND kind = 'book' AND state = 'waiting' AND claim_name IS NULL"
-	        " AND book_id IS NULL AND reason IN ('no_book', 'several', 'isbn_differs', 'folder_differs')"
+	        " AND book_id IS NULL AND reason IN ('no_book', 'several', 'isbn_differs', 'folder_differs', 'folder_alike')"
 	        " AND match_rules < " G_STRINGIFY(AXIS_BOOKS_MATCH_RULES), 1, params, NULL, error)) {
 		close(top);
 		return FALSE;
@@ -8511,8 +8858,8 @@ notice_why(
 	if (strcmp(state, "duplicate") == 0 && g_strcmp0(reason, AXIS_BOOKS_IMPORT_FORCE_FAILED) == 0)
 		return "Axis could not file it in place of its book's file, as you asked, and the page says why";
 	if (strcmp(state, "duplicate") == 0 && cleanup)
-		return "it is a second copy of a book that has a file: Axis moves it to the recycle folder of its disk, and "
-			"the page says so if it cannot";
+		return "it is a second copy of a book that has a file: Axis moves it to the recycle folder of its disk once "
+			"it knows it to be a copy of the book's file, and the page says why if it does not";
 	if (strcmp(state, "duplicate") == 0)
 		return "its book already has a file, and Clean up after filing is off for this folder, so it stays there";
 	if (strcmp(state, "refused") == 0)
@@ -8526,6 +8873,9 @@ notice_why(
 		return "its ISBN is that of another book than it says it is: choose the book it is";
 	if (g_strcmp0(reason, "folder_differs") == 0)
 		return "its folders name another book than it says it is: choose its book";
+	if (g_strcmp0(reason, "folder_alike") == 0)
+		return "it and another file of its folder give no title of their own, and Axis cannot tell which of them is "
+			"the book: choose the book for the one that is it";
 	if (g_strcmp0(reason, "not_added") == 0)
 		return "its book is not in Books, and the folder does not add it: choose the book";
 	if (g_strcmp0(reason, "no_destination") == 0)

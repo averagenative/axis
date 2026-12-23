@@ -159,8 +159,19 @@ servers**. When you set another network, Axis forgets them all.
 ## What ends a stop
 
 When an operator removes or bans Axis, or the network or the channel refuses
-it, IRC stops. Nothing is sent, however long that takes. A notice and the card
-say what happened, in the operator's or the server's own words.
+it, IRC stops. Nothing is sent, however long that takes. A notice says what
+happened in Axis's own words, and the card has the operator's or the server's
+own words too.
+
+Those words often name Axis's nickname and your internet address, as a ban
+does: `Closing Link: saltmere_reader[~axis@198.51.100.23] (G-lined)`. Axis keeps
+them with the nickname as "Axis" and the address as `***`, and shows them only
+on the card, which only administrators see. A book's page, its manual search,
+its downloads and the notices say Axis's own sentence alone, such as "The
+network put Axis out." A notice can leave your house when you
+[get notices outside Axis](26-get-notices-outside-axis.md). Axis can't tell a
+host name that the network made of your address from a server's name, so such a
+name stays in the words on the card.
 
 1. Read what the card says, and the channel's rules.
 2. Ask the channel's operators whether Axis may come back.
@@ -193,11 +204,11 @@ that gives a bad file, or none, says nothing about the files of the others.
 | What you see | Why | What to do |
 | --- | --- | --- |
 | "Choose a nickname first." | IRC has no nickname. | Enter one, and save the settings. |
-| "The nickname saltmere_reader is in use at the network, and so are its variants." | Someone else has it, or another program of yours is still there. | Stop the other program, or choose another nickname. Axis tries again by itself, or at once when you select **Try the connection**. |
-| "The network gave Axis the nickname ...: the nickname ... belongs to someone else there." | The nickname is registered by another person, and the network renamed Axis. | Choose another nickname. |
+| "Axis's nickname is in use at the network, and so are its variants." | Someone else has it, or another program of yours is still there. | Stop the other program, or choose another nickname. Axis tries again by itself, or at once when you select **Try the connection**. |
+| "The network gave Axis another nickname: the one set here belongs to someone else there." | The nickname is registered by another person, and the network renamed Axis. | Choose another nickname. |
 | "The server at 192.0.2.7 has a certificate that Axis does not know. Nothing was sent." | The server signs its own certificate, or it isn't genuine. | See [Trust a server](#trust-a-server). |
 | "Axis was removed from the channel ... Nothing is sent until you act." | An operator removed Axis. The card has the operator's words. | See [What ends a stop](#what-ends-a-stop). |
-| "The network put Axis out: ..." | The network's server closed the connection with the words of a kill or a ban. | The same. |
+| "The network put Axis out: ..." | The network's server closed the connection with the words of a kill or a ban. The card shows the words, with Axis's nickname and your address taken out; other pages say only "The network put Axis out." | The same. |
 | "Axis is banned from the channel" or "The network has banned Axis" | The same, for good. The ban may be meant for your address and not for you, such as the address of a VPN that others use too. | Ask the operators. Axis doesn't look for a way around a ban, and another nickname isn't one. |
 | "The channel ... did not let Axis in: ..." | The channel refused Axis for a reason that Axis doesn't know. The card has the server's words. | Read them. Axis tries again after an hour, and stops after the third time in a row. |
 | "The network sends Axis to another channel, ..., and not to ..." | The channel forwards those that it doesn't let in. Axis left the other channel at once, and stopped. | Ask the channel's operators. |
@@ -236,7 +247,9 @@ card, and goes when its cause does.
 - The visit, the searches, the lists, the files, the stops and what ends them, a
   restart at each step, a clock that is put back, a database that is away when
   Axis is removed, and what Axis must not send are covered by the test suite
-  with a made-up network on the test machine (`tests/test-books-irc.c`).
+  with a made-up network on the test machine (`tests/test-books-irc.c`). So is
+  that the words of a ban are kept without the nickname and the address, and
+  that the manual search and the notice say Axis's own sentence.
 - The card, trusting a server, two administrators at once, the manual search and
   the notices are covered with a real database
   (`tests/test-web-books-sources.c`).

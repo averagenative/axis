@@ -17,7 +17,11 @@
  *    that, whatever is in the title or in the name;
  *  - one that says it of another question is not of the one in hand;
  *  - the words with which a server closes the connection are those of a kill
- *    when it says "Killed", whatever is around it.
+ *    when it says "Killed", whatever is around it;
+ *  - what is kept of the words (axis_books_irc_words_kept(), with the line of
+ *    the list as Axis's nickname) has no "@" and is UTF-8 when they are, and
+ *    Axis's own sentence of a stop (axis_books_irc_refusal_plain()) holds none
+ *    of what was quoted after it (add-books-module, task 12.2.2).
  *
  * Seeds (tests/fuzz/corpus/fuzz-irc-notice): every form of notice that
  * design.md, section 5b, names, for books whose titles have the bots' words.
@@ -133,6 +137,24 @@ check_put_out(const gchar *words)
 		FAIL("a kill is not read");
 }
 
+static void
+check_kept(
+	const gchar *words,
+	const gchar *nick
+){
+	const gchar *nicks[2] = { nick, NULL };
+	g_autofree gchar *kept = axis_books_irc_words_kept(words, nicks);
+	g_autofree gchar *refusal = g_strdup_printf("The network put Axis out: \"%s\".", kept);
+	g_autofree gchar *plain = axis_books_irc_refusal_plain(refusal);
+
+	if (strchr(kept, '@') != NULL)
+		FAIL("kept words with a \"@\"");
+	if (g_utf8_validate(words, -1, NULL) && !g_utf8_validate(kept, -1, NULL))
+		FAIL("kept words that are no UTF-8");
+	if (plain == NULL || strcmp(plain, "The network put Axis out.") != 0)
+		FAIL("Axis's own sentence with the network's words");
+}
+
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -150,5 +172,6 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	if (file != NULL)
 		check_file(file, notice);
 	check_put_out(notice);
+	check_kept(notice, n > 2 ? parts[2] : NULL);
 	return 0;
 }

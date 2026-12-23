@@ -4,8 +4,9 @@ This page shows you how to give Books an import folder: a folder that you
 copy ebook files into, and that Axis files them from. Axis waits until each
 file stops changing, checks it, finds its book, adds the book to Books when
 it isn't there yet, and moves the file into a Books folder that Axis keeps.
-It then cleans up after the book: a second copy of it, and the covers and
-other small files left beside it, go to the recycle folder of the disk, and
+It then cleans up after the book: a second copy of it that Axis knows to be
+one, and the covers and other small files left beside it, go to the recycle
+folder of the disk, and
 a folder left empty is removed. A file that Axis can't file stays where it
 is, and the **Import folder** page lists it with the reason. The example import folder is `books-import`
 on the disk at `/srv/media`, the example Books folder is `Books` on the same
@@ -232,11 +233,13 @@ folder, Axis cleans up after each book that it files:
 - **Second copies.** A file that Axis checked and matched to a book that
   has a file, with the same certainty that a move needs, is a second copy.
   When its format is the same as the book's file, or one that the folder's
-  format profile names after it, Axis moves it to the recycle folder,
-  wherever it is in the import folder, even at the top. The book's history
-  says "A second copy, MOBI, was removed from the import folder Book
-  import". Axis checks the book's files again right before the move. A
-  second copy of a better format waits for you.
+  format profile names after it, and Axis knows it to be a copy of the
+  book's file, Axis moves it to the recycle folder, wherever it is in the
+  import folder, even at the top. The book's history says "A second copy,
+  MOBI, was removed from the import folder Book import". Axis checks the
+  book's files again right before the move. A second copy of a better
+  format waits for you, and so does every copy that Axis doesn't know to
+  be one: see [Which second copy goes by itself](#which-second-copy-goes-by-itself).
 - **What is left of a book.** Once no book file is left in the folder that
   held a filed book, a second copy that Axis removed, or a file that you
   deleted, Axis moves the small files that go with a book from that folder
@@ -296,6 +299,97 @@ starts over. It never moves a file twice.
 The **Moved to the recycle folder** card of the **Import folder** page
 lists what Axis moved there and still keeps there, and until when it
 stays.
+
+### Which second copy goes by itself
+
+The match that files a book is good enough to file it, not to delete a
+file: a provider that doesn't list a sequel, a part or a translation of a
+book gives the book for it. So Axis removes a second copy by itself only
+when it knows that the copy is a copy of a file of the book that it sees on
+its disk now. In every doubt, the copy waits for you with the reason, and
+**Force import**, **Delete this file** and **Dismiss**.
+
+Right before the move, Axis looks at each file that the library lists for
+the book, on its disk, without following a link. When it sees none of them
+at its place, as when you deleted the book's file since the last scan, its
+disk is dead, or its library folder is renamed, the copy may be the only one
+there is. It waits with "This book has a file in the library's index, ...,
+but Axis cannot see it on its disk now", which names the file. Scan the
+library folder. Once the scan finds the file gone, Axis files the copy as
+the book's file by itself. Until then, Axis looks at the copy again once a
+file of the book changes in the library's index, and every hour.
+
+Of a file that Axis sees, the copy is a copy when either holds:
+
+- It has the same SHA-256 as the book's file: the very bytes.
+- All of these hold:
+  - The copy gives a title and an author of its own, inside it. Its name,
+    its folders and an ISBN alone are never enough.
+  - One of its authors is one of the book's, by the family name, as for the
+    match.
+  - Its title, whole, is the title that the book's file gives of itself, or
+    the book's title with the book's own subtitle while the book's file
+    gives the title without it. Case, accents, an apostrophe, a leading
+    article ("The", "A", "An") and a publisher's label at the end, word for
+    word ("A Novel", "A Novella", "A Thriller", "A Memoir", "A Mystery",
+    "A Romance"), may differ. Nothing else may be left out: no bracket, no
+    number, no series with a position, no part, volume or subtitle that only
+    one of them has.
+  - Its language is not another one than the book's file gives. A language
+    that either doesn't give, or that is "und", is no other one.
+  - It isn't clearly longer than the book's file: when both lengths are
+    counted the same way (two EPUB files, or two of AZW3, AZW and MOBI) and
+    the copy's is more than a quarter greater, it waits, since the book's
+    file may be a sample or cut short.
+
+The card of a copy that waits says which of these didn't hold, such as
+"Axis does not move this file to the recycle folder by itself, since it
+does not know that it is a copy of that one: its title is not the one of
+the file that Axis has".
+
+For a book whose file is "The Saltmere Ledger" by Ann Example, in English:
+
+| The second copy says | What happens |
+| --- | --- |
+| "The Saltmere Ledger" by Ann Example, an EPUB or a MOBI | Goes to the recycle folder |
+| "Saltmere Ledger", or "The Saltmere Ledger: A Novel" | Goes |
+| "The Saltmere Ledger", when the book's record has a subtitle that neither file gives | Goes |
+| "The Saltmere Ledger" by Bo Sample and Ann Example, beside a file by Ann Example and Bo Sample | Goes |
+| Anything, with the very bytes of the book's file | Goes |
+| "The Saltmere Ledger: Embers", "The Saltmere Ledger: Book Two" or "The Saltmere Ledger II" | Waits: its title is not the one of the file that Axis has |
+| "The Saltmere Ledger (The Saltmere Ledger #2)" or "(Saltmere Series Part 2 of 2)" | Waits: the same |
+| "The Saltmere Ledger: The Graphic Novel", "The Official Companion" or "Recipes from the Harbour" | Waits: the same |
+| "The Saltmere Ledger (Sample)" | Waits: the same |
+| "The Saltmere Ledger" in French | Waits: another language |
+| "The Saltmere Ledger" of more than a quarter more pages, both EPUB | Waits: the book's file may be a sample |
+| A PDF, or any file that gives no title or no author of its own | Waits: it says nothing of itself |
+| "The Saltmere Ledger" by another author | Waits: none of its authors is the book's |
+| A copy of a book whose file gives no title, such as a PDF | Waits: there is nothing to compare it with |
+| Any copy, while the book's file isn't seen on its disk | Waits, and is filed once a scan finds the book's file gone |
+
+A file may wait before this rule is asked, for a reason of its own, such as
+"Axis found no book that this file's ISBN, title and authors fit" for "The
+Saltmere Ledger II" when the provider doesn't list it. It waits all the
+same.
+
+Files that say nothing of themselves get one more rule before any of this,
+because their folders' names alone would make them the book:
+
+- Two files of one folder that give no title and no ISBN, and that fit one
+  book alike, such as `The Saltmere Ledger, part 1.pdf` and
+  `The Saltmere Ledger, part 2.pdf` in `Ann Example/The Saltmere Ledger`:
+  Axis can't tell which of them is the book, files neither, and both wait
+  with "This file and ..., in the same folder, give no title of their own".
+  Select **File it as this book** on the one that is the book: Axis files it,
+  and the other stays for you.
+- A file that gives no title, and whose own name says it is something else
+  than the book that its folders name, such as `maps.pdf`, `errata.pdf`,
+  `Map of Saltmere.pdf`, `exercises.pdf`, a teacher's or reading guide,
+  questions, an interview or a sample: Axis doesn't take it for that book,
+  and it waits with the book offered. A word that the folder's title has
+  too, as in `The Map of Salt/The Map of Salt.pdf`, doesn't count.
+- One such file alone in its folder is filed by its folders' names, as
+  before.
 
 With **Clean up after filing** cleared, Axis moves nothing out of the
 folder but the books that it files and the files that you delete, and
@@ -465,9 +559,15 @@ file without reading it, until fewer wait.
   the import folder and is listed on the **Import folder** page, and in the
   **Books** section of the **Duplicates** page.
 - With **Clean up after filing** selected, a second copy of the same or a
-  worse format goes to the recycle folder in the look that finds it, so there
-  is no time to select **Force import** for it. Clear the setting first when
-  you want such a file in place of the one that the book has.
+  worse format that Axis knows to be a copy goes to the recycle folder in the
+  look that finds it, so there is no time to select **Force import** for it.
+  Clear the setting first when you want such a file in place of the one that
+  the book has.
+- Nothing tells you outside the **Import folder** page and the book's
+  history that a second copy was removed: no notice is made for it. The
+  **Moved to the recycle folder** card lists it until it's deleted.
+- A copy of a book whose file is a PDF, or another file that gives no title,
+  always waits for you, since there is nothing to compare it with.
 - Axis cleans up covers and other small files only in the folder of a
   book and the folders below it. Covers and other small files at the top
   of the import folder, and in a folder above the folder of a book, stay.
@@ -495,6 +595,10 @@ file without reading it, until fewer wait.
 | "... which Books does not have, and this import folder does not add books" | **Add books that Books does not have yet** is cleared. | Select **File it as this book**, or select the option and save it: Axis then tries the file again. |
 | "... which this folder added to Books once and which was removed since" | You removed the book that the folder added for this file. | Select **File it as this book** to add it again, or **Dismiss**. |
 | "This book already has a file" | The book has a file. Axis gives a book one file and never replaces it by itself. **Clean up after filing** is cleared, or Axis couldn't move the file. | Select **Delete this file**, or **Dismiss** it. To use it in place of the book's file, select **Force import**. |
+| "Axis does not move this file to the recycle folder by itself, since it does not know that it is a copy of that one: ..." | The file may be another book, part, edition or language than the book's file, or say nothing of itself. The text says which rule of [Which second copy goes by itself](#which-second-copy-goes-by-itself) didn't hold. | Look at the file. Select **Delete this file** if it's a copy, **Force import** to use it in place of the book's file, or **Dismiss**. If it's another book, move it out of the import folder and add that book. |
+| "This book has a file in the library's index, ..., but Axis cannot see it on its disk now" | The book's file was deleted, moved or renamed since the last scan, its library folder or its disk is away, or the disk can't be read. | Scan the library folder that the text names. When the book's file is gone, Axis then files this file as the book's file by itself. When the disk is only away, bring it back: Axis looks again within an hour. |
+| "This file and ..., in the same folder, give no title of their own" | Two or more files of one folder say nothing of themselves, and the folder's names fit them all to one book, such as the parts of a book or a map beside it. | Select **File it as this book** on the file that is the book, and delete or dismiss the others. |
+| "The file gives no title of its own, and its name says that it is something else than ..." | The file says nothing of itself, and its name says it's a map, errata, a guide or the like, which Axis doesn't take for the book of its folder. | If it is that book, select **File it as this book**. Otherwise delete it, dismiss it, or leave it. |
 | "This book's file was handed to the ingest folder ... and waits to be taken" | The library application hasn't taken the book's file yet. | Wait until it has, or take the file back on the book's page. Then select **Try the import again**, or **Dismiss**. |
 | "The file is locked by DRM" | Axis doesn't remove DRM. | Select **Delete this file**, or **Dismiss** it. |
 | "Axis cannot read the file within its bounds ... it is broken, or was cut short" | The file is broken, or its copy stopped part of the way. | Copy the file again. Axis takes the new file. |
@@ -609,4 +713,15 @@ file without reading it, until fewer wait.
   made-up files. The cards of three made-up files were looked at in Chrome,
   400 and 1,400 pixels wide, from pages that a test saved. Not yet run with a
   built `axisd` or with real files.
+- The rule of which second copy goes by itself, on 2026-12-23, after an
+  attack on the import folder: covered by `tests/test-books-import-folder.c`
+  (the rows of the table above, with the copy put into the import folder
+  beside a filed book, but the copy by another author and the copy of a book
+  whose file gives no title; the book's file deleted by hand, moved into the
+  import folder, its Books folder renamed and its disk gone; and files that
+  say nothing beside a book, alone, in two parts and beside a map),
+  `tests/test-identify-books.c` (the rule itself, every row of the table
+  included), `tests/test-web-books.c` (the card of two files that say
+  nothing) and the fuzz target `fuzz-books-copy`, run for about 17 minutes.
+  Not yet run with a built `axisd` or with real files.
 - The rest of the page wasn't tried in a browser.

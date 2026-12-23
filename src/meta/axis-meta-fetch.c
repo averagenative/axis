@@ -324,6 +324,9 @@ axis_meta_fetch_config(
 	config.traffic = AXIS_OUTBOUND_TRAFFIC_METADATA;
 	/* An image (no credential) may be behind the provider's archive. */
 	config.redirect_hosts = image ? info->image_hosts : NULL;
+	/* The contact address is for the provider that asks for it: the host that
+	 * it sends Axis on to gets Axis's name alone. */
+	config.offsite_user_agent = USER_AGENT;
 	return config;
 }
 

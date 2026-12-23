@@ -28,8 +28,11 @@
  *
  * PDF: the header ("%PDF-" in the first 1024 bytes), the first 64 KiB
  * (where a linearized PDF has its first-page trailer) and the last 64 KiB,
- * which must hold "%%EOF"; an /Encrypt in either is locked.  Nothing else
- * of a PDF is read: it says nothing of its title here.
+ * which must hold "%%EOF", and the 64 KiB from where its last "startxref"
+ * points (the dictionary of a cross-reference stream, which is the trailer of
+ * a PDF of many objects and may be further from the end); an /Encrypt in any
+ * of them is locked.  Nothing else of a PDF is read: it says nothing of its
+ * title here.
  *
  * What a page of the import folder tells of a file besides
  * (axis_book_file_inside()): how long it is, from the sizes that it states and

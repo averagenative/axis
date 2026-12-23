@@ -313,6 +313,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/compat/axis-compat-jellyfin.c $(SRCDIR)/compat/axis-compat-reasons.c \
                     $(SRCDIR)/compat/axis-compat-evidence.c $(SRCDIR)/compat/axis-compat-verdict.c \
                     $(SRCDIR)/compat/axis-compat-path.c $(SRCDIR)/core/axis-http-origin.c \
+                    $(SRCDIR)/core/axis-http-blank.c \
                     $(SRCDIR)/api/axis-worker-proto.c $(SRCDIR)/api/axis-portal-proto.c \
                     $(SRCDIR)/api/axis-api-read.c \
                     $(SRCDIR)/storage/axis-storage-open.c \

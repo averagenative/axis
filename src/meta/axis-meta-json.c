@@ -10,6 +10,9 @@
 
 #include <string.h>
 
+#include "core/axis-http-blank.h"
+#include "library/axis-library-name.h"
+
 gboolean
 axis_meta_json_unreadable(
 	const gchar  *label,
@@ -157,10 +160,42 @@ signin_code(const gchar *code)
 	return code != NULL && g_strv_contains(codes, code);
 }
 
+/* What the provider said, as it may be kept: each of @secrets, and each part
+ * of one of AXIS_META_SECRET_PART_BYTES or more, blanked out before the cut
+ * to @max_chars (after it, a secret cut short would no longer be found). */
+static gchar *
+said_without(
+	const gchar         *text,
+	const gchar *const  *secrets,
+	guint                max_chars
+){
+	gsize longest = 0;
+	gchar *bounded;
+	gchar *clean;
+	guint i;
+
+	if (text == NULL)
+		return NULL;
+	for (i = 0; secrets != NULL && secrets[i] != NULL; i++)
+		longest = MAX(longest, strlen(secrets[i]));
+	if (longest == 0)
+		return axis_meta_clean_text(text, max_chars);
+	/* (As far as axis_meta_clean_text() reads, and as far again as the
+	 * longest secret is long.) */
+	bounded = axis_library_text_clean(text, (guint)MIN((gsize)max_chars * 4 + 16 + longest, (gsize)G_MAXUINT / 8));
+	for (i = 0; secrets[i] != NULL; i++)
+		bounded = axis_http_blank_secret(bounded, secrets[i], AXIS_META_SECRET_PART_BYTES, FALSE);
+	clean = axis_meta_clean_text(bounded, max_chars);
+	memset(bounded, 0, strlen(bounded));
+	g_free(bounded);
+	return clean;
+}
+
 gboolean
 axis_meta_json_graphql_refused(
 	const gchar             *label,
 	const AxisJsonNode      *root,
+	const gchar *const      *secrets,
 	AxisMetaGraphqlRefusal  *kind,
 	GError                 **error
 ){
@@ -189,11 +224,16 @@ axis_meta_json_graphql_refused(
 		axis_meta_json_unreadable(label, error, "its first error is not an object");
 		return TRUE;
 	}
-	message = axis_meta_clean_text(axis_json_string(axis_json_member(first, "message")),
+	message = said_without(axis_json_string(axis_json_member(first, "message")), secrets,
 		AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS);
 	extensions = axis_json_member(first, "extensions");
-	if (axis_json_type(extensions) == AXIS_JSON_OBJECT)
-		code = code_of(axis_json_string(axis_json_member(extensions, "code")));
+	if (axis_json_type(extensions) == AXIS_JSON_OBJECT) {
+		/* (A secret blanked out leaves "***", which is no code.) */
+		g_autofree gchar *said = said_without(axis_json_string(axis_json_member(extensions, "code")), secrets, 40);
+
+		code = said != NULL && g_strcmp0(said, axis_json_string(axis_json_member(extensions, "code"))) == 0 ?
+			code_of(said) : NULL;
+	}
 	if (schema_code(code)) {
 		g_autofree gchar *why = g_strdup_printf(AXIS_META_GRAPHQL_SCHEMA_WHY "%s: %s", label,
 			message != NULL ? message : "it gave no message");
@@ -223,6 +263,7 @@ axis_meta_json_graphql_answered(
 	const gchar             *label,
 	const gchar             *data,
 	gsize                    length,
+	const gchar *const      *secrets,
 	AxisMetaGraphqlRefusal  *kind,
 	GError                 **error
 ){
@@ -240,7 +281,7 @@ axis_meta_json_graphql_answered(
 	if (doc == NULL)
 		return TRUE;
 	refused = axis_json_type(axis_json_doc_get_root(doc)) == AXIS_JSON_OBJECT &&
-		axis_meta_json_graphql_refused(label, axis_json_doc_get_root(doc), kind, error);
+		axis_meta_json_graphql_refused(label, axis_json_doc_get_root(doc), secrets, kind, error);
 	axis_json_doc_free(doc);
 	return !refused;
 }

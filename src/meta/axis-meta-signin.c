@@ -854,6 +854,26 @@ query_once(
 		gsize length = 0;
 		const gchar *data = g_bytes_get_data(*body, &length);
 		AxisMetaGraphqlRefusal kind = AXIS_META_GRAPHQL_ANSWERED;
+		gchar *refresh = stored_refresh(fetch->meta, provider);
+		gchar *spare;
+		const gchar *secrets[4];
+		guint n = 0;
+		gboolean answered;
+
+		/* What the provider says in its errors may give back a token: none of
+		 * Axis's is kept or shown, whole or in part (add-books-module, 12.5). */
+		g_mutex_lock(&s->lock);
+		spare = g_strdup(s->spare_refresh);
+		g_mutex_unlock(&s->lock);
+		secrets[n++] = access;
+		if (refresh != NULL)
+			secrets[n++] = refresh;
+		if (spare != NULL)
+			secrets[n++] = spare;
+		secrets[n] = NULL;
+		answered = axis_meta_json_graphql_answered(info->label, data, length, secrets, &kind, &local);
+		axis_meta_secret_free(refresh);
+		axis_meta_secret_free(spare);
 
 		/* A 2xx is an answer for the limiter, whatever its "errors" say: an
 		 * error that the question no longer fits the schema cannot be read;
@@ -862,7 +882,7 @@ query_once(
 		 * question (add-books-module, design.md, "Reading Hardcover's
 		 * answers"). */
 		axis_meta_limiter_answered(provider->limiter);
-		if (!axis_meta_json_graphql_answered(info->label, data, length, &kind, &local)) {
+		if (!answered) {
 			g_clear_pointer(body, g_bytes_unref);
 			axis_http_response_clear(&response);
 			if (kind != AXIS_META_GRAPHQL_SIGNIN) {

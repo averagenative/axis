@@ -295,5 +295,19 @@ $(FUZZ_SERVED): $(TESTDIR)/fuzz/fuzz-book-chapter-served.c $(SRCDIR)/modules/boo
 		$(TESTDIR)/fuzz/fuzz-book-chapter-served.c $(SRCDIR)/modules/books/axis-books-read-page.c \
 		$(FUZZ_LIB_OBJECTS) $(HTMX_LIB) $(FUZZ_LIBS) $(shell pkg-config --libs libsoup-3.0)
 
+# The target for the rule of a second copy of a book links the module's two
+# files that hold it and the matcher's reading of titles
+# (src/modules/books/axis-books-said.c and axis-books-match.c), whose few
+# calls into the database and the metadata layer the target stands in for:
+# its own rule too.
+FUZZ_COPY        := $(FUZZ_OUTDIR)/fuzz-books-copy
+$(FUZZ_COPY): $(TESTDIR)/fuzz/fuzz-books-copy.c $(SRCDIR)/modules/books/axis-books-said.c \
+              $(SRCDIR)/modules/books/axis-books-match.c $(FUZZ_LIB_OBJECTS) $(FUZZ_HEADERS) | $(HTMX_LIB)
+	@mkdir -p $(dir $@)
+	$(ECHO) "  FUZZLD  $@"
+	$(Q)$(FUZZ_CC) $(FUZZ_CFLAGS) -std=gnu11 $(HTMX_CFLAGS) $(shell pkg-config --cflags libsoup-3.0) -o $@ \
+		$(TESTDIR)/fuzz/fuzz-books-copy.c $(SRCDIR)/modules/books/axis-books-said.c \
+		$(SRCDIR)/modules/books/axis-books-match.c $(FUZZ_LIB_OBJECTS) $(FUZZ_LIBS)
+
 .PHONY: FORCE
 FORCE:
