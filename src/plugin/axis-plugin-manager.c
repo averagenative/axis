@@ -2451,6 +2451,10 @@ axis_plugin_manager_new(
 	g_atomic_int_set(&axis_plugin_stopped_bits, 0);
 	look(self);
 	g_atomic_pointer_set(&axis_plugin_current, self);
+	/* A stop that came until now found no manager to cancel; one that comes
+	 * from now on does. */
+	if (config->stop != NULL && g_atomic_int_get(config->stop) != 0)
+		axis_plugin_manager_cancel(self);
 	if (self->safe) {
 		guint i;
 

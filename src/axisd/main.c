@@ -1025,7 +1025,7 @@ typedef struct
 	AxisPluginManager       *manager;
 	GError                  *error;
 	gint                     done; /* atomic */
-	gboolean                 stopped;
+	gint                     stopped; /* atomic */
 } PluginsMaking;
 
 static gpointer
@@ -1042,7 +1042,8 @@ make_plugins_thread(gpointer data)
 static gboolean
 on_making_signal(gpointer data)
 {
-	((PluginsMaking *)data)->stopped = TRUE;
+	/* In this order: the manager looks at it once it can be found. */
+	g_atomic_int_set(&((PluginsMaking *)data)->stopped, 1);
 	axis_plugin_manager_cancel(NULL);
 	return G_SOURCE_CONTINUE;
 }
@@ -1051,21 +1052,24 @@ on_making_signal(gpointer data)
  * (/livez), and a signal ends it. */
 static AxisPluginManager *
 make_plugins(
-	const AxisPluginConfig  *config,
-	gboolean                *stopped,
-	GError                 **error
+	AxisPluginConfig  *config,
+	gboolean          *stopped,
+	GError           **error
 ){
-	PluginsMaking making = { config, NULL, NULL, 0, FALSE };
+	PluginsMaking making = { config, NULL, NULL, 0, 0 };
 	guint sigint_id = add_signal_source(SIGINT, on_making_signal, &making);
 	guint sigterm_id = add_signal_source(SIGTERM, on_making_signal, &making);
-	GThread *thread = g_thread_new("axis-plugins", make_plugins_thread, &making);
+	GThread *thread;
 
+	config->stop = &making.stopped;
+	thread = g_thread_new("axis-plugins", make_plugins_thread, &making);
 	while (!g_atomic_int_get(&making.done))
 		g_main_context_iteration(NULL, TRUE);
 	g_thread_join(thread);
+	config->stop = NULL;
 	remove_signal_source(sigint_id);
 	remove_signal_source(sigterm_id);
-	*stopped = making.stopped;
+	*stopped = making.stopped != 0;
 	if (making.error != NULL)
 		g_propagate_error(error, making.error);
 	return making.manager;

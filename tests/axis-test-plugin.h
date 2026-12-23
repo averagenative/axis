@@ -48,6 +48,7 @@ typedef struct
 	gboolean           confined_only; /* scripts may not run unconfined */
 	const gchar *const *own_sha256; /* as AxisPluginConfig's; nullable */
 	guint              load_ms; /* a plugin's load (0: a minute) */
+	gint               stop;    /* the daemon was told to stop before the manager was made */
 } AxisTestPlugins;
 
 /* Run once over the database that each case gets a copy of; set before the

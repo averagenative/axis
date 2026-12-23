@@ -235,6 +235,7 @@ axis_test_plugins_start(AxisTestPlugins *fx)
 	config.safe = fx->safe;
 	config.scripts_unconfined = !fx->confined_only;
 	config.checker = AXISD_PATH;
+	config.stop = &fx->stop;
 	fx->manager = axis_plugin_manager_new(&config, &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(fx->manager);
