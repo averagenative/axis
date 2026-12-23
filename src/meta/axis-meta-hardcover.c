@@ -126,9 +126,10 @@ ask(
  * many, why the first was and its Hardcover id, and the works left out are
  * noted on @fetch.  An answer whose books are what a search or a find
  * gives (@books) and that left some out makes the lookup partly read
- * (axis_meta_fetch_note_partly()).  The messages hold no token (they are
- * Axis's own words, and the first error's cleaned message).  Clears @left;
- * returns @ok.
+ * (axis_meta_fetch_note_partly()).  The messages are Axis's own words and
+ * the first error's cleaned message, from which the sign-in's query blanked
+ * out Axis's tokens, whole or in part, before it was cut
+ * (axis_meta_json_graphql_answered()).  Clears @left; returns @ok.
  */
 static gboolean
 answer_read(

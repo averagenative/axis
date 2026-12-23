@@ -88,6 +88,10 @@ axis_meta_json_year_of(const gchar *date);
 /* The most characters of a provider's own message that are kept. */
 #define AXIS_META_GRAPHQL_MESSAGE_MAX_CHARS 200
 
+/* The shortest part of a secret that is blanked out of what a provider said:
+ * a token given back cut short is still a token (add-books-module, 12.5). */
+#define AXIS_META_SECRET_PART_BYTES 12
+
 /**
  * AxisMetaGraphqlRefusal:
  * @AXIS_META_GRAPHQL_ANSWERED: the answer has no errors
@@ -114,6 +118,10 @@ typedef enum
  * axis_meta_json_graphql_refused:
  * @label: the provider's name for people
  * @root: the answer's top object
+ * @secrets: (nullable) (array zero-terminated=1): what Axis sent that must
+ *   not be kept or shown (an access token, a refresh token): each, and each
+ *   part of one of %AXIS_META_SECRET_PART_BYTES bytes or more, is blanked out
+ *   of the message before it is cut, and a code that holds one is dropped
  * @kind: (out) (optional): what the errors mean
  *
  * Whether a GraphQL answer says the question was not answered: a list
@@ -138,6 +146,7 @@ gboolean
 axis_meta_json_graphql_refused(
 	const gchar             *label,
 	const AxisJsonNode      *root,
+	const gchar *const      *secrets,
 	AxisMetaGraphqlRefusal  *kind,
 	GError                 **error
 );
@@ -152,6 +161,7 @@ axis_meta_json_graphql_answered(
 	const gchar             *label,
 	const gchar             *data,
 	gsize                    length,
+	const gchar *const      *secrets,
 	AxisMetaGraphqlRefusal  *kind,
 	GError                 **error
 );

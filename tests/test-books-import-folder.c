@@ -1688,8 +1688,29 @@ test_folder_names_differ(Fixture *fx, gconstpointer data)
 	g_assert_false(exists(filed));
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
 
-	/* A choice whose record cannot be written adds no book. */
+	/* A film or a series is no book, though its id is sent as the choice
+	 * (add-books-module, task 12.4): refused, nothing added, and the file
+	 * still waits for its book. */
 	id = item_of(fx, "Ann Example/The Saltmere Ledger/lantern-hours.epub");
+	{
+		static const gchar *const kinds[] = { "film", "series" };
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(kinds); i++) {
+			g_autofree gchar *sql = g_strdup_printf("INSERT INTO meta_title (kind, title, provider, provider_id) VALUES ('%s',"
+				" 'Made-up Harbour Lights', 'tmdb', '99%u') RETURNING id", kinds[i], i);
+			gint64 other = n(fx, sql);
+
+			g_assert_false(axis_books_import_item_choose(fx->books, id, other, "root", &error));
+			g_assert_error(error, AXIS_BOOKS_ERROR, AXIS_BOOKS_ERROR_INVALID);
+			g_assert_cmpstr(error->message, ==, "that title is not a book");
+			g_clear_error(&error);
+		}
+	}
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book"), ==, 0);
+	expect_state(fx, "Ann Example/The Saltmere Ledger/lantern-hours.epub", "waiting folder_differs");
+
+	/* A choice whose record cannot be written adds no book. */
 	title = n(fx, "SELECT (candidates->0->>'t')::bigint FROM book_import_item");
 	axis_test_db_exec(fx->t->db, "CREATE FUNCTION test_refuse_choice() RETURNS trigger LANGUAGE plpgsql AS $$"
 		" BEGIN IF OLD.state = 'waiting' AND NEW.state = 'identifying' THEN RAISE EXCEPTION 'refused for the test';"

@@ -235,6 +235,22 @@ typedef struct
 void
 axis_books_source_fault_clear(AxisBooksSourceFault *fault);
 
+/* @text (transfer full) with @source's key blanked out, in any case of letters:
+ * what the source said, or an address that it gave, may hold it, and no text
+ * that is kept or logged does (add-books-module, 12.5). */
+gchar *
+axis_books_source_without_key(
+	const AxisBooksSource *source,
+	gchar                 *text
+);
+
+/* The same for @fault's text, in place. */
+void
+axis_books_source_fault_blank(
+	const AxisBooksSource *source,
+	AxisBooksSourceFault  *fault
+);
+
 /* What a request that failed means: for a search a redirect elsewhere, or a
  * page that is not there, is a host that is not the source's; for a file it is
  * the release's.  @reached: the source answered another request of the same

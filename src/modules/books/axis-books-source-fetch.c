@@ -1230,8 +1230,11 @@ fetch_through(
 		axis_http_response_clear(&response);
 		reached = TRUE;
 		verdict = axis_def_source_fetch_read(steps, g_bytes_get_data(body, NULL), g_bytes_get_size(body), &means, &problem);
-		if (problem != NULL)
-			g_debug("books: %s: %s", source->name, problem);
+		if (problem != NULL) {
+			g_autofree gchar *said = axis_books_source_without_key(source, g_strdup(problem));
+
+			g_debug("books: %s: %s", source->name, said);
+		}
 		bad = axis_books_source_fault_of_answer(source, request.host, verdict, means, &f->fault);
 		axis_def_source_request_clear(&request);
 		axis_def_source_fetch_quota(steps, &left, &day);
@@ -1243,6 +1246,8 @@ fetch_through(
 	if (steps == NULL)
 		fault_source(f, g_strdup_printf("%s cannot give it: %s.", source->name, why != NULL ? why :
 			"its definition cannot be used"));
+	/* (What the source said, or an address that it gave, may hold its key.) */
+	axis_books_source_fault_blank(source, &f->fault);
 	/* What the source did, for its row. */
 	if ((way == WAY_FAILED && !axis_books_source_note(f->books, source, &f->fault, error)) ||
 	    (way == WAY_DONE && !axis_books_source_note_answer(f->books, source, error)))
@@ -1322,6 +1327,8 @@ go_ways(
 			way = fetch_through(f, one->source, error);
 		else
 			fault_source(f, g_strdup(one->why));
+		/* Whatever way it ended, its key is in nothing that is kept or logged. */
+		axis_books_source_fault_blank(one->source, &f->fault);
 		if (way != WAY_FAILED && way != WAY_HELD)
 			return way;
 		/* Axis's own disk would fail the next way too. */

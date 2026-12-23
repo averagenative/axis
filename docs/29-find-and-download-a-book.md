@@ -93,7 +93,9 @@ To set the address:
 Axis sends the address with each request to Open Library, and to each direct
 source that asks for one while you have that source switched on. Of the sources
 that come with Axis, only Project Gutenberg asks. The card of a source says so
-before you switch it on. Axis sends the address to no one else.
+before you switch it on. Axis sends the address to no one else: when Open
+Library sends Axis on to another host for a cover, such as the Internet
+Archive, Axis names itself there without the address.
 
 ## Sign Axis in to Hardcover
 
@@ -122,7 +124,8 @@ card doesn't say which account it is signed in with.
 
 Axis keeps what Hardcover gives it as secrets. They are on no page, in no
 log line and in no output of `axisd --check-database`, and the **Settings**
-page doesn't list them.
+page doesn't list them. If Hardcover ever repeats one in an error, whole or in
+part, Axis blanks it out before it keeps or shows the error.
 
 ### What changes when Axis is signed in
 
@@ -882,6 +885,11 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   and the ISBN of a study guide are covered by the same three programs on
   2026-12-23, with made-up names and a stand-in Hardcover. Not run against
   the real Hardcover, or with real files.
+- That the contact address is not sent to the host of a cover behind Open
+  Library's redirect, and that a token that Hardcover repeats in an error is
+  blanked out, are covered by the test suite on 2026-12-23
+  (`tests/test-http.c`, `tests/test-meta-hardcover.c`), not against the real
+  services.
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,

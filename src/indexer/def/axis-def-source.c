@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "core/axis-http-blank.h"
 #include "download/axis-download-model.h"
 #include "indexer/def/axis-def-filter.h"
 #include "indexer/def/axis-def-private.h"
@@ -1076,6 +1077,32 @@ format_of(const gchar *text)
 	return clean != NULL ? g_ascii_strdown(clean, -1) : NULL;
 }
 
+/* Whether a text of @result holds @key. */
+static gboolean
+holds_key(
+	const AxisDefSourceResult *result,
+	const gchar               *key
+){
+	const gchar *const texts[] = { result->title, result->authors, result->language, result->format, result->id,
+		result->isbn };
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	if (key == NULL)
+		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(texts); i++) {
+		if (axis_http_holds_secret(texts[i], key, TRUE))
+			return TRUE;
+	}
+	g_hash_table_iter_init(&iter, result->fields);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		if (axis_http_holds_secret(value, key, TRUE))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* One row of an answer (AxisDefRowFunc). */
 static gboolean
 take_row(
@@ -1127,6 +1154,13 @@ take_row(
 	while (g_hash_table_iter_next(&iter, NULL, &value)) {
 		if (strlen(value) > AXIS_DEF_SOURCE_MAX_VALUE)
 			g_hash_table_iter_remove(&iter);
+	}
+	/* A row that gives the source's key back is no release of a book: left out,
+	 * so that the key is in no list (add-books-module, 12.5).  (In any case of
+	 * letters, as everywhere it is blanked out.) */
+	if (holds_key(result, self->site.key)) {
+		axis_def_source_result_free(result);
+		return FALSE;
 	}
 	/* The MD5 as it was checked, for a source that takes it. */
 	g_hash_table_replace(result->fields, g_strdup("md5"), g_strdup(result->md5 != NULL ? result->md5 : ""));

@@ -1913,6 +1913,7 @@ book_of_work(
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *shown = NULL;
 	g_autofree gchar *book = NULL;
+	g_autoptr(AxisDbResult) kind = NULL;
 	g_autoptr(AxisDbResult) existing = NULL;
 	g_autoptr(AxisDbResult) made = NULL;
 	g_autoptr(AxisDbResult) marked = NULL;
@@ -1924,6 +1925,13 @@ book_of_work(
 
 	*not_added = FALSE;
 	params[0] = title;
+	/* A film or a series is no book, whichever way its id comes (a person's
+	 * Choose too): as the add form refuses it. */
+	if (!axis_db_conn_exec(run->conn, "SELECT 1 FROM meta_title WHERE id = $1::bigint AND kind = 'book'", 1, params, &kind,
+	        error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(kind) == 0)
+		return invalid(error, "that title is not a book");
 	if (!axis_db_conn_exec(run->conn, "SELECT id FROM book WHERE title_id = $1::bigint", 1, params, &existing, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(existing) == 0) {
