@@ -49,7 +49,12 @@
  *   quota: {left: account.left, day: account.a_day, renews: 24}
  *
  * A source whose host is a setting may say in "host-help" how a person finds
- * it (no address in it: the page shows it beside the field).
+ * it (no address in it: the page shows it beside the field), and name in
+ * "host-status" a page of somebody else that shows which hosts answer now:
+ *
+ *   host-status: {address: "https://status.example.org/", says: A sentence.}
+ *
+ * Axis shows a link to it beside the field, and never asks it itself.
  *
  *  - The fields of a result that Axis reads are title (needed), authors,
  *    year, language, format, size, md5, sha1, sha256, isbn and id; every
@@ -234,6 +239,8 @@ typedef struct
  * @host_setting: its host is a setting with no default
  * @host_help: (nullable): how a person finds the host to set, in the
  *   definition's words
+ * @host_status, @host_status_says: (nullable): the address of a page that
+ *   shows which of the source's hosts answer, and what to know of it
  * @searches_minute, @searches_day, @fetches_minute, @fetches_day, @wait_s:
  *   its limits
  * @takes_key: it takes a key, a secret sent only to its hosts
@@ -258,6 +265,8 @@ typedef struct
 	GPtrArray          *hosts;
 	gboolean            host_setting;
 	gchar              *host_help;
+	gchar              *host_status;
+	gchar              *host_status_says;
 	guint               searches_minute;
 	guint               searches_day;
 	guint               fetches_minute;

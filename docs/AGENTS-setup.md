@@ -116,7 +116,8 @@ After that, each of these is optional and has its own page:
 - **A direct source of books is the person's decision.** Don't install one or
   switch one on because it would find more. What its terms and the law allow
   is the person's to answer for. Axis has no address of Library Genesis:
-  don't look for one or suggest one. The person gives it.
+  don't look for one or suggest one. The person gives it. The source's card
+  links to a page that shows which addresses answer, for the person to open.
 - **IRC is the person's decision, and more so.** Everyone in the channel sees
   the nickname and the titles, and programs have been banned there. Don't choose
   the nickname, switch IRC on, or trust a server for the person. Others in the

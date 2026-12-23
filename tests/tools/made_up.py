@@ -136,6 +136,9 @@ NAMED_HOSTS = (
     # Open Library's covers are served from; hardcover.app is where an
     # administrator approves the project's Hardcover client.
     "openlibrary.org", "archive.org", "hardcover.app",
+    # The status page that the card of Library Genesis links to: it shows which
+    # addresses answer, so that the project names none.
+    "open-slum.org",
     # The sites supported by name (A18, A58), the mirrors and caches their
     # design names, and the public trackers a magnet link is given.
     "apibay.org", "thepiratebay.org", "yts.mx", "yts.gg", "yts.pw", "movies-api.accel.li", "eztvx.to",

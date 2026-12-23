@@ -33,9 +33,9 @@ You need:
 - An administrator account. Only administrators see **Book sources**.
 - The Books module switched on, a library folder for Books, and a book in
   **Books**. See [Find and download a book](29-find-and-download-a-book.md).
-- A library folder of the kind **Downloads** on a disk that Axis can write
-  to. Axis fetches a file into its own work folder, `.axis-work`, on that
-  disk, before it files the book. See
+- A disk that Axis can write to. Axis fetches a file into its own work folder,
+  `.axis-work`, on the disk of your **Downloads** folder, or on the disk of the
+  book's library folder when you have no **Downloads** folder. See
   [Add disks and library folders](02-add-disks-and-library-folders.md).
 - **Read-only storage** switched off in **Settings**.
 - For Library Genesis: the address of the site that you use. Axis has none,
@@ -59,9 +59,12 @@ You need:
    3. Copy the address, or the part between `https://` and the next slash,
       such as `books.example.org`.
 
-   If you don't know an address, an encyclopedia's article on Library
-   Genesis usually names the ones in use. Beware of sites that only look
-   like it.
+   If you don't know an address, or yours stopped working, select
+   **open-slum.org** on the card. That page isn't part of Axis. It lists the
+   addresses of several libraries, and shows which of them answer now. Use one
+   under Library Genesis that it shows as **UP**. Axis can't use one that it
+   marks **PROTECTED**, because that one only answers a browser. Beware of
+   sites that only look like Library Genesis.
 
 4. Enter it in **Host**, and select **Save the host**. When you paste a whole
    address, Axis leaves out the `https://` and what follows the name, and the
@@ -177,9 +180,9 @@ has arrived is imported as ever, and the books that you have stay.
 | What you see | Why | What to do |
 | --- | --- | --- |
 | "Its host is not set." | Axis has no default host for the source, because its addresses change. | [Find the host](#set-up-library-genesis), and save it. |
-| "books.example.org does not answer as Library Genesis does, and may be parked or seized. Set another host for it." | The host answered with a page that isn't the source's: its owner lost it, a court took it, or it's another kind of site. | Open the host in your browser. If the site moved, save its new host. If it works there, its address must have `/index.php?req=` in it after a search. |
+| "books.example.org does not answer as Library Genesis does, and may be parked or seized. Set another host for it." | The host answered with a page that isn't the source's: its owner lost it, a court took it, or it's another kind of site. | Open the host in your browser. If the site moved, find its new host with the link beside **Host**, and save it. If it works there, its address must have `/index.php?req=` in it after a search. |
 | "Library Genesis answered with a browser challenge, which Axis does not pass." | The host asks its visitors to prove that they use a browser. Axis never passes such a challenge, and no setting makes it. | Use a host of the source that doesn't ask, or switch the source off. |
-| "Library Genesis could not be reached: ..." | The host is down, slow, or your provider blocks it. | Nothing: Axis tries again after an hour, or after 10 minutes when it was too slow. If it stays so, open the host in your browser, and set another one. |
+| "Library Genesis could not be reached: ..." | The host is down, slow, or your provider blocks it. | Nothing: Axis tries again after an hour, or after 10 minutes when it was too slow. If it stays so, look on the page that the card links to beside **Host** whether the host answers others, and set another one. |
 | "Library Genesis asked Axis to wait" | The source asked for a pause. | Nothing. Axis asks again when the time is up. |
 | "Library Genesis has given its 25 files of the day" | Axis reached the most files that it fetches from the source in a day. | Nothing. The book waits, and Axis searches for it again when the day ends, at 00:00 UTC. Another indexer's release is taken meanwhile if there is one. |
 | A book's release says "it waits: ..." | The source can't give the file now, or gave an error for it a while ago. | Nothing. The text says from when Axis tries again. Once the source is asked again, **Grab this one** in a **Manual search** tries without waiting for the day to end. |

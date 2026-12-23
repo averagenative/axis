@@ -574,6 +574,8 @@ axis_books_source_info_free(AxisBooksSourceInfo *info)
 	g_free(info->hosts);
 	g_free(info->host);
 	g_free(info->host_help);
+	g_free(info->host_status);
+	g_free(info->host_status_says);
 	g_free(info->needs);
 	g_free(info->key_label);
 	g_free(info->key_address);
@@ -624,9 +626,17 @@ info_of(const AxisBooksSource *source)
 	info->needs = not_set_up(source);
 	{
 		const Shipped *shipped = shipped_find(source->definition_id);
+		const AxisDefSource *latest = shipped != NULL ? shipped->def : source->def;
 
 		info->shipped_version = shipped != NULL ? shipped->def->def->version : 0;
 		info->newer = info->shipped_version > source->version;
+		/* (A link for a person, and nothing that Axis asks or reads by: that of
+		 * the definition that comes with Axis shows without an update, which
+		 * would switch the source off.) */
+		if (latest != NULL) {
+			info->host_status = g_strdup(latest->host_status);
+			info->host_status_says = g_strdup(latest->host_status_says);
+		}
 	}
 	info->quota_left = source->quota_left;
 	info->quota_day = source->quota_day;

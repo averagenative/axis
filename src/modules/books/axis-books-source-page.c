@@ -330,6 +330,21 @@ host_form(
 
 	add_revision(form, info);
 	ADD(form, axis_web_storage_text_field(id, "Host", "host", again ? typed->host : info->host, "books.example.org", help));
+	if (info->host_status != NULL) {
+		g_autoptr(GUri) uri = g_uri_parse(info->host_status, G_URI_FLAGS_NONE, NULL);
+		HtmxP *which = htmx_p_new();
+
+		htmx_element_add_class(HTMX_ELEMENT(which), "help");
+		ADD(which, span_text("Which addresses answer now: see "));
+		ADD(which, link_out(info->host_status, uri != NULL ? g_uri_get_host(uri) : info->host_status));
+		ADD(which, span_text("."));
+		if (info->host_status_says != NULL) {
+			g_autofree gchar *says = g_strconcat(" ", info->host_status_says, NULL);
+
+			ADD(which, span_text(says));
+		}
+		ADD(form, which);
+	}
 	if (info->host_help != NULL) {
 		g_autofree gchar *where = g_strdup_printf("Where to find it: %s", info->host_help);
 

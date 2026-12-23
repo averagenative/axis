@@ -5,6 +5,7 @@ kind: other
 terms: {automated: not-stated}
 host: setting
 host-help: The part between https:// and the next slash.
+host-status: {address: "https://status.example.org/", says: It lists others too.}
 takes: md5
 fetch:
   - path: /page
