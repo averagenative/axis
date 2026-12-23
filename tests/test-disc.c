@@ -394,6 +394,20 @@ test_ifo_short_part(void)
 	fake_sets_free(sets);
 }
 
+/* The first @length bytes of @data in a block of exactly that length, so that
+ * the sanitizer sees any byte read past them (none is a block of one byte,
+ * since a parser is not given NULL). */
+static guint8 *
+exactly(
+	const guint8 *data,
+	gsize         length
+){
+	guint8 *copy = g_malloc(MAX(length, 1));
+
+	memcpy(copy, data, length);
+	return copy;
+}
+
 /* Every prefix of both files, and the files with their bytes changed one at
  * a time and at random: read or refused, never read outside. */
 static void
@@ -424,10 +438,8 @@ test_ifo_truncated_and_hostile(void)
 	vts_data = g_bytes_get_data(vts_bytes, &vts_length);
 
 	for (cut = 0; cut <= MAX(vmg_length, vts_length); cut += cut < 4096 ? 1 : 7) {
-		/* A copy of exactly that length, so that the sanitizer sees any
-		 * byte read past it. */
-		g_autofree guint8 *a = g_memdup2(vmg_data, MIN(cut, vmg_length) + 1);
-		g_autofree guint8 *b = g_memdup2(vts_data, MIN(cut, vts_length) + 1);
+		g_autofree guint8 *a = exactly(vmg_data, MIN(cut, vmg_length));
+		g_autofree guint8 *b = exactly(vts_data, MIN(cut, vts_length));
 		g_autofree gchar *problem = NULL;
 		g_autoptr(AxisDiscVts) vts = NULL;
 		AxisDiscVmg vmg;
