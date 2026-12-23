@@ -1057,7 +1057,10 @@ axis_storage_remove_volume(
 	                       " OR claim_name IS NOT NULL) AND (volume_id = $1::bigint OR dest_root_id IN"
 	                       " (SELECT id FROM library_root WHERE volume_id = $1::bigint)))"
 	                       " + (SELECT count(*) FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id"
-	                       " WHERE c.state = 'moving' AND c.volume_id = $1::bigint)", 1, params, &result, error))
+	                       " WHERE c.state = 'moving' AND c.volume_id = $1::bigint)"
+	                       " + (SELECT count(*) FROM book_import_replace p JOIN book_import_item i ON i.id = p.item_id"
+	                       " JOIN import_recycle c ON c.id = p.recycle_id WHERE i.state = 'done' AND c.state = 'moving'"
+	                       " AND (c.volume_id = $1::bigint OR i.volume_id = $1::bigint))", 1, params, &result, error))
 		goto fail;
 	{
 		gint64 moving = 0;

@@ -1000,6 +1000,36 @@ axis_volume_write_import_place(
 	GError          **error
 );
 
+/* A claimed file (@claim_name in the work area, the regular file @ino) gets
+ * the temporary name @temp_name (axis_volume_write_temp_name_valid()) in @dir,
+ * a library folder on the same filesystem, never replacing a name: to be
+ * exchanged with the book's file there that a person asked Axis to replace
+ * (axis_volume_write_swap()).  It has one of the two names at every moment. */
+gboolean
+axis_volume_write_import_stage(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *temp_name,
+	GError          **error
+);
+
+/* The undo of axis_volume_write_import_stage(), the same way: the file gets
+ * its claimed name back (%G_IO_ERROR_EXISTS when something has it: the
+ * temporary name is left as it is). */
+gboolean
+axis_volume_write_import_unstage(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	guint64           ino,
+	gint              work,
+	const gchar      *claim_name,
+	GError          **error
+);
+
 /**
  * axis_volume_write_work_create:
  * @work: the work area

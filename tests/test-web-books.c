@@ -1542,7 +1542,7 @@ drop_book(
 
 /*
  * 5.37: No book found.  A file whose title and author fit no book waits on
- * the Import folder page with why, Choose the book, Try again and Dismiss;
+ * the Import folder page with why, Choose the book, Try the import again and Dismiss;
  * "Needs attention" names the file and links to its row; the page is an
  * administrator's.
  */
@@ -1590,7 +1590,7 @@ test_import_folder_no_book(Fixture *fx, gconstpointer data)
 		"names: choose its book.");
 	choose = g_strdup_printf("href=\"/books/import-folder/%s/choose\"", item);
 	assert_contains(reply.body, choose);
-	assert_contains(reply.body, ">Try again</button>");
+	assert_contains(reply.body, ">Try the import again</button>");
 	assert_contains(reply.body, ">Dismiss</button>");
 	assert_contains(reply.body, "Dismiss leaves the file where it is, and Axis does not look at it again while it stays "
 		"as it is.");
@@ -1807,6 +1807,272 @@ stale_of(const gchar *values)
 
 	g_assert_nonnull(last);
 	return g_strdup_printf("%.*s:1", (gint)(last - values), values);
+}
+
+/*
+ * Force import.  A better format than the book's file has a Force import and
+ * no way to try the import again, which could only end the same; it asks
+ * first on a page that names the file, the file of the book that it
+ * replaces, where that goes and for how long, and its button says what
+ * happens.  Only an administrator's, with the CSRF token, and only for the
+ * files as the page showed them.  Then the file is filed in place of the
+ * other, and the page, the book's history and Recycled duplicates say so.
+ * Names are text, whatever they hold.
+ */
+static void
+test_import_folder_force(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) first = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 12000, 'e');
+	g_autoptr(GByteArray) better = axis_test_books_epub("The Saltmere Ledger", "Ann Example", NULL, NULL, 13000, 'f');
+	g_autofree gchar *shelf = g_build_filename(fx->disk, "shelf", "Ann Example", "The Saltmere Ledger", NULL);
+	g_autofree gchar *filed = g_build_filename(shelf, "The Saltmere Ledger - Ann Example.epub", NULL);
+	g_autofree gchar *old = g_build_filename(shelf, "old <i>one<i>.mobi", NULL);
+	g_autofree gchar *recycled = g_build_filename(fx->disk, ".axis-recycle", "shelf", "Ann Example",
+		"The Saltmere Ledger", "old <i>one<i>.mobi", NULL);
+	g_autofree gchar *path = g_build_filename(fx->disk, "inbox", "new <b>saltmere.epub", NULL);
+	g_autofree gchar *item = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *book = NULL;
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *into = NULL;
+	g_autofree gchar *replaces = NULL;
+	g_autofree gchar *form = NULL;
+	AxisTestReply reply;
+	gint64 offset = 0;
+	guint i;
+
+	(void)import_folders(fx);
+	drop_book(fx, "first.epub", first);
+	import_settle(fx, &offset);
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+	/* The book's file, under a name and of a format that make the case. */
+	g_assert_cmpint(g_rename(filed, old), ==, 0);
+	axis_test_db_exec(fx->t->db, "UPDATE library_file SET rel_path = 'Ann Example/The Saltmere Ledger/old <i>one<i>.mobi'");
+	axis_test_db_exec(fx->t->db, "UPDATE book_file SET format = 'mobi'");
+	drop_book(fx, "new <b>saltmere.epub", better);
+	import_settle(fx, &offset);
+	item = axis_test_db_query(fx->t->db, "SELECT id FROM book_import_item WHERE state = 'duplicate'"
+		" AND reason = 'better_format'");
+	g_assert_nonnull(item);
+	page = g_strdup_printf("/books/import-folder/%s/force", item);
+
+	/* The list: Force import, and nothing to try again. */
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	g_assert_cmpuint(reply.status, ==, 200);
+	{
+		g_autofree gchar *link = g_strdup_printf("href=\"%s\">Force import</a>", page);
+
+		assert_contains(reply.body, link);
+	}
+	assert_lacks(reply.body, "Try the import again");
+	assert_contains(reply.body, "<h3>new &lt;b&gt;saltmere.epub</h3>");
+	assert_contains(reply.body, "The file stays here: select Force import to file it in place of the book&#39;s file, "
+		"delete it if you do not want it, or dismiss it.");
+	assert_contains(reply.body, "Force import asks first, then files this file in place of the file that its book has, "
+		"which goes to the recycle folder of its disk.");
+	assert_contains(reply.body, ">Delete this file</a>");
+	assert_contains(reply.body, ">Dismiss</button>");
+	assert_csp_clean(reply.body);
+	save_page("import-folder-better.html", reply.body);
+	axis_test_reply_clear(&reply);
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "so it stays there: select Force import to file it in place of the book&#39;s file, "
+		"delete it if you do not want it, or dismiss it");
+	axis_test_reply_clear(&reply);
+
+	/* The page that asks. */
+	reply = get_as(fx, fx->viewer, page);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<h1>Force import</h1>");
+	assert_contains(reply.body, "Axis never replaces a book&#39;s file by itself. Here you can have it done for this one "
+		"file.");
+	assert_contains(reply.body, "What is filed");
+	assert_contains(reply.body, "<li>new &lt;b&gt;saltmere.epub (EPUB, ");
+	assert_contains(reply.body, "), from the import folder inbox</li>");
+	assert_contains(reply.body, "Axis files it into shelf as Ann Example/The Saltmere Ledger/The Saltmere Ledger - Ann "
+		"Example.epub.");
+	assert_contains(reply.body, "What it replaces");
+	assert_contains(reply.body, "<li>Ann Example/The Saltmere Ledger/old &lt;i&gt;one&lt;i&gt;.mobi (MOBI, ");
+	assert_contains(reply.body, "), in shelf</li>");
+	assert_contains(reply.body, "Once the new file is filed, Axis moves this file to the recycle folder of its disk (");
+	assert_contains(reply.body, "/.axis-recycle), and deletes it from there after 2 days. Until then you can put it back: "
+		"open Duplicates, then Recycled duplicates.");
+	assert_contains(reply.body, "The book stays in the library all the while: Axis searches for nothing, and the "
+		"book&#39;s history says what replaced what.");
+	assert_lacks(reply.body, "The EPUB copy that Axis made");
+	assert_lacks(reply.body, "a place kept in");
+	assert_contains(reply.body, ">Force import, and recycle the MOBI file</button>");
+	assert_contains(reply.body, ">Keep the book&#39;s file</a>");
+	assert_lacks(reply.body, "<b>saltmere");
+	assert_lacks(reply.body, "<i>one");
+	assert_csp_clean(reply.body);
+	save_page("import-folder-force.html", reply.body);
+	file = hidden_of(reply.body, "file");
+	into = hidden_of(reply.body, "into");
+	replaces = hidden_of(reply.body, "replaces");
+	g_assert_nonnull(file);
+	g_assert_nonnull(into);
+	g_assert_nonnull(replaces);
+	axis_test_reply_clear(&reply);
+	form = g_strdup_printf("file=%s&into=%s&replaces=%s", file, into, replaces);
+
+	/* Not a viewer's word, and not without the token. */
+	reply = post_as(fx, fx->viewer, "/books", page, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, NULL, page, form);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	/* A form that is out of date, for either file or for the folder, and one
+	 * that does not say what it is about: refused, with why. */
+	{
+		g_autofree gchar *file_other = stale_of(file);
+		g_autofree gchar *replaces_other = stale_of(replaces);
+		g_autofree gchar *forms[] = {
+			g_strdup_printf("file=%s&into=%s&replaces=%s", file_other, into, replaces),
+			g_strdup_printf("file=%s&into=%s&replaces=%s", file, into, replaces_other),
+			g_strdup_printf("file=%s&into=9%s&replaces=%s", file, into, replaces),
+			g_strdup_printf("file=%s&into=%s&replaces=%s%%2C%s", file, into, replaces, replaces)
+		};
+		const gchar *const bare[] = { "", "file=1:2:3:4:5&into=1", "file=x&into=1&replaces=1:2:3:4:5",
+			"file=1:2:3:4:5&into=1&replaces=1:2:3" };
+
+		for (i = 0; i < G_N_ELEMENTS(forms); i++) {
+			reply = post_as(fx, fx->admin, page, page, forms[i]);
+			g_assert_cmpuint(reply.status, ==, 400);
+			assert_contains(reply.body, "Nothing is replaced");
+			assert_contains(reply.body, "The page is out of date: the file, a file of its book or the folder it is filed "
+				"into is not what the page showed any more. Axis moved nothing.");
+			axis_test_reply_clear(&reply);
+			if (i > 0)
+				g_clear_pointer(&forms[i], g_free);
+		}
+		for (i = 0; i < G_N_ELEMENTS(bare); i++) {
+			reply = post_as(fx, fx->admin, page, page, bare[i]);
+			g_assert_cmpuint(reply.status, ==, 400);
+			assert_contains(reply.body, "The form does not say which files it was about.");
+			axis_test_reply_clear(&reply);
+		}
+	}
+	import_settle(fx, &offset);
+	g_assert_true(g_file_test(old, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_import_replace"), ==, 0);
+
+	/* The word, and the next run. */
+	reply = post_as(fx, fx->admin, page, page, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	assert_contains(axis_test_reply_header(&reply, "Location"), "done=forced");
+	axis_test_reply_clear(&reply);
+	g_assert_true(g_file_test(old, G_FILE_TEST_IS_REGULAR));
+	reply = get_as(fx, fx->admin, "/books/import-folder?done=forced");
+	assert_contains(reply.body, "Axis files the file in place of its book&#39;s within a minute, and lists it under Moved "
+		"in the last hour. If it cannot, the file waits here again, and says why.");
+	assert_contains(reply.body, "No file waits for you.");
+	axis_test_reply_clear(&reply);
+	import_settle(fx, &offset);
+	g_assert_false(g_file_test(old, G_FILE_TEST_EXISTS));
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(filed, G_FILE_TEST_IS_REGULAR));
+	g_assert_true(g_file_test(recycled, G_FILE_TEST_IS_REGULAR));
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "new &lt;b&gt;saltmere.epub, from inbox, into shelf as Ann Example/The Saltmere Ledger/The "
+		"Saltmere Ledger - Ann Example.epub.");
+	assert_contains(reply.body, "In place of Ann Example/The Saltmere Ledger/old &lt;i&gt;one&lt;i&gt;.mobi (MOBI), which "
+		"is in the recycle folder of its disk. The Duplicates page lists it under Recycled duplicates.");
+	assert_csp_clean(reply.body);
+	save_page("import-folder-forced.html", reply.body);
+	axis_test_reply_clear(&reply);
+	/* Its row after a stop, or with a disk that keeps it. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_replace SET state = 'asked', note = 'The disk <u>is away.'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "(MOBI), which Axis still has to move to the recycle folder of its disk. The disk "
+		"&lt;u&gt;is away.");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_replace SET state = 'left', note = 'It changed.'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, "(MOBI), which Axis did not move to the recycle folder. It changed.");
+	axis_test_reply_clear(&reply);
+
+	/* The book's history, and the way back. */
+	book = axis_test_db_query(fx->t->db, "SELECT '/books/' || id FROM book");
+	reply = get_as(fx, fx->admin, book);
+	assert_contains(reply.body, "Filed from the import folder inbox (new &lt;b&gt;saltmere.epub) into shelf as ");
+	assert_contains(reply.body, "): root chose Force import on the Import folder page.");
+	assert_contains(reply.body, "In library");
+	axis_test_reply_clear(&reply);
+	/* Asked again: it waits no more. */
+	reply = post_as(fx, fx->admin, "/books/import-folder", page, form);
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "That file no longer waits in an import folder.");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	axis_books_import_folder_test_clock(0);
+}
+
+/* "Try the import again" is offered only for a file whose import can end
+ * another way: by what the file waits for. */
+static void
+test_import_folder_try_again(Fixture *fx, gconstpointer data)
+{
+	static const struct
+	{
+		const gchar *state;
+		const gchar *reason;
+		gboolean     offered;
+	} cases[] = {
+		{ "waiting", "no_book", TRUE }, { "waiting", "several", TRUE }, { "waiting", "isbn_differs", TRUE },
+		{ "waiting", "folder_differs", TRUE }, { "waiting", "not_added", TRUE }, { "waiting", "cannot_move", TRUE },
+		{ "waiting", "changed", TRUE }, { "waiting", "copy_differs", TRUE }, { "waiting", "copy_failed", TRUE },
+		{ "waiting", "dest_unwritable", TRUE }, { "waiting", "name_taken", TRUE }, { "waiting", "lost", TRUE },
+		{ "waiting", "failed", TRUE }, { "identifying", "provider", TRUE }, { "identifying", "failed", TRUE },
+		{ "refused", "broken", TRUE }, { "refused", "too_large", TRUE }, { "refused", "format_not_taken", TRUE },
+		{ "duplicate", "has_file", TRUE }, { "duplicate", "better_format", TRUE }, { "duplicate", "force_failed", TRUE },
+		{ "waiting", "no_destination", FALSE }, { "waiting", "too_many", FALSE }, { "refused", "locked", FALSE },
+		{ "refused", "not_format", FALSE }, { "refused", "too_small", FALSE }
+	};
+	g_autoptr(GByteArray) epub = axis_test_books_epub("Lantern Hours", "Dee Nobody", NULL, NULL, 12000, 'g');
+	AxisTestReply reply;
+	gint64 offset = 0;
+	guint i;
+
+	(void)import_folders(fx);
+	drop_book(fx, "lantern.epub", epub);
+	import_settle(fx, &offset);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *sql = g_strdup_printf("UPDATE book_import_item SET state = '%s', reason = '%s'", cases[i].state,
+			cases[i].reason);
+
+		axis_test_db_exec(fx->t->db, sql);
+		reply = get_as(fx, fx->admin, "/books/import-folder");
+		assert_contains(reply.body, "<h3>lantern.epub</h3>");
+		if ((strstr(reply.body, ">Try the import again</button>") != NULL) != cases[i].offered)
+			g_error("%s %s: the import can%s be tried again", cases[i].state, cases[i].reason, cases[i].offered ? "" :
+				"not");
+		/* (Its book has no file, or there is none: nothing to replace.) */
+		assert_lacks(reply.body, ">Force import</a>");
+		assert_lacks(reply.body, ">Try again</button>");
+		axis_test_reply_clear(&reply);
+	}
+	/* A file that says nothing, in a folder that names no book: there is
+	 * nothing to look for; in folders that do, there is. */
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET state = 'waiting', reason = 'no_book', said_title = NULL,"
+		" said_authors = NULL, said_isbn = NULL");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_lacks(reply.body, ">Try the import again</button>");
+	assert_contains(reply.body, ">Choose the book</a>");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->t->db, "UPDATE book_import_item SET path = 'Dee Nobody/Lantern Hours/x.epub'");
+	reply = get_as(fx, fx->admin, "/books/import-folder");
+	assert_contains(reply.body, ">Try the import again</button>");
+	axis_test_reply_clear(&reply);
+	axis_books_import_folder_test_clock(0);
 }
 
 /*
@@ -3480,6 +3746,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/held-and-grouped", Fixture, NULL,
 		test_import_folder_held_and_grouped);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/delete", Fixture, NULL, test_import_folder_delete);
+	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/force", Fixture, NULL, test_import_folder_force);
+	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/try-again", Fixture, NULL, test_import_folder_try_again);
 	AXIS_TEST_ADD_DB_CASE("/web/books/import-folder/cleanup-setting", Fixture, NULL,
 		test_import_folder_cleanup_setting);
 	AXIS_TEST_ADD_DB_CASE("/books/series/four", Fixture, NULL, test_series_four);

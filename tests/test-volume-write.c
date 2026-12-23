@@ -2070,6 +2070,77 @@ test_remove_since(Fixture *fx, gconstpointer data)
 	close(dir);
 }
 
+/* (add-books-module, Force import.)  A file claimed from an import folder
+ * gets a temporary name beside the book's file that it is exchanged with, and
+ * its claimed name back: one rename each, which never replaces a name; only
+ * from and to the work area, only by names of those two kinds, only the inode
+ * that was checked, and not on read-only storage. */
+static void
+test_import_stage(Fixture *fx, gconstpointer data)
+{
+	static const gchar claim[] = ".axis-import-7-0123456789abcdef0123456789abcdef";
+	static const gchar temp[] = AXIS_VOLUME_TEMP_PREFIX "30";
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autofree gchar *claimed = NULL;
+	g_autofree gchar *staged = NULL;
+	guint64 ino;
+	gint folder;
+	gint work;
+
+	if (fx->t == NULL)
+		return;
+	claimed = g_build_filename(fx->disk, AXIS_VOLUME_WORK_DIR, claim, NULL);
+	staged = g_build_filename(fx->disk, FOLDER, temp, NULL);
+	axis_test_storage_write(claimed, "a book");
+	ino = inode_of(claimed);
+	guard = guard_of(fx);
+	folder = open_dir(guard, FOLDER);
+	work = open_dir(guard, AXIS_VOLUME_WORK_DIR);
+
+	/* Another inode, a name that is taken, a final name, another folder than
+	 * the work area: refused, nothing moved. */
+	g_assert_false(axis_volume_write_import_stage(guard, work, claim, ino + 1, folder, temp, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	g_clear_error(&error);
+	g_assert_false(axis_volume_write_import_stage(guard, work, claim, ino, folder, OTHER_FILE, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+	g_clear_error(&error);
+	g_assert_false(axis_volume_write_import_stage(guard, work, claim, ino, folder, "Book.epub", &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(axis_volume_write_import_stage(guard, work, WORK_FILE, ino, folder, temp, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(axis_volume_write_import_stage(guard, folder, claim, ino, folder, temp, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_CONTAINED);
+	g_clear_error(&error);
+	set_read_only(fx, TRUE);
+	g_assert_false(axis_volume_write_import_stage(guard, work, claim, ino, folder, temp, &error));
+	g_assert_error(error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_READ_ONLY);
+	g_clear_error(&error);
+	set_read_only(fx, FALSE);
+	g_assert_cmpuint(inode_of(claimed), ==, ino);
+
+	/* There, and back, never over a name. */
+	g_assert_true(axis_volume_write_import_stage(guard, work, claim, ino, folder, temp, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(maybe_inode(claimed), ==, 0);
+	g_assert_cmpuint(inode_of(staged), ==, ino);
+	axis_test_storage_write(claimed, "another");
+	g_assert_false(axis_volume_write_import_unstage(guard, folder, temp, ino, work, claim, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_EXISTS);
+	g_clear_error(&error);
+	g_assert_cmpuint(inode_of(staged), ==, ino);
+	g_assert_cmpint(g_unlink(claimed), ==, 0);
+	g_assert_true(axis_volume_write_import_unstage(guard, folder, temp, ino, work, claim, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(inode_of(claimed), ==, ino);
+	g_assert_cmpuint(maybe_inode(staged), ==, 0);
+	close(work);
+	close(folder);
+}
+
 #define ADD(name, func) g_test_add("/storage/write/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
 int
@@ -2088,6 +2159,7 @@ main(int argc, char **argv)
 	ADD("copy-changed-during-read-back", test_copy_changed_during_read_back);
 	ADD("unlink-beside", test_unlink_beside);
 	ADD("rename-and-restore", test_rename_and_restore);
+	ADD("import-stage", test_import_stage);
 	g_test_add_func("/storage/write/replaced-mounts", test_replaced_mounts);
 	return g_test_run();
 }

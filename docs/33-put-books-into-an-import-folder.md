@@ -194,12 +194,14 @@ the best format is the one filed, a file waits:
   be moved, and, in one run, once the best format of its book wasn't filed.
 
 A file that comes after its book has a file is a second copy: Axis never
-replaces a file that a book has. When its format is the same as the book's
-file or a worse one, Axis treats it as described in
+replaces a file that a book has by itself. When its format is the same as
+the book's file or a worse one, Axis treats it as described in
 [Clean up after filing](#clean-up-after-filing). When its format is a
 better one, it waits for you with "A better format than the file Axis
-has": select **Delete this file** or **Dismiss**, or replace the book's
-file yourself.
+has". To use it, see
+[Replace a book's file with a second copy](#replace-a-books-file-with-a-second-copy).
+To keep the file that the book has, select **Delete this file** or
+**Dismiss**.
 
 The **Moved in the last hour** card lists each file that Axis filed, with
 where it went and whether Axis added its book.
@@ -293,11 +295,67 @@ With **Clean up after filing** cleared, Axis moves nothing out of the
 folder but the books that it files and the files that you delete, and
 removes no folder.
 
+## Replace a book's file with a second copy
+
+Axis never replaces a book's file by itself. You can have it done for one
+file at a time. For example, Books has *The Saltmere Ledger* as a MOBI file,
+you put an EPUB file of it into the import folder, and you want the EPUB
+file:
+
+1. Open **Media**, then **Books**, then **Import folder**.
+2. In the **Waiting for you** card, find the EPUB file, and select **Force
+   import**.
+3. Read the page that opens. It names the file that Axis files, the folder
+   and name that the file gets, and each file of the book that it replaces.
+   When the book has several files, Axis replaces all of them. When the
+   folder's format profile names the format of the book's file before the
+   format of the new one, the page says so.
+4. Select **Force import, and recycle the MOBI file**.
+
+Within a minute, Axis files the EPUB file, and then moves the MOBI file to
+the recycle folder of its disk. The book stays in the library all the while,
+and Axis searches for nothing. The **Moved in the last hour** card lists both
+files, and the book's history says which file replaced which, and who chose
+it.
+
+What goes with the file that is replaced:
+
+- The EPUB copy that Axis made from it for reading, if there is one.
+- Each reader's place in it. Reading starts at the beginning of the new
+  file.
+
+Axis keeps the replaced file for as long as any recycled file, two days
+unless you change it. Until then, you can put it back: open **Duplicates**,
+then **Recycled duplicates**, and select **Put it back**. When the new file
+has the name that the replaced file had, that name must be free first.
+
+What you confirm is for that one file and for the files that the page
+showed. Axis replaces nothing, and the file waits for you again with the
+reason, when:
+
+- The file, or a file of the book, changed since the page showed it, or the
+  book gained or lost a file. If this happens before you confirm, the page
+  answers **Nothing is replaced**.
+- A disk can't be written to.
+- The new file gets the very name of the book's file, and the file system of
+  the disk can't exchange the names of two files at once or make a second
+  name (a hard link), as some network and FAT file systems can't.
+
+Axis never leaves the book without a whole file, even when it stops in the
+middle. It files and records the new file before it moves the other one. When
+both have the same name, Axis first gives the book's file a second name in
+the recycle folder, and then exchanges the two names in one step. When Axis
+starts again, it finishes what it began. If the book's file changed in the
+meantime, Axis undoes it instead.
+
+Axis doesn't offer **Force import** for a book whose file was handed to an
+ingest folder, or for a book that has no file now.
+
 ## What stays in the folder
 
-Axis never replaces a file that a book already has. It never unpacks an
-archive, never follows a symbolic link, and never runs anything that it
-finds.
+Axis never replaces a file that a book already has unless you select
+**Force import**. It never unpacks an archive, never follows a symbolic
+link, and never runs anything that it finds.
 
 A file that Axis can't file stays where it is, and the **Waiting for you**
 card of the **Import folder** page lists it with the reason, what the file
@@ -309,10 +367,17 @@ says of itself, and what you can do:
   within a minute.
 - **File it as this book** is beside each book that fits, when more than
   one fits, or beside the one book that waits to be added.
-- **Try again** looks at the file again: checked again when it was
-  refused, otherwise looked for again. When a new version of Axis matches
-  titles better, Axis looks for each file that waits for its book once more
-  by itself.
+- **Try the import again** checks the file again when it was refused, and
+  otherwise looks for its book and files it again. The button is there only
+  when that can end another way, for example once you let Axis write to a
+  folder. It's not there for a file that is locked, too small, or not what
+  its name says: Axis looks at such a file again by itself when it changes.
+  When a new version of Axis matches titles better, Axis looks for each file
+  that waits for its book once more by itself.
+- **Force import** is there for a second copy of a book that has a file. It
+  opens a page that says what happens, and then files the second copy in
+  place of the book's file. See
+  [Replace a book's file with a second copy](#replace-a-books-file-with-a-second-copy).
 - **Delete this file** opens a page that says which file goes, that it
   goes to the recycle folder of the disk and for how long, and that
   nothing in your library changes. Select **Delete this file** there to
@@ -366,11 +431,16 @@ file without reading it, until fewer wait.
 - With **Clean up after filing** cleared, a second file of a book stays in
   the import folder and is listed on the **Import folder** page, and in the
   **Books** section of the **Duplicates** page.
+- With **Clean up after filing** selected, a second copy of the same or a
+  worse format goes to the recycle folder in the look that finds it, so there
+  is no time to select **Force import** for it. Clear the setting first when
+  you want such a file in place of the one that the book has.
 - Axis cleans up covers and other small files only in the folder of a
   book and the folders below it. Covers and other small files at the top
   of the import folder, and in a folder above the folder of a book, stay.
   Second copies are removed wherever they are.
-- A file that Axis moved to the recycle folder isn't listed on the
+- A file that Axis moved out of the import folder to the recycle folder
+  isn't listed on the
   **Duplicates** page under **Recycled duplicates**, so Axis doesn't put
   it back for you. Take it back from the recycle folder yourself, and put
   it somewhere other than the import folder: while **Clean up after
@@ -388,24 +458,25 @@ file without reading it, until fewer wait.
 | "Axis found no book that this file's ISBN, title and authors fit, or its folders' names" | The details provider knows no work that fits. | Select **Choose the book**, or put the file into a folder named `Author/Title`. |
 | "More than one book fits this file" | The title and author fit more than one work, and none stands out. | Select **File it as this book** beside the right one. |
 | "The one book that fits this file is another form of it" | The details provider lists only a comic, a play or a guide of the book. | Select **File it as this book** if the file is that, otherwise **Choose the book**. |
-| "... which Books does not have, and this import folder does not add books" | **Add books that Books does not have yet** is cleared. | Select **File it as this book**, or select the option and **Try again**. |
+| "... which Books does not have, and this import folder does not add books" | **Add books that Books does not have yet** is cleared. | Select **File it as this book**, or select the option and save it: Axis then tries the file again. |
 | "... which this folder added to Books once and which was removed since" | You removed the book that the folder added for this file. | Select **File it as this book** to add it again, or **Dismiss**. |
-| "This book already has a file" | The book has a file. Axis gives a book one file and never replaces it. **Clean up after filing** is cleared, or Axis couldn't move the file. | Select **Delete this file**, or **Dismiss** it. |
+| "This book already has a file" | The book has a file. Axis gives a book one file and never replaces it by itself. **Clean up after filing** is cleared, or Axis couldn't move the file. | Select **Delete this file**, or **Dismiss** it. To use it in place of the book's file, select **Force import**. |
+| "This book's file was handed to the ingest folder ... and waits to be taken" | The library application hasn't taken the book's file yet. | Wait until it has, or take the file back on the book's page. Then select **Try the import again**, or **Dismiss**. |
 | "The file is locked by DRM" | Axis doesn't remove DRM. | Select **Delete this file**, or **Dismiss** it. |
 | "Axis cannot read the file within its bounds ... it is broken, or was cut short" | The file is broken, or its copy stopped part of the way. | Copy the file again. Axis takes the new file. |
 | "The file is not what its name says" | The name's ending doesn't match what is inside. | Rename the file to its real format, or remove it. |
-| "The format profile ... does not take ... files" or "... larger than the format profile ... takes" | The folder's format profile refuses the format or the size. | Choose another profile for the folder, then select **Try again**. |
+| "The format profile ... does not take ... files" or "... larger than the format profile ... takes" | The folder's format profile refuses the format or the size. | Choose another profile for the folder and save it: Axis then checks the file again. When you change the profile itself, select **Try the import again**. |
 | "The file is smaller than 10 KiB" | No book is that small. | Remove the file. |
 | "An archive: Axis does not unpack archives" | The file is a ZIP, RAR or other archive. | Unpack it in the folder. |
 | "A symbolic link: Axis never follows a link" | The file is a link. | Copy the file itself into the folder. |
 | "A folder more than four levels below the import folder" | The folder is too deep. | Move its files up a level or more. |
 | "The file changed while Axis moved it" | A program wrote to the file during the move. Axis put it back under its name. | Nothing: Axis takes it once it stops changing. |
-| "A file named ... is in the folder ... already" | A file has the book's name in the Books folder. Axis never replaces a file. | Move or rename that file, then select **Try again**. |
+| "A file named ... is in the folder ... already" | A file has the book's name in the Books folder. Axis never replaces a file by itself. | Move or rename that file, then select **Try the import again**. |
 | "Axis cannot find the file it was moving" | The file was removed or moved during the move. | Nothing, if you removed it. Otherwise look in the places the reason names. |
 | "The file's ISBN ... is that of ..., but the file says it is ..." | The ISBN's book doesn't fit the file's own title and authors. | Select **File it as this book** beside the right one. |
 | "The file says it is ..., which Axis did not find, and its folders name ..." | The folders' names don't fit the file's own title. | Select **File it as this book** beside the right one, or **Choose the book**. |
-| "Axis cannot move files out of this folder: permission denied" | The user that Axis runs as can't write to the folder that holds the file. | Let that user write to the folder, then select **Try again**. |
-| "Axis cannot move files out of this folder: the folder is on another mount" | The folder is mounted on its own, for example by a bind mount, so it isn't on the same mount as the work area at the disk's top. | Mount the disk's top instead, or add the folder's mount as a disk of its own, then select **Try again**. |
+| "Axis cannot move files out of this folder: permission denied" | The user that Axis runs as can't write to the folder that holds the file. | Let that user write to the folder, then select **Try the import again**. |
+| "Axis cannot move files out of this folder: the folder is on another mount" | The folder is mounted on its own, for example by a bind mount, so it isn't on the same mount as the work area at the disk's top. | Mount the disk's top instead, or add the folder's mount as a disk of its own, then select **Try the import again**. |
 | "Where it is: ..." | Axis couldn't put the file back after a move that didn't end, or the disk didn't confirm a copy. | Move the file from the work area where you want it. Axis lets the row go once it's no longer there. |
 | "Axis could not handle this file" | Something failed while Axis handled this one file. | Nothing: Axis tries again an hour later. Report it if it stays. |
 | "A folder that holds a name whose path within the import folder is too long" | A path in the folder is over 4,096 bytes. | Give the file or folder a shorter name, or move it up a level. |
@@ -414,7 +485,12 @@ file without reading it, until fewer wait.
 | "Axis checks and identifies the files here, but moves none of them now" on the folder's card | **Read-only storage** is on, or the disk can't be written to. | Switch **Read-only storage** off in **Settings**, or bring the disk back. Axis then files what waits. |
 | A file stays out of the list for minutes | It's still settling: Axis waits for two looks two minutes apart. | Wait. The folder's card counts the files settling. |
 | A cover or a folder stays after its book was filed | A file in the folder waits for you, is an archive, or is one that Axis doesn't know, or the cover is at the top of the import folder or in a folder above the book's folder, or the folder never held a book file that Axis saw. | Deal with the file that waits, or remove what Axis doesn't know yourself. |
-| "A better format than the file Axis has" | The book has a file of a format that the folder's profile names after this one. Axis never replaces a book's file by itself. | Select **Delete this file** to keep the book's file, or **Dismiss**. To use the better format, replace the book's file yourself. |
+| "A better format than the file Axis has" | The book has a file of a format that the folder's profile names after this one. Axis never replaces a book's file by itself. | To use the better format, select **Force import**. To keep the book's file, select **Delete this file** or **Dismiss**. |
+| "Axis did not force the import of this file, and the book keeps its file" | Something changed after you selected **Force import**, or a disk refused. The text says what. | Put right what it names, then select **Force import** again if you still want to. |
+| **Nothing is replaced** with "The page is out of date" | The file, a file of the book, or the folder that it's filed into changed after the page showed it. | Open **Force import** again, and look at what it would replace now. |
+| **Nothing is replaced** with "is not on its disk as the library records it" | The book's file changed on the disk since the last scan. | Scan the library, then select **Force import** again. |
+| "which Axis still has to move to the recycle folder of its disk" in the **Moved in the last hour** card | The new file is filed, and the disk of the replaced file can't be written to now. | Nothing: Axis tries again by itself. The book has both files until then. |
+| "which Axis did not move to the recycle folder" in the **Moved in the last hour** card | The replaced file changed after you confirmed, or the new file is gone. Axis leaves the file where it is. | Look at both files on the **Duplicates** page, and delete the one that you don't want. |
 | **Not deleted** with "The file at that name is not the one the page showed any more" | The file was changed or replaced after the page showed it. | Nothing: Axis looks at it again. Delete it again once the page lists it. |
 
 ## Verified
@@ -453,6 +529,18 @@ file without reading it, until fewer wait.
   again. **Delete this file**, the deletes for one reason, and the setting
   are covered by `tests/test-web-books.c`. Not yet run with a built
   `axisd`.
+- **Force import** is covered by the test suite, with a real database and real
+  folders (`tests/test-books-import-folder.c`, on 2026-12-22): an EPUB file in
+  place of a MOBI file, on one disk and across two (a second disk recorded on
+  the same file system), and in place of an EPUB file of the same name; a book
+  with two files; a stop at each step, with the next run finishing the import,
+  and the book with a whole file at each; a stop followed by a change of the
+  book's file, which undoes it; a file, a file of the book, or a folder that
+  is not what the page showed; a disk that can't be written to, before and
+  after the new file is filed; and the replaced file deleted from the recycle
+  folder at its time. The page is covered by `tests/test-web-books.c`. Not yet
+  run with a built `axisd`, on a file system without hard links, or with two
+  real disks.
 - Covered by the test suite, with a real database and real folders
   (`tests/test-books-import-folder.c`, on 2026-12-18): a file filed and its
   book added, a file still being copied, a modification time in the past,
@@ -464,6 +552,6 @@ file without reading it, until fewer wait.
   doesn't answer, a folder that adds no books, a restart at each step of a
   move, the bounds of depth, entries and files waiting, Read-only storage,
   and the kind refused where it can't be.
-- The page, **Choose the book**, **Try again**, **Dismiss** and the notice
-  are covered by `tests/test-web-books.c`.
+- The page, **Choose the book**, **Try the import again**, **Dismiss** and the
+  notice are covered by `tests/test-web-books.c`.
 - Not tried in a browser.

@@ -593,7 +593,8 @@ fail:
 
 /* Why an import folder of Books cannot be changed or removed now (@what:
  * "remove it"): files of it that Axis is moving, or keeps in the work area
- * of its disk, which its rows are the one record of, or files of it that
+ * of its disk, which its rows are the one record of, or files of it, or of
+ * a book that a file of it replaced, that
  * Axis is moving to the recycle folder of its disk (their removal's row goes
  * with the folder); *@why %NULL when none is.  Inside the caller's
  * transaction, the folder's row locked (a removal holds it shared while it
@@ -616,7 +617,10 @@ import_claims_refusal(
 	if (!axis_db_conn_exec(conn, "SELECT (SELECT count(*) FROM book_import_item WHERE root_id = $1::bigint"
 	                       " AND (state IN ('placing', 'held') OR claim_name IS NOT NULL)),"
 	                       " (SELECT count(*) FROM book_import_removal m JOIN import_recycle c ON c.id = m.recycle_id"
-	                       " WHERE m.root_id = $1::bigint AND c.state = 'moving')", 1, params, &claims, error))
+	                       " WHERE m.root_id = $1::bigint AND c.state = 'moving')"
+	                       " + (SELECT count(*) FROM book_import_replace p JOIN book_import_item i ON i.id = p.item_id"
+	                       " JOIN import_recycle c ON c.id = p.recycle_id WHERE i.root_id = $1::bigint"
+	                       " AND i.state = 'done' AND c.state = 'moving')", 1, params, &claims, error))
 		return FALSE;
 	axis_db_result_get_int64(claims, 0, 0, &n);
 	axis_db_result_get_int64(claims, 0, 1, &removing);

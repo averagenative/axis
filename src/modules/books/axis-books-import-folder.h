@@ -11,6 +11,7 @@
 
 #include <gio/gio.h>
 
+#include "import/axis-book-file.h"
 #include "import/axis-import-watch.h"
 #include "modules/books/axis-books.h"
 #include "web/axis-web-attention.h"
@@ -42,6 +43,10 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_IMPORT_FAILED_RETRY_S     3600
 /* The page's address. */
 #define AXIS_BOOKS_IMPORT_FOLDER_PATH        "/books/import-folder"
+/* The page's two ways to import a file that waits, as its buttons and the
+ * reasons name them. */
+#define AXIS_BOOKS_IMPORT_TRY_LABEL          "Try the import again"
+#define AXIS_BOOKS_IMPORT_FORCE_LABEL        "Force import"
 
 /**
  * AxisBooksImportFolderReport:
@@ -157,14 +162,142 @@ axis_books_import_item_dismiss(
 	GError      **error
 );
 
-/* Look at it again: checked again when it was never read, else identified
- * and moved again. */
+/* Try its import again: checked again when it was never read or was refused,
+ * else identified and moved again.  (What a second copy of a book that has a
+ * file cannot be helped by: axis_books_import_item_force().) */
 gboolean
 axis_books_import_item_retry(
 	AxisBooks    *self,
 	gint64        item_id,
 	const gchar  *user,
 	GError      **error
+);
+
+/* At most this many files of a book are replaced by one Force import. */
+#define AXIS_BOOKS_IMPORT_MAX_REPLACED 50
+/* Why a second copy waits after a person's Force import that could not be
+ * done: the reason of its row, whose text says what stopped it. */
+#define AXIS_BOOKS_IMPORT_FORCE_FAILED "force_failed"
+
+/**
+ * AxisBooksImportOld: a file of a book, which a Force import replaces
+ * @id: its book_import_replace row; 0 while a page asks
+ * @file_id: its library_file row
+ * @root_id: the library folder it is in, whose path on its disk is
+ *   @root_path (%NULL once the folder was removed from Axis) and whose name
+ *   is @root_name
+ * @volume_id: its disk, whose top is at @volume_path
+ * @recycle_id: the import_recycle row of its move to the recycle folder (or
+ *   of its second name there) once that was written; 0 before
+ * @rel_path: its path in the library folder (stored form)
+ * @user: who asked for it; %NULL while a page asks
+ * @ino: its inode, and @size, @mtime_ns and @ctime_ns: as it was shown
+ * @copied: whether Axis keeps an EPUB copy that it made of it
+ * @places: how many people have their place in it kept
+ */
+typedef struct
+{
+	gint64          id;
+	gint64          file_id;
+	gint64          root_id;
+	gint64          volume_id;
+	gint64          recycle_id;
+	gchar          *root_path;
+	gchar          *root_name;
+	gchar          *rel_path;
+	gchar          *volume_path;
+	gchar          *user;
+	AxisBookFormat  format;
+	guint64         ino;
+	guint64         size;
+	gint64          mtime_ns;
+	gint64          ctime_ns;
+	gboolean        copied;
+	guint           places;
+} AxisBooksImportOld;
+
+/**
+ * AxisBooksImportForce: what a Force import would do, for the page that asks
+ * @item_id: the file of the import folder
+ * @folder_name: the import folder's name
+ * @path: the file's path in it (stored form)
+ * @format: its format, and @values: its five values
+ * @dest_root_id: the Books folder it is filed into, named @dest_name
+ * @dest_path: the path it gets there (stored form)
+ * @worse: (nullable): that the folder's format profile names the book's file
+ *   before this one, in a sentence
+ * @olds: (element-type AxisBooksImportOld): every file of the book that Axis
+ *   lists as present, each of which goes to the recycle folder of its disk
+ */
+typedef struct
+{
+	gint64                 item_id;
+	gchar                 *folder_name;
+	gchar                 *path;
+	AxisBookFormat         format;
+	AxisImportWatchValues  values;
+	gint64                 dest_root_id;
+	gchar                 *dest_name;
+	gchar                 *dest_path;
+	gchar                 *worse;
+	GPtrArray             *olds;
+} AxisBooksImportForce;
+
+void
+axis_books_import_force_free(AxisBooksImportForce *force);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(AxisBooksImportForce, axis_books_import_force_free)
+
+/* What a Force import of the file would do now, looked at on the disks;
+ * nothing changes.  For a second copy of a book that has a file in a Books
+ * folder that Axis keeps (state `duplicate`, reason "better_format",
+ * "has_file" or %AXIS_BOOKS_IMPORT_FORCE_FAILED).  Refused with
+ * %AXIS_BOOKS_ERROR_NOT_FOUND for no such file waiting, and with
+ * %AXIS_BOOKS_ERROR_INVALID, in a sentence, when it could not be done now (a
+ * disk that cannot be written to, a file that is not on its disk as the
+ * library records it, a book handed to an ingest folder). */
+gboolean
+axis_books_import_item_force_review(
+	AxisBooks             *self,
+	gint64                 item_id,
+	AxisBooksImportForce **force,
+	GError               **error
+);
+
+/* A file of the book as the page showed it: its library_file row, inode,
+ * size and times. */
+typedef struct
+{
+	gint64  file_id;
+	guint64 ino;
+	guint64 size;
+	gint64  mtime_ns;
+	gint64  ctime_ns;
+} AxisBooksImportOldShown;
+
+/* A person's Force import (@user): the file is filed into @dest_root_id in
+ * place of the book's files at the job's next run, and those go to the
+ * recycle folder of their disks, each only while it is the very file that
+ * the page showed (@shown the five values of the file, @olds the book's
+ * files), and only all of them.  Axis never replaces a book's file without
+ * this word, which is for this one file: it ends when the file or one of the
+ * book's files changes, when the file is dismissed, and with a failure that
+ * leaves the file waiting.  Refused as
+ * axis_books_import_item_force_review() says, and with
+ * %AXIS_BOOKS_ERROR_INVALID when anything is not what the page showed any
+ * more, or when a plugin is against replacing a file of the book (the hook
+ * replace.before, asked here: hold no database connection); nothing is
+ * moved then. */
+gboolean
+axis_books_import_item_force(
+	AxisBooks                     *self,
+	gint64                         item_id,
+	const AxisImportWatchValues   *shown,
+	gint64                         dest_root_id,
+	const AxisBooksImportOldShown *olds,
+	guint                          n_olds,
+	const gchar                   *user,
+	GError                       **error
 );
 
 /**
@@ -269,7 +402,15 @@ axis_books_import_folder_test_claim_errno(gint err);
  * after it, "place" after the claimed file was found the same, "copy"
  * before a copy to another disk, "placed" when the file has its name in
  * the destination, before the record, and "recorded" after it, before the
- * claimed file of a copy is removed; of the clean-up, "record" when a
+ * claimed file of a copy is removed; of a Force import, "replace" when the
+ * second name of a book's file that has the new file's name was written,
+ * before it is made in the recycle folder, "linked" after that, "staged"
+ * when the new file is beside it under a temporary name, "swapped" when the
+ * two have changed names (then "placed", "recorded"), and, for a book's file
+ * of another name, once the new file is recorded, "retire" before its move
+ * to the recycle folder is written, "retiring" once it is, before the move
+ * is made, and "retired" after it, before its record; of the clean-up,
+ * "record" when a
  * file's move to the recycle folder is written, before it is committed,
  * "remove" once it is committed, before the move is made, and "removed"
  * after it, before its record is finished (the item, or 0 for a small file

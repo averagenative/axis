@@ -2136,6 +2136,40 @@ axis_volume_write_import_place(
 	return rename_checked(guard, work, claim_name, ino, dir, final_name, error);
 }
 
+gboolean
+axis_volume_write_import_stage(
+	AxisVolumeGuard  *guard,
+	gint              work,
+	const gchar      *claim_name,
+	guint64           ino,
+	gint              dir,
+	const gchar      *temp_name,
+	GError          **error
+){
+	if (!may_write(guard, dir, error) || !is_work_area(guard, work, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name) || !axis_volume_write_import_claim_name_valid(claim_name))
+		return invalid(error, "A name to replace a file with is not allowed.");
+	return rename_checked(guard, work, claim_name, ino, dir, temp_name, error);
+}
+
+gboolean
+axis_volume_write_import_unstage(
+	AxisVolumeGuard  *guard,
+	gint              dir,
+	const gchar      *temp_name,
+	guint64           ino,
+	gint              work,
+	const gchar      *claim_name,
+	GError          **error
+){
+	if (!may_write(guard, dir, error) || !is_work_area(guard, work, error))
+		return FALSE;
+	if (!axis_volume_write_temp_name_valid(temp_name) || !axis_volume_write_import_claim_name_valid(claim_name))
+		return invalid(error, "A name to take a file back by is not allowed.");
+	return rename_checked(guard, dir, temp_name, ino, work, claim_name, error);
+}
+
 gint
 axis_volume_write_direct_create(
 	AxisVolumeGuard  *guard,

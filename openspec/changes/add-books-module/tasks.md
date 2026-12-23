@@ -949,3 +949,25 @@ The owner's decision of 2026-12-22, which changes decision 1 of `design.md` ("De
 Tests, `books`:
 
 - [x] 17.3 `/books/import/names-keep-the-subtitle`: Two books of one title with two subtitles, a publisher's label, a long title, and two titles that make one name.
+
+## 18. Force import: a second copy in place of the book's file (risky, after section 17)
+
+The owner's words of 2026-12-22, `design.md`, section 7, "Force import"; migration `books_force_import`.
+
+Build:
+
+- [x] 18.1 `book_import_replace` and the trigger `book_import_item_word`; `axis_books_import_item_force_review()` and `axis_books_import_item_force()`; the run's part (`olds_check()`, `swap_in()`, `resume_filed()`, `old_retire()`, `replaced_run()`) in `src/modules/books/axis-books-import-folder.c`; `axis_volume_write_import_stage()` and `_unstage()`.
+- [x] 18.2 The page that asks, Force import on the row of a second copy, and what became of the replaced files in "Moved in the last hour".
+- [x] 18.3 Each button names what it tries: "Try the import again" (only where it can end another way), "Try the EPUB copy again", "Try adding it again" and "Try the plugin again".
+- [x] 18.4 The guide pages 33, 07, 20, 24 and 31.
+- [ ] 18.5 The review by someone who did not write it. **(review)**
+
+Tests, `books`, in `tests/test-books-import-folder.c` unless named:
+
+- [x] 18.6 `/books/import-folder/force/other-name`, `other-disk`, `same-name`, `same-name-copy`: The file waits a week with nothing replaced; once forced it is the book's one file, and the old one is whole in the recycle folder of its disk, recorded for two days with the book's name and the person; at each step the old file or the new one is whole at its place, the book has a file in the library, and nothing is searched for.
+- [x] 18.7 `/books/import-folder/force/stop-*` (the same four, and two files of the same bytes): A stop at each step, and the next run finishes the import once.
+- [x] 18.8 `/books/import-folder/force/changed-*` (the same four): A stop before the new file is in its place, and the book's file changed before the next run: what was begun is undone, both files are where they were, and the row says why.
+- [x] 18.9 `/books/import-folder/force/outdated` and `word-ends`: A file, a file of the book or a destination that is not what the page showed; a dismiss; read-only storage, before and after the word; the clean-up switched on.
+- [x] 18.10 `/books/import-folder/force/old-later`, `old-changed-stays`, `new-gone-old-stays`, `moved-then-new-gone`, `no-second-name`, `no-second-name-copy` and `emptied-meanwhile`: An old file that cannot go yet, one that changed, one whose new file is gone, and a second name taken out of the recycle folder before and after the exchange.
+- [x] 18.11 `/books/import-folder/force/several-files`, `linked-elsewhere`, `linked-elsewhere-same-name`, `put-back`, `put-back-same-name`, `plugin-denies`, `plugin-cannot-say`, `what-hangs-on-it`, `what-hangs-on-the-name`, `with-cleanup`, `worse-and-none`, `retention` and `retention-same-name`; `/storage/write/import-stage` in `tests/test-volume-write.c`.
+- [x] 18.12 `/web/books/import-folder/force` and `/web/books/import-folder/try-again` in `tests/test-web-books.c`: The link offered and not offered, the page's words, names that hold markup, an outdated form, a viewer and a post without the token refused, and the reasons whose import can be tried again.
