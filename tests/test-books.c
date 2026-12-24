@@ -1008,6 +1008,81 @@ test_article_at_the_end(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 1);
 }
 
+/* The adversarial check, section 12 (a live search): the provider lists two
+ * works of one title by one author, so every release of that title is
+ * either, and the book could not be had at all.  No search takes one by
+ * itself, "Search now" included; a manual search lists it with Grab this
+ * one (the module's own rejection, not a fixed rule), whose confirmation
+ * says that Axis cannot tell which of the two works it is and names the
+ * other; and the grab is made.  A release ruled out as another of her works
+ * stays ruled out by its fixed rule. */
+static void
+test_two_works_one_title(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "Ann Example - The Lanternwright (2018) (epub)",
+		"Ann Example - The Lanternwright's Daughter (2019) (epub)", NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GPtrArray) listed = NULL;
+	g_autoptr(AxisAcquireHandPreview) preview = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireHandGrabbed grabbed;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *either;
+	const AxisAcquireCandidate *other;
+	gint64 book;
+
+	switch_on(fx);
+	searchable(fx, names);
+	book = add_with_folder(fx, lanternwright(fx));
+	/* The other work: the same title, by the same author. */
+	axis_test_db_exec(fx->t->db, "WITH t AS (INSERT INTO meta_title (kind, title, provider, provider_id, year,"
+		" fetched_at, detail_fetched_at) VALUES ('book', 'The Lanternwright', 'openlibrary', 'OL9000078W', 2003, now(),"
+		" now()) RETURNING id) INSERT INTO meta_book_credit (title_id, position, author_id, role) SELECT t.id, 0,"
+		" (SELECT id FROM meta_book_author WHERE name = 'Ann Example' ORDER BY id LIMIT 1), 'author' FROM t");
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	found = releases(fx, book);
+	either = release_named(found, names[0]);
+	g_test_message("%s: %s", names[0], either->reasons->len > 0 ?
+		((const AxisAcquireReason *)g_ptr_array_index(either->reasons, 0))->text : "");
+	g_assert_false(either->accepted);
+	g_assert_false(either->safety);
+	g_assert_cmpint(axis_acquire_candidate_group(either), ==, AXIS_ACQUIRE_GROUP_NOT_ASKED);
+	g_assert_true(has_reason(either, "two_works", "Axis cannot tell which of two works of this title by Ann Example it "
+		"is: this book, or The Lanternwright by Ann Example, another work that the books provider lists"));
+	other = release_named(found, names[1]);
+	g_assert_true(other->safety);
+	g_assert_cmpint(axis_acquire_candidate_group(other), ==, AXIS_ACQUIRE_GROUP_RULED_OUT);
+	g_assert_true(has_reason(other, "no_match", "another of Ann Example's works"));
+	/* A person's Search now takes none either. */
+	report = search(fx, book, "manual");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+	/* A manual search: Grab this one, which says what Axis cannot tell. */
+	report = search(fx, book, "list");
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	{
+		AxisAcquireSearchInfo *info = NULL;
+
+		g_assert_true(axis_books_get_search(fx->books, book, TRUE, &info, &listed, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(info);
+		axis_acquire_search_info_free(info);
+	}
+	either = release_named(listed, names[0]);
+	g_assert_cmpint(axis_acquire_candidate_group(either), ==, AXIS_ACQUIRE_GROUP_NOT_ASKED);
+	g_assert_true(axis_books_hand_preview(fx->books, book, either->id, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_null(preview->refused);
+	g_assert_nonnull(preview->caution);
+	g_assert_nonnull(strstr(preview->caution, "Axis cannot tell which of two works of this title by Ann Example it "
+		"is: this book, or The Lanternwright by Ann Example"));
+	memset(&grabbed, 0, sizeof(grabbed));
+	g_assert_true(axis_books_grab_by_hand(fx->books, book, either->id, NULL, "root", &grabbed, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 1);
+}
+
 /* Spec (books): Another author.  The title alone is not enough. */
 static void
 test_other_author(Fixture *fx, gconstpointer data)
@@ -4673,6 +4748,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/match/same-author-other-book", Fixture, NULL, test_same_author_other_book);
 	AXIS_TEST_ADD_DB_CASE("/books/match/other-author", Fixture, NULL, test_other_author);
 	AXIS_TEST_ADD_DB_CASE("/books/match/article-at-the-end", Fixture, NULL, test_article_at_the_end);
+	AXIS_TEST_ADD_DB_CASE("/books/match/two-works-one-title", Fixture, NULL, test_two_works_one_title);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/pacing", Fixture, NULL, test_pacing);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/twenty-searches", Fixture, NULL, test_twenty_searches);
 	AXIS_TEST_ADD_DB_CASE("/books/state/nothing-acceptable", Fixture, NULL, test_nothing_acceptable);

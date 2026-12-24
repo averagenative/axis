@@ -58,6 +58,11 @@
 
 /* Another work a release could be: its title's keys and its authors'
  * family names. */
+/* The code of the module's rejection of a release that fits this book and
+ * another work of the same title and author alike: no search takes it, Grab
+ * this one may. */
+#define TWO_WORKS "two_works"
+
 typedef struct
 {
 	gchar     *title;
@@ -769,6 +774,29 @@ own_read(
 
 			if (axis_books_has_key(work->keys, key) && work->families->len > 0 && axis_books_names_family(work->families,
 			        author != NULL ? author : release->name)) {
+				g_autofree gchar *own = axis_books_match_key(book->title);
+
+				/* Two works of one title by one author at the provider: every
+				 * release of the title is either.  No search takes one by
+				 * itself, and a person who knows may take it with Grab this
+				 * one, whose page says that Axis cannot tell which it is and
+				 * names the other work (hand_preview()). */
+				if (axis_books_has_key(work->keys, own)) {
+					c->match = AXIS_RELEASE_MATCH_YES;
+					c->matched = 0;
+					c->match_text = g_strdup_printf("its title is this book's, and it names %s", book->author != NULL ?
+						book->author : "its author");
+					c->rejected = TRUE;
+					c->reject_code = TWO_WORKS;
+					c->reject_phrase = "either of two works of one title and author";
+					g_free(c->reject_text);
+					c->reject_text = g_strdup_printf("Axis cannot tell which of two works of this title by %s it is: "
+						"this book, or %s%s%s, another work that the books provider lists by the same title and author. "
+						"No search takes it by itself; Grab this one takes it for this book if you know it is this one.",
+						book->author != NULL ? book->author : "this author", work->title, work->author != NULL ?
+						" by " : "", work->author != NULL ? work->author : "");
+					return;
+				}
 				c->match = AXIS_RELEASE_MATCH_AMBIGUOUS;
 				c->match_text = g_strdup_printf("it fits %s%s%s as well, another work of that title and author",
 					work->title, work->author != NULL ? " by " : "", work->author != NULL ? work->author : "");
@@ -1219,6 +1247,21 @@ hand_preview(
 	}
 	if (!has_file && handed == NULL && calibre == NULL)
 		g_ptr_array_add(preview->fills, g_strdup("the book"));
+	/* Either of two works of one title and author: said before the grab, in
+	 * the words of its search, which name the other work. */
+	{
+		guint i;
+
+		for (i = 0; candidate->reasons != NULL && i < candidate->reasons->len; i++) {
+			const AxisAcquireReason *r = g_ptr_array_index(candidate->reasons, i);
+
+			if (g_strcmp0(r->code, TWO_WORKS) == 0 && r->text != NULL) {
+				g_free(preview->caution);
+				preview->caution = g_strdup(r->text);
+				break;
+			}
+		}
+	}
 	g_free(preview->import_text);
 	if (!has_file && calibre != NULL)
 		preview->import_text = g_strdup_printf("The book is in the Calibre library %s already: once this has "
