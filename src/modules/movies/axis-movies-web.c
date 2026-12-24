@@ -533,11 +533,12 @@ actions_render(
 			if (admin) {
 				ADD(piece, axis_movies_web_actions(request, figures->shown));
 			} else {
-				/* Anyone else sees its settings, without changing them. */
+				/* Anyone else sees its settings, without changing them: the
+				 * button named for the card, as an administrator's is. */
 				g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
 
 				axis_web_action_row_set_small(row);
-				axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "See the settings");
+				axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Movie settings");
 				ADD(piece, axis_web_action_row_end(g_steal_pointer(&row)));
 			}
 			/* Next to what is wrong, what puts it right. */

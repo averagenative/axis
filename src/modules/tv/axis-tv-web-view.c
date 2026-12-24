@@ -2637,8 +2637,9 @@ series_done(
 		g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
 
 		axis_web_action_row_set_small(row);
-		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", admin ? "Change settings" :
-			"See the settings");
+		/* (Named for the card, to save room: the owner's exception to a label
+		 * being a verb.) */
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Series settings");
 		if (admin) {
 			g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", work->series->id);
 

@@ -21,7 +21,9 @@
  *     titles, "title-card") holds at most one main button (class
  *     "button-primary").
  *  4. What edits the thing comes first: in a row, a link to the page's
- *     settings card ("#settings") is its first action.
+ *     settings card ("#settings") is its first action.  Its label is not
+ *     checked: it may be named for the card ("Movie settings"), the
+ *     owner's exception to a label being a verb.
  *  5. The line of a title's state (.film-state-line, .series-profile-line)
  *     holds its mark and its words, and no link to a card of the same page
  *     ("#..."): that action is a button in the row of actions under it.

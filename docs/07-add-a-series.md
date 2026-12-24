@@ -124,9 +124,8 @@ manages. Each page links to the other. A series
 Axis does not manage has **Episodes on disk** instead.
 
 The top of the **Episodes and downloads** page says "Quality profile:" and the profile's name.
-**Change settings**, the first button under it, leads to the **Settings for
-this series** card (**See the settings** for someone who is not an
-administrator). That card holds **Quality profile** and **Destination**, which
+**Series settings**, the first button under it, leads to the **Settings for
+this series** card. That card holds **Quality profile** and **Destination**, which
 you change there and keep with **Save quality profile and destination**, and shows **What to monitor**, **New
 seasons** ("Monitored when announced" or "Not monitored until chosen"),
 **Details last updated** (when Axis last read the provider) and **Next

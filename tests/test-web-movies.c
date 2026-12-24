@@ -2349,7 +2349,7 @@ test_attention(Fixture *fx, gconstpointer data)
 	 * to it is the first button of the movie's row, whose last is Remove. */
 	assert_contains(reply.body, "id=\"settings\"");
 	assert_contains(reply.body, "Settings for this movie");
-	assert_contains(reply.body, "<a class=\"button button-small\" href=\"#settings\">Change settings</a>");
+	assert_contains(reply.body, "<a class=\"button button-small\" href=\"#settings\">Movie settings</a>");
 	assert_contains(reply.body, "/remove\">Remove</a></div>");
 	assert_lacks(reply.body, "<a href=\"#settings\">Settings for this movie</a>");
 	assert_contains(reply.body, ">Remove this movie<");

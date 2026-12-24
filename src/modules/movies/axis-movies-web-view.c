@@ -303,7 +303,7 @@ axis_movies_web_state_block(const AxisMoviesShown *shown)
 		break;
 	case AXIS_ACQUIRE_ATTENTION_NO_ROOT:
 	case AXIS_ACQUIRE_ATTENTION_PROFILE_UNUSABLE:
-		/* (Change settings, first in the row of actions under it.) */
+		/* (Movie settings, first in the row of actions under it.) */
 		break;
 	case AXIS_ACQUIRE_ATTENTION_ROOT_OFFLINE:
 		ADD(block, axis_web_browser_link("/storage", "See the disk on the Disks page"));
@@ -1147,8 +1147,9 @@ axis_movies_web_actions(
 	gint64 again_us = (gint64)AXIS_ACQUIRE_SEARCH_AGAIN_S * G_USEC_PER_SEC;
 
 	axis_web_action_row_set_small(row);
-	/* What edits it first: its settings card, on this page. */
-	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Change settings");
+	/* What edits it first: its settings card, on this page, the button named
+	 * for it to save room (the owner's exception to a label being a verb). */
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Movie settings");
 	/* Its files and their links, changed by hand (add-force-grab-and-assign):
 	 * offered whether or not it has a file, since linking one is how a file
 	 * Axis could not match becomes this movie's. */

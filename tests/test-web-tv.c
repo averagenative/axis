@@ -1443,7 +1443,7 @@ test_attention(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "Quality profile: Space saver.");
 	/* The way to its settings is the first button of its row. */
 	assert_contains(reply.body, "<div class=\"actions\"><a class=\"button button-small\" href=\"#settings\">"
-		"Change settings</a>");
+		"Series settings</a>");
 	assert_contains(reply.body, "id=\"settings\"");
 	assert_contains(reply.body, "Settings for this series");
 	assert_contains(reply.body, "Details last updated");

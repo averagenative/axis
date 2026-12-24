@@ -327,9 +327,7 @@ Use these controls on the same page:
   It opens the page that removes the movie, with or without its files (see
   [Remove a movie](#remove-a-movie)), as **Remove** does at the end of the
   row of buttons under the movie's state.
-  **Change settings**, the first button of that row, leads to the card.
-  Someone who is not an administrator sees **See the settings** there
-  instead.
+  **Movie settings**, the first button of that row, leads to the card.
 
 When you change the quality profile, Axis searches for a monitored movie
 again at once with the new profile, if the movie is still wanted under it.

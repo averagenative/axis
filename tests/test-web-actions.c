@@ -156,9 +156,9 @@ test_check_finds(void)
 		  "<a href=\"#settings\">Change the quality profile</a></div>",
 		  "a link to #settings in a title's state line" },
 		{ "<div class=\"actions film-actions\"><a class=\"button\" href=\"/l\">Files and links</a>"
-		  "<a class=\"button\" href=\"#settings\">Change settings</a></div>",
+		  "<a class=\"button\" href=\"#settings\">Movie settings</a></div>",
 		  "the edit action (the link to #settings) is not first: <div class=\"actions film-actions\"> "
-		  "[Files and links (link) | Change settings (link)]" },
+		  "[Files and links (link) | Movie settings (link)]" },
 	};
 	guint i;
 
@@ -189,7 +189,7 @@ test_check_passes(void)
 		 * the row, what edits first and what removes last. */
 		"<div class=\"film-state-line\"><span class=\"film-mark\">Downloading</span>"
 		"<p class=\"film-state-profile\">Quality profile: Balanced, monitored</p></div>"
-		"<div class=\"actions film-actions\"><a class=\"button button-small\" href=\"#settings\">Change settings</a>"
+		"<div class=\"actions film-actions\"><a class=\"button button-small\" href=\"#settings\">Movie settings</a>"
 		"<a class=\"button button-small\" href=\"/l\">Files and links</a>"
 		"<a class=\"button button-small button-danger actions-apart\" href=\"/r\">Remove</a></div>",
 		/* A title's name in a state line opens its thing: not an action. */
