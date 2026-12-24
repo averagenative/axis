@@ -897,35 +897,59 @@ axis_conversion_runs_kept_counts(
 
 /* ── What is not in the list ────────────────────────────────────── */
 
+/*
+ * The reasons files were left out of the list (@left, with conversion_run_
+ * reason) and those the run skipped as it went (@skips, by the entries'
+ * reason codes), in one statement: either may be NULL.
+ */
+static gboolean
+reasons_read(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	GPtrArray          **left,
+	GPtrArray          **skips,
+	GError             **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = int_text(run_id);
+	const gchar *params[3];
+	guint i;
+
+	params[0] = id;
+	params[1] = left != NULL ? "t" : "f";
+	params[2] = skips != NULL ? "t" : "f";
+	if (!exec(self, "SELECT 0, reason, files, bytes FROM conversion_run_reason WHERE run_id = $1::bigint AND $2::boolean"
+	        " UNION ALL SELECT 1, coalesce(reason_code, 'other'), count(*), coalesce(sum(size), 0)::bigint"
+	        " FROM conversion_run_entry WHERE run_id = $1::bigint AND state = 'skipped' AND $3::boolean GROUP BY 2"
+	        " ORDER BY 1, 3 DESC, 2", 3, params, &result, error))
+		return FALSE;
+	if (left != NULL)
+		*left = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_reason_free);
+	if (skips != NULL)
+		*skips = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_reason_free);
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisConversionRunReason *r = g_new0(AxisConversionRunReason, 1);
+
+		r->reason = text_at(result, i, 1);
+		r->files = int_at(result, i, 2);
+		r->bytes = int_at(result, i, 3);
+		g_ptr_array_add(int_at(result, i, 0) == 0 ? *left : *skips, r);
+	}
+	return TRUE;
+}
+
 gboolean
 axis_conversion_runs_reasons(
 	AxisConversionRuns  *self,
 	gint64               run_id,
 	GPtrArray          **out,
+	GPtrArray          **skips,
 	GError             **error
 ){
-	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *id = int_text(run_id);
-	const gchar *params[1];
-	GPtrArray *list;
-	guint i;
-
 	*out = NULL;
-	params[0] = id;
-	if (!exec(self, "SELECT reason, files, bytes FROM conversion_run_reason WHERE run_id = $1::bigint"
-	        " ORDER BY files DESC, reason", 1, params, &result, error))
-		return FALSE;
-	list = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_reason_free);
-	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-		AxisConversionRunReason *r = g_new0(AxisConversionRunReason, 1);
-
-		r->reason = text_at(result, i, 0);
-		r->files = int_at(result, i, 1);
-		r->bytes = int_at(result, i, 2);
-		g_ptr_array_add(list, r);
-	}
-	*out = list;
-	return TRUE;
+	if (skips != NULL)
+		*skips = NULL;
+	return reasons_read(self, run_id, out, skips, error);
 }
 
 gboolean
@@ -935,29 +959,8 @@ axis_conversion_runs_skips(
 	GPtrArray          **out,
 	GError             **error
 ){
-	g_autoptr(AxisDbResult) result = NULL;
-	g_autofree gchar *id = int_text(run_id);
-	const gchar *params[1];
-	GPtrArray *list;
-	guint i;
-
 	*out = NULL;
-	params[0] = id;
-	if (!exec(self, "SELECT coalesce(reason_code, 'other'), count(*), coalesce(sum(size), 0)::bigint"
-	        " FROM conversion_run_entry WHERE run_id = $1::bigint AND state = 'skipped' GROUP BY 1 ORDER BY 2 DESC, 1", 1,
-	        params, &result, error))
-		return FALSE;
-	list = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_reason_free);
-	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
-		AxisConversionRunReason *r = g_new0(AxisConversionRunReason, 1);
-
-		r->reason = text_at(result, i, 0);
-		r->files = int_at(result, i, 1);
-		r->bytes = int_at(result, i, 2);
-		g_ptr_array_add(list, r);
-	}
-	*out = list;
-	return TRUE;
+	return reasons_read(self, run_id, NULL, out, error);
 }
 
 gboolean

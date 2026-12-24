@@ -1114,12 +1114,14 @@ typedef struct
 void
 axis_conversion_run_reason_free(AxisConversionRunReason *reason);
 
-/* By how many files, most first. */
+/* By how many files, most first.  @skips (may be NULL): the same statement
+ * reads what axis_conversion_runs_skips() does. */
 gboolean
 axis_conversion_runs_reasons(
 	AxisConversionRuns  *self,
 	gint64               run_id,
 	GPtrArray          **reasons,
+	GPtrArray          **skips,
 	GError             **error
 );
 

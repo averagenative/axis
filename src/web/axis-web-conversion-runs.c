@@ -1116,9 +1116,7 @@ run_read(
 	if (!axis_conversion_runs_units(self->runs, work->id, work->after, AXIS_CONVERSION_RUN_PAGE, &work->units,
 	        &work->more, &work->error))
 		return;
-	if (!axis_conversion_runs_reasons(self->runs, work->id, &work->reasons, &work->error))
-		return;
-	if (!axis_conversion_runs_skips(self->runs, work->id, &work->skips, &work->error))
+	if (!axis_conversion_runs_reasons(self->runs, work->id, &work->reasons, &work->skips, &work->error))
 		return;
 	if (!axis_conversion_runs_recent(self->runs, work->id, RECENT, &work->recent, &work->error))
 		return;
