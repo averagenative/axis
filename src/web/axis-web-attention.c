@@ -1944,7 +1944,7 @@ row_new(
 		add_owned(form, axis_web_auth_hidden("count", count));
 		add_owned(form, axis_web_auth_hidden("newest", newest));
 	}
-	add_owned(form, axis_web_auth_button(dismissed ? "Show again" : "Dismiss", "button-quiet"));
+	add_owned(form, axis_web_auth_button(dismissed ? "Show again" : "Dismiss", NULL));
 	add_owned(row, form);
 	return HTMX_NODE(row);
 }

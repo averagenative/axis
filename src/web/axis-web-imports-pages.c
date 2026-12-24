@@ -1601,7 +1601,9 @@ actions_card(
 		ADD(field, select);
 		ADD(form, axis_web_auth_hidden("action", "choose_file"));
 		ADD(form, field);
-		ADD(form, axis_web_auth_button("Import this file", "button-primary"));
+		/* The card's main button is its first way: Import anyway, when it is
+		 * offered (a card has at most one main button). */
+		ADD(form, axis_web_auth_button("Import this file", anyway_offered(info) ? NULL : "button-primary"));
 		ADD(card, form);
 	}
 	if (choices != NULL && choices->len > 1) {

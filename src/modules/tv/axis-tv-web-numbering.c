@@ -25,6 +25,7 @@
 #include "web/axis-web-meta-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -578,7 +579,7 @@ confirm_card(
 	actions = htmx_div_new();
 	htmx_element_add_class(HTMX_ELEMENT(actions), "film-actions");
 	ADD(actions, axis_web_auth_button("Change the numbering", "button-primary"));
-	ADD(actions, axis_web_browser_link(back, "Keep it as it is"));
+	ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Keep it as it is"));
 	ADD(form, actions);
 	ADD(card, form);
 	return card;
@@ -970,7 +971,7 @@ place_done(
 		} else {
 			ADD(card, axis_web_storage_text("help", "Nothing here can be placed now: each row says why."));
 		}
-		ADD(actions, axis_web_browser_link(back, "Keep them as they are"));
+		ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Keep them as they are"));
 		ADD(card, actions);
 		ADD(content, card);
 	}

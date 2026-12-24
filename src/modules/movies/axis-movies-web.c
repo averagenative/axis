@@ -43,6 +43,7 @@
 #include "web/axis-web-ready.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-title-files.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -536,7 +537,14 @@ actions_render(
 				/* Removing it, with or without its files, easy to find
 				 * (delete-with-files). */
 				htmx_element_add_class(HTMX_ELEMENT(line), "film-remove-top");
-				ADD(line, axis_web_browser_link(remove, "Remove"));
+				{
+					/* Its page confirms: a button of what deletes, on a line
+					 * of its own after the others. */
+					HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove");
+
+					htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
+					ADD(line, link);
+				}
 				ADD(piece, line);
 			}
 			/* Next to what is wrong, what puts it right. */

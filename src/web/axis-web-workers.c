@@ -24,6 +24,7 @@
 #include "web/axis-web-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-workers-private.h"
+#include "web/axis-web-action-row.h"
 
 #define MAX_PENDING 16
 
@@ -356,14 +357,15 @@ action_form(
 	HtmxRequest *request,
 	const gchar *action,
 	const gchar *label,
-	HtmxNode    *extra
+	HtmxNode    *extra,
+	const gchar *look
 ){
 	HtmxNode *form = axis_web_auth_post_form(request, action);
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	if (extra != NULL)
 		ADD(form, extra);
-	ADD(form, axis_web_auth_button(label, NULL));
+	ADD(form, axis_web_auth_button(label, look));
 	return form;
 }
 
@@ -499,7 +501,7 @@ worker_card(
 
 		ADD(card, axis_web_storage_text("notice notice-warning", text));
 		ADD(card, axis_web_browser_link(job, "The job that crashed"));
-		ADD(card, action_form(request, resume, "Resume this worker", NULL));
+		ADD(card, action_form(request, resume, "Resume this worker", NULL, NULL));
 	}
 	if (worker->revoked_us == 0 && worker->refused_protocol >= 0) {
 		g_autofree gchar *when = axis_web_storage_format_time(worker->refused_protocol_us, "?");
@@ -534,11 +536,16 @@ worker_card(
 		g_autofree gchar *revoke = g_strdup_printf("/workers/%s/revoke", worker->name);
 		g_autofree gchar *confirm_id = g_strdup_printf("revoke-%s", worker->name);
 
-		ADD(card, action_form(request, measure, "Measure this worker's encoders again", NULL));
-		/* This server's own worker is turned off, not revoked. */
+		AxisWebActionRow *row = axis_web_action_row_new(request);
+
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, action_form(request, measure,
+			"Measure this worker's encoders again", NULL, NULL));
+		/* This server's own worker is turned off, not revoked.  Revoking
+		 * cannot be undone: last, apart, drawn as such. */
 		if (!worker->built_in)
-			ADD(card, action_form(request, revoke, "Revoke this worker",
-				axis_web_storage_checkbox(confirm_id, "Revoke its token for good", "confirm", TRUE)));
+			axis_web_action_row_add(row, AXIS_WEB_ACTION_DANGER, action_form(request, revoke, "Revoke this worker",
+				axis_web_storage_checkbox(confirm_id, "Revoke its token for good", "confirm", TRUE), "button-danger"));
+		ADD(card, axis_web_action_row_end(row));
 	}
 	return card;
 }
@@ -741,7 +748,8 @@ attach_card(void)
 	ADD(card, axis_web_storage_text(NULL, "A short guide: say what the machine is (its container tool, its GPU or "
 		"none) and which disks it reaches, and you get the text that starts the worker there, with its token, and "
 		"a page that shows when the worker has registered and what it can do."));
-	ADD(card, axis_web_browser_link("/workers/attach", "Attach a worker"));
+	/* The card's one action: its main button. */
+	ADD(card, axis_web_action_link_new(AXIS_WEB_ACTION_MAIN, "/workers/attach", "Attach a worker"));
 	return card;
 }
 

@@ -16,6 +16,7 @@
 #include "library/axis-library-name.h"
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
+#include "web/axis-web-action-row.h"
 
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
@@ -1407,7 +1408,14 @@ mapping_done(
 			BROWSER_ADD(row, text_cell(NULL, server_label(e->kind != NULL ? e->kind : AXIS_COMPAT_KIND_PLEX)));
 			BROWSER_ADD(row, name_cell(e->server));
 			BROWSER_ADD(row, name_cell(e->axis));
-			BROWSER_ADD(cell, action_form(request, action, "Remove this path mapping"));
+			{
+				/* Drawn as what deletes. */
+				HtmxNode *drop = axis_web_auth_post_form(request, action);
+
+				htmx_element_add_class(HTMX_ELEMENT(drop), "inline-form");
+				axis_web_auth_add(drop, axis_web_auth_button("Remove this path mapping", "button-danger"));
+				BROWSER_ADD(cell, drop);
+			}
 			BROWSER_ADD(row, cell);
 			BROWSER_ADD(body, row);
 		}

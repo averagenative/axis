@@ -299,7 +299,7 @@ actions(
 	/* Done, the element that asked is replaced by its new self, as for a
 	 * cancel; the lists it no longer belongs to are fetched again. */
 	if ((row->state == AXIS_JOB_STATE_FAILED || row->state == AXIS_JOB_STATE_CANCELLED) && row->dismissed_us == 0)
-		add(box, action_button("Dismiss", "button-small button-quiet", dismiss_url, target, "outerHTML", NULL));
+		add(box, action_button("Dismiss", "button-small", dismiss_url, target, "outerHTML", NULL));
 
 	return HTMX_NODE(box);
 }

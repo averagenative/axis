@@ -40,6 +40,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -104,20 +105,6 @@ submit_button(
 	if (css != NULL)
 		htmx_element_add_class(HTMX_ELEMENT(button), css);
 	return HTMX_NODE(button);
-}
-
-/* A form of one button, posting to @action. */
-static HtmxNode *
-button_form(
-	HtmxRequest *request,
-	const gchar *action,
-	const gchar *label,
-	const gchar *css
-){
-	HtmxForm *form = post_form(request, action);
-
-	ADD(form, submit_button(label, css));
-	return HTMX_NODE(form);
 }
 
 static gint64
@@ -977,7 +964,7 @@ item_row(
 	g_autofree gchar *force_href = g_strdup_printf("%s/force", base);
 	HtmxDiv *node = htmx_div_new();
 	HtmxNode *contents = book ? card_contents(axis_db_result_get_text(items, row, 19)) : NULL;
-	HtmxDiv *actions;
+	AxisWebActionRow *actions;
 
 	htmx_element_set_id(HTMX_ELEMENT(node), row_id);
 	htmx_element_add_class(HTMX_ELEMENT(node), "card");
@@ -1019,23 +1006,25 @@ item_row(
 	 * nothing is offered meanwhile. */
 	if (g_strcmp0(state, "placing") == 0)
 		return HTMX_NODE(node);
-	actions = htmx_div_new();
-	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
+	/* Its actions: what opens or changes it, what is done to it, and its
+	 * deletion (a page that confirms) last and apart. */
+	actions = axis_web_action_row_new(request);
+	axis_web_action_row_set_small(actions);
 	if (g_strcmp0(state, "duplicate") == 0 && row_int(items, row, 13) > 0) {
 		g_autofree gchar *href = g_strdup_printf("/books/%" G_GINT64_FORMAT, row_int(items, row, 13));
 
-		ADD(actions, axis_web_browser_link(href, "Open the book"));
+		axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, href, "Open the book");
 	}
 	if (book && row_bool(items, row, 15) && g_strcmp0(state, "refused") != 0 && g_strcmp0(state, "duplicate") != 0)
-		ADD(actions, axis_web_browser_link(choose, "Choose the book"));
+		axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, choose, "Choose the book");
 	if (force_offered(items, row))
-		ADD(actions, axis_web_browser_link(force_href, AXIS_BOOKS_IMPORT_FORCE_LABEL));
+		axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, force_href, AXIS_BOOKS_IMPORT_FORCE_LABEL);
 	else if (retry_helps(items, row))
-		ADD(actions, button_form(request, retry, AXIS_BOOKS_IMPORT_TRY_LABEL, "button-small"));
+		axis_web_action_row_post(actions, AXIS_WEB_ACTION_PLAIN, retry, AXIS_BOOKS_IMPORT_TRY_LABEL);
+	axis_web_action_row_post(actions, AXIS_WEB_ACTION_PLAIN, dismiss, "Dismiss");
 	if (delete_offered(items, row))
-		ADD(actions, axis_web_browser_link(delete_href, "Delete this file"));
-	ADD(actions, button_form(request, dismiss, "Dismiss", "button-small"));
-	ADD(node, actions);
+		axis_web_action_row_link(actions, AXIS_WEB_ACTION_DANGER, delete_href, "Delete this file");
+	ADD(node, axis_web_action_row_end(actions));
 	return HTMX_NODE(node);
 }
 
@@ -1047,7 +1036,7 @@ bulk_deletes(PageWork *work)
 	AxisDbResult *items = work->items;
 	g_autoptr(GHashTable) counts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	g_autoptr(GPtrArray) order = g_ptr_array_new_with_free_func(g_free);
-	HtmxDiv *node = NULL;
+	AxisWebActionRow *row = NULL;
 	guint i;
 
 	for (i = 0; i < axis_db_result_get_n_rows(items); i++) {
@@ -1076,17 +1065,16 @@ bulk_deletes(PageWork *work)
 
 		if (n < 2)
 			continue;
-		if (node == NULL) {
-			node = htmx_div_new();
-			htmx_element_add_class(HTMX_ELEMENT(node), "inline-form");
-		}
+		if (row == NULL)
+			row = axis_web_action_row_new(NULL);
 		what = reason_count(reason, n);
 		label = g_strdup_printf("Delete the %s", what);
 		href = g_strdup_printf(AXIS_BOOKS_IMPORT_FOLDER_PATH "/folders/%.*s/delete?reason=%s",
 			(gint)(strchr(key, ' ') - key), key, reason);
-		ADD(node, axis_web_browser_link(href, label));
+		/* Each goes to the page that confirms it. */
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, href, label);
 	}
-	return HTMX_NODE(node);
+	return row != NULL ? axis_web_action_row_end(row) : NULL;
 }
 
 /* What became of each file that the file @item_id was filed in place of (a

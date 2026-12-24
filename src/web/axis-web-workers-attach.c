@@ -624,7 +624,7 @@ back_form(
 	htmx_element_add_class(HTMX_ELEMENT(node), "inline-form");
 	carry_machine(node, form);
 	carry_disks(node, form);
-	ADD(node, axis_web_auth_button(label, "button-quiet"));
+	ADD(node, axis_web_auth_button(label, NULL));
 	return node;
 }
 

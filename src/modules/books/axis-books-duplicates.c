@@ -29,6 +29,7 @@
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -212,7 +213,8 @@ place_and_action(
 	if (admin) {
 		g_autofree gchar *href = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", ref);
 
-		ADD(action, axis_web_browser_link(href, "Delete this file"));
+		/* Its page confirms: drawn as what deletes. */
+		ADD(action, axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, href, "Delete this file"));
 	}
 }
 

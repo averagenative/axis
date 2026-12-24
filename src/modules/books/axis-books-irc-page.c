@@ -433,7 +433,8 @@ add_trusted(
 			one->sha256);
 		g_autofree gchar *id = g_strdup_printf("%" G_GINT64_FORMAT, one->id);
 		g_autofree gchar *aria = g_strdup_printf("Remove the server %s", one->address);
-		HtmxNode *button = axis_web_auth_button("Remove", "button-small");
+		/* Drawn as what deletes. */
+		HtmxNode *button = axis_web_auth_button("Remove", "button-small button-danger");
 
 		ADD(form, axis_web_storage_text(NULL, text));
 		ADD(form, axis_web_auth_hidden("certificate", id));
@@ -465,7 +466,8 @@ add_switch(
 		form = new_form(request, "off");
 		ADD(form, axis_web_storage_text("help", "Axis leaves the channel. A file that is on its way is given up: its download fails, "
 			"its book is searched for again, and the release goes on no blocklist."));
-		ADD(form, axis_web_auth_button("Switch IRC off", "button-danger"));
+		/* It can be switched on again: outlined, as every switch is. */
+		ADD(form, axis_web_auth_button("Switch IRC off", NULL));
 		ADD(card, form);
 		return;
 	}

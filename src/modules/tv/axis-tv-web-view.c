@@ -50,6 +50,7 @@
 #include "web/axis-web-titles.h"
 #include "web/axis-web-title-files.h"
 #include "web/axis-web-unmonitor.h"
+#include "web/axis-web-action-row.h"
 #include "core/axis-size.h"
 #include "release/axis-release.h"
 
@@ -1466,7 +1467,7 @@ episode_row(
 	if (e->search_id > 0 || e->grab_id > 0) {
 		g_autofree gchar *found = g_strdup_printf("Releases found for %s", label);
 
-		ADD(controls, axis_web_browser_link(releases, found));
+		ADD(controls, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, releases, found));
 	}
 	if (admin && !e->gone) {
 		g_autofree gchar *monitor = g_strdup_printf("/series/%" G_GINT64_FORMAT "/monitor", e->series_id);
@@ -1487,7 +1488,7 @@ episode_row(
 				e->series_id, e->id);
 			g_autofree gchar *pick = g_strdup_printf("Pick a YouTube video for %s", label);
 
-			ADD(controls, axis_web_browser_link(href, pick));
+			ADD(controls, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, pick));
 		}
 		/* (Its season with it: the page comes back with that season open.) */
 		if (e->monitored)
@@ -1545,7 +1546,8 @@ season_delete_link(
 ){
 	g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/%d/delete", series_id, season);
 
-	return axis_web_browser_link(href, season == 0 ? "Delete the files of the specials" :
+	/* Drawn as what deletes, and last in its row. */
+	return axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, href, season == 0 ? "Delete the files of the specials" :
 		"Delete this season's files");
 }
 
@@ -1612,12 +1614,16 @@ season_body(
 		g_autofree gchar *found = season == 0 ? g_strdup("Releases found for the specials") :
 			g_strdup_printf("Releases found for season %d", season);
 
-		ADD(actions, axis_web_browser_link(href, found));
+		ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, found));
 	}
 	/* Deleting its files (delete-with-files): a page of its own, which says
-	 * what goes and what stays before anything does. */
-	if (admin && with_files)
-		ADD(actions, season_delete_link(work->series->id, season));
+	 * what goes and what stays before anything does.  Last, set apart. */
+	if (admin && with_files) {
+		HtmxNode *link = season_delete_link(work->series->id, season);
+
+		htmx_element_add_class(HTMX_ELEMENT(link), "actions-apart");
+		ADD(actions, link);
+	}
 	ADD(body, actions);
 	if (undated > 0) {
 		g_autofree gchar *text = undated == 1 ?
@@ -2022,7 +2028,7 @@ facts_card(
 		/* Its own page (axis-tv-web-files.c): the series only, or with its
 		 * files, each said in full before anything is done. */
 		{
-			HtmxNode *link = axis_web_browser_link(remove, "Remove this series");
+			HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove this series");
 
 			htmx_element_add_class(HTMX_ELEMENT(link), "actions-apart");
 			htmx_element_add_class(HTMX_ELEMENT(link), "series-remove-link");
@@ -2277,7 +2283,7 @@ misplaced_card(
 			g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT "/place?file=%" G_GINT64_FORMAT,
 				work->series->id, m->file_id);
 
-			ADD(controls, axis_web_browser_link(href, "Place by its name"));
+			ADD(controls, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, "Place by its name"));
 		} else {
 			ADD(controls, axis_web_storage_text("help", m->refused));
 		}
@@ -2289,7 +2295,7 @@ misplaced_card(
 	if (!earlier && placeable > 1) {
 		g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT "/place?file=all", work->series->id);
 
-		ADD(card, axis_web_browser_link(href, "Place all by their names"));
+		ADD(card, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, "Place all by their names"));
 	}
 	return card;
 }
@@ -2625,7 +2631,14 @@ series_done(
 		HtmxP *line = htmx_p_new();
 
 		htmx_element_add_class(HTMX_ELEMENT(line), "series-remove-top");
-		ADD(line, axis_web_browser_link(remove, "Remove"));
+		{
+			/* Its page confirms: a button of what deletes, on a line of its
+			 * own. */
+			HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove");
+
+			htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
+			ADD(line, link);
+		}
 		ADD(info, line);
 	}
 	/* The deletion of some of its files, under way or just ended. */
@@ -3885,9 +3898,10 @@ release_row(
 		g_autofree gchar *back = axis_web_back_here(request);
 
 		/* Back at this row, with what was sent. */
-		ADD(row, cell_node(button_form(request, action, c->accepted ? "Grab" : "Grab it anyway", c->accepted ?
-			"button-primary button-small" : "button-small", "candidate", id, "back", back != NULL ? back : "",
-			AXIS_WEB_PLACE_AT, row_id, NULL)));
+		/* Outlined in every row: the card holds one in each, and a card has at
+		 * most one main button; the label says whether the profile took it. */
+		ADD(row, cell_node(button_form(request, action, c->accepted ? "Grab" : "Grab it anyway", "button-small",
+			"candidate", id, "back", back != NULL ? back : "", AXIS_WEB_PLACE_AT, row_id, NULL)));
 	} else if (admin && numbered_otherwise(c)) {
 		ADD(row, cell_text("Only by a manual search"));
 	} else {
@@ -4101,7 +4115,9 @@ profile_form(
 		ADD(set, div);
 	}
 	ADD(form, set);
-	ADD(form, axis_web_auth_button("Use this profile and search again", "button-primary button-small"));
+	/* Outlined: a way among others in its box, beside the search again that
+	 * is its main button (a card has at most one). */
+	ADD(form, axis_web_auth_button("Use this profile and search again", "button-small"));
 	return form;
 }
 
@@ -4315,10 +4331,16 @@ resolve_box(
 			g_autofree gchar *clear = g_strdup_printf("/series/%" G_GINT64_FORMAT "/blocklist/clear", work->series_id);
 			HtmxDiv *line = htmx_div_new();
 
+			HtmxNode *clearing;
+
+			/* Searching again first; clearing, which cannot be undone, last
+			 * and apart. */
 			htmx_element_add_class(HTMX_ELEMENT(line), "film-actions");
-			ADD(line, button_form(request, clear, "Clear the blocklist", "button-small", "back", back,
-				AXIS_WEB_PLACE_AT, "resolve", NULL));
 			ADD(line, search_again(request, work, season, back));
+			clearing = button_form(request, clear, "Clear the blocklist", "button-small button-danger", "back", back,
+				AXIS_WEB_PLACE_AT, "resolve", NULL);
+			htmx_element_add_class(HTMX_ELEMENT(clearing), "actions-apart");
+			ADD(line, clearing);
 			ADD(box, line);
 		}
 		break;
@@ -4449,7 +4471,7 @@ releases_done(
 		htmx_element_add_class(HTMX_ELEMENT(actions), "film-actions");
 		if (admin)
 			ADD(actions, axis_web_manual_button(request, "/series", work->series_id, level, item, "Manual search"));
-		ADD(actions, axis_web_browser_link(manual, "The last manual search"));
+		ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, manual, "The last manual search"));
 		ADD(content, actions);
 	}
 	card = axis_web_storage_card("Releases found by the last search");

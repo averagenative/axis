@@ -897,7 +897,7 @@ dismiss_form(
 	g_autofree gchar *place = next > 0 ? title_place(next) : g_strdup(CARDS_PLACE);
 	HtmxNode *back = axis_web_back_field(request);
 	HtmxNode *form = axis_web_auth_post_form(request, "/discover/dismiss");
-	HtmxNode *button = axis_web_auth_button("Hide from Discover", "button-quiet button-small");
+	HtmxNode *button = axis_web_auth_button("Hide from Discover", "button-small");
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	htmx_element_add_class(HTMX_ELEMENT(form), "discover-dismiss");

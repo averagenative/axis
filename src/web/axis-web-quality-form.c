@@ -24,6 +24,7 @@
  */
 
 #include "web/axis-web-quality-private.h"
+#include "web/axis-web-action-row.h"
 
 #include "core/axis-size.h"
 
@@ -1333,7 +1334,8 @@ edit_form(
 
 		htmx_element_add_class(HTMX_ELEMENT(buttons), "actions");
 		BROWSER_ADD(buttons, op_button("save", "Save this quality profile", NULL, TRUE, "button-primary"));
-		BROWSER_ADD(buttons, axis_web_browser_link(back, "Back to the quality profile, without saving"));
+		BROWSER_ADD(buttons, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back,
+			"Back to the quality profile, without saving"));
 		axis_web_auth_add(html, buttons);
 	}
 	return html;

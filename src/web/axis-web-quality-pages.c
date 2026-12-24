@@ -10,6 +10,7 @@
  */
 
 #include "web/axis-web-quality-private.h"
+#include "web/axis-web-action-row.h"
 
 #include <math.h>
 #include <string.h>
@@ -545,7 +546,7 @@ actions_card(
 
 		htmx_element_add_class(HTMX_ELEMENT(row), "actions");
 		if (s->usable)
-			BROWSER_ADD(row, axis_web_browser_link(edit, "Edit this profile"));
+			BROWSER_ADD(row, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, edit, "Edit this profile"));
 		if (uses == NULL || uses->len == 0) {
 			HtmxNode *form = axis_web_auth_post_form(request, delete_action);
 

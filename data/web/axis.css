@@ -1140,6 +1140,57 @@ progress {
 	border-color: var(--danger);
 }
 
+/*
+ * A link that is an action (a row of actions, web-shell "A row of actions
+ * has one look and one order"): drawn as the button it stands beside,
+ * outlined, filled when it is the main action (.button-primary), in the
+ * warning colour when it deletes (.button-danger).  It stays a link.  A
+ * label too long for its line wraps inside the box rather than being cut.
+ */
+a.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	max-width: 100%;
+	min-height: var(--control-height);
+	margin: 0;
+	padding: 0.25rem 0.75rem;
+	border: 1px solid var(--control-border);
+	border-radius: var(--radius);
+	color: var(--text);
+	background: var(--surface-alt);
+	font-size: 0.9375rem;
+	line-height: 1.25;
+	text-align: center;
+	text-decoration: none;
+	vertical-align: middle;
+}
+
+a.button:hover {
+	border-color: var(--link);
+}
+
+a.button.button-primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-text);
+}
+
+a.button.button-primary:hover {
+	border-color: var(--link);
+}
+
+a.button.button-danger {
+	color: var(--danger);
+	border-color: var(--danger);
+}
+
+/* A dangerous action is last in its row, set a little apart. */
+.actions > .actions-apart {
+	margin-inline-start: var(--space);
+}
+
 .button-quiet {
 	background: none;
 	border-color: transparent;
@@ -1163,6 +1214,16 @@ progress {
 .user-menu button {
 	height: var(--control-height-small);
 	padding: 0 0.625rem;
+	font-size: 0.875rem;
+}
+
+/* A link drawn as a button, in the same dense places: as tall as the small
+ * box, and taller only when its label wraps. */
+a.button.button-small,
+.data-table a.button,
+.filters a.button {
+	min-height: var(--control-height-small);
+	padding: 0.125rem 0.625rem;
 	font-size: 0.875rem;
 }
 
@@ -1799,6 +1860,12 @@ p.help {
 	overflow-wrap: anywhere;
 }
 
+/* In the row of the Add button and "Add with options", the line of what
+ * the Add uses is a line of its own under them. */
+.quick-add > .quick-add-chosen {
+	flex: 1 0 100%;
+}
+
 /* A release's name in a box of what needs attention breaks rather than
  * widening the page on a phone. */
 .attention-box {
@@ -2148,10 +2215,6 @@ a.pager-item:hover {
 	margin: 0.25rem 0 0;
 }
 
-.link-danger {
-	color: var(--danger);
-	align-self: center;
-}
 
 /* Notices: a Matrix room to choose, and a person to invite, each with its
  * id under its name; a long id wraps. */
@@ -3741,10 +3804,6 @@ a:focus-visible .chart-bar {
 	display: inline-flex;
 }
 
-.quick-add-options {
-	font-size: 0.8125rem;
-}
-
 .discover-list-help {
 	margin: 0 0 0.75rem;
 }
@@ -4390,11 +4449,17 @@ a.folder-mark:hover {
 	margin-top: 0.75rem;
 }
 
-/* Removing a title: the buttons one under the other, each on a line of its
- * own, then the way out, so that none shares a line with another. */
+/* Removing a title: the way out, then the two removals, one under the
+ * other, each on a line of its own so that none shares a line with another;
+ * the removals set apart below the way out. */
 .title-remove-actions {
 	flex-direction: column;
 	align-items: flex-start;
+}
+
+.title-remove-actions > .actions-apart {
+	margin-inline-start: 0;
+	margin-top: var(--space);
 }
 
 .film-actions {
@@ -6215,25 +6280,26 @@ a.folder-mark:hover {
 	}
 
 	/* Every other cell after its heading, in a column of headings at the
-	 * left; the value keeps the rest of the line, and wraps there. */
+	 * left; the value keeps the rest of the line, and wraps there.  A
+	 * heading longer than its column wraps too, and is never cut: it floats
+	 * in the cell's left padding (the cell, a grid item, holds its floats),
+	 * so the cell is as tall as the longer of the two. */
 	.data-table tr > td[data-label] {
-		position: relative;
 		padding-left: 7rem;
 	}
 
 	.data-table tr > td[data-label]::before {
 		content: attr(data-label);
-		position: absolute;
+		position: relative;
 		top: 0.1rem;
-		left: 0;
+		float: left;
 		width: 6.5rem;
-		overflow: hidden;
+		margin-left: -7rem;
 		color: var(--text-muted);
 		font-size: 0.8125rem;
 		font-weight: 600;
 		line-height: 1.4;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: break-word;
 	}
 
 	.data-table tr > td:first-child[data-label],

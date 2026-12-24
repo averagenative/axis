@@ -20,6 +20,7 @@
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -29,15 +30,17 @@
 
 #define RECENT_LIMIT 50
 
-/* A row's link, with a name that says which row it acts on. */
+/* A row's link to the page that confirms an action, drawn as a button of
+ * @kind, with a name that says which row it acts on. */
 static HtmxNode *
 row_link(
-	const gchar *href,
-	const gchar *text,
-	const gchar *action,
-	const gchar *name
+	AxisWebActionKind  kind,
+	const gchar       *href,
+	const gchar       *text,
+	const gchar       *action,
+	const gchar       *name
 ){
-	HtmxNode *link = axis_web_browser_link(href, text);
+	HtmxNode *link = axis_web_action_link_new(kind, href, text);
 	g_autofree gchar *label = g_strdup_printf("%s %s", action, name != NULL ? name : "");
 
 	htmx_element_set_attribute(HTMX_ELEMENT(link), "aria-label", label);
@@ -58,8 +61,11 @@ block_link(const AxisDownloadInfo *info)
 	if (prefix == NULL || info->title_id <= 0)
 		return NULL;
 	href = g_strdup_printf("%s/block-release?download=%" G_GINT64_FORMAT, prefix, info->id);
-	return row_link(href, info->state == AXIS_DOWNLOAD_IMPORTED ? "Block this release" : "Block and search again",
-		"Block the release of", info->title_label != NULL ? info->title_label : info->release_name);
+	/* Blocking an imported release can be undone (Unblock); blocking one in
+	 * hand also removes its download, which cannot. */
+	return row_link(info->state == AXIS_DOWNLOAD_IMPORTED ? AXIS_WEB_ACTION_PLAIN : AXIS_WEB_ACTION_DANGER, href,
+		info->state == AXIS_DOWNLOAD_IMPORTED ? "Block this release" : "Block and search again", "Block the release of",
+		info->title_label != NULL ? info->title_label : info->release_name);
 }
 
 /* Delete this download (add-replace-grab-and-delete-download, slice B): for a
@@ -77,8 +83,8 @@ delete_link(
 	if (import_id <= 0)
 		return NULL;
 	href = g_strdup_printf("/imports/%" G_GINT64_FORMAT "/delete-download", import_id);
-	return row_link(href, "Delete this download", "Delete the download of", info->title_label != NULL ?
-		info->title_label : info->release_name);
+	return row_link(AXIS_WEB_ACTION_DANGER, href, "Delete this download", "Delete the download of",
+		info->title_label != NULL ? info->title_label : info->release_name);
 }
 
 /* The actions of a row: each on a line of its own. */
@@ -416,8 +422,8 @@ axis_web_downloads_active_row(
 	if (admin) {
 		g_autofree gchar *href = g_strdup_printf("/downloads/remove/%" G_GINT64_FORMAT, info->id);
 
-		ADD(row, actions_cell(info->client_ref != NULL ? row_link(href, "Remove", "Remove download",
-			axis_web_downloads_label(info)) : NULL, block_link(info), NULL));
+		ADD(row, actions_cell(info->client_ref != NULL ? row_link(AXIS_WEB_ACTION_DANGER, href, "Remove",
+			"Remove download", axis_web_downloads_label(info)) : NULL, block_link(info), NULL));
 	}
 	return HTMX_NODE(row);
 }
@@ -523,9 +529,17 @@ recent_row(
 		 * for its import, or in the library already). */
 		gboolean finished = info->state == AXIS_DOWNLOAD_COMPLETED || info->state == AXIS_DOWNLOAD_IMPORTED;
 
-		ADD(row, actions_cell(removable ? row_link(href, "Remove", "Remove download",
-			axis_web_downloads_label(info)) : NULL, finished ? block_link(info) : NULL,
-			info->state == AXIS_DOWNLOAD_COMPLETED ? delete_link(info, import_id) : NULL));
+		/* What can be undone first (blocking an imported release), what
+		 * deletes after it. */
+		HtmxNode *block = finished ? block_link(info) : NULL;
+		HtmxNode *remove = removable ? row_link(AXIS_WEB_ACTION_DANGER, href, "Remove", "Remove download",
+			axis_web_downloads_label(info)) : NULL;
+		HtmxNode *drop = info->state == AXIS_DOWNLOAD_COMPLETED ? delete_link(info, import_id) : NULL;
+
+		if (block != NULL && info->state == AXIS_DOWNLOAD_IMPORTED)
+			ADD(row, actions_cell(block, remove, drop));
+		else
+			ADD(row, actions_cell(remove, block, drop));
 	}
 	return HTMX_NODE(row);
 }

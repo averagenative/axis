@@ -22,6 +22,7 @@
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -271,7 +272,7 @@ library_card(
 			ADD(tr, htmx_td_new_with_text(said));
 			ADD(tr, htmx_td_new_with_text(why != NULL ? why : ""));
 			actions = htmx_td_new();
-			ADD(actions, axis_web_browser_link(choose, "Choose the book"));
+			ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, choose, "Choose the book"));
 			ADD(tr, actions);
 			ADD(body, tr);
 		}

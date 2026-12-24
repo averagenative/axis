@@ -30,6 +30,7 @@
 #include "web/axis-web-limits.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -185,6 +186,8 @@ definition_row(
 		HtmxA *add = htmx_a_new_with_href(href);
 		g_autofree gchar *aria = g_strdup_printf("Add an indexer for %s", info->name);
 
+		/* A link to the form, drawn as the buttons beside it. */
+		htmx_element_add_class(HTMX_ELEMENT(add), "button");
 		htmx_element_add_class(HTMX_ELEMENT(add), "button-small");
 		htmx_node_set_text_content(HTMX_NODE(add), "Add an indexer");
 		htmx_element_set_attribute(HTMX_ELEMENT(add), "aria-label", aria);
@@ -206,7 +209,8 @@ definition_row(
 		g_autofree gchar *action = g_strdup_printf("/indexers/definitions/%" G_GINT64_FORMAT "/remove", info->id);
 		HtmxNode *form = axis_web_auth_post_form(request, action);
 		g_autofree gchar *aria = g_strdup_printf("Remove the definition of %s", info->name);
-		HtmxNode *button = axis_web_auth_button("Remove definition", "button-small");
+		/* Drawn as what deletes, and last in its row. */
+		HtmxNode *button = axis_web_auth_button("Remove definition", "button-small button-danger");
 
 		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 		ADD(form, axis_web_auth_hidden("confirm", "yes"));
@@ -440,7 +444,8 @@ HtmxNode *
 axis_web_indexers_definition_add_form(
 	HtmxRequest                     *request,
 	const AxisIndexerDefinitionInfo *info,
-	const gchar                     *prefix
+	const gchar                     *prefix,
+	gboolean                         main
 ){
 	g_autofree gchar *name_id = g_strdup_printf("%s-name", prefix);
 	g_autofree gchar *address_id = g_strdup_printf("%s-address", prefix);
@@ -493,7 +498,7 @@ axis_web_indexers_definition_add_form(
 	ADD(enabled, box);
 	ADD(enabled, box_label);
 	ADD(form, enabled);
-	ADD(form, axis_web_auth_button("Add the indexer", "button-primary"));
+	ADD(form, axis_web_auth_button("Add the indexer", main ? "button-primary" : NULL));
 	return form;
 }
 
@@ -624,7 +629,7 @@ page_done(
 		card = axis_web_storage_card("Add an indexer that runs this definition");
 		ADD(card, axis_web_storage_text(NULL, "It takes no account and no key. It is asked no faster than the rate "
 			"set for public sites, and its searches show on the Indexers page with the others."));
-		ADD(card, axis_web_indexers_definition_add_form(request, info, "definition"));
+		ADD(card, axis_web_indexers_definition_add_form(request, info, "definition", TRUE));
 		ADD(content, card);
 	}
 	if (info->built_in)

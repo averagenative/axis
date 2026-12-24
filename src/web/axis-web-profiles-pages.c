@@ -17,6 +17,7 @@
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-savings-private.h"
+#include "web/axis-web-action-row.h"
 
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
@@ -419,13 +420,14 @@ list_done(
 		"cover every built-in profile and every profile assigned to a library; another profile's figures are "
 		"made on its Space savings page when asked for."));
 	{
-		HtmxDiv *links = htmx_div_new();
+		/* What can be done from the list: two links drawn as buttons. */
+		AxisWebActionRow *links = axis_web_action_row_new(NULL);
 
-		htmx_element_add_class(HTMX_ELEMENT(links), "actions");
-		BROWSER_ADD(links, axis_web_browser_link("/profiles/assign", "Assign conversion profiles to library folders"));
-		BROWSER_ADD(links, axis_web_browser_link(work->archived ? "/profiles" : "/profiles?archived=yes",
-			work->archived ? "Hide archived profiles" : "Show archived profiles"));
-		BROWSER_ADD(card, links);
+		axis_web_action_row_link(links, AXIS_WEB_ACTION_PLAIN, "/profiles/assign",
+			"Assign conversion profiles to library folders");
+		axis_web_action_row_link(links, AXIS_WEB_ACTION_PLAIN, work->archived ? "/profiles" : "/profiles?archived=yes",
+			work->archived ? "Hide archived profiles" : "Show archived profiles");
+		BROWSER_ADD(card, axis_web_action_row_end(links));
 	}
 	BROWSER_ADD(content, card);
 	axis_web_notice_end(&notice);
@@ -587,7 +589,7 @@ actions_card(
 
 		htmx_element_add_class(HTMX_ELEMENT(row), "actions");
 		if (rev->usable && !rev->archived)
-			BROWSER_ADD(row, axis_web_browser_link(edit, "Edit this profile"));
+			BROWSER_ADD(row, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, edit, "Edit this profile"));
 		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 		axis_web_auth_add(form, axis_web_auth_button(rev->archived ? "Offer this profile again" : "Archive this profile", NULL));
 		BROWSER_ADD(row, form);
@@ -774,7 +776,8 @@ folder_acceptance(
 
 			axis_web_auth_add(form, axis_web_auth_hidden("root", root_id));
 			axis_web_auth_add(form, axis_web_auth_hidden("profile", profile->slug));
-			axis_web_auth_add(form, axis_web_auth_button("Withdraw the acceptance", "button-danger"));
+			/* It can be given again: an outlined button, not a dangerous one. */
+			axis_web_auth_add(form, axis_web_auth_button("Withdraw the acceptance", NULL));
 			BROWSER_ADD(part, form);
 		}
 		return HTMX_NODE(part);
@@ -795,7 +798,8 @@ folder_acceptance(
 		axis_web_auth_add(form, axis_web_auth_hidden("profile", profile->slug));
 		axis_web_auth_add(form, axis_web_auth_hidden("revision", revision));
 		axis_web_auth_add(form, axis_web_storage_checkbox("folder-confirm", text, "confirm", TRUE));
-		axis_web_auth_add(form, axis_web_auth_button("Accept the unknown verdict for this folder", "button-primary"));
+		/* Outlined: the card's main button is Assign, below. */
+		axis_web_auth_add(form, axis_web_auth_button("Accept the unknown verdict for this folder", NULL));
 		BROWSER_ADD(part, form);
 	}
 	return HTMX_NODE(part);
@@ -959,7 +963,7 @@ assign_page(
 					htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 					axis_web_auth_add(form, axis_web_auth_hidden("root", root_id));
 					axis_web_auth_add(form, axis_web_auth_hidden("kind", axis_profile_kind_to_string(kind)));
-					axis_web_auth_add(form, axis_web_auth_button("Unassign this profile", "button-quiet"));
+					axis_web_auth_add(form, axis_web_auth_button("Unassign this profile", NULL));
 					BROWSER_ADD(cell, form);
 				}
 			}
