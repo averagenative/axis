@@ -2090,17 +2090,21 @@ mail_status_set(
 ){
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *size_text = size_known ? int_text(size) : NULL;
-	const gchar *params[4];
+	const gchar *params[5];
 
+	/* (Only the SIZE seen: the state of the notice is left as it is.) */
 	params[0] = reason;
 	params[1] = checked ? "true" : "false";
 	params[2] = size_known ? "true" : "false";
 	params[3] = size_text;
-	if (!axis_db_pool_exec(self->pool, "UPDATE book_mail_status SET reason = $1,"
-	        " failing_since = CASE WHEN $1::text IS NULL THEN NULL ELSE coalesce(failing_since, now()) END,"
+	params[4] = reason == NULL && size_known && !checked ? "true" : "false";
+	if (!axis_db_pool_exec(self->pool, "UPDATE book_mail_status SET"
+	        " reason = CASE WHEN $5::boolean THEN reason ELSE $1 END,"
+	        " failing_since = CASE WHEN $5::boolean THEN failing_since WHEN $1::text IS NULL THEN NULL"
+	        "  ELSE coalesce(failing_since, now()) END,"
 	        " checked_at = CASE WHEN $2::boolean THEN now() ELSE checked_at END,"
 	        " size_seen = CASE WHEN $3::boolean THEN nullif($4::bigint, 0) ELSE size_seen END WHERE id = 1",
-	        4, params, NULL, &error))
+	        5, params, NULL, &error))
 		g_message("books: the mail server's state was not recorded: %s", error->message);
 }
 
@@ -3044,7 +3048,7 @@ axis_books_mail_check_server(
 	if (ok) {
 		axis_mail_smtp_quit(smtp);
 		check->passed = TRUE;
-		mail_status_set(self, NULL, FALSE, TRUE, check->size_listed ? (gint64)MIN(check->size, G_MAXINT64) : 0);
+		mail_status_set(self, NULL, TRUE, TRUE, check->size_listed ? (gint64)MIN(check->size, G_MAXINT64) : 0);
 	} else {
 		gint code = local->domain == AXIS_MAIL_ERROR ? local->code : AXIS_MAIL_ERROR_LOST;
 
