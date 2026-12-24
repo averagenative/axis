@@ -357,6 +357,10 @@ axis_profile_describe(const AxisProfileDefinition *def)
 			fact(facts, "Audio", g_strdup_printf("a stereo AAC track at %d kbit/s first, the original kept after it",
 				def->stereo_bitrate / 1000));
 			break;
+		case AXIS_AUDIO_VORBIS:
+			fact(facts, "Audio", g_strdup_printf("every track re-encoded to Vorbis at quality %d, its channels kept",
+				AXIS_AUDIO_VORBIS_QUALITY));
+			break;
 		default:
 			fact(facts, "Audio", g_strdup("every track copied, never re-encoded"));
 			break;

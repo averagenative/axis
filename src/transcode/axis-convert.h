@@ -261,6 +261,7 @@ typedef enum
 	AXIS_CONVERT_COPY,	/* copied as it is */
 	AXIS_CONVERT_ENCODE,	/* the picture, encoded anew */
 	AXIS_CONVERT_STEREO,	/* a stereo AAC track made from the source's track */
+	AXIS_CONVERT_VORBIS,	/* the source's track re-encoded to Vorbis, its channels kept */
 	AXIS_CONVERT_TO_TEXT,	/* a text subtitle in the container's own text format */
 	AXIS_CONVERT_MUXER	/* not mapped: made by the muxer (MP4's chapter track) */
 } AxisConvertAction;
@@ -372,6 +373,10 @@ typedef struct
 	gint64                     duration_ms;
 	gdouble                    frame_rate;
 	gchar                     *tool_digest;
+	/* The source is Dolby Vision and is written as its base layer
+	 * (convert.any_picture): x265 is told not to write a Dolby Vision
+	 * layer. */
+	gboolean                   drop_dolby_vision;
 } AxisConvertPlan;
 
 void
@@ -407,6 +412,13 @@ typedef struct
 	guint              threads;
 	AxisEncoderFamily  family_order[AXIS_ENCODER_COUNT];
 	guint              n_family_order;
+	/* convert.any_picture: by size alone, whatever the HDR or the scan
+	 * type (transcode/axis-convert-picture.h); FALSE: as ever. */
+	gboolean           any_picture;
+	/* convert.drop_covers: a cover picture of a Matroska output is left
+	 * out, where it would be refused (ffmpeg writes it into Matroska as a
+	 * video track); FALSE: as ever. MP4 carries its covers either way. */
+	gboolean           drop_covers;
 } AxisConvertOptions;
 
 /**

@@ -245,6 +245,7 @@ guide gives you:
 | Option | Environment variable | What it does |
 | --- | --- | --- |
 | `ffmpeg_threads = 4` | `AXIS_WORKER_FFMPEG_THREADS=4` | Each of ffmpeg's decoder, its filters and a software encoder (x265's thread pool, x264's threads) uses at most this many threads, from 1 to 64. The checks this worker measures use the same number for their decoders and filters. Unset, the default, leaves ffmpeg its own choice. |
+| `encode_memory = 32` | `AXIS_WORKER_ENCODE_MEMORY=32` | The memory, in GiB, each ffmpeg that encodes may reserve, from 1 to 256. The default, 8, is too little for a 4K encode with x265 on many threads, which then fails with "memory allocation failure". A worker that Axis runs on its own server takes it from the environment of `axisd`. |
 | `decode_on_gpu = true` | `AXIS_WORKER_DECODE_ON_GPU=true` | A conversion with a GPU encoder (NVENC or VA-API) also decodes the source on that GPU, so that the processor has little left to do. The default is `false`. |
 
 The worker writes both values in its log when it starts, in the line that

@@ -139,8 +139,18 @@ typedef enum
 	AXIS_AUDIO_COPY,		/* every audio track copied */
 	AXIS_AUDIO_COPY_ADD_STEREO,	/* copied, and a stereo AAC track added */
 	AXIS_AUDIO_STEREO_FIRST,	/* a stereo AAC track first, the original kept after it */
-	AXIS_AUDIO_CONVERT		/* audio targets: the track converted */
+	AXIS_AUDIO_CONVERT,		/* audio targets: the track converted */
+	/* Every kept track re-encoded to Vorbis at quality 4, its channels
+	 * kept (Matroska only).  Chosen by a profile;
+	 * no built-in profile has it. */
+	AXIS_AUDIO_VORBIS
 } AxisAudioHandling;
+
+/* The Vorbis quality AXIS_AUDIO_VORBIS writes (-q:a), and what the
+ * estimate takes it to cost for each channel, in bit/s. */
+#define AXIS_AUDIO_VORBIS_QUALITY          4
+#define AXIS_AUDIO_VORBIS_BITS_PER_CHANNEL 56000
+#define AXIS_AUDIO_VORBIS_MAX_CHANNELS     8
 
 typedef enum
 {
@@ -241,6 +251,9 @@ typedef struct
 	gdouble               min_saving;
 	gint64                min_saving_bytes;
 	gint64                efficient_milli;
+	/* convert.any_picture (transcode/axis-convert-picture.h); FALSE: the
+	 * picture rules as ever. */
+	gboolean              any_picture;
 } AxisEstimateTarget;
 
 /* Whatever a target says, a file (or album) that would save less than this
@@ -271,6 +284,7 @@ axis_estimate_target_ids(void);
 typedef struct
 {
 	AxisEncoderFamily encoder;
+	gboolean          any_picture;	/* convert.any_picture */
 } AxisEstimateConfig;
 
 /* The default of the setting. */

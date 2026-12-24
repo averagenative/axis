@@ -9,6 +9,7 @@
  */
 
 #include "transcode/axis-estimate-private.h"
+#include "transcode/axis-convert-picture.h"
 
 #include <math.h>
 #include <string.h>
@@ -307,9 +308,34 @@ video_reason(
 
 	axis_estimate_shape_init(&shape, info);
 
-	/* HDR, then the scan type: only for a file that has a picture (one
-	 * without falls to the layout check). */
-	if (shape.n_video > 0) {
+	/* By size alone (convert.any_picture): the picture's HDR as a
+	 * conversion takes it (transcode/axis-convert-picture.h), and a scan
+	 * type that is not known is taken as progressive.  Interlaced is still
+	 * not converted, nor HDR that cannot be told, nor Dolby Vision without
+	 * a compatible base layer. */
+	if (shape.n_video > 0 && target->any_picture) {
+		AxisHdrFormat taken = AXIS_HDR_SDR;
+
+		for (i = 0; i < info->streams->len; i++) {
+			const AxisMediaStream *s = g_ptr_array_index(info->streams, i);
+			AxisHdrFormat hdr;
+
+			if (s->kind != AXIS_STREAM_VIDEO || s->attached_pic)
+				continue;
+			hdr = axis_convert_picture_hdr(s);
+			if (hdr == AXIS_HDR_NONE || (guint)hdr > AXIS_HDR_DOLBY_VISION)
+				return AXIS_ESTIMATE_HDR_UNCERTAIN;
+			if (hdr == AXIS_HDR_DOLBY_VISION)
+				return AXIS_ESTIMATE_DOLBY_VISION;
+			if (hdr > taken)
+				taken = hdr;
+		}
+		if ((taken == AXIS_HDR_HDR10 || taken == AXIS_HDR_HLG) &&
+		    (target->hdr_bit_depth < 10 || target->codec != AXIS_TCODEC_HEVC))
+			return AXIS_ESTIMATE_HDR_TO_SDR;
+		if (info->interlaced == AXIS_TRI_YES || (shape.video != NULL && field_based(shape.video->field_order)))
+			return AXIS_ESTIMATE_INTERLACED;
+	} else if (shape.n_video > 0) {
 		gboolean uncertain = info->hdr_uncertain || info->hdr_format == AXIS_HDR_NONE;
 
 		for (i = 0; i < info->streams->len; i++) {
@@ -430,6 +456,32 @@ video_reason(
 			added_mid = (gdouble)target->audio_bitrate * shape.seconds / 8.0;
 			added_low = added_mid * 0.95;
 			added_high = added_mid * 1.05;
+		}
+	}
+
+	/* Vorbis: each kept track is written anew, at about its channels' cost
+	 * at quality 4, in place of its measured size in the rest.  A track whose
+	 * size is not known, or that has more channels than Vorbis carries, is
+	 * counted as kept as it is (the plan copies one of the latter). */
+	if (target->audio == AXIS_AUDIO_VORBIS) {
+		for (i = 0; i < info->streams->len; i++) {
+			const AxisMediaStream *s = g_ptr_array_index(info->streams, i);
+			gdouble bytes;
+			gdouble made;
+
+			if (s->kind != AXIS_STREAM_AUDIO || dropped(target, s) || s->channels <= 0 ||
+			    s->channels > AXIS_AUDIO_VORBIS_MAX_CHANNELS)
+				continue;
+			bytes = stream_bytes(s, shape.seconds);
+			if (bytes < 0)
+				continue;
+			made = (gdouble)AXIS_AUDIO_VORBIS_BITS_PER_CHANNEL * s->channels * shape.seconds / 8.0;
+			if (made >= bytes)
+				continue;
+			residual = MAX(residual - bytes, 0.0);
+			added_low += made * 0.8;
+			added_mid += made;
+			added_high += made * 1.3;
 		}
 	}
 

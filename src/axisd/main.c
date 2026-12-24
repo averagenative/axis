@@ -17,6 +17,8 @@
 #include "axisd/axis-daemon-lock.h"
 #include "check/axis-database-check.h"
 #include "acquire/axis-acquire.h"
+#include "api/axis-api.h"
+#include "api/axis-api-tokens.h"
 #include "api/axis-portal-api.h"
 #include "api/axis-portal-tokens.h"
 #include "api/axis-worker-api.h"
@@ -85,6 +87,8 @@
 #include "web/axis-web-arr.h"
 #include "web/axis-web-attention.h"
 #include "web/axis-web-auth.h"
+#include "web/axis-user-store.h"
+#include "web/axis-web-api-access.h"
 #include "web/axis-web-auth-portal.h"
 #include "web/axis-web-browser.h"
 #include "web/axis-web-compat.h"
@@ -1237,6 +1241,29 @@ portal_serving(gpointer data)
 	return g_atomic_int_get(&gate->phase) == START_SERVING;
 }
 
+/* The API listener asks the same (api/axis-api.h).  Any thread. */
+static gboolean
+api_serving(gpointer data)
+{
+	return portal_serving(data);
+}
+
+/* An account that is disabled, demoted or deleted loses its API tokens, in
+ * the transaction of that change (web/axis-user-store.h). */
+static gboolean
+api_revoke_maker(
+	AxisDbConn      *conn,
+	gint64           id,
+	AxisUserRevoke   why,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisApiRevokeReason reason = why == AXIS_USER_REVOKE_DISABLED ? AXIS_API_REVOKED_MAKER_DISABLED :
+		why == AXIS_USER_REVOKE_DEMOTED ? AXIS_API_REVOKED_MAKER_DEMOTED : AXIS_API_REVOKED_MAKER_DELETED;
+
+	return axis_api_tokens_revoke_maker(user_data, conn, id, "axis", reason, error);
+}
+
 static const AxisDaemonLockHooks lock_hooks = {
 	on_lock_lost,
 	on_lock_wait_handlers,
@@ -1279,7 +1306,11 @@ serve(
 	g_autoptr(AxisJobQueue) jobs = NULL;
 	g_autoptr(GError) local = NULL;
 	g_autoptr(AxisPortalTokens) portal_tokens = axis_portal_tokens_new();	/* after @auth, @portal_api, the pages */
+	g_autoptr(AxisApiTokens) api_tokens = axis_api_tokens_new();	/* after @auth, @api, the pages */
 	g_autoptr(AxisWebAuth) auth = NULL;	/* after @hub and @web are freed */
+	g_autoptr(AxisApi) api = NULL;	/* before @auth: it asks it for the trusted proxies */
+	g_autoptr(AxisWebApiAccess) api_access_ui = NULL;	/* after @web, before @pool goes */
+	g_autoptr(HtmxServer) api_server = NULL;	/* the API listener, when one is configured */
 	g_autoptr(AxisPortalApi) portal_api = NULL;	/* before @auth: it asks it who a request is from */
 	g_autoptr(HtmxServer) portal_server = NULL;	/* the portal listener, when one is configured */
 	g_autoptr(AxisWorkerApi) worker_api = NULL;	/* after @web */
@@ -1489,11 +1520,15 @@ serve(
 			return 1;
 		/* And the request portal's, a class of their own. */
 		loaded = axis_worker_tokens_load(worker_tokens, conn, error) &&
-			axis_portal_tokens_load(portal_tokens, conn, error);
+			axis_portal_tokens_load(portal_tokens, conn, error) &&
+			axis_api_tokens_load(api_tokens, conn, error);
 		axis_db_pool_release(pool, conn);
 		if (!loaded)
 			return 1;
 	}
+	/* From now on a disabled, demoted or deleted administrator's API tokens
+	 * are revoked with that change (cleared again when the daemon stops). */
+	axis_user_store_set_revoke_func(api_revoke_maker, api_tokens);
 	/* This server's own worker's row (built-in-worker): made when there is
 	 * none; its program is started once the daemon serves. */
 	if (!axis_worker_store_ensure_built_in(pool, &built_in_id, &built_in_name, error))
@@ -1897,6 +1932,43 @@ serve(
 				"restart Axis");
 	}
 
+	/* The API for agents and scripts (add-automation-api): a listener of its
+	 * own, only when a port is configured for it (none by default), with a
+	 * router that holds the operations of its table and nothing else.  It
+	 * answers 503 until the daemon serves.  The main listener answers none
+	 * of it (web/axis-web-auth.c). */
+	if (axis_config_get_api_port(config) != 0) {
+		guint16 api_port = axis_config_get_api_port(config);
+		AxisApiEngine engine;
+
+		if (api_port == axis_config_get_port(config) || api_port == axis_config_get_portal_port(config)) {
+			g_set_error(error, AXIS_ERROR, AXIS_ERROR_LISTEN, "the API listener (server.api_listen_port, "
+				"AXIS_API_LISTEN_PORT) needs a port of its own: %u is the %s listener's", (guint)api_port,
+				api_port == axis_config_get_port(config) ? "main" : "portal");
+			return 1;
+		}
+		memset(&engine, 0, sizeof(engine));
+		engine.pool = pool;
+		engine.tokens = api_tokens;
+		engine.auth = auth;
+		engine.conversions = conversions;
+		engine.runs = axis_web_conversions_get_runs(conversions_ui);
+		engine.compat = compat;
+		engine.settings = settings;
+		api = axis_api_new(&engine);
+		axis_api_set_serving(api, api_serving, gate);
+		api_server = htmx_server_new();
+		axis_api_install(api, api_server, axis_config_get_max_connections(config));
+		if (!htmx_server_listen_on(api_server, axis_config_get_api_host(config), api_port, &local) ||
+		    !htmx_server_start(api_server, &local)) {
+			g_set_error(error, AXIS_ERROR, AXIS_ERROR_LISTEN, "cannot listen on %s:%u for the API: %s",
+				axis_config_get_api_host(config), (guint)api_port, local->message);
+			return 1;
+		}
+		g_message("API: listening on %s:%u (the API for agents and scripts and nothing else; reach it from the home "
+			"network or a VPN only)", axis_config_get_api_host(config), (guint)api_port);
+	}
+
 	/* The probes share each database question among the requests that
 	 * arrive while it is asked (axis-web-health.h). */
 	{
@@ -1930,6 +2002,9 @@ serve(
 	/* The Database page under System: health, server, pool, the longest
 	 * open transaction, read when it is opened. */
 	database_ui = axis_web_database_register(web, pool, schema);
+	/* API access under System: the API's tokens and its listener. */
+	api_access_ui = axis_web_api_access_register(web, pool, api_tokens, axis_config_get_api_host(config),
+		axis_config_get_api_port(config));
 	/* /metrics, only when a metrics token is configured. */
 	axis_web_metrics_register(metrics, web, pool);
 	axis_web_hub_install(hub, web, auth);
@@ -1940,6 +2015,8 @@ serve(
 		htmx_server_stop(server);
 		if (portal_server != NULL)
 			htmx_server_stop(portal_server);
+		if (api_server != NULL)
+			htmx_server_stop(api_server);
 		axis_web_health_free(health);
 		return 1;
 	}
@@ -1950,6 +2027,8 @@ serve(
 		htmx_server_stop(server);
 		if (portal_server != NULL)
 			htmx_server_stop(portal_server);
+		if (api_server != NULL)
+			htmx_server_stop(api_server);
 		axis_web_health_drain(health);
 		axis_web_auth_stop(auth);
 		while (g_main_context_iteration(NULL, FALSE))
@@ -2062,6 +2141,8 @@ serve(
 	htmx_server_stop(server);
 	if (portal_server != NULL)
 		htmx_server_stop(portal_server);
+	if (api_server != NULL)
+		htmx_server_stop(api_server);
 	axis_daemon_lock_stop_watching(daemon_lock);
 	axis_web_health_drain(health);
 	axis_web_metrics_drain(metrics);
@@ -2081,11 +2162,17 @@ serve(
 	 * the password work below, so this comes first. */
 	if (portal_api != NULL)
 		axis_portal_api_stop(portal_api);
+	/* API calls in flight are answered while the pool and the engine are
+	 * there; then no account change reaches the tokens any more. */
+	if (api != NULL)
+		axis_api_stop(api);
+	axis_user_store_set_revoke_func(NULL, NULL);
 	/* Password work in flight is answered (or skipped), and the session
 	 * changes still queued are written, while the pool is certainly
 	 * there. */
 	axis_web_auth_stop(auth);
 	axis_web_database_stop(database_ui);
+	axis_web_api_access_stop(api_access_ui);
 	axis_web_settings_stop(web_settings);
 	axis_web_jobs_stop(jobs_ui);
 	/* Files being played are cut off; their openings are bounded by the

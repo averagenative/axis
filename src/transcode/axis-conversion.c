@@ -5,6 +5,7 @@
  */
 
 #include "transcode/axis-conversion-private.h"
+#include "transcode/axis-convert-picture.h"
 
 #include <math.h>
 #include <string.h>
@@ -174,6 +175,26 @@ static const AxisSettingInfo setting_table[] = {
 	  "Check 8 compares a second of the original and the new file at five points with SSIM (1 is the same "
 	  "picture); every point's lowest figure must be at least this. It catches a wrong or damaged picture, not "
 	  "small losses of quality.", 0, "0.85", 0, 0, 0.5, 0.999, NULL },
+	{ AXIS_CONVERSION_SETTING_ANY_PICTURE, AXIS_SETTING_BOOLEAN, "Convert by size alone, whatever the HDR or scan type",
+	  "Off (the default): a Dolby Vision, HDR10+ or uncertain HDR source is never converted, nor one that is not known "
+	  "to be progressive. On: Dolby Vision is converted to its base layer (HDR10, HLG or SDR) and loses its Dolby "
+	  "Vision layer, HDR10+ to HDR10 and loses its dynamic metadata, HDR the probe could not classify by its transfer "
+	  "characteristics, and a scan type that is not known is taken as progressive. Still never converted: Dolby "
+	  "Vision without a compatible base layer (profile 5), HDR that cannot be told at all, interlaced pictures, and "
+	  "files with other hard links.", 0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_QUICK_CHECKS, AXIS_SETTING_BOOLEAN, "Quick checks only (a plain transcode)",
+	  "Off (the default): every converted file passes all ten checks. On: checks 4 to 8, which read or decode "
+	  "the whole of both files (the picture's own HDR values, a complete decode, the packets, the copied tracks "
+	  "bit for bit, the picture's similarity), are not made: each is recorded as not made, and the file is "
+	  "trusted as a plain script trusts ffmpeg. Still made: the file is there (1), the original did not change "
+	  "(2), the streams are the planned ones (3), it is smaller by the profile's saving (9), and the request's "
+	  "gates hold just before placement (10). The checks are then made on this server, never handed to a "
+	  "worker.", 0, "false", 0, 0, 0, 0, NULL },
+	{ AXIS_CONVERSION_SETTING_DROP_COVERS, AXIS_SETTING_BOOLEAN, "Leave out cover pictures",
+	  "Off (the default): a file with a cover picture (an embedded poster) is not converted into Matroska, where "
+	  "ffmpeg would write the picture as a second video track. On: the cover picture is left out of the converted "
+	  "file, and the file is converted; media servers show their own artwork. Fonts and other attachments are kept "
+	  "either way, and an MP4 output carries its covers as before.", 0, "false", 0, 0, 0, 0, NULL },
 	{ AXIS_CONVERSION_SETTING_PROVE_TRIALS, AXIS_SETTING_INTEGER, "Passed trials needed to prove a conversion profile version",
 	  "How many passed trials of a conversion profile version, on as many different files, an administrator needs before "
 	  "marking it proven (which allows replacing files with it).", 0, "3", 1, 20, 0, 0, NULL },
@@ -424,6 +445,8 @@ axis_conversion_options(
 	order = setting_string(self, AXIS_CONVERSION_SETTING_ENCODER_ORDER);
 	if (!axis_convert_family_order_parse(order, options->family_order, &options->n_family_order, NULL))
 		options->n_family_order = 0;
+	options->any_picture = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_ANY_PICTURE, FALSE);
+	options->drop_covers = axis_conversion_setting_boolean(self, AXIS_CONVERSION_SETTING_DROP_COVERS, FALSE);
 }
 
 void
@@ -1274,14 +1297,15 @@ axis_conversions_request_tidy(
 	" vj.state::text, coalesce(vj.progress, -1), vj.progress_message, CASE WHEN vj.state = 'running' THEN vj.worker_id END," \
 	" coalesce(c.run_id, 0), coalesce((extract(epoch FROM c.set_aside_at) * 1000000)::bigint, 0), c.set_aside_by," \
 	" c.set_aside_reason, (SELECT count(*) FROM conversion_check k WHERE k.conversion_id = c.id" \
-	" AND k.result = 'passed') = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS) ", coalesce(c.checks_version, 0)," \
+	" AND k.result IN ('passed', 'not_made')) = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS) ", coalesce(c.checks_version, 0)," \
 	" c.convert_kept," \
 	" CASE WHEN j.state = 'running' AND j.started_at IS NOT NULL" \
 	"  THEN greatest(extract(epoch FROM now() - j.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN vj.state = 'running' AND vj.started_at IS NOT NULL" \
 	"  THEN greatest(extract(epoch FROM now() - vj.started_at), 0)::bigint ELSE -1 END," \
 	" CASE WHEN c.state IN ('queued', 'encoding', 'verifying', 'placing') THEN coalesce((SELECT mi.duration_ms" \
-	"  FROM media_info mi WHERE mi.file_id = c.file_id), 0) ELSE 0 END, c.verdict_accepted"
+	"  FROM media_info mi WHERE mi.file_id = c.file_id), 0) ELSE 0 END, c.verdict_accepted," \
+	" EXISTS (SELECT 1 FROM conversion_check k WHERE k.conversion_id = c.id AND k.result = 'not_made')"
 
 #define RECORD_FROM \
 	" FROM conversion c JOIN conversion_profile_revision pr ON pr.id = c.revision_id" \
@@ -1419,6 +1443,7 @@ record_from(
 	r->verify_running_s = cell_int(result, i, 54);
 	r->duration_ms = cell_int(result, i, 55);
 	r->verdict_accepted = cell_text(result, i, 56);
+	axis_db_result_get_boolean(result, i, 57, &r->quick_checked);
 	/* What it counts for in proving its revision, by the marks. */
 	if (g_strcmp0(r->outcome, "trial") == 0) {
 		if (g_strcmp0(r->state, "rejected") == 0 && r->failed_check >= 3 && r->failed_check <= 8) {
@@ -1791,12 +1816,15 @@ gchar *
 axis_conversion_passed_trial_sql(void)
 {
 	/* A passed check row for each (one checked before a check was added has
-	 * fewer, and is not one). */
+	 * fewer, and is not one).  A check not made (quick checks) is not
+	 * passed: such a trial never proves, as the proof trigger of
+	 * 0036_conversion_copied_tracks holds too. */
 	GString *sql = g_string_new("(c.outcome = 'trial' AND c.state = 'done' AND (SELECT count(*) FROM conversion_check k"
 		" WHERE k.conversion_id = c.id AND k.result = 'passed') = " G_STRINGIFY(AXIS_CONVERSION_N_CHECKS));
 	const AxisConversionMark *marks;
 	guint n;
 	guint i;
+
 
 	marks = axis_conversion_marks(&n);
 	for (i = 0; i < n; i++)

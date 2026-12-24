@@ -506,6 +506,41 @@ check_not_last_admin(
 	return TRUE;
 }
 
+/* What revokes an account's API tokens (axis_user_store_set_revoke_func()). */
+static GMutex             revoke_lock;
+static AxisUserRevokeFunc revoke_func;
+static gpointer           revoke_data;
+
+void
+axis_user_store_set_revoke_func(
+	AxisUserRevokeFunc func,
+	gpointer           user_data
+){
+	g_mutex_lock(&revoke_lock);
+	revoke_func = func;
+	revoke_data = user_data;
+	g_mutex_unlock(&revoke_lock);
+}
+
+/* An account that is disabled, stops being an administrator, or is deleted
+ * loses its API tokens in the same transaction (add-automation-api). */
+static gboolean
+revoke_tokens(
+	AxisDbConn      *conn,
+	gint64           id,
+	AxisUserRevoke   why,
+	GError         **error
+){
+	AxisUserRevokeFunc func;
+	gpointer data;
+
+	g_mutex_lock(&revoke_lock);
+	func = revoke_func;
+	data = revoke_data;
+	g_mutex_unlock(&revoke_lock);
+	return func == NULL || func(conn, id, why, data, error);
+}
+
 static gboolean
 user_change_body(
 	AxisDbConn  *conn,
@@ -556,6 +591,21 @@ user_change_body(
 			params[2] = op->hash;
 		}
 		n_params = 3;
+	}
+
+	/* Its API tokens go with what made them usable, in this transaction. */
+	{
+		gint64 id = g_ascii_strtoll(op->id, NULL, 10);
+		gboolean ok = TRUE;
+
+		if (op->change == CHANGE_DISABLE)
+			ok = revoke_tokens(conn, id, AXIS_USER_REVOKE_DISABLED, error);
+		else if (op->change == CHANGE_DELETE)
+			ok = revoke_tokens(conn, id, AXIS_USER_REVOKE_DELETED, error);
+		else if ((op->change == CHANGE_MAKE_USER || op->change == CHANGE_MAKE_REQUESTER) && ends_sessions)
+			ok = revoke_tokens(conn, id, AXIS_USER_REVOKE_DEMOTED, error);
+		if (!ok)
+			return FALSE;
 	}
 
 	switch (op->change) {

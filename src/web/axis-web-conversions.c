@@ -935,6 +935,7 @@ checks_card(GPtrArray *checks)
 		HtmxNode *badge = g_strcmp0(c->result, "passed") == 0 ? axis_web_browser_badge("Passed", "badge-succeeded") :
 			g_strcmp0(c->result, "failed") == 0 ? axis_web_browser_badge("Failed", "badge-failed") :
 			g_strcmp0(c->result, "skipped") == 0 ? axis_web_browser_badge("Not run", "badge-note") :
+			g_strcmp0(c->result, "not_made") == 0 ? axis_web_browser_badge("Not made", "badge-note") :
 			axis_web_browser_badge("To come", "badge-note");
 
 		ADD(row, cell_text(label));
@@ -1166,6 +1167,17 @@ one_done(
 			ADD(form, axis_web_auth_button("Set this trial aside", NULL));
 			ADD(aside, form);
 		}
+		ADD(content, aside);
+	}
+	/* A trial whose checks 4 to 8 were not made (quick checks). */
+	if (!replace && r->quick_checked) {
+		HtmxNode *aside = axis_web_storage_card("Whether this trial counts toward proving");
+		HtmxNode *list = axis_web_browser_facts_new();
+
+		axis_web_browser_fact(list, "Quick-checked", "Checks 4 to 8 were not made (Settings, \"Quick checks "
+			"only\"), so this trial never counts toward proving: a profile version is proven with the full checks. "
+			"Its trial file can still be played.");
+		ADD(aside, list);
 		ADD(content, aside);
 	}
 	/* A trial that passed by a rule found too lenient since. */
@@ -2208,14 +2220,41 @@ axis_web_conversions_compat_verdict(
 ){
 	g_autoptr(AxisCompatReport) report = NULL;
 	g_autoptr(GError) error = NULL;
+	AxisCompatVerdict verdict;
+	guint libraries = 0;
 
-	if (compat == NULL || !axis_compat_is_enabled(compat))
+	if (accepted != NULL)
+		*accepted = NULL;
+	if (compat == NULL)
 		return AXIS_VERDICT_UNKNOWN;
 	if (!axis_compat_compute_report(compat, &report, &error)) {
 		g_message("conversions: the player check's verdict cannot be worked out: %s", error->message);
 		return AXIS_VERDICT_UNKNOWN;
 	}
-	return axis_compat_report_root_verdict_accepted(report, root_id, slug, NULL, accepted);
+	if (axis_compat_is_enabled(compat)) {
+		verdict = axis_compat_report_root_verdict_accepted(report, root_id, slug, &libraries, accepted);
+		/* A folder that a media server library maps is judged by its
+		 * libraries alone. */
+		if (libraries > 0)
+			return verdict;
+		g_clear_pointer(accepted, g_free);
+	}
+	/* A stored library maps the folder, but gives no verdict for it: the
+	 * module is off, or the library maps it only in part (a folder of the
+	 * library on a disk Axis does not manage).  Nothing is known of its
+	 * players, and the folder's own acceptance never stands in for its
+	 * libraries'. */
+	if (axis_compat_report_folder_libraries(report, root_id) > 0)
+		return AXIS_VERDICT_UNKNOWN;
+	/* No media server library maps the folder: its verdict is unknown, and
+	 * counts as accepted only with an acceptance of the folder itself for
+	 * the profile's current version (add-conversion-api). */
+	if (accepted != NULL && !axis_compat_folder_accepted(compat, root_id, slug, accepted, &error)) {
+		g_message("conversions: the acceptance of library folder %" G_GINT64_FORMAT " cannot be read: %s", root_id,
+			error->message);
+		return AXIS_VERDICT_UNKNOWN;
+	}
+	return AXIS_VERDICT_UNKNOWN;
 }
 
 /* ── The module ─────────────────────────────────────────────────── */

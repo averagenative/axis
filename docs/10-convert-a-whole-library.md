@@ -496,6 +496,102 @@ because you made a new version of the profile, the run pauses itself and
 switch its standing off, and then make a new standing run with the current
 version.
 
+## Convert by size alone, whatever the HDR or scan type
+
+By default a run leaves out Dolby Vision, HDR10+ and HDR whose signalling
+the probe could not classify, and pictures not known to be progressive, each
+with its reason in **Files left out, and why**. If you would rather convert
+them and accept what is lost, switch on **Convert by size alone, whatever
+the HDR or scan type** under **System**, **Settings**, in the conversion
+settings. It is off unless you switch it on. With it on:
+
+- Dolby Vision is converted to its base layer (HDR10, HLG or SDR, as the
+  file's compatibility id says), and the Dolby Vision layer is lost.
+- HDR10+ is converted to HDR10, and its dynamic metadata is lost.
+- HDR the probe could not classify is taken by its transfer characteristics
+  (PQ as HDR10, HLG as HLG, an SDR transfer as SDR).
+- A picture not known to be progressive is taken as progressive.
+
+Still left out: Dolby Vision without a compatible base layer (profile 5),
+whose colours would be wrong; HDR whose kind cannot be told at all; pictures
+known to be interlaced; and files with other hard links. The checks of each
+converted file expect what the conversion makes, so a file that does not
+come out so is rejected and its original kept. A run's list is made when it
+is planned: plan a new run after you change the setting.
+
+## Quick checks only: a plain transcode
+
+Off by default. **Quick checks only (a plain transcode)** under
+**System**, **Settings**, in the conversion settings
+(`convert.quick_checks`, on that page only) skips the five checks that read or decode the
+whole of both files: 4 (the picture's own HDR values), 5 (a complete
+decode), 6 (the packets), 7 (the copied tracks bit for bit) and 8 (the
+picture's similarity). Each is recorded on the conversion's page as "Not
+made", not as passed, and the file is trusted as ffmpeg wrote it, as a plain script
+would. The checks that take no time are still made, since they are what
+keep an original from being lost: the file is there (1), the original did
+not change meanwhile (2), the streams are the planned ones (3), it is
+smaller by the profile's saving (9), and the request's gates hold just
+before placement (10). A trial passes on those and is marked
+quick-checked, but it never counts toward proving: a profile version is
+proven with the full checks, so make its trials with the setting off, and
+switch it on afterwards to speed up the work that follows.
+
+## Leave out cover pictures
+
+Off by default. A file with a cover picture (an embedded poster, often
+`poster.jpg` in a Matroska release) is not converted into Matroska, because
+ffmpeg would write the picture as a second video track, which players can
+take for the film. **Leave out cover pictures** under **System**,
+**Settings**, in the conversion settings (`convert.drop_covers`, on that
+page only), converts such a file and leaves the cover picture out of the new one;
+media servers show their own artwork. Fonts and other attachments are kept
+either way, and an MP4 output carries its covers as before. The setting is
+read when a conversion is planned, and again before it starts.
+
+## Re-encode audio to Vorbis
+
+A profile copies every audio track untouched unless you choose otherwise.
+On a remux with many dubbed tracks, the audio can be most of the converted
+file. To make it smaller, edit the profile and choose **re-encode every
+track to Vorbis (quality 4)** under **Audio**. Each kept
+track is then re-encoded to Vorbis at quality 4 (`-q:a 4`), with its
+channels kept; a track with more than eight channels is copied. It is for
+Matroska (mkv) profiles only, and no built-in profile uses it, so nothing
+changes unless a profile chooses it. Combine it with **Keep audio
+languages** to drop dubs as well.
+
+Vorbis is lossy: lossless tracks such as TrueHD or DTS-HD MA are no longer
+lossless, and some players cannot play Vorbis directly, so a media server
+converts it for them while it plays.
+
+## Replace originals in a folder no media server maps
+
+A replacement needs the playback verdict of the file's library folder to be
+safe, or unknown and accepted. The verdict comes from the media server
+libraries mapped to the folder on **Player compatibility**. A folder that no
+media server library maps has nothing behind its verdict: it is unknown, and
+a run that replaces originals pauses itself at its first file there. That is
+the case when you use no media server, or when your media server reads
+copies of the library kept in other folders.
+
+If your players can play what the profile makes, you may accept that unknown
+verdict for the folder:
+
+1. Open **Library**, then **Conversion profiles**, then **Assign
+   conversion profiles to library folders**, and choose the profile in the
+   folder's row. A card names the folder and the profile.
+2. Under its playback verdict, read what accepting means, and tick the box.
+3. Select **Accept the unknown verdict for this folder**.
+
+The acceptance counts for the profile's current version only: a new version
+needs it again. It counts only while no media server library maps the
+folder; once one does, that library's verdict decides. It never lets a risky
+verdict through. To take it back, select **Withdraw the acceptance** on the
+same card. Through the API, the same are `accept_folder_verdict` and
+`withdraw_folder_verdict`
+([Let an agent or a script drive Axis](35-drive-axis-from-an-agent-or-script.md)).
+
 ## What the screen shows
 
 Axis stops a run by itself in a few cases and says why on the run page:

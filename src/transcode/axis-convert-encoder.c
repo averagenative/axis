@@ -274,6 +274,8 @@ axis_convert_action_to_string(AxisConvertAction action)
 		return "encode";
 	case AXIS_CONVERT_STEREO:
 		return "stereo";
+	case AXIS_CONVERT_VORBIS:
+		return "vorbis";
 	case AXIS_CONVERT_TO_TEXT:
 		return "to_text";
 	case AXIS_CONVERT_MUXER:

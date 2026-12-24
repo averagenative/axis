@@ -2549,6 +2549,208 @@ test_refusal_names(void)
 	g_assert_cmpstr(axis_convert_refusal_to_string(AXIS_CONVERT_N_REFUSALS), ==, "unknown");
 }
 
+/* ── By size alone (convert.any_picture) ───────────────────────── */
+
+static AxisConvertRefusal
+any_plan(
+	const AxisProfileDefinition   *def,
+	const AxisMediaInfo           *info,
+	const AxisEncoderCapabilities *caps,
+	AxisConvertPlan              **plan
+){
+	AxisConvertOptions options;
+	AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+
+	memset(&options, 0, sizeof(options));
+	options.any_picture = TRUE;
+	*plan = NULL;
+	if (!axis_convert_plan_build(def, info, 40 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, plan, &refusal))
+		return refusal;
+	g_assert_true(axis_convert_args_valid((const gchar *const *)(*plan)->args, info, NULL));
+	return AXIS_CONVERT_OK;
+}
+
+/* Dolby Vision is planned as its base layer, without a Dolby Vision layer;
+ * HDR10+ as HDR10; profile 5 and HDR that cannot be told are still
+ * refused; without the option, as ever (test_refusals). */
+static void
+test_any_picture(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = hdr_film();
+	AxisMediaStream *v = g_ptr_array_index(info->streams, 0);
+	AxisProfileDefinition space;
+	AxisConvertPlan *plan = NULL;
+
+	builtin("space_saver", &space);
+	v->hdr_format = info->hdr_format = AXIS_HDR_DOLBY_VISION;
+	v->dv_bl_compat_id = 1;
+	g_assert_cmpint(refusal_of(&space, info, 40 * GB, AXIS_ENCODER_SOFTWARE, caps), ==,
+		AXIS_CONVERT_REFUSE_DOLBY_VISION);
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_HDR10);
+	g_assert_cmpint(out_stream(plan, 0)->hdr_format, ==, AXIS_HDR_HDR10);
+	g_assert_true(plan->drop_dolby_vision);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_nonnull(strstr(line, "-dolbyvision:0 0"));
+		g_assert_nonnull(strstr(line, "hdr10=1"));
+	}
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	v->dv_bl_compat_id = 0;
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_DOLBY_VISION);
+	g_assert_null(plan);
+
+	v->hdr_format = info->hdr_format = AXIS_HDR_HDR10PLUS;
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_HDR10);
+	g_assert_false(plan->drop_dolby_vision);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_null(strstr(line, "-dolbyvision"));
+	}
+	g_clear_pointer(&plan, axis_convert_plan_free);
+
+	/* Not classified, but PQ: HDR10; not known to be progressive: taken. */
+	v->hdr_format = info->hdr_format = AXIS_HDR_NONE;
+	v->hdr_uncertain = TRUE;
+	g_free(v->field_order);
+	v->field_order = NULL;
+	info->interlaced = AXIS_TRI_UNKNOWN;
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_OK);
+	g_assert_cmpint(plan->hdr_format, ==, AXIS_HDR_HDR10);
+	g_clear_pointer(&plan, axis_convert_plan_free);
+	/* No transfer on a 10-bit picture: cannot be told. */
+	g_free(v->color_transfer);
+	v->color_transfer = NULL;
+	g_assert_cmpint(any_plan(&space, info, caps, &plan), ==, AXIS_CONVERT_REFUSE_HDR_UNCERTAIN);
+	/* The validator takes -dolbyvision 0 and nothing else. */
+	{
+		g_autoptr(AxisMediaInfo) sdr = hdr_film();
+		AxisMediaStream *w = g_ptr_array_index(sdr->streams, 0);
+		g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+		guint i;
+
+		w->hdr_format = sdr->hdr_format = AXIS_HDR_DOLBY_VISION;
+		w->dv_bl_compat_id = 1;
+		g_assert_cmpint(any_plan(&space, sdr, caps, &plan), ==, AXIS_CONVERT_OK);
+		for (i = 0; plan->args[i] != NULL; i++)
+			g_ptr_array_add(args, g_strdup(plan->args[i]));
+		g_ptr_array_add(args, NULL);
+		for (i = 0; plan->args[i] != NULL; i++) {
+			if (strcmp(plan->args[i], "-dolbyvision:0") == 0) {
+				g_free(g_ptr_array_index(args, i + 1));
+				g_ptr_array_index(args, i + 1) = g_strdup("1");
+			}
+		}
+		g_assert_false(axis_convert_args_valid((const gchar *const *)args->pdata, sdr, NULL));
+		g_clear_pointer(&plan, axis_convert_plan_free);
+	}
+}
+
+/* ── Leave out cover pictures (convert.drop_covers) ───────────── */
+
+/* A cover into Matroska is left out of the plan and the arguments, the
+ * rest planned as ever (a font attachment kept); without the option it is
+ * refused (test_refusals). */
+static void
+test_drop_covers(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = film();
+	g_autoptr(AxisConvertPlan) plan = NULL;
+	AxisProfileDefinition space;
+	AxisConvertOptions options;
+	AxisConvertRefusal refusal = AXIS_CONVERT_OK;
+	gboolean font = FALSE;
+	guint i;
+
+	builtin("space_saver", &space);
+	axis_test_convert_cover(info, 6, "mjpeg");
+	axis_test_convert_attachment(info, 7, "ttf");
+	g_assert_cmpint(refusal_of(&space, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps), ==,
+		AXIS_CONVERT_REFUSE_COVER_IN_MATROSKA);
+
+	memset(&options, 0, sizeof(options));
+	options.drop_covers = TRUE;
+	g_assert_true(axis_convert_plan_build(&space, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps, &options, &plan,
+		&refusal));
+	g_assert_cmpint(refusal, ==, AXIS_CONVERT_OK);
+	g_assert_true(axis_convert_args_valid((const gchar *const *)plan->args, info, NULL));
+	for (i = 0; i < plan->streams->len; i++) {
+		const AxisConvertStream *s = g_ptr_array_index(plan->streams, i);
+
+		g_assert_false(s->attached_pic);
+		g_assert_cmpint(s->source, !=, 6);
+		if (s->kind == AXIS_STREAM_ATTACHMENT && s->source == 7)
+			font = TRUE;
+	}
+	g_assert_true(font);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_null(strstr(line, "-map 0:6 "));
+		g_assert_nonnull(strstr(line, "-map 0:7 "));
+	}
+}
+
+/* Vorbis audio: every kept track re-encoded at quality 4 with its channels;
+ * the validator takes that quality only. */
+static void
+test_vorbis_plan(void)
+{
+	g_autoptr(AxisEncoderCapabilities) caps = axis_test_convert_caps_all();
+	g_autoptr(AxisMediaInfo) info = film();
+	g_autoptr(AxisConvertPlan) plan = NULL;
+	g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+	AxisProfileDefinition space;
+	guint audio = 0;
+	guint i;
+
+	builtin("space_saver", &space);
+	space.audio = AXIS_AUDIO_VORBIS;
+	space.stereo_bitrate = 0;
+	plan = build(&space, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+	for (i = 0; i < plan->streams->len; i++) {
+		const AxisConvertStream *s = g_ptr_array_index(plan->streams, i);
+
+		if (s->kind != AXIS_STREAM_AUDIO)
+			continue;
+		audio++;
+		g_assert_cmpint(s->action, ==, AXIS_CONVERT_VORBIS);
+		g_assert_cmpstr(s->codec, ==, "vorbis");
+		g_assert_cmpint(s->channels, >, 0);
+	}
+	g_assert_cmpuint(audio, ==, 2);
+	{
+		g_autofree gchar *line = joined(plan);
+
+		g_assert_nonnull(strstr(line, "-c:1 libvorbis -q:1 4"));
+		g_assert_nonnull(strstr(line, "-c:2 libvorbis -q:2 4"));
+	}
+	/* Another quality is not the builder's. */
+	for (i = 0; plan->args[i] != NULL; i++)
+		g_ptr_array_add(args, g_strdup(i > 0 && strcmp(plan->args[i - 1], "-q:1") == 0 ? "9" : plan->args[i]));
+	g_ptr_array_add(args, NULL);
+	g_assert_false(axis_convert_args_valid((const gchar *const *)args->pdata, info, NULL));
+	/* Copy, as before, is untouched by it. */
+	{
+		g_autoptr(AxisConvertPlan) copied = NULL;
+		AxisProfileDefinition plain;
+
+		builtin("space_saver", &plain);
+		copied = build(&plain, info, 8 * GB, AXIS_ENCODER_SOFTWARE, caps);
+		for (i = 0; i < copied->streams->len; i++) {
+			const AxisConvertStream *s = g_ptr_array_index(copied->streams, i);
+
+			if (s->kind == AXIS_STREAM_AUDIO)
+				g_assert_cmpint(s->action, ==, AXIS_CONVERT_COPY);
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2585,6 +2787,9 @@ main(int argc, char **argv)
 	g_test_add_func("/convert/caps/parsers", test_capability_parsers);
 	g_test_add_func("/convert/caps/order", test_capability_order);
 	g_test_add_func("/convert/refusal-names", test_refusal_names);
+	g_test_add_func("/convert/any-picture", test_any_picture);
+	g_test_add_func("/convert/vorbis", test_vorbis_plan);
+	g_test_add_func("/convert/drop-covers", test_drop_covers);
 
 	return g_test_run();
 }

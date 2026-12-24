@@ -967,6 +967,7 @@ start_job(
 	run->ffprobe = g_strdupv(w->config->ffprobe);
 	run->skip_families = w->config->skip_families;
 	run->ffmpeg_threads = w->config->ffmpeg_threads;
+	run->encode_memory = (guint64)w->config->encode_memory_gib * 1024 * 1024 * 1024;
 	run->decode_on_gpu = w->config->decode_on_gpu;
 	run->retry = TRUE;
 	run->output_area = -1;

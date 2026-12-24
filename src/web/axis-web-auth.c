@@ -984,6 +984,24 @@ auth_middleware(
 		return;
 	}
 
+	/* The API for agents and scripts (add-automation-api) is not on this
+	 * listener either: every other path under /api/ is answered as one that
+	 * belongs to another listener, before any credential is looked at, so
+	 * that no cookie is read for it and no CSRF surface appears. */
+	if (path != NULL && (strcmp(path, "/api") == 0 || g_str_has_prefix(path, "/api/")) &&
+	    !axis_web_auth_is_worker_path(path)) {
+		HtmxResponse *response = htmx_response_new();
+
+		htmx_response_set_status(response, 404);
+		htmx_response_set_content(response, "{\"error\":\"other-listener\",\"message\":\"The API is answered on "
+			"its own port (server.api_listen_port), not on this one.\",\"field\":null,\"wait\":null,\"id\":null}");
+		htmx_response_set_content_type(response, "application/json; charset=utf-8");
+		htmx_response_add_header(response, "Cache-Control", "no-store");
+		htmx_response_add_header(response, "X-Content-Type-Options", "nosniff");
+		htmx_context_set_response(context, response);
+		return;
+	}
+
 	/* The third class of route: a worker's token, never a session. */
 	if (axis_web_auth_is_worker_path(path)) {
 		state = build_state(self, request, FALSE);

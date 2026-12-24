@@ -328,10 +328,19 @@ check_video(
 		}
 	}
 	if (def->audio != AXIS_AUDIO_COPY && def->audio != AXIS_AUDIO_COPY_ADD_STEREO &&
-	    def->audio != AXIS_AUDIO_STEREO_FIRST) {
-		problem(problems, "audio", "Audio is copied, copied with a stereo track added, or given a stereo track "
-			"first.");
+	    def->audio != AXIS_AUDIO_STEREO_FIRST && def->audio != AXIS_AUDIO_VORBIS) {
+		problem(problems, "audio", "Audio is copied, copied with a stereo track added, given a stereo track "
+			"first, or re-encoded to Vorbis.");
 		ok = FALSE;
+	} else if (def->audio == AXIS_AUDIO_VORBIS) {
+		if (def->stereo_bitrate != 0) {
+			problem(problems, "stereo_bitrate", "A stereo bitrate only applies when a stereo track is added.");
+			ok = FALSE;
+		}
+		if (def->container != AXIS_CONTAINER_MATROSKA) {
+			problem(problems, "audio", "Vorbis audio is written to Matroska (mkv) only.");
+			ok = FALSE;
+		}
 	} else if (def->audio == AXIS_AUDIO_COPY) {
 		if (def->stereo_bitrate != 0) {
 			problem(problems, "stereo_bitrate", "A stereo bitrate only applies when a stereo track is added.");
@@ -932,7 +941,7 @@ read_video(
 ){
 	static const gchar *const codecs[] = { "hevc", "h264", NULL };
 	static const gchar *const hdr[] = { "skip", "keep", NULL };
-	static const gchar *const audio[] = { "copy", "copy_add_stereo", "stereo_first", NULL };
+	static const gchar *const audio[] = { "copy", "copy_add_stereo", "stereo_first", "vorbis", NULL };
 	static const gchar *const subtitles[] = { "copy", "text_only", NULL };
 	static const gchar *const containers[] = { "mkv", "mp4", NULL };
 	gint at;
@@ -944,8 +953,9 @@ read_video(
 	def->keep_hdr = at == 1;
 	read_encoders(r, def);
 	read_quality(r, def);
-	at = read_choice(r, "audio", audio, "Audio is copy, copy_add_stereo or stereo_first.");
-	def->audio = at == 1 ? AXIS_AUDIO_COPY_ADD_STEREO : at == 2 ? AXIS_AUDIO_STEREO_FIRST : AXIS_AUDIO_COPY;
+	at = read_choice(r, "audio", audio, "Audio is copy, copy_add_stereo, stereo_first or vorbis.");
+	def->audio = at == 1 ? AXIS_AUDIO_COPY_ADD_STEREO : at == 2 ? AXIS_AUDIO_STEREO_FIRST : at == 3 ?
+		AXIS_AUDIO_VORBIS : AXIS_AUDIO_COPY;
 	if (at == 1 || at == 2)
 		read_int(r, "stereo_bitrate", &def->stereo_bitrate);
 	else
@@ -1234,7 +1244,8 @@ axis_profile_definition_canonical(const AxisProfileDefinition *def)
 		add_member(quality, "rules", json_rules(&copy));
 		add_member(members, "quality", json_object(quality));
 		add_member(members, "audio", json_string(copy.audio == AXIS_AUDIO_COPY_ADD_STEREO ? "copy_add_stereo" :
-			copy.audio == AXIS_AUDIO_STEREO_FIRST ? "stereo_first" : copy.audio == AXIS_AUDIO_COPY ? "copy" : "?"));
+			copy.audio == AXIS_AUDIO_STEREO_FIRST ? "stereo_first" : copy.audio == AXIS_AUDIO_VORBIS ? "vorbis" :
+			copy.audio == AXIS_AUDIO_COPY ? "copy" : "?"));
 		if (copy.audio == AXIS_AUDIO_COPY_ADD_STEREO || copy.audio == AXIS_AUDIO_STEREO_FIRST)
 			add_member(members, "stereo_bitrate", json_int(copy.stereo_bitrate));
 		list = g_string_new("[");

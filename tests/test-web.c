@@ -1508,7 +1508,7 @@ test_nav_system_groups(Fixture *fx, gconstpointer data)
 	} opened[] = {
 		{ "/sys/options", "Options|Plugins|Naming" },
 		{ "/sys/catalogs", "Catalogs|Feeds|Archive" },
-		{ "/admin/users", "Users|Reverse proxies|Tunnels" },
+		{ "/admin/users", "Users|Reverse proxies|API access|Tunnels" },
 		{ "/admin/database", "Database|Status" },
 	};
 	Reply reply = get(fx, "/sys/feeds");
@@ -1677,7 +1677,7 @@ test_nav_system_module_off(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(groups, ==, "General|Access and network|Health");
 	g_assert_cmpstr(pages, ==, "Options|Plugins|Naming");
 	system_rows(fx, "/admin/users", &access_groups, &access_pages);
-	g_assert_cmpstr(access_pages, ==, "Users|Reverse proxies");
+	g_assert_cmpstr(access_pages, ==, "Users|Reverse proxies|API access");
 	reply = get(fx, "/sys/options");
 	assert_lacks(reply.body, ">Sources</a>");
 	assert_lacks(reply.body, "href=\"/sys/catalogs\"");
@@ -1716,7 +1716,7 @@ static const struct
 } system_table[] = {
 	{ AXIS_NAV_SYSTEM_GENERAL, "Settings|Modules|File naming|Plugins|Notices" },
 	{ AXIS_NAV_SYSTEM_SOURCES, "Indexers|Download clients|Movie and TV details|YouTube downloader|Migrate" },
-	{ AXIS_NAV_SYSTEM_ACCESS, "Users|Reverse proxies|Request portal|Outbound network" },
+	{ AXIS_NAV_SYSTEM_ACCESS, "Users|Reverse proxies|API access|Request portal|Outbound network" },
 	{ AXIS_NAV_SYSTEM_HEALTH, "Database|Helper programs|Log files|Setup guide" },
 };
 

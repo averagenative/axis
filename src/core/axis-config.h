@@ -258,6 +258,17 @@ axis_config_get_host(AxisConfig *self);
 guint16
 axis_config_get_port(AxisConfig *self);
 
+/* server.api_listen_port (AXIS_API_LISTEN_PORT): the port of the listener
+ * that answers the API for agents and scripts and nothing else
+ * (add-automation-api); 0, the default, for no such listener. */
+guint16
+axis_config_get_api_port(AxisConfig *self);
+
+/* server.api_listen_host (AXIS_API_LISTEN_HOST): the address that listener
+ * binds; without it, the main listener's (server.host). */
+const gchar *
+axis_config_get_api_host(AxisConfig *self);
+
 /* server.portal_listen_port (AXIS_PORTAL_LISTEN_PORT): the port of the
  * listener that answers the portal API and nothing else (add-request-portal);
  * 0, the default, for no such listener. */

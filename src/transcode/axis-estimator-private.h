@@ -77,6 +77,14 @@ axis_estimator_get_string(
 	const gchar   *fallback
 );
 
+/* A boolean setting, or @fallback when it is not declared. */
+gboolean
+axis_estimator_get_boolean(
+	AxisEstimator *self,
+	const gchar   *key,
+	gboolean       fallback
+);
+
 /* Evaluates every file of @rows for @target, each audio file with its
  * album (loaded through @conn when not all of it is in @rows): @results
  * gets one result per file of @rows, in order. */

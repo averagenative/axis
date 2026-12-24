@@ -78,7 +78,7 @@ number_in(
 static const gchar *const video_encoders[] = {
 	"libx265", "libx264", "hevc_nvenc", "h264_nvenc", "hevc_vaapi", "h264_vaapi", NULL
 };
-static const gchar *const other_codecs[] = { "copy", "aac", "mov_text", "srt", NULL };
+static const gchar *const other_codecs[] = { "copy", "aac", "libvorbis", "mov_text", "srt", NULL };
 static const gchar *const x26x_presets[] = {
 	"ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", NULL
 };
@@ -440,6 +440,13 @@ axis_convert_args_valid(
 			ok = encoder_params_ok(value, FALSE);
 		} else if (strcmp(name, "a53cc") == 0) {
 			ok = strcmp(value, "1") == 0;
+		} else if (strcmp(name, "q") == 0) {
+			/* A profile's Vorbis audio: its one quality. */
+			ok = strcmp(value, "4") == 0;
+		} else if (strcmp(name, "dolbyvision") == 0) {
+			/* convert.any_picture: a Dolby Vision source written as its
+			 * base layer, never with a Dolby Vision layer. */
+			ok = strcmp(value, "0") == 0;
 		} else if (strcmp(name, "threads") == 0) {
 			ok = number_in(value, 1, 64);
 		} else {

@@ -469,6 +469,111 @@ axis_compat_withdraw_acceptance(
 	GError      **error
 );
 
+/* ── A folder no media server maps (add-conversion-api) ─────────── */
+
+/* How many of @report's libraries map the library folder @root_id. */
+guint
+axis_compat_report_folder_libraries(
+	const AxisCompatReport *report,
+	gint64                  root_id
+);
+
+/**
+ * axis_compat_folder_mapped:
+ * @libraries: (out): how many media server libraries map the folder
+ *
+ * How many media server libraries map the library folder @root_id, from
+ * the stored libraries and path maps, whether Player compatibility is
+ * switched on or off: a folder that a library maps is never taken for one
+ * that none maps because the module is off.  Blocks.
+ */
+gboolean
+axis_compat_folder_mapped(
+	AxisCompat  *self,
+	gint64       root_id,
+	guint       *libraries,
+	GError     **error
+);
+
+/**
+ * axis_compat_accept_folder:
+ * @root_id: a library folder
+ * @target_id: a conversion profile's slug
+ * @revision: the number of the profile version the person was shown
+ * @user: the administrator who accepts, recorded
+ *
+ * Records that @user accepts the unknown verdict of the library folder
+ * @root_id for the profile's current version, although nothing is known of
+ * its players: no media server library maps it.  Fails with
+ * %AXIS_COMPAT_ERROR_NOT_FOUND for a folder or a profile that does not
+ * exist or a profile that does not apply to the folder, and with
+ * %AXIS_COMPAT_ERROR_INVALID when a media server library maps the folder
+ * (its verdict decides, and is accepted there), when the profile's current
+ * version is not @revision, or without a person.  Accepting again replaces
+ * the earlier acceptance.  Blocks.
+ */
+gboolean
+axis_compat_accept_folder(
+	AxisCompat   *self,
+	gint64        root_id,
+	const gchar  *target_id,
+	gint          revision,
+	const gchar  *user,
+	GError      **error
+);
+
+/* Withdraws the acceptance of the folder and profile;
+ * %AXIS_COMPAT_ERROR_NOT_FOUND when there is none.  Blocks. */
+gboolean
+axis_compat_withdraw_folder(
+	AxisCompat   *self,
+	gint64        root_id,
+	const gchar  *target_id,
+	GError      **error
+);
+
+/**
+ * axis_compat_folder_accepted:
+ * @accepted: (out) (transfer full) (nullable): who accepted it and when
+ *   ("alice on 2026-12-20, for a folder no media server maps"), or %NULL
+ *
+ * Whether the unknown verdict of @root_id is accepted for the profile
+ * @target_id's current version.  The caller asks only when no media server
+ * library maps the folder.  Blocks.
+ */
+gboolean
+axis_compat_folder_accepted(
+	AxisCompat   *self,
+	gint64        root_id,
+	const gchar  *target_id,
+	gchar       **accepted,
+	GError      **error
+);
+
+/* An acceptance of a folder, as a page or the API lists it. */
+typedef struct
+{
+	gint64  root_id;
+	gchar  *root_name;
+	gchar  *slug;
+	gint    revision;		/* the version it was given for */
+	gboolean counts;		/* that version is the profile's current one */
+	gchar  *accepted_by;
+	gint64  accepted_us;
+} AxisCompatFolderAcceptance;
+
+void
+axis_compat_folder_acceptance_free(AxisCompatFolderAcceptance *acceptance);
+
+/* Every acceptance of a folder (AxisCompatFolderAcceptance), by folder
+ * name.  Blocks. */
+gboolean
+axis_compat_folder_acceptances(
+	AxisCompat   *self,
+	GPtrArray   **acceptances,
+	GError      **error
+);
+
 /* The library report with this key (a Plex library's key as it is, another
  * kind's "<kind>~<key>": axis_compat_handle()), or NULL. */
 const AxisCompatLibraryReport *

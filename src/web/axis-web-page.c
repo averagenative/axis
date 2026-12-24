@@ -116,6 +116,7 @@ static const gchar *const system_groups[] = {
 static const AxisNavEntry shell_entries[] = {
 	{ "Users", "/admin/users", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
 	{ "Reverse proxies", "/admin/proxies", 20, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
+	{ "API access", "/admin/api", 25, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_ACCESS, 0 },
 	{ "Database", "/admin/database", 10, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_HEALTH, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };

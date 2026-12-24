@@ -517,6 +517,13 @@ static const struct
 	const gchar *key;
 	const gchar *reason;
 } exempt[] = {
+	{ "api_token.api_token_made_by_fkey",
+	  "the referencing table stays small: an installation has a handful of tokens, and "
+	  "api_token_made_by_idx serves the live ones" },
+	{ "compat_folder_acceptance.compat_folder_acceptance_profile_id_fkey",
+	  "conversion profiles are never deleted (the guard trigger refuses it)" },
+	{ "compat_folder_acceptance.compat_folder_acceptance_revision",
+	  "profile revisions are never deleted or changed (conversion_profile_revision_no_change)" },
 	{ "compat_session.compat_session_device_fkey",
 	  "served by compat_session_device_idx (device_id, last_seen), whose first column is the device's own id" },
 	{ "compat_verdict_acceptance.compat_verdict_acceptance_profile_id_fkey",
