@@ -122,6 +122,8 @@ axis_conversion_run_reason_label(const gchar *reason)
 
 	if (g_strcmp0(reason, "not_worth_it") == 0)
 		return "Remembered as not worth it";
+	if (g_strcmp0(reason, "not_smaller") == 0)
+		return "Would not have been smaller with this version";
 	if (g_strcmp0(reason, "converted") == 0)
 		return "Converted with this version already";
 	if (g_strcmp0(reason, "in_flight") == 0)
@@ -141,6 +143,10 @@ axis_conversion_run_reason_help(const gchar *reason)
 	if (g_strcmp0(reason, "not_worth_it") == 0)
 		return "A conversion of it with this version was not smaller by the profile's minimum saving, so it is not "
 			"offered again with this version.";
+	if (g_strcmp0(reason, "not_smaller") == 0)
+		return "A conversion of it with this version was stopped because its output had reached the file's size, or "
+			"was on its way past it, so it is not offered again with this version. The file is as it was. A new "
+			"version of the profile may try it again.";
 	if (g_strcmp0(reason, "converted") == 0)
 		return "It replaced its original with this version already.";
 	if (g_strcmp0(reason, "in_flight") == 0)
@@ -158,6 +164,53 @@ axis_conversion_run_reason_help(const gchar *reason)
 	if (axis_estimate_reason_from_string(reason, &estimated))
 		return axis_estimate_reason_help(estimated);
 	return "";
+}
+
+gchar *
+axis_conversion_run_skip_label(const gchar *code)
+{
+	gint64 check = 0;
+
+	if (g_strcmp0(code, "not_smaller") == 0)
+		return g_strdup("Would not have been smaller");
+	if (g_strcmp0(code, "alike_not_smaller") == 0)
+		return g_strdup("Like files that would not have been smaller");
+	if (code != NULL && g_str_has_prefix(code, "check_") &&
+	    g_ascii_string_to_signed(code + 6, 10, 1, AXIS_CONVERSION_N_CHECKS, &check, NULL))
+		return g_strdup_printf("Rejected by check %d, \"%s\"", (gint)check, axis_conversion_check_label((guint)check));
+	if (code != NULL && g_str_has_prefix(code, "gate_"))
+		return g_strdup("Refused when its turn came");
+	if (g_strcmp0(code, "refused") == 0)
+		return g_strdup("Refused when it was claimed");
+	if (g_strcmp0(code, "cancelled") == 0)
+		return g_strdup("Cancelled");
+	if (g_strcmp0(code, "gone") == 0)
+		return g_strdup("No longer in the library");
+	return g_strdup("Other");
+}
+
+gchar *
+axis_conversion_run_skip_help(const gchar *code)
+{
+	if (g_strcmp0(code, "not_smaller") == 0)
+		return g_strdup("Its encode was stopped because its output had reached the file's size, or was on its way past "
+			"it. The file is as it was, and is remembered: this version of the profile does not try it again, and a "
+			"new version may.");
+	if (g_strcmp0(code, "alike_not_smaller") == 0)
+		return g_strdup_printf("At least %d other files of its season or folder, with the same kind of picture and "
+			"about its bitrate or a higher one, would not have been smaller with this version, so the run did not "
+			"spend an encode on it. The file is as it was. It is not remembered, so to try it anyway, convert it "
+			"from its page; a run with this version skips it again, and a new version tries it.",
+			AXIS_CONVERSION_RUN_ALIKE_FLOOR);
+	if (g_strcmp0(code, "check_9") == 0)
+		return g_strdup("The converted file was smaller, but not by the profile's minimum saving: it was removed, and "
+			"the file is remembered as not worth it with this version.");
+	if (code != NULL && g_str_has_prefix(code, "check_"))
+		return g_strdup("A check found it was the file's own matter, not the profile's: each file's line says what.");
+	if (code != NULL && g_str_has_prefix(code, "gate_"))
+		return g_strdup("When the run asked for it, a condition of the request no longer held for the file: each "
+			"file's line says which (not eligible any more, changed, remembered, in flight).");
+	return g_strdup("Each file's line says why.");
 }
 
 /* ── The object ─────────────────────────────────────────────────── */

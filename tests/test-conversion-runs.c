@@ -4243,6 +4243,271 @@ test_estimates_encoder_family(Fixture *fx, gconstpointer data)
 		" AND corrected_from = 5", again), ==, 1);
 }
 
+/* ── Not smaller (not-smaller-not-failed) ───────────────────────── */
+
+/*
+ * The worker "garage" takes @conversion, as claim_and_encode() does, and
+ * reports that its encode was stopped because its output would not have
+ * been smaller: the output reached the file's size with @share of it read.
+ * The daemon's own handling of the report, in its transaction.
+ */
+static void
+claim_and_stop(
+	Fixture *fx,
+	gint64   conversion,
+	gdouble  share
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AxisConvertWork) work = NULL;
+	g_autofree gchar *machine = axis_worker_machine("garage");
+	g_autofree gchar *why_not = NULL;
+	AxisJobClaim claim;
+	AxisConvertResult result;
+	AxisDbConn *conn;
+	gboolean permanent = FALSE;
+
+	memset(&claim, 0, sizeof(claim));
+	claim.id = N(fx, "SELECT job_id FROM conversion WHERE id = %" G_GINT64_FORMAT, conversion);
+	claim.attempt = 1;
+	g_assert_cmpint(claim.id, >, 0);
+	conn = axis_db_pool_acquire(fx->t->pool, &error);
+	g_assert_no_error(error);
+	if (!axis_conversions_describe(fx->conv, conn, &claim, "garage", machine, &work, &why_not, &permanent, &error))
+		g_error("the claim of conversion %" G_GINT64_FORMAT ": %s", conversion, error->message);
+	if (work == NULL)
+		g_error("the claim of conversion %" G_GINT64_FORMAT " was refused: %s", conversion, why_not);
+	memset(&result, 0, sizeof(result));
+	result.output = work->output;
+	result.not_smaller = TRUE;
+	result.size = work->size;
+	result.read = (gint64)((gdouble)work->size * share);
+	g_assert_true(axis_db_conn_begin(conn, &error));
+	if (!axis_conversions_encoded(fx->conv, conn, claim.id, &result, "garage", &error) ||
+	    !axis_db_conn_commit(conn, &error))
+		g_error("the encode of conversion %" G_GINT64_FORMAT ": %s", conversion, error->message);
+	axis_db_pool_release(fx->t->pool, conn);
+	g_assert_cmpstr(Q(fx, "SELECT state || ' ' || failed_check FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		conversion), ==, "rejected 9");
+}
+
+/* The one reason code (and the skip's text) of @run's entry named @name. */
+static const gchar *
+entry_state(
+	Fixture     *fx,
+	gint64       run,
+	const gchar *name
+){
+	return Q(fx, "SELECT state || coalesce(' ' || reason_code, '') FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND rel_path LIKE '%%/%s'", run, name);
+}
+
+/* The skips of @run by reason, as "code:files:bytes" joined by commas. */
+static gchar *
+skips_of(
+	Fixture *fx,
+	gint64   run
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) skips = NULL;
+	GString *text = g_string_new(NULL);
+	guint i;
+
+	g_assert_true(axis_conversion_runs_skips(fx->runs, run, &skips, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < skips->len; i++) {
+		const AxisConversionRunReason *r = g_ptr_array_index(skips, i);
+
+		g_string_append_printf(text, "%s%s:%" G_GINT64_FORMAT ":%" G_GINT64_FORMAT, i > 0 ? "," : "", r->reason,
+			r->files, r->bytes);
+	}
+	return g_string_free(text, FALSE);
+}
+
+/*
+ * Spec (conversion-runs): A file that would not have been smaller is
+ * skipped.  Four movies in a row whose encodes were stopped because their
+ * output would not have been smaller: each is skipped with a reason of its
+ * own and the conversion's words, its result the file's own size, counted
+ * in neither row, and the run goes on; the run's skips by reason count them
+ * and their size, and list them.  Real failures in a row still pause it
+ * (convert.run_failures).  A new list with the version leaves the four out
+ * as remembered, saying so.
+ */
+static void
+test_not_smaller_skipped(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) listed = NULL;
+	g_autofree gchar *skips = NULL;
+	g_autofree gchar *expected = NULL;
+	gboolean more = TRUE;
+	gint64 run;
+	gint64 other;
+	guint i;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Glass Orchard (2003)", 18);
+	movie(fx, "Paper Tide (2004)", 9);
+	movie(fx, "Amber Coast (2005)", 10);
+	movie(fx, "Night Ferry (2006)", 14);
+	movie(fx, "Rain Hollow (2007)", 16);
+	settle(fx);
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	start(fx, run, AXIS_CONVERSION_TRIAL);
+	for (i = 0; i < 4; i++) {
+		gint64 conversion;
+
+		step(fx);
+		conversion = N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+			" AND state = 'asked'", run);
+		claim_and_stop(fx, conversion, 0.6);
+	}
+	g_assert_cmpuint(step(fx).asked, ==, 1);
+	assert_state(fx, run, "running");
+	g_assert_cmpint(N(fx, "SELECT failed_in_row + refused_in_row FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
+		==, 0);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'skipped' AND reason_code = 'not_smaller' AND result_size = size"
+		" AND reason_text LIKE 'Not converted: the result would not have been smaller than the file.%%'", run), ==, 4);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_memory WHERE reason = 'not_smaller' AND revision_id = %"
+		G_GINT64_FORMAT, fx->space_saver), ==, 4);
+	/* The run's report: the reason, its files and their size, and the list
+	 * of them. */
+	skips = skips_of(fx, run);
+	expected = g_strdup_printf("not_smaller:4:%" G_GINT64_FORMAT, N(fx, "SELECT sum(size) FROM conversion_run_entry"
+		" WHERE run_id = %" G_GINT64_FORMAT " AND reason_code = 'not_smaller'", run));
+	g_assert_cmpstr(skips, ==, expected);
+	g_assert_true(axis_conversion_runs_skipped(fx->runs, run, "not_smaller", 0, 10, &listed, &more, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(listed->len, ==, 4);
+	g_assert_false(more);
+
+	/* Real failures in a row still pause it. */
+	for (i = 0; i < 3; i++) {
+		end_asked(fx, run, "failed", 0);
+		step(fx);
+	}
+	assert_state(fx, run, "paused/failures");
+	g_assert_nonnull(strstr(Q(fx, "SELECT pause_text FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
+		"3 files in a row failed or were rejected"));
+
+	/* Not listed again with the version. */
+	g_assert_true(axis_conversion_runs_cancel(fx->runs, run, "alice", &error));
+	g_assert_no_error(error);
+	other = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_cmpint(reason_count(fx, other, "not_smaller"), ==, 4);
+	g_assert_cmpstr(axis_conversion_run_reason_label("not_smaller"), ==, "Would not have been smaller with this version");
+}
+
+/*
+ * Spec (conversion-runs): Files alike are skipped.  Episodes of one season
+ * of the same kind of picture: after the first stopped as not smaller,
+ * nothing more is skipped (one result is not enough); after the second, the
+ * waiting episodes of that season at about their bitrate or lower are
+ * skipped, saying the evidence, and are not remembered (a single conversion
+ * of one is asked for as any); one of a clearly higher bitrate is asked
+ * for, and so is an episode of another season.  Counted in neither row.
+ */
+static void
+test_not_smaller_alike(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *skips = NULL;
+	const gchar *text;
+	gint64 series;
+	gint64 single = 0;
+	gint64 run;
+
+	episode(fx, "Glass Harbour", 1, 1, 14.0);
+	episode(fx, "Glass Harbour", 1, 2, 14.2);
+	episode(fx, "Glass Harbour", 1, 3, 14.6);
+	episode(fx, "Glass Harbour", 1, 4, 16.0);
+	episode(fx, "Glass Harbour", 1, 5, 13.0);
+	episode(fx, "Glass Harbour", 2, 1, 14.0);
+	settle(fx);
+	series = identify_series(fx, "Glass Harbour", "Glass Harbour", 2018);
+	run = make_run(fx, AXIS_CONVERSION_RUN_SERIES, NULL, 0, series, fx->space_saver);
+	/* One kind for all. */
+	g_assert_cmpint(N(fx, "SELECT count(DISTINCT kind) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT,
+		run), ==, 1);
+	start(fx, run, AXIS_CONVERSION_TRIAL);
+	step(fx);
+	g_assert_cmpstr(asked_names(fx, run), ==, "Glass Harbour - S01E01.mkv");
+	claim_and_stop(fx, asked_conversion(fx, run, "S01E01.mkv"), 0.5);
+	/* One result: nothing skipped for it. */
+	g_assert_cmpuint(step(fx).skipped, ==, 0);
+	g_assert_cmpstr(asked_names(fx, run), ==, "Glass Harbour - S01E02.mkv");
+	g_assert_cmpstr(entry_state(fx, run, "Glass Harbour - S01E03.mkv"), ==, "waiting");
+	claim_and_stop(fx, asked_conversion(fx, run, "S01E02.mkv"), 0.5);
+	/* Two: the episodes of the season at about their bitrate or lower. */
+	g_assert_cmpuint(step(fx).skipped, ==, 2);
+	g_assert_cmpstr(entry_state(fx, run, "Glass Harbour - S01E01.mkv"), ==, "skipped not_smaller");
+	g_assert_cmpstr(entry_state(fx, run, "Glass Harbour - S01E03.mkv"), ==, "skipped alike_not_smaller");
+	g_assert_cmpstr(entry_state(fx, run, "Glass Harbour - S01E05.mkv"), ==, "skipped alike_not_smaller");
+	/* A higher bitrate: more to give, asked for; another season waits. */
+	g_assert_cmpstr(asked_names(fx, run), ==, "Glass Harbour - S01E04.mkv");
+	g_assert_cmpstr(entry_state(fx, run, "Glass Harbour - S02E01.mkv"), ==, "waiting");
+	text = Q(fx, "SELECT reason_text FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND rel_path LIKE '%%S01E03.mkv'", run);
+	g_assert_nonnull(strstr(text, "Skipped: 2 files of this season with the same kind of picture"));
+	g_assert_nonnull(strstr(text, "(the last, Glass Harbour - S01E02.mkv)"));
+	g_assert_nonnull(strstr(text, "To try it anyway, convert it from its page."));
+	g_assert_cmpint(N(fx, "SELECT failed_in_row + refused_in_row FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
+		==, 0);
+	skips = skips_of(fx, run);
+	g_assert_nonnull(strstr(skips, "alike_not_smaller:2:"));
+	g_assert_nonnull(strstr(skips, "not_smaller:2:"));
+	/* Not remembered: asked for on its own, it is converted. */
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_memory WHERE file_id = %" G_GINT64_FORMAT,
+		file_of(fx, fx->tv, "Glass Harbour/Season 01/Glass Harbour - S01E03.mkv")), ==, 0);
+	g_assert_true(axis_conversions_request(fx->conv, file_of(fx, fx->tv,
+		"Glass Harbour/Season 01/Glass Harbour - S01E03.mkv"), fx->space_saver, AXIS_CONVERSION_TRIAL, TRUE, "alice",
+		&single, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(single, >, 0);
+}
+
+/*
+ * Spec (conversion-runs, Estimates corrected from results): a file that
+ * would not have been smaller is a result of its kind at its own size (a
+ * ratio of at least 1 to its estimate).  Five movies of one kind stopped
+ * so: a later list leaves them out as remembered, and leaves a new movie of
+ * that kind out as one that would not shrink enough, while a movie of
+ * another kind is listed.
+ */
+static void
+test_not_smaller_corrects(Fixture *fx, gconstpointer data)
+{
+	gint64 first;
+	gint64 later;
+	guint i;
+
+	for (i = 1; i <= 5; i++) {
+		g_autofree gchar *title = g_strdup_printf("Shelf Film %02u (2001)", i);
+
+		movie(fx, title, 14.0 + i);
+	}
+	settle(fx);
+	first = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	start(fx, first, AXIS_CONVERSION_TRIAL);
+	for (i = 0; i < 5; i++) {
+		step(fx);
+		claim_and_stop(fx, N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+			" AND state = 'asked'", first), 0.6);
+	}
+	step(fx);
+	assert_state(fx, first, "finished");
+	movie(fx, "Copper Road (2002)", 12);
+	movie(fx, "Paper Tide (2004)", 9);
+	settle(fx);
+	later = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	g_assert_cmpint(reason_count(fx, later, "not_smaller"), ==, 5);
+	g_assert_cmpint(reason_count(fx, later, "would_not_shrink"), ==, 1);
+	g_assert_cmpstr(Q(fx, "SELECT string_agg(regexp_replace(rel_path, '^.*/', ''), ',') FROM conversion_run_entry"
+		" WHERE run_id = %" G_GINT64_FORMAT, later), ==, "Paper Tide (2004).mkv");
+}
+
 /* ── Standing runs (standing-conversion-runs) ───────────────────── */
 
 static void
@@ -5752,6 +6017,9 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/estimates/corrected-not-worth", Fixture, NULL,
 		test_estimates_corrected_not_worth);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/estimates/encoder-family", Fixture, NULL, test_estimates_encoder_family);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/not-smaller/skipped", Fixture, NULL, test_not_smaller_skipped);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/not-smaller/alike", Fixture, NULL, test_not_smaller_alike);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/not-smaller/corrects", Fixture, NULL, test_not_smaller_corrects);
 
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/kept/by-choice", Fixture, NULL, test_kept_by_choice);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/kept/trials-then-replace", Fixture, NULL, test_kept_trials_then_replace);

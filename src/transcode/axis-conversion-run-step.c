@@ -287,7 +287,7 @@ settle(
 		return FALSE;
 	if (!exec(self, "SELECT e.id, e.run_id, e.conversion_id, c.state, coalesce(c.failed_check, 0), c.result_text,"
 	        " coalesce(c.output_size, c.output_reported, 0), c.outcome, w.name, w.paused_reason, r.state, r.outcome,"
-	        " e.rel_path, coalesce(c.retryable, false)"
+	        " e.rel_path, coalesce(c.retryable, false), c.not_smaller_read IS NOT NULL, e.size"
 	        " FROM conversion_run_entry e JOIN conversion_run r ON r.id = e.run_id"
 	        " LEFT JOIN conversion c ON c.id = e.conversion_id"
 	        " LEFT JOIN LATERAL (SELECT ww.name, ww.paused_reason FROM worker ww WHERE ww.paused_at IS NOT NULL"
@@ -310,8 +310,10 @@ settle(
 		g_autofree gchar *name = file_text(text_at(rows, i, 12));
 		g_autofree gchar *code = NULL;
 		gboolean retryable = FALSE;
+		gboolean not_smaller = FALSE;
 
 		axis_db_result_get_boolean(rows, i, 13, &retryable);
+		axis_db_result_get_boolean(rows, i, 14, &not_smaller);
 
 		if (state == NULL) {
 			/* The conversion's row is gone: the file waits again. */
@@ -363,6 +365,17 @@ settle(
 				return FALSE;
 			}
 			if (!bump(self, run, "failed_in_row", TRUE, error) || !bump(self, run, "refused_in_row", TRUE, error))
+				return FALSE;
+			continue;
+		}
+		/* Its output would not have been smaller than the file
+		 * (not-smaller-not-failed): an outcome of the file, not a failure;
+		 * skipped with a reason of its own, counted in neither row.  Its
+		 * result is the file as it stays, at its size, so that it corrects
+		 * the estimates of its kind (a ratio of at least 1) as a file done
+		 * does. */
+		if (g_strcmp0(state, "rejected") == 0 && not_smaller) {
+			if (!settle_entry(self, entry, "skipped", "not_smaller", result_text, int_at(rows, i, 15), error))
 				return FALSE;
 			continue;
 		}
@@ -1213,6 +1226,82 @@ ask_one(
 	return ASK_SKIPPED;
 }
 
+/*
+ * The waiting files most like files whose output would not have been smaller
+ * (not-smaller-not-failed) are skipped, so that the run does not spend an
+ * encode on each of them: the rule of AXIS_CONVERSION_RUN_ALIKE_FLOOR, from
+ * the files of this run and of earlier runs of its revision.  Each says the
+ * evidence.  Not remembered: a person can convert such a file from its page,
+ * and a new run lists it again (and skips it the same way while the
+ * evidence stands).  Counted in neither row; a file with a trial that passed
+ * is not skipped.
+ */
+static gboolean
+skip_alike(
+	AxisConversionRuns           *self,
+	const Running                *run,
+	AxisConversionRunStepReport  *report,
+	GError                      **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = int_text(run->id);
+	g_autofree gchar *revision = int_text(run->revision_id);
+	g_autofree gchar *floor = int_text(AXIS_CONVERSION_RUN_ALIKE_FLOOR);
+	g_autofree gchar *margin = g_strdup_printf("%.3f", AXIS_CONVERSION_RUN_ALIKE_MARGIN);
+	const gchar *params[4];
+	guint i;
+
+	params[0] = id;
+	params[1] = revision;
+	params[2] = floor;
+	params[3] = margin;
+	/* The evidence is read by its partial index (conversion_run_entry_not_
+	 * smaller): nothing to read in a run without it. */
+	if (!exec(self, "WITH ev AS (SELECT e.id, e.unit_key, e.season_number, e.kind, e.file_id, e.rel_path, e.settled_at,"
+	        "  e.size * 8000.0 / m.duration_ms AS rate"
+	        "  FROM conversion_run_entry e JOIN conversion_run r ON r.id = e.run_id"
+	        "  JOIN media_info m ON m.file_id = e.file_id"
+	        "  WHERE e.state = 'skipped' AND e.reason_code = 'not_smaller' AND r.revision_id = $2::bigint"
+	        "  AND e.kind IS NOT NULL AND e.unit_kind IN ('series', 'folder') AND m.duration_ms > 0)"
+	        " SELECT w.id, count(DISTINCT ev.file_id),"
+	        "  (array_agg(ev.rel_path ORDER BY ev.settled_at DESC, ev.id DESC))[1], w.unit_kind, w.season_number"
+	        " FROM ev JOIN conversion_run_entry w ON w.run_id = $1::bigint AND w.state = 'waiting'"
+	        "  AND w.unit_key = ev.unit_key AND w.season_number IS NOT DISTINCT FROM ev.season_number"
+	        "  AND w.kind = ev.kind AND w.file_id <> ev.file_id AND w.trial_size IS NULL"
+	        " JOIN media_info wm ON wm.file_id = w.file_id AND wm.duration_ms > 0"
+	        " WHERE w.size * 8000.0 / wm.duration_ms <= ev.rate * $4::double precision"
+	        " GROUP BY w.id, w.unit_kind, w.season_number HAVING count(DISTINCT ev.file_id) >= $3::integer"
+	        " ORDER BY w.id", 4, params, &rows, error))
+		return FALSE;
+	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
+		g_autofree gchar *entry = int_text(int_at(rows, i, 0));
+		g_autofree gchar *last = file_text(text_at(rows, i, 2));
+		gint64 files = int_at(rows, i, 1);
+		const gchar *of = g_strcmp0(text_at(rows, i, 3), "folder") == 0 ? "this folder" :
+			axis_db_result_is_null(rows, i, 4) ? "this series" : "this season";
+		g_autofree gchar *text = g_strdup_printf("Skipped: %" G_GINT64_FORMAT " files of %s with the same kind of "
+			"picture, at about this file's bitrate or a higher one, would not have been smaller with this version (the "
+			"last, %s). Converting it would most likely end the same way, so the run did not spend an encode on it. The "
+			"file is as it was. To try it anyway, convert it from its page.", files, of, last);
+		g_autofree gchar *clean = axis_library_text_clean(text, 2000);
+		g_autoptr(AxisDbResult) done = NULL;
+		const gchar *more[2];
+
+		more[0] = entry;
+		more[1] = clean;
+		if (!exec(self, "UPDATE conversion_run_entry SET state = 'skipped', reason_code = 'alike_not_smaller',"
+		        " reason_text = $2, settled_at = now() WHERE id = $1::bigint AND state = 'waiting' RETURNING id", 2, more,
+		        &done, error))
+			return FALSE;
+		if (report != NULL && axis_db_result_get_n_rows(done) == 1)
+			report->skipped++;
+	}
+	if (axis_db_result_get_n_rows(rows) > 0)
+		g_message("conversion runs: run %" G_GINT64_FORMAT " skipped %u files like files that would not have been "
+			"smaller", run->id, axis_db_result_get_n_rows(rows));
+	return TRUE;
+}
+
 /* Asks for up to @slots files of the run's list, in its order. */
 static gboolean
 ask(
@@ -1466,6 +1555,11 @@ step_running(
 		}
 		axis_estimator_model_unref(model);
 	}
+
+	/* The files most like files that would not have been smaller are not
+	 * asked for. */
+	if (!skip_alike(self, &run, report, error))
+		goto out;
 
 	/* Its places are not held for files no connected worker can take. */
 	{

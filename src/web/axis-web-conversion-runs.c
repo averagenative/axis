@@ -1074,6 +1074,7 @@ typedef struct
 	GPtrArray             *units;
 	gboolean               more;
 	GPtrArray             *reasons;
+	GPtrArray             *skips;	/* the files skipped as the run went, by reason */
 	GPtrArray             *in_flight;
 	GPtrArray             *recent;
 	GPtrArray             *held;	/* the files a run held for a person waits for */
@@ -1090,6 +1091,7 @@ run_work_free(gpointer data)
 	axis_conversion_run_info_free(work->info);
 	g_clear_pointer(&work->units, g_ptr_array_unref);
 	g_clear_pointer(&work->reasons, g_ptr_array_unref);
+	g_clear_pointer(&work->skips, g_ptr_array_unref);
 	g_clear_pointer(&work->in_flight, g_ptr_array_unref);
 	g_clear_pointer(&work->recent, g_ptr_array_unref);
 	g_clear_pointer(&work->held, g_ptr_array_unref);
@@ -1115,6 +1117,8 @@ run_read(
 	        &work->more, &work->error))
 		return;
 	if (!axis_conversion_runs_reasons(self->runs, work->id, &work->reasons, &work->error))
+		return;
+	if (!axis_conversion_runs_skips(self->runs, work->id, &work->skips, &work->error))
 		return;
 	if (!axis_conversion_runs_recent(self->runs, work->id, RECENT, &work->recent, &work->error))
 		return;
@@ -1997,6 +2001,49 @@ kept_notice(
 	return HTMX_NODE(box);
 }
 
+/* The files of the list skipped as the run went, by their reason, each
+ * reason a link to its files. */
+static HtmxNode *
+skips_card(
+	const AxisConversionRunInfo *info,
+	GPtrArray                   *skips
+){
+	static const AxisWebColumn columns[] = {
+		{ "Why it was skipped", AXIS_WEB_COL_NAME },
+		{ "Files", AXIS_WEB_COL_COUNT },
+		{ "Size", AXIS_WEB_COL_SIZE },
+		{ "What it means", AXIS_WEB_COL_WIDE },
+		{ NULL, 0 }
+	};
+	HtmxNode *card = axis_web_storage_card("Files skipped as the run went, and why");
+	HtmxNode *table;
+	HtmxTbody *body;
+	guint i;
+
+	htmx_element_set_id(HTMX_ELEMENT(card), "run-skipped");
+	ADD(card, axis_web_storage_text("help", "The files of the list that the run skipped when their turn came, each "
+		"with the one reason. A file skipped is as it was. Open a reason to see its files and why each was skipped."));
+	table = axis_web_table_new("conversion-run-skipped", columns);
+	body = htmx_tbody_new();
+	for (i = 0; i < skips->len; i++) {
+		const AxisConversionRunReason *r = g_ptr_array_index(skips, i);
+		g_autofree gchar *href = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT "/skipped?reason=%s", info->id,
+			r->reason);
+		g_autofree gchar *label = axis_conversion_run_skip_label(r->reason);
+		g_autofree gchar *help = axis_conversion_run_skip_help(r->reason);
+		HtmxTr *row = htmx_tr_new();
+
+		ADD(row, cell_node(link_text(href, label)));
+		ADD(row, cell_count(r->files));
+		ADD(row, cell_size(r->bytes));
+		ADD(row, cell_text(help));
+		ADD(body, row);
+	}
+	ADD(table, body);
+	ADD(card, table);
+	return card;
+}
+
 static HtmxNode *
 reasons_card(
 	AxisWebRuns                 *self,
@@ -2452,11 +2499,13 @@ run_done(
 		ADD(content, controls_card(self, request, info, &placed));
 	ADD(content, units_card(request, info, work->units, work->more, work->after, &placed));
 	ADD(content, reasons_card(self, request, info, work->reasons, &placed));
+	if (work->skips != NULL && work->skips->len > 0)
+		ADD(content, skips_card(info, work->skips));
 	if (work->recent != NULL && work->recent->len > 0) {
 		HtmxNode *card = axis_web_storage_card("Files finished last");
 
 		ADD(card, axis_web_storage_text("help", "The files whose conversion ended last, newest first: done, skipped (not "
-			"eligible any more, changed, not worth it) or failed, each with why."));
+			"eligible any more, changed, not worth it, would not have been smaller) or failed, each with why."));
 		ADD(card, entries_table(request, info, work->recent, "conversion-run-entries", FALSE, NULL));
 		ADD(content, card);
 	}
@@ -2818,6 +2867,108 @@ handle_left_out(
 	work->after_size = size;
 	work->after_file = file;
 	return dispatch(user_data, request, left_read, left_done, work, left_work_free);
+}
+
+/* ── What was skipped ───────────────────────────────────────────── */
+
+typedef struct
+{
+	gint64                 id;
+	gchar                 *reason;
+	gint                   after;
+	AxisConversionRunInfo *info;
+	GPtrArray             *entries;
+	gboolean               more;
+	GError                *error;
+} SkippedWork;
+
+static void
+skipped_work_free(gpointer data)
+{
+	SkippedWork *work = data;
+
+	g_free(work->reason);
+	axis_conversion_run_info_free(work->info);
+	g_clear_pointer(&work->entries, g_ptr_array_unref);
+	g_clear_error(&work->error);
+	g_free(work);
+}
+
+static void
+skipped_read(
+	AxisWebRuns *self,
+	gpointer     data
+){
+	SkippedWork *work = data;
+
+	if (!axis_conversion_runs_get(self->runs, work->id, &work->info, &work->error))
+		return;
+	axis_conversion_runs_skipped(self->runs, work->id, work->reason, work->after, AXIS_CONVERSION_RUN_ENTRY_PAGE,
+		&work->entries, &work->more, &work->error);
+}
+
+static HtmxResponse *
+skipped_done(
+	AxisWebRuns *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	SkippedWork *work = data;
+	g_autoptr(HtmxDiv) content = htmx_div_new();
+	g_autofree gchar *what = NULL;
+	g_autofree gchar *help = NULL;
+	g_autofree gchar *title = NULL;
+	HtmxNode *card;
+
+	if (g_error_matches(work->error, AXIS_CONVERSION_ERROR, AXIS_CONVERSION_ERROR_NOT_FOUND))
+		return axis_web_error_respond(request, 404, "Not found", "There is no such conversion run.");
+	if (work->error != NULL)
+		return axis_web_internal_error(request, work->error);
+	what = axis_conversion_run_skip_label(work->reason);
+	help = axis_conversion_run_skip_help(work->reason);
+	title = g_strdup_printf("Files skipped by conversion run %" G_GINT64_FORMAT ": %s", work->id, what);
+	ADD(content, crumbs(work->id));
+	ADD(content, heading(1, title));
+	ADD(content, axis_web_page_intro(help));
+	card = axis_web_storage_card("Files skipped for this reason");
+	if (work->entries->len == 0)
+		ADD(card, axis_web_storage_text("help", "There is no file skipped for this reason."));
+	else
+		ADD(card, entries_table(request, work->info, work->entries, "conversion-run-skipped-files", FALSE, NULL));
+	{
+		const AxisConversionRunEntry *last = work->entries->len > 0 ?
+			g_ptr_array_index(work->entries, work->entries->len - 1) : NULL;
+		g_autofree gchar *first = work->after > 0 ? g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT
+			"/skipped?reason=%s", work->id, work->reason) : NULL;
+		g_autofree gchar *next = work->more && last != NULL ? g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT
+			"/skipped?reason=%s&after=%d", work->id, work->reason, last->position) : NULL;
+
+		ADD(card, axis_web_browser_pager(first, next));
+	}
+	ADD(content, card);
+	return axis_web_page_respond(request, title, HTMX_NODE(content));
+}
+
+static HtmxResponse *
+handle_skipped(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	SkippedWork *work;
+	gint64 id = axis_web_storage_param_id(params);
+	const gchar *reason = htmx_request_get_query_param(request, "reason");
+	gint64 after = 0;
+
+	if (id <= 0)
+		return axis_web_error_respond(request, 404, "Not found", "There is no such conversion run.");
+	if (!reason_valid(reason) || !query_number(request, "after", &after) || after > G_MAXINT32)
+		return axis_web_error_respond(request, 400, "Bad request", "The address is not valid.");
+	work = g_new0(SkippedWork, 1);
+	work->id = id;
+	work->reason = g_strdup(reason);
+	work->after = (gint)after;
+	return dispatch(user_data, request, skipped_read, skipped_done, work, skipped_work_free);
 }
 
 /* ── Actions ────────────────────────────────────────────────────── */
@@ -3350,6 +3501,8 @@ axis_web_runs_register(
 	axis_web_route_full(web, HTMX_METHOD_GET, "/conversions/runs/:id/units/:pos", AXIS_WEB_ROUTE_ADMIN, handle_unit,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/conversions/runs/:id/left-out", AXIS_WEB_ROUTE_ADMIN, handle_left_out,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_GET, "/conversions/runs/:id/skipped", AXIS_WEB_ROUTE_ADMIN, handle_skipped,
 		self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/start", AXIS_WEB_ROUTE_ADMIN, handle_start, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/conversions/runs/:id/pause", AXIS_WEB_ROUTE_ADMIN, handle_pause, self);
