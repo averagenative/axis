@@ -516,10 +516,18 @@ typedef struct
 	gboolean          checking;	/* the decode of a check job, not an encode */
 	gdouble           share;	/* of the job's progress (checking) */
 	const gchar      *doing;	/* (nullable): an encode's words for itself ("converting") */
+	/* An encode's: its output, and the stop of its run when the output is on
+	 * its way past the source's size (NULL: not watched for it). */
+	gint              out;
+	GCancellable     *stop_larger;
+	gboolean          larger;	/* it was stopped so (read after the join) */
+	guint64           read;	/* the source read then */
+	guint64           written;	/* the output then */
 } Watch;
 
 /* How far ffmpeg has read the source (or, checking, the converted file): it
- * shares the descriptor's offset. */
+ * shares the descriptor's offset.  An encode whose output is on its way past
+ * the source's size is stopped. */
 static gpointer
 watch_thread(gpointer data)
 {
@@ -534,7 +542,19 @@ watch_thread(gpointer data)
 		 * end of the file. */
 		if (at > 0 && watch->size > 0 && g_get_monotonic_time() - started > 3 * G_USEC_PER_SEC) {
 			gdouble fraction = MIN((gdouble)at / (gdouble)watch->size, 0.99);
+			struct stat st;
 
+			if (watch->stop_larger != NULL && fstat(watch->out, &st) == 0 && st.st_size > 0 &&
+			    axis_convert_output_past_source((gint64)at, (gint64)st.st_size, (gint64)watch->size)) {
+				watch->read = (guint64)at;
+				watch->written = (guint64)st.st_size;
+				watch->larger = TRUE;
+				g_message("job %" G_GINT64_FORMAT ": after %.0f%% of the source (%" G_GUINT64_FORMAT " bytes) its "
+					"output is %" G_GUINT64_FORMAT " bytes: it would not be smaller than the source; the encode is "
+					"stopped", watch->job->job->id, fraction * 100, watch->read, watch->written);
+				g_cancellable_cancel(watch->stop_larger);
+				break;
+			}
 			if (fraction > best) {
 				g_autofree gchar *message = watch->checking ?
 					g_strdup_printf("checking: %.0f%% of the converted file decoded", fraction * 100) :
@@ -589,8 +609,26 @@ family_refused(
 	return FALSE;
 }
 
+/* What stopped an encode whose output was on its way past the source's
+ * size (larger), and what it had read and written then. */
+typedef struct
+{
+	gboolean larger;
+	gint64   read;
+	gint64   written;
+} Stopped;
+
+static void
+stop_with_job(
+	GCancellable *job_cancel,
+	gpointer      data
+){
+	g_cancellable_cancel(data);
+}
+
 /* One run of the encoder with @args, reading @src and writing @out, its
- * progress told as @doing and how far it has read the source. */
+ * progress told as @doing and how far it has read the source; stopped when
+ * its output is on its way past the source's size (*@stopped). */
 static void
 encode_once(
 	AxisWorkerRunJob    *job,
@@ -598,13 +636,16 @@ encode_once(
 	gint                 src,
 	gint                 out,
 	const gchar         *doing,
-	AxisProbeRunResult  *run
+	AxisProbeRunResult  *run,
+	Stopped             *stopped
 ){
 	const AxisConvertWork *work = job->job->convert;
 	g_autoptr(GPtrArray) argv = g_ptr_array_new();
+	g_autoptr(GCancellable) stop = g_cancellable_new();
 	AxisProbeRunSpec spec;
 	GThread *watcher;
 	Watch watch;
+	gulong handler;
 	guint i;
 
 	for (i = 0; job->ffmpeg[i] != NULL; i++)
@@ -625,7 +666,10 @@ encode_once(
 	 * more than the cap and must not be ended for it. */
 	spec.keep_start = TRUE;
 	spec.error_cap = ERROR_CAP;
-	spec.cancellable = job->cancel;
+	/* The job's stop (a cancel, a fence, the worker stopping) or the
+	 * watcher's, when the output is on its way past the source's size. */
+	handler = g_cancellable_connect(job->cancel, G_CALLBACK(stop_with_job), stop, NULL);
+	spec.cancellable = stop;
 	spec.memory_limit = job->encode_memory > 0 ? job->encode_memory : MEMORY_LIMIT;
 	spec.working_directory = job->scratch;
 	spec.cpu_seconds = work->timeout_ms / 1000 * 16 + 60;
@@ -640,11 +684,20 @@ encode_once(
 	watch.fd = src;
 	watch.size = (guint64)work->size;
 	watch.doing = doing;
+	watch.out = out;
+	watch.stop_larger = stop;
 	say(job, 0.0, doing);
 	watcher = g_thread_new("axis-convert-watch", watch_thread, &watch);
 	axis_probe_run(&spec, run);
 	g_atomic_int_set(&watch.stop, 1);
 	g_thread_join(watcher);
+	g_cancellable_disconnect(job->cancel, handler);
+	memset(stopped, 0, sizeof(*stopped));
+	if (watch.larger && !g_cancellable_is_cancelled(job->cancel)) {
+		stopped->larger = TRUE;
+		stopped->read = (gint64)watch.read;
+		stopped->written = (gint64)watch.written;
+	}
 }
 
 static void
@@ -660,6 +713,7 @@ run_convert(AxisWorkerRunJob *job)
 	AxisStorageOpenStatus opened;
 	AxisConvertLimits limits;
 	AxisProbeRunResult run;
+	Stopped stopped;
 	struct statvfs vfs;
 	struct stat st;
 	gboolean on_gpu = FALSE;
@@ -823,7 +877,7 @@ run_convert(AxisWorkerRunJob *job)
 	}
 
 	encode_once(job, (const gchar *const *)args, src, out, on_gpu ? "converting, decoding on the GPU" : "converting",
-		&run);
+		&run, &stopped);
 	/* Decoding on the GPU failed for this file (no device, a driver or a
 	 * build without it, an error midway): the same conversion again from
 	 * the start, decoding on the processor, into the same output emptied.
@@ -854,9 +908,43 @@ run_convert(AxisWorkerRunJob *job)
 			axis_worker_work_fail(job, why, TRUE, FALSE);
 			goto drop;
 		}
-		encode_once(job, (const gchar *const *)args, src, out, "converting again, decoding on the processor", &run);
+		encode_once(job, (const gchar *const *)args, src, out, "converting again, decoding on the processor", &run,
+			&stopped);
 	}
 
+	/* Its output reached the source's size (the runner's limit stopped it),
+	 * or was on its way past it by a clear margin (the watcher stopped it):
+	 * the result is that it would not have been smaller, an outcome and not
+	 * a failure (not-smaller-not-failed).  What was read and written then
+	 * is reported; the output goes. */
+	if (!cancelled(job) && (stopped.larger || (run.status == AXIS_PROBE_RUN_SIGNALLED &&
+	                                           run.exit_status == SIGXFSZ))) {
+		if (!stopped.larger) {
+			off_t at = lseek(src, 0, SEEK_CUR);
+
+			stopped.read = at > 0 ? MIN((gint64)at, work->size) : 0;
+			stopped.written = fstat(out, &st) == 0 ? (gint64)st.st_size : 0;
+		}
+		axis_probe_run_result_clear(&run);
+		if (stopped.written <= 0) {
+			/* Stopped for its size with nothing written: not what the limit
+			 * does; a failure, as before. */
+			axis_worker_work_fail(job, AXIS_WORKER_NOT_SMALLER_FAILURE, FALSE, FALSE);
+			goto drop;
+		}
+		g_message("job %" G_GINT64_FORMAT ": not converted: its output would not have been smaller than the source (%"
+			G_GINT64_FORMAT " bytes written for %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " read)", job->job->id,
+			stopped.written, stopped.read, work->size);
+		g_mutex_lock(&job->lock);
+		job->convert_result = g_new0(AxisConvertResult, 1);
+		job->convert_result->output = g_strdup(work->output);
+		job->convert_result->not_smaller = TRUE;
+		job->convert_result->size = stopped.written;
+		job->convert_result->read = MIN(stopped.read, stopped.written);
+		g_mutex_unlock(&job->lock);
+		say(job, 1.0, "not converted: the result would not have been smaller than the source");
+		goto drop;
+	}
 	if (run.status == AXIS_PROBE_RUN_CANCELLED || cancelled(job)) {
 		axis_probe_run_result_clear(&run);
 		goto drop;
@@ -876,11 +964,9 @@ run_convert(AxisWorkerRunJob *job)
 		g_autofree gchar *said = raw != NULL ? axis_library_text_clean(raw, 300) : NULL;
 		g_autofree gchar *why = NULL;
 
-		/* The two limits the runner sets end the encoder by a signal: an
-		 * output that would be larger than the source, the CPU time. */
-		if (run.status == AXIS_PROBE_RUN_SIGNALLED && run.exit_status == SIGXFSZ)
-			why = g_strdup("the encoder was stopped: its output would have been larger than the source");
-		else if (run.status == AXIS_PROBE_RUN_SIGNALLED && run.exit_status == SIGXCPU)
+		/* The other limit the runner sets ends the encoder by a signal: the
+		 * CPU time (the file size limit is a result, above). */
+		if (run.status == AXIS_PROBE_RUN_SIGNALLED && run.exit_status == SIGXCPU)
 			why = g_strdup("the encoder was stopped: it used up its CPU time limit");
 		else
 			why = g_strdup_printf("the encoder %s%s%s", axis_probe_run_status_describe(run.status),

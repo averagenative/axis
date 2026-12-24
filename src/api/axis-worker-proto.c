@@ -1794,6 +1794,18 @@ read_convert(
 	return g_steal_pointer(&self);
 }
 
+gboolean
+axis_convert_output_past_source(
+	gint64 read,
+	gint64 written,
+	gint64 size
+){
+	if (size <= 0 || read <= 0 || written <= 0 || read > size || read < size / AXIS_CONVERT_LARGER_AFTER)
+		return FALSE;
+	/* Both at most 2^52 bytes (AXIS_SAMPLE_MAX_FILE_BYTES): no overflow. */
+	return written * 10 >= read * 11;
+}
+
 void
 axis_convert_result_free(AxisConvertResult *self)
 {
@@ -1809,13 +1821,30 @@ read_convert_result(
 	gchar              **problem
 ){
 	static const gchar *const members[] = { "output", "size", NULL };
+	static const gchar *const stopped_members[] = { "output", "not_smaller", NULL };
+	static const gchar *const not_smaller_members[] = { "read", "written", NULL };
 	g_autoptr(AxisConvertResult) self = g_new0(AxisConvertResult, 1);
+	const AxisJsonNode *stopped = axis_json_member(node, "not_smaller");
 	const gchar *output = NULL;
 
-	if (!only_members(node, "the result", members, problem) ||
-	    !get_string(node, "output", 32, TRUE, FALSE, &output, problem) ||
-	    !get_int(node, "size", 1, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &self->size, problem))
+	if (stopped != NULL) {
+		/* An encode stopped because its output would not have been
+		 * smaller: what it had read of the source and written then.  The
+		 * output is never behind the part of the source read (else it was
+		 * not on its way to be larger); the daemon holds both to the
+		 * source's size. */
+		if (!only_members(node, "the result", stopped_members, problem) ||
+		    !get_string(node, "output", 32, TRUE, FALSE, &output, problem) ||
+		    !only_members(stopped, "the encode stopped", not_smaller_members, problem) ||
+		    !get_int(stopped, "written", 1, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &self->size, problem) ||
+		    !get_int(stopped, "read", 0, self->size, TRUE, &self->read, problem))
+			return NULL;
+		self->not_smaller = TRUE;
+	} else if (!only_members(node, "the result", members, problem) ||
+	           !get_string(node, "output", 32, TRUE, FALSE, &output, problem) ||
+	           !get_int(node, "size", 1, AXIS_SAMPLE_MAX_FILE_BYTES, TRUE, &self->size, problem)) {
 		return NULL;
+	}
 	if (!axis_convert_output_name_valid(output)) {
 		refuse_member(problem, "output", "is not a name of the work area's");
 		return NULL;
@@ -3621,6 +3650,16 @@ axis_worker_complete_to_json(const AxisWorkerComplete *self)
 	w_open(&w, '{');
 	if (self->caps != NULL) {
 		write_tool(&w, self->caps);
+	} else if (self->convert != NULL && self->convert->not_smaller) {
+		w_key(&w, "output");
+		w_string(&w, self->convert->output);
+		w_key(&w, "not_smaller");
+		w_open(&w, '{');
+		w_key(&w, "read");
+		w_int(&w, self->convert->read);
+		w_key(&w, "written");
+		w_int(&w, self->convert->size);
+		w_close(&w, '}');
 	} else if (self->convert != NULL) {
 		w_key(&w, "output");
 		w_string(&w, self->convert->output);

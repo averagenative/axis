@@ -796,6 +796,7 @@ complete(
 	AxisTestReply reply;
 	guint status;
 
+	memset(&result, 0, sizeof(result));
 	result.output = (gchar *)output;
 	result.size = size;
 	memset(&request, 0, sizeof(request));
@@ -5237,6 +5238,203 @@ test_encoder_long_progress(Fixture *fx, gconstpointer data)
 	stop_worker(fx, w);
 }
 
+/* What a conversion stopped as not smaller left: rejected by check 9, its
+ * job succeeded, the file remembered for its version, nothing of its output
+ * in the work area, the original as it was. */
+static void
+assert_not_smaller(
+	Fixture     *fx,
+	gint64       id,
+	gint64       file,
+	const gchar *path,
+	gint64       size,
+	gint64       mtime
+){
+	g_autofree gchar *text = axis_test_library_q(fx->t, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		id);
+	g_autofree gchar *nine = axis_test_library_q(fx->t, "SELECT result || ' ' || detail FROM conversion_check WHERE"
+		" conversion_id = %" G_GINT64_FORMAT " AND number = 9", id);
+	g_autofree gchar *job = axis_test_library_q(fx->t, "SELECT state || ' ' || attempts FROM job WHERE id = %"
+		G_GINT64_FORMAT, job_of(fx, id));
+	g_autofree gchar *memory = axis_test_library_q(fx->t, "SELECT reason || ' ' || conversion_id FROM conversion_memory"
+		" WHERE file_id = %" G_GINT64_FORMAT " AND revision_id = %" G_GINT64_FORMAT, file, revision_of(fx, "space_saver"));
+	g_autofree gchar *remembered = g_strdup_printf("not_smaller %" G_GINT64_FORMAT, id);
+	g_autofree gchar *output = axis_test_library_q(fx->t, "SELECT output_name FROM conversion WHERE id = %"
+		G_GINT64_FORMAT, id);
+	g_autofree gchar *left = work_path(fx, output);
+	struct stat st;
+
+	assert_state(fx, id, "rejected");
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT failed_check FROM conversion WHERE id = %" G_GINT64_FORMAT, id),
+		==, 9);
+	assert_says(text, "Not converted: the result would not have been smaller than the file.");
+	assert_says(nine, "failed Not converted");
+	/* An outcome, not a failure: the job succeeded, once; nothing failed. */
+	g_assert_cmpstr(job, ==, "succeeded 1");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM job WHERE state = 'failed'"), ==, 0);
+	g_assert_cmpstr(memory, ==, remembered);
+	g_assert_false(g_file_test(left, G_FILE_TEST_EXISTS));
+	g_assert_cmpint(stat(path, &st), ==, 0);
+	g_assert_cmpint((gint64)st.st_size, ==, size);
+	g_assert_cmpint((gint64)st.st_mtim.tv_sec, ==, mtime);
+}
+
+/*
+ * Spec (conversion-execution): An encode that would not have been smaller
+ * is an outcome.  The encoder writes its output until the size limit stops
+ * it: the worker reports that as its own result, with what was read and
+ * written; the conversion is rejected by check 9 with plain words, its job
+ * succeeds (no retry, no failed job for the notices), the file is
+ * remembered for the version and a second request of it is refused saying
+ * why, the output is gone and the original untouched.  An encode whose
+ * output is on its way past the file's size after half of it was read is
+ * stopped there, long before it would end.  An encoder stopped for its size
+ * with nothing written is a failure, as before.
+ */
+static void
+test_not_smaller(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *how = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *text = NULL;
+	AxisTestWorker *w;
+	struct stat st;
+	gint64 began;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	flag = g_build_filename(fx->t->dir, "fail-how", NULL);
+	ffmpeg = axis_test_failing_ffmpeg(fx->t->dir, flag);
+	w = start_worker_with(fx, ffmpeg);
+
+	/* The size limit: the output reached the file's size. */
+	axis_test_storage_write(flag, "toolarge 1000");
+	file = add_movie(fx, "movie.mkv", &number);
+	path = movie_path(fx, number, "mkv");
+	g_assert_cmpint(stat(path, &st), ==, 0);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "rejected");
+	assert_not_smaller(fx, id, file, path, (gint64)st.st_size, (gint64)st.st_mtim.tv_sec);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT not_smaller_written FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		id), ==, (gint64)st.st_size);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT not_smaller_read FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		id), ==, 1000);
+	text = axis_test_library_q(fx->t, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
+	assert_says(text, "Its encode was stopped when its output reached the size of the file");
+	assert_says(axis_test_worker_get_log(w), "not converted: its output would not have been smaller than the source");
+	/* Not offered again with this version, saying why. */
+	request_refused(fx, file, revision_of(fx, "space_saver"), AXIS_CONVERSION_TRIAL, TRUE,
+		"would not have been smaller than the file");
+
+	/* On its way past the file's size, half of it read: stopped early. */
+	file = add_movie(fx, "movie.mkv", &number);
+	g_clear_pointer(&path, g_free);
+	path = movie_path(fx, number, "mkv");
+	g_assert_cmpint(stat(path, &st), ==, 0);
+	how = g_strdup_printf("early %" G_GINT64_FORMAT " %" G_GINT64_FORMAT, (gint64)st.st_size / 2,
+		(gint64)st.st_size * 6 / 10);
+	axis_test_storage_write(flag, how);
+	began = g_get_monotonic_time();
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	wait_state(fx, w, id, "rejected");
+	/* The fake waits 10 minutes once it has written: it was stopped. */
+	g_assert_cmpint(g_get_monotonic_time() - began, <, 120 * G_USEC_PER_SEC);
+	assert_not_smaller(fx, id, file, path, (gint64)st.st_size, (gint64)st.st_mtim.tv_sec);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT not_smaller_read FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		id), ==, (gint64)st.st_size / 2);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT not_smaller_written FROM conversion WHERE id = %" G_GINT64_FORMAT,
+		id), ==, (gint64)st.st_size * 6 / 10);
+	g_clear_pointer(&text, g_free);
+	text = axis_test_library_q(fx->t, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
+	assert_says(text, "Its encode was stopped early: after 50% of the file");
+	assert_says(axis_test_worker_get_log(w), "it would not be smaller than the source; the encode is stopped");
+
+	/* Stopped for its size with nothing written: a failure, as before. */
+	axis_test_storage_write(flag, "XFSZ");
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	why = encode_failed(fx, w, id);
+	assert_says(why, "the encoder was stopped: its output would have been larger than the source");
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion_memory WHERE reason = 'not_smaller'"), ==, 2);
+	g_assert_cmpint(g_unlink(flag), ==, 0);
+	stop_worker(fx, w);
+}
+
+/* A daemon of the release before not-smaller-not-failed: it refuses a
+ * result that says an encode was stopped as not smaller, as its parser
+ * does for a member it does not have. */
+static void
+refuse_not_smaller(
+	HtmxContext        *context,
+	HtmxMiddlewareNext  next,
+	gpointer            next_data,
+	gpointer            user_data
+){
+	HtmxRequest *request = htmx_context_get_request(context);
+	guint *refused = user_data;
+	GBytes *body = g_str_has_suffix(htmx_request_get_path(request), "/complete") ?
+		htmx_request_get_body_bytes(request) : NULL;
+	gsize length = 0;
+	const gchar *data = body != NULL ? g_bytes_get_data(body, &length) : NULL;
+	g_autofree gchar *text = data != NULL ? g_strndup(data, length) : NULL;
+
+	if (text != NULL && strstr(text, "\"not_smaller\"") != NULL) {
+		HtmxResponse *response = htmx_response_new();
+		g_autofree gchar *json = axis_worker_error_to_json("malformed", "the result: the member \"not_smaller\" is not "
+			"one it has");
+
+		htmx_response_set_status(response, 400);
+		htmx_response_set_content(response, json);
+		htmx_response_set_content_type(response, "application/json");
+		(*refused)++;
+		htmx_context_set_response(context, response);
+		return;
+	}
+	next(context, next_data);
+}
+
+/*
+ * Spec (worker-protocol): Not smaller with an earlier daemon.  A daemon of
+ * an earlier release refuses the result of an encode stopped as not
+ * smaller: the worker reports the failure it reported before instead, and
+ * the conversion fails as it did then (not with its lease, nor again).
+ */
+static void
+test_not_smaller_earlier_daemon(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *why = NULL;
+	AxisTestWorker *w;
+	guint refused = 0;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	htmx_server_use(fx->d->server, refuse_not_smaller, &refused, NULL);
+	flag = g_build_filename(fx->t->dir, "fail-how", NULL);
+	ffmpeg = axis_test_failing_ffmpeg(fx->t->dir, flag);
+	w = start_worker_with(fx, ffmpeg);
+	axis_test_storage_write(flag, "toolarge 1000");
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	why = encode_failed(fx, w, id);
+	g_assert_cmpuint(refused, ==, 1);
+	assert_says(why, "the encoder was stopped: its output would have been larger than the source");
+	assert_says(axis_test_worker_get_log(w), "Update the daemon first, then its workers");
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT attempts FROM job WHERE id = %" G_GINT64_FORMAT, job_of(fx, id)),
+		==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion_memory"), ==, 0);
+	g_assert_cmpint(g_unlink(flag), ==, 0);
+	stop_worker(fx, w);
+}
+
 /* Quick checks only: a trial passes with checks 4 to 8 recorded as not
  * made, and none of them handed to a worker; off again, all ten are made. */
 static void
@@ -7464,6 +7662,8 @@ main(int argc, char **argv)
 	ADD("claim-reads-source", test_claim_reads_source);
 	ADD("encoder-crash-pauses", test_encoder_crash_pauses);
 	ADD("encoder-long-progress", test_encoder_long_progress);
+	ADD("not-smaller", test_not_smaller);
+	ADD("not-smaller-earlier-daemon", test_not_smaller_earlier_daemon);
 	ADD("quick-checks", test_quick_checks);
 	ADD("checks-on-worker", test_checks_on_worker);
 	ADD("checks-not-of-this-file", test_checks_not_of_this_file);

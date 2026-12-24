@@ -1117,8 +1117,13 @@ complete_work(
 			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not convert files");
 			return FALSE;
 		}
-		if (!self->convert.encoded(self->convert_data, conn, request->job, request->convert, work->name, error))
+		if (!self->convert.encoded(self->convert_data, conn, request->job, request->convert, work->name, error)) {
+			/* An encode reported stopped as not smaller that cannot be: refused,
+			 * nothing kept (the worker reports the failure instead). */
+			if (error != NULL && g_error_matches(*error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID))
+				complete->end = COMPLETE_REFUSED;
 			return FALSE;
+		}
 	} else if (request->verify != NULL) {
 		if (self->convert.verified == NULL) {
 			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not check converted "

@@ -821,6 +821,8 @@ column	conversion.job_id	type=bigint	null=yes	default=	identity=	generated=
 column	conversion.machine	type=text	null=yes	default=	identity=	generated=
 column	conversion.made_hdr	type=text	null=yes	default=	identity=	generated=
 column	conversion.new_rel_path	type=text	null=no	default=	identity=	generated=	collation=C
+column	conversion.not_smaller_read	type=bigint	null=yes	default=	identity=	generated=
+column	conversion.not_smaller_written	type=bigint	null=yes	default=	identity=	generated=
 column	conversion.outcome	type=text	null=no	default=	identity=	generated=
 column	conversion.output_ctime_nsec	type=integer	null=yes	default=	identity=	generated=
 column	conversion.output_ctime_sec	type=bigint	null=yes	default=	identity=	generated=
@@ -2798,6 +2800,7 @@ constraint	conversion.conversion_file_id_fkey	type=foreign key	columns=file_id	r
 constraint	conversion.conversion_handed_complete	type=check	definition=CHECK handed_inode IS NULL = handed_size IS NULL AND handed_size IS NULL = handed_mtime_sec IS NULL AND handed_mtime_sec IS NULL = handed_ctime_sec IS NULL AND handed_mtime_nsec IS NULL OR handed_mtime_nsec >= 0 AND handed_mtime_nsec <= 999999999 AND handed_ctime_nsec IS NULL OR handed_ctime_nsec >= 0 AND handed_ctime_nsec <= 999999999	deferrable=no	valid=yes
 constraint	conversion.conversion_hdr_classes	type=check	definition=CHECK source_hdr IS NULL OR source_hdr = ANY ARRAY['sdr'::text, 'hlg'::text, 'hdr10'::text, 'hdr10plus'::text, 'dolby_vision'::text, 'unclassified'::text] AND made_hdr IS NULL OR made_hdr = ANY ARRAY['sdr'::text, 'hlg'::text, 'hdr10'::text, 'hdr10plus'::text, 'dolby_vision'::text, 'unclassified'::text]	deferrable=no	valid=yes
 constraint	conversion.conversion_names	type=check	definition=CHECK output_name IS NULL OR output_name ~ '^[0-9]{1,19}-[0-9]{1,3}\.tmp$'::text AND temp_name IS NULL OR temp_name ~ '^\.axis-partial-[0-9]{1,20}$'::text AND trial_name IS NULL OR trial_name ~ '^trial-[0-9]{1,19}\.mkv|mp4$'::text	deferrable=no	valid=yes
+constraint	conversion.conversion_not_smaller	type=check	definition=CHECK not_smaller_read IS NULL = not_smaller_written IS NULL AND not_smaller_read IS NULL OR not_smaller_read >= 0 AND not_smaller_written > 0 AND not_smaller_written >= not_smaller_read	deferrable=no	valid=yes
 constraint	conversion.conversion_outcome	type=check	definition=CHECK outcome = ANY ARRAY['trial'::text, 'replace'::text]	deferrable=no	valid=yes
 constraint	conversion.conversion_passed_complete	type=check	definition=CHECK passed_at IS NULL = passed_inode IS NULL AND passed_inode IS NULL = passed_size IS NULL AND passed_size IS NULL = passed_mtime_sec IS NULL AND passed_mtime_sec IS NULL = passed_mtime_nsec IS NULL AND passed_mtime_nsec IS NULL = passed_ctime_sec IS NULL AND passed_ctime_sec IS NULL = passed_ctime_nsec IS NULL AND passed_ctime_nsec IS NULL = passed_sample IS NULL	deferrable=no	valid=yes
 constraint	conversion.conversion_passed_forms	type=check	definition=CHECK passed_sample IS NULL OR passed_sample ~ '^[0-9a-f]{64}$'::text AND passed_digest IS NULL OR passed_digest ~ '^[0-9a-f]{64}$'::text AND passed_mtime_nsec IS NULL OR passed_mtime_nsec >= 0 AND passed_mtime_nsec <= 999999999 AND passed_ctime_nsec IS NULL OR passed_ctime_nsec >= 0 AND passed_ctime_nsec <= 999999999	deferrable=no	valid=yes
@@ -2831,7 +2834,7 @@ constraint	conversion_leftover.conversion_leftover_volume_id_fkey	type=foreign k
 constraint	conversion_memory.conversion_memory_conversion_id_fkey	type=foreign key	columns=conversion_id	references=conversion (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_memory.conversion_memory_file_id_fkey	type=foreign key	columns=file_id	references=library_file (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	conversion_memory.conversion_memory_pkey	type=primary key	columns=file_id, revision_id	nulls=distinct	deferrable=no	valid=yes
-constraint	conversion_memory.conversion_memory_reason	type=check	definition=CHECK reason = ANY ARRAY['not_worth_it'::text, 'converted'::text]	deferrable=no	valid=yes
+constraint	conversion_memory.conversion_memory_reason	type=check	definition=CHECK reason = ANY ARRAY['not_worth_it'::text, 'converted'::text, 'not_smaller'::text]	deferrable=no	valid=yes
 constraint	conversion_memory.conversion_memory_revision_id_fkey	type=foreign key	columns=revision_id	references=conversion_profile_revision (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
 constraint	conversion_profile.conversion_profile_builtin_kept	type=check	definition=CHECK NOT built_in AND archived	deferrable=no	valid=yes
 constraint	conversion_profile.conversion_profile_copied_from_fkey	type=foreign key	columns=copied_from	references=conversion_profile (id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
@@ -3796,6 +3799,7 @@ index	conversion_run.conversion_run_standing_tv	unique=yes	definition=USING btre
 index	conversion_run_entry.conversion_run_entry_asked	unique=no	definition=USING btree (run_id) WHERE (state = 'asked'::text)	valid=yes
 index	conversion_run_entry.conversion_run_entry_conversion	unique=no	definition=USING btree (conversion_id) WHERE (conversion_id IS NOT NULL)	valid=yes
 index	conversion_run_entry.conversion_run_entry_file	unique=no	definition=USING btree (file_id)	valid=yes
+index	conversion_run_entry.conversion_run_entry_not_smaller	unique=no	definition=USING btree (unit_key) WHERE ((state = 'skipped'::text) AND (reason_code = 'not_smaller'::text))	valid=yes
 index	conversion_run_entry.conversion_run_entry_order	unique=no	definition=USING btree (run_id, "position")	valid=yes
 index	conversion_run_entry.conversion_run_entry_results	unique=no	definition=USING btree (run_id) WHERE ((state = ANY (ARRAY['done'::text, 'failed'::text, 'skipped'::text])) OR (trial_size IS NOT NULL))	valid=yes
 index	conversion_run_entry.conversion_run_entry_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes

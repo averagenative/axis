@@ -472,6 +472,26 @@ retry_report(
 	return TRUE;
 }
 
+/* A result of an encode stopped as not smaller that the daemon refused: it
+ * becomes the failure reported before (once: a refused failure is not
+ * turned into anything else).  TRUE when it did. */
+static gboolean
+not_smaller_refused(Job *job)
+{
+	AxisWorkerRunJob *run = job->run;
+	gboolean was = FALSE;
+
+	g_mutex_lock(&run->lock);
+	if (run->convert_result != NULL && run->convert_result->not_smaller && run->failure == NULL) {
+		g_clear_pointer(&run->convert_result, axis_convert_result_free);
+		run->failure = g_strdup(AXIS_WORKER_NOT_SMALLER_FAILURE);
+		run->retry = FALSE;
+		was = TRUE;
+	}
+	g_mutex_unlock(&run->lock);
+	return was;
+}
+
 static void
 on_reported(
 	GObject      *source,
@@ -524,6 +544,16 @@ on_reported(
 			job->delivered = TRUE;
 			g_message("job %" G_GINT64_FORMAT ": the daemon no longer holds its lease for this worker: it took the "
 				"report whose answer was lost, or let the lease go", job->run->job->id);
+		} else if (status == 400 && not_smaller_refused(job)) {
+			/* An encode stopped because its output would not have been smaller,
+			 * which a daemon of an earlier release does not take as a result:
+			 * reported as the failure it was before, so that its conversion
+			 * ends as it did then rather than with its lease. */
+			g_message("job %" G_GINT64_FORMAT ": the daemon does not take an encode stopped as not smaller as a "
+				"result (%s); reporting it failed, as workers before this release did. Update the daemon first, "
+				"then its workers", job->run->job->id, message != NULL ? message : "");
+			report(job);
+			return;
 		} else {
 			g_warning("job %" G_GINT64_FORMAT ": the daemon refused the report (%u %s: %s)", job->run->job->id,
 				status, word, message != NULL ? message : "");
