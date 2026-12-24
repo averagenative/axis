@@ -572,6 +572,34 @@ test_scrub_before_the_cut(void)
 	g_assert_cmpuint(g_utf8_strlen(scrubbed, -1), <=, 100);
 }
 
+/* add-books-module, section 12 (part C, minor 6): a secret given back with
+ * a control character, a line break or a space inside it is blanked out of
+ * the cleaned text all the same; the cleaning comes first, and what it made
+ * a space of is passed by.  A gap before the secret stays, and a secret of
+ * fewer than four bytes besides its gaps is not looked for. */
+static void
+test_scrub_spaced(void)
+{
+	g_autofree gchar *control = axis_http_scrub("refused secret-tok\x01" "en-0123456789abcdef now", TOKEN, 100);
+	g_autofree gchar *broken = axis_http_scrub("refused secret-token-\r\n0123456789abcdef now", TOKEN, 100);
+	g_autofree gchar *whole = axis_http_scrub("refused " TOKEN " now", TOKEN, 100);
+	gchar *text;
+
+	g_assert_cmpstr(control, ==, "refused *** now");
+	g_assert_cmpstr(broken, ==, "refused *** now");
+	g_assert_cmpstr(whole, ==, "refused *** now");
+	text = axis_http_blank_spaced(g_strdup("a abcd efgh b abcdefg c  abcd\tefgh"), "abcdefgh");
+	g_assert_cmpstr(text, ==, "a *** b abcdefg c  ***");
+	g_free(text);
+	text = axis_http_blank_spaced(g_strdup("x a b c y"), "a b c");
+	g_assert_cmpstr(text, ==, "x a b c y");
+	g_free(text);
+	text = axis_http_blank_spaced(g_strdup("my pass word, mypassword"), "my pass word");
+	g_assert_cmpstr(text, ==, "***, ***");
+	g_free(text);
+	g_assert_null(axis_http_blank_spaced(NULL, "abcdefgh"));
+}
+
 /* What a secret is blanked out of: whole, and in part from @min_part bytes;
  * in any case of letters when asked; never one of fewer than four bytes. */
 static void
@@ -2966,6 +2994,7 @@ main(int argc, char **argv)
 	g_test_add_func("/http/scrub", test_scrub_blanks_the_token);
 	g_test_add_func("/http/scrub-before-the-cut", test_scrub_before_the_cut);
 	g_test_add_func("/http/blank-secret", test_blank_secret);
+	g_test_add_func("/http/scrub-spaced", test_scrub_spaced);
 	g_test_add_func("/http/scrub-queries", test_scrub_queries);
 	g_test_add_func("/http/tls-error-classification", test_tls_error_classification);
 	g_test_add_func("/http/cookie-jar", test_cookie_jar);

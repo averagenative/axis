@@ -28,6 +28,7 @@
  */
 
 #include "modules/books/axis-books-private.h"
+#include "core/axis-region.h"
 #include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-calibre.h"
 #include "modules/books/axis-books-follows.h"
@@ -2511,8 +2512,11 @@ profiles_done(
 	for (i = 0; i < work->profiles->len; i++) {
 		const AxisBookProfile *profile = g_ptr_array_index(work->profiles, i);
 		g_autofree gchar *formats = formats_text(profile->formats);
-		g_autofree gchar *languages = profile->languages != NULL && profile->languages[0] != NULL ?
-			g_strjoinv(", ", profile->languages) : g_strdup("Any");
+		g_autofree gchar *named = axis_region_languages_words((const gchar *const *)profile->languages, "and");
+		/* Its own, or the installation's (add-region-rule). */
+		g_autofree gchar *languages = profile->languages == NULL || profile->languages[0] == NULL ?
+			g_strdup("Any (Region and language names none)") : profile->languages_follow ?
+			g_strdup_printf("%s (follows Region and language)", named) : g_strdup(named);
 		g_autofree gchar *size = axis_web_browser_format_size((guint64)profile->max_bytes);
 		g_autofree gchar *count = g_strdup_printf("%" G_GINT64_FORMAT, profile->books);
 		HtmxTr *row = htmx_tr_new();

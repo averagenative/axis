@@ -1651,8 +1651,8 @@ axis_books_source_without_key(
 	gchar                 *text
 ){
 	/* In any case of letters: a host that the source made of it is written
-	 * small. */
-	return source != NULL ? axis_http_blank_secret(text, source->key, 0, TRUE) : text;
+	 * small (axis-books-source-take.c, which the fuzz target calls too). */
+	return source != NULL ? axis_books_source_key_blanked(text, source->key) : text;
 }
 
 static void
@@ -2218,25 +2218,8 @@ file_key_of(const AxisDefSourceResult *result)
 	return g_strconcat("id:", sum, NULL);
 }
 
-gboolean
-axis_books_source_take_result(AxisDefSourceResult *result)
-{
-	if (result->format != NULL) {
-		AxisBookFormat format = AXIS_BOOK_FORMAT_NONE;
-
-		if (!axis_book_format_from_name(result->format, &format))
-			return FALSE;
-		g_free(result->format);
-		result->format = g_strdup(axis_book_format_name(format));
-	}
-	if (result->language != NULL && axis_release_book_language(result->language) != NULL) {
-		const gchar *code = axis_release_book_language(result->language);
-
-		g_free(result->language);
-		result->language = g_strdup(code);
-	}
-	return TRUE;
-}
+/* (axis_books_source_take_result() is in axis-books-source-take.c, which the
+ * fuzz target of the definitions calls too.) */
 
 /* What a search found, stored for its use, in one transaction; *@problem
  * when the source was switched off or changed since it was asked: what an

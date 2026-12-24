@@ -975,11 +975,15 @@ axis_acquire_standing_free(AxisAcquireStanding *standing);
  *   season pack taken to fill a season that is partly on disk:
  *   season-pack-fills-holes).  With no hole now it is refused; with
  *   @replaces_more too.  Grab this one and a grab by force do not read it
+ * @caution: (nullable): the module's warning of what Axis cannot tell about
+ *   the release, in sentences, which the confirmation shows above its button
+ *   (a book's release that fits another work of the same title and author
+ *   as well, which it names)
  *
  * What a grab by hand of a stored release would do, for its confirmation.
  * The module's hand_preview() fills @fills, @replaces, @replaces_more,
- * @missing, @numbering, @n_holes, @keeps_text, @keeps_every and, for what
- * only it knows, @refused and @flying.
+ * @missing, @numbering, @n_holes, @keeps_text, @keeps_every, @caution and,
+ * for what only it knows, @refused and @flying.
  */
 typedef struct
 {
@@ -1014,6 +1018,7 @@ typedef struct
 	guint                 n_holes;
 	gchar                *keeps_text;
 	gboolean              keeps_every;
+	gchar                *caution;
 } AxisAcquireHandPreview;
 
 void

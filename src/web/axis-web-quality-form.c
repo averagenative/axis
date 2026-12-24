@@ -305,6 +305,36 @@ form_read(
 	p->upgrade_score = field_yes(fields, "score");
 	p->upgrade_unknown = field_yes(fields, "upgrade_unknown");
 	p->small_first = field_yes(fields, "small");
+	/* The audio check at import (add-region-rule): as Region and language
+	 * says, off, or the languages typed. */
+	{
+		const gchar *audio = field_text(fields, form, "audio");
+		const gchar *typed = field_text(fields, form, "audio_languages");
+
+		p->audio = g_strcmp0(audio, "off") == 0 ? AXIS_QUALITY_AUDIO_OFF : g_strcmp0(audio, "own") == 0 ?
+			AXIS_QUALITY_AUDIO_OWN : AXIS_QUALITY_AUDIO_INSTALLATION;
+		p->n_audio_languages = 0;
+		if (p->audio == AXIS_QUALITY_AUDIO_OWN) {
+			g_auto(GStrv) parts = g_strsplit_set(typed, ", ", -1);
+			guint k;
+
+			for (k = 0; parts[k] != NULL; k++) {
+				g_autofree gchar *code = g_ascii_strdown(g_strstrip(parts[k]), -1);
+
+				if (code[0] == '\0')
+					continue;
+				if (p->n_audio_languages >= AXIS_QUALITY_MAX_AUDIO_LANGUAGES || strlen(code) != 2) {
+					form_error(form, "audio_languages", "Languages are up to eight two-letter codes such as en, de "
+						"or fr, separated by commas.");
+					break;
+				}
+				memcpy(p->audio_languages[p->n_audio_languages++], code, 3);
+			}
+			if (p->n_audio_languages == 0 && !g_hash_table_contains(form->errors, "audio_languages"))
+				form_error(form, "audio_languages", "Name at least one language, such as en, or choose another "
+					"way.");
+		}
+	}
 	{
 		gint gain = read_int(fields, form, "min_score_gain", 0, AXIS_QUALITY_MAX_SCORE_GAIN,
 			"The score gain is a whole number from 1 to 10000.");
@@ -368,6 +398,15 @@ form_from(
 	set_text(form, "max_size_gb", axis_size_number_as((guint64)MAX(p->max_size_mb, 0) * 1048576, 3, 4));
 	set_text(form, "min_score_gain", p->upgrade_score ? g_strdup_printf("%d", p->min_score_gain) : g_strdup(""));
 	set_text(form, "players", g_strdup_printf("%d", p->players));
+	set_text(form, "audio", g_strdup(p->audio == AXIS_QUALITY_AUDIO_OFF ? "off" : p->audio == AXIS_QUALITY_AUDIO_OWN ?
+		"own" : "region"));
+	{
+		GString *codes = g_string_new(NULL);
+
+		for (i = 0; i < p->n_audio_languages && i < AXIS_QUALITY_MAX_AUDIO_LANGUAGES; i++)
+			g_string_append_printf(codes, "%s%.2s", i > 0 ? ", " : "", p->audio_languages[i]);
+		set_text(form, "audio_languages", g_string_free(codes, FALSE));
+	}
 	for (i = 1; i < axis_quality_profile_n_tiers(p); i++) {
 		g_autofree gchar *field = wait_field(i);
 
@@ -413,6 +452,8 @@ field_of(const gchar *member)
 		return wait_field(n - 1);
 	if (strcmp(member, "wait") == 0)
 		return g_strdup("qualities");
+	if (strcmp(member, "audio") == 0)
+		return g_strdup("audio_languages");
 	return member[0] != '\0' ? g_strdup(member) : NULL;
 }
 
@@ -1124,6 +1165,24 @@ limits_fieldset(Form *form)
 		"Without it, seeders or age decide first and size only at the end. Either way, a torrent with no seeders "
 		"ranks after every other release, whatever its quality or size, and is taken only when nothing above it "
 		"can be had."));
+	{
+		static const gchar *const values[] = { "region", "off", "own", NULL };
+		static const gchar *const labels[] = {
+			"As Region and language says (Settings)", "Do not check", "Check against these languages", NULL
+		};
+		const gchar *audio = get_text(form, "audio");
+
+		add_field(&r, "audio", "Audio language at import", select_input("audio", audio[0] != '\0' ? audio :
+			"region", values, labels), "At the import of a title of this profile, Axis reads the languages of the "
+			"file's audio. A file with none in the languages wanted, and none in the title's original language, "
+			"waits for you on its import's page; audio that does not say its language is let through, and nothing "
+			"is deleted or replaced. Region and language, on the Settings page, says which languages and whether "
+			"it is on; this profile can switch it off, or name its own languages, which then count whatever Region "
+			"and language says.");
+		add_field(&r, "audio_languages", "Languages for this profile's check", text_input(form, "audio_languages"),
+			"Two-letter codes separated by commas, such as en, de; used only with \"Check against these "
+			"languages\".");
+	}
 	return set;
 }
 

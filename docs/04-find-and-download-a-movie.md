@@ -147,14 +147,18 @@ movie**, set **Search from** to **In cinemas**.
 TMDb ranks **Popular** and the other lists by popularity in the whole world,
 so a film that is a hit in one country can stand near the top for people who
 will never watch it. Axis therefore shows each list of TMDb in the languages
-that your browser asks for. A title counts by its original language, not by
-the language of the title that you read.
+that your installation wants first, as **Region and language** says
+([Choose your region and languages](01-install-and-look-read-only.md#choose-your-region-and-languages)).
+When it wants none, Axis shows the languages that your browser asks for. A
+title counts by its original language, not by the language of the title that
+you read.
 
 1. Open **Media**, then **Discover**, and select a list such as **Popular**.
-2. Read the **Original language** box in the filters. It is set to your
-   browser's languages, for example **English (your browser's)**. A browser
-   that asks for English, then French, shows **English, French (your
-   browser's)**.
+2. Read the **Original language** box in the filters. It is set to the
+   installation's languages, for example **English (this Axis's choice)**.
+   An installation that wants no language shows your browser's languages
+   instead, for example **English (your browser's)**, or **English, French
+   (your browser's)** for a browser that asks for English, then French.
 3. To see other titles, choose **Every language** or one language by its name,
    and select **Apply the filters**. The box offers the languages that the
    stored list holds, so a language that has no title on the list is not
@@ -162,7 +166,11 @@ the language of the title that you read.
 
 The list tabs, the page links and the way back after **Add to Movies** or
 **Hide from Discover** keep your choice. Axis does not remember it for your
-next visit: the box starts again at your browser's languages. The line
+next visit: the box starts again at the installation's languages, or your
+browser's. To show Discover in other languages than **Region and language**
+by default, set **Languages Discover shows first** in the **Discover** card
+of **Settings**. The request portal is not changed by these settings: its
+lists show the languages that its viewer's browser asks for. The line
 "Showing 1 to 20 of 45 movies." counts the titles that are shown. A title
 whose original language TMDb does not give is always shown.
 
@@ -183,7 +191,9 @@ list again once it is 12 hours old by default.
 
 ### Get lists for your country
 
-Two settings decide what the lists hold for you:
+Two settings decide what the lists hold for you. Both follow **Region and
+language** until you set them on their own
+([Choose your region and languages](01-install-and-look-read-only.md#choose-your-region-and-languages)):
 
 - **Region (TMDb)**, in **Settings** under **Movie and TV details**, names the
   country. It is two capital letters, and `US` by default. Axis sends it with
@@ -191,7 +201,8 @@ Two settings decide what the lists hold for you:
   cinemas, what is coming soon and what came out to buy, rent or stream in
   that country. The lists of series have no country.
 - **Language (TMDb)**, in the same card, is the language that titles and
-  summaries are written in. It does not choose which titles are listed.
+  summaries are written in, `en-US` by default. It does not choose which
+  titles are listed.
 
 Popularity itself is worldwide: TMDb has no list of what is popular in one
 country. That is why Axis filters the lists by the original language of each
@@ -846,6 +857,38 @@ A file that is kept by hand or brought over from Radarr or Sonarr is
 protected further: replacing it needs the tick that names the file. See
 [A file that is kept by hand](#a-file-that-is-kept-by-hand).
 
+## Hold a file whose audio is not in your language
+
+A release name does not always say that a release holds only a dub. With
+**Hold an import whose audio is in none of these languages** on (the
+default of a new installation), Axis reads the languages of each audio
+stream of the movie's file when it imports it. The file is imported when one
+stream is in a language you want, or in the movie's original language (as
+TMDb gives it), or when no stream says its language. Otherwise the import
+waits for you with the reason, such as "Its audio is German only; you want
+English.", and you decide on its page
+([An import that waits for its audio](05-imports-leftovers-and-cleanup-jobs.md#an-import-that-waits-for-its-audio)).
+Axis never deletes or replaces a file for this.
+
+A quality profile can say otherwise for its titles:
+
+1. Open **Library**, then **Quality profiles**, and open a profile of your
+   own. A built-in profile cannot be changed: give a copy a name and select
+   **Copy this profile** first.
+2. Select **Edit this profile**, and find **Audio language at import** in
+   the **Cutoff and limits** box:
+
+   - **As Region and language says (Settings)**: the default. The languages
+     you want, and the check on or off, are the installation's.
+   - **Do not check**: a file of this profile's titles is imported whatever
+     its audio is.
+   - **Check against these languages**: type the profile's own languages in
+     **Languages for this profile's check**, such as `ja, en`. They count
+     whatever **Region and language** says, also when its check is off.
+
+3. Select **Save this quality profile**. The profile's page says which it
+   is under **Audio language at import**.
+
 ## Follow it to the library
 
 The movie's page says what is happening to it under its state: a search
@@ -1063,6 +1106,7 @@ itself.
 | Every release is under **Ruled out** with "it could be more than one title (2 titles fit ...)" | Another movie of the same name and year is known to Axis, and the indexers state no identifier of your movie on those releases. Use an indexer that states the IMDb or TMDb identifier, or check a release and use **Grab it by force**. See [How Axis tells two movies of the same name apart](#how-axis-tells-two-movies-of-the-same-name-apart). |
 | A release is under **Ruled out** with "its indexer says it is ..., another movie than this one" | The indexer states another movie's identifier on it. If you have checked that the release is your movie, use **Grab it by force**. |
 | A search job is **Failed** on the **Jobs** page | Open the job and select **Retry job**. Axis runs that same job again, with its attempts counted from the start, and lists how the earlier run ended under **Earlier runs of this job**. If another job is already searching for the movie, **Retry job** names that job and runs nothing; follow that job instead. If you do not want the job to run again, select **Dismiss**: the job stays, but **Failed** no longer lists it and the notice about failed jobs no longer counts it. See [Jobs that failed for good](19-see-what-needs-your-attention.md#jobs-that-failed-for-good). |
+| The import is **Blocked** with "Its audio is ... only; you want ..." | The file holds no audio in a language you want. Open the import and select **Import anyway** to keep it as it is, or **Block this release and delete its files** to search again. See [An import that waits for its audio](05-imports-leftovers-and-cleanup-jobs.md#an-import-that-waits-for-its-audio). |
 | The download is done and the import is **Blocked** | Open the import. The **What resolves it** card offers **Import anyway** (tick "I checked: it is this movie"), **Import this file**, **Assign to it** for another movie, or **Dismiss (leave the download where it is)**. |
 | The import is **Waiting**: its path does not map | Add a path mapping on the client's page. |
 | A new file went into a folder that Axis named, beside the movie's own folder | Read the import's page: its sentence says why Axis did not use the movie's own folder. For a disk that was read-only, offline or full, put the disk right; the next import of the movie goes to its own folder again. See [Where the movie's file goes](#where-the-movies-file-goes). |
@@ -1076,6 +1120,12 @@ itself.
   and the five pages kept by default have run in the tests only, with made-up
   titles and a stand-in for TMDb. They have not been seen in a browser yet, and
   the lists have not been asked of the real TMDb with them.
+- Discover's first languages from **Region and language**, the audio check at
+  import and the profile's **Audio language at import** (the change
+  `add-region-rule`) have run in the tests only, with made-up titles, a
+  stand-in for TMDb and a script that stands in for ffprobe. No real file's
+  audio has been read for the check, and no real dubbed release has been
+  held.
 - The search that asks each kind at once, a search of one kind that does not
   wait for the others, and the **Books** section of **All** that arrives
   after the movies and TV have run in the tests only, with made-up titles

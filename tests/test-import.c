@@ -69,6 +69,7 @@
 #include "axis-test-meta-fixture.h"
 #include "axis-test-storage.h"
 #include "core/axis-data-dir.h"
+#include "core/axis-region.h"
 #include "download/axis-download.h"
 #include "import/axis-import.h"
 #include "import/axis-import-private.h"
@@ -81,6 +82,7 @@
 #include "modules/movies/axis-movies.h"
 #include "probe/axis-probe.h"
 #include "quality/axis-quality-store.h"
+#include "storage/axis-volume-write.h"
 
 AXIS_TEST_PLUGIN_MAIN;
 
@@ -235,6 +237,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IMPORT_MODULE_ID, axis_import_get_setting_table(),
 		&error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_COMPAT_MODULE_ID, axis_compat_get_setting_table(), &error));
+	/* Region and language, for the audio check (add-region-rule): English
+	 * and the check on, as a new installation has them. */
+	if (g_strcmp0(data, "region") == 0)
+		g_assert_true(axis_settings_add_table(fx->settings, AXIS_REGION_MODULE_ID, axis_region_setting_table(),
+			&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
 	/* These tests are of the quality profiles' upgrade rules: Better releases lets
 	 * the profiles decide (brought-over-not-kept tests its default, never, by
@@ -5447,6 +5454,70 @@ test_escape(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(after, ==, before);
 }
 
+/* ── The audio's languages (add-region-rule) ────────────────────── */
+
+#define DUB_LINE "AXISFAKE duration=10200 width=1920 height=800 vcodec=h264 acodec=aac channels=2 alang=ger"
+
+/* Spec (import, add-region-rule): a file whose audio is in no wanted
+ * language waits for a person, with the reason, and nothing is placed; a
+ * commentary does not count; Import anyway imports it and records the
+ * override; a stream in a wanted language is fine. */
+static void
+test_audio_language(Fixture *fx, gconstpointer data)
+{
+	gint64 hearth = add_film(fx, "107");
+	gint64 rokan = add_film(fx, "108");
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+
+	exec(fx, "UPDATE meta_title SET original_language = 'en' WHERE id IN (SELECT title_id FROM movie)");
+	/* A dub, with a commentary in English: held, and nothing placed. */
+	{
+		const gchar *r = "Hearth.1995.1080p.WEB-DL.x264-DUB";
+		g_autofree gchar *a = in_download(fx, r, "Hearth.1995.1080p.WEB-DL.x264-DUB.mkv");
+		g_autofree gchar *before = NULL;
+		g_autofree gchar *after = NULL;
+
+		write_media(a, DUB_LINE " acomm=eng", 64 * 1024, 1);
+		before = tree(fx->films);
+		id = odd_download(fx, hearth, r, "l-commentary");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+		assert_state(fx, id, "blocked/audio_language");
+		assert_qf(fx, "Its audio is German only; you want English.", "SELECT reason_text FROM import WHERE id = %"
+			G_GINT64_FORMAT, id);
+		after = tree(fx->films);
+		g_assert_cmpstr(after, ==, before);
+		g_assert_cmpuint((guint)stat_of(a).st_nlink, ==, 1);
+		exec(fx, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+		exec(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'dismissed' WHERE closed_at IS NULL");
+	}
+	/* A dub only: held; imported anyway, the override recorded. */
+	{
+		const gchar *r = "Hearth.1995.1080p.WEB-DL.x264-DUBONLY";
+		g_autofree gchar *a = in_download(fx, r, "Hearth.1995.1080p.WEB-DL.x264-DUBONLY.mkv");
+
+		write_media(a, DUB_LINE, 64 * 1024, 2);
+		id = odd_download(fx, hearth, r, "l-dub");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+		assert_state(fx, id, "blocked/audio_language");
+		g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, "root", NULL, &error));
+		g_assert_no_error(error);
+		assert_qf(fx, "{audio_language}/root", "SELECT override_codes::text || '/' || override_by FROM import WHERE id = %"
+			G_GINT64_FORMAT, id);
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
+	}
+	/* German and English: imported as any file is. */
+	{
+		const gchar *r = "Rokan.1998.1080p.WEB-DL.x264-TWO";
+		g_autofree gchar *a = in_download(fx, r, "Rokan.1998.1080p.WEB-DL.x264-TWO.mkv");
+
+		write_media(a, DUB_LINE ",eng", 64 * 1024, 3);
+		id = odd_download(fx, rokan, r, "l-two");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	}
+}
+
 /* ── 6.11 The actions ───────────────────────────────────────────── */
 
 static void
@@ -8288,6 +8359,42 @@ test_foreign_file_at_name(Fixture *fx, gconstpointer data)
 	assert_qf(fx, "0", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, movie);
 }
 
+/* The adversarial check of Books, part C, finding 2, in the shared import:
+ * on a disk that ignores case (the write layer's stand-in for one), the
+ * movie's folder is there already in other letters, made by a person or by
+ * another tool.  The film goes into it, and the index records the folder's
+ * name as the disk lists it, so that a scan finds the film where its row
+ * says: one row, present, linked to the movie.  (Recorded as asked, the
+ * scan took the film for a new file and the movie's own row for gone.) */
+static void
+test_folder_in_other_letters(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *lower = g_ascii_strdown(LANTERN_FOLDER, -1);
+	g_autofree gchar *theirs = g_build_filename(fx->films, lower, NULL);
+	g_autofree gchar *placed = g_build_filename(theirs, SETTLE_PLACED, NULL);
+	g_autofree gchar *rel = NULL;
+	gint64 movie;
+	gint64 id;
+
+	g_assert_cmpint(g_mkdir_with_parents(theirs, 0755), ==, 0);
+	movie = add_film(fx, LANTERN_ID);
+	id = lantern_usenet(fx, movie, SETTLE_RELEASE, "nzo_lantern_letters", NULL);
+	axis_volume_write_test_fold_case(TRUE);
+	g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	axis_volume_write_test_fold_case(FALSE);
+	g_assert_true(g_file_test(placed, G_FILE_TEST_IS_REGULAR));
+	rel = g_strconcat(lower, "/" SETTLE_PLACED, NULL);
+	assert_qf(fx, rel, "SELECT lf.rel_path FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+		" WHERE mf.movie_id = %" G_GINT64_FORMAT, movie);
+	assert_qf(fx, lower, "SELECT dest_dir FROM import WHERE id = %" G_GINT64_FORMAT, id);
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	axis_scan_result_free(axis_test_library_scan(fx->t, fx->root_id));
+	assert_qf(fx, "1", "SELECT count(*) FROM library_file WHERE root_id = %" G_GINT64_FORMAT " AND rel_path LIKE"
+		" '%%.mkv'", fx->root_id);
+	assert_qf(fx, "present", "SELECT lf.state FROM movie_file mf JOIN library_file lf ON lf.id = mf.file_id"
+		" WHERE mf.movie_id = %" G_GINT64_FORMAT, movie);
+}
+
 /* The same, with the file in the way an indexed library file that a person
  * linked by hand to another movie: it is blocked the same way, and the file
  * and its link are as they were. */
@@ -9580,6 +9687,7 @@ main(int argc, char **argv)
 	ADD("/import/delete-download/block-and-dismiss", test_delete_download_block_and_dismiss);
 	ADD("/import/linked-file-at-name", test_linked_file_at_name);
 	ADD("/import/foreign-file-at-name", test_foreign_file_at_name);
+	ADD("/import/folder-in-other-letters", test_folder_in_other_letters);
 	/* (ADD() keeps one case for each place it is written.) */
 #define ADD_PLUGIN(path, what, func) AXIS_TEST_ADD_DB_CASE("/import/plugin/" path, Fixture, what, func)
 	ADD_PLUGIN("replace/deny", "replace.before=deny", test_plugin_replace);
@@ -9693,6 +9801,7 @@ main(int argc, char **argv)
 	ADD("/import/read-only", test_read_only);
 	ADD("/import/escape", test_escape);
 	ADD("/import/actions", test_actions);
+	AXIS_TEST_ADD_DB_CASE("/import/audio-language", Fixture, "region", test_audio_language);
 	ADD("/import/follow", test_follow);
 	ADD("/import/manual", test_manual);
 	ADD("/import/move/usenet-job", test_move_usenet_job);

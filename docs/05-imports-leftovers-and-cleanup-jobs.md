@@ -230,7 +230,9 @@ The runtime check reads **Runtime difference that blocks an import**
   runs 44 min."
 
 **Import anyway** overrides the name check, the runtime check, the quality
-check and a file that could not be read. It never overrides a disk that is
+check, the audio language check
+([An import that waits for its audio](#an-import-that-waits-for-its-audio))
+and a file that could not be read. It never overrides a disk that is
 away or read-only, a copy that does not verify, or a path outside a known
 disk. You need to be an administrator.
 
@@ -288,6 +290,54 @@ anyway. Axis leaves these imports as they are:
 The page lists at most 100 blocked imports, so you can tick at most 100.
 When more are blocked, select the button again after the page shows the
 rest.
+
+## An import that waits for its audio
+
+With **Hold an import whose audio is in none of these languages** on
+([Choose your region and languages](01-install-and-look-read-only.md#choose-your-region-and-languages)),
+Axis reads the language of each audio stream of a movie's or an episode's
+file when it imports it, as ffprobe gives it. The file is imported when:
+
+- one stream is in a language you want,
+- one stream is in the title's original language, as TMDb gives it, or
+- no stream says its language. A stream marked `und` (undetermined) does not
+  count as another language.
+
+A stream whose title calls it a commentary does not count. Otherwise the
+import waits for you. Nothing is placed in the library, and nothing is
+deleted or replaced. For a series, only that episode's file waits; the other
+episodes of the download are imported. The import is **Blocked**, and its
+page says why in one sentence, for example:
+
+- "Its audio is German only; you want English."
+- "Its audio is German and French; you want English, or the movie's original
+  language, Japanese."
+- "Its audio is German only; you want English, and Axis does not know the
+  movie's original language."
+
+**Needs attention** has one notice for each title that waits so, such as
+"The import of Example Movie (2019) waits for you: its audio is German only;
+you want English.", with a link to the import. More than five are one notice
+with their number.
+
+To decide:
+
+1. Select the notice's link, or open **Activity**, then **Imports**, and
+   open the import.
+2. Choose one of the ways in **Ways to resolve this import**:
+
+   - To keep the file as it is, tick **I checked: it is this movie** and
+     select **Import anyway**. Axis imports the file and records the
+     override with your name.
+   - To get another release, select **Block this release and delete its
+     files**. A page says what happens before anything changes: the release
+     goes on the blocklist, the download client removes the download with
+     its files, and Axis searches again. Select the button on that page to
+     confirm.
+
+A quality profile can switch the check off for its titles, or name its own
+languages. See
+[Hold a file whose audio is not in your language](04-find-and-download-a-movie.md#hold-a-file-whose-audio-is-not-in-your-language).
 
 ## Assign a download's files by hand
 
@@ -1249,6 +1299,14 @@ Here is what happens in each case:
 | The client's line says Axis "cannot read its entries" for some downloads | The client lists those downloads without a name, a category or a label that Axis can read. Axis keeps those downloads as they were, and follows the others as before. Look at them in the client. |
 
 ## Verified
+
+- The audio language check at import, its sentence, **Import anyway** for it
+  and its notice for each title (the change `add-region-rule`) have run in
+  tests only, on a real database and a real directory, with a script that
+  stands in for ffprobe and says each stream's language and title. The
+  page of such an import was looked at in a headless Chrome on the demo
+  instance, with a made-up movie. No real file's audio was read for the
+  check, and no real dubbed release was held.
 
 - **I removed these: forget them now** has run in tests only, with made-up
   files on a scratch folder and a real database. It has not been seen in a

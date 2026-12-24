@@ -60,7 +60,8 @@ The number changes while the page is open. You do not need to reload.
 | --- | --- | --- |
 | A disk is offline | After the disk has been offline for 10 minutes | The disk's page under **Library**, **Disks** |
 | A disk is not recognized at its path | At once | The disk's page |
-| Imports are blocked or partly done. A book's import isn't counted here: the book's own notice names it. | At once | **Activity**, **Imports** |
+| Imports are blocked or partly done. A book's import isn't counted here: the book's own notice names it. An import that waits only for its audio isn't counted either: it has a notice of its own, in the next row. | At once | **Activity**, **Imports** |
+| A movie's or a series' import waits because its audio is in none of the languages you want. One notice for each title, which names it and gives the reason; more than five are one notice with their number. See [An import that waits for its audio](05-imports-leftovers-and-cleanup-jobs.md#an-import-that-waits-for-its-audio). | At once | The import's page (**Open the import**), or **Activity**, **Imports** for more than five |
 | Movies need attention | At once | **Media**, **Movies**, **Wanted** |
 | Series need attention | At once | **Media**, **TV**, **Wanted** |
 | A book needs you: its import is blocked, or 20 searches found no release its format profile accepts. One notice for each book, which names it. | At once | The book's page, which links to its import. See [Find and download a book](29-find-and-download-a-book.md#how-axis-checks-and-files-a-book). |
@@ -348,7 +349,10 @@ Only administrators see this card.
 
 - The bell, the page, every notice in the first table, the waits,
   dismissing, and who can see what are covered by the test suite, with a
-  real database and made-up titles (`tests/test-web-attention.c`).
+  real database and made-up titles (`tests/test-web-attention.c`). The
+  notice of an import that waits for its audio is covered by
+  `tests/test-web-imports.c`, on made-up imports; it has not been seen on a
+  real server.
 - Of the second table, these are covered by the test suite: a disk that is
   almost full, imports that wait for **Read-only storage**, finished
   downloads that cannot be imported, leftovers, an indexer that Axis does

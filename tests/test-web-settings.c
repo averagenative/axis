@@ -23,6 +23,7 @@
 #include "core/axis-module.h"
 #include "core/axis-module-state.h"
 #include "core/axis-outbound.h"
+#include "core/axis-region.h"
 #include "core/axis-settings.h"
 #include "web/axis-session-store.h"
 #include "web/axis-web.h"
@@ -182,6 +183,12 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	subs.depends_on = subs_needs;
 
 	fx->registry = axis_module_registry_new();
+	/* Region and language first, as the daemon has it, with the fake TV's
+	 * languages following it (add-region-rule; test_follow() unregisters). */
+	if (g_strcmp0(data, "region") == 0) {
+		g_assert_true(axis_module_registry_register(fx->registry, axis_region_get_module(), NULL, &error));
+		axis_settings_follow_register("tv.languages", axis_region_follow_languages, AXIS_REGION_SOURCE);
+	}
 	g_assert_true(axis_module_registry_register(fx->registry, &base, fx, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(),
 		fx->web_settings, &error));
@@ -1776,6 +1783,101 @@ test_back_to_place(Fixture *fx, gconstpointer data)
 	assert_place(fx, &reply, "module-subs");
 }
 
+/* Spec (settings, add-region-rule): a follower says that it follows, with
+ * what and the value; saved as it is, it still follows; set, it says so and
+ * offers "Follow Region and language again", which removes its value; the
+ * route removes nothing else than a secret or a follower. */
+static void
+test_follow(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *form = NULL;
+	g_auto(GStrv) languages = NULL;
+	AxisTestReply reply;
+	AxisTestReply page;
+
+	SKIP_WITHOUT_DB(fx);
+	token = csrf_for(fx, fx->admin);
+
+	page = get_as(fx, fx->admin, "/admin/settings");
+	g_assert_cmpuint(page.status, ==, 200);
+	/* The choice's card comes first. */
+	g_assert_nonnull(strstr(page.body, "id=\"module-region\""));
+	g_assert_true(strstr(page.body, "id=\"module-region\"") < strstr(page.body, "id=\"module-base\"") ||
+		strstr(page.body, "id=\"module-base\"") == NULL);
+	g_assert_true(strstr(page.body, "id=\"module-region\"") < strstr(page.body, "id=\"module-tv\""));
+	assert_contains(page.body, "<h2>Region and language settings</h2>");
+	assert_contains(page.body, "name=\"tv.languages\" rows=\"5\" aria-describedby=\"setting-tv-languages-help\">en"
+		"</textarea>");
+	assert_contains(page.body, "Follows Region and language: English. A value you type here is kept for this setting "
+		"alone.");
+	assert_lacks(page.body, "Follow Region and language again");
+	axis_test_reply_clear(&page);
+
+	/* Saved as it is: nothing stored, still following. */
+	form = form_of("tv.languages", "en", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	assert_redirect(&reply, "/admin/settings?done=unchanged");
+	axis_test_reply_clear(&reply);
+	g_assert_true(axis_settings_is_following(fx->settings, "tv.languages"));
+
+	/* Set here: it says so, and offers to follow again. */
+	g_free(form);
+	form = form_of("tv.languages", "fr", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	assert_redirect(&reply, "/admin/settings?done=saved");
+	axis_test_reply_clear(&reply);
+	g_assert_false(axis_settings_is_following(fx->settings, "tv.languages"));
+	/* A change of the choice does not change it. */
+	g_free(form);
+	form = form_of("region.languages", "de", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/region", token, form);
+	assert_redirect(&reply, "/admin/settings?done=saved");
+	axis_test_reply_clear(&reply);
+	languages = axis_settings_get_string_list(fx->settings, "tv.languages");
+	g_assert_cmpstr(languages[0], ==, "fr");
+	g_clear_pointer(&languages, g_strfreev);
+	page = get_as(fx, fx->admin, "/admin/settings");
+	assert_contains(page.body, "Set here, so Region and language does not change it. Following it would give: German. "
+		"To follow it again, use &quot;Follow Region and language again&quot; below.");
+	assert_contains(page.body, "Languages is set here; Region and language does not change it.");
+	assert_contains(page.body, "<input type=\"hidden\" name=\"key\" value=\"tv.languages\" />");
+	assert_contains(page.body, ">Follow Region and language again</button>");
+	axis_test_reply_clear(&page);
+
+	/* Followed again. */
+	g_free(form);
+	form = form_of("key", "tv.languages", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv/clear", token, form);
+	g_assert_cmpuint(reply.status, ==, 303);
+	g_assert_nonnull(strstr(axis_test_reply_header(&reply, "Location"), "done=followed"));
+	assert_place(fx, &reply, "module-tv");
+	g_assert_true(axis_settings_is_following(fx->settings, "tv.languages"));
+	languages = axis_settings_get_string_list(fx->settings, "tv.languages");
+	g_assert_cmpstr(languages[0], ==, "de");
+	page = get_as(fx, fx->admin, "/admin/settings?done=followed");
+	assert_contains(page.body, "The value set here has been removed: the setting follows again.");
+	assert_contains(page.body, "Follows Region and language: German.");
+	axis_test_reply_clear(&page);
+
+	/* A setting that is neither a secret nor a follower is not removed so. */
+	g_free(form);
+	form = form_of("key", "tv.title", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv/clear", token, form);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+
+	/* A code that is not a language is refused, with the reason. */
+	g_free(form);
+	form = form_of("region.languages", "en\nxq", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/region", token, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "must be a two-letter language code on each line, such as en, de or fr");
+	axis_test_reply_clear(&reply);
+
+	axis_settings_follow_register("tv.languages", NULL, NULL);
+}
+
 #define ADD(name, func) \
 	g_test_add("/web-settings/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
@@ -1797,6 +1899,7 @@ main(int argc, char **argv)
 	ADD("settings/session-idle", test_session_idle_setting);
 	ADD("settings/default-theme", test_default_theme_setting);
 	ADD("settings/log-level", test_log_level_setting);
+	g_test_add("/web-settings/settings/follow", Fixture, "region", fixture_setup, test_follow, fixture_teardown);
 
 	ADD("access/non-administrator", test_non_administrator_is_refused);
 	ADD("access/forged-requests", test_forged_requests_are_refused);

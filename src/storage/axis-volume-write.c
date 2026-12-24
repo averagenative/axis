@@ -364,6 +364,127 @@ axis_volume_write_mkdir_synced(
 	gboolean         *synced,
 	GError          **error
 ){
+	return axis_volume_write_mkdir_listed(guard, parent, name, mode, created, ino, synced, NULL, error);
+}
+
+/* Tests: a disk that ignores case, as far as making a folder goes. */
+static gint fold_case;
+
+void
+axis_volume_write_test_fold_case(gboolean on)
+{
+	g_atomic_int_set(&fold_case, on ? 1 : 0);
+}
+
+/* What a disk that ignores case finds for @name in @parent, for a test: the
+ * entry whose name differs from it only by the case of ASCII letters, or
+ * %NULL for @name itself. */
+static gchar *
+folded_entry(
+	gint         parent,
+	const gchar *name
+){
+	gint fd = openat(parent, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	DIR *dir = fd >= 0 ? fdopendir(fd) : NULL;
+	struct dirent *entry;
+	gchar *found = NULL;
+
+	if (dir == NULL) {
+		if (fd >= 0)
+			close(fd);
+		return NULL;
+	}
+	while (found == NULL && (entry = readdir(dir)) != NULL) {
+		if (strcmp(entry->d_name, name) == 0)
+			break;
+		if (g_ascii_strcasecmp(entry->d_name, name) == 0)
+			found = g_strdup(entry->d_name);
+	}
+	closedir(dir);
+	return found;
+}
+
+/* @text in a form that ignores case and Unicode form, or %NULL when it is
+ * not UTF-8. */
+static gchar *
+fold_key(const gchar *text)
+{
+	g_autofree gchar *decomposed = NULL;
+
+	if (!g_utf8_validate(text, -1, NULL))
+		return NULL;
+	decomposed = g_utf8_normalize(text, -1, G_NORMALIZE_NFD);
+	return decomposed != NULL ? g_utf8_casefold(decomposed, -1) : NULL;
+}
+
+gchar *
+axis_volume_write_listed_name(
+	gint         parent,
+	const gchar *name,
+	gint         fd
+){
+	g_autofree gchar *key = fold_key(name);
+	struct stat want;
+	struct stat st;
+	struct dirent *entry;
+	gchar *found = NULL;
+	gboolean exact = FALSE;
+	gint copy;
+	DIR *dir;
+
+	if (fstat(fd, &want) != 0)
+		return g_strdup(name);
+	copy = openat(parent, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	dir = copy >= 0 ? fdopendir(copy) : NULL;
+	if (dir == NULL) {
+		if (copy >= 0)
+			close(copy);
+		return g_strdup(name);
+	}
+	/* The entry that is the folder: by the inode that the listing gives, or
+	 * by its name in other letters or another Unicode form (some file systems
+	 * list another inode than stat gives); each looked at before it is taken.
+	 * An entry of the very name asked for is the folder on any disk. */
+	while ((entry = readdir(dir)) != NULL) {
+		if (strcmp(entry->d_name, name) == 0) {
+			exact = TRUE;
+			break;
+		}
+		if (found != NULL || strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			continue;
+		if ((guint64)entry->d_ino != (guint64)want.st_ino) {
+			g_autofree gchar *other = key != NULL ? fold_key(entry->d_name) : NULL;
+
+			if (other == NULL || strcmp(other, key) != 0)
+				continue;
+		}
+		if (fstatat(dirfd(dir), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode) &&
+		    st.st_dev == want.st_dev && st.st_ino == want.st_ino)
+			found = g_strdup(entry->d_name);
+	}
+	closedir(dir);
+	if (exact || found == NULL) {
+		g_free(found);
+		return g_strdup(name);
+	}
+	g_debug("storage: a folder asked for by one name is listed by another; the listed one is kept");
+	return found;
+}
+
+gint
+axis_volume_write_mkdir_listed(
+	AxisVolumeGuard  *guard,
+	gint              parent,
+	const gchar      *name,
+	guint             mode,
+	gboolean         *created,
+	guint64          *ino,
+	gboolean         *synced,
+	gchar           **listed,
+	GError          **error
+){
+	g_autofree gchar *folded = NULL;
+	const gchar *asked = name;
 	struct stat st;
 	gboolean made = FALSE;
 	gint fd;
@@ -374,12 +495,16 @@ axis_volume_write_mkdir_synced(
 		*ino = 0;
 	if (synced != NULL)
 		*synced = TRUE;
+	if (listed != NULL)
+		*listed = NULL;
 	if (!may_write(guard, parent, error))
 		return -1;
 	if (!component_valid(name)) {
 		invalid(error, "A folder's name is not allowed.");
 		return -1;
 	}
+	if (g_atomic_int_get(&fold_case) && (folded = folded_entry(parent, name)) != NULL)
+		name = folded;
 	if (mkdirat(parent, name, (mode_t)(mode & 07777)) == 0) {
 		made = TRUE;
 	} else if (errno != EEXIST) {
@@ -421,6 +546,11 @@ axis_volume_write_mkdir_synced(
 		*created = made;
 	if (ino != NULL)
 		*ino = (guint64)st.st_ino;
+	/* A folder that was there already may be listed by another name than the
+	 * one asked for, on a disk that ignores case or Unicode form: what is
+	 * recorded is what the disk lists. */
+	if (listed != NULL)
+		*listed = made ? g_strdup(asked) : axis_volume_write_listed_name(parent, asked, fd);
 	return fd;
 }
 

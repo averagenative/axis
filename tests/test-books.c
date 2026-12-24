@@ -59,6 +59,7 @@
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-newznab.h"
+#include "core/axis-region.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
@@ -163,6 +164,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	meta_stand_in.name = "Metadata";
 	g_assert_true(axis_module_registry_register(fx->registry, &meta_stand_in, NULL, &error));
 	axis_test_books_register_dependencies(fx->registry);
+	/* Region and language, which a format profile with no languages follows
+	 * (add-region-rule). */
+	if (g_strcmp0(data, "region") == 0)
+		g_assert_true(axis_module_registry_register(fx->registry, axis_region_get_module(), NULL, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), fx->books, &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_META_MODULE_ID, axis_meta_get_setting_table(fx->meta),
 		&error));
@@ -968,6 +973,119 @@ test_same_author_other_book(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(other->match_text, "another of Ann Example's works"));
 	g_assert_true(has_reason(other, "no_match", "another of Ann Example's works"));
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+}
+
+/* The adversarial check, section 12 (a live search): a release or a list
+ * line that writes the title's article after it, after a comma, names the
+ * same title: "Saltmere Ledger, The - Ann Example" is "The Saltmere Ledger"
+ * by Ann Example, and is taken, not refused as another of her works ("its
+ * title, Saltmere Ledger, The, is not The Saltmere Ledger").  A title that
+ * only ends in the letters of an article is not moved. */
+static void
+test_article_at_the_end(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "Saltmere Ledger, The - Ann Example (2021) (epub)", NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	g_autofree gchar *moved = axis_books_match_key("Saltmere Ledger, The");
+	g_autofree gchar *front = axis_books_match_key("The Saltmere Ledger");
+	g_autofree gchar *sub = axis_books_match_key("Saltmere Ledger, The: Embers");
+	g_autofree gchar *sub_front = axis_books_match_key("The Saltmere Ledger: Embers");
+	g_autofree gchar *word = axis_books_match_key("Saltmere Leathe");
+	g_autofree gchar *word_front = axis_books_match_key("the Saltmere Lea");
+	g_autofree gchar *an = axis_books_match_key("Orchard, An");
+	g_autofree gchar *an_front = axis_books_match_key("An Orchard");
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *release;
+	gint64 book;
+
+	g_assert_cmpstr(moved, ==, front);
+	g_assert_cmpstr(sub, ==, sub_front);
+	g_assert_cmpstr(an, ==, an_front);
+	g_assert_cmpstr(word, !=, word_front);
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	found = releases(fx, book);
+	release = release_named(found, names[0]);
+	g_test_message("%s: %s", names[0], release->match_text);
+	g_assert_cmpint(release->match, ==, AXIS_RELEASE_MATCH_YES);
+	g_assert_true(release->accepted);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 1);
+}
+
+/* The adversarial check, section 12 (a live search): the provider lists two
+ * works of one title by one author, so every release of that title is
+ * either, and the book could not be had at all.  No search takes one by
+ * itself, "Search now" included; a manual search lists it with Grab this
+ * one (the module's own rejection, not a fixed rule), whose confirmation
+ * says that Axis cannot tell which of the two works it is and names the
+ * other; and the grab is made.  A release ruled out as another of her works
+ * stays ruled out by its fixed rule. */
+static void
+test_two_works_one_title(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "Ann Example - The Lanternwright (2018) (epub)",
+		"Ann Example - The Lanternwright's Daughter (2019) (epub)", NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GPtrArray) listed = NULL;
+	g_autoptr(AxisAcquireHandPreview) preview = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireHandGrabbed grabbed;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *either;
+	const AxisAcquireCandidate *other;
+	gint64 book;
+
+	switch_on(fx);
+	searchable(fx, names);
+	book = add_with_folder(fx, lanternwright(fx));
+	/* The other work: the same title, by the same author. */
+	axis_test_db_exec(fx->t->db, "WITH t AS (INSERT INTO meta_title (kind, title, provider, provider_id, year,"
+		" fetched_at, detail_fetched_at) VALUES ('book', 'The Lanternwright', 'openlibrary', 'OL9000078W', 2003, now(),"
+		" now()) RETURNING id) INSERT INTO meta_book_credit (title_id, position, author_id, role) SELECT t.id, 0,"
+		" (SELECT id FROM meta_book_author WHERE name = 'Ann Example' ORDER BY id LIMIT 1), 'author' FROM t");
+	report = search(fx, book, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	found = releases(fx, book);
+	either = release_named(found, names[0]);
+	g_test_message("%s: %s", names[0], either->reasons->len > 0 ?
+		((const AxisAcquireReason *)g_ptr_array_index(either->reasons, 0))->text : "");
+	g_assert_false(either->accepted);
+	g_assert_false(either->safety);
+	g_assert_cmpint(axis_acquire_candidate_group(either), ==, AXIS_ACQUIRE_GROUP_NOT_ASKED);
+	g_assert_true(has_reason(either, "two_works", "Axis cannot tell which of two works of this title by Ann Example it "
+		"is: this book, or The Lanternwright by Ann Example, another work that the books provider lists"));
+	other = release_named(found, names[1]);
+	g_assert_true(other->safety);
+	g_assert_cmpint(axis_acquire_candidate_group(other), ==, AXIS_ACQUIRE_GROUP_RULED_OUT);
+	g_assert_true(has_reason(other, "no_match", "another of Ann Example's works"));
+	/* A person's Search now takes none either. */
+	report = search(fx, book, "manual");
+	g_assert_cmpstr(report.outcome, ==, "none_acceptable");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
+	/* A manual search: Grab this one, which says what Axis cannot tell. */
+	report = search(fx, book, "list");
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	{
+		AxisAcquireSearchInfo *info = NULL;
+
+		g_assert_true(axis_books_get_search(fx->books, book, TRUE, &info, &listed, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(info);
+		axis_acquire_search_info_free(info);
+	}
+	either = release_named(listed, names[0]);
+	g_assert_cmpint(axis_acquire_candidate_group(either), ==, AXIS_ACQUIRE_GROUP_NOT_ASKED);
+	g_assert_true(axis_books_hand_preview(fx->books, book, either->id, &preview, &error));
+	g_assert_no_error(error);
+	g_assert_null(preview->refused);
+	g_assert_nonnull(preview->caution);
+	g_assert_nonnull(strstr(preview->caution, "Axis cannot tell which of two works of this title by Ann Example it "
+		"is: this book, or The Lanternwright by Ann Example"));
+	memset(&grabbed, 0, sizeof(grabbed));
+	g_assert_true(axis_books_grab_by_hand(fx->books, book, either->id, NULL, "root", &grabbed, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 1);
 }
 
 /* Spec (books): Another author.  The title alone is not enough. */
@@ -2280,6 +2398,32 @@ test_import_language(Fixture *fx, gconstpointer data)
 			g_assert_nonnull(strstr(text, "is not one its format profile takes (en)"));
 		}
 	}
+}
+
+/* Spec (books, add-region-rule): a format profile with no languages takes
+ * the installation's wanted languages at the import's check, and any
+ * language when none is wanted. */
+static void
+test_import_language_follows(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = 0;
+	const gchar *state;
+
+	/* The built-in profiles name none: English, as the installation wants. */
+	state = import_saying(fx, book, "fr", NULL, &import);
+	g_assert_cmpstr(state, ==, "blocked");
+	{
+		g_autofree gchar *text = import_said(fx, import);
+
+		g_assert_nonnull(strstr(text, "is not one its format profile takes (en)"));
+	}
+	/* None wanted: any language, as before. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_LANGUAGES, "", &error));
+	g_assert_no_error(error);
+	state = import_saying(fx, book, "fr", NULL, &import);
+	g_assert_cmpstr(state, ==, "imported");
 }
 
 /* A hook: the run dies right after its file was linked. */
@@ -4634,6 +4778,8 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/profile/pack", Fixture, NULL, test_pack);
 	AXIS_TEST_ADD_DB_CASE("/books/match/same-author-other-book", Fixture, NULL, test_same_author_other_book);
 	AXIS_TEST_ADD_DB_CASE("/books/match/other-author", Fixture, NULL, test_other_author);
+	AXIS_TEST_ADD_DB_CASE("/books/match/article-at-the-end", Fixture, NULL, test_article_at_the_end);
+	AXIS_TEST_ADD_DB_CASE("/books/match/two-works-one-title", Fixture, NULL, test_two_works_one_title);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/pacing", Fixture, NULL, test_pacing);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/twenty-searches", Fixture, NULL, test_twenty_searches);
 	AXIS_TEST_ADD_DB_CASE("/books/state/nothing-acceptable", Fixture, NULL, test_nothing_acceptable);
@@ -4657,6 +4803,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/link-fails", Fixture, NULL, test_import_link_fails);
 	AXIS_TEST_ADD_DB_CASE("/books/import/one-file", Fixture, NULL, test_import_one_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import/language", Fixture, NULL, test_import_language);
+	AXIS_TEST_ADD_DB_CASE("/books/import/language-follows", Fixture, "region", test_import_language_follows);
 	AXIS_TEST_ADD_DB_CASE("/books/import/relink-keeps", Fixture, NULL, test_import_relink_keeps);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/handed-over", Fixture, NULL, test_handover_handed_over);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/crash-before-rename", Fixture, NULL, test_handover_crash_before_rename);

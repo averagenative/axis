@@ -185,6 +185,9 @@ resolve(
 		target->tmdb_id = row_text(film, 0, 10);
 	target->imdb_id = row_text(film, 0, 12);
 	target->languages = axis_movies_setting_languages(self);
+	/* For the audio check (add-region-rule). */
+	if (!axis_import_target_read_language(conn, target, error))
+		return FALSE;
 	target->owner_data = stored_title(conn, target->title_id, film, error);
 	target->owner_free = (GDestroyNotify)axis_meta_title_free;
 	if (target->owner_data == NULL)

@@ -1419,6 +1419,52 @@ test_irc_notice(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * The adversarial check, section 12 (a live search): the books provider
+ * lists two works of one title by one author.  On the manual search the
+ * release of that title is not ruled out by a fixed rule: it has Grab this
+ * one, not Grab it by force, and its row says why no search takes it; the
+ * confirmation says that Axis cannot tell which of the two works it is and
+ * names the other.
+ */
+static void
+test_two_works_grab_this_one(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *text = axis_test_sources_definition(fx->s.host, 20, NULL);
+	g_autofree gchar *result = axis_test_sources_result("The Saltmere Ledger", "Ann Example", "s1", "epub", 40000, NULL);
+	gint64 book = axis_test_sources_book(&fx->s);
+	g_autofree gchar *path = g_strdup_printf("/books/%" G_GINT64_FORMAT "/manual?level=book", book);
+	g_autofree gchar *other = g_strdup_printf("WITH t AS (INSERT INTO meta_title (kind, title, provider, provider_id,"
+		" year, fetched_at, detail_fetched_at) VALUES ('book', 'The Saltmere Ledger', 'openlibrary', 'OL9000099W', 1999,"
+		" now(), now()) RETURNING id) INSERT INTO meta_book_credit (title_id, position, author_id, role) SELECT t.id, 0,"
+		" c.author_id, 'author' FROM t, meta_book_credit c WHERE c.title_id = (SELECT title_id FROM book WHERE id = %"
+		G_GINT64_FORMAT ") AND c.role = 'author' AND c.position = 0", book);
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *results = NULL;
+	g_autofree gchar *candidate = NULL;
+	g_autofree gchar *confirm_path = NULL;
+	g_autofree gchar *confirm = NULL;
+
+	(void)axis_test_sources_install(&fx->s, text, TRUE);
+	axis_test_sources_lists(&fx->s, result);
+	axis_test_db_exec(fx->s.t->db, other);
+	g_assert_cmpstr(axis_test_sources_search(&fx->s, book, "list").outcome, ==, "listed");
+	page = page_as(fx, fx->admin, path);
+	results = card_of(page, "manual-results");
+	assert_has(results, "Axis cannot tell which of two works of this title by Ann Example it is: this book, or The "
+		"Saltmere Ledger by Ann Example, another work that the books provider lists by the same title and author.");
+	assert_has(results, ">Grab this one</button>");
+	assert_lacks(results, "Grab it by force");
+	assert_lacks(results, "Ruled out by a fixed rule");
+	candidate = axis_test_sources_q(&fx->s, "SELECT max(id) FROM book_candidate");
+	confirm_path = g_strdup_printf("/books/%" G_GINT64_FORMAT "/manual/grab?candidate=%s&level=book", book, candidate);
+	confirm = page_as(fx, fx->admin, confirm_path);
+	assert_has(confirm, "Grab this release by hand?");
+	assert_has(confirm, "Axis cannot tell which of two works of this title by Ann Example it is: this book, or The "
+		"Saltmere Ledger by Ann Example");
+	assert_has(confirm, "Grab this one by hand");
+}
+
+/*
  * Spec (books): Results as they arrive.  The others' releases at once; IRC's
  * part, which asks for itself while a list is awaited, with each of its
  * sentences; and the list with IRC's releases when it came.
@@ -1659,6 +1705,7 @@ main(int argc, char **argv)
 	ADD_DB("/web/books/irc-forms", test_irc_forms, NULL);
 	ADD_DB("/web/books/irc-notice", test_irc_notice, NULL);
 	ADD_DB("/web/books/irc-results-arrive", test_irc_results_arrive, NULL);
+	ADD_DB("/web/books/two-works-grab-this-one", test_two_works_grab_this_one, NULL);
 	ADD_DB("/web/books/irc-results-wait", test_irc_part_waits, NULL);
 	return g_test_run();
 }

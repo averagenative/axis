@@ -541,6 +541,9 @@ resolve(
 	target->languages = axis_acquire_setting_languages(self->acquire);
 	target->owner_data = d;
 	target->owner_free = (GDestroyNotify)import_data_free;
+	/* For the audio check (add-region-rule). */
+	if (!axis_import_target_read_language(conn, target, error))
+		return FALSE;
 	*target_out = g_steal_pointer(&target);
 	return TRUE;
 }

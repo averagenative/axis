@@ -1156,6 +1156,219 @@ test_concurrent_readers_during_writes(void)
 	g_assert_cmpint(g_atomic_int_get(&race.reads), >, 0);
 }
 
+/* ── Following another setting (add-region-rule) ────────────────── */
+
+static const AxisSettingInfo follow_table[] = {
+	{ "s.src",  AXIS_SETTING_STRING_LIST, "Source", NULL, 0, "en", 0, 4, 0, 0, NULL },
+	{ "s.copy", AXIS_SETTING_STRING_LIST, "Copy", NULL, 0, NULL, 0, 4, 0, 0, NULL },
+	{ "s.pair", AXIS_SETTING_STRING, "Pair", NULL, 0, "zz", 2, 5, 0, 0, NULL },
+	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
+};
+
+static gchar *
+follow_copy(AxisSettings *settings)
+{
+	g_auto(GStrv) items = axis_settings_get_string_list(settings, "s.src");
+
+	return g_strjoinv("\n", items);
+}
+
+/* The first item and "-XY"; none: the default; "toolong": too long for it. */
+static gchar *
+follow_pair(AxisSettings *settings)
+{
+	g_auto(GStrv) items = axis_settings_get_string_list(settings, "s.src");
+
+	if (items[0] == NULL)
+		return NULL;
+	return g_strdup_printf("%s-XY", items[0]);
+}
+
+static gboolean
+no_xx(
+	const gchar  *text,
+	gchar       **reason
+){
+	if (strcmp(text, "xx") != 0)
+		return TRUE;
+	*reason = g_strdup("must not be xx");
+	return FALSE;
+}
+
+static AxisSettings *
+follow_store(AxisDbPool *pool)
+{
+	g_autoptr(GError) error = NULL;
+	AxisSettings *settings = axis_settings_new();
+
+	axis_settings_follow_register("s.copy", follow_copy, "Source of all");
+	axis_settings_follow_register("s.pair", follow_pair, "Source of all");
+	axis_setting_set_validator("s.src", no_xx);
+	g_assert_true(axis_settings_add_table(settings, "s", follow_table, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_settings_load(settings, pool, &error));
+	g_assert_no_error(error);
+	return settings;
+}
+
+static gchar *
+list_text(
+	AxisSettings *settings,
+	const gchar  *key
+){
+	g_auto(GStrv) items = axis_settings_get_string_list(settings, key);
+
+	return g_strjoinv(",", items);
+}
+
+/* Spec (settings, add-region-rule): a setting may follow another.  Not set,
+ * it reads as what it follows and is told when that changes; set, it wins
+ * and is not told; saved with the value in use, nothing is stored; cleared,
+ * it follows again; what it follows that is not valid for it, or nothing,
+ * is its default.  A list's items are checked by its validator. */
+static void
+test_follow(void)
+{
+	g_autoptr(AxisSettings) settings = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) problems = NULL;
+	g_auto(GStrv) changed = NULL;
+	Seen copy = { g_ptr_array_new_with_free_func(g_free), NULL, 0 };
+	gchar *text;
+	AxisSettingChange same;
+	guint id;
+
+	start_test();
+	settings = follow_store(NULL);
+	id = axis_settings_subscribe(settings, "s.copy", on_changed, &copy);
+
+	/* Follows from the start. */
+	text = list_text(settings, "s.copy");
+	g_assert_cmpstr(text, ==, "en");
+	g_free(text);
+	g_assert_cmpstr(axis_settings_follows(settings, "s.copy"), ==, "Source of all");
+	g_assert_null(axis_settings_follows(settings, "s.src"));
+	g_assert_true(axis_settings_is_following(settings, "s.copy"));
+	g_assert_false(axis_settings_is_set(settings, "s.copy"));
+	text = axis_settings_get_string(settings, "s.pair");
+	g_assert_cmpstr(text, ==, "en-XY");
+	g_free(text);
+
+	/* What it follows changes: so does it, and its subscriber is told. */
+	g_assert_true(axis_settings_set(settings, "s.src", "de\nfr", &error));
+	g_assert_no_error(error);
+	axis_test_pump_for(20);
+	g_assert_cmpuint(copy.calls, ==, 1);
+	text = list_text(settings, "s.copy");
+	g_assert_cmpstr(text, ==, "de,fr");
+	g_free(text);
+	text = axis_settings_format(settings, "s.copy");
+	g_assert_cmpstr(text, ==, "de\nfr");
+	g_free(text);
+
+	/* Saved as it is in use: nothing stored, still following. */
+	same.key = "s.copy";
+	same.text = "de\nfr";
+	g_assert_true(axis_settings_set_many(settings, &same, 1, &changed, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_null(changed[0]);
+	g_assert_true(axis_settings_is_following(settings, "s.copy"));
+
+	/* Set by hand: it wins, and a change of the source leaves it. */
+	g_assert_true(axis_settings_set(settings, "s.copy", "ja", &error));
+	g_assert_no_error(error);
+	axis_test_pump_for(20);
+	g_assert_cmpuint(copy.calls, ==, 2);
+	g_assert_false(axis_settings_is_following(settings, "s.copy"));
+	g_assert_true(axis_settings_is_set(settings, "s.copy"));
+	text = axis_settings_format_followed(settings, "s.copy");
+	g_assert_cmpstr(text, ==, "de\nfr");
+	g_free(text);
+	g_assert_true(axis_settings_set(settings, "s.src", "it", &error));
+	g_assert_no_error(error);
+	axis_test_pump_for(20);
+	g_assert_cmpuint(copy.calls, ==, 2);
+	text = list_text(settings, "s.copy");
+	g_assert_cmpstr(text, ==, "ja");
+	g_free(text);
+
+	/* Cleared: it follows again, and is told. */
+	g_assert_true(axis_settings_clear(settings, "s.copy", &error));
+	g_assert_no_error(error);
+	axis_test_pump_for(20);
+	g_assert_cmpuint(copy.calls, ==, 3);
+	g_assert_true(axis_settings_is_following(settings, "s.copy"));
+	text = list_text(settings, "s.copy");
+	g_assert_cmpstr(text, ==, "it");
+	g_free(text);
+
+	/* Nothing to follow, or what is not valid for it: its default. */
+	g_assert_true(axis_settings_set(settings, "s.src", "toolong", &error));
+	g_assert_no_error(error);
+	text = axis_settings_get_string(settings, "s.pair");
+	g_assert_cmpstr(text, ==, "zz");
+	g_free(text);
+	g_assert_true(axis_settings_set(settings, "s.src", "", &error));
+	g_assert_no_error(error);
+	text = axis_settings_get_string(settings, "s.pair");
+	g_assert_cmpstr(text, ==, "zz");
+	g_free(text);
+	text = list_text(settings, "s.copy");
+	g_assert_cmpstr(text, ==, "");
+	g_free(text);
+
+	/* Each item of a list goes through its check. */
+	g_assert_false(axis_settings_set(settings, "s.src", "en\nxx", &error));
+	g_assert_error(error, AXIS_ERROR, AXIS_ERROR_SETTING);
+	g_clear_error(&error);
+	{
+		AxisSettingChange bad = { "s.src", "en\nxx" };
+
+		g_assert_false(axis_settings_set_many(settings, &bad, 1, NULL, &problems, &error));
+		g_clear_error(&error);
+		g_assert_cmpuint(problems->len, ==, 1);
+		g_assert_cmpstr(((AxisSettingProblem *)g_ptr_array_index(problems, 0))->reason, ==, "must not be xx");
+	}
+
+	axis_settings_unsubscribe(settings, id);
+	g_ptr_array_unref(copy.keys);
+	axis_settings_follow_register("s.copy", NULL, NULL);
+	axis_settings_follow_register("s.pair", NULL, NULL);
+	axis_setting_set_validator("s.src", NULL);
+}
+
+/* A follower set by hand survives a restart and still wins; one not set
+ * follows the stored source from the load. */
+static void
+test_follow_restart(Db *fx, gconstpointer data)
+{
+	g_autoptr(AxisSettings) first = NULL;
+	g_autoptr(AxisSettings) second = NULL;
+	g_autoptr(GError) error = NULL;
+	gchar *text;
+
+	NEEDS_DB(fx);
+	first = follow_store(fx->pool);
+	g_assert_true(axis_settings_set(first, "s.src", "de", &error));
+	g_assert_true(axis_settings_set(first, "s.pair", "fr-CA", &error));
+	g_assert_no_error(error);
+	second = follow_store(fx->pool);
+	text = list_text(second, "s.copy");
+	g_assert_cmpstr(text, ==, "de");
+	g_free(text);
+	g_assert_true(axis_settings_is_following(second, "s.copy"));
+	text = axis_settings_get_string(second, "s.pair");
+	g_assert_cmpstr(text, ==, "fr-CA");
+	g_free(text);
+	g_assert_false(axis_settings_is_following(second, "s.pair"));
+	text = axis_test_db_query(fx->db, "SELECT count(*) FROM setting WHERE key = 's.copy'");
+	g_assert_cmpstr(text, ==, "0");
+	g_free(text);
+	axis_settings_follow_register("s.copy", NULL, NULL);
+	axis_settings_follow_register("s.pair", NULL, NULL);
+	axis_setting_set_validator("s.src", NULL);
+}
+
 /* ── Main ───────────────────────────────────────────────────────── */
 
 #define DB_TEST(name, func) \
@@ -1191,6 +1404,8 @@ main(int argc, char **argv)
 	DB_TEST("restart/setting", test_restart_setting);
 
 	g_test_add_func("/settings/notify/changes", test_change_notification);
+	g_test_add_func("/settings/follow/rules", test_follow);
+	DB_TEST("follow/restart", test_follow_restart);
 	g_test_add_func("/settings/threads/readers-during-writes", test_concurrent_readers_during_writes);
 
 	return g_test_run();

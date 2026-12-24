@@ -99,21 +99,17 @@ static GTlsDatabase *testing_database;	/* (testing_lock) owned, nullable */
 
 /* ── Messages ───────────────────────────────────────────────────── */
 
+/* @secret blanked out of @text, a cleaned text (control characters made
+ * spaces): also where a server gave it back with a control character or a
+ * space inside it (axis_http_blank_spaced()). */
 static gchar *
 blank(
 	gchar       *text,
 	const gchar *secret
 ){
-	gchar **parts;
-	gchar *joined;
-
 	if (secret == NULL || strlen(secret) < MIN_SECRET_BYTES)
 		return text;
-	parts = g_strsplit(text, secret, -1);
-	joined = g_strjoinv("***", parts);
-	g_strfreev(parts);
-	g_free(text);
-	return joined;
+	return axis_http_blank_spaced(text, secret);
 }
 
 /* The longer of @n and @text's bytes. */
@@ -142,17 +138,23 @@ axis_http_scrub(
 	guint        max_chars
 ){
 	g_autofree gchar *clean = NULL;
-	g_autofree gchar *joined = NULL;
-	gchar **parts;
 
 	if (token == NULL || token[0] == '\0')
 		return axis_library_text_clean(text != NULL ? text : "", max_chars);
-	/* Blanked before the cut: a token that the cut ends is found no more. */
+	/* Blanked before the cut: a token that the cut ends is found no more.
+	 * And cleaned first: a token given back with a control character inside
+	 * it is a token with a space then, which the blanking passes by. */
 	clean = axis_library_text_clean(text != NULL ? text : "", room_for(max_chars, strlen(token)));
-	parts = g_strsplit(clean, token, -1);
-	joined = g_strjoinv("***", parts);
-	g_strfreev(parts);
-	return axis_library_text_clean(joined, max_chars);
+	if (strlen(token) >= MIN_SECRET_BYTES) {
+		clean = blank(clean, token);
+	} else {
+		gchar **parts = g_strsplit(clean, token, -1);
+
+		g_free(clean);
+		clean = g_strjoinv("***", parts);
+		g_strfreev(parts);
+	}
+	return axis_library_text_clean(clean, max_chars);
 }
 
 gchar *

@@ -7,6 +7,7 @@
 
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "meta/axis-meta-tmdb-parse.h"
 
 #define DEFAULT_LANGUAGE "en-US"
@@ -17,10 +18,12 @@
 static const AxisSettingInfo tmdb_settings[] = {
 	{ AXIS_META_TMDB_SETTING_LANGUAGE, AXIS_SETTING_STRING, "Language (TMDb)",
 	  "The language titles and summaries are asked for, such as en-US or de-DE. Original and alternative titles are "
-	  "kept whatever it is.", 0, DEFAULT_LANGUAGE, 2, 6, 0, 0, NULL },
+	  "kept whatever it is. Follows Region and language until it is set here.", 0, DEFAULT_LANGUAGE, 2, 6, 0, 0,
+	  NULL },
 	{ AXIS_META_TMDB_SETTING_REGION, AXIS_SETTING_STRING, "Region (TMDb)",
 	  "The country whose release dates a movie's date is taken from (the earliest cinema, digital or disc release "
-	  "there), as two capital letters such as US or GB.", 0, DEFAULT_REGION, 2, 2, 0, 0, NULL },
+	  "there), as two capital letters such as US or GB. Follows Region and language until it is set here.", 0,
+	  DEFAULT_REGION, 2, 2, 0, 0, NULL },
 	{ AXIS_META_TMDB_SETTING_ADULT, AXIS_SETTING_BOOLEAN, "Include adult titles in searches (TMDb)",
 	  "Whether search results include titles TMDb marks as adult.", 0, "false", 0, 0, 0, 0, NULL }
 };
@@ -61,6 +64,9 @@ prepare_settings(const AxisMetaProviderInfo *self)
 	axis_setting_set_validator(AXIS_META_TMDB_SETTING_KEY, key_validate);
 	axis_setting_set_validator(AXIS_META_TMDB_SETTING_LANGUAGE, language_validate);
 	axis_setting_set_validator(AXIS_META_TMDB_SETTING_REGION, region_validate);
+	axis_settings_follow_register(AXIS_META_TMDB_SETTING_LANGUAGE, axis_region_follow_tmdb_language,
+		AXIS_REGION_SOURCE);
+	axis_settings_follow_register(AXIS_META_TMDB_SETTING_REGION, axis_region_follow_tmdb_region, AXIS_REGION_SOURCE);
 }
 
 /* The language setting as it is sent, or the default when it is not set or

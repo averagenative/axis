@@ -243,6 +243,10 @@ def notice_seeds():
         # (task 12.2.2); the third part is taken as Axis's nickname too.
         "kept-ban-words": one(b"Closing Link: saltmere_reader[~axis@198.51.100.23] (G-lined: no bots from 198.51.100.23"
                               b" or 2001:db8::23)", file=b"saltmere_reader"),
+        # The nickname and the address where they stand alone, with no bracket
+        # and no "@": only the rules of the words kept blank them.
+        "kept-nick-words": one(b"You were kicked from #shelf by Warden: no bots, SALTMERE_READER, not from 198.51.100.23 "
+                               b"or 2001:db8::23", file=b"saltmere_reader"),
         "too-many": one(b"Sorry, too many searches are running. Try again later."),
         "earlier-question": one(b"Sorry, your search for \"copper lanterns sample\" returned 0 matches"),
         "earlier-question-alike": one(b"Sorry, your search for \"search for copper\" returned 0 matches", b"Search For", b""),

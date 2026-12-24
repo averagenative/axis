@@ -365,7 +365,7 @@ resolve(
 	check->keys = g_ptr_array_new_with_free_func(g_free);
 	check->families = g_ptr_array_new_with_free_func(g_free);
 	check->isbns = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	check->languages = array_words(axis_db_result_get_text(book, 0, 6));
+	check->languages = axis_books_profile_languages(self, array_words(axis_db_result_get_text(book, 0, 6)));
 	target->owner_data = check;
 	target->owner_free = (GDestroyNotify)book_check_free;
 	title_text = int_text(target->title_id);

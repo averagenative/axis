@@ -27,6 +27,7 @@
 #include "import/axis-import-disc.h"
 #include "api/axis-worker-tokens.h"
 #include "arr/axis-arr.h"
+#include "core/axis-region.h"
 #include "core/axis-config.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-error.h"
@@ -1385,6 +1386,10 @@ serve(
 	memset(&serving, 0, sizeof(serving));
 	memset(&listeners, 0, sizeof(listeners));
 
+	/* Region and language first: its card leads the Settings page, and the
+	 * settings of later modules follow it (add-region-rule). */
+	if (!axis_module_registry_register(registry, axis_region_get_module(), NULL, error))
+		return 1;
 	if (!axis_module_registry_register(registry, axis_job_builtin_get_module(), settings, error))
 		return 1;
 	/* How long the history of movies, series, downloads and imports is kept. */

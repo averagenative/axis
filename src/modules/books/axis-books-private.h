@@ -97,6 +97,14 @@ axis_books_store_enqueue_search(
 /* ── The matching rule (axis-books-search.c), which the import's check
  * of a file uses too (axis-books-import.c) ── */
 
+/* The key of a title as the matching rule compares it (the release
+ * layer's title key): an English article that a list wrote after the title,
+ * after a comma ("Saltmere Ledger, The", "Saltmere Ledger, The: Embers"),
+ * is put back in front first, so that it is the same title as "The
+ * Saltmere Ledger", from every source.  %NULL for %NULL. */
+gchar *
+axis_books_match_key(const gchar *text);
+
 /* Adds @text's title key to @keys (gchar *), once. */
 void
 axis_books_add_key(
@@ -150,6 +158,16 @@ axis_books_words_name_family(
  * has them. */
 const gchar *
 axis_books_language_two(const gchar *code);
+
+/* The languages a format profile takes: @stored (taken), its own, when it
+ * names some; else the installation's wanted languages (Region and
+ * language, add-region-rule), which may be none (any language).  Free with
+ * g_strfreev(). */
+gchar **
+axis_books_profile_languages(
+	AxisBooks  *self,
+	gchar     **stored
+);
 
 /* The folders a book's file is filed under, as an import names them: its
  * first author's and its title's (with its year beside a twin), each made a

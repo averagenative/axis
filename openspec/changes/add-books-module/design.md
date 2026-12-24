@@ -304,6 +304,11 @@ No profile waits for a better format and no profile upgrades: once a book has a 
 
 Each refusal names its rule, and no percentage decides. Other tools score names: LazyLibrarian with a fuzzy ratio against a threshold, Readarr at a fixed 80 percent. A score that passes the wrong book takes a file Axis then never replaces, so Axis refuses what its rules cannot settle, and the manual search lists it with the reason, where a person can grab it by force.
 
+**After a live search (2026-12-23, section 12).** Two things that a live search of a real channel showed, both with made-up titles here:
+
+- An article that a list writes after the title, after a comma, is the same title: "Saltmere Ledger, The - Ann Example" names "The Saltmere Ledger". The search's key of a title puts "The", "A" or "An" back in front first (`axis_books_match_key()`), for the book's titles and editions, the other works and every release, of every source; a title that only ends in those letters ("Saltmere Leathe") is not moved. The matcher of the import folder and the rule of a second copy left out such an article already (`without_articles()`), so they are unchanged: a second copy that writes its article at the end is the same title there, as it was.
+- When the provider lists two works of one title by one author (two records of one novel, or a novel and a story of that name), every release of the title fits both, and rule 3 made each "it could be more than one book", a fixed rule, so the book could not be had at all. Decided on 2026-12-23: no search takes such a release by itself, "Search now" included, and a manual search lists it with Grab this one. It is the module's own rejection (`two_works`, the profile's kind of reason), not a fixed rule: its row says "Axis cannot tell which of two works of this title by Ann Example it is: this book, or ..., another work that the books provider lists by the same title and author", and the confirmation of Grab this one says the same above its button (`AxisAcquireHandPreview.caution`). A release ruled out as another book (`no_match`) stays ruled out by its fixed rule. A release that fits another work of the author by a shorter title only (a subtitle that the release does not give) stays "it could be more than one book". The file's own check at its import is unchanged: an ISBN of the other work blocks it, with Import anyway.
+
 The identifiers an indexer states on a release (an ISBN, when it gives one) are compared as `match-by-stated-identifier` compares an IMDb identifier: an ISBN of an edition of the work settles the match, and an ISBN of another work rules the release out.
 
 **Pacing.** Wanted books are searched on a schedule (`books.searches_per_run`, 5, every 15 minutes), least recently searched first, with the time between searches of one book growing from 6 hours to 7 days while nothing is found. An ebook is posted to an indexer once or not at all, so a wanted book searched 20 times without an acceptable release needs attention (another profile, a manual search or, in stage 6, a direct source may settle it) and is searched weekly from then on.
@@ -1038,17 +1043,27 @@ Read in public pages, in OpenBooks' notes and issues, or in the behaviour of the
 - The message of the day repeats the network's rule on programs that catch files, and that bots which do no harm are tolerated.
 - **The channel's topic asks people not to test scripts there.** As this section says, the topic decides: the test stopped there, before any message, and the source stays off where it was tried. Whether and how the test goes on is the owner's to say, after this.
 
+**The rest of the live test** was made the same day. Five messages were sent, of the seven that the test may send: three searches and two requests for a file. Nobody objected. It settled these:
+
+- The question in the form that Axis sends it, `@search` and its words, was accepted.
+- The search bot answers with a line, and then offers the list itself by DCC, as a `.txt.zip` file.
+- A request by the whole line of the list works.
+- The offer of a file is an active DCC offer, and its words hold the file's CRC.
+- The file arrives whole, though Axis sends nothing back on the connection.
+
+It also showed two faults of the matching rule, not of IRC: a list line that writes the title's article after it, after a comma, was refused as another work, and a book whose provider lists two works of its title by its author could not be had at all. Both are fixed (section 4, "After a live search").
+
 These are still believed only:
 
 - That the operators accept Axis. They have accepted one program by name, and banned another for good. The live test shows only whether they refuse it then.
 - That the network's certificate can be verified. Other programs skip the check, and OpenBooks wrote in 2022 that it was self-signed.
-- That the search bot answers to `@search`, sends a ZIP with one text file itself, names it `..._results_for_...`, and refuses a new search while an earlier list was not taken. Where another nickname sends the list, the List bot names it.
+- That the search bot names its list `..._results_for_...`, that the ZIP holds one text file, and that it refuses a new search while an earlier list was not taken. Where another nickname sends the list, the List bot names it. (That it answers to `@search` and offers the list itself, as a ZIP, the live test settled.)
 - The words "sorry", "denied" and "returned 0 matches", and that they come as notices.
 - The words with which the network's servers close the connection of a client that was killed or banned.
-- That a request is the whole line of the list, with its size and its identifier, for every form of line.
+- That a request is the whole line of the list, with its size and its identifier, for every form of line. (For the form of line that the live test asked for, it is.)
 - That a bot offers a file under the name that its line gives. If some do not, the rule on the offered name is made looser for them, and stays as strict on the sender, the ending and the size.
-- That bots make active DCC offers, with a port of 1024 or more, and with the address as a number of 32 bits.
-- That bots send the file though Axis sends nothing back on the connection. Step 3 settles it. If some bot waits for byte counts, they are brought back for it.
+- That every bot makes active DCC offers, with a port of 1024 or more, and with the address as a number of 32 bits. (The bots of the live test made active offers, with the file's CRC in the words of the offer, which Axis does not read.)
+- That every bot sends the file though Axis sends nothing back on the connection. (The bots of the live test did. If some bot waits for byte counts, they are brought back for it.)
 - That the lines that have an identifier of 22 characters end at their size. If some end in other text, step 2 shows it, and the grammar then names what may follow.
 - That a bot that queues a request says so within 10 minutes, and forgets it when Axis leaves.
 - That every bot that has files carries a mark in the channel: those that were seen do. The rule that only a bot with a mark is asked rests on it. And that no bot is sent to a private address by its own router.
@@ -3907,6 +3922,89 @@ The revision of 2026-12-15 writes in the owner's decisions and the results of th
 ## Independent review
 
 Stage 1 keeps a provider's token (1a) and writes into a library (1c), stages 2 and 6 write into an ingest folder or fetch files from the internet, stage 2b sends mail with a person's credentials, rewrites a copy of a book and shows a book's content in Axis's pages, stage 2c runs another project's parser of hostile files and writes a new file on the disk of a person's books, the task on the EPUB check widens what a check of hostile files accepts, stage 3 reads another application's library, removes a duplicate at a person's word and moves the files that a person put into an import folder, stage 6b takes files from strangers over a new protocol, and stage 7 changes the portal API, so each is reviewed by someone who did not write it before it is merged, and this section is updated with the reviewer and the findings. Stages 4 and 5 are not. The designs of stage 2b (section 6b), of stage 2c (section 6e) and of stage 6b (section 5b) are also reviewed before their code is written. The designs of stage 2b were reviewed on 2026-12-16 and revised for its findings (sections 6c and 6d end with where each is answered); the state table and the data model of section 6c were read again on 2026-12-16, by someone who wrote neither, against the job queue's code, before the mail client's code (task 10.92), and section 6c was revised for that reading's findings ("The second reading's findings, and where each is answered"). The review of 1a follows Hardcover's tokens from the sign-in to every request and every log line; the review of 1c tries the file readers with hostile files (a ZIP bomb, an entity in the package document, a path in a ZIP entry, a MOBI header that points outside the file); the review of stage 2 tries a crash at each step of the hand-over and an ingest folder that is a link; the review of stage 3 tries a `metadata.opf` with an entity or of 2 MiB, a library folder that is a link, and checks that no file named `metadata.db` is opened and nothing in the library changes, and the import folder as section 7 says; the review of stage 2c is in section 6e, "Review"; the review of the EPUB check tries each relaxed form with a hostile twin (a `mimetype` of 65 bytes, two `mimetype` entries, a package document declared windows-1252 with an undefined byte, one declared ISO-8859-1 with an entity) and the seeds of stage 1c; the review of stage 6 tries a definition that names another host, a redirect to a private address, a file larger than its limit, a source that answers with a challenge or as a parked host, and follows the member's key through every request and log line; the review of stage 6b tries an offer not asked for, from another nickname, of another size or after its window, a passive offer, an offer to a private address or a low port, a transfer longer than it said, a list that is a ZIP bomb, lines that are too long, a list that puts words in Axis's mouth, a server that goes silent, a wrong certificate, the interface down, a kick, and every sequence that could make Axis ask twice, ask too often, or hold a bot's failure against a release.
+
+## The adversarial check (section 12 of the tasks)
+
+This is the report of task 12.9, written on 2026-12-23. The check follows the rules of `openspec/changes/adversarial-review-of-axis`, and its report stands here as the request portal's security review stands in that change's design. Every title, name, host and value below is made up: "The Saltmere Ledger" by Ann Example, `198.51.100.23`, hosts under `example.net`.
+
+### Who attacked, and how
+
+Three automated reviewers attacked the module, each an AI agent session that wrote none of its code. No person and no firm outside the project attacked it. Each worked on a copy of the code of 2026-12-23 and a test installation with made-up books, never on a person's library, and asked no real outside service. Each was given the code and the tasks, not what the module's authors think is safe. Other sessions, which wrote neither the code nor the attacks, fixed the findings, each with a test that was seen to fail with its fix taken out.
+
+- **Part A, a person's files (tasks 12.1 and 12.3).** Test programs on the import folder's and the module's: one book reached two ways at once at each step (44 cases), two administrators at once, a full second disk on a small tmpfs, paths of four levels of 240 bytes that are not UTF-8, 1,500 made-up titles and authors through the naming, 30,000 pairs of titles through the matcher, EPUBs at their bounds, and `fuzz-book-epub` for about 3 million inputs.
+- **Part B, the pages and the secrets (tasks 12.2 and 12.4 to 12.7).** A daemon bound to an interface that does not exist, so that nothing left but loopback: 95 routes as three people, 447 hostile texts stored in every table that a page reads and 1,955 page views, 540,000 hostile chapters whose served page an independent HTML5 parser read, 73,000 random requests from two people who are not administrators while Books was switched off and on, and every outside service failing, to follow each secret.
+- **Part C, what A and B did not reach.** A library loaded before the test that kills the process (SIGKILL) right before its Nth step that outlives it, and a new process that starts as the daemon would and checks every person's file by its SHA-256: 446 kills in 13 sequences, from the import folder to the MOBI conversion. Disks that ignore case, on a tmpfs with casefolding in a user namespace; a bind mount; the forms with an identifier of another kind; hostile direct sources; and each fuzz target of the module read against the code that it names.
+
+### The findings, their fixes and their tests
+
+**Part A.**
+
+1. Must fix. A file that was not a copy of the book was recycled as its second copy, and deleted two days later: by the same author, "The Saltmere Ledger: Embers", a book two, a companion, a translation and a sample, PDFs beside the book (`maps.pdf`, a teacher's guide), and, of a map and the book in one folder, the book. Fixed: a second copy goes by itself only when it has the SHA-256 of a book file seen on its disk, or gives a title and an author of its own, the same title, no other language and a length not more than a quarter greater; two files of a folder that say nothing and fit one book alike both wait. Tests: `/books/import-folder/copy/not-a-copy`, `/books/import-folder/copy/goes/...`, `/books/import-folder/copy/waits/...`, `/books/import-folder/says-nothing/...`, `/books/match/copy-of`, and the fuzz target `fuzz-books-copy`. Tasks 12.12, 12.13 and 12.17.
+2. Must fix. The last copy was recycled because the index still listed a book file that was no longer on its disk: deleted by hand, moved into the import folder, its library folder renamed, its disk dead. Two days later no copy was left. Fixed: before a copy moves, the book's files are looked at on their disks; when none is seen, the copy waits. Tests: `/books/import-folder/copy/unseen/...` and `/books/sources/gutenberg/folder-kept`. Task 12.14.
+3. Must fix. Two works of one provider that share an ISBN, an omnibus whose list of editions names the novel's, became one record, and the omnibus's file was recycled. Fixed: a title that the answering provider holds an id of its own for is never taken for another of its works by an ISBN. Test: `/books/import-folder/shared-isbn`. Task 12.15.
+4. Should fix. Delete this file deleted a book's last file while its page said that another file stayed, which was gone from its disk since the last scan. Fixed: the page and the deletion count only the files seen on their disks. Test: `/books/duplicates/delete-keeps-a-seen-file`. Task 12.16.
+5. Should fix. A locked PDF passed as readable when its trailer, the dictionary of a cross-reference stream, was more than 64 KiB from its end. Fixed: the 64 KiB from the last `startxref` are read too. Tests: `/book-file/pdf-xref-stream` and the seed `locked-xref-stream`. Task 12.10.
+6. Minor. Two titles of 1,000 bytes of "a and a and" took seconds a pair. Fixed with a bound of 400 bytes. Tests: `/books/match/pair-bounded` and the seed `slow-and-titles` of `fuzz-books-copy`. Task 12.11.
+7. Minor. The other books of a pack go with its download, and nothing said so. Said on the import's page and in the guide; no test. Task 12.18.
+8. Minor. The comment of a released migration promised what the code does not do. Corrected in section 7. Task 12.19.
+
+**Part B.**
+
+1. Must fix, a secret. Hardcover's access token, when an answer of 200 repeated it in its error ("cannot parse the header 'Bearer ...'"), was in the log, in a follow's last error, on pages (one of them for people who are not administrators) and in a notice. Fixed: each token, whole and in each part of 12 bytes or more, is blanked out before the message is cut; the HTTP layer's messages had the same gap and blank before the cut now. Tests: `/meta/hardcover/parse/graphql-secrets`, `/meta/hardcover/token-given-back/...`, `/http/scrub-before-the-cut` and `/http/blank-secret`. Task 12.5.1.
+2. Should fix. An IRC network's words of a ban, `Closing Link: saltmere_reader[~axis@198.51.100.23] (G-lined)`, were shown whole to people who are not administrators and in the notice. Fixed: Axis's nickname is "Axis", the address is blanked, and only the card on Book sources shows the words. Tests: `/books/irc/refused/glined-address`, `/books/irc/refused/kick-names-axis` and the other `/books/irc/refused/...` cases. Task 12.2.2.
+3. Should fix. The import folder's Choose took the id of a film and added it as a book, monitored. Fixed: no way in takes a title that is not a book. Test: `/books/import-folder/review/folder-names-differ`. Task 12.4.1.
+4. Should fix. The contact address went to the Internet Archive, behind Open Library's redirect of a cover. Fixed: a hop off the origin is sent plain `Axis/<version>`. Test: `/http/image-hosts/no-contact`. Task 12.2.1.
+5. Should fix, a secret. A direct source's key, given back as the host of the file's address (`made-up-member-key-41.example.net`) or in a listed title, was in the log and in six tables. Fixed: blanked out in any case of letters, and a listed row that holds it is left out. Tests: `/books/sources/key/given-back/host`, `.../redirect` and `.../title`. Task 12.5.2.
+6. Minor. A heading inside the `br` of a heading ended the first heading early in a browser. Fixed in the reader's content model. Tests: `/book-read/chapter/content-model`, `/book-read/views-write-the-same-on-seeds` and the seed `heading-in-br`. Task 12.6.1.
+7. Found by part B's fix pass. Newznab's error description was cut to 200 characters when it was read, before the indexer's key was blanked out, so a key that the cut ended stayed in part. Fixed with part C's sixth finding below. Task 12.5.3.
+
+**Part C.**
+
+1. Should fix. A file whose book's name was taken in the Books folder (a file put there by hand since the last scan, or one in other letters on a disk that ignores case), or whose Books folder could not be written, never settled. It was claimed and named back, which changed its change time; the next look took it for a changed file, and two minutes later it was claimed again, for as long as the test ran. Its reason was on the page a third of the time, and a read-only Books folder logged a warning every three minutes. Nothing was lost. Fixed: a taken name moves nothing at all, and a file given back for any reason that waits for a person keeps the change time of its give-back. Tests: `/books/import-folder/waits-as-it-is/name-taken` and `/books/import-folder/waits-as-it-is/folder-unwritable`: ten runs a minute apart change neither the row nor the file's inode and change time, and Try the import again files it once the cause is gone. Task 12.21.
+2. Should fix. On a disk that ignores case, a book filed into `ann example/the saltmere ledger/`, which was there already, was recorded as `Ann Example/The Saltmere Ledger/...`. The first scan added a second row for the same file, the book's own row was suspected from the second scan on, and the book was searched for again as having no file. The import of a download did the same through the shared code, so movies and series did too. Fixed in the shared write layer: a folder that was there already is recorded by the name that its parent lists for it, found by its inode or by its name in other letters or another Unicode form (`axis_volume_write_listed_name()`), by the import folder and by the import of a download. Tests: `/storage/write/listed-name`, `/books/import-folder/folder-in-other-letters` and `/import/folder-in-other-letters`, with the write layer's stand-in for such a disk. The attack's own programs were also run once more, by hand, on a tmpfs with casefolding: after four scans the index held the one file under the names that the disk lists, and a second copy of the same bytes was then judged a copy and recycled; the import of a download held the same way. Task 12.22.
+3. Minor. `fuzz-book-source` passed by every input that held the key, so a source that gives the key back was never tried, and it reached neither the module's blanking nor what the module stores. Fixed: the module's blanking and what it takes of a result are in a file of their own that the target links; the target judges answers that give the key back, in any case of letters, and asserts the checks of the table of a source's releases. Seeds: `key-given-back` and `key-given-back-redirect`. Task 12.8.1.
+4. Minor. `fuzz-irc-notice` did not assert that Axis's nickname and an address standing alone are left out of the words kept, and its seed had no such address without a `@`. Fixed, with the seed `kept-nick-words`. Task 12.8.1.
+5. Minor. `fuzz-books-copy` had no seed for the slow pair of titles, a sample or an excerpt. Seeds: `slow-and-titles`, `waits-sample` and `waits-excerpt`. Task 12.8.1.
+6. Minor. A secret given back with a control character inside it, which the cleaning makes a space of, was shown. Fixed: the blanking passes by what the cleaning made a space of, and an indexer's error is read with room for its key past the cut. Tests: `/http/scrub-spaced` and `/newznab/key-given-back-in-an-error`. Task 12.5.3.
+7. Minor, open. A bind mount of the Books folder inside the import folder: the clean-up judges the library's own file, the same inode, a second copy, and only the write layer's mount check stops the move; the row then settles again on every run, with a log line each time. Nothing is lost. Task 12.23.
+
+**Found by the live test of IRC, not by an attack.** A list line "Saltmere Ledger, The - Ann Example" was refused as another work, and a book whose provider lists two works of its title by its author could not be had at all. Both are fixed (section 4, "After a live search"). Tests: `/books/match/article-at-the-end`, `/books/match/two-works-one-title` and `/web/books/two-works-grab-this-one`. Tasks 12.2.3 and 12.2.4.
+
+### What held
+
+- **Files.** One book reached by the import folder and by the import of a download at once, at each step of either: one file linked and on its disk every time. Two administrators at once: one wins, and the other is told. A full disk during a copy: nothing left under the final name, and Try the import again files it once there is room. Names of every shape that the tables take make valid path components. Every placing refuses a name that is taken, a name that differs only by case included. 446 kills before each step that outlives the process, across 13 sequences: no file lost, doubled or orphaned, and the restart ended each sequence once.
+- **Pages.** No session: the login. A form without its token, from another site, or from a person who is not an administrator: refused, and nothing changed. Books switched off: 404 on every route, also for a form sent after the switch. Odd identifiers: no 500. Forms with an identifier of another kind or of another folder: refused, part C's with storage writable so that no earlier refusal hid the judgement.
+- **Markup.** No element, attribute or address from 447 stored texts on any page; no script, event attribute, frame, form or outside address in any of 540,000 hostile chapters.
+- **Secrets.** With every outside service failing, no source's key on a page, in a log or in a job; the contact address and the nickname on administrators' pages only.
+- **People.** 20 requests at once against a quota of 5 made 5. Another person's request: not found, or refused.
+- **Direct sources.** A title made to leave the folder, a file served larger than listed, a page in place of a file and a fetch whose download was removed meanwhile ended as they should.
+- **Fuzz targets.** The 20 targets of the module other than EPUB and the chapters call what production calls, and each replayed its corpus.
+
+### What was not attacked
+
+- No kill of a running `axisd`, and no power loss: the kills were of test processes, so the job queue's own recovery after a kill was not run. Kills not tried: during a helper's run, the direct fetch job, an IRC transfer, Take it back, Delete this file and the Duplicates page.
+- The MOBI converter beside an import, a Force import or a rename.
+- The readers of MOBI, AZW3 and KFX beyond their fuzz targets' corpora, and locks other than the PDF's.
+- IRC against a stand-in network, two fetches of one book, and a ZIP list made to expand: read only.
+- Titles in other Unicode forms on a disk that ignores case, a network file system, real vfat or exFAT disks, and two real disks.
+- A real browser, so the content security policy as a browser applies it.
+- Mail, which is not built.
+- A DNS answer that changes between two looks.
+- Indexers' keys, download clients' passwords and Hardcover's refresh token and device code with each fault forced: read only.
+- Plugins switched on: what leaves by a notifier was read, not run.
+- The share of look-ups against a clock, the portal's limits for a day, and a requester's request for a book that a rule refuses.
+- A Calibre library that Calibre changes while Axis reads it.
+
+### Known limits left open
+
+Each of these waits for the owner's agreement as a known limit, or for a fix:
+
+- 12.20: no notice says that a clean-up moved second copies to the recycle folder.
+- 12.23: a bind mount of the Books folder inside the import folder (part C, minor 7).
+- 12.24: the YouTube fetch records the folders that it asked for, not the names a disk that ignores case lists; and a Force import onto such a disk, into a folder in other letters, is refused as a taken name. Nothing is replaced either way.
+- 12.5.4: a secret given back in part, or in two halves, is blanked only for Hardcover's tokens.
+- 12.8 stays open for the search's matching rule (`own_read()`), which has unit tests and no fuzz target.
+- Tasks 12.1, 12.2, 12.3, 12.5, 12.6 and 12.7 stay open for what the list above did not attack.
 
 ## Open questions
 

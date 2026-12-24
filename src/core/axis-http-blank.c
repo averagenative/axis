@@ -84,6 +84,70 @@ axis_http_blank_secret(
 	return g_string_free(out, FALSE);
 }
 
+/* What a cleaner makes a space of, and white space: passed by when a secret
+ * is looked for in a cleaned text. */
+static gboolean
+gap(guchar c)
+{
+	return c <= 0x20 || c == 0x7f;
+}
+
+gchar *
+axis_http_blank_spaced(
+	gchar       *text,
+	const gchar *secret
+){
+	g_autoptr(GString) bare = NULL;
+	GString *out;
+	const gchar *p;
+	gsize n;
+	gsize i;
+	gboolean changed = FALSE;
+
+	if (text == NULL || secret == NULL)
+		return text;
+	bare = g_string_new(NULL);
+	for (p = secret; *p != '\0'; p++) {
+		if (!gap((guchar)*p))
+			g_string_append_c(bare, *p);
+	}
+	if (bare->len < AXIS_HTTP_MIN_SECRET_BYTES)
+		return text;
+	n = strlen(text);
+	out = g_string_sized_new(n);
+	for (i = 0; i < n;) {
+		gsize k = 0;
+		gsize j = i;
+
+		/* A place begins with the secret's first byte, never with a gap. */
+		while (j < n && k < bare->len) {
+			if (text[j] == bare->str[k]) {
+				j++;
+				k++;
+			} else if (k > 0 && gap((guchar)text[j])) {
+				j++;
+			} else {
+				break;
+			}
+		}
+		if (k == bare->len) {
+			g_string_append(out, "***");
+			i = j;
+			changed = TRUE;
+			continue;
+		}
+		g_string_append_c(out, text[i]);
+		i++;
+	}
+	if (!changed) {
+		g_string_free(out, TRUE);
+		return text;
+	}
+	memset(text, 0, n);
+	g_free(text);
+	return g_string_free(out, FALSE);
+}
+
 gboolean
 axis_http_holds_secret(
 	const gchar *text,

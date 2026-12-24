@@ -58,6 +58,11 @@
 
 /* Another work a release could be: its title's keys and its authors'
  * family names. */
+/* The code of the module's rejection of a release that fits this book and
+ * another work of the same title and author alike: no search takes it, Grab
+ * this one may. */
+#define TWO_WORKS "two_works"
+
 typedef struct
 {
 	gchar     *title;
@@ -160,13 +165,47 @@ array_words(const gchar *array)
 	return g_strsplit(inner, ",", -1);
 }
 
+gchar *
+axis_books_match_key(const gchar *text)
+{
+	static const gchar *const articles[] = { "the", "an", "a" };
+	g_autofree gchar *front = NULL;
+	const gchar *colon;
+	gsize head;
+	guint i;
+
+	if (text == NULL)
+		return NULL;
+	colon = strchr(text, ':');
+	head = colon != NULL ? (gsize)(colon - text) : strlen(text);
+	while (head > 0 && g_ascii_isspace(text[head - 1]))
+		head--;
+	for (i = 0; front == NULL && i < G_N_ELEMENTS(articles); i++) {
+		gsize n = strlen(articles[i]);
+		gsize start;
+
+		if (head <= n + 2 || g_ascii_strncasecmp(text + head - n, articles[i], n) != 0)
+			continue;
+		/* ", The": a comma, white space, the article; a title before it. */
+		start = head - n;
+		if (!g_ascii_isspace(text[start - 1]))
+			continue;
+		while (start > 0 && g_ascii_isspace(text[start - 1]))
+			start--;
+		if (start < 2 || text[start - 1] != ',')
+			continue;
+		front = g_strdup_printf("%s %.*s%s", articles[i], (gint)(start - 1), text, text + head);
+	}
+	return axis_release_title_key(front != NULL ? front : text);
+}
+
 /* Adds @text's title key to @keys, once. */
 void
 axis_books_add_key(
 	GPtrArray   *keys,
 	const gchar *text
 ){
-	g_autofree gchar *key = axis_release_title_key(text);
+	g_autofree gchar *key = axis_books_match_key(text);
 	guint i;
 
 	if (key == NULL || key[0] == '\0')
@@ -324,7 +363,7 @@ load(
 			book->formats[book->n_formats++] = format;
 	}
 	axis_db_result_get_boolean(row, 0, 8, &book->unstated_ok);
-	book->languages = array_words(axis_db_result_get_text(row, 0, 9));
+	book->languages = axis_books_profile_languages(self, array_words(axis_db_result_get_text(row, 0, 9)));
 	axis_db_result_get_int64(row, 0, 10, &book->max_bytes);
 	axis_db_result_get_boolean(row, 0, 11, &book->prefer_retail);
 	book->refused_words = array_words(axis_db_result_get_text(row, 0, 12));
@@ -618,7 +657,7 @@ fit_of(
 	const gchar     *author,
 	const gchar     *whole
 ){
-	g_autofree gchar *key = axis_release_title_key(title);
+	g_autofree gchar *key = axis_books_match_key(title);
 	Fit fit;
 
 	fit.title = axis_books_has_key(keys, key);
@@ -726,7 +765,7 @@ own_read(
 		}
 	}
 	if (fit.title && fit.author) {
-		g_autofree gchar *key = axis_release_title_key(title);
+		g_autofree gchar *key = axis_books_match_key(title);
 
 		/* No other work of its authors, or of the provider's answers, may fit
 		 * as well. */
@@ -735,6 +774,29 @@ own_read(
 
 			if (axis_books_has_key(work->keys, key) && work->families->len > 0 && axis_books_names_family(work->families,
 			        author != NULL ? author : release->name)) {
+				g_autofree gchar *own = axis_books_match_key(book->title);
+
+				/* Two works of one title by one author at the provider: every
+				 * release of the title is either.  No search takes one by
+				 * itself, and a person who knows may take it with Grab this
+				 * one, whose page says that Axis cannot tell which it is and
+				 * names the other work (hand_preview()). */
+				if (axis_books_has_key(work->keys, own)) {
+					c->match = AXIS_RELEASE_MATCH_YES;
+					c->matched = 0;
+					c->match_text = g_strdup_printf("its title is this book's, and it names %s", book->author != NULL ?
+						book->author : "its author");
+					c->rejected = TRUE;
+					c->reject_code = TWO_WORKS;
+					c->reject_phrase = "either of two works of one title and author";
+					g_free(c->reject_text);
+					c->reject_text = g_strdup_printf("Axis cannot tell which of two works of this title by %s it is: "
+						"this book, or %s%s%s, another work that the books provider lists by the same title and author. "
+						"No search takes it by itself; Grab this one takes it for this book if you know it is this one.",
+						book->author != NULL ? book->author : "this author", work->title, work->author != NULL ?
+						" by " : "", work->author != NULL ? work->author : "");
+					return;
+				}
 				c->match = AXIS_RELEASE_MATCH_AMBIGUOUS;
 				c->match_text = g_strdup_printf("it fits %s%s%s as well, another work of that title and author",
 					work->title, work->author != NULL ? " by " : "", work->author != NULL ? work->author : "");
@@ -748,7 +810,7 @@ own_read(
 		return;
 	}
 	if (fit.author) {
-		g_autofree gchar *key = axis_release_title_key(title);
+		g_autofree gchar *key = axis_books_match_key(title);
 
 		for (i = 0; i < book->others->len; i++) {
 			const OtherWork *work = g_ptr_array_index(book->others, i);
@@ -1185,6 +1247,21 @@ hand_preview(
 	}
 	if (!has_file && handed == NULL && calibre == NULL)
 		g_ptr_array_add(preview->fills, g_strdup("the book"));
+	/* Either of two works of one title and author: said before the grab, in
+	 * the words of its search, which name the other work. */
+	{
+		guint i;
+
+		for (i = 0; candidate->reasons != NULL && i < candidate->reasons->len; i++) {
+			const AxisAcquireReason *r = g_ptr_array_index(candidate->reasons, i);
+
+			if (g_strcmp0(r->code, TWO_WORKS) == 0 && r->text != NULL) {
+				g_free(preview->caution);
+				preview->caution = g_strdup(r->text);
+				break;
+			}
+		}
+	}
 	g_free(preview->import_text);
 	if (!has_file && calibre != NULL)
 		preview->import_text = g_strdup_printf("The book is in the Calibre library %s already: once this has "

@@ -339,7 +339,9 @@ A release is the book when all of these hold:
 
 - Its title is the book's title, with or without the subtitle, or the
   title of one of its editions in a language of the profile. Case,
-  punctuation and accents don't count.
+  punctuation and accents don't count. An article that a list writes after
+  the title is the same title: `Saltmere Ledger, The - Ann Example` names
+  "The Saltmere Ledger".
 - It names one of the book's authors, by the family name, in its author
   part. A name with no author part must name the author anywhere.
 - No other book of the same author, and no other book with that title that
@@ -347,6 +349,16 @@ A release is the book when all of these hold:
 
 When the indexer gives an ISBN with the release, the ISBN settles it: an
 edition of the book is the book, and an edition of another book is not.
+
+Sometimes Open Library or Hardcover lists two works with the same title by
+the same author, such as two records of one novel, or a novel and a short
+story of the same name. Every release of that title then fits both, and Axis
+can't tell which work the file is. No search takes such a release by itself.
+A manual search lists it with **Grab this one**, and its row says "Axis
+cannot tell which of two works of this title by Ann Example it is", with the
+other work's name. If you know that the release is the book you want, select
+**Grab this one**: the confirmation page says the same, and the grab is made
+when you confirm.
 
 ### What is never taken
 
@@ -356,7 +368,7 @@ These rules hold whatever the format profile says:
 | --- | --- |
 | "it is not this book (another of Ann Example's works: ...)" | The name gives another title of the same author. |
 | "it is not this book (no author of this book is named ...)" | The title fits, but the name gives no author of the book. |
-| "it could be more than one book" | Another book fits the name as well. |
+| "it could be more than one book" | Another book fits the name as well. An administrator can grab it by force from a manual search. When the other book has the same title and the same author, the release isn't refused this way: see above. |
 | "it is a pack of several books" | The name says "Books 1-4", "Collected Works", "Box Set", "Omnibus" or the like. You can grab it by force from a manual search. |
 | "it is a summary of the book" or "it is a study guide or a workbook" | The name says so. |
 | "it is an audio release, not an ebook" | The name or the indexer's category says it's an audiobook. |
@@ -376,6 +388,15 @@ A format profile refuses a release when:
 - It's larger than the profile's largest size, or smaller than 10 KiB.
 - It's a Usenet release older than your provider's retention.
 - Its name has a word the profile refuses.
+
+The languages a profile takes are the installation's: the two built-in
+profiles name none of their own, so they take the **Languages you want** of
+**Region and language** (English on a new installation), and any language
+when that names none. The **Format profiles** page says which, for example
+"English (follows Region and language)". See
+[Choose your region and languages](01-install-and-look-read-only.md#choose-your-region-and-languages).
+The same languages count for the language a file gives, below, for the
+works of a followed author, and for the other languages of a request.
 
 The profile ranks the releases it accepts:
 
@@ -822,6 +843,12 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 
 ## Verified
 
+- The built-in format profiles following the languages of **Region and
+  language** (the change `add-region-rule`) have run in tests only, with a
+  made-up book whose file gives French: it is held while English is wanted,
+  and imported when no language is wanted. The search's judgement, a
+  followed author's works and a request's other languages read the same
+  languages; they have not been tested with them one by one.
 - Not run against the real Open Library from a running Axis. The shape of
   its answers (a search, a work, its people and editions, an edition by its
   ISBN, and a cover) was checked on 2026-12-15 with five requests, and the
@@ -890,6 +917,12 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
   blanked out, are covered by the test suite on 2026-12-23
   (`tests/test-http.c`, `tests/test-meta-hardcover.c`), not against the real
   services.
+- A title whose article a list writes after it, and two works of one title
+  by one author (no search takes the release, and a manual search's **Grab
+  this one** and its confirmation page say why), are covered by the test
+  suite on 2026-12-23 with made-up names (`tests/test-books.c`,
+  `tests/test-web-books-sources.c`). A live search of a real IRC channel
+  showed both. Not run against a real indexer.
 - Not tried in a browser.
 - Not run against the real Hardcover. The sign-in, the renewal of its
   access, the questions and their limits follow Hardcover's documentation,

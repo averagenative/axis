@@ -110,6 +110,15 @@
  *                no wait at all, and the canonical form writes it only then).
  *                A release of unknown quality, when allowed, waits as the
  *                last tier.
+ *   small        optional boolean: within a place, the smaller release
+ *                first (absent is false; written only when true)
+ *   audio        optional (add-region-rule): the check of a file's audio
+ *                languages at import.  "off", or an array of 1 to
+ *                %AXIS_QUALITY_MAX_AUDIO_LANGUAGES distinct two-letter
+ *                ISO 639-1 codes the check wants instead of the
+ *                installation's.  Absent: as Region and language says.
+ *                Written after "small", only when not absent, so that every
+ *                definition stored before is still in canonical form.
  *
  * The canonical form: members in byte order of their names, no white space,
  * a tier's qualities best first, a rule's values sorted (ignoring case, then
@@ -142,6 +151,7 @@ G_BEGIN_DECLS
 #define AXIS_QUALITY_MAX_MB_PER_MIN   2000
 #define AXIS_QUALITY_MAX_SIZE_MB      1024000	/* 1000 GiB */
 #define AXIS_QUALITY_MAX_WAIT_DAYS    365
+#define AXIS_QUALITY_MAX_AUDIO_LANGUAGES 8
 
 /* ── The ladder ─────────────────────────────────────────────────── */
 
@@ -444,6 +454,23 @@ typedef struct
 } AxisQualitySize;
 
 /**
+ * AxisQualityAudio:
+ * @AXIS_QUALITY_AUDIO_INSTALLATION: as Region and language says (the
+ *   member absent)
+ * @AXIS_QUALITY_AUDIO_OFF: no check of the audio for the profile's titles
+ * @AXIS_QUALITY_AUDIO_OWN: the profile's own languages, whatever Region and
+ *   language says
+ *
+ * What a profile says of the audio check at import (add-region-rule).
+ */
+typedef enum
+{
+	AXIS_QUALITY_AUDIO_INSTALLATION = 0,
+	AXIS_QUALITY_AUDIO_OFF,
+	AXIS_QUALITY_AUDIO_OWN
+} AxisQualityAudio;
+
+/**
  * AxisQualityProfile:
  * @allowed: the allowed qualities, best first
  * @tier: @tier[i] is the tier of @allowed[i]: 0 for the first, rising by 0
@@ -453,6 +480,9 @@ typedef struct
  * @wait_days: by tier: the days a title waits before a release of that
  *   tier is accepted (0: at once; all 0: no wait); those past the last tier
  *   are 0
+ * @audio: the check of a file's audio languages at import (add-region-rule):
+ *   as Region and language says, off, or against @audio_languages (two-
+ *   letter codes, @n_audio_languages of them)
  * @small_first: within a place, the smaller release (of a quality whose
  *   size has a floor per minute) ranks before more seeders or a younger
  *   post; the profile's minimums keep a release too small to be real out.
@@ -480,6 +510,9 @@ typedef struct
 	gboolean         upgrade_unknown;	/* an unknown source on disk may be upgraded */
 	gint             wait_days[AXIS_QUALITY_N_LADDER];
 	gboolean         small_first;
+	AxisQualityAudio audio;
+	guint            n_audio_languages;
+	gchar            audio_languages[AXIS_QUALITY_MAX_AUDIO_LANGUAGES][3];
 } AxisQualityProfile;
 
 /* An empty profile: nothing allowed, no rules, sizes the defaults, upgrades

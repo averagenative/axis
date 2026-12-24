@@ -59,11 +59,17 @@ G_BEGIN_DECLS
  * says it was cut. */
 #define AXIS_NEWZNAB_MAX_PAGES 5
 
+/* How much of an error document's description is read: the 200 characters
+ * that a message keeps, and room for a key of the indexer's (at most 1,024
+ * bytes) that begins before the cut, so that it is blanked out whole before
+ * the message is cut (task 12.5.3 of add-books-module). */
+#define AXIS_NEWZNAB_ERROR_READ_CHARS (200 + 1024)
+
 /* What an indexer's error document said. */
 typedef struct
 {
 	gint   code;
-	gchar *description;	/* (nullable) cleaned and cut */
+	gchar *description;	/* (nullable) cleaned and cut at AXIS_NEWZNAB_ERROR_READ_CHARS: may hold the key */
 } AxisNewznabError;
 
 void

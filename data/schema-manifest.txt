@@ -3614,7 +3614,7 @@ constraint	series_season.series_season_unique	type=unique	columns=series_id, num
 constraint	setting.setting_pkey	type=primary key	columns=key	nulls=distinct	deferrable=no	valid=yes
 constraint	setup_step.setup_step_by	type=check	definition=CHECK char_lengthchanged_by >= 1 AND char_lengthchanged_by <= 64	deferrable=no	valid=yes
 constraint	setup_step.setup_step_choice	type=check	definition=CHECK choice = ANY ARRAY['skipped'::text, 'dismissed'::text]	deferrable=no	valid=yes
-constraint	setup_step.setup_step_known	type=check	definition=CHECK step = ANY ARRAY['titles'::text, 'library'::text, 'indexers'::text, 'clients'::text, 'quality'::text, 'players'::text, 'writing'::text, 'existing'::text]	deferrable=no	valid=yes
+constraint	setup_step.setup_step_known	type=check	definition=CHECK step = ANY ARRAY['titles'::text, 'library'::text, 'indexers'::text, 'clients'::text, 'quality'::text, 'region'::text, 'players'::text, 'writing'::text, 'existing'::text]	deferrable=no	valid=yes
 constraint	setup_step.setup_step_pkey	type=primary key	columns=step	nulls=distinct	deferrable=no	valid=yes
 constraint	user_list_view.user_list_view_list	type=check	definition=CHECK list ~ '^[a-z][a-z0-9-]{0,31}$'::text	deferrable=no	valid=yes
 constraint	user_list_view.user_list_view_pkey	type=primary key	columns=user_id, list	nulls=distinct	deferrable=no	valid=yes

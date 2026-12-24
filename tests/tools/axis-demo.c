@@ -79,6 +79,7 @@
 #include "core/axis-data-dir.h"
 #include "core/axis-module.h"
 #include "core/axis-module-state.h"
+#include "core/axis-region.h"
 #include "core/axis-settings.h"
 #include "discover/axis-discover.h"
 #include "download/axis-download.h"
@@ -238,6 +239,8 @@ static const DemoFilm films[] = {
 	  "A lighting technician on a night shoot sees something in the dark of every take." },
 	{ 1029, "Fogbound", "2009-01-16", 0, 96, "27", 5.7, 0,
 	  "A fishing crew is lost in fog for three days that last three weeks ashore." },
+	{ 1030, "The Tin Bell Choir", "2018-10-12", 0, 101, "18", 6.6, 0,
+	  "A village choir with one bell between them enters a national contest." },
 	{ 1030, "Fogbound", "2016-11-04", 0, 118, "18", 6.9, 0,
 	  "A lighthouse keeper's family waits out a winter of fog on an island with no ferry." },
 	{ 1031, "The Iron Tide Almanac", NULL, 140, 0, "12,14", 0.0, LIST_UPCOMING,
@@ -1566,6 +1569,9 @@ demo_build(Demo *d)
 	d->settings = axis_settings_new();
 	d->web_settings = axis_web_settings_new(d->settings, d->t->pool);
 	d->registry = axis_module_registry_new();
+	/* Region and language first, as the daemon has it (add-region-rule). */
+	must(axis_module_registry_register(d->registry, axis_region_get_module(), NULL, &error), error,
+		"Region and language");
 	must(axis_module_registry_register(d->registry, axis_job_builtin_get_module(), d->settings, &error), error,
 		"the jobs module");
 	d->history = axis_history_new(d->settings);
@@ -2275,6 +2281,7 @@ scene_full(Demo *d)
 	static const gchar *const paper_files[] = { "Paper.Moons.Over.Ostend.2015.1080p.BluRay.x264-DEMO.mkv", NULL };
 	static const gchar *const ninth_files[] = { "The.Ninth.Lighthouse.2016.720p.WEB-DL.x264-DEMO.mkv", NULL };
 	static const gchar *const fennimore_files[] = { "Fennimores.Last.Ride.2013.1080p.WEB-DL.x264-DEMO.mkv", NULL };
+	static const gchar *const tin_bell_files[] = { "The.Tin.Bell.Choir.2018.1080p.WEB-DL.x264-DEMO.mkv", NULL };
 	static const gchar *const harrow[] = { "Harrow.Lane.2011.1080p.WEB-DL.DDP5.1.H.264-DEMO", NULL };
 	static const gchar *const quiet[] = { "The.Quiet.Engine.2014.1080p.BluRay.x264-DEMO", NULL };
 	static const gchar *const kestrel[] = { "Under.the.Kestrel.Moon.2020.1080p.WEB-DL.x264-DEMO", NULL };
@@ -2314,6 +2321,11 @@ scene_full(Demo *d)
 	movie = add_film(d, 1017, d->movies_root);
 	film_imported(d, movie, "Fennimores.Last.Ride.2013.1080p.WEB-DL.x264-DEMO", fennimore_files,
 		"AXISFAKE duration=1800 width=1920 height=800 vcodec=h264 acodec=aac channels=2");
+	/* Blocked: its audio is German only, and English is wanted
+	 * (add-region-rule). */
+	movie = add_film(d, 1030, d->movies_root);
+	film_imported(d, movie, "The.Tin.Bell.Choir.2018.1080p.WEB-DL.x264-DEMO", tin_bell_files,
+		"AXISFAKE duration=6060 width=1920 height=800 vcodec=h264 acodec=aac channels=2 alang=ger");
 
 	/* Arrived, waiting for its import. */
 	movie = add_film(d, 1007, d->movies_root);
@@ -2987,6 +2999,13 @@ pages_of(
 		qi(d, "SELECT i.id FROM import i JOIN download d ON d.id = i.download_id WHERE i.state = 'blocked'"
 		" AND d.release_name LIKE 'Fennimores.%%' ORDER BY i.id LIMIT 1"));
 	page_line(list, "guide-05-duplicates", "/duplicates " MAIN(1000));
+	/* Region and language (add-region-rule): the step, and an import that
+	 * waits for its audio. */
+	page_line(list, "region-step", "/setup-guide/region");
+	page_line(list, "region-follower", "/admin/settings " CARD("Movies settings"));
+	page_line(list, "region-import", "/imports/%" G_GINT64_FORMAT,
+		qi(d, "SELECT i.id FROM import i JOIN download d ON d.id = i.download_id WHERE i.state = 'blocked'"
+		" AND d.release_name LIKE 'The.Tin.Bell.%%' ORDER BY i.id LIMIT 1"));
 	page_line(list, "guide-05-leftovers", "/downloads/leftovers " MAIN(1000));
 	page_line(list, "guide-06-identify-tv", "/identify/roots/%" G_GINT64_FORMAT " " MAIN(1300),
 		d->tv_root);

@@ -12,6 +12,7 @@
 
 #include <json-glib/json-glib.h>
 
+#include "core/axis-region.h"
 #include "core/axis-setting.h"
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-context.h"
@@ -466,6 +467,17 @@ axis_book_event_free(AxisBookEvent *event)
 	g_free(event->text);
 	g_free(event->by_user);
 	g_free(event);
+}
+
+gchar **
+axis_books_profile_languages(
+	AxisBooks  *self,
+	gchar     **stored
+){
+	if (stored != NULL && stored[0] != NULL)
+		return stored;
+	g_strfreev(stored);
+	return axis_region_languages(self != NULL ? self->settings : NULL);
 }
 
 void
@@ -1368,6 +1380,8 @@ axis_books_profiles(
 		profile->formats = words_of(axis_db_result_get_text(result, i, 2));
 		axis_db_result_get_boolean(result, i, 3, &profile->unstated_ok);
 		profile->languages = words_of(axis_db_result_get_text(result, i, 4));
+		profile->languages_follow = profile->languages == NULL || profile->languages[0] == NULL;
+		profile->languages = axis_books_profile_languages(self, profile->languages);
 		axis_db_result_get_int64(result, i, 5, &profile->max_bytes);
 		axis_db_result_get_boolean(result, i, 6, &profile->prefer_retail);
 		profile->refused_words = words_of(axis_db_result_get_text(result, i, 7));

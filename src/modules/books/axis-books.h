@@ -846,7 +846,8 @@ typedef struct
 	gchar    *name;
 	gchar   **formats;
 	gboolean  unstated_ok;
-	gchar   **languages;
+	gchar   **languages;	/* those it takes: its own, or the installation's */
+	gboolean  languages_follow;	/* it names none: they are Region and language's (add-region-rule) */
 	gint64    max_bytes;
 	gboolean  prefer_retail;
 	gchar   **refused_words;

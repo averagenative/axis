@@ -116,6 +116,17 @@ axis_disc_language_code(const gchar *two);
 const gchar *
 axis_disc_language_name(const gchar *code);
 
+/* The two-letter ISO 639-1 code (static) of a two- or three-letter code,
+ * either form of ISO 639-2 ("ger" and "deu" are "de"); %NULL for a code
+ * that is not a language of the table ("und", "qaa"). */
+const gchar *
+axis_disc_language_two(const gchar *code);
+
+/* The ISO 639-2 terminological code of a two-letter code ("de" to "deu",
+ * "en" to "eng"), %NULL for one that is not a language. */
+const gchar *
+axis_disc_language_terminological(const gchar *two);
+
 /* Whether two three-letter codes name the same language (a bibliographic
  * and a terminological code are the same: "ger" and "deu"); an empty or
  * "und" code is the same only as another of those. */
