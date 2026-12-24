@@ -1301,7 +1301,7 @@ test_decide_audio_episodes(void)
 	Case c;
 
 	case_init(&c, "Kestrel Bay", 2011, 44, "Kestrel.Bay.S01.1080p.WEB-DL.x264-GRP");
-	c.target->original_language = g_strdup("en");
+	c.target->original_language = g_strdup("ja");
 	c.settings.audio_check = TRUE;
 	c.settings.audio_languages = g_strsplit("en", ",", -1);
 	c.expect.owner = &fake_series_owner;
@@ -1315,6 +1315,8 @@ test_decide_audio_episodes(void)
 	g_assert_true(((AxisImportPlan *)g_ptr_array_index(units.plans, 0))->found == english);
 	g_assert_true(has_reason(german, "audio_language"));
 	g_assert_false(has_reason(english, "audio_language"));
+	g_assert_cmpstr(((AxisImportReason *)g_ptr_array_index(german->reasons, 0))->text, ==, "Its audio is German only; "
+		"you want English, or the series' original language, Japanese.");
 	g_assert_cmpuint(units.left, ==, 1);
 	axis_import_units_verdict_clear(&units);
 	g_clear_pointer(&c.settings.audio_languages, g_strfreev);

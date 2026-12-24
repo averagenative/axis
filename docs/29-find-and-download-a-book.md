@@ -377,6 +377,15 @@ A format profile refuses a release when:
 - It's a Usenet release older than your provider's retention.
 - Its name has a word the profile refuses.
 
+The languages a profile takes are the installation's: the two built-in
+profiles name none of their own, so they take the **Languages you want** of
+**Region and language** (English on a new installation), and any language
+when that names none. The **Format profiles** page says which, for example
+"English (follows Region and language)". See
+[Choose your region and languages](01-install-and-look-read-only.md#choose-your-region-and-languages).
+The same languages count for the language a file gives, below, for the
+works of a followed author, and for the other languages of a request.
+
 The profile ranks the releases it accepts:
 
 1. By the place of their format in the profile. Under **Ebook, EPUB
@@ -822,6 +831,12 @@ is **Books** ([Add disks and library folders](02-add-disks-and-library-folders.m
 
 ## Verified
 
+- The built-in format profiles following the languages of **Region and
+  language** (the change `add-region-rule`) have run in tests only, with a
+  made-up book whose file gives French: it is held while English is wanted,
+  and imported when no language is wanted. The search's judgement, a
+  followed author's works and a request's other languages read the same
+  languages; they have not been tested with them one by one.
 - Not run against the real Open Library from a running Axis. The shape of
   its answers (a search, a work, its people and editions, an edition by its
   ISBN, and a cover) was checked on 2026-12-15 with five requests, and the

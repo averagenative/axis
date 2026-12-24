@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: One region and one list of languages for the installation
-The daemon SHALL offer one installation-wide choice, "Region and language", as a required module with three settings: the region (`region.country`, one ISO 3166-1 alpha-2 code shown by its English name, United States by default), the languages wanted (`region.languages`, ISO 639-1 codes in order, the first the most wanted, English by default, at most eight, each one Axis knows and none twice), and the audio check (`region.audio_check`, on by default). Its card SHALL be the first of the Settings page.
+The daemon SHALL offer one installation-wide choice, "Region and language", as a required module with three settings: the region (`region.country`, one ISO 3166-1 alpha-2 code shown by its English name, United States by default), the languages wanted (`region.languages`, ISO 639-1 codes in order, the first the most wanted, English by default, at most eight, each one Axis knows, a code given twice counting once), and the audio check (`region.audio_check`, on by default). Its card SHALL be the first of the Settings page.
 
 #### Scenario: A new installation
 - **WHEN** an installation whose database had no account when it was migrated opens the Settings page

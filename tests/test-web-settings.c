@@ -1849,6 +1849,7 @@ test_follow(Fixture *fx, gconstpointer data)
 	g_free(form);
 	form = form_of("key", "tv.languages", NULL);
 	reply = post_as(fx, fx->admin, "/admin/settings/tv/clear", token, form);
+	g_assert_cmpuint(reply.status, ==, 303);
 	g_assert_nonnull(strstr(axis_test_reply_header(&reply, "Location"), "done=followed"));
 	assert_place(fx, &reply, "module-tv");
 	g_assert_true(axis_settings_is_following(fx->settings, "tv.languages"));

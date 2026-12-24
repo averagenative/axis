@@ -212,12 +212,15 @@ audio_objection(
 	{
 		const gchar *noun = expect->owner != NULL && expect->owner->noun != NULL ? expect->owner->noun : "title";
 		const gchar *original_name = original != NULL ? axis_region_language_name(original) : NULL;
+		/* "the movie's", "the series'". */
+		g_autofree gchar *whose = g_str_has_suffix(noun, "s") ? g_strdup_printf("%s'", noun) :
+			g_strdup_printf("%s's", noun);
 		g_autofree gchar *after = NULL;
 
 		if (original == NULL)
-			after = g_strdup_printf(", and Axis does not know the %s's original language", noun);
+			after = g_strdup_printf(", and Axis does not know the %s original language", whose);
 		else if (!g_strv_contains(wanted, original))
-			after = g_strdup_printf(", or the %s's original language, %s", noun, original_name != NULL ?
+			after = g_strdup_printf(", or the %s original language, %s", whose, original_name != NULL ?
 				original_name : original);
 		return g_strdup_printf("Its audio is %s%s%s; %s %s%s.", heard_words, heard->len == 2 && unstated == 0 ?
 			" only" : "", unstated_words != NULL ? unstated_words : "", profile_own ? "its quality profile wants" :

@@ -17,7 +17,7 @@ A required module, `region` ("Region and language"), declared in `src/core/axis-
 | Key | Type | Default | What it is |
 | --- | --- | --- | --- |
 | `region.country` | choice of the ISO 3166-1 alpha-2 codes, shown by their English names | `US` | Region |
-| `region.languages` | list of ISO 639-1 codes, best first, at most 8, each a code Axis knows and none twice | `en` | Languages you want |
+| `region.languages` | list of ISO 639-1 codes, best first, at most 8, each a code Axis knows (in any case; a code given twice counts once) | `en` | Languages you want |
 | `region.audio_check` | on or off | on | Hold an import whose audio is in none of these languages |
 
 A list's items are now checked by the setting's validator, one item at a time (until now only string settings had one).
@@ -67,13 +67,13 @@ An existing installation sees: the "Region and language" card first on the Setti
 
 1. Off when the profile says off, or when the profile follows the installation and `region.audio_check` is off, or when no language is wanted (the profile's own list, else `region.languages`).
 2. Fine when no counted audio stream states a language (undetermined is not another language), when one is in a wanted language, or when one is in the title's original language (`meta_title.original_language`, TMDb's, read to its two-letter form).
-3. Otherwise the file is held with the code `audio_language`, which a person can override. Its sentence names the languages found and those wanted: "Its audio is German only; you want English." With an original language that is not wanted: "Its audio is German only; you want English, or its original language, Japanese." With none known: "Its audio is German only; you want English, and Axis does not know the movie's original language."
+3. Otherwise the file is held with the code `audio_language`, which a person can override. Its sentence names the languages found and those wanted: "Its audio is German only; you want English." With an original language that is not wanted: "Its audio is German only; you want English, or the movie's original language, Japanese." (the series' for an episode). With none known: "Its audio is German only; you want English, and Axis does not know the movie's original language." With a stream that states none beside: "Its audio is German, and one stream does not say its language; you want English." With the profile's own languages: "...; its quality profile wants German."
 
 A movie's import then waits for a person as any blocked import does; a series' import holds that episode's file and imports the others. The rule changes nothing on disk: a held import deletes and replaces nothing, and a file in the library stays as it is.
 
 **The page.** The import's page shows the sentence. "Import anyway" says that it also takes a file whose audio is not in the languages wanted, and imports it with the override recorded under the person's name. "Block this release and delete its files" says, as today, that the release goes on the blocklist, the download client removes the download with its files, and Axis searches again.
 
-**The notice.** An import held for this alone is one notice of its own under Needs attention, `import.audio`, for its title: "Example Movie (2019) waits: its audio is German only; you want English.", linking to the import's page. Up to five are named; more are one notice with their number, linking to Imports. The count of blocked imports leaves them out, so that one wait is one notice.
+**The notice.** An import held for this alone is one notice of its own under Needs attention, `import.audio`, for its title: "The import of Example Movie (2019) waits for you: its audio is German only; you want English.", linking to the import's page ("Open the import"). Up to five are named; more are one notice with their number, linking to Imports. The count of blocked imports leaves them out, so that one wait is one notice.
 
 ## The quality profile's switch
 
