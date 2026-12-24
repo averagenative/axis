@@ -141,10 +141,14 @@ put(
 	Session     *s,
 	const gchar *text
 ){
+	/* An error is always taken and freed: some versions of the TLS backend
+	 * leak the error of a failed read or write when none is asked for. */
+	g_autoptr(GError) error = NULL;
+
 	if (text == NULL || text[0] == '\0')
 		return TRUE;
-	return g_output_stream_write_all(g_io_stream_get_output_stream(s->stream), text, strlen(text), NULL, NULL, NULL) &&
-		g_output_stream_flush(g_io_stream_get_output_stream(s->stream), NULL, NULL);
+	return g_output_stream_write_all(g_io_stream_get_output_stream(s->stream), text, strlen(text), NULL, NULL, &error) &&
+		g_output_stream_flush(g_io_stream_get_output_stream(s->stream), NULL, &error);
 }
 
 /* @text as @step's answer: a byte at a time when the script says so. */
@@ -174,12 +178,13 @@ static gint
 next_byte(Session *s)
 {
 	if (s->at == s->length) {
+		g_autoptr(GError) error = NULL;	/* taken and freed, as in put() */
 		gssize n;
 
 		if (s->in_data && s->script.data_read_ms > 0)
 			g_usleep((gulong)s->script.data_read_ms * 1000);
 		n = g_input_stream_read(g_io_stream_get_input_stream(s->stream), s->buffer, sizeof(s->buffer),
-			s->server->stop, NULL);
+			s->server->stop, &error);
 
 		if (n <= 0)
 			return -1;
@@ -226,11 +231,12 @@ note_command(
 static gboolean
 handshake(Session *s)
 {
+	g_autoptr(GError) error = NULL;	/* taken and freed, as in put() */
 	GIOStream *tls = g_tls_server_connection_new(s->stream, s->server->certificate, NULL);
 
 	if (tls == NULL)
 		return FALSE;
-	if (!g_tls_connection_handshake(G_TLS_CONNECTION(tls), s->server->stop, NULL)) {
+	if (!g_tls_connection_handshake(G_TLS_CONNECTION(tls), s->server->stop, &error)) {
 		g_object_unref(tls);
 		return FALSE;
 	}
@@ -460,7 +466,11 @@ run(gpointer data)
 		g_cond_broadcast(&server->changed);
 		g_mutex_unlock(&server->lock);
 		serve(&s);
-		(void)g_io_stream_close(s.stream, NULL, NULL);
+		{
+			g_autoptr(GError) error = NULL;	/* taken and freed, as in put() */
+
+			(void)g_io_stream_close(s.stream, NULL, &error);
+		}
 		(void)g_socket_close(socket, NULL);
 		g_object_unref(s.stream);
 		g_object_unref(s.connection);

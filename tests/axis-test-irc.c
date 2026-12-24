@@ -181,10 +181,14 @@ write_line(
 	g_autofree gchar *whole = g_strjoinv(client->nick != NULL ? client->nick : "*", parts);
 	g_autofree gchar *line = g_strconcat(whole, "\r\n", NULL);
 
+	/* An error is always taken and freed: some versions of the TLS backend
+	 * leak the error of a failed read or write when none is asked for. */
+	g_autoptr(GError) error = NULL;
+
 	g_mutex_lock(&client->writing);
 	if (client->stream != NULL)
 		(void)g_output_stream_write_all(g_io_stream_get_output_stream(client->stream), line, strlen(line), NULL,
-			client->irc->stop, NULL);
+			client->irc->stop, &error);
 	g_mutex_unlock(&client->writing);
 }
 
@@ -382,14 +386,16 @@ serve(gpointer data)
 	g_assert_no_error(error);
 	stream = g_tls_server_connection_new(G_IO_STREAM(connection), certificate, &error);
 	g_assert_no_error(error);
-	if (g_tls_connection_handshake(G_TLS_CONNECTION(stream), irc->stop, NULL)) {
+	/* (Each error below is taken and freed, as in the writing of a line.) */
+	if (g_tls_connection_handshake(G_TLS_CONNECTION(stream), irc->stop, &error)) {
 		g_mutex_lock(&client->writing);
 		client->stream = g_object_ref(stream);
 		g_mutex_unlock(&client->writing);
 		lines = g_data_input_stream_new(g_io_stream_get_input_stream(stream));
 		g_data_input_stream_set_newline_type(lines, G_DATA_STREAM_NEWLINE_TYPE_CR_LF);
 		for (;;) {
-			g_autofree gchar *line = g_data_input_stream_read_line(lines, NULL, irc->stop, NULL);
+			g_autoptr(GError) read_error = NULL;
+			g_autofree gchar *line = g_data_input_stream_read_line(lines, NULL, irc->stop, &read_error);
 
 			if (line == NULL)
 				break;
@@ -401,7 +407,8 @@ serve(gpointer data)
 		g_clear_object(&client->stream);
 		g_mutex_unlock(&client->writing);
 	}
-	(void)g_io_stream_close(G_IO_STREAM(connection), NULL, NULL);
+	g_clear_error(&error);
+	(void)g_io_stream_close(G_IO_STREAM(connection), NULL, &error);
 	g_mutex_lock(&irc->lock);
 	irc->n_open--;
 	if (irc->client == client)
