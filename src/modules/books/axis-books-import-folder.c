@@ -3705,7 +3705,9 @@ give_back(
 /* The destination's folders for the book, made when missing: the title's
  * folder, open.  *@flushed: the folders that hold the file (its title's,
  * its author's, the Books folder's top) are on the disk; a copy to another
- * disk keeps its claimed file when not. */
+ * disk keeps its claimed file when not.  *@dest_dir: their path as the disk
+ * lists it, stored: a folder that was there already may have other letters
+ * on a disk that ignores case. */
 static gint
 dest_folder(
 	Run              *run,
@@ -3714,25 +3716,65 @@ dest_folder(
 	const gchar      *author,
 	const gchar      *title,
 	gboolean         *flushed,
+	gchar           **dest_dir,
 	GError          **error
 ){
+	g_autofree gchar *author_listed = NULL;
+	g_autofree gchar *title_listed = NULL;
 	gint top = open_root(guard, folder->dest_rel_path, error);
 	gboolean synced = TRUE;
 	gint a;
 	gint t;
 
 	*flushed = FALSE;
+	*dest_dir = NULL;
 	if (top < 0)
 		return -1;
-	a = axis_volume_write_mkdir_synced(guard, top, author, run->dir_mode, NULL, NULL, &synced, error);
+	a = axis_volume_write_mkdir_listed(guard, top, author, run->dir_mode, NULL, NULL, &synced, &author_listed, error);
 	*flushed = synced && axis_volume_write_flush_dir(guard, top);
 	close(top);
 	if (a < 0)
 		return -1;
-	t = axis_volume_write_mkdir_synced(guard, a, title, run->dir_mode, NULL, NULL, &synced, error);
+	t = axis_volume_write_mkdir_listed(guard, a, title, run->dir_mode, NULL, NULL, &synced, &title_listed, error);
 	*flushed = *flushed && synced && axis_volume_write_flush_dir(guard, a);
 	close(a);
+	if (t >= 0) {
+		GString *stored = g_string_new(NULL);
+
+		axis_library_name_encode(stored, author_listed, strlen(author_listed));
+		g_string_append_c(stored, '/');
+		axis_library_name_encode(stored, title_listed, strlen(title_listed));
+		*dest_dir = g_string_free(stored, FALSE);
+	}
 	return t;
+}
+
+/* The path of the item's book folder as the disk lists it (dest_folder()),
+ * on its row and in @item, when it is not the one recorded: what is filed
+ * is indexed by the names that the disk holds, a move taken up after a stop
+ * too. */
+static gboolean
+dest_listed(
+	Run          *run,
+	Item         *item,
+	const gchar  *dest_dir,
+	GError      **error
+){
+	g_autofree gchar *id = int_text(item->id);
+	const gchar *params[2];
+
+	if (dest_dir == NULL || g_strcmp0(dest_dir, item->dest_dir) == 0)
+		return TRUE;
+	params[0] = id;
+	params[1] = dest_dir;
+	g_message("books: the folder of %s is listed by other letters on its disk; its path is kept as the disk lists it",
+		item->dest_name);
+	if (!axis_db_conn_exec(run->conn, "UPDATE book_import_item SET dest_dir = $2 WHERE id = $1::bigint", 2, params,
+	        NULL, error))
+		return FALSE;
+	g_free(item->dest_dir);
+	item->dest_dir = g_strdup(dest_dir);
+	return TRUE;
 }
 
 /* The destination's title folder of an item being moved, open, or -1:
@@ -4525,6 +4567,7 @@ place(
 	g_autofree gchar *reason = NULL;
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *against = NULL;
+	g_autofree gchar *listed = NULL;
 	AxisBooksImportOld *twin = NULL;
 	gboolean same_disk = folder->dest_volume_id == folder->volume_id;
 	gboolean same = FALSE;
@@ -4789,7 +4832,9 @@ place(
 			goto out;
 		}
 	}
-	tdir = dest_folder(run, folder, same_disk ? guard : dguard, author, title, &flushed, &local);
+	tdir = dest_folder(run, folder, same_disk ? guard : dguard, author, title, &flushed, &listed, &local);
+	if (tdir >= 0 && !dest_listed(run, item, listed, error))
+		goto fail;
 	if (tdir < 0) {
 		g_warning("books: no folder for %s: %s", item->dest_name, local->message);
 		text = g_strdup_printf("Axis could not make the book's folder %s/%s in %s (%s), so the file stays here. Once "

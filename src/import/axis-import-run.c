@@ -2333,20 +2333,35 @@ fail:
 	return FALSE;
 }
 
+static gchar *stored_of(const gchar *raw);
+
 /* The folder @name in @parent, made when needed (and remembered, to be
- * removed again if the run fails and it is still empty). */
+ * removed again if the run fails and it is still empty).  *@stored: its
+ * name as the disk lists it, stored (a folder that was there already may
+ * have other letters on a disk that ignores case), which is what the index
+ * records. */
 static gint
 folder(
 	Run          *run,
 	gint          parent,
 	const gchar  *name,
+	gchar       **stored,
 	GError      **error
 ){
+	g_autofree gchar *listed = NULL;
 	gboolean created = FALSE;
 	gboolean synced = TRUE;
 	guint64 ino = 0;
-	gint fd = axis_volume_write_mkdir_synced(run->dest, parent, name, run->settings.dir_mode, &created, &ino, &synced,
-		error);
+	gint fd = axis_volume_write_mkdir_listed(run->dest, parent, name, run->settings.dir_mode, &created, &ino, &synced,
+		&listed, error);
+
+	*stored = NULL;
+	if (fd >= 0) {
+		if (strcmp(listed, name) != 0)
+			g_message("import %" G_GINT64_FORMAT ": a folder of the library is listed by other letters on its disk; its "
+				"path is recorded as the disk lists it", run->import_id);
+		*stored = stored_of(listed);
+	}
 
 	if (fd >= 0 && created && !synced)
 		run->folders_unsynced = TRUE;
@@ -2800,6 +2815,8 @@ place_film(
 		 * (the publish that never replaces stays the guard). */
 		g_autofree gchar *author_stored = stored_of(name->folder);
 		g_autofree gchar *title_stored = stored_of(name->season_folder);
+		g_autofree gchar *author_listed = NULL;
+		g_autofree gchar *title_listed = NULL;
 		g_autofree gchar *path = g_build_filename(name->folder, name->season_folder, name->file, NULL);
 		struct stat st;
 		gint author_fd;
@@ -2812,14 +2829,24 @@ place_film(
 				"library folder %s: %s/%s.", run->root->name, shown, name->file);
 			goto fail;
 		}
-		author_fd = folder(run, run->root_fd, name->folder, &local);
+		author_fd = folder(run, run->root_fd, name->folder, &author_listed, &local);
 		if (author_fd < 0)
 			goto fail;
-		run->film_fd = folder(run, author_fd, name->season_folder, &local);
+		run->film_fd = folder(run, author_fd, name->season_folder, &title_listed, &local);
 		close(author_fd);
+		if (run->film_fd >= 0) {
+			g_free(run->dest_dir);
+			run->dest_dir = g_strconcat(author_listed, "/", title_listed, NULL);
+		}
 	} else {
+		g_autofree gchar *listed = NULL;
+
 		run->dest_dir = stored_of(name->folder);
-		run->film_fd = folder(run, run->root_fd, name->folder, &local);
+		run->film_fd = folder(run, run->root_fd, name->folder, &listed, &local);
+		if (listed != NULL) {
+			g_free(run->dest_dir);
+			run->dest_dir = g_steal_pointer(&listed);
+		}
 	}
 	if (run->film_fd < 0)
 		goto fail;
@@ -3122,10 +3149,10 @@ place_sidecars(
 		} else {
 			name = g_strdup(f->dest_name);
 			if (f->dest_subdir != NULL) {
-				g_autofree gchar *sub = stored_of(f->dest_subdir);
+				g_autofree gchar *sub = NULL;
 
-				dir = folder(run, run->film_fd, f->dest_subdir, &local);
-				dest_dir = g_strconcat(run->dest_dir, "/", sub, NULL);
+				dir = folder(run, run->film_fd, f->dest_subdir, &sub, &local);
+				dest_dir = sub != NULL ? g_strconcat(run->dest_dir, "/", sub, NULL) : NULL;
 			} else {
 				dir = fcntl(run->film_fd, F_DUPFD_CLOEXEC, 0);
 				dest_dir = g_strdup(run->dest_dir);
@@ -6484,6 +6511,8 @@ place_unit(
 	g_autofree gchar *rel = NULL;
 	g_autofree gchar *checksum = NULL;
 	g_autofree gchar *recycle_name = NULL;
+	g_autofree gchar *series_stored = NULL;
+	g_autofree gchar *season_stored = NULL;
 	const AxisImportExisting *same;
 	gint series_fd = -1;
 	gint season_fd = -1;
@@ -6493,16 +6522,14 @@ place_unit(
 	*dir = -1;
 	*dest_dir = NULL;
 	*inode = 0;
-	series_fd = folder(run, run->root_fd, name->folder, &local);
+	series_fd = folder(run, run->root_fd, name->folder, &series_stored, &local);
 	if (series_fd < 0)
 		goto fail;
-	season_fd = folder(run, series_fd, name->season_folder, &local);
+	season_fd = folder(run, series_fd, name->season_folder, &season_stored, &local);
 	close(series_fd);
 	if (season_fd < 0)
 		goto fail;
 	{
-		g_autofree gchar *series_stored = stored_of(name->folder);
-		g_autofree gchar *season_stored = stored_of(name->season_folder);
 		g_autofree gchar *file_stored = stored_of(name->file);
 
 		*dest_dir = g_strconcat(series_stored, "/", season_stored, NULL);

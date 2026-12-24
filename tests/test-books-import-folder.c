@@ -7403,6 +7403,39 @@ test_waits_as_it_is(Fixture *fx, gconstpointer data)
 	g_assert_true(same_bytes(filed, epub->data, epub->len));
 }
 
+/* Part C, finding 2: on a disk that ignores case (the write layer's
+ * stand-in for one), the book's folders are there already in other letters,
+ * made by a person or by another tool.  The file goes into them, and the
+ * index records their names as the disk lists them: two scans later the
+ * book's file is the one row of the Books folder, present.  (Recorded as
+ * asked, the first scan added a second row for the same file, the book's
+ * own row was suspected from the second on, and the book was searched for
+ * again as having no file.) */
+static void
+test_folder_in_other_letters(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GByteArray) epub = saltmere('L');
+	g_autofree gchar *theirs = shelf_path(fx, "ann example/the saltmere ledger");
+	g_autofree gchar *filed = shelf_path(fx, "ann example/the saltmere ledger/The Saltmere Ledger - Ann Example.epub");
+	g_autofree gchar *dropped = inbox_path(fx, "saltmere.epub");
+	guint i;
+
+	g_assert_cmpint(g_mkdir_with_parents(theirs, 0755), ==, 0);
+	put(dropped, epub->data, epub->len);
+	axis_volume_write_test_fold_case(TRUE);
+	settle(fx);
+	axis_volume_write_test_fold_case(FALSE);
+	expect_state(fx, "saltmere.epub", "done");
+	g_assert_true(same_bytes(filed, epub->data, epub->len));
+	expect_q(fx, "ann example/the saltmere ledger/The Saltmere Ledger - Ann Example.epub", "SELECT lf.rel_path"
+		" FROM book_file f JOIN library_file lf ON lf.id = f.file_id");
+	expect_q(fx, "ann example/the saltmere ledger", "SELECT dest_dir FROM import");
+	for (i = 0; i < 2; i++)
+		axis_scan_result_free(axis_test_library_scan(fx->t, fx->shelf));
+	expect_q(fx, "1", "SELECT count(*) FROM library_file WHERE root_id = %" G_GINT64_FORMAT, fx->shelf);
+	expect_q(fx, "present", "SELECT lf.state FROM book_file f JOIN library_file lf ON lf.id = f.file_id");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -7590,6 +7623,7 @@ main(int argc, char **argv)
 		test_waits_as_it_is);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/waits-as-it-is/folder-unwritable", Fixture, GINT_TO_POINTER(1),
 		test_waits_as_it_is);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/folder-in-other-letters", Fixture, NULL, test_folder_in_other_letters);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/worse-and-none", Fixture, NULL, test_force_worse_and_none);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/retention", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
 		test_force_retention);
