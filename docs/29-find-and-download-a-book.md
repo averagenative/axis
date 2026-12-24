@@ -639,7 +639,9 @@ download stays at its client.
 ## Change or remove a book
 
 1. Open the book's page.
-2. In **Settings**, change the **Format profile**, the **Library folder**,
+2. Select **Book settings**, the button in **About this book**. It leads to
+   the **Settings** card on the same page.
+3. In **Settings**, change the **Format profile**, the **Library folder**,
    or **Monitored**, and select **Save**.
 
 A book with no library folder says **None yet** in **Library folder**. A

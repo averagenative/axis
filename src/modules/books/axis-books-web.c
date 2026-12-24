@@ -43,6 +43,7 @@
 #include "acquire/axis-acquire-ready.h"
 #include "library/axis-library-name.h"
 #include "quality/axis-quality.h"
+#include "web/axis-web-action-row.h"
 #include "web/axis-web-manual.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -1541,6 +1542,16 @@ book_done(
 		if (work->facts->root_ingest && work->facts->handover_id == 0)
 			ADD(card, guide_line("How the hand-over works, and what the library application needs to take files from "
 				"the folder, is in the guide "));
+		/* Its row of actions: what edits it (the settings card, on this page;
+		 * named for the card, to save room, as on a movie's and a series'
+		 * page). */
+		if (work->admin) {
+			g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
+
+			axis_web_action_row_set_small(row);
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Book settings");
+			ADD(card, axis_web_action_row_end(g_steal_pointer(&row)));
+		}
 		ADD(content, card);
 	}
 	if (work->facts->handover_id != 0)
