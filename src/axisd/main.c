@@ -252,6 +252,113 @@ remove_signal_source(guint id)
 	axis_plugin_thread_signals_changed();
 }
 
+/*
+ * (Main thread) SIGINT and SIGTERM, from before the daemon listens until
+ * serve() ends: one source for each the whole way.  Each step of the start
+ * once added sources of its own and removed them when it ended, which left
+ * gaps: a signal between two steps met the default action (GLib's handler
+ * goes with the last source of its signal) and ended the process at once,
+ * and one that came while a step's sources were going was dropped with them.
+ *
+ * A step that can be stopped says what a signal does while it runs
+ * (stop_watch_set()); between steps a signal is only kept.  The first one
+ * is kept in @requested, which each step looks at before it begins, and
+ * after it ends.  A step's function answers whether its source stays: as
+ * before, a step's own except the plugins' goes when it fires, so that a
+ * second signal ends the process.
+ */
+typedef struct
+{
+	guint        sigint_id;	/* 0 once gone */
+	guint        sigterm_id;
+	gboolean     requested;	/* a signal came */
+	GSourceFunc  func;	/* (nullable) what the step under way does with one */
+	gpointer     data;
+} StopWatch;
+
+static StopWatch stop_watch;
+
+static gboolean
+on_stop_signal(gpointer user_data)
+{
+	gint signum = GPOINTER_TO_INT(user_data);
+	gboolean stays = G_SOURCE_REMOVE;
+
+	if (stop_watch.func != NULL)
+		stays = stop_watch.func(stop_watch.data);
+	else if (!stop_watch.requested)
+		g_message("shutting down before serving");
+	stop_watch.requested = TRUE;
+	if (stays == G_SOURCE_REMOVE) {
+		if (signum == SIGINT)
+			stop_watch.sigint_id = 0;
+		else
+			stop_watch.sigterm_id = 0;
+		signal_fired();
+	}
+	return stays;
+}
+
+static void
+stop_watch_begin(void)
+{
+	memset(&stop_watch, 0, sizeof(stop_watch));
+	stop_watch.sigint_id = add_signal_source(SIGINT, on_stop_signal, GINT_TO_POINTER(SIGINT));
+	stop_watch.sigterm_id = add_signal_source(SIGTERM, on_stop_signal, GINT_TO_POINTER(SIGTERM));
+}
+
+/* What a signal does from now on (@func NULL: it is only kept, as between
+ * steps).  Returns whether one came already. */
+static gboolean
+stop_watch_set(
+	GSourceFunc func,
+	gpointer    data
+){
+	stop_watch.func = func;
+	stop_watch.data = data;
+	return stop_watch.requested;
+}
+
+/* Ends the watch; a signal from now on has the default action. */
+static void
+stop_watch_end(void)
+{
+	stop_watch_set(NULL, NULL);
+	if (stop_watch.sigint_id != 0)
+		remove_signal_source(stop_watch.sigint_id);
+	if (stop_watch.sigterm_id != 0)
+		remove_signal_source(stop_watch.sigterm_id);
+	stop_watch.sigint_id = 0;
+	stop_watch.sigterm_id = 0;
+	signals_settled();
+}
+
+#if defined(AXIS_DEBUG)
+/* (Debug builds, for the tests) AXIS_DEBUG_START_PAUSE_MS: the start waits
+ * that long once the modules and the job queue have started, before the
+ * daemon serves, with the main context running, as a step of the start that
+ * waits for an answer does.  A signal meanwhile comes between two steps: it
+ * must stop the daemon in order. */
+static void
+debug_start_pause(void)
+{
+	const gchar *text = g_getenv("AXIS_DEBUG_START_PAUSE_MS");
+	guint64 ms = 0;
+	gint64 until;
+
+	if (text == NULL || !g_ascii_string_to_unsigned(text, 10, 1, 60000, &ms, NULL))
+		return;
+	g_message("pausing %" G_GUINT64_FORMAT " ms before serving (AXIS_DEBUG_START_PAUSE_MS)", ms);
+	until = g_get_monotonic_time() + (gint64)ms * 1000;
+	while (g_get_monotonic_time() < until) {
+		while (g_main_context_iteration(NULL, FALSE))
+			;
+		g_usleep(10 * 1000);
+	}
+}
+#endif
+
+/* While the daemon serves: the main loop ends. */
 static gboolean
 on_signal(gpointer user_data)
 {
@@ -259,7 +366,6 @@ on_signal(gpointer user_data)
 
 	g_message("shutting down");
 	g_main_loop_quit(loop);
-	signal_fired();
 
 	return G_SOURCE_REMOVE;
 }
@@ -674,7 +780,13 @@ start_main(gpointer data)
 	 * (nothing reads them before this). */
 	if (!axis_db_migrate(pool, &work->error))
 		goto done;
+	/* A stop that came meanwhile ends the start here, as it would at the
+	 * end (wait_for_database()), only sooner. */
+	if (start_cancelled(work))
+		goto done;
 	work->schema = axis_db_schema_check(pool, NULL, work->schema_mode);
+	if (start_cancelled(work))
+		goto done;
 	if (!axis_profile_store_sync_builtins(pool, NULL, &work->error) ||
 	    !axis_quality_store_sync_builtins(pool, NULL, &work->error) ||
 	    !axis_meta_fill_every_name_key(pool, &work->error))
@@ -703,7 +815,6 @@ on_start_signal(gpointer user_data)
 	work->cancelled = TRUE;
 	g_cond_broadcast(&work->wake);
 	g_mutex_unlock(&work->lock);
-	signal_fired();
 
 	return G_SOURCE_REMOVE;
 }
@@ -789,11 +900,12 @@ pool_size_for(
 /*
  * Runs the main loop (the gate answering the probes) while the start thread
  * works.  SIGINT and SIGTERM cancel the wait between attempts; a connection
- * attempt or migration in progress is finished first (each is bounded, and a
- * migration is a transaction).  Returns the migrated pool and, in
+ * attempt, a migration or a check in progress is finished first (each is
+ * bounded, and a migration is a transaction), and the start ends after it,
+ * even when it was the last step.  Returns the migrated pool and, in
  * *@daemon_lock, the single-daemon lock, held, and in *@schema what the
- * schema check found; or %NULL: with *@stopped set when a signal ended the
- * wait, else with @error set.
+ * schema check found; or %NULL: with *@stopped set when a signal came before
+ * the start was done, else with @error set.
  */
 static AxisDbPool *
 wait_for_database(
@@ -807,8 +919,6 @@ wait_for_database(
 	g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
 	StartWork work;
 	GThread *thread;
-	guint sigint_id;
-	guint sigterm_id;
 
 	*stopped = FALSE;
 	*daemon_lock = NULL;
@@ -816,6 +926,11 @@ wait_for_database(
 	memset(&work, 0, sizeof(work));
 	if (!pool_size_for(config, &work.pool_size, error))
 		return NULL;
+	/* Told to stop already, while it began to listen. */
+	if (stop_watch.requested) {
+		*stopped = TRUE;
+		return NULL;
+	}
 	work.url = g_strdup(axis_config_get_database_url(config));
 	work.wait_s = axis_config_get_database_wait(config);
 	work.statement_timeout_ms = axis_config_get_database_statement_timeout(config) * 1000;
@@ -826,18 +941,26 @@ wait_for_database(
 	g_mutex_init(&work.lock);
 	g_cond_init(&work.wake);
 
-	sigint_id = add_signal_source(SIGINT, on_start_signal, &work);
-	sigterm_id = add_signal_source(SIGTERM, on_start_signal, &work);
+	stop_watch_set(on_start_signal, &work);
 	thread = g_thread_new("axis-start", start_main, &work);
 	g_main_loop_run(loop);
 	g_thread_join(thread);
 	/* start_finished() has run: nothing of @work is left on the loop. */
+	stop_watch_set(NULL, NULL);
+	signals_settled();
 
-	remove_signal_source(sigint_id);
-	remove_signal_source(sigterm_id);
-
+	/* A stop that came during the last step, which is finished first, is
+	 * not forgotten: the start ends as for one that came before it.  (One
+	 * that comes from now on is seen by the next step, or the main loop.) */
+	if (stop_watch.requested && work.pool != NULL) {
+		/* The lock uses the pool's settings: it goes first. */
+		axis_daemon_lock_free(work.daemon_lock);
+		work.daemon_lock = NULL;
+		axis_db_pool_free(work.pool);
+		work.pool = NULL;
+	}
 	if (work.pool == NULL) {
-		if (work.cancelled)
+		if (work.cancelled || stop_watch.requested)
 			*stopped = TRUE;
 		else if (work.error != NULL)
 			g_propagate_error(error, g_steal_pointer(&work.error));
@@ -1056,7 +1179,8 @@ on_making_signal(gpointer data)
 }
 
 /* Loading and compiling takes as long as it takes: meanwhile the gate answers
- * (/livez), and a signal ends it. */
+ * (/livez), and a signal ends it.  Nothing is loaded after a signal that came
+ * before. */
 static AxisPluginManager *
 make_plugins(
 	AxisPluginConfig  *config,
@@ -1064,19 +1188,26 @@ make_plugins(
 	GError           **error
 ){
 	PluginsMaking making = { config, NULL, NULL, 0, 0 };
-	guint sigint_id = add_signal_source(SIGINT, on_making_signal, &making);
-	guint sigterm_id = add_signal_source(SIGTERM, on_making_signal, &making);
 	GThread *thread;
 
+	*stopped = FALSE;
+	if (stop_watch_set(on_making_signal, &making)) {
+		stop_watch_set(NULL, NULL);
+		*stopped = TRUE;
+		return NULL;
+	}
+	g_info("loading the plugins");
 	config->stop = &making.stopped;
 	thread = g_thread_new("axis-plugins", make_plugins_thread, &making);
 	while (!g_atomic_int_get(&making.done))
 		g_main_context_iteration(NULL, TRUE);
 	g_thread_join(thread);
 	config->stop = NULL;
-	remove_signal_source(sigint_id);
-	remove_signal_source(sigterm_id);
-	*stopped = making.stopped != 0;
+	stop_watch_set(NULL, NULL);
+	signals_settled();
+	if (making.stopped != 0)
+		g_message("shutting down while the plugins were loaded");
+	*stopped = making.stopped != 0 || stop_watch.requested;
 	if (making.error != NULL)
 		g_propagate_error(error, making.error);
 	return making.manager;
@@ -1379,8 +1510,6 @@ serve(
 	Listeners listeners;
 	Probes probes;
 	Serving serving;
-	guint sigint_id;
-	guint sigterm_id;
 
 	*pool_in_use = FALSE;
 	memset(&serving, 0, sizeof(serving));
@@ -1503,7 +1632,6 @@ serve(
 		plugins = make_plugins(&plugin_config, &stopped, error);
 		plugins_end.manager = plugins;
 		if (stopped) {
-			g_message("shutting down while the plugins were loaded");
 			htmx_server_stop(server);
 			return 0;
 		}
@@ -2100,28 +2228,33 @@ serve(
 	axis_web_dashboard_start(web);
 	if (plugins != NULL)
 		axis_plugin_manager_start(plugins);
+#if defined(AXIS_DEBUG)
+	debug_start_pause();
+#endif
 
-	sigint_id = add_signal_source(SIGINT, on_signal, loop);
-	sigterm_id = add_signal_source(SIGTERM, on_signal, loop);
-
-	/* Everything is in place: the gate lets requests through from here,
-	 * bodies too, and the lock is watched (its watcher may close the gate
-	 * again). */
-	serving.limits = axis_web_limits_get(server);
-	axis_web_limits_set_bodies(serving.limits, TRUE);
-	g_atomic_int_set(&gate->phase, START_SERVING);
-	serving.daemon_lock = daemon_lock;
-	serving.jobs = jobs;
-	serving.plugins = plugins;
-	serving.web = plugins != NULL && axis_config_get_plugins_enabled(config) ? web : NULL;
-	serving.worker_api = worker_api;
-	serving.gate = gate;
-	serving.loop = loop;
-	axis_daemon_lock_watch(daemon_lock, &lock_hooks, &serving);
-	g_message("listening on %s:%u",
-		axis_config_get_host(config), (guint)axis_config_get_port(config));
-	axis_worker_builtin_start(built_in);
-	g_main_loop_run(loop);
+	/* From here a signal ends the main loop.  One that came while the
+	 * modules started was kept (stop_watch): the daemon then stops before
+	 * it opens the gate, the same way as it stops from serving. */
+	if (!stop_watch_set(on_signal, loop)) {
+		/* Everything is in place: the gate lets requests through from
+		 * here, bodies too, and the lock is watched (its watcher may close
+		 * the gate again). */
+		serving.limits = axis_web_limits_get(server);
+		axis_web_limits_set_bodies(serving.limits, TRUE);
+		g_atomic_int_set(&gate->phase, START_SERVING);
+		serving.daemon_lock = daemon_lock;
+		serving.jobs = jobs;
+		serving.plugins = plugins;
+		serving.web = plugins != NULL && axis_config_get_plugins_enabled(config) ? web : NULL;
+		serving.worker_api = worker_api;
+		serving.gate = gate;
+		serving.loop = loop;
+		axis_daemon_lock_watch(daemon_lock, &lock_hooks, &serving);
+		g_message("listening on %s:%u",
+			axis_config_get_host(config), (guint)axis_config_get_port(config));
+		axis_worker_builtin_start(built_in);
+		g_main_loop_run(loop);
+	}
 	/* (A signal's source that fired is gone by now: the plugins' last calls
 	 * are checked against the handlers as they are.) */
 	signals_settled();
@@ -2300,8 +2433,8 @@ serve(
 	}
 	built_in = NULL;
 
-	remove_signal_source(sigint_id);
-	remove_signal_source(sigterm_id);
+	/* (@loop goes with this function.) */
+	stop_watch_end();
 	/* What the lock's watcher left on the loop refers to @serving. */
 	while (g_main_context_iteration(NULL, FALSE))
 		;
@@ -2790,7 +2923,11 @@ main(int argc, char **argv)
 	}
 	open_log_files(config);
 
+	/* SIGINT and SIGTERM stop it in order from here, whichever step of the
+	 * start they come in. */
+	stop_watch_begin();
 	status = run(config, data, &error);
+	stop_watch_end();
 	axis_outbound_watch_stop();
 	if (status != 0)
 		g_critical("%s", error->message);
