@@ -91,8 +91,9 @@ axis_web_settings_presets_row(
 	htmx_element_add_class(HTMX_ELEMENT(buttons), "actions");
 	for (i = 0; i < G_N_ELEMENTS(presets); i++) {
 		HtmxNode *form = axis_web_auth_post_form(request, "/admin/settings/history/keep");
-		HtmxNode *button = axis_web_auth_button(presets[i].label,
-			(gint)i == current ? "button-primary" : "button-quiet");
+		/* (The choice in force is marked by "preset-current", not by the main
+		 * look: a card has one main button, and here it is Save.) */
+		HtmxNode *button = axis_web_auth_button(presets[i].label, "button-quiet");
 
 		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 		htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
