@@ -37,6 +37,7 @@
 #include "axis-test-storage.h"
 #include "api/axis-worker-proto.h"
 #include "api/axis-worker-store.h"
+#include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
 #include "library/axis-analysis.h"
 #include "probe/axis-probe.h"
@@ -4248,14 +4249,17 @@ test_estimates_encoder_family(Fixture *fx, gconstpointer data)
 /*
  * The worker "garage" takes @conversion, as claim_and_encode() does, and
  * reports that its encode was stopped because its output would not have
- * been smaller: the output reached the file's size with @share of it read.
- * The daemon's own handling of the report, in its transaction.
+ * been smaller, with @read and @written (fractions of the file's size).
+ * The daemon's own handling of the report, in its transaction, committed
+ * when it took it; its answer.
  */
-static void
-claim_and_stop(
-	Fixture *fx,
-	gint64   conversion,
-	gdouble  share
+static gboolean
+claim_and_report(
+	Fixture  *fx,
+	gint64    conversion,
+	gdouble   read,
+	gdouble   written,
+	GError  **out
 ){
 	g_autoptr(GError) error = NULL;
 	g_autoptr(AxisConvertWork) work = NULL;
@@ -4265,6 +4269,7 @@ claim_and_stop(
 	AxisConvertResult result;
 	AxisDbConn *conn;
 	gboolean permanent = FALSE;
+	gboolean taken;
 
 	memset(&claim, 0, sizeof(claim));
 	claim.id = N(fx, "SELECT job_id FROM conversion WHERE id = %" G_GINT64_FORMAT, conversion);
@@ -4279,15 +4284,80 @@ claim_and_stop(
 	memset(&result, 0, sizeof(result));
 	result.output = work->output;
 	result.not_smaller = TRUE;
-	result.size = work->size;
-	result.read = (gint64)((gdouble)work->size * share);
+	result.size = (gint64)((gdouble)work->size * written);
+	result.read = (gint64)((gdouble)work->size * read);
 	g_assert_true(axis_db_conn_begin(conn, &error));
-	if (!axis_conversions_encoded(fx->conv, conn, claim.id, &result, "garage", &error) ||
-	    !axis_db_conn_commit(conn, &error))
-		g_error("the encode of conversion %" G_GINT64_FORMAT ": %s", conversion, error->message);
+	taken = axis_conversions_encoded(fx->conv, conn, claim.id, &result, "garage", out);
+	if (taken)
+		g_assert_true(axis_db_conn_commit(conn, &error));
+	else
+		g_assert_true(axis_db_conn_rollback(conn, &error));
+	g_assert_no_error(error);
 	axis_db_pool_release(fx->t->pool, conn);
+	return taken;
+}
+
+/* The same, stopped at the file's size with @share of it read. */
+static void
+claim_and_stop(
+	Fixture *fx,
+	gint64   conversion,
+	gdouble  share
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!claim_and_report(fx, conversion, share, 1.0, &error))
+		g_error("the encode of conversion %" G_GINT64_FORMAT ": %s", conversion, error->message);
 	g_assert_cmpstr(Q(fx, "SELECT state || ' ' || failed_check FROM conversion WHERE id = %" G_GINT64_FORMAT,
 		conversion), ==, "rejected 9");
+}
+
+/*
+ * Spec (worker-protocol): The result of an encode that would not have been
+ * smaller.  The daemon does not take figures that do not hold: more written
+ * than the file's size, more read than written, or an early stop whose
+ * output was not on its way past the file's size (written below 1.1 times
+ * what was read, or less than a quarter read).  Refused as malformed, the
+ * conversion is as it was; an early stop that holds is taken.
+ */
+static void
+test_not_smaller_figures(Fixture *fx, gconstpointer data)
+{
+	static const struct { gdouble read; gdouble written; } wrong[] = {
+		{ 0.6, 1.1 },	/* more than the file */
+		{ 0.6, 0.5 },	/* more read than written */
+		{ 0.5, 0.52 },	/* not on its way past it */
+		{ 0.2, 0.3 },	/* too little read */
+	};
+	gint64 run;
+	gint64 conversion;
+	guint i;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	settle(fx);
+	run = make_run(fx, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, fx->space_saver);
+	start(fx, run, AXIS_CONVERSION_TRIAL);
+	step(fx);
+	conversion = asked_conversion(fx, run, "Lantern Hill (2001).mkv");
+	for (i = 0; i < G_N_ELEMENTS(wrong); i++) {
+		g_autoptr(GError) error = NULL;
+
+		if (claim_and_report(fx, conversion, wrong[i].read, wrong[i].written, &error))
+			g_error("the figures %.2f read, %.2f written were taken", wrong[i].read, wrong[i].written);
+		g_assert_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID);
+		g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion WHERE id = %" G_GINT64_FORMAT
+			" AND not_smaller_read IS NULL AND state <> 'rejected'", conversion), ==, 1);
+	}
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_memory"), ==, 0);
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(claim_and_report(fx, conversion, 0.5, 0.6, &error));
+		g_assert_no_error(error);
+	}
+	g_assert_nonnull(strstr(Q(fx, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT, conversion),
+		"Its encode was stopped early: after 50% of the file"));
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_memory WHERE reason = 'not_smaller'"), ==, 1);
 }
 
 /* The one reason code (and the skip's text) of @run's entry named @name. */
@@ -6020,6 +6090,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/not-smaller/skipped", Fixture, NULL, test_not_smaller_skipped);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/not-smaller/alike", Fixture, NULL, test_not_smaller_alike);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/not-smaller/corrects", Fixture, NULL, test_not_smaller_corrects);
+	AXIS_TEST_ADD_DB_CASE("/conversion-runs/not-smaller/figures", Fixture, NULL, test_not_smaller_figures);
 
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/kept/by-choice", Fixture, NULL, test_kept_by_choice);
 	AXIS_TEST_ADD_DB_CASE("/conversion-runs/kept/trials-then-replace", Fixture, NULL, test_kept_trials_then_replace);
