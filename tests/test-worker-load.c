@@ -530,6 +530,8 @@ test_config(void)
 		{ "ffmpeg_threads = 65\n", NULL, NULL, "is not a number of threads from 1 to 64 (0: ffmpeg's own choice)" },
 		{ "ffmpeg_threads = -2\n", NULL, NULL, "is not a number of threads from 1 to 64" },
 		{ NULL, "AXIS_WORKER_FFMPEG_THREADS", "four", "AXIS_WORKER_FFMPEG_THREADS is not a number of threads" },
+		{ "encode_memory = 0\n", NULL, NULL, "is not a number of GiB from 1 to 256" },
+		{ NULL, "AXIS_WORKER_ENCODE_MEMORY", "lots", "AXIS_WORKER_ENCODE_MEMORY is not a number of GiB" },
 		{ "decode_on_gpu = sometimes\n", NULL, NULL, "worker.decode_on_gpu in" },
 		{ NULL, "AXIS_WORKER_DECODE_ON_GPU", "cuda", "AXIS_WORKER_DECODE_ON_GPU is not true or false" }
 	};

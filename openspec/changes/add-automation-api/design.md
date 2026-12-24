@@ -92,7 +92,7 @@ A change of password does not end a token. A token is a credential made on purpo
 
 Alternatives:
 
-- **Scopes by area** (titles, movies, series, downloads). Rejected for 1.1: every acting call is acquisition, so an area scope would not separate anything that matters. A later scope for what removes (a download, a grab given up) is planned, and it is never implied by "act".
+- **Scopes by area** (titles, movies, series, downloads). Rejected for 1.1: every acting call is acquisition, so an area scope would not separate anything that matters. A later scope for what removes (a download, a grab given up) is planned, and it is never implied by "act". The first is `replace` (add-conversion-api): proving a conversion profile, accepting a folder's unknown playback verdict and starting a run that replaces, and so deletes, originals.
 - **A scope that is only "act" without "read".** Rejected: an agent cannot act well without reading.
 - **No expiry.** Rejected as a default; offered as a choice.
 - **Tokens that end with the maker's sessions (an epoch).** Rejected: a password change would stop every agent.
@@ -342,7 +342,7 @@ An MCP server is not in this change. What makes a thin one easy, and is in the d
 - Stable `operationId`s, verb first, in snake case: they become tool names.
 - Descriptions written for a model: what the call does, when to use it, what it costs (`x-axis-effects`), and what to call next.
 - Each operation's input as one self-contained schema (path, query and body members, no recursive references), which is what a tool's input schema is.
-- The scope as a hint: `read` gives `readOnlyHint`; nothing in 1.1 is destructive, so `destructiveHint` is false everywhere; the natural-key note gives `idempotentHint`; effects that reach outside services give `openWorldHint`.
+- The scope as a hint: `read` gives `readOnlyHint`; nothing in 1.1 is destructive, so `destructiveHint` is false everywhere (add-conversion-api: an operation marked `x-axis-destructive`, `start_conversion_run`, gives `destructiveHint`); the natural-key note gives `idempotentHint`; effects that reach outside services give `openWorldHint`.
 - One long-running shape: a tool calls with `Prefer: wait=60` and, on 202, calls `get_operation`.
 - Untrusted members marked, so the server can wrap them as data, not instructions.
 - Errors with stable codes and `wait`, which a model can act on.
@@ -435,7 +435,7 @@ A **"Read and act"** token can, besides:
 
 It **cannot**:
 
-- Delete anything: a file, a library folder, a download, its data, a title, a recycled file. No operation exists for it.
+- Delete anything: a file, a library folder, a download, its data, a title, a recycled file. No operation exists for it. (add-conversion-api: a token of the scope `replace`, which "act" never implies, can start a run that replaces originals, each deleted once its conversion passes its checks, and resume conversion work while replacing work waits. A token of "Read and act" cannot.)
 - Grab a release the profile rejects, a release that Axis's own search of that title did not list, or grab by hand or by force.
 - Name a path, an address, an indexer, a download client or a file. Every input is an identifier Axis gave, a number, a boolean, a word from a fixed list, or the title query, which goes only to the details provider.
 - Approve or decline a request, change monitoring, edit a profile, a library folder, a setting, an account or a token: no operation in 1.1.

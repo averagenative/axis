@@ -373,6 +373,43 @@ axis_user_store_delete(
 	GError      **error
 );
 
+/* Why the accounts' store asks for an account's API tokens to be revoked
+ * (add-automation-api): its account is being disabled, its role is no
+ * longer an administrator's, or it is being deleted. */
+typedef enum
+{
+	AXIS_USER_REVOKE_DISABLED,
+	AXIS_USER_REVOKE_DEMOTED,
+	AXIS_USER_REVOKE_DELETED
+} AxisUserRevoke;
+
+/**
+ * AxisUserRevokeFunc:
+ * @conn: the connection of the change, inside its transaction
+ *
+ * Revokes every API token the account @id made, in memory first and then
+ * with @conn, so that the revocation commits or rolls back with the change.
+ * %FALSE fails the change.
+ */
+typedef gboolean (*AxisUserRevokeFunc)(AxisDbConn *conn, gint64 id, AxisUserRevoke why, gpointer user_data,
+                                       GError **error);
+
+/**
+ * axis_user_store_set_revoke_func:
+ * @func: (nullable): what revokes an account's API tokens; %NULL: nothing
+ *
+ * Set once by the daemon when its API tokens are loaded
+ * (api/axis-api-tokens.h), and cleared before they are freed.  Called by
+ * axis_user_store_set_disabled() (disabling), axis_user_store_set_role()
+ * (an administrator given another role) and axis_user_store_delete(), with
+ * the accounts' lock held.  Any thread.
+ */
+void
+axis_user_store_set_revoke_func(
+	AxisUserRevokeFunc func,
+	gpointer           user_data
+);
+
 G_END_DECLS
 
 #endif /* AXIS_USER_STORE_H */

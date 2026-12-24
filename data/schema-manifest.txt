@@ -24,6 +24,27 @@ column	analysis_snapshot.took_ms	type=integer	null=no	default=	identity=	generat
 column	analysis_snapshot.trigger	type=text	null=no	default=	identity=	generated=
 column	analysis_snapshot.volumes_total	type=bigint	null=yes	default=	identity=	generated=
 column	analysis_snapshot.volumes_used	type=bigint	null=yes	default=	identity=	generated=
+column	api_token.created_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	api_token.expires_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	api_token.id	type=bigint	null=no	default=	identity=always	generated=
+column	api_token.last_address	type=text	null=yes	default=	identity=	generated=
+column	api_token.last_used_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	api_token.made_by	type=bigint	null=yes	default=	identity=	generated=
+column	api_token.made_by_name	type=text	null=no	default=	identity=	generated=
+column	api_token.name	type=text	null=no	default=	identity=	generated=
+column	api_token.revoked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	api_token.revoked_by	type=text	null=yes	default=	identity=	generated=
+column	api_token.revoked_reason	type=text	null=yes	default=	identity=	generated=
+column	api_token.scopes	type=text[]	null=no	default=	identity=	generated=
+column	api_token.token_hash	type=text	null=no	default=	identity=	generated=
+column	api_token_use.address	type=text	null=yes	default=	identity=	generated=
+column	api_token_use.ended_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	api_token_use.id	type=bigint	null=no	default=	identity=always	generated=
+column	api_token_use.operation	type=text	null=no	default=	identity=	generated=
+column	api_token_use.outcome	type=text	null=yes	default=	identity=	generated=
+column	api_token_use.started_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	api_token_use.target	type=text	null=yes	default=	identity=	generated=
+column	api_token_use.token_id	type=bigint	null=no	default=	identity=	generated=
 column	app_user.add_defaults	type=jsonb	null=no	default='{}'::jsonb	identity=	generated=
 column	app_user.auth_epoch	type=integer	null=no	default=0	identity=	generated=
 column	app_user.books_in_hand	type=boolean	null=no	default=false	identity=	generated=
@@ -697,6 +718,11 @@ column	compat_evidence.profile	type=text	null=yes	default=	identity=	generated=
 column	compat_evidence.res_class	type=text	null=yes	default=	identity=	generated=
 column	compat_evidence.session_id	type=bigint	null=no	default=	identity=	generated=
 column	compat_evidence.stated_reason	type=text	null=yes	default=	identity=	generated=
+column	compat_folder_acceptance.accepted_at	type=timestamp with time zone	null=no	default=now()	identity=	generated=
+column	compat_folder_acceptance.accepted_by	type=text	null=no	default=	identity=	generated=
+column	compat_folder_acceptance.profile_id	type=bigint	null=no	default=	identity=	generated=
+column	compat_folder_acceptance.revision_id	type=bigint	null=no	default=	identity=	generated=
+column	compat_folder_acceptance.root_id	type=bigint	null=no	default=	identity=	generated=
 column	compat_library.folders	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	compat_library.key	type=text	null=no	default=	identity=	generated=
 column	compat_library.kind	type=text	null=no	default=	identity=	generated=
@@ -2453,6 +2479,25 @@ constraint	analysis_snapshot.analysis_snapshot_objects	type=check	definition=CHE
 constraint	analysis_snapshot.analysis_snapshot_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	analysis_snapshot.analysis_snapshot_sane	type=check	definition=CHECK paths >= 0 AND bytes >= 0 AND took_ms >= 0	deferrable=no	valid=yes
 constraint	analysis_snapshot.analysis_snapshot_trigger_known	type=check	definition=CHECK trigger = ANY ARRAY['schedule'::text, 'request'::text, 'direct'::text]	deferrable=no	valid=yes
+constraint	api_token.api_token_address_form	type=check	definition=CHECK last_address IS NULL OR char_lengthlast_address >= 1 AND char_lengthlast_address <= 64 AND last_address !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	api_token.api_token_ends_after_made	type=check	definition=CHECK expires_at IS NULL OR expires_at > created_at	deferrable=no	valid=yes
+constraint	api_token.api_token_hash_form	type=check	definition=CHECK token_hash ~ '^[0-9a-f]{64}$'::text	deferrable=no	valid=yes
+constraint	api_token.api_token_hash_unique	type=unique	columns=token_hash	nulls=distinct	deferrable=no	valid=yes
+constraint	api_token.api_token_made_by_fkey	type=foreign key	columns=made_by	references=app_user (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	api_token.api_token_maker_name_form	type=check	definition=CHECK char_lengthmade_by_name >= 1 AND char_lengthmade_by_name <= 64 AND made_by_name !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	api_token.api_token_name_form	type=check	definition=CHECK name ~ '^[a-z][a-z0-9-]{0,31}$'::text	deferrable=no	valid=yes
+constraint	api_token.api_token_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	api_token.api_token_revoked_by_form	type=check	definition=CHECK revoked_by IS NULL OR char_lengthrevoked_by >= 1 AND char_lengthrevoked_by <= 64 AND revoked_by !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	api_token.api_token_revoked_complete	type=check	definition=CHECK revoked_at IS NULL = revoked_by IS NULL AND revoked_at IS NULL = revoked_reason IS NULL	deferrable=no	valid=yes
+constraint	api_token.api_token_revoked_reason_known	type=check	definition=CHECK revoked_reason IS NULL OR revoked_reason = ANY ARRAY['by-hand'::text, 'maker-disabled'::text, 'maker-demoted'::text, 'maker-deleted'::text, 'seen-in-address'::text]	deferrable=no	valid=yes
+constraint	api_token.api_token_scopes_known	type=check	definition=CHECK scopes = ARRAY['read'::text] OR scopes = ARRAY['read'::text, 'act'::text] OR scopes = ARRAY['read'::text, 'act'::text, 'replace'::text]	deferrable=no	valid=yes
+constraint	api_token_use.api_token_use_address_form	type=check	definition=CHECK address IS NULL OR char_lengthaddress >= 1 AND char_lengthaddress <= 64 AND address !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	api_token_use.api_token_use_ended_complete	type=check	definition=CHECK ended_at IS NULL = outcome IS NULL	deferrable=no	valid=yes
+constraint	api_token_use.api_token_use_operation_form	type=check	definition=CHECK operation ~ '^[a-z][a-z0-9_]{0,63}$'::text	deferrable=no	valid=yes
+constraint	api_token_use.api_token_use_outcome_form	type=check	definition=CHECK outcome IS NULL OR outcome ~ '^[a-z][a-z0-9-]{0,39}$'::text	deferrable=no	valid=yes
+constraint	api_token_use.api_token_use_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
+constraint	api_token_use.api_token_use_target_form	type=check	definition=CHECK target IS NULL OR char_lengthtarget >= 1 AND char_lengthtarget <= 200 AND target !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	api_token_use.api_token_use_token_id_fkey	type=foreign key	columns=token_id	references=api_token (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	app_user.app_user_add_defaults_object	type=check	definition=CHECK jsonb_typeofadd_defaults = 'object'::text	deferrable=no	valid=yes
 constraint	app_user.app_user_password_is_argon2id	type=check	definition=CHECK password_hash ~~ '$argon2id$%'::text	deferrable=no	valid=yes
 constraint	app_user.app_user_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
@@ -2703,6 +2748,11 @@ constraint	compat_evidence.compat_evidence_form	type=check	definition=CHECK kind
 constraint	compat_evidence.compat_evidence_pkey	type=primary key	columns=session_id, kind, failed_property	nulls=distinct	deferrable=no	valid=yes
 constraint	compat_evidence.compat_evidence_reason	type=check	definition=CHECK stated_reason IS NULL OR char_lengthstated_reason <= 64	deferrable=no	valid=yes
 constraint	compat_evidence.compat_evidence_session_id_fkey	type=foreign key	columns=session_id	references=compat_session (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_form	type=check	definition=CHECK char_lengthaccepted_by >= 1 AND char_lengthaccepted_by <= 200 AND accepted_by !~ '[\x01-\x1f\x7f]'::text	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_pkey	type=primary key	columns=root_id, profile_id	nulls=distinct	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_profile_id_fkey	type=foreign key	columns=profile_id	references=conversion_profile (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_revision	type=foreign key	columns=revision_id, profile_id	references=conversion_profile_revision (id, profile_id)	on update=no action	on delete=restrict	match=simple	deferrable=no	valid=yes
+constraint	compat_folder_acceptance.compat_folder_acceptance_root_id_fkey	type=foreign key	columns=root_id	references=library_root (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	compat_library.compat_library_form	type=check	definition=CHECK key ~ '^[A-Za-z0-9_.:-]{1,128}$'::text AND kind = ANY ARRAY['movie'::text, 'show'::text, 'artist'::text, 'other'::text] AND title IS NULL OR char_lengthtitle <= 128 AND cardinalityfolders <= 32	deferrable=no	valid=yes
 constraint	compat_library.compat_library_kind	type=check	definition=CHECK server_kind ~ '^[a-z][a-z0-9]{0,15}$'::text	deferrable=no	valid=yes
 constraint	compat_library.compat_library_pkey	type=primary key	columns=server_kind, key	nulls=distinct	deferrable=no	valid=yes
@@ -2773,7 +2823,7 @@ constraint	conversion.conversion_verdict_accepted	type=check	definition=CHECK ve
 constraint	conversion.conversion_verifier_form	type=check	definition=CHECK verifier IS NULL OR verifier ~ '^[a-z][a-z0-9-]{0,47}$'::text	deferrable=no	valid=yes
 constraint	conversion.conversion_volume_id_fkey	type=foreign key	columns=volume_id	references=volume (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_check.conversion_check_conversion_id_fkey	type=foreign key	columns=conversion_id	references=conversion (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
-constraint	conversion_check.conversion_check_form	type=check	definition=CHECK number >= 1 AND number <= 10 AND result = ANY ARRAY['passed'::text, 'failed'::text, 'skipped'::text] AND char_lengthdetail <= 2000	deferrable=no	valid=yes
+constraint	conversion_check.conversion_check_form	type=check	definition=CHECK number >= 1 AND number <= 10 AND result = ANY ARRAY['passed'::text, 'failed'::text, 'skipped'::text, 'not_made'::text] AND char_lengthdetail <= 2000	deferrable=no	valid=yes
 constraint	conversion_check.conversion_check_pkey	type=primary key	columns=conversion_id, number	nulls=distinct	deferrable=no	valid=yes
 constraint	conversion_leftover.conversion_leftover_form	type=check	definition=CHECK octet_lengthname >= 1 AND octet_lengthname <= 1020 AND size >= 0	deferrable=no	valid=yes
 constraint	conversion_leftover.conversion_leftover_pkey	type=primary key	columns=volume_id, name	nulls=distinct	deferrable=no	valid=yes
@@ -3620,6 +3670,9 @@ function	series_grab_closed()	returns=trigger	language=plpgsql	volatility=volati
 function	series_stamp_source()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=c6e6ebeb54331abefb96ee439e3e5f1b0616355d752347514af80c9c102747f0
 function	stamp_wanted_at()	returns=trigger	language=plpgsql	volatility=volatile	strict=no	security=invoker	body=5f5be8b3a7f505564ff6da4d805f35435d1a63fb2cff3bb80da1bf8395b8b673
 index	analysis_snapshot.analysis_snapshot_taken_idx	unique=no	definition=USING btree (taken_at DESC)	valid=yes
+index	api_token.api_token_active_name_idx	unique=yes	definition=USING btree (name) WHERE (revoked_at IS NULL)	valid=yes
+index	api_token.api_token_made_by_idx	unique=no	definition=USING btree (made_by) WHERE (revoked_at IS NULL)	valid=yes
+index	api_token_use.api_token_use_token_started_idx	unique=no	definition=USING btree (token_id, started_at)	valid=yes
 index	app_user.app_user_one_setup_admin_idx	unique=yes	definition=USING btree (setup_admin) WHERE setup_admin	valid=yes
 index	arr_brought.arr_brought_movie	unique=no	definition=USING btree (movie_id) WHERE (movie_id IS NOT NULL)	valid=yes
 index	arr_brought.arr_brought_series	unique=no	definition=USING btree (series_id) WHERE (series_id IS NOT NULL)	valid=yes
@@ -3955,6 +4008,8 @@ index	youtube_video.youtube_video_recent	unique=no	definition=USING btree (updat
 index	youtube_video.youtube_video_root	unique=no	definition=USING btree (root_id) WHERE (root_id IS NOT NULL)	valid=yes
 index	youtube_video.youtube_video_volume	unique=no	definition=USING btree (volume_id) WHERE (volume_id IS NOT NULL)	valid=yes
 sequence	analysis_snapshot.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	api_token.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
+sequence	api_token_use.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	app_user.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	arr_brought.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 sequence	arr_plan.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
@@ -4041,6 +4096,8 @@ sequence	volume.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807
 sequence	worker.id	type=bigint	increment=1	minimum=1	maximum=9223372036854775807	cycle=no
 table	analysis_fact
 table	analysis_snapshot
+table	api_token
+table	api_token_use
 table	app_user
 table	arr_brought
 table	arr_plan
@@ -4086,6 +4143,7 @@ table	book_source_use
 table	book_source_way
 table	compat_device
 table	compat_evidence
+table	compat_folder_acceptance
 table	compat_library
 table	compat_notify
 table	compat_path_map

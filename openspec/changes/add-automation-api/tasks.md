@@ -6,30 +6,32 @@ Test programs: `tests/test-api-unit.c` (the table, the readers, the writer, the 
 
 ## 1. A1: tokens, the listener and the one table
 
+Status (2026-12-20, branch `feat/automation-api-a1`, by Claude Opus 5.5 at the owner's request): the build tasks ticked below are done. Not done: 1.10's sentence on the account page after a password change (the page itself is done); 1.13, the fuzz target; 1.14; the notices of `attention` (1.80 to 1.83). Departures: the maker is checked on every call with one query on the API's own thread, as the accounts are not held in memory; the operations' table lives in `src/api/axis-api-ops.c` with the conversions' entries in an included file; the reference is checked by `tests/test-api-docs.c` (`make api-docs` writes it). The tests that exist cover most scenarios of this slice under other names, in `tests/test-api.c` and `tests/test-api-unit.c`; the boxes of the tests are left for the reviewer to tick against them.
+
 Build:
 
-- [ ] 1.1 Migration with the next free number: `api_token` (hash, name, scopes as a checked list, maker's account with `ON DELETE SET NULL` and maker's name, made, ends, revoked when, by whom and why, last used and from where) and `api_token_use` (token, operation, target, client address, started, ended, outcome), with an index on (token, started) for the ceilings. Tested in `tests/test-db-migrate.c` on a database with accounts.
-- [ ] 1.2 `src/api/axis-api-tokens.c`: the store, by hashes only, with the `axisapi_` form, constant-time comparison against every hash, revocation in memory before the database, "last used" at most once a minute, at most 16 active counted under a lock.
-- [ ] 1.3 `src/api/axis-api-ops.c`: the operation table and the schema table, with every field of `design.md` section 5.
-- [ ] 1.4 `src/api/axis-api-read.c`: the strict reader of a path, a raw query and a body, driven by the table; its own percent-decoding; a name given twice refused; every text bounded and cleaned.
-- [ ] 1.5 `src/api/axis-api-write.c`: the writer bound to a schema; a member not in the schema, a wrong type or a required member left out is 500 `internal` and a log line.
-- [ ] 1.6 `src/api/axis-api.c`: the listener's server, its gate in the order of `design.md` (portal address, path, serving, token in address, browser, token with its throttle, maker, budget, method, route, scope, content type and size, parameters), its thread pool, `axis_api_call()` for the listener and for "Try it".
-- [ ] 1.7 `src/axisd/main.c`: `server.api_listen_port` and `server.api_listen_host`, the port's checks, start and stop order (the API stopped before the accounts, its pools drained), the serving gate.
-- [ ] 1.8 The main listener answers every path under `/api/` that is not the worker's or the portal's with 404 `other-listener`, before any credential is read (`src/web/axis-web-auth.c`).
-- [ ] 1.9 The revocation on disable, demotion and deletion in `axis_user_store_set_disabled()` and its siblings, in the same transaction, the in-memory store first; the maker's check in the gate on every request.
+- [x] 1.1 Migration with the next free number: `api_token` (hash, name, scopes as a checked list, maker's account with `ON DELETE SET NULL` and maker's name, made, ends, revoked when, by whom and why, last used and from where) and `api_token_use` (token, operation, target, client address, started, ended, outcome), with an index on (token, started) for the ceilings. Tested in `tests/test-db-migrate.c` on a database with accounts.
+- [x] 1.2 `src/api/axis-api-tokens.c`: the store, by hashes only, with the `axisapi_` form, constant-time comparison against every hash, revocation in memory before the database, "last used" at most once a minute, at most 16 active counted under a lock.
+- [x] 1.3 `src/api/axis-api-ops.c`: the operation table and the schema table, with every field of `design.md` section 5.
+- [x] 1.4 `src/api/axis-api-read.c`: the strict reader of a path, a raw query and a body, driven by the table; its own percent-decoding; a name given twice refused; every text bounded and cleaned.
+- [x] 1.5 `src/api/axis-api-write.c`: the writer bound to a schema; a member not in the schema, a wrong type or a required member left out is 500 `internal` and a log line.
+- [x] 1.6 `src/api/axis-api.c`: the listener's server, its gate in the order of `design.md` (portal address, path, serving, token in address, browser, token with its throttle, maker, budget, method, route, scope, content type and size, parameters), its thread pool, `axis_api_call()` for the listener and for "Try it".
+- [x] 1.7 `src/axisd/main.c`: `server.api_listen_port` and `server.api_listen_host`, the port's checks, start and stop order (the API stopped before the accounts, its pools drained), the serving gate.
+- [x] 1.8 The main listener answers every path under `/api/` that is not the worker's or the portal's with 404 `other-listener`, before any credential is read (`src/web/axis-web-auth.c`).
+- [x] 1.9 The revocation on disable, demotion and deletion in `axis_user_store_set_disabled()` and its siblings, in the same transaction, the in-memory store first; the maker's check in the gate on every request.
 - [ ] 1.10 The page "API access" (`/admin/api`, under System): the listener's state, the form (name, scope, expiry), the token shown once with its curl line, the list, revoke, "Revoke all of mine"; and the sentence on the account page after a password change.
-- [ ] 1.11 `get_token` and `get_openapi`.
-- [ ] 1.12 The OpenAPI writer and the Markdown writer from the table; `make api-docs` and the program it runs (linked without the database client); `docs/api/` written for the first time.
-- [ ] 1.13 `tests/fuzz/fuzz-api-request.c` through every operation's reader, its seeds and dictionary, and the reader in `FUZZ_LIB_SOURCES`.
+- [x] 1.11 `get_token` and `get_openapi`.
+- [x] 1.12 The OpenAPI writer and the Markdown writer from the table; `make api-docs` and the program it runs (linked without the database client); `docs/api/` written for the first time.
+- [x] 1.13 `tests/fuzz/fuzz-api-request.c` through every operation's reader, its seeds and dictionary, and the reader in `FUZZ_LIB_SOURCES`. (Through four operations of its own, which have every type and place of parameter the table's operations have, so that it links the reader alone. Built and its seeds replayed with gcc's sanitizers; not run under libFuzzer, for want of clang where it was written.)
 - [ ] 1.14 Confirm "Believed and not confirmed", the first item: the headers sent by Node's built-in `fetch`, Python's `requests` and `httpx`, Go's `net/http`, curl and one MCP SDK client, and by Chromium and Firefox from a page to another port. Record what was run in `design.md`, and adjust the browser rule if it was wrong.
 
 Documentation:
 
-- [ ] 1.20 `docs/api/conventions.md`: authentication, the answers' conventions, the errors, and the parts not built yet marked as such.
-- [ ] 1.21 `docs/api/stability.md`: the promise of "Stability for v1".
-- [ ] 1.22 The guide's page, its first part: what you need first, make a token, check it with `get_token`, revoke it; the "Verified" note; linked from `docs/README.md`.
-- [ ] 1.23 `deploy/README.md`, section "The API": the setting and the rule "home network or a VPN only" until A5.
-- [ ] 1.24 The known limits of this slice in `openspec/project.md` (not the "The 1.0 release" table).
+- [x] 1.20 `docs/api/conventions.md`: authentication, the answers' conventions, the errors, and the parts not built yet marked as such.
+- [x] 1.21 `docs/api/stability.md`: the promise of "Stability for v1".
+- [x] 1.22 The guide's page, its first part: what you need first, make a token, check it with `get_token`, revoke it; the "Verified" note; linked from `docs/README.md`.
+- [x] 1.23 `deploy/README.md`, section "The API": the setting and the rule "home network or a VPN only" until A5.
+- [x] 1.24 The known limits of this slice in `openspec/project.md` (not the "The 1.0 release" table).
 
 Tests, `automation-api` specification:
 

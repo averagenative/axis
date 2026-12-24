@@ -144,6 +144,10 @@ done_message(const gchar *done)
 		{ "assigned", "The profile is assigned. Nothing has been converted: an assignment records the intent, and "
 			"the estimates of that library include it from the next refresh." },
 		{ "unassigned", "The assignment has been removed. Nothing has been changed on disk." },
+		{ "accepted", "The unknown verdict of this library folder is accepted for this profile's current version. "
+			"Replacements may run there; the verdict itself stays unknown." },
+		{ "withdrawn", "The acceptance is withdrawn. Replacements with this profile stop at this library folder until "
+			"it is accepted again." },
 		{ "refresh-requested", "Figures for this profile have been asked for." }
 	};
 	guint i;
@@ -238,6 +242,11 @@ typedef struct
 	GPtrArray            *roots;	/* Root */
 	AxisEstimateSnapshot *snapshot;
 	AxisCompatReport     *compat;
+	/* PAGE_ASSIGN with a pairing: whether a media server library maps the
+	 * folder, and the folder's own acceptance (add-conversion-api). */
+	gboolean              folder_known;
+	guint                 folder_libraries;
+	gchar                *folder_accepted;
 	GError               *error;
 } PageWork;
 
@@ -255,6 +264,7 @@ page_work_free(gpointer data)
 	g_clear_pointer(&work->roots, g_ptr_array_unref);
 	axis_estimate_snapshot_free(work->snapshot);
 	axis_compat_report_free(work->compat);
+	g_free(work->folder_accepted);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -294,6 +304,17 @@ page_run(
 		return;
 	if (work->page != PAGE_LIST)
 		work->compat = axis_web_profiles_compat_report(self);
+	/* The pairing's folder: mapped by a media server library or not, and
+	 * its own acceptance when not. */
+	if (work->page == PAGE_ASSIGN && work->pairing != NULL && self->compat != NULL) {
+		g_autoptr(GError) local = NULL;
+
+		work->folder_known = axis_compat_folder_mapped(self->compat, work->root, &work->folder_libraries, &local) &&
+			axis_compat_folder_accepted(self->compat, work->root, work->pairing, &work->folder_accepted, &local);
+		if (!work->folder_known)
+			g_message("profiles: the acceptance of library folder %" G_GINT64_FORMAT " cannot be read: %s", work->root,
+				local != NULL ? local->message : "?");
+	}
 }
 
 static gboolean
@@ -727,9 +748,63 @@ root_fact(
 
 /* The pairing asked about, with the form that assigns it.  @insist: the
  * confirmation was missing (a POST came without it). */
+/* A folder that no media server library maps: its verdict is unknown with
+ * nothing behind it, and only an acceptance of the folder itself lets a
+ * replacement run there (add-conversion-api). */
+static HtmxNode *
+folder_acceptance(
+	HtmxRequest           *request,
+	const PageWork        *work,
+	const Root            *root,
+	const AxisProfileInfo *profile
+){
+	HtmxDiv *part = htmx_div_new();
+	g_autofree gchar *root_id = g_strdup_printf("%" G_GINT64_FORMAT, root->id);
+	g_autofree gchar *revision = g_strdup_printf("%d", profile->current != NULL ? profile->current->number : 0);
+
+	htmx_element_set_id(HTMX_ELEMENT(part), "folder-acceptance");
+	if (work->folder_accepted != NULL) {
+		g_autofree gchar *text = g_strdup_printf("No media server library maps this library folder, so its playback "
+			"verdict is unknown. It is accepted for replacements: %s. It counts for this profile's current version "
+			"only, and only while no media server library maps the folder.", work->folder_accepted);
+
+		BROWSER_ADD(part, axis_web_storage_text("help", text));
+		if (axis_web_request_is_admin(request)) {
+			HtmxNode *form = axis_web_auth_post_form(request, "/profiles/withdraw-folder");
+
+			axis_web_auth_add(form, axis_web_auth_hidden("root", root_id));
+			axis_web_auth_add(form, axis_web_auth_hidden("profile", profile->slug));
+			axis_web_auth_add(form, axis_web_auth_button("Withdraw the acceptance", "button-danger"));
+			BROWSER_ADD(part, form);
+		}
+		return HTMX_NODE(part);
+	}
+	BROWSER_ADD(part, axis_web_storage_text("help", "No media server library maps this library folder, so Axis knows "
+		"nothing of the players that play it, and its playback verdict is unknown. A replacement deletes an "
+		"original once the converted file has passed every check, and needs the verdict safe, or unknown and "
+		"accepted. If the folder's files reach your players another way (copied to the media server's own "
+		"folders, or played without a media server), you may accept the unknown verdict for this profile."));
+	if (axis_web_request_is_admin(request) && profile->current != NULL) {
+		HtmxNode *form = axis_web_auth_post_form(request, "/profiles/accept-folder");
+		g_autofree gchar *text = g_strdup_printf("I accept that nothing is known of the players of %s: replacements "
+			"with version %d of this profile may delete originals there that some of my devices cannot play",
+			root->name, profile->current->number);
+
+		htmx_element_add_class(HTMX_ELEMENT(form), "form-wide");
+		axis_web_auth_add(form, axis_web_auth_hidden("root", root_id));
+		axis_web_auth_add(form, axis_web_auth_hidden("profile", profile->slug));
+		axis_web_auth_add(form, axis_web_auth_hidden("revision", revision));
+		axis_web_auth_add(form, axis_web_storage_checkbox("folder-confirm", text, "confirm", TRUE));
+		axis_web_auth_add(form, axis_web_auth_button("Accept the unknown verdict for this folder", "button-primary"));
+		BROWSER_ADD(part, form);
+	}
+	return HTMX_NODE(part);
+}
+
 static HtmxNode *
 pairing_card(
 	HtmxRequest                *request,
+	const PageWork             *work,
 	const AxisEstimateSnapshot *snapshot,
 	AxisCompatReport           *compat,
 	const Root                 *root,
@@ -761,6 +836,8 @@ pairing_card(
 	BROWSER_ADD(card, axis_web_storage_text("help", compat != NULL ? verdict_sentence(verdict) :
 		"Player compatibility is not set up, so the playback verdict is unknown. Connect a media server in the "
 		"Setup guide, step Players."));
+	if (work->folder_known && work->folder_libraries == 0 && verdict == AXIS_VERDICT_UNKNOWN)
+		BROWSER_ADD(card, folder_acceptance(request, work, root, profile));
 	if (insist)
 		BROWSER_ADD(card, axis_web_auth_notice(TRUE, "This verdict is not safe: confirm it to assign the profile."));
 	if (axis_web_request_is_admin(request)) {
@@ -816,7 +893,7 @@ assign_page(
 		const Root *root = find_root(work->roots, work->root);
 
 		if (profile != NULL && root != NULL && fits(profile, root->media_type))
-			BROWSER_ADD(content, pairing_card(request, work->snapshot, work->compat, root, profile, insist));
+			BROWSER_ADD(content, pairing_card(request, work, work->snapshot, work->compat, root, profile, insist));
 		else
 			BROWSER_ADD(content, axis_web_auth_notice(TRUE, "That profile cannot be assigned to that library "
 				"folder."));
@@ -1021,7 +1098,7 @@ handle_assign_page(
 	PageWork *work;
 	guint64 id = 0;
 
-	if (!query_ok(request, "assigned unassigned", names) || (root == NULL) != (profile == NULL))
+	if (!query_ok(request, "assigned unassigned accepted withdrawn", names) || (root == NULL) != (profile == NULL))
 		return bad_request(request);
 	if (root != NULL && (!g_ascii_string_to_unsigned(root, 10, 1, G_MAXINT64, &id, NULL) ||
 	                     !axis_profile_slug_valid(profile)))
@@ -1041,7 +1118,9 @@ typedef enum
 	ACTION_ARCHIVE,
 	ACTION_RESTORE,
 	ACTION_ASSIGN,
-	ACTION_UNASSIGN
+	ACTION_UNASSIGN,
+	ACTION_ACCEPT_FOLDER,
+	ACTION_WITHDRAW_FOLDER
 } ActionId;
 
 typedef struct
@@ -1057,6 +1136,7 @@ typedef struct
 	gboolean          changed;
 	gchar            *verdict;
 	gboolean          insist;
+	gint              revision;	/* ACTION_ACCEPT_FOLDER: the version shown */
 	PageWork         *page;	/* the assignment page again, for a missing confirmation */
 	GError           *error;
 } ActionWork;
@@ -1141,6 +1221,22 @@ action_run(
 	case ACTION_UNASSIGN:
 		axis_profile_store_unassign(pool, work->root, work->kind, &work->changed, &work->error);
 		break;
+	case ACTION_ACCEPT_FOLDER:
+		if (self->compat == NULL) {
+			g_set_error_literal(&work->error, AXIS_PROFILE_ERROR, AXIS_PROFILE_ERROR_NOT_FOUND,
+				"Player compatibility is not available on this server.");
+			return;
+		}
+		axis_compat_accept_folder(self->compat, work->root, work->slug, work->revision, work->user, &work->error);
+		break;
+	case ACTION_WITHDRAW_FOLDER:
+		if (self->compat == NULL) {
+			g_set_error_literal(&work->error, AXIS_PROFILE_ERROR, AXIS_PROFILE_ERROR_NOT_FOUND,
+				"Player compatibility is not available on this server.");
+			return;
+		}
+		axis_compat_withdraw_folder(self->compat, work->root, work->slug, &work->error);
+		break;
 	}
 }
 
@@ -1172,6 +1268,13 @@ action_done(
 		location = g_strdup_printf("/profiles/%s", work->slug);
 		return axis_web_place_redirect(request, location, work->action == ACTION_ARCHIVE ? "archived" : "restored",
 			"change-it");
+	case ACTION_ACCEPT_FOLDER:
+	case ACTION_WITHDRAW_FOLDER:
+		axis_web_storage_audit(request, "unknown verdict of root %" G_GINT64_FORMAT " for profile %s %s", work->root,
+			work->slug, work->action == ACTION_ACCEPT_FOLDER ? "accepted (no media server maps it)" : "withdrawn");
+		location = g_strdup_printf("/profiles/assign?root=%" G_GINT64_FORMAT "&profile=%s", work->root, work->slug);
+		return axis_web_place_redirect(request, location, work->action == ACTION_ACCEPT_FOLDER ? "accepted" :
+			"withdrawn", "folder-acceptance");
 	case ACTION_ASSIGN:
 		axis_web_storage_audit(request, "profile %s assigned to root %" G_GINT64_FORMAT " (verdict %s%s)", work->slug,
 			work->root, work->verdict, work->confirmed ? ", confirmed" : "");
@@ -1299,6 +1402,53 @@ handle_unassign(
 	return start_action(request, user_data, work);
 }
 
+/* Accept, or withdraw, the unknown verdict of a folder no media server
+ * library maps, for one profile (add-conversion-api). */
+static HtmxResponse *
+handle_folder(
+	HtmxRequest *request,
+	gpointer     user_data,
+	gboolean     accept
+){
+	const gchar *profile = htmx_request_get_form_value(request, "profile");
+	guint64 root = 0;
+	guint64 revision = 0;
+	ActionWork *work;
+
+	if (!axis_web_storage_form_u64(request, "root", &root) || root == 0 || root > G_MAXINT64 ||
+	    !axis_profile_slug_valid(profile) ||
+	    (accept && (!axis_web_storage_form_u64(request, "revision", &revision) || revision == 0 ||
+	                revision > G_MAXINT)))
+		return axis_web_error_respond(request, 400, "Bad request", "Choose a library folder and a profile.");
+	if (accept && !axis_web_storage_form_yes(request, "confirm"))
+		return axis_web_error_respond(request, 400, "Not accepted", "Tick the box to accept the unknown verdict: "
+			"nothing was accepted.");
+	work = g_new0(ActionWork, 1);
+	work->action = accept ? ACTION_ACCEPT_FOLDER : ACTION_WITHDRAW_FOLDER;
+	work->root = (gint64)root;
+	work->slug = g_strdup(profile);
+	work->revision = (gint)revision;
+	return start_action(request, user_data, work);
+}
+
+static HtmxResponse *
+handle_accept_folder(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	return handle_folder(request, user_data, TRUE);
+}
+
+static HtmxResponse *
+handle_withdraw_folder(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	return handle_folder(request, user_data, FALSE);
+}
+
 void
 axis_web_profiles_register_pages(
 	AxisWebProfiles *self,
@@ -1309,6 +1459,10 @@ axis_web_profiles_register_pages(
 	axis_web_get(web, "/profiles/:slug", handle_profile, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/profiles/assign", AXIS_WEB_ROUTE_ADMIN, handle_assign, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/profiles/unassign", AXIS_WEB_ROUTE_ADMIN, handle_unassign, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/profiles/accept-folder", AXIS_WEB_ROUTE_ADMIN, handle_accept_folder,
+		self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/profiles/withdraw-folder", AXIS_WEB_ROUTE_ADMIN,
+		handle_withdraw_folder, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/profiles/:slug/copy", AXIS_WEB_ROUTE_ADMIN, handle_copy, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/profiles/:slug/archive", AXIS_WEB_ROUTE_ADMIN, handle_archive_post,
 		self);

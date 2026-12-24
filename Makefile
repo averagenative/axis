@@ -18,6 +18,7 @@
 #                        tests/tools/check-made-up.py)
 #   make check-migration-order  only the check that the migrations reach main
 #                        in the order of their names (python3, no network)
+#   make api-docs        the API reference under docs/api/, from the operation table
 #   make new-migration NAME=name  a new migration, named by the UTC time
 #   make check-book-markup  only the check that a book's pages place no raw
 #                        markup (python3; tests/tools/check-book-markup.py)
@@ -207,6 +208,7 @@ CORE_SOURCES := \
 	$(SRCDIR)/transcode/axis-convert-caps.c \
 	$(SRCDIR)/transcode/axis-convert-check.c \
 	$(SRCDIR)/transcode/axis-convert-encoder.c \
+	$(SRCDIR)/transcode/axis-convert-picture.c \
 	$(SRCDIR)/transcode/axis-convert-plan.c \
 	$(SRCDIR)/transcode/axis-convert-progress.c \
 	$(SRCDIR)/transcode/axis-estimate-target.c \
@@ -305,6 +307,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/transcode/axis-profile-definition.c $(SRCDIR)/transcode/axis-profile-lock.c \
                     $(SRCDIR)/transcode/axis-profile-builtin.c \
                     $(SRCDIR)/transcode/axis-convert-encoder.c $(SRCDIR)/transcode/axis-convert-plan.c \
+                    $(SRCDIR)/transcode/axis-convert-picture.c \
                     $(SRCDIR)/transcode/axis-convert-check.c $(SRCDIR)/transcode/axis-convert-progress.c \
                     $(SRCDIR)/compat/axis-compat-model.c $(SRCDIR)/compat/axis-compat-plex.c \
                     $(SRCDIR)/compat/axis-compat-jellyfin.c $(SRCDIR)/compat/axis-compat-reasons.c \
@@ -312,6 +315,7 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(SRCDIR)/compat/axis-compat-path.c $(SRCDIR)/core/axis-http-origin.c \
                     $(SRCDIR)/core/axis-http-blank.c \
                     $(SRCDIR)/api/axis-worker-proto.c $(SRCDIR)/api/axis-portal-proto.c \
+                    $(SRCDIR)/api/axis-api-read.c \
                     $(SRCDIR)/storage/axis-storage-open.c \
                     $(SRCDIR)/storage/axis-storage-fs.c $(SRCDIR)/transcode/axis-sample-args.c \
                     $(SRCDIR)/transcode/axis-verify-judge.c $(SRCDIR)/probe/axis-probe-run.c \
@@ -1039,11 +1043,18 @@ run-jellyfin: $(AXISD) $(LIVE_BINS)
 		$(LIVE_BINS)
 	@echo "The Jellyfin check passed."
 
+# The API reference under docs/api/ (openapi.json, README.md and a page for
+# each operation), written from the operation table (src/api/axis-api-ops.c);
+# tests/test-api-docs.c fails in make check when it is old.
+.PHONY: api-docs
+api-docs: $(OUTDIR)/tests/test-api-docs
+	$(Q)AXIS_API_DOCS_WRITE=1 $(OUTDIR)/tests/test-api-docs -q
+	@echo "  GEN     docs/api/"
+
 # The schema manifest written again from the migrations: the schema check's
 # test program, run against a throwaway PostgreSQL, applies them to an empty
 # database and writes what it reads of its catalog.  Run it after adding a
 # migration (or renaming one), and commit the file with the migration;
-# /db/schema/manifest fails until then.
 .PHONY: schema-manifest
 schema-manifest: $(OUTDIR)/tests/test-db-schema
 	$(Q)AXIS_SCHEMA_MANIFEST_WRITE=$(abspath $(SCHEMA_MANIFEST)) $(TESTDIR)/with-postgres.sh \

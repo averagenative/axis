@@ -20,6 +20,7 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <htmx-glib.h>
+#include <json-glib/json-glib.h>
 #include <libsoup/soup.h>
 #include <math.h>
 #include <string.h>
@@ -32,6 +33,9 @@
 #include "axis-test-savings.h"
 #include "axis-test-storage.h"
 #include "axis-test-web.h"
+#include "api/axis-api.h"
+#include "api/axis-api-tokens.h"
+#include "api/axis-api-write.h"
 #include "api/axis-worker-store.h"
 #include "core/axis-module-state.h"
 #include "core/axis-size.h"
@@ -42,7 +46,11 @@
 #include "transcode/axis-convert-caps.h"
 #include "transcode/axis-estimator.h"
 #include "transcode/axis-profile-store.h"
+#include "web/axis-password.h"
+#include "web/axis-web-api-access.h"
+#include "web/axis-secret.h"
 #include "web/axis-session-store.h"
+#include "web/axis-user-store.h"
 #include "web/axis-web.h"
 #include "web/axis-web-auth.h"
 #include "web/axis-web-conversions.h"
@@ -3068,12 +3076,296 @@ test_save_card_states(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 }
 
+/* ── The API: a run's list, and taking out of it ─────────────────── */
+
+typedef struct
+{
+	AxisApiTokens *tokens;
+	AxisApi       *api;
+	HtmxServer    *server;
+	guint          port;
+	gchar         *token;
+} ApiRig;
+
+static void
+api_rig_open(
+	Fixture *fx,
+	ApiRig  *rig
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *hash = NULL;
+	AxisApiEngine engine;
+	AxisUser *user;
+	gint64 made = 0;
+
+	memset(rig, 0, sizeof(*rig));
+	g_assert_true(axis_password_init());
+	axis_password_use_test_cost();
+	hash = axis_password_hash("a made-up password of the tests", &error);
+	g_assert_no_error(error);
+	user = axis_user_store_create(fx->pool, "alice", hash, AXIS_USER_ROLE_ADMIN, &error);
+	g_assert_no_error(error);
+	rig->tokens = axis_api_tokens_new();
+	g_assert_true(axis_api_tokens_create(rig->tokens, fx->pool, user->id, "alice", "home-agent", AXIS_API_SCOPE_ACT, 90, &rig->token,
+		&made, &error));
+	g_assert_no_error(error);
+	axis_user_free(user);
+	memset(&engine, 0, sizeof(engine));
+	engine.pool = fx->pool;
+	engine.tokens = rig->tokens;
+	engine.auth = fx->auth;
+	engine.conversions = fx->conv;
+	engine.runs = fx->runs;
+	engine.settings = fx->settings;
+	rig->api = axis_api_new(&engine);
+	rig->server = htmx_server_new();
+	axis_api_install(rig->api, rig->server, 0);
+	g_assert_true(htmx_server_listen_on(rig->server, "127.0.0.1", 0, &error));
+	g_assert_true(htmx_server_start(rig->server, &error));
+	g_assert_no_error(error);
+	rig->port = axis_test_web_port(rig->server);
+}
+
+static void
+api_rig_close(ApiRig *rig)
+{
+	htmx_server_stop(rig->server);
+	axis_api_free(rig->api);
+	g_object_unref(rig->server);
+	axis_secret_free(rig->token);
+	axis_api_tokens_free(rig->tokens);
+}
+
+static AxisTestReply
+api_call(
+	Fixture     *fx,
+	ApiRig      *rig,
+	const gchar *method,
+	const gchar *path,
+	const gchar *body
+){
+	g_autofree gchar *url = g_strdup_printf("http://127.0.0.1:%u%s", rig->port, path);
+	g_autofree gchar *bearer = g_strconcat("Bearer ", rig->token, NULL);
+	g_autoptr(GError) error = NULL;
+	SoupMessage *message = soup_message_new(method, url);
+	AxisTestReply reply = { 0 };
+	GBytes *bytes;
+
+	soup_message_headers_append(soup_message_get_request_headers(message), "Authorization", bearer);
+	if (body != NULL) {
+		g_autoptr(GBytes) data = g_bytes_new(body, strlen(body));
+
+		soup_message_set_request_body_from_bytes(message, "application/json", data);
+	}
+	bytes = axis_test_web_send(fx->session, message, &error);
+	g_assert_no_error(error);
+	reply.status = soup_message_get_status(message);
+	reply.message = message;
+	reply.body = g_strndup(g_bytes_get_data(bytes, NULL), g_bytes_get_size(bytes));
+	reply.length = g_bytes_get_size(bytes);
+	g_bytes_unref(bytes);
+	return reply;
+}
+
+/* The answer's items, checked against the operation's schema. */
+static guint
+api_items(
+	const gchar *op,
+	const gchar *body
+){
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *problem = NULL;
+	JsonObject *root;
+
+	g_assert_true(json_parser_load_from_data(parser, body, -1, NULL));
+	if (!axis_api_check_answer(axis_api_operation_by_id(op)->answer, json_parser_get_root(parser), &problem))
+		g_error("%s answered outside its schema: %s\n%s", op, problem, body);
+	root = json_node_get_object(json_parser_get_root(parser));
+	return json_array_get_length(json_object_get_array_member(root, "items"));
+}
+
+/*
+ * (The homelab branch: limiting a run through the API.)  A run's movies
+ * and series are listed with their positions and a series' episodes with
+ * their ids; keep_units keeps only those named and takes out the rest, a
+ * mistyped one takes out nothing; file_ids takes out single episodes, and
+ * one that no longer waits is refused.
+ */
+static void
+test_api_take_out(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *body = NULL;
+	AxisTestReply reply;
+	ApiRig rig;
+	gint64 run;
+	gint64 kept_unit;
+	gint64 episode_id;
+
+	api_rig_open(fx, &rig);
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Glass Orchard (2003)", 18);
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+
+	path = g_strdup_printf("/api/v1/conversion-runs/%" G_GINT64_FORMAT "/units", run);
+	reply = api_call(fx, &rig, "GET", path, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(api_items("list_conversion_run_units", reply.body), ==, 3);
+	assert_contains(reply.body, "\"path\":\"Copper Road (2002)/Copper Road (2002).mkv\"");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+
+	kept_unit = N(fx, "SELECT unit_position FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND rel_path LIKE 'Copper Road%%'", run);
+	path = g_strdup_printf("/api/v1/conversion-runs/%" G_GINT64_FORMAT "/take-out", run);
+	/* Nothing named, or units with keep_units: refused. */
+	reply = api_call(fx, &rig, "POST", path, "{}");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = api_call(fx, &rig, "POST", path, "{\"units\": [1], \"keep_units\": [2]}");
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	/* A position not in the list: nothing is taken out. */
+	reply = api_call(fx, &rig, "POST", path, "{\"keep_units\": [99]}");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'removed'", run), ==, 0);
+	/* Keep only Copper Road. */
+	body = g_strdup_printf("{\"keep_units\": [%" G_GINT64_FORMAT "]}", kept_unit);
+	reply = api_call(fx, &rig, "POST", path, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "\"waiting\":1");
+	axis_test_reply_clear(&reply);
+	g_assert_cmpstr(Q(fx, "SELECT string_agg(rel_path, ',' ORDER BY rel_path) FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND state = 'waiting'", run), ==, "Copper Road (2002)/Copper Road (2002).mkv");
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_unit WHERE run_id = %" G_GINT64_FORMAT
+		" AND removed", run), ==, 2);
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("/api/v1/conversion-runs/%" G_GINT64_FORMAT "/units", run);
+	reply = api_call(fx, &rig, "GET", path, NULL);
+	g_assert_cmpuint(api_items("list_conversion_run_units", reply.body), ==, 3);
+	assert_contains(reply.body, "\"taken_out\":true");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+
+	/* A series: one episode taken out. */
+	series(fx, "Harbour Lights", 2011);
+	episode(fx, "Harbour Lights", 1, 1, 10);
+	episode(fx, "Harbour Lights", 1, 2, 10);
+	episode(fx, "Harbour Lights", 1, 3, 10);
+	g_clear_pointer(&form, g_free);
+	form = g_strdup_printf("scope=tv&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	path = g_strdup_printf("/api/v1/conversion-runs/%" G_GINT64_FORMAT "/units/1/files", run);
+	reply = api_call(fx, &rig, "GET", path, NULL);
+	g_assert_cmpuint(reply.status, ==, 200);
+	g_assert_cmpuint(api_items("list_conversion_run_files", reply.body), ==, 3);
+	assert_contains(reply.body, "\"season\":1,\"episode\":2");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+	path = g_strdup_printf("/api/v1/conversion-runs/%" G_GINT64_FORMAT "/units/7/files", run);
+	reply = api_call(fx, &rig, "GET", path, NULL);
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&path, g_free);
+
+	episode_id = N(fx, "SELECT id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND episode_number = 2", run);
+	path = g_strdup_printf("/api/v1/conversion-runs/%" G_GINT64_FORMAT "/take-out", run);
+	g_clear_pointer(&body, g_free);
+	body = g_strdup_printf("{\"file_ids\": [%" G_GINT64_FORMAT "]}", episode_id);
+	reply = api_call(fx, &rig, "POST", path, body);
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpstr(Q(fx, "SELECT string_agg(episode_number::text || state, ',' ORDER BY episode_number)"
+		" FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT, run), ==, "1waiting,2removed,3waiting");
+	/* Taken out already: it no longer waits. */
+	reply = api_call(fx, &rig, "POST", path, body);
+	g_assert_cmpuint(reply.status, ==, 409);
+	axis_test_reply_clear(&reply);
+
+	api_rig_close(&rig);
+}
+
+/* resume_conversion_work with a "Read and act" token: refused with scope
+ * while a replacing run runs, resumed once none does. */
+static void
+test_api_resume_replacing(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *sql = NULL;
+	AxisTestReply reply;
+	ApiRig rig;
+
+	api_rig_open(fx, &rig);
+	sql = g_strdup_printf("INSERT INTO conversion_run (revision_id, scope, scope_text, state, outcome, created_by, "
+		"started_by, started_at, confirmed_by, confirmed_at) VALUES (%" G_GINT64_FORMAT ", 'movies', 'Movies', "
+		"'running', 'replace', 'root', 'root', now(), 'root', now())", fx->space_saver);
+	axis_test_db_exec(fx->db, sql);
+	reply = api_call(fx, &rig, "POST", "/api/v1/conversion-work/resume", "{}");
+	g_assert_cmpuint(reply.status, ==, 403);
+	assert_contains(reply.body, "\"scope\"");
+	axis_test_reply_clear(&reply);
+	axis_test_db_exec(fx->db, "UPDATE conversion_run SET state = 'finished', finished_at = now()");
+	reply = api_call(fx, &rig, "POST", "/api/v1/conversion-work/resume", "{}");
+	g_assert_cmpuint(reply.status, ==, 200);
+	axis_test_reply_clear(&reply);
+	api_rig_close(&rig);
+}
+
+/* The main listener answers the API's paths with other-listener, before
+ * any credential is read; the page API access is for administrators, and
+ * offers the three scopes, replace said to delete originals. */
+static void
+test_api_listener_and_page(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisApiTokens) tokens = axis_api_tokens_new();
+	g_autoptr(AxisWebApiAccess) page = NULL;
+	AxisTestReply reply;
+
+	reply = get_as(fx, fx->admin, "/api/v1/token");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "\"error\":\"other-listener\"");
+	axis_test_reply_clear(&reply);
+	reply = post_as(fx, fx->admin, "/api/v1/conversion-settings", "{}");
+	g_assert_cmpuint(reply.status, ==, 404);
+	assert_contains(reply.body, "other-listener");
+	axis_test_reply_clear(&reply);
+
+	page = axis_web_api_access_register(fx->web, fx->pool, tokens, "127.0.0.1", 0);
+	reply = get_as(fx, fx->viewer, AXIS_WEB_API_ACCESS_PATH);
+	g_assert_cmpuint(reply.status, !=, 200);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "value=\"read\"");
+	assert_contains(reply.body, "value=\"act\"");
+	assert_contains(reply.body, "value=\"replace\"");
+	assert_contains(reply.body, "Read, act and replace originals");
+	assert_contains(reply.body, "which deletes each original");
+	axis_test_reply_clear(&reply);
+	/* A scope the form does not offer: nothing is made. */
+	reply = post_as(fx, fx->admin, AXIS_WEB_API_ACCESS_PATH "/tokens", "name=home-agent&scope=delete&days=90");
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM api_token"), ==, 0);
+	axis_web_api_access_stop(page);
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept", Fixture, NULL, test_kept);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-take-out", Fixture, NULL, test_api_take_out);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-listener-and-page", Fixture, NULL, test_api_listener_and_page);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/api-resume-replacing", Fixture, NULL, test_api_resume_replacing);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-notice", Fixture, NULL, test_kept_notice);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-single", Fixture, NULL, test_kept_single);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/kept-replacing", Fixture, NULL, test_kept_replacing);

@@ -431,7 +431,7 @@ run_sample(AxisWorkerRunJob *job)
 			spec.output_cap = (gsize)MIN(AXIS_SAMPLE_OUTPUT_CAP, (guint64)G_MAXSIZE);
 			spec.error_cap = ERROR_CAP;
 			spec.cancellable = job->cancel;
-			spec.memory_limit = MEMORY_LIMIT;
+			spec.memory_limit = job->encode_memory > 0 ? job->encode_memory : MEMORY_LIMIT;
 			spec.discard_output = TRUE;
 			spec.working_directory = job->scratch;
 			spec.cpu_seconds = desc->excerpt_timeout_ms / 1000 * 16 + 60;
@@ -619,9 +619,14 @@ encode_once(
 	spec.file_size_limit = (guint64)work->size;
 	spec.timeout_ms = work->timeout_ms;
 	spec.output_cap = 4 * 1024 * 1024;
+	/* Its standard output is ffmpeg's -progress, a block every half second
+	 * that nothing reads (the progress is how far the source was read):
+	 * kept to the cap and the rest dropped, for an encode of hours writes
+	 * more than the cap and must not be ended for it. */
+	spec.keep_start = TRUE;
 	spec.error_cap = ERROR_CAP;
 	spec.cancellable = job->cancel;
-	spec.memory_limit = MEMORY_LIMIT;
+	spec.memory_limit = job->encode_memory > 0 ? job->encode_memory : MEMORY_LIMIT;
 	spec.working_directory = job->scratch;
 	spec.cpu_seconds = work->timeout_ms / 1000 * 16 + 60;
 	/* The encode: the source is descriptor 3 and the output 4; by name it

@@ -1316,6 +1316,34 @@ test_clean_text(void)
 	g_assert_null(f);
 }
 
+/* Vorbis audio: a profile's choice, Matroska only, with
+ * no stereo bitrate; written and read back as "vorbis". */
+static void
+test_vorbis_audio(void)
+{
+	g_autoptr(GPtrArray) problems = axis_profile_problems_new();
+	AxisProfileDefinition def;
+	AxisProfileDefinition again;
+	g_autofree gchar *text = NULL;
+
+	g_assert_true(axis_profile_definition_parse(axis_profile_builtin("space_saver")->definition, -1, &def, problems));
+	g_assert_cmpint(def.audio, !=, AXIS_AUDIO_VORBIS);
+	def.audio = AXIS_AUDIO_VORBIS;
+	def.stereo_bitrate = 0;
+	expect_check(&def, TRUE, NULL);
+	text = axis_profile_definition_canonical(&def);
+	g_assert_nonnull(strstr(text, "\"audio\":\"vorbis\""));
+	g_assert_true(axis_profile_definition_parse(text, -1, &again, NULL));
+	g_assert_cmpint(again.audio, ==, AXIS_AUDIO_VORBIS);
+	/* A stereo bitrate is not written for Vorbis, so only the struct can
+	 * hold one: its check refuses it. */
+	def.stereo_bitrate = 160000;
+	g_assert_false(axis_profile_definition_check(&def, NULL));
+	def.stereo_bitrate = 0;
+	def.container = AXIS_CONTAINER_MP4;
+	expect_check(&def, FALSE, "audio");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1331,5 +1359,6 @@ main(int argc, char **argv)
 	g_test_add_func("/profile/fixed-rules-property", test_fixed_rules_property);
 	g_test_add_func("/profile/floor-in-code", test_floor_in_code);
 	g_test_add_func("/profile/clean-text", test_clean_text);
+	g_test_add_func("/profile/vorbis-audio", test_vorbis_audio);
 	return g_test_run();
 }

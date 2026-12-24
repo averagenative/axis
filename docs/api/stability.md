@@ -1,0 +1,21 @@
+# Stability of the API
+
+What a client of `/api/v1/` may rely on.
+
+- **Changes within v1 only add.** A new operation, a new optional parameter,
+  a new member of an answer, a new error word, or a new word of an open list.
+- **What exists keeps its meaning.** An operation, a parameter, a member or
+  an error word keeps its name, its type and its meaning for as long as v1 is
+  served.
+- **A removal or a change goes to v2.** `/api/v2/` is then served beside v1
+  for at least one minor release of Axis, and what v1 will lose carries the
+  `Deprecation` and `Sunset` headers until then.
+- **The description says which.** `info.version` of the OpenAPI
+  description, `GET /api/v1/openapi.json`, is `1.N` and grows with each
+  addition. Axis's own version is not the API's.
+- **The readers are strict.** An older Axis refuses a member it does not
+  know (400 `unknown-member`), so a client that uses something added later
+  checks `info.version` first.
+- **Open lists grow.** A state or a reason may gain words: a client accepts
+  a word it does not know. Closed lists, such as a scope or an outcome, do
+  not grow in v1.

@@ -30,6 +30,7 @@
 #include "axis-test-savings.h"
 #include "axis-test-storage.h"
 #include "axis-test-web.h"
+#include "compat/axis-compat.h"
 #include "core/axis-module.h"
 #include "core/axis-module-state.h"
 #include "library/axis-analysis.h"
@@ -976,6 +977,77 @@ test_back_to_place(Fixture *fx, gconstpointer data)
 
 #define ADD(name, func) g_test_add("/web/profiles/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
+/* The pairing card's acceptance of a folder no media server maps: offered
+ * with its box, refused without the box, given, shown, withdrawn; a viewer
+ * may do neither (add-conversion-api). */
+static void
+test_folder_acceptance(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisCompat) compat = NULL;
+	g_autofree gchar *pairing = NULL;
+	g_autofree gchar *revision = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *count = NULL;
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	compat = axis_compat_new(fx->pool, fx->storage, NULL, fx->estimator);
+	axis_web_profiles_set_compat(fx->profiles_ui, compat);
+	revision = query(fx, "SELECT max(r.number) FROM conversion_profile_revision r JOIN conversion_profile p ON "
+		"p.id = r.profile_id WHERE p.slug = 'space_saver'");
+	pairing = g_strdup_printf("/profiles/assign?root=%" G_GINT64_FORMAT "&profile=space_saver", fx->s.films_a);
+	reply = get_as(fx, fx->admin, pairing);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "No media server library maps this library folder");
+	assert_contains(reply.body, "Accept the unknown verdict for this folder");
+	assert_contains(reply.body, "id=\"folder-confirm\"");
+	assert_csp_clean(reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Without the box: nothing accepted. */
+	body = g_strdup_printf("root=%" G_GINT64_FORMAT "&profile=space_saver&revision=%s", fx->s.films_a, revision);
+	reply = post_as(fx, fx->admin, "/profiles/accept-folder", body);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "Tick the box to accept the unknown verdict");
+	axis_test_reply_clear(&reply);
+	count = query(fx, "SELECT count(*) FROM compat_folder_acceptance");
+	g_assert_cmpstr(count, ==, "0");
+	g_clear_pointer(&count, g_free);
+
+	/* A viewer, with the box: refused. */
+	g_free(body);
+	body = g_strdup_printf("root=%" G_GINT64_FORMAT "&profile=space_saver&revision=%s&confirm=yes", fx->s.films_a,
+		revision);
+	reply = post_as(fx, fx->viewer, "/profiles/accept-folder", body);
+	g_assert_cmpuint(reply.status, !=, 303);
+	axis_test_reply_clear(&reply);
+	count = query(fx, "SELECT count(*) FROM compat_folder_acceptance");
+	g_assert_cmpstr(count, ==, "0");
+	g_clear_pointer(&count, g_free);
+
+	/* An administrator, with the box: accepted, and shown. */
+	reply = post_as(fx, fx->admin, "/profiles/accept-folder", body);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	count = query(fx, "SELECT accepted_by FROM compat_folder_acceptance");
+	g_assert_cmpstr(count, ==, "root");
+	g_clear_pointer(&count, g_free);
+	reply = get_as(fx, fx->admin, pairing);
+	assert_contains(reply.body, "It is accepted for replacements");
+	assert_contains(reply.body, "Withdraw the acceptance");
+	axis_test_reply_clear(&reply);
+
+	/* Withdrawn. */
+	g_free(body);
+	body = g_strdup_printf("root=%" G_GINT64_FORMAT "&profile=space_saver", fx->s.films_a);
+	reply = post_as(fx, fx->admin, "/profiles/withdraw-folder", body);
+	g_assert_cmpuint(reply.status, ==, 303);
+	axis_test_reply_clear(&reply);
+	count = query(fx, "SELECT count(*) FROM compat_folder_acceptance");
+	g_assert_cmpstr(count, ==, "0");
+	axis_web_profiles_set_compat(fx->profiles_ui, NULL);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -988,5 +1060,6 @@ main(int argc, char **argv)
 	ADD("unusable", test_unusable);
 	ADD("custom-savings", test_custom_savings);
 	ADD("back-to-place", test_back_to_place);
+	ADD("folder-acceptance", test_folder_acceptance);
 	return g_test_run();
 }
