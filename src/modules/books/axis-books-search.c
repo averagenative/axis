@@ -324,7 +324,7 @@ load(
 			book->formats[book->n_formats++] = format;
 	}
 	axis_db_result_get_boolean(row, 0, 8, &book->unstated_ok);
-	book->languages = array_words(axis_db_result_get_text(row, 0, 9));
+	book->languages = axis_books_profile_languages(self, array_words(axis_db_result_get_text(row, 0, 9)));
 	axis_db_result_get_int64(row, 0, 10, &book->max_bytes);
 	axis_db_result_get_boolean(row, 0, 11, &book->prefer_retail);
 	book->refused_words = array_words(axis_db_result_get_text(row, 0, 12));

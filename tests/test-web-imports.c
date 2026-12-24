@@ -1000,6 +1000,45 @@ test_pages(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Spec (attention, add-region-rule): an import held for its audio alone is a
+ * notice of its own that names its title and links to it, and is not
+ * counted again with the blocked imports; more than five are one notice with
+ * their number. */
+static void
+test_audio_notice(Fixture *fx, gconstpointer data)
+{
+	Scene s = scene(fx);
+	g_autofree gchar *href = g_strdup_printf("href=\"/imports/%" G_GINT64_FORMAT "\"", s.rokan_import);
+	AxisTestReply reply;
+	guint i;
+
+	g_free(q(fx, "UPDATE import SET reason = 'audio_language', reason_text = 'Its audio is German only; you want "
+		"English.' WHERE id = %" G_GINT64_FORMAT, s.rokan_import));
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "The import of </span><bdi>Rokan (1998)</bdi><span> waits for you: its audio is German "
+		"only; you want English.</span>");
+	assert_contains(reply.body, href);
+	assert_contains(reply.body, ">Open the import<");
+	/* Thistle's alone is counted with the blocked imports. */
+	assert_contains(reply.body, "1 import is blocked: it needs a person to decide what to do with its files.");
+	save_page("attention-audio.html", reply.body);
+	axis_test_reply_clear(&reply);
+
+	/* Six: one notice with their number. */
+	for (i = 0; i < 5; i++)
+		g_free(q(fx, "INSERT INTO import (module, title_label, source_path, state, reason, reason_text) VALUES "
+			"('movies', 'Example Movie %u (2019)', 'downloads/Example.Movie.%u', 'blocked', 'audio_language', 'Its "
+			"audio is German only; you want English.')", i, i));
+	axis_test_web_read_attention(fx->web);
+	reply = get_as(fx, fx->admin, "/attention");
+	assert_contains(reply.body, "6 imports wait for you because their audio is in none of the languages you want.");
+	assert_lacks(reply.body, "<bdi>Rokan (1998)</bdi><span> waits for you");
+	assert_contains(reply.body, "1 import is blocked: it needs a person");
+	axis_test_reply_clear(&reply);
+}
+
 /* ── Acting through the pages ───────────────────────────────────── */
 
 static void
@@ -8400,6 +8439,7 @@ main(int argc, char **argv)
 	ADD("/web/imports/duplicates", test_duplicates);
 	ADD("/web/imports/assign", test_assign);
 	ADD("/web/imports/pages", test_pages);
+	ADD("/web/imports/audio-notice", test_audio_notice);
 	ADD("/web/imports/actions", test_actions);
 	ADD("/web/imports/back-to-place", test_back_to_place);
 	ADD("/web/imports/folder", test_the_folder_on_the_page);

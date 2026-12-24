@@ -14,6 +14,11 @@
 # among the words) and one audio stream (when acodec is given); underscores in
 # aprofile stand for spaces.  "fail" among the words, or any other first line,
 # is a file ffprobe cannot read.
+#
+# alang=ger,eng gives the audio stream that language tag, and one more audio
+# stream for each further code (add-region-rule); "-" is a stream with no
+# tag.  acomm=eng adds an audio stream of that language titled "Director's
+# Commentary".
 
 for argument in "$@"; do
 	if [ "$argument" = "-show_frames" ]; then
@@ -38,6 +43,8 @@ height=0
 vcodec=h264
 acodec=
 aprofile=
+alang=
+acomm=
 channels=0
 video=1
 for word in $line; do
@@ -47,6 +54,8 @@ for word in $line; do
 	height=*) height=${word#height=} ;;
 	vcodec=*) vcodec=${word#vcodec=} ;;
 	acodec=*) acodec=${word#acodec=} ;;
+	alang=*) alang=${word#alang=} ;;
+	acomm=*) acomm=${word#acomm=} ;;
 	aprofile=*) aprofile=$(echo "${word#aprofile=}" | tr '_' ' ') ;;
 	channels=*) channels=${word#channels=} ;;
 	novideo) video=0 ;;
@@ -67,7 +76,8 @@ if [ "$video" = 1 ]; then
 	streams="$streams \"disposition\": {\"default\": 1, \"attached_pic\": 0}}"
 	index=1
 fi
-if [ -n "$acodec" ]; then
+# One audio stream: $1 its language ("" or "-" for none), $2 its title.
+audio_stream() {
 	if [ -n "$streams" ]; then
 		streams="$streams, "
 	fi
@@ -76,7 +86,31 @@ if [ -n "$acodec" ]; then
 		streams="$streams, \"profile\": \"$aprofile\""
 	fi
 	streams="$streams, \"channels\": $channels, \"sample_rate\": \"48000\","
-	streams="$streams \"disposition\": {\"default\": 1, \"attached_pic\": 0}}"
+	streams="$streams \"disposition\": {\"default\": 1, \"attached_pic\": 0}"
+	tags=""
+	if [ -n "$1" ] && [ "$1" != "-" ]; then
+		tags="\"language\": \"$1\""
+	fi
+	if [ -n "$2" ]; then
+		tags="${tags:+$tags, }\"title\": \"$2\""
+	fi
+	if [ -n "$tags" ]; then
+		streams="$streams, \"tags\": {$tags}"
+	fi
+	streams="$streams}"
+	index=$((index + 1))
+}
+if [ -n "$acodec" ]; then
+	if [ -z "$alang" ]; then
+		audio_stream "" ""
+	else
+		for code in $(echo "$alang" | tr ',' ' '); do
+			audio_stream "$code" ""
+		done
+	fi
+	if [ -n "$acomm" ]; then
+		audio_stream "$acomm" "Director's Commentary"
+	fi
 fi
 
 printf '{"streams": [%s], "chapters": [], "format": {"filename": "fd:", "nb_streams": 2, ' "$streams"

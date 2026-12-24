@@ -162,7 +162,72 @@ axis_web_imports_volume_warnings(const GPtrArray *warnings)
  * Slice N2: the imports that wait because Read-only storage is on
  * ("import.read_only"), a second statement (waiting_source() below) run only
  * while the setting is on.
+ *
+ * An import blocked by the audio check alone (add-region-rule) is a notice
+ * of its own, "import.audio", that names its title and links to it, up to
+ * AXIS_ATTENTION_MAX_OF_A_KIND of them, else one with their number; it is
+ * left out of the count, so that one wait is one notice.
  */
+/* The imports blocked by the audio check alone: newest first, and how many
+ * there are in all. */
+static gboolean
+audio_items(
+	AxisWebImports              *self,
+	const AxisAttentionReading  *reading,
+	GPtrArray                   *items,
+	GError                     **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	gint64 total = 0;
+	guint n;
+	guint i;
+
+	if (!axis_db_pool_query_bounded(axis_import_get_pool(self->import),
+	        "SELECT id, title_label, reason_text, count(*) OVER () FROM import WHERE state = 'blocked'"
+	        " AND reason = 'audio_language' AND module <> 'books' ORDER BY id DESC LIMIT 6",
+	        reading->deadline_ms, &result, error))
+		return FALSE;
+	n = axis_db_result_get_n_rows(result);
+	if (n == 0)
+		return TRUE;
+	axis_db_result_get_int64(result, 0, 3, &total);
+	if (total > AXIS_ATTENTION_MAX_OF_A_KIND) {
+		g_autofree gchar *text = g_strdup_printf("%" G_GINT64_FORMAT " imports wait for you because their audio is in "
+			"none of the languages you want. Each one's page says which languages it has; import it anyway there, "
+			"or block the release.", total);
+		AxisAttentionItem *item = NULL;
+		gint64 newest = 0;
+
+		axis_db_result_get_int64(result, 0, 0, &newest);
+		item = axis_attention_item_new("import.audio", "", AXIS_ATTENTION_WAITING, (guint64)total, newest);
+		axis_attention_item_say(item, text, NULL, NULL);
+		axis_attention_item_link(item, "/imports", "Open Imports");
+		g_ptr_array_add(items, item);
+		return TRUE;
+	}
+	for (i = 0; i < n; i++) {
+		const gchar *id = axis_db_result_get_text(result, i, 0);
+		const gchar *why = axis_db_result_get_text(result, i, 2);
+		g_autofree gchar *href = g_strdup_printf("/imports/%s", id);
+		g_autofree gchar *tail = NULL;
+		AxisAttentionItem *item;
+		gint64 number = 0;
+
+		axis_db_result_get_int64(result, i, 0, &number);
+		/* "Its audio is German only; you want English." as the end of the
+		 * sentence. */
+		if (why != NULL && g_str_has_prefix(why, "Its "))
+			tail = g_strdup_printf(" waits for you: its %s", why + 4);
+		else
+			tail = g_strdup(" waits for you: its audio is in none of the languages you want.");
+		item = axis_attention_item_new("import.audio", id, AXIS_ATTENTION_WAITING, 1, number);
+		axis_attention_item_say(item, "The import of ", axis_db_result_get_text(result, i, 1), tail);
+		axis_attention_item_link(item, href, "Open the import");
+		g_ptr_array_add(items, item);
+	}
+	return TRUE;
+}
+
 static gboolean
 attention_source(
 	const AxisAttentionReading  *reading,
@@ -180,9 +245,12 @@ attention_source(
 
 	if (!axis_db_pool_query_bounded(axis_import_get_pool(self->import),
 	        "SELECT count(*) FILTER (WHERE state = 'blocked'), count(*) FILTER (WHERE state = 'partial'),"
-	        " coalesce(max(id), 0) FROM import WHERE state IN ('blocked', 'partial') AND module <> 'books'",
+	        " coalesce(max(id), 0) FROM import WHERE state IN ('blocked', 'partial') AND module <> 'books'"
+	        " AND NOT (state = 'blocked' AND reason IS NOT DISTINCT FROM 'audio_language')",
 	        reading->deadline_ms, &result,
 	        error))
+		return FALSE;
+	if (!audio_items(self, reading, items, error))
 		return FALSE;
 	axis_db_result_get_int64(result, 0, 0, &blocked);
 	axis_db_result_get_int64(result, 0, 1, &partial);

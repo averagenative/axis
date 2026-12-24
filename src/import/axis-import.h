@@ -340,6 +340,9 @@ typedef enum
  * @root_id: where it goes (0: it has no root)
  * @profile: its quality profile, when @profile_ok
  * @languages: (nullable): the languages wanted, for the profile
+ * @original_language: (nullable): the title's original language as its
+ *   details provider gives it (TMDb's two-letter code), for the audio check
+ *   (add-region-rule; axis_import_target_read_language())
  * @existing: (element-type AxisImportExisting): its files in the library
  * @owner_data: (nullable): the owner's own, for its callbacks
  * @owner_free: (nullable): frees @owner_data
@@ -424,6 +427,7 @@ typedef struct
 	AxisQualityProfile  profile;
 	gboolean            profile_ok;
 	gchar             **languages;
+	gchar              *original_language;
 	GPtrArray          *existing;
 	gpointer            owner_data;
 	GDestroyNotify      owner_free;
@@ -446,6 +450,21 @@ typedef struct
 	gchar              *book_handed;
 	gboolean            book_handed_taken;
 } AxisImportTarget;
+
+/**
+ * axis_import_target_read_language:
+ *
+ * Into @target's @original_language, on @conn, the original language of its
+ * title (@title_id; nothing for none).  An owner calls it from resolve().
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+axis_import_target_read_language(
+	AxisDbConn        *conn,
+	AxisImportTarget  *target,
+	GError           **error
+);
 
 AxisImportTarget *
 axis_import_target_new(void);

@@ -29,6 +29,7 @@
 #include "axis-test-storage.h"
 #include "meta/axis-meta.h"
 #include "meta/axis-meta-tmdb-parse.h"
+#include "core/axis-region.h"
 #include "meta/axis-meta-tmdb.h"
 
 #define TOKEN "eyJhbGciOiJIUzI1NiJ9.dGVzdC10b2tlbi1ub3QtcmVhbA.c2lnbmF0dXJlLW5vdC1yZWFs"
@@ -997,6 +998,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_meta_add_provider(fx->meta, &fx->info, &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_META_MODULE_ID, axis_meta_get_setting_table(fx->meta),
 		&error));
+	/* Region and language, which the language and the region follow
+	 * (add-region-rule). */
+	if (g_strcmp0(data, "region") == 0)
+		g_assert_true(axis_settings_add_table(fx->settings, AXIS_REGION_MODULE_ID, axis_region_setting_table(),
+			&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->pool, &error));
 	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TMDB_SETTING_KEY, TOKEN, &error));
 	g_assert_no_error(error);
@@ -1315,6 +1321,48 @@ test_search_settings(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(transcript,
 		"GET /3/search/movie?query=mazework%20again&include_adult=true&language=de-DE&page=1\n"));
 	g_assert_null(strstr(transcript, "region="));
+}
+
+/* Spec (metadata, add-region-rule): the language and the region follow
+ * Region and language while they are not set by hand, and a request carries
+ * what is in effect when it is made. */
+static void
+test_search_region(Fixture *fx, gconstpointer data)
+{
+	AxisMetaSearchAnswer answer;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *transcript = NULL;
+	g_autofree gchar *language = axis_settings_get_string(fx->settings, AXIS_META_TMDB_SETTING_LANGUAGE);
+	gchar *region;
+
+	/* Axis's starting choice is TMDb's own default. */
+	g_assert_cmpstr(language, ==, "en-US");
+	g_assert_true(axis_settings_is_following(fx->settings, AXIS_META_TMDB_SETTING_LANGUAGE));
+	search_ok(fx, AXIS_META_KIND_FILM, "mazework", 0, &answer);
+	axis_meta_search_answer_clear(&answer);
+
+	/* German first, in Germany. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_COUNTRY, "DE", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_LANGUAGES, "de\nen", &error));
+	g_assert_no_error(error);
+	region = axis_settings_get_string(fx->settings, AXIS_META_TMDB_SETTING_REGION);
+	g_assert_cmpstr(region, ==, "DE");
+	g_free(region);
+	search_ok(fx, AXIS_META_KIND_FILM, "mazework again", 0, &answer);
+	axis_meta_search_answer_clear(&answer);
+	transcript = axis_test_plex_transcript(fx->api);
+	g_assert_nonnull(strstr(transcript,
+		"GET /3/search/movie?query=mazework&include_adult=false&language=en-US&page=1\n"));
+	g_assert_nonnull(strstr(transcript,
+		"GET /3/search/movie?query=mazework%20again&include_adult=false&language=de-DE&page=1\n"));
+
+	/* Set by hand, it wins. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_META_TMDB_SETTING_LANGUAGE, "fr-FR", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_LANGUAGES, "it", &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&language, g_free);
+	language = axis_settings_get_string(fx->settings, AXIS_META_TMDB_SETTING_LANGUAGE);
+	g_assert_cmpstr(language, ==, "fr-FR");
 }
 
 /* Spec: Settings: a short key is refused with a reason, and so is anything
@@ -1780,6 +1828,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/meta/tmdb/search/first-release-year", Fixture, NULL, test_search_first_release_year);
 	AXIS_TEST_ADD_DB_CASE("/meta/tmdb/search/series", Fixture, NULL, test_search_series);
 	AXIS_TEST_ADD_DB_CASE("/meta/tmdb/search/settings", Fixture, NULL, test_search_settings);
+	AXIS_TEST_ADD_DB_CASE("/meta/tmdb/search/region", Fixture, "region", test_search_region);
 	AXIS_TEST_ADD_DB_CASE("/meta/tmdb/settings/refuse", Fixture, NULL, test_settings_refuse);
 	AXIS_TEST_ADD_DB_CASE("/meta/tmdb/film/details", Fixture, NULL, test_film_details);
 	AXIS_TEST_ADD_DB_CASE("/meta/tmdb/film/region-setting", Fixture, NULL, test_film_region_setting);

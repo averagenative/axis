@@ -150,6 +150,16 @@ axis_books_words_name_family(
 const gchar *
 axis_books_language_two(const gchar *code);
 
+/* The languages a format profile takes: @stored (taken), its own, when it
+ * names some; else the installation's wanted languages (Region and
+ * language, add-region-rule), which may be none (any language).  Free with
+ * g_strfreev(). */
+gchar **
+axis_books_profile_languages(
+	AxisBooks  *self,
+	gchar     **stored
+);
+
 /* The folders a book's file is filed under, as an import names them: its
  * first author's and its title's (with its year beside a twin), each made a
  * name (axis-books-import.c). */

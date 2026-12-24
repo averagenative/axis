@@ -44,6 +44,10 @@ G_BEGIN_DECLS
 #define AXIS_DISCOVER_SETTING_PAGES         "discover.pages"
 #define AXIS_DISCOVER_SETTING_REFRESH_AFTER "discover.refresh_after"
 #define AXIS_DISCOVER_SETTING_RECOMMEND     "discover.recommend_per_run"
+/* The original languages the lists show by default (add-region-rule): two-
+ * letter codes, following Region and language; empty for the viewer's
+ * browser's. */
+#define AXIS_DISCOVER_SETTING_LANGUAGES     "discover.languages"
 
 /* The defaults of the settings above. */
 #define AXIS_DISCOVER_DEFAULT_PAGES          5
@@ -114,6 +118,12 @@ axis_discover_refresh_after(AxisDiscover *self);
 /* 0: Recommended for you is off. */
 guint
 axis_discover_recommend_per_run(AxisDiscover *self);
+
+/* The languages the lists show by default (discover.languages): two-letter
+ * codes in order, at most five; empty for the viewer's browser's.  Free with
+ * g_strfreev(). */
+gchar **
+axis_discover_default_languages(AxisDiscover *self);
 
 /**
  * axis_discover_provider:

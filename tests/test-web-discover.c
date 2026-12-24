@@ -22,6 +22,7 @@
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-web.h"
+#include "core/axis-region.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "discover/axis-discover.h"
@@ -119,6 +120,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->discover_ui = axis_web_discover_new(fx->discover);
 
 	fx->registry = axis_module_registry_new();
+	/* Region and language, which Discover's first languages follow
+	 * (add-region-rule). */
+	if (g_strcmp0(data, "region") == 0)
+		g_assert_true(axis_module_registry_register(fx->registry, axis_region_get_module(), NULL, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
 		&error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_meta_get_module(fx->meta_ui), fx->meta_ui,
@@ -742,6 +747,51 @@ get_in(
 
 	return axis_test_web_request(fx->session, fx->port, "GET", path, fx->viewer, language != NULL ? extra : NULL,
 		NULL);
+}
+
+/* Spec (discover, add-region-rule): Discover shows the installation's
+ * languages first, named as its choice, whatever the browser asks for; with
+ * none wanted, the browser's as before; set by hand, its own. */
+static void
+test_language_region(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisTestReply reply;
+
+	refresh(fx);
+	reply = get_in(fx, "fr-CH, fr;q=0.9", "/discover/movies?list=popular");
+	assert_contains(reply.body, "The Brass Orchard");
+	assert_lacks(reply.body, "Paper Tide");
+	assert_contains(reply.body, "Showing 1 to 6 of 6 movies.");
+	assert_contains(reply.body, ">English (this Axis&#39;s choice)<");
+	assert_lacks(reply.body, "your browser&#39;s");
+	assert_contains(reply.body, ">Every language<");
+	assert_contains(reply.body, ">French<");
+	axis_test_reply_clear(&reply);
+	/* Another language is still one choice away. */
+	reply = get_in(fx, "fr", "/discover/movies?list=popular&language=fr");
+	assert_contains(reply.body, "Paper Tide");
+	assert_lacks(reply.body, "The Brass Orchard");
+	axis_test_reply_clear(&reply);
+
+	/* No language wanted: the browser's, as before. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_LANGUAGES, "", &error));
+	g_assert_no_error(error);
+	reply = get_in(fx, "fr", "/discover/movies?list=popular");
+	assert_contains(reply.body, "Paper Tide");
+	assert_lacks(reply.body, "The Brass Orchard");
+	assert_contains(reply.body, ">French (your browser&#39;s)<");
+	axis_test_reply_clear(&reply);
+
+	/* Set by hand, while English is wanted: its own. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_LANGUAGES, "en", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_DISCOVER_SETTING_LANGUAGES, "fr", &error));
+	g_assert_no_error(error);
+	reply = get_in(fx, "en", "/discover/movies?list=popular");
+	assert_contains(reply.body, "Paper Tide");
+	assert_lacks(reply.body, "The Brass Orchard");
+	assert_contains(reply.body, ">French (this Axis&#39;s choice)<");
+	axis_test_reply_clear(&reply);
 }
 
 /* Spec (discover): The language of the viewer: a list shows by default the
@@ -2194,6 +2244,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/discover/movies-page", Fixture, NULL, test_movies_page);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/filters-and-paging", Fixture, NULL, test_filters_and_paging);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/language-default", Fixture, NULL, test_language_default);
+	AXIS_TEST_ADD_DB_CASE("/web/discover/language-region", Fixture, "region", test_language_region);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/language-choice", Fixture, NULL, test_language_choice);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/hide-unreleased", Fixture, NULL, test_hide_unreleased);
 	AXIS_TEST_ADD_DB_CASE("/web/discover/hide-unreleased-paging-and-back", Fixture, NULL,
