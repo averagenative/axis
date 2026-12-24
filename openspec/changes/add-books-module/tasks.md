@@ -464,6 +464,14 @@ Tests, `books`, `helper-sandbox` and storage:
 - [x] 13.107 `fuzz-build` (make, in `make check`): libmobi's thirteen sources compile with `LIBMOBI_FUZZ_CFLAGS`, `-std=gnu99` last, never with `$(CSTD)`.
 - [ ] 13.108 The disk's page under Storage counts `.axis-converted` apart, as "EPUB copies made by Axis", and lists its leftovers (`book_converted_leftover`, which `books.convert-check` writes), as section 6e says; left from task 13.8.
 
+### Send to Kindle: four small fixes from its first use
+
+- [x] 10.160 A person renames a device of their own on Your devices (the edit first in its row, Remove last in the warning look); the address and the state stay, a name follows the rule of a name, and the names kept on past sends are history.
+- [x] 10.161 The device's name and address fields, and the mail server's host, user name and from-address fields, ask a phone for no autocorrect, capital or spell check; the address fields ask for the keyboard of a mail address.
+- [x] 10.162 "Address Axis sends from" may be left empty: Axis then sends from the mail user name when that is a mail address, or refuses to save with sending on and says to fill the field in; every reader of the address (the message, the envelope, the steps for Amazon, Sending books) takes the one resolved value, `axis_books_mail_from_resolve()`.
+- [x] 10.163 The Send to Kindle card names what is sent: the EPUB file, the PDF file, or the EPUB copy that Axis made for a file of the MOBI family.
+- [x] 10.164 Tests, each seen to fail with its change taken out: `/books/devices/rename` and `/web/books/device-rename`; `/web/books/no-autocorrect`; `/books/kindle/from-is-the-user` and `/web/books/from-empty`; `/books/kindle/card-says-what-is-sent` and `/web/books/card-says-what-is-sent`. No migration.
+
 ## 14. The EPUB check: two strictnesses relaxed (simple, after stage 2c and before stage 3)
 
 `design.md`, section 6f. Of 144 real EPUB files, 2 were refused for these alone. What makes the check safe stays. Revised on 2026-12-17 for the review of section 6e (S17, and its notes on decoding).

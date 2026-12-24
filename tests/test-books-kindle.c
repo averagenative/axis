@@ -453,6 +453,130 @@ test_address_form(
 	}
 }
 
+/* Spec: A device is renamed, never re-addressed */
+static void
+test_device_rename(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisBooksPerson who;
+	AxisBooksPerson admin;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *why = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *address = NULL;
+	g_autofree gchar *label = NULL;
+	gint64 send = ask(fx, fx->reader, fx->book, fx->device, FALSE, NULL, NULL);
+	gint64 other = 0;
+	gboolean found = FALSE;
+
+	g_assert_cmpint(send, >, 0);
+	person(fx, fx->reader, &who);
+	person(fx, fx->admin, &admin);
+	g_assert_true(axis_books_device_add(fx->s.books, &who, "Den tablet", "den@kindle.example", &other, &why, &error));
+	g_assert_null(why);
+	/* The new name is kept; the address and the state stay. */
+	g_assert_true(axis_books_device_rename(fx->s.books, &who, fx->device, "  Bedroom reader ", &found, &why, &error));
+	g_assert_true(found);
+	g_assert_null(why);
+	name = q(fx, "SELECT name FROM book_device WHERE id = %" G_GINT64_FORMAT, fx->device);
+	address = q(fx, "SELECT address || ' ' || state FROM book_device WHERE id = %" G_GINT64_FORMAT, fx->device);
+	g_assert_cmpstr(name, ==, "Bedroom reader");
+	g_assert_cmpstr(address, ==, DEVICE " approved");
+	/* The name kept on the past send is history. */
+	label = q(fx, "SELECT device_label FROM book_send WHERE id = %" G_GINT64_FORMAT, send);
+	g_assert_cmpstr(label, ==, "Kitchen tablet");
+	/* The rule of a name: not empty, not one of the person's other devices (case ignored), its own may change case. */
+	g_assert_true(axis_books_device_rename(fx->s.books, &who, fx->device, "   ", &found, &why, &error));
+	g_assert_nonnull(why);
+	g_clear_pointer(&why, g_free);
+	g_assert_true(axis_books_device_rename(fx->s.books, &who, fx->device, "DEN TABLET", &found, &why, &error));
+	g_assert_true(found);
+	g_assert_nonnull(why);
+	g_clear_pointer(&why, g_free);
+	g_assert_true(axis_books_device_rename(fx->s.books, &who, fx->device, "BEDROOM READER", &found, &why, &error));
+	g_assert_null(why);
+	/* Another person's device is not found, and not changed. */
+	g_assert_true(axis_books_device_rename(fx->s.books, &admin, fx->device, "Mine now", &found, &why, &error));
+	g_assert_false(found);
+	g_free(name);
+	name = q(fx, "SELECT name FROM book_device WHERE id = %" G_GINT64_FORMAT, fx->device);
+	g_assert_cmpstr(name, ==, "BEDROOM READER");
+}
+
+/* Spec: The address Axis sends from may be left empty */
+static void
+test_from_is_the_user(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autoptr(GBytes) received = NULL;
+	g_autoptr(GPtrArray) commands = NULL;
+	g_autofree gchar *from = NULL;
+	gboolean from_user = FALSE;
+	gint64 send;
+	guint i;
+	gboolean envelope = FALSE;
+
+	set(fx, AXIS_BOOKS_SETTING_MAIL_FROM, "");
+	from = axis_books_mail_from_address(fx->s.books, &from_user);
+	g_assert_cmpstr(from, ==, USER);
+	g_assert_true(from_user);
+	send = ask(fx, fx->reader, fx->book, fx->device, FALSE, NULL, NULL);
+	g_assert_cmpint(send, >, 0);
+	start(fx);
+	wait_state(fx, send, "sent");
+	received = axis_test_smtp_last_data(fx->smtp);
+	{
+		g_autofree gchar *text = g_strndup(g_bytes_get_data(received, NULL), g_bytes_get_size(received));
+
+		g_assert_nonnull(strstr(text, "From: " USER "\r\n"));
+	}
+	commands = axis_test_smtp_commands(fx->smtp);
+	for (i = 0; i < commands->len; i++)
+		envelope = envelope || strstr(g_ptr_array_index(commands, i), "MAIL FROM:<" USER ">") != NULL;
+	g_assert_true(envelope);
+	/* A user name that is no address leaves nothing to send from; a typed address wins over the user name. */
+	set(fx, AXIS_BOOKS_SETTING_SMTP_USER, "relay-user");
+	g_clear_pointer(&from, g_free);
+	from = axis_books_mail_from_address(fx->s.books, &from_user);
+	g_assert_null(from);
+	{
+		g_autofree gchar *problem = axis_books_mail_from_problem("smtp", "", "relay-user");
+
+		g_assert_nonnull(problem);
+		g_assert_nonnull(strstr(problem, "Fill in"));
+	}
+	g_assert_null(axis_books_mail_from_problem("off", "", "relay-user"));
+	g_assert_null(axis_books_mail_from_problem("smtp", FROM, "relay-user"));
+	set(fx, AXIS_BOOKS_SETTING_MAIL_FROM, "other-sender@example.com");
+	from = axis_books_mail_from_address(fx->s.books, &from_user);
+	g_assert_cmpstr(from, ==, "other-sender@example.com");
+	g_assert_false(from_user);
+}
+
+/* Spec: The card says which file is sent */
+static void
+test_sent_words(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	const struct { const gchar *format; const gchar *words; } cases[] = {
+		{ "epub", "Sends the EPUB file, 0.6 MB" },
+		{ "pdf", "Sends the PDF file, 0.6 MB" },
+		{ "mobi", "Sends the EPUB copy that Axis made, 0.6 MB" },
+		{ "azw", "Sends the EPUB copy that Axis made, 0.6 MB" },
+		{ "azw3", "Sends the EPUB copy that Axis made, 0.6 MB" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+		g_autofree gchar *words = axis_books_mail_sent_words(cases[i].format, 600000);
+
+		g_assert_cmpstr(words, ==, cases[i].words);
+	}
+}
+
 /* Spec: A device name with a bidirectional control */
 static void
 test_name_form(
@@ -2033,6 +2157,9 @@ main(int argc, char **argv)
 
 	ADD_CASE("/books/devices/address-form", test_address_form);
 	ADD_CASE("/books/devices/name-form", test_name_form);
+	ADD_CASE("/books/devices/rename", test_device_rename);
+	ADD_CASE("/books/kindle/card-says-what-is-sent", test_sent_words);
+	ADD_CASE("/books/kindle/from-is-the-user", test_from_is_the_user);
 	ADD_CASE("/books/devices/waits-for-approval", test_waits_for_approval);
 	ADD_CASE("/books/devices/domain-refused", test_domain_refused);
 	ADD_CASE("/books/devices/shared-address", test_shared_address);

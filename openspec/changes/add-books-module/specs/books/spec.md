@@ -304,7 +304,7 @@ Before Axis mails a book to a person's device address, it SHALL read the filed f
 - **THEN** it is sent, the book's page says that Axis had no checksum of the file to compare, and the SHA-256 that the send took is recorded
 
 ### Requirement: A device address is approved by an administrator before a book is mailed to it
-A person who may read and send books SHALL keep their own device addresses on their account page, each with a name of their own, unique for that person with case ignored and without bidirectional control characters. An address SHALL pass one rule, given in `design.md` (section 6c): ASCII, at most 254 bytes, one `@`, a local part of letters, digits, `.`, `_`, `+` and `-` only, and a domain of DNS labels; it SHALL be stored in lower case, and the same rule SHALL check the address Axis sends from. An address's domain SHALL be one of `books.device_domains`, matched whole, by default only Amazon's, so that only addresses that end in `@kindle.com` are taken. The rule SHALL be checked when an address is added, when a send's job begins and before the end of the message is sent. An address that a person who is not an administrator adds SHALL wait until an administrator approves it on Sending books; an address that an administrator adds for themselves SHALL be approved by that act, and SHALL wait again if that person is made a user. An address SHALL NOT be changed once added. Two persons MAY hold the same address, and Sending books SHALL show the administrator that they do. Axis SHALL mail a book only to an approved address of the person who sends it. Each approval, refusal and revocation SHALL be recorded with who and when. An administrator SHALL see another person's addresses on Sending books only, and SHALL NOT send to them.
+A person who may read and send books SHALL keep their own device addresses on their account page, each with a name of their own, unique for that person with case ignored and without bidirectional control characters. An address SHALL pass one rule, given in `design.md` (section 6c): ASCII, at most 254 bytes, one `@`, a local part of letters, digits, `.`, `_`, `+` and `-` only, and a domain of DNS labels; it SHALL be stored in lower case, and the same rule SHALL check the address Axis sends from. An address's domain SHALL be one of `books.device_domains`, matched whole, by default only Amazon's, so that only addresses that end in `@kindle.com` are taken. The rule SHALL be checked when an address is added, when a send's job begins and before the end of the message is sent. An address that a person who is not an administrator adds SHALL wait until an administrator approves it on Sending books; an address that an administrator adds for themselves SHALL be approved by that act, and SHALL wait again if that person is made a user. An address SHALL NOT be changed once added; a person MAY rename their own device, by the rule of a name, and the names kept on past sends SHALL NOT change. Two persons MAY hold the same address, and Sending books SHALL show the administrator that they do. Axis SHALL mail a book only to an approved address of the person who sends it. Each approval, refusal and revocation SHALL be recorded with who and when. An administrator SHALL see another person's addresses on Sending books only, and SHALL NOT send to them.
 
 #### Scenario: An address waits
 - **WHEN** a user adds the device "Kitchen tablet" with an address that ends in `@kindle.com`
@@ -321,6 +321,18 @@ A person who may read and send books SHALL keep their own device addresses on th
 #### Scenario: Another person's device
 - **WHEN** a post asks to send a book to an approved device of another person, an administrator's post included
 - **THEN** nothing is sent, and the post is refused
+
+#### Scenario: A device is renamed
+- **WHEN** a person renames their device "Kitchen tablet" to "Bedroom reader", and another person posts a rename of that device
+- **THEN** the first keeps the address and the state and the new name, the past sends keep "Kitchen tablet", and the second post finds no device and changes nothing
+
+#### Scenario: The address Axis sends from is left empty
+- **WHEN** "Address Axis sends from" is empty and the mail user name is a mail address
+- **THEN** the message's From, the envelope sender, the address shown for Amazon's approved list and Sending books all say that address, and Sending books says it is the mail user name; and when the user name is no address, saving with sending on is refused with a sentence that says to fill the field in
+
+#### Scenario: The card names what is sent
+- **WHEN** a person opens the page of a book whose file is an EPUB, a PDF, or one of the MOBI family with a ready EPUB copy
+- **THEN** the Send to Kindle card says "Sends the EPUB file", "Sends the PDF file" or "Sends the EPUB copy that Axis made", with the size of what is sent
 
 ### Requirement: An administrator decides who may read and send books
 Administrators SHALL be able to read books in the browser, send them to their own approved devices, and download them. A user SHALL be able to read, send and download books only while an administrator has switched on "May read and send books" for that user under Users, which SHALL be off by default and SHALL show only while the Books module is on. A requester SHALL NOT read, send or download a book.

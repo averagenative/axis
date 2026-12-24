@@ -387,8 +387,12 @@ serve(Session *s)
 			if (!ehlo_answer(s))
 				return;
 		} else if (strcmp(upper, "STARTTLS") == 0 && s->server->mode == AXIS_TEST_SMTP_STARTTLS && !s->tls) {
-			if (!put(s, s->script.starttls != NULL ? s->script.starttls : "220 2.0.0 Ready to start TLS\r\n") ||
-			    !put(s, s->script.after_starttls))
+			/* In one write, so that what follows the answer is there when
+			 * the client looks for it before its handshake. */
+			g_autofree gchar *answer = g_strconcat(s->script.starttls != NULL ? s->script.starttls :
+				"220 2.0.0 Ready to start TLS\r\n", s->script.after_starttls, NULL);
+
+			if (!put(s, answer))
 				return;
 			if (s->script.starttls != NULL && !g_str_has_prefix(s->script.starttls, "220"))
 				continue;
