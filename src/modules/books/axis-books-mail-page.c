@@ -42,7 +42,7 @@
 
 /* The guide's page of reading and sending a book. */
 #define GUIDE_URL  "https://github.com/averagenative/axis/blob/main/docs/31-read-or-download-a-book.md"
-#define GUIDE_NAME "Read a book, or send it to a Kindle"
+#define GUIDE_NAME "Read a book, download it, or send it to a Kindle"
 
 /* ── Pieces ─────────────────────────────────────────────────────── */
 
@@ -309,7 +309,7 @@ devices_done(
 	ADD(form, axis_web_storage_text_field("device-name", "Name", "name", NULL, "Kitchen tablet",
 		"Your own name for it, 1 to 60 characters."));
 	ADD(form, axis_web_storage_text_field("device-address", "Send to Kindle e-mail address", "address", NULL,
-		"name_123@kindle.com", "As Amazon shows it. An address cannot be changed: remove it and add another."));
+		"ends in @kindle.com", "As Amazon shows it. An address cannot be changed: remove it and add another."));
 	ADD(form, axis_web_auth_button("Add the device", "button-primary"));
 	ADD(add, form);
 	ADD(content, add);

@@ -3153,7 +3153,7 @@ axis_books_send_sentence(const AxisBooksSend *send)
 		return g_strdup("Waiting to be sent.");
 	}
 	if (g_strcmp0(send->state, "preparing") == 0)
-		return g_strdup("Preparing a copy for a Kindle.");
+		return g_strdup("Preparing the book for a Kindle.");
 	if (g_strcmp0(send->state, "sending") == 0 || g_strcmp0(send->state, "ending") == 0)
 		return g_strdup("Sending.");
 	if (g_strcmp0(send->state, "sent") == 0)
