@@ -665,6 +665,91 @@ axis_outbound_connect(
 	return stream;
 }
 
+/* ── TLS begun on an open connection ────────────────────────────── */
+
+/* A certificate that does not verify is noted, and refused: there is no
+ * caller's decision here. */
+static gboolean
+on_refuse_certificate(
+	GTlsConnection       *connection,
+	GTlsCertificate      *certificate,
+	GTlsCertificateFlags  problems,
+	gpointer              user_data
+){
+	AxisOutboundServer *server = user_data;
+
+	if (server != NULL)
+		note_certificate(server, certificate, problems);
+	return FALSE;
+}
+
+GIOStream *
+axis_outbound_start_tls(
+	GIOStream           *connection,
+	const gchar         *host,
+	guint16              port,
+	const gchar         *peer,
+	AxisOutboundServer  *server,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	g_autoptr(GSocketConnectable) identity = NULL;
+	g_autoptr(GIOStream) tls = NULL;
+	g_autoptr(GError) local = NULL;
+	const gchar *who = peer != NULL ? peer : "the server";
+	GTlsCertificate *certificate;
+	GTlsProtocolVersion version;
+
+	g_return_val_if_fail(G_IS_IO_STREAM(connection), NULL);
+
+	if (!host_is_plain(host) || g_hostname_is_ip_address(host) || port == 0) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG,
+			"the name of %s is not a host's name", who);
+		return NULL;
+	}
+	identity = g_network_address_new(host, port);
+	tls = g_tls_client_connection_new(connection, identity, &local);
+	if (tls == NULL) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TLS,
+			"a secure connection to %s could not be begun (%s)", who, local->message);
+		return NULL;
+	}
+	g_mutex_lock(&testing_lock);
+	if (testing_database != NULL)
+		g_tls_connection_set_database(G_TLS_CONNECTION(tls), testing_database);
+	g_mutex_unlock(&testing_lock);
+	g_signal_connect(tls, "accept-certificate", G_CALLBACK(on_refuse_certificate), server);
+	if (!g_tls_connection_handshake(G_TLS_CONNECTION(tls), cancellable, &local)) {
+		g_signal_handlers_disconnect_by_func(tls, on_refuse_certificate, server);
+		if (g_cancellable_is_cancelled(cancellable))
+			g_set_error_literal(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CANCELLED, "cancelled");
+		else if (axis_http_tls_error_is_certificate(local))
+			g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE,
+				"%s's certificate was not accepted (%s); nothing was sent", who, local->message);
+		else
+			g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TLS,
+				"%s did not complete a secure connection (%s)", who, local->message);
+		return NULL;
+	}
+	g_signal_handlers_disconnect_by_func(tls, on_refuse_certificate, server);
+	version = g_tls_connection_get_protocol_version(G_TLS_CONNECTION(tls));
+	if (version != G_TLS_PROTOCOL_VERSION_TLS_1_2 && version != G_TLS_PROTOCOL_VERSION_TLS_1_3) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TLS,
+			"%s offers no TLS of version 1.2 or later; nothing was sent", who);
+		return NULL;
+	}
+	/* (The handshake failed otherwise: the last guard.) */
+	certificate = g_tls_connection_get_peer_certificate(G_TLS_CONNECTION(tls));
+	if (certificate == NULL || g_tls_connection_get_peer_certificate_errors(G_TLS_CONNECTION(tls)) != 0) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE,
+			"%s's certificate was not accepted; nothing was sent", who);
+		return NULL;
+	}
+	if (server != NULL)
+		note_certificate(server, certificate, 0);
+	return g_steal_pointer(&tls);
+}
+
 void
 axis_outbound_connect_set_testing(
 	gboolean      allow_loopback,

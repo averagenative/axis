@@ -206,6 +206,40 @@ axis_outbound_connect(
 );
 
 /**
+ * axis_outbound_start_tls:
+ * @connection: a connection that axis_outbound_connect() made without TLS,
+ *   on which the server agreed to begin it (SMTP's STARTTLS, RFC 3207)
+ * @host: the name the certificate must verify for: the one the connection
+ *   was made for, never an address
+ * @port: the connection's port
+ * @peer: (nullable): what messages call it, %NULL for "the server"
+ * @server: (nullable): the server that answered, as the connection gave it:
+ *   its certificate's members are filled in, whether it is taken or not
+ * @cancellable: (nullable): cancelling it, from any thread, ends it at once
+ *
+ * Begins TLS on @connection under the rules of a connection made with TLS:
+ * 1.2 or later, the certificate verified for @host, and no caller's
+ * decision that takes one that does not verify (there is none here).
+ * Nothing of the caller's is sent before both are known.  It blocks: for a
+ * worker thread.  The time it may take is the socket's own (set it before).
+ *
+ * Returns: (transfer full) (nullable): the #GTlsConnection on @connection,
+ *   or %NULL with %AXIS_OUTBOUND_CONNECT_ERROR_TLS,
+ *   %AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE or
+ *   %AXIS_OUTBOUND_CONNECT_ERROR_CANCELLED
+ */
+GIOStream *
+axis_outbound_start_tls(
+	GIOStream           *connection,
+	const gchar         *host,
+	guint16              port,
+	const gchar         *peer,
+	AxisOutboundServer  *server,
+	GCancellable        *cancellable,
+	GError             **error
+);
+
+/**
  * axis_outbound_connect_set_testing:
  * @allow_loopback: let a loopback address pass the check for a public one,
  *   and nothing else
