@@ -643,7 +643,7 @@ axis_conversion_gates(
 	}
 
 	/* G13 */
-	add_gate(gates, "memory", "The file is not remembered as not worth it, or as converted, with this version", TRUE,
+	add_gate(gates, "memory", "The file is not remembered as not worth it, as not smaller, or as converted, with this version", TRUE,
 		!facts->memory, !facts->memory ? NULL : g_strcmp0(facts->memory_reason, "converted") == 0 ?
 		g_strdup("It was converted with this version already.") :
 		g_strcmp0(facts->memory_reason, "not_smaller") == 0 ?
@@ -1614,8 +1614,7 @@ out:
 /*
  * The encode was stopped because its output would not have been smaller
  * than the file (not-smaller-not-failed): its output reached the file's size
- * (the limit the worker's runner sets), or was on its way past it after a
- * quarter of the file was read.  An outcome, not a failure: the conversion
+ * (the limit the worker's runner sets).  An outcome, not a failure: the conversion
  * is rejected by check 9 ("The saving is worth it") at once, with what the
  * worker saw, and nothing else is checked (there is no output: the worker
  * removed it); its job ends succeeded, so it offers no retry and raises no
@@ -1638,37 +1637,21 @@ encoded_not_smaller(
 	g_autofree gchar *file = axis_conversion_int_text(row->file_id);
 	g_autofree gchar *revision = axis_conversion_int_text(row->revision_id);
 	g_autofree gchar *source = NULL;
-	g_autofree gchar *made = NULL;
-	g_autofree gchar *how = NULL;
 	g_autofree gchar *text = NULL;
 	const gchar *params[5];
 	gint64 size = row->src_size;
 
-	/* Its output at the file's size (the limit), or on its way past it by
-	 * the margin a worker stops at. */
-	if (size <= 0 || result->size <= 0 || result->size > size || result->read < 0 || result->read > result->size ||
-	    (result->size < size && !axis_convert_output_past_source(result->read, result->size, size))) {
+	/* Its output stopped at the file's size (the limit): never more. */
+	if (size <= 0 || result->size <= 0 || result->size > size || result->read < 0 || result->read > result->size) {
 		g_set_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "the encode reported stopped as not smaller cannot be: "
 			"%" G_GINT64_FORMAT " bytes written for %" G_GINT64_FORMAT " read, of a file of %" G_GINT64_FORMAT,
 			result->size, result->read, size);
 		return FALSE;
 	}
 	source = axis_size_format((guint64)size);
-	made = axis_size_format((guint64)result->size);
-	if (result->size >= size) {
-		how = g_strdup_printf("Its encode was stopped when its output reached the size of the file (%s), with %.0f%% of "
-			"the file read.", source, 100.0 * (gdouble)result->read / (gdouble)size);
-	} else {
-		g_autofree gchar *part = axis_size_format((guint64)result->read);
-		g_autofree gchar *toward = axis_size_format((guint64)((gdouble)result->size / (gdouble)MAX(result->read, 1) *
-			(gdouble)size));
-
-		how = g_strdup_printf("Its encode was stopped early: after %.0f%% of the file (%s) its output was %s already, on "
-			"its way to about %s against the file's %s.", 100.0 * (gdouble)result->read / (gdouble)size, part, made,
-			toward, source);
-	}
-	text = g_strdup_printf("Not converted: the result would not have been smaller than the file. %s The file is as it "
-		"was, and is not tried again with this version of the profile.", how);
+	text = g_strdup_printf("Not converted: the result would not have been smaller than the file. Its encode was stopped "
+		"when its output reached the size of the file (%s), with %.0f%% of the file read. The file is as it was, and is "
+		"not tried again with this version of the profile.", source, 100.0 * (gdouble)result->read / (gdouble)size);
 	if (!axis_conversion_record_check(conn, row->id, 9, "failed", text, error))
 		return FALSE;
 	params[0] = id;
@@ -1692,6 +1675,39 @@ encoded_not_smaller(
 	g_message("conversions: conversion %" G_GINT64_FORMAT " is not converted: worker %s stopped its encode, whose output "
 		"(%" G_GINT64_FORMAT " bytes for %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " read) would not have been smaller; "
 		"the original is untouched", row->id, worker, result->size, result->read, size);
+	return TRUE;
+}
+
+gboolean
+axis_conversions_encode_ended(
+	AxisConversions  *self,
+	AxisDbConn       *conn,
+	gint64            job,
+	AxisJobState      state,
+	const gchar      *why,
+	GError          **error
+){
+	g_autoptr(AxisDbResult) rows = NULL;
+	g_autofree gchar *id = axis_conversion_int_text(job);
+	g_autofree gchar *text = NULL;
+	const gchar *params[1];
+	gint64 conversion = 0;
+	gboolean cancelled = state == AXIS_JOB_STATE_CANCELLED;
+
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT id FROM conversion WHERE job_id = $1::bigint AND state IN ('queued', 'encoding')"
+	        " FOR UPDATE", 1, params, &rows, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(rows) == 0)
+		return TRUE;
+	axis_db_result_get_int64(rows, 0, 0, &conversion);
+	/* The words of the tidy job's reconciliation, which they replace. */
+	text = cancelled ? g_strdup("The encode was cancelled.") :
+		g_strdup_printf("The encode failed: %s", why != NULL ? why : "no reason was given.");
+	if (!axis_conversion_set_state(conn, conversion, cancelled ? "cancelled" : "failed", 0, text, error))
+		return FALSE;
+	g_message("conversions: conversion %" G_GINT64_FORMAT " %s with its encode job %" G_GINT64_FORMAT, conversion,
+		cancelled ? "is cancelled" : "failed", job);
 	return TRUE;
 }
 

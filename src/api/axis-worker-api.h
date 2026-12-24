@@ -134,6 +134,11 @@ axis_worker_api_new(
  *   that ends it: keep the measurements; FALSE with
  *   AXIS_CONVERSION_ERROR_REFUSED for measurements that do not fit the job
  *   (the report is refused as malformed, nothing is recorded)
+ * @ended: (nullable) at a worker's report that a convert.encode job failed
+ *   or was cancelled, inside the transaction that ended it for good
+ *   (@state: what it became, failed or cancelled; @why: its last error):
+ *   end the conversion now, so that nothing waits for the tidy job to find
+ *   it (a run settles it at its next step)
  *
  * What the conversions (transcode/axis-conversion.h) do for their kinds.
  */
@@ -148,6 +153,8 @@ typedef struct
 	                            AxisVerifyWork **work, gchar **why_not, gboolean *permanent, GError **error);
 	gboolean (*verified)(gpointer data, AxisDbConn *conn, gint64 job, const AxisVerifyResult *result,
 	                     const gchar *worker, GError **error);
+	gboolean (*ended)(gpointer data, AxisDbConn *conn, gint64 job, AxisJobState state, const gchar *why,
+	                  GError **error);
 } AxisWorkerConvertHooks;
 
 /* Before start.  Without hooks a convert.encode job that is claimed fails

@@ -4315,10 +4315,8 @@ claim_and_stop(
 /*
  * Spec (worker-protocol): The result of an encode that would not have been
  * smaller.  The daemon does not take figures that do not hold: more written
- * than the file's size, more read than written, or an early stop whose
- * output was not on its way past the file's size (written below 1.1 times
- * what was read, or less than a quarter read).  Refused as malformed, the
- * conversion is as it was; an early stop that holds is taken.
+ * than the file's size (the limit), or more read than written.  Refused as
+ * malformed, the conversion is as it was; figures that hold are taken.
  */
 static void
 test_not_smaller_figures(Fixture *fx, gconstpointer data)
@@ -4326,8 +4324,6 @@ test_not_smaller_figures(Fixture *fx, gconstpointer data)
 	static const struct { gdouble read; gdouble written; } wrong[] = {
 		{ 0.6, 1.1 },	/* more than the file */
 		{ 0.6, 0.5 },	/* more read than written */
-		{ 0.5, 0.52 },	/* not on its way past it */
-		{ 0.2, 0.3 },	/* too little read */
 	};
 	gint64 run;
 	gint64 conversion;
@@ -4352,11 +4348,13 @@ test_not_smaller_figures(Fixture *fx, gconstpointer data)
 	{
 		g_autoptr(GError) error = NULL;
 
-		g_assert_true(claim_and_report(fx, conversion, 0.5, 0.6, &error));
+		g_assert_true(claim_and_report(fx, conversion, 0.5, 1.0, &error));
 		g_assert_no_error(error);
 	}
 	g_assert_nonnull(strstr(Q(fx, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT, conversion),
-		"Its encode was stopped early: after 50% of the file"));
+		"Its encode was stopped when its output reached the size of the file"));
+	g_assert_nonnull(strstr(Q(fx, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT, conversion),
+		"with 50% of the file read"));
 	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_memory WHERE reason = 'not_smaller'"), ==, 1);
 }
 
@@ -4448,7 +4446,7 @@ test_not_smaller_skipped(Fixture *fx, gconstpointer data)
 	expected = g_strdup_printf("not_smaller:4:%" G_GINT64_FORMAT, N(fx, "SELECT sum(size) FROM conversion_run_entry"
 		" WHERE run_id = %" G_GINT64_FORMAT " AND reason_code = 'not_smaller'", run));
 	g_assert_cmpstr(skips, ==, expected);
-	g_assert_true(axis_conversion_runs_skipped(fx->runs, run, "not_smaller", 0, 10, &listed, &more, &error));
+	g_assert_true(axis_conversion_runs_skipped(fx->runs, run, "not_smaller", 0, 10, &listed, &more, NULL, &error));
 	g_assert_no_error(error);
 	g_assert_cmpuint(listed->len, ==, 4);
 	g_assert_false(more);
@@ -4475,19 +4473,28 @@ test_not_smaller_skipped(Fixture *fx, gconstpointer data)
  * of the same kind of picture: after the first stopped as not smaller,
  * nothing more is skipped (one result is not enough); after the second, the
  * waiting episodes of that season at about their bitrate or lower are
- * skipped, saying the evidence, and are not remembered (a single conversion
- * of one is asked for as any); one of a clearly higher bitrate is asked
- * for, and so is an episode of another season.  Counted in neither row.
+ * skipped, saying the evidence and keeping the conversions it was (the
+ * newest first, as the run's page of skipped files lists them), and are not
+ * remembered (a single conversion of one is asked for as any); one of a
+ * clearly higher bitrate is asked for, and so is an episode of another
+ * season.  Counted in neither row.
  */
 static void
 test_not_smaller_alike(Fixture *fx, gconstpointer data)
 {
 	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) listed = NULL;
+	g_autoptr(GPtrArray) evidence = NULL;
 	g_autofree gchar *skips = NULL;
+	g_autofree gchar *expected = NULL;
 	const gchar *text;
+	gboolean more = TRUE;
+	gint64 first;
+	gint64 second;
 	gint64 series;
 	gint64 single = 0;
 	gint64 run;
+	guint i;
 
 	episode(fx, "Glass Harbour", 1, 1, 14.0);
 	episode(fx, "Glass Harbour", 1, 2, 14.2);
@@ -4504,12 +4511,14 @@ test_not_smaller_alike(Fixture *fx, gconstpointer data)
 	start(fx, run, AXIS_CONVERSION_TRIAL);
 	step(fx);
 	g_assert_cmpstr(asked_names(fx, run), ==, "Glass Harbour - S01E01.mkv");
-	claim_and_stop(fx, asked_conversion(fx, run, "S01E01.mkv"), 0.5);
+	first = asked_conversion(fx, run, "S01E01.mkv");
+	claim_and_stop(fx, first, 0.5);
 	/* One result: nothing skipped for it. */
 	g_assert_cmpuint(step(fx).skipped, ==, 0);
 	g_assert_cmpstr(asked_names(fx, run), ==, "Glass Harbour - S01E02.mkv");
 	g_assert_cmpstr(entry_state(fx, run, "Glass Harbour - S01E03.mkv"), ==, "waiting");
-	claim_and_stop(fx, asked_conversion(fx, run, "S01E02.mkv"), 0.5);
+	second = asked_conversion(fx, run, "S01E02.mkv");
+	claim_and_stop(fx, second, 0.5);
 	/* Two: the episodes of the season at about their bitrate or lower. */
 	g_assert_cmpuint(step(fx).skipped, ==, 2);
 	g_assert_cmpstr(entry_state(fx, run, "Glass Harbour - S01E01.mkv"), ==, "skipped not_smaller");
@@ -4525,6 +4534,26 @@ test_not_smaller_alike(Fixture *fx, gconstpointer data)
 	g_assert_nonnull(strstr(text, "To try it anyway, convert it from its page."));
 	g_assert_cmpint(N(fx, "SELECT failed_in_row + refused_in_row FROM conversion_run WHERE id = %" G_GINT64_FORMAT, run),
 		==, 0);
+	/* The conversions it was skipped on, the newest first. */
+	expected = g_strdup_printf("{%" G_GINT64_FORMAT ",%" G_GINT64_FORMAT "}", second, first);
+	g_assert_cmpstr(Q(fx, "SELECT string_agg(DISTINCT alike_of::text, ' ') FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND reason_code = 'alike_not_smaller'", run), ==, expected);
+	g_assert_cmpint(N(fx, "SELECT count(*) FROM conversion_run_entry WHERE alike_of IS NOT NULL"
+		" AND reason_code IS DISTINCT FROM 'alike_not_smaller'"), ==, 0);
+	g_assert_true(axis_conversion_runs_skipped(fx->runs, run, "alike_not_smaller", 0, 10, &listed, &more, &evidence,
+		&error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(listed->len, ==, 2);
+	g_assert_cmpuint(evidence->len, ==, 4);
+	for (i = 0; i < evidence->len; i++) {
+		const AxisConversionRunEvidence *ev = g_ptr_array_index(evidence, i);
+		const AxisConversionRunEntry *e = g_ptr_array_index(listed, i / 2);
+
+		g_assert_cmpint(ev->entry_id, ==, e->id);
+		g_assert_cmpint(ev->conversion_id, ==, i % 2 == 0 ? second : first);
+		g_assert_cmpstr(ev->name, ==, i % 2 == 0 ? "Glass Harbour/Season 01/Glass Harbour - S01E02.mkv" :
+			"Glass Harbour/Season 01/Glass Harbour - S01E01.mkv");
+	}
 	skips = skips_of(fx, run);
 	g_assert_nonnull(strstr(skips, "alike_not_smaller:2:"));
 	g_assert_nonnull(strstr(skips, "not_smaller:2:"));

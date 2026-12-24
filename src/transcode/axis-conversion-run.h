@@ -1135,9 +1135,28 @@ axis_conversion_runs_skips(
 	GError             **error
 );
 
+/**
+ * AxisConversionRunEvidence:
+ * @entry_id: a file skipped as like files that would not have been smaller
+ * @conversion_id: the conversion of one of the files it was skipped on
+ * @name: that file's name (its path in its library folder)
+ */
+typedef struct
+{
+	gint64  entry_id;
+	gint64  conversion_id;
+	gchar  *name;
+} AxisConversionRunEvidence;
+
+void
+axis_conversion_run_evidence_free(AxisConversionRunEvidence *evidence);
+
 /* The files the run skipped with @reason, in the list's order after the
  * entry position @after (0 for the first), at most @limit
- * (AxisConversionRunEntry); *@more when there are others. */
+ * (AxisConversionRunEntry); *@more when there are others.  @evidence
+ * (nullable): for those skipped as like files that would not have been
+ * smaller, the conversions they were skipped on (AxisConversionRunEvidence),
+ * the newest first for each. */
 gboolean
 axis_conversion_runs_skipped(
 	AxisConversionRuns  *self,
@@ -1147,6 +1166,7 @@ axis_conversion_runs_skipped(
 	guint                limit,
 	GPtrArray          **entries,
 	gboolean            *more,
+	GPtrArray          **evidence,
 	GError             **error
 );
 

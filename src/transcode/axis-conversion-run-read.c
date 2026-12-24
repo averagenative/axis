@@ -153,6 +153,15 @@ axis_conversion_run_entry_free(AxisConversionRunEntry *entry)
 }
 
 void
+axis_conversion_run_evidence_free(AxisConversionRunEvidence *evidence)
+{
+	if (evidence == NULL)
+		return;
+	g_free(evidence->name);
+	g_free(evidence);
+}
+
+void
 axis_conversion_run_reason_free(AxisConversionRunReason *reason)
 {
 	if (reason == NULL)
@@ -972,20 +981,58 @@ axis_conversion_runs_skipped(
 	guint                limit,
 	GPtrArray          **entries,
 	gboolean            *more,
+	GPtrArray          **evidence,
 	GError             **error
 ){
+	g_autoptr(AxisDbResult) result = NULL;
 	g_autofree gchar *id = int_text(run_id);
 	g_autofree gchar *from = int_text(MAX(after, 0));
 	g_autofree gchar *n = int_text((gint64)CLAMP(limit, 1, 1000) + 1);
+	g_autofree gchar *ids = NULL;
+	GString *list;
 	const gchar *params[4];
+	guint i;
 
+	if (evidence != NULL)
+		*evidence = NULL;
 	params[0] = id;
 	params[1] = reason;
 	params[2] = from;
 	params[3] = n;
-	return entries_where(self, "WHERE e.run_id = $1::bigint AND e.state = 'skipped'"
-		" AND coalesce(e.reason_code, 'other') = $2 AND e.position > $3::integer ORDER BY e.position LIMIT $4::integer", 4,
-		params, CLAMP(limit, 1, 1000), entries, more, error);
+	if (!entries_where(self, "WHERE e.run_id = $1::bigint AND e.state = 'skipped'"
+	        " AND coalesce(e.reason_code, 'other') = $2 AND e.position > $3::integer ORDER BY e.position LIMIT $4::integer",
+	        4, params, CLAMP(limit, 1, 1000), entries, more, error))
+		return FALSE;
+	if (evidence == NULL)
+		return TRUE;
+	*evidence = g_ptr_array_new_with_free_func((GDestroyNotify)axis_conversion_run_evidence_free);
+	if ((*entries)->len == 0)
+		return TRUE;
+	/* What the files of this page were skipped on, in one statement. */
+	list = g_string_new("{");
+	for (i = 0; i < (*entries)->len; i++) {
+		const AxisConversionRunEntry *e = g_ptr_array_index(*entries, i);
+
+		g_string_append_printf(list, "%s%" G_GINT64_FORMAT, i > 0 ? "," : "", e->id);
+	}
+	g_string_append_c(list, '}');
+	ids = g_string_free(list, FALSE);
+	params[0] = ids;
+	if (!exec(self, "SELECT e.id, x.c, coalesce(c.rel_path, '') FROM conversion_run_entry e"
+	        " CROSS JOIN LATERAL unnest(e.alike_of) WITH ORDINALITY x(c, n) LEFT JOIN conversion c ON c.id = x.c"
+	        " WHERE e.id = ANY ($1::bigint[]) ORDER BY e.id, x.n", 1, params, &result, error)) {
+		g_clear_pointer(evidence, g_ptr_array_unref);
+		return FALSE;
+	}
+	for (i = 0; i < axis_db_result_get_n_rows(result); i++) {
+		AxisConversionRunEvidence *ev = g_new0(AxisConversionRunEvidence, 1);
+
+		ev->entry_id = int_at(result, i, 0);
+		ev->conversion_id = int_at(result, i, 1);
+		ev->name = text_at(result, i, 2);
+		g_ptr_array_add(*evidence, ev);
+	}
+	return TRUE;
 }
 
 gboolean

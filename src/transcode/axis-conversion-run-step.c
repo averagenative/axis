@@ -1258,13 +1258,16 @@ skip_alike(
 	/* The evidence is read by its partial index (conversion_run_entry_not_
 	 * smaller): nothing to read in a run without it. */
 	if (!exec(self, "WITH ev AS (SELECT e.id, e.unit_key, e.season_number, e.kind, e.file_id, e.rel_path, e.settled_at,"
+	        "  e.conversion_id,"
 	        "  e.size * 8000.0 / m.duration_ms AS rate"
 	        "  FROM conversion_run_entry e JOIN conversion_run r ON r.id = e.run_id"
 	        "  JOIN media_info m ON m.file_id = e.file_id"
 	        "  WHERE e.state = 'skipped' AND e.reason_code = 'not_smaller' AND r.revision_id = $2::bigint"
 	        "  AND e.kind IS NOT NULL AND e.unit_kind IN ('series', 'folder') AND m.duration_ms > 0)"
 	        " SELECT w.id, count(DISTINCT ev.file_id),"
-	        "  (array_agg(ev.rel_path ORDER BY ev.settled_at DESC, ev.id DESC))[1], w.unit_kind, w.season_number"
+	        "  (array_agg(ev.rel_path ORDER BY ev.settled_at DESC, ev.id DESC))[1], w.unit_kind, w.season_number,"
+	        "  ((array_agg(ev.conversion_id ORDER BY ev.settled_at DESC, ev.id DESC)"
+	        "   FILTER (WHERE ev.conversion_id IS NOT NULL))[1:20])::text"
 	        " FROM ev JOIN conversion_run_entry w ON w.run_id = $1::bigint AND w.state = 'waiting'"
 	        "  AND w.unit_key = ev.unit_key AND w.season_number IS NOT DISTINCT FROM ev.season_number"
 	        "  AND w.kind = ev.kind AND w.file_id <> ev.file_id AND w.trial_size IS NULL"
@@ -1285,13 +1288,16 @@ skip_alike(
 			"file is as it was. To try it anyway, convert it from its page.", files, of, last);
 		g_autofree gchar *clean = axis_library_text_clean(text, 2000);
 		g_autoptr(AxisDbResult) done = NULL;
-		const gchar *more[2];
+		const gchar *more[3];
 
 		more[0] = entry;
 		more[1] = clean;
+		/* The conversions it was skipped on, for the run's page of the files
+		 * it skipped. */
+		more[2] = axis_db_result_is_null(rows, i, 5) ? NULL : text_at(rows, i, 5);
 		if (!exec(self, "UPDATE conversion_run_entry SET state = 'skipped', reason_code = 'alike_not_smaller',"
-		        " reason_text = $2, settled_at = now() WHERE id = $1::bigint AND state = 'waiting' RETURNING id", 2, more,
-		        &done, error))
+		        " reason_text = $2, alike_of = $3::bigint[], settled_at = now() WHERE id = $1::bigint AND state = 'waiting'"
+		        " RETURNING id", 3, more, &done, error))
 			return FALSE;
 		if (report != NULL && axis_db_result_get_n_rows(done) == 1)
 			report->skipped++;

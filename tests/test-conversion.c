@@ -5286,10 +5286,8 @@ assert_not_smaller(
  * written; the conversion is rejected by check 9 with plain words, its job
  * succeeds (no retry, no failed job for the notices), the file is
  * remembered for the version and a second request of it is refused saying
- * why, the output is gone and the original untouched.  An encode whose
- * output is on its way past the file's size after half of it was read is
- * stopped there, long before it would end.  An encoder stopped for its size
- * with nothing written is a failure, as before.
+ * why, the output is gone and the original untouched.  An encoder stopped
+ * for its size with nothing written is a failure, as before.
  */
 static void
 test_not_smaller(Fixture *fx, gconstpointer data)
@@ -5297,12 +5295,10 @@ test_not_smaller(Fixture *fx, gconstpointer data)
 	g_autofree gchar *flag = NULL;
 	g_autofree gchar *ffmpeg = NULL;
 	g_autofree gchar *path = NULL;
-	g_autofree gchar *how = NULL;
 	g_autofree gchar *why = NULL;
 	g_autofree gchar *text = NULL;
 	AxisTestWorker *w;
 	struct stat st;
-	gint64 began;
 	guint number;
 	gint64 file;
 	gint64 id;
@@ -5331,36 +5327,52 @@ test_not_smaller(Fixture *fx, gconstpointer data)
 	request_refused(fx, file, revision_of(fx, "space_saver"), AXIS_CONVERSION_TRIAL, TRUE,
 		"would not have been smaller than the file");
 
-	/* On its way past the file's size, half of it read: stopped early. */
-	file = add_movie(fx, "movie.mkv", &number);
-	g_clear_pointer(&path, g_free);
-	path = movie_path(fx, number, "mkv");
-	g_assert_cmpint(stat(path, &st), ==, 0);
-	how = g_strdup_printf("early %" G_GINT64_FORMAT " %" G_GINT64_FORMAT, (gint64)st.st_size / 2,
-		(gint64)st.st_size * 6 / 10);
-	axis_test_storage_write(flag, how);
-	began = g_get_monotonic_time();
-	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
-	wait_state(fx, w, id, "rejected");
-	/* The fake waits 10 minutes once it has written: it was stopped. */
-	g_assert_cmpint(g_get_monotonic_time() - began, <, 120 * G_USEC_PER_SEC);
-	assert_not_smaller(fx, id, file, path, (gint64)st.st_size, (gint64)st.st_mtim.tv_sec);
-	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT not_smaller_read FROM conversion WHERE id = %" G_GINT64_FORMAT,
-		id), ==, (gint64)st.st_size / 2);
-	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT not_smaller_written FROM conversion WHERE id = %" G_GINT64_FORMAT,
-		id), ==, (gint64)st.st_size * 6 / 10);
-	g_clear_pointer(&text, g_free);
-	text = axis_test_library_q(fx->t, "SELECT result_text FROM conversion WHERE id = %" G_GINT64_FORMAT, id);
-	assert_says(text, "Its encode was stopped early: after 50% of the file");
-	assert_says(axis_test_worker_get_log(w), "it would not be smaller than the source; the encode is stopped");
-
 	/* Stopped for its size with nothing written: a failure, as before. */
 	axis_test_storage_write(flag, "XFSZ");
 	file = add_movie(fx, "movie.mkv", &number);
 	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
 	why = encode_failed(fx, w, id);
 	assert_says(why, "the encoder was stopped: its output would have been larger than the source");
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion_memory WHERE reason = 'not_smaller'"), ==, 2);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM conversion_memory WHERE reason = 'not_smaller'"), ==, 1);
+	g_assert_cmpint(g_unlink(flag), ==, 0);
+	stop_worker(fx, w);
+}
+
+/*
+ * Spec (conversion-execution): A failed encode ends its conversion at once.
+ * A worker's report that an encode failed for good ends the conversion in
+ * the same transaction as its job, saying why, so that a run settles it at
+ * its next step; nothing waits for the tidy job.
+ */
+static void
+test_failure_ends_conversion(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *statement = NULL;
+	g_autofree gchar *text = NULL;
+	AxisTestWorker *w;
+	guint number;
+	gint64 file;
+	gint64 id;
+
+	SKIP_UNLESS_READY(fx);
+	flag = g_build_filename(fx->t->dir, "fail-how", NULL);
+	ffmpeg = axis_test_failing_ffmpeg(fx->t->dir, flag);
+	w = start_worker_with(fx, ffmpeg);
+	axis_test_storage_write(flag, "XFSZ");
+	file = add_movie(fx, "movie.mkv", &number);
+	id = request(fx, file, "space_saver", AXIS_CONVERSION_TRIAL);
+	statement = g_strdup_printf("SELECT state FROM job WHERE id = %" G_GINT64_FORMAT, job_of(fx, id));
+	if (!axis_test_wait_query(fx->t->db, statement, "failed", LONG_WAIT_MS))
+		g_error("the encode of conversion %" G_GINT64_FORMAT " did not fail; the worker's log:\n%s", id,
+			axis_test_worker_get_log(w));
+	/* No tidy: the report ended it. */
+	assert_state(fx, id, "failed");
+	text = axis_test_library_q(fx->t, "SELECT result_text || ' ' || (finished_at IS NOT NULL) FROM conversion"
+		" WHERE id = %" G_GINT64_FORMAT, id);
+	assert_says(text, "The encode failed: worker ");
+	assert_says(text, "the encoder was stopped: its output would have been larger than the source true");
 	g_assert_cmpint(g_unlink(flag), ==, 0);
 	stop_worker(fx, w);
 }
@@ -7663,6 +7675,7 @@ main(int argc, char **argv)
 	ADD("encoder-crash-pauses", test_encoder_crash_pauses);
 	ADD("encoder-long-progress", test_encoder_long_progress);
 	ADD("not-smaller", test_not_smaller);
+	ADD("failure-ends-conversion", test_failure_ends_conversion);
 	ADD("not-smaller-earlier-daemon", test_not_smaller_earlier_daemon);
 	ADD("quick-checks", test_quick_checks);
 	ADD("checks-on-worker", test_checks_on_worker);

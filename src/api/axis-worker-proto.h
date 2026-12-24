@@ -572,8 +572,7 @@ axis_convert_work_check(
  *   bytes the encoder had written when it was stopped (1 to the maximum)
  * @not_smaller: the encode was stopped because its output would not have
  *   been smaller than the source: it reached the source's size (the limit
- *   the runner sets), or was on its way past it after a quarter of the
- *   source was read.  Nothing is delivered: the output was removed.
+ *   the runner sets).  Nothing is delivered: the output was removed.
  * @read: with @not_smaller, the bytes of the source read when it was
  *   stopped (0 to the maximum, at most @size)
  *
@@ -592,34 +591,6 @@ typedef struct
 	gboolean  not_smaller;
 	gint64    read;
 } AxisConvertResult;
-
-/* After what part of the source (its size divided by this) an encode may be
- * stopped as on its way past the source's size. */
-#define AXIS_CONVERT_LARGER_AFTER 4
-
-/**
- * axis_convert_output_past_source:
- * @read: the bytes of the source an encode has read
- * @written: the bytes it has written
- * @size: the source's size
- *
- * Whether an encode is on its way past the source's size by a clear margin,
- * so that a worker stops it (not-smaller-not-failed): after a quarter of the
- * source at least, an output a tenth larger than the part read, so that the
- * whole would end about a tenth larger than the file.  For the result to be
- * worth it the rest would have to come out at three quarters of its size or
- * less.  ffmpeg reads ahead of what it has encoded, and its encoder and
- * muxer hold back what they have not written yet: both make the output look
- * smaller than it will be, never larger.  The daemon takes a result of an
- * encode stopped before its output reached the source's size only when this
- * holds for what it says.
- */
-gboolean
-axis_convert_output_past_source(
-	gint64 read,
-	gint64 written,
-	gint64 size
-);
 
 void
 axis_convert_result_free(AxisConvertResult *self);

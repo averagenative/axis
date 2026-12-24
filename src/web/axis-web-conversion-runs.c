@@ -2877,6 +2877,7 @@ typedef struct
 	AxisConversionRunInfo *info;
 	GPtrArray             *entries;
 	gboolean               more;
+	GPtrArray             *evidence;
 	GError                *error;
 } SkippedWork;
 
@@ -2888,6 +2889,7 @@ skipped_work_free(gpointer data)
 	g_free(work->reason);
 	axis_conversion_run_info_free(work->info);
 	g_clear_pointer(&work->entries, g_ptr_array_unref);
+	g_clear_pointer(&work->evidence, g_ptr_array_unref);
 	g_clear_error(&work->error);
 	g_free(work);
 }
@@ -2902,7 +2904,112 @@ skipped_read(
 	if (!axis_conversion_runs_get(self->runs, work->id, &work->info, &work->error))
 		return;
 	axis_conversion_runs_skipped(self->runs, work->id, work->reason, work->after, AXIS_CONVERSION_RUN_ENTRY_PAGE,
-		&work->entries, &work->more, &work->error);
+		&work->entries, &work->more, &work->evidence, &work->error);
+}
+
+/* Whether a file skipped with @code is remembered for the run's version, so
+ * that asking for it on its own with that version is refused (gate 13). */
+static gboolean
+skip_remembered(const gchar *code)
+{
+	return g_strcmp0(code, "not_smaller") == 0 || g_strcmp0(code, "check_9") == 0;
+}
+
+static HtmxNode *
+para(const gchar *text)
+{
+	HtmxP *p = htmx_p_new();
+
+	htmx_node_set_text_content(HTMX_NODE(p), text);
+	return HTMX_NODE(p);
+}
+
+/* The files of one skip reason: each with its size, what was found (its
+ * words, its conversion, or the conversions it was skipped on), and a way
+ * to convert it anyway where one can be asked for. */
+static HtmxNode *
+skipped_table(
+	const AxisConversionRunInfo *info,
+	GPtrArray                   *entries,
+	GPtrArray                   *evidence
+){
+	static const AxisWebColumn columns[] = {
+		{ "File", AXIS_WEB_COL_NAME },
+		{ "Size", AXIS_WEB_COL_SIZE },
+		{ "What was found", AXIS_WEB_COL_WIDE },
+		{ "Action", AXIS_WEB_COL_CONTROLS },
+		{ NULL, 0 }
+	};
+	HtmxNode *table = axis_web_table_new("conversion-run-skipped-files", columns);
+	HtmxTbody *body = htmx_tbody_new();
+	g_autofree gchar *revision = g_strdup_printf("%" G_GINT64_FORMAT, info->revision_id);
+	const gchar *outcome = g_strcmp0(info->outcome, "replace") == 0 ? "replace" : "trial";
+	guint k = 0;
+	guint i;
+
+	for (i = 0; i < entries->len; i++) {
+		const AxisConversionRunEntry *e = g_ptr_array_index(entries, i);
+		g_autofree gchar *row_id = g_strdup_printf("run-skipped-%" G_GINT64_FORMAT, e->id);
+		HtmxTr *row = htmx_tr_new();
+		HtmxDiv *found = htmx_div_new();
+		HtmxUl *on = NULL;
+
+		htmx_element_set_id(HTMX_ELEMENT(row), row_id);
+		ADD(row, cell_node(entry_name(e, TRUE)));
+		ADD(row, cell_size(e->size));
+		ADD(found, para(e->reason_text != NULL ? e->reason_text : "No reason was recorded."));
+		if (e->conversion_id > 0) {
+			g_autofree gchar *href = g_strdup_printf("/conversions/%" G_GINT64_FORMAT, e->conversion_id);
+			g_autofree gchar *text = g_strdup_printf("Conversion %" G_GINT64_FORMAT ": its checks and what it found",
+				e->conversion_id);
+			HtmxP *p = htmx_p_new();
+
+			ADD(p, link_text(href, text));
+			ADD(found, p);
+		}
+		/* The evidence is in entry order, as the entries are. */
+		while (evidence != NULL && k < evidence->len &&
+		       ((const AxisConversionRunEvidence *)g_ptr_array_index(evidence, k))->entry_id < e->id)
+			k++;
+		while (evidence != NULL && k < evidence->len &&
+		       ((const AxisConversionRunEvidence *)g_ptr_array_index(evidence, k))->entry_id == e->id) {
+			const AxisConversionRunEvidence *ev = g_ptr_array_index(evidence, k++);
+			const gchar *slash = ev->name != NULL ? strrchr(ev->name, '/') : NULL;
+			g_autofree gchar *href = g_strdup_printf("/conversions/%" G_GINT64_FORMAT, ev->conversion_id);
+			HtmxLi *li = htmx_li_new();
+
+			if (on == NULL) {
+				ADD(found, para("Skipped on the results of these conversions:"));
+				on = htmx_ul_new();
+			}
+			ADD(li, link_text(href, slash != NULL ? slash + 1 : ev->name));
+			ADD(on, li);
+		}
+		if (on != NULL)
+			ADD(found, on);
+		ADD(row, cell_node(HTMX_NODE(found)));
+		if (e->file_id > 0 && !skip_remembered(e->reason_code)) {
+			HtmxForm *form = htmx_form_new();
+			g_autofree gchar *file = g_strdup_printf("%" G_GINT64_FORMAT, e->file_id);
+
+			/* The single conversion's own page, which says what happens. */
+			htmx_element_set_attribute(HTMX_ELEMENT(form), "action", "/conversions/new");
+			htmx_element_set_attribute(HTMX_ELEMENT(form), "method", "get");
+			htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+			ADD(form, axis_web_auth_hidden("file", file));
+			ADD(form, axis_web_auth_hidden("revision", revision));
+			ADD(form, axis_web_auth_hidden("outcome", outcome));
+			ADD(form, axis_web_auth_button("Convert it anyway", "button-small"));
+			ADD(row, cell_node(HTMX_NODE(form)));
+		} else if (skip_remembered(e->reason_code)) {
+			ADD(row, cell_text("Remembered for this version: a new version of the profile tries it again."));
+		} else {
+			ADD(row, cell_text(""));
+		}
+		ADD(body, row);
+	}
+	ADD(table, body);
+	return table;
 }
 
 static HtmxResponse *
@@ -2932,7 +3039,7 @@ skipped_done(
 	if (work->entries->len == 0)
 		ADD(card, axis_web_storage_text("help", "There is no file skipped for this reason."));
 	else
-		ADD(card, entries_table(request, work->info, work->entries, "conversion-run-skipped-files", FALSE, NULL));
+		ADD(card, skipped_table(work->info, work->entries, work->evidence));
 	{
 		const AxisConversionRunEntry *last = work->entries->len > 0 ?
 			g_ptr_array_index(work->entries, work->entries->len - 1) : NULL;

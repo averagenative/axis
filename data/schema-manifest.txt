@@ -991,6 +991,7 @@ column	conversion_run.wait_text	type=text	null=yes	default=	identity=	generated=
 column	conversion_run.window_end	type=integer	null=yes	default=	identity=	generated=
 column	conversion_run.window_start	type=integer	null=yes	default=	identity=	generated=
 column	conversion_run_entry.added_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
+column	conversion_run_entry.alike_of	type=bigint[]	null=yes	default=	identity=	generated=
 column	conversion_run_entry.asked_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	conversion_run_entry.confirmed_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	conversion_run_entry.confirmed_by	type=text	null=yes	default=	identity=	generated=
@@ -2878,6 +2879,7 @@ constraint	conversion_run.conversion_run_standing	type=check	definition=CHECK NO
 constraint	conversion_run.conversion_run_state	type=check	definition=CHECK state = ANY ARRAY['listing'::text, 'ready'::text, 'running'::text, 'idle'::text, 'paused'::text, 'finished'::text, 'cancelled'::text, 'failed'::text]	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_texts	type=check	definition=CHECK char_lengthscope_text >= 1 AND char_lengthscope_text <= 500 AND char_lengthcreated_by >= 1 AND char_lengthcreated_by <= 200 AND started_by IS NULL OR char_lengthstarted_by >= 1 AND char_lengthstarted_by <= 200 AND confirmed_by IS NULL OR char_lengthconfirmed_by >= 1 AND char_lengthconfirmed_by <= 200 AND paused_by IS NULL OR char_lengthpaused_by >= 1 AND char_lengthpaused_by <= 200 AND list_text IS NULL OR char_lengthlist_text <= 2000 AND finish_text IS NULL OR char_lengthfinish_text <= 2000 AND pause_text IS NULL OR char_lengthpause_text <= 2000 AND wait_text IS NULL OR char_lengthwait_text <= 2000	deferrable=no	valid=yes
 constraint	conversion_run.conversion_run_title_id_fkey	type=foreign key	columns=title_id	references=meta_title (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
+constraint	conversion_run_entry.conversion_run_entry_alike_of	type=check	definition=CHECK alike_of IS NULL OR cardinalityalike_of >= 1 AND cardinalityalike_of <= 20 AND array_positionalike_of, NULL::bigint IS NULL	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_confirmed	type=check	definition=CHECK confirmed_by IS NULL = confirmed_at IS NULL AND confirmed_by IS NULL OR char_lengthconfirmed_by >= 1 AND char_lengthconfirmed_by <= 200	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_conversion_id_fkey	type=foreign key	columns=conversion_id	references=conversion (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes
 constraint	conversion_run_entry.conversion_run_entry_estimate	type=check	definition=CHECK kind IS NULL OR kind ~ '^[0-9]{1,4}/software|nvenc|vaapi/[a-z0-9_.-]{1,64}/sd|720p|1080p|2160p/low|typical|high$'::text AND prior_mid IS NULL OR prior_mid >= 0 AND model_mid IS NULL = corrected_from IS NULL AND model_mid IS NULL OR model_mid >= 0 AND corrected_from IS NULL OR corrected_from >= 1 AND trial_size IS NULL OR trial_size >= 0	deferrable=no	valid=yes

@@ -1794,18 +1794,6 @@ read_convert(
 	return g_steal_pointer(&self);
 }
 
-gboolean
-axis_convert_output_past_source(
-	gint64 read,
-	gint64 written,
-	gint64 size
-){
-	if (size <= 0 || read <= 0 || written <= 0 || read > size || read < size / AXIS_CONVERT_LARGER_AFTER)
-		return FALSE;
-	/* Both at most 2^52 bytes (AXIS_SAMPLE_MAX_FILE_BYTES): no overflow. */
-	return written * 10 >= read * 11;
-}
-
 void
 axis_convert_result_free(AxisConvertResult *self)
 {

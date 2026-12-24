@@ -144,9 +144,9 @@ axis_conversion_run_reason_help(const gchar *reason)
 		return "A conversion of it with this version was not smaller by the profile's minimum saving, so it is not "
 			"offered again with this version.";
 	if (g_strcmp0(reason, "not_smaller") == 0)
-		return "A conversion of it with this version was stopped because its output had reached the file's size, or "
-			"was on its way past it, so it is not offered again with this version. The file is as it was. A new "
-			"version of the profile may try it again.";
+		return "A conversion of it with this version was stopped because its output had reached the file's size, so "
+			"it is not offered again with this version. The file is as it was. A new version of the profile may try "
+			"it again.";
 	if (g_strcmp0(reason, "converted") == 0)
 		return "It replaced its original with this version already.";
 	if (g_strcmp0(reason, "in_flight") == 0)
@@ -193,9 +193,8 @@ gchar *
 axis_conversion_run_skip_help(const gchar *code)
 {
 	if (g_strcmp0(code, "not_smaller") == 0)
-		return g_strdup("Its encode was stopped because its output had reached the file's size, or was on its way past "
-			"it. The file is as it was, and is remembered: this version of the profile does not try it again, and a "
-			"new version may.");
+		return g_strdup("Its encode was stopped because its output had reached the file's size. The file is as it was, "
+			"and is remembered: this version of the profile does not try it again, and a new version may.");
 	if (g_strcmp0(code, "alike_not_smaller") == 0)
 		return g_strdup_printf("At least %d other files of its season or folder, with the same kind of picture and "
 			"about its bitrate or a higher one, would not have been smaller with this version, so the run did not "
