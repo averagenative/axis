@@ -17,6 +17,7 @@ typedef struct
 	gboolean  link;		/* an <a>: else a button or a summary */
 	gboolean  looks_like_button;
 	gboolean  danger;
+	gchar    *href;		/* a link's address, else NULL */
 	GString  *label;
 } Item;
 
@@ -38,6 +39,7 @@ static void
 item_free(Item *item)
 {
 	g_string_free(item->label, TRUE);
+	g_free(item->href);
 	g_free(item);
 }
 
@@ -179,6 +181,7 @@ check_row(
 	gboolean danger_seen = FALSE;
 	gboolean after_danger = FALSE;
 	gboolean unmarked = FALSE;
+	gboolean edit_late = FALSE;
 	guint i;
 
 	for (i = 0; i < row->items->len; i++) {
@@ -194,6 +197,9 @@ check_row(
 			after_danger = TRUE;
 		if (!item->danger && axis_test_actions_label_is_destructive(item->label->str))
 			unmarked = TRUE;
+		/* What edits the thing, the way to its settings card, is first. */
+		if (i > 0 && g_strcmp0(item->href, "#settings") == 0)
+			edit_late = TRUE;
 	}
 	if (every_row != NULL && row->items->len > 0) {
 		g_autofree gchar *words = row_words(row);
@@ -214,6 +220,11 @@ check_row(
 		g_autofree gchar *words = row_words(row);
 
 		g_string_append_printf(found, "a destructive action without the danger class: %s\n", words);
+	}
+	if (edit_late) {
+		g_autofree gchar *words = row_words(row);
+
+		g_string_append_printf(found, "the edit action (the link to #settings) is not first: %s\n", words);
 	}
 }
 
@@ -244,14 +255,31 @@ close_open(
 	open_free(open);
 }
 
+/* The line of a title's state (its mark, its words): its actions are
+ * buttons in the row of actions under it, not links beside the mark. */
+static gboolean
+in_state_line(GPtrArray *stack)
+{
+	guint i;
+
+	for (i = stack->len; i > 0; i--) {
+		Open *open = g_ptr_array_index(stack, i - 1);
+
+		if (has_class(open, "film-state-line") || has_class(open, "series-profile-line"))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 /* A pressable opened as @open: given to its row, if it has one. */
 static void
 add_item(
-	GPtrArray *stack,
-	Open      *open,
-	gboolean   link,
-	gboolean   looks_like_button,
-	gboolean   danger
+	GPtrArray   *stack,
+	Open        *open,
+	gboolean     link,
+	gboolean     looks_like_button,
+	gboolean     danger,
+	const gchar *href
 ){
 	Open *row = nearest(stack, TRUE);
 	Item *item;
@@ -260,6 +288,7 @@ add_item(
 	item->link = link;
 	item->looks_like_button = looks_like_button;
 	item->danger = danger;
+	item->href = g_strdup(href);
 	item->label = g_string_new(NULL);
 	if (row != NULL)
 		g_ptr_array_add(row->items, item);
@@ -377,20 +406,27 @@ axis_test_actions_find(const gchar *html)
 			}
 
 			if (strcmp(tag, "a") == 0 && strstr(attrs, " href=\"") != NULL && !has_class(open, "mark-link")) {
-				add_item(stack, open, TRUE, has_class(open, "button"), has_class(open, "button-danger"));
+				g_autofree gchar *href = attribute(attrs, "href");
+
+				/* A way to a card of the same page, beside a title's
+				 * mark: an action, drawn in the row instead. */
+				if (href != NULL && href[0] == '#' && in_state_line(stack))
+					g_string_append_printf(found, "a link to %s in a title's state line: an action there is a "
+						"button in the row of actions under it\n", href);
+				add_item(stack, open, TRUE, has_class(open, "button"), has_class(open, "button-danger"), href);
 			} else if (strcmp(tag, "button") == 0) {
-				add_item(stack, open, FALSE, TRUE, has_class(open, "button-danger"));
+				add_item(stack, open, FALSE, TRUE, has_class(open, "button-danger"), NULL);
 			} else if (strcmp(tag, "summary") == 0 && stack->len > 0) {
 				Open *details = g_ptr_array_index(stack, stack->len - 1);
 
 				if (strcmp(details->tag, "details") == 0 && has_class(details, "film-confirm"))
-					add_item(stack, open, FALSE, TRUE, has_class(details, "film-confirm-danger"));
+					add_item(stack, open, FALSE, TRUE, has_class(details, "film-confirm-danger"), NULL);
 			} else if (strcmp(tag, "input") == 0) {
 				g_autofree gchar *type = attribute(attrs, "type");
 				g_autofree gchar *value = attribute(attrs, "value");
 
 				if (g_strcmp0(type, "submit") == 0) {
-					add_item(stack, open, FALSE, TRUE, has_class(open, "button-danger"));
+					add_item(stack, open, FALSE, TRUE, has_class(open, "button-danger"), NULL);
 					if (open->collecting != NULL && value != NULL)
 						g_string_append(open->collecting->label, value);
 				}

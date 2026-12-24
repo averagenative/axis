@@ -286,8 +286,8 @@ axis_movies_web_state_block(const AxisMoviesShown *shown)
 		g_autofree gchar *profile = g_strdup_printf("Quality profile: %s, %s", f->profile_name, f->monitored ? "monitored" :
 			"not monitored");
 
+		/* (The way to its settings is the first button of its row.) */
 		ADD(line, axis_web_storage_text("film-state-profile", profile));
-		ADD(line, axis_web_browser_link("#settings", "Settings for this movie"));
 	}
 	ADD(block, line);
 	if (shown->reason != NULL)
@@ -303,7 +303,7 @@ axis_movies_web_state_block(const AxisMoviesShown *shown)
 		break;
 	case AXIS_ACQUIRE_ATTENTION_NO_ROOT:
 	case AXIS_ACQUIRE_ATTENTION_PROFILE_UNUSABLE:
-		/* (Settings for this movie, on the line above.) */
+		/* (Change settings, first in the row of actions under it.) */
 		break;
 	case AXIS_ACQUIRE_ATTENTION_ROOT_OFFLINE:
 		ADD(block, axis_web_browser_link("/storage", "See the disk on the Disks page"));
@@ -1147,9 +1147,11 @@ axis_movies_web_actions(
 	gint64 again_us = (gint64)AXIS_ACQUIRE_SEARCH_AGAIN_S * G_USEC_PER_SEC;
 
 	axis_web_action_row_set_small(row);
-	/* Its files and their links, changed by hand (add-force-grab-and-assign),
-	 * first: offered whether or not it has a file, since linking one is how a
-	 * file Axis could not match becomes this movie's. */
+	/* What edits it first: its settings card, on this page. */
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Change settings");
+	/* Its files and their links, changed by hand (add-force-grab-and-assign):
+	 * offered whether or not it has a file, since linking one is how a file
+	 * Axis could not match becomes this movie's. */
 	{
 		g_autofree gchar *links = g_strdup_printf("/films/%" G_GINT64_FORMAT "/links", f->id);
 
@@ -1193,7 +1195,13 @@ axis_movies_web_actions(
 			"film-give-up-confirm", "Put it on the blocklist, remove it from its download client asking it to delete its "
 			"files (what SABnzbd keeps of a finished job, Axis deletes where the rules allow), and look for the next best",
 			"Yes, give up on this download"));
-	/* (Removing it is under Settings for this movie.) */
+	/* Removing it, with or without its files (delete-with-files): last, on
+	 * its own page that confirms. */
+	{
+		g_autofree gchar *remove = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", f->id);
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, remove, "Remove");
+	}
 	node = axis_web_action_row_end(row);
 	htmx_element_set_id(HTMX_ELEMENT(node), id);
 	htmx_element_add_class(HTMX_ELEMENT(node), "film-actions");

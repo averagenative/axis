@@ -1545,10 +1545,14 @@ season_delete_link(
 	gint   season
 ){
 	g_autofree gchar *href = g_strdup_printf("/series/%" G_GINT64_FORMAT "/season/%d/delete", series_id, season);
+	HtmxNode *link;
 
-	/* Drawn as what deletes, and last in its row. */
-	return axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, href, season == 0 ? "Delete the files of the specials" :
+	/* Drawn as what deletes, last in its row, as small as the row's other
+	 * buttons. */
+	link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, href, season == 0 ? "Delete the files of the specials" :
 		"Delete this season's files");
+	htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
+	return link;
 }
 
 static HtmxNode *
@@ -1613,8 +1617,11 @@ season_body(
 			season);
 		g_autofree gchar *found = season == 0 ? g_strdup("Releases found for the specials") :
 			g_strdup_printf("Releases found for season %d", season);
+		HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, found);
 
-		ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, found));
+		/* As small as the row's other buttons. */
+		htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
+		ADD(actions, link);
 	}
 	/* Deleting its files (delete-with-files): a page of its own, which says
 	 * what goes and what stays before anything does.  Last, set apart. */
@@ -2616,30 +2623,28 @@ series_done(
 		g_autofree gchar *words = g_strdup_printf("Quality profile: %s. ", work->series->profile_name != NULL ?
 			work->series->profile_name : "none");
 
+		/* (The way to its settings is the first button of the row below.) */
 		htmx_element_add_class(HTMX_ELEMENT(line), "series-profile-line");
 		htmx_node_set_text_content(HTMX_NODE(text), words);
 		ADD(line, text);
-		ADD(line, axis_web_browser_link("#settings", admin ? "Change the quality profile" :
-			"See the settings for this series"));
 		ADD(info, line);
 	}
 	ADD(info, axis_web_browser_link(title_href, "Series overview"));
-	/* Removing it, with or without its files, easy to find
-	 * (delete-with-files). */
-	if (admin) {
-		g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", work->series->id);
-		HtmxP *line = htmx_p_new();
+	/* Its row of actions: what edits it first (the settings card, on this
+	 * page), what removes it, with or without its files, last on its own page
+	 * that confirms (delete-with-files). */
+	{
+		g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
 
-		htmx_element_add_class(HTMX_ELEMENT(line), "series-remove-top");
-		{
-			/* Its page confirms: a button of what deletes, on a line of its
-			 * own. */
-			HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove");
+		axis_web_action_row_set_small(row);
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", admin ? "Change settings" :
+			"See the settings");
+		if (admin) {
+			g_autofree gchar *remove = g_strdup_printf("/series/%" G_GINT64_FORMAT "/remove", work->series->id);
 
-			htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
-			ADD(line, link);
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, remove, "Remove");
 		}
-		ADD(info, line);
+		ADD(info, axis_web_action_row_end(g_steal_pointer(&row)));
 	}
 	/* The deletion of some of its files, under way or just ended. */
 	if (work->files_job != NULL)

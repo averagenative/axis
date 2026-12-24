@@ -146,6 +146,19 @@ test_check_finds(void)
 		{ "<section class=\"card\"><button class=\"button-primary\">Save</button><div class=\"quick-add\">"
 		  "<button class=\"button-primary\">Add</button></div></section>",
 		  "2 main buttons in one card" },
+		/* The movie's page the owner sent: the way to its settings beside
+		 * the mark, and, in the row, after another action. */
+		{ "<div class=\"film-state-line\"><span class=\"film-mark\">Downloading</span>"
+		  "<p class=\"film-state-profile\">Quality profile: Balanced, monitored</p>"
+		  "<a href=\"#settings\">Settings for this movie</a></div>",
+		  "a link to #settings in a title's state line" },
+		{ "<div class=\"series-profile-line\"><span>Quality profile: Balanced. </span>"
+		  "<a href=\"#settings\">Change the quality profile</a></div>",
+		  "a link to #settings in a title's state line" },
+		{ "<div class=\"actions film-actions\"><a class=\"button\" href=\"/l\">Files and links</a>"
+		  "<a class=\"button\" href=\"#settings\">Change settings</a></div>",
+		  "the edit action (the link to #settings) is not first: <div class=\"actions film-actions\"> "
+		  "[Files and links (link) | Change settings (link)]" },
 	};
 	guint i;
 
@@ -168,10 +181,19 @@ test_check_passes(void)
 		"<div class=\"film-actions\"><a class=\"button\" href=\"/l\">Files and links</a>"
 		"<details class=\"film-confirm film-confirm-danger\"><summary>Give up on this download</summary>"
 		"<form><button class=\"button-danger\">Yes, give up on this download</button></form></details></div>",
-		/* The area of a title's page is not a row: its state's link stands
+		/* The area of a title's page is not a row: a link in its text stands
 		 * beside its rows. */
 		"<div class=\"title-actions\"><p>Wanted <a href=\"#settings\">Settings for this movie</a></p>"
 		"<div class=\"film-actions\"><button>Manual search</button></div></div>",
+		/* A movie's page as the rule has it: the mark and its words, then
+		 * the row, what edits first and what removes last. */
+		"<div class=\"film-state-line\"><span class=\"film-mark\">Downloading</span>"
+		"<p class=\"film-state-profile\">Quality profile: Balanced, monitored</p></div>"
+		"<div class=\"actions film-actions\"><a class=\"button button-small\" href=\"#settings\">Change settings</a>"
+		"<a class=\"button button-small\" href=\"/l\">Files and links</a>"
+		"<a class=\"button button-small button-danger actions-apart\" href=\"/r\">Remove</a></div>",
+		/* A title's name in a state line opens its thing: not an action. */
+		"<div class=\"film-state-line\"><span class=\"badge\">Linked</span><a href=\"/title/1\">Wren Crossing</a></div>",
 		/* A state's mark that is a link is not an action. */
 		"<div class=\"card-actions\"><a class=\"mark-link\" href=\"/imports/1\">Needs attention</a>"
 		"<button>Request</button></div>",

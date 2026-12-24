@@ -20,6 +20,11 @@
  *  3. A card (an element of class "card", or a title's card in a list of
  *     titles, "title-card") holds at most one main button (class
  *     "button-primary").
+ *  4. What edits the thing comes first: in a row, a link to the page's
+ *     settings card ("#settings") is its first action.
+ *  5. The line of a title's state (.film-state-line, .series-profile-line)
+ *     holds its mark and its words, and no link to a card of the same page
+ *     ("#..."): that action is a button in the row of actions under it.
  *
  * Every whole page that a web test fetches with axis_test_web_request() is
  * checked: a page that breaks the rule fails the test, naming the page,

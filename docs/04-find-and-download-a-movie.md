@@ -325,10 +325,11 @@ Use these controls on the same page:
   **Destination**, **Search from** and **Monitored**. Select **Save** to keep
   a change. **Remove this movie** is last, apart from the other controls.
   It opens the page that removes the movie, with or without its files (see
-  [Remove a movie](#remove-a-movie)), as **Remove** under the movie's state
-  does.
-  The **Settings for this movie** link beside the profile name leads to the
-  card.
+  [Remove a movie](#remove-a-movie)), as **Remove** does at the end of the
+  row of buttons under the movie's state.
+  **Change settings**, the first button of that row, leads to the card.
+  Someone who is not an administrator sees **See the settings** there
+  instead.
 
 When you change the quality profile, Axis searches for a monitored movie
 again at once with the new profile, if the movie is still wanted under it.
@@ -1034,7 +1035,7 @@ in two folders stays in two folders.
 Only an administrator can do this. Removing a movie deletes none of its
 files unless you press the button that says so.
 
-1. On the movie's page, select **Remove** under its state.
+1. On the movie's page, select **Remove**, the last button under its state.
 2. Read the page. It writes nothing. It has three cards, in this order:
    **What is deleted: N files (size) in folder**, with the files that go if
    you delete them; **Remove this movie**, with the confirmation and the

@@ -2345,9 +2345,13 @@ test_attention(Fixture *fx, gconstpointer data)
 	g_assert_false(choice_accepts(reply.body, saver));
 	g_assert_true(choice_accepts(reply.body, balanced));
 	g_assert_false(choice_accepts(reply.body, profile_id(fx, "uhd")));
-	/* The settings card, named for what it holds, its remove last. */
+	/* The settings card, named for what it holds, its remove last; the way
+	 * to it is the first button of the movie's row, whose last is Remove. */
 	assert_contains(reply.body, "id=\"settings\"");
 	assert_contains(reply.body, "Settings for this movie");
+	assert_contains(reply.body, "<a class=\"button button-small\" href=\"#settings\">Change settings</a>");
+	assert_contains(reply.body, "/remove\">Remove</a></div>");
+	assert_lacks(reply.body, "<a href=\"#settings\">Settings for this movie</a>");
 	assert_contains(reply.body, ">Remove this movie<");
 	assert_lacks(reply.body, ">Options<");
 	assert_csp_clean(reply.body);

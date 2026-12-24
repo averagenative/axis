@@ -528,24 +528,17 @@ actions_render(
 			HtmxNode *resolve;
 
 			ADD(piece, axis_movies_web_state_block(figures->shown));
+			/* Its row of actions: what edits it first, what removes it last
+			 * (delete-with-files). */
 			if (admin) {
-				g_autofree gchar *remove = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove",
-					figures->shown->facts->id);
-				HtmxP *line = htmx_p_new();
-
 				ADD(piece, axis_movies_web_actions(request, figures->shown));
-				/* Removing it, with or without its files, easy to find
-				 * (delete-with-files). */
-				htmx_element_add_class(HTMX_ELEMENT(line), "film-remove-top");
-				{
-					/* Its page confirms: a button of what deletes, on a line
-					 * of its own after the others. */
-					HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove");
+			} else {
+				/* Anyone else sees its settings, without changing them. */
+				g_autoptr(AxisWebActionRow) row = axis_web_action_row_new(request);
 
-					htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
-					ADD(line, link);
-				}
-				ADD(piece, line);
+				axis_web_action_row_set_small(row);
+				axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "See the settings");
+				ADD(piece, axis_web_action_row_end(g_steal_pointer(&row)));
 			}
 			/* Next to what is wrong, what puts it right. */
 			resolve = axis_movies_web_resolve(request, figures->shown, figures->detail,
