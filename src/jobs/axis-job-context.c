@@ -102,6 +102,13 @@ axis_job_context_get_attempt(AxisJobContext *self)
 	return self->attempt;
 }
 
+const gchar *
+axis_job_context_get_lease_token(AxisJobContext *self)
+{
+	g_return_val_if_fail(self != NULL, NULL);
+	return self->lease_token;
+}
+
 guint
 axis_job_context_get_max_attempts(AxisJobContext *self)
 {

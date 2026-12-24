@@ -768,6 +768,27 @@ axis_conversions_encoded(
 );
 
 /**
+ * axis_conversions_encode_ended:
+ * @job: the encode job, ended for good in the caller's transaction
+ * @state: what it became: failed or cancelled
+ * @why: (nullable): its last error
+ *
+ * Inside the transaction that ends the encode job on a worker's report: its
+ * conversion, still waiting for or in its encode, ends with it (failed or
+ * cancelled, saying why), as the tidy job's reconciliation would end it
+ * later.  A conversion that has moved on is left as it is.
+ */
+gboolean
+axis_conversions_encode_ended(
+	AxisConversions  *self,
+	AxisDbConn       *conn,
+	gint64            job,
+	AxisJobState      state,
+	const gchar      *why,
+	GError          **error
+);
+
+/**
  * axis_conversions_describe_verify:
  * @claim: the convert.verify job a worker just claimed
  * @work: (out): what it is to measure, when it can

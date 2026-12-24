@@ -152,3 +152,5 @@
 20261223202816_api_token_replace_scope.sql
 20261223203646_conversion_check_not_made.sql
 20261224014541_region_rule.sql
+20261224020458_books_mail.sql
+20261224121610_conversion_not_smaller.sql

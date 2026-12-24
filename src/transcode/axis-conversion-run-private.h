@@ -46,18 +46,20 @@ axis_conversion_run_profile_text(
  * The files of a revision a run settled ($1: the revision), each file once,
  * by its latest outcome: the newest of its entries in any run of the
  * revision that is done, failed, a check-9 skip (the file was not smaller by
- * the minimum), or has a trial's result (trial_size: kept when a run is
- * switched to replacing).  A file is the library file; an entry whose file
- * is gone (file_id NULL) is the file at its root and path.  The results and
- * the "saved nothing" share are both read from these, so they count the
- * same files.  Columns: state, kind, prior_mid, result_size, trial_size.
+ * the minimum), a skip because its output would not have been smaller than
+ * the file (not_smaller: its result_size is the file's own size), or has a
+ * trial's result (trial_size: kept when a run is switched to replacing).  A
+ * file is the library file; an entry whose file is gone (file_id NULL) is
+ * the file at its root and path.  The results and the "saved nothing" share
+ * are both read from these, so they count the same files.  Columns: state,
+ * kind, prior_mid, result_size, trial_size, reason_code.
  */
 #define AXIS_CONVERSION_RUN_LATEST_SQL_FOR(revision) \
 	"SELECT DISTINCT ON (coalesce(e.file_id::text, e.root_id::text || '/' || e.rel_path, '#' || e.id::text))" \
-	" e.state, e.kind, e.prior_mid, e.result_size, e.trial_size" \
+	" e.state, e.kind, e.prior_mid, e.result_size, e.trial_size, e.reason_code" \
 	" FROM conversion_run r JOIN conversion_run_entry e ON e.run_id = r.id" \
 	" WHERE r.revision_id = " revision \
-	" AND (e.state IN ('done', 'failed') OR (e.state = 'skipped' AND e.reason_code = 'check_9')" \
+	" AND (e.state IN ('done', 'failed') OR (e.state = 'skipped' AND e.reason_code IN ('check_9', 'not_smaller'))" \
 	"  OR e.trial_size IS NOT NULL)" \
 	" ORDER BY coalesce(e.file_id::text, e.root_id::text || '/' || e.rel_path, '#' || e.id::text)," \
 	"  coalesce(e.settled_at, e.trial_settled_at) DESC NULLS LAST, e.id DESC"
@@ -65,8 +67,9 @@ axis_conversion_run_profile_text(
 /*
  * The results a run's estimates are corrected from ($1: the revision): for
  * each kind, the files whose latest outcome is a real size after with an
- * uncalibrated figure (a trial's or a replacement's: the same output), how
- * many, the sum of their uncalibrated middles and of their real sizes.
+ * uncalibrated figure (a trial's or a replacement's: the same output; or the
+ * file's own size, when its output would not have been smaller), how many,
+ * the sum of their uncalibrated middles and of their real sizes.
  * Entries listed before the kinds were kept have none and are not results.
  * Rows for axis_conversion_run_results_table().  _OF_RUN: the same, $1 a run
  * (its revision's results).
@@ -75,7 +78,7 @@ axis_conversion_run_profile_text(
 	"SELECT k.kind, count(*), sum(k.prior_mid)::bigint, sum(coalesce(k.result_size, k.trial_size))::bigint FROM (" \
 	AXIS_CONVERSION_RUN_LATEST_SQL_FOR(revision) ") k" \
 	" WHERE k.kind IS NOT NULL AND k.prior_mid > 0 AND coalesce(k.result_size, k.trial_size) IS NOT NULL" \
-	"  AND (k.state = 'done' OR k.trial_size IS NOT NULL)" \
+	"  AND (k.state = 'done' OR k.trial_size IS NOT NULL OR k.reason_code = 'not_smaller')" \
 	" GROUP BY k.kind"
 /* The files a revision settled, and how many saved nothing (the share's
  * numbers): count(*), count(*) FILTER (WHERE ...). */

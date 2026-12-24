@@ -105,6 +105,56 @@ A replaced original is moved to the recycle folder at the top of its disk (`.axi
 
 Also on the page: a run of trials frees nothing until it is switched to replacing, and each trial's file takes space in the work area for **Keep trial files for**; a file being converted holds its output in the work area until it is in place; and a conversion that would leave less than the free-space floor waits.
 
+## Not smaller
+
+Added 2026-12-24 (`not-smaller-not-failed`, migration `20261224121610_conversion_not_smaller`). A conversion whose output would not have been smaller than the file is an outcome of the file, not a failure. Before this, the encoder ran until the size limit (`RLIMIT_FSIZE`, the source's size) stopped it with `SIGXFSZ`, and the worker reported a failure: a Failed job with Retry, a run entry `failed`, one more in `failed_in_row`. A run of a kind of file that does not shrink (an SD H.264 web download at a low bitrate, for example) paused itself after a few such files (`convert.run_failures`), each after a full encode.
+
+### What the worker reports
+
+- **At the limit**: an encode stopped by `SIGXFSZ` with output written is reported as not smaller, with what was read of the source (the shared offset of the descriptor the encoder reads, at most the file's size) and what was written (the size of the output).
+- **The result**: `{"output": name, "not_smaller": {"read": n, "written": n}}`, written only for such an encode, so an ordinary result reads as before. The daemon checks it as it checks every result: the written size more than 0 and at most the file's size, and what was read at most what was written; anything else is refused as malformed.
+- **With nothing written**, a stop for the size is a failure, as before.
+
+### What the daemon records
+
+The conversion is rejected by check 9 (the saving), with plain words: "Not converted: the result would not have been smaller than the file.", then where its encode was stopped. The figures are kept (`conversion.not_smaller_read`, `not_smaller_written`), the output is removed, the original is not touched, and the file is remembered for the revision (`conversion_memory`, reason `not_smaller`). The job succeeds: there is no Retry, no Failed job and so no notice (a rejection by check 9 is not a bad trial). A later request of the file with the same revision is refused by gate 13 saying why; a new revision may try it again. A single conversion and the built-in worker follow the same path: the built-in worker is the same program, and a single conversion is the same request without a run.
+
+Versions: a worker of an earlier release with this daemon reports the failure it reported before, and nothing changes. This worker with a daemon of an earlier release gets 400 for the new result; it then reports the failure the earlier workers reported, once, so the conversion fails as it did then, rather than waiting for its lease to end. Update the daemon first, then the workers.
+
+### In a run
+
+An entry whose conversion was stopped so is skipped with the reason code `not_smaller` and the conversion's words, its result the file's own size. It counts in neither `failed_in_row` nor `refused_in_row`: the pause after failures in a row (`convert.run_failures`, three by default) stays for real failures. The run's page counts the files skipped as it went by reason, with their size and what the reason means, each reason a link to a page of its files with why each was skipped. A later list with the revision leaves the file out as remembered ("Would not have been smaller with this version").
+
+### Files alike
+
+After files are stopped so, the waiting files most like them are skipped (`alike_not_smaller`), so that a run does not spend an encode on each of hundreds of files that end the same way. The rule:
+
+- **At least two results** (`AXIS_CONVERSION_RUN_ALIKE_FLOOR`): two different files stopped as not smaller with the run's revision, in this run or an earlier one. One result is not enough: one file can be an odd one (a short clip, a file with a long static scene). Two in one season are rarely chance.
+- **The same unit and season**: the same series and season, or the same TV folder and season. Files of one season are mostly from one source and release, so one season says much about the next episode and little about another season, which is often from another source. A movie is a unit of its own and is never skipped so; neither is a file of a library folder that is not a series.
+- **The same kind** (`axis_estimate_video_kind()`): model version, encoder family, codec, picture size and bitrate class.
+- **A bitrate not clearly higher**: each of the results has a bitrate (its size over its running time) of at least the waiting file's divided by 1.05 (`AXIS_CONVERSION_RUN_ALIKE_MARGIN`). A file of a higher bitrate has more to give and is still converted; 5% is about the spread of episodes of one release.
+- **Not a file with a result of its own**: a file with a trial's result is not skipped.
+
+Each file skipped so says the evidence: how many files of its season or folder, that they had the same kind of picture at about its bitrate or a higher one, and the last of them. It is not remembered: a person can convert it from its page, as any file. A later run of the same revision skips it the same way while the evidence stands; a new revision tries it. It is read once at each step of a running run, from a partial index of the not-smaller entries (`conversion_run_entry_not_smaller`), so a run without such files reads nothing more.
+
+### They correct the estimates
+
+A file stopped as not smaller is a result of its kind at its own size: its ratio to its uncalibrated estimate is at least 1. It is counted in the results (`AXIS_CONVERSION_RUN_RESULTS_SQL_FOR()`) and in the files that saved nothing, by its latest outcome, as a file done is. So at five results of a kind, a later list (a new run, or a standing run's next look) leaves out the rest of that kind as "would not shrink enough", and the projection of a running run is corrected from them. The model is not retuned in this change: these results now correct its figures, kind by kind, as the other results do. A check 9 skip (smaller, but not by the minimum) still has no size after and is not a result; `conversion_estimate_seen` ("Real savings beside the estimates") still counts finished conversions only.
+
+### The skipped files, and why
+
+The run's page counts the files skipped as it went by reason (one statement with the reasons files were left out of the list, so the page costs no more), each reason a link to a page of its files. Each file there has its name, its size and its words; a link to its conversion (its checks, and for a file that would not have been smaller what was read); for a file skipped as alike, links to the conversions it was skipped on, kept with it when it was skipped (`conversion_run_entry.alike_of`, the newest first, at most 20); and, for a file that is not remembered, a **Convert it anyway** button to the single conversion's own page with the run's version and outcome, which says what happens before anything is asked. A remembered file (not smaller, or not worth it) has no button: gate 13 refuses it with this version. No notice sums up a run's night, so there is none to link from.
+
+### A failed encode ends its conversion at once
+
+A worker's report that an encode failed for good ended its job, but not its conversion: the conversion stayed "encoding" until the tidy job (every 15 minutes, `AXIS_CONVERSION_TIDY_INTERVAL_S`) found its job failed, and the run's step (every minute) settled the file and asked for the next only after that. A run with free workers so waited up to about 16 minutes after each failure. The step's minute is by design; the tidy's wait was not. The report now ends the conversion in the same transaction as its job (`AxisWorkerConvertHooks.ended`, `axis_conversions_encode_ended()`), with the tidy's words, so the run asks for its next file within a minute. Nothing else held it: the report releases the job's lease, a failure for good has no retry delay, and no check runs after it. A result that would not have been smaller never waited: it comes through the `encoded` hook, which rejects the conversion in the same transaction, so the next step settles it. An encode whose worker went away (a lease that ran out) is still found by the tidy job.
+
+### Left out
+
+- Stopping an encode before its output reaches the file's size (from how far the encoder has read against what it has written, or from its progress). It was built and then dropped: an encode of a file of a low bitrate reaches the size limit soon, so an earlier stop saves little, and its margin could have stopped an encode that would have ended smaller.
+- Skipping files alike across seasons, across movies, or on one result.
+- Correcting the waiting files of a running run from the new results: the places and caps are the run's promise, as "When it is applied" says; the rule for files alike covers the files that would end the same way.
+
 ## Words
 
 The table is "Space on each disk". Every figure that is estimated says "(estimate)" in its heading. A file's estimate says "corrected from N results (the model said X)" or "from the model"; the units' saving is an estimate and its heading says so; a movie or series says "corrected from results", "partly corrected from results" or "from the model"; the list's card says how many of its estimates are corrected. The specification says "volume"; the pages say "disk".

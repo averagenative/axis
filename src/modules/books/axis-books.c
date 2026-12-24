@@ -24,6 +24,7 @@
 #include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-irc.h"
+#include "modules/books/axis-books-mail.h"
 #include "modules/books/axis-books-source.h"
 #include "modules/books/axis-books-read.h"
 #include "download/axis-download.h"
@@ -175,11 +176,29 @@ declared(
 	return self->settings != NULL && axis_settings_lookup(self->settings, key, NULL) != NULL;
 }
 
+/* The table above with Send to Kindle's settings after it (axis-books-mail.c),
+ * made once. */
+static gpointer
+make_table(gpointer data)
+{
+	GArray *all = g_array_new(TRUE, TRUE, sizeof(AxisSettingInfo));
+	guint i;
+
+	for (i = 0; settings_table[i].key != NULL; i++)
+		g_array_append_val(all, settings_table[i]);
+	for (i = 0; axis_books_mail_settings[i].key != NULL; i++)
+		g_array_append_val(all, axis_books_mail_settings[i]);
+	return g_array_free(all, FALSE);
+}
+
 const AxisSettingInfo *
 axis_books_setting_table(void)
 {
+	static GOnce once = G_ONCE_INIT;
+
 	axis_setting_set_choice_labels(AXIS_BOOKS_SETTING_PROTOCOL, protocol_labels);
-	return settings_table;
+	axis_books_mail_register_checks();
+	return g_once(&once, make_table, NULL);
 }
 
 gchar *
@@ -506,6 +525,7 @@ axis_books_new(
 	self->reader = axis_books_reader_new();
 	self->convert = axis_books_convert_new();
 	self->sources = axis_books_sources_new(self, downloads);
+	self->mail = axis_books_mail_new();
 	/* Not counted yet: listed. */
 	self->import_folders = -1;
 	self->calibre_libraries = -1;
@@ -539,6 +559,7 @@ axis_books_unref(AxisBooks *self)
 		return;
 	g_clear_pointer(&self->acquire, axis_acquire_free);
 	axis_books_sources_free(self->sources);
+	axis_books_mail_free(self->mail);
 	g_clear_pointer(&self->preview, axis_web_preview_unref);
 	axis_books_reader_free(self->reader);
 	axis_books_convert_free(self->convert);
@@ -633,6 +654,8 @@ start(
 	/* The import folders' hint (stage 3). */
 	axis_books_import_folder_started(self);
 	axis_books_sources_started(self);
+	/* The sends to a Kindle that a stop left behind (stage 2b). */
+	axis_books_mail_started(self);
 	return TRUE;
 }
 
@@ -882,6 +905,31 @@ calibre_handler(
 	return TRUE;
 }
 
+static gboolean
+send_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	return axis_books_send_run(user_data, context, error);
+}
+
+static gboolean
+send_check_handler(
+	AxisJobContext  *context,
+	gpointer         user_data,
+	GError         **error
+){
+	AxisBooksSendCheckReport report;
+
+	if (!axis_books_send_check(user_data, &report, error))
+		return FALSE;
+	if (report.ended > 0 || report.made > 0)
+		g_info("books: the sends to a Kindle: %u left behind ended, %u made for books that arrived", report.ended,
+			report.made);
+	return TRUE;
+}
+
 static const AxisJobHandlerInfo handlers[] = {
 	/* On the downloads queue, beside the films' and the series'. */
 	{ AXIS_BOOKS_SEARCH_KIND, AXIS_ACQUIRE_SEARCH_QUEUE, 2, search_handler,
@@ -909,7 +957,22 @@ static const AxisJobHandlerInfo handlers[] = {
 	/* On a queue of its own: a visit may wait for hours in a bot's queue. */
 	{ AXIS_BOOKS_IRC_KIND, AXIS_BOOKS_IRC_QUEUE, AXIS_BOOKS_IRC_MAX_ATTEMPTS, irc_handler,
 	  "Asking for books in the IRC channel", AXIS_JOB_CLASS_WORK },
+	/* On a queue of its own with one at a time: sends to a Kindle run one
+	 * after the other, in the daemon only (not a remote kind). */
+	{ AXIS_BOOKS_SEND_KIND, AXIS_BOOKS_SEND_QUEUE, AXIS_BOOKS_SEND_MAX_ATTEMPTS, send_handler,
+	  "Sending a book to a Kindle", AXIS_JOB_CLASS_WORK },
+	{ AXIS_BOOKS_SEND_CHECK_KIND, AXIS_JOB_MAINTENANCE_QUEUE, 1, send_check_handler,
+	  "Looking after the sends to a Kindle", AXIS_JOB_CLASS_UPKEEP },
 	{ NULL, NULL, 0, NULL, NULL, AXIS_JOB_CLASS_UNSET }
+};
+
+/* The Jobs page refuses Retry of a send: Send again on the book's page says
+ * first whether the mail server may already have taken it.  (The Jobs page
+ * says first that the job cannot be retried there.) */
+static const gchar *const retry_elsewhere[] = {
+	AXIS_BOOKS_SEND_KIND, "Open the book's page and use Send again, which says first whether the mail server may "
+	"already have taken the book.",
+	NULL
 };
 
 static const AxisJobScheduleInfo schedules[] = {
@@ -920,6 +983,7 @@ static const AxisJobScheduleInfo schedules[] = {
 	{ AXIS_BOOKS_IMPORT_FOLDER_SCHEDULE, AXIS_BOOKS_IMPORT_FOLDER_KIND, NULL, AXIS_BOOKS_IMPORT_FOLDER_INTERVAL_S },
 	{ AXIS_BOOKS_CALIBRE_SCHEDULE, AXIS_BOOKS_CALIBRE_KIND, NULL, AXIS_BOOKS_CALIBRE_INTERVAL_S },
 	{ AXIS_BOOKS_FOLLOWS_SCHEDULE, AXIS_BOOKS_FOLLOWS_KIND, NULL, AXIS_BOOKS_FOLLOWS_INTERVAL_S },
+	{ AXIS_BOOKS_SEND_CHECK_SCHEDULE, AXIS_BOOKS_SEND_CHECK_KIND, NULL, AXIS_BOOKS_SEND_CHECK_INTERVAL_S },
 	{ NULL, NULL, NULL, 0 }
 };
 
@@ -937,6 +1001,7 @@ static const AxisNavEntry nav_entries[] = {
 	{ "Calibre library", AXIS_BOOKS_CALIBRE_PATH, 176, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Format profiles", "/books/profiles", 180, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Book sources", AXIS_BOOKS_SOURCES_PATH, 185, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
+	{ "Sending books", AXIS_BOOKS_SENDING_PATH, 182, AXIS_NAV_GROUP_MEDIA, TRUE, "Books", 1 },
 	{ "Book details", "/books/details", 35, AXIS_NAV_GROUP_SYSTEM, TRUE, AXIS_NAV_SYSTEM_SOURCES, 0 },
 	{ NULL, NULL, 0, 0, FALSE, NULL, 0 }
 };
@@ -969,6 +1034,7 @@ axis_books_get_module(void)
 		info.stop = stop;
 		info.register_routes = register_routes;
 		info.job_handlers = handlers;
+		info.job_retry_elsewhere = retry_elsewhere;
 		info.job_schedules = schedules;
 		info.nav_entries = nav_entries;
 		info.nav_shown = nav_shown;

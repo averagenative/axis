@@ -48,7 +48,7 @@ A person SHALL choose the order of a run's list when the run is planned, from th
 - **THEN** it is refused, saying to choose one of the orders offered, and nothing is stored
 
 ### Requirement: Estimates corrected from results
-Each file listed SHALL keep its kind (the estimator's model version, the encoder family the estimate assumes, its picture's codec, the nearest of the model's picture sizes, and whether its picture's bits per pixel are below, about or above what is typical for that size and codec) and the model's uncalibrated estimate of its size after. When runs of the same revision have converted at least five files of that kind (done, as a trial or a replacement, each file counted once by its latest outcome, and a trial's result still counted when its run is switched to replacing), its estimate SHALL be its uncalibrated estimate times the ratio of those files' real sizes after to their uncalibrated estimates, never below 0 nor above its size now, with the low and high figures scaled alike; below five, its estimate SHALL be the model's. A file whose corrected estimate saves less than the profile's minimum saving SHALL be left out of the list as a file that would not shrink enough, as it is on the model's figure. A corrected estimate SHALL replace the model's for that file, not be applied on top of the model's own calibration, and the model's figure SHALL be kept beside it and shown. The order and the list's totals SHALL follow the corrected figures. The list SHALL say, for each file, whether its estimate is corrected from how many results or from the model, for each unit whether its files' estimates are corrected, all, some or none, and how many of the list's estimates are corrected. Files listed before kinds were kept SHALL keep their estimates and SHALL NOT be results. Nothing SHALL be written into the estimator's model. The projection of what a run has still to save SHALL take off the share of the revision's files whose conversion in a run ran to its end (done, failed, or not smaller by the minimum saving) that saved nothing, once there are at least five such files, counted as the results are (each file once, by its latest outcome), and SHALL say that share with its numbers; the share SHALL NOT be taken off a file converted as a trial, whose real saving is known; a file skipped for its own matter SHALL NOT count.
+Each file listed SHALL keep its kind (the estimator's model version, the encoder family the estimate assumes, its picture's codec, the nearest of the model's picture sizes, and whether its picture's bits per pixel are below, about or above what is typical for that size and codec) and the model's uncalibrated estimate of its size after. When runs of the same revision have converted at least five files of that kind (done, as a trial or a replacement, or stopped because its output would not have been smaller than the file, which counts at the file's own size, each file counted once by its latest outcome, and a trial's result still counted when its run is switched to replacing), its estimate SHALL be its uncalibrated estimate times the ratio of those files' real sizes after to their uncalibrated estimates, never below 0 nor above its size now, with the low and high figures scaled alike; below five, its estimate SHALL be the model's. A file whose corrected estimate saves less than the profile's minimum saving SHALL be left out of the list as a file that would not shrink enough, as it is on the model's figure. A corrected estimate SHALL replace the model's for that file, not be applied on top of the model's own calibration, and the model's figure SHALL be kept beside it and shown. The order and the list's totals SHALL follow the corrected figures. The list SHALL say, for each file, whether its estimate is corrected from how many results or from the model, for each unit whether its files' estimates are corrected, all, some or none, and how many of the list's estimates are corrected. Files listed before kinds were kept SHALL keep their estimates and SHALL NOT be results. Nothing SHALL be written into the estimator's model. The projection of what a run has still to save SHALL take off the share of the revision's files whose conversion in a run ran to its end (done, failed, or not smaller by the minimum saving) that saved nothing, once there are at least five such files, counted as the results are (each file once, by its latest outcome), and SHALL say that share with its numbers; the share SHALL NOT be taken off a file converted as a trial, whose real saving is known; a file skipped for its own matter SHALL NOT count.
 
 #### Scenario: Below five results
 - **WHEN** a list is made of files of a kind that runs of the revision converted fewer than five of
@@ -57,6 +57,10 @@ Each file listed SHALL keep its kind (the estimator's model version, the encoder
 #### Scenario: Corrected from five results
 - **WHEN** five episodes of one kind were converted by a run, each to 95% of its size, and a later run of the same revision lists a movie of that kind and one of another kind
 - **THEN** the first movie's estimate is its uncalibrated estimate times the five's ratio of real size to uncalibrated estimate, with the model's figure kept beside it, and the second movie's estimate is the model's
+
+#### Scenario: Corrected from files that would not have been smaller
+- **WHEN** five movies of one kind were stopped by a run because their output would not have been smaller, and a later run of the same revision lists a new movie of that kind and one of another kind
+- **THEN** the five are left out as remembered, the new movie of that kind is left out as a file that would not shrink enough, and the movie of another kind is listed
 
 #### Scenario: The model's calibration is not counted twice
 - **WHEN** the model is calibrated from samples after the results were made
@@ -112,3 +116,52 @@ A run's page SHALL show, for each volume that holds files of its list (taken out
 #### Scenario: A run that ended
 - **WHEN** a run is cancelled after a replacement
 - **THEN** its volumes show what was saved and nothing still to come
+
+### Requirement: A file that would not have been smaller is skipped
+A run SHALL settle a file whose conversion was stopped because its output would not have been smaller than the file as skipped, with a reason of its own and the conversion's words, its result the file's own size. It SHALL count in neither the failures in a row nor the refusals in a row; the run SHALL still pause itself after `convert.run_failures` real failures in a row. A later list with the revision SHALL leave the file out as remembered, saying that it would not have been smaller with this version.
+
+#### Scenario: Four in a row
+- **WHEN** four files of a run in a row are stopped because their output would not have been smaller
+- **THEN** each is skipped with that reason and the conversion's words, the run asks for the next file and does not pause, and its counts of failures and refusals in a row are 0
+
+#### Scenario: Real failures still pause it
+- **WHEN** three files of the same run then fail in a row
+- **THEN** the run pauses itself for its failures
+
+#### Scenario: Not listed again with the version
+- **WHEN** a new run of the same revision is planned over the same files
+- **THEN** the four are left out with the reason "Would not have been smaller with this version"
+
+### Requirement: Files alike are skipped
+A run SHALL skip a waiting file of a series or of a TV folder, without asking for its conversion, when at least two other files of the same series or folder and season and of the same kind were stopped with the run's revision because their output would not have been smaller, each at a bitrate (its size over its running time) of at least the waiting file's divided by 1.05. The file SHALL be skipped with a reason of its own that says how many files, of which season or folder, and the last of them, and how to try it anyway. It SHALL NOT be remembered: a person SHALL be able to convert it from its page. It SHALL count in neither row. A movie, a file of another season, a file of a clearly higher bitrate, and a file with a trial's result SHALL NOT be skipped so.
+
+#### Scenario: One result is not enough
+- **WHEN** one episode of a season is stopped as not smaller
+- **THEN** the next episode of the season is asked for
+
+#### Scenario: Two results
+- **WHEN** a second episode of the season is stopped so
+- **THEN** the waiting episodes of that season of the same kind at about their bitrate or lower are skipped, each saying the evidence, an episode of a bitrate more than 5% higher is asked for, and an episode of another season waits
+
+#### Scenario: Tried anyway
+- **WHEN** a person asks for the conversion of an episode skipped so from its page
+- **THEN** it is asked for as any file
+
+### Requirement: The files skipped as a run went
+A run's page SHALL count the files of its list it skipped as it went, by their reason, with their size and what the reason means, each reason a link to a page of those files. Each file there SHALL show its name (a link to its page), its size, why it was skipped, and a link to its conversion; a file skipped as like files that would not have been smaller SHALL link to the conversions of the files it was skipped on; a file that is not remembered SHALL have a button to convert it anyway, which opens the single conversion's page with the run's revision and outcome; a remembered file SHALL say that a new version of the profile tries it again, with no button. The run's page SHALL cost no more statements for it.
+
+#### Scenario: The run's report
+- **WHEN** two files of a run were skipped as not smaller and one as like them
+- **THEN** its page shows each reason with its count and size and what it means, and the page of each reason lists its files only, each with its words
+
+#### Scenario: What it was skipped on
+- **WHEN** the page of the files skipped as like files that would not have been smaller is opened
+- **THEN** each file links to the conversions it was skipped on, by their file's name, and has a button to convert it anyway that opens the single conversion's page for that file with the run's version and outcome
+
+#### Scenario: A remembered file
+- **WHEN** the page of the files that would not have been smaller is opened
+- **THEN** each file links to its conversion and says that a new version of the profile tries it again, and none has a button to convert it anyway
+
+#### Scenario: An address not of the right form
+- **WHEN** the page of a reason is asked for with a reason not of the right form
+- **THEN** it is refused as a bad request

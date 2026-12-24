@@ -857,6 +857,35 @@ run_convert(AxisWorkerRunJob *job)
 		encode_once(job, (const gchar *const *)args, src, out, "converting again, decoding on the processor", &run);
 	}
 
+	/* Its output reached the source's size, and the runner's limit stopped
+	 * it: the result is that it would not have been smaller, an outcome and
+	 * not a failure (not-smaller-not-failed).  What was read and written
+	 * then is reported; the output goes. */
+	if (!cancelled(job) && run.status == AXIS_PROBE_RUN_SIGNALLED && run.exit_status == SIGXFSZ) {
+		off_t at = lseek(src, 0, SEEK_CUR);
+		gint64 read = at > 0 ? MIN((gint64)at, work->size) : 0;
+		gint64 written = fstat(out, &st) == 0 ? (gint64)st.st_size : 0;
+
+		axis_probe_run_result_clear(&run);
+		if (written <= 0) {
+			/* Stopped for its size with nothing written: not what the limit
+			 * does; a failure, as before. */
+			axis_worker_work_fail(job, AXIS_WORKER_NOT_SMALLER_FAILURE, FALSE, FALSE);
+			goto drop;
+		}
+		g_message("job %" G_GINT64_FORMAT ": not converted: its output would not have been smaller than the source (%"
+			G_GINT64_FORMAT " bytes written for %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " read)", job->job->id,
+			written, read, work->size);
+		g_mutex_lock(&job->lock);
+		job->convert_result = g_new0(AxisConvertResult, 1);
+		job->convert_result->output = g_strdup(work->output);
+		job->convert_result->not_smaller = TRUE;
+		job->convert_result->size = written;
+		job->convert_result->read = MIN(read, written);
+		g_mutex_unlock(&job->lock);
+		say(job, 1.0, "not converted: the result would not have been smaller than the source");
+		goto drop;
+	}
 	if (run.status == AXIS_PROBE_RUN_CANCELLED || cancelled(job)) {
 		axis_probe_run_result_clear(&run);
 		goto drop;
@@ -876,11 +905,9 @@ run_convert(AxisWorkerRunJob *job)
 		g_autofree gchar *said = raw != NULL ? axis_library_text_clean(raw, 300) : NULL;
 		g_autofree gchar *why = NULL;
 
-		/* The two limits the runner sets end the encoder by a signal: an
-		 * output that would be larger than the source, the CPU time. */
-		if (run.status == AXIS_PROBE_RUN_SIGNALLED && run.exit_status == SIGXFSZ)
-			why = g_strdup("the encoder was stopped: its output would have been larger than the source");
-		else if (run.status == AXIS_PROBE_RUN_SIGNALLED && run.exit_status == SIGXCPU)
+		/* The other limit the runner sets ends the encoder by a signal: the
+		 * CPU time (the file size limit is a result, above). */
+		if (run.status == AXIS_PROBE_RUN_SIGNALLED && run.exit_status == SIGXCPU)
 			why = g_strdup("the encoder was stopped: it used up its CPU time limit");
 		else
 			why = g_strdup_printf("the encoder %s%s%s", axis_probe_run_status_describe(run.status),

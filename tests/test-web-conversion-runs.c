@@ -987,6 +987,141 @@ test_back_to_place(Fixture *fx, gconstpointer data)
 }
 
 /*
+ * Spec (conversion-runs): The files skipped as a run went.  The run's page
+ * counts the files it skipped as it went by reason, with their size and
+ * what the reason means, each reason a link to a page of its files: each
+ * with its name and size, its words and its conversion (what was found), a
+ * file skipped as alike with links to the conversions it was skipped on and
+ * a button to convert it anyway (the single conversion's page, which says
+ * what happens), a remembered one saying that a new version tries it; no
+ * other reason's files; an address with a reason not of the right form is
+ * refused.
+ */
+static void
+test_skipped(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *action = NULL;
+	g_autofree gchar *skipped = NULL;
+	g_autofree gchar *expect = NULL;
+	AxisTestReply reply;
+	gint64 conversion;
+	gint64 paper;
+	gint64 run;
+
+	movie(fx, "Lantern Hill (2001)", 12);
+	movie(fx, "Copper Road (2002)", 24);
+	movie(fx, "Glass Orchard (2003)", 18);
+	movie(fx, "Paper Tide (2004)", 9);
+	form = g_strdup_printf("scope=movies&revision=%" G_GINT64_FORMAT, fx->space_saver);
+	run = plan(fx, form);
+	list(fx, run);
+	path = g_strdup_printf("/conversions/runs/%" G_GINT64_FORMAT, run);
+	action = g_strdup_printf("%s/start", path);
+	reply = post_as(fx, fx->admin, action, "outcome=trial");
+	axis_test_reply_clear(&reply);
+	step(fx);
+	/* Nothing skipped yet: no card. */
+	reply = page(fx, path, NULL);
+	assert_lacks(reply.body, "Files skipped as the run went, and why");
+	axis_test_reply_clear(&reply);
+	/* The file asked for first (the largest saving) was stopped as not
+	 * smaller: its conversion is the evidence for the file skipped as alike. */
+	g_assert_cmpstr(Q(fx, "SELECT rel_path FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run), ==, "Copper Road (2002)/Copper Road (2002).mkv");
+	conversion = N(fx, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run);
+	g_assert_cmpint(conversion, >, 0);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'skipped', reason_code = 'not_smaller', result_size = size,"
+		" reason_text = 'Not converted: the result would not have been smaller than the file. Its encode was stopped.'"
+		" WHERE run_id = %" G_GINT64_FORMAT " AND rel_path LIKE 'Copper Road%%'", run);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'skipped', reason_code = 'not_smaller', result_size = size,"
+		" reason_text = 'Not converted: the result would not have been smaller than the file. Its encode was stopped.'"
+		" WHERE run_id = %" G_GINT64_FORMAT " AND rel_path LIKE 'Glass Orchard%%'", run);
+	sql(fx, "UPDATE conversion_run_entry SET state = 'skipped', reason_code = 'alike_not_smaller',"
+		" reason_text = 'Skipped: 2 files of this folder with the same kind of picture would not have been smaller.',"
+		" alike_of = ARRAY[%" G_GINT64_FORMAT "]::bigint[] WHERE run_id = %" G_GINT64_FORMAT
+		" AND rel_path LIKE 'Paper Tide%%'", conversion, run);
+	paper = N(fx, "SELECT file_id FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND rel_path LIKE 'Paper Tide%%'", run);
+	reply = page(fx, path, "run-skipped");
+	assert_contains(reply.body, "Files skipped as the run went, and why");
+	assert_contains(reply.body, "Would not have been smaller</a>");
+	assert_contains(reply.body, "Like files that would not have been smaller</a>");
+	skipped = g_strdup_printf("<a href=\"/conversions/runs/%" G_GINT64_FORMAT "/skipped?reason=not_smaller\">", run);
+	assert_contains(reply.body, skipped);
+	assert_contains(reply.body, "and is remembered: this version of the profile does not try it again");
+	assert_contains(reply.body, "so to try it anyway, convert it from its page; a run with this version skips it again");
+	axis_test_reply_clear(&reply);
+
+	g_clear_pointer(&skipped, g_free);
+	skipped = g_strdup_printf("%s/skipped?reason=not_smaller", path);
+	reply = page(fx, skipped, "run-skipped-not-smaller");
+	assert_contains(reply.body, "Files skipped by conversion run 1: Would not have been smaller");
+	assert_contains(reply.body, "Copper Road (2002).mkv");
+	assert_contains(reply.body, "Glass Orchard (2003).mkv");
+	assert_contains(reply.body, "Not converted: the result would not have been smaller than the file.");
+	g_clear_pointer(&expect, g_free);
+	expect = g_strdup_printf("<a href=\"/conversions/%" G_GINT64_FORMAT "\">Conversion %" G_GINT64_FORMAT
+		": its checks and what it found</a>", conversion, conversion);
+	assert_contains(reply.body, expect);
+	/* Remembered: no button that the single conversion would refuse. */
+	assert_contains(reply.body, "Remembered for this version: a new version of the profile tries it again.");
+	assert_lacks(reply.body, "Convert it anyway");
+	assert_lacks(reply.body, "Paper Tide (2004).mkv");
+	assert_lacks(reply.body, "Lantern Hill (2001).mkv");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&skipped, g_free);
+	skipped = g_strdup_printf("%s/skipped?reason=alike_not_smaller", path);
+	reply = page(fx, skipped, "run-skipped-alike");
+	assert_contains(reply.body, "Paper Tide (2004).mkv");
+	assert_contains(reply.body, "Skipped: 2 files of this folder with the same kind of picture");
+	assert_lacks(reply.body, "Copper Road (2002).mkv</a></span>");
+	/* The conversions it was skipped on, by their file's name. */
+	assert_contains(reply.body, "Skipped on the results of these conversions:");
+	g_clear_pointer(&expect, g_free);
+	expect = g_strdup_printf("<a href=\"/conversions/%" G_GINT64_FORMAT "\">Copper Road (2002).mkv</a>", conversion);
+	assert_contains(reply.body, expect);
+	/* Convert it anyway: the single conversion's page, with the run's version
+	 * and outcome. */
+	assert_contains(reply.body, "action=\"/conversions/new\" method=\"get\"");
+	g_clear_pointer(&expect, g_free);
+	expect = g_strdup_printf("name=\"file\" value=\"%" G_GINT64_FORMAT "\"", paper);
+	assert_contains(reply.body, expect);
+	g_clear_pointer(&expect, g_free);
+	expect = g_strdup_printf("name=\"revision\" value=\"%" G_GINT64_FORMAT "\"", fx->space_saver);
+	assert_contains(reply.body, expect);
+	assert_contains(reply.body, "name=\"outcome\" value=\"trial\"");
+	assert_contains(reply.body, ">Convert it anyway</button>");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&expect, g_free);
+	expect = g_strdup_printf("/conversions/new?file=%" G_GINT64_FORMAT "&revision=%" G_GINT64_FORMAT "&outcome=trial",
+		paper, fx->space_saver);
+	reply = get_as(fx, fx->admin, expect);
+	if (reply.status != 200)
+		g_error("%s: %u\n%s", expect, reply.status, reply.body);
+	assert_contains(reply.body, "Paper Tide (2004).mkv");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&skipped, g_free);
+	skipped = g_strdup_printf("%s/skipped?reason=check_9", path);
+	reply = page(fx, skipped, NULL);
+	assert_contains(reply.body, "There is no file skipped for this reason.");
+	axis_test_reply_clear(&reply);
+	g_clear_pointer(&skipped, g_free);
+	skipped = g_strdup_printf("%s/skipped?reason=Not-Smaller", path);
+	reply = get_as(fx, fx->admin, skipped);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->viewer, skipped);
+	g_assert_cmpuint(reply.status, ==, 403);
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, "/conversions/runs/99/skipped?reason=not_smaller");
+	g_assert_cmpuint(reply.status, ==, 404);
+	axis_test_reply_clear(&reply);
+}
+
+/*
  * Spec (conversion-runs): A series with its episodes.  The run's list names
  * the series, its unit page lists its episodes in order with their
  * progress; a run of one series is planned from the series on disk.
@@ -3372,6 +3507,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/progress", Fixture, NULL, test_progress);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/pages", Fixture, NULL, test_pages);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/actions", Fixture, NULL, test_actions);
+	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/skipped", Fixture, NULL, test_skipped);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/back-to-place", Fixture, NULL, test_back_to_place);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/series", Fixture, NULL, test_series_page);
 	AXIS_TEST_ADD_DB_CASE("/web/conversion-runs/order-and-space", Fixture, NULL, test_order_and_space);

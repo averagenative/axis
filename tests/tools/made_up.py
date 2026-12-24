@@ -158,6 +158,14 @@ NAMED_HOSTS = (
     # The IRC network where Axis's IRC source of books goes unless it is set
     # otherwise, and its rules (add-books-module 5b).
     "irchighway.net",
+    # Send to Kindle (add-books-module, section 6c): Amazon's domain of a
+    # Kindle's address, the default of books.device_domains, and the page of a
+    # Google Account where an app password is made, which Sending books links
+    # to (task 10.11; each opened by a person before it is relied on).
+    "kindle.com", "myaccount.google.com",
+    # Gmail's SMTP server, which the guide and Sending books name for an app
+    # password, and which the owner's test of 2026-12-24 sent through.
+    "smtp.gmail.com",
     # Standards and schemas.
     "newznab.com", "newznab.readthedocs.io", "torznab.com", "torznab.github.io", "newzbin.com", "w3.org",
     "purl.org", "htmx.org", "gnu.org", "fsf.org", "openssh.com",

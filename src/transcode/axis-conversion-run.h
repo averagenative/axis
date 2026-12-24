@@ -101,6 +101,21 @@ G_BEGIN_DECLS
  * every file shares should not mark the whole list skipped. */
 #define AXIS_CONVERSION_RUN_REFUSALS         20
 
+/*
+ * Files alike (not-smaller-not-failed).  A waiting file of a series or of a
+ * TV folder is skipped, not converted, once at least
+ * AXIS_CONVERSION_RUN_ALIKE_FLOOR other files of the same unit and season
+ * and of the same kind (codec, encoder family, resolution and bitrate class:
+ * axis_estimate_video_kind()) were stopped with the run's revision because
+ * their output would not have been smaller, each at a bitrate (its size
+ * over its running time) of at least the file's own divided by
+ * AXIS_CONVERSION_RUN_ALIKE_MARGIN.  A file of a higher bitrate has more to
+ * give and is still converted.  A movie, or any file that is no series', is
+ * a unit of its own and is never skipped so.
+ */
+#define AXIS_CONVERSION_RUN_ALIKE_FLOOR      2
+#define AXIS_CONVERSION_RUN_ALIKE_MARGIN     1.05
+
 /* Pages: units and entries of a page, files not in the list of a page. */
 #define AXIS_CONVERSION_RUN_PAGE             50
 #define AXIS_CONVERSION_RUN_ENTRY_PAGE       100
@@ -1099,14 +1114,69 @@ typedef struct
 void
 axis_conversion_run_reason_free(AxisConversionRunReason *reason);
 
-/* By how many files, most first. */
+/* By how many files, most first.  @skips (may be NULL): the same statement
+ * reads what axis_conversion_runs_skips() does. */
 gboolean
 axis_conversion_runs_reasons(
 	AxisConversionRuns  *self,
 	gint64               run_id,
 	GPtrArray          **reasons,
+	GPtrArray          **skips,
 	GError             **error
 );
+
+/* The files of the list the run skipped as it went, by their reason code
+ * (AxisConversionRunReason: the code, how many, their size), most first. */
+gboolean
+axis_conversion_runs_skips(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	GPtrArray          **skips,
+	GError             **error
+);
+
+/**
+ * AxisConversionRunEvidence:
+ * @entry_id: a file skipped as like files that would not have been smaller
+ * @conversion_id: the conversion of one of the files it was skipped on
+ * @name: that file's name (its path in its library folder)
+ */
+typedef struct
+{
+	gint64  entry_id;
+	gint64  conversion_id;
+	gchar  *name;
+} AxisConversionRunEvidence;
+
+void
+axis_conversion_run_evidence_free(AxisConversionRunEvidence *evidence);
+
+/* The files the run skipped with @reason, in the list's order after the
+ * entry position @after (0 for the first), at most @limit
+ * (AxisConversionRunEntry); *@more when there are others.  @evidence
+ * (nullable): for those skipped as like files that would not have been
+ * smaller, the conversions they were skipped on (AxisConversionRunEvidence),
+ * the newest first for each. */
+gboolean
+axis_conversion_runs_skipped(
+	AxisConversionRuns  *self,
+	gint64               run_id,
+	const gchar         *reason,
+	gint                 after,
+	guint                limit,
+	GPtrArray          **entries,
+	gboolean            *more,
+	GPtrArray          **evidence,
+	GError             **error
+);
+
+/* A skip's reason code (an entry's reason_code) in words, and what it
+ * means; both newly allocated. */
+gchar *
+axis_conversion_run_skip_label(const gchar *code);
+
+gchar *
+axis_conversion_run_skip_help(const gchar *code);
 
 /**
  * AxisConversionRunExcluded:

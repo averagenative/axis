@@ -829,6 +829,14 @@ When a plugin cannot answer: it is asked.
 
 Fields: `indexer`, `title_kind`, `query`
 
+## What makes no event
+
+A send of a book to a Kindle (add-books-module, stage 2b) makes no event
+of its own, and no decision is asked of a plugin for it: the book's page
+follows it for its person. The notice of the mail server for books is an
+event of **Needs attention** like any notice (`kind` is `books.mail`), and
+names the server, never an address of a device or the mail password.
+
 ## Verified
 
 - Each event was fired by the change that it tells of, and not by a change

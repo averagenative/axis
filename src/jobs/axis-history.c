@@ -257,6 +257,22 @@ static const gchar downloads_sql[] =
 	" RETURNING 1)"
 	RESULT;
 
+/*
+ * The sends of books to a Kindle that ended (add-books-module, section 6c),
+ * as the books' events go, and never within 24 hours of their end: a send
+ * counts for a person's and the installation's limits for 24 hours.
+ * Nothing names a send.
+ */
+static const gchar book_sends_sql[] =
+	"WITH c AS MATERIALIZED (SELECT s.id, s.ended_at AS at FROM book_send s"
+	" WHERE s.state IN ('sent', 'not_known', 'failed', 'not_sent') AND s.ended_at < now() - interval '24 hours'"
+	OLD_AND_AFTER("s.ended_at", "s.id")
+	" ORDER BY s.ended_at, s.id LIMIT $4::integer),"
+	" d AS (DELETE FROM book_send s WHERE s.id = ANY (ARRAY(SELECT c.id FROM c))"
+	" AND s.state IN ('sent', 'not_known', 'failed', 'not_sent')"
+	" RETURNING 1)"
+	RESULT;
+
 typedef struct
 {
 	const gchar *table;
@@ -273,7 +289,8 @@ static const Part parts[AXIS_HISTORY_N_PARTS] = {
 	{ "series_grab", series_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "movie_grab", movie_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
 	{ "book_grab", book_grabs_sql, AXIS_HISTORY_BATCH_ROWS, AXIS_HISTORY_GRABS_KEPT },
-	{ "download", downloads_sql, AXIS_HISTORY_BATCH_ROWS, 0 }
+	{ "download", downloads_sql, AXIS_HISTORY_BATCH_ROWS, 0 },
+	{ "book_send", book_sends_sql, AXIS_HISTORY_BATCH_ROWS, 0 }
 };
 
 /* Where a table's sweep goes on: after the row (at_us, id); id 0: from the
@@ -370,6 +387,8 @@ keep_of(
 		return keep->grabs_s;
 	case AXIS_HISTORY_DOWNLOADS:
 		return keep->downloads_s;
+	case AXIS_HISTORY_BOOK_SENDS:
+		return keep->events_s;
 	}
 	return 0;
 }

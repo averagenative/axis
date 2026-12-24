@@ -42,6 +42,13 @@ G_BEGIN_DECLS
  * checks that the two agree). */
 #define AXIS_WORKER_WORK_DIR      ".axis-work"
 
+/* What an encode stopped because its output would not have been smaller is
+ * reported as when the daemon does not take it as a result (one of an
+ * earlier release refuses it as malformed): the failure workers reported
+ * before not-smaller-not-failed. */
+#define AXIS_WORKER_NOT_SMALLER_FAILURE \
+	"the encoder was stopped: its output would have been larger than the source"
+
 typedef struct
 {
 	gchar    *uuid;

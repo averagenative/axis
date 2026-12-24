@@ -343,6 +343,7 @@ test_convert_messages(void)
 		g_autofree gchar *done = NULL;
 		g_autoptr(AxisWorkerComplete) parsed = NULL;
 
+		memset(&result, 0, sizeof(result));
 		result.output = (gchar *)"7-2.tmp";
 		result.size = 4242;
 		memset(&complete, 0, sizeof(complete));
@@ -365,6 +366,75 @@ test_convert_messages(void)
 			g_autofree gchar *empty = replaced(done, "4242", "0");
 
 			g_assert_null(axis_worker_complete_parse(empty, strlen(empty), NULL));
+		}
+		/* An ordinary result says nothing of not being smaller, so that a
+		 * daemon of an earlier release takes it. */
+		g_assert_null(strstr(done, "not_smaller"));
+	}
+
+	/* Spec (worker-protocol): an encode stopped because its output would not
+	 * have been smaller is its own result: what was read and written then. */
+	{
+		AxisConvertResult result;
+		AxisWorkerComplete complete;
+		g_autofree gchar *done = NULL;
+		g_autoptr(AxisWorkerComplete) parsed = NULL;
+		static const gchar *const refused[][2] = {
+			/* Written behind what was read, nothing written, more read than
+			 * the protocol's largest file. */
+			{ "\"read\":3000", "\"read\":5000" },
+			{ "\"written\":4242", "\"written\":0" },
+			{ "\"read\":3000", "\"read\":-1" },
+			/* A size beside it, a member it does not have, no output. */
+			{ "\"not_smaller\":{", "\"size\":4242,\"not_smaller\":{" },
+			{ "\"written\":4242}", "\"written\":4242,\"projected\":9000}" },
+			{ "\"output\":\"7-2.tmp\",", "" },
+			{ "\"not_smaller\":{\"read\":3000,\"written\":4242}", "\"not_smaller\":true" },
+		};
+
+		memset(&result, 0, sizeof(result));
+		result.output = (gchar *)"7-2.tmp";
+		result.size = 4242;
+		result.not_smaller = TRUE;
+		result.read = 3000;
+		memset(&complete, 0, sizeof(complete));
+		complete.job = 7;
+		complete.lease_token = (gchar *)TOKEN_A;
+		complete.kind = (gchar *)AXIS_WORKER_KIND_CONVERT;
+		complete.convert = &result;
+		done = axis_worker_complete_to_json(&complete);
+		g_assert_nonnull(strstr(done, "\"not_smaller\":{\"read\":3000,\"written\":4242}"));
+		g_assert_null(strstr(done, "\"size\""));
+		parsed = axis_worker_complete_parse(done, strlen(done), NULL);
+		g_assert_nonnull(parsed);
+		g_assert_cmpstr(parsed->convert->output, ==, "7-2.tmp");
+		g_assert_true(parsed->convert->not_smaller);
+		g_assert_cmpint(parsed->convert->read, ==, 3000);
+		g_assert_cmpint(parsed->convert->size, ==, 4242);
+		for (i = 0; i < G_N_ELEMENTS(refused); i++) {
+			g_autofree gchar *bad = replaced(done, refused[i][0], refused[i][1]);
+			AxisWorkerComplete *no = axis_worker_complete_parse(bad, strlen(bad), NULL);
+
+			if (no != NULL)
+				g_error("taken: %s", bad);
+		}
+		/* As much read as written is still not smaller. */
+		{
+			g_autofree gchar *even = replaced(done, "\"read\":3000", "\"read\":4242");
+			g_autoptr(AxisWorkerComplete) taken = axis_worker_complete_parse(even, strlen(even), NULL);
+
+			g_assert_nonnull(taken);
+			g_assert_cmpint(taken->convert->read, ==, 4242);
+		}
+		/* An ordinary result parses as one that was not stopped. */
+		{
+			g_autofree gchar *plain = replaced(done, "\"not_smaller\":{\"read\":3000,\"written\":4242}",
+				"\"size\":4242");
+			g_autoptr(AxisWorkerComplete) taken = axis_worker_complete_parse(plain, strlen(plain), NULL);
+
+			g_assert_nonnull(taken);
+			g_assert_false(taken->convert->not_smaller);
+			g_assert_cmpint(taken->convert->read, ==, 0);
 		}
 	}
 }

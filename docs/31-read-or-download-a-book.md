@@ -1,11 +1,13 @@
-# Read or download a book
+# Read a book, download it, or send it to a Kindle
 
 This page shows you how to read a book in your browser, on Axis's own
-pages, and how to download a book's file to read it in another program or
-on a reader. It also shows an administrator how to let a user do both, and
-explains what the reader shows of a book and what it leaves out. The
-example book is "The Saltmere Ledger" by Ann Example. Allow about 5
-minutes.
+pages, how to download a book's file to read it in another program or on a
+reader, and how to have Axis mail a book to your Kindle. It also shows an
+administrator how to let a user do all three and how to set up the mail
+server, and explains what the reader shows of a book and what it leaves
+out. The example book is "The Saltmere Ledger" by Ann Example, and the
+example Kindle is "Kitchen tablet". Allow about 5 minutes to read, and 15
+minutes to set up sending.
 
 Axis shows the text and the pictures of an EPUB or a KEPUB, a chapter at a
 time, cut into pages. It keeps your place in each book for you alone. A
@@ -25,8 +27,13 @@ You need:
   read it in the program that took it. See
   [Hand books to Calibre-Web-Automated](30-hand-books-to-calibre-web-automated.md).
 - An administrator account, or a user account that an administrator
-  allowed to read and send books. A requester account can't read or
-  download books.
+  allowed to read and send books. A requester account can't read,
+  download or send books.
+- To send a book to a Kindle: a mail account that Axis sends from, which an
+  administrator sets up once (see
+  [Set up sending books to a Kindle](#set-up-sending-books-to-a-kindle)),
+  and your Kindle's address, which an administrator approves (see
+  [Add your Kindle's address](#add-your-kindles-address)).
 
 ## Let a user read and download books
 
@@ -199,7 +206,189 @@ page. When the converter doesn't run at all, the administrators get one
 notice, **Open Helper programs**, until it works again. See
 [See what needs your attention](19-see-what-needs-your-attention.md).
 
-Sending a copy to a Kindle isn't in Axis yet.
+Axis sends a book of the MOBI family to a Kindle as its EPUB copy, once
+the copy is ready. See [Send a book to your Kindle](#send-a-book-to-your-kindle).
+
+## Set up sending books to a Kindle
+
+Axis mails a book to a Kindle through one mail server that an
+administrator sets, over TLS only. Amazon delivers a book that arrives at
+a Kindle's Send to Kindle address from an address on that Kindle's
+approved list. Axis sends one message to one device address at a time,
+and nothing else: it doesn't read mail.
+
+The simple way is a Gmail account with an app password. Make an account
+only for Axis's sending, not a person's own mailbox. An app password opens
+the whole mailbox, reading and deleting mail included, and a password
+typed on a page is in every backup of Axis's database.
+
+1. Make a Gmail account for Axis, for example `axis-sender@example.com`.
+2. In that Google Account, turn on 2-Step Verification.
+3. Open App passwords in the Google Account
+   (<https://myaccount.google.com/apppasswords>) and make one named Axis.
+   Google shows 16 letters.
+4. In Axis, sign in as an administrator, open **Media**, then **Books**,
+   then **Sending books**.
+5. In the **The mail server** card, set:
+   - **Send books to a Kindle**: **An SMTP server**.
+   - **Mail server**: `smtp.gmail.com`.
+   - **Mail server's port**: `587`.
+   - **How TLS begins**: **STARTTLS (port 587)**.
+   - **Mail user name**: the Gmail address.
+   - **Mail password**: the 16 letters, without the spaces. Better, leave
+     the field empty and give the password to the deployment from a file
+     (below).
+   - **Address Axis sends from**: the Gmail address.
+6. Click **Save**.
+7. Click **Check the server**. Axis connects, begins TLS, checks the
+   server's certificate, signs in and leaves. It sends no message. The
+   **Check the server** card says which TLS version the server agreed to,
+   whom its certificate names, the largest message it takes, and whether
+   it took the sign-in. The check waits at most 30 seconds for the server
+   in all, so the page never waits longer: a server that hasn't answered
+   by then fails the check with "the mail server did not answer in time".
+
+For another mail provider, take the server's name, its port and how TLS
+begins from the provider's help page for mail apps: port 465 is TLS from
+the start, port 587 is STARTTLS. Axis never sends mail without TLS, and
+always checks the server's certificate against the name you set. A mail
+server's name is a name, never an IP address. A relay on your network with
+a certificate of your own authority is trusted when you add that authority
+to the container's trust store.
+
+To keep the password out of the database and its backups, give it to the
+deployment as a file, the way the other secrets are given. With Compose:
+
+```yaml
+services:
+  axis:
+    environment:
+      AXIS_BOOKS_SMTP_PASSWORD_FILE: /run/secrets/axis_mail_password
+    secrets:
+      - axis_mail_password
+secrets:
+  axis_mail_password:
+    file: ./secrets/axis-mail-password.txt
+```
+
+The file holds the 16 letters and nothing else. While the deployment gives
+the password, the **Mail password** field says "Given by
+AXIS_BOOKS_SMTP_PASSWORD_FILE", and the page can't change it.
+
+The same card holds the limits:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Domains of device addresses** | `kindle.com` | Axis takes a device address only at one of these domains. Every address at a domain that you add here can be approved, so never add a general mail domain. |
+| **Largest message when the server announces no limit, in bytes** | 25000000 | A server that says how large a message it takes is held to what it says instead. |
+| **Sends a person may make in 24 hours** | 20 | Sends when a book arrives count too. |
+| **Sends of every person in 24 hours** | 100 | For the whole Axis. |
+
+Amazon takes a document of up to 50 MB by mail (believed). A book larger
+than the smallest limit has no **Send** button, and its page says which
+limit.
+
+The largest message that the server announced is the limit for a day after
+the session that saw it, and then it is forgotten. A book refused by that
+limit says so, "the mail server said it takes ... when Axis last connected
+to it", and asks an administrator to click **Check the server**, which
+reads the server's limit again. **Sending books** shows the limit with the
+time that Axis saw it.
+
+Each answer of the mail server has its time in all, however slowly it
+comes: 2 minutes for an answer, 10 minutes for the answer to the end of a
+message, and 10 seconds for the answer to the goodbye (`QUIT`). A whole
+send, from the connection to the end of its message, has 30 minutes. A
+server that answers a byte at a time can't hold the sends longer than
+that.
+
+## Add your Kindle's address
+
+Each person keeps the addresses of their own devices, and an administrator
+approves each one before Axis mails a book to it.
+
+1. On Amazon, open **Manage Your Content and Devices**, then
+   **Preferences**, then **Personal Document Settings**. Each Kindle and
+   Kindle app is listed there with its Send to Kindle e-mail address, which
+   ends in `@kindle.com`. A Kindle also shows the address in its own
+   settings.
+2. On the same Amazon page, under **Approved Personal Document E-mail
+   List**, add the address that Axis sends from. Amazon delivers mail only
+   from an address on that list.
+3. In Axis, open your account page (your name at the top), and in
+   **Your devices for Send to Kindle**, click **Open your devices**.
+4. Type a **Name**, such as `Kitchen tablet`, and the
+   **Send to Kindle e-mail address**, and click **Add the device**.
+
+The address waits for an administrator. An administrator opens
+**Sending books** and, in **Device addresses**, clicks **Approve**. An
+address that an administrator adds for themselves is approved at once.
+When two people add the same address, such as a household's shared Kindle,
+the row says "also a device of" the other person. An address can't be
+changed: remove it and add another. An administrator can **Revoke** an
+approved address, and a send to it that is on its way stops before its
+end.
+
+## Send a book to your Kindle
+
+1. Open the book's page, for example "The Saltmere Ledger".
+2. In the **Send to Kindle** card, choose the device in **Send to**, and
+   click **Send**.
+3. The card follows the send while it runs: "Waiting to be sent.",
+   "Preparing the book for a Kindle.", "Sending.", and then what became of it.
+
+When the mail server took the message, the card says "Sent to Kitchen
+tablet at 14:02: the mail server took it." That is all that "sent" means.
+Amazon delivers the book when the address that Axis sends from is on your
+approved list. When a book doesn't arrive, Amazon may have refused it:
+Amazon says so by mail to the address that Axis sends from, which Axis
+doesn't read. Look in that mailbox.
+
+Axis sends the book's file as it is filed, an EPUB as an EPUB and a PDF as
+a PDF. A MOBI, an AZW or an AZW3 is sent as its EPUB copy, once the copy is
+ready. A KEPUB isn't sent: download it instead. Axis reads the file once
+for each send and checks it against the checksum it recorded when it filed
+the book, so a file that changed on the disk since is not sent.
+
+Axis never sends one send's message twice by itself. When the mail server
+refused the end of the message, or when Axis can't tell whether the server
+took it (the connection was lost at the end, say), the card says so, and
+**Send again** can deliver a second copy if the server took the first
+after all. Look on the device first. A second send of the same book to the
+same device within 24 hours asks you to confirm.
+
+A server that answers, or closes the connection, before Axis sends the end
+of the message can't have taken it. Axis then doesn't send the end, and
+tries the send again a few minutes later, as for a connection lost in the
+middle of the message.
+
+The book's history says that a copy was sent to a Kindle, or why a send
+failed. It names neither the person nor the device. On the book's page,
+you see your own sends, and an administrator sees every person's.
+
+## Send a book when it arrives
+
+On the page of a book that has no file yet, the **Send to Kindle** card
+offers **Send to Kitchen tablet when it arrives** for each of your approved
+devices. When Axis files the book, it sends it once to that device, for
+you, with the same checks and limits as a send by hand. On a followed
+series's or author's own page, **Send its new books to Kitchen tablet when
+they arrive** does the same for each book that the follow adds and Axis
+files.
+
+A book that Axis hands to an ingest folder isn't sent, nor a book that a
+send can't take (a KEPUB, a book past a limit, a device address that still
+waits for approval). The book's page says why, to you alone. A book that
+Axis recognizes on the disk, or that a person links by hand, wasn't just
+downloaded, and isn't sent. While sending books is off, or the mail server
+isn't set up, Axis doesn't take the choice: "Not chosen: sending books is
+off."
+
+Axis makes the send in the import that files the book. When it can't make
+it then, its hourly check makes it, for a book that Axis filed in the last
+2 days. A book filed longer ago is never sent by itself. So a followed
+series's book that Axis sent once isn't mailed again when the history's
+clean-up removes the record of that send, a year later by default.
 
 ## What the reader shows and what it leaves out
 
@@ -258,6 +447,19 @@ a user with **May read and send books** on.
 
 | What you see | Why | What to do |
 | --- | --- | --- |
+| The book's page has no **Send to Kindle** card. | You are a user without **May read and send books**. | Ask an administrator to allow it under **Users**. |
+| "Sending books to a Kindle is off" | No administrator set up the mail server. | An administrator sets it on **Sending books**. |
+| "Your device address waits for an administrator's approval." | Nobody approved your address yet. | Ask an administrator to approve it on **Sending books**. |
+| "Not sent: the mail server refused the sign-in and asks for an app password (534 5.7.9)" | Gmail takes an app password only, not the account's own password. | Make an app password and type it in **Mail password**. |
+| "the mail server does not offer TLS, and Axis sends mail only over TLS" | The server on that port offers no STARTTLS. | Check the port and **How TLS begins** on the provider's help page. |
+| "the mail server's certificate is not valid for its name" | The certificate names another server, or an authority that Axis doesn't trust signed it. | Use the name that the provider gives, or add your relay's authority to the trust store. |
+| "the outbound interface is down" | Axis sends its connections through a VPN that is down. | Bring the VPN up: Axis tries again. See [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md). |
+| "Sent to Kitchen tablet ... the mail server took it", and nothing arrives | Amazon refused the document, or the address that Axis sends from isn't on the approved list. | Look in the mailbox of the address that Axis sends from for Amazon's answer, and check the approved list. |
+| "Axis cannot tell whether the mail server took it" | The connection was lost at the end of the message, or the server's answer could not be read. | Look on the device. Click **Send again** only when the book isn't there. |
+| "Tried: the mail server answered or closed the connection before the end of the message, so it took nothing." | The server broke off the session while Axis wrote the message. | Nothing: Axis tries again in a few minutes. When it keeps failing, click **Check the server**. |
+| "Not sent: the message is larger than the ... MB that the mail server said it takes when Axis last connected to it." | The server announced a smaller limit in the last day. | An administrator clicks **Check the server** on **Sending books**; when the server takes more now, send the book again. |
+| **Check the server** says "the mail server did not answer in time" | The server didn't finish the check's steps within 30 seconds. | Check the server's name and port, and try again a minute later. |
+| "Books cannot be sent to a Kindle through the mail server ..." under **Needs attention** | The server refused the sign-in, its certificate, or the sender, or offers no TLS. | Fix the settings on **Sending books**, then click **Check the server**. The notice ends when a send or a check passes. |
 | The book's page has no **Read** card. | You are a user without **May read and send books**, the book has no file yet, or its file is in an ingest folder. | Ask an administrator to allow it under **Users**, or wait for the book's file. |
 | "You may not read or download books: an administrator can allow it under Users." | The switch is off for your account. | Ask an administrator to turn it on. |
 | "Axis cannot show this book: ..." on the **Read** card | Axis can't read the book's file: for example, it is locked by DRM, or it isn't a whole EPUB. | Download the file and read it in another program, if it can. |
@@ -292,6 +494,50 @@ a user with **May read and send books** on.
 - The switch **May read and send books** on the **Users** page, and the
   user's next page that sees it, were checked by the test program
   `test-web-auth`.
-- Sending a book to a Kindle by e-mail isn't in Axis yet: the switch is
-  named for both because it will allow both. When it is built, it sends a
-  MOBI, AZW or AZW3 book's EPUB copy.
+- Sending a book to a Kindle: on 2026-12-24 the owner sent nine made-up
+  EPUBs by hand through Gmail (`smtp.gmail.com`, port 587, STARTTLS, a
+  sign-in with an app password) to a Kindle address whose approved list
+  held the Gmail address: a control, and for each of four faults for which
+  Amazon was believed to refuse an EPUB, one file as it is and one
+  repaired. Gmail answered 250 to each, all nine arrived on the Kindle and
+  open, and Amazon reported no refusal. So the app password works, and
+  Amazon took the four faults as they were, which is why Axis sends a book
+  as it is filed. That test was not made through Axis: Axis's own mail
+  client has not talked to Gmail or any real mail server.
+- Axis's mail client, the sends, the devices and the pages were checked by
+  the test programs `test-mail`, `test-books-kindle` and
+  `test-web-books-kindle`, against a stand-in mail server on this machine
+  with a certificate of the tests' own: TLS and STARTTLS, a wrong
+  certificate, a server without STARTTLS, text injected before TLS, a
+  sign-in refused, the size limits and a limit forgotten after a day, every
+  kind of answer to the end of a message, an answer or a close before the
+  end, answers a byte at a time and a server that reads the message
+  slowly, a handshake that never begins, **Check the server** within its
+  30 seconds, a send revoked before its end, a restart in its states, a
+  followed author's book after the history's clean-up, and the password,
+  whole or a part of it given back across the cut of an answer, in no
+  page, row or log line. What the server's answers say, and what Axis
+  keeps of them with a secret placed in them, was read for two minutes
+  under a fuzzer. That a mail connection is refused while the outbound
+  interface is down was checked by `test-outbound` in a network namespace
+  of its own.
+- A security review of Send to Kindle was made on 2026-12-23 by an
+  automated reviewer: an AI agent session that wrote none of its code. No
+  person reviewed it. It read the mail client, the sends, the pages and the
+  migration against the design, and tried them with test programs of its
+  own against a mail server of its own on this machine, never a real one:
+  who may send and to which address, TLS and the certificate, the
+  message's headers, the limits, the forms, a connection dropped at each
+  step, and the migration on a database with data. Those held. It found
+  that part of the mail password, given back by a server, could be kept in
+  a send's record; that a followed author's book could be mailed again a
+  year later, after the history's clean-up; that a server answering a byte
+  at a time could hold the sends for days; and five smaller faults. Each
+  is fixed, with a test that fails without its fix. It didn't try a server
+  that agrees only TLS 1.1, a shutdown while a server answers the end of a
+  message, more than one send at a time, or a book of the MOBI family sent
+  as its copy.
+- Not tried: any mail service other than Gmail, a file near the size
+  limits, a PDF or a large EPUB sent to a real Kindle, a book of the MOBI
+  family sent as its copy, Amazon's answer to a document it refuses, and
+  the pages in a browser or on a phone.
