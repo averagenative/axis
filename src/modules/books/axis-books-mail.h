@@ -98,6 +98,40 @@ extern const AxisSettingInfo axis_books_mail_settings[];
 void
 axis_books_mail_register_checks(void);
 
+/**
+ * axis_books_mail_from_resolve:
+ * @from: books.mail_from as typed, or empty
+ * @user: books.smtp_user as typed, or empty
+ * @from_user: (out) (optional): the address is the user name's
+ *
+ * The one address Axis sends from: @from when it is not empty, else @user
+ * when it passes the rule of a mail address (written small), else %NULL.
+ * The message's From, the envelope sender, what a person is told to add to
+ * Amazon's approved list and the Sending books page all read it from here.
+ */
+gchar *
+axis_books_mail_from_resolve(
+	const gchar *from,
+	const gchar *user,
+	gboolean    *from_user
+);
+
+/* The same from the stored settings. */
+gchar *
+axis_books_mail_from_address(
+	AxisBooks *self,
+	gboolean  *from_user
+);
+
+/* A sentence for the page when settings with sending on (@way "smtp") would
+ * leave no address to send from; %NULL when they would not. */
+gchar *
+axis_books_mail_from_problem(
+	const gchar *way,
+	const gchar *from,
+	const gchar *user
+);
+
 /* ── Who ───────────────────────────────────────────────────────── */
 
 /**
@@ -172,6 +206,21 @@ axis_books_device_remove(
 	const AxisBooksPerson  *who,
 	gint64                  device_id,
 	gboolean               *found,
+	GError                **error
+);
+
+/* Gives @who's device @device_id the name @name (the rule of a name when it
+ * is added); the address stays, for a changed address is a new device that an
+ * administrator approves.  *@found FALSE for another person's; *@refused
+ * says why a name is not taken. */
+gboolean
+axis_books_device_rename(
+	AxisBooks              *self,
+	const AxisBooksPerson  *who,
+	gint64                  device_id,
+	const gchar            *name,
+	gboolean               *found,
+	gchar                 **refused,
 	GError                **error
 );
 
@@ -250,6 +299,15 @@ typedef struct
 	gboolean   open;	/* a send of it shown is not final */
 	gboolean   handed_over;	/* the book went to an ingest folder */
 } AxisBooksSendOffer;
+
+/* What the book's card says is sent, as "Sends the EPUB file, 0.6 MB": the
+ * file as it is (an EPUB or a PDF), or for a file of the MOBI family the EPUB
+ * copy that Axis made, with @size of what is sent. */
+gchar *
+axis_books_mail_sent_words(
+	const gchar *format,
+	gint64       size
+);
 
 void
 axis_books_send_offer_clear(AxisBooksSendOffer *offer);

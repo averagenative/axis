@@ -159,6 +159,18 @@ axis_web_storage_text_field(
 	const gchar *help
 );
 
+/* The same for a mail address or a user name: the keyboard of a mail address
+ * (inputmode "email"); no autocorrect, capital or spell check either way. */
+HtmxNode *
+axis_web_storage_address_field(
+	const gchar *id,
+	const gchar *label,
+	const gchar *name,
+	const gchar *value,
+	const gchar *placeholder,
+	const gchar *help
+);
+
 /* The guide page that says how to set up an ingest folder and the library
  * application that takes books from it (add-books-module, stage 2). */
 #define AXIS_WEB_HANDOVER_GUIDE_URL \

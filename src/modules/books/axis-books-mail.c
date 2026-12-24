@@ -129,8 +129,8 @@ const AxisSettingInfo axis_books_mail_settings[] = {
 	  "deployment from a file with AXIS_BOOKS_SMTP_PASSWORD_FILE, which keeps it out of the database and its "
 	  "backups.", AXIS_SETTING_SECRET | AXIS_SETTING_DEPLOYMENT, NULL, 0, 255, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_MAIL_FROM, AXIS_SETTING_STRING, "Address Axis sends from",
-	  "Each person adds this address to the approved list of their Amazon account. For a Gmail account, the "
-	  "account's own address.", 0, "", 0, 254, 0, 0, NULL },
+	  "Each person adds this address to the approved list of their Amazon account. Leave it empty when it is the "
+	  "same as the mail user name: Axis then sends from the user name, if that is a mail address.", 0, "", 0, 254, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_MAIL_MAX, AXIS_SETTING_INTEGER, "Largest message when the server announces no limit, in bytes",
 	  "A server that says how large a message it takes is held to what it says. Gmail takes about 25 MB of "
 	  "attachments.", 0, "25000000", 1000000, 100000000, 0, 0, NULL },
@@ -252,6 +252,62 @@ declared(
 	return self->settings != NULL && axis_settings_lookup(self->settings, key, NULL) != NULL;
 }
 
+gchar *
+axis_books_mail_from_resolve(
+	const gchar *from,
+	const gchar *user,
+	gboolean    *from_user
+){
+	g_autofree gchar *checked = NULL;
+
+	if (from_user != NULL)
+		*from_user = FALSE;
+	if (from != NULL && from[0] != '\0')
+		return g_strdup(from);
+	if (user == NULL || user[0] == '\0')
+		return NULL;
+	checked = axis_mail_address_check(user, NULL);
+	if (checked == NULL)
+		return NULL;
+	if (from_user != NULL)
+		*from_user = TRUE;
+	return g_steal_pointer(&checked);
+}
+
+gchar *
+axis_books_mail_from_address(
+	AxisBooks *self,
+	gboolean  *from_user
+){
+	g_autofree gchar *from = NULL;
+	g_autofree gchar *user = NULL;
+
+	if (from_user != NULL)
+		*from_user = FALSE;
+	if (self->settings == NULL || !declared(self, AXIS_BOOKS_SETTING_MAIL_FROM))
+		return NULL;
+	from = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_FROM);
+	user = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_SMTP_USER);
+	return axis_books_mail_from_resolve(from, user, from_user);
+}
+
+gchar *
+axis_books_mail_from_problem(
+	const gchar *way,
+	const gchar *from,
+	const gchar *user
+){
+	g_autofree gchar *resolved = NULL;
+
+	if (g_strcmp0(way, "smtp") != 0)
+		return NULL;
+	resolved = axis_books_mail_from_resolve(from, user, NULL);
+	if (resolved != NULL)
+		return NULL;
+	return g_strdup("Fill in \"Address Axis sends from\": the mail user name is not a mail address, so Axis has no "
+		"address to send from.");
+}
+
 static void
 mail_settings_read(
 	AxisBooks    *self,
@@ -272,7 +328,8 @@ mail_settings_read(
 	}
 	s->user = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_SMTP_USER);
 	s->password = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_SMTP_PASSWORD);
-	s->from = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_FROM);
+	/* The one resolved address: every reader of it (the message, the envelope) goes through here. */
+	s->from = axis_books_mail_from_address(self, NULL);
 	s->max_bytes = axis_settings_get_integer(self->settings, AXIS_BOOKS_SETTING_MAIL_MAX);
 	s->domains = axis_settings_get_string_list(self->settings, AXIS_BOOKS_SETTING_DEVICE_DOMAINS);
 	s->per_person = axis_settings_get_integer(self->settings, AXIS_BOOKS_SETTING_SENDS_PERSON);
@@ -668,6 +725,54 @@ axis_books_device_remove(
 	        " RETURNING id", 2, params, &result, error))
 		return FALSE;
 	*found = axis_db_result_get_n_rows(result) > 0;
+	return TRUE;
+}
+
+gboolean
+axis_books_device_rename(
+	AxisBooks              *self,
+	const AxisBooksPerson  *who,
+	gint64                  device_id,
+	const gchar            *name,
+	gboolean               *found,
+	gchar                 **refused,
+	GError                **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *device = int_text(device_id);
+	g_autofree gchar *user = int_text(who->id);
+	g_autofree gchar *clean = axis_books_device_name_clean(name);
+	const gchar *params[3];
+
+	*found = FALSE;
+	*refused = NULL;
+	if (clean == NULL) {
+		*refused = g_strdup("A device's name is 1 to 60 characters, such as Kitchen tablet, with no control "
+			"characters.");
+		*found = TRUE;
+		return TRUE;
+	}
+	params[0] = device;
+	params[1] = user;
+	params[2] = clean;
+	/* Only the person's own; the name is unique with case ignored among their devices.  The address, the state
+	 * and the names kept on past sends (book_send.device_label) are not touched. */
+	if (!axis_db_pool_exec(self->pool, "UPDATE book_device SET name = $3 WHERE id = $1::bigint AND user_id = $2::bigint"
+	        " AND NOT EXISTS (SELECT 1 FROM book_device o WHERE o.user_id = $2::bigint AND o.id <> $1::bigint"
+	        " AND lower(o.name) = lower($3)) RETURNING id", 3, params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) > 0) {
+		*found = TRUE;
+		return TRUE;
+	}
+	g_clear_pointer(&result, axis_db_result_free);
+	if (!axis_db_pool_exec(self->pool, "SELECT 1 FROM book_device WHERE id = $1::bigint AND user_id = $2::bigint", 2,
+	        params, &result, error))
+		return FALSE;
+	if (axis_db_result_get_n_rows(result) > 0) {
+		*found = TRUE;
+		*refused = g_strdup("You have a device of this name already. Give this one another name.");
+	}
 	return TRUE;
 }
 

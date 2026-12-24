@@ -238,7 +238,10 @@ typed on a page is in every backup of Axis's database.
    - **Mail password**: the 16 letters, without the spaces. Better, leave
      the field empty and give the password to the deployment from a file
      (below).
-   - **Address Axis sends from**: the Gmail address.
+   - **Address Axis sends from**: leave it empty. For a Gmail account it is
+     the same as the user name, and when it is empty Axis sends from the
+     user name. The **Sending books** page then says "the mail user name"
+     beside the address.
 6. Click **Save**.
 7. Click **Check the server**. Axis connects, begins TLS, checks the
    server's certificate, signs in and leaves. It sends no message. The
@@ -255,6 +258,13 @@ always checks the server's certificate against the name you set. A mail
 server's name is a name, never an IP address. A relay on your network with
 a certificate of your own authority is trusted when you add that authority
 to the container's trust store.
+
+When **Address Axis sends from** is empty and **Mail user name** isn't a
+mail address, which is the case for many relays, Axis has no address to
+send from. Axis then refuses to save with sending switched on, and says to
+fill in the field. The one address that Axis sends from is the same in the
+message's From line, in the envelope, in the steps that people see for
+Amazon's approved list, and on the **Sending books** page.
 
 To keep the password out of the database and its backups, give it to the
 deployment as a file, the way the other secrets are given. With Compose:
@@ -318,14 +328,19 @@ approves each one before Axis mails a book to it.
 3. In Axis, open your account page (your name at the top), and in
    **Your devices for Send to Kindle**, click **Open your devices**.
 4. Type a **Name**, such as `Kitchen tablet`, and the
-   **Send to Kindle e-mail address**, and click **Add the device**.
+   **Send to Kindle e-mail address**, and click **Add the device**. Both
+   fields keep exactly what you type: a phone doesn't correct, capitalize
+   or spell-check them.
 
 The address waits for an administrator. An administrator opens
 **Sending books** and, in **Device addresses**, clicks **Approve**. An
 address that an administrator adds for themselves is approved at once.
 When two people add the same address, such as a household's shared Kindle,
-the row says "also a device of" the other person. An address can't be
-changed: remove it and add another. An administrator can **Revoke** an
+the row says "also a device of" the other person. To change a device's
+name, edit the name in its row and click **Rename**. An address can't be
+changed, because an administrator approves addresses: remove the device
+and add another. A new name applies to later sends. The sends in the
+history keep the name that the device had then. An administrator can **Revoke** an
 approved address, and a send to it that is on its way stops before its
 end.
 
@@ -346,7 +361,10 @@ doesn't read. Look in that mailbox.
 
 Axis sends the book's file as it is filed, an EPUB as an EPUB and a PDF as
 a PDF. A MOBI, an AZW or an AZW3 is sent as its EPUB copy, once the copy is
-ready. A KEPUB isn't sent: download it instead. Axis reads the file once
+ready. The **Send to Kindle** card says which: "Sends the EPUB file,
+0.6 MB", "Sends the PDF file, 0.6 MB" or "Sends the EPUB copy that Axis
+made, 0.6 MB", followed by the mail server's limit, Amazon's limit and how
+many books you sent in the last 24 hours. A KEPUB isn't sent: download it instead. Axis reads the file once
 for each send and checks it against the checksum it recorded when it filed
 the book, so a file that changed on the disk since is not sent.
 
@@ -504,6 +522,13 @@ a user with **May read and send books** on.
   Amazon took the four faults as they were, which is why Axis sends a book
   as it is filed. That test was not made through Axis: Axis's own mail
   client has not talked to Gmail or any real mail server.
+- Renaming a device, the fields that a phone doesn't correct, the empty
+  **Address Axis sends from** (the From line and the envelope taken from
+  the user name, the refusal when the user name isn't an address) and the
+  words of the **Send to Kindle** card were checked by `test-books-kindle`
+  and `test-web-books-kindle`, as HTML and headers, on made-up books and
+  addresses. No phone or browser was used, so that a phone's keyboard
+  leaves the fields alone is believed from the attributes, not seen.
 - Axis's mail client, the sends, the devices and the pages were checked by
   the test programs `test-mail`, `test-books-kindle` and
   `test-web-books-kindle`, against a stand-in mail server on this machine
