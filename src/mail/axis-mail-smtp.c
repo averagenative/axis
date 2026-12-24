@@ -734,6 +734,10 @@ axis_mail_smtp_end(
 	g_return_val_if_fail(smtp->data_sent && !smtp->ended, AXIS_MAIL_END_NOT_KNOWN);
 	smtp->ended = TRUE;
 	g_atomic_int_inc(&test_ends);
+	/* (The answer kept is the end's own, or none: never DATA's.) */
+	smtp->answer.code = 0;
+	smtp->answer.status[0] = '\0';
+	g_clear_pointer(&smtp->answer.text, g_free);
 	/* No cancellable: no stop request cuts the write or the wait short. */
 	limit_next(smtp, smtp->config.end_ms, TRUE);
 	ok = smtp->stream != NULL && g_output_stream_write_all(g_io_stream_get_output_stream(smtp->stream), ".\r\n", 3,

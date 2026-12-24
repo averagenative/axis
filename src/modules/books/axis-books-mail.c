@@ -123,7 +123,7 @@ const AxisSettingInfo axis_books_mail_settings[] = {
 	{ AXIS_BOOKS_SETTING_SMTP_PASSWORD, AXIS_SETTING_STRING, "Mail password",
 	  "For a Gmail account, an app password, not the account's own. It is never shown again. Better: give it to the "
 	  "deployment from a file with AXIS_BOOKS_SMTP_PASSWORD_FILE, which keeps it out of the database and its "
-	  "backups.", AXIS_SETTING_SECRET | AXIS_SETTING_DEPLOYMENT, "", 0, 255, 0, 0, NULL },
+	  "backups.", AXIS_SETTING_SECRET | AXIS_SETTING_DEPLOYMENT, NULL, 0, 255, 0, 0, NULL },
 	{ AXIS_BOOKS_SETTING_MAIL_FROM, AXIS_SETTING_STRING, "Address Axis sends from",
 	  "Each person adds this address to the approved list of their Amazon account. For a Gmail account, the "
 	  "account's own address.", 0, "", 0, 254, 0, 0, NULL },
@@ -1549,9 +1549,11 @@ axis_books_wish_set(
 	g_clear_pointer(&result, axis_db_result_free);
 	/* (A book's, only while it has no file and is not handed over.) */
 	if (book != NULL) {
+		const gchar *book_params[1] = { book };
+
 		if (!axis_db_pool_exec(self->pool, "SELECT EXISTS (SELECT 1 FROM book_file f JOIN library_file lf"
-		        " ON lf.id = f.file_id WHERE f.book_id = $3::bigint AND lf.state = 'present'),"
-		        " EXISTS (SELECT 1 FROM book WHERE id = $3::bigint)", 4, params, &result, error))
+		        " ON lf.id = f.file_id WHERE f.book_id = $1::bigint AND lf.state = 'present'),"
+		        " EXISTS (SELECT 1 FROM book WHERE id = $1::bigint)", 1, book_params, &result, error))
 			return FALSE;
 		if (!bool_at(result, 0, 1)) {
 			*found = FALSE;
@@ -2415,9 +2417,13 @@ write_ending(
 		g_auto(GStrv) domains = NULL;
 
 		g_clear_pointer(&result, axis_db_result_free);
-		if (!axis_db_conn_exec(conn, "SELECT id FROM book_file WHERE id = $4::bigint AND book_id = $3::bigint FOR SHARE",
-		        4, params, &result, error))
-			goto failed;
+		{
+			const gchar *file_params[2] = { file, book };
+
+			if (!axis_db_conn_exec(conn, "SELECT id FROM book_file WHERE id = $1::bigint AND book_id = $2::bigint"
+			        " FOR SHARE", 2, file_params, &result, error))
+				goto failed;
+		}
 		if (axis_db_result_get_n_rows(result) == 0 && why == NULL)
 			why = "file_removed";
 		if (!axis_db_conn_exec(conn, "SELECT key, CASE WHEN jsonb_typeof(value) = 'string' THEN value #>> '{}' END,"
@@ -2815,6 +2821,8 @@ axis_books_send_run(
 	if (!hold(&run, &local) || !write_ending(&run, &why, &changed, &local)) {
 		/* (The end is not begun: the session is closed without it.) */
 		g_clear_pointer(&smtp, axis_mail_smtp_free);
+		g_message("books: send %s: its end was not begun, for the database did not answer that it wrote it: %s",
+			run.send, local != NULL ? local->message : "no answer");
 		ok = end_not_begun(&run, error);
 		goto out;
 	}
