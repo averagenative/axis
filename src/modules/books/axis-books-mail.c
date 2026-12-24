@@ -2366,6 +2366,11 @@ read_copy(
 		}
 	}
 	send_file_clear(&f);
+	/* Past Amazon's limit by its recorded size: never read into memory. */
+	if (size > AXIS_BOOKS_AMAZON_MAX_BYTES) {
+		close(fd);
+		return "too_large_amazon";
+	}
 	/* Read once, from its start to its end; nothing reads the file again. */
 	let_go(run);
 	run->copy = read_whole(fd, size, &sha256, &got, axis_job_context_get_cancellable(run->context));

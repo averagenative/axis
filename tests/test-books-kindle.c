@@ -1008,6 +1008,52 @@ test_per_person_day(
 	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, TRUE, NULL, NULL), >, 0);
 }
 
+/* Spec: books.sends_per_day, of any person */
+static void
+test_per_installation_day(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	gint64 own = device_of(fx, fx->admin, "Desk reader", "desk@kindle.example", TRUE);
+	g_autofree gchar *refused = NULL;
+	gint64 first;
+
+	set(fx, AXIS_BOOKS_SETTING_SENDS_DAY, "1");
+	first = ask(fx, fx->reader, fx->book, fx->device, FALSE, NULL, NULL);
+	g_assert_cmpint(first, >, 0);
+	/* Another person's send is past the installation's limit. */
+	g_assert_cmpint(ask(fx, fx->admin, fx->book, own, FALSE, &refused, NULL), ==, 0);
+	g_assert_nonnull(strstr(refused, "installation's limit"));
+}
+
+/* Spec: Too large */
+static void
+test_limits_before_send(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisBooksSendOffer offer;
+	AxisBooksPerson who;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *refused = NULL;
+
+	/* The SIZE last seen is smaller than the message the book would make. */
+	x(fx, "UPDATE book_mail_status SET size_seen = 2000 WHERE id = 1");
+	person(fx, fx->reader, &who);
+	g_assert_true(axis_books_send_offer(fx->s.books, fx->book, &who, &offer, &error));
+	g_assert_nonnull(offer.why_not);
+	g_assert_nonnull(strstr(offer.why_not, "mail server takes"));
+	axis_books_send_offer_clear(&offer);
+	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, FALSE, &refused, NULL), ==, 0);
+	g_assert_nonnull(strstr(refused, "larger than the mail server takes"));
+	/* Amazon's 50 MB, by the recorded size, before anything is read. */
+	x(fx, "UPDATE book_mail_status SET size_seen = NULL WHERE id = 1");
+	x(fx, "UPDATE book_file SET size_bytes = 60000000 WHERE id = %" G_GINT64_FORMAT, fx->book_file);
+	g_clear_pointer(&refused, g_free);
+	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, FALSE, &refused, NULL), ==, 0);
+	g_assert_nonnull(strstr(refused, "50 MB"));
+}
+
 /* Spec: Many posts at once make no more sends than the limit */
 static void
 test_posts_at_once(
@@ -1708,6 +1754,8 @@ main(int argc, char **argv)
 	ADD_CASE("/web/books/notice-mail-server/person", test_no_notice_for_a_person);
 	ADD_CASE("/books/kindle/per-person-day", test_per_person_day);
 	ADD_CASE("/books/kindle/posts-at-once", test_posts_at_once);
+	ADD_CASE("/books/kindle/per-installation-day", test_per_installation_day);
+	ADD_CASE("/books/kindle/limits-before-send", test_limits_before_send);
 	ADD_CASE("/books/kindle/again", test_again);
 	ADD_CASE("/books/kindle/hash-check", test_hash_check);
 	ADD_CASE("/books/kindle/pdf-as-it-is", test_pdf_as_it_is);
