@@ -112,6 +112,18 @@ guint
 axis_job_context_get_attempt(AxisJobContext *self);
 
 /**
+ * axis_job_context_get_lease_token:
+ *
+ * Returns: (transfer none): the token of this run's claim of the job, the
+ *   text of a UUID: every claim gives a new one, and a run that holds the
+ *   job holds it (job.lease_token).  A handler that keeps its own record of
+ *   which run holds a piece of work fences its writes with it (the sends to
+ *   a Kindle, add-books-module section 6c)
+ */
+const gchar *
+axis_job_context_get_lease_token(AxisJobContext *self);
+
+/**
  * axis_job_context_get_max_attempts:
  *
  * Returns: how many attempts the job has in all; when

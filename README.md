@@ -127,13 +127,14 @@ Each item links to its page in the [user guide](docs/README.md).
   site, or ask an IRC channel, for books and fetch them itself, once an
   administrator switches that source on. A file locked by DRM is
   refused. A book can be read in the browser, an EPUB or a KEPUB rebuilt
-  from a fixed list of elements, and downloaded as it is, by an
+  from a fixed list of elements, mailed as it is to a person's own Kindle
+  through an SMTP server over TLS, and downloaded as it is, by an
   administrator or a user allowed to.
   ([Find and download a book](docs/29-find-and-download-a-book.md),
   [hand books to Calibre-Web-Automated](docs/30-hand-books-to-calibre-web-automated.md),
   [get books from a direct source](docs/37-get-books-from-a-direct-source.md),
   [get books from IRC](docs/38-get-books-from-irc.md),
-  [read or download a book](docs/31-read-or-download-a-book.md))
+  [read a book, download it, or send it to a Kindle](docs/31-read-or-download-a-book.md))
 
 Planned and not built: music, the rest of books, audiobooks, games, moving
 files between disks, audio conversion and subtitles. The roadmap is in

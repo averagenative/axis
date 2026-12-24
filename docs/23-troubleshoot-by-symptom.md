@@ -32,6 +32,14 @@ in the portal's folder
 If nothing here explains the problem, see [Report a problem](REPORTING.md)
 for what to gather and how to file it, for a person or for an agent.
 
+## A book doesn't arrive on a Kindle
+
+The book's page says, in its **Send to Kindle** card, what became of each
+send. "The mail server took it" is all that Axis knows: when the book
+still doesn't arrive, Amazon may have refused it, and says so by mail to
+the address that Axis sends from. See
+[Read a book, download it, or send it to a Kindle](31-read-or-download-a-book.md#troubleshooting).
+
 ## Nothing is found for a title
 
 The title's page says what the last search found, under its state. For a

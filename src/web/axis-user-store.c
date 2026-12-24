@@ -553,6 +553,7 @@ user_change_body(
 	const gchar *sql = NULL;
 	const gchar *role = change_role(op->change);
 	gboolean ends_sessions = op->change == CHANGE_DISABLE;
+	gboolean demoted = FALSE;
 	guint n_params = 1;
 
 	if (!axis_db_conn_exec(conn, "SELECT pg_advisory_xact_lock(" AXIS_USER_LOCK_KEY ")",
@@ -581,6 +582,7 @@ user_change_body(
 		}
 		was = axis_db_result_get_text(current, 0, 0);
 		ends_sessions = g_strcmp0(was, role) != 0;
+		demoted = g_strcmp0(was, "admin") == 0 && g_strcmp0(role, "admin") != 0;
 		/* (A role this build does not know reads as a requester's.) */
 		if (ends_sessions && g_strcmp0(was, "admin") != 0 && g_strcmp0(was, "user") != 0) {
 			if (op->hash == NULL) {
@@ -607,6 +609,14 @@ user_change_body(
 		if (!ok)
 			return FALSE;
 	}
+
+	/* The device addresses that an administrator approved for themselves wait
+	 * again once they are not one (Send to Kindle, add-books-module section
+	 * 6c, "An administrator made a user"), in this transaction. */
+	if (demoted &&
+	    !axis_db_conn_exec(conn, "UPDATE book_device SET state = 'waiting', decided_by = NULL, decided_by_name = NULL,"
+	        " decided_at = NULL WHERE user_id = $1 AND decided_by = $1 AND state = 'approved'", 1, params, NULL, error))
+		return FALSE;
 
 	switch (op->change) {
 	case CHANGE_DISABLE:

@@ -210,6 +210,11 @@ coverage_card(
 	traffic_row(body, "Direct sources of books", on ? BOUND : NOT_BOUND,
 		!on ? "The system's routes." :
 		"Their searches and the files fetched from them: they are only reached at public addresses.");
+	traffic_row(body, "Mail for books", on ? BOUND : NOT_BOUND,
+		!on ? "The system's routes." :
+		all ? "The mail server that sends books to a Kindle, at every address but this machine's." :
+		"The mail server that sends books to a Kindle, at a public address. A relay on a local network is reached "
+		"directly.");
 	traffic_row(body, "Download clients", all ? BOUND : NOT_BOUND,
 		all ? "To every address but this machine's." :
 		"They are usually on the same network as Axis. Set AXIS_OUTBOUND_BIND_SCOPE=all to bind them too.");

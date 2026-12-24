@@ -134,8 +134,9 @@ typedef struct
  * @reason: (out): on refusal, a sentence fragment ("must be an http or
  *   https address") that does not contain the value
  *
- * A further check for one string setting, run wherever the value is checked
- * (on any thread): it must be a pure function.
+ * A further check for one string setting, or for each line of a list of
+ * strings, run wherever the value is checked (on any thread): it must be a
+ * pure function.
  *
  * Returns: %TRUE if @text is acceptable
  */
