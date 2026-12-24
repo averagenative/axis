@@ -103,6 +103,7 @@ While the interface is down:
 | What | What happens |
 | --- | --- |
 | Searches for movies, episodes and books | They fail. The title page says "The indexers could not be searched:" and the reason. Axis searches again on its schedule. |
+| [Mail for books](31-read-or-download-a-book.md#set-up-sending-books-to-a-kindle) | Nothing is sent: a send to a Kindle waits and is tried again on its job's attempts, and its book's page says that the outbound interface is down. A mail server on your local network is reached directly under the scope `internet`, and bound under `all`. Google may question a sign-in to a Gmail account that comes from a VPN's address (believed). |
 | [Direct sources of books](37-get-books-from-a-direct-source.md) | Nothing is sent to them, and no search is counted. A file on its way is given up. No file is fetched from any of them for an hour, or until one is fetched again. **Book sources** says that the interface is down. |
 | [IRC as a source of books](38-get-books-from-irc.md) | Neither the network nor a bot is connected to. A search waits. A file that waits or is on its way is given up, and its release goes on no blocklist. The **IRC** card says that the interface is down. |
 | Details, posters and Discover's lists from TMDb, and the details and covers of books from Open Library and Hardcover | They are not fetched. Pages show what Axis already has. |

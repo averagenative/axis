@@ -297,6 +297,13 @@ like the other secrets: `AXIS_TMDB_KEY_FILE` and `AXIS_TVDB_KEY_FILE` (or
 `[metadata]` group of the configuration file). Both are optional. TheTVDB's
 subscriber PIN, which only a user-supported key needs, is given the same way
 (`AXIS_TVDB_PIN_FILE`, `AXIS_TVDB_PIN`, or `tvdb_pin`), with the same rules.
+The password of the mail server that sends books to a Kindle is given the
+same way too (`AXIS_BOOKS_SMTP_PASSWORD_FILE`, `AXIS_BOOKS_SMTP_PASSWORD`, or
+`smtp_password` in the `[books]` group), as 1 to 255 printable ASCII
+characters with no space: a Gmail app password is given without its spaces.
+The guide recommends the file, which keeps the password out of the database
+and its backups ([Set up sending books to a
+Kindle](../docs/31-read-or-download-a-book.md#set-up-sending-books-to-a-kindle)).
 
 A key given so wins over one stored in the web interface. The deployment
 then decides which key Axis uses: a person with the administrator's password

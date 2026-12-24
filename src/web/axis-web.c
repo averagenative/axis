@@ -62,6 +62,7 @@ struct _AxisWeb
 	GPtrArray          *kept;	/* (nullable) of Kept*: routes' own data */
 	GPtrArray          *words;	/* (nullable) of Words*: the Activity page's */
 	GPtrArray          *helper_cards;	/* (nullable) of HelperCard*: Helper programs' */
+	GPtrArray          *account_cards;	/* (nullable) of AccountCard*: a person's account page's */
 	GPtrArray          *duplicates_parts;	/* (nullable) of DuplicatesPart*: the Duplicates page's */
 	AxisWebAttention   *attention;	/* what needs a person: the board and the bell */
 };
@@ -138,6 +139,62 @@ axis_web_add_helper_card(
 	card->module_switch = self->current_module != NULL ?
 		axis_module_registry_ref_switch(self->registry, self->current_module) : NULL;
 	g_ptr_array_add(self->helper_cards, card);
+}
+
+/* A module's card on the account page. */
+typedef struct
+{
+	AxisWebAccountCardFunc  func;
+	gpointer                data;
+	AxisModuleSwitch       *module_switch;
+} AccountCard;
+
+static void
+account_card_free(AccountCard *card)
+{
+	axis_module_switch_unref(card->module_switch);
+	g_free(card);
+}
+
+void
+axis_web_add_account_card(
+	AxisWeb                *self,
+	AxisWebAccountCardFunc  func,
+	gpointer                user_data
+){
+	AccountCard *card;
+
+	g_return_if_fail(self != NULL && func != NULL);
+
+	if (self->account_cards == NULL)
+		self->account_cards = g_ptr_array_new_with_free_func((GDestroyNotify)account_card_free);
+	card = g_new0(AccountCard, 1);
+	card->func = func;
+	card->data = user_data;
+	card->module_switch = self->current_module != NULL ?
+		axis_module_registry_ref_switch(self->registry, self->current_module) : NULL;
+	g_ptr_array_add(self->account_cards, card);
+}
+
+GPtrArray *
+axis_web_account_cards(
+	AxisWeb     *self,
+	HtmxRequest *request
+){
+	GPtrArray *cards = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	for (i = 0; self != NULL && self->account_cards != NULL && i < self->account_cards->len; i++) {
+		const AccountCard *card = g_ptr_array_index(self->account_cards, i);
+		HtmxNode *node;
+
+		if (card->module_switch != NULL && !axis_module_switch_is_on(card->module_switch))
+			continue;
+		node = card->func(request, card->data);
+		if (node != NULL)
+			g_ptr_array_add(cards, node);
+	}
+	return cards;
 }
 
 /* A module's part of the Duplicates page. */
@@ -1174,6 +1231,7 @@ axis_web_free(AxisWeb *self)
 	g_clear_pointer(&self->kept, g_ptr_array_unref);
 	g_clear_pointer(&self->words, g_ptr_array_unref);
 	g_clear_pointer(&self->helper_cards, g_ptr_array_unref);
+	g_clear_pointer(&self->account_cards, g_ptr_array_unref);
 	g_clear_pointer(&self->duplicates_parts, g_ptr_array_unref);
 	axis_module_switch_unref(self->header_widget_switch);
 	axis_module_switch_unref(self->footer_notices_switch);

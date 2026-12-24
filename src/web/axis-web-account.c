@@ -406,6 +406,14 @@ account_page(
 		state->role == AXIS_USER_ROLE_REQUESTER ? "Requester" : "User"));
 	axis_web_auth_add(you, facts);
 	axis_web_auth_add(content, you);
+	/* The modules' own cards, such as Send to Kindle's devices. */
+	{
+		g_autoptr(GPtrArray) cards = axis_web_account_cards(axis_web_from_request(request), request);
+		guint i;
+
+		for (i = 0; i < cards->len; i++)
+			axis_web_auth_add(content, g_object_ref(g_ptr_array_index(cards, i)));
+	}
 	axis_web_auth_add(content, theme_card(request, state, &place));
 
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");

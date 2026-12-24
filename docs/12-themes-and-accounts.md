@@ -8,9 +8,15 @@ Axis has two roles. An **Administrator** can change settings and start
 searches, downloads, imports and conversions. A **User** can look, and can
 ask for a movie or a series
 ([Let other people ask for titles](20-let-other-people-ask-for-titles.md)),
-but changes nothing else. A user can also read and download books, when an
-administrator allows it for that user: see [Let a user read and download
+but changes nothing else. A user can also read, download and send books to
+their own Kindle, when an administrator allows it for that user: see [Let a
+user read and download
 books](31-read-or-download-a-book.md#let-a-user-read-and-download-books).
+Such a user's account page has a card **Your devices for Send to Kindle**,
+where they keep their Kindles' addresses for an administrator to approve:
+see [Add your Kindle's address](31-read-or-download-a-book.md#add-your-kindles-address).
+An administrator made a user loses the approvals they gave their own
+addresses, which wait again.
 A user sees the book series and authors that Axis follows, and only an
 administrator can follow one or stop following it. While the Books module is
 on, a user can ask for a book as for a movie, and so can a requester, in the

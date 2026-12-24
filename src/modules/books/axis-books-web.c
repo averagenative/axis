@@ -34,6 +34,7 @@
 #include "modules/books/axis-books-follows.h"
 #include "modules/books/axis-books-import-folder.h"
 #include "modules/books/axis-books-irc.h"
+#include "modules/books/axis-books-mail.h"
 #include "modules/books/axis-books-read.h"
 #include "modules/books/axis-books-source.h"
 
@@ -441,6 +442,14 @@ done_notice(HtmxRequest *request)
 		text = "Taken back: the file is in the recycle folder of its disk, and the book is wanted again.";
 	else if (g_strcmp0(done, "convert-queued") == 0)
 		text = "Axis is making an EPUB copy of this book. Read below says where it stands.";
+	else if (g_strcmp0(done, "send-queued") == 0)
+		text = "Queued: Axis mails it to the device in a moment. Send to Kindle below follows it.";
+	else if (g_strcmp0(done, "send-open") == 0)
+		text = "Nothing new was sent: a send of this book to that device is already on its way.";
+	else if (g_strcmp0(done, "wish-on") == 0)
+		text = "Axis sends the book to the device once it is filed.";
+	else if (g_strcmp0(done, "wish-off") == 0)
+		text = "Axis will not send the book to that device when it arrives.";
 	else if (g_strcmp0(done, "taken-already") == 0)
 		text = "The file was no longer in the ingest folder: the library application took it, and the book is Handed "
 			"over.";
@@ -848,6 +857,8 @@ typedef struct
 	AxisWeb               *web;		/* the shell: borrowed */
 	AxisWebActionRun      *actions;		/* what the other modules say of the work (a request for it) */
 	AxisBooksReadOffer     offer;
+	AxisBooksSendOffer     send;	/* Send to Kindle (axis-books-mail.c) */
+	gchar                 *username;
 	AxisBooksBookFollows   follows;	/* its series and authors, and the follow that added it */
 	GError                *error;
 } BookWork;
@@ -867,6 +878,8 @@ book_work_free(gpointer data)
 	g_clear_pointer(&work->candidates, g_ptr_array_unref);
 	g_clear_pointer(&work->blocks, g_ptr_array_unref);
 	axis_books_read_offer_clear(&work->offer);
+	axis_books_send_offer_clear(&work->send);
+	g_free(work->username);
 	axis_web_actions_run_free(work->actions);
 	axis_books_book_follows_clear(&work->follows);
 	g_clear_error(&work->error);
@@ -906,6 +919,18 @@ book_run(
 	if (work->may_read && work->facts->has_file &&
 	    !axis_books_read_offer(self, work->id, work->user_id, &work->offer, &work->error))
 		return;
+	/* Send to Kindle, for the same people. */
+	if (work->may_read) {
+		AxisBooksPerson who;
+
+		memset(&who, 0, sizeof(who));
+		who.id = work->user_id;
+		who.name = work->username;
+		who.admin = work->admin;
+		who.may = TRUE;
+		if (!axis_books_send_offer(self, work->id, &who, &work->send, &work->error))
+			return;
+	}
 	if (work->answer.title != NULL && work->web != NULL) {
 		g_autoptr(GPtrArray) shown = g_ptr_array_new();
 
@@ -1534,6 +1559,12 @@ book_done(
 		}
 		ADD(content, axis_books_read_offer_card(work->id, &work->offer, actions));
 	}
+	if (work->may_read) {
+		HtmxNode *card = axis_books_mail_card(request, work->id, &work->send);
+
+		if (card != NULL)
+			ADD(content, card);
+	}
 	ADD(content, releases_card(request, work));
 	ADD(content, editions_card(title != NULL ? title->book : NULL));
 	if (work->admin) {
@@ -1582,6 +1613,7 @@ handle_book(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work->admin = axis_web_request_is_admin(request);
 	work->may_read = axis_web_request_may_handle_books(request);
 	work->user_id = axis_web_request_get_user_id(request);
+	work->username = g_strdup(axis_web_request_get_username(request));
 	work->web = axis_web_from_request(request);
 	return axis_books_web_dispatch(user_data, request, book_run, book_done, work, book_work_free);
 }
@@ -3346,6 +3378,7 @@ axis_books_web_register(
 	axis_books_follows_register(self, web);
 	axis_books_irc_register(self, web);
 	axis_books_sources_register(self, web);
+	axis_books_mail_register(self, web);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books", AXIS_WEB_ROUTE_DEFAULT, handle_list, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/wanted", AXIS_WEB_ROUTE_DEFAULT, handle_wanted, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/history", AXIS_WEB_ROUTE_DEFAULT, handle_history, self);

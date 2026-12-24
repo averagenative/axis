@@ -57,6 +57,8 @@ struct _AxisConfig
 	gchar        *tvdb_key_origin;
 	gchar        *tvdb_pin;		/* secret, nullable */
 	gchar        *tvdb_pin_origin;
+	gchar        *smtp_password;	/* secret, nullable: Send to Kindle's mail password */
+	gchar        *smtp_password_origin;
 	gboolean      provider_secrets_ignored;	/* axis_config_ignore_provider_secrets() */
 	gchar        *convert_on_this_server;	/* "true", "false" or NULL: not given */
 	gchar        *convert_on_this_server_origin;
@@ -128,6 +130,7 @@ static gboolean set_metrics_token(AxisConfig *cfg, const gchar *value, const gch
 static gboolean set_tmdb_key(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_tvdb_key(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_tvdb_pin(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
+static gboolean set_smtp_password(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_on_this_server(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_outbound_bind(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
 static gboolean set_outbound_scope(AxisConfig *cfg, const gchar *value, const gchar *label, GError **error);
@@ -183,6 +186,7 @@ static const Setting settings[] = {
 	{ "metadata", "tmdb_key",     "AXIS_TMDB_KEY",           set_tmdb_key,     TRUE, TRUE },
 	{ "metadata", "tvdb_key",     "AXIS_TVDB_KEY",           set_tvdb_key,     TRUE, TRUE },
 	{ "metadata", "tvdb_pin",     "AXIS_TVDB_PIN",           set_tvdb_pin,     TRUE, TRUE },
+	{ "books",    "smtp_password", "AXIS_BOOKS_SMTP_PASSWORD", set_smtp_password, TRUE, TRUE },
 	{ "convert",  "on_this_server", "AXIS_CONVERT_ON_THIS_SERVER", set_on_this_server, FALSE, FALSE },
 	{ "outbound", "bind",         "AXIS_OUTBOUND_BIND",      set_outbound_bind, FALSE, FALSE },
 	{ "outbound", "bind_scope",   "AXIS_OUTBOUND_BIND_SCOPE", set_outbound_scope, FALSE, FALSE }
@@ -261,6 +265,8 @@ config_clear(AxisConfig *self)
 	g_free(self->tvdb_key_origin);
 	secret_free(self->tvdb_pin);
 	g_free(self->tvdb_pin_origin);
+	secret_free(self->smtp_password);
+	g_free(self->smtp_password_origin);
 	g_free(self->convert_on_this_server);
 	g_free(self->convert_on_this_server_origin);
 	g_free(self->outbound_bind);
@@ -301,6 +307,8 @@ config_copy(const AxisConfig *self)
 	copy->tvdb_key_origin = g_strdup(self->tvdb_key_origin);
 	copy->tvdb_pin = g_strdup(self->tvdb_pin);
 	copy->tvdb_pin_origin = g_strdup(self->tvdb_pin_origin);
+	copy->smtp_password = g_strdup(self->smtp_password);
+	copy->smtp_password_origin = g_strdup(self->smtp_password_origin);
 	copy->convert_on_this_server = g_strdup(self->convert_on_this_server);
 	copy->convert_on_this_server_origin = g_strdup(self->convert_on_this_server_origin);
 	copy->outbound_bind = g_strdup(self->outbound_bind);
@@ -1259,6 +1267,20 @@ set_tvdb_pin(
 	return set_provider_key(cfg, &cfg->tvdb_pin, &cfg->tvdb_pin_origin, "TheTVDB's PIN", value, label, error);
 }
 
+/* books.smtp_password: the password of the mail server that sends books to a
+ * Kindle (add-books-module, section 6c), under the rule of a provider's key:
+ * a Gmail app password is typed without its spaces. */
+static gboolean
+set_smtp_password(
+	AxisConfig  *cfg,
+	const gchar *value,
+	const gchar *label,
+	GError     **error
+){
+	return set_provider_key(cfg, &cfg->smtp_password, &cfg->smtp_password_origin, "the mail password", value, label,
+		error);
+}
+
 /* convert.on_this_server: whether this server runs its own worker
  * (api/axis-worker-builtin.h), given by the deployment, which then wins over
  * the Settings page (axis_settings_give()).  on, off, true, false, yes, no,
@@ -1950,6 +1972,9 @@ axis_config_get_provider_key(
 	} else if (strcmp(provider, "tvdb-pin") == 0) {
 		key = self->tvdb_pin;
 		from = self->tvdb_pin_origin;
+	} else if (strcmp(provider, "books-smtp") == 0) {
+		key = self->smtp_password;
+		from = self->smtp_password_origin;
 	}
 	if (origin != NULL)
 		*origin = key != NULL ? from : NULL;
@@ -1979,6 +2004,8 @@ axis_config_forget_provider_keys(AxisConfig *self)
 	self->tvdb_key = NULL;
 	secret_free(self->tvdb_pin);
 	self->tvdb_pin = NULL;
+	secret_free(self->smtp_password);
+	self->smtp_password = NULL;
 }
 
 void

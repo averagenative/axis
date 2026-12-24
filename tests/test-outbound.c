@@ -68,6 +68,7 @@
 #include "core/axis-outbound-connect.h"
 #include "core/axis-outbound-parse.h"
 #include "irc/axis-irc-line.h"
+#include "mail/axis-mail-smtp.h"
 #include "modules/books/axis-books-irc.h"
 
 #define PUBLIC_V4   "1.2.3.4"
@@ -364,7 +365,8 @@ test_applies(void)
 	AxisOutboundTarget on = target_of("tun0");
 	static const AxisOutboundTraffic internet[] = {
 		AXIS_OUTBOUND_TRAFFIC_UNNAMED, AXIS_OUTBOUND_TRAFFIC_INDEXER, AXIS_OUTBOUND_TRAFFIC_METADATA,
-		AXIS_OUTBOUND_TRAFFIC_DEFINITIONS, AXIS_OUTBOUND_TRAFFIC_PLUGIN, AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE
+		AXIS_OUTBOUND_TRAFFIC_DEFINITIONS, AXIS_OUTBOUND_TRAFFIC_PLUGIN, AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE,
+		AXIS_OUTBOUND_TRAFFIC_MAIL
 	};
 	static const AxisOutboundTraffic local[] = {
 		AXIS_OUTBOUND_TRAFFIC_DOWNLOAD_CLIENT, AXIS_OUTBOUND_TRAFFIC_MEDIA_SERVER, AXIS_OUTBOUND_TRAFFIC_ARR
@@ -2957,6 +2959,94 @@ test_irc_down(void)
 	in_namespace(run_irc_down);
 }
 
+/* One open of the mail client on a thread of its own, while this one runs
+ * the default main context: the test's resolver answers there. */
+typedef struct
+{
+	AxisMailSmtpConfig config;
+	GError            *error;
+	gboolean           opened;
+	gboolean           signed_in;
+	guint              code;
+	gint               done;	/* (atomic) */
+} MailTry;
+
+static gpointer
+mail_try_run(gpointer data)
+{
+	MailTry *t = data;
+	AxisMailSmtp *smtp = axis_mail_smtp_new(&t->config);
+
+	t->opened = axis_mail_smtp_open(smtp, NULL, &t->error);
+	t->signed_in = axis_mail_smtp_get_facts(smtp)->signed_in;
+	t->code = axis_mail_smtp_get_answer(smtp)->code;
+	axis_mail_smtp_free(smtp);
+	g_atomic_int_set(&t->done, 1);
+	return NULL;
+}
+
+/* Spec: Mail while the interface is down.  The mail client, with TLS from
+ * the start and with STARTTLS, reaches the mail server neither by its name
+ * nor by its address, at once and with the binding's error, which may pass;
+ * no packet leaves by any interface, and nothing of the sign-in is made. */
+static void
+run_mail_down(void)
+{
+	static const gchar *const there[] = { PUBLIC_V4, NULL };
+	g_autoptr(GResolver) names = use_names();
+	World world;
+	gint64 start;
+	guint i;
+
+	world_make(&world, VPN_DOWN, FALSE, FALSE);
+	drop_capabilities();
+	axis_test_resolver_set(names, "smtp.example.org", there);
+	bind_to("tun0", AXIS_OUTBOUND_SCOPE_INTERNET);
+	start = g_get_monotonic_time();
+	for (i = 0; i < 4; i++) {
+		static const gchar *const first[] = { PUBLIC_V4, NULL };
+		MailTry t;
+		GThread *thread;
+		gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+		memset(&t, 0, sizeof(t));
+		t.config.host = "smtp.example.org";
+		t.config.port = i % 2 == 0 ? 465 : 587;
+		t.config.security = i % 2 == 0 ? AXIS_MAIL_SECURITY_TLS : AXIS_MAIL_SECURITY_STARTTLS;
+		t.config.user = "axis-sender@example.com";
+		t.config.password = "made-up-app-password";
+		/* By its name, then by its address as a test gives one. */
+		t.config.first = i >= 2 ? first : NULL;
+		t.config.connect_ms = 10000;
+		thread = g_thread_new("mail", mail_try_run, &t);
+		while (!g_atomic_int_get(&t.done) && g_get_monotonic_time() < until) {
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(2000);
+		}
+		g_thread_join(thread);
+		g_assert_false(t.opened);
+		g_assert_error(t.error, AXIS_MAIL_ERROR, AXIS_MAIL_ERROR_BINDING);
+		g_assert_cmpstr(t.error->message, ==, "the outbound interface is down: nothing was sent");
+		g_assert_true(axis_mail_error_may_pass(t.error->code));
+		g_assert_cmpstr(axis_mail_error_reason(t.error->code), ==, "interface_down");
+		g_assert_false(t.signed_in);
+		g_assert_cmpuint(t.code, ==, 0);
+		g_clear_error(&t.error);
+	}
+	/* The name was looked up, and the binding refused what it gave. */
+	g_assert_cmpuint(axis_test_resolver_count(names, "smtp.example.org"), >=, 1);
+	/* At once: well before the connection's time. */
+	g_assert_cmpint(g_get_monotonic_time() - start, <, 3 * G_USEC_PER_SEC);
+	assert_nothing(world.lan, "the default route (tun1)");
+	assert_nothing(world.vpn, "tun0");
+}
+
+static void
+test_mail_down(void)
+{
+	in_namespace(run_mail_down);
+}
+
 /* Spec: A connection is bound before it connects: its first packet leaves
  * by the interface, from its address; unbound (the control) by the default
  * route.  And an address that is not public gets none at all, though the
@@ -3116,6 +3206,7 @@ main(int argc, char **argv)
 	g_test_add_func("/outbound/connect/interface-down", test_connect_down);
 	g_test_add_func("/outbound/connect/interface-missing", test_connect_missing);
 	g_test_add_func("/outbound/book-sources/irc-interface-down", test_irc_down);
+	g_test_add_func("/outbound/mail/interface-down", test_mail_down);
 	g_test_add_func("/outbound/connect/bound", test_connect_bound);
 	g_test_add_func("/outbound/connect/through", test_connect_through);
 

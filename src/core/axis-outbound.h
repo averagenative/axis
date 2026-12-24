@@ -94,6 +94,11 @@ G_BEGIN_DECLS
  * @AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE: a direct source of books: its searches
  *   and the files fetched from it (modules/books/axis-books-source.h), bound
  *   as an indexer's is
+ * @AXIS_OUTBOUND_TRAFFIC_MAIL: the mail server that books are sent to a
+ *   Kindle through (mail/axis-mail-smtp.h), bound as a metadata provider's
+ *   is: a server at a public address under "internet", every one under
+ *   "all"; a relay on the local network is reached directly under
+ *   "internet"
  */
 typedef enum
 {
@@ -105,11 +110,12 @@ typedef enum
 	AXIS_OUTBOUND_TRAFFIC_ARR,
 	AXIS_OUTBOUND_TRAFFIC_DEFINITIONS,
 	AXIS_OUTBOUND_TRAFFIC_PLUGIN,
-	AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE
+	AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE,
+	AXIS_OUTBOUND_TRAFFIC_MAIL
 } AxisOutboundTraffic;
 
 /* The largest value of AxisOutboundTraffic. */
-#define AXIS_OUTBOUND_TRAFFIC_LAST AXIS_OUTBOUND_TRAFFIC_BOOK_SOURCE
+#define AXIS_OUTBOUND_TRAFFIC_LAST AXIS_OUTBOUND_TRAFFIC_MAIL
 
 /* Where a connection goes, as axis_http_address_destination() judges its
  * address (core/axis-http.h). */

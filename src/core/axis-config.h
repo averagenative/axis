@@ -55,12 +55,15 @@
  *               and TheTVDB's subscriber PIN, given to the settings store
  *               (axis_settings_give()), where they win over a value stored
  *               on the Settings page
+ *   [books]     smtp_password: the password of the mail server that sends
+ *               books to a Kindle (books.smtp_password), given the same way
  *
  * Every secret (database.url, setup.admin_password, metrics.token,
- * metadata.tmdb_key, metadata.tvdb_key, metadata.tvdb_pin) can also be read
- * from a file named by its variable with _FILE added
- * (AXIS_DATABASE_URL_FILE, AXIS_ADMIN_PASSWORD_FILE, AXIS_METRICS_TOKEN_FILE,
- * AXIS_TMDB_KEY_FILE, AXIS_TVDB_KEY_FILE, AXIS_TVDB_PIN_FILE): a Docker or
+ * metadata.tmdb_key, metadata.tvdb_key, metadata.tvdb_pin,
+ * books.smtp_password) can also be read from a file named by its variable
+ * with _FILE added (AXIS_DATABASE_URL_FILE, AXIS_ADMIN_PASSWORD_FILE,
+ * AXIS_METRICS_TOKEN_FILE, AXIS_TMDB_KEY_FILE, AXIS_TVDB_KEY_FILE,
+ * AXIS_TVDB_PIN_FILE, AXIS_BOOKS_SMTP_PASSWORD_FILE): a Docker or
  * Kubernetes secret, so that the value is not in the environment.  The file
  * holds the value as plain text (a NUL byte, or bytes that are not UTF-8,
  * stop the start), with or without a trailing newline (surrounding white
@@ -538,7 +541,8 @@ axis_config_get_metrics_token(AxisConfig *self);
 
 /**
  * axis_config_get_provider_key:
- * @provider: "tmdb" or "tvdb" for a key, "tvdb-pin" for TheTVDB's PIN
+ * @provider: "tmdb" or "tvdb" for a key, "tvdb-pin" for TheTVDB's PIN,
+ *   "books-smtp" for Send to Kindle's mail password
  * @origin: (out) (optional) (transfer none): what gave it: the variable
  *   ("AXIS_TVDB_KEY_FILE", "AXIS_TVDB_KEY") or "metadata.tvdb_key in the
  *   configuration file"; never the value

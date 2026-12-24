@@ -34,6 +34,7 @@
  */
 
 #include "modules/books/axis-books-follows.h"
+#include "modules/books/axis-books-mail.h"
 
 #include <string.h>
 
@@ -778,6 +779,9 @@ typedef struct
 	AxisMetaSigninStatus  status;
 	AxisWeb              *web;	/* the shell: borrowed */
 	Beside                beside;
+	gint64                user_id;
+	gboolean              may;	/* takes books: Send to Kindle's card */
+	AxisBooksFollowSend   send;
 	GError               *error;
 } OneWork;
 
@@ -787,6 +791,7 @@ one_work_free(gpointer data)
 	OneWork *work = data;
 
 	beside_clear(&work->beside);
+	axis_books_follow_send_clear(&work->send);
 	axis_books_follow_info_free(work->info);
 	axis_meta_signin_status_clear(&work->status);
 	g_clear_error(&work->error);
@@ -807,6 +812,10 @@ one_run(
 		g_ptr_array_add(follows, work->info);
 		beside_collect(&work->beside, work->web, follows);
 	}
+	/* "Send its new books to <device> when they arrive" (stage 2b). */
+	if (work->info != NULL && work->may && work->error == NULL &&
+	    !axis_books_follow_send_read(self, work->id, work->user_id, &work->send, &work->error))
+		return;
 }
 
 static HtmxResponse *
@@ -850,6 +859,12 @@ one_done(
 	page.admin = work->admin;
 	page.beside = work->beside;	/* (borrowed) */
 	ADD(content, follow_card(request, &page, work->info));
+	{
+		HtmxNode *send = axis_books_mail_follow_card(request, work->id, &work->send);
+
+		if (send != NULL)
+			ADD(content, send);
+	}
 	return axis_web_page_respond(request, heading, HTMX_NODE(content));
 }
 
@@ -866,6 +881,8 @@ handle_follow_page(HtmxRequest *request, GHashTable *params, gpointer user_data)
 	work->id = id;
 	work->admin = axis_web_request_is_admin(request);
 	work->web = axis_web_from_request(request);
+	work->user_id = axis_web_request_get_user_id(request);
+	work->may = axis_web_request_may_handle_books(request);
 	return axis_books_web_dispatch(user_data, request, one_run, one_done, work, one_work_free);
 }
 

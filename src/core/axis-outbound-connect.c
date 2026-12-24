@@ -665,6 +665,146 @@ axis_outbound_connect(
 	return stream;
 }
 
+/* ── TLS begun on an open connection ────────────────────────────── */
+
+/* A certificate that does not verify is noted, and refused: there is no
+ * caller's decision here. */
+static gboolean
+on_refuse_certificate(
+	GTlsConnection       *connection,
+	GTlsCertificate      *certificate,
+	GTlsCertificateFlags  problems,
+	gpointer              user_data
+){
+	AxisOutboundServer *server = user_data;
+
+	if (server != NULL)
+		note_certificate(server, certificate, problems);
+	return FALSE;
+}
+
+static gboolean
+on_handshake_deadline(gpointer cancel)
+{
+	g_cancellable_cancel(cancel);
+	return G_SOURCE_REMOVE;
+}
+
+/* The handshake of axis_outbound_start_tls(), within @timeout_ms in all:
+ * begun asynchronously on a main context of its own, which a timer and the
+ * caller's stop cancel.  *@timed_out when the time ended it. */
+static gboolean
+handshake_within(
+	GTlsConnection  *tls,
+	guint            timeout_ms,
+	GCancellable    *cancellable,
+	gboolean        *timed_out,
+	GError         **error
+){
+	g_autoptr(GMainContext) context = g_main_context_new();
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	g_autoptr(GAsyncResult) result = NULL;
+	GSource *timer = NULL;
+	gulong handler = 0;
+	gboolean ok;
+
+	*timed_out = FALSE;
+	g_main_context_push_thread_default(context);
+	if (cancellable != NULL)
+		handler = g_cancellable_connect(cancellable, G_CALLBACK(on_outer_cancel), g_object_ref(cancel), g_object_unref);
+	if (timeout_ms > 0) {
+		timer = g_timeout_source_new(timeout_ms);
+		g_source_set_callback(timer, on_handshake_deadline, cancel, NULL);
+		g_source_attach(timer, context);
+	}
+	g_tls_connection_handshake_async(tls, G_PRIORITY_DEFAULT, cancel, on_blocking_done, &result);
+	while (result == NULL)
+		g_main_context_iteration(context, TRUE);
+	ok = g_tls_connection_handshake_finish(tls, result, error);
+	if (!ok && timer != NULL && g_cancellable_is_cancelled(cancel) && !g_cancellable_is_cancelled(cancellable))
+		*timed_out = TRUE;
+	if (timer != NULL) {
+		g_source_destroy(timer);
+		g_source_unref(timer);
+	}
+	if (handler != 0)
+		g_cancellable_disconnect(cancellable, handler);
+	g_main_context_pop_thread_default(context);
+	return ok;
+}
+
+GIOStream *
+axis_outbound_start_tls(
+	GIOStream           *connection,
+	const gchar         *host,
+	guint16              port,
+	const gchar         *peer,
+	AxisOutboundServer  *server,
+	guint                timeout_ms,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	g_autoptr(GSocketConnectable) identity = NULL;
+	g_autoptr(GIOStream) tls = NULL;
+	g_autoptr(GError) local = NULL;
+	const gchar *who = peer != NULL ? peer : "the server";
+	GTlsCertificate *certificate;
+	GTlsProtocolVersion version;
+	gboolean timed_out = FALSE;
+
+	g_return_val_if_fail(G_IS_IO_STREAM(connection), NULL);
+
+	if (!host_is_plain(host) || g_hostname_is_ip_address(host) || port == 0) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CONFIG,
+			"the name of %s is not a host's name", who);
+		return NULL;
+	}
+	identity = g_network_address_new(host, port);
+	tls = g_tls_client_connection_new(connection, identity, &local);
+	if (tls == NULL) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TLS,
+			"a secure connection to %s could not be begun (%s)", who, local->message);
+		return NULL;
+	}
+	g_mutex_lock(&testing_lock);
+	if (testing_database != NULL)
+		g_tls_connection_set_database(G_TLS_CONNECTION(tls), testing_database);
+	g_mutex_unlock(&testing_lock);
+	g_signal_connect(tls, "accept-certificate", G_CALLBACK(on_refuse_certificate), server);
+	if (!handshake_within(G_TLS_CONNECTION(tls), timeout_ms, cancellable, &timed_out, &local)) {
+		g_signal_handlers_disconnect_by_func(tls, on_refuse_certificate, server);
+		if (g_cancellable_is_cancelled(cancellable))
+			g_set_error_literal(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CANCELLED, "cancelled");
+		else if (timed_out)
+			g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT,
+				"%s did not complete a secure connection in time; nothing was sent", who);
+		else if (axis_http_tls_error_is_certificate(local))
+			g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE,
+				"%s's certificate was not accepted (%s); nothing was sent", who, local->message);
+		else
+			g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TLS,
+				"%s did not complete a secure connection (%s)", who, local->message);
+		return NULL;
+	}
+	g_signal_handlers_disconnect_by_func(tls, on_refuse_certificate, server);
+	version = g_tls_connection_get_protocol_version(G_TLS_CONNECTION(tls));
+	if (version != G_TLS_PROTOCOL_VERSION_TLS_1_2 && version != G_TLS_PROTOCOL_VERSION_TLS_1_3) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_TLS,
+			"%s offers no TLS of version 1.2 or later; nothing was sent", who);
+		return NULL;
+	}
+	/* (The handshake failed otherwise: the last guard.) */
+	certificate = g_tls_connection_get_peer_certificate(G_TLS_CONNECTION(tls));
+	if (certificate == NULL || g_tls_connection_get_peer_certificate_errors(G_TLS_CONNECTION(tls)) != 0) {
+		g_set_error(error, AXIS_OUTBOUND_CONNECT_ERROR, AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE,
+			"%s's certificate was not accepted; nothing was sent", who);
+		return NULL;
+	}
+	if (server != NULL)
+		note_certificate(server, certificate, 0);
+	return g_steal_pointer(&tls);
+}
+
 void
 axis_outbound_connect_set_testing(
 	gboolean      allow_loopback,
