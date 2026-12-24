@@ -631,7 +631,7 @@ static HtmxNode *
 check_card(const AxisBooksServerCheck *check)
 {
 	HtmxNode *card = axis_web_storage_card("Check the server");
-	HtmxNode *facts = axis_web_browser_facts_new();
+	HtmxNode *facts;
 
 	htmx_element_set_id(HTMX_ELEMENT(card), "check");
 	if (!check->ran) {
@@ -642,8 +642,10 @@ check_card(const AxisBooksServerCheck *check)
 		ADD(card, axis_web_browser_warning(text));
 		return card;
 	}
-	ADD(card, check->passed ? para("notice notice-ok", "The mail server answered over TLS and took the sign-in. "
-		"No message was sent.") : axis_web_browser_warning(check->problem != NULL ? check->problem :
+	facts = axis_web_browser_facts_new();
+	ADD(card, check->passed ? para("notice notice-ok", check->user_set ? "The mail server answered over TLS and took "
+		"the sign-in. No message was sent." : "The mail server answered over TLS. No user name is set, so no sign-in "
+		"was tried. No message was sent.") : axis_web_browser_warning(check->problem != NULL ? check->problem :
 		"The check failed."));
 	axis_web_browser_fact(facts, "TLS", check->tls_version != NULL ? check->tls_version : "Not reached");
 	axis_web_browser_fact(facts, "Its certificate names", check->certificate != NULL ? check->certificate :
