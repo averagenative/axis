@@ -828,11 +828,13 @@ test_pages(Fixture *fx, gconstpointer data)
 			s.harbour);
 		g_autofree gchar *specials = g_strdup_printf("hx-get=\"/series/%" G_GINT64_FORMAT "/season/0\"", s.harbour);
 		/* (With, for an administrator, the link that deletes its files:
-		 * the season has some, delete-with-files.) */
+		 * the season has some, delete-with-files.  It is drawn as a button
+		 * of what deletes, web-shell "A row of actions has one look and one
+		 * order".) */
 		g_autofree gchar *link = g_strdup_printf("<div class=\"season-body\"><p class=\"help\"><a href=\"/series/%"
 			G_GINT64_FORMAT "?season=1#season-1\">Show the episodes of season 1</a></p><div class=\"film-actions"
-			" season-actions\"><a href=\"/series/%" G_GINT64_FORMAT "/season/1/delete\">Delete this season's"
-			" files</a></div></div>", s.harbour, s.harbour);
+			" season-actions\"><a class=\"button button-danger button-small\" href=\"/series/%" G_GINT64_FORMAT
+			"/season/1/delete\">Delete this season's files</a></div></div>", s.harbour, s.harbour);
 		g_autofree gchar *link0 = g_strdup_printf("<a href=\"/series/%" G_GINT64_FORMAT "?season=0#season-0\">Show the"
 			" specials</a>", s.harbour);
 
@@ -1439,8 +1441,9 @@ test_attention(Fixture *fx, gconstpointer data)
 		assert_contains(reply.body, anchor);
 	}
 	assert_contains(reply.body, "Quality profile: Space saver.");
-	assert_contains(reply.body, "href=\"#settings\"");
-	assert_contains(reply.body, "Change the quality profile");
+	/* The way to its settings is the first button of its row. */
+	assert_contains(reply.body, "<div class=\"actions\"><a class=\"button button-small\" href=\"#settings\">"
+		"Series settings</a>");
 	assert_contains(reply.body, "id=\"settings\"");
 	assert_contains(reply.body, "Settings for this series");
 	assert_contains(reply.body, "Details last updated");

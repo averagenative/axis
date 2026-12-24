@@ -123,9 +123,9 @@ A series has two pages. **Series overview** shows TMDb's details and the
 manages. Each page links to the other. A series
 Axis does not manage has **Episodes on disk** instead.
 
-The top of the **Episodes and downloads** page says "Quality profile:" and the profile's name,
-with a link, **Change the quality profile**, to the **Settings for this
-series** card. That card holds **Quality profile** and **Destination**, which
+The top of the **Episodes and downloads** page says "Quality profile:" and the profile's name.
+**Series settings**, the first button under it, leads to the **Settings for
+this series** card. That card holds **Quality profile** and **Destination**, which
 you change there and keep with **Save quality profile and destination**, and shows **What to monitor**, **New
 seasons** ("Monitored when announced" or "Not monitored until chosen"),
 **Details last updated** (when Axis last read the provider) and **Next
@@ -136,8 +136,8 @@ every six hours, however many series you have); **Remove this
 series**, last and apart from the others, opens the page that removes the
 series, with or without its files (see
 [Remove a series, or delete the files of a season](#remove-a-series-or-delete-the-files-of-a-season)).
-The same page opens from **Remove** under the series' name, and from
-**Remove** on the **Series overview** page.
+The same page opens from **Remove**, the last button under the series' name,
+and from **Remove** on the **Series overview** page.
 
 Under the series' name, a mark and a sentence say how the series stands.
 The mark is the worst state of its episodes. A series reads **Not
@@ -1338,7 +1338,8 @@ files unless you press the button that says so.
 
 To remove a series:
 
-1. On the series' page, select **Remove** under the series' name.
+1. On the series' page, select **Remove**, the last button under the series'
+   name.
 2. Read the page. It writes nothing. It has three cards, in this order:
    - **What is deleted: N files (size) in folder**: the files that go if
      you delete them, each named by its path below that folder, where they

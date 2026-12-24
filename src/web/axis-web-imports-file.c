@@ -40,6 +40,7 @@
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -532,7 +533,7 @@ axis_web_imports_file_render(
 	const AxisImportDupFile *f;
 	AxisWeb *web = axis_web_from_request(request);
 	HtmxNode *card;
-	HtmxDiv *actions;
+	AxisWebActionRow *actions;
 
 	if (group == NULL || !axis_web_request_is_admin(request))
 		return NULL;
@@ -560,19 +561,19 @@ axis_web_imports_file_render(
 			return card;
 		}
 		ADD(card, axis_web_storage_text("help", text));
-		actions = htmx_div_new();
-		htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
+		/* Both delete, each behind its page that confirms. */
+		actions = axis_web_action_row_new(NULL);
 		{
 			g_autofree gchar *href = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete", file_id);
 
-			ADD(actions, axis_web_browser_link(href, "Delete this file"));
+			axis_web_action_row_link(actions, AXIS_WEB_ACTION_DANGER, href, "Delete this file");
 		}
 		if (group->search_why == NULL) {
 			g_autofree gchar *href = g_strdup_printf("/library/file/%" G_GINT64_FORMAT "/delete?search=yes", file_id);
 
-			ADD(actions, axis_web_browser_link(href, "Delete and search for a replacement"));
+			axis_web_action_row_link(actions, AXIS_WEB_ACTION_DANGER, href, "Delete and search for a replacement");
 		}
-		ADD(card, actions);
+		ADD(card, axis_web_action_row_end(actions));
 		if (group->search_why != NULL) {
 			g_autofree gchar *why = g_strdup_printf("Delete and search for a replacement is not offered: %s",
 				group->search_why);

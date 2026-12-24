@@ -1692,7 +1692,8 @@ controls_card(
 		ADD(card, axis_web_storage_text("help", "Switch standing off: the run takes no new file from now on, and ends when "
 			"its list is done, as any run. The files that wait in its list now are still converted first (a run that "
 			"waits with files left goes on to convert them, then ends). It cannot be switched on again."));
-		ADD(card, small_post(request, off, "Switch standing off", NULL));
+		/* It cannot be switched on again: drawn as what cannot be undone. */
+		ADD(card, small_post(request, off, "Switch standing off", "button-danger"));
 	}
 	if (ready || running || paused || idle || g_strcmp0(info->state, "listing") == 0) {
 		g_autofree gchar *cancel = g_strdup_printf("%s/cancel", base);

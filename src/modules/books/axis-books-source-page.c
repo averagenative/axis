@@ -420,15 +420,18 @@ add_key(
 			"membership." : "The source gives it to its members."));
 	}
 	ADD(form, where);
-	ADD(form, axis_web_auth_button(info->key_set ? "Replace the key" : "Save the key", info->key_set ? NULL :
-		"button-primary"));
+	/* The card's one main button is its next step: the host's Save while no
+	 * host is set, then this one while no key is. */
+	ADD(form, axis_web_auth_button(info->key_set ? "Replace the key" : "Save the key", info->key_set ||
+		(info->host_setting && info->host == NULL) ? NULL : "button-primary"));
 	ADD(card, form);
 	if (info->key_set) {
 		HtmxNode *removal = new_form(request, info, "key");
 
 		add_revision(removal, info);
 		ADD(removal, axis_web_auth_hidden("remove", "yes"));
-		ADD(removal, axis_web_auth_button("Remove the key, and switch the source off", "button-small"));
+		/* It cannot be undone: drawn as what deletes. */
+		ADD(removal, axis_web_auth_button("Remove the key, and switch the source off", "button-small button-danger"));
 		ADD(card, removal);
 	}
 }
@@ -504,7 +507,8 @@ add_switch(
 
 		form = new_form(request, info, "off");
 		ADD(form, axis_web_storage_text("help", help));
-		ADD(form, axis_web_auth_button(off, "button-danger"));
+		/* Reversible: an outlined button, as every switch is. */
+		ADD(form, axis_web_auth_button(off, NULL));
 		ADD(card, form);
 		return;
 	}

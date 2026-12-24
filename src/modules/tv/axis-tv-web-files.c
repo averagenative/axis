@@ -47,6 +47,7 @@
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-text.h"
 #include "web/axis-web-title-files.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -254,7 +255,7 @@ season_page(
 	HtmxHeading *h1 = htmx_h1_new();
 	HtmxNode *card;
 	HtmxNode *form;
-	HtmxDiv *actions;
+	AxisWebActionRow *actions;
 
 	htmx_node_set_text_content(HTMX_NODE(h1), title);
 	ADD(content, h1);
@@ -310,11 +311,11 @@ season_page(
 
 		ADD(form, axis_web_storage_checkbox("season-delete-confirm", tick, "confirm", TRUE));
 	}
-	actions = htmx_div_new();
-	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-	ADD(actions, axis_web_auth_button("Delete the files", "button-danger"));
-	ADD(actions, axis_web_browser_link(back, "Keep them"));
-	ADD(form, actions);
+	/* The way back first, the deletion last and apart. */
+	actions = axis_web_action_row_new(NULL);
+	axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, back, "Keep them");
+	axis_web_action_row_add(actions, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Delete the files", "button-danger"));
+	ADD(form, axis_web_action_row_end(actions));
 	ADD(card, form);
 	ADD(content, card);
 	{
@@ -347,7 +348,7 @@ disk_page(
 	HtmxHeading *h1 = htmx_h1_new();
 	HtmxNode *card;
 	HtmxNode *form;
-	HtmxDiv *actions;
+	AxisWebActionRow *actions;
 
 	htmx_node_set_text_content(HTMX_NODE(h1), title);
 	ADD(content, h1);
@@ -386,11 +387,11 @@ disk_page(
 
 		ADD(form, axis_web_storage_checkbox("disk-delete-confirm", tick, "confirm", TRUE));
 	}
-	actions = htmx_div_new();
-	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-	ADD(actions, axis_web_auth_button("Delete the files", "button-danger"));
-	ADD(actions, axis_web_browser_link(back, "Keep them"));
-	ADD(form, actions);
+	/* The way back first, the deletion last and apart. */
+	actions = axis_web_action_row_new(NULL);
+	axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, back, "Keep them");
+	axis_web_action_row_add(actions, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Delete the files", "button-danger"));
+	ADD(form, axis_web_action_row_end(actions));
 	ADD(card, form);
 	ADD(content, card);
 	ADD(content, axis_web_title_files_stays_card(plan, NULL));

@@ -16,6 +16,7 @@
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-setup-path.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -231,10 +232,10 @@ list_work_done(
 				g_autofree gchar *remove = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT
 					"/remove", root->id);
 				g_autofree gchar *aria = g_strdup_printf("Remove library folder %s", root->name);
-				HtmxA *remove_link = htmx_a_new_with_href(remove);
+				/* Its page confirms: drawn as what deletes. */
+				HtmxNode *remove_link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove");
 
 				htmx_element_set_attribute(HTMX_ELEMENT(remove_link), "aria-label", aria);
-				htmx_node_set_text_content(HTMX_NODE(remove_link), "Remove");
 				ADD(action, remove_link);
 				ADD(row, action);
 			}
@@ -445,8 +446,7 @@ look_done(
 	g_autofree gchar *return_value = NULL;
 	HtmxHeading *title;
 	HtmxNode *form;
-	HtmxDiv *actions;
-	HtmxA *cancel;
+	AxisWebActionRow *actions;
 
 	if (g_error_matches(work->error, AXIS_STORAGE_ERROR, AXIS_STORAGE_ERROR_NOT_FOUND))
 		return not_found(request);
@@ -478,13 +478,12 @@ look_done(
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	axis_web_auth_add(form, axis_web_auth_hidden("confirm", "yes"));
 	axis_web_auth_add(form, axis_web_auth_hidden("return", return_value));
-	actions = htmx_div_new();
-	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-	axis_web_auth_add(actions, axis_web_auth_button("Remove this library folder from Axis", "button-danger"));
-	cancel = htmx_a_new_with_href(back);
-	htmx_node_set_text_content(HTMX_NODE(cancel), "Cancel");
-	ADD(actions, cancel);
-	ADD(form, actions);
+	/* The way back first, the removal last and apart. */
+	actions = axis_web_action_row_new(NULL);
+	axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, back, "Cancel");
+	axis_web_action_row_add(actions, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Remove this library folder from Axis",
+		"button-danger"));
+	ADD(form, axis_web_action_row_end(actions));
 	ADD(content, form);
 
 	return axis_web_page_respond(request, heading, HTMX_NODE(content));

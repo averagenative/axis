@@ -541,6 +541,7 @@ pick_list(
 	const AxisIdentifyUnitInfo *unit,
 	GPtrArray                  *candidates,
 	gboolean                    from_search,
+	gboolean                    main,
 	const Back                 *back
 ){
 	HtmxUl *list = htmx_ul_new();
@@ -579,7 +580,7 @@ pick_list(
 				unit->kind == AXIS_META_KIND_SERIES ? (confirm ? "Confirm this series" : "Choose this series") :
 				unit->kind == AXIS_META_KIND_BOOK ? (confirm ? "Confirm this book" : "Choose this book") :
 				(confirm ? "Confirm this movie" : "Choose this movie"),
-				confirm ? "button-primary" : NULL, TRUE));
+				confirm && main ? "button-primary" : NULL, TRUE));
 		}
 		ADD(item, text);
 		ADD(list, item);
@@ -627,14 +628,15 @@ unit_block(
 
 	htmx_element_add_class(HTMX_ELEMENT(side), "identify-side");
 	if (unit->candidates != NULL && unit->candidates->len > 0)
-		ADD(side, pick_list(request, unit, unit->candidates, FALSE, back));
+		/* (One of many units in the card: outlined, for a card has at most one
+		 * main button.) */
+		ADD(side, pick_list(request, unit, unit->candidates, FALSE, FALSE, back));
 	if (axis_web_request_is_admin(request)) {
 		HtmxDiv *actions = htmx_div_new();
 
 		htmx_element_add_class(HTMX_ELEMENT(actions), "identify-actions");
 		if (unit->doubt != NULL && unit->title_id > 0) {
-			ADD(actions, act_form(request, unit->id, "choose", unit->title_id, back, "Keep this link",
-				"button-primary", TRUE));
+			ADD(actions, act_form(request, unit->id, "choose", unit->title_id, back, "Keep this link", NULL, TRUE));
 			ADD(actions, act_form(request, unit->id, "undo", 0, back, "Undo the link", NULL, TRUE));
 		}
 		ADD(actions, search_button(unit, back));
@@ -1912,7 +1914,7 @@ unit_done(
 
 	if (unit->candidates != NULL && unit->candidates->len > 0) {
 		card = axis_web_storage_card(g_strcmp0(unit->state, "linked") == 0 ? "The possible matches it had" : "Possible matches");
-		ADD(card, pick_list(request, unit, unit->candidates, FALSE, &work->back));
+		ADD(card, pick_list(request, unit, unit->candidates, FALSE, TRUE, &work->back));
 		ADD(content, card);
 	}
 	if (admin && g_strcmp0(unit->linked_how, "imported") != 0) {
@@ -1923,7 +1925,7 @@ unit_done(
 		if (work->problem != NULL)
 			ADD(card, axis_web_storage_text("notice notice-warning", work->problem));
 		if (work->found != NULL && work->found->len > 0)
-			ADD(card, pick_list(request, unit, work->found, TRUE, &work->back));
+			ADD(card, pick_list(request, unit, work->found, TRUE, FALSE, &work->back));
 		else if (work->found != NULL && work->problem == NULL)
 			ADD(card, axis_web_storage_text("help", series ? "TMDb knows no series of that title: try another spelling, or clear the year." :
 				book ? "The books provider knows no book of that title: try another spelling, the author or the ISBN." :

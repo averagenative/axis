@@ -21,6 +21,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-settings-private.h"
 #include "web/axis-web-table.h"
+#include "web/axis-web-action-row.h"
 #include "plugin/axis-plugin-thread.h"
 
 #define ADD axis_web_settings_add
@@ -427,7 +428,7 @@ list_page(
 
 		ADD(card, paragraph("notice", words));
 	}
-	ADD(card, button_form(work->request, PAGE "/rescan", "Read the folders again", "button-quiet"));
+	ADD(card, button_form(work->request, PAGE "/rescan", "Read the folders again", NULL));
 	axis_web_auth_add(content, card);
 	return respond(work->request, "Plugins", g_steal_pointer(&content), status);
 }
@@ -611,7 +612,8 @@ settings_card(
 
 			htmx_element_add_class(HTMX_ELEMENT(remove), "inline-form");
 			axis_web_auth_add(remove, axis_web_auth_hidden("key", view->settings[i].key));
-			axis_web_auth_add(remove, axis_web_auth_button(words, "button-quiet"));
+			/* It cannot be undone: drawn as what deletes. */
+			axis_web_auth_add(remove, axis_web_auth_button(words, "button-danger"));
 			ADD(card, remove);
 		}
 	}
@@ -813,16 +815,27 @@ show_page(
 				"says of itself: compare the SHA-256 with the one its author gives, and read what changed. After you "
 				"approve it, this page shows the new file's."));
 		axis_web_auth_add(form, axis_web_auth_hidden("sha256", view->sha256));
+		/* What the card is there for, while it is offered: its main button. */
 		axis_web_auth_add(form, axis_web_auth_button(view->enabled ? "Approve the changed file" :
-			"Approve this file and switch it on", NULL));
+			"Approve this file and switch it on", "button-primary"));
 		ADD(card, form);
 	}
-	if (view->enabled && view->state != AXIS_PLUGIN_ACTIVE && view->state != AXIS_PLUGIN_CHANGED)
-		ADD(card, button_form(work->request, retry, "Try the plugin again", NULL));
-	if (view->enabled && view->source)
-		ADD(card, button_form(work->request, recompile, "Compile it again", "button-quiet"));
-	if (view->enabled)
-		ADD(card, button_form(work->request, disable, "Switch it off", "button-danger"));
+	{
+		/* What is done to it, in one row; switching it off can be undone,
+		 * so it is outlined as the others. */
+		AxisWebActionRow *row = axis_web_action_row_new(work->request);
+
+		if (view->enabled && view->state != AXIS_PLUGIN_ACTIVE && view->state != AXIS_PLUGIN_CHANGED)
+			axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, retry, "Try the plugin again");
+		if (view->enabled && view->source)
+			axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, recompile, "Compile it again");
+		if (view->enabled)
+			axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, disable, "Switch it off");
+		if (axis_web_action_row_is_empty(row))
+			axis_web_action_row_free(row);
+		else
+			ADD(card, axis_web_action_row_end(row));
+	}
 	axis_web_auth_add(content, card);
 
 	if (view->n_settings > 0)

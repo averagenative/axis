@@ -24,6 +24,7 @@
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -834,9 +835,10 @@ grab_link(
 		ADD(form, axis_web_auth_hidden("item", item));
 	}
 	order_hidden(work, HTMX_NODE(form));
+	/* Outlined in every row: the card's rows each have one, and a card has
+	 * at most one main button (web-shell, "A row of actions has one look and
+	 * one order"); whether the profile accepts the release is in its row. */
 	htmx_element_add_class(HTMX_ELEMENT(button), "button-small");
-	if (c->accepted)
-		htmx_element_add_class(HTMX_ELEMENT(button), "button-primary");
 	htmx_node_set_text_content(HTMX_NODE(button), force ? "Grab it by force" : "Grab this one");
 	ADD(form, button);
 	return HTMX_NODE(form);
@@ -1302,7 +1304,8 @@ page_done(Work *work)
 			ADD(actions, again);
 		}
 		if (work->read.automatic != NULL)
-			ADD(actions, axis_web_browser_link(work->read.automatic, "The last automatic search's releases"));
+			ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, work->read.automatic,
+				"The last automatic search's releases"));
 		ADD(content, actions);
 	}
 	if (work->reg->info->more != NULL) {

@@ -85,12 +85,14 @@ axis_web_indexers_register_check(
 );
 
 /* The form that adds an indexer running @info (axis-web-indexers-
- * definitions.c); @prefix makes its fields' ids unique on a page. */
+ * definitions.c); @prefix makes its fields' ids unique on a page.  Its
+ * button is the card's main one when @main, else outlined: one of a list. */
 HtmxNode *
 axis_web_indexers_definition_add_form(
 	HtmxRequest                     *request,
 	const AxisIndexerDefinitionInfo *info,
-	const gchar                     *prefix
+	const gchar                     *prefix,
+	gboolean                         main
 );
 
 void

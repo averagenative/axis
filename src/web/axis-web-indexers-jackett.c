@@ -102,7 +102,9 @@ ask_form(
 	htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 	if (from_installed)
 		ADD(form, axis_web_auth_hidden("from", "installed"));
-	ADD(form, axis_web_auth_button(label, from_installed ? "button-small" : "button-primary"));
+	/* Outlined: it writes nothing, and shares its card with the button that
+	 * installs or fetches, the card's main one. */
+	ADD(form, axis_web_auth_button(label, from_installed ? "button-small" : NULL));
 	return form;
 }
 

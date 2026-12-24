@@ -24,6 +24,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-setup-path.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -229,6 +230,7 @@ client_form(
 	gboolean       creating,
 	gboolean       secret_set,
 	const gchar   *button,
+	const gchar   *look,
 	const gchar   *prefix,
 	const gchar   *back
 ){
@@ -318,7 +320,7 @@ client_form(
 	if (back_field != NULL)
 		ADD(form, back_field);
 	{
-		HtmxNode *submit = axis_web_auth_button(button, "button-primary");
+		HtmxNode *submit = axis_web_auth_button(button, look);
 
 		ADD(form, submit);
 	}
@@ -337,7 +339,7 @@ axis_web_downloads_add_form(
 	fresh.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
 	fresh.enabled = TRUE;
 	return client_form(downloads, request, "/downloads/clients", &fresh, TRUE, FALSE, "Add the download client",
-		"new-client", return_path);
+		"button-primary", "new-client", return_path);
 }
 
 HtmxNode *
@@ -353,7 +355,10 @@ axis_web_downloads_edit_form(
 	HtmxNode *form;
 
 	values_from_client(&current, client);
-	form = client_form(downloads, request, action, &current, FALSE, client->secret_set, "Save", prefix, return_path);
+	/* One under each client of a list: outlined (a card has at most one main
+	 * button). */
+	form = client_form(downloads, request, action, &current, FALSE, client->secret_set, "Save", NULL, prefix,
+		return_path);
 	values_clear(&current);
 	return form;
 }
@@ -664,7 +669,7 @@ list_page(
 		fresh.priority = AXIS_DOWNLOAD_PRIORITY_NORMAL;
 		fresh.enabled = TRUE;
 		ADD(card, client_form(self->downloads, request, "/downloads/clients", submitted != NULL ? submitted : &fresh,
-			TRUE, FALSE, "Add the download client", "new-client", back));
+			TRUE, FALSE, "Add the download client", "button-primary", "new-client", back));
 	}
 	ADD(content, card);
 	return axis_web_page_respond(request, "Download clients", HTMX_NODE(content));
@@ -782,7 +787,8 @@ maps_card(
 			ADD(drop, axis_web_auth_hidden("prefix", map->client_prefix));
 			{
 				g_autofree gchar *aria = g_strdup_printf("Remove the mapping of %s", map->client_prefix);
-				HtmxNode *button = axis_web_auth_button("Remove mapping", "button-small");
+				/* Drawn as what deletes. */
+				HtmxNode *button = axis_web_auth_button("Remove mapping", "button-small button-danger");
 
 				htmx_element_set_attribute(HTMX_ELEMENT(button), "aria-label", aria);
 				ADD(drop, button);
@@ -881,7 +887,7 @@ client_page(
 	if (submitted == NULL)
 		values_from_client(&current, client);
 	ADD(card, client_form(self->downloads, request, action, submitted != NULL ? submitted : &current, FALSE,
-		client->secret_set, "Save", "client", back_to_maps ? NULL : back));
+		client->secret_set, "Save", "button-primary", "client", back_to_maps ? NULL : back));
 	if (submitted == NULL)
 		values_clear(&current);
 	ADD(content, card);

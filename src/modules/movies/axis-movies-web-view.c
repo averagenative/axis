@@ -45,6 +45,7 @@
 #include "web/axis-web-titles.h"
 #include "web/axis-web-title-files.h"
 #include "web/axis-web-unmonitor.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -285,8 +286,8 @@ axis_movies_web_state_block(const AxisMoviesShown *shown)
 		g_autofree gchar *profile = g_strdup_printf("Quality profile: %s, %s", f->profile_name, f->monitored ? "monitored" :
 			"not monitored");
 
+		/* (The way to its settings is the first button of its row.) */
 		ADD(line, axis_web_storage_text("film-state-profile", profile));
-		ADD(line, axis_web_browser_link("#settings", "Settings for this movie"));
 	}
 	ADD(block, line);
 	if (shown->reason != NULL)
@@ -302,7 +303,7 @@ axis_movies_web_state_block(const AxisMoviesShown *shown)
 		break;
 	case AXIS_ACQUIRE_ATTENTION_NO_ROOT:
 	case AXIS_ACQUIRE_ATTENTION_PROFILE_UNUSABLE:
-		/* (Settings for this movie, on the line above.) */
+		/* (Movie settings, first in the row of actions under it.) */
 		break;
 	case AXIS_ACQUIRE_ATTENTION_ROOT_OFFLINE:
 		ADD(block, axis_web_browser_link("/storage", "See the disk on the Disks page"));
@@ -1004,15 +1005,20 @@ axis_movies_web_quick_add(
 	}
 	/* The title page's form chooses everything (and says what is missing). */
 	options = htmx_a_new_with_href(page);
+	/* An action beside the Add button: drawn as one (web-shell, "A row of
+	 * actions has one look and one order"). */
+	htmx_element_add_class(HTMX_ELEMENT(options), "button");
+	htmx_element_add_class(HTMX_ELEMENT(options), "button-small");
 	htmx_element_add_class(HTMX_ELEMENT(options), "quick-add-options");
 	htmx_node_set_text_content(HTMX_NODE(options), "Add with options");
 	htmx_element_set_attribute(HTMX_ELEMENT(options), "title", back != NULL ?
 		"Choose the quality profile, the destination and the rest on the movie's page" :
 		"There is no usable quality profile or library folder for movies: the movie's page says what is needed");
-	/* Closed, it says what the Add uses. */
-	if (back != NULL)
-		ADD(options, chosen_span(profile, root));
+	/* Closed, it says what the Add uses: a line of its own after the two,
+	 * outside the button it is not the label of. */
 	ADD(box, options);
+	if (back != NULL)
+		ADD(box, chosen_span(profile, root));
 	return HTMX_NODE(box);
 }
 
@@ -1030,7 +1036,9 @@ confirm_form(
 	HtmxSummary *summary = htmx_summary_new();
 	HtmxNode *form = axis_web_auth_post_form(request, action);
 
+	/* What it confirms cannot be undone: the opener is drawn as such. */
 	htmx_element_add_class(HTMX_ELEMENT(details), "film-confirm");
+	htmx_element_add_class(HTMX_ELEMENT(details), "film-confirm-danger");
 	htmx_node_set_text_content(HTMX_NODE(summary), opener);
 	ADD(details, summary);
 	htmx_element_add_class(HTMX_ELEMENT(form), "film-confirm-form");
@@ -1131,62 +1139,74 @@ axis_movies_web_actions(
 ){
 	const AxisMovieFacts *f = shown->facts;
 	const AxisMoviesWork *work = shown->work;
-	HtmxDiv *row = htmx_div_new();
+	AxisWebActionRow *row = axis_web_action_row_new(request);
+	HtmxNode *node;
 	g_autofree gchar *id = g_strdup_printf("film-actions-%" G_GINT64_FORMAT, f->id);
 	g_autofree gchar *search = g_strdup_printf("/films/%" G_GINT64_FORMAT "/search", f->id);
 	g_autofree gchar *give_up = g_strdup_printf("/films/%" G_GINT64_FORMAT "/give-up", f->id);
 	gint64 again_us = (gint64)AXIS_ACQUIRE_SEARCH_AGAIN_S * G_USEC_PER_SEC;
 
-	htmx_element_set_id(HTMX_ELEMENT(row), id);
-	htmx_element_add_class(HTMX_ELEMENT(row), "film-actions");
-	/* Brought over and held: the way to let Axis search for it by itself
-	 * (searching for it here, or a manual search, ends the hold too). */
-	if (axis_movie_hold_stops(f->search_hold)) {
-		g_autofree gchar *start = g_strdup_printf("/films/%" G_GINT64_FORMAT "/start-searching", f->id);
-
-		ADD(row, button_form(request, start, NULL, NULL, "Let Axis search for it", "button-small"));
-	}
-	/* While its search is in hand, or just ended, the button says so. */
-	if (work != NULL && work->search != NULL)
-		ADD(row, axis_web_activity_busy_button(work->search->running ? "Searching" : "Waiting for its turn",
-			"A search of the movie is in hand: the line above says where it stands."));
-	else if (work != NULL && work->ended_us > 0 && work->now_us - work->ended_us < again_us)
-		ADD(row, axis_web_activity_busy_button("Searched a moment ago", "The line above says what it found; you "
-			"can search again in a minute."));
-	else if (shown->state != AXIS_MOVIE_NOT_AVAILABLE && shown->state != AXIS_MOVIE_DOWNLOADING &&
-	    shown->state != AXIS_MOVIE_TO_IMPORT && shown->state != AXIS_MOVIE_SEARCHING && !axis_movie_in_flight(f))
-		ADD(row, button_form(request, search, NULL, NULL, g_strcmp0(f->search_outcome, "nothing_found") == 0 ?
-			"Search again now" : "Search for this movie", "button-primary button-small"));
-	/* A person's look, whatever the rules say now: it grabs nothing.  While
-	 * one is in hand or just ended, its page instead. */
-	if (work != NULL && (work->list != NULL || (work->list_ended_us > 0 && work->now_us - work->list_ended_us <
-	    again_us))) {
-		g_autofree gchar *href = axis_web_manual_path("/films", f->id, "movie", -1);
-		HtmxA *link = htmx_a_new_with_href(href);
-
-		htmx_element_add_class(HTMX_ELEMENT(link), "button");
-		htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
-		htmx_node_set_text_content(HTMX_NODE(link), work->list != NULL ? "Manual search in hand: see it" :
-			"Listed a moment ago: see the manual search");
-		ADD(row, link);
-	} else {
-		ADD(row, axis_web_manual_button(request, "/films", f->id, "movie", -1, "Manual search"));
-	}
-	if (f->grab_id != 0)
-		ADD(row, confirm_form(request, give_up, "Give up on this download", "film-give-up-confirm",
-			"Put it on the blocklist, remove it from its download client asking it to delete its files (what SABnzbd keeps of "
-			"a finished job, Axis deletes where the rules allow), and look for the next best",
-			"Yes, give up on this download"));
+	axis_web_action_row_set_small(row);
+	/* What edits it first: its settings card, on this page, the button named
+	 * for it to save room (the owner's exception to a label being a verb). */
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, "#settings", "Movie settings");
 	/* Its files and their links, changed by hand (add-force-grab-and-assign):
 	 * offered whether or not it has a file, since linking one is how a file
 	 * Axis could not match becomes this movie's. */
 	{
 		g_autofree gchar *links = g_strdup_printf("/films/%" G_GINT64_FORMAT "/links", f->id);
 
-		ADD(row, axis_web_browser_link(links, "Files and links"));
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, links, "Files and links");
 	}
-	/* (Removing it is under Settings for this movie.) */
-	return HTMX_NODE(row);
+	/* Brought over and held: the way to let Axis search for it by itself
+	 * (searching for it here, or a manual search, ends the hold too). */
+	if (axis_movie_hold_stops(f->search_hold)) {
+		g_autofree gchar *start = g_strdup_printf("/films/%" G_GINT64_FORMAT "/start-searching", f->id);
+
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, button_form(request, start, NULL, NULL,
+			"Let Axis search for it", "button-small"));
+	}
+	/* While its search is in hand, or just ended, the button says so. */
+	if (work != NULL && work->search != NULL)
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, axis_web_activity_busy_button(work->search->running ?
+			"Searching" : "Waiting for its turn", "A search of the movie is in hand: the line above says where it stands."));
+	else if (work != NULL && work->ended_us > 0 && work->now_us - work->ended_us < again_us)
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, axis_web_activity_busy_button("Searched a moment ago",
+			"The line above says what it found; you can search again in a minute."));
+	else if (shown->state != AXIS_MOVIE_NOT_AVAILABLE && shown->state != AXIS_MOVIE_DOWNLOADING &&
+	    shown->state != AXIS_MOVIE_TO_IMPORT && shown->state != AXIS_MOVIE_SEARCHING && !axis_movie_in_flight(f))
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_MAIN, button_form(request, search, NULL, NULL,
+			g_strcmp0(f->search_outcome, "nothing_found") == 0 ? "Search again now" : "Search for this movie",
+			"button-primary button-small"));
+	/* A person's look, whatever the rules say now: it grabs nothing.  While
+	 * one is in hand or just ended, its page instead. */
+	if (work != NULL && (work->list != NULL || (work->list_ended_us > 0 && work->now_us - work->list_ended_us <
+	    again_us))) {
+		g_autofree gchar *href = axis_web_manual_path("/films", f->id, "movie", -1);
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, href, work->list != NULL ? "Manual search in hand: see it" :
+			"Listed a moment ago: see the manual search");
+	} else {
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, axis_web_manual_button(request, "/films", f->id, "movie",
+			-1, "Manual search"));
+	}
+	/* It cannot be undone: last, apart, behind its confirmation. */
+	if (f->grab_id != 0)
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_DANGER, confirm_form(request, give_up, "Give up on this download",
+			"film-give-up-confirm", "Put it on the blocklist, remove it from its download client asking it to delete its "
+			"files (what SABnzbd keeps of a finished job, Axis deletes where the rules allow), and look for the next best",
+			"Yes, give up on this download"));
+	/* Removing it, with or without its files (delete-with-files): last, on
+	 * its own page that confirms. */
+	{
+		g_autofree gchar *remove = g_strdup_printf("/films/%" G_GINT64_FORMAT "/remove", f->id);
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, remove, "Remove");
+	}
+	node = axis_web_action_row_end(row);
+	htmx_element_set_id(HTMX_ELEMENT(node), id);
+	htmx_element_add_class(HTMX_ELEMENT(node), "film-actions");
+	return node;
 }
 
 HtmxNode *
@@ -1447,7 +1467,7 @@ release_row(
 
 		htmx_node_set_text_content(HTMX_NODE(words), film_refusal_words(refusal));
 		ADD(cell, words);
-		ADD(cell, axis_web_browser_link(href, "Manual search"));
+		ADD(cell, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, "Manual search"));
 		ADD(row, HTMX_NODE(cell));
 	} else if (admin && !c->safety && !c->blocklisted && f->grab_id == 0 && f->other_live == 0 && c->gone) {
 		/* Its search has expired: no button that cannot work. */
@@ -1456,10 +1476,11 @@ release_row(
 		g_autofree gchar *action = g_strdup_printf("/films/%" G_GINT64_FORMAT "/grab", f->id);
 		g_autofree gchar *id = axis_movies_int_text(c->id);
 
-		/* A button either way; teal for the release the profile accepts, the
-		 * one this row is for, and the plain one for overriding a verdict. */
+		/* A button either way, outlined in every row: the card holds one in
+		 * each, and a card has at most one main button; the label says
+		 * whether the profile accepts the release or the button overrides it. */
 		ADD(row, cell_node(button_form(request, action, "candidate", id, c->accepted ? "Grab" : "Grab it anyway",
-			c->accepted ? "button-primary button-small" : "button-small")));
+			"button-small")));
 	} else {
 		ADD(row, cell_text(""));
 	}
@@ -1792,7 +1813,9 @@ profile_form(
 		ADD(set, div);
 	}
 	ADD(form, set);
-	ADD(form, axis_web_auth_button("Use this profile and search again", "button-primary button-small"));
+	/* Outlined: a way among others in its box, beside the search again that
+	 * is its main button (a card has at most one). */
+	ADD(form, axis_web_auth_button("Use this profile and search again", "button-small"));
 	return form;
 }
 
@@ -1996,7 +2019,8 @@ blocklist_card(
 	ADD(table, body);
 	ADD(card, table);
 	if (admin && detail->blocklist->len > 1)
-		ADD(card, button_form(request, action, NULL, NULL, "Clear the blocklist", "button-small"));
+		/* It cannot be undone. */
+		ADD(card, button_form(request, action, NULL, NULL, "Clear the blocklist", "button-small button-danger"));
 	return card;
 }
 
@@ -2052,7 +2076,7 @@ options_card(
 		 * goes, the movie only or with its files, before anything is done. */
 		htmx_element_add_class(HTMX_ELEMENT(row), "film-actions");
 		htmx_element_add_class(HTMX_ELEMENT(row), "settings-actions");
-		remove_link = axis_web_browser_link(remove, "Remove this movie");
+		remove_link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove this movie");
 		htmx_element_add_class(HTMX_ELEMENT(remove_link), "actions-apart");
 		htmx_element_add_class(HTMX_ELEMENT(remove_link), "film-remove-link");
 		ADD(row, remove_link);

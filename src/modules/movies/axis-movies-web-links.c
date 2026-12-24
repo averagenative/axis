@@ -39,6 +39,7 @@
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
 #include "web/axis-web-titles.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -314,7 +315,7 @@ links_page(
 				HtmxDiv *cell = htmx_div_new();
 
 				ADD(cell, let);
-				ADD(cell, axis_web_browser_link(rename, "Rename it to match its link"));
+				ADD(cell, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, rename, "Rename it to match its link"));
 				ADD(hand, cell_node(HTMX_NODE(cell)));
 			} else {
 				ADD(hand, cell_node(let));
@@ -381,7 +382,7 @@ links_page(
 		htmx_element_add_class(HTMX_ELEMENT(actions), "film-actions");
 		if (links->busy == NULL && n_linked + n_free > 0)
 			ADD(actions, axis_web_auth_button("Review the change", "button-primary"));
-		ADD(actions, axis_web_browser_link(back, "Back to the movie"));
+		ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Back to the movie"));
 		ADD(form, actions);
 	}
 	ADD(content, form);
@@ -558,12 +559,12 @@ review_page(
 					ADD(form, axis_web_auth_hidden(name, "yes"));
 			}
 			ADD(actions, axis_web_auth_button("Change the links", "button-primary"));
-			ADD(actions, axis_web_browser_link(action, "Keep them as they are"));
+			ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, action, "Keep them as they are"));
 			ADD(form, actions);
 			ADD(card, form);
 		} else {
 			ADD(card, axis_web_storage_text("help", "The change cannot be made now: the notice at the top says why."));
-			ADD(actions, axis_web_browser_link(action, "Back to the links"));
+			ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, action, "Back to the links"));
 			ADD(card, actions);
 		}
 		ADD(content, card);
@@ -616,12 +617,12 @@ manage_page(
 			ADD(form, axis_web_auth_hidden("file", id));
 			ADD(form, axis_web_auth_hidden("digest", handed->digest));
 			ADD(actions, axis_web_auth_button("Let Axis manage this file", "button-primary"));
-			ADD(actions, axis_web_browser_link(back, "Keep it as it is"));
+			ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Keep it as it is"));
 			ADD(form, actions);
 			ADD(confirm, form);
 		} else {
 			ADD(confirm, axis_web_storage_text("help", "It cannot be done now: the notice at the top says why."));
-			ADD(actions, axis_web_browser_link(back, "Back to the links"));
+			ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Back to the links"));
 			ADD(confirm, actions);
 		}
 		ADD(content, confirm);

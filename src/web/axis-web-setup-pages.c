@@ -32,6 +32,7 @@
 #include "web/axis-web-private.h"
 #include "web/axis-web-settings.h"
 #include "web/axis-web-storage.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_setup_add
 
@@ -789,7 +790,7 @@ step_indexers(
 				source->state == AXIS_INDEXER_SOURCE_UNCHECKED ? "Not tested" : "Problem", text, &what));
 		htmx_element_add_class(HTMX_ELEMENT(acts), "actions");
 		ADD(acts, axis_web_indexers_test_form(request, source->id, "Test this indexer now", "button-small", back));
-		ADD(acts, link_to(href, link_words));
+		ADD(acts, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, link_words));
 		ADD(what, acts);
 		/* A refused key is fixed here: open. A public site has no key. */
 		if (!site && (source->state == AXIS_INDEXER_SOURCE_REFUSED || !source->key_set))
@@ -1002,7 +1003,7 @@ step_clients(
 				client->state == AXIS_DOWNLOAD_CLIENT_UNCHECKED ? "Not tested" : "Problem", text, &what));
 		htmx_element_add_class(HTMX_ELEMENT(acts), "actions");
 		ADD(acts, axis_web_downloads_test_form(request, client->id, "Test this download client now", "button-small", back));
-		ADD(acts, link_to(href, link_words));
+		ADD(acts, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, link_words));
 		ADD(what, acts);
 		if (client->state == AXIS_DOWNLOAD_CLIENT_REFUSED || !client->secret_set)
 			htmx_element_set_attribute(HTMX_ELEMENT(edit), "open", "open");
@@ -1368,7 +1369,8 @@ step_existing(
 			ADD(card, item_line(root->last_run_us > 0, root->last_run_us > 0 ? "Looked at" : "Not yet", text, &what));
 		htmx_element_add_class(HTMX_ELEMENT(acts), "actions");
 		ADD(acts, axis_web_identify_run_form(request, root->root_id, back));
-		ADD(acts, link_to(href, root->likely + root->unknown > 0 ? "Review what waits for you" : link_words));
+		ADD(acts, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, root->likely + root->unknown > 0 ?
+			"Review what waits for you" : link_words));
 		ADD(what, acts);
 	}
 	ADD(body, card);

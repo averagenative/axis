@@ -17,6 +17,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-private.h"
 #include "web/axis-web-theme.h"
+#include "web/axis-web-action-row.h"
 
 #include <string.h>
 
@@ -818,10 +819,8 @@ user_actions(
 	/* (An administrator has no limits.) */
 	if (requests && user->role != AXIS_USER_ROLE_ADMIN) {
 		g_autofree gchar *href = g_strdup_printf("/requests/people#person-%" G_GINT64_FORMAT, user->id);
-		HtmxA *limits = htmx_a_new_with_href(href);
-
-		htmx_node_set_text_content(HTMX_NODE(limits), "Request limits");
-		axis_web_auth_add(cell, limits);
+		/* A page of its own: a link drawn as the buttons beside it. */
+		axis_web_auth_add(cell, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, href, "Request limits"));
 	}
 
 	/* The two roles the account does not have.  A requester's password went

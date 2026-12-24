@@ -467,7 +467,9 @@ request_form(
 			ADD(form, axis_web_storage_checkbox(box_id, words, field, FALSE));
 		}
 	}
-	button = axis_web_auth_button("Request", "button-primary button-small");
+	/* Outlined: a list holds one in each row, and a card has at most one main
+	 * button (web-shell, "A row of actions has one look and one order"). */
+	button = axis_web_auth_button("Request", "button-small");
 	if (name != NULL) {
 		g_autofree gchar *aria = g_strdup_printf("Request %s", name);
 
@@ -1325,12 +1327,15 @@ title_cell(const AxisRequestInfo *info)
 	return HTMX_NODE(td);
 }
 
-/* The controls of a request for an administrator. */
+/* The controls of a request for an administrator.  Approve (or Try adding
+ * it again) is the main button where the request is alone in its card
+ * (@main, its own page); in the list, a card of many, it is outlined. */
 static HtmxNode *
 admin_controls(
 	HtmxRequest           *request,
 	const PageWork        *work,
-	const AxisRequestInfo *info
+	const AxisRequestInfo *info,
+	gboolean               main
 ){
 	HtmxDiv *box = htmx_div_new();
 	g_autofree gchar *base = g_strdup_printf("/requests/%s", info->public_id);
@@ -1361,7 +1366,7 @@ admin_controls(
 						((const AxisBooksAlike *)g_ptr_array_index(info->alike, i))->title_id);
 				ADD(approve_form, axis_web_auth_hidden(SEEN_FIELD, seen->str));
 			}
-			ADD(approve_form, axis_web_auth_button("Approve", "button-primary button-small"));
+			ADD(approve_form, axis_web_auth_button("Approve", main ? "button-primary button-small" : "button-small"));
 			ADD(box, approve_form);
 		}
 		htmx_element_add_class(HTMX_ELEMENT(decline_form), "form");
@@ -1377,7 +1382,8 @@ admin_controls(
 
 		htmx_element_add_class(HTMX_ELEMENT(retry_form), "form");
 		add_placement(retry_form, work, info);
-		ADD(retry_form, axis_web_auth_button("Try adding it again", "button-primary button-small"));
+		ADD(retry_form, axis_web_auth_button("Try adding it again", main ? "button-primary button-small" :
+			"button-small"));
 		/* A series that could not follow TheTVDB's aired order: the other way
 		 * out the Add form offers too (tvdb-keys-and-default-source), with the
 		 * same folder and profile; only this button sends "numbering". */
@@ -1583,7 +1589,7 @@ admin_table(
 		{
 			HtmxTd *controls = htmx_td_new();
 
-			ADD(controls, admin_controls(request, work, info));
+			ADD(controls, admin_controls(request, work, info, FALSE));
 			ADD(row, controls);
 		}
 		ADD(body, row);
@@ -1922,7 +1928,7 @@ one_page(
 
 		add_admin_notes(holder, info);
 		ADD(card, holder);
-		ADD(card, admin_controls(request, work, info));
+		ADD(card, admin_controls(request, work, info, TRUE));
 	} else {
 		ADD(card, text(NULL, state));
 		if ((info->decision == AXIS_REQUEST_DECLINED || info->decision == AXIS_REQUEST_REPLACED) &&

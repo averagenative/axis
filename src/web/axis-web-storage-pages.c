@@ -26,6 +26,7 @@
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-setup-path.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -371,7 +372,6 @@ confirm_page(
 		g_autofree gchar *dev = g_strdup_printf("%" G_GUINT64_FORMAT, inspection->dev);
 		g_autofree gchar *ino = g_strdup_printf("%" G_GUINT64_FORMAT, inspection->ino);
 		g_autofree gchar *size = g_strdup_printf("%" G_GUINT64_FORMAT, inspection->total_bytes);
-		HtmxNode *actions;
 
 		if (inspection->plan == AXIS_VOLUME_PLAN_WRITE_MARKER) {
 			g_autofree gchar *text = g_strdup_printf("Axis will write one new file, %s, holding a "
@@ -421,13 +421,15 @@ confirm_page(
 			ADD(form, axis_web_storage_checkbox("confirm-not-mount-point", "This directory is not a "
 				"mount point; add it as a disk anyway.", "not_mount_point_ok", TRUE));
 
-		actions = HTMX_NODE(htmx_div_new());
-		htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-		axis_web_auth_add(actions, axis_web_auth_button(inspection->plan ==
-			AXIS_VOLUME_PLAN_WRITE_MARKER ? "Write the marker and add the disk" : "Add the disk",
-			"button-primary"));
-		ADD(actions, link_to(back != NULL ? back : "/storage", "Cancel", NULL));
-		ADD(form, actions);
+		{
+			AxisWebActionRow *row = axis_web_action_row_new(NULL);
+
+			axis_web_action_row_add(row, AXIS_WEB_ACTION_MAIN, axis_web_auth_button(inspection->plan ==
+				AXIS_VOLUME_PLAN_WRITE_MARKER ? "Write the marker and add the disk" : "Add the disk",
+				"button-primary"));
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, back != NULL ? back : "/storage", "Cancel");
+			ADD(form, axis_web_action_row_end(row));
+		}
 		ADD(confirm, form);
 		ADD(content, confirm);
 	}
@@ -673,7 +675,8 @@ roots_table(
 			g_autofree gchar *href = g_strdup_printf("/storage/roots/%" G_GINT64_FORMAT
 				"/remove?return=volume", root->id);
 			g_autofree gchar *aria = g_strdup_printf("Remove library folder %s", root->name);
-			HtmxNode *remove = link_to(href, "Remove", NULL);
+			/* Its page confirms: drawn as what deletes. */
+			HtmxNode *remove = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, href, "Remove");
 
 			htmx_element_set_attribute(HTMX_ELEMENT(remove), "aria-label", aria);
 			ADD(action, remove);
@@ -880,17 +883,17 @@ volume_page(
 		g_autofree gchar *move = g_strconcat(base, "/path", NULL);
 		g_autofree gchar *remove = g_strconcat(base, "/remove", NULL);
 		g_autofree gchar *marker = g_strconcat(base, "/marker", NULL);
-		HtmxNode *row = HTMX_NODE(htmx_div_new());
+		AxisWebActionRow *row = axis_web_action_row_new(request);
 		HtmxNode *form;
 
 		htmx_element_set_id(HTMX_ELEMENT(actions), "volume-actions");
 		axis_web_notice_put(&placed, actions, "volume-actions");
-		htmx_element_add_class(HTMX_ELEMENT(row), "actions");
-		ADD(row, post_button(request, check, "Check this disk now", NULL));
-		ADD(row, link_to(remove, "Remove this disk", "link-danger"));
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_PLAIN, post_button(request, check, "Check this disk now", NULL));
 		if (volume->state == AXIS_VOLUME_MISMATCH && volume->reason == AXIS_VOLUME_REASON_NO_MARKER)
-			ADD(row, link_to(marker, "Restore this disk's marker", NULL));
-		ADD(actions, row);
+			axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, marker, "Restore this disk's marker");
+		/* Its page confirms; last and apart. */
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_DANGER, remove, "Remove this disk");
+		ADD(actions, axis_web_action_row_end(row));
 
 		ADD(actions, axis_web_storage_text("help", volume->has_marker ? "When this disk is mounted "
 			"somewhere else, give its new path. Axis checks that the marker there is this disk's; it "
@@ -1129,7 +1132,6 @@ remove_page(
 	g_autofree gchar *back = NULL;
 	HtmxHeading *title;
 	HtmxNode *form;
-	HtmxNode *actions;
 
 	if (volume == NULL)
 		return not_found(request);
@@ -1163,11 +1165,15 @@ remove_page(
 		ADD(form, axis_web_storage_checkbox("remove-offline", "The disk is gone for good: forget "
 			"it while it is not online.", "offline_ok", TRUE));
 	}
-	actions = HTMX_NODE(htmx_div_new());
-	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-	axis_web_auth_add(actions, axis_web_auth_button("Remove this disk from Axis", "button-danger"));
-	ADD(actions, link_to(back, "Cancel", NULL));
-	ADD(form, actions);
+	/* The way back first, the removal last and apart. */
+	{
+		AxisWebActionRow *row = axis_web_action_row_new(NULL);
+
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, back, "Cancel");
+		axis_web_action_row_add(row, AXIS_WEB_ACTION_DANGER, axis_web_auth_button("Remove this disk from Axis",
+			"button-danger"));
+		ADD(form, axis_web_action_row_end(row));
+	}
 	ADD(content, form);
 
 	return respond(request, heading, HTMX_NODE(content), status);

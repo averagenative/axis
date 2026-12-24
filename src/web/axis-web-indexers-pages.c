@@ -34,6 +34,7 @@
 #include "web/axis-web-place.h"
 #include "web/axis-web-setup-path.h"
 #include "web/axis-web-storage-private.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -536,6 +537,7 @@ source_form(
 	gboolean                   creating,
 	gboolean                   key_set,
 	const gchar               *button,
+	const gchar               *look,
 	const gchar               *prefix,
 	const gchar               *back
 ){
@@ -613,7 +615,7 @@ source_form(
 	ADD(form, checkbox(enabled_id, "Switched on", "enabled", values->enabled));
 	if (back_field != NULL)
 		ADD(form, back_field);
-	ADD(form, axis_web_auth_button(button, "button-primary"));
+	ADD(form, axis_web_auth_button(button, look));
 	return form;
 }
 
@@ -632,7 +634,9 @@ axis_web_indexers_add_form(
 	if (kind == NULL)
 		return axis_web_storage_text("help", "This version of Axis cannot add that kind.");
 	values_fresh(&fresh, kind_name, kind);
-	form = source_form(kind, request, "/indexers", &fresh, TRUE, FALSE, "Add the indexer", prefix, return_path);
+	/* (Each in a card of its own, the card's main button.) */
+	form = source_form(kind, request, "/indexers", &fresh, TRUE, FALSE, "Add the indexer", "button-primary", prefix,
+		return_path);
 	values_clear(&fresh);
 	return form;
 }
@@ -650,8 +654,10 @@ axis_web_indexers_edit_form(
 	HtmxNode *form;
 
 	values_from_source(&current, source);
+	/* One under each indexer of a list: outlined (a card has at most one
+	 * main button). */
 	form = source_form(axis_indexers_find_kind(indexers, source->kind), request, action, &current, FALSE,
-		source->key_set, "Save", prefix, return_path);
+		source->key_set, "Save", NULL, prefix, return_path);
 	values_clear(&current);
 	return form;
 }
@@ -854,6 +860,8 @@ source_row(
 			g_autofree gchar *check = g_strdup_printf("/indexers/%" G_GINT64_FORMAT "/check", source->id);
 			HtmxA *check_link = htmx_a_new_with_href(check);
 
+			/* A link to its page, drawn as the button beside it. */
+			htmx_element_add_class(HTMX_ELEMENT(check_link), "button");
 			htmx_element_add_class(HTMX_ELEMENT(check_link), "button-small");
 			htmx_node_set_text_content(HTMX_NODE(check_link), "Check");
 			ADD(actions, check_link);
@@ -1280,8 +1288,10 @@ add_block(
 	ADD(details, head);
 	ADD(details, axis_web_storage_text(NULL, text));
 	values_fresh(&fresh, kind_name, kind);
+	/* One of the kinds the card offers: outlined (a card has at most one main
+	 * button). */
 	ADD(details, source_form(kind, request, "/indexers", submitted != NULL ? submitted : &fresh, TRUE, FALSE,
-		"Add the indexer", prefix, back));
+		"Add the indexer", NULL, prefix, back));
 	values_clear(&fresh);
 	return HTMX_NODE(details);
 }
@@ -1305,7 +1315,7 @@ builtin_block(
 		"you add it here. Its address changes from time to time; change it here when the site stops answering.",
 		info->description != NULL ? info->description : "");
 	g_autofree gchar *prefix = g_strdup_printf("new-%s", info->def_id);
-	HtmxNode *form = axis_web_indexers_definition_add_form(request, info, prefix);
+	HtmxNode *form = axis_web_indexers_definition_add_form(request, info, prefix, FALSE);
 	HtmxNode *back_field = axis_web_setup_return_field(back);
 
 	htmx_element_add_class(HTMX_ELEMENT(details), "guide-more");
@@ -2113,7 +2123,7 @@ source_page(
 	if (submitted == NULL)
 		values_from_source(&current, source);
 	ADD(card, source_form(axis_indexers_find_kind(self->indexers, source->kind), request, action,
-		submitted != NULL ? submitted : &current, FALSE, source->key_set, "Save", "source", back));
+		submitted != NULL ? submitted : &current, FALSE, source->key_set, "Save", "button-primary", "source", back));
 	if (submitted == NULL)
 		values_clear(&current);
 	ADD(content, card);

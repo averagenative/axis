@@ -60,6 +60,7 @@
 #include "core/axis-error.h"
 #include "web/axis-matrix.h"
 #include "web/axis-secret.h"
+#include "web/axis-web-action-row.h"
 #include "web/axis-web-activity.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-place.h"
@@ -1905,7 +1906,7 @@ destinations_card(Work *work)
 		{ "Name", AXIS_WEB_COL_NAME },
 		{ "Service", AXIS_WEB_COL_TEXT },
 		{ "Events", AXIS_WEB_COL_WIDE },
-		{ "What it last answered", AXIS_WEB_COL_WIDE },
+		{ "Last answer", AXIS_WEB_COL_WIDE },
 		{ "", AXIS_WEB_COL_CONTROLS },
 		{ NULL, 0 }
 	};
@@ -1926,7 +1927,7 @@ destinations_card(Work *work)
 		HtmxTd *events;
 		HtmxTd *answer;
 		HtmxTd *controls;
-		HtmxDiv *actions;
+		AxisWebActionRow *actions;
 
 		if (!in_use(view, n))
 			continue;
@@ -1937,7 +1938,6 @@ destinations_card(Work *work)
 		events = htmx_td_new();
 		answer = htmx_td_new();
 		controls = htmx_td_new();
-		actions = htmx_div_new();
 		ADD(row, htmx_td_new_with_text(name));
 		ADD(row, service_cell(view, n));
 		events_cell(events, value_at(view, part_index(view, n, "events")));
@@ -1949,26 +1949,23 @@ destinations_card(Work *work)
 		ADD(row, events);
 		answer_cell(answer, &work->answers[n]);
 		ADD(row, answer);
-		htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
-		ADD(actions, link_to(change, "Change", NULL));
+		/* Change, then what is done to it, Remove (its confirmation page)
+		 * last and apart. */
+		actions = axis_web_action_row_new(work->request);
+		axis_web_action_row_link(actions, AXIS_WEB_ACTION_PLAIN, change, "Change");
 		if (on) {
 			g_autofree gchar *action = g_strdup_printf(PAGE "/%u/test", n);
-			HtmxNode *form = axis_web_auth_post_form(work->request, action);
 
-			htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
-			axis_web_auth_add(form, axis_web_auth_button("Send a test", NULL));
-			ADD(actions, form);
+			axis_web_action_row_post(actions, AXIS_WEB_ACTION_PLAIN, action, "Send a test");
 		}
 		{
 			g_autofree gchar *switch_to = g_strdup_printf(PAGE "/%u/%s", n, work->answers[n].off ? "on" : "off");
-			HtmxNode *form = axis_web_auth_post_form(work->request, switch_to);
 
-			htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
-			axis_web_auth_add(form, axis_web_auth_button(work->answers[n].off ? "Switch on" : "Switch off", NULL));
-			ADD(actions, form);
+			axis_web_action_row_post(actions, AXIS_WEB_ACTION_PLAIN, switch_to,
+				work->answers[n].off ? "Switch on" : "Switch off");
 		}
-		ADD(actions, link_to(ask, "Remove", NULL));
-		ADD(controls, actions);
+		axis_web_action_row_link(actions, AXIS_WEB_ACTION_DANGER, ask, "Remove");
+		ADD(controls, axis_web_action_row_end(actions));
 		ADD(row, controls);
 		ADD(body, row);
 		shown++;
@@ -1985,14 +1982,13 @@ destinations_card(Work *work)
 			"happens while it is off is not sent when you switch it on again: it gets only what happens from then on. "
 			"A test still goes to it, and says that it is off."));
 	if (shown < places(view)) {
-		HtmxP *p = htmx_p_new();
+		AxisWebActionRow *add = axis_web_action_row_new(NULL);
 
-		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
-		ADD(p, link_to(PAGE "/new", "Add a destination", "button"));
+		axis_web_action_row_link(add, AXIS_WEB_ACTION_PLAIN, PAGE "/new", "Add a destination");
 		/* Matrix, by signing in rather than with a room id and a token. */
 		if (has_rooms(view, first_free(view)))
-			ADD(p, link_to(MATRIX_PAGE, "Add a Matrix room", "button"));
-		ADD(card, p);
+			axis_web_action_row_link(add, AXIS_WEB_ACTION_PLAIN, MATRIX_PAGE, "Add a Matrix room");
+		ADD(card, axis_web_action_row_end(add));
 	} else if (places(view) == MOST) {
 		ADD(card, paragraph(NULL, "Five destinations is the most."));
 	} else {
@@ -2386,14 +2382,15 @@ ask_page(Work *work)
 	g_autoptr(HtmxDiv) content = page_begin(title, "Axis forgets this destination: its address, its token, the events "
 		"it gets and what it last answered. Nothing is sent to it from then on. The other destinations stay as they "
 		"are.");
-	HtmxNode *post = axis_web_auth_post_form(work->request, action);
+	AxisWebActionRow *row = axis_web_action_row_new(work->request);
+	HtmxNode *post;
 
-	htmx_element_add_class(HTMX_ELEMENT(post), "inline-form");
+	/* The way back first, the removal last and apart. */
+	axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, PAGE, "Keep it, and go back to Notices");
+	post = axis_web_action_row_post(row, AXIS_WEB_ACTION_DANGER, action, title);
 	axis_web_auth_add(post, axis_web_auth_hidden("confirm", "yes"));
 	axis_web_auth_add(post, axis_web_auth_hidden("place", work->place != NULL ? work->place : ""));
-	axis_web_auth_add(post, axis_web_auth_button(title, "button-danger"));
-	axis_web_auth_add(content, post);
-	ADD(content, link_to(PAGE, "Keep it, and go back to Notices", NULL));
+	ADD(content, axis_web_action_row_end(row));
 	return respond(work->request, title, g_steal_pointer(&content), 200);
 }
 
@@ -2691,14 +2688,13 @@ matrix_start_page(
 	if (work->waiting) {
 		g_autofree gchar *said = g_strdup_printf("You are signed in to Matrix as %s, and no room is chosen yet. "
 			"Choose a room, or sign in again here.", work->account != NULL ? work->account : "an account");
-		HtmxP *p = htmx_p_new();
+		AxisWebActionRow *row = axis_web_action_row_new(NULL);
 
 		card = axis_web_settings_card("Signed in already");
 		ADD(card, paragraph(NULL, said));
-		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
-		ADD(p, link_to(MATRIX_PAGE "/rooms", "Choose a room", NULL));
-		ADD(p, link_to(MATRIX_PAGE "/create", "Create a room", NULL));
-		ADD(card, p);
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, MATRIX_PAGE "/rooms", "Choose a room");
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, MATRIX_PAGE "/create", "Create a room");
+		ADD(card, axis_web_action_row_end(row));
 		axis_web_auth_add(content, card);
 	}
 	/* The whole way, for someone who has no account for Axis yet: Axis makes
@@ -2882,19 +2878,13 @@ matrix_rooms_page(
 		axis_web_auth_add(content, card);
 	}
 	{
-		HtmxP *p = htmx_p_new();
+		AxisWebActionRow *row = axis_web_action_row_new(work->request);
+		HtmxNode *post;
 
-		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
-		ADD(p, link_to(MATRIX_PAGE "/create", "Create a room instead", NULL));
-		axis_web_auth_add(content, p);
-	}
-	{
-		HtmxNode *post = axis_web_auth_post_form(work->request, MATRIX_PAGE "/cancel");
-
-		htmx_element_add_class(HTMX_ELEMENT(post), "inline-form");
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, MATRIX_PAGE "/create", "Create a room instead");
+		post = axis_web_action_row_post(row, AXIS_WEB_ACTION_PLAIN, MATRIX_PAGE "/cancel", "Sign out and start again");
 		axis_web_auth_add(post, axis_web_auth_hidden("setup", work->setup_id));
-		axis_web_auth_add(post, axis_web_auth_button("Sign out and start again", NULL));
-		axis_web_auth_add(content, post);
+		axis_web_auth_add(content, axis_web_action_row_end(row));
 	}
 	ADD(content, link_to(PAGE, "Back to Notices", NULL));
 	return respond(work->request, "Choose a room", g_steal_pointer(&content), status);
@@ -2970,11 +2960,10 @@ matrix_create_page(
 	ADD(card, post);
 	axis_web_auth_add(content, card);
 	{
-		HtmxP *p = htmx_p_new();
+		AxisWebActionRow *row = axis_web_action_row_new(NULL);
 
-		htmx_element_add_class(HTMX_ELEMENT(p), "actions");
-		ADD(p, link_to(MATRIX_PAGE "/rooms", "Choose a room of the account instead", NULL));
-		axis_web_auth_add(content, p);
+		axis_web_action_row_link(row, AXIS_WEB_ACTION_PLAIN, MATRIX_PAGE "/rooms", "Choose a room of the account instead");
+		axis_web_auth_add(content, axis_web_action_row_end(row));
 	}
 	ADD(content, link_to(PAGE, "Back to Notices", NULL));
 	return respond(work->request, "Create a room", g_steal_pointer(&content), status);

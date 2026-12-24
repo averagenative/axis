@@ -1022,6 +1022,13 @@ col.col-actions {
 	max-width: 26rem;
 }
 
+/* A form's button keeps its own width, as a main one does, rather than
+ * stretched to the widest field above it. */
+.form > button,
+.form > .button {
+	justify-self: start;
+}
+
 .form-wide {
 	display: grid;
 	gap: var(--space);
@@ -1140,6 +1147,69 @@ progress {
 	border-color: var(--danger);
 }
 
+/*
+ * A link that is an action (a row of actions, web-shell "A row of actions
+ * has one look and one order"): drawn as the button it stands beside,
+ * outlined, filled when it is the main action (.button-primary), in the
+ * warning colour when it deletes (.button-danger).  It stays a link.  A
+ * label too long for its line wraps inside the box rather than being cut.
+ */
+a.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	max-width: 100%;
+	min-height: var(--control-height);
+	margin: 0;
+	padding: 0.25rem 0.75rem;
+	border: 1px solid var(--control-border);
+	border-radius: var(--radius);
+	color: var(--text);
+	background: var(--surface-alt);
+	font-size: 0.9375rem;
+	line-height: 1.25;
+	text-align: center;
+	text-decoration: none;
+	vertical-align: middle;
+}
+
+a.button:hover {
+	border-color: var(--link);
+}
+
+a.button.button-primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-text);
+}
+
+a.button.button-primary:hover {
+	border-color: var(--link);
+}
+
+a.button.button-danger {
+	color: var(--danger);
+	border-color: var(--danger);
+}
+
+/*
+ * Every row of actions wraps the same way: from the left, one gap between
+ * buttons and the same gap between lines, nothing spread or pushed to an
+ * edge.  The dangerous action, last, is set apart by a wider gap before it,
+ * carried by the action before it: when the dangerous one starts a line, it
+ * starts at the left edge like the others, and the wider gap is left at the
+ * end of the line above.
+ */
+.actions,
+.film-actions {
+	justify-content: flex-start;
+}
+
+:where(.actions, .film-actions) > :has(+ .actions-apart) {
+	margin-inline-end: var(--space);
+}
+
 .button-quiet {
 	background: none;
 	border-color: transparent;
@@ -1149,6 +1219,16 @@ progress {
 .button-quiet:hover {
 	color: var(--text);
 	border-color: var(--control-border);
+}
+
+/* The choice in force in a row of quick choices (Settings, "Keep history
+ * for"): outlined in the accent, not filled, since the card's one filled
+ * button is its Save. */
+.preset-current,
+.preset-current:hover {
+	border-color: var(--accent);
+	color: var(--text);
+	font-weight: 600;
 }
 
 /* The small box, for dense places: table rows, filter bars, the header. */
@@ -1163,6 +1243,16 @@ progress {
 .user-menu button {
 	height: var(--control-height-small);
 	padding: 0 0.625rem;
+	font-size: 0.875rem;
+}
+
+/* A link drawn as a button, in the same dense places: as tall as the small
+ * box, and taller only when its label wraps. */
+a.button.button-small,
+.data-table a.button,
+.filters a.button {
+	min-height: var(--control-height-small);
+	padding: 0.125rem 0.625rem;
 	font-size: 0.875rem;
 }
 
@@ -1806,6 +1896,12 @@ p.help {
 	overflow-wrap: anywhere;
 }
 
+/* In the row of the Add button and "Add with options", the line of what
+ * the Add uses is a line of its own under them. */
+.quick-add > .quick-add-chosen {
+	flex: 1 0 100%;
+}
+
 /* A release's name in a box of what needs attention breaks rather than
  * widening the page on a phone. */
 .attention-box {
@@ -2155,10 +2251,6 @@ a.pager-item:hover {
 	margin: 0.25rem 0 0;
 }
 
-.link-danger {
-	color: var(--danger);
-	align-self: center;
-}
 
 /* Notices: a Matrix room to choose, and a person to invite, each with its
  * id under its name; a long id wraps. */
@@ -3748,10 +3840,6 @@ a:focus-visible .chart-bar {
 	display: inline-flex;
 }
 
-.quick-add-options {
-	font-size: 0.8125rem;
-}
-
 .discover-list-help {
 	margin: 0 0 0.75rem;
 }
@@ -4249,10 +4337,19 @@ a.folder-mark:hover {
 	max-width: 46rem;
 }
 
+/* A title's mark and its words: side by side when the words have room for
+ * a line of their own width, else the words under the mark, at the full
+ * width, rather than squeezed into a narrow column beside it. */
 .film-state-line {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 0.75rem;
+	gap: 0.375rem 0.75rem;
+}
+
+.film-state-line > :not(.film-mark, .badge) {
+	flex: 1 1 16rem;
+	min-width: 0;
 }
 
 .film-reason {
@@ -4397,11 +4494,16 @@ a.folder-mark:hover {
 	margin-top: 0.75rem;
 }
 
-/* Removing a title: the buttons one under the other, each on a line of its
- * own, then the way out, so that none shares a line with another. */
+/* Removing a title: the way out, then the two removals, one under the
+ * other, each on a line of its own so that none shares a line with another;
+ * the removals set apart below the way out. */
 .title-remove-actions {
 	flex-direction: column;
 	align-items: flex-start;
+}
+
+.title-remove-actions > .actions-apart {
+	margin-top: var(--space);
 }
 
 .film-actions {
@@ -4416,13 +4518,9 @@ a.folder-mark:hover {
 	margin: 0;
 }
 
-/* A settings card's actions: the one that removes is last, set apart to the
- * right and drawn as a dangerous one, as .button-danger is. */
-.film-actions > .actions-apart {
-	margin-left: auto;
-}
-
-.film-confirm-danger summary {
+/* A disclosure that confirms what cannot be undone: drawn as .button-danger
+ * is (after .film-confirm summary, which it overrides). */
+.film-confirm.film-confirm-danger summary {
 	border-color: var(--danger);
 	color: var(--danger);
 }
@@ -5063,10 +5161,14 @@ a.folder-mark:hover {
 	margin: 0 0 0.5rem;
 }
 
+/* Its box and its button: the button under the box when both do not fit,
+ * rather than past the card's edge. */
 .season-monitor {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.5rem;
+	max-width: 100%;
 	margin: 0;
 }
 
@@ -5713,6 +5815,12 @@ a.folder-mark:hover {
 		width: 100%;
 	}
 
+	/* The way on then starts a line of its own at the left, as every row
+	 * wraps, not alone at the right edge. */
+	.guide-next {
+		margin-left: 0;
+	}
+
 	/* A unit to review: its facts, then its candidates under them. */
 	.identify-row {
 		grid-template-columns: minmax(0, 1fr);
@@ -6222,25 +6330,26 @@ a.folder-mark:hover {
 	}
 
 	/* Every other cell after its heading, in a column of headings at the
-	 * left; the value keeps the rest of the line, and wraps there. */
+	 * left; the value keeps the rest of the line, and wraps there.  A
+	 * heading longer than its column wraps too, and is never cut: it floats
+	 * in the cell's left padding (the cell, a grid item, holds its floats),
+	 * so the cell is as tall as the longer of the two. */
 	.data-table tr > td[data-label] {
-		position: relative;
 		padding-left: 7rem;
 	}
 
 	.data-table tr > td[data-label]::before {
 		content: attr(data-label);
-		position: absolute;
+		position: relative;
 		top: 0.1rem;
-		left: 0;
+		float: left;
 		width: 6.5rem;
-		overflow: hidden;
+		margin-left: -7rem;
 		color: var(--text-muted);
 		font-size: 0.8125rem;
 		font-weight: 600;
 		line-height: 1.4;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: break-word;
 	}
 
 	.data-table tr > td:first-child[data-label],

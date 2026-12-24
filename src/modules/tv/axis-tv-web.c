@@ -46,6 +46,7 @@
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-title-files.h"
 #include "web/axis-web-limits.h"
+#include "web/axis-web-action-row.h"
 
 /* A picker's form of one item too many must reach the page, which refuses
  * it in its own words (axis-web-limits.h). */
@@ -1340,15 +1341,20 @@ axis_tv_web_quick_add(
 	}
 	/* The title page's form chooses everything (and says what is missing). */
 	options = htmx_a_new_with_href(page);
+	/* An action beside the Add button: drawn as one (web-shell, "A row of
+	 * actions has one look and one order"). */
+	htmx_element_add_class(HTMX_ELEMENT(options), "button");
+	htmx_element_add_class(HTMX_ELEMENT(options), "button-small");
 	htmx_element_add_class(HTMX_ELEMENT(options), "quick-add-options");
 	htmx_node_set_text_content(HTMX_NODE(options), "Add with options");
 	htmx_element_set_attribute(HTMX_ELEMENT(options), "title", back != NULL ?
 		"Choose the quality profile, the destination, what to monitor and the rest on the series' page" :
 		"There is no usable quality profile or library folder for TV: the series' page says what is needed");
-	/* Closed, it says what the Add uses. */
-	if (back != NULL)
-		ADD(options, chosen_span(profile, root, monitor));
+	/* Closed, it says what the Add uses: a line of its own after the two,
+	 * outside the button it is not the label of. */
 	ADD(box, options);
+	if (back != NULL)
+		ADD(box, chosen_span(profile, root, monitor));
 	return HTMX_NODE(box);
 }
 
@@ -1611,7 +1617,14 @@ actions_render(
 			HtmxP *line_remove = htmx_p_new();
 
 			htmx_element_add_class(HTMX_ELEMENT(line_remove), "series-remove-top");
-			ADD(line_remove, axis_web_browser_link(remove, "Remove"));
+			{
+			/* Its page confirms: a button of what deletes, on a line of its
+			 * own. */
+			HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, remove, "Remove");
+
+			htmx_element_add_class(HTMX_ELEMENT(link), "button-small");
+			ADD(line_remove, link);
+		}
 			ADD(piece, line_remove);
 		}
 	} else if (figures->disk != NULL) {

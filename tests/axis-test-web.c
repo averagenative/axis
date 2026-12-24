@@ -4,6 +4,7 @@
  */
 
 #include "axis-test-web.h"
+#include "axis-test-actions.h"
 #include "axis-test-jobs.h"
 #include "web/axis-web-attention.h"
 
@@ -144,6 +145,31 @@ check_page_intro(
 	}
 }
 
+/*
+ * With AXIS_TEST_PAGES set to a directory, every whole page a web test
+ * fetches is written there as <program>-<n>-<path>.html, to look at.
+ */
+static void
+save_page(
+	const gchar *path,
+	const gchar *html
+){
+	static guint n;
+	const gchar *dir = g_getenv("AXIS_TEST_PAGES");
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *file = NULL;
+	gchar *c;
+
+	if (dir == NULL || dir[0] == '\0')
+		return;
+	name = g_strdup_printf("%s-%04u-%.80s.html", g_get_prgname() != NULL ? g_get_prgname() : "test", ++n, path);
+	for (c = name; *c != '\0'; c++)
+		if (!g_ascii_isalnum(*c) && *c != '-' && *c != '.')
+			*c = '_';
+	file = g_build_filename(dir, name, NULL);
+	g_assert_true(g_file_set_contents(file, html, -1, NULL));
+}
+
 AxisTestReply
 axis_test_web_request(
 	SoupSession        *session,
@@ -197,8 +223,11 @@ axis_test_web_request(
 	reply.length = size;
 	g_bytes_unref(bytes);
 
-	if (reply.status == 200 && g_str_has_prefix(reply.body, "<!DOCTYPE html>"))
+	if (reply.status == 200 && g_str_has_prefix(reply.body, "<!DOCTYPE html>")) {
 		check_page_intro(path, reply.body);
+		axis_test_actions_assert(path, reply.body);
+		save_page(path, reply.body);
+	}
 	return reply;
 }
 

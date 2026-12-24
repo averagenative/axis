@@ -46,6 +46,7 @@
 #include "web/axis-web-browser-private.h"
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -127,7 +128,8 @@ entry_row(
 		g_autofree gchar *href = g_strdup_printf("/downloads/leftovers/delete?client=%" G_GINT64_FORMAT "&name=%s"
 			"&inode=%" G_GUINT64_FORMAT, folder->client_id, escaped, entry->inode);
 
-		HtmxNode *link = axis_web_browser_link(href, "Delete");
+		/* Its page confirms: drawn as what deletes. */
+		HtmxNode *link = axis_web_action_link_new(AXIS_WEB_ACTION_DANGER, href, "Delete");
 		g_autofree gchar *aria = g_strdup_printf("Delete %s", entry->name);
 
 		htmx_element_set_attribute(HTMX_ELEMENT(link), "aria-label", aria);

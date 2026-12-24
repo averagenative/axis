@@ -17,6 +17,7 @@
 #include "web/axis-web-storage-private.h"
 #include "web/axis-web-table.h"
 #include "web/axis-web-text.h"
+#include "web/axis-web-action-row.h"
 
 #define ADD axis_web_storage_add
 
@@ -452,8 +453,14 @@ axis_web_title_files_remove_buttons(
 	}
 	htmx_element_add_class(HTMX_ELEMENT(actions), "actions");
 	htmx_element_add_class(HTMX_ELEMENT(actions), "title-remove-actions");
-	/* The one that keeps first: Enter in the form presses it. */
+	/* The way back first; the two removals, which cannot be undone, after it
+	 * and apart, drawn as such (web-shell, "A row of actions has one look and
+	 * one order").  Of the two the one that keeps its files comes first:
+	 * Enter in the form presses it (the way back is a link). */
+	ADD(actions, axis_web_action_link_new(AXIS_WEB_ACTION_PLAIN, back, "Keep it"));
 	htmx_node_set_text_content(HTMX_NODE(keep), "Remove, and keep its files");
+	htmx_element_add_class(HTMX_ELEMENT(keep), "button-danger");
+	htmx_element_add_class(HTMX_ELEMENT(keep), "actions-apart");
 	htmx_element_set_attribute(HTMX_ELEMENT(keep), "name", AXIS_WEB_TITLE_FILES_KEEP);
 	htmx_element_set_attribute(HTMX_ELEMENT(keep), "value", "yes");
 	ADD(actions, keep);
@@ -466,7 +473,6 @@ axis_web_title_files_remove_buttons(
 		htmx_element_set_attribute(HTMX_ELEMENT(drop), "value", "yes");
 		ADD(actions, drop);
 	}
-	ADD(actions, axis_web_browser_link(back, "Keep it"));
 	ADD(form, actions);
 }
 
