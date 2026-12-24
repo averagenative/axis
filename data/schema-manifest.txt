@@ -3853,6 +3853,7 @@ index	book_send_wish.book_send_wish_device_ref	unique=no	definition=USING btree 
 index	book_send_wish.book_send_wish_follow	unique=yes	definition=USING btree (user_id, device_id, follow_id) WHERE (follow_id IS NOT NULL)	valid=yes
 index	book_send_wish.book_send_wish_of_book	unique=no	definition=USING btree (book_id)	valid=yes
 index	book_send_wish.book_send_wish_of_follow	unique=no	definition=USING btree (follow_id)	valid=yes
+index	book_send_wish.book_send_wish_person	unique=no	definition=USING btree (user_id)	valid=yes
 index	book_source_fetch.book_source_fetch_age	unique=no	definition=USING btree (updated_at)	valid=yes
 index	book_source_fetch.book_source_fetch_open	unique=no	definition=USING btree (updated_at) WHERE ((state = ANY (ARRAY['queued'::text, 'fetching'::text])) OR folder)	valid=yes
 index	book_source_fetch.book_source_fetch_source	unique=no	definition=USING btree (source_id, file_key, finished_at) WHERE (source_id IS NOT NULL)	valid=yes

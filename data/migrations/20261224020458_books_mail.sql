@@ -149,6 +149,7 @@ CREATE TABLE book_send_wish (
 
 CREATE UNIQUE INDEX book_send_wish_book ON book_send_wish (user_id, device_id, book_id) WHERE book_id IS NOT NULL;
 CREATE UNIQUE INDEX book_send_wish_follow ON book_send_wish (user_id, device_id, follow_id) WHERE follow_id IS NOT NULL;
+CREATE INDEX book_send_wish_person ON book_send_wish (user_id);
 CREATE INDEX book_send_wish_of_book ON book_send_wish (book_id);
 CREATE INDEX book_send_wish_of_follow ON book_send_wish (follow_id);
 CREATE INDEX book_send_wish_device_ref ON book_send_wish (device_id, user_id);
