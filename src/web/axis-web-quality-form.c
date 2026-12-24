@@ -26,6 +26,7 @@
 #include "web/axis-web-quality-private.h"
 
 #include "core/axis-size.h"
+#include "web/axis-web-languages.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -113,6 +114,15 @@ field_yes(
 	const gchar *field
 ){
 	return fields != NULL && g_strcmp0(g_hash_table_lookup(fields, field), "yes") == 0;
+}
+
+/* A posted value of the form's fields, for the rows of languages. */
+static const gchar *
+fields_get(
+	const gchar *field,
+	gpointer     fields
+){
+	return g_hash_table_lookup(fields, field);
 }
 
 /* A whole number in [low, high]; empty is 0. */
@@ -309,7 +319,20 @@ form_read(
 	 * says, off, or the languages typed. */
 	{
 		const gchar *audio = field_text(fields, form, "audio");
-		const gchar *typed = field_text(fields, form, "audio_languages");
+		g_auto(GStrv) rows = NULL;
+		g_autofree gchar *rows_reason = NULL;
+		g_autofree gchar *rows_text = NULL;
+		const gchar *typed;
+
+		/* The languages are chosen by name, one row for each; a form
+		 * that types them (an older page) is read as before. */
+		if (fields != NULL && axis_web_languages_read("audio_languages", NULL, fields_get, fields, &rows,
+		    &rows_reason)) {
+			rows_text = g_strjoinv(", ", rows);
+			set_text(form, "audio_languages", axis_web_quality_reflect(rows_text));
+			typed = rows_text;
+		} else
+			typed = field_text(fields, form, "audio_languages");
 
 		p->audio = g_strcmp0(audio, "off") == 0 ? AXIS_QUALITY_AUDIO_OFF : g_strcmp0(audio, "own") == 0 ?
 			AXIS_QUALITY_AUDIO_OWN : AXIS_QUALITY_AUDIO_INSTALLATION;
@@ -324,15 +347,16 @@ form_read(
 				if (code[0] == '\0')
 					continue;
 				if (p->n_audio_languages >= AXIS_QUALITY_MAX_AUDIO_LANGUAGES || strlen(code) != 2) {
-					form_error(form, "audio_languages", "Languages are up to eight two-letter codes such as en, de "
-						"or fr, separated by commas.");
+					form_error(form, "audio_languages", "A profile's check names up to eight languages.");
 					break;
 				}
 				memcpy(p->audio_languages[p->n_audio_languages++], code, 3);
 			}
+			if (rows_reason != NULL)
+				form_error(form, "audio_languages", "A row holds a language that is not in the list. Choose a "
+					"language from the list.");
 			if (p->n_audio_languages == 0 && !g_hash_table_contains(form->errors, "audio_languages"))
-				form_error(form, "audio_languages", "Name at least one language, such as en, or choose another "
-					"way.");
+				form_error(form, "audio_languages", "Choose at least one language, or choose another way.");
 		}
 	}
 	{
@@ -816,6 +840,37 @@ add_field(
 	BROWSER_ADD(r->container, div);
 }
 
+/* A field of rows, each a language chosen by name, under one title. */
+static void
+language_field(
+	Render      *r,
+	const gchar *field,
+	const gchar *title,
+	const gchar *help
+){
+	HtmxDiv *div = htmx_div_new();
+	g_autofree gchar *id = g_strdup_printf("quality-%s", field);
+	g_autofree gchar *help_id = g_strdup_printf("quality-%s-help", field);
+	g_auto(GStrv) chosen = axis_web_languages_split(get_text(r->form, field));
+	HtmxNode *rows = axis_web_languages_rows(field, id, (const gchar *const *)chosen,
+		AXIS_QUALITY_MAX_AUDIO_LANGUAGES, FALSE, help_id);
+	HtmxNode *error = error_text(r->form, field);
+	HtmxNode *note = axis_web_storage_text("help", help);
+
+	htmx_element_add_class(HTMX_ELEMENT(div), "field");
+	htmx_element_set_attribute(HTMX_ELEMENT(rows), "role", "group");
+	htmx_element_set_attribute(HTMX_ELEMENT(rows), "aria-label", title);
+	htmx_element_set_id(HTMX_ELEMENT(note), help_id);
+	if (error != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(div), "setting-invalid");
+	BROWSER_ADD(div, htmx_strong_new_with_text(title));
+	BROWSER_ADD(div, rows);
+	BROWSER_ADD(div, note);
+	if (error != NULL)
+		BROWSER_ADD(div, error);
+	BROWSER_ADD(r->container, div);
+}
+
 static HtmxNode *
 text_input(
 	Form        *form,
@@ -1179,9 +1234,8 @@ limits_fieldset(Form *form)
 			"is deleted or replaced. Region and language, on the Settings page, says which languages and whether "
 			"it is on; this profile can switch it off, or name its own languages, which then count whatever Region "
 			"and language says.");
-		add_field(&r, "audio_languages", "Languages for this profile's check", text_input(form, "audio_languages"),
-			"Two-letter codes separated by commas, such as en, de; used only with \"Check against these "
-			"languages\".");
+		language_field(&r, "audio_languages", "Languages for this profile's check", "Choose them by name, the one "
+			"wanted most first; used only with \"Check against these languages\".");
 	}
 	return set;
 }

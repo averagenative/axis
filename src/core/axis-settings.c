@@ -791,6 +791,11 @@ entry_declare(
 			"setting '%s' is kept by Axis itself, so it must be a secret the deployment cannot give", info->key);
 		return NULL;
 	}
+	if ((info->flags & AXIS_SETTING_LANGUAGES) && info->type != AXIS_SETTING_STRING_LIST) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,
+			"setting '%s' is a list of languages, so it must be a list", info->key);
+		return NULL;
+	}
 	if ((info->flags & AXIS_SETTING_ZERO_OFF) && info->type != AXIS_SETTING_INTEGER &&
 	    info->type != AXIS_SETTING_DURATION && info->type != AXIS_SETTING_BYTE_SIZE) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,

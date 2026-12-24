@@ -13,6 +13,7 @@
 #include "core/axis-error.h"
 #include "core/axis-region.h"
 #include "web/axis-password.h"
+#include "web/axis-web-languages.h"
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-setup-path.h"
@@ -109,9 +110,32 @@ followed_words(
 	}
 }
 
+/* The rows of a list of languages: each chosen by name.  The first is
+ * asked for while the audio check, which needs a language, is on. */
+static HtmxNode *
+language_rows(
+	AxisSettings          *settings,
+	const AxisSettingInfo *info,
+	const gchar           *id,
+	const gchar           *described_by,
+	const gchar           *value
+){
+	g_auto(GStrv) chosen = axis_web_languages_split(value);
+	gboolean required = strcmp(info->key, AXIS_REGION_SETTING_LANGUAGES) == 0 && axis_region_audio_check(settings);
+	g_autofree gchar *group = g_strdup_printf("%s-rows", id);
+	HtmxNode *rows = axis_web_languages_rows(info->key, id, (const gchar *const *)chosen,
+		info->maximum > 0 ? (guint)info->maximum : AXIS_SETTING_DEFAULT_MAX_ITEMS, required, described_by);
+
+	htmx_element_set_id(HTMX_ELEMENT(rows), group);
+	htmx_element_set_attribute(HTMX_ELEMENT(rows), "role", "group");
+	htmx_element_set_attribute(HTMX_ELEMENT(rows), "aria-label", info->label);
+	return rows;
+}
+
 /* The editing control of one setting. */
 static HtmxNode *
 control(
+	AxisSettings          *settings,
 	const AxisSettingInfo *info,
 	const gchar           *id,
 	const gchar           *described_by,
@@ -120,6 +144,8 @@ control(
 	HtmxNode *node;
 	const gchar *text = value != NULL ? value : "";
 
+	if (info->type == AXIS_SETTING_STRING_LIST && (info->flags & AXIS_SETTING_LANGUAGES))
+		return language_rows(settings, info, id, described_by, text);
 	if (info->type == AXIS_SETTING_BOOLEAN || info->type == AXIS_SETTING_CHOICE) {
 		HtmxSelect *select = htmx_select_new_with_name(info->key);
 		guint i;
@@ -244,8 +270,15 @@ setting_field(
 		fallback = axis_settings_format_default(settings, info->key);
 	}
 
-	ADD(field, label);
-	ADD(field, control(info, id, described_by, current));
+	if (info->type == AXIS_SETTING_STRING_LIST && (info->flags & AXIS_SETTING_LANGUAGES)) {
+		/* A group of rows, each with its own label: the title is not one
+		 * for a single control. */
+		htmx_element_add_class(HTMX_ELEMENT(field), "setting-languages");
+		ADD(field, htmx_strong_new_with_text(info->label));
+		g_object_unref(label);
+	} else
+		ADD(field, label);
+	ADD(field, control(settings, info, id, described_by, current));
 	if (info->help != NULL)
 		ADD(field, text_paragraph("help", help_id, info->help));
 
@@ -709,6 +742,14 @@ save_job_done(
 	}
 }
 
+static const gchar *
+form_value(
+	const gchar *field,
+	gpointer     request
+){
+	return htmx_request_get_form_value(request, field);
+}
+
 static HtmxResponse *
 handle_save(
 	HtmxRequest *request,
@@ -738,7 +779,40 @@ handle_save(
 	for (i = 0; table[i].key != NULL; i++) {
 		const gchar *text = (table[i].flags & AXIS_SETTING_INTERNAL) ? NULL :
 			htmx_request_get_form_value(request, table[i].key);
+		g_autofree gchar *rows_text = NULL;
 		AxisSettingProblem *problem = NULL;
+
+		/* A list of languages is posted as one row for each language,
+		 * each a name chosen from the list. */
+		if (!(table[i].flags & AXIS_SETTING_INTERNAL) && table[i].type == AXIS_SETTING_STRING_LIST &&
+		    (table[i].flags & AXIS_SETTING_LANGUAGES)) {
+			g_auto(GStrv) stored = axis_settings_get_string_list(self->settings, table[i].key);
+			g_auto(GStrv) codes = NULL;
+			g_autofree gchar *reason = NULL;
+
+			if (axis_web_languages_read(table[i].key, (const gchar *const *)stored, form_value, request, &codes,
+			    &reason)) {
+				g_autofree gchar *current = axis_settings_format(self->settings, table[i].key);
+				const gchar *audio = htmx_request_get_form_value(request, AXIS_REGION_SETTING_AUDIO);
+
+				rows_text = g_strjoinv("\n", codes);
+				g_hash_table_insert(shown, (gpointer)table[i].key, g_strdup(rows_text));
+				if (reason == NULL && rows_text[0] == '\0' && strcmp(table[i].key, AXIS_REGION_SETTING_LANGUAGES) == 0 &&
+				    (audio != NULL ? strcmp(audio, "true") == 0 : axis_region_audio_check(self->settings)))
+					reason = g_strdup("needs a language while the audio check is on: choose a first language, or "
+						"switch the check off");
+				if (reason != NULL) {
+					g_hash_table_insert(reasons, (gpointer)table[i].key, g_steal_pointer(&reason));
+					continue;
+				}
+				/* Posted back as it is: left alone, as a value that
+				 * is the same would be. */
+				if (g_strcmp0(current, rows_text) == 0)
+					continue;
+				text = rows_text;
+				goto checked_in;
+			}
+		}
 
 		/* A value posted for what Axis keeps itself is not read. */
 		if (text == NULL)
@@ -749,6 +823,7 @@ handle_save(
 
 		if (!(table[i].flags & AXIS_SETTING_SECRET))
 			g_hash_table_insert(shown, (gpointer)table[i].key, g_strdup(text));
+checked_in:
 		if (!axis_settings_check(self->settings, table[i].key, text, &problem)) {
 			g_hash_table_insert(reasons, (gpointer)table[i].key, g_strdup(problem->reason));
 			axis_setting_problem_free(problem);

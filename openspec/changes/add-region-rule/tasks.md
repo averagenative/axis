@@ -47,6 +47,12 @@
 - [x] 7.1 `docs/01` (the setup step and the followers), `docs/04` (Discover, the profile's switch), `docs/05` (a held import), `docs/07` (series), `docs/29` (books), `docs/19` (the notice), each with its Verified note.
 - [x] 7.2 `openspec/project.md`: the decisions table, the source layout and the known limits.
 
+## 7a. Languages chosen by name
+
+- [x] 7a.1 `AXIS_SETTING_LANGUAGES` for the four lists; `axis_region_language_choices()` (the names in alphabetical order, from the table of `src/disc/axis-disc-lang.c` without the three withdrawn codes); `src/web/axis-web-languages.c` (rows, reading, refusing); the Settings page, the setup step and the quality profile's form use it. Not changed: a conversion profile's "Audio languages to keep" (three-letter codes, does not follow the choice) and a book format profile (no form takes its languages).
+- [x] 7a.2 Tests: `tests/test-region.c` `/region/choices`, `tests/test-web-settings.c` `/web-settings/settings/language-*`, `tests/test-web-setup.c` `/web/setup/region`, `tests/test-web-quality.c` `/web/quality/audio`.
+- [x] 7a.3 `docs/01`, `docs/04` and their Verified notes.
+
 ## 8. Not done here
 
 - [ ] 8.1 Per-person choices.

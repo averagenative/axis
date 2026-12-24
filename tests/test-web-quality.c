@@ -1018,7 +1018,7 @@ test_audio_option(Fixture *fx, gconstpointer data)
 	}
 	/* Its own. */
 	{
-		g_autofree gchar *body = edit_body(&p, "Audio own", revision++, "save", "audio=own&audio_languages=de%2C%20en");
+		g_autofree gchar *body = edit_body(&p, "Audio own", revision++, "save", "audio=own&audio_languages.1=de&audio_languages.2=en&audio_languages.3=&audio_languages.4=de");
 		g_autoptr(AxisQualityStored) s = NULL;
 
 		reply = post_as(fx, fx->admin, edit, body);
@@ -1030,22 +1030,37 @@ test_audio_option(Fixture *fx, gconstpointer data)
 	}
 	reply = get_as(fx, fx->admin, edit);
 	assert_element(reply.body, "option", "value=\"own\"", "selected=\"selected\"");
-	assert_element(reply.body, "input", "name=\"audio_languages\"", "value=\"de, en\"");
+	/* The languages are chosen by name, in the order saved, one empty row
+	 * more; no box of codes. */
+	assert_element(reply.body, "option", "value=\"de\"", "selected=\"selected\"");
+	assert_element(reply.body, "option", "value=\"en\"", "selected=\"selected\"");
+	assert_contains(reply.body, "name=\"audio_languages.3\"");
+	assert_contains(reply.body, ">Second language</label>");
+	assert_lacks(reply.body, "name=\"audio_languages\"");
+	g_assert_true(strstr(reply.body, "name=\"audio_languages.1\"") < strstr(reply.body, "name=\"audio_languages.2\""));
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, page);
 	assert_contains(reply.body, "a file waits for you unless its audio is in German or English, in the title&#39;s "
 		"original language, or says no language");
 	axis_test_reply_clear(&reply);
-	/* Refused: none, and a code that is not a language. */
+	/* Refused: none, a code that is not in the list, and (typed, as an older
+	 * page posts it) a code that is not a language. */
 	{
-		g_autofree gchar *body = edit_body(&p, "Audio own", revision, "save", "audio=own&audio_languages=");
-		g_autofree gchar *bad = edit_body(&p, "Audio own", revision, "save", "audio=own&audio_languages=xx");
+		g_autofree gchar *body = edit_body(&p, "Audio own", revision, "save",
+			"audio=own&audio_languages.1=&audio_languages.2=");
+		g_autofree gchar *bad = edit_body(&p, "Audio own", revision, "save",
+			"audio=own&audio_languages.1=xx&audio_languages.2=en");
+		g_autofree gchar *typed = edit_body(&p, "Audio own", revision, "save", "audio=own&audio_languages=xx");
 
 		reply = post_as(fx, fx->admin, edit, body);
 		g_assert_cmpuint(reply.status, ==, 422);
-		assert_contains(reply.body, "Name at least one language, such as en, or choose another way.");
+		assert_contains(reply.body, "Choose at least one language, or choose another way.");
 		axis_test_reply_clear(&reply);
 		reply = post_as(fx, fx->admin, edit, bad);
+		g_assert_cmpuint(reply.status, ==, 422);
+		assert_contains(reply.body, "A row holds a language that is not in the list. Choose a language from the list.");
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->admin, edit, typed);
 		g_assert_cmpuint(reply.status, ==, 422);
 		assert_contains(reply.body, "A language of the audio check is a two-letter code such as en, de or fr.");
 		axis_test_reply_clear(&reply);
