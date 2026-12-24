@@ -612,7 +612,8 @@ file without reading it, until fewer wait.
 | "A symbolic link: Axis never follows a link" | The file is a link. | Copy the file itself into the folder. |
 | "A folder more than four levels below the import folder" | The folder is too deep. | Move its files up a level or more. |
 | "The file changed while Axis moved it" | A program wrote to the file during the move. Axis put it back under its name. | Nothing: Axis takes it once it stops changing. |
-| "A file named ... is in the folder ... already" | A file has the book's name in the Books folder. Axis never replaces a file by itself. | Move or rename that file, then select **Try the import again**. |
+| "A file named ... is in the folder ... already" | A file has the book's name in the Books folder. Axis never replaces a file by itself. On a disk that ignores case, such as an SMB share or an exFAT disk, a name in other letters is the same name. The file waits as it is, and Axis doesn't move it. | Move or rename that file, then select **Try the import again**. |
+| "Axis could not make the book's folder ... (Permission denied)" | The user that Axis runs as can't write to the Books folder, for example a Compose mount left `:ro`. The file waits as it is. | Let that user write to the Books folder, then select **Try the import again**. |
 | "Axis cannot find the file it was moving" | The file was removed or moved during the move. | Nothing, if you removed it. Otherwise look in the places the reason names. |
 | "The file's ISBN is that of another book than the file says it is" | The ISBN's book doesn't fit the file's own title and authors. A collection often has the ISBN of its first novel. | Select **File it as this book** beside the right one, or **Choose the book** if it isn't there. |
 | "The file says it is ..., which Axis did not find, and its folders name ..." | The folders' names don't fit the file's own title. | Select **File it as this book** beside the right one, or **Choose the book**. |
@@ -724,4 +725,13 @@ file without reading it, until fewer wait.
   included), `tests/test-web-books.c` (the card of two files that say
   nothing) and the fuzz target `fuzz-books-copy`, run for about 17 minutes.
   Not yet run with a built `axisd` or with real files.
+- A file whose book's name is taken, or whose Books folder can't be
+  written, waits as it is through ten runs a minute apart, and **Try the
+  import again** files it once the cause is gone; and a book filed into
+  folders that were there in other letters, on a disk that ignores case, is
+  indexed by the names that the disk lists. Covered by
+  `tests/test-books-import-folder.c` on 2026-12-23, the second with a
+  stand-in for such a disk. A name taken in other letters and folders in
+  other letters were also run once by hand on a tmpfs with casefolding. Not
+  run on an SMB share, an exFAT disk or a Mac's bind mount.
 - The rest of the page wasn't tried in a browser.
