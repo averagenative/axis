@@ -96,7 +96,8 @@ You need:
 
 10. Read **Files left out, and why**. Every file Axis looked at and would not
    convert is here with its reason, for example **Converted with this
-   version already**, **Remembered as not worth it**, **Another
+   version already**, **Remembered as not worth it**, **Would not have
+   been smaller with this version**, **Another
    conversion of it is in flight** or **Kept by hand: Axis does not replace this
    file**. The counts add up, so nothing disappears without a reason.
 11. In **Start, pause, cancel or limit this run**, under **Limits**, set
@@ -265,7 +266,9 @@ because their figures differ.
 
 When runs with the same profile version have converted at least five files
 of a kind, a list made after that corrects the estimates for that kind from
-how large those converted files really are. Each file's **After
+how large those converted files really are. A file that would not have been
+smaller counts too, at its own size
+([When a file would not have been smaller](#when-a-file-would-not-have-been-smaller)). Each file's **After
 (estimated)** says "corrected from N results", with the model's figure, or
 "from the model". The order of the list follows the corrected figures. If a
 corrected estimate shows that a file would save less than the profile's
@@ -278,13 +281,76 @@ corrects what is still to come each time you open the run page, with every
 result there is then, including the run's own.
 
 Some files save nothing: a check rejects the converted file, the conversion
-fails, or the converted file is not smaller by the profile's minimum saving.
+fails, the converted file is not smaller by the profile's minimum saving, or
+it would not have been smaller than the file at all.
 Axis counts each file once, by its latest outcome: a file that failed in
 one run and was converted in a later one counts as converted. A trial's
 result still counts after you switch the run to replacing. When at least
 five files of the profile version have finished in runs,
 **Space on each disk** takes the same share of the files still to come as
 saving nothing, and says what share it took.
+
+## When a file would not have been smaller
+
+Some files do not shrink. A file that is already small for its picture, such
+as a standard-definition H.264 web download at a low bitrate, can come out
+as large as it went in. Axis does not count such a file as a failure.
+
+The worker stops the encode when its output reaches the size of the file.
+It stops it earlier when at least a quarter of the file has been read and
+the output is already 1.1 times as large as what was read. The conversion
+then says "Not converted: the result would not have been smaller than the
+file." and where its encode was stopped. The worker removes what it wrote,
+and the file stays as it was. Check 9, **The saving is worth it**, rejects
+the conversion, and its job succeeds: the **Jobs** page shows no failed job
+to retry, and Axis sends no notice.
+
+Axis remembers the file for that version of the profile:
+
+- The run skips the file with the reason **Would not have been smaller**.
+  The file counts neither as a failure nor as a refusal, so it does not
+  pause the run.
+- A later run with the same version, and a standing run's next look, leave
+  the file out as **Would not have been smaller with this version**.
+- Converting the file from its page with the same version is refused, and
+  the page says why.
+- A new version of the profile tries the file again.
+
+### Files like it are skipped
+
+When files of one season of a series do not shrink, the rest of that season
+usually does not either. A run skips a waiting file, without converting it,
+when all of these are true:
+
+- At least two other files of the same series and season, or of the same
+  TV folder and season, would not have been smaller with the run's version,
+  in this run or in an earlier one.
+- Those files have the same kind of picture as the waiting file: the same
+  encoder, video codec, picture size and bitrate class
+  ([Where the estimates come from](#where-the-estimates-come-from)).
+- The waiting file's bitrate is at most 5% higher than theirs. A file with a
+  higher bitrate has more to give, so the run still converts it.
+
+One file that does not shrink is never enough, and Axis never skips a movie
+this way. Each file skipped this way says how many files it is like and names the
+last of them. Axis does not remember it, so you can still convert it from
+its page. A later run with the same version skips it again, and a new
+version of the profile tries it.
+
+### See what a run skipped
+
+On the run page, the card **Files skipped as the run went, and why** counts
+the files that the run skipped by reason, with their size and what the
+reason means. Select a reason to see its files, each with why it was
+skipped.
+
+### They correct the estimates
+
+A file that would not have been smaller is a result of its kind, at its own
+size. A list made later corrects the estimates for that kind from such files
+as it does from converted ones, once there are five results of the kind. If
+the corrected estimate of a file saves less than the profile's minimum
+saving, the list leaves the file out as "Would not shrink enough".
 
 ## Convert files that Axis keeps
 
@@ -600,6 +666,9 @@ Axis stops a run by itself in a few cases and says why on the run page:
   (the setting **Pause a conversion run after failures in a row**), the run
   pauses. Something they share, such as the profile, a worker or a disk, is
   more likely than bad luck. Look at their conversions, and then resume.
+- When a file would not have been smaller, the run skips it and goes on.
+  This does not count as a failure. See
+  [When a file would not have been smaller](#when-a-file-would-not-have-been-smaller).
 - When a worker pauses after an encoder crash, the run pauses too.
 - When a disk is offline, its files wait ("an offline disk is not a
   failure") and the run goes on with the others.
@@ -638,6 +707,8 @@ is done or paused.
 | "Pause the run to add these files." or "You can add these files once nothing of the run is in flight." | Pause the run, wait for the file in flight to finish, and then select **Add these N files to the run**. |
 | "This run replaces originals: adding the files Axis keeps replaces their originals too" | The run replaces originals, and you did not tick the box. Read the warning on the row, tick **I understand: the originals will be deleted**, and select **Add these N files to the run** again. |
 | "The files Axis keeps were not added, and the run is as it was" | The job that adds them stopped. The run and its list did not change, and the choice is off again. Read the rest of the message, and then select **Add these N files to the run** again. |
+| A file of the run says "Not converted: the result would not have been smaller than the file." | Nothing to do: the file is as it was. The run does not try it again with this version of the profile. See [When a file would not have been smaller](#when-a-file-would-not-have-been-smaller). |
+| A file of the run says "Skipped: 2 files of this season with the same kind of picture ..." | The run expects the file to end the same way as those files. To try it anyway, open the file and convert it from its page. |
 | "Choose one of the orders offered." | Select one of the three choices in **Order of the list**, and select **Make the list** again. |
 | A disk's row in **Space on each disk** says "Not known while it is away" | The disk is offline or not recognized. Look at it under **Storage**. Its files wait, and the run goes on with the other disks. |
 | **Start replacing originals** is missing | The version is locked. "A run with a locked version makes trials until enough have passed, then pauses for you to prove it." |
@@ -688,4 +759,10 @@ is done or paused.
   results. No standing run has taken a real import, and the run page
   (with its list of files held for you) has not been looked at in a
   browser.
+- A file that would not have been smaller, and the files like it, have run
+  in the tests only: a real `axis-worker` with a stand-in for ffmpeg that
+  writes past the file's size, at the limit and early, and runs on
+  generated libraries with the tests standing in for the worker's results.
+  No real encode has been stopped this way, and the card **Files skipped as
+  the run went, and why** has not been looked at in a browser.
 - Planned and not built yet: a per-disk read limit.

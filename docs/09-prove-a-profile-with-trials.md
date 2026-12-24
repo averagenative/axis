@@ -88,6 +88,12 @@ that load again by itself. Downloads, imports and scans go on.
    The first check that fails rejects the file, removes it and leaves the
    original as it was. The state then says **Rejected by a check**.
 
+   When the output would not have been smaller than the original, the
+   worker stops the encode before it ends, and check 9 rejects it with
+   "Not converted: the result would not have been smaller than the file."
+   Axis does not try that file again with this version of the profile. See
+   [When a file would not have been smaller](10-convert-a-whole-library.md#when-a-file-would-not-have-been-smaller).
+
    Axis judges a trial against the plan it gave the worker. If you change a
    setting such as **Software encoders' preset**, or the worker measures its
    encoders again, while the trial waits for its checks, the trial is still
@@ -186,6 +192,7 @@ Keep in mind:
 | "The file is gone" | The file is not on the disk any more. For a trial, it was removed or its time ran out; convert the film again for a new trial. |
 | **Refused: a condition did not hold** | Read the conditions on the conversion's page. A common one is the playback verdict not being safe. The link under the refusal opens **Playback verdicts**, which names the devices behind it. If the verdict stays **Unknown**, an administrator can accept it there ([Accept an unknown verdict](08-see-what-converting-would-save.md#accept-an-unknown-verdict)). |
 | **Rejected by a check** | Open the conversion and read the failed check and "What was found". Nothing was changed. |
+| "Not converted: the result would not have been smaller than the file." | The file is already small for its picture. Nothing was changed, and its job succeeded. Try the profile on another file. |
 | "Kept by hand: Axis does not replace this file." | You keep the file by hand. To convert it and leave it kept, tick **Also convert files Axis keeps** on the confirmation. To stop keeping it, select **Stop keeping it by hand** or **Let Axis upgrade it again** on its page. |
 | **Failed**, "Not judged: ..." | Axis changed between the encode and the checks, so it could not judge the file against the plan it gave. Nothing was changed, and the profile can still be proven. Convert the file again. |
 | **Waiting for a worker** forever | No worker can reach the disk, or conversion work is paused after a restart. Open **Conversion workers**, and select **Resume conversion work**. |
@@ -203,6 +210,8 @@ Keep in mind:
 - Before that, a first trial on real hardware did not finish its checks.
   Check 4 was then changed to compare what the picture means (an untagged
   range is limited range) and the check messages name what differed.
+- The stop of an encode whose output would not have been smaller has run in
+  the tests only, with a real `axis-worker` and a stand-in for ffmpeg.
 - Proving a version, replacing an original and the recycle folder have
   run in the tests only. No original in a real library has been replaced.
 - Playing a file or a trial (ranges, HEAD, the links for a media player,

@@ -107,7 +107,7 @@ Also on the page: a run of trials frees nothing until it is switched to replacin
 
 ## Not smaller
 
-Added 2026-12-24 (`not-smaller-not-failed`, migration `20261224121610_conversion_not_smaller`). A conversion whose output would not have been smaller than the file is an outcome of the file, not a failure. Before this, the encoder ran until the size limit (`RLIMIT_FSIZE`, the source's size) stopped it with `SIGXFSZ`, and the worker reported a failure: a Failed job with Retry, a run entry `failed`, one more in `failed_in_row`. A run of a kind of file that does not shrink (an SD H.264 web download at a low bitrate, for example) paused itself after four such files, each after a full encode.
+Added 2026-12-24 (`not-smaller-not-failed`, migration `20261224121610_conversion_not_smaller`). A conversion whose output would not have been smaller than the file is an outcome of the file, not a failure. Before this, the encoder ran until the size limit (`RLIMIT_FSIZE`, the source's size) stopped it with `SIGXFSZ`, and the worker reported a failure: a Failed job with Retry, a run entry `failed`, one more in `failed_in_row`. A run of a kind of file that does not shrink (an SD H.264 web download at a low bitrate, for example) paused itself after a few such files (`convert.run_failures`), each after a full encode.
 
 ### What the worker reports
 
