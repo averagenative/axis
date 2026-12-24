@@ -196,3 +196,30 @@ axis_disc_language_terminological(const gchar *two)
 	}
 	return three;
 }
+
+const gchar *const *
+axis_disc_language_codes(void)
+{
+	static gsize once = 0;
+	static const gchar *codes[G_N_ELEMENTS(languages) + 1];
+
+	if (g_once_init_enter(&once)) {
+		guint n = 0;
+		guint i;
+		guint j;
+
+		for (i = 0; i < G_N_ELEMENTS(languages); i++) {
+			gboolean again = FALSE;
+
+			/* A withdrawn code shares its three-letter form with the
+			 * code that replaced it, which comes first. */
+			for (j = 0; j < i && !again; j++)
+				again = strcmp(languages[j].three, languages[i].three) == 0;
+			if (!again)
+				codes[n++] = languages[i].two;
+		}
+		codes[n] = NULL;
+		g_once_init_leave(&once, 1);
+	}
+	return codes;
+}

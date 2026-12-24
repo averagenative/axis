@@ -74,6 +74,12 @@ axis_region_country_name(const gchar *code);
 const gchar *
 axis_region_language_two(const gchar *code);
 
+/* Every language Axis names, as ISO 639-1 codes in the alphabetical order
+ * of their names ("English" before "French"), ended by %NULL (static): what
+ * a list of languages offers to choose from. */
+const gchar *const *
+axis_region_language_choices(void);
+
 /* "German" for "de" or "ger"; %NULL when not known. */
 const gchar *
 axis_region_language_name(const gchar *code);

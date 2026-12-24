@@ -200,6 +200,36 @@ axis_region_language_name(const gchar *code)
 	return two != NULL ? axis_disc_language_name(two) : NULL;
 }
 
+static gint
+by_language_name(
+	gconstpointer a,
+	gconstpointer b
+){
+	const gchar *x = axis_disc_language_name(*(const gchar *const *)a);
+	const gchar *y = axis_disc_language_name(*(const gchar *const *)b);
+
+	return g_ascii_strcasecmp(x, y);
+}
+
+const gchar *const *
+axis_region_language_choices(void)
+{
+	static gsize once = 0;
+	static const gchar **sorted = NULL;
+
+	if (g_once_init_enter(&once)) {
+		const gchar *const *codes = axis_disc_language_codes();
+		guint n = g_strv_length((gchar **)codes);
+		const gchar **list = g_new0(const gchar *, n + 1);
+
+		memcpy(list, codes, n * sizeof(codes[0]));
+		qsort(list, n, sizeof(list[0]), by_language_name);
+		sorted = list;
+		g_once_init_leave(&once, 1);
+	}
+	return sorted;
+}
+
 gchar *
 axis_region_languages_words(
 	const gchar *const *codes,
@@ -243,10 +273,10 @@ static const AxisSettingInfo setting_table[] = {
 	  "titles and summaries are asked for in its spelling of the first language below. The settings that follow "
 	  "this say so on their own cards.", 0, "US", 0, 0, 0, 0, country_choices },
 	{ AXIS_REGION_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages you want",
-	  "Two-letter codes (en, de, fr), one per line, the one you want most first. The languages wanted in movie, "
-	  "TV and book releases, Discover's first languages, the language of titles and summaries and the check below "
-	  "follow these, unless each is set on its own. Empty: Axis checks no language, as before this setting "
-	  "existed.", 0, "en", 0, AXIS_REGION_MAX_LANGUAGES, 0, 0, NULL },
+	  "Choose them by name, the one you want most first. The languages wanted in movie, TV and book releases, "
+	  "Discover's first languages, the language of titles and summaries and the check below follow these, unless "
+	  "each is set on its own. None in the first row: Axis checks no language, as before this setting existed.",
+	  AXIS_SETTING_LANGUAGES, "en", 0, AXIS_REGION_MAX_LANGUAGES, 0, 0, NULL },
 	{ AXIS_REGION_SETTING_AUDIO, AXIS_SETTING_BOOLEAN, "Hold an import whose audio is in none of these languages",
 	  "At the import of a movie or an episode, Axis reads the languages of the file's audio. A file with no audio in "
 	  "a language above, and none in the title's original language, waits for you on its import's page, where you "

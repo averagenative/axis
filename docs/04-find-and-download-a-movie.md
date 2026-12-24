@@ -882,9 +882,10 @@ A quality profile can say otherwise for its titles:
      you want, and the check on or off, are the installation's.
    - **Do not check**: a file of this profile's titles is imported whatever
      its audio is.
-   - **Check against these languages**: type the profile's own languages in
-     **Languages for this profile's check**, such as `ja, en`. They count
-     whatever **Region and language** says, also when its check is off.
+   - **Check against these languages**: choose the profile's own languages by
+     name in **Languages for this profile's check**, such as **Japanese**
+     in **First language** and **English** in **Second language**. They
+     count whatever **Region and language** says, also when its check is off.
 
 3. Select **Save this quality profile**. The profile's page says which it
    is under **Audio language at import**.
@@ -1125,7 +1126,8 @@ itself.
   `add-region-rule`) have run in the tests only, with made-up titles, a
   stand-in for TMDb and a script that stands in for ffprobe. No real file's
   audio has been read for the check, and no real dubbed release has been
-  held.
+  held. The languages of the profile's own check are chosen by name in
+  rows; that form was looked at in the tests only.
 - The search that asks each kind at once, a search of one kind that does not
   wait for the others, and the **Books** section of **All** that arrives
   after the movies and TV have run in the tests only, with made-up titles

@@ -343,12 +343,63 @@ test_migration(Fixture *fx, gconstpointer data)
 	axis_test_db_exec(fx->db, "INSERT INTO setup_step (step, choice, changed_by) VALUES ('region', 'skipped', 'root')");
 }
 
+/* The flag of a list of languages, in a table. */
+static gboolean
+chosen_by_name(
+	const AxisSettingInfo *table,
+	const gchar           *key
+){
+	guint i;
+
+	for (i = 0; table != NULL && table[i].key != NULL; i++) {
+		if (strcmp(table[i].key, key) == 0)
+			return table[i].type == AXIS_SETTING_STRING_LIST && (table[i].flags & AXIS_SETTING_LANGUAGES) != 0;
+	}
+	return FALSE;
+}
+
+/* Spec (region-language-names): what a list of languages offers is every
+ * language Axis names, once, in the alphabetical order of the names, with
+ * the withdrawn codes left out; the lists that follow Region and language
+ * are all chosen by name. */
+static void
+test_choices(void)
+{
+	const gchar *const *choices = axis_region_language_choices();
+	guint n = g_strv_length((gchar **)choices);
+	gboolean english = FALSE;
+	guint i;
+
+	g_assert_cmpuint(n, >, 150);
+	for (i = 0; i < n; i++) {
+		const gchar *name = axis_region_language_name(choices[i]);
+
+		g_assert_nonnull(name);
+		g_assert_cmpuint(strlen(choices[i]), ==, 2);
+		g_assert_cmpstr(axis_region_language_two(choices[i]), ==, choices[i]);
+		if (i > 0)
+			g_assert_cmpint(g_ascii_strcasecmp(axis_region_language_name(choices[i - 1]), name), <, 0);
+		english = english || strcmp(choices[i], "en") == 0;
+	}
+	g_assert_true(english);
+	g_assert_false(g_strv_contains(choices, "iw"));
+	g_assert_false(g_strv_contains(choices, "ji"));
+	g_assert_false(g_strv_contains(choices, "in"));
+	g_assert_cmpstr(axis_region_language_name(choices[0]), ==, "Abkhazian");
+
+	g_assert_true(chosen_by_name(axis_region_setting_table(), AXIS_REGION_SETTING_LANGUAGES));
+	g_assert_true(chosen_by_name(axis_movies_get_module()->settings, AXIS_MOVIES_SETTING_LANGUAGES));
+	g_assert_true(chosen_by_name(axis_tv_get_module()->settings, AXIS_TV_SETTING_LANGUAGES));
+	g_assert_true(chosen_by_name(axis_discover_get_setting_table(), AXIS_DISCOVER_SETTING_LANGUAGES));
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/region/defaults", test_defaults);
 	g_test_add_func("/region/codes", test_codes);
+	g_test_add_func("/region/choices", test_choices);
 	g_test_add_func("/region/followers", test_followers);
 	AXIS_TEST_ADD_DB_CASE("/region/migration", Fixture, NULL, test_migration);
 	return g_test_run();

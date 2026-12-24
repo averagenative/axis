@@ -76,9 +76,9 @@ static const AxisSettingInfo settings_table[] = {
 	  "other for one series. A series already added keeps its numbering, and a series managed where its files "
 	  "are keeps the numbering they were read under.", 0, "tmdb", 0, 0, 0, 0, source_choices },
 	{ AXIS_TV_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages wanted in TV releases",
-	  "Two-letter codes (en, de, fr), one per line. A release that names its languages, none of them wanted and "
-	  "with no multi-language mark, is rejected. Empty: no check. Follows Region and language until it is set "
-	  "here.", 0, NULL, 0, 16, 0, 0, NULL },
+	  "Choose them by name. A release that names its languages, none of them wanted and "
+	  "with no multi-language mark, is rejected. None in the first row: no check. Follows Region and language "
+	  "until it is set here.", AXIS_SETTING_LANGUAGES, NULL, 0, 16, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
