@@ -407,7 +407,8 @@ read_json_value(
 			return refuse(error, "invalid", p->name, "The list has %" G_GINT64_FORMAT " to %" G_GINT64_FORMAT " items.",
 				p->min, p->max);
 		if (p->item_type == AXIS_API_TYPE_WORD) {
-			GPtrArray *words = g_ptr_array_new();
+			/* (The words are freed with the list when an item is refused.) */
+			GPtrArray *words = g_ptr_array_new_with_free_func(g_free);
 
 			for (i = 0; i < axis_json_length(node); i++) {
 				const gchar *word = NULL;
