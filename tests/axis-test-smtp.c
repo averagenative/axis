@@ -427,12 +427,20 @@ serve(Session *s)
 		} else if (strcmp(upper, "DATA") == 0) {
 			const gchar *answer = s->script.data != NULL ? s->script.data : "354 Go ahead\r\n";
 
-			if (!put(s, answer))
+			/* The answer that comes too early goes out in one write with the
+			 * 354: written after it, it raced the client, which looks for it
+			 * without waiting just before it ends the message, and on a
+			 * loaded machine arrived only after that look. */
+			if (g_str_has_prefix(answer, "354") && misbehaves(s) && s->script.data_early != NULL) {
+				g_autofree gchar *both = g_strconcat(answer, s->script.data_early, NULL);
+
+				if (!put(s, both))
+					return;
+			} else if (!put(s, answer)) {
 				return;
+			}
 			if (!g_str_has_prefix(answer, "354"))
 				continue;
-			if (misbehaves(s) && !put(s, s->script.data_early))
-				return;
 			if (!read_data(s) || !answer_end(s))
 				return;
 		} else if (strcmp(upper, "QUIT") == 0) {
