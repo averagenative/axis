@@ -490,6 +490,8 @@ test_viewer(Fixture *fx, gconstpointer data)
 	 * search, and no button for one. */
 	assert_contains(reply.body, "This Axis does not search for books.");
 	assert_lacks(reply.body, "Search now");
+	/* The button to its settings is an administrator's. */
+	assert_lacks(reply.body, "Book settings");
 	assert_contains(reply.body, "<code>9780000000019</code>");
 	/* No library folder: said, with no link a viewer cannot use. */
 	assert_contains(reply.body, "<dd>None yet: a book can wait without one, and needs one before Axis searches for it</dd>");
@@ -690,6 +692,13 @@ test_attribution(Fixture *fx, gconstpointer data)
 	assert_contains(reply.body, "aria-label=\"The Saltmere Ledger in Books, Wanted: open it\"");
 	assert_contains(reply.body, ">Wanted</a>");
 	assert_lacks(reply.body, "aria-label=\"Add The Saltmere Ledger\"");
+	axis_test_reply_clear(&reply);
+
+	/* An administrator's page leads to its settings card with a button. */
+	reply = get_as(fx, fx->admin, page);
+	g_assert_cmpuint(reply.status, ==, 200);
+	assert_contains(reply.body, "<a class=\"button button-small\" href=\"#settings\">Book settings</a>");
+	assert_contains(reply.body, "id=\"settings\"");
 	axis_test_reply_clear(&reply);
 
 	/* Changed: not monitored, then the state says so. */
