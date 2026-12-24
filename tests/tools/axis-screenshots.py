@@ -76,7 +76,9 @@ For each entry and width the tool writes, into --out:
 and measures the page: the HTTP status of the document, whether it scrolls
 sideways, the elements whose right edge passes the viewport (elements inside
 a box that scrolls or clips sideways are counted separately), tap targets
-under 44 CSS px, and the smallest text.  The results go to report.json and
+under 44 CSS px, the headings and labels cut with an ellipsis (a stacked
+table's heading before a cell among them), and the smallest text.  The
+results go to report.json and
 report.txt in --out, and a summary is printed at the end, the pages that
 are wider than the phone screen first.
 
@@ -794,6 +796,30 @@ MEASURE_JS = r"""
         inline: style(el).display === 'inline' });
   }
 
+  // Labels and headings cut with an ellipsis (action-rows): a heading, a
+  // label, a button or a link drawn as one whose text is wider than its
+  // box while its text-overflow is ellipsis, and a stacked table's heading
+  // before a cell (its ::before) that does not fit its column of headings.
+  const cut = [];
+  const canvas = document.createElement('canvas').getContext('2d');
+  for (const el of body.querySelectorAll('h1, h2, h3, h4, th, label, legend, summary, button, a.button, td[data-label]')) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1 || invisible(el)) continue;
+    if (el.matches('td[data-label]')) {
+      const b = getComputedStyle(el, '::before');
+      if (b.content === 'none' || b.textOverflow !== 'ellipsis' || b.whiteSpace !== 'nowrap') continue;
+      canvas.font = b.fontWeight + ' ' + b.fontSize + ' ' + b.fontFamily;
+      const need = canvas.measureText(el.getAttribute('data-label')).width;
+      if (need > parseFloat(b.width) + 0.5)
+        cut.push({ path: path(el), text: clean(el.getAttribute('data-label')), width: round(parseFloat(b.width)),
+          needs: round(need), part: 'heading before the cell' });
+      continue;
+    }
+    if (style(el).textOverflow !== 'ellipsis' || el.scrollWidth <= el.clientWidth + 1) continue;
+    cut.push({ path: path(el), text: clean(el.innerText || el.textContent), width: el.clientWidth,
+      needs: el.scrollWidth, part: 'text' });
+  }
+
   // The header: where each of its parts is, which of them overlap, which
   // reach past the screen's edges, and how many lines the search box, the
   // bell, the running-jobs indicator and the user's corner are on.
@@ -867,6 +893,7 @@ MEASURE_JS = r"""
     overflow: { count: offenders.length, examples: overflow },
     contained_overflow: { boxes: boxes.size, examples: contained },
     tap_targets: { visible: taps, small: smallTaps.length, examples: smallTaps.slice(0, examples) },
+    cut_labels: { count: cut.length, examples: cut.slice(0, examples) },
     text: {
       min_font_px: minFont === null ? null : round(minFont),
       min_font_at: minFontAt,
@@ -1372,6 +1399,10 @@ def report_text(meta, records):
         for x in tt["examples"]:
             inline = " (inline)" if x["inline"] else ""
             out.append(f"  {x['width']:>6} x {x['height']:<6} {x['path']} \"{x['text']}\"{inline}")
+        cl = m.get("cut_labels") or {"count": 0, "examples": []}
+        out.append(f"headings and labels cut with an ellipsis: {cl['count']}")
+        for x in cl["examples"]:
+            out.append(f"  {x['needs']:>6} px in {x['width']:<6} {x['path']} \"{x['text']}\" ({x['part']})")
         tx = m["text"]
         where = f" ({tx['min_font_at']['path']} \"{tx['min_font_at']['text']}\")" if tx["min_font_at"] else ""
         out.append(f"smallest text: {tx['min_font_px']} px{where}; "
@@ -1418,6 +1449,9 @@ def summary(records, report_path, fatal):
                      + ", ".join(f"{r['name']} {r['measure']['tap_targets']['small']}" for r in phone))
         lines.append(f"Phone elements with text under {SMALL_TEXT} px: "
                      + ", ".join(f"{r['name']} {r['measure']['text']['small_elements']}" for r in phone))
+        cut = [r for r in phone if (r["measure"].get("cut_labels") or {}).get("count")]
+        lines.append("Phone headings and labels cut with an ellipsis: "
+                     + (", ".join(f"{r['name']} {r['measure']['cut_labels']['count']}" for r in cut) or "none"))
     if fatal:
         lines.append(f"Stopped early: {fatal}")
     done = sum(1 for r in records if r["captured"])

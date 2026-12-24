@@ -356,7 +356,7 @@ Choose **Send a test** on a destination's line. Axis sends a made-up
 notice to that destination alone (a disk named "Example disk" that is
 offline; its link opens the Notices page), and shows what the destination
 answered
-above the table and in the table's column **What it last answered**, such as
+above the table and in the table's column **Last answer**, such as
 "The server answered 200, 3 minutes ago, a test". The button is there only
 while **Webhook notifier** is on.
 
@@ -644,7 +644,7 @@ nowhere else.
 Each destination is tracked on its own. When one takes an event and another
 does not answer, only the other is sent it again. A destination that gave the
 event up, such as one that answered 404, is not sent it again either. The
-**What it last answered** column shows the last answer of each destination,
+**Last answer** column shows the last answer of each destination,
 and the plugin's own page shows what each answered to an event, such as
 "Phone: The server answered 200. Chat: The server answered 404, given up.",
 and at a later try "Chat: Given up at an earlier attempt, when the server
