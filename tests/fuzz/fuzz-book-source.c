@@ -21,8 +21,17 @@
  *    every search, no more fields than a search may have, and checksums, a
  *    year and an ISBN of their forms;
  *  - a search of a usable definition ends in good time;
- *  - no problem said holds the source's key, nor does a result, nor a request
- *    to a host that is not the source's.
+ *  - no problem said holds the source's key once the module has blanked it
+ *    out as it does before anything is kept or logged
+ *    (axis_books_source_key_blanked()), in any case of letters, nor does a
+ *    result, nor a request to a host that is not the source's: the answer
+ *    may give the key back (as a host, in a title), and only a definition
+ *    that writes the key out itself is passed by;
+ *  - what the module takes of a result (axis_books_source_take_result()) is
+ *    what the table of a source's releases takes: a name of 1 to 300
+ *    characters without a control character, a title of 1 to 300, authors
+ *    of 1 to 300, a language of 1 to 40, a format of the ebook formats, and
+ *    checksums and an ISBN of their forms.
  */
 
 #include <glib.h>
@@ -32,7 +41,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/axis-http-blank.h"
 #include "indexer/def/axis-def-source.h"
+#include "modules/books/axis-books-source-take.h"
 
 #define KEY "k3y-of-a-member-77"
 #define SEPARATOR "%%%%"
@@ -49,13 +60,40 @@ fail(int line)
 	abort();
 }
 
+/* What the engine said, as the module keeps it: with the key blanked out. */
 static void
 check_said(const gchar *problem)
 {
+	g_autofree gchar *kept = NULL;
+
 	if (problem == NULL)
 		return;
-	if (!g_utf8_validate(problem, -1, NULL) || strstr(problem, KEY) != NULL)
+	if (!g_utf8_validate(problem, -1, NULL))
 		fail(__LINE__);
+	kept = axis_books_source_key_blanked(g_strdup(problem), KEY);
+	if (axis_http_holds_secret(kept, KEY, TRUE))
+		fail(__LINE__);
+}
+
+/* A column of the table of a source's releases: NULL, or 1 to @most
+ * characters of UTF-8 (without a control character with @plain). */
+static gboolean
+column_ok(
+	const gchar *text,
+	glong        most,
+	gboolean     plain
+){
+	const gchar *p;
+
+	if (text == NULL)
+		return TRUE;
+	if (!g_utf8_validate(text, -1, NULL) || text[0] == '\0' || g_utf8_strlen(text, -1) > most)
+		return FALSE;
+	for (p = text; plain && *p != '\0'; p++) {
+		if (((guchar)*p >= 0x01 && (guchar)*p <= 0x1f) || *p == 0x7f)
+			return FALSE;
+	}
+	return TRUE;
 }
 
 static void
@@ -164,7 +202,8 @@ check_host(
 			return;
 	}
 	/* (Of the source's own hosts, one may be asked with its key.) */
-	if (!request->bare || strstr(request->path, KEY) != NULL)
+	if (!request->bare || axis_http_holds_secret(request->path, KEY, TRUE) ||
+	    axis_http_holds_secret(request->host, KEY, TRUE))
 		fail(__LINE__);
 }
 
@@ -184,8 +223,37 @@ check_fields(const AxisDefSourceResult *result)
 		fail(__LINE__);
 	g_hash_table_iter_init(&iter, result->fields);
 	while (g_hash_table_iter_next(&iter, NULL, &value)) {
-		if (strlen(value) > AXIS_DEF_SOURCE_MAX_VALUE || strstr(value, KEY) != NULL)
+		if (strlen(value) > AXIS_DEF_SOURCE_MAX_VALUE || axis_http_holds_secret(value, KEY, TRUE))
 			fail(__LINE__);
+	}
+	if (axis_http_holds_secret(result->title, KEY, TRUE) || axis_http_holds_secret(result->authors, KEY, TRUE) ||
+	    axis_http_holds_secret(result->language, KEY, TRUE) || axis_http_holds_secret(result->id, KEY, TRUE))
+		fail(__LINE__);
+}
+
+/* What the module stores of @result once it took it
+ * (axis_books_source_take_result()), with its @name, as the table of a
+ * source's releases takes it. */
+static void
+check_taken(
+	const AxisDefSourceResult *result,
+	const gchar               *name
+){
+	static const gchar *const formats[] = { "epub", "kepub", "azw3", "azw", "mobi", "pdf", NULL };
+	const gchar *p;
+
+	if (!column_ok(name, 300, TRUE) || name == NULL || !column_ok(result->title, 300, FALSE) ||
+	    result->title == NULL || !column_ok(result->authors, 300, FALSE) || !column_ok(result->language, 40, FALSE))
+		fail(__LINE__);
+	if (result->format != NULL && !g_strv_contains(formats, result->format))
+		fail(__LINE__);
+	if (result->isbn != NULL) {
+		if (strlen(result->isbn) != 13 || (strncmp(result->isbn, "978", 3) != 0 && strncmp(result->isbn, "979", 3) != 0))
+			fail(__LINE__);
+		for (p = result->isbn; *p != '\0'; p++) {
+			if (!g_ascii_isdigit(*p))
+				fail(__LINE__);
+		}
 	}
 }
 
@@ -272,9 +340,14 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 	if (size > AXIS_DEF_MAX_BYTES + 16)
 		return 0;
-	/* (An input that writes the key out may see it said back.) */
-	if (size > 0 && g_strstr_len(text, (gssize)size, KEY) != NULL)
-		return 0;
+	/* (A definition that writes the key out itself may see it said back; an
+	 * answer that gives it back is the source's doing, and is judged.) */
+	{
+		g_autofree gchar *own = g_ascii_strdown(text, (gssize)def_length);
+
+		if (strstr(own, KEY) != NULL)
+			return 0;
+	}
 	source = axis_def_source_load(text, def_length, &problem);
 	if ((source == NULL) != (problem != NULL))
 		fail(__LINE__);
@@ -326,11 +399,22 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			fail(__LINE__);
 		check_fields(result);
 		if (!g_utf8_validate(name, -1, NULL) || g_utf8_strlen(name, -1) > AXIS_INDEXER_NAME_MAX_CHARS ||
-		    strstr(name, KEY) != NULL)
+		    axis_http_holds_secret(name, KEY, TRUE))
 			fail(__LINE__);
 	}
 	if (results->len > 0) {
 		run_fetch(&site, ((const AxisDefSourceResult *)g_ptr_array_index(results, 0))->fields, body, length);
+		/* (Then what the module takes of each, as it is stored: it may change
+		 * a result's format and language.) */
+		for (i = 0; i < results->len; i++) {
+			AxisDefSourceResult *result = g_ptr_array_index(results, i);
+			g_autofree gchar *name = NULL;
+
+			if (!axis_books_source_take_result(result))
+				continue;
+			name = axis_def_source_result_name(result, "publicshelf 1a2b3c4d");
+			check_taken(result, name);
+		}
 	} else {
 		g_autoptr(GHashTable) fields = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 

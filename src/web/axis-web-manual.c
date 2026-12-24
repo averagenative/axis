@@ -1625,6 +1625,9 @@ confirm_page(
 
 		ADD(card, axis_web_storage_text("manual-sentence", sentence));
 	}
+	/* What Axis cannot tell about it, in the module's words. */
+	if (p->caution != NULL)
+		ADD(card, axis_web_browser_warning(p->caution));
 	/* A release its search took to fill only what has no file (a series'
 	 * season pack: season-pack-fills-holes), which the list says in its
 	 * words: this grab is not that one, and says so before it replaces. */

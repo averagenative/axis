@@ -10,6 +10,7 @@
 #include "core/axis-http.h"
 #include "modules/books/axis-books-private.h"
 #include "modules/books/axis-books-source.h"
+#include "modules/books/axis-books-source-take.h"
 
 G_BEGIN_DECLS
 
@@ -546,12 +547,7 @@ axis_books_source_ways_ready(
 	gint64                     *until_us
 );
 
-/* Settles what a source said of @result in Axis's words: its format's name,
- * and its language's code when Axis knows it.  %FALSE for one that states a
- * format that is no ebook's Axis takes (a comic, an audio book, an archive):
- * it is left out, like an indexer's result of another category. */
-gboolean
-axis_books_source_take_result(AxisDefSourceResult *result);
+/* axis_books_source_take_result(): modules/books/axis-books-source-take.h. */
 
 G_END_DECLS
 

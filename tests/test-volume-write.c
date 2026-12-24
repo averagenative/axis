@@ -2154,6 +2154,83 @@ test_import_stage(Fixture *fx, gconstpointer data)
 	close(folder);
 }
 
+/* The adversarial check of Books, part C, finding 2: a folder opened by one
+ * name and listed by another, as on a disk that ignores case or Unicode
+ * form, is known by the name its parent lists; the name asked for when the
+ * parent lists that very name (two folders that differ by case, on a disk
+ * that keeps case), and when it lists nothing that is the folder.  With the
+ * write layer's stand-in for such a disk, making "Ann Example" where "ann
+ * example" is opens that one and says its name. */
+static void
+test_listed_name(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(AxisVolumeGuard) guard = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *listed = NULL;
+	g_autofree gchar *name = NULL;
+	gboolean created = TRUE;
+	guint64 ino = 0;
+	struct stat st;
+	gint movies;
+	gint fd;
+
+	if (fx->t == NULL)
+		return;
+	guard = guard_of(fx);
+	movies = open_dir(guard, "Movies");
+	g_assert_cmpint(mkdirat(movies, "ann example", 0755), ==, 0);
+	g_assert_cmpint(mkdirat(movies, "Cafe\xcc\x81 Owner", 0755), ==, 0);
+	/* Listed by other letters, and in another Unicode form. */
+	fd = openat(movies, "ann example", O_RDONLY | O_DIRECTORY);
+	g_assert_cmpint(fd, >=, 0);
+	name = axis_volume_write_listed_name(movies, "Ann Example", fd);
+	g_assert_cmpstr(name, ==, "ann example");
+	g_clear_pointer(&name, g_free);
+	name = axis_volume_write_listed_name(movies, "ann example", fd);
+	g_assert_cmpstr(name, ==, "ann example");
+	g_clear_pointer(&name, g_free);
+	/* (Not the folder: the name asked for.) */
+	name = axis_volume_write_listed_name(movies, "Movie (2001)", fd);
+	g_assert_cmpstr(name, ==, "Movie (2001)");
+	g_clear_pointer(&name, g_free);
+	close(fd);
+	fd = openat(movies, "Cafe\xcc\x81 Owner", O_RDONLY | O_DIRECTORY);
+	g_assert_cmpint(fd, >=, 0);
+	name = axis_volume_write_listed_name(movies, "CAF\xc3\x89 OWNER", fd);
+	g_assert_cmpstr(name, ==, "Cafe\xcc\x81 Owner");
+	g_clear_pointer(&name, g_free);
+	close(fd);
+	/* Two folders that differ by case on this disk: each its own. */
+	g_assert_cmpint(mkdirat(movies, "Ann Example", 0755), ==, 0);
+	fd = openat(movies, "Ann Example", O_RDONLY | O_DIRECTORY);
+	g_assert_cmpint(fd, >=, 0);
+	name = axis_volume_write_listed_name(movies, "Ann Example", fd);
+	g_assert_cmpstr(name, ==, "Ann Example");
+	g_clear_pointer(&name, g_free);
+	close(fd);
+	g_assert_cmpint(unlinkat(movies, "Ann Example", AT_REMOVEDIR), ==, 0);
+	/* Made through the stand-in for a disk that ignores case. */
+	axis_volume_write_test_fold_case(TRUE);
+	fd = axis_volume_write_mkdir_listed(guard, movies, "Ann Example", 0755, &created, &ino, NULL, &listed, &error);
+	axis_volume_write_test_fold_case(FALSE);
+	g_assert_no_error(error);
+	g_assert_cmpint(fd, >=, 0);
+	g_assert_false(created);
+	g_assert_cmpstr(listed, ==, "ann example");
+	g_assert_cmpint(fstatat(movies, "ann example", &st, AT_SYMLINK_NOFOLLOW), ==, 0);
+	g_assert_cmpuint((guint64)st.st_ino, ==, ino);
+	g_assert_cmpint(fstatat(movies, "Ann Example", &st, AT_SYMLINK_NOFOLLOW), ==, -1);
+	close(fd);
+	g_clear_pointer(&listed, g_free);
+	/* A folder made now: the name asked for. */
+	fd = axis_volume_write_mkdir_listed(guard, movies, "Bo Sample", 0755, &created, NULL, NULL, &listed, &error);
+	g_assert_no_error(error);
+	g_assert_true(created);
+	g_assert_cmpstr(listed, ==, "Bo Sample");
+	close(fd);
+	close(movies);
+}
+
 #define ADD(name, func) g_test_add("/storage/write/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
 int
@@ -2173,6 +2250,7 @@ main(int argc, char **argv)
 	ADD("unlink-beside", test_unlink_beside);
 	ADD("rename-and-restore", test_rename_and_restore);
 	ADD("import-stage", test_import_stage);
+	ADD("listed-name", test_listed_name);
 	g_test_add_func("/storage/write/replaced-mounts", test_replaced_mounts);
 	return g_test_run();
 }

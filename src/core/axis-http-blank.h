@@ -43,6 +43,29 @@ axis_http_blank_secret(
 	gboolean     any_case
 );
 
+/*
+ * axis_http_blank_spaced:
+ * @text: (transfer full) (nullable): a text that a cleaner has made safe to
+ *   show: its control characters are spaces
+ * @secret: (nullable): what must not be in it
+ *
+ * As axis_http_blank_secret() of @secret whole, with white space and control
+ * characters on both sides passed by: a server that gave the secret back
+ * with a control character inside it, which the cleaner made a space of, or
+ * with a space, has it blanked out all the same.  A secret with fewer than
+ * %AXIS_HTTP_MIN_SECRET_BYTES other bytes is not looked for.  The text is
+ * cleaned first, then blanked: what the cleaner changes inside a secret is
+ * what this passes by.
+ *
+ * Returns: (transfer full) (nullable): @text with each place of @secret as
+ *   "***"
+ */
+gchar *
+axis_http_blank_spaced(
+	gchar       *text,
+	const gchar *secret
+);
+
 /* Whether @text holds @secret whole (one shorter than
  * %AXIS_HTTP_MIN_SECRET_BYTES never), with ASCII letters in either case when
  * @any_case. */

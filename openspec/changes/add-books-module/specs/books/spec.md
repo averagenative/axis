@@ -68,6 +68,14 @@ A release SHALL be a match for a book only when its title, folded, is the work's
 - **WHEN** a search for "The Saltmere Ledger" by Ann Example finds `Bo Sample - The Saltmere Ledger (2020) (epub)`
 - **THEN** the release is refused because no author of the book is named
 
+#### Scenario: The article written after the title
+- **WHEN** a search for "The Saltmere Ledger" by Ann Example finds `Saltmere Ledger, The - Ann Example (2021) (epub)`, from any source
+- **THEN** the release's title is the book's, and it is taken as any match is
+
+#### Scenario: Two works of one title and author
+- **WHEN** the provider lists another work "The Lanternwright" by Ann Example beside the book "The Lanternwright", and a search finds `Ann Example - The Lanternwright (2018) (epub)`
+- **THEN** no search takes the release by itself, a manual search lists it with Grab this one and the reason that names the other work, and the confirmation of Grab this one says that Axis cannot tell which of the two works it is
+
 ### Requirement: Wanted books are searched for without hammering indexers
 Wanted books SHALL be searched on a schedule, at most `books.searches_per_run` (5) in each run, least recently searched first, the time between two searches of one book growing from 6 hours to 7 days while nothing acceptable is found. A book searched 20 times without an acceptable release SHALL need attention, and SHALL be searched weekly from then on. A book with a grab in flight SHALL NOT be searched automatically.
 
