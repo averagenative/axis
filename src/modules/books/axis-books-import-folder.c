@@ -3605,17 +3605,30 @@ not_filed_why(const gchar *reason)
 	return "its book cannot take it now";
 }
 
-/* A file of a person's Force import that was named back: its renames
- * changed its change time and nothing else, so the row takes that, and the
- * next look finds the file as it is recorded.  (Else it would settle and be
- * judged again, and why it was not forced would be gone before the person
- * could read it.  Any other file does settle again, which tries it again.) */
+/* Whether a file given back for @reason waits as it is, for a person or for
+ * what its sentence names (a name taken, a folder that cannot be written, a
+ * record that says nowhere, a book that cannot take it): every reason but a
+ * change of the file itself, which its next look sees and settles again. */
+static gboolean
+waits_as_it_is(const gchar *reason)
+{
+	return g_strcmp0(reason, "changed") != 0 && g_strcmp0(reason, "copy_differs") != 0;
+}
+
+/* A file that was named back and waits as it is (waits_as_it_is()): its
+ * renames changed its change time and nothing else, so the row takes that,
+ * and the next look finds the file as it is recorded.  (Else it would settle
+ * and be claimed, refused and named back again every few minutes for ever,
+ * and why it waits would be gone before the person could read it, as it was
+ * for a person's Force import first.  A file that changed does settle
+ * again, which tries it again.) */
 static gboolean
 keep_values(
 	Run          *run,
 	Item         *item,
 	gint          dir,
 	const gchar  *name,
+	const gchar  *reason,
 	GError      **error
 ){
 	g_autofree gchar *id = int_text(item->id);
@@ -3624,7 +3637,8 @@ keep_values(
 	struct stat st;
 	const gchar *params[2];
 
-	if (item->olds == NULL || fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode))
+	if ((item->olds == NULL && !waits_as_it_is(reason)) || dir < 0 || name == NULL ||
+	    fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode))
 		return TRUE;
 	axis_import_watch_values_of(&st, &now);
 	if (now.dev != item->values.dev || now.ino != item->values.ino || now.size != item->values.size ||
@@ -3669,13 +3683,14 @@ give_back(
 		ino = (guint64)st.st_ino;
 	if (dir >= 0 && name != NULL &&
 	    axis_volume_write_import_unclaim(guard, work, item->claim_name, ino, dir, name, &local))
-		return claim_clear(run, item, error) && keep_values(run, item, dir, name, error) &&
+		return claim_clear(run, item, error) && keep_values(run, item, dir, name, reason, error) &&
 			item_stop(run, item, state, reason, text, error);
 	present = claim_present(work, item->claim_name);
 	if (present == 0) {
 		/* Named back after all (the disk refused only what came after). */
 		g_debug("books: the claimed file %s is no longer in the work area", item->claim_name);
-		return claim_clear(run, item, error) && item_stop(run, item, state, reason, text, error);
+		return claim_clear(run, item, error) && keep_values(run, item, dir, name, reason, error) &&
+			item_stop(run, item, state, reason, text, error);
 	}
 	if (local != NULL)
 		g_warning("books: the claimed file %s was not named back: %s", item->claim_name, local->message);
@@ -3985,6 +4000,19 @@ static const gchar *
 again_of(const Item *item)
 {
 	return item->olds != NULL ? AXIS_BOOKS_IMPORT_FORCE_LABEL : AXIS_BOOKS_IMPORT_TRY_LABEL;
+}
+
+/* What a person reads of a file whose name is taken at the book's place. */
+static gchar *
+name_taken_text(
+	const Folder *folder,
+	const Item   *item,
+	const gchar  *author,
+	const gchar  *title
+){
+	return g_strdup_printf("A file named %s is in the folder %s/%s of %s already, and Axis never replaces a file %s. "
+		"Move or rename that file, then select %s.", item->dest_name, author, title, folder->dest_name,
+		item->olds != NULL ? "that is not one of the book's that the page showed" : "by itself", again_of(item));
 }
 
 /* Why Axis cannot move files out of the folder, for a claim that failed
@@ -4596,6 +4624,23 @@ place(
 			ok = item_stop(run, item, "waiting", "cannot_move", text, error);
 			goto out;
 		}
+		/* A file at the book's place already (one put there by hand since
+		 * the last scan, or one whose name differs only by case on a disk
+		 * that ignores case): nothing is claimed, so the file waits as it
+		 * is until a person moves that file and tries again.  (The move
+		 * looks again below: this is only so that nothing moves.) */
+		if (twin_of(item, folder->dest_root_id) == NULL) {
+			gint at = dest_folder_open(folder, same_disk ? guard : dguard, item, NULL);
+			struct stat taken;
+
+			if (at >= 0 && fstatat(at, item->dest_name, &taken, AT_SYMLINK_NOFOLLOW) == 0) {
+				close_fd(&at);
+				text = name_taken_text(folder, item, author, title);
+				ok = item_stop(run, item, "waiting", "name_taken", text, error);
+				goto out;
+			}
+			close_fd(&at);
+		}
 		if (!hook("identified", item->id))
 			goto out;
 		/* 1. Record the move, then claim it: only while the item is as this
@@ -4747,8 +4792,9 @@ place(
 	tdir = dest_folder(run, folder, same_disk ? guard : dguard, author, title, &flushed, &local);
 	if (tdir < 0) {
 		g_warning("books: no folder for %s: %s", item->dest_name, local->message);
-		ok = give_back(run, folder, item, guard, work, dir, name, ino, "waiting", "dest_unwritable", "Axis could not "
-			"make the book's folder in the destination, so the file stays here.", error);
+		text = g_strdup_printf("Axis could not make the book's folder %s/%s in %s (%s), so the file stays here. Once "
+			"Axis can write there, select %s.", author, title, folder->dest_name, local->message, again_of(item));
+		ok = give_back(run, folder, item, guard, work, dir, name, ino, "waiting", "dest_unwritable", text, error);
 		goto out;
 	}
 	{
@@ -4757,10 +4803,7 @@ place(
 		/* (With a twin, its file has the name: olds_check() looked, and the
 		 * exchange looks again.) */
 		if (twin == NULL && fstatat(tdir, item->dest_name, &taken, AT_SYMLINK_NOFOLLOW) == 0) {
-			g_autofree gchar *shown = g_strdup_printf("A file named %s is in the folder %s/%s of %s already, and Axis "
-				"never replaces a file %s. Move or rename that file, then select %s.", item->dest_name, author, title,
-				folder->dest_name, item->olds != NULL ? "that is not one of the book's that the page showed" :
-				"by itself", again_of(item));
+			g_autofree gchar *shown = name_taken_text(folder, item, author, title);
 
 			ok = give_back(run, folder, item, guard, work, dir, name, ino, "waiting", "name_taken", shown, error);
 			goto out;

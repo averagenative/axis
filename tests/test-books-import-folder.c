@@ -7314,6 +7314,95 @@ test_shared_isbn(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM import_recycle"), ==, 0);
 }
 
+/* ── The adversarial check, part C (section 12) ─────────────────── */
+
+/* The inode and change time of @path, as one text. */
+static gchar *
+inode_and_ctime(const gchar *path)
+{
+	struct stat st;
+
+	g_assert_cmpint(g_lstat(path, &st), ==, 0);
+	return g_strdup_printf("%" G_GUINT64_FORMAT " %" G_GINT64_FORMAT ".%09ld", (guint64)st.st_ino,
+		(gint64)st.st_ctim.tv_sec, (long)st.st_ctim.tv_nsec);
+}
+
+/* Part C, finding 1: a file whose book's name is taken in the Books folder
+ * (a file put there by hand since the last scan), or whose Books folder
+ * cannot be written, waits for a person as it is.  It was claimed, named
+ * back (which changed its change time), seen as changed by the next look,
+ * settled and claimed again, for ever, and its reason was on the page a
+ * third of the time.  Now a taken name moves nothing at all (@data 0); a
+ * Books folder that refuses the book's folder gives the file back once, and
+ * the row keeps the change time that the give-back made (@data 1).  Ten
+ * runs a minute apart change neither the row nor the file, and Try the
+ * import again files it once the cause is gone. */
+static void
+test_waits_as_it_is(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GByteArray) epub = saltmere('W');
+	gboolean unwritable = GPOINTER_TO_INT(data) == 1;
+	const gchar *want = unwritable ? "waiting dest_unwritable" : "waiting name_taken";
+	g_autofree gchar *dropped = inbox_path(fx, "saltmere.epub");
+	g_autofree gchar *filed = shelf_path(fx, FILED);
+	g_autofree gchar *shelf = g_build_filename(fx->disk, SHELF, NULL);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *row = NULL;
+	guint warned;
+	guint i;
+
+	if (unwritable) {
+		if (geteuid() == 0) {
+			g_test_skip("root writes to any folder");
+			return;
+		}
+		axis_test_log_allow(G_LOG_LEVEL_WARNING, "*no folder for*");
+		g_assert_cmpint(g_mkdir_with_parents(shelf, 0755), ==, 0);
+		g_assert_cmpint(g_chmod(shelf, 0555), ==, 0);
+	} else {
+		put(filed, (const guint8 *)"a person's own file", 19);
+	}
+	put(dropped, epub->data, epub->len);
+	if (!unwritable)
+		before = inode_and_ctime(dropped);
+	settle(fx);
+	expect_state(fx, "saltmere.epub", want);
+	expect_text(fx, "saltmere.epub", unwritable ? "Axis could not make the book's folder Ann Example/The Saltmere Ledger"
+		: "A file named The Saltmere Ledger - Ann Example.epub is in the folder");
+	expect_text(fx, "saltmere.epub", "select " AXIS_BOOKS_IMPORT_TRY_LABEL ".");
+	/* (A refused folder: given back once, which is the change time kept.) */
+	if (unwritable)
+		before = inode_and_ctime(dropped);
+	row = q(fx, "SELECT inode || ' ' || ctime_ns || ' ' || id FROM book_import_item WHERE path = 'saltmere.epub'");
+	warned = axis_test_log_count(G_LOG_LEVEL_WARNING, "*no folder for*");
+	g_assert_cmpuint(warned, ==, unwritable ? 1 : 0);
+	for (i = 0; i < 10; i++) {
+		g_autofree gchar *now = NULL;
+
+		later(fx, 60);
+		run(fx);
+		expect_state(fx, "saltmere.epub", want);
+		now = inode_and_ctime(dropped);
+		g_assert_cmpstr(now, ==, before);
+		expect_q(fx, row, "SELECT inode || ' ' || ctime_ns || ' ' || id FROM book_import_item"
+			" WHERE path = 'saltmere.epub'");
+	}
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_WARNING, "*no folder for*"), ==, warned);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_import_item"), ==, 1);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
+	g_assert_true(same_bytes(dropped, epub->data, epub->len));
+	if (unwritable)
+		g_assert_cmpint(g_chmod(shelf, 0755), ==, 0);
+	else
+		g_assert_cmpint(g_unlink(filed), ==, 0);
+	g_assert_true(axis_books_import_item_retry(fx->books, item_of(fx, "saltmere.epub"), "root", &error));
+	g_assert_no_error(error);
+	run(fx);
+	expect_state(fx, "saltmere.epub", "done");
+	g_assert_true(same_bytes(filed, epub->data, epub->len));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -7497,6 +7586,10 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/says-nothing/parts", Fixture, GINT_TO_POINTER(1), test_pdf_folder);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/says-nothing/alone", Fixture, GINT_TO_POINTER(2), test_pdf_folder);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/shared-isbn", Fixture, NULL, test_shared_isbn);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/waits-as-it-is/name-taken", Fixture, GINT_TO_POINTER(0),
+		test_waits_as_it_is);
+	AXIS_TEST_ADD_DB_CASE("/books/import-folder/waits-as-it-is/folder-unwritable", Fixture, GINT_TO_POINTER(1),
+		test_waits_as_it_is);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/worse-and-none", Fixture, NULL, test_force_worse_and_none);
 	AXIS_TEST_ADD_DB_CASE("/books/import-folder/force/retention", Fixture, GINT_TO_POINTER(FORCE_OTHER_NAME),
 		test_force_retention);
