@@ -8,12 +8,27 @@
 
 #include <string.h>
 
+#include "core/axis-http-blank.h"
+
+/* The passes of the blanking: one finds the secrets, a second finds none
+ * (another one only when a blank's "***" made a part with its neighbours). */
+#define BLANK_PASSES 4
+
+static void
+wipe_free(gchar *text)
+{
+	if (text != NULL) {
+		memset(text, 0, strlen(text));
+		g_free(text);
+	}
+}
+
 void
 axis_mail_reply_free(AxisMailReply *reply)
 {
 	if (reply == NULL)
 		return;
-	g_free(reply->text);
+	wipe_free(reply->whole_text);
 	if (reply->lines != NULL)
 		g_ptr_array_unref(reply->lines);
 	g_free(reply);
@@ -52,7 +67,70 @@ axis_mail_clean_text(
 	}
 	g_strstrip(out->str);
 	out->len = strlen(out->str);
+	memset(valid, 0, strlen(valid));
 	return g_string_free(out, out->len == 0);
+}
+
+/* @text with @secret (and its parts of @min_part bytes) blanked out, and the
+ * secret as the cleaner makes it: a server that gave it back with a tab
+ * where it has a space, or a no-break space, wrote what the cleaner made a
+ * space of. */
+static gchar *
+blank_one(
+	gchar                *text,
+	const AxisMailSecret *secret,
+	gboolean              any_case
+){
+	g_autofree gchar *cleaned = NULL;
+
+	if (text == NULL || secret->text == NULL)
+		return text;
+	/* (As the cleaner makes it first: the text is a cleaned one, and a part
+	 * blanked first would leave the rest of it shorter than a part.) */
+	cleaned = axis_mail_clean_text(secret->text, strlen(secret->text), G_MAXUINT);
+	if (cleaned != NULL && strcmp(cleaned, secret->text) != 0)
+		text = axis_http_blank_secret(text, cleaned, secret->min_part, any_case);
+	if (cleaned != NULL)
+		memset(cleaned, 0, strlen(cleaned));
+	return axis_http_blank_secret(text, secret->text, secret->min_part, any_case);
+}
+
+gchar *
+axis_mail_kept_text(
+	const gchar          *text,
+	const AxisMailSecret *secrets,
+	guint                 n_secrets,
+	gboolean              any_case,
+	guint                 max
+){
+	gchar *blanked;
+	gchar *kept;
+	guint pass;
+	gboolean settled = FALSE;
+
+	if (text == NULL)
+		return NULL;
+	/* Cleaned whole first, then blanked, then cut: never cut first. */
+	blanked = axis_mail_clean_text(text, strlen(text), G_MAXUINT);
+	for (pass = 0; blanked != NULL && pass < BLANK_PASSES && !settled; pass++) {
+		gchar *before = g_strdup(blanked);
+		guint i;
+
+		for (i = 0; blanked != NULL && i < n_secrets; i++)
+			blanked = blank_one(blanked, &secrets[i], any_case);
+		settled = blanked == NULL || strcmp(before, blanked) == 0;
+		wipe_free(before);
+	}
+	/* (A text that makes new parts at each pass is kept as nothing.) */
+	if (!settled) {
+		wipe_free(blanked);
+		return NULL;
+	}
+	if (blanked == NULL)
+		return NULL;
+	kept = axis_mail_clean_text(blanked, strlen(blanked), max);
+	wipe_free(blanked);
+	return kept;
 }
 
 /* "5.7.9" at the start of @text, of the class @first: its length, or 0. */
@@ -126,7 +204,7 @@ take_line(
 
 		reply = g_new0(AxisMailReply, 1);
 		reply->code = code;
-		reply->lines = g_ptr_array_new_with_free_func(g_free);
+		reply->lines = g_ptr_array_new_with_free_func((GDestroyNotify)wipe_free);
 		reader->building = reply;
 		status = status_at(text, text_length, line[0]);
 		if (status > 0) {
@@ -135,7 +213,8 @@ take_line(
 			text += status;
 			text_length -= status;
 		}
-		reply->text = axis_mail_clean_text(text, text_length, AXIS_MAIL_REPLY_MAX_TEXT);
+		/* Uncut: its secrets are blanked out before any cut. */
+		reply->whole_text = axis_mail_clean_text(text, text_length, G_MAXUINT);
 		text = length > 4 ? line + 4 : "";
 		text_length = length > 4 ? length - 4 : 0;
 	} else if (reply->code != code) {

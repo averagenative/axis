@@ -181,17 +181,17 @@ test_reply_codes(void)
 	/* The enhanced status code, and the text cleaned. */
 	g_assert_cmpint(parse("534 5.7.9 Application-specific password required\r\n", &reply), ==, AXIS_MAIL_REPLY_DONE);
 	g_assert_cmpstr(reply->status, ==, "5.7.9");
-	g_assert_cmpstr(reply->text, ==, "Application-specific password required");
+	g_assert_cmpstr(reply->whole_text, ==, "Application-specific password required");
 	g_clear_pointer(&reply, axis_mail_reply_free);
 	g_assert_cmpint(parse("451 5.7.9 not of its class\r\n", &reply), ==, AXIS_MAIL_REPLY_DONE);
 	g_assert_cmpstr(reply->status, ==, "");
 	g_clear_pointer(&reply, axis_mail_reply_free);
 	g_assert_cmpint(parse("250 2.0.0\r\n", &reply), ==, AXIS_MAIL_REPLY_DONE);
 	g_assert_cmpstr(reply->status, ==, "2.0.0");
-	g_assert_null(reply->text);
+	g_assert_null(reply->whole_text);
 	g_clear_pointer(&reply, axis_mail_reply_free);
 	g_assert_cmpint(parse("250 ok \xe2\x80\xae" "evil\x7f\r\n", &reply), ==, AXIS_MAIL_REPLY_DONE);
-	g_assert_cmpstr(reply->text, ==, "ok  evil");
+	g_assert_cmpstr(reply->whole_text, ==, "ok  evil");
 	g_clear_pointer(&reply, axis_mail_reply_free);
 	/* A bare code ends an answer (RFC 5321, section 4.2). */
 	g_assert_cmpint(parse("250\r\n", &reply), ==, AXIS_MAIL_REPLY_DONE);
@@ -1054,6 +1054,447 @@ test_secrets_nowhere(
 	g_assert_null(strstr(plain, PASSWORD));
 }
 
+/* ── The review's findings ──────────────────────────────────────── */
+
+/* Whether @text holds a part of @secret of %AXIS_MAIL_SECRET_PART bytes,
+ * with letters in either case when @fold. */
+static gboolean
+holds_part(
+	const gchar *text,
+	const gchar *secret,
+	gboolean     fold
+){
+	gsize n = strlen(secret);
+	gsize i;
+
+	for (i = 0; text != NULL && i + AXIS_MAIL_SECRET_PART <= n; i++) {
+		const gchar *p;
+
+		for (p = text; *p != '\0'; p++) {
+			if (fold ? g_ascii_strncasecmp(p, secret + i, AXIS_MAIL_SECRET_PART) == 0 :
+			    strncmp(p, secret + i, AXIS_MAIL_SECRET_PART) == 0)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/* Spec: The password blanked out before the cut (the kept text) */
+static void
+test_kept_before_the_cut(void)
+{
+	const AxisMailSecret secrets[] = { { PASSWORD, AXIS_MAIL_SECRET_PART }, { USER, 0 } };
+	const AxisMailSecret spaced = { "abcd efgh ijkl mnop", AXIS_MAIL_SECRET_PART };
+	const AxisMailSecret starry = { "abcde***fghij", AXIS_MAIL_SECRET_PART };
+	const AxisMailSecret nbsp = { "abcd\xc2\xa0" "efgh ijkl", AXIS_MAIL_SECRET_PART };
+	g_autofree gchar *letters = g_strnfill(189, 'a');
+	g_autofree gchar *across = g_strconcat(letters, PASSWORD, " rejected", NULL);
+	g_autofree gchar *kept = axis_mail_kept_text(across, secrets, G_N_ELEMENTS(secrets), FALSE,
+		AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *more = g_strnfill(193, 'a');
+	g_autofree gchar *at_the_cut = g_strconcat(more, PASSWORD, " rejected", NULL);
+	g_autofree gchar *cut = axis_mail_kept_text(at_the_cut, secrets, G_N_ELEMENTS(secrets), FALSE,
+		AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *uncut = axis_mail_kept_text(at_the_cut, secrets, G_N_ELEMENTS(secrets), FALSE, G_MAXUINT);
+	g_autofree gchar *part = axis_mail_kept_text("not accepted for made-up-ap", secrets, G_N_ELEMENTS(secrets), FALSE,
+		AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *short_part = axis_mail_kept_text("see made-up for help", secrets, G_N_ELEMENTS(secrets), FALSE,
+		AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *user_part = axis_mail_kept_text("no user axis-sender here", secrets, G_N_ELEMENTS(secrets), FALSE,
+		AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *tabbed = axis_mail_kept_text("bad abcd\tefgh\tijkl\tmnop here", &spaced, 1, FALSE,
+		AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *capitals = axis_mail_kept_text("PLAIN LOGIN MADE-UP-APP-PASSWORD", secrets,
+		G_N_ELEMENTS(secrets), TRUE, AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *again = axis_mail_kept_text("abcdeabcde***fghij", &starry, 1, FALSE, AXIS_MAIL_REPLY_MAX_TEXT);
+	g_autofree gchar *spaced_kept = axis_mail_kept_text("x abcd\xc2\xa0" "efgh ijkl y", &nbsp, 1, FALSE,
+		AXIS_MAIL_REPLY_MAX_TEXT);
+
+	/* The password across the cut at 200 characters: gone, whatever of it the
+	 * cut would have kept. */
+	g_assert_nonnull(kept);
+	g_assert_true(g_str_has_prefix(kept, letters));
+	g_assert_false(holds_part(kept, PASSWORD, FALSE));
+	g_assert_cmpuint(g_utf8_strlen(kept, -1), <=, AXIS_MAIL_REPLY_MAX_TEXT);
+	g_assert_nonnull(strstr(kept, "***"));
+	/* Where the cut would leave 7 bytes of it, fewer than a part: blanked
+	 * before the cut, nothing of it is left, and the text kept is the start
+	 * of the whole text kept. */
+	g_assert_true(g_str_has_suffix(uncut, "*** rejected"));
+	g_assert_true(g_str_has_prefix(uncut, cut));
+	g_assert_null(strstr(cut, "made-up"));
+	/* A part of it of 10 bytes, given back cut short; one of 7 is not one. */
+	g_assert_cmpstr(part, ==, "not accepted for ***");
+	g_assert_cmpstr(short_part, ==, "see made-up for help");
+	/* The user name, no secret of its own, only whole. */
+	g_assert_cmpstr(user_part, ==, "no user axis-sender here");
+	/* Given back with tabs where it has spaces, which the cleaner makes
+	 * spaces; and in capitals, where letters match in either case. */
+	g_assert_cmpstr(tabbed, ==, "bad *** here");
+	g_assert_cmpstr(capitals, ==, "PLAIN LOGIN ***");
+	/* A secret with a character that the cleaner makes a space of (a no-break
+	 * space) is looked for as the cleaner makes it too. */
+	g_assert_cmpstr(spaced_kept, ==, "x *** y");
+	/* A blank that makes a part with its neighbours is blanked again. */
+	g_assert_cmpstr(again, ==, "***");
+	g_assert_null(axis_mail_kept_text(NULL, secrets, G_N_ELEMENTS(secrets), FALSE, AXIS_MAIL_REPLY_MAX_TEXT));
+}
+
+/* Spec: The password blanked out before the cut (a session's answers, the
+ * mechanisms of AUTH, the base64 of the sign-in) */
+static void
+test_secret_across_the_cut(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autofree gchar *letters = g_strnfill(193, 'a');
+	g_autofree gchar *mail = g_strdup_printf("550 5.1.0 %s%s rejected\r\n", letters, PASSWORD);
+	g_autofree gchar *upper = g_ascii_strup(PASSWORD, -1);
+	g_autofree gchar *caps = g_strdup_printf("SIZE 35000000\r\nAUTH PLAIN LOGIN %s\r\n", upper);
+	g_autofree gchar *plain = NULL;
+	g_autofree gchar *rcpt = NULL;
+	guint round;
+
+	{
+		gsize nu = strlen(USER);
+		gsize np = strlen(PASSWORD);
+		g_autofree guint8 *bytes = g_malloc0(nu + np + 2);
+
+		memcpy(bytes + 1, USER, nu);
+		memcpy(bytes + nu + 2, PASSWORD, np);
+		plain = g_base64_encode(bytes, nu + np + 2);
+	}
+	rcpt = g_strdup_printf("550 5.1.1 %s%s\r\n", letters, plain);
+	for (round = 0; round < 3; round++) {
+		AxisMailAnswer answer;
+		g_autoptr(GError) error = NULL;
+		gint refused;
+
+		memset(&script, 0, sizeof(script));
+		script.capabilities = caps;
+		if (round == 0)
+			script.mail = mail;
+		else if (round == 1)
+			script.rcpt = rcpt;
+		else
+			script.mail = "550 5.7.0 not accepted for made-up-ap\r\n";
+		axis_test_smtp_set_script(fx->server, &script);
+		config_for(fx, &config, NULL);
+		memset(&answer, 0, sizeof(answer));
+		refused = round == 1 ? AXIS_MAIL_ERROR_RECIPIENT_REFUSED : AXIS_MAIL_ERROR_SENDER_REFUSED;
+		g_assert_cmpint(send_one(fx, &config, 0, NULL, &answer, &error), ==, -1);
+		g_assert_error(error, AXIS_MAIL_ERROR, refused);
+		g_assert_nonnull(answer.text);
+		g_assert_false(holds_part(answer.text, PASSWORD, FALSE));
+		g_assert_false(holds_part(answer.text, plain, FALSE));
+		if (round < 2) {
+			g_assert_true(g_str_has_prefix(answer.text, letters));
+			/* (Of the 7 bytes that the cut leaves of either, none.) */
+			g_assert_true(g_str_has_prefix(answer.text + strlen(letters), "***"));
+		} else {
+			/* A part of it of 10 bytes, which the server cut short. */
+			g_assert_cmpstr(answer.text, ==, "not accepted for ***");
+		}
+		g_free(answer.text);
+	}
+	/* The mechanisms of AUTH, which Check the server shows: the password in
+	 * capitals among them is blanked out too. */
+	{
+		g_autoptr(AxisMailSmtp) smtp = NULL;
+		g_autoptr(GError) error = NULL;
+		const AxisMailSmtpFacts *facts;
+
+		axis_test_smtp_set_script(fx->server, &script);
+		config_for(fx, &config, NULL);
+		smtp = axis_mail_smtp_new(&config);
+		g_assert_true(axis_mail_smtp_open(smtp, NULL, &error));
+		g_assert_no_error(error);
+		facts = axis_mail_smtp_get_facts(smtp);
+		g_assert_cmpstr(facts->auth, ==, "PLAIN LOGIN ***");
+		g_assert_false(holds_part(facts->auth, PASSWORD, TRUE));
+		axis_mail_smtp_quit(smtp);
+	}
+}
+
+/* A session opened, its envelope sent: for the tests of time below. */
+static AxisMailSmtp *
+opened(
+	Fixture            *fx,
+	AxisMailSmtpConfig *config,
+	guint64             size
+){
+	AxisMailSmtp *smtp = axis_mail_smtp_new(config);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(axis_mail_smtp_open(smtp, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_mail_smtp_envelope(smtp, FROM, TO, size, 0, NULL, &error));
+	g_assert_no_error(error);
+	return smtp;
+}
+
+static gint64
+ms_since(gint64 start)
+{
+	return (g_get_monotonic_time() - start) / 1000;
+}
+
+/* Spec: An answer's time is the whole answer's (MAIL FROM's, a byte at a
+ * time) */
+static void
+test_answer_in_all(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autoptr(AxisMailSmtp) smtp = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 start;
+
+	memset(&script, 0, sizeof(script));
+	script.mail = "250 2.1.0 OK, the made-up sender is taken\r\n";
+	script.dribble = AXIS_TEST_SMTP_STEP_MAIL;
+	script.dribble_ms = 200;
+	axis_test_smtp_set_script(fx->server, &script);
+	config_for(fx, &config, NULL);
+	config.answer_ms = 1000;
+	smtp = axis_mail_smtp_new(&config);
+	g_assert_true(axis_mail_smtp_open(smtp, NULL, &error));
+	start = g_get_monotonic_time();
+	/* Each byte in 200 ms, the answer's 43 in 8.6 seconds: ended at its 1. */
+	g_assert_false(axis_mail_smtp_envelope(smtp, FROM, TO, 1000, 0, NULL, &error));
+	g_assert_error(error, AXIS_MAIL_ERROR, AXIS_MAIL_ERROR_TIMEOUT);
+	g_assert_cmpint(ms_since(start), >=, 900);
+	g_assert_cmpint(ms_since(start), <, 2500);
+}
+
+/* Spec: The end's time is the whole answer's */
+static void
+test_end_in_all(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autoptr(AxisMailSmtp) smtp = NULL;
+	g_autoptr(AxisMailMessage) message = message_of("The Saltmere Ledger - Ann Example.epub", 3000,
+		"application/epub+zip");
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *why = NULL;
+	gint64 start;
+
+	memset(&script, 0, sizeof(script));
+	script.final = "250 2.0.0 OK, queued as made-up, thank you\r\n";
+	script.dribble = AXIS_TEST_SMTP_STEP_FINAL;
+	script.dribble_ms = 200;
+	axis_test_smtp_set_script(fx->server, &script);
+	config_for(fx, &config, NULL);
+	config.end_ms = 1000;
+	smtp = opened(fx, &config, axis_mail_message_size(message));
+	g_assert_true(axis_mail_smtp_data(smtp, message, NULL, &error));
+	g_assert_no_error(error);
+	start = g_get_monotonic_time();
+	g_assert_cmpint(axis_mail_smtp_end(smtp, &why), ==, AXIS_MAIL_END_NOT_KNOWN);
+	g_assert_cmpstr(why, ==, "no_answer");
+	g_assert_cmpint(ms_since(start), >=, 900);
+	g_assert_cmpint(ms_since(start), <, 2500);
+	g_assert_true(axis_test_smtp_wait_sessions(fx->server, 1, 15000));
+	g_assert_cmpuint(axis_test_smtp_ends(fx->server), ==, 1);
+}
+
+/* Spec: QUIT's time is the whole answer's */
+static void
+test_quit_in_all(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autoptr(AxisMailSmtp) smtp = NULL;
+	g_autoptr(AxisMailMessage) message = message_of("The Saltmere Ledger - Ann Example.epub", 3000,
+		"application/epub+zip");
+	g_autoptr(GError) error = NULL;
+	gint64 start;
+
+	memset(&script, 0, sizeof(script));
+	script.quit = "221 2.0.0 Bye, and thank you for the made-up mail\r\n";
+	script.dribble = AXIS_TEST_SMTP_STEP_QUIT;
+	script.dribble_ms = 200;
+	axis_test_smtp_set_script(fx->server, &script);
+	config_for(fx, &config, NULL);
+	config.quit_ms = 1000;
+	smtp = opened(fx, &config, axis_mail_message_size(message));
+	g_assert_true(axis_mail_smtp_data(smtp, message, NULL, &error));
+	g_assert_cmpint(axis_mail_smtp_end(smtp, NULL), ==, AXIS_MAIL_END_SENT);
+	start = g_get_monotonic_time();
+	axis_mail_smtp_quit(smtp);
+	g_assert_cmpint(ms_since(start), <, 2500);
+}
+
+/* Spec: The session's one deadline, over every answer */
+static void
+test_session_in_all(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autoptr(AxisMailSmtp) smtp = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 start;
+
+	/* Each answer well within its own time, all of them past the session's. */
+	memset(&script, 0, sizeof(script));
+	script.dribble = AXIS_TEST_SMTP_STEP_GREETING | AXIS_TEST_SMTP_STEP_EHLO;
+	script.dribble_ms = 60;
+	axis_test_smtp_set_script(fx->server, &script);
+	config_for(fx, &config, NULL);
+	config.answer_ms = 5000;
+	config.session_ms = 2500;
+	smtp = axis_mail_smtp_new(&config);
+	start = g_get_monotonic_time();
+	g_assert_false(axis_mail_smtp_open(smtp, NULL, &error));
+	g_assert_error(error, AXIS_MAIL_ERROR, AXIS_MAIL_ERROR_TIMEOUT);
+	g_assert_cmpint(ms_since(start), <, 3500);
+	g_assert_false(sent_after(fx, "AUTH"));
+}
+
+/* Spec: The STARTTLS handshake within an answer's time */
+static void
+test_handshake_in_time(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autoptr(AxisMailSmtp) smtp = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 start;
+
+	memset(&script, 0, sizeof(script));
+	script.starttls_silent = TRUE;
+	axis_test_smtp_set_script(fx->server, &script);
+	config_for(fx, &config, NULL);
+	config.answer_ms = 1000;
+	smtp = axis_mail_smtp_new(&config);
+	start = g_get_monotonic_time();
+	g_assert_false(axis_mail_smtp_open(smtp, NULL, &error));
+	g_assert_error(error, AXIS_MAIL_ERROR, AXIS_MAIL_ERROR_TIMEOUT);
+	g_assert_cmpint(ms_since(start), <, 2500);
+	g_assert_false(sent_after(fx, "AUTH"));
+}
+
+/* Spec: The message within the session's time, however slowly the server
+ * takes it */
+static void
+test_message_in_session(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autoptr(AxisMailSmtp) smtp = NULL;
+	g_autoptr(AxisMailMessage) message = message_of("The Saltmere Ledger - Ann Example.epub", 20000000,
+		"application/epub+zip");
+	g_autoptr(GError) error = NULL;
+	gint64 start;
+
+	/* 4 KiB each 5 ms: each piece of the message in well under the session's
+	 * time, all of its 27 MB in more than half a minute. */
+	memset(&script, 0, sizeof(script));
+	script.data_read_ms = 5;
+	axis_test_smtp_set_script(fx->server, &script);
+	config_for(fx, &config, NULL);
+	config.session_ms = 3000;
+	start = g_get_monotonic_time();
+	smtp = opened(fx, &config, axis_mail_message_size(message));
+	g_assert_false(axis_mail_smtp_data(smtp, message, NULL, &error));
+	g_assert_error(error, AXIS_MAIL_ERROR, AXIS_MAIL_ERROR_TIMEOUT);
+	g_assert_cmpint(ms_since(start), <, 4500);
+	/* (The server reads what is in the sockets for minutes yet: no end is
+	 * in it.) */
+	g_assert_cmpuint(axis_test_smtp_ends(fx->server), ==, 0);
+}
+
+/* Spec: An answer before the end of the message is not the answer to the
+ * end: in a write of its own after DATA's, and in DATA's own */
+static void
+test_early_answer(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	guint round;
+
+	for (round = 0; round < 2; round++) {
+		AxisTestSmtpScript script;
+		AxisMailSmtpConfig config;
+		g_autoptr(AxisMailSmtp) smtp = NULL;
+		g_autoptr(AxisMailMessage) message = message_of("The Saltmere Ledger - Ann Example.epub", 3000,
+			"application/epub+zip");
+		g_autoptr(GError) error = NULL;
+		AxisTestSmtp *server = axis_test_smtp_new(AXIS_TEST_SMTP_STARTTLS, NULL, NULL);
+		AxisTestSmtp *kept = fx->server;
+
+		fx->server = server;
+		memset(&script, 0, sizeof(script));
+		if (round == 0)
+			script.data_early = "250 2.0.0 early\r\n";
+		else
+			script.data = "354 Go ahead\r\n250 2.0.0 early\r\n";
+		script.final = "554 5.0.0 refused\r\n";
+		axis_test_smtp_set_script(server, &script);
+		config_for(fx, &config, NULL);
+		smtp = opened(fx, &config, axis_mail_message_size(message));
+		g_assert_false(axis_mail_smtp_data(smtp, message, NULL, &error));
+		g_assert_error(error, AXIS_MAIL_ERROR, AXIS_MAIL_ERROR_UNREADABLE);
+		g_assert_true(axis_mail_error_may_pass(error->code));
+		g_assert_true(axis_test_smtp_wait_sessions(server, 1, 15000));
+		/* The final line was never written. */
+		g_assert_cmpuint(axis_test_smtp_ends(server), ==, 0);
+		fx->server = kept;
+		axis_test_smtp_free(server);
+	}
+}
+
+/* Spec: A drop in the middle of the message is tried again, never not
+ * known */
+static void
+test_drop_in_message(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisMailSmtpConfig config;
+	g_autoptr(AxisMailSmtp) smtp = NULL;
+	g_autoptr(AxisMailMessage) message = message_of("The Saltmere Ledger - Ann Example.epub", 3000,
+		"application/epub+zip");
+	g_autoptr(GError) error = NULL;
+
+	memset(&script, 0, sizeof(script));
+	script.data_close_after = 20;
+	axis_test_smtp_set_script(fx->server, &script);
+	config_for(fx, &config, NULL);
+	smtp = opened(fx, &config, axis_mail_message_size(message));
+	if (axis_mail_smtp_data(smtp, message, NULL, &error)) {
+		g_autofree gchar *why = NULL;
+
+		/* Written into the socket before the server closed: the close is seen
+		 * before the final line (as the time of the record of `ending` lets
+		 * it be), and nothing is ended. */
+		g_assert_true(axis_test_smtp_wait_sessions(fx->server, 1, 15000));
+		g_assert_cmpint(axis_mail_smtp_end(smtp, &why), ==, AXIS_MAIL_END_NOT_BEGUN);
+		g_assert_cmpstr(why, ==, "lost");
+	} else {
+		g_assert_true(error->code == AXIS_MAIL_ERROR_LOST || error->code == AXIS_MAIL_ERROR_UNREADABLE);
+		g_assert_true(axis_mail_error_may_pass(error->code));
+	}
+	g_assert_true(axis_test_smtp_wait_sessions(fx->server, 1, 15000));
+	g_assert_cmpuint(axis_test_smtp_ends(fx->server), ==, 0);
+}
+
 /* Spec: A send starts no program (the mail client's part): no function of
  * the client makes a process, which its source shows */
 static void
@@ -1097,6 +1538,7 @@ main(int argc, char **argv)
 	g_test_add_func("/mail/message/shape", test_message_shape);
 	g_test_add_func("/mail/message/header-injection", test_message_header_injection);
 	g_test_add_func("/mail/secrets/no-command-line", test_no_command_line);
+	g_test_add_func("/mail/secrets/kept-before-the-cut", test_kept_before_the_cut);
 	g_test_add_func("/outbound/mail/kind", test_traffic_kind);
 #define SESSION(path, func, mode) \
 	g_test_add(path, Fixture, GUINT_TO_POINTER(mode), fixture_setup, func, fixture_teardown)
@@ -1114,6 +1556,15 @@ main(int argc, char **argv)
 	SESSION("/mail/smtp/temporary", test_temporary, AXIS_TEST_SMTP_STARTTLS);
 	SESSION("/mail/message/line-endings", test_line_endings, AXIS_TEST_SMTP_STARTTLS);
 	SESSION("/mail/secrets/nowhere/session", test_secrets_nowhere, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/secrets/nowhere/across-the-cut", test_secret_across_the_cut, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/time/answer-in-all", test_answer_in_all, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/time/end-in-all", test_end_in_all, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/time/quit-in-all", test_quit_in_all, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/time/session-in-all", test_session_in_all, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/time/handshake-in-time", test_handshake_in_time, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/time/message-in-session", test_message_in_session, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/early-answer", test_early_answer, AXIS_TEST_SMTP_STARTTLS);
+	SESSION("/mail/smtp/drop-in-the-message", test_drop_in_message, AXIS_TEST_SMTP_STARTTLS);
 #undef SESSION
 
 	return g_test_run();

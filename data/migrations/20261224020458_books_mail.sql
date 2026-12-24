@@ -26,7 +26,8 @@
 --  - book_send_wish: "Send to <device> when it arrives", for a book or for a
 --    followed series or author: exactly one of the two.
 --  - book_mail_status: one row, from which the notice of the mail server is
---    worked out, the last check of the server and the SIZE last seen.
+--    worked out, the last check of the server, and the SIZE last seen with
+--    when it was seen (forgotten after a day).
 --  - book_event_kind: four kinds more (sent_to_device, send_failed,
 --    send_not_known, send_not_made).
 --
@@ -160,11 +161,13 @@ CREATE TABLE book_mail_status (
 	reason        text,
 	checked_at    timestamptz,
 	size_seen     bigint,
+	size_seen_at  timestamptz,
 
 	CONSTRAINT book_mail_status_one CHECK (id = 1),
 	CONSTRAINT book_mail_status_form CHECK ((reason IS NULL OR reason ~ '^[a-z_]{1,40}$')
 		AND ((failing_since IS NULL) = (reason IS NULL))
-		AND (size_seen IS NULL OR size_seen >= 0))
+		AND (size_seen IS NULL OR size_seen >= 0)
+		AND ((size_seen IS NULL) = (size_seen_at IS NULL)))
 );
 
 INSERT INTO book_mail_status (id) VALUES (1);

@@ -15,6 +15,7 @@
 #include <json-glib/json-glib.h>
 
 #include "core/axis-settings.h"
+#include "jobs/axis-history.h"
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
@@ -37,6 +38,9 @@
 
 #define READ_CHUNK     (256 * 1024)
 #define RECORD_TRIES_MS (10 * 60 * 1000)
+
+/* A send whose record the history's clean-up removed is not made again. */
+G_STATIC_ASSERT(AXIS_BOOKS_ARRIVAL_CATCH_UP_DAYS < AXIS_HISTORY_MIN_DAYS);
 
 struct _AxisBooksMail
 {
@@ -405,6 +409,8 @@ static const struct
 	{ "limit_person", "the person's sends of the last 24 hours reached the limit" },
 	{ "limit_day", "the sends of the last 24 hours reached the installation's limit" },
 	{ "end_not_begun", "the database did not answer before the end of the message was sent" },
+	{ "before_end", "the mail server answered or closed the connection before the end of the message, so it took "
+	  "nothing" },
 	{ "already_open", "one to the same device was already on its way" },
 	{ "no_answer", "the mail server did not answer in time" },
 	{ "lost", "the connection to the mail server was lost" },
@@ -1034,17 +1040,23 @@ counts_of(
 	return TRUE;
 }
 
+/* The SIZE a session saw in the last %AXIS_BOOKS_SIZE_SEEN_HOURS, or the
+ * setting's limit; *@from_server which of them. */
 static gint64
 smallest_limit(
 	AxisDbConn         *conn,
-	const MailSettings *s
+	const MailSettings *s,
+	gboolean           *from_server
 ){
 	g_autoptr(AxisDbResult) result = NULL;
 	gint64 seen = 0;
 
-	if (axis_db_conn_exec(conn, "SELECT size_seen FROM book_mail_status WHERE id = 1", 0, NULL, &result, NULL) &&
-	    axis_db_result_get_n_rows(result) > 0)
+	if (axis_db_conn_exec(conn, "SELECT size_seen FROM book_mail_status WHERE id = 1"
+	        " AND size_seen_at > now() - interval '" G_STRINGIFY(AXIS_BOOKS_SIZE_SEEN_HOURS) " hours'", 0, NULL, &result,
+	        NULL) && axis_db_result_get_n_rows(result) > 0)
 		seen = int_at(result, 0, 0);
+	if (from_server != NULL)
+		*from_server = seen > 0;
 	return seen > 0 ? seen : s->max_bytes;
 }
 
@@ -1060,6 +1072,15 @@ size_reason(
 	if ((gint64)axis_mail_message_size_for((guint64)size) > message_limit)
 		return "too_large";
 	return NULL;
+}
+
+/* A limit as the page says it: in MB, as the settings and Amazon's are, or
+ * in bytes when it is less than 0.1 MB (a server may announce so little). */
+static gchar *
+limit_words(gint64 bytes)
+{
+	return bytes < 100000 ? g_strdup_printf("%" G_GINT64_FORMAT " bytes", bytes) :
+		g_strdup_printf("%.1f MB", (gdouble)bytes / 1e6);
 }
 
 static gchar *
@@ -1112,7 +1133,7 @@ axis_books_send_offer(
 	offer->has_file = f.id != 0;
 	offer->format = g_strdup(f.format);
 	offer->size = f.size;
-	offer->limit_bytes = smallest_limit(conn, &s);
+	offer->limit_bytes = smallest_limit(conn, &s, &offer->limit_seen);
 	if (!counts_of(conn, who->id, 0, &offer->person_day, &offer->installation_day, error))
 		goto out;
 	{
@@ -1184,6 +1205,13 @@ axis_books_send_offer(
 		if (too != NULL && strcmp(too, "too_large_amazon") == 0)
 			offer->why_not = g_strdup_printf("The file is %.1f MB, and Amazon takes at most 50 MB by e-mail.",
 				(gdouble)offer->size / 1e6);
+		else if (too != NULL && offer->limit_seen) {
+			g_autofree gchar *most = limit_words(offer->limit_bytes);
+
+			offer->why_not = g_strdup_printf("The file is %.1f MB, and as a message it would be larger than the %s "
+				"the mail server said it takes when Axis last connected to it. If it takes more now, an "
+				"administrator uses Check the server on Sending books.", (gdouble)offer->size / 1e6, most);
+		}
 		else if (too != NULL)
 			offer->why_not = g_strdup_printf("The file is %.1f MB, and as a message it would be larger than the %.1f "
 				"MB the mail server takes.", (gdouble)offer->size / 1e6, (gdouble)offer->limit_bytes / 1e6);
@@ -1379,10 +1407,22 @@ ask_work(
 			goto out;
 		}
 	}
-	if ((why = size_reason(f.size, smallest_limit(conn, ask->s))) != NULL) {
-		answer->refused = g_strdup_printf("Not sent: %s.", axis_books_send_reason_words(why));
-		ok = TRUE;
-		goto out;
+	{
+		gboolean seen = FALSE;
+		gint64 limit = smallest_limit(conn, ask->s, &seen);
+
+		if ((why = size_reason(f.size, limit)) != NULL) {
+			if (strcmp(why, "too_large") == 0 && seen) {
+				g_autofree gchar *most = limit_words(limit);
+
+				answer->refused = g_strdup_printf("Not sent: the message is larger than the %s that the mail server "
+					"said it takes when Axis last connected to it. If it takes more now, an administrator uses Check "
+					"the server on Sending books, and you send it again.", most);
+			} else
+				answer->refused = g_strdup_printf("Not sent: %s.", axis_books_send_reason_words(why));
+			ok = TRUE;
+			goto out;
+		}
 	}
 	/* A send of this file to this address by this person that its job left
 	 * behind holds nobody back. */
@@ -1530,14 +1570,42 @@ axis_books_wish_set(
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
 		return TRUE;
-	*found = TRUE;
 	params[2] = book;
 	params[3] = follow;
 	if (!on) {
+		*found = TRUE;
 		g_clear_pointer(&result, axis_db_result_free);
 		return axis_db_pool_exec(self->pool, "DELETE FROM book_send_wish WHERE device_id = $1::bigint"
 			" AND user_id = $2::bigint AND book_id IS NOT DISTINCT FROM $3::bigint"
 			" AND follow_id IS NOT DISTINCT FROM $4::bigint", 4, params, NULL, error);
+	}
+	{
+		g_autoptr(AxisDbResult) of = NULL;
+		const gchar *of_params[2] = { book, follow };
+
+		/* The book or the follow: one that does not exist is not found. */
+		if (!axis_db_pool_exec(self->pool, "SELECT CASE WHEN $1::bigint IS NOT NULL"
+		        " THEN EXISTS (SELECT 1 FROM book WHERE id = $1::bigint)"
+		        " ELSE EXISTS (SELECT 1 FROM book_follow WHERE id = $2::bigint) END", 2, of_params, &of, error))
+			return FALSE;
+		if (!bool_at(of, 0, 0))
+			return TRUE;
+	}
+	*found = TRUE;
+	/* No wish is taken while no book can be sent: it would only end as not
+	 * sent when the book arrives. */
+	{
+		MailSettings s;
+		gboolean sending;
+
+		mail_settings_read(self, &s);
+		sending = mail_on(&s);
+		if (!sending)
+			*refused = g_strdup_printf("Not chosen: %s.", axis_books_send_reason_words(g_strcmp0(s.way, "smtp") == 0 ?
+				"mail_settings" : "mail_off"));
+		mail_settings_clear(&s);
+		if (!sending)
+			return TRUE;
 	}
 	domains = axis_settings_get_string_list(self->settings, AXIS_BOOKS_SETTING_DEVICE_DOMAINS);
 	why = device_reason(TRUE, axis_db_result_get_text(result, 0, 0), axis_db_result_get_text(result, 0, 1),
@@ -1552,13 +1620,9 @@ axis_books_wish_set(
 		const gchar *book_params[1] = { book };
 
 		if (!axis_db_pool_exec(self->pool, "SELECT EXISTS (SELECT 1 FROM book_file f JOIN library_file lf"
-		        " ON lf.id = f.file_id WHERE f.book_id = $1::bigint AND lf.state = 'present'),"
-		        " EXISTS (SELECT 1 FROM book WHERE id = $1::bigint)", 1, book_params, &result, error))
+		        " ON lf.id = f.file_id WHERE f.book_id = $1::bigint AND lf.state = 'present')", 1, book_params, &result,
+		        error))
 			return FALSE;
-		if (!bool_at(result, 0, 1)) {
-			*found = FALSE;
-			return TRUE;
-		}
 		if (bool_at(result, 0, 0)) {
 			*refused = g_strdup("This book has a file already: send it now instead.");
 			return TRUE;
@@ -2103,7 +2167,9 @@ mail_status_set(
 	        " failing_since = CASE WHEN $5::boolean THEN failing_since WHEN $1::text IS NULL THEN NULL"
 	        "  ELSE coalesce(failing_since, now()) END,"
 	        " checked_at = CASE WHEN $2::boolean THEN now() ELSE checked_at END,"
-	        " size_seen = CASE WHEN $3::boolean THEN nullif($4::bigint, 0) ELSE size_seen END WHERE id = 1",
+	        " size_seen = CASE WHEN $3::boolean THEN nullif($4::bigint, 0) ELSE size_seen END,"
+	        " size_seen_at = CASE WHEN NOT $3::boolean THEN size_seen_at WHEN nullif($4::bigint, 0) IS NULL THEN NULL"
+	        "  ELSE now() END WHERE id = 1",
 	        5, params, NULL, &error))
 		g_message("books: the mail server's state was not recorded: %s", error->message);
 }
@@ -2542,14 +2608,15 @@ failed:
  * end not begun, ending_at made null. */
 static gboolean
 end_try_from_ending(
-	Run     *run,
-	GError **error
+	Run         *run,
+	const gchar *reason,
+	GError     **error
 ){
 	g_autoptr(GError) local = NULL;
 	gboolean changed = FALSE;
 	const gchar *to = run->last ? "failed" : "queued";
 
-	if (!hold(run, &local) || !change_held(run->conn, run->send, run->token, "ending", to, "end_not_begun",
+	if (!hold(run, &local) || !change_held(run->conn, run->send, run->token, "ending", to, reason,
 	        "ending_at = NULL", NULL, &changed, &local)) {
 		let_go(run);
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "send %s: its try could not be recorded (%s)", run->send,
@@ -2559,11 +2626,11 @@ end_try_from_ending(
 	let_go(run);
 	if (changed && run->last) {
 		g_set_error(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "send %s: %s", run->send,
-			axis_books_send_reason_words("end_not_begun"));
+			axis_books_send_reason_words(reason));
 		return FALSE;
 	}
 	g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "send %s: %s; tried again later", run->send,
-		axis_books_send_reason_words("end_not_begun"));
+		axis_books_send_reason_words(reason));
 	return FALSE;
 }
 
@@ -2606,7 +2673,7 @@ end_not_begun(
 	if (g_strcmp0(axis_db_result_get_text(result, 0, 0), "sending") == 0)
 		return end_try(run, "sending", "end_not_begun", TRUE, FALSE, error);
 	if (g_strcmp0(axis_db_result_get_text(result, 0, 0), "ending") == 0)
-		return end_try_from_ending(run, error);
+		return end_try_from_ending(run, "end_not_begun", error);
 	let_go(run);
 	g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_PERMANENT, "the send is final");
 	return FALSE;
@@ -2887,6 +2954,13 @@ axis_books_send_run(
 	}
 	let_go(&run);
 	end = axis_mail_smtp_end(smtp, &why_end);
+	if (end == AXIS_MAIL_END_NOT_BEGUN) {
+		/* The server answered or closed before the final line, not a byte of
+		 * which was written: nothing was ended, and the send is tried again. */
+		g_clear_pointer(&smtp, axis_mail_smtp_free);
+		ok = end_try_from_ending(&run, "before_end", error);
+		goto out;
+	}
 	answer = *axis_mail_smtp_get_answer(smtp);
 	record_end_for_sure(&run, end, &answer, why_end);
 	axis_mail_smtp_quit(smtp);
@@ -2920,14 +2994,18 @@ check_work(
 	if (!end_left_behind(conn, "true", 0, NULL, &report->ended, error))
 		return FALSE;
 	/* The arrivals that an import's savepoint could not make: a wish whose
-	 * book's file an import filed after it, with no send of that file to that
-	 * device by that person. */
+	 * book's file an import filed after it, and in the last
+	 * %AXIS_BOOKS_ARRIVAL_CATCH_UP_DAYS days, with no send of that file to
+	 * that device by that person.  (A follow's wish never ends: without the
+	 * bound, a send that the history's clean-up removed would be made
+	 * again.) */
 	if (!axis_db_conn_exec(conn, "SELECT DISTINCT f.book_id, f.id FROM book_send_wish w"
 	        " JOIN book_device d ON d.id = w.device_id AND d.user_id = w.user_id"
 	        " JOIN book b ON (w.book_id IS NOT NULL AND b.id = w.book_id) OR (w.follow_id IS NOT NULL AND b.follow_id = w.follow_id)"
 	        " JOIN book_file f ON f.book_id = b.id JOIN library_file lf ON lf.id = f.file_id"
 	        " JOIN library_root r ON r.id = lf.root_id"
 	        " WHERE f.came = 'import' AND f.linked_at > w.created_at AND lf.state = 'present' AND r.mode = 'keep'"
+	        "  AND f.linked_at > now() - interval '" G_STRINGIFY(AXIS_BOOKS_ARRIVAL_CATCH_UP_DAYS) " days'"
 	        " AND NOT EXISTS (SELECT 1 FROM book_send s WHERE s.book_file_id = f.id AND s.user_id = w.user_id"
 	        "  AND s.address_key = sha256(convert_to(d.address, 'UTF8')))"
 	        " ORDER BY f.id LIMIT 100", 0, NULL, &result, error))
@@ -3029,6 +3107,8 @@ axis_books_mail_check_server(
 	config.password = s.password;
 	config.first = tuning.first;
 	config.answer_ms = tuning.answer_ms;
+	/* What a page waits for, QUIT included (the session's one deadline). */
+	config.session_ms = tuning.check_ms != 0 ? tuning.check_ms : AXIS_BOOKS_CHECK_SERVER_MS;
 	check->user_set = s.user != NULL && s.user[0] != '\0';
 	smtp = axis_mail_smtp_new(&config);
 	ok = axis_mail_smtp_open(smtp, NULL, &local);
@@ -3079,8 +3159,10 @@ axis_books_mail_status(
 
 	memset(status, 0, sizeof(*status));
 	status->size_seen = -1;
-	if (!axis_db_pool_exec(self->pool, "SELECT " US("failing_since") ", reason, " US("checked_at") ", size_seen"
-	        " FROM book_mail_status WHERE id = 1", 0, NULL, &result, error))
+	/* (A SIZE seen longer ago than a day is forgotten.) */
+	if (!axis_db_pool_exec(self->pool, "SELECT " US("failing_since") ", reason, " US("checked_at") ","
+	        " CASE WHEN size_seen_at > now() - interval '" G_STRINGIFY(AXIS_BOOKS_SIZE_SEEN_HOURS) " hours' THEN size_seen"
+	        " END, " US("size_seen_at") " FROM book_mail_status WHERE id = 1", 0, NULL, &result, error))
 		return FALSE;
 	if (axis_db_result_get_n_rows(result) == 0)
 		return TRUE;
@@ -3088,6 +3170,7 @@ axis_books_mail_status(
 	status->reason = text_at(result, 0, 1);
 	status->checked_us = int_at(result, 0, 2);
 	status->size_seen = axis_db_result_is_null(result, 0, 3) ? -1 : int_at(result, 0, 3);
+	status->size_seen_us = status->size_seen >= 0 ? int_at(result, 0, 4) : 0;
 	return TRUE;
 }
 

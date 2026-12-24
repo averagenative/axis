@@ -20,6 +20,7 @@
 #include "axis-test-smtp.h"
 #include "axis-test-sources.h"
 #include "core/axis-outbound-connect.h"
+#include "jobs/axis-history.h"
 #include "jobs/axis-job-lifecycle.h"
 #include "jobs/axis-job-queue.h"
 #include "jobs/axis-job-registry.h"
@@ -1038,16 +1039,23 @@ test_limits_before_send(
 	g_autofree gchar *refused = NULL;
 
 	/* The SIZE last seen is smaller than the message the book would make. */
-	x(fx, "UPDATE book_mail_status SET size_seen = 2000 WHERE id = 1");
+	x(fx, "UPDATE book_mail_status SET size_seen = 2000, size_seen_at = now() WHERE id = 1");
 	person(fx, fx->reader, &who);
 	g_assert_true(axis_books_send_offer(fx->s.books, fx->book, &who, &offer, &error));
 	g_assert_nonnull(offer.why_not);
-	g_assert_nonnull(strstr(offer.why_not, "mail server takes"));
+	g_assert_nonnull(strstr(offer.why_not, "the mail server said it takes"));
 	axis_books_send_offer_clear(&offer);
 	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, FALSE, &refused, NULL), ==, 0);
+	g_assert_nonnull(strstr(refused, "larger than the 2000 bytes that the mail server said it takes"));
+	/* The setting's limit, when no SIZE was seen. */
+	x(fx, "UPDATE book_mail_status SET size_seen = NULL, size_seen_at = NULL WHERE id = 1");
+	set(fx, AXIS_BOOKS_SETTING_MAIL_MAX, "1000000");
+	x(fx, "UPDATE book_file SET size_bytes = 900000 WHERE id = %" G_GINT64_FORMAT, fx->book_file);
+	g_clear_pointer(&refused, g_free);
+	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, FALSE, &refused, NULL), ==, 0);
 	g_assert_nonnull(strstr(refused, "larger than the mail server takes"));
+	set(fx, AXIS_BOOKS_SETTING_MAIL_MAX, "25000000");
 	/* Amazon's 50 MB, by the recorded size, before anything is read. */
-	x(fx, "UPDATE book_mail_status SET size_seen = NULL WHERE id = 1");
 	x(fx, "UPDATE book_file SET size_bytes = 60000000 WHERE id = %" G_GINT64_FORMAT, fx->book_file);
 	g_clear_pointer(&refused, g_free);
 	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, FALSE, &refused, NULL), ==, 0);
@@ -1732,6 +1740,292 @@ test_secrets_nowhere(
 	}
 }
 
+/* ── The review's findings ──────────────────────────────────────── */
+
+/* Whether @text holds a part of @secret of %AXIS_MAIL_SECRET_PART bytes. */
+static gboolean
+holds_part(
+	const gchar *text,
+	const gchar *secret
+){
+	gsize n = strlen(secret);
+	gsize i;
+
+	for (i = 0; text != NULL && i + AXIS_MAIL_SECRET_PART <= n; i++) {
+		g_autofree gchar *window = g_strndup(secret + i, AXIS_MAIL_SECRET_PART);
+
+		if (strstr(text, window) != NULL)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Spec: The password blanked out before the cut (in book_send.server_text) */
+static void
+test_secret_across_the_cut(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	g_autofree gchar *letters = g_strnfill(193, 'a');
+	g_autofree gchar *mail = g_strdup_printf("550 5.1.0 %s%s rejected\r\n", letters, PASSWORD);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *rows = NULL;
+	gint64 send;
+
+	axis_test_log_reset();
+	memset(&script, 0, sizeof(script));
+	script.mail = mail;
+	axis_test_smtp_set_script(fx->smtp, &script);
+	send = ask(fx, fx->reader, fx->book, fx->device, FALSE, NULL, NULL);
+	start(fx);
+	wait_state(fx, send, "failed");
+	text = q(fx, "SELECT server_text FROM book_send WHERE id = %" G_GINT64_FORMAT, send);
+	g_assert_nonnull(text);
+	g_assert_true(g_str_has_prefix(text, letters));
+	g_assert_false(holds_part(text, PASSWORD));
+	/* Blanked before the cut: not even the 7 bytes that the cut leaves. */
+	g_assert_cmpstr(text + strlen(letters), ==, "*** rej");
+	/* Nor anywhere else that the send writes, nor in a log line. */
+	rows = q(fx, "SELECT concat((SELECT string_agg(b::text, '') FROM book_send b), (SELECT string_agg(j::text, '')"
+		" FROM job j), (SELECT string_agg(e::text, '') FROM book_event e), (SELECT string_agg(s::text, '')"
+		" FROM book_mail_status s))");
+	g_assert_false(holds_part(rows, PASSWORD));
+	{
+		static const GLogLevelFlags levels[] = { G_LOG_LEVEL_CRITICAL, G_LOG_LEVEL_WARNING, G_LOG_LEVEL_MESSAGE,
+			G_LOG_LEVEL_INFO, G_LOG_LEVEL_DEBUG };
+		gsize i;
+
+		for (i = 0; i + AXIS_MAIL_SECRET_PART <= strlen(PASSWORD); i++) {
+			g_autofree gchar *window = g_strndup(PASSWORD + i, AXIS_MAIL_SECRET_PART);
+			g_autofree gchar *pattern = g_strdup_printf("*%s*", window);
+			guint k;
+
+			for (k = 0; k < G_N_ELEMENTS(levels); k++)
+				g_assert_cmpuint(axis_test_log_count(levels[k], pattern), ==, 0);
+		}
+	}
+}
+
+/* Spec: A followed author's book is not mailed again after the history's
+ * clean-up removed its send */
+static void
+test_follow_after_retention(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisBooksPerson who;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *refused = NULL;
+	g_autoptr(AxisHistory) history = axis_history_new(NULL);
+	AxisHistoryKeep keep;
+	AxisHistoryReport pruned;
+	AxisBooksSendCheckReport report;
+	gint64 follow = n(fx, "INSERT INTO book_follow (kind, author_id, name, mode, profile_id, root_id) SELECT 'author',"
+		" (SELECT min(id) FROM meta_book_author), 'Ann Example', 'new', (SELECT min(id) FROM book_profile), %"
+		G_GINT64_FORMAT " RETURNING id", fx->s.books_root);
+	gint64 book = add_book(fx, "The Gull Road");
+	gint64 file;
+	gint64 first;
+	gboolean found = FALSE;
+
+	x(fx, "UPDATE book SET follow_id = %" G_GINT64_FORMAT " WHERE id = %" G_GINT64_FORMAT, follow, book);
+	person(fx, fx->reader, &who);
+	g_assert_true(axis_books_wish_set(fx->s.books, 0, follow, &who, fx->device, TRUE, &found, &refused, &error));
+	g_assert_true(found);
+	g_assert_null(refused);
+	x(fx, "UPDATE book_send_wish SET created_at = now() - interval '500 days'");
+	file = arrive(fx, book, "Ann Example/The Gull Road/The Gull Road - Ann Example.epub", "import");
+	first = n(fx, "SELECT id FROM book_send WHERE book_file_id = %" G_GINT64_FORMAT, file);
+	g_assert_cmpint(first, >, 0);
+	start(fx);
+	wait_state(fx, first, "sent");
+	wait_job_ended(fx, first);
+	g_assert_cmpuint(axis_test_smtp_ends(fx->smtp), ==, 1);
+	/* A year and more later, as the book was filed and sent then: the
+	 * history's clean-up removes the final send (365 days by default). */
+	x(fx, "UPDATE book_file SET linked_at = now() - interval '400 days' WHERE id = %" G_GINT64_FORMAT, file);
+	x(fx, "UPDATE book_send SET created_at = now() - interval '400 days', ended_at = now() - interval '400 days',"
+		" ending_at = now() - interval '400 days', started_at = now() - interval '400 days' WHERE id = %"
+		G_GINT64_FORMAT, first);
+	axis_history_read_keep(history, &keep);
+	g_assert_true(axis_history_prune(history, fx->s.t->pool, &keep, NULL, &pruned, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send WHERE id = %" G_GINT64_FORMAT, first), ==, 0);
+	/* The hourly check makes nothing of it: the follow's wish never ends, and
+	 * only a file of the last two days is made up for. */
+	g_assert_true(axis_books_send_check(fx->s.books, &report, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(report.made, ==, 0);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send WHERE book_file_id = %" G_GINT64_FORMAT, file), ==, 0);
+	/* (The same file filed three days ago with no send: not made either; filed
+	 * a day ago: made, as an import's savepoint that failed asks.) */
+	x(fx, "UPDATE book_file SET linked_at = now() - interval '3 days' WHERE id = %" G_GINT64_FORMAT, file);
+	g_assert_true(axis_books_send_check(fx->s.books, &report, &error));
+	g_assert_cmpuint(report.made, ==, 0);
+	x(fx, "UPDATE book_file SET linked_at = now() - interval '1 day' WHERE id = %" G_GINT64_FORMAT, file);
+	g_assert_true(axis_books_send_check(fx->s.books, &report, &error));
+	g_assert_cmpuint(report.made, ==, 1);
+}
+
+/* Spec: A SIZE seen once is named in the refusal, and forgotten after a day */
+static void
+test_size_seen_forgotten(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisBooksSendOffer offer;
+	AxisBooksMailStatus status;
+	AxisBooksPerson who;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *refused = NULL;
+
+	person(fx, fx->reader, &who);
+	/* Seen an hour ago: the refusal says to use Check the server. */
+	x(fx, "UPDATE book_mail_status SET size_seen = 2000, size_seen_at = now() - interval '1 hour' WHERE id = 1");
+	g_assert_true(axis_books_send_offer(fx->s.books, fx->book, &who, &offer, &error));
+	g_assert_nonnull(offer.why_not);
+	g_assert_nonnull(strstr(offer.why_not, "Check the server"));
+	g_assert_true(offer.limit_seen);
+	axis_books_send_offer_clear(&offer);
+	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, FALSE, &refused, NULL), ==, 0);
+	g_assert_nonnull(strstr(refused, "said it takes when Axis last connected"));
+	g_assert_nonnull(strstr(refused, "Check the server on Sending books"));
+	g_assert_true(axis_books_mail_status(fx->s.books, &status, &error));
+	g_assert_cmpint(status.size_seen, ==, 2000);
+	axis_books_mail_status_clear(&status);
+	/* Seen more than a day ago: forgotten, and the setting's limit holds. */
+	x(fx, "UPDATE book_mail_status SET size_seen_at = now() - interval '25 hours' WHERE id = 1");
+	g_assert_true(axis_books_send_offer(fx->s.books, fx->book, &who, &offer, &error));
+	g_assert_null(offer.why_not);
+	g_assert_false(offer.limit_seen);
+	axis_books_send_offer_clear(&offer);
+	g_assert_true(axis_books_mail_status(fx->s.books, &status, &error));
+	g_assert_cmpint(status.size_seen, ==, -1);
+	axis_books_mail_status_clear(&status);
+	g_assert_cmpint(ask(fx, fx->reader, fx->book, fx->device, FALSE, NULL, NULL), >, 0);
+	/* A session's SIZE is recorded with its time. */
+	start(fx);
+	g_assert_true(axis_test_wait_query(fx->s.t->db, "SELECT size_seen || ' ' || (size_seen_at > now() - interval"
+		" '1 minute') FROM book_mail_status", "35000000 true", WAIT));
+}
+
+/* Spec: No wish "when it arrives" while sending is off; none for a follow
+ * that does not exist */
+static void
+test_wish_refused(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisBooksPerson who;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *refused = NULL;
+	gint64 book = add_book(fx, "Copper Lanterns");
+	gboolean found = FALSE;
+
+	person(fx, fx->reader, &who);
+	/* A follow that does not exist is not found, whoever's the device is. */
+	g_assert_true(axis_books_wish_set(fx->s.books, 0, 999999, &who, fx->device, TRUE, &found, &refused, &error));
+	g_assert_no_error(error);
+	g_assert_false(found);
+	g_assert_null(refused);
+	g_assert_true(axis_books_wish_set(fx->s.books, 999999, 0, &who, fx->device, TRUE, &found, &refused, &error));
+	g_assert_false(found);
+	/* Sending off, or the server not set: refused, and no wish made. */
+	set(fx, AXIS_BOOKS_SETTING_MAIL_WAY, "off");
+	g_assert_true(axis_books_wish_set(fx->s.books, book, 0, &who, fx->device, TRUE, &found, &refused, &error));
+	g_assert_true(found);
+	g_assert_cmpstr(refused, ==, "Not chosen: sending books is off.");
+	g_clear_pointer(&refused, g_free);
+	set(fx, AXIS_BOOKS_SETTING_MAIL_WAY, "smtp");
+	set(fx, AXIS_BOOKS_SETTING_SMTP_HOST, "");
+	g_assert_true(axis_books_wish_set(fx->s.books, book, 0, &who, fx->device, TRUE, &found, &refused, &error));
+	g_assert_cmpstr(refused, ==, "Not chosen: the mail server is not set up on Sending books.");
+	g_clear_pointer(&refused, g_free);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send_wish"), ==, 0);
+	/* A wish is still taken away while it is off. */
+	set(fx, AXIS_BOOKS_SETTING_SMTP_HOST, "localhost");
+	g_assert_true(axis_books_wish_set(fx->s.books, book, 0, &who, fx->device, TRUE, &found, &refused, &error));
+	g_assert_null(refused);
+	set(fx, AXIS_BOOKS_SETTING_MAIL_WAY, "off");
+	g_assert_true(axis_books_wish_set(fx->s.books, book, 0, &who, fx->device, FALSE, &found, &refused, &error));
+	g_assert_true(found);
+	g_assert_null(refused);
+	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_send_wish"), ==, 0);
+}
+
+/* Spec: A drop in the middle of the message, and an answer before its end:
+ * tried again, never not known, one end at the server */
+static void
+test_before_the_end(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	guint round;
+
+	start(fx);
+	for (round = 0; round < 2; round++) {
+		AxisTestSmtpScript script;
+		g_autofree gchar *reason = NULL;
+		gint64 send;
+
+		memset(&script, 0, sizeof(script));
+		if (round == 0)
+			script.data_close_after = 20;
+		else
+			script.data_early = "250 2.0.0 early\r\n";
+		script.misbehave_sessions = 1;
+		axis_test_smtp_set_script(fx->smtp, &script);
+		axis_test_smtp_reset(fx->smtp);
+		send = ask(fx, fx->reader, fx->book, fx->device, TRUE, NULL, NULL);
+		g_assert_cmpint(send, >, 0);
+		wait_state(fx, send, "sent");
+		wait_job_ended(fx, send);
+		/* Two sessions: the first ended nothing, the second the message. */
+		g_assert_true(axis_test_smtp_wait_sessions(fx->smtp, 2, WAIT));
+		g_assert_cmpuint(axis_test_smtp_sessions(fx->smtp), ==, 2);
+		g_assert_cmpuint(axis_test_smtp_ends(fx->smtp), ==, 1);
+		g_assert_cmpint(n(fx, "SELECT tries FROM book_send WHERE id = %" G_GINT64_FORMAT, send), ==, 2);
+		reason = q(fx, "SELECT coalesce(reason, '-') FROM book_send WHERE id = %" G_GINT64_FORMAT, send);
+		g_assert_cmpstr(reason, ==, "-");
+		g_assert_cmpint(n(fx, "SELECT count(*) FROM book_event WHERE kind = 'send_not_known'"), ==, 0);
+	}
+}
+
+/* Spec: Check the server within the time a page waits */
+static void
+test_check_in_time(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	AxisTestSmtpScript script;
+	AxisBooksMailTuning tuning;
+	AxisBooksServerCheck check;
+	g_autoptr(GError) error = NULL;
+	gint64 start_us;
+
+	/* Each answer within its own time; all of them past the check's. */
+	memset(&script, 0, sizeof(script));
+	script.dribble = AXIS_TEST_SMTP_STEP_GREETING | AXIS_TEST_SMTP_STEP_EHLO;
+	script.dribble_ms = 40;
+	axis_test_smtp_set_script(fx->smtp, &script);
+	memset(&tuning, 0, sizeof(tuning));
+	tuning.first = LOOPBACK;
+	tuning.answer_ms = 5000;
+	tuning.check_ms = 2000;
+	axis_books_mail_set_tuning(fx->s.books, &tuning);
+	start_us = g_get_monotonic_time();
+	g_assert_true(axis_books_mail_check_server(fx->s.books, &check, &error));
+	g_assert_no_error(error);
+	g_assert_true(check.ran);
+	g_assert_false(check.passed);
+	g_assert_cmpstr(check.problem, ==, "the mail server did not answer in time");
+	g_assert_cmpint((g_get_monotonic_time() - start_us) / 1000, <, 3000);
+	axis_books_server_check_clear(&check);
+	/* Its own time, by default: 30 seconds. */
+	g_assert_cmpuint(AXIS_BOOKS_CHECK_SERVER_MS, ==, 30000);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1774,6 +2068,12 @@ main(int argc, char **argv)
 	ADD_CASE("/books/kindle/one-at-a-time", test_one_at_a_time);
 	ADD_CASE("/books/kindle/removed-during-send", test_removed_during_send);
 	ADD_CASE("/mail/secrets/nowhere", test_secrets_nowhere);
+	ADD_CASE("/mail/secrets/nowhere/across-the-cut", test_secret_across_the_cut);
+	ADD_CASE("/books/kindle/follow-after-retention", test_follow_after_retention);
+	ADD_CASE("/books/kindle/size-seen-forgotten", test_size_seen_forgotten);
+	ADD_CASE("/books/kindle/wish-refused", test_wish_refused);
+	ADD_CASE("/books/kindle/before-the-end", test_before_the_end);
+	ADD_CASE("/books/kindle/check-in-time", test_check_in_time);
 
 	return g_test_run();
 }

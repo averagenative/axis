@@ -5,6 +5,7 @@
  * For the mail client that sends books to a Kindle (add-books-module,
  * design.md, section 6c, "SMTP").  What a mail server answers is hostile
  * input.  No I/O and no state of its own: the reader is the caller's.
+ * GLib and core/axis-http-blank.c only: linked into the fuzz target.
  *
  * An answer (RFC 5321, section 4.2) is one or more lines, each of at most
  * %AXIS_MAIL_REPLY_MAX_LINE bytes with its CR LF, each beginning with the
@@ -37,11 +38,14 @@ G_BEGIN_DECLS
  * @status: the enhanced status code of the first line (RFC 3463), such as
  *   "5.7.9", when the first line has one whose first digit is @code's;
  *   else empty
- * @text: (nullable): the first line's text after the code (and after
- *   @status), as one line of valid UTF-8 without control characters, of at
- *   most %AXIS_MAIL_REPLY_MAX_TEXT characters; %NULL when it has none.  A
- *   stranger's words: blank what the session knows of its secrets in it
- *   before it is kept or shown
+ * @whole_text: (nullable): the first line's text after the code (and after
+ *   @status), as one line of valid UTF-8 without control characters
+ *   (axis_mail_clean_text()), NOT cut: of at most
+ *   %AXIS_MAIL_REPLY_MAX_LINE characters (a byte that is not UTF-8 is one
+ *   U+FFFD); %NULL when it has none.  A stranger's
+ *   words, which may give back a secret of the session: never kept or shown
+ *   as it is.  axis_mail_kept_text() makes what may be, with the secrets
+ *   blanked out before the cut (a secret cut short is found whole no more)
  * @lines: (element-type utf8): each line's text after its code and its
  *   hyphen or space, as received but for any byte outside printable ASCII,
  *   which is a "?"; for the capabilities of EHLO
@@ -50,7 +54,7 @@ typedef struct
 {
 	guint      code;
 	gchar      status[AXIS_MAIL_STATUS_MAX + 1];
-	gchar     *text;
+	gchar     *whole_text;	/* wiped when freed */
 	GPtrArray *lines;
 } AxisMailReply;
 
@@ -156,6 +160,51 @@ axis_mail_clean_text(
 	const gchar *text,
 	gsize        length,
 	guint        max
+);
+
+/* The bytes from which a part of a secret is blanked out too (design.md,
+ * section 6c): a server that gives a password back cut short. */
+#define AXIS_MAIL_SECRET_PART 8
+
+/**
+ * AxisMailSecret:
+ * @text: what must not be kept: the password, the user name, the base64 of
+ *   an AUTH line
+ * @min_part: 0 for @text whole only; else each part of it of this many
+ *   bytes or more as well (%AXIS_MAIL_SECRET_PART)
+ */
+typedef struct
+{
+	const gchar *text;
+	gsize        min_part;
+} AxisMailSecret;
+
+/**
+ * axis_mail_kept_text:
+ * @text: (nullable): a stranger's words, uncut (#AxisMailReply.whole_text)
+ * @secrets: (array length=n_secrets) (nullable): what must not be kept
+ * @n_secrets: how many
+ * @any_case: ASCII letters match in either case (words written in
+ *   capitals, as the mechanisms of AUTH are)
+ * @max: the characters kept
+ *
+ * Cleans @text whole (axis_mail_clean_text()), blanks out each secret and,
+ * as its @min_part says, each part of it, and each secret as the cleaner
+ * makes it, as "***" (axis_http_blank_secret()), again until nothing is
+ * found, and only then cuts it to @max characters.  So no part of a secret
+ * of its @min_part bytes or more is in what it returns, whatever the cut.
+ * The copies it makes on the way are wiped.
+ *
+ * Returns: (transfer full) (nullable): what may be kept and shown, or
+ *   %NULL when nothing is left
+ */
+gchar *
+axis_mail_kept_text(
+	const gchar          *text,
+	const AxisMailSecret *secrets,
+	guint                 n_secrets,
+	gboolean              any_case,
+	guint                 max
 );
 
 G_END_DECLS

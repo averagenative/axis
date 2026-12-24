@@ -112,16 +112,34 @@ guint64
 axis_mail_message_size_for(guint64 attachment_bytes);
 
 /**
+ * AxisMailWriteFunc:
+ * @bytes: what to write
+ * @length: its bytes
+ * @data: the caller's
+ *
+ * Writes all of @bytes, or fails: the mail client's, which holds every
+ * write to the session's one deadline.
+ */
+typedef gboolean (*AxisMailWriteFunc)(
+	const guint8  *bytes,
+	gsize          length,
+	gpointer       data,
+	GError       **error
+);
+
+/**
  * axis_mail_message_write:
+ * @write: writes each piece, in order
  *
  * Writes the message, dot-stuffed (RFC 5321, section 4.5.2), up to the CR
- * LF that ends its last line, and flushes @out.  The final line is not
- * written.
+ * LF that ends its last line, in pieces of about 64 KiB.  The final line
+ * is not written.
  */
 gboolean
 axis_mail_message_write(
 	const AxisMailMessage  *message,
-	GOutputStream          *out,
+	AxisMailWriteFunc       write,
+	gpointer                data,
 	GCancellable           *cancellable,
 	GError                **error
 );

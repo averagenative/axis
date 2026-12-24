@@ -59,6 +59,17 @@ G_BEGIN_DECLS
 #define AXIS_BOOKS_SENDS_SHOWN           10
 /* Check the server at most once in this. */
 #define AXIS_BOOKS_CHECK_EVERY_S         60
+/* Check the server's whole session, its QUIT included: the time a page
+ * waits for its answer. */
+#define AXIS_BOOKS_CHECK_SERVER_MS       30000
+/* books.send-check makes the sends of an arrival that an import could not
+ * make only for a file filed in this many days: fewer than the 30 days of
+ * the history's shortest retention, so never again for a file whose send
+ * the history's clean-up removed. */
+#define AXIS_BOOKS_ARRIVAL_CATCH_UP_DAYS 2
+/* The SIZE that a session saw is the limit of a send for this long, then
+ * forgotten (a server that takes more again is believed). */
+#define AXIS_BOOKS_SIZE_SEEN_HOURS       24
 
 #define AXIS_BOOKS_SETTING_MAIL_WAY        "books.mail_way"
 #define AXIS_BOOKS_SETTING_SMTP_HOST       "books.smtp_host"
@@ -235,6 +246,7 @@ typedef struct
 	gint64     per_person;
 	gint64     per_day;
 	gint64     limit_bytes;	/* the smallest limit of the message */
+	gboolean   limit_seen;	/* it is the SIZE a session saw, not the setting */
 	gboolean   open;	/* a send of it shown is not final */
 	gboolean   handed_over;	/* the book went to an ingest folder */
 } AxisBooksSendOffer;
@@ -419,7 +431,8 @@ typedef struct
 	gint64  failing_us;	/* 0: not failing */
 	gchar  *reason;
 	gint64  checked_us;
-	gint64  size_seen;	/* -1: none seen */
+	gint64  size_seen;	/* -1: none seen in the last %AXIS_BOOKS_SIZE_SEEN_HOURS */
+	gint64  size_seen_us;	/* when it was seen, 0 for none */
 } AxisBooksMailStatus;
 
 void
@@ -489,6 +502,8 @@ axis_books_mail_follow_card(
  * AxisBooksMailTuning:
  * @first: (nullable): addresses connected to before the mail server's name
  * @answer_ms, @end_ms: the mail client's limits, 0 for its own
+ * @check_ms: Check the server's whole time, 0 for
+ *   %AXIS_BOOKS_CHECK_SERVER_MS
  * @before_ending: (nullable): called after the message is written and
  *   before the transaction that writes `ending` (a revocation made then)
  * @commit_lost: the commit of `ending` returns an error after it committed
@@ -498,6 +513,7 @@ typedef struct
 	const gchar *const *first;
 	guint               answer_ms;
 	guint               end_ms;
+	guint               check_ms;
 	void              (*before_ending)(gpointer data);
 	gpointer            before_ending_data;
 	gboolean            commit_lost;

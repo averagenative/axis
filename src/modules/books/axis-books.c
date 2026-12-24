@@ -967,10 +967,11 @@ static const AxisJobHandlerInfo handlers[] = {
 };
 
 /* The Jobs page refuses Retry of a send: Send again on the book's page says
- * first whether the mail server may already have taken it. */
+ * first whether the mail server may already have taken it.  (The Jobs page
+ * says first that the job cannot be retried there.) */
 static const gchar *const retry_elsewhere[] = {
-	AXIS_BOOKS_SEND_KIND, "This job cannot be retried from the Jobs page. Open the book's page and use Send again, "
-	"which says first whether the mail server may already have taken the book.",
+	AXIS_BOOKS_SEND_KIND, "Open the book's page and use Send again, which says first whether the mail server may "
+	"already have taken the book.",
 	NULL
 };
 

@@ -596,6 +596,7 @@ column	book_mail_status.failing_since	type=timestamp with time zone	null=yes	def
 column	book_mail_status.id	type=smallint	null=no	default=	identity=	generated=
 column	book_mail_status.reason	type=text	null=yes	default=	identity=	generated=
 column	book_mail_status.size_seen	type=bigint	null=yes	default=	identity=	generated=
+column	book_mail_status.size_seen_at	type=timestamp with time zone	null=yes	default=	identity=	generated=
 column	book_place.book_file_id	type=bigint	null=yes	default=	identity=	generated=
 column	book_place.book_id	type=bigint	null=no	default=	identity=	generated=
 column	book_place.conversion_id	type=bigint	null=yes	default=	identity=	generated=
@@ -2756,7 +2757,7 @@ constraint	book_irc_search.book_irc_search_form	type=check	definition=CHECK revi
 constraint	book_irc_search.book_irc_search_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_irc_search.book_irc_search_source_id_fkey	type=foreign key	columns=source_id	references=book_source (id)	on update=no action	on delete=cascade	match=simple	deferrable=no	valid=yes
 constraint	book_irc_search.book_irc_search_state	type=check	definition=CHECK state = ANY ARRAY['waiting'::text, 'asked'::text, 'listed'::text, 'nothing'::text, 'failed'::text]	deferrable=no	valid=yes
-constraint	book_mail_status.book_mail_status_form	type=check	definition=CHECK reason IS NULL OR reason ~ '^[a-z_]{1,40}$'::text AND failing_since IS NULL = reason IS NULL AND size_seen IS NULL OR size_seen >= 0	deferrable=no	valid=yes
+constraint	book_mail_status.book_mail_status_form	type=check	definition=CHECK reason IS NULL OR reason ~ '^[a-z_]{1,40}$'::text AND failing_since IS NULL = reason IS NULL AND size_seen IS NULL OR size_seen >= 0 AND size_seen IS NULL = size_seen_at IS NULL	deferrable=no	valid=yes
 constraint	book_mail_status.book_mail_status_one	type=check	definition=CHECK id = 1	deferrable=no	valid=yes
 constraint	book_mail_status.book_mail_status_pkey	type=primary key	columns=id	nulls=distinct	deferrable=no	valid=yes
 constraint	book_place.book_place_book_file_id_fkey	type=foreign key	columns=book_file_id	references=book_file (id)	on update=no action	on delete=set null	match=simple	deferrable=no	valid=yes

@@ -579,6 +579,8 @@ test_check_server(
 	g_assert_cmpuint(post(fx, fx->admin, AXIS_BOOKS_SENDING_PATH, AXIS_BOOKS_SENDING_PATH "/check", NULL, NULL, &first),
 		==, 200);
 	g_assert_nonnull(strstr(first, "took the sign-in"));
+	/* The page says how long the check may make it wait. */
+	g_assert_nonnull(strstr(first, "waits at most 30 seconds for the server"));
 	g_assert_nonnull(strstr(first, "TLS 1."));
 	g_assert_nonnull(strstr(first, "PLAIN LOGIN"));
 	g_assert_nonnull(strstr(first, "35.0 MB"));
@@ -608,6 +610,18 @@ test_mail_off(
 	g_assert_cmpuint(post(fx, fx->reader, path, send, form, NULL, &refused), ==, 409);
 	g_assert_nonnull(strstr(refused, "sending books is off"));
 	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send"), ==, 0);
+	/* "When it arrives" is refused too, though no page offers it then. */
+	{
+		gint64 book = add_book(fx, "Copper Lanterns");
+		g_autofree gchar *wanted = book_path(book);
+		g_autofree gchar *arrival = g_strdup_printf("%s/arrival", wanted);
+		g_autofree gchar *wish = g_strdup_printf("device=%" G_GINT64_FORMAT "&on=yes", fx->device);
+		g_autofree gchar *said = NULL;
+
+		g_assert_cmpuint(post(fx, fx->reader, wanted, arrival, wish, NULL, &said), ==, 409);
+		g_assert_nonnull(strstr(said, "Not chosen: sending books is off."));
+		g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send_wish"), ==, 0);
+	}
 }
 
 /* Spec: A MOBI whose EPUB copy is not ready */
@@ -745,6 +759,9 @@ test_follow_wish(
 		" AND user_id = 3 AND book_id IS NULL", follow), ==, 1);
 	after = page(fx, fx->reader, path, 200);
 	g_assert_nonnull(strstr(after, "Do not send its new books to Kitchen tablet"));
+	/* A follow that does not exist: 404, not done. */
+	g_assert_cmpuint(post(fx, fx->reader, path, "/books/follows/999999/arrival", form, NULL, NULL), ==, 404);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send_wish WHERE follow_id = 999999"), ==, 0);
 }
 
 /* Spec: The Jobs page refuses Retry of a send */
@@ -758,8 +775,12 @@ test_send_retry_elsewhere(
 	guint i;
 
 	for (i = 0; module->job_retry_elsewhere != NULL && module->job_retry_elsewhere[i] != NULL; i += 2) {
-		if (strcmp(module->job_retry_elsewhere[i], AXIS_BOOKS_SEND_KIND) == 0)
+		if (strcmp(module->job_retry_elsewhere[i], AXIS_BOOKS_SEND_KIND) == 0) {
 			found = strstr(module->job_retry_elsewhere[i + 1], "Send again") != NULL;
+			/* The Jobs page says first that it cannot be retried there: not
+			 * twice. */
+			g_assert_null(strstr(module->job_retry_elsewhere[i + 1], "cannot be retried"));
+		}
 		/* books.send-check is retried as itself. */
 		g_assert_cmpstr(module->job_retry_elsewhere[i], !=, AXIS_BOOKS_SEND_CHECK_KIND);
 	}

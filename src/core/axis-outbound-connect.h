@@ -215,17 +215,20 @@ axis_outbound_connect(
  * @peer: (nullable): what messages call it, %NULL for "the server"
  * @server: (nullable): the server that answered, as the connection gave it:
  *   its certificate's members are filled in, whether it is taken or not
+ * @timeout_ms: the time the whole handshake may take, however the server
+ *   sends its bytes; 0 for no limit but the socket's own
  * @cancellable: (nullable): cancelling it, from any thread, ends it at once
  *
  * Begins TLS on @connection under the rules of a connection made with TLS:
  * 1.2 or later, the certificate verified for @host, and no caller's
  * decision that takes one that does not verify (there is none here).
  * Nothing of the caller's is sent before both are known.  It blocks: for a
- * worker thread.  The time it may take is the socket's own (set it before).
+ * worker thread (the handshake runs on a main context of its own).
  *
  * Returns: (transfer full) (nullable): the #GTlsConnection on @connection,
  *   or %NULL with %AXIS_OUTBOUND_CONNECT_ERROR_TLS,
- *   %AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE or
+ *   %AXIS_OUTBOUND_CONNECT_ERROR_CERTIFICATE,
+ *   %AXIS_OUTBOUND_CONNECT_ERROR_TIMEOUT or
  *   %AXIS_OUTBOUND_CONNECT_ERROR_CANCELLED
  */
 GIOStream *
@@ -235,6 +238,7 @@ axis_outbound_start_tls(
 	guint16              port,
 	const gchar         *peer,
 	AxisOutboundServer  *server,
+	guint                timeout_ms,
 	GCancellable        *cancellable,
 	GError             **error
 );

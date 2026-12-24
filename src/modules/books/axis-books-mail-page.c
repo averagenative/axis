@@ -851,8 +851,10 @@ sending_done(
 		axis_web_browser_fact(facts, "The mail server", host != NULL && host[0] != '\0' ? host : "Not set yet");
 	}
 	{
-		g_autofree gchar *size = work->status.size_seen > 0 ? g_strdup_printf("%.1f MB, as the server announced it",
-			(gdouble)work->status.size_seen / 1e6) : g_strdup_printf("None seen: %.1f MB, the setting below",
+		g_autofree gchar *seen_at = work->status.size_seen > 0 ? when_text(work->status.size_seen_us) : NULL;
+		g_autofree gchar *size = work->status.size_seen > 0 ? g_strdup_printf("%.1f MB, as the server announced it at %s "
+			"(forgotten a day later; Check the server reads it again)", (gdouble)work->status.size_seen / 1e6,
+			seen_at) : g_strdup_printf("None seen in the last day: %.1f MB, the setting below",
 			(gdouble)axis_settings_get_integer(self->settings, AXIS_BOOKS_SETTING_MAIL_MAX) / 1e6);
 		g_autofree gchar *limits = g_strdup_printf("%" G_GINT64_FORMAT " sends for each person and %" G_GINT64_FORMAT
 			" for this Axis in any 24 hours; Amazon takes up to 50 MB of attachment by e-mail (believed)",
@@ -865,7 +867,8 @@ sending_done(
 	ADD(state, facts);
 	form = axis_web_auth_post_form(request, AXIS_BOOKS_SENDING_PATH "/check");
 	ADD(form, para("help", "Check the server connects, begins TLS, checks the certificate and signs in, then leaves. "
-		"It sends no message, and runs at most once a minute."));
+		"It sends no message, runs at most once a minute, and waits at most 30 seconds for the server: a server that "
+		"has not answered by then fails the check."));
 	ADD(form, axis_web_auth_button("Check the server", NULL));
 	ADD(state, form);
 	ADD(state, words_link("How it works, and what can go wrong, is in the guide: ", link_out(GUIDE_URL, GUIDE_NAME),

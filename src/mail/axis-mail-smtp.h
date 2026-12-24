@@ -27,24 +27,35 @@
  *  6. SIZE: the number a server lists after TLS is its limit; SIZE with no
  *     number, SIZE 0, or no SIZE announce none.  MAIL FROM (with SIZE= when
  *     it is listed) and RCPT TO, one recipient always.
- *  7. DATA, and the message up to the CR LF of its last line, flushed.  The
- *     caller then decides whether the final line is sent.
+ *  7. DATA, and the message up to the CR LF of its last line.  Then nothing
+ *     may have come from the server: an answer or a close before the end is
+ *     a try that may pass, never the answer to the end.  The caller then
+ *     decides whether the final line is sent.
  *  8. The final line, and its answer: 2xx sent; 4xx and 5xx failed, never
  *     tried again; anything else (a 3xx, an answer that cannot be read, no
- *     answer within its time, the connection lost) not known.  Neither the
- *     write nor the wait is cut short by any stop request: only by the time
- *     of the answer to the end.
+ *     answer within its time, the connection lost) not known; not a byte of
+ *     it written (something came from the server first, or the connection
+ *     failed at once) not begun.  Neither the write nor the wait is cut
+ *     short by any stop request: only by the time of the end.
  *  9. QUIT, whose answer decides nothing.
  *
- * Time limits: a connection (30 seconds), each answer (2 minutes), the
- * answer to the end (10 minutes), and the whole session up to the final
- * line (30 minutes).
+ * Time limits, each for the whole of its step however the server sends or
+ * takes its bytes (no read and no write is given its time again): a
+ * connection with its TLS (30 seconds), each command with its answer and
+ * the STARTTLS handshake (2 minutes), the final line with its answer (10
+ * minutes), QUIT with its answer (10 seconds), and the whole session up to
+ * the final line, the message included (30 minutes; Check the server gives
+ * it 30 seconds, QUIT included).  Every read and write is one that does not
+ * block, with a wait on the socket for what is left of its time.
  *
  * The password is read once, when the session begins, kept in memory that
  * is wiped when it is let go, and put only in the AUTH lines, inside TLS,
  * which are wiped once written.  Nothing here logs.  The text of a server's
- * answer that is kept has the password, the user and the AUTH lines'
- * base64 blanked out of it.  No program is started.
+ * answer that is kept, the mechanisms of AUTH and the certificate's subject
+ * have the password and the AUTH lines' base64, whole and in each part of
+ * %AXIS_MAIL_SECRET_PART bytes or more, and the user whole, blanked out of
+ * them before they are cut (axis_mail_kept_text()).  No program is
+ * started.
  *
  * Blocking: for a worker thread.  One session is one thread's.
  */
@@ -157,8 +168,9 @@ typedef enum
  * @password: (nullable): its password, copied into memory that is wiped
  * @first: (nullable) (array zero-terminated=1): FOR TESTS: addresses to
  *   connect to before the name's (core/axis-outbound-connect.h)
- * @connect_ms, @answer_ms, @end_ms, @session_ms: the time limits, 0 for the
- *   defaults above (tests make them short)
+ * @connect_ms, @answer_ms, @end_ms, @session_ms, @quit_ms: the time
+ *   limits, 0 for the defaults above (tests make them short; Check the
+ *   server gives the session 30 seconds)
  *
  * Zero it first.  It is copied.
  */
@@ -174,6 +186,7 @@ typedef struct
 	guint               answer_ms;
 	guint               end_ms;
 	guint               session_ms;
+	guint               quit_ms;
 } AxisMailSmtpConfig;
 
 /**
@@ -285,23 +298,30 @@ axis_mail_smtp_data(
  * @AXIS_MAIL_END_SENT: a 2xx: the server took the message
  * @AXIS_MAIL_END_FAILED: a 4xx or a 5xx: the server said it did not take it
  * @AXIS_MAIL_END_NOT_KNOWN: anything else
+ * @AXIS_MAIL_END_NOT_BEGUN: not a byte of the final line was taken, for the
+ *   server answered or closed the connection before it, or the connection
+ *   failed at its first byte: the server saw no end, and the send may be
+ *   tried again
  */
 typedef enum
 {
 	AXIS_MAIL_END_SENT,
 	AXIS_MAIL_END_FAILED,
-	AXIS_MAIL_END_NOT_KNOWN
+	AXIS_MAIL_END_NOT_KNOWN,
+	AXIS_MAIL_END_NOT_BEGUN
 } AxisMailEnd;
 
 /**
  * axis_mail_smtp_end:
- * @why: (out) (optional) (transfer full): with %AXIS_MAIL_END_NOT_KNOWN, a
- *   reason's code ("no_answer", "lost", "unreadable", "not_an_end")
+ * @why: (out) (optional) (transfer full): with %AXIS_MAIL_END_NOT_KNOWN or
+ *   %AXIS_MAIL_END_NOT_BEGUN, a reason's code ("no_answer", "lost",
+ *   "unreadable", "not_an_end")
  *
- * Step 8: writes the final line at once and waits for its answer, which
+ * Step 8: when nothing came from the server since the message, writes the
+ * final line at once and waits for its answer, which
  * axis_mail_smtp_get_answer() then holds.  No cancellable: only the time of
- * the answer to the end ends the wait.  Call it once, and only after
- * axis_mail_smtp_data() succeeded.
+ * the end, %AXIS_MAIL_END_MS for the write and the whole answer, ends the
+ * wait.  Call it once, and only after axis_mail_smtp_data() succeeded.
  */
 AxisMailEnd
 axis_mail_smtp_end(

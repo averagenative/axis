@@ -45,6 +45,21 @@ typedef enum
 } AxisTestSmtpMode;
 
 /**
+ * AxisTestSmtpStep:
+ *
+ * The answers that a script may write a byte at a time
+ * (#AxisTestSmtpScript.dribble), as flags.
+ */
+typedef enum
+{
+	AXIS_TEST_SMTP_STEP_GREETING = 1 << 0,
+	AXIS_TEST_SMTP_STEP_EHLO     = 1 << 1,
+	AXIS_TEST_SMTP_STEP_MAIL     = 1 << 2,
+	AXIS_TEST_SMTP_STEP_FINAL    = 1 << 3,
+	AXIS_TEST_SMTP_STEP_QUIT     = 1 << 4
+} AxisTestSmtpStep;
+
+/**
  * AxisTestSmtpScript:
  *
  * How the server answers; zero means the usual answer.  Each answer is the
@@ -69,6 +84,15 @@ typedef struct
 	gboolean     final_silent;	/* never answer the end; close when stopped */
 	gboolean     greet_silent;	/* never greet */
 	gboolean     bare_lf_ends;	/* also take a bare LF "." LF in the data as its end (a lax server) */
+	const gchar *quit;	/* to QUIT */
+	guint        dribble;	/* AxisTestSmtpStep: these answers a byte at a time */
+	guint        dribble_ms;	/* between the bytes */
+	const gchar *data_early;	/* written right after the answer to DATA, before the message */
+	guint        data_close_after;	/* close after this many lines of the message (0: never) */
+	guint        data_read_ms;	/* wait this long after each read of the message: a slow server */
+	guint        misbehave_sessions;	/* data_early and data_close_after in the first N sessions only
+					 * (0: in all) */
+	gboolean     starttls_silent;	/* after agreeing to STARTTLS, never begin the handshake */
 } AxisTestSmtpScript;
 
 typedef struct _AxisTestSmtp AxisTestSmtp;

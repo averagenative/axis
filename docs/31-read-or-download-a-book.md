@@ -244,7 +244,9 @@ typed on a page is in every backup of Axis's database.
    server's certificate, signs in and leaves. It sends no message. The
    **Check the server** card says which TLS version the server agreed to,
    whom its certificate names, the largest message it takes, and whether
-   it took the sign-in.
+   it took the sign-in. The check waits at most 30 seconds for the server
+   in all, so the page never waits longer: a server that hasn't answered
+   by then fails the check with "the mail server did not answer in time".
 
 For another mail provider, take the server's name, its port and how TLS
 begins from the provider's help page for mail apps: port 465 is TLS from
@@ -285,6 +287,20 @@ The same card holds the limits:
 Amazon takes a document of up to 50 MB by mail (believed). A book larger
 than the smallest limit has no **Send** button, and its page says which
 limit.
+
+The largest message that the server announced is the limit for a day after
+the session that saw it, and then it is forgotten. A book refused by that
+limit says so, "the mail server said it takes ... when Axis last connected
+to it", and asks an administrator to click **Check the server**, which
+reads the server's limit again. **Sending books** shows the limit with the
+time that Axis saw it.
+
+Each answer of the mail server has its time in all, however slowly it
+comes: 2 minutes for an answer, 10 minutes for the answer to the end of a
+message, and 10 seconds for the answer to the goodbye (`QUIT`). A whole
+send, from the connection to the end of its message, has 30 minutes. A
+server that answers a byte at a time can't hold the sends longer than
+that.
 
 ## Add your Kindle's address
 
@@ -341,6 +357,11 @@ took it (the connection was lost at the end, say), the card says so, and
 after all. Look on the device first. A second send of the same book to the
 same device within 24 hours asks you to confirm.
 
+A server that answers, or closes the connection, before Axis sends the end
+of the message can't have taken it. Axis then doesn't send the end, and
+tries the send again a few minutes later, as for a connection lost in the
+middle of the message.
+
 The book's history says that a copy was sent to a Kindle, or why a send
 failed. It names neither the person nor the device. On the book's page,
 you see your own sends, and an administrator sees every person's.
@@ -359,7 +380,15 @@ A book that Axis hands to an ingest folder isn't sent, nor a book that a
 send can't take (a KEPUB, a book past a limit, a device address that still
 waits for approval). The book's page says why, to you alone. A book that
 Axis recognizes on the disk, or that a person links by hand, wasn't just
-downloaded, and isn't sent.
+downloaded, and isn't sent. While sending books is off, or the mail server
+isn't set up, Axis doesn't take the choice: "Not chosen: sending books is
+off."
+
+Axis makes the send in the import that files the book. When it can't make
+it then, its hourly check makes it, for a book that Axis filed in the last
+2 days. A book filed longer ago is never sent by itself. So a followed
+series's book that Axis sent once isn't mailed again when the history's
+clean-up removes the record of that send, a year later by default.
 
 ## What the reader shows and what it leaves out
 
@@ -427,6 +456,9 @@ a user with **May read and send books** on.
 | "the outbound interface is down" | Axis sends its connections through a VPN that is down. | Bring the VPN up: Axis tries again. See [Send Axis's connections through a VPN](22-send-axis-traffic-through-a-vpn.md). |
 | "Sent to Kitchen tablet ... the mail server took it", and nothing arrives | Amazon refused the document, or the address that Axis sends from isn't on the approved list. | Look in the mailbox of the address that Axis sends from for Amazon's answer, and check the approved list. |
 | "Axis cannot tell whether the mail server took it" | The connection was lost at the end of the message, or the server's answer could not be read. | Look on the device. Click **Send again** only when the book isn't there. |
+| "Tried: the mail server answered or closed the connection before the end of the message, so it took nothing." | The server broke off the session while Axis wrote the message. | Nothing: Axis tries again in a few minutes. When it keeps failing, click **Check the server**. |
+| "Not sent: the message is larger than the ... MB that the mail server said it takes when Axis last connected to it." | The server announced a smaller limit in the last day. | An administrator clicks **Check the server** on **Sending books**; when the server takes more now, send the book again. |
+| **Check the server** says "the mail server did not answer in time" | The server didn't finish the check's steps within 30 seconds. | Check the server's name and port, and try again a minute later. |
 | "Books cannot be sent to a Kindle through the mail server ..." under **Needs attention** | The server refused the sign-in, its certificate, or the sender, or offers no TLS. | Fix the settings on **Sending books**, then click **Check the server**. The notice ends when a send or a check passes. |
 | The book's page has no **Read** card. | You are a user without **May read and send books**, the book has no file yet, or its file is in an ingest folder. | Ask an administrator to allow it under **Users**, or wait for the book's file. |
 | "You may not read or download books: an administrator can allow it under Users." | The switch is off for your account. | Ask an administrator to turn it on. |
@@ -477,10 +509,34 @@ a user with **May read and send books** on.
   `test-web-books-kindle`, against a stand-in mail server on this machine
   with a certificate of the tests' own: TLS and STARTTLS, a wrong
   certificate, a server without STARTTLS, text injected before TLS, a
-  sign-in refused, the size limits, every kind of answer to the end of a
-  message, a send revoked before its end, a restart in its states, and the
-  password in no page, row or log line. What the server's answers say was
-  read for two minutes under a fuzzer.
+  sign-in refused, the size limits and a limit forgotten after a day, every
+  kind of answer to the end of a message, an answer or a close before the
+  end, answers a byte at a time and a server that reads the message
+  slowly, a handshake that never begins, **Check the server** within its
+  30 seconds, a send revoked before its end, a restart in its states, a
+  followed author's book after the history's clean-up, and the password,
+  whole or a part of it given back across the cut of an answer, in no
+  page, row or log line. What the server's answers say, and what Axis
+  keeps of them with a secret placed in them, was read for two minutes
+  under a fuzzer. That a mail connection is refused while the outbound
+  interface is down was checked by `test-outbound` in a network namespace
+  of its own.
+- A security review of Send to Kindle was made on 2026-12-23 by an
+  automated reviewer: an AI agent session that wrote none of its code. No
+  person reviewed it. It read the mail client, the sends, the pages and the
+  migration against the design, and tried them with test programs of its
+  own against a mail server of its own on this machine, never a real one:
+  who may send and to which address, TLS and the certificate, the
+  message's headers, the limits, the forms, a connection dropped at each
+  step, and the migration on a database with data. Those held. It found
+  that part of the mail password, given back by a server, could be kept in
+  a send's record; that a followed author's book could be mailed again a
+  year later, after the history's clean-up; that a server answering a byte
+  at a time could hold the sends for days; and five smaller faults. Each
+  is fixed, with a test that fails without its fix. It didn't try a server
+  that agrees only TLS 1.1, a shutdown while a server answers the end of a
+  message, more than one send at a time, or a book of the MOBI family sent
+  as its copy.
 - Not tried: any mail service other than Gmail, a file near the size
   limits, a PDF or a large EPUB sent to a real Kindle, a book of the MOBI
   family sent as its copy, Amazon's answer to a document it refuses, and

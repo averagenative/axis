@@ -265,7 +265,8 @@ axis_mail_message_new(
 
 typedef struct
 {
-	GOutputStream *out;
+	AxisMailWriteFunc write;	/* (nullable) none: only the buffer */
+	gpointer       data;
 	GCancellable  *cancellable;
 	GString       *buffer;
 	gboolean       line_start;
@@ -279,9 +280,9 @@ writer_flush(
 ){
 	gboolean ok = TRUE;
 
-	if (w->out != NULL && w->buffer->len > 0)
-		ok = g_output_stream_write_all(w->out, w->buffer->str, w->buffer->len, NULL, w->cancellable, error);
-	if (w->out != NULL)
+	if (w->write != NULL && w->buffer->len > 0)
+		ok = w->write((const guint8 *)w->buffer->str, w->buffer->len, w->data, error);
+	if (w->write != NULL)
 		g_string_truncate(w->buffer, 0);
 	return ok;
 }
@@ -342,21 +343,23 @@ write_all(
 gboolean
 axis_mail_message_write(
 	const AxisMailMessage  *message,
-	GOutputStream          *out,
+	AxisMailWriteFunc       write,
+	gpointer                data,
 	GCancellable           *cancellable,
 	GError                **error
 ){
 	Writer w;
 	gboolean ok;
 
+	g_return_val_if_fail(write != NULL, FALSE);
 	memset(&w, 0, sizeof(w));
-	w.out = out;
+	w.write = write;
+	w.data = data;
 	w.cancellable = cancellable;
 	w.buffer = g_string_sized_new(WRITE_CHUNK + 256);
 	w.line_start = TRUE;
 	w.stuff = TRUE;
-	ok = write_all(message, &w, error) && writer_flush(&w, error) &&
-		g_output_stream_flush(out, cancellable, error);
+	ok = write_all(message, &w, error) && writer_flush(&w, error);
 	g_string_free(w.buffer, TRUE);
 	return ok;
 }

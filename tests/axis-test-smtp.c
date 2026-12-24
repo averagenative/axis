@@ -29,6 +29,14 @@ typedef struct
 	gboolean final_silent;
 	gboolean greet_silent;
 	gboolean bare_lf_ends;
+	gchar   *quit;
+	guint    dribble;
+	guint    dribble_ms;
+	gchar   *data_early;
+	guint    data_close_after;
+	guint    data_read_ms;
+	guint    misbehave_sessions;
+	gboolean starttls_silent;
 } Script;
 
 struct _AxisTestSmtp
@@ -65,6 +73,8 @@ typedef struct
 	gsize         at;
 	gsize         length;
 	Script        script;	/* a copy for the session */
+	guint         number;	/* 1 for the first */
+	gboolean      in_data;	/* the message is being read */
 } Session;
 
 static void
@@ -80,6 +90,8 @@ script_clear(Script *s)
 	g_free(s->rcpt);
 	g_free(s->data);
 	g_free(s->final);
+	g_free(s->quit);
+	g_free(s->data_early);
 	memset(s, 0, sizeof(*s));
 }
 
@@ -103,6 +115,14 @@ script_copy(
 	to->final_silent = from->final_silent;
 	to->greet_silent = from->greet_silent;
 	to->bare_lf_ends = from->bare_lf_ends;
+	to->quit = g_strdup(from->quit);
+	to->dribble = from->dribble;
+	to->dribble_ms = from->dribble_ms;
+	to->data_early = g_strdup(from->data_early);
+	to->data_close_after = from->data_close_after;
+	to->data_read_ms = from->data_read_ms;
+	to->misbehave_sessions = from->misbehave_sessions;
+	to->starttls_silent = from->starttls_silent;
 }
 
 static void
@@ -127,12 +147,38 @@ put(
 		g_output_stream_flush(g_io_stream_get_output_stream(s->stream), NULL, NULL);
 }
 
+/* @text as @step's answer: a byte at a time when the script says so. */
+static gboolean
+put_step(
+	Session          *s,
+	AxisTestSmtpStep  step,
+	const gchar      *text
+){
+	const gchar *p;
+
+	if ((s->script.dribble & step) == 0 || text == NULL)
+		return put(s, text);
+	for (p = text; *p != '\0'; p++) {
+		gchar one[2] = { *p, '\0' };
+
+		if (g_cancellable_is_cancelled(s->server->stop) || !put(s, one))
+			return FALSE;
+		if (p[1] != '\0')
+			g_usleep((gulong)s->script.dribble_ms * 1000);
+	}
+	return TRUE;
+}
+
 /* The next byte, or -1 at the end. */
 static gint
 next_byte(Session *s)
 {
 	if (s->at == s->length) {
-		gssize n = g_input_stream_read(g_io_stream_get_input_stream(s->stream), s->buffer, sizeof(s->buffer),
+		gssize n;
+
+		if (s->in_data && s->script.data_read_ms > 0)
+			g_usleep((gulong)s->script.data_read_ms * 1000);
+		n = g_input_stream_read(g_io_stream_get_input_stream(s->stream), s->buffer, sizeof(s->buffer),
 			s->server->stop, NULL);
 
 		if (n <= 0)
@@ -219,9 +265,16 @@ ehlo_answer(Session *s)
 		n--;
 		g_string_append_printf(out, "250%s%s\r\n", n > 0 ? "-" : " ", each[i]);
 	}
-	ok = put(s, out->str);
+	ok = put_step(s, AXIS_TEST_SMTP_STEP_EHLO, out->str);
 	g_string_free(out, TRUE);
 	return ok;
+}
+
+/* Whether the script's misbehaviours apply to this session. */
+static gboolean
+misbehaves(Session *s)
+{
+	return s->script.misbehave_sessions == 0 || s->number <= s->script.misbehave_sessions;
 }
 
 /* The data, up to its end; whether it ended. */
@@ -230,13 +283,18 @@ read_data(Session *s)
 {
 	GByteArray *data = g_byte_array_new();
 	gboolean ended = FALSE;
+	guint lines = 0;
 
+	s->in_data = TRUE;
 	for (;;) {
 		gint c = next_byte(s);
 		guint8 byte;
 		gsize n;
 
 		if (c < 0)
+			break;
+		/* A drop in the middle of the message. */
+		if (c == '\n' && s->script.data_close_after > 0 && misbehaves(s) && ++lines >= s->script.data_close_after)
 			break;
 		byte = (guint8)c;
 		g_byte_array_append(data, &byte, 1);
@@ -260,6 +318,7 @@ read_data(Session *s)
 			}
 		}
 	}
+	s->in_data = FALSE;
 	g_mutex_lock(&s->server->lock);
 	g_clear_pointer(&s->server->last_data, g_bytes_unref);
 	s->server->last_data = g_byte_array_free_to_bytes(data);
@@ -293,7 +352,8 @@ answer_end(Session *s)
 		server->held = FALSE;
 		g_mutex_unlock(&server->lock);
 	}
-	return put(s, s->script.final != NULL ? s->script.final : "250 2.0.0 OK queued as made-up\r\n");
+	return put_step(s, AXIS_TEST_SMTP_STEP_FINAL, s->script.final != NULL ? s->script.final :
+		"250 2.0.0 OK queued as made-up\r\n");
 }
 
 static void
@@ -306,7 +366,8 @@ serve(Session *s)
 			;
 		return;
 	}
-	if (!put(s, s->script.greeting != NULL ? s->script.greeting : "220 localhost ESMTP made-up\r\n"))
+	if (!put_step(s, AXIS_TEST_SMTP_STEP_GREETING, s->script.greeting != NULL ? s->script.greeting :
+	        "220 localhost ESMTP made-up\r\n"))
 		return;
 	for (;;) {
 		g_autofree gchar *line = read_line(s);
@@ -325,6 +386,11 @@ serve(Session *s)
 				return;
 			if (s->script.starttls != NULL && !g_str_has_prefix(s->script.starttls, "220"))
 				continue;
+			if (s->script.starttls_silent) {
+				while (next_byte(s) >= 0)
+					;
+				return;
+			}
 			if (!handshake(s))
 				return;
 		} else if (g_str_has_prefix(upper, "AUTH PLAIN")) {
@@ -343,7 +409,7 @@ serve(Session *s)
 			if (!put(s, s->script.auth != NULL ? s->script.auth : "235 2.7.0 Accepted\r\n"))
 				return;
 		} else if (g_str_has_prefix(upper, "MAIL FROM:")) {
-			if (!put(s, s->script.mail != NULL ? s->script.mail : "250 2.1.0 OK\r\n"))
+			if (!put_step(s, AXIS_TEST_SMTP_STEP_MAIL, s->script.mail != NULL ? s->script.mail : "250 2.1.0 OK\r\n"))
 				return;
 		} else if (g_str_has_prefix(upper, "RCPT TO:")) {
 			if (!put(s, s->script.rcpt != NULL ? s->script.rcpt : "250 2.1.5 OK\r\n"))
@@ -355,10 +421,12 @@ serve(Session *s)
 				return;
 			if (!g_str_has_prefix(answer, "354"))
 				continue;
+			if (misbehaves(s) && !put(s, s->script.data_early))
+				return;
 			if (!read_data(s) || !answer_end(s))
 				return;
 		} else if (strcmp(upper, "QUIT") == 0) {
-			(void)put(s, "221 2.0.0 Bye\r\n");
+			(void)put_step(s, AXIS_TEST_SMTP_STEP_QUIT, s->script.quit != NULL ? s->script.quit : "221 2.0.0 Bye\r\n");
 			return;
 		} else if (strcmp(upper, "RSET") == 0 || strcmp(upper, "NOOP") == 0) {
 			if (!put(s, "250 2.0.0 OK\r\n"))
@@ -387,6 +455,7 @@ run(gpointer data)
 		s.stream = g_object_ref(G_IO_STREAM(s.connection));
 		g_mutex_lock(&server->lock);
 		server->sessions++;
+		s.number = server->sessions;
 		script_copy(&s.script, &server->script);
 		g_cond_broadcast(&server->changed);
 		g_mutex_unlock(&server->lock);
@@ -492,6 +561,14 @@ axis_test_smtp_set_script(
 		from.final_silent = script->final_silent;
 		from.greet_silent = script->greet_silent;
 		from.bare_lf_ends = script->bare_lf_ends;
+		from.quit = (gchar *)script->quit;
+		from.dribble = script->dribble;
+		from.dribble_ms = script->dribble_ms;
+		from.data_early = (gchar *)script->data_early;
+		from.data_close_after = script->data_close_after;
+		from.data_read_ms = script->data_read_ms;
+		from.misbehave_sessions = script->misbehave_sessions;
+		from.starttls_silent = script->starttls_silent;
 		script_copy(&copy, &from);
 	}
 	g_mutex_lock(&server->lock);
