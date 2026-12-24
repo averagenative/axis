@@ -202,6 +202,30 @@ assert_contains(
 		g_error("expected to find '%s' in:\n%s", needle, haystack != NULL ? haystack : "(null)");
 }
 
+/* An input named @name whose value begins with @value, whatever the order of
+ * its attributes. */
+static void
+assert_input(
+	const gchar *haystack,
+	const gchar *name,
+	const gchar *value
+){
+	g_autofree gchar *plain = haystack != NULL ? axis_test_web_unbroken(haystack) : NULL;
+	g_autofree gchar *named = g_strdup_printf(" name=\"%s\"", name);
+	g_autofree gchar *valued = g_strdup_printf(" value=\"%s", value);
+	const gchar *at = plain;
+
+	while (at != NULL && (at = strstr(at, "<input ")) != NULL) {
+		const gchar *end = strchr(at, '>');
+		g_autofree gchar *tag = end != NULL ? g_strndup(at, (gsize)(end - at)) : g_strdup(at);
+
+		if (strstr(tag, named) != NULL && strstr(tag, valued) != NULL)
+			return;
+		at += 7;
+	}
+	g_error("expected an input named '%s' with the value '%s' in:\n%s", name, value, haystack != NULL ? haystack : "(null)");
+}
+
 static void
 assert_lacks(
 	const gchar *haystack,
@@ -1102,9 +1126,9 @@ test_a_public_site_on_its_pages(Fixture *fx, gconstpointer data)
 	assert_contains(none.body, "YTS, for movies");
 	assert_contains(none.body, "EZTV, for TV");
 	assert_contains(none.body, "The Pirate Bay, for movies and TV");
-	assert_contains(none.body, "name=\"address\" value=\"" AXIS_INDEXER_YTS_ADDRESS "\"");
-	assert_contains(none.body, "name=\"address\" value=\"" AXIS_INDEXER_EZTV_ADDRESS "\"");
-	assert_contains(none.body, "name=\"address\" value=\"" AXIS_INDEXER_PIRATEBAY_ADDRESS "\"");
+	assert_input(none.body, "address", AXIS_INDEXER_YTS_ADDRESS "\"");
+	assert_input(none.body, "address", AXIS_INDEXER_EZTV_ADDRESS "\"");
+	assert_input(none.body, "address", AXIS_INDEXER_PIRATEBAY_ADDRESS "\"");
 	assert_contains(none.body, "The address it is known at is " AXIS_INDEXER_YTS_ADDRESS ".");
 	assert_contains(none.body, "It needs no account and no key.");
 	/* The key fields are the three kinds that have a key's (Newznab, Torznab,
@@ -1122,7 +1146,7 @@ test_a_public_site_on_its_pages(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(refused.status, ==, 400);
 	assert_contains(refused.body, "An indexer&#39;s name is 1 to 64 characters.");
 	assert_contains(refused.body, "<details class=\"guide-more\" open=\"open\"><summary>YTS, for movies");
-	assert_contains(refused.body, "name=\"address\" value=\"https://yts.mx\"");
+	assert_input(refused.body, "address", "https://yts.mx\"");
 	assert_csp_clean(refused.body);
 	save_page("indexers-add-site.html", refused.body);
 
@@ -1169,7 +1193,7 @@ test_a_public_site_on_its_pages(Fixture *fx, gconstpointer data)
 	assert_contains(page.body, AXIS_INDEXER_YTS_ADDRESS " (changed here)");
 	assert_contains(page.body, "Movies, by IMDb identifier or by title");
 	assert_contains(page.body, "What this indexer can search by");
-	assert_contains(page.body, "name=\"address\" value=\"");
+	assert_input(page.body, "address", "");
 	assert_lacks(page.body, "API key");
 	assert_lacks(page.body, "type=\"password\"");
 	assert_lacks(page.body, "Base path");

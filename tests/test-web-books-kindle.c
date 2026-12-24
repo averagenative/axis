@@ -69,6 +69,7 @@ typedef struct
 	gchar               *reader;	/* id 3, with it */
 	gchar               *asker;	/* id 4, a requester */
 	gint64               ledger;	/* an EPUB */
+	gint64               pdf;	/* a PDF, sent as it is */
 	gint64               mobi;	/* a MOBI without its copy */
 	gint64               wanted;	/* no file yet */
 	gint64               device;	/* the reader's approved Kitchen tablet */
@@ -186,6 +187,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 			epub->len);
 		write_bytes(fx, "Ann Example/The Tidewater Clock/The Tidewater Clock - Ann Example.mobi",
 			(const guint8 *)"BOOKMOBI made up", 16);
+		write_bytes(fx, "Ann Example/The Gull Road/The Gull Road - Ann Example.pdf",
+			(const guint8 *)"%PDF-1.4\nmade up\n%%EOF\n", 24);
 	}
 	axis_scan_result_free(axis_test_library_scan(fx->t, fx->books_root));
 	fx->ledger = add_book(fx, "The Saltmere Ledger");
@@ -193,6 +196,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->mobi = add_book(fx, "The Tidewater Clock");
 	add_file(fx, fx->mobi, "Ann Example/The Tidewater Clock/The Tidewater Clock - Ann Example.mobi", "mobi");
 	fx->wanted = add_book(fx, "Copper Lanterns");
+	fx->pdf = add_book(fx, "The Gull Road");
+	add_file(fx, fx->pdf, "Ann Example/The Gull Road/The Gull Road - Ann Example.pdf", "pdf");
 
 	fx->settings = axis_settings_new();
 	fx->web_settings = axis_web_settings_new(fx->settings, fx->t->pool);
@@ -509,6 +514,148 @@ test_device_address_where(
 	g_assert_nonnull(strstr(refused, "kindle.example"));
 }
 
+/* The <input ...> tag of @id in @html, or %NULL. */
+static gchar *
+input_tag(
+	const gchar *html,
+	const gchar *id
+){
+	g_autofree gchar *needle = g_strdup_printf("id=\"%s\"", id);
+	const gchar *at = strstr(html, needle);
+	const gchar *start = at;
+	const gchar *end;
+
+	if (at == NULL)
+		return NULL;
+	while (start > html && *start != '<')
+		start--;
+	end = strchr(at, '>');
+	return end != NULL ? g_strndup(start, (gsize)(end - start + 1)) : NULL;
+}
+
+static void
+assert_plain_input(
+	const gchar *html,
+	const gchar *id,
+	gboolean     email
+){
+	g_autofree gchar *tag = input_tag(html, id);
+
+	g_assert_nonnull(tag);
+	g_assert_nonnull(strstr(tag, "autocorrect=\"off\""));
+	g_assert_nonnull(strstr(tag, "autocapitalize=\"off\""));
+	g_assert_nonnull(strstr(tag, "spellcheck=\"false\""));
+	g_assert_cmpint(strstr(tag, "inputmode=\"email\"") != NULL, ==, email);
+}
+
+/* Spec: A phone does not change what is typed in a name or an address */
+static void
+test_no_autocorrect(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *devices = page(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, 200);
+	g_autofree gchar *sending = page(fx, fx->admin, AXIS_BOOKS_SENDING_PATH, 200);
+	g_autofree gchar *rename_id = g_strdup_printf("device-rename-%" G_GINT64_FORMAT, fx->device);
+
+	assert_plain_input(devices, "device-name", FALSE);
+	assert_plain_input(devices, "device-address", TRUE);
+	assert_plain_input(devices, rename_id, FALSE);
+	assert_plain_input(sending, "mail-host", FALSE);
+	assert_plain_input(sending, "mail-user", TRUE);
+	assert_plain_input(sending, "mail-from", TRUE);
+}
+
+/* Spec: A device is renamed, never re-addressed */
+static void
+test_device_rename(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *rename = g_strdup_printf(AXIS_BOOKS_DEVICES_PATH "/%" G_GINT64_FORMAT "/rename", fx->device);
+	g_autofree gchar *theirs = g_strdup_printf(AXIS_BOOKS_DEVICES_PATH "/%" G_GINT64_FORMAT "/rename", fx->admin_device);
+	g_autofree gchar *devices = page(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, 200);
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *refused = NULL;
+	const gchar *renamed = strstr(devices, "/rename\"");
+	const gchar *removed = strstr(devices, "/remove\"");
+
+	/* The edit comes first in the row, Remove last, in the warning look. */
+	g_assert_nonnull(renamed);
+	g_assert_nonnull(removed);
+	g_assert_true(renamed < removed);
+	g_assert_nonnull(strstr(devices, "button-small button-danger"));
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, rename, "name=Bedroom%20reader", &location, NULL),
+		==, 303);
+	g_assert_nonnull(strstr(location, "done=renamed"));
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_device WHERE id = %" G_GINT64_FORMAT
+		" AND name = 'Bedroom reader' AND address = '" DEVICE "' AND state = 'approved'", fx->device), ==, 1);
+	/* A name that is not one, or taken, says so and changes nothing. */
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, rename, "name=%20%20", NULL, &refused), ==, 422);
+	g_assert_nonnull(strstr(refused, "1 to 60 characters"));
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_device WHERE id = %" G_GINT64_FORMAT
+		" AND name = 'Bedroom reader'", fx->device), ==, 1);
+	/* Another person's device: not found, not changed. */
+	g_assert_cmpuint(post(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, theirs, "name=Mine", NULL, NULL), ==, 404);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_device WHERE id = %" G_GINT64_FORMAT
+		" AND name = 'Desk reader'", fx->admin_device), ==, 1);
+}
+
+/* Spec: The address Axis sends from may be left empty */
+static void
+test_from_empty(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *refused = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *sending = NULL;
+	g_autofree gchar *devices = NULL;
+
+	/* Saved empty with the user name an address: the page says where the address comes from. */
+	g_assert_cmpuint(post(fx, fx->admin, AXIS_BOOKS_SENDING_PATH, AXIS_BOOKS_SENDING_PATH,
+		"way=smtp&user=axis-sender%40example.com&from=", &location, NULL), ==, 303);
+	sending = page(fx, fx->admin, AXIS_BOOKS_SENDING_PATH, 200);
+	g_assert_nonnull(strstr(sending, "axis-sender@example.com, the mail user name"));
+	g_assert_nonnull(strstr(sending, "Leave it empty when it is the same as the mail user name"));
+	devices = page(fx, fx->reader, AXIS_BOOKS_DEVICES_PATH, 200);
+	g_assert_nonnull(strstr(devices, "add axis-sender@example.com."));
+	/* The user name no address, and nothing to send from: refused with a sentence. */
+	g_assert_cmpuint(post(fx, fx->admin, AXIS_BOOKS_SENDING_PATH, AXIS_BOOKS_SENDING_PATH,
+		"way=smtp&user=relay-user&from=", NULL, &refused), ==, 422);
+	g_assert_nonnull(strstr(refused, "Fill in"));
+	g_assert_nonnull(strstr(refused, "Address Axis sends from"));
+	{
+		g_autofree gchar *user = axis_settings_get_string(fx->settings, AXIS_BOOKS_SETTING_SMTP_USER);
+
+		g_assert_cmpstr(user, ==, "axis-sender@example.com");
+	}
+	/* With sending off, there is nothing to refuse. */
+	g_assert_cmpuint(post(fx, fx->admin, AXIS_BOOKS_SENDING_PATH, AXIS_BOOKS_SENDING_PATH,
+		"way=off&user=relay-user&from=", NULL, NULL), ==, 303);
+}
+
+/* Spec: The card says which file is sent */
+static void
+test_card_says_what_is_sent(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	g_autofree gchar *path = book_path(fx->ledger);
+	g_autofree gchar *epub = page(fx, fx->reader, path, 200);
+	g_autofree gchar *pdf_path = NULL;
+	g_autofree gchar *pdf = NULL;
+
+	g_assert_nonnull(strstr(epub, "Sends the EPUB file, "));
+	g_assert_nonnull(strstr(epub, " MB; the mail server takes messages up to "));
+	g_assert_null(strstr(epub, "The file is "));
+	/* A PDF goes as it is. */
+	pdf_path = book_path(fx->pdf);
+	pdf = page(fx, fx->reader, pdf_path, 200);
+	g_assert_nonnull(strstr(pdf, "Sends the PDF file, "));
+	/* (A MOBI goes as its EPUB copy: the words are tried in test-books-kindle.) */
+}
+
 /* ── Sending books ──────────────────────────────────────────────── */
 
 /* Spec: The steps of an app password, and the link to Google's page */
@@ -795,6 +942,10 @@ main(int argc, char **argv)
 	ADD_CASE("/web/books/rights/send", test_rights);
 	ADD_CASE("/web/books/device-ids-of-others", test_device_ids_of_others);
 	ADD_CASE("/web/books/device-address-where", test_device_address_where);
+	ADD_CASE("/web/books/no-autocorrect", test_no_autocorrect);
+	ADD_CASE("/web/books/device-rename", test_device_rename);
+	ADD_CASE("/web/books/from-empty", test_from_empty);
+	ADD_CASE("/web/books/card-says-what-is-sent", test_card_says_what_is_sent);
 	ADD_CASE("/web/books/mail-app-password-where", test_mail_app_password_where);
 	ADD_CASE("/web/books/check-server", test_check_server);
 	ADD_CASE("/web/books/mail-off/page", test_mail_off);

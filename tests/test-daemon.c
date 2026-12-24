@@ -41,6 +41,8 @@
  * seconds to migrate, and the start takes the database lock too. */
 #define STARTUP_TIMEOUT_MS 20000
 #define EXIT_TIMEOUT_SECONDS 10
+/* How much of a daemon's stderr a time-out shows: its end. */
+#define STDERR_SHOWN_BYTES 65536
 #define SECRET "hunter2pw"
 
 typedef struct _Proxy Proxy;
@@ -57,6 +59,7 @@ struct _Fixture
 	GMainLoop   *loop;
 	gboolean     timed_out;
 	gchar       *stderr_text;
+	gchar       *threads_text;	/* the child's threads when a wait for it timed out */
 	GSocket     *held;		/* a socket kept open by a test */
 	gchar       *tmp_path;	/* a file to remove at teardown */
 	AxisTestDb  *db;		/* the test's database, if it has one */
@@ -96,6 +99,7 @@ fixture_teardown(Fixture *fx, gconstpointer data)
 		proxy_free(fx->proxy);
 	axis_test_db_free(fx->db);
 	g_free(fx->stderr_text);
+	g_free(fx->threads_text);
 	g_free(fx->stderr_path);
 	g_free(fx->data_dir);
 	axis_test_storage_dir_free(fx->scratch);
@@ -164,7 +168,7 @@ static const gchar *const clean[] = {
 	"AXIS_PORTAL_LISTEN_PORT", "AXIS_PORTAL_LISTEN_HOST", "AXIS_PORTAL_PEERS", "AXIS_DATABASE_SCHEMA_CHECK",
 	"AXIS_TMDB_KEY", "AXIS_TMDB_KEY_FILE", "AXIS_TVDB_KEY", "AXIS_TVDB_KEY_FILE", "AXIS_TVDB_PIN",
 	"AXIS_TVDB_PIN_FILE", "AXIS_OUTBOUND_BIND", "AXIS_OUTBOUND_BIND_SCOPE", "AXIS_PLUGINS_ENABLED",
-	"AXIS_PLUGINS_DIR", NULL
+	"AXIS_PLUGINS_DIR", "AXIS_DEBUG_START_PAUSE_MS", NULL
 };
 
 /* The process id of the daemon the test started last: what answers a
@@ -258,12 +262,46 @@ spawn_axisd_with_db(
 	return TRUE;
 }
 
+/* The threads of process @pid (/proc), one to a line: its id, its name and
+ * its state (R running, S sleeping, D in the disk's wait...); "" when they
+ * cannot be read.  The names say what the daemon had begun: axis-start
+ * waits for the database, axis-plugins loads the plugins, axis-job-worker
+ * runs jobs. */
+static gchar *
+describe_threads(const gchar *pid)
+{
+	g_autofree gchar *path = g_build_filename("/proc", pid, "task", NULL);
+	g_autoptr(GDir) dir = g_dir_open(path, 0, NULL);
+	GString *text = g_string_new(NULL);
+	const gchar *name;
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL) {
+		g_autofree gchar *comm_path = g_build_filename(path, name, "comm", NULL);
+		g_autofree gchar *stat_path = g_build_filename(path, name, "stat", NULL);
+		g_autofree gchar *comm = NULL;
+		g_autofree gchar *stat = NULL;
+		const gchar *state = NULL;
+
+		(void)g_file_get_contents(comm_path, &comm, NULL, NULL);
+		/* The state follows the name in brackets, which may hold anything. */
+		if (g_file_get_contents(stat_path, &stat, NULL, NULL) && strrchr(stat, ')') != NULL)
+			state = strrchr(stat, ')') + 2;
+		g_string_append_printf(text, "  %s %s: %c\n", name, comm != NULL ? g_strchomp(comm) : "?",
+			state != NULL && *state != '\0' ? *state : '?');
+	}
+	return g_string_free(text, FALSE);
+}
+
 static gboolean
 on_wait_timeout(gpointer user_data)
 {
 	Fixture *fx = user_data;
+	const gchar *pid = g_subprocess_get_identifier(fx->proc);
 
 	fx->timed_out = TRUE;
+	/* What it was doing, before it goes. */
+	g_free(fx->threads_text);
+	fx->threads_text = pid != NULL ? describe_threads(pid) : g_strdup("");
 	g_subprocess_force_exit(fx->proc);
 	return G_SOURCE_REMOVE;
 }
@@ -301,9 +339,17 @@ wait_for_exit(Fixture *fx)
 	g_main_loop_unref(fx->loop);
 	fx->loop = NULL;
 
-	if (fx->timed_out)
-		g_test_fail_printf("axisd did not exit within %d s; stderr: %s",
-			EXIT_TIMEOUT_SECONDS, fx->stderr_text);
+	/* Said in the test's log before the assertion ends the test, which
+	 * prints nothing but itself: where the daemon was, and what it said
+	 * (its end, when it said much). */
+	if (fx->timed_out) {
+		gsize length = strlen(fx->stderr_text);
+		gsize shown = MIN(length, (gsize)STDERR_SHOWN_BYTES);
+
+		g_test_message("axisd did not exit within %d s and was killed; its threads then (id, name, state):\n%s"
+			"its stderr (%" G_GSIZE_FORMAT " bytes%s):\n%s", EXIT_TIMEOUT_SECONDS, fx->threads_text, length,
+			shown < length ? ", the end of it" : "", fx->stderr_text + (length - shown));
+	}
 	g_assert_false(fx->timed_out);
 
 	/* A sanitizer report in the child must fail the test even when the
@@ -592,6 +638,36 @@ test_sigint_exits_zero(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(g_subprocess_get_exit_status(fx->proc), ==, 0);
 }
 
+/*
+ * SIGTERM between two steps of the start, here once the modules and the job
+ * queue have started and before the daemon serves (a debug build's pause,
+ * AXIS_DEBUG_START_PAUSE_MS): it stops in order, with status 0, and never
+ * serves.  (No step watched the signal there: its default action ended the
+ * process at once.)
+ */
+static void
+test_stopped_while_starting(Fixture *fx, gconstpointer data)
+{
+#if !defined(AXIS_DEBUG)
+	g_test_skip("only a debug build pauses in its start");
+#else
+	static const gchar *const env[] = { "AXIS_DEBUG_START_PAUSE_MS", "3000", NULL };
+	guint16 port = pick_free_port();
+	g_autofree gchar *line = NULL;
+
+	fx->db = axis_test_db_new();
+	if (fx->db == NULL)
+		return;
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), env, NULL, NULL);
+	line = read_stderr_until(fx, "pausing 3000 ms before serving");
+	g_assert_nonnull(line);
+	stop_and_expect_zero(fx);
+	g_assert_nonnull(strstr(fx->stderr_text, "shutting down before serving"));
+	g_assert_nonnull(strstr(fx->stderr_text, "job queue stopped"));
+	g_assert_null(strstr(fx->stderr_text, "listening on"));
+#endif
+}
+
 static void
 test_port_in_use(Fixture *fx, gconstpointer data)
 {
@@ -865,6 +941,40 @@ test_database_wait_stopped(Fixture *fx, gconstpointer data)
 	stop_and_expect_zero(fx);
 	g_assert_cmpint(g_get_monotonic_time() - start, <, 5 * G_USEC_PER_SEC);
 	g_assert_nonnull(strstr(fx->stderr_text, "shutting down before the database was ready"));
+}
+
+/*
+ * SIGTERM while a step of the start that is finished first runs: here the
+ * migrations, which wait for the lock the test holds.  The stop is kept
+ * through the rest of that step: once the lock is free the daemon exits 0,
+ * without serving.  (It was forgotten: the start went on and served.)
+ */
+static void
+test_database_stopped_migrating(Fixture *fx, gconstpointer data)
+{
+	guint16 port = pick_free_port();
+	g_autofree gchar *lock_sql = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *line = NULL;
+
+	fx->db = axis_test_db_new();
+	if (fx->db == NULL)
+		return;
+	lock_sql = g_strdup_printf("SELECT pg_advisory_lock(%" G_GINT64_FORMAT ")", AXIS_DB_MIGRATION_LOCK_KEY);
+	out = axis_test_db_query(fx->db, lock_sql);
+	spawn_axisd_env(fx, port, axis_test_db_get_url(fx->db), NULL, NULL, NULL);
+	line = read_stderr_until(fx, "waiting for it to finish");
+	g_assert_nonnull(line);
+	g_subprocess_send_signal(fx->proc, SIGTERM);
+	g_free(line);
+	line = read_stderr_until(fx, "shutting down before the database was ready");
+	g_assert_nonnull(line);
+	g_free(out);
+	out = axis_test_db_query(fx->db, "SELECT pg_advisory_unlock_all()");
+	wait_for_exit(fx);
+	g_assert_true(g_subprocess_get_if_exited(fx->proc));
+	g_assert_cmpint(g_subprocess_get_exit_status(fx->proc), ==, 0);
+	g_assert_null(strstr(fx->stderr_text, "listening on"));
 }
 
 /*
@@ -3196,12 +3306,15 @@ test_plugins_destructor(Fixture *fx, gconstpointer data)
 }
 
 /* A plugin that takes its time to load: meanwhile Axis says that it is alive,
- * and can be stopped. */
+ * and can be stopped.  What is waited for is the load, not a time: on a busy
+ * machine the start before it took long enough that the stop came while
+ * the database was migrated. */
 static void
 test_plugins_slow_start(Fixture *fx, gconstpointer data)
 {
 	guint16 port = pick_free_port();
 	g_autofree gchar *dir = NULL;
+	g_autofree gchar *line = NULL;
 	gint64 began;
 	guint i;
 
@@ -3210,6 +3323,8 @@ test_plugins_slow_start(Fixture *fx, gconstpointer data)
 	dir = plugins_ready(fx, "test-ctor-hang", "");
 	plugins_spawn(fx, port, "true", dir, NULL);
 	g_assert_true(wait_status(port, "/livez", 200, 5));
+	line = read_stderr_until(fx, "loading the plugins");
+	g_assert_nonnull(line);
 	g_usleep(1500000);
 	for (i = 0; i < 10; i++) {
 		g_assert_cmpuint(status_now(port, "/livez", NULL), ==, 200);
@@ -3218,6 +3333,8 @@ test_plugins_slow_start(Fixture *fx, gconstpointer data)
 	if (data != NULL) {
 		began = g_get_monotonic_time();
 		stop_and_expect_zero(fx);
+		g_test_message("stopped in %" G_GINT64_FORMAT " ms", (g_get_monotonic_time() - began) / 1000);
+		g_assert_nonnull(strstr(fx->stderr_text, "shutting down while the plugins were loaded"));
 		g_assert_cmpint(g_get_monotonic_time() - began, <, 5 * G_USEC_PER_SEC);
 	} else {
 		g_assert_true(wait_status(port, "/readyz", 200, 25));
@@ -3481,6 +3598,8 @@ main(int argc, char **argv)
 		fixture_setup, test_health_and_sigterm, fixture_teardown);
 	g_test_add("/daemon/health/has-shell-headers", Fixture, NULL,
 		fixture_setup, test_health_has_shell_headers, fixture_teardown);
+	g_test_add("/daemon/stopped-while-starting", Fixture, NULL,
+		fixture_setup, test_stopped_while_starting, fixture_teardown);
 	g_test_add("/daemon/sigint-exits-zero", Fixture, NULL,
 		fixture_setup, test_sigint_exits_zero, fixture_teardown);
 	g_test_add("/daemon/port-in-use", Fixture, NULL,
@@ -3505,6 +3624,8 @@ main(int argc, char **argv)
 		fixture_setup, test_database_wait_gives_up, fixture_teardown);
 	g_test_add("/daemon/database/wait-stopped", Fixture, NULL,
 		fixture_setup, test_database_wait_stopped, fixture_teardown);
+	g_test_add("/daemon/database/stopped-migrating", Fixture, NULL,
+		fixture_setup, test_database_stopped_migrating, fixture_teardown);
 	g_test_add("/daemon/setup/first-admin-from-secret", Fixture, NULL,
 		fixture_setup, test_first_admin_from_secret, fixture_teardown);
 	g_test_add("/daemon/setup/provider-keys-given", Fixture, NULL,

@@ -6,6 +6,7 @@
  *
  *   GET  /account/devices                     a person's device addresses
  *   POST /account/devices                     add one (name=, address=)
+ *   POST /account/devices/:n/rename           rename one (the address stays)
  *   POST /account/devices/:n/remove           remove one
  *   GET  /books/sending                       Sending books (administrators)
  *   POST /books/sending                       its settings
@@ -26,6 +27,7 @@
 
 #include "core/axis-settings.h"
 #include "mail/axis-mail-message.h"
+#include "modules/books/axis-books-convert.h"
 #include "modules/books/axis-books-private.h"
 #include "web/axis-web-auth-private.h"
 #include "web/axis-web-browser-private.h"
@@ -170,6 +172,8 @@ notice_of(HtmxRequest *request)
 		text = "Added: it waits for an administrator's approval, and books can be sent to it after.";
 	else if (g_strcmp0(done, "removed") == 0)
 		text = "Removed.";
+	else if (g_strcmp0(done, "renamed") == 0)
+		text = "Renamed. The address stays, and the sends in the history keep the name they had.";
 	else if (g_strcmp0(done, "saved") == 0)
 		text = "Saved.";
 	else if (g_strcmp0(done, "saved-domain") == 0)
@@ -258,7 +262,7 @@ devices_run(
 
 	if (!axis_books_devices_list(self, work->who.id, &work->devices, &work->error))
 		return;
-	work->from = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_FROM);
+	work->from = axis_books_mail_from_address(self, NULL);
 	way = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_WAY);
 	work->on = g_strcmp0(way, "smtp") == 0;
 }
@@ -294,9 +298,18 @@ devices_done(
 		HtmxNode *row = HTMX_NODE(htmx_div_new());
 
 		htmx_element_add_class(HTMX_ELEMENT(row), "device-row");
+		g_autofree gchar *rename_action = g_strdup_printf(AXIS_BOOKS_DEVICES_PATH "/%" G_GINT64_FORMAT "/rename", d->id);
+		g_autofree gchar *rename_id = g_strdup_printf("device-rename-%" G_GINT64_FORMAT, d->id);
+
 		ADD(row, para(NULL, line));
+		/* The edit first; Remove last, in the look of what cannot be undone. */
+		form = axis_web_auth_post_form(request, rename_action);
+		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+		ADD(form, axis_web_storage_text_field(rename_id, "Name", "name", d->name, NULL, NULL));
+		ADD(form, axis_web_auth_button("Rename", "button-small"));
+		ADD(row, form);
 		form = axis_web_auth_post_form(request, action);
-		ADD(form, axis_web_auth_button("Remove", "button-small"));
+		ADD(form, axis_web_auth_button("Remove", "button-small button-danger"));
 		ADD(row, form);
 		ADD(list, row);
 	}
@@ -308,8 +321,9 @@ devices_done(
 	htmx_element_add_class(HTMX_ELEMENT(form), "form");
 	ADD(form, axis_web_storage_text_field("device-name", "Name", "name", NULL, "Kitchen tablet",
 		"Your own name for it, 1 to 60 characters."));
-	ADD(form, axis_web_storage_text_field("device-address", "Send to Kindle e-mail address", "address", NULL,
-		"ends in @kindle.com", "As Amazon shows it. An address cannot be changed: remove it and add another."));
+	ADD(form, axis_web_storage_address_field("device-address", "Send to Kindle e-mail address", "address", NULL,
+		"ends in @kindle.com", "As Amazon shows it. An address cannot be changed: remove it and add another. You "
+		"can rename a device."));
 	ADD(form, axis_web_auth_button("Add the device", "button-primary"));
 	ADD(add, form);
 	ADD(content, add);
@@ -458,6 +472,51 @@ handle_remove(
 	return axis_books_web_dispatch(user_data, request, remove_run, remove_done, act, device_act_free);
 }
 
+static void
+rename_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	DeviceAct *act = data;
+
+	(void)axis_books_device_rename(self, &act->who, act->device, act->name, &act->found, &act->refused, &act->error);
+}
+
+static HtmxResponse *
+rename_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	DeviceAct *act = data;
+
+	if (act->error != NULL)
+		return axis_web_internal_error(request, act->error);
+	if (!act->found)
+		return not_found(request);
+	if (act->refused != NULL)
+		return axis_web_error_respond_link(request, 422, "Not renamed", act->refused, AXIS_BOOKS_DEVICES_PATH,
+			"Back to your devices");
+	return axis_web_place_redirect(request, AXIS_BOOKS_DEVICES_PATH, "renamed", "devices");
+}
+
+static HtmxResponse *
+handle_rename(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	DeviceAct *act;
+	gint64 device = param_number(params, "n");
+
+	if (!axis_web_request_may_handle_books(request) || device == 0)
+		return not_found(request);
+	act = device_act_new(request);
+	act->device = device;
+	act->name = g_strdup(htmx_request_get_form_value(request, "name"));
+	return axis_books_web_dispatch(user_data, request, rename_run, rename_done, act, device_act_free);
+}
+
 /* ── Sending books ──────────────────────────────────────────────── */
 
 typedef struct
@@ -518,6 +577,22 @@ setting_field(
 	g_autofree gchar *value = setting_text(self, key);
 
 	return axis_web_storage_text_field(id, info != NULL ? info->label : name, name, value, placeholder,
+		info != NULL ? info->help : NULL);
+}
+
+/* The same for a field that holds a mail address or a user name. */
+static HtmxNode *
+setting_address_field(
+	AxisBooks   *self,
+	const gchar *key,
+	const gchar *id,
+	const gchar *name,
+	const gchar *placeholder
+){
+	const AxisSettingInfo *info = axis_settings_lookup(self->settings, key, NULL);
+	g_autofree gchar *value = setting_text(self, key);
+
+	return axis_web_storage_address_field(id, info != NULL ? info->label : name, name, value, placeholder,
 		info != NULL ? info->help : NULL);
 }
 
@@ -821,7 +896,9 @@ sending_done(
 	HtmxNode *state = axis_web_storage_card("How books are sent");
 	HtmxNode *server = axis_web_storage_card("The mail server");
 	HtmxNode *facts = axis_web_browser_facts_new();
-	g_autofree gchar *from = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_FROM);
+	gboolean from_user = FALSE;
+	g_autofree gchar *from = axis_books_mail_from_address(self, &from_user);
+	g_autofree gchar *from_text = from != NULL && from_user ? g_strdup_printf("%s, the mail user name", from) : NULL;
 	g_autofree gchar *way = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_WAY);
 	g_autofree gchar *host = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_SMTP_HOST);
 	HtmxNode *form;
@@ -839,7 +916,7 @@ sending_done(
 		"server over TLS. \"Sent\" means that the mail server took it: Amazon answers a document it refuses by mail "
 		"to the address Axis sends from, which Axis does not read."));
 	axis_web_browser_fact(facts, "Sending", g_strcmp0(way, "smtp") == 0 ? "On, through an SMTP server" : "Off");
-	axis_web_browser_fact(facts, "The address Axis sends from", from != NULL && from[0] != '\0' ? from :
+	axis_web_browser_fact(facts, "The address Axis sends from", from_text != NULL ? from_text : from != NULL ? from :
 		"Not set yet: each person adds it to the approved list of their Amazon account");
 	if (work->status.failing_us != 0) {
 		g_autofree gchar *since = when_text(work->status.failing_us);
@@ -883,9 +960,9 @@ sending_done(
 	ADD(form, setting_field(self, AXIS_BOOKS_SETTING_SMTP_HOST, "mail-host", "host", "smtp.example.com"));
 	ADD(form, setting_field(self, AXIS_BOOKS_SETTING_SMTP_PORT, "mail-port", "port", "465"));
 	ADD(form, choice_field(self, AXIS_BOOKS_SETTING_SMTP_SECURITY, "mail-security", "security"));
-	ADD(form, setting_field(self, AXIS_BOOKS_SETTING_SMTP_USER, "mail-user", "user", "axis-sender@example.com"));
+	ADD(form, setting_address_field(self, AXIS_BOOKS_SETTING_SMTP_USER, "mail-user", "user", "axis-sender@example.com"));
 	ADD(form, password_field(self));
-	ADD(form, setting_field(self, AXIS_BOOKS_SETTING_MAIL_FROM, "mail-from", "from", "axis-sender@example.com"));
+	ADD(form, setting_address_field(self, AXIS_BOOKS_SETTING_MAIL_FROM, "mail-from", "from", "axis-sender@example.com"));
 	ADD(form, setting_field(self, AXIS_BOOKS_SETTING_MAIL_MAX, "mail-max", "max_bytes", "25000000"));
 	ADD(form, domains_field(self));
 	ADD(form, setting_field(self, AXIS_BOOKS_SETTING_SENDS_PERSON, "mail-per-person", "per_person", "20"));
@@ -950,10 +1027,26 @@ save_run(
 	SaveWork *work = data;
 	g_autoptr(GPtrArray) problems = NULL;
 	g_autoptr(GArray) changes = g_array_new(FALSE, FALSE, sizeof(AxisSettingChange));
+	g_autofree gchar *way = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_WAY);
+	g_autofree gchar *user = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_SMTP_USER);
+	g_autofree gchar *from = axis_settings_get_string(self->settings, AXIS_BOOKS_SETTING_MAIL_FROM);
 	guint i;
 
-	for (i = 0; i < work->changes->len; i++)
-		g_array_append_vals(changes, g_ptr_array_index(work->changes, i), 1);
+	for (i = 0; i < work->changes->len; i++) {
+		const AxisSettingChange *change = g_ptr_array_index(work->changes, i);
+
+		g_array_append_vals(changes, change, 1);
+		/* What the three would be once saved. */
+		if (strcmp(change->key, AXIS_BOOKS_SETTING_MAIL_WAY) == 0)
+			g_free(way), way = g_strdup(change->text);
+		else if (strcmp(change->key, AXIS_BOOKS_SETTING_SMTP_USER) == 0)
+			g_free(user), user = g_strdup(change->text);
+		else if (strcmp(change->key, AXIS_BOOKS_SETTING_MAIL_FROM) == 0)
+			g_free(from), from = g_strdup(change->text);
+	}
+	work->problem = axis_books_mail_from_problem(way, from, user);
+	if (work->problem != NULL)
+		return;
 	if (!axis_settings_set_many(self->settings, (const AxisSettingChange *)changes->data, changes->len, NULL,
 	        &problems, &work->error)) {
 		if (problems != NULL && problems->len > 0) {
@@ -1172,6 +1265,21 @@ send_form(
 	return form;
 }
 
+gchar *
+axis_books_mail_sent_words(
+	const gchar *format,
+	gint64       size
+){
+	/* A MOBI-family file goes as the EPUB copy that Axis made; an EPUB or a PDF goes as it is. */
+	if (axis_books_convert_format(format))
+		return g_strdup_printf("Sends the EPUB copy that Axis made, %.1f MB", (gdouble)size / 1e6);
+	{
+		g_autofree gchar *word = format != NULL ? g_ascii_strup(format, -1) : g_strdup("");
+
+		return g_strdup_printf("Sends the %s file, %.1f MB", word, (gdouble)size / 1e6);
+	}
+}
+
 HtmxNode *
 axis_books_mail_card(
 	HtmxRequest              *request,
@@ -1204,10 +1312,10 @@ axis_books_mail_card(
 	if (offer->why_not != NULL) {
 		ADD(card, para(NULL, offer->why_not));
 	} else if (offer->has_file && offer->on) {
-		g_autofree gchar *line = g_strdup_printf("The file is %.1f MB; the mail server takes messages up to %.1f MB, "
+		g_autofree gchar *what = axis_books_mail_sent_words(offer->format, offer->size);
+		g_autofree gchar *line = g_strdup_printf("%s; the mail server takes messages up to %.1f MB, "
 			"and Amazon up to 50 MB of attachment. You sent %" G_GINT64_FORMAT " of %" G_GINT64_FORMAT " books in the "
-			"last 24 hours.", (gdouble)offer->size / 1e6, (gdouble)offer->limit_bytes / 1e6, offer->person_day,
-			offer->per_person);
+			"last 24 hours.", what, (gdouble)offer->limit_bytes / 1e6, offer->person_day, offer->per_person);
 
 		ADD(card, send_form(request, book_id, offer, again));
 		if (warn)
@@ -1582,6 +1690,8 @@ axis_books_mail_register(
 	axis_web_add_attention_source(web, "the mail server for books", mail_source, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_BOOKS_DEVICES_PATH, AXIS_WEB_ROUTE_DEFAULT, handle_devices, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_DEVICES_PATH, AXIS_WEB_ROUTE_DEFAULT, handle_add, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_DEVICES_PATH "/:n/rename", AXIS_WEB_ROUTE_DEFAULT,
+		handle_rename, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, AXIS_BOOKS_DEVICES_PATH "/:n/remove", AXIS_WEB_ROUTE_DEFAULT,
 		handle_remove, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, AXIS_BOOKS_SENDING_PATH, AXIS_WEB_ROUTE_ADMIN, handle_sending, self);
