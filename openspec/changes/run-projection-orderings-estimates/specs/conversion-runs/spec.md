@@ -148,11 +148,19 @@ A run SHALL skip a waiting file of a series or of a TV folder, without asking fo
 - **THEN** it is asked for as any file
 
 ### Requirement: The files skipped as a run went
-A run's page SHALL count the files of its list it skipped as it went, by their reason, with their size and what the reason means, each reason a link to a page of those files, each with why it was skipped. The page SHALL cost no more statements for it.
+A run's page SHALL count the files of its list it skipped as it went, by their reason, with their size and what the reason means, each reason a link to a page of those files. Each file there SHALL show its name (a link to its page), its size, why it was skipped, and a link to its conversion; a file skipped as like files that would not have been smaller SHALL link to the conversions of the files it was skipped on; a file that is not remembered SHALL have a button to convert it anyway, which opens the single conversion's page with the run's revision and outcome; a remembered file SHALL say that a new version of the profile tries it again, with no button. The run's page SHALL cost no more statements for it.
 
 #### Scenario: The run's report
 - **WHEN** two files of a run were skipped as not smaller and one as like them
 - **THEN** its page shows each reason with its count and size and what it means, and the page of each reason lists its files only, each with its words
+
+#### Scenario: What it was skipped on
+- **WHEN** the page of the files skipped as like files that would not have been smaller is opened
+- **THEN** each file links to the conversions it was skipped on, by their file's name, and has a button to convert it anyway that opens the single conversion's page for that file with the run's version and outcome
+
+#### Scenario: A remembered file
+- **WHEN** the page of the files that would not have been smaller is opened
+- **THEN** each file links to its conversion and says that a new version of the profile tries it again, and none has a button to convert it anyway
 
 #### Scenario: An address not of the right form
 - **WHEN** the page of a reason is asked for with a reason not of the right form

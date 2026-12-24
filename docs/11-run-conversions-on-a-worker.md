@@ -413,9 +413,8 @@ The ones you meet most:
   through the real sshfs mount, in a trial. Their cost on a small server
   has not been measured.
 - The worker's stop of an encode whose output would not have been smaller
-  (at the size of the file, and earlier when the output grows faster than
-  what is read) is tested with a real `axis-worker` and a stand-in for
-  ffmpeg, as is its report to a daemon of the earlier release. No real
+  (at the size of the file) is tested with a real `axis-worker` and a
+  stand-in for ffmpeg, as is its report to a daemon of the earlier release. No real
   encode has been stopped this way.
 - The worker survives its server or mount going away. A real crash found
   this, and a stand-in for a dead mount reproduces it in the tests.

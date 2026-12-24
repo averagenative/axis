@@ -297,10 +297,8 @@ as a standard-definition H.264 web download at a low bitrate, can come out
 as large as it went in. Axis does not count such a file as a failure.
 
 The worker stops the encode when its output reaches the size of the file.
-It stops it earlier when at least a quarter of the file has been read and
-the output is already 1.1 times as large as what was read. The conversion
-then says "Not converted: the result would not have been smaller than the
-file." and where its encode was stopped. The worker removes what it wrote,
+The conversion then says "Not converted: the result would not have been
+smaller than the file." and how much of the file the encode had read. The worker removes what it wrote,
 and the file stays as it was. Check 9, **The saving is worth it**, rejects
 the conversion, and its job succeeds: the **Jobs** page shows no failed job
 to retry, and Axis sends no notice.
@@ -332,17 +330,30 @@ when all of these are true:
   higher bitrate has more to give, so the run still converts it.
 
 One file that does not shrink is never enough, and Axis never skips a movie
-this way. Each file skipped this way says how many files it is like and names the
-last of them. Axis does not remember it, so you can still convert it from
-its page. A later run with the same version skips it again, and a new
-version of the profile tries it.
+this way. Each file skipped this way says how many files it is like and
+names the last of them. Axis does not remember it, so you can still convert
+it anyway (see the next section). A later run with the same version skips it
+again, and a new version of the profile tries it.
 
 ### See what a run skipped
 
 On the run page, the card **Files skipped as the run went, and why** counts
 the files that the run skipped by reason, with their size and what the
-reason means. Select a reason to see its files, each with why it was
-skipped.
+reason means. Select a reason to open the page of its files. Each file shows:
+
+- Its name, which opens the file's page, and its size.
+- **What was found**: why it was skipped, and a link to its conversion, whose
+  page shows its checks and how much of the file the encode read. A file
+  skipped because it is like files that would not have been smaller instead
+  lists the conversions of those files.
+- **Convert it anyway**, for a file that Axis does not remember. The button
+  opens the page of a single conversion of the file, with the run's profile
+  version and the run's outcome (a trial, or replacing the original). That
+  page says what happens before anything starts.
+- For a file that Axis remembers for this version, such as one that would
+  not have been smaller, "Remembered for this version: a new version of the
+  profile tries it again." There is no button, because a conversion of it
+  with this version is refused.
 
 ### They correct the estimates
 
@@ -669,6 +680,10 @@ Axis stops a run by itself in a few cases and says why on the run page:
 - When a file would not have been smaller, the run skips it and goes on.
   This does not count as a failure. See
   [When a file would not have been smaller](#when-a-file-would-not-have-been-smaller).
+- The run looks at its files about once a minute. When a conversion ends,
+  including one that fails, the run asks for its next file within about a
+  minute. If the worker went away during the encode, Axis finds that the
+  encode ended when it next tidies the conversions, up to 15 minutes later.
 - When a worker pauses after an encoder crash, the run pauses too.
 - When a disk is offline, its files wait ("an offline disk is not a
   failure") and the run goes on with the others.
@@ -761,8 +776,11 @@ is done or paused.
   browser.
 - A file that would not have been smaller, and the files like it, have run
   in the tests only: a real `axis-worker` with a stand-in for ffmpeg that
-  writes past the file's size, at the limit and early, and runs on
-  generated libraries with the tests standing in for the worker's results.
-  No real encode has been stopped this way, and the card **Files skipped as
-  the run went, and why** has not been looked at in a browser.
+  writes past the file's size, and runs on generated libraries with the
+  tests standing in for the worker's results. No real encode has been
+  stopped this way. The card **Files skipped as the run went, and why** and
+  the page of one reason's files have been checked in the tests as HTML,
+  and have not been looked at in a browser.
+- A failed encode ending its conversion at once is tested with a real
+  `axis-worker` and a stand-in for ffmpeg.
 - Planned and not built yet: a per-disk read limit.

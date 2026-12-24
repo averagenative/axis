@@ -89,7 +89,8 @@ that load again by itself. Downloads, imports and scans go on.
    original as it was. The state then says **Rejected by a check**.
 
    When the output would not have been smaller than the original, the
-   worker stops the encode before it ends, and check 9 rejects it with
+   worker stops the encode when its output reaches the original's size, and
+   check 9 rejects it with
    "Not converted: the result would not have been smaller than the file."
    Axis does not try that file again with this version of the profile. See
    [When a file would not have been smaller](10-convert-a-whole-library.md#when-a-file-would-not-have-been-smaller).

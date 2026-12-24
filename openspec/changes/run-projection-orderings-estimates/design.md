@@ -112,8 +112,7 @@ Added 2026-12-24 (`not-smaller-not-failed`, migration `20261224121610_conversion
 ### What the worker reports
 
 - **At the limit**: an encode stopped by `SIGXFSZ` with output written is reported as not smaller, with what was read of the source (the shared offset of the descriptor the encoder reads, at most the file's size) and what was written (the size of the output).
-- **Earlier, when it is plain**: the worker already reads how far the encoder has read, every half second, for its progress. It also stops an encode whose output is on its way past the file's size: once at least a quarter of the file has been read and the output is at least 1.1 times what was read (`axis_convert_output_past_source()`). Output grows about in step with input for most encodes; the 10% margin and the quarter keep the start of a file (headers, a first scene that is hard to encode) from stopping one that would end smaller. Read alone, a file of that ratio would end at about 1.1 times its size. An encode stopped so is reported the same way, with the figures at that moment.
-- **The result**: `{"output": name, "not_smaller": {"read": n, "written": n}}`, written only for such an encode, so an ordinary result reads as before. The daemon checks it as it checks every result: the written size more than 0 and at most the file's size, what was read at most what was written, and an early stop only where the same rule holds; anything else is refused as malformed.
+- **The result**: `{"output": name, "not_smaller": {"read": n, "written": n}}`, written only for such an encode, so an ordinary result reads as before. The daemon checks it as it checks every result: the written size more than 0 and at most the file's size, and what was read at most what was written; anything else is refused as malformed.
 - **With nothing written**, a stop for the size is a failure, as before.
 
 ### What the daemon records
@@ -142,9 +141,17 @@ Each file skipped so says the evidence: how many files of its season or folder, 
 
 A file stopped as not smaller is a result of its kind at its own size: its ratio to its uncalibrated estimate is at least 1. It is counted in the results (`AXIS_CONVERSION_RUN_RESULTS_SQL_FOR()`) and in the files that saved nothing, by its latest outcome, as a file done is. So at five results of a kind, a later list (a new run, or a standing run's next look) leaves out the rest of that kind as "would not shrink enough", and the projection of a running run is corrected from them. The model is not retuned in this change: these results now correct its figures, kind by kind, as the other results do. A check 9 skip (smaller, but not by the minimum) still has no size after and is not a result; `conversion_estimate_seen` ("Real savings beside the estimates") still counts finished conversions only.
 
+### The skipped files, and why
+
+The run's page counts the files skipped as it went by reason (one statement with the reasons files were left out of the list, so the page costs no more), each reason a link to a page of its files. Each file there has its name, its size and its words; a link to its conversion (its checks, and for a file that would not have been smaller what was read); for a file skipped as alike, links to the conversions it was skipped on, kept with it when it was skipped (`conversion_run_entry.alike_of`, the newest first, at most 20); and, for a file that is not remembered, a **Convert it anyway** button to the single conversion's own page with the run's version and outcome, which says what happens before anything is asked. A remembered file (not smaller, or not worth it) has no button: gate 13 refuses it with this version. No notice sums up a run's night, so there is none to link from.
+
+### A failed encode ends its conversion at once
+
+A worker's report that an encode failed for good ended its job, but not its conversion: the conversion stayed "encoding" until the tidy job (every 15 minutes, `AXIS_CONVERSION_TIDY_INTERVAL_S`) found its job failed, and the run's step (every minute) settled the file and asked for the next only after that. A run with free workers so waited up to about 16 minutes after each failure. The step's minute is by design; the tidy's wait was not. The report now ends the conversion in the same transaction as its job (`AxisWorkerConvertHooks.ended`, `axis_conversions_encode_ended()`), with the tidy's words, so the run asks for its next file within a minute. An encode whose worker went away (a lease that ran out) is still found by the tidy job.
+
 ### Left out
 
-- Stopping earlier than a quarter of the file, or from a projection of the encoder's own progress (its time against the file's): the offset and the output size are read already, and the rule on them is simple and tested.
+- Stopping an encode before its output reaches the file's size (from how far the encoder has read against what it has written, or from its progress). It was built and then dropped: an encode of a file of a low bitrate reaches the size limit soon, so an earlier stop saves little, and its margin could have stopped an encode that would have ended smaller.
 - Skipping files alike across seasons, across movies, or on one result.
 - Correcting the waiting files of a running run from the new results: the places and caps are the run's promise, as "When it is applied" says; the rule for files alike covers the files that would end the same way.
 

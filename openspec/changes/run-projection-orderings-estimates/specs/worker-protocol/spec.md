@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The result of an encode that would not have been smaller
-A worker SHALL report an encode it stopped because its output would not have been smaller than the file as its own result, `{"output": name, "not_smaller": {"read": n, "written": n}}`, with what it had read of the source and written, and SHALL remove the output. The form SHALL be written only for such an encode, so that every other result reads as before. The daemon SHALL refuse it as malformed when what was written is 0 or more than the file's size, when what was read is negative or more than what was written, when a member is missing or not its own, or when the output is below the file's size and the early rule does not hold.
+A worker SHALL report an encode it stopped because its output would not have been smaller than the file as its own result, `{"output": name, "not_smaller": {"read": n, "written": n}}`, with what it had read of the source and written, and SHALL remove the output. The form SHALL be written only for such an encode, so that every other result reads as before. The daemon SHALL refuse it as malformed when what was written is 0 or more than the file's size, when what was read is negative or more than what was written, or when a member is missing or not its own.
 
 #### Scenario: Written and read back
 - **WHEN** a worker reports such a result
