@@ -1104,6 +1104,225 @@ episode_name(
 	return axis_import_name_build(&input, name, &problem);
 }
 
+/* ── The audio's languages (add-region-rule) ────────────────────── */
+
+/* A film of @audio's streams (comma-separated, "" for one that states no
+ * language), original language @original, English wanted and the check on
+ * unless the test changes it. */
+static AxisImportFound *
+audio_case(
+	Case        *c,
+	const gchar *audio,
+	const gchar *original
+){
+	AxisImportFound *f;
+
+	case_init(c, "Hearth", 1995, 170, "Hearth.1995.1080p.WEB-DL.x264-GRP");
+	c->target->original_language = g_strdup(original);
+	c->settings.audio_check = TRUE;
+	c->settings.audio_languages = g_strsplit("en", ",", -1);
+	f = add(c, AXIS_IMPORT_FOUND_FILE, "", "Hearth.1995.1080p.WEB-DL.x264-GRP.mkv", 4 * GIB, 170);
+	f->audio_languages = g_strsplit(audio, ",", -1);
+	return f;
+}
+
+static void
+audio_clear(Case *c)
+{
+	g_clear_pointer(&c->settings.audio_languages, g_strfreev);
+	case_clear(c);
+}
+
+/* Held, with this sentence; or not (@sentence %NULL). */
+static void
+assert_audio(
+	Case        *c,
+	const gchar *sentence
+){
+	decide(c, 0);
+	if (sentence == NULL) {
+		if (blocked_by(&c->verdict, "audio_language"))
+			g_error("held for its audio: %s", c->verdict.summary);
+		g_assert_false(c->verdict.blocked);
+		g_assert_nonnull(c->verdict.film);
+		return;
+	}
+	g_assert_true(c->verdict.blocked);
+	g_assert_true(blocked_by(&c->verdict, "audio_language"));
+	g_assert_cmpstr(c->verdict.code, ==, "audio_language");
+	g_assert_cmpstr(c->verdict.summary, ==, sentence);
+	/* A person may override it. */
+	g_assert_true(((AxisImportReason *)g_ptr_array_index(c->verdict.blockers, 0))->overridable);
+}
+
+/* Spec (import, add-region-rule): a file whose audio is in no wanted
+ * language waits for a person; the original language, a stream in a wanted
+ * language and no language stated are fine. */
+static void
+test_decide_audio(void)
+{
+	gchar *overrides[] = { (gchar *)"audio_language", NULL };
+	Case c;
+
+	/* A dub only. */
+	audio_case(&c, "ger", "en");
+	assert_audio(&c, "Its audio is German only; you want English.");
+	/* Import anyway overrides it. */
+	c.expect.overrides = overrides;
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* The terminological form, and capitals, are German too. */
+	audio_case(&c, "DEU", "en");
+	assert_audio(&c, "Its audio is German only; you want English.");
+	audio_clear(&c);
+
+	/* The original language. */
+	audio_case(&c, "jpn", "ja");
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* No stream states a language: undetermined is not another one. */
+	audio_case(&c, ",und", "en");
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+	audio_case(&c, "mul", "en");
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* One stream of several. */
+	audio_case(&c, "ger,eng", "en");
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* A stated language beside one that is not: held, and said. */
+	audio_case(&c, "ger,", "en");
+	assert_audio(&c, "Its audio is German, and one stream does not say its language; you want English.");
+	audio_clear(&c);
+
+	/* Two others, and an original that is not wanted. */
+	audio_case(&c, "ger,fre", "ja");
+	assert_audio(&c, "Its audio is German and French; you want English, or the film's original language, "
+		"Japanese.");
+	audio_clear(&c);
+
+	/* An original that Axis does not know. */
+	audio_case(&c, "ger", NULL);
+	assert_audio(&c, "Its audio is German only; you want English, and Axis does not know the film's original "
+		"language.");
+	audio_clear(&c);
+
+	/* A code Axis does not know is a language of its own. */
+	audio_case(&c, "qaa", "en");
+	assert_audio(&c, "Its audio is qaa only; you want English.");
+	audio_clear(&c);
+
+	/* No audio stream at all: nothing to judge. */
+	audio_case(&c, "ger", "en");
+	g_clear_pointer(&((AxisImportFound *)g_ptr_array_index(c.found, 0))->audio_languages, g_strfreev);
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* The installation's check is off, and the profile follows it. */
+	audio_case(&c, "ger", "en");
+	c.settings.audio_check = FALSE;
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* No language wanted (an installation from before). */
+	audio_case(&c, "ger", "en");
+	g_strfreev(c.settings.audio_languages);
+	c.settings.audio_languages = g_new0(gchar *, 1);
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* The profile switches it off. */
+	audio_case(&c, "ger", "en");
+	c.target->profile.audio = AXIS_QUALITY_AUDIO_OFF;
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+
+	/* The profile's own languages count whatever the installation says. */
+	audio_case(&c, "eng", "fr");
+	c.settings.audio_check = FALSE;
+	c.target->profile.audio = AXIS_QUALITY_AUDIO_OWN;
+	c.target->profile.n_audio_languages = 1;
+	memcpy(c.target->profile.audio_languages[0], "de", 3);
+	assert_audio(&c, "Its audio is English only; its quality profile wants German, or the film's original "
+		"language, French.");
+	audio_clear(&c);
+	audio_case(&c, "ger", "fr");
+	c.target->profile.audio = AXIS_QUALITY_AUDIO_OWN;
+	c.target->profile.n_audio_languages = 1;
+	memcpy(c.target->profile.audio_languages[0], "de", 3);
+	assert_audio(&c, NULL);
+	audio_clear(&c);
+}
+
+/* A series' episodes, read from their names, for the decision file by file. */
+static gboolean
+fake_episode_match(
+	gpointer                data,
+	const AxisImportTarget *target,
+	const AxisRelease      *parsed,
+	const gchar            *file_name,
+	AxisImportUnit        **unit,
+	gchar                 **reason
+){
+	AxisImportUnit *u;
+
+	if (parsed == NULL || parsed->episode_count < 1) {
+		*reason = g_strdup("its name holds no episode");
+		return FALSE;
+	}
+	u = axis_import_unit_new();
+	u->season = parsed->season_first;
+	u->episodes[0] = parsed->episodes[0];
+	u->n_episodes = 1;
+	u->label = g_strdup_printf("S%02dE%02d", parsed->season_first, parsed->episodes[0]);
+	u->runtime_minutes = 44;
+	*unit = u;
+	return TRUE;
+}
+
+static const AxisImportOwnerInfo fake_series_owner = {
+	"tv", "series", NULL, NULL, NULL, NULL, NULL, NULL, fake_episode_match, NULL, NULL
+};
+
+/* Spec (import, add-region-rule): in a season pack, the episode whose audio
+ * is in no wanted language is held with its reason, and the others are
+ * imported. */
+static void
+test_decide_audio_episodes(void)
+{
+	AxisImportUnitsVerdict units;
+	AxisImportFound *english;
+	AxisImportFound *german;
+	Case c;
+
+	case_init(&c, "Kestrel Bay", 2011, 44, "Kestrel.Bay.S01.1080p.WEB-DL.x264-GRP");
+	c.target->original_language = g_strdup("ja");
+	c.settings.audio_check = TRUE;
+	c.settings.audio_languages = g_strsplit("en", ",", -1);
+	c.expect.owner = &fake_series_owner;
+	english = add(&c, AXIS_IMPORT_FOUND_FILE, "", "Kestrel.Bay.S01E01.1080p.WEB-DL.x264-GRP.mkv", GIB, 44);
+	german = add(&c, AXIS_IMPORT_FOUND_FILE, "", "Kestrel.Bay.S01E02.1080p.WEB-DL.x264-GRP.mkv", GIB, 44);
+	english->audio_languages = g_strsplit("eng", ",", -1);
+	german->audio_languages = g_strsplit("ger", ",", -1);
+	memset(&units, 0, sizeof(units));
+	axis_import_decide_units(&c.expect, c.found, 0, &units);
+	g_assert_cmpuint(units.plans->len, ==, 1);
+	g_assert_true(((AxisImportPlan *)g_ptr_array_index(units.plans, 0))->found == english);
+	g_assert_true(has_reason(german, "audio_language"));
+	g_assert_false(has_reason(english, "audio_language"));
+	g_assert_cmpstr(((AxisImportReason *)g_ptr_array_index(german->reasons, 0))->text, ==, "Its audio is German only; "
+		"you want English, or the series' original language, Japanese.");
+	g_assert_cmpuint(units.left, ==, 1);
+	axis_import_units_verdict_clear(&units);
+	g_clear_pointer(&c.settings.audio_languages, g_strfreev);
+	case_clear(&c);
+}
+
 static void
 test_episode_names(void)
 {
@@ -1731,6 +1950,8 @@ main(int argc, char **argv)
 	g_test_add_func("/import/decide/group-prefix", test_decide_group_prefix);
 	g_test_add_func("/import/decide/extras", test_decide_extras);
 	g_test_add_func("/import/decide/quality", test_decide_quality);
+	g_test_add_func("/import/decide/audio", test_decide_audio);
+	g_test_add_func("/import/decide/audio-episodes", test_decide_audio_episodes);
 	g_test_add_func("/import/name/episodes", test_episode_names);
 	g_test_add_func("/import/name/folder-name-problem", test_folder_name_problem);
 	return g_test_run();

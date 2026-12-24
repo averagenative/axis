@@ -11,7 +11,9 @@
 
 #include "web/axis-web-settings-private.h"
 #include "core/axis-error.h"
+#include "core/axis-region.h"
 #include "web/axis-password.h"
+#include "web/axis-web-languages.h"
 #include "web/axis-web-notice.h"
 #include "web/axis-web-place.h"
 #include "web/axis-web-setup-path.h"
@@ -35,6 +37,7 @@ done_message(const gchar *key)
 		                   "after the next restart." },
 		{ "unchanged",     "Nothing needed saving: the values are as they were." },
 		{ "cleared",       "The stored value has been removed." },
+		{ "followed",      "The value set here has been removed: the setting follows again." },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -74,9 +77,65 @@ text_paragraph(
 	return HTMX_NODE(p);
 }
 
+/* A follower's value in words: a list's items joined, each language named
+ * when every item is one ("English, German"), "none" for nothing. */
+static gchar *
+followed_words(
+	const AxisSettingInfo *info,
+	const gchar           *value
+){
+	g_auto(GStrv) items = NULL;
+	gboolean languages = TRUE;
+	guint i;
+
+	if (value == NULL || value[0] == '\0')
+		return g_strdup("none");
+	if (info->type == AXIS_SETTING_BOOLEAN)
+		return g_strdup(strcmp(value, "true") == 0 ? "On" : "Off");
+	if (info->type == AXIS_SETTING_CHOICE)
+		return g_strdup(axis_setting_choice_label(info, value));
+	if (info->type != AXIS_SETTING_STRING_LIST)
+		return g_strdup(value);
+	items = g_strsplit(value, "\n", -1);
+	for (i = 0; items[i] != NULL; i++)
+		languages = languages && strlen(items[i]) == 2 && axis_region_language_name(items[i]) != NULL;
+	if (!languages)
+		return g_strjoinv(", ", items);
+	{
+		GString *text = g_string_new(NULL);
+
+		for (i = 0; items[i] != NULL; i++)
+			g_string_append_printf(text, "%s%s", i > 0 ? ", " : "", axis_region_language_name(items[i]));
+		return g_string_free(text, FALSE);
+	}
+}
+
+/* The rows of a list of languages: each chosen by name.  The first is
+ * asked for while the audio check, which needs a language, is on. */
+static HtmxNode *
+language_rows(
+	AxisSettings          *settings,
+	const AxisSettingInfo *info,
+	const gchar           *id,
+	const gchar           *described_by,
+	const gchar           *value
+){
+	g_auto(GStrv) chosen = axis_web_languages_split(value);
+	gboolean required = strcmp(info->key, AXIS_REGION_SETTING_LANGUAGES) == 0 && axis_region_audio_check(settings);
+	g_autofree gchar *group = g_strdup_printf("%s-rows", id);
+	HtmxNode *rows = axis_web_languages_rows(info->key, id, (const gchar *const *)chosen,
+		info->maximum > 0 ? (guint)info->maximum : AXIS_SETTING_DEFAULT_MAX_ITEMS, required, described_by);
+
+	htmx_element_set_id(HTMX_ELEMENT(rows), group);
+	htmx_element_set_attribute(HTMX_ELEMENT(rows), "role", "group");
+	htmx_element_set_attribute(HTMX_ELEMENT(rows), "aria-label", info->label);
+	return rows;
+}
+
 /* The editing control of one setting. */
 static HtmxNode *
 control(
+	AxisSettings          *settings,
 	const AxisSettingInfo *info,
 	const gchar           *id,
 	const gchar           *described_by,
@@ -85,6 +144,8 @@ control(
 	HtmxNode *node;
 	const gchar *text = value != NULL ? value : "";
 
+	if (info->type == AXIS_SETTING_STRING_LIST && (info->flags & AXIS_SETTING_LANGUAGES))
+		return language_rows(settings, info, id, described_by, text);
 	if (info->type == AXIS_SETTING_BOOLEAN || info->type == AXIS_SETTING_CHOICE) {
 		HtmxSelect *select = htmx_select_new_with_name(info->key);
 		guint i;
@@ -209,8 +270,15 @@ setting_field(
 		fallback = axis_settings_format_default(settings, info->key);
 	}
 
-	ADD(field, label);
-	ADD(field, control(info, id, described_by, current));
+	if (info->type == AXIS_SETTING_STRING_LIST && (info->flags & AXIS_SETTING_LANGUAGES)) {
+		/* A group of rows, each with its own label: the title is not one
+		 * for a single control. */
+		htmx_element_add_class(HTMX_ELEMENT(field), "setting-languages");
+		ADD(field, htmx_strong_new_with_text(info->label));
+		g_object_unref(label);
+	} else
+		ADD(field, label);
+	ADD(field, control(settings, info, id, described_by, current));
 	if (info->help != NULL)
 		ADD(field, text_paragraph("help", help_id, info->help));
 
@@ -225,6 +293,18 @@ setting_field(
 		g_string_append(meta, axis_settings_is_set(settings, info->key) ?
 			"A value is stored. Type a new one to replace it; leave this empty to keep it." :
 			"No value is stored.");
+	} else if (axis_settings_follows(settings, info->key) != NULL) {
+		/* A setting that follows another (add-region-rule): which it does. */
+		const gchar *source = axis_settings_follows(settings, info->key);
+		g_autofree gchar *followed = axis_settings_format_followed(settings, info->key);
+		g_autofree gchar *words = followed_words(info, followed);
+
+		if (axis_settings_is_following(settings, info->key))
+			g_string_append_printf(meta, "Follows %s: %s. A value you type here is kept for this setting alone.",
+				source, words);
+		else
+			g_string_append_printf(meta, "Set here, so %s does not change it. Following it would give: %s. To "
+				"follow it again, use \"Follow %s again\" below.", source, words, source);
 	} else if (fallback != NULL && info->type != AXIS_SETTING_STRING_LIST) {
 		const gchar *shown = fallback;
 
@@ -389,7 +469,10 @@ clear_forms(
 		g_autofree gchar *text = NULL;
 		g_autofree gchar *erase_text = NULL;
 
-		if (!(table[i].flags & AXIS_SETTING_SECRET) || (table[i].flags & AXIS_SETTING_INTERNAL) ||
+		const gchar *source = axis_settings_follows(self->settings, table[i].key);
+
+		/* A stored secret, and a follower set here (add-region-rule). */
+		if ((!(table[i].flags & AXIS_SETTING_SECRET) && source == NULL) || (table[i].flags & AXIS_SETTING_INTERNAL) ||
 		    !axis_settings_is_set(self->settings, table[i].key))
 			continue;
 
@@ -400,19 +483,22 @@ clear_forms(
 		row = htmx_div_new();
 		name = htmx_span_new();
 		form = axis_web_auth_post_form(request, action);
-		{
+		if (!(table[i].flags & AXIS_SETTING_SECRET)) {
+			text = g_strdup_printf("%s is set here; %s does not change it.", table[i].label, source);
+			erase_text = g_strdup_printf("Follow %s again", source);
+		} else {
 			g_autofree gchar *given = axis_settings_given_by(self->settings, table[i].key);
 
 			text = given != NULL ? g_strdup_printf("%s is stored, and not used while %s gives one.", table[i].label,
 				given) : g_strdup_printf("%s is stored.", table[i].label);
+			erase_text = g_strdup_printf("Remove the stored %s", table[i].label);
 		}
-		erase_text = g_strdup_printf("Remove the stored %s", table[i].label);
 
 		htmx_element_add_class(HTMX_ELEMENT(row), "secret-row");
 		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
 		htmx_node_set_text_content(HTMX_NODE(name), text);
 		axis_web_auth_add(form, axis_web_auth_hidden("key", table[i].key));
-		eraser = axis_web_auth_button(erase_text, "button-danger");
+		eraser = axis_web_auth_button(erase_text, (table[i].flags & AXIS_SETTING_SECRET) ? "button-danger" : NULL);
 		htmx_element_add_class(HTMX_ELEMENT(eraser), "button-small");
 		axis_web_auth_add(form, eraser);
 		ADD(row, name);
@@ -656,6 +742,14 @@ save_job_done(
 	}
 }
 
+static const gchar *
+form_value(
+	const gchar *field,
+	gpointer     request
+){
+	return htmx_request_get_form_value(request, field);
+}
+
 static HtmxResponse *
 handle_save(
 	HtmxRequest *request,
@@ -685,7 +779,40 @@ handle_save(
 	for (i = 0; table[i].key != NULL; i++) {
 		const gchar *text = (table[i].flags & AXIS_SETTING_INTERNAL) ? NULL :
 			htmx_request_get_form_value(request, table[i].key);
+		g_autofree gchar *rows_text = NULL;
 		AxisSettingProblem *problem = NULL;
+
+		/* A list of languages is posted as one row for each language,
+		 * each a name chosen from the list. */
+		if (!(table[i].flags & AXIS_SETTING_INTERNAL) && table[i].type == AXIS_SETTING_STRING_LIST &&
+		    (table[i].flags & AXIS_SETTING_LANGUAGES)) {
+			g_auto(GStrv) stored = axis_settings_get_string_list(self->settings, table[i].key);
+			g_auto(GStrv) codes = NULL;
+			g_autofree gchar *reason = NULL;
+
+			if (axis_web_languages_read(table[i].key, (const gchar *const *)stored, form_value, request, &codes,
+			    &reason)) {
+				g_autofree gchar *current = axis_settings_format(self->settings, table[i].key);
+				const gchar *audio = htmx_request_get_form_value(request, AXIS_REGION_SETTING_AUDIO);
+
+				rows_text = g_strjoinv("\n", codes);
+				g_hash_table_insert(shown, (gpointer)table[i].key, g_strdup(rows_text));
+				if (reason == NULL && rows_text[0] == '\0' && strcmp(table[i].key, AXIS_REGION_SETTING_LANGUAGES) == 0 &&
+				    (audio != NULL ? strcmp(audio, "true") == 0 : axis_region_audio_check(self->settings)))
+					reason = g_strdup("needs a language while the audio check is on: choose a first language, or "
+						"switch the check off");
+				if (reason != NULL) {
+					g_hash_table_insert(reasons, (gpointer)table[i].key, g_steal_pointer(&reason));
+					continue;
+				}
+				/* Posted back as it is: left alone, as a value that
+				 * is the same would be. */
+				if (g_strcmp0(current, rows_text) == 0)
+					continue;
+				text = rows_text;
+				goto checked_in;
+			}
+		}
 
 		/* A value posted for what Axis keeps itself is not read. */
 		if (text == NULL)
@@ -696,6 +823,7 @@ handle_save(
 
 		if (!(table[i].flags & AXIS_SETTING_SECRET))
 			g_hash_table_insert(shown, (gpointer)table[i].key, g_strdup(text));
+checked_in:
 		if (!axis_settings_check(self->settings, table[i].key, text, &problem)) {
 			g_hash_table_insert(reasons, (gpointer)table[i].key, g_strdup(problem->reason));
 			axis_setting_problem_free(problem);
@@ -731,6 +859,7 @@ typedef struct
 	AxisWebSettings *self;
 	gchar           *key;
 	gchar           *module_id;
+	gboolean         follower;	/* it follows again (add-region-rule), not a secret removed */
 	GError          *error;
 } ClearJob;
 
@@ -769,7 +898,7 @@ clear_job_done(
 	axis_web_auth_audit("setting cleared: key=%s by=%s client=%s", job->key, state->username,
 		state->client_address);
 	place = g_strdup_printf("module-%s", job->module_id);
-	return axis_web_place_redirect(request, "/admin/settings", "cleared", place);
+	return axis_web_place_redirect(request, "/admin/settings", job->follower ? "followed" : "cleared", place);
 }
 
 static HtmxResponse *
@@ -792,10 +921,11 @@ handle_clear(
 		return axis_web_error_respond(request, 404, "Not found",
 			"There is no page at this address. The link may be old, or what it showed was removed.");
 
-	/* Only a secret of this module can be removed from here. */
+	/* Only a secret of this module, or one of its settings that follows
+	 * another, can be removed from here. */
 	for (i = 0; table[i].key != NULL; i++) {
-		if (strcmp(table[i].key, key) == 0 && (table[i].flags & AXIS_SETTING_SECRET) &&
-		    !(table[i].flags & AXIS_SETTING_INTERNAL))
+		if (strcmp(table[i].key, key) == 0 && ((table[i].flags & AXIS_SETTING_SECRET) ||
+		    axis_settings_follows(self->settings, key) != NULL) && !(table[i].flags & AXIS_SETTING_INTERNAL))
 			break;
 	}
 	if (table[i].key == NULL)
@@ -806,6 +936,7 @@ handle_clear(
 	job->self = self;
 	job->key = g_strdup(key);
 	job->module_id = g_strdup(module_id);
+	job->follower = !(table[i].flags & AXIS_SETTING_SECRET);
 
 	return axis_web_settings_dispatch(self, request, clear_job_run, clear_job_done, job,
 		clear_job_free);

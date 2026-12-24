@@ -377,7 +377,7 @@ blocked_add(
 		return;
 	}
 	help = g_strdup_printf("%u of the imports below %s blocked only by what \"Import anyway\" can override: the name, "
-		"the runtime or the quality check, or a file that could not be read. Each of them has a box, ticked unless you "
+		"the runtime, the quality or the audio language check, or a file that could not be read. Each of them has a box, ticked unless you "
 		"selected none. Untick the ones to leave out. When you have checked that the ticked ones are the right files, "
 		"import them. Each ticked import is imported anyway as on its own page, and what you override is recorded "
 		"with your name. A row without a box cannot be overridden: a disk that is away or read-only, a copy that does "
@@ -636,6 +636,7 @@ override_codes_text(gchar **codes)
 		{ "probe_tool", "the file reading check" },
 		{ "unreadable", "the file reading check" },
 		{ "runtime", "the runtime check" },
+		{ "audio_language", "the audio language check" },
 		{ "plugin:", "a plugin's no" },
 		{ NULL, NULL }
 	};
@@ -1554,10 +1555,11 @@ actions_card(
 				"override is recorded with your name. A file locked by DRM, one Axis cannot read, a disk that is away "
 				"or read-only, or a path outside a known disk is never overridden."));
 		else
-			ADD(card, axis_web_storage_text("help", "Import anyway: the name, the runtime or the quality check said no "
-				"(or the file could not be read). If you know it is the right movie (or the right episodes), import it: "
-				"what you override is recorded with your name. A disk that is away or read-only, a copy that does not "
-				"verify, or a path outside a known disk is never overridden."));
+			ADD(card, axis_web_storage_text("help", "Import anyway: the name, the runtime, the quality or the audio "
+				"language check said no (or the file could not be read). If you know it is the right movie (or the "
+				"right episodes), and you want it with the audio it has, import it: it is filed as it is, and what you "
+				"override is recorded with your name. A disk that is away or read-only, a copy that does not verify, or "
+				"a path outside a known disk is never overridden."));
 		ADD(form, axis_web_auth_hidden("action", "import_anyway"));
 		ADD(form, axis_web_storage_checkbox("import-anyway-confirm", g_strcmp0(info->module, "tv") == 0 ?
 			"I checked: these are its episodes" : g_strcmp0(info->module, "books") == 0 ? "I checked: it is this book" :

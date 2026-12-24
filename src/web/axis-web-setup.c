@@ -26,6 +26,7 @@
 
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "import/axis-import.h"
 #include "modules/books/axis-books.h"
 #include "modules/movies/axis-movies.h"
@@ -750,6 +751,31 @@ state_quality(AxisSetupFigures *f)
 			chosen->name);
 }
 
+/* Region and language: done when a language is wanted (Axis's starting
+ * choice counts, as the quality step's starting profile does). */
+static void
+state_region(AxisSetupFigures *f)
+{
+	AxisSetupState *s = &f->states[AXIS_SETUP_REGION];
+	const gchar *country = axis_region_country_name(f->region_country);
+	g_autofree gchar *wanted = axis_region_languages_words((const gchar *const *)f->region_languages, "then");
+
+	if (!f->region_on) {
+		s->off = TRUE;
+		s->summary = g_strdup("Region and language is not part of this Axis.");
+		return;
+	}
+	if (f->region_languages == NULL || f->region_languages[0] == NULL) {
+		s->summary = g_strdup_printf("No language is chosen yet: Axis checks none, as before this version, and works "
+			"for %s. Choose yours below.", country != NULL ? country : f->region_country);
+		return;
+	}
+	s->done = TRUE;
+	s->summary = g_strdup_printf("Region %s; languages wanted: %s. A file whose audio is in none of them %s.%s",
+		country != NULL ? country : f->region_country, wanted, f->region_audio ? "waits for you at its import" :
+		"is imported as it is", f->region_chosen ? "" : " This is Axis's own starting choice until you save one.");
+}
+
 static void
 state_players(
 	AxisWebSetup     *self,
@@ -860,6 +886,7 @@ compute_states(
 	state_indexers(f);
 	state_clients(self, f);
 	state_quality(f);
+	state_region(f);
 	state_players(self, f);
 	state_writing(f);
 	state_existing(self, f);
@@ -928,6 +955,8 @@ axis_setup_figures_free(AxisSetupFigures *f)
 	g_clear_pointer(&f->roots, g_ptr_array_unref);
 	g_clear_pointer(&f->profiles, g_ptr_array_unref);
 	g_free(f->default_slug);
+	g_strfreev(f->region_languages);
+	g_free(f->region_country);
 	if (f->coverage_read)
 		axis_compat_coverage_clear(&f->coverage);
 	g_clear_pointer(&f->identify_roots, g_ptr_array_unref);
@@ -1015,6 +1044,11 @@ collect(
 	f->recycle_s = axis_settings_lookup(self->settings, AXIS_IMPORT_SETTING_RETENTION, NULL) != NULL ?
 		axis_settings_get_duration(self->settings, AXIS_IMPORT_SETTING_RETENTION) : -1;
 	f->read_only = axis_storage_is_read_only_mode(self->storage);
+	f->region_on = axis_settings_lookup(self->settings, AXIS_REGION_SETTING_LANGUAGES, NULL) != NULL;
+	f->region_languages = axis_region_languages(self->settings);
+	f->region_country = axis_region_country(self->settings);
+	f->region_audio = axis_region_audio_check(self->settings);
+	f->region_chosen = f->region_on && axis_settings_is_set(self->settings, AXIS_REGION_SETTING_LANGUAGES);
 	if (!axis_web_setup_load_choices(axis_storage_get_pool(self->storage), &f->skipped, &f->dismissed, &f->error))
 		return;
 	compute_states(self, f);

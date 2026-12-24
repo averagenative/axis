@@ -51,6 +51,11 @@
 #define PROBE_SERVER "SELECT coalesce(nullif(server_name, ''), server_kind), CASE WHEN last_error IS NULL THEN 'ok'" \
 	" ELSE 'failing' END FROM compat_state WHERE id = $1::bigint"
 
+/* An import: what it is of (its title), and its state, "audio" while it
+ * waits for its audio (add-region-rule). */
+#define PROBE_IMPORT "SELECT title_label, CASE WHEN state = 'blocked' AND reason = 'audio_language' THEN 'audio'" \
+	" ELSE state END FROM import WHERE id = $1::bigint"
+
 /* A conversion run: its number, which names it ("the conversion run 12"),
  * and its state. */
 #define PROBE_RUN "SELECT id::text, state FROM conversion_run WHERE id = $1::bigint"
@@ -335,6 +340,34 @@ volume_marker(
 	if (end->probed && end->gone)
 		return say("%s was removed from Axis.", disk);
 	return say("Axis no longer reports a problem with its marker file on %s.", disk);
+}
+
+/* An import held for its audio (add-region-rule): imported, dismissed, held
+ * for something else, or gone; many: fewer now. */
+static gchar *
+import_audio(
+	const AxisAttentionEnd *end,
+	gboolean               *alone
+){
+	const gchar *name = known_name(end);
+	g_autofree gchar *import = NULL;
+
+	if (is_many(end))
+		return counted(end, end->split ? "Five or fewer imports wait for their audio now%s, and each has its own "
+			"notice." : "No import waits for you because of its audio now%s.");
+	if (name == NULL)
+		*alone = FALSE;
+	import = name != NULL ? g_strdup_printf("the import of %s", name) : g_strdup("the import");
+	if (end->grouped)
+		return say("%s no longer has a notice of its own: more than five imports wait for their audio, and one "
+			"notice counts them all.", import);
+	if (end->probed && end->gone)
+		return say("%s was removed.", import);
+	if (state_is(end, "imported"))
+		return say("%s is done.", import);
+	if (state_is(end, "dismissed"))
+		return say("%s was dismissed.", import);
+	return say("%s no longer waits for its audio.", import);
 }
 
 /* A book (stage 1c of the Books module): filed, no longer blocked, or no
@@ -1052,6 +1085,8 @@ static const Kind catalogue[] = {
 	{ { "identify.review", "what waits in Identify", NULL, ALONE }, NULL,
 	  "No movie or series folder waits for you to say which title it is now%s.",
 	  "Axis no longer counts the folders that wait for you in Identify", NULL, NULL },
+	{ { "import.audio", "the imports", PROBE_IMPORT, NAMED }, import_audio, NULL,
+	  "Axis no longer checks whether %s waits for its audio", "import of", "imports" },
 	{ { "import.blocked", "the imports", NULL, ALONE }, NULL, "No import is blocked or partly done now%s.",
 	  "Axis no longer counts the imports that are blocked or partly done", NULL, NULL },
 	{ { "import.duplicates", "the duplicates", NULL, ALONE }, NULL,

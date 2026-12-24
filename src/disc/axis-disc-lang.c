@@ -159,3 +159,67 @@ axis_disc_language_same(
 		return none(a) && none(b);
 	return g_ascii_strcasecmp(bibliographic(a), bibliographic(b)) == 0;
 }
+
+const gchar *
+axis_disc_language_two(const gchar *code)
+{
+	gsize length = code != NULL ? strlen(code) : 0;
+	guint i;
+
+	if (length == 2) {
+		for (i = 0; i < G_N_ELEMENTS(languages); i++) {
+			if (g_ascii_strcasecmp(languages[i].two, code) == 0)
+				return languages[i].two;
+		}
+	} else if (length == 3) {
+		const gchar *b = bibliographic(code);
+
+		for (i = 0; i < G_N_ELEMENTS(languages); i++) {
+			if (g_ascii_strcasecmp(languages[i].three, b) == 0)
+				return languages[i].two;
+		}
+	}
+	return NULL;
+}
+
+const gchar *
+axis_disc_language_terminological(const gchar *two)
+{
+	const gchar *three = axis_disc_language_code(two);
+	guint i;
+
+	if (three == NULL)
+		return NULL;
+	for (i = 0; i < G_N_ELEMENTS(twins); i++) {
+		if (strcmp(twins[i][0], three) == 0)
+			return twins[i][1];
+	}
+	return three;
+}
+
+const gchar *const *
+axis_disc_language_codes(void)
+{
+	static gsize once = 0;
+	static const gchar *codes[G_N_ELEMENTS(languages) + 1];
+
+	if (g_once_init_enter(&once)) {
+		guint n = 0;
+		guint i;
+		guint j;
+
+		for (i = 0; i < G_N_ELEMENTS(languages); i++) {
+			gboolean again = FALSE;
+
+			/* A withdrawn code shares its three-letter form with the
+			 * code that replaced it, which comes first. */
+			for (j = 0; j < i && !again; j++)
+				again = strcmp(languages[j].three, languages[i].three) == 0;
+			if (!again)
+				codes[n++] = languages[i].two;
+		}
+		codes[n] = NULL;
+		g_once_init_leave(&once, 1);
+	}
+	return codes;
+}

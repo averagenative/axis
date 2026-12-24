@@ -69,6 +69,7 @@
 #include "axis-test-meta-fixture.h"
 #include "axis-test-storage.h"
 #include "core/axis-data-dir.h"
+#include "core/axis-region.h"
 #include "download/axis-download.h"
 #include "import/axis-import.h"
 #include "import/axis-import-private.h"
@@ -236,6 +237,11 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_IMPORT_MODULE_ID, axis_import_get_setting_table(),
 		&error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_COMPAT_MODULE_ID, axis_compat_get_setting_table(), &error));
+	/* Region and language, for the audio check (add-region-rule): English
+	 * and the check on, as a new installation has them. */
+	if (g_strcmp0(data, "region") == 0)
+		g_assert_true(axis_settings_add_table(fx->settings, AXIS_REGION_MODULE_ID, axis_region_setting_table(),
+			&error));
 	g_assert_true(axis_settings_load(fx->settings, fx->t->pool, &error));
 	/* These tests are of the quality profiles' upgrade rules: Better releases lets
 	 * the profiles decide (brought-over-not-kept tests its default, never, by
@@ -5448,6 +5454,70 @@ test_escape(Fixture *fx, gconstpointer data)
 	g_assert_cmpstr(after, ==, before);
 }
 
+/* ── The audio's languages (add-region-rule) ────────────────────── */
+
+#define DUB_LINE "AXISFAKE duration=10200 width=1920 height=800 vcodec=h264 acodec=aac channels=2 alang=ger"
+
+/* Spec (import, add-region-rule): a file whose audio is in no wanted
+ * language waits for a person, with the reason, and nothing is placed; a
+ * commentary does not count; Import anyway imports it and records the
+ * override; a stream in a wanted language is fine. */
+static void
+test_audio_language(Fixture *fx, gconstpointer data)
+{
+	gint64 hearth = add_film(fx, "107");
+	gint64 rokan = add_film(fx, "108");
+	g_autoptr(GError) error = NULL;
+	gint64 id;
+
+	exec(fx, "UPDATE meta_title SET original_language = 'en' WHERE id IN (SELECT title_id FROM movie)");
+	/* A dub, with a commentary in English: held, and nothing placed. */
+	{
+		const gchar *r = "Hearth.1995.1080p.WEB-DL.x264-DUB";
+		g_autofree gchar *a = in_download(fx, r, "Hearth.1995.1080p.WEB-DL.x264-DUB.mkv");
+		g_autofree gchar *before = NULL;
+		g_autofree gchar *after = NULL;
+
+		write_media(a, DUB_LINE " acomm=eng", 64 * 1024, 1);
+		before = tree(fx->films);
+		id = odd_download(fx, hearth, r, "l-commentary");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+		assert_state(fx, id, "blocked/audio_language");
+		assert_qf(fx, "Its audio is German only; you want English.", "SELECT reason_text FROM import WHERE id = %"
+			G_GINT64_FORMAT, id);
+		after = tree(fx->films);
+		g_assert_cmpstr(after, ==, before);
+		g_assert_cmpuint((guint)stat_of(a).st_nlink, ==, 1);
+		exec(fx, "UPDATE import SET state = 'dismissed', finished_at = now() WHERE id = %" G_GINT64_FORMAT, id);
+		exec(fx, "UPDATE movie_grab SET closed_at = now(), close_reason = 'dismissed' WHERE closed_at IS NULL");
+	}
+	/* A dub only: held; imported anyway, the override recorded. */
+	{
+		const gchar *r = "Hearth.1995.1080p.WEB-DL.x264-DUBONLY";
+		g_autofree gchar *a = in_download(fx, r, "Hearth.1995.1080p.WEB-DL.x264-DUBONLY.mkv");
+
+		write_media(a, DUB_LINE, 64 * 1024, 2);
+		id = odd_download(fx, hearth, r, "l-dub");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "blocked");
+		assert_state(fx, id, "blocked/audio_language");
+		g_assert_true(axis_import_act(fx->import, id, AXIS_IMPORT_ACT_ANYWAY, -1, 0, "root", NULL, &error));
+		g_assert_no_error(error);
+		assert_qf(fx, "{audio_language}/root", "SELECT override_codes::text || '/' || override_by FROM import WHERE id = %"
+			G_GINT64_FORMAT, id);
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+		assert_qf(fx, "1", "SELECT count(*) FROM movie_file WHERE movie_id = %" G_GINT64_FORMAT, hearth);
+	}
+	/* German and English: imported as any file is. */
+	{
+		const gchar *r = "Rokan.1998.1080p.WEB-DL.x264-TWO";
+		g_autofree gchar *a = in_download(fx, r, "Rokan.1998.1080p.WEB-DL.x264-TWO.mkv");
+
+		write_media(a, DUB_LINE ",eng", 64 * 1024, 3);
+		id = odd_download(fx, rokan, r, "l-two");
+		g_assert_cmpstr(run(fx, id, NULL), ==, "imported");
+	}
+}
+
 /* ── 6.11 The actions ───────────────────────────────────────────── */
 
 static void
@@ -9731,6 +9801,7 @@ main(int argc, char **argv)
 	ADD("/import/read-only", test_read_only);
 	ADD("/import/escape", test_escape);
 	ADD("/import/actions", test_actions);
+	AXIS_TEST_ADD_DB_CASE("/import/audio-language", Fixture, "region", test_audio_language);
 	ADD("/import/follow", test_follow);
 	ADD("/import/manual", test_manual);
 	ADD("/import/move/usenet-job", test_move_usenet_job);

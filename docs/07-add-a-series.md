@@ -936,6 +936,19 @@ For a file of a double episode, the runtime is that of both episodes. When
 the provider gives no runtime for an episode, the series' runtime is used.
 See [Import a blocked import anyway](05-imports-leftovers-and-cleanup-jobs.md#import-a-blocked-import-anyway).
 
+### An episode file whose audio is not in your language
+
+With the audio check of **Region and language** on, an episode's file whose
+audio is in none of the languages you want, and not in the series' original
+language, waits for you, as a movie's file does: "Its audio is German only;
+you want English, or the series' original language, Japanese." Axis imports
+the other episodes of the download and leaves that one's file where it is.
+Its import's page offers **Import anyway** and **Block this release and
+delete its files**. See
+[An import that waits for its audio](05-imports-leftovers-and-cleanup-jobs.md#an-import-that-waits-for-its-audio).
+The series' quality profile can switch the check off or name its own
+languages, such as `ja, en` for a series you watch in Japanese.
+
 ### Use a YouTube video for an episode
 
 When your indexers don't have an episode and it is on YouTube, select **Pick
@@ -1597,6 +1610,9 @@ box: follow the reason's link to deal with it.
 
 ## Verified
 
+- An episode file held for its audio while the other episodes of a season
+  pack are imported (the change `add-region-rule`) has run in tests only,
+  with made-up episodes and no file read by ffprobe.
 - Removing a series with the two buttons, **Remove, and keep its files**
   and **Remove, and delete its N files**, the notice on the list of series
   after it, and the order of the cards on the removal's page and on a

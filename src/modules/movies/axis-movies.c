@@ -9,6 +9,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "core/axis-size.h"
 #include "jobs/axis-job-builtin.h"
 #include "jobs/axis-job-error.h"
@@ -54,9 +55,10 @@ static const AxisSettingInfo settings_table[] = {
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
 	{ AXIS_MOVIES_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages wanted in movie releases",
-	  "Two-letter codes (en, de, fr), one per line. A release that names its languages, none of them wanted and "
+	  "Choose them by name. A release that names its languages, none of them wanted and "
 	  "with no multi-language mark, is rejected; one that names none is taken to be in the original language. "
-	  "Empty: no check.", 0, NULL, 0, 16, 0, 0, NULL },
+	  "None in the first row: no check. Follows Region and language until it is set here.",
+	  AXIS_SETTING_LANGUAGES, NULL, 0, 16, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -65,6 +67,7 @@ axis_movies_setting_table(void)
 {
 	axis_setting_set_choice_labels(AXIS_MOVIES_SETTING_AVAILABILITY, availability_labels);
 	axis_setting_set_choice_labels(AXIS_MOVIES_SETTING_PROTOCOL, protocol_labels);
+	axis_settings_follow_register(AXIS_MOVIES_SETTING_LANGUAGES, axis_region_follow_languages, AXIS_REGION_SOURCE);
 	return settings_table;
 }
 
@@ -386,7 +389,9 @@ axis_movies_get_module(void)
 			"takes the best release the movie's quality profile accepts, hands it to a download client and "
 			"follows it until it has arrived, trying the next best when one fails. Every release considered is "
 			"kept with its verdict and reasons.";
-		info.settings = settings_table;
+		/* The table with its labels and the languages' following
+		 * (add-region-rule). */
+		info.settings = axis_movies_setting_table();
 		info.depends_on = depends;
 	}
 	return &info;

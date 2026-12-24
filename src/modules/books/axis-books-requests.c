@@ -411,6 +411,7 @@ axis_books_other_languages(
 	g_autoptr(AxisDbResult) rows = NULL;
 	const gchar *profile_params[] = { profile };
 	const gchar *params[] = { list };
+	g_auto(GStrv) wanted = NULL;
 	guint i;
 	guint j;
 
@@ -418,7 +419,21 @@ axis_books_other_languages(
 	if (!axis_db_conn_exec(conn, "SELECT unnest(languages) FROM book_profile WHERE id = $1::bigint", 1, profile_params,
 	        &taken, error))
 		return FALSE;
-	if (axis_db_result_get_n_rows(taken) == 0) {
+	/* Its own languages, or the installation's when it names none
+	 * (add-region-rule). */
+	{
+		GPtrArray *own = g_ptr_array_new();
+
+		for (i = 0; i < axis_db_result_get_n_rows(taken); i++) {
+			const gchar *two = axis_books_language_two(axis_db_result_get_text(taken, i, 0));
+
+			if (two != NULL)
+				g_ptr_array_add(own, g_strdup(two));
+		}
+		g_ptr_array_add(own, NULL);
+		wanted = axis_books_profile_languages(self, (gchar **)g_ptr_array_free(own, FALSE));
+	}
+	if (wanted[0] == NULL) {
 		*languages = g_steal_pointer(&out);
 		return TRUE;
 	}
@@ -438,8 +453,8 @@ axis_books_other_languages(
 			const gchar *two = axis_books_language_two(codes[j]);
 			const gchar *name = axis_meta_language_name(two);
 
-			for (k = 0; !one_taken && k < axis_db_result_get_n_rows(taken); k++)
-				one_taken = g_strcmp0(two, axis_books_language_two(axis_db_result_get_text(taken, k, 0))) == 0;
+			for (k = 0; !one_taken && wanted[k] != NULL; k++)
+				one_taken = g_strcmp0(two, wanted[k]) == 0;
 			g_ptr_array_add(names, (gpointer)(name != NULL ? name : two));
 		}
 		if (one_taken || names->len == 0)

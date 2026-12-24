@@ -112,6 +112,15 @@ typedef struct
 	GPtrArray          *profiles;	/* AxisQualityStored */
 	gchar              *default_slug;
 	gboolean            default_chosen;	/* stored, not the starting value */
+	/* Region and language (add-region-rule): the languages wanted, the
+	 * region, whether the audio check is on, and whether the languages are
+	 * stored (else Axis's starting choice); @region_on: the store declares
+	 * them. */
+	gboolean            region_on;
+	gchar             **region_languages;
+	gchar              *region_country;
+	gboolean            region_audio;
+	gboolean            region_chosen;
 	AxisCompatCoverage  coverage;
 	gboolean            coverage_read;
 	GPtrArray          *identify_roots;	/* AxisIdentifyRootInfo */

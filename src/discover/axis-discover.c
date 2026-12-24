@@ -9,6 +9,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "jobs/axis-job-error.h"
 #include "jobs/axis-job-lifecycle.h"
 
@@ -28,12 +29,19 @@ static const AxisSettingInfo setting_table[] = {
 	{ AXIS_DISCOVER_SETTING_RECOMMEND, AXIS_SETTING_INTEGER, "Titles to fetch recommendations for, each hour",
 	  "For how many of the titles you have Axis asks TMDb for recommendations each hour; each title's are kept a "
 	  "week. 0 turns Recommended for you off.", 0, "20", 0, 200, 0, 0, NULL },
+	{ AXIS_DISCOVER_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages Discover shows first",
+	  "The original languages Discover's lists show when a viewer has not chosen one, chosen by name; at most the "
+	  "first five count. None in the first row: the languages each viewer's browser asks for. "
+	  "Follows Region and language until it is set here. The request portal follows its viewer's browser.",
+	  AXIS_SETTING_LANGUAGES, NULL,
+	  0, AXIS_REGION_MAX_LANGUAGES, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
 const AxisSettingInfo *
 axis_discover_get_setting_table(void)
 {
+	axis_settings_follow_register(AXIS_DISCOVER_SETTING_LANGUAGES, axis_region_follow_languages, AXIS_REGION_SOURCE);
 	return setting_table;
 }
 
@@ -71,6 +79,32 @@ axis_discover_pages(AxisDiscover *self)
 {
 	return (guint)CLAMP(setting_integer(self, AXIS_DISCOVER_SETTING_PAGES, AXIS_DISCOVER_DEFAULT_PAGES), 1,
 		AXIS_DISCOVER_MAX_PAGES);
+}
+
+gchar **
+axis_discover_default_languages(AxisDiscover *self)
+{
+	g_auto(GStrv) items = self->settings != NULL && axis_settings_lookup(self->settings,
+		AXIS_DISCOVER_SETTING_LANGUAGES, NULL) != NULL ? axis_settings_get_string_list(self->settings,
+		AXIS_DISCOVER_SETTING_LANGUAGES) : NULL;
+	GPtrArray *codes = g_ptr_array_new();
+	guint i;
+
+	/* As the browser's are read (at most five, each once). */
+	for (i = 0; items != NULL && items[i] != NULL && codes->len < 5; i++) {
+		g_autofree gchar *lower = g_ascii_strdown(g_strstrip(items[i]), -1);
+		const gchar *two = strlen(lower) == 2 ? axis_region_language_two(lower) : NULL;
+		guint j;
+
+		if (two == NULL)
+			continue;
+		for (j = 0; j < codes->len && strcmp(g_ptr_array_index(codes, j), two) != 0; j++)
+			;
+		if (j == codes->len)
+			g_ptr_array_add(codes, g_strdup(two));
+	}
+	g_ptr_array_add(codes, NULL);
+	return (gchar **)g_ptr_array_free(codes, FALSE);
 }
 
 gint64

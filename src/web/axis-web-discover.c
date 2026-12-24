@@ -314,7 +314,9 @@ typedef struct
 	gboolean      hide;
 	gboolean      unreleased;	/* hide what has not come out yet */
 	gchar         language[4];	/* "" for the browser's own, "all", or a code */
-	gchar       **browser;	/* the languages the browser asks for (Accept-Language), nullable */
+	gchar       **browser;	/* the languages the browser asks for (Accept-Language), nullable; or
+				 * this installation's, when @ours */
+	gboolean      ours;	/* @browser is discover.languages (add-region-rule), not the browser's */
 	guint         page;
 	gchar        *done;
 	gint64        added;	/* the title an Add added, its card gone from a "hide" list; 0 for none */
@@ -716,7 +718,7 @@ language_select(const ListWork *work)
 
 		for (i = 0; browser[i] != NULL; i++)
 			g_string_append_printf(names, "%s%s", i > 0 ? ", " : "", language_label(browser[i]));
-		text = g_strdup_printf("%s (your browser's)", names->str);
+		text = g_strdup_printf(work->want.ours ? "%s (this Axis's choice)" : "%s (your browser's)", names->str);
 		option = htmx_option_new_with_value("", text);
 		htmx_option_set_selected(option, chosen[0] == '\0');
 		ADD(select, option);
@@ -1116,7 +1118,8 @@ count_line(const ListWork *work)
 			g_string_append_printf(names, "%s%s", i > 0 ? ", " : "", language_label(work->shown[i]));
 		text = g_strdup_printf("No %s of this list matches these filters in the original language %s%s, among the "
 			"%u %s of this list that Axis keeps. ", film, names->str, work->want.language[0] == '\0' ?
-			" (your browser's)" : "", page->size, page->size == 1 ? film : films);
+			(work->want.ours ? " (this Axis's choice)" : " (your browser's)") : "", page->size, page->size == 1 ? film :
+			films);
 		unfiltered = TRUE;
 	} else if (filtered(&work->want))
 		text = g_strdup_printf("No %s matches these filters among the %u %s of this list that Axis keeps. Change the "
@@ -1260,6 +1263,20 @@ handle_list(
 
 	work->web = axis_web_from_request(request);
 	wanted_from(request, kind, &work->want);
+	/* This installation's first languages, when it has some, before the
+	 * browser's (add-region-rule). */
+	{
+		AxisWebDiscover *self = user_data;
+		gchar **ours = axis_discover_default_languages(self->discover);
+
+		if (ours[0] != NULL) {
+			g_strfreev(work->want.browser);
+			work->want.browser = ours;
+			work->want.ours = TRUE;
+		} else {
+			g_strfreev(ours);
+		}
+	}
 	return dispatch(user_data, request, list_run, list_done, work, list_work_free);
 }
 

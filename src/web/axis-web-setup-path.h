@@ -41,6 +41,8 @@ G_BEGIN_DECLS
  * @AXIS_SETUP_INDEXERS: an indexer source (Prowlarr)
  * @AXIS_SETUP_CLIENTS: download clients and their path mappings
  * @AXIS_SETUP_QUALITY: the default quality profile
+ * @AXIS_SETUP_REGION: the region and the languages wanted, and the audio
+ *   check at import (add-region-rule)
  * @AXIS_SETUP_PLAYERS: Plex and Jellyfin (optional)
  * @AXIS_SETUP_WRITING: storage.read_only off
  * @AXIS_SETUP_EXISTING: identification of the films roots (optional)
@@ -54,6 +56,7 @@ typedef enum
 	AXIS_SETUP_INDEXERS,
 	AXIS_SETUP_CLIENTS,
 	AXIS_SETUP_QUALITY,
+	AXIS_SETUP_REGION,
 	AXIS_SETUP_PLAYERS,
 	AXIS_SETUP_WRITING,
 	AXIS_SETUP_EXISTING

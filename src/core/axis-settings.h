@@ -8,7 +8,9 @@
  * keys' values in memory and is the only code that validates and writes
  * them.
  *
- *  - A key without a stored value reads as its declared default.  A row
+ *  - A key without a stored value reads as its declared default, or, when
+ *    it follows another setting (axis_settings_follow_register()), as the
+ *    value it follows.  A row
  *    the daemon has no declaration for is left alone and named once in a
  *    warning at load.  A stored value that no longer satisfies its
  *    declaration is not used: the default is, and one warning names the
@@ -372,6 +374,81 @@ axis_settings_clear(
 	AxisSettings  *self,
 	const gchar   *key,
 	GError       **error
+);
+
+/* ── Following another setting ─────────────────────────────────── */
+
+/**
+ * AxisSettingsFollowFunc:
+ * @settings: the store
+ *
+ * The value a setting follows, worked out from other settings of @settings
+ * (with the getters: it is called with no lock of the store held but its
+ * write lock, which no getter takes).  Pure but for those reads.
+ *
+ * Returns: (transfer full) (nullable): the value as a person would type it
+ *   (one item per line for a list), or %NULL for the setting's default
+ */
+typedef gchar *(*AxisSettingsFollowFunc)(AxisSettings *settings);
+
+/**
+ * axis_settings_follow_register:
+ * @key: the setting that follows
+ * @func: (nullable): what it follows; %NULL removes it
+ * @source: (nullable): the name of what it follows, as the Settings page
+ *   shows it ("Region and language"); static
+ *
+ * Declares, for every store, that @key follows a value worked out by @func
+ * while no value is stored for it: it then reads as that value when it
+ * satisfies the declaration, else as its default.  A stored value (set by
+ * hand) wins, and a value the deployment gives wins over both.  The store
+ * works the value out after axis_settings_load() and after every write and
+ * removal, and tells the subscribers of @key when the value in effect
+ * changed so.  Idempotent; a module calls it where it registers its
+ * validators (add-region-rule).
+ */
+void
+axis_settings_follow_register(
+	const gchar            *key,
+	AxisSettingsFollowFunc  func,
+	const gchar            *source
+);
+
+/**
+ * axis_settings_follows:
+ *
+ * Returns: (transfer none) (nullable): the name of what @key follows, or
+ *   %NULL when it follows nothing
+ */
+const gchar *
+axis_settings_follows(
+	AxisSettings *self,
+	const gchar  *key
+);
+
+/**
+ * axis_settings_is_following:
+ *
+ * Returns: %TRUE if @key follows another setting and no value is stored
+ *   for it nor given, so that its value in effect is the one it follows
+ */
+gboolean
+axis_settings_is_following(
+	AxisSettings *self,
+	const gchar  *key
+);
+
+/**
+ * axis_settings_format_followed:
+ *
+ * Returns: (transfer full) (nullable): the value @key would have by
+ *   following (its default when what it follows is not valid for it),
+ *   written as the Settings page edits it; %NULL when it follows nothing
+ */
+gchar *
+axis_settings_format_followed(
+	AxisSettings *self,
+	const gchar  *key
 );
 
 /* ── Notification ──────────────────────────────────────────────── */

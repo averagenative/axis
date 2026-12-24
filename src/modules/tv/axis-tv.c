@@ -10,6 +10,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "core/axis-size.h"
 #include "identify/axis-identify-rules.h"
 #include "jobs/axis-job-builtin.h"
@@ -75,8 +76,9 @@ static const AxisSettingInfo settings_table[] = {
 	  "other for one series. A series already added keeps its numbering, and a series managed where its files "
 	  "are keeps the numbering they were read under.", 0, "tmdb", 0, 0, 0, 0, source_choices },
 	{ AXIS_TV_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages wanted in TV releases",
-	  "Two-letter codes (en, de, fr), one per line. A release that names its languages, none of them wanted and "
-	  "with no multi-language mark, is rejected. Empty: no check.", 0, NULL, 0, 16, 0, 0, NULL },
+	  "Choose them by name. A release that names its languages, none of them wanted and "
+	  "with no multi-language mark, is rejected. None in the first row: no check. Follows Region and language "
+	  "until it is set here.", AXIS_SETTING_LANGUAGES, NULL, 0, 16, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
@@ -384,6 +386,7 @@ axis_tv_get_module(void)
 		axis_setting_set_choice_labels(AXIS_TV_SETTING_MONITOR, monitor_labels);
 		axis_setting_set_choice_labels(AXIS_TV_SETTING_PROTOCOL, protocol_labels);
 		axis_setting_set_choice_labels(AXIS_TV_SETTING_NEW_SOURCE, source_labels);
+		axis_settings_follow_register(AXIS_TV_SETTING_LANGUAGES, axis_region_follow_languages, AXIS_REGION_SOURCE);
 		info.depends_on = depends;
 	}
 	return &info;

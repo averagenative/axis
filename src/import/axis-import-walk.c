@@ -45,6 +45,7 @@ axis_import_found_free(AxisImportFound *found)
 	g_free(found->hdr);
 	g_free(found->audio_codec);
 	g_free(found->audio_profile);
+	g_strfreev(found->audio_languages);
 	g_clear_pointer(&found->reasons, g_ptr_array_unref);
 	g_free(found->dest_subdir);
 	g_free(found->dest_name);
@@ -550,11 +551,22 @@ axis_import_resolution_of(
 	return AXIS_RELEASE_RESOLUTION_480P;
 }
 
+/* Whether an audio stream's title says it is a commentary. */
+static gboolean
+commentary(const gchar *title)
+{
+	g_autofree gchar *lower = title != NULL ? g_utf8_strdown(title, -1) : NULL;
+
+	return lower != NULL && strstr(lower, "commentary") != NULL;
+}
+
 static void
 take_info(
 	AxisImportFound     *found,
 	const AxisMediaInfo *info
 ){
+	g_autoptr(GPtrArray) languages = g_ptr_array_new();
+	guint audio = 0;
 	guint i;
 
 	found->probed = TRUE;
@@ -578,11 +590,22 @@ take_info(
 						stream->hdr_format == AXIS_HDR_HDR10PLUS ? "HDR10Plus" :
 						stream->hdr_format == AXIS_HDR_HLG ? "HLG" : "HDR10");
 			}
-		} else if (stream->kind == AXIS_STREAM_AUDIO && found->audio_codec == NULL) {
-			found->audio_codec = g_strdup(stream->codec);
-			found->audio_profile = g_strdup(stream->profile);
-			found->audio_channels = stream->channels;
+		} else if (stream->kind == AXIS_STREAM_AUDIO) {
+			if (found->audio_codec == NULL) {
+				found->audio_codec = g_strdup(stream->codec);
+				found->audio_profile = g_strdup(stream->profile);
+				found->audio_channels = stream->channels;
+			}
+			/* Its language, for the audio check (add-region-rule); at most
+			 * 32 streams are kept, which no film has. */
+			audio++;
+			if (!commentary(stream->title) && languages->len < 32)
+				g_ptr_array_add(languages, g_strdup(stream->language != NULL ? stream->language : ""));
 		}
+	}
+	if (audio > 0) {
+		g_ptr_array_add(languages, NULL);
+		found->audio_languages = (gchar **)g_ptr_array_free(g_steal_pointer(&languages), FALSE);
 	}
 	if (found->video_streams == 0) {
 		found->probe_text = g_strdup("ffprobe found no video stream in it.");

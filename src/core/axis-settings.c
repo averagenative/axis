@@ -35,6 +35,10 @@ typedef struct
 	 * wins over @stored, which stays stored but unused. */
 	Value                 *given;		/* (cache lock) %NULL: none */
 	gchar                 *given_by;	/* (cache lock) what gave it, never the value */
+	/* What it follows (axis_settings_follow_register()), worked out after a
+	 * load and every write: used in place of @def while nothing is stored.
+	 * %NULL: it follows nothing, or what it follows is not valid for it. */
+	Value                 *followed;	/* (cache lock) */
 } Entry;
 
 typedef struct
@@ -436,6 +440,15 @@ value_check(
 				return FALSE;
 			}
 		}
+		/* A list's own check is of each item (add-region-rule). */
+		{
+			AxisSettingValidateFunc validate = lookup_validator(info->key);
+
+			for (i = 0; validate != NULL && i < count; i++) {
+				if (!validate(value->list[i], reason))
+					return FALSE;
+			}
+		}
 		return TRUE;
 	}
 	}
@@ -734,6 +747,7 @@ entry_free(gpointer data)
 		memset(entry->given->s, 0, strlen(entry->given->s));
 	value_free(entry->given);
 	g_free(entry->given_by);
+	value_free(entry->followed);
 	g_free(entry);
 }
 
@@ -775,6 +789,11 @@ entry_declare(
 	    (!(info->flags & AXIS_SETTING_SECRET) || (info->flags & AXIS_SETTING_DEPLOYMENT))) {
 		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,
 			"setting '%s' is kept by Axis itself, so it must be a secret the deployment cannot give", info->key);
+		return NULL;
+	}
+	if ((info->flags & AXIS_SETTING_LANGUAGES) && info->type != AXIS_SETTING_STRING_LIST) {
+		g_set_error(error, AXIS_ERROR, AXIS_ERROR_SETTING,
+			"setting '%s' is a list of languages, so it must be a list", info->key);
 		return NULL;
 	}
 	if ((info->flags & AXIS_SETTING_ZERO_OFF) && info->type != AXIS_SETTING_INTEGER &&
@@ -985,7 +1004,106 @@ axis_settings_lookup(
 static Value *
 entry_current(const Entry *entry)
 {
-	return entry->stored != NULL ? entry->stored : entry->def;
+	return entry->stored != NULL ? entry->stored : entry->followed != NULL ? entry->followed : entry->def;
+}
+
+/* ── Following ──────────────────────────────────────────────────── */
+
+typedef struct
+{
+	AxisSettingsFollowFunc  func;
+	const gchar            *source;
+} Follow;
+
+static GMutex follows_lock;
+static GHashTable *follows;	/* (follows_lock) key -> Follow* */
+
+void
+axis_settings_follow_register(
+	const gchar            *key,
+	AxisSettingsFollowFunc  func,
+	const gchar            *source
+){
+	g_return_if_fail(key != NULL);
+
+	g_mutex_lock(&follows_lock);
+	if (follows == NULL)
+		follows = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	if (func != NULL) {
+		Follow *follow = g_new0(Follow, 1);
+
+		follow->func = func;
+		follow->source = source;
+		g_hash_table_insert(follows, g_strdup(key), follow);
+	} else {
+		g_hash_table_remove(follows, key);
+	}
+	g_mutex_unlock(&follows_lock);
+}
+
+/* A copy of what @key follows; %FALSE when it follows nothing. */
+static gboolean
+lookup_follow(
+	const gchar *key,
+	Follow      *out
+){
+	const Follow *follow = NULL;
+
+	g_mutex_lock(&follows_lock);
+	if (follows != NULL)
+		follow = g_hash_table_lookup(follows, key);
+	if (follow != NULL)
+		*out = *follow;
+	g_mutex_unlock(&follows_lock);
+	return follow != NULL;
+}
+
+/*
+ * Works out again what every follower follows and keeps it (called with the
+ * write lock held, or before the store serves, and no cache lock: a follow
+ * function reads with the getters).  Into @told, the keys whose value in
+ * effect changed so, for their subscribers (nullable).
+ */
+static void
+follow_refresh(
+	AxisSettings *self,
+	GPtrArray    *told
+){
+	GHashTableIter iter;
+	gpointer value;
+	g_autoptr(GPtrArray) entries = g_ptr_array_new();
+	g_autoptr(GPtrArray) values = g_ptr_array_new();
+	guint i;
+
+	g_hash_table_iter_init(&iter, self->entries);
+	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+		Entry *entry = value;
+		Follow follow;
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *reason = NULL;
+
+		if (!lookup_follow(entry->info->key, &follow))
+			continue;
+		text = follow.func(self);
+		g_ptr_array_add(entries, entry);
+		g_ptr_array_add(values, text != NULL ? value_parse(entry->info, text, &reason) : NULL);
+	}
+
+	g_rw_lock_writer_lock(&self->cache_lock);
+	for (i = 0; i < entries->len; i++) {
+		Entry *entry = g_ptr_array_index(entries, i);
+		Value *now = g_ptr_array_index(values, i);
+		const Value *before = entry->followed != NULL ? entry->followed : entry->def;
+		const Value *after = now != NULL ? now : entry->def;
+		gboolean in_effect = entry->stored == NULL && entry->given == NULL &&
+			!(entry->info->flags & AXIS_SETTING_RESTART);
+
+		if (told != NULL && in_effect && !value_equal(entry->info->type, before, after))
+			g_ptr_array_add(told, g_strdup(entry->info->key));
+		value_free(entry->followed);
+		entry->followed = now;
+	}
+	g_rw_lock_writer_unlock(&self->cache_lock);
 }
 
 /* What the getters return. */
@@ -1054,6 +1172,8 @@ axis_settings_load(
 
 	self->pool = pool;
 	self->loaded = TRUE;
+	/* What the followers follow, now that every value is read. */
+	follow_refresh(self, NULL);
 	return TRUE;
 }
 
@@ -1253,6 +1373,56 @@ axis_settings_is_set(
 	result = entry->stored != NULL;
 	g_rw_lock_reader_unlock(&self->cache_lock);
 
+	return result;
+}
+
+const gchar *
+axis_settings_follows(
+	AxisSettings *self,
+	const gchar  *key
+){
+	Follow follow;
+
+	g_return_val_if_fail(self != NULL, NULL);
+
+	if (key == NULL || g_hash_table_lookup(self->entries, key) == NULL || !lookup_follow(key, &follow))
+		return NULL;
+	return follow.source != NULL ? follow.source : "another setting";
+}
+
+gboolean
+axis_settings_is_following(
+	AxisSettings *self,
+	const gchar  *key
+){
+	Entry *entry;
+	gboolean result;
+
+	if (axis_settings_follows(self, key) == NULL)
+		return FALSE;
+	entry = g_hash_table_lookup(self->entries, key);
+	g_rw_lock_reader_lock(&self->cache_lock);
+	result = entry->stored == NULL && entry->given == NULL;
+	g_rw_lock_reader_unlock(&self->cache_lock);
+	return result;
+}
+
+gchar *
+axis_settings_format_followed(
+	AxisSettings *self,
+	const gchar  *key
+){
+	Entry *entry;
+	gchar *result;
+
+	if (axis_settings_follows(self, key) == NULL)
+		return NULL;
+	entry = g_hash_table_lookup(self->entries, key);
+	if (entry->info->flags & AXIS_SETTING_SECRET)
+		return NULL;
+	g_rw_lock_reader_lock(&self->cache_lock);
+	result = value_format(entry->info, entry->followed != NULL ? entry->followed : entry->def);
+	g_rw_lock_reader_unlock(&self->cache_lock);
 	return result;
 }
 
@@ -1581,6 +1751,7 @@ axis_settings_set_many(
 	guint writes = 0;
 	gboolean secret = FALSE;
 	gboolean ok = FALSE;
+	g_autoptr(GPtrArray) told = g_ptr_array_new_with_free_func(g_free);
 	guint i;
 	guint j;
 
@@ -1702,6 +1873,9 @@ axis_settings_set_many(
 	}
 	g_rw_lock_writer_unlock(&self->cache_lock);
 	ok = TRUE;
+	/* Under the write lock: a later write's followers are never installed
+	 * before an earlier one's. */
+	follow_refresh(self, told);
 
 out:
 	g_mutex_unlock(&self->write_lock);
@@ -1716,6 +1890,9 @@ out:
 			if (!(entries[i]->info->flags & AXIS_SETTING_RESTART))
 				notify(self, entries[i]->info->key);
 		}
+		/* The followers whose value changed with it. */
+		for (i = 0; i < told->len; i++)
+			notify(self, g_ptr_array_index(told, i));
 		g_ptr_array_add(keys, NULL);
 		if (changed != NULL)
 			*changed = (GStrv)g_ptr_array_free(keys, FALSE);
@@ -1754,6 +1931,8 @@ axis_settings_clear(
 ){
 	Entry *entry;
 	gboolean had;
+	g_autoptr(GPtrArray) told = g_ptr_array_new_with_free_func(g_free);
+	guint i;
 
 	g_return_val_if_fail(self != NULL, FALSE);
 
@@ -1787,10 +1966,14 @@ axis_settings_clear(
 	entry->stored = NULL;
 	entry->stored_invalid = FALSE;
 	g_rw_lock_writer_unlock(&self->cache_lock);
+	if (had)
+		follow_refresh(self, told);
 
 	g_mutex_unlock(&self->write_lock);
 
 	if (had && !(entry->info->flags & AXIS_SETTING_RESTART))
 		notify(self, key);
+	for (i = 0; i < told->len; i++)
+		notify(self, g_ptr_array_index(told, i));
 	return TRUE;
 }

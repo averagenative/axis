@@ -51,6 +51,7 @@
 #include "arr/axis-arr.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
+#include "core/axis-region.h"
 #include "download/axis-download.h"
 #include "identify/axis-identify.h"
 #include "indexer/axis-indexer.h"
@@ -231,6 +232,8 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	fx->arr_ui = axis_web_arr_new(fx->arr);
 
 	fx->registry = axis_module_registry_new();
+	/* First, as the daemon registers it (add-region-rule). */
+	g_assert_true(axis_module_registry_register(fx->registry, axis_region_get_module(), NULL, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_settings_get_module(), fx->web_settings,
 		&error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_web_storage_get_module(), fx->storage_ui, &error));
@@ -657,7 +660,7 @@ setup_card(
 }
 
 static const gchar *const all_steps[] = {
-	"titles", "library", "indexers", "clients", "quality", "players", "writing", "existing", NULL
+	"titles", "library", "indexers", "clients", "quality", "region", "players", "writing", "existing", NULL
 };
 
 /* Adds the disk as a volume through the guide's form and the Storage page's
@@ -714,8 +717,9 @@ test_walk(Fixture *fx, gconstpointer data)
 	reply = get_as(fx, fx->admin, "/setup-guide");
 	g_assert_cmpuint(reply.status, ==, 200);
 	assert_contains(reply.body, "<h1>Setup guide</h1><p class=\"page-intro\">");
-	/* (What to download has its built-in default from the start.) */
-	assert_contains(reply.body, "1 of the 6 steps Axis needs is done");
+	/* (What to download has its built-in default from the start, and Region
+	 * and language its starting choice.) */
+	assert_contains(reply.body, "2 of the 7 steps Axis needs are done");
 	assert_contains(reply.body, "Start with step 1: Details from TMDb");
 	assert_tag(reply.body, "class=\"guide-overview-link\"", "href=\"/setup-guide\"", "aria-current=\"page\"", NULL);
 	assert_csp_clean(reply.body);
@@ -728,7 +732,7 @@ test_walk(Fixture *fx, gconstpointer data)
 
 		/* Nothing is done by being looked at; quality has its built-in
 		 * default from the start, and players are not part of this Axis. */
-		if (strcmp(all_steps[i], "quality") == 0)
+		if (strcmp(all_steps[i], "quality") == 0 || strcmp(all_steps[i], "region") == 0)
 			g_assert_cmpstr(state, ==, "done");
 		else if (strcmp(all_steps[i], "players") == 0)
 			g_assert_cmpstr(state, ==, "off");
@@ -925,7 +929,7 @@ test_walk(Fixture *fx, gconstpointer data)
 	g_assert_null(card);
 	reply = get_as(fx, fx->admin, "/setup-guide");
 	assert_contains(reply.body, "Everything Axis needs is set up");
-	assert_contains(reply.body, "Carry on with step 8: Identifying the movies already on disk");
+	assert_contains(reply.body, "Carry on with step 9: Identifying the movies already on disk");
 	save_page("overview-done", reply.body);
 	axis_test_reply_clear(&reply);
 }
@@ -1533,10 +1537,104 @@ test_redirects_refused(Fixture *fx, gconstpointer data)
 		"to the indexers&quot; in its settings.");
 }
 
+/* Spec (setup, add-region-rule): the guide asks the region and the
+ * languages.  A new installation has Axis's starting choice, done; an
+ * installation from before (no language wanted, the check off, as the
+ * migration leaves it) has the step not done, its form filled with the
+ * suggestion and nothing stored until it is saved; saving it as filled wants
+ * English with the check on, and the step is done. */
+static void
+test_region(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *form = NULL;
+	g_auto(GStrv) languages = NULL;
+
+	page = step_page(fx, "region", "region-new");
+	assert_page_state(page, "done");
+	assert_contains(page, "Region United States; languages wanted: English. A file whose audio is in none of them "
+		"waits for you at its import. This is Axis&#39;s own starting choice until you save one.");
+	assert_contains(page, "action=\"/admin/settings/region\"");
+	assert_tag(page, "type=\"hidden\"", "name=\"return\"", "value=\"/setup-guide/region\"", NULL);
+	assert_contains(page, "<option selected=\"selected\" value=\"US\">United States</option>");
+	assert_lacks(page, "The form is filled with Axis&#39;s suggestion");
+	g_clear_pointer(&page, g_free);
+
+	/* As an upgraded installation is left: nothing wanted, the check off. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_LANGUAGES, "", &error));
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_AUDIO, "false", &error));
+	g_assert_no_error(error);
+	page = step_page(fx, "region", "region-before");
+	assert_page_state(page, "needed");
+	assert_contains(page, "No language is chosen yet: Axis checks none, as before this version, and works for United "
+		"States. Choose yours below.");
+	assert_contains(page, "The form is filled with Axis&#39;s suggestion: English, and the check on. Nothing changes until "
+		"you save it.");
+	/* The languages are chosen by name: English in the first row, the
+	 * rest None, no box of codes. */
+	assert_contains(page, "name=\"region.languages.1\"");
+	assert_contains(page, "<option selected=\"selected\" value=\"en\">English</option>");
+	assert_contains(page, ">First language</label>");
+	assert_contains(page, "name=\"region.languages.4\"");
+	assert_lacks(page, "name=\"region.languages.5\"");
+	assert_lacks(page, "name=\"region.languages\"");
+	assert_lacks(page, "textarea");
+	assert_contains(page, "<option selected=\"selected\" value=\"true\">On</option>");
+	g_clear_pointer(&page, g_free);
+	/* Nothing was stored by showing it. */
+	languages = axis_region_languages(fx->settings);
+	g_assert_cmpuint(g_strv_length(languages), ==, 0);
+	g_assert_false(axis_region_audio_check(fx->settings));
+	g_clear_pointer(&languages, g_strfreev);
+
+	/* Saved as it is filled, back at the step. */
+	form = form_of("region.country", "US", "region.languages.1", "en", "region.languages.2", "",
+		"region.languages.3", "", "region.languages.4", "", "region.audio_check", "true", "return",
+		"/setup-guide/region", NULL);
+	post_expect(fx, "/admin/settings/region", form, "/setup-guide/region?done=saved");
+	languages = axis_region_languages(fx->settings);
+	g_assert_cmpuint(g_strv_length(languages), ==, 1);
+	g_assert_cmpstr(languages[0], ==, "en");
+	g_assert_true(axis_region_audio_check(fx->settings));
+
+	/* Two languages, in the order of the rows; the setting is a list of
+	 * codes still. */
+	g_free(form);
+	g_clear_pointer(&languages, g_strfreev);
+	form = form_of("region.country", "US", "region.languages.1", "de", "region.languages.2", "en",
+		"region.languages.3", "", "region.languages.4", "", "region.audio_check", "true", "return",
+		"/setup-guide/region", NULL);
+	post_expect(fx, "/admin/settings/region", form, "/setup-guide/region?done=saved");
+	languages = axis_region_languages(fx->settings);
+	g_assert_cmpuint(g_strv_length(languages), ==, 2);
+	g_assert_cmpstr(languages[0], ==, "de");
+	g_assert_cmpstr(languages[1], ==, "en");
+	{
+		AxisTestReply again = get_as(fx, fx->admin, "/setup-guide/region");
+
+		assert_contains(again.body, "<option selected=\"selected\" value=\"de\">German</option>");
+		assert_contains(again.body, "<option selected=\"selected\" value=\"en\">English</option>");
+		axis_test_reply_clear(&again);
+	}
+	{
+		AxisTestReply reply = get_as(fx, fx->admin, "/setup-guide/region?done=saved");
+
+		g_assert_cmpuint(reply.status, ==, 200);
+		save_page("region-saved", reply.body);
+		assert_page_state(reply.body, "done");
+		assert_contains(reply.body, "Region and language has been saved: the settings that follow it use it from now "
+			"on.");
+		assert_lacks(reply.body, "Axis&#39;s own starting choice");
+		axis_test_reply_clear(&reply);
+	}
+}
+
 int
 main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	AXIS_TEST_ADD_DB_CASE("/web/setup/region", Fixture, NULL, test_region);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/redirects-refused", Fixture, NULL, test_redirects_refused);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/walk", Fixture, NULL, test_walk);
 	AXIS_TEST_ADD_DB_CASE("/web/setup/choices", Fixture, NULL, test_choices);

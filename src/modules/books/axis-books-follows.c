@@ -737,7 +737,7 @@ weigh_init(
 	weigh->author = g_strdup(axis_db_result_get_text(result, 0, 0) != NULL ? axis_db_result_get_text(result, 0, 0) :
 		"the author");
 	weigh->profile = g_strdup(axis_db_result_get_text(result, 0, 1));
-	weigh->wanted = languages_of(axis_db_result_get_text(result, 0, 2));
+	weigh->wanted = axis_books_profile_languages(self, languages_of(axis_db_result_get_text(result, 0, 2)));
 	/* Each work votes once for each language its editions are in. */
 	for (i = 0; i < axis_db_result_get_n_rows(works); i++) {
 		g_auto(GStrv) codes = languages_of(axis_db_result_get_text(works, i, W_LANGUAGES));

@@ -59,6 +59,7 @@
 #include "axis-test-jobs.h"
 #include "axis-test-library.h"
 #include "axis-test-newznab.h"
+#include "core/axis-region.h"
 #include "core/axis-data-dir.h"
 #include "core/axis-module-state.h"
 #include "download/axis-download.h"
@@ -163,6 +164,10 @@ fixture_setup(Fixture *fx, gconstpointer data)
 	meta_stand_in.name = "Metadata";
 	g_assert_true(axis_module_registry_register(fx->registry, &meta_stand_in, NULL, &error));
 	axis_test_books_register_dependencies(fx->registry);
+	/* Region and language, which a format profile with no languages follows
+	 * (add-region-rule). */
+	if (g_strcmp0(data, "region") == 0)
+		g_assert_true(axis_module_registry_register(fx->registry, axis_region_get_module(), NULL, &error));
 	g_assert_true(axis_module_registry_register(fx->registry, axis_books_get_module(), fx->books, &error));
 	g_assert_true(axis_settings_add_table(fx->settings, AXIS_META_MODULE_ID, axis_meta_get_setting_table(fx->meta),
 		&error));
@@ -2393,6 +2398,32 @@ test_import_language(Fixture *fx, gconstpointer data)
 			g_assert_nonnull(strstr(text, "is not one its format profile takes (en)"));
 		}
 	}
+}
+
+/* Spec (books, add-region-rule): a format profile with no languages takes
+ * the installation's wanted languages at the import's check, and any
+ * language when none is wanted. */
+static void
+test_import_language_follows(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	gint64 book = saltmere_grabbed(fx);
+	gint64 import = 0;
+	const gchar *state;
+
+	/* The built-in profiles name none: English, as the installation wants. */
+	state = import_saying(fx, book, "fr", NULL, &import);
+	g_assert_cmpstr(state, ==, "blocked");
+	{
+		g_autofree gchar *text = import_said(fx, import);
+
+		g_assert_nonnull(strstr(text, "is not one its format profile takes (en)"));
+	}
+	/* None wanted: any language, as before. */
+	g_assert_true(axis_settings_set(fx->settings, AXIS_REGION_SETTING_LANGUAGES, "", &error));
+	g_assert_no_error(error);
+	state = import_saying(fx, book, "fr", NULL, &import);
+	g_assert_cmpstr(state, ==, "imported");
 }
 
 /* A hook: the run dies right after its file was linked. */
@@ -4772,6 +4803,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/import/link-fails", Fixture, NULL, test_import_link_fails);
 	AXIS_TEST_ADD_DB_CASE("/books/import/one-file", Fixture, NULL, test_import_one_file);
 	AXIS_TEST_ADD_DB_CASE("/books/import/language", Fixture, NULL, test_import_language);
+	AXIS_TEST_ADD_DB_CASE("/books/import/language-follows", Fixture, "region", test_import_language_follows);
 	AXIS_TEST_ADD_DB_CASE("/books/import/relink-keeps", Fixture, NULL, test_import_relink_keeps);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/handed-over", Fixture, NULL, test_handover_handed_over);
 	AXIS_TEST_ADD_DB_CASE("/books/handover/crash-before-rename", Fixture, NULL, test_handover_crash_before_rename);

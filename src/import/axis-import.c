@@ -5,6 +5,8 @@
  */
 
 #include "import/axis-import-private.h"
+
+#include "core/axis-region.h"
 #include "import/axis-import-disc.h"
 
 #include <json-glib/json-glib.h>
@@ -132,6 +134,31 @@ axis_import_file_ids(const gchar *list)
 	return ids;
 }
 
+gboolean
+axis_import_target_read_language(
+	AxisDbConn        *conn,
+	AxisImportTarget  *target,
+	GError           **error
+){
+	g_autoptr(AxisDbResult) result = NULL;
+	g_autofree gchar *id = NULL;
+	const gchar *params[1];
+
+	g_return_val_if_fail(conn != NULL && target != NULL, FALSE);
+
+	if (target->title_id <= 0)
+		return TRUE;
+	id = g_strdup_printf("%" G_GINT64_FORMAT, target->title_id);
+	params[0] = id;
+	if (!axis_db_conn_exec(conn, "SELECT original_language FROM meta_title WHERE id = $1::bigint", 1, params, &result,
+	        error))
+		return FALSE;
+	g_free(target->original_language);
+	target->original_language = axis_db_result_get_n_rows(result) > 0 && !axis_db_result_is_null(result, 0, 0) ?
+		g_strdup(axis_db_result_get_text(result, 0, 0)) : NULL;
+	return TRUE;
+}
+
 void
 axis_import_target_free(AxisImportTarget *target)
 {
@@ -153,6 +180,7 @@ axis_import_target_free(AxisImportTarget *target)
 	g_free(target->folder_shared);
 	g_clear_pointer(&target->grab_ticked, g_array_unref);
 	g_strfreev(target->languages);
+	g_free(target->original_language);
 	g_clear_pointer(&target->existing, g_ptr_array_unref);
 	g_free(target->book_author);
 	g_free(target->book_title);
@@ -522,12 +550,15 @@ axis_import_settings_read(
 		s->move = g_strcmp0(take, AXIS_IMPORT_TAKE_HARDLINK) != 0;
 	}
 	s->upgrades_never = axis_library_upgrades_never(self->settings);
+	s->audio_check = axis_region_audio_check(self->settings);
+	s->audio_languages = axis_region_languages(self->settings);
 }
 
 void
 axis_import_settings_clear(AxisImportSettings *settings)
 {
 	g_clear_pointer(&settings->format, g_free);
+	g_clear_pointer(&settings->audio_languages, g_strfreev);
 }
 
 /* ── Lifetime ───────────────────────────────────────────────────── */

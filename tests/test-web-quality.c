@@ -981,6 +981,92 @@ test_small_first_option(Fixture *fx, gconstpointer data)
 	}
 }
 
+/* Spec (quality-profiles, add-region-rule): "Audio language at import" in
+ * the editor: as Region and language says (the default), off, or the
+ * profile's own languages, stored, shown again and said on its page; a list
+ * that is not of languages is refused beside its field. */
+static void
+test_audio_option(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *slug = copy_balanced(fx, "Audio own");
+	g_autofree gchar *page = g_strdup_printf("/quality/%s", slug);
+	g_autofree gchar *edit = g_strdup_printf("/quality/%s/edit", slug);
+	g_autoptr(AxisQualityStored) before = stored(fx, slug);
+	AxisQualityProfile p = before->profile;
+	AxisTestReply reply;
+	gint revision = 1;
+
+	reply = get_as(fx, fx->admin, edit);
+	assert_contains(reply.body, "Audio language at import");
+	assert_element(reply.body, "option", "value=\"region\"", "selected=\"selected\"");
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "as Region and language says (Settings)");
+	axis_test_reply_clear(&reply);
+
+	/* Off. */
+	{
+		g_autofree gchar *body = edit_body(&p, "Audio own", revision++, "save", "audio=off");
+		g_autoptr(AxisQualityStored) s = NULL;
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		s = stored(fx, slug);
+		g_assert_cmpint(s->profile.audio, ==, AXIS_QUALITY_AUDIO_OFF);
+		g_assert_nonnull(strstr(s->text, "\"audio\":\"off\""));
+	}
+	/* Its own. */
+	{
+		g_autofree gchar *body = edit_body(&p, "Audio own", revision++, "save", "audio=own&audio_languages.1=de&audio_languages.2=en&audio_languages.3=&audio_languages.4=de");
+		g_autoptr(AxisQualityStored) s = NULL;
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 303);
+		axis_test_reply_clear(&reply);
+		s = stored(fx, slug);
+		g_assert_cmpint(s->profile.audio, ==, AXIS_QUALITY_AUDIO_OWN);
+		g_assert_nonnull(strstr(s->text, "\"audio\":[\"de\",\"en\"]"));
+	}
+	reply = get_as(fx, fx->admin, edit);
+	assert_element(reply.body, "option", "value=\"own\"", "selected=\"selected\"");
+	/* The languages are chosen by name, in the order saved, one empty row
+	 * more; no box of codes. */
+	assert_element(reply.body, "option", "value=\"de\"", "selected=\"selected\"");
+	assert_element(reply.body, "option", "value=\"en\"", "selected=\"selected\"");
+	assert_contains(reply.body, "name=\"audio_languages.3\"");
+	assert_contains(reply.body, ">Second language</label>");
+	assert_lacks(reply.body, "name=\"audio_languages\"");
+	g_assert_true(strstr(reply.body, "name=\"audio_languages.1\"") < strstr(reply.body, "name=\"audio_languages.2\""));
+	axis_test_reply_clear(&reply);
+	reply = get_as(fx, fx->admin, page);
+	assert_contains(reply.body, "a file waits for you unless its audio is in German or English, in the title&#39;s "
+		"original language, or says no language");
+	axis_test_reply_clear(&reply);
+	/* Refused: none, a code that is not in the list, and (typed, as an older
+	 * page posts it) a code that is not a language. */
+	{
+		g_autofree gchar *body = edit_body(&p, "Audio own", revision, "save",
+			"audio=own&audio_languages.1=&audio_languages.2=");
+		g_autofree gchar *bad = edit_body(&p, "Audio own", revision, "save",
+			"audio=own&audio_languages.1=xx&audio_languages.2=en");
+		g_autofree gchar *typed = edit_body(&p, "Audio own", revision, "save", "audio=own&audio_languages=xx");
+
+		reply = post_as(fx, fx->admin, edit, body);
+		g_assert_cmpuint(reply.status, ==, 422);
+		assert_contains(reply.body, "Choose at least one language, or choose another way.");
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->admin, edit, bad);
+		g_assert_cmpuint(reply.status, ==, 422);
+		assert_contains(reply.body, "A row holds a language that is not in the list. Choose a language from the list.");
+		axis_test_reply_clear(&reply);
+		reply = post_as(fx, fx->admin, edit, typed);
+		g_assert_cmpuint(reply.status, ==, 422);
+		assert_contains(reply.body, "A language of the audio check is a two-letter code such as en, de or fr.");
+		axis_test_reply_clear(&reply);
+	}
+}
+
 /* A profile in use cannot be deleted; one that nothing uses can. */
 static void
 test_delete(Fixture *fx, gconstpointer data)
@@ -1204,6 +1290,7 @@ main(int argc, char **argv)
 	ADD("waits", test_waits);
 	ADD("wait-places", test_wait_places);
 	ADD("small-first", test_small_first_option);
+	ADD("audio", test_audio_option);
 	ADD("delete", test_delete);
 	ADD("try", test_try);
 	ADD("try-episodes", test_try_episodes);

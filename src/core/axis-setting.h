@@ -63,6 +63,10 @@ typedef enum
  *   only the code that declared it reads and writes it.  Only with
  *   %AXIS_SETTING_SECRET, never with %AXIS_SETTING_DEPLOYMENT (a books
  *   provider's refresh token, add-books-module).
+ * @AXIS_SETTING_LANGUAGES: the items are two-letter language codes, the
+ *   most wanted first: the Settings page and the setup guide offer them as
+ *   a row of choices by name, not as codes to type.  Only for
+ *   %AXIS_SETTING_STRING_LIST.
  */
 typedef enum
 {
@@ -70,7 +74,8 @@ typedef enum
 	AXIS_SETTING_RESTART    = 1 << 1,
 	AXIS_SETTING_ZERO_OFF   = 1 << 2,
 	AXIS_SETTING_DEPLOYMENT = 1 << 3,
-	AXIS_SETTING_INTERNAL   = 1 << 4
+	AXIS_SETTING_INTERNAL   = 1 << 4,
+	AXIS_SETTING_LANGUAGES  = 1 << 5
 } AxisSettingFlags;
 
 #define AXIS_SETTING_DEFAULT_MAX_STRING 4096
@@ -125,7 +130,7 @@ typedef struct
 /**
  * AxisSettingValidateFunc:
  * @text: a non-empty value of a string setting that passed the limits of
- *   its declaration
+ *   its declaration, or one item of a list setting's
  * @reason: (out): on refusal, a sentence fragment ("must be an http or
  *   https address") that does not contain the value
  *
@@ -141,7 +146,8 @@ typedef gboolean (*AxisSettingValidateFunc)(
 
 /**
  * axis_setting_set_validator:
- * @key: the string setting's key
+ * @key: the string setting's key, or a list setting's (each item is
+ *   checked)
  * @func: (nullable): the check; %NULL removes it
  *
  * Registers the check for @key.  Idempotent; a module calls it when it

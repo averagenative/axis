@@ -94,6 +94,11 @@ typedef struct
 	 * on disk is replaced only by a grab a person made with the profile set
 	 * aside, or by their "import anyway" */
 	gboolean          upgrades_never;
+	/* Region and language (add-region-rule): the audio check is on, and the
+	 * languages wanted (two-letter codes, empty: none); a profile may say
+	 * otherwise. */
+	gboolean          audio_check;
+	gchar           **audio_languages;
 } AxisImportSettings;
 
 void
@@ -269,6 +274,10 @@ typedef struct
 	gchar               *audio_codec;
 	gchar               *audio_profile;
 	gint                 audio_channels;
+	/* Each audio stream's language as the probe gives it ("" when it states
+	 * none), commentaries left out (add-region-rule); %NULL when the file
+	 * has no audio stream. */
+	gchar              **audio_languages;
 
 	/* The decision (axis-import-decide.c). */
 	const gchar         *role;	/* "film", "episode", "subtitle", "extra", NULL */
