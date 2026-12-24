@@ -166,6 +166,52 @@ axis_volume_write_mkdir_synced(
 	GError          **error
 );
 
+/* axis_volume_write_mkdir_synced(), saying in *@listed (optional, transfer
+ * full) the name that @parent lists for the folder: @name when it was made
+ * now or is listed so, else the name that a disk that ignores case or
+ * Unicode form found it by (axis_volume_write_listed_name()).  A caller
+ * that records the folder's path records that name. */
+gint
+axis_volume_write_mkdir_listed(
+	AxisVolumeGuard  *guard,
+	gint              parent,
+	const gchar      *name,
+	guint             mode,
+	gboolean         *created,
+	guint64          *ino,
+	gboolean         *synced,
+	gchar           **listed,
+	GError          **error
+);
+
+/**
+ * axis_volume_write_listed_name:
+ * @parent: a directory
+ * @name: the name a folder in @parent was opened by
+ * @fd: that folder, open
+ *
+ * The name that @parent lists for the folder @fd.  That is @name on a disk
+ * that keeps case; on one that ignores case or Unicode form (SMB, exFAT,
+ * vfat, a folder with casefolding, a Mac's bind mount), opening "Ann
+ * Example" finds a folder "ann example", and the index must hold the name
+ * that the disk holds.  @name when the listing has it, or has no entry for
+ * the folder.  Reads only.
+ *
+ * Returns: (transfer full): the name
+ */
+gchar *
+axis_volume_write_listed_name(
+	gint         parent,
+	const gchar *name,
+	gint         fd
+);
+
+/* Tests: while @on, making a folder acts as on a disk that ignores case: a
+ * folder whose name differs from the one asked for only by the case of
+ * ASCII letters is the one found and opened. */
+void
+axis_volume_write_test_fold_case(gboolean on);
+
 /**
  * axis_volume_write_rmdir_created:
  * @ino: the inode axis_volume_write_mkdir() gave when it made it

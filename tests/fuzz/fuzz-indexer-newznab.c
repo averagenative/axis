@@ -170,7 +170,7 @@ check_search(
 	case AXIS_NEWZNAB_READ_ERROR:
 		if (outcome.items != NULL || problem != NULL)
 			abort();
-		if (document.description != NULL && !clean_text(document.description, 200))
+		if (document.description != NULL && !clean_text(document.description, AXIS_NEWZNAB_ERROR_READ_CHARS))
 			abort();
 		check_allowance(&allowance, TRUE);
 		axis_newznab_error_clear(&document);
@@ -240,7 +240,7 @@ check_error_only(
 	AxisNewznabError document;
 
 	if (axis_newznab_parse_error_only(text, length, &document)) {
-		if (document.description != NULL && !clean_text(document.description, 200))
+		if (document.description != NULL && !clean_text(document.description, AXIS_NEWZNAB_ERROR_READ_CHARS))
 			abort();
 		(void)axis_newznab_error_kind(document.code);
 		axis_newznab_error_clear(&document);

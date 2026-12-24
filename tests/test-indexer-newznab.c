@@ -2006,6 +2006,43 @@ test_a_limit_reached_holds_the_indexer(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(axis_test_newznab_n_requests(fx->nzb), ==, before);
 }
 
+/* add-books-module, task 12.5.3: an indexer that repeats its key in its
+ * error document, where the cut of the message at 200 characters ends it,
+ * or with a control character or a line break inside it (which the
+ * cleaning makes a space of), has no part of it in the message.  The
+ * description was cut at 200 when it was read, before the key was blanked
+ * out, so the key's start was left. */
+static void
+test_the_key_given_back_in_an_error(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *pad = g_strnfill(190, 'w');
+	g_autofree gchar *across = g_strdup_printf("<?xml version=\"1.0\"?><error code=\"201\" description=\"%s %s"
+		" is not allowed here\"/>", pad, KEY);
+	g_autofree gchar *head = g_strndup(KEY, 16);
+	g_autofree gchar *split = g_strdup_printf("<?xml version=\"1.0\"?><error code=\"201\" description=\"the key %s&#9;%s"
+		" and %s&#10;%s are not allowed\"/>", head, KEY + 16, head, KEY + 16);
+	g_autofree gchar *start = g_strndup(KEY, 10);
+	AxisIndexerSearchResult *none = NULL;
+	AxisIndexerRequest request;
+	guint i;
+
+	fx->nzb_id = add_nzb(fx, fx->nzb, "NewsOwl", 0);
+	film_request(&request);
+	for (i = 0; i < 2; i++) {
+		g_autoptr(GError) error = NULL;
+
+		axis_test_newznab_set_search(fx->nzb, NULL, i == 0 ? across : split);
+		g_assert_false(axis_indexers_search(fx->indexers, fx->nzb_id, &request, NULL, &none, &error));
+		g_assert_nonnull(error);
+		g_test_message("%s", error->message);
+		g_assert_nonnull(strstr(error->message, "NewsOwl refused the request (error 201: "));
+		g_assert_nonnull(strstr(error->message, "***"));
+		g_assert_null(strstr(error->message, start));
+		g_assert_null(strstr(error->message, KEY + 16));
+		assert_clean(error->message);
+	}
+}
+
 /* Spec: Allowance; task 2.5: automatic searches stop short of it, a person's
  * do not; the download limit holds its files */
 static void
@@ -2660,6 +2697,7 @@ main(int argc, char **argv)
 	ADD("paging/nothing-new", test_paging_stops_when_a_page_is_nothing_new);
 	ADD("paging/torznab-other-path-hash", test_a_torznab_feed_at_another_path_pages_by_hash);
 	ADD("limits/limit-reached", test_a_limit_reached_holds_the_indexer);
+	ADD("key-given-back-in-an-error", test_the_key_given_back_in_an_error);
 	ADD("limits/allowances", test_allowances_are_kept_to);
 	ADD("all/one-down", test_one_down_does_not_hold_the_others);
 	ADD("all/at-once", test_they_are_asked_at_once);

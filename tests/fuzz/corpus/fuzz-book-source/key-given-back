@@ -1,0 +1,28 @@
+id: keydesk
+name: Key Desk
+source: books
+kind: members
+terms: {address: https://desk.example.org/terms, automated: route}
+hosts: [desk.example.org]
+key: {label: Key}
+search:
+  paths:
+    - path: /search.json
+      response: {type: json}
+      inputs: {title: "{{ .Query.Title }}", key: "{{ .Config.key }}"}
+  rows: {selector: results, expect: results}
+  fields:
+    title: {selector: title}
+    authors: {selector: author, optional: true}
+    language: {selector: language, optional: true}
+    format: {selector: format, optional: true}
+    md5: {selector: md5, optional: true}
+    id: {selector: id}
+fetch:
+  - path: "/file/{{ .Result.id }}"
+    response: {type: json}
+    expect: results
+    read: {link: {selector: link}}
+  - address: link
+%%%%
+{"results": [{"title": "The Saltmere Ledger", "author": "Ann Example", "language": "English", "format": "EPUB", "md5": "0123456789abcdef0123456789abcdef", "id": "a2"}, {"title": "The Saltmere Ledger K3Y-OF-A-MEMBER-77", "id": "a1"}], "link": "https://K3Y-of-a-Member-77.example.net/f/2.epub"}

@@ -106,6 +106,7 @@ axis_acquire_hand_preview_free(AxisAcquireHandPreview *preview)
 	g_free(preview->standing_text);
 	g_free(preview->replace_digest);
 	g_free(preview->keeps_text);
+	g_free(preview->caution);
 	g_free(preview);
 }
 

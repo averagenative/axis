@@ -96,6 +96,14 @@ axis_books_store_enqueue_search(
 /* ── The matching rule (axis-books-search.c), which the import's check
  * of a file uses too (axis-books-import.c) ── */
 
+/* The key of a title as the matching rule compares it (the release
+ * layer's title key): an English article that a list wrote after the title,
+ * after a comma ("Saltmere Ledger, The", "Saltmere Ledger, The: Embers"),
+ * is put back in front first, so that it is the same title as "The
+ * Saltmere Ledger", from every source.  %NULL for %NULL. */
+gchar *
+axis_books_match_key(const gchar *text);
+
 /* Adds @text's title key to @keys (gchar *), once. */
 void
 axis_books_add_key(

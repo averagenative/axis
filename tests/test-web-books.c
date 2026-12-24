@@ -765,6 +765,11 @@ test_attribution(Fixture *fx, gconstpointer data)
 	page = g_strndup(axis_test_reply_header(&reply, "Location"),
 		strcspn(axis_test_reply_header(&reply, "Location"), "?"));
 	axis_test_reply_clear(&reply);
+	/* The add waits AXIS_BOOKS_META_WAIT_MS for Open Library's answer, and
+	 * the question goes on after that: on a busy machine the cover comes
+	 * later, and is stored then.  Waited for here, then counted as before. */
+	(void)axis_test_wait_query(fx->t->db, "SELECT count(*) FROM meta_title WHERE provider = 'hardcover' AND"
+		" poster_provider = 'openlibrary' AND poster_ref = '/b/id/9000001'", "1", 60000);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE kind = 'book'"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM meta_title WHERE provider = 'hardcover' AND poster_provider ="
 		" 'openlibrary' AND poster_ref = '/b/id/9000001'"), ==, 1);

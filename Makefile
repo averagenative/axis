@@ -357,7 +357,8 @@ FUZZ_LIB_SOURCES := $(SRCDIR)/db/axis-db-migrate-parse.c $(SRCDIR)/web/axis-web-
                     $(PORTAL_DIR)/axis-portal-view.c $(SRCDIR)/plugin/axis-plugin-text.c \
                     $(SRCDIR)/plugin/axis-plugin-loadsum.c $(SRCDIR)/web/axis-matrix-parse.c \
                     $(SRCDIR)/irc/axis-irc-line.c $(SRCDIR)/modules/books/axis-books-irc-list.c \
-                    $(SRCDIR)/irc/axis-irc-text.c $(SRCDIR)/modules/books/axis-books-irc-words.c
+                    $(SRCDIR)/irc/axis-irc-text.c $(SRCDIR)/modules/books/axis-books-irc-words.c \
+                    $(SRCDIR)/modules/books/axis-books-source-take.c
 FUZZ_HEADERS     = $(shell find $(SRCDIR) -name '*.h' | sort) $(TESTDIR)/axis-test-meta-fixture-parse.h \
                    $(sort $(wildcard $(PORTAL_DIR)/*.h)) $(sort $(wildcard $(PLUGIN_DIR)/*.c)) \
                    $(TESTDIR)/fuzz/fuzz-plugin-host.h

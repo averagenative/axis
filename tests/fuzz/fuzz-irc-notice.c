@@ -21,7 +21,12 @@
  *  - what is kept of the words (axis_books_irc_words_kept(), with the line of
  *    the list as Axis's nickname) has no "@" and is UTF-8 when they are, and
  *    Axis's own sentence of a stop (axis_books_irc_refusal_plain()) holds none
- *    of what was quoted after it (add-books-module, task 12.2.2).
+ *    of what was quoted after it (add-books-module, task 12.2.2);
+ *  - and of what is kept, no word is an IPv4 address that was a word of its
+ *    own in what was said, and none is Axis's nickname in any case, for a
+ *    nickname of three letters, digits, "_" or "-" or more that is not part
+ *    of "Axis" itself, in words of UTF-8 with no bracket (a bracket with a "@"
+ *    in it is left out, which may join what was around it).
  *
  * Seeds (tests/fuzz/corpus/fuzz-irc-notice): every form of notice that
  * design.md, section 5b, names, for books whose titles have the bots' words.
@@ -137,6 +142,61 @@ check_put_out(const gchar *words)
 		FAIL("a kill is not read");
 }
 
+/* Whether @word (@n bytes) is four numbers of one to three digits with dots
+ * between: an IPv4 address. */
+static gboolean
+ipv4_word(
+	const gchar *word,
+	gsize        n
+){
+	gsize i = 0;
+	guint part;
+
+	for (part = 0; part < 4; part++) {
+		gsize digits = 0;
+
+		while (i < n && g_ascii_isdigit(word[i]) && digits < 4) {
+			i++;
+			digits++;
+		}
+		if (digits == 0 || digits > 3)
+			return FALSE;
+		if (part < 3) {
+			if (i >= n || word[i] != '.')
+				return FALSE;
+			i++;
+		}
+	}
+	return i == n;
+}
+
+/* Whether @c is of a nickname's word (as the words kept tell one apart). */
+static gboolean
+nick_char(gchar c)
+{
+	return g_ascii_isalnum(c) || c == '_' || c == '-';
+}
+
+/* Whether @nick is one whose every place in the words is "Axis" in what is
+ * kept, wherever it stands: three of a nickname's characters or more, and
+ * not one that "Axis" holds or that holds "Axis" (which the words kept could
+ * make of "Axis" again). */
+static gboolean
+nick_blanked(const gchar *nick)
+{
+	g_autofree gchar *lower = NULL;
+	const gchar *p;
+
+	if (nick == NULL || strlen(nick) < 3)
+		return FALSE;
+	for (p = nick; *p != '\0'; p++) {
+		if (!nick_char(*p))
+			return FALSE;
+	}
+	lower = g_ascii_strdown(nick, -1);
+	return strstr("axis", lower) == NULL && strstr(lower, "axis") == NULL;
+}
+
 static void
 check_kept(
 	const gchar *words,
@@ -146,13 +206,37 @@ check_kept(
 	g_autofree gchar *kept = axis_books_irc_words_kept(words, nicks);
 	g_autofree gchar *refusal = g_strdup_printf("The network put Axis out: \"%s\".", kept);
 	g_autofree gchar *plain = axis_books_irc_refusal_plain(refusal);
+	g_auto(GStrv) said = g_strsplit_set(words, " \t", -1);
+	g_auto(GStrv) left = g_strsplit_set(kept, " \t", -1);
+	gboolean utf8 = g_utf8_validate(words, -1, NULL);
+	guint i;
+	guint k;
 
 	if (strchr(kept, '@') != NULL)
 		FAIL("kept words with a \"@\"");
-	if (g_utf8_validate(words, -1, NULL) && !g_utf8_validate(kept, -1, NULL))
+	if (utf8 && !g_utf8_validate(kept, -1, NULL))
 		FAIL("kept words that are no UTF-8");
 	if (plain == NULL || strcmp(plain, "The network put Axis out.") != 0)
 		FAIL("Axis's own sentence with the network's words");
+	/* An address that was a word of its own is one no more. */
+	for (i = 0; said[i] != NULL; i++) {
+		if (!ipv4_word(said[i], strlen(said[i])))
+			continue;
+		for (k = 0; left[k] != NULL; k++) {
+			if (strcmp(left[k], said[i]) == 0)
+				FAIL("an address kept in the words");
+		}
+	}
+	/* Axis's nickname, in any case, is no word of what is kept. */
+	if (utf8 && strchr(words, '[') == NULL && nick_blanked(nick)) {
+		gsize n = strlen(nick);
+		const gchar *p;
+
+		for (p = kept; *p != '\0'; p++) {
+			if ((p == kept || !nick_char(p[-1])) && g_ascii_strncasecmp(p, nick, n) == 0 && !nick_char(p[n]))
+				FAIL("Axis's nickname kept in the words");
+		}
+	}
 }
 
 int
