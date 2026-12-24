@@ -160,13 +160,47 @@ array_words(const gchar *array)
 	return g_strsplit(inner, ",", -1);
 }
 
+gchar *
+axis_books_match_key(const gchar *text)
+{
+	static const gchar *const articles[] = { "the", "an", "a" };
+	g_autofree gchar *front = NULL;
+	const gchar *colon;
+	gsize head;
+	guint i;
+
+	if (text == NULL)
+		return NULL;
+	colon = strchr(text, ':');
+	head = colon != NULL ? (gsize)(colon - text) : strlen(text);
+	while (head > 0 && g_ascii_isspace(text[head - 1]))
+		head--;
+	for (i = 0; front == NULL && i < G_N_ELEMENTS(articles); i++) {
+		gsize n = strlen(articles[i]);
+		gsize start;
+
+		if (head <= n + 2 || g_ascii_strncasecmp(text + head - n, articles[i], n) != 0)
+			continue;
+		/* ", The": a comma, white space, the article; a title before it. */
+		start = head - n;
+		if (!g_ascii_isspace(text[start - 1]))
+			continue;
+		while (start > 0 && g_ascii_isspace(text[start - 1]))
+			start--;
+		if (start < 2 || text[start - 1] != ',')
+			continue;
+		front = g_strdup_printf("%s %.*s%s", articles[i], (gint)(start - 1), text, text + head);
+	}
+	return axis_release_title_key(front != NULL ? front : text);
+}
+
 /* Adds @text's title key to @keys, once. */
 void
 axis_books_add_key(
 	GPtrArray   *keys,
 	const gchar *text
 ){
-	g_autofree gchar *key = axis_release_title_key(text);
+	g_autofree gchar *key = axis_books_match_key(text);
 	guint i;
 
 	if (key == NULL || key[0] == '\0')
@@ -618,7 +652,7 @@ fit_of(
 	const gchar     *author,
 	const gchar     *whole
 ){
-	g_autofree gchar *key = axis_release_title_key(title);
+	g_autofree gchar *key = axis_books_match_key(title);
 	Fit fit;
 
 	fit.title = axis_books_has_key(keys, key);
@@ -726,7 +760,7 @@ own_read(
 		}
 	}
 	if (fit.title && fit.author) {
-		g_autofree gchar *key = axis_release_title_key(title);
+		g_autofree gchar *key = axis_books_match_key(title);
 
 		/* No other work of its authors, or of the provider's answers, may fit
 		 * as well. */
@@ -748,7 +782,7 @@ own_read(
 		return;
 	}
 	if (fit.author) {
-		g_autofree gchar *key = axis_release_title_key(title);
+		g_autofree gchar *key = axis_books_match_key(title);
 
 		for (i = 0; i < book->others->len; i++) {
 			const OtherWork *work = g_ptr_array_index(book->others, i);

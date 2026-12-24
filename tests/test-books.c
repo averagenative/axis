@@ -970,6 +970,44 @@ test_same_author_other_book(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 0);
 }
 
+/* The adversarial check, section 12 (a live search): a release or a list
+ * line that writes the title's article after it, after a comma, names the
+ * same title: "Saltmere Ledger, The - Ann Example" is "The Saltmere Ledger"
+ * by Ann Example, and is taken, not refused as another of her works ("its
+ * title, Saltmere Ledger, The, is not The Saltmere Ledger").  A title that
+ * only ends in the letters of an article is not moved. */
+static void
+test_article_at_the_end(Fixture *fx, gconstpointer data)
+{
+	static const gchar *const names[] = { "Saltmere Ledger, The - Ann Example (2021) (epub)", NULL };
+	g_autoptr(GPtrArray) found = NULL;
+	g_autofree gchar *moved = axis_books_match_key("Saltmere Ledger, The");
+	g_autofree gchar *front = axis_books_match_key("The Saltmere Ledger");
+	g_autofree gchar *sub = axis_books_match_key("Saltmere Ledger, The: Embers");
+	g_autofree gchar *sub_front = axis_books_match_key("The Saltmere Ledger: Embers");
+	g_autofree gchar *word = axis_books_match_key("Saltmere Leathe");
+	g_autofree gchar *word_front = axis_books_match_key("the Saltmere Lea");
+	g_autofree gchar *an = axis_books_match_key("Orchard, An");
+	g_autofree gchar *an_front = axis_books_match_key("An Orchard");
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *release;
+	gint64 book;
+
+	g_assert_cmpstr(moved, ==, front);
+	g_assert_cmpstr(sub, ==, sub_front);
+	g_assert_cmpstr(an, ==, an_front);
+	g_assert_cmpstr(word, !=, word_front);
+	book = saltmere(fx, names);
+	report = search(fx, book, "scheduled");
+	found = releases(fx, book);
+	release = release_named(found, names[0]);
+	g_test_message("%s: %s", names[0], release->match_text);
+	g_assert_cmpint(release->match, ==, AXIS_RELEASE_MATCH_YES);
+	g_assert_true(release->accepted);
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM book_grab"), ==, 1);
+}
+
 /* Spec (books): Another author.  The title alone is not enough. */
 static void
 test_other_author(Fixture *fx, gconstpointer data)
@@ -4634,6 +4672,7 @@ main(int argc, char **argv)
 	AXIS_TEST_ADD_DB_CASE("/books/profile/pack", Fixture, NULL, test_pack);
 	AXIS_TEST_ADD_DB_CASE("/books/match/same-author-other-book", Fixture, NULL, test_same_author_other_book);
 	AXIS_TEST_ADD_DB_CASE("/books/match/other-author", Fixture, NULL, test_other_author);
+	AXIS_TEST_ADD_DB_CASE("/books/match/article-at-the-end", Fixture, NULL, test_article_at_the_end);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/pacing", Fixture, NULL, test_pacing);
 	AXIS_TEST_ADD_DB_CASE("/books/schedule/twenty-searches", Fixture, NULL, test_twenty_searches);
 	AXIS_TEST_ADD_DB_CASE("/books/state/nothing-acceptable", Fixture, NULL, test_nothing_acceptable);
