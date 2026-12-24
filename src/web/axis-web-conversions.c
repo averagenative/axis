@@ -2203,10 +2203,23 @@ hook_verified(
 	return axis_conversions_verified(data, conn, job, result, worker, error);
 }
 
+static gboolean
+hook_ended(
+	gpointer       data,
+	AxisDbConn    *conn,
+	gint64         job,
+	AxisJobState   state,
+	const gchar   *why,
+	GError       **error
+){
+	return axis_conversions_encode_ended(data, conn, job, state, why, error);
+}
+
 const AxisWorkerConvertHooks *
 axis_web_conversions_worker_hooks(void)
 {
-	static const AxisWorkerConvertHooks hooks = { hook_describe, hook_encoded, hook_describe_verify, hook_verified };
+	static const AxisWorkerConvertHooks hooks = { hook_describe, hook_encoded, hook_describe_verify, hook_verified,
+		hook_ended };
 
 	return &hooks;
 }

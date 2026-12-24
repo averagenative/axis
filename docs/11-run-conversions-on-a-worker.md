@@ -379,6 +379,7 @@ The ones you meet most:
 | The **This server** card says **Waiting** | Conversion work waits after a start. Select **Resume conversion work** on the Conversions page. |
 | The **This server** card is **Paused**: "killed: often for memory" | The kernel killed its ffmpeg, most often at the container's memory limit. Raise the limit, then select **Resume this worker**. |
 | A conversion waits, and its page says "This server's own worker is off" | Turn **Convert on this server** on, or attach a worker. |
+| A conversion fails with "the encoder was stopped: its output would have been larger than the source", and the worker's log says "Update the daemon first, then its workers" | The worker is of a newer release than Axis. It reports such a file as a failure, as workers of the earlier release did. Update Axis, and then the worker: Axis then skips such a file, saying why ([When a file would not have been smaller](10-convert-a-whole-library.md#when-a-file-would-not-have-been-smaller)). |
 | A worker speaks another protocol | Run the worker image of the same version as Axis. The guide's text names that image. |
 | **Sandbox of its ffmpeg** says a required layer is missing | The worker's kernel has no Landlock, or its container runtime refuses the Landlock calls. The card and the worker's log say which. See [The helper programs' sandbox](../deploy/README.md#the-helper-programs-sandbox). With `enforce`, the worker converts nothing until it is fixed. |
 | A GPU encoder that worked is now not usable, and the reason names a file or device | The sandbox may keep the driver from something it needs. Set `AXIS_WORKER_SANDBOX=off` on that worker and restart it: if the encoder is usable again, the sandbox was the cause. Report what the driver needed, and set the worker back. |
@@ -411,6 +412,10 @@ The ones you meet most:
   a real `axis-worker` on generated clips. They have also run on a worker
   through the real sshfs mount, in a trial. Their cost on a small server
   has not been measured.
+- The worker's stop of an encode whose output would not have been smaller
+  (at the size of the file) is tested with a real `axis-worker` and a
+  stand-in for ffmpeg, as is its report to a daemon of the earlier release. No real
+  encode has been stopped this way.
 - The worker survives its server or mount going away. A real crash found
   this, and a stand-in for a dead mount reproduces it in the tests.
 - `ffmpeg_threads` and `decode_on_gpu` are tested with a real `axis-worker`

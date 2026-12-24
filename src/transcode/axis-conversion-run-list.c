@@ -353,7 +353,8 @@ decide(
 	}
 	/* What the conversions remember of the file for this revision, and a
 	 * conversion in flight: gates 13 and 11, before the estimate. */
-	if (g_strcmp0(memory, "not_worth_it") == 0 || g_strcmp0(memory, "converted") == 0) {
+	if (g_strcmp0(memory, "not_worth_it") == 0 || g_strcmp0(memory, "converted") == 0 ||
+	    g_strcmp0(memory, "not_smaller") == 0) {
 		exclude(l, file, memory);
 		return;
 	}

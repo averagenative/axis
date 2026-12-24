@@ -568,14 +568,28 @@ axis_convert_work_check(
 /**
  * AxisConvertResult:
  * @output: the output's name, as given
- * @size: its size, 1 to AXIS_SAMPLE_MAX_FILE_BYTES
+ * @size: its size, 1 to AXIS_SAMPLE_MAX_FILE_BYTES; with @not_smaller, the
+ *   bytes the encoder had written when it was stopped (1 to the maximum)
+ * @not_smaller: the encode was stopped because its output would not have
+ *   been smaller than the source: it reached the source's size (the limit
+ *   the runner sets).  Nothing is delivered: the output was removed.
+ * @read: with @not_smaller, the bytes of the source read when it was
+ *   stopped (0 to the maximum, at most @size)
  *
- * A convert.encode job's result: {"output": name, "size": n}
+ * A convert.encode job's result: {"output": name, "size": n}, or for an
+ * encode stopped so {"output": name, "not_smaller": {"read": n, "written":
+ * n}} (not-smaller-not-failed: an outcome, not a failure).  The second form
+ * is written only for such an encode, so that every other result reads as
+ * before and a daemon of an earlier release takes it; such a daemon refuses
+ * the second form as malformed, and the worker then reports the failure it
+ * reported before (axis-worker-run.c).
  */
 typedef struct
 {
-	gchar  *output;
-	gint64  size;
+	gchar    *output;
+	gint64    size;
+	gboolean  not_smaller;
+	gint64    read;
 } AxisConvertResult;
 
 void

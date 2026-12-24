@@ -929,13 +929,25 @@ end_held_work(
 	GError     **error
 ){
 	EndHeld *end = data;
+	AxisWorkerApi *self = end->work->api;
+	g_autofree gchar *kind = NULL;
+	AxisJobState state = AXIS_JOB_STATE_QUEUED;
 
-	if (!axis_job_lock_remote(conn, end->job, end->token, end->work->holder, NULL, NULL, error))
+	if (!axis_job_lock_remote(conn, end->job, end->token, end->work->holder, &kind, NULL, error))
 		return FALSE;
 	if (end->how == 'b')
 		return axis_job_hand_back(conn, end->job, end->token, end->state, error);
-	return axis_job_fail(conn, end->job, end->token, end->message, end->permanent, end->base, end->cap, end->state,
-		error);
+	if (!axis_job_fail(conn, end->job, end->token, end->message, end->permanent, end->base, end->cap, &state, error))
+		return FALSE;
+	if (end->state != NULL)
+		*end->state = state;
+	/* An encode that ended for good ends its conversion here, in the same
+	 * transaction (not-smaller-not-failed: a run waited for the tidy job,
+	 * up to 15 minutes, before it asked for its next file). */
+	if ((state == AXIS_JOB_STATE_FAILED || state == AXIS_JOB_STATE_CANCELLED) && self->convert.ended != NULL &&
+	    g_strcmp0(kind, AXIS_WORKER_KIND_CONVERT) == 0)
+		return self->convert.ended(self->convert_data, conn, end->job, state, end->message, error);
+	return TRUE;
 }
 
 /* Ends a job the worker holds, in one transaction that locks it first (run
@@ -1117,8 +1129,13 @@ complete_work(
 			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not convert files");
 			return FALSE;
 		}
-		if (!self->convert.encoded(self->convert_data, conn, request->job, request->convert, work->name, error))
+		if (!self->convert.encoded(self->convert_data, conn, request->job, request->convert, work->name, error)) {
+			/* An encode reported stopped as not smaller that cannot be: refused,
+			 * nothing kept (the worker reports the failure instead). */
+			if (error != NULL && g_error_matches(*error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID))
+				complete->end = COMPLETE_REFUSED;
 			return FALSE;
+		}
 	} else if (request->verify != NULL) {
 		if (self->convert.verified == NULL) {
 			g_set_error_literal(error, AXIS_JOB_ERROR, AXIS_JOB_ERROR_INVALID, "this daemon does not check converted "

@@ -549,6 +549,7 @@ encode(
 	g_assert_true(g_subprocess_wait_check(process, NULL, NULL));
 	g_assert_cmpint(stat(out, &st), ==, 0);
 
+	memset(&result, 0, sizeof(result));
 	result.output = job->convert->output;
 	result.size = (gint64)st.st_size;
 	memset(&complete, 0, sizeof(complete));

@@ -271,8 +271,10 @@ axis_test_slow_ffmpeg(
  * axis_test_failing_ffmpeg:
  * @dir: where to write it
  * @flag: a path: while a file is there, the fake fails as the file says:
- *   "fail" exits 1 with an error (input it cannot read), a signal's name
- *   ("SEGV", "ABRT", "XFSZ") makes it die of that signal
+ *   "fail" exits 1 with an error (input it cannot read), "toolarge N" reads
+ *   N bytes of the source then writes its output until the file size limit
+ *   stops it (SIGXFSZ, from the kernel), a signal's name ("SEGV", "ABRT",
+ *   "XFSZ") makes it die of that signal
  *
  * An ffmpeg for a worker's configuration, as axis_test_slow_ffmpeg() gives
  * one; `-version` is the real one's, and without the file it is the real
