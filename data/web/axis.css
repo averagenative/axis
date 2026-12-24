@@ -1221,6 +1221,16 @@ a.button.button-danger {
 	border-color: var(--control-border);
 }
 
+/* The choice in force in a row of quick choices (Settings, "Keep history
+ * for"): outlined in the accent, not filled, since the card's one filled
+ * button is its Save. */
+.preset-current,
+.preset-current:hover {
+	border-color: var(--accent);
+	color: var(--text);
+	font-weight: 600;
+}
+
 /* The small box, for dense places: table rows, filter bars, the header. */
 .button-small,
 .data-table button,
