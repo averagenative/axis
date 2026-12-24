@@ -4171,14 +4171,12 @@ test_best_format_waits_for_stop(Fixture *fx, gconstpointer data)
 	expect_q(fx, "identifying", "SELECT state FROM book_import_item WHERE path = 'Drop/saltmere.mobi'");
 	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
 	g_assert_true(exists(in_inbox(fx, "Drop/saltmere.mobi")));
-	/* The name freed, and Try the import again. */
+	/* The name freed, and Try the import again: the EPUB waited as it was
+	 * (part C of the adversarial check, finding 1), so the next run files it,
+	 * and the MOBI beside it is its second copy. */
 	g_assert_cmpint(g_unlink(filed), ==, 0);
 	g_assert_true(axis_books_import_item_retry(fx->books, item_of(fx, "Drop/saltmere.epub"), "root", &error));
 	g_assert_no_error(error);
-	run(fx);
-	expect_q(fx, "identifying", "SELECT state FROM book_import_item WHERE path = 'Drop/saltmere.mobi'");
-	g_assert_cmpint(n(fx, "SELECT count(*) FROM book_file"), ==, 0);
-	later(fx, 130);
 	run(fx);
 	expect_state(fx, "Drop/saltmere.epub", "done");
 	expect_state(fx, "Drop/saltmere.mobi", "gone second_copy");
