@@ -329,6 +329,27 @@ Some things to know about when these come:
   to the bell ([See what needs your attention](19-see-what-needs-your-attention.md)).
   Everyone who hears of a notice hears when it ends.
 
+## Switch a destination off
+
+To quiet a destination for a while without losing what you set up, choose
+**Switch off** on its line. Axis keeps its address, its token and its events,
+and sends nothing to it. Its line says "Off since", the time and who switched
+it off, in place of what it last answered.
+
+What happens while a destination is off is not sent to it later. Axis does not
+queue it. When you choose **Switch on**, the destination gets only what
+happens from then on. The events that Axis held back for it, to send them as
+one summary (see [Group repeated events](#group-repeated-events)), are dropped
+when you switch it off.
+
+The other destinations are not affected. **Send a test** still works on a
+destination that is off, and its answer says that the destination is off. The
+plugin's own **Send a test event** leaves it out, and says so. Each switch
+writes a line in the audit log, such as "notices switched off".
+
+If you remove a destination that is off, the next one that you add in its
+place is on.
+
 ## Send a test
 
 Choose **Send a test** on a destination's line. Axis sends a made-up
@@ -698,7 +719,8 @@ you stop using it, or remove it on the Notices page.
 | "Your sign-in to Matrix has ended" | It was not used for 15 minutes, you signed in again since, or Axis started again. Sign in again. |
 | "The homeserver no longer takes the access token (it answered 401). Sign in again." | The session was logged out, such as in your Matrix client. Sign in again. |
 | "The homeserver asks Axis to wait (it answered 429)." | Wait a minute, and try again. |
-| Nothing comes | No event is chosen under **Events**. A test is sent whatever is chosen. |
+| Nothing comes | No event is chosen under **Events**, or the destination's line says "Off since". Choose **Switch on**. A test is sent whatever is chosen. |
+| A test answers "This destination is off, so only this test was sent." | The destination is switched off. Choose **Switch on** to send it events again. |
 | Only the first failed download of a title comes, and the rest later | **Group repeated events** is **By title**. The rest come as one summary after the quiet time, or at the longest wait. Choose **Off** to have each sent at once. |
 | "The quiet time must be a whole number of minutes from 1 to 120." | Type a whole number of minutes from 1 to 120. |
 | "The longest wait must be a whole number of minutes from 1 to 1440." | Type a whole number of minutes from 1 to 1440. |
@@ -714,6 +736,13 @@ you stop using it, or remove it on the Notices page.
   suite with a local server (`tests/test-plugin-builtins.c`). The Notices
   page, its checks and its forms are covered in the same way
   (`tests/test-web-notify.c`).
+- Switching a destination off and on is covered by the same two test
+  programs: an event sent to the destination that is on and not to the one
+  that is off, only later events after it is switched on, held events
+  dropped, a test that says the destination is off, the audit lines, a
+  person who is not an administrator, a post without the token, and a
+  destination removed or replaced while it is off. It was not tried against a
+  real server.
 - The Matrix sign-in is covered by the test suite with a stand-in
   homeserver (`tests/test-web-notify-matrix.c`): a password and a token, a
   wrong password, a homeserver without password sign-in, the list of rooms

@@ -7,7 +7,8 @@
  * and events for the first; the same with "_2" to "_5" after them for the
  * others), the field "destination" of a test, the value answer:N that the
  * plugin writes after each attempt to send to destination N, the key place:N
- * that the page keeps in the plugin's store (below), and activate()'s checks,
+ * that the page keeps in the plugin's store (below), the key off:N that it
+ * writes to switch a destination off, and activate()'s checks,
  * which the page makes from a copy before it saves.  What the
  * page draws of a field (its label, its help, the services to choose from)
  * is what the plugin declares, so that a service or a field it gains is on
@@ -191,6 +192,8 @@ typedef enum
 	ACTION_SAVE,
 	ACTION_REMOVE,
 	ACTION_TEST,
+	ACTION_OFF,    /* switch a destination off: nothing is sent to it */
+	ACTION_ON,
 	ACTION_COMMON, /* the settings for every destination */
 	/* Matrix */
 	ACTION_MATRIX,          /* the page that signs in */
@@ -236,6 +239,10 @@ typedef struct
 	gchar    *event;
 	gboolean  test;
 	gchar    *text;
+	/* off:N: switched off (the page's own value; the plugin only reads that it is there) */
+	gboolean  off;
+	gint64    off_time;  /* seconds since 1970; 0: not known */
+	gchar    *off_by;    /* nullable */
 } Answer;
 
 typedef struct
@@ -316,6 +323,7 @@ work_free(Work *work)
 	for (i = 0; i <= MOST; i++) {
 		g_free(work->answers[i].event);
 		g_free(work->answers[i].text);
+		g_free(work->answers[i].off_by);
 	}
 	g_free(work->place);
 	g_free(work->partly);
@@ -782,6 +790,34 @@ read_answer(
 	answer->readable = TRUE;
 }
 
+/* off:N, as the page wrote it: {"time": 1964995200, "by": "root"}.  Read as
+ * data that may be anything: a value that is not that still means off. */
+static void
+read_off(
+	Answer      *answer,
+	const gchar *value
+){
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonObject *object;
+	JsonNode *root;
+	JsonNode *time;
+	JsonNode *by;
+
+	answer->off = TRUE;
+	if (!json_parser_load_from_data(parser, value, -1, NULL))
+		return;
+	root = json_parser_get_root(parser);
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+		return;
+	object = json_node_get_object(root);
+	time = json_object_get_member(object, "time");
+	by = json_object_get_member(object, "by");
+	if (time != NULL && JSON_NODE_HOLDS_VALUE(time) && json_node_get_value_type(time) == G_TYPE_INT64)
+		answer->off_time = json_node_get_int(time);
+	if (by != NULL && JSON_NODE_HOLDS_VALUE(by) && json_node_get_value_type(by) == G_TYPE_STRING)
+		answer->off_by = g_utf8_make_valid(json_node_get_string(by), -1);
+}
+
 static void
 read_answers(Work *work)
 {
@@ -790,13 +826,19 @@ read_answers(Work *work)
 	guint i;
 
 	if (!axis_db_pool_exec(work->owner->pool, "SELECT key, value FROM plugin_data WHERE plugin_id = $1 AND key IN"
-	        " ('answer:1', 'answer:2', 'answer:3', 'answer:4', 'answer:5')", 1, params, &rows, NULL))
+	        " ('answer:1', 'answer:2', 'answer:3', 'answer:4', 'answer:5',"
+	        " 'off:1', 'off:2', 'off:3', 'off:4', 'off:5')", 1, params, &rows, NULL))
 		return;
 	for (i = 0; i < axis_db_result_get_n_rows(rows); i++) {
 		const gchar *key = axis_db_result_get_text(rows, i, 0);
-		guint n = (guint)(key[strlen("answer:")] - '0');
+		gboolean off = g_str_has_prefix(key, "off:");
+		guint n = (guint)(key[strlen(off ? "off:" : "answer:")] - '0');
 
-		if (n >= 1 && n <= MOST && !work->answers[n].there)
+		if (n < 1 || n > MOST)
+			continue;
+		if (off)
+			read_off(&work->answers[n], axis_db_result_get_text(rows, i, 1));
+		else if (!work->answers[n].there)
 			read_answer(&work->answers[n], axis_db_result_get_text(rows, i, 1));
 	}
 }
@@ -1028,7 +1070,7 @@ save(Work *work)
 		 * says, since the plugin's own page may have set one since it was
 		 * read), and its id.  The new id before the settings, so that the
 		 * new destination never has the id of another. */
-		if (!forget(work, "answer", n))
+		if (!forget(work, "answer", n) || !forget(work, "off", n))
 			return;
 		if ((form->values[PART_TOKEN] == NULL || *form->values[PART_TOKEN] == '\0') &&
 		    !clear_secret(work, n, "token", TRUE))
@@ -1068,6 +1110,9 @@ remove_destination(Work *work)
 	/* Its id first: a form drawn for it is refused from then on. */
 	if (!forget(work, "place", n) || !clear_secret(work, n, "url", FALSE))
 		return;
+	/* Not switched off any more: the next one in this place starts on. */
+	if (!forget(work, "off", n))
+		return;
 	work->partly = g_strdup("Axis sends nothing to this destination from now on, but it could not clear all of its "
 		"settings:");
 	if (!clear_secret(work, n, "token", FALSE))
@@ -1079,6 +1124,69 @@ remove_destination(Work *work)
 	if (!set_settings(work, names, values) || !forget(work, "answer", n))
 		return;
 	work->done = TRUE;
+}
+
+/* Switches destination @n off, or on again, by the page's own value off:N of
+ * the plugin's store: the time and who, kept as they were when it is already
+ * off.  A key that is there may always be written, and a new one only while
+ * the plugin keeps fewer than 10,000 values, as for place:N.  Switched on,
+ * the value is deleted.  The destination's settings are not touched.
+ * (writing) */
+static void
+switch_destination(
+	Work     *work,
+	gboolean  off
+){
+	guint n = work->n;
+
+	if (!in_use(work->view, n)) {
+		work->missing = TRUE;
+		return;
+	}
+	if (!off) {
+		work->done = forget(work, "off", n);
+		return;
+	}
+	{
+		g_autoptr(AxisDbResult) rows = NULL;
+		g_autoptr(JsonBuilder) builder = json_builder_new();
+		g_autoptr(JsonGenerator) generator = json_generator_new();
+		g_autoptr(JsonNode) root = NULL;
+		g_autofree gchar *key = g_strdup_printf("off:%u", n);
+		g_autofree gchar *value = NULL;
+		const gchar *params[3];
+
+		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "time");
+		json_builder_add_int_value(builder, g_get_real_time() / G_USEC_PER_SEC);
+		json_builder_set_member_name(builder, "by");
+		json_builder_add_string_value(builder, work->user != NULL ? work->user : "");
+		json_builder_end_object(builder);
+		root = json_builder_get_root(builder);
+		json_generator_set_root(generator, root);
+		value = json_generator_to_data(generator, NULL);
+		params[0] = PLUGIN;
+		params[1] = key;
+		params[2] = value;
+		if (!axis_db_pool_exec(work->owner->pool, "INSERT INTO plugin_data (plugin_id, key, value, written_at)"
+		        " SELECT $1, $2, $3, now() WHERE (SELECT count(*) FROM plugin_data WHERE plugin_id = $1) < 10000"
+		        " ON CONFLICT (plugin_id, key) DO NOTHING RETURNING 1", 3, params, &rows, &work->error))
+			return;
+		if (axis_db_result_get_n_rows(rows) == 0) {
+			g_autoptr(AxisDbResult) there = NULL;
+
+			/* Already off keeps its time; else the store is full. */
+			if (!axis_db_pool_exec(work->owner->pool, "SELECT 1 FROM plugin_data WHERE plugin_id = $1 AND key = $2", 2,
+			        params, &there, &work->error))
+				return;
+			if (axis_db_result_get_n_rows(there) != 1) {
+				g_set_error_literal(&work->error, AXIS_ERROR, AXIS_ERROR_CONFIG, "Webhook notifier already keeps as "
+					"many values as a plugin may (10,000), so Axis did not switch the destination off.");
+				return;
+			}
+		}
+		work->done = TRUE;
+	}
 }
 
 static void
@@ -1438,7 +1546,8 @@ matrix_run(Work *work)
 static void
 work_run(Work *work)
 {
-	gboolean changes = work->action == ACTION_SAVE || work->action == ACTION_REMOVE || work->action == ACTION_COMMON;
+	gboolean changes = work->action == ACTION_SAVE || work->action == ACTION_REMOVE || work->action == ACTION_COMMON ||
+		work->action == ACTION_OFF || work->action == ACTION_ON;
 
 	if (is_matrix(work->action)) {
 		matrix_run(work);
@@ -1462,6 +1571,10 @@ work_run(Work *work)
 			break;
 		case ACTION_COMMON:
 			save_common(work);
+			break;
+		case ACTION_OFF:
+		case ACTION_ON:
+			switch_destination(work, work->action == ACTION_OFF);
 			break;
 		case ACTION_TEST:
 			test(work);
@@ -1584,6 +1697,11 @@ done_words(const gchar *key)
 		return "The destination was saved.";
 	if (g_strcmp0(key, "removed") == 0)
 		return "The destination was removed.";
+	if (g_strcmp0(key, "off") == 0)
+		return "The destination is switched off. Nothing is sent to it, and what happens while it is off is not sent "
+			"later. Its settings are kept.";
+	if (g_strcmp0(key, "on") == 0)
+		return "The destination is switched on. It gets what happens from now on.";
 	if (g_strcmp0(key, "common") == 0)
 		return "The settings for every destination were saved.";
 	if (g_strcmp0(key, "matrix-added") == 0)
@@ -1731,6 +1849,25 @@ answer_cell(
 	gint64 now = g_get_real_time();
 	const AxisPluginEventInfo *info;
 
+	if (answer->off) {
+		g_autofree gchar *when = NULL;
+		g_autofree gchar *by = NULL;
+
+		/* A time from the plugin's store: not before 1970, and not in the future. */
+		if (answer->off_time > 0 && answer->off_time <= now / G_USEC_PER_SEC + 60)
+			when = axis_web_format_time(answer->off_time * G_USEC_PER_SEC, "");
+		if (answer->off_by != NULL && *answer->off_by != '\0')
+			by = g_utf8_strlen(answer->off_by, -1) > NAME_CHARS ? g_utf8_substring(answer->off_by, 0, NAME_CHARS) :
+				g_strdup(answer->off_by);
+		g_string_append(said, "Off");
+		if (when != NULL && *when != '\0')
+			g_string_append_printf(said, " since %s", when);
+		if (by != NULL)
+			g_string_append_printf(said, ", by %s", by);
+		ADD(cell, line(NULL, said->str));
+		ADD(cell, line("help", "Nothing is sent to it."));
+		return;
+	}
 	if (!answer->there) {
 		ADD(cell, line(NULL, "Nothing sent yet"));
 		return;
@@ -1822,6 +1959,14 @@ destinations_card(Work *work)
 			axis_web_auth_add(form, axis_web_auth_button("Send a test", NULL));
 			ADD(actions, form);
 		}
+		{
+			g_autofree gchar *switch_to = g_strdup_printf(PAGE "/%u/%s", n, work->answers[n].off ? "on" : "off");
+			HtmxNode *form = axis_web_auth_post_form(work->request, switch_to);
+
+			htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+			axis_web_auth_add(form, axis_web_auth_button(work->answers[n].off ? "Switch on" : "Switch off", NULL));
+			ADD(actions, form);
+		}
 		ADD(actions, link_to(ask, "Remove", NULL));
 		ADD(controls, actions);
 		ADD(row, controls);
@@ -1835,6 +1980,10 @@ destinations_card(Work *work)
 		ADD(card, paragraph(NULL, "No destination is set up yet. Add one, and choose the events it gets."));
 	if (!on && shown > 0)
 		ADD(card, paragraph("help", "You can send a test while Webhook notifier is on."));
+	if (shown > 0)
+		ADD(card, paragraph("help", "Switch off keeps a destination and its settings, and sends nothing to it. What "
+			"happens while it is off is not sent when you switch it on again: it gets only what happens from then on. "
+			"A test still goes to it, and says that it is off."));
 	if (shown < places(view)) {
 		HtmxP *p = htmx_p_new();
 
@@ -2948,6 +3097,12 @@ work_answer(Work *work)
 	case ACTION_TEST:
 		audit(work, "tested");
 		break;
+	case ACTION_OFF:
+		audit(work, "switched off");
+		break;
+	case ACTION_ON:
+		audit(work, "switched on");
+		break;
 	case ACTION_COMMON:
 		audit(work, "saved");
 		break;
@@ -2989,6 +3144,11 @@ work_answer(Work *work)
 			return show_page(work, message, TRUE, 409);
 		/* What the destination answered: a problem when it did not take it. */
 		return show_page(work, work->text, !work->took, 200);
+	case ACTION_OFF:
+	case ACTION_ON:
+		if (!work->done)
+			return show_page(work, message != NULL ? message : "Axis could not switch the destination.", TRUE, 409);
+		return axis_web_place_redirect(work->request, PAGE, work->action == ACTION_OFF ? "off" : "on", NULL);
 	case ACTION_COMMON:
 		if (!work->done)
 			return show_page(work, message, TRUE, 409);
@@ -3261,6 +3421,22 @@ handle_remove(HtmxRequest *request, GHashTable *params, gpointer data)
 }
 
 static HtmxResponse *
+handle_off(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	guint n = number_of(params);
+
+	return n == 0 ? not_found(request) : dispatch(data, request, ACTION_OFF, n, NULL);
+}
+
+static HtmxResponse *
+handle_on(HtmxRequest *request, GHashTable *params, gpointer data)
+{
+	guint n = number_of(params);
+
+	return n == 0 ? not_found(request) : dispatch(data, request, ACTION_ON, n, NULL);
+}
+
+static HtmxResponse *
 handle_test(HtmxRequest *request, GHashTable *params, gpointer data)
 {
 	guint n = number_of(params);
@@ -3501,7 +3677,9 @@ axis_web_notify_register(
 		{ HTMX_METHOD_POST, PAGE "/:n", handle_save },
 		{ HTMX_METHOD_GET, PAGE "/:n/remove", handle_ask },
 		{ HTMX_METHOD_POST, PAGE "/:n/remove", handle_remove },
-		{ HTMX_METHOD_POST, PAGE "/:n/test", handle_test }
+		{ HTMX_METHOD_POST, PAGE "/:n/test", handle_test },
+		{ HTMX_METHOD_POST, PAGE "/:n/off", handle_off },
+		{ HTMX_METHOD_POST, PAGE "/:n/on", handle_on }
 	};
 	guint i;
 
