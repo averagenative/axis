@@ -1571,7 +1571,15 @@ test_region(Fixture *fx, gconstpointer data)
 		"States. Choose yours below.");
 	assert_contains(page, "The form is filled with Axis&#39;s suggestion: English, and the check on. Nothing changes until "
 		"you save it.");
-	assert_contains(page, ">en</textarea>");
+	/* The languages are chosen by name: English in the first row, the
+	 * rest None, no box of codes. */
+	assert_contains(page, "name=\"region.languages.1\"");
+	assert_contains(page, "<option selected=\"selected\" value=\"en\">English</option>");
+	assert_contains(page, ">First language</label>");
+	assert_contains(page, "name=\"region.languages.4\"");
+	assert_lacks(page, "name=\"region.languages.5\"");
+	assert_lacks(page, "name=\"region.languages\"");
+	assert_lacks(page, "textarea");
 	assert_contains(page, "<option selected=\"selected\" value=\"true\">On</option>");
 	g_clear_pointer(&page, g_free);
 	/* Nothing was stored by showing it. */
@@ -1581,13 +1589,34 @@ test_region(Fixture *fx, gconstpointer data)
 	g_clear_pointer(&languages, g_strfreev);
 
 	/* Saved as it is filled, back at the step. */
-	form = form_of("region.country", "US", "region.languages", "en", "region.audio_check", "true", "return",
+	form = form_of("region.country", "US", "region.languages.1", "en", "region.languages.2", "",
+		"region.languages.3", "", "region.languages.4", "", "region.audio_check", "true", "return",
 		"/setup-guide/region", NULL);
 	post_expect(fx, "/admin/settings/region", form, "/setup-guide/region?done=saved");
 	languages = axis_region_languages(fx->settings);
 	g_assert_cmpuint(g_strv_length(languages), ==, 1);
 	g_assert_cmpstr(languages[0], ==, "en");
 	g_assert_true(axis_region_audio_check(fx->settings));
+
+	/* Two languages, in the order of the rows; the setting is a list of
+	 * codes still. */
+	g_free(form);
+	g_clear_pointer(&languages, g_strfreev);
+	form = form_of("region.country", "US", "region.languages.1", "de", "region.languages.2", "en",
+		"region.languages.3", "", "region.languages.4", "", "region.audio_check", "true", "return",
+		"/setup-guide/region", NULL);
+	post_expect(fx, "/admin/settings/region", form, "/setup-guide/region?done=saved");
+	languages = axis_region_languages(fx->settings);
+	g_assert_cmpuint(g_strv_length(languages), ==, 2);
+	g_assert_cmpstr(languages[0], ==, "de");
+	g_assert_cmpstr(languages[1], ==, "en");
+	{
+		AxisTestReply again = get_as(fx, fx->admin, "/setup-guide/region");
+
+		assert_contains(again.body, "<option selected=\"selected\" value=\"de\">German</option>");
+		assert_contains(again.body, "<option selected=\"selected\" value=\"en\">English</option>");
+		axis_test_reply_clear(&again);
+	}
 	{
 		AxisTestReply reply = get_as(fx, fx->admin, "/setup-guide/region?done=saved");
 

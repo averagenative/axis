@@ -52,6 +52,8 @@ static const AxisSettingInfo tv_settings[] = {
 	  0, "10GiB", 1 << 20, G_GINT64_CONSTANT(1) << 40, 0, 0, NULL },
 	{ "tv.languages", AXIS_SETTING_STRING_LIST, "Languages", "One language code per line.",
 	  0, NULL, 0, 5, 0, 0, NULL },
+	{ "tv.dubs", AXIS_SETTING_STRING_LIST, "Dub languages", "Chosen by name.",
+	  AXIS_SETTING_LANGUAGES, NULL, 0, 5, 0, 0, NULL },
 	{ "tv.quality", AXIS_SETTING_CHOICE, "Quality", NULL, 0, "hd", 0, 0, 0, 0, qualities },
 	{ "tv.strict", AXIS_SETTING_BOOLEAN, "Strict matching", NULL, AXIS_SETTING_DEPLOYMENT, "false", 0, 0, 0, 0,
 	  NULL },
@@ -1878,6 +1880,219 @@ test_follow(Fixture *fx, gconstpointer data)
 	axis_settings_follow_register("tv.languages", NULL, NULL);
 }
 
+
+/* The value chosen in the select @name of a page ("" for None, %NULL when
+ * the page has no such select). */
+static gchar *
+chosen_in(
+	const gchar *body,
+	const gchar *name
+){
+	g_autofree gchar *needle = g_strdup_printf("name=\"%s\"", name);
+	const gchar *start = strstr(body, needle);
+	const gchar *end;
+	const gchar *mark;
+	const gchar *quote;
+
+	if (start == NULL)
+		return NULL;
+	end = strstr(start, "</select>");
+	g_assert_nonnull(end);
+	mark = strstr(start, "selected=\"selected\" value=\"");
+	if (mark == NULL || mark > end)
+		return g_strdup("(nothing)");
+	mark += strlen("selected=\"selected\" value=\"");
+	quote = strchr(mark, '"');
+	return g_strndup(mark, (gsize)(quote - mark));
+}
+
+static void
+assert_chosen(
+	const gchar *body,
+	const gchar *name,
+	const gchar *code
+){
+	g_autofree gchar *got = chosen_in(body, name);
+
+	if (g_strcmp0(got, code) != 0)
+		g_error("%s: chosen '%s', expected '%s'", name, got != NULL ? got : "(no select)", code);
+}
+
+static gchar *
+stored_list(
+	Fixture     *fx,
+	const gchar *key
+){
+	g_auto(GStrv) items = axis_settings_get_string_list(fx->settings, key);
+
+	return items != NULL ? g_strjoinv(",", items) : g_strdup("");
+}
+
+/* Spec (settings, region-language-names): the languages are chosen by name,
+ * a row for each, the stored choice selected in order, one empty row more
+ * (four at least), no text box of codes; the names are alphabetical. */
+static void
+test_language_rows(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	AxisTestReply page;
+
+	SKIP_WITHOUT_DB(fx);
+	g_assert_true(axis_settings_set(fx->settings, "region.languages", "de\nen\nfr", &error));
+	g_assert_no_error(error);
+
+	page = get_as(fx, fx->admin, "/admin/settings");
+	g_assert_cmpuint(page.status, ==, 200);
+	assert_chosen(page.body, "region.languages.1", "de");
+	assert_chosen(page.body, "region.languages.2", "en");
+	assert_chosen(page.body, "region.languages.3", "fr");
+	assert_chosen(page.body, "region.languages.4", "");
+	g_assert_null(strstr(page.body, "name=\"region.languages.5\""));
+	assert_lacks(page.body, "name=\"region.languages\"");
+	assert_contains(page.body, ">First language</label>");
+	assert_contains(page.body, ">Second language</label>");
+	assert_contains(page.body, "<option value=\"\">None</option>");
+	/* Alphabetical by name, not by code. */
+	g_assert_true(strstr(page.body, ">English</option>") < strstr(page.body, ">French</option>"));
+	g_assert_true(strstr(page.body, ">French</option>") < strstr(page.body, ">German</option>"));
+	assert_lacks(page.body, "Two-letter codes");
+	/* The first row is asked for while the audio check is on. */
+	assert_contains(page.body, "required=\"required\"");
+	axis_test_reply_clear(&page);
+
+	/* Four set: one empty row more. */
+	g_assert_true(axis_settings_set(fx->settings, "region.languages", "de\nen\nfr\nes", &error));
+	page = get_as(fx, fx->admin, "/admin/settings");
+	assert_chosen(page.body, "region.languages.4", "es");
+	assert_chosen(page.body, "region.languages.5", "");
+	g_assert_null(strstr(page.body, "name=\"region.languages.6\""));
+	axis_test_reply_clear(&page);
+
+	/* Eight set: eight rows, no ninth. */
+	g_assert_true(axis_settings_set(fx->settings, "region.languages", "en\nde\nfr\nes\nit\nnl\npl\nsv", &error));
+	page = get_as(fx, fx->admin, "/admin/settings");
+	assert_chosen(page.body, "region.languages.8", "sv");
+	g_assert_null(strstr(page.body, "name=\"region.languages.9\""));
+	axis_test_reply_clear(&page);
+}
+
+/* Spec (settings, region-language-names): two chosen languages are stored
+ * as codes in order; a row left at None is left out; a language chosen
+ * twice counts once; a code that is not in the list, posted by hand, is
+ * refused and nothing is saved; the first row is needed while the audio
+ * check is on. */
+static void
+test_language_save(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *stored = NULL;
+	AxisTestReply reply;
+
+	SKIP_WITHOUT_DB(fx);
+	token = csrf_for(fx, fx->admin);
+
+	form = form_of("region.languages.1", "fr", "region.languages.2", "", "region.languages.3", "de",
+		"region.languages.4", "", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/region", token, form);
+	assert_redirect(&reply, "/admin/settings?done=saved");
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "region.languages");
+	g_assert_cmpstr(stored, ==, "fr,de");
+
+	g_free(form);
+	g_free(stored);
+	form = form_of("region.languages.1", "en", "region.languages.2", "en", "region.languages.3", "de", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/region", token, form);
+	assert_redirect(&reply, "/admin/settings?done=saved");
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "region.languages");
+	g_assert_cmpstr(stored, ==, "en,de");
+
+	/* A code that is not in the list. */
+	g_free(form);
+	g_free(stored);
+	form = form_of("region.languages.1", "xq", "region.languages.2", "de", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/region", token, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "holds a language that is not in the list; choose a language from it");
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "region.languages");
+	g_assert_cmpstr(stored, ==, "en,de");
+
+	/* Nothing chosen with the check on: refused; with it off: saved. */
+	g_free(form);
+	g_free(stored);
+	form = form_of("region.languages.1", "", "region.languages.2", "", "region.audio_check", "true", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/region", token, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	assert_contains(reply.body, "needs a language while the audio check is on");
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "region.languages");
+	g_assert_cmpstr(stored, ==, "en,de");
+	g_free(form);
+	g_free(stored);
+	form = form_of("region.languages.1", "", "region.audio_check", "false", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/region", token, form);
+	assert_redirect(&reply, "/admin/settings?done=saved");
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "region.languages");
+	g_assert_cmpstr(stored, ==, "");
+}
+
+/* Spec (settings, region-language-names): a stored code that Axis has no
+ * name for is shown as its code and survives a save that does not touch it,
+ * also one that changes another row; a code that was not stored is refused. */
+static void
+test_language_unknown_stored(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *token = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *stored = NULL;
+	AxisTestReply reply;
+	AxisTestReply page;
+
+	SKIP_WITHOUT_DB(fx);
+	token = csrf_for(fx, fx->admin);
+	g_assert_true(axis_settings_set(fx->settings, "tv.dubs", "xx\nen", &error));
+	g_assert_no_error(error);
+
+	page = get_as(fx, fx->admin, "/admin/settings");
+	assert_chosen(page.body, "tv.dubs.1", "xx");
+	assert_chosen(page.body, "tv.dubs.2", "en");
+	assert_contains(page.body, "<option selected=\"selected\" value=\"xx\">xx</option>");
+	axis_test_reply_clear(&page);
+
+	/* Posted back as it is. */
+	form = form_of("tv.dubs.1", "xx", "tv.dubs.2", "en", "tv.dubs.3", "", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	assert_redirect(&reply, "/admin/settings?done=unchanged");
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "tv.dubs");
+	g_assert_cmpstr(stored, ==, "xx,en");
+
+	/* Another row changed. */
+	g_free(form);
+	g_free(stored);
+	form = form_of("tv.dubs.1", "xx", "tv.dubs.2", "de", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	assert_redirect(&reply, "/admin/settings?done=saved");
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "tv.dubs");
+	g_assert_cmpstr(stored, ==, "xx,de");
+
+	/* A code that was never stored. */
+	g_free(form);
+	g_free(stored);
+	form = form_of("tv.dubs.1", "xx", "tv.dubs.2", "zz", NULL);
+	reply = post_as(fx, fx->admin, "/admin/settings/tv", token, form);
+	g_assert_cmpuint(reply.status, ==, 400);
+	axis_test_reply_clear(&reply);
+	stored = stored_list(fx, "tv.dubs");
+	g_assert_cmpstr(stored, ==, "xx,de");
+}
+
 #define ADD(name, func) \
 	g_test_add("/web-settings/" name, Fixture, NULL, fixture_setup, func, fixture_teardown)
 
@@ -1900,6 +2115,12 @@ main(int argc, char **argv)
 	ADD("settings/default-theme", test_default_theme_setting);
 	ADD("settings/log-level", test_log_level_setting);
 	g_test_add("/web-settings/settings/follow", Fixture, "region", fixture_setup, test_follow, fixture_teardown);
+	g_test_add("/web-settings/settings/language-rows", Fixture, "region", fixture_setup, test_language_rows,
+		fixture_teardown);
+	g_test_add("/web-settings/settings/language-save", Fixture, "region", fixture_setup, test_language_save,
+		fixture_teardown);
+	g_test_add("/web-settings/settings/language-unknown-stored", Fixture, "region", fixture_setup,
+		test_language_unknown_stored, fixture_teardown);
 
 	ADD("access/non-administrator", test_non_administrator_is_refused);
 	ADD("access/forged-requests", test_forged_requests_are_refused);

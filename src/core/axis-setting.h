@@ -63,6 +63,10 @@ typedef enum
  *   only the code that declared it reads and writes it.  Only with
  *   %AXIS_SETTING_SECRET, never with %AXIS_SETTING_DEPLOYMENT (a books
  *   provider's refresh token, add-books-module).
+ * @AXIS_SETTING_LANGUAGES: the items are two-letter language codes, the
+ *   most wanted first: the Settings page and the setup guide offer them as
+ *   a row of choices by name, not as codes to type.  Only for
+ *   %AXIS_SETTING_STRING_LIST.
  */
 typedef enum
 {
@@ -70,7 +74,8 @@ typedef enum
 	AXIS_SETTING_RESTART    = 1 << 1,
 	AXIS_SETTING_ZERO_OFF   = 1 << 2,
 	AXIS_SETTING_DEPLOYMENT = 1 << 3,
-	AXIS_SETTING_INTERNAL   = 1 << 4
+	AXIS_SETTING_INTERNAL   = 1 << 4,
+	AXIS_SETTING_LANGUAGES  = 1 << 5
 } AxisSettingFlags;
 
 #define AXIS_SETTING_DEFAULT_MAX_STRING 4096

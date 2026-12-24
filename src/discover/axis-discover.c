@@ -30,9 +30,10 @@ static const AxisSettingInfo setting_table[] = {
 	  "For how many of the titles you have Axis asks TMDb for recommendations each hour; each title's are kept a "
 	  "week. 0 turns Recommended for you off.", 0, "20", 0, 200, 0, 0, NULL },
 	{ AXIS_DISCOVER_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages Discover shows first",
-	  "The original languages Discover's lists show when a viewer has not chosen one, as two-letter codes (en, de, "
-	  "fr), one per line; at most the first five count. Empty: the languages each viewer's browser asks for. "
-	  "Follows Region and language until it is set here. The request portal follows its viewer's browser.", 0, NULL,
+	  "The original languages Discover's lists show when a viewer has not chosen one, chosen by name; at most the "
+	  "first five count. None in the first row: the languages each viewer's browser asks for. "
+	  "Follows Region and language until it is set here. The request portal follows its viewer's browser.",
+	  AXIS_SETTING_LANGUAGES, NULL,
 	  0, AXIS_REGION_MAX_LANGUAGES, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };

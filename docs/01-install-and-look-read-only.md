@@ -149,8 +149,12 @@ too:
 
 - **Region**: the country whose release dates and Discover lists TMDb gives,
   such as **United States** or **Germany**.
-- **Languages you want**: two-letter codes, one per line, the one you want
-  most first, such as `en`, then `de`.
+- **Languages you want**: the languages, chosen by name in rows. **First
+  language** is the one you want most, such as **English**, and **Second
+  language** and the rows after it are the next ones, such as **German**.
+  A row you leave at **None** is left out, and a language you choose twice
+  counts once. The page shows one empty row more than you have chosen, up
+  to eight rows.
 - **Hold an import whose audio is in none of these languages**: **On** by
   default. See
   [An import that waits for its audio](05-imports-leftovers-and-cleanup-jobs.md#an-import-that-waits-for-its-audio).
@@ -159,8 +163,8 @@ To change them:
 
 1. Open **System**, then **Health**, then **Setup guide**, and select
    **Region and language**.
-2. Choose the **Region**, type the **Languages you want**, and choose
-   whether to hold an import whose audio is in none of them.
+2. Choose the **Region**, choose the **Languages you want** by name, and
+   choose whether to hold an import whose audio is in none of them.
 3. Select **Save region and languages**. The guide comes back to the step
    and says "Region and language has been saved".
 
@@ -183,8 +187,8 @@ for English in Germany.
 
 Each of those settings says on its card what it is now: "Follows Region and
 language: English", or "Set here, so Region and language does not change
-it". To set one on its own, type another value in its field and save its
-card. A card saved without a change keeps following. To follow the choice
+it". To set one on its own, choose other languages in its rows, or type
+another value in its field, and save its card. A card saved without a change keeps following. To follow the choice
 again, select **Follow Region and language again** under the card.
 
 An installation that was in use before this version keeps behaving as it
@@ -218,7 +222,8 @@ out), and restart the stack.
 | "The setup token is not correct. Copy the newest one from the Axis log." | Restarting Axis prints a new token. Use the newest line. |
 | "The filesystem is mounted read-only and has no marker yet." followed by a reason, and "Mount it read-write once so that Axis can write its marker; it may be read-only after that." | Axis cannot recognize this kind of disk without a marker. Take `:ro` off its line, restart, add the disk, and then put `:ro` back. |
 | A container cannot read your files | The container user must be allowed to read your media. See [User and group](../deploy/README.md#user-and-group). On a host with SELinux enforcing, see [SELinux](../deploy/README.md#selinux). |
-| "Must be a two-letter language code on each line, such as en, de or fr" under **Languages you want** | A line is not a language that Axis knows, or has three letters. Use the two-letter code, such as `de` for German. |
+| "holds a language that is not in the list; choose a language from it" under **Languages you want** | A row holds a language that Axis has no name for, which a hand-made form can post. Choose a language from the list in each row. |
+| "needs a language while the audio check is on: choose a first language, or switch the check off" | **First language** is empty and **Hold an import whose audio is in none of these languages** is **On**. Choose a first language, or switch the check to **Off**. |
 | A setting still says "Set here" after you changed **Region and language** | It was set on its own and wins. Select **Follow Region and language again** under its card. |
 
 ## Verified
@@ -245,3 +250,10 @@ out), and restart the stack.
   real server.
   The languages TMDb is asked in were checked against a stand-in for TMDb,
   not against the real service.
+- The languages of **Region and language**, of **Languages wanted in movie
+  releases**, **Languages wanted in TV releases** and **Languages Discover
+  shows first** are chosen by name in rows, with no JavaScript (the change
+  `add-region-rule`, `tests/test-region.c`, `tests/test-web-settings.c`,
+  `tests/test-web-setup.c`). The step was looked at in a headless Chrome on
+  the demo instance at 1400 and 400 pixels wide. It has not run on a real
+  server, and the rows have not been used with a screen reader.

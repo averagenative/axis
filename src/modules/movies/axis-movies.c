@@ -55,9 +55,10 @@ static const AxisSettingInfo settings_table[] = {
 	  "How long your Usenet provider keeps articles; an older Usenet release is rejected. 0: not known, nothing is "
 	  "too old.", 0, "0", 0, 100000, 0, 0, NULL },
 	{ AXIS_MOVIES_SETTING_LANGUAGES, AXIS_SETTING_STRING_LIST, "Languages wanted in movie releases",
-	  "Two-letter codes (en, de, fr), one per line. A release that names its languages, none of them wanted and "
+	  "Choose them by name. A release that names its languages, none of them wanted and "
 	  "with no multi-language mark, is rejected; one that names none is taken to be in the original language. "
-	  "Empty: no check. Follows Region and language until it is set here.", 0, NULL, 0, 16, 0, 0, NULL },
+	  "None in the first row: no check. Follows Region and language until it is set here.",
+	  AXIS_SETTING_LANGUAGES, NULL, 0, 16, 0, 0, NULL },
 	{ NULL, 0, NULL, NULL, 0, NULL, 0, 0, 0, 0, NULL }
 };
 
