@@ -337,7 +337,9 @@ read_error(
 		error->code = (gint)code;
 	else
 		error->code = 900;
-	error->description = axis_indexer_text_clean(axis_xml_reader_attribute(reader, "description"), 200);
+	/* (Cut at 200 only once the key is blanked out: error_document().) */
+	error->description = axis_indexer_text_clean(axis_xml_reader_attribute(reader, "description"),
+		AXIS_NEWZNAB_ERROR_READ_CHARS);
 }
 
 /* <newznab:apilimits apicurrent apimax grabcurrent grabmax>, wherever it is. */
