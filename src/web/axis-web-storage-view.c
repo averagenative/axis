@@ -371,14 +371,15 @@ axis_web_storage_removal_wait_note(
 
 /* ── Form parts ─────────────────────────────────────────────────── */
 
-HtmxNode *
-axis_web_storage_text_field(
+static HtmxNode *
+text_field_with(
 	const gchar *id,
 	const gchar *label,
 	const gchar *name,
 	const gchar *value,
 	const gchar *placeholder,
-	const gchar *help
+	const gchar *help,
+	const gchar *inputmode
 ){
 	HtmxDiv *field = htmx_div_new();
 	HtmxLabel *text = htmx_label_new_for(id);
@@ -389,7 +390,11 @@ axis_web_storage_text_field(
 	htmx_element_set_id(HTMX_ELEMENT(input), id);
 	htmx_input_set_name(input, name);
 	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", "off");
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocorrect", "off");
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocapitalize", "off");
 	htmx_element_set_attribute(HTMX_ELEMENT(input), "spellcheck", "false");
+	if (inputmode != NULL)
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "inputmode", inputmode);
 	if (value != NULL)
 		htmx_input_set_value(input, value);
 	if (placeholder != NULL)
@@ -401,6 +406,30 @@ axis_web_storage_text_field(
 		ADD(field, axis_web_storage_text("help", help));
 
 	return HTMX_NODE(field);
+}
+
+HtmxNode *
+axis_web_storage_text_field(
+	const gchar *id,
+	const gchar *label,
+	const gchar *name,
+	const gchar *value,
+	const gchar *placeholder,
+	const gchar *help
+){
+	return text_field_with(id, label, name, value, placeholder, help, NULL);
+}
+
+HtmxNode *
+axis_web_storage_address_field(
+	const gchar *id,
+	const gchar *label,
+	const gchar *name,
+	const gchar *value,
+	const gchar *placeholder,
+	const gchar *help
+){
+	return text_field_with(id, label, name, value, placeholder, help, "email");
 }
 
 HtmxNode *
