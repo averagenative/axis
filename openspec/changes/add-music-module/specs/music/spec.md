@@ -1,0 +1,273 @@
+# music Specification (delta)
+
+## ADDED Requirements
+
+### Requirement: The Music module is off until an administrator switches it on
+The Music module SHALL be registered after the Books module and SHALL be off by default. While it is off, its pages SHALL answer 404, Music SHALL NOT be among the media types, no album SHALL be searched, grabbed, imported or recognized, and MusicBrainz SHALL NOT be asked. Switching it off SHALL remove nothing.
+
+#### Scenario: A fresh installation
+- **WHEN** Axis starts for the first time
+- **THEN** the Modules page lists Music as off, Media's second row does not name Music, and no request is made to MusicBrainz
+
+#### Scenario: Switched off with albums
+- **WHEN** an administrator switches the module off while it manages albums with files
+- **THEN** the artists, albums, their files and their history stay, and nothing of them is searched until it is switched on again
+
+### Requirement: Music is set up with a naming choice
+When an administrator first switches Music on, the Music settings page SHALL ask how albums are named, offering the built-in choices "Artist/Album (Year)/NN - Title", "Artist/Artist -Year- Album/NN - Title", "Artist/Year - Album/NN - Title" and "Artist/Album/NN - Title", each with an example written out, with the first selected until a person picks another. The choice SHALL apply to what Axis files from then on. Changing it SHALL NOT rename a file that is already in a library.
+
+#### Scenario: The choices
+- **WHEN** an administrator switches Music on and opens Music settings
+- **THEN** the page lists the four naming choices with an example of each, and "Artist/Album (Year)/NN - Title" is selected
+
+#### Scenario: The choice changed
+- **WHEN** an administrator changes the naming choice while albums are in a library
+- **THEN** no file is renamed or moved, and the next album Axis files is named by the new choice
+
+### Requirement: An album is a release group, and its releases are evidence
+A managed album SHALL be one MusicBrainz release group, managed at most once. Its releases, with their media and tracks, SHALL be stored as evidence for matching, and SHALL NOT be followed or monitored. Each album SHALL have a reference release, which its page and its count of songs use until a release is matched or chosen. A person SHALL be able to choose a release; then only that release matches at import.
+
+#### Scenario: Added from a search
+- **WHEN** a person searches Music for "Copperfen Nights" by Bo Sample and adds the album
+- **THEN** the release group "Copperfen Nights" is managed, its releases are stored, its page lists the reference release's 12 tracks, and its state is Wanted
+
+#### Scenario: Twice
+- **WHEN** an album that is already managed is added again
+- **THEN** it is refused, and the form links to the album's page
+
+#### Scenario: A chosen release
+- **WHEN** a person chooses the deluxe release of 15 tracks on an album's page
+- **THEN** the album's songs are counted against that release, and an import matches only that release
+
+### Requirement: An artist's albums are added from a list the person reviews
+An artist's page SHALL list the artist's release groups from MusicBrainz grouped by type, with the studio albums and the EPs ticked and every other type listed and not ticked, and SHALL add only the albums the person leaves ticked. Adding an artist's albums SHALL NOT make Axis add later albums of the artist.
+
+#### Scenario: The list
+- **WHEN** a person opens Bo Sample's page, whose release groups are three albums, two singles and a live album
+- **THEN** the three albums are ticked, the singles and the live album are listed and not ticked, and "Add these albums" adds the three
+
+#### Scenario: No later albums by themselves
+- **WHEN** MusicBrainz lists a new album of Bo Sample after a person added Bo Sample's albums, and Bo Sample is not followed
+- **THEN** Axis does not add it
+
+### Requirement: Each album has one switch for its missing songs, and nothing is monitored
+Each album SHALL have one switch, shown as "Get the missing songs" when the album has songs and "Get this album" when it has none, and turned off by "Stop looking". While the switch is on and the album lacks songs, Axis SHALL search for the album on its schedule and take what it lacks. While it is off, Axis SHALL search nothing for it. An album added whole (by hand, from an artist's list, by a follow or by a request) SHALL start with the switch on; an album found on disk or in an import folder SHALL start with it off. No artist, album or release SHALL have a monitored flag.
+
+#### Scenario: Added whole
+- **WHEN** a person adds "Copperfen Nights"
+- **THEN** its switch is on, and the next scheduled search looks for it
+
+#### Scenario: Switched off
+- **WHEN** a person presses "Stop looking" on a wanted album
+- **THEN** no search is made for it, and its state is Not wanted, or Partly in library when it has songs
+
+### Requirement: An album's state is worked out from the facts and explained
+Each managed album SHALL show one state worked out from the facts, never stored: Not out yet, Wanted, Searching, Downloading, To import, Waiting for you, In library, Partly in library, Needs attention or Not wanted. An album that needs attention SHALL say why and link to what resolves it. An album whose first release date is in the future SHALL NOT be searched for. An album that has a file for every song of its release SHALL NOT be searched again by itself, whatever its format. An album with some songs and its switch off SHALL be Partly in library, a quiet state that makes no notice.
+
+#### Scenario: Not out yet
+- **WHEN** an album is added whose first release date is next month
+- **THEN** its state is Not out yet with the date, and no indexer is asked for it
+
+#### Scenario: Partly in library is quiet
+- **WHEN** an album has 9 of its 12 songs and its switch is off
+- **THEN** its state is Partly in library, its page says "9 of 12 songs" and offers "Get the missing songs", and no notice is made
+
+#### Scenario: In library
+- **WHEN** an album of MP3 files has a file for every song of its release, and its profile prefers FLAC
+- **THEN** its state is In library, and no scheduled search looks for it
+
+### Requirement: Removing an album states the outcome
+Removing an album SHALL keep its files where they are, and its confirmation SHALL say so with the folder. Removing an album and moving its files to the recycle folder SHALL be a second button of its own, of the danger kind and set apart, never a box to tick, and its confirmation SHALL say that the recycle folder deletes the files after two days. A removed album SHALL NOT be added again by a follow.
+
+#### Scenario: Removing an album with files
+- **WHEN** a person presses Remove on an album with 12 files
+- **THEN** the confirmation says "Copperfen Nights is removed from Axis. Its 12 files stay in /music/Bo Sample/Copperfen Nights (2019).", and no file is moved
+
+#### Scenario: Removing an album and its files
+- **WHEN** a person presses the button that removes an album and moves its files
+- **THEN** the confirmation says that the 12 files go to the recycle folder and are deleted after two days, and after it is confirmed they are there
+
+### Requirement: A format profile decides which release is acceptable and which is best
+An album SHALL be judged by its format profile: its formats in order, each accepted or not and preferred or not, what each accepted format is kept as, the wait before a format that is not preferred is taken, whether a release that names no format is accepted, and words never accepted. A release SHALL be refused, with the rule named, when its name states a format the profile does not accept, when its size over the album's length gives fewer kilobits a second than its format allows or more than three times the top of its format, when its name says it is a discography or an image with a cue sheet, or when it is on the album's blocklist. A format that is accepted and not preferred SHALL be taken only after the album was searched for the profile's wait without a release of a preferred format. No profile SHALL upgrade a file. The built-in profiles SHALL be "Lossless" and "MP3 for players".
+
+#### Scenario: FLAC before MP3
+- **WHEN** a search for an album of the profile "Lossless" finds a FLAC release and an MP3 320 release of the album
+- **THEN** the FLAC release is grabbed
+
+#### Scenario: A lower format after the wait
+- **WHEN** an album of the profile "Lossless" has been searched for 7 days and only an MP3 V0 release was found
+- **THEN** the MP3 V0 release is grabbed, and before those 7 days it was listed as waiting for a preferred format
+
+#### Scenario: A size that does not fit the format
+- **WHEN** a release named as FLAC for an album of 45 minutes is 40 MB
+- **THEN** it is refused, and its verdict names the size check
+
+#### Scenario: A discography
+- **WHEN** a release's name says it is a discography of the artist
+- **THEN** it is refused, and its verdict says so
+
+### Requirement: A release is matched to the album it names
+A release SHALL match an album only when its artist fits the album's credit, its album title fits the album's title or the title of one of its releases once an edition's note is cleaned off, its marks of a kind agree with the group's types, and no other album of the artist in the store fits as well. A year before the group's first release SHALL be a reason to refuse; a later year SHALL NOT be. Each refusal SHALL name its rule. A manual search SHALL list every release with its verdict, and a person SHALL be able to grab one by force.
+
+#### Scenario: Another album of the same artist
+- **WHEN** an album "Copperfen Nights" is searched and a release is named "Bo Sample - Copperfen Nights Live (2021) [FLAC]"
+- **THEN** it is refused as another album, and its verdict names the rule
+
+#### Scenario: A single in an album's search
+- **WHEN** an album is searched and a release of its artist and title carries the mark SINGLE
+- **THEN** it is refused as another kind of release
+
+#### Scenario: A remaster
+- **WHEN** a release of the album carries the year 2024 and the mark "Remastered", and the album was first released in 2019
+- **THEN** it is a match
+
+### Requirement: Searches for albums are paced
+Wanted albums SHALL be searched on a schedule of at most 5 albums every 15 minutes, least recently searched first, with the time between searches of one album growing from 6 hours to 7 days while nothing acceptable is found. A new album SHALL be searched within the next run, never at the moment it is added. An album searched 20 times without an acceptable release SHALL need attention, say so, and be searched weekly from then on. A search SHALL NOT ask MusicBrainz.
+
+#### Scenario: Pacing
+- **WHEN** a person adds 30 albums at once
+- **THEN** at most 5 are searched in each run of 15 minutes, and none at the moment it is added
+
+#### Scenario: Twenty searches
+- **WHEN** an album has been searched 20 times without an acceptable release
+- **THEN** its state is Needs attention with the reason, and it is searched once a week
+
+### Requirement: The order of sources breaks ties
+`music.protocol` SHALL be an ordered list of the kinds of source for music, Usenet then torrent by default, to which later stages add Soulseek and YouTube. It SHALL decide only between releases that the profile ranks equal and SHALL NOT make Axis take a lower format.
+
+#### Scenario: Usenet before torrents
+- **WHEN** a search finds a FLAC release on a Usenet indexer and a FLAC release on a torrent indexer
+- **THEN** the Usenet release is grabbed
+
+#### Scenario: A better format from a later source
+- **WHEN** a search finds an MP3 320 release on Usenet and a FLAC release on a torrent indexer, for an album of the profile "Lossless"
+- **THEN** the FLAC release is grabbed
+
+### Requirement: A download of an album is checked and matched to a release
+A finished download for an album SHALL be walked to three levels and at most 500 files, without following links and without unpacking an archive. Its audio files SHALL be confirmed by the probe. A file that does not decode, whose codec contradicts its extension, or that claims to be lossless over a lossy stream SHALL be refused. The files SHALL be assigned to the tracks of each candidate release of the album's group, and the best candidate SHALL be the one of lowest distance, with the weights and limits of `design.md` section 6. The import SHALL take the download when it brings every song the album lacks, leaves no audio file over, fits each track by title and within the grace of length, and has an album's distance below 0.20 and a worst track's below 0.40. It SHALL refuse a download of another artist or of files far off, a download with mixed formats, an archive or an image with a cue sheet, and a format the profile does not accept as the files are. The release that matched SHALL be recorded on the album.
+
+#### Scenario: A complete album
+- **WHEN** a download of the 12 FLAC files of "Copperfen Nights" finishes, and each fits its track by title and within 3 seconds
+- **THEN** the 12 files are filed, the matched release is recorded, and the album is In library
+
+#### Scenario: Another edition
+- **WHEN** a download holds the 15 files of the deluxe release of an album whose reference release has 12 tracks, and no release was chosen
+- **THEN** the download is matched to the deluxe release, its 15 files are filed, and the album is In library with the deluxe release recorded
+
+#### Scenario: A file that does not decode
+- **WHEN** one file of a download does not decode
+- **THEN** the download is refused with that reason, the release goes on the album's blocklist, and the next search may go on
+
+#### Scenario: A lossless claim over a lossy stream
+- **WHEN** a download's files are named `.flac` and the probe reads an MP3 stream in them
+- **THEN** the download is refused with that reason
+
+#### Scenario: An image with a cue sheet
+- **WHEN** a download holds one long FLAC file and a cue sheet
+- **THEN** it is refused with the message that Axis does not split an image
+
+#### Scenario: An archive
+- **WHEN** a download's audio is inside a RAR archive
+- **THEN** the archive is not unpacked, and the download is refused with that reason
+
+### Requirement: A download files only what an album lacks
+An import SHALL file only the songs the album lacks. A file of a song that the album has already SHALL stay with the download and SHALL NOT become a second copy. A grab by hand for an album that has every song SHALL be refused with the reason, until the stage that replaces an album's files.
+
+#### Scenario: An album with some songs
+- **WHEN** an album has 9 of its 12 songs, its switch is on, and a download of the whole album fits
+- **THEN** only the 3 missing songs are filed, and the other 9 files stay with the download
+
+#### Scenario: Every song already
+- **WHEN** a person grabs a release by hand for an album that is In library
+- **THEN** the grab is refused with "Copperfen Nights has every song already"
+
+### Requirement: A download that fits only in part is held with one question, and never blocks
+When the best candidate passes every other rule but the download brings only some of what the album lacks, one or two tracks fit by length and not by title or the other way within twice the grace, the files fit another album of the artist better, or the tags name another album while the lengths fit, the import SHALL be held with one question on the album's page and one notice "Waiting for you" that names the album and links to the question. The answers SHALL be "File these songs", "It is another album" (for another album only) and "Refuse this download", each with a confirmation that states the outcome. A hold SHALL NOT stop other downloads, imports or searches.
+
+#### Scenario: Part of an album
+- **WHEN** a download brings 9 of the 12 songs of an album that has none
+- **THEN** nothing is filed, the album's state is Waiting for you, its page asks with the three answers, and one notice links to it
+
+#### Scenario: File these songs
+- **WHEN** a person answers a hold of 9 of 12 songs with "File these songs", and the album's switch is on
+- **THEN** the confirmation says that 9 songs are filed and that Axis keeps looking for the other 3, the 9 are filed, and the album is Wanted with 3 songs missing
+
+#### Scenario: Refuse this download
+- **WHEN** a person answers a hold with "Refuse this download"
+- **THEN** the confirmation says that the release goes on the blocklist and whether the download's files at the client are removed, and the next search may go on
+
+#### Scenario: Other work goes on
+- **WHEN** one album's download is held and another album's download finishes
+- **THEN** the other album is imported without waiting for the answer
+
+### Requirement: Albums are named and placed by the naming choice
+An album's files SHALL be named by the naming choice, with the artist as the album's credit, the year of the group's first release, a folder for each disc (`Disc 1`, `Disc 2`) for an album of several media, the track's position in two digits, the track's title and the file's own extension in lower case. Every part SHALL be made a safe name for FAT32 and exFAT: the characters `< > : " / \ | ? *`, control characters and bidirectional controls replaced or removed, leading spaces and trailing dots and spaces trimmed, an empty part written "Untitled", and each part at most 180 bytes cut at a character's boundary. A new album of an artist that has a folder in the library folder SHALL go into that folder. A name that is taken SHALL NOT be written over. A file SHALL be placed through the volume write layer only.
+
+#### Scenario: One disc
+- **WHEN** "Copperfen Nights" by Bo Sample, first released in 2019, is filed with the first naming choice
+- **THEN** its third track is `Bo Sample/Copperfen Nights (2019)/03 - Example Light.flac` in the Music library folder
+
+#### Scenario: Two discs
+- **WHEN** an album of two media is filed
+- **THEN** its tracks are in `Disc 1` and `Disc 2` inside the album's folder
+
+#### Scenario: Characters a file system refuses
+- **WHEN** a track's title from MusicBrainz is `What? / Why: "Now"` followed by a bidirectional control
+- **THEN** the file's name holds none of `? / : "`, nor the control, and the track is filed
+
+#### Scenario: A name that is taken
+- **WHEN** a file of the name a song would get is in the album's folder already
+- **THEN** it is not written over, that song's import is refused with "A file of that name is there already", and the album's page shows both paths
+
+#### Scenario: An artist's folder that exists
+- **WHEN** Axis files a new album of an artist whose folder in the library folder is named otherwise than the naming choice writes
+- **THEN** the album goes into that folder
+
+### Requirement: Axis tags what it downloads, and nothing else unless asked
+Axis SHALL write the tags of every file it files from a download, from MusicBrainz and the matched release, through the helper `axis-music-tag` on a copy in the volume's work area, and SHALL place the result only after the probe finds the same codec, channels, sample rate and duration, and the audio is found unchanged. It SHALL keep every tag it does not own, and SHALL NOT change a tag of a file already in a library unless an administrator switched Fix tags on and a person approved the plan. When the helper cannot run, a download's files SHALL be filed as they came with their tags pending, and one notice for administrators SHALL name the helper and link to Helper programs. A file whose tags are pending SHALL be tagged by the daily tag check once the helper runs.
+
+#### Scenario: A downloaded album is tagged
+- **WHEN** a download of "Copperfen Nights" is taken
+- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers, the album artist and the front cover, and keeps its ReplayGain tags
+
+#### Scenario: A result whose audio changed
+- **WHEN** the helper's result for a FLAC file has an MD5 of its audio other than the original's
+- **THEN** the result is discarded, the file is filed as it came with its tags pending, and the album's page says why
+
+#### Scenario: The helper cannot run
+- **WHEN** the helper cannot start, and a download is taken
+- **THEN** its files are filed as they came with their tags pending, and one notice for administrators links to Helper programs
+
+#### Scenario: Files already in a library
+- **WHEN** an album with files already in a library gains a song from a download
+- **THEN** only the new song's file is tagged, and the album's other files are not written
+
+### Requirement: An album's tracks can be played on its page
+An album's page SHALL give each track that has a file its own audio player, which loads nothing until Play is pressed, through the file handler that serves byte ranges. A track whose format most browsers cannot play SHALL say so in words and offer its play link for another player. "Play in another player" SHALL make a list of the album's play links, in order, by a POST, with links that expire. When a track ends, the next track's player SHALL be loaded in its place, and where the browser allows, SHALL start. The player SHALL be for administrators until a switch for listening exists.
+
+#### Scenario: Play an album
+- **WHEN** an administrator presses Play on the first track of an album of MP3 files
+- **THEN** the track plays from the file handler, and when it ends the second track's player takes its place
+
+#### Scenario: A format most browsers cannot play
+- **WHEN** an album's files are APE
+- **THEN** each track's row says that most browsers cannot play APE, and offers its play link
+
+#### Scenario: Play in another player
+- **WHEN** an administrator presses "Play in another player" on an album of 12 tracks
+- **THEN** Axis answers a list of 12 play links in the album's order, each of which expires as a file's play link does
+
+#### Scenario: Not an administrator
+- **WHEN** a user who is not an administrator opens an album's page
+- **THEN** no player and no play link is on the page
+
+### Requirement: Music's notices name their one thing
+Every notice of the Music module SHALL name its one album, folder, source or helper and SHALL link to the page where it is acted on. A refused download, an album Partly in library and an album added by a follow SHALL NOT be notices.
+
+#### Scenario: A held download
+- **WHEN** a download for "Copperfen Nights" is held
+- **THEN** one notice names "Copperfen Nights" and links to the question on the album's page
+
+#### Scenario: A refused download
+- **WHEN** a download for an album is refused
+- **THEN** no notice is made, and the album's history and page say why

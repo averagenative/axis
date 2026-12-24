@@ -1,0 +1,392 @@
+# Tasks: a Music module
+
+The work is in fourteen stages (1a, 1b and 1c, then 2 to 14), placed in the order that the owner's decisions of 2026-12-24 set (`proposal.md`, "The order of the work"). Each stage ends in something the owner can use on their own system, and is merged alone when its four gates pass on GitHub. Every scenario in the spec deltas has a test, named below by its path and the scenario's name. Stages 1a to 7 are written as tasks a builder can take. Stages 8 to 14 are outlines: the revision that details each stage writes its tasks, its tests and its spec deltas before any code, and the owner sees that revision as a pull request of its own.
+
+**The order of the work,** by section of this file, with the stages that someone who did not write them reviews before they are merged marked **(review)**:
+
+| Order | Stage | Section | Review |
+|---|---|---|---|
+| 1 | 1a | 1 | **(review)**: a new fetch from the internet, with redirects. |
+| 2 | 1b | 2 | |
+| 3 | 1c | 3 | **(review)** of the tag helper's design before any code, and of each of its three pull requests. |
+| 4 | 2 | 4 | |
+| 5 | 3 | 5 | **(review)**: keeps a secret of another service. |
+| 6 | 4 | 6 | **(review)** |
+| 7 | 5 | 7 | |
+| 8 | 6 | 8 | **(review)** of its design before any code, and of its code. |
+| 9 | 7 | 9 | **(review)** of its design before any code, and of its code. |
+| 10 | 8 | 10 | **(review)** |
+| 11 | 9 | 11 | **(review)** |
+| 12 | 10 | 12 | **(review)** |
+| 13 | 11 | 13 | **(review)** |
+| 14 | 12 | 14 | **(review)** of each of its two pull requests. |
+| 15 | 13 | 15 | **(review)** of its design before any code, and of its code. |
+| 16 | 14 | 16 | **(review)** of its design before any code, and of its code. |
+
+Section 17, the adversarial check of the whole module, is not a stage: it is done before the release that carries Music, and again after stages 8 and 13.
+
+The answers to "Decisions for the owner" (end of `design.md`) come first. Stage 1a needs questions 1 and 2; stage 1b needs question 3; stage 1c needs questions 7 and 8; stage 2 needs question 5; stage 7 needs question 3 again for its converting profiles; stage 9 needs question 6; stage 10 needs question 4. Question 9 needs no answer before any stage. A stage whose question is not answered waits.
+
+Size says who can build a slice: **simple** is a slice a cheaper agent can build from this file and `design.md`; **hard** needs one that reads the code around it closely.
+
+Test programs: `tests/test-music.c` (the module, with a database), `tests/test-music-unit.c` (state, profiles, matching, the assignment and its distance, names, no database), `tests/test-web-music.c` (the pages), `tests/test-meta-musicbrainz.c` (the provider against a stand-in), `tests/test-music-import.c` (stage 1c, with made-up audio made by the tests), `tests/test-music-tag.c` (the helper under the sandbox), and the existing `tests/test-release.c`, `tests/test-probe-map.c`, `tests/test-indexer-newznab.c`, `tests/test-indexer-sites.c`, `tests/test-indexer-cardigann.c`, `tests/test-history-retention.c`, `tests/test-compat-notify.c` and `tests/test-web-compat.c`. Fuzz targets: `tests/fuzz/fuzz-meta-musicbrainz.c`, `tests/fuzz/fuzz-release-music.c` and `tests/fuzz/fuzz-music-tag.c`, with later stages adding theirs.
+
+Every stage also does these, which are not repeated below:
+
+- **Made-up values.** Every artist, album, track, release name, host, path and key in a test, a fixture, a fuzz seed, a commit message or a document is made up: artists such as Bo Sample, Ann Example and The Saltmere Lights, albums such as "Copperfen Nights", hosts under `example.org`, and paths such as `/music` and `/downloads`. A MusicBrainz id in a fixture is a UUID made for the tests. Audio in a test is made by the tests with `ffmpeg` (tones of the lengths a track list says), never taken from a real recording. Recorded answers of MusicBrainz keep their shape only, with every value replaced by a made-up one.
+- **The other modules.** The tests of movies, TV, Books, import, acquire, indexers, downloads, identification, requests and plugins pass unchanged, except where a stage changes a shared word on purpose and says so in its commit.
+- **The guide and the limits.** A page of the user guide for what the stage lets a person do, with what can go wrong and its **Verified** note, and the stage's known limits in `openspec/project.md` (a part "Music" under "Known limits"), in the same pull request.
+- **The shared pages.** Every shared page that lists modules or media kinds is updated, as `docs/AGENTS-contributing.md` lists them, checked against the code: it says what Music does there, or that it does nothing there yet, in one plain sentence. The modules table in `docs/README.md` gains Music's row in stage 1a, which `make check-documents` then checks.
+- **Migrations.** Made with `make new-migration`, committed with `data/schema-manifest.txt`; each new foreign key with its index.
+- **Fuzz targets.** Every parser of outside input that the stage adds has a fuzz target with seeds of every form it reads.
+- **Where to get it.** Every field that asks for a key, an account, an address or an approval of an outside service names where to get it and links straight to that page of the service, or writes out the steps when the service has no stable address for it (web-shell, "A page that asks for something of an outside service says where to get it"). Its test checks the link's address and that it carries nothing of the installation. A link's host is added to `NAMED_HOSTS` with the code that names it.
+- **Rows of actions.** Everything that can be pressed in a row of actions is a button, of the three looks, with the destructive action last and set apart (the change `action-rows`).
+- **Assumptions.** Each assumption of `design.md` that the stage depends on is checked when the stage starts, and what it came to is written into the stage's known limits or into the list's history in `design.md`.
+
+## 0. Before stage 1a
+
+- [ ] 0.1 The owner's answers to questions 1, 2, 3, 7 and 8 of `design.md`, recorded at the end of `design.md` with their date. A question not answered keeps its default only once the owner says so.
+- [ ] 0.2 The rows of "Where shared code assumes a film, a series or a book" (`design.md`) that are not marked "read" are read against the code, and the table is corrected in this change's first revision.
+
+## 1. Stage 1a: the module, MusicBrainz, the Cover Art Archive and adding albums (hard)
+
+Build:
+
+- [ ] 1.1 `AxisMetaKind` gains `album` (`src/meta/axis-meta-model.h`, where the comment says "Music adds its own later"); the provider's validation accepts a music provider (no `season`, no `find_by_external` by an outside scheme other than MusicBrainz's, a cover for `image_path`) and a music part of the provider table (an artist search, an artist, an artist's release groups, a release group search, a release group's releases with media and tracks, a release, a recording search); the branches on film, series or book in `src/meta/` answer for albums; the header's search gains a Music tab of artists and albums.
+- [ ] 1.2 Migration `music_catalogue`: the kind `album` in the checks of `meta_title`, `meta_external_id` and `meta_search`; `meta_music_group`, `meta_music_artist`, `meta_music_credit`, `meta_music_release`, `meta_music_medium`, `meta_music_track`, `meta_music_recording`; `music_artist`, `music_artist_folder`, `music_album`, `music_event`; `music_profile` with "Lossless" and "MP3 for players".
+- [ ] 1.3 `src/meta/axis-meta-musicbrainz.c`: the calls of `design.md` section 2, strict and bounded (8 MiB an answer, 1,000 bytes a string, UUIDs checked, an entry of another shape left out); browsing an artist's release groups page by page to the count the answer gives; the merged id; one queue at one request a second for the installation, a person's look-ups first; the User-Agent with `music.contact` or the project's repository address; `Retry-After` and a 503's back-off; a query cut to 200 bytes with the search syntax escaped. Its fuzz target `tests/fuzz/fuzz-meta-musicbrainz.c`, with seeds of each call's answer.
+- [ ] 1.4 The Cover Art Archive: the front of the reference release at 500 and 1200 pixels, or the group's front; its host in the provider's `image_hosts` and `archive.org` with its subdomains as the redirect hosts, at most `AXIS_HTTP_MAX_IMAGE_REDIRECTS` (two) redirects; JPEG or PNG of at most 4 MiB; served from the artwork cache. MusicBrainz's and the Cover Art Archive's hosts are added to `NAMED_HOSTS`.
+- [ ] 1.5 The reference release by the rules of `design.md` section 2 (question 1), and a release chosen by a person.
+- [ ] 1.6 A scripted session against the real MusicBrainz and the Cover Art Archive, at one request a second with the project's contact, for the calls of section 2 and the points that assumptions A1 to A8 name; its answers kept as recordings of their shape only, every value replaced by a made-up one, in `tests/fixtures/musicbrainz/recorded/`, and what each of assumptions A1 to A8 came to in `src/meta/axis-meta-musicbrainz-assumed.h` and in `design.md`.
+- [ ] 1.7 `src/modules/music/`: the module (off by default, after Books, depending on meta, indexers, downloads and quality), its settings (`music.contact`, `music.naming`, `music.default_profile`), add, edit and remove, the state worked out from facts, the switch "Get the missing songs" with its three labels, Add music, the album's page, the artist's page with its reviewed list (question 2), All, Artists, Wanted, History, Format profiles (read only until stage 1b), Music settings with the naming choice asked first, the dashboard part and the checklist item "A library folder for Music".
+- [ ] 1.8 Registration in `src/axisd/main.c`; Music in Media's second row after Books; Music's row in the modules table of `docs/README.md`.
+- [ ] 1.9 Attribution: an album's and an artist's page say that the details come from MusicBrainz, with a link to the entity, and that the cover comes from the Cover Art Archive; Music settings links to MusicBrainz's rules for its web service beside the contact.
+- [ ] 1.10 The guide page "Find and add music" (`docs/39-find-and-add-music.md`): Music settings and the naming choice, the Add page, an artist's list, what an album's page says, marked as not yet downloading. Known limits: no downloads yet; covers only of releases that have one.
+
+Tests, `music`:
+
+- [ ] 1.20 `/music/module/off-by-default`: A fresh installation.
+- [ ] 1.21 `/music/module/switched-off-keeps`: Switched off with albums.
+- [ ] 1.22 `/web/music/naming-choices`: The choices.
+- [ ] 1.23 `/music/add/from-search`: Added from a search.
+- [ ] 1.24 `/music/add/twice`: Twice.
+- [ ] 1.25 `/music/add/chosen-release`: A chosen release (the count against the chosen release here; the match at import in 3.40).
+- [ ] 1.26 `/web/music/artist-reviewed-list`: The list.
+- [ ] 1.27 `/music/artist/no-later-albums`: No later albums by themselves.
+- [ ] 1.28 `/music/switch/added-whole`: Added whole (the switch and the state here; the search in 2.17).
+- [ ] 1.29 `/music/switch/off`: Switched off.
+- [ ] 1.30 `/music/state/not-out-yet`: Not out yet.
+
+Tests, `metadata`:
+
+- [ ] 1.40 `/meta/musicbrainz/artist-release-groups`: An artist's release groups.
+- [ ] 1.41 `/meta/musicbrainz/group-releases`: A release group's releases.
+- [ ] 1.42 `/meta/musicbrainz/merged-id`: A merged id.
+- [ ] 1.43 `/meta/musicbrainz/burst`: A burst of look-ups.
+- [ ] 1.44 `/meta/musicbrainz/without-contact`: Without a contact.
+- [ ] 1.45 `/meta/musicbrainz/retry-after`: Asked to slow down.
+- [ ] 1.46 `/meta/musicbrainz/query-escaped`: Syntax in the words.
+- [ ] 1.47 `/meta/musicbrainz/other-shape`: An answer of another shape.
+- [ ] 1.48 `/meta/musicbrainz/too-large`: Too large.
+- [ ] 1.49 `/meta/musicbrainz/three-unreadable`: Three answers that cannot be read.
+- [ ] 1.50 `/meta/musicbrainz/reference-standard`: A standard and a deluxe edition.
+- [ ] 1.51 `/meta/musicbrainz/reference-not-video`: A release on video.
+- [ ] 1.52 `/meta/coverart/two-redirects`: A cover behind two redirects.
+- [ ] 1.53 `/meta/coverart/other-host`: A redirect to another host.
+- [ ] 1.54 `/meta/coverart/third-redirect`: A third redirect.
+- [ ] 1.55 `/meta/coverart/not-an-image`: Not an image.
+- [ ] 1.56 `/web/music/attribution`: An album's page.
+- [ ] 1.57 `/web/music/header-two-artists`: Two artists of one name.
+
+Tests, `web-shell`:
+
+- [ ] 1.60 `/web/music/four-media-types`: Four media types.
+- [ ] 1.61 `/web/music/checklist-item`: A checklist item.
+- [ ] 1.62 `/web/music/album-actions`: An album's actions.
+
+Review:
+
+- [ ] 1.70 The review of stage 1a by someone who did not write it, as `design.md` "Independent review" says for 1a, with its findings fixed and tested before the merge.
+
+## 2. Stage 1b: music names, the music search and the grab (hard)
+
+Build:
+
+- [ ] 2.1 `src/release/axis-release-music.c`: the music name reader of `design.md` section 5 (the scene and the tracker forms, artists, album, edition's note, year, format with bitrate, LAME quality, bit depth and sample rate, source, discs, marks of a kind, discography, image with a cue sheet, catalogue number, group), sharing the title key's folding, `axis_release_music_parse_for()` for a reading with the wanted artist; at most 512 bytes of valid UTF-8. Its fuzz target `tests/fuzz/fuzz-release-music.c`, with a seed of each row of the table in section 5.
+- [ ] 2.2 `src/modules/music/axis-music-words.c`: the rules of words for artists and titles (an article, "&" and "and", "feat.", Various Artists, an edition's note).
+- [ ] 2.3 `src/indexer/`: the query kind `music` with artist and album; `music-search` and `audio-search` and their `supportedParams` read from the capabilities; Migration `music_search` adds `music_categories` to each source (3000, 3010 and 3040 by default) and the tables `music_search`, `music_candidate`, `music_grab` and `music_blocklist`; Prowlarr's `music` type; the filter keeps music for an album's search and leaves it out of every other; a site definition whose only search mode is a music search is usable for music only. Assumptions A9 and A10 checked against the pages of Newznab, Torznab and Prowlarr.
+- [ ] 2.4 The acquire owner of music (`axis-music-search.c`): `prepare` builds the music query, a compilation by its album alone; `judge` decides by the format profile and the matching rules of section 5; the owner's reader and matcher of names in place of the film reader; a MusicBrainz id stated by an indexer as a stated identifier; the schedule and its pacing; `music.protocol` with Usenet and torrent; a manual search with every verdict and a grab by force.
+- [ ] 2.5 The format profiles of section 4 decide (question 3): order, accepted, preferred, the wait, a release that names no format, words never accepted, the size checks; the Format profiles page lets an administrator change the built-in profiles' wait and words.
+- [ ] 2.6 Readiness: a Music folder and MusicBrainz in `axis-acquire-ready.c`.
+- [ ] 2.7 The guide page gains "Why Axis chose a release" for music, with each refusal's words.
+
+Tests, `music`:
+
+- [ ] 2.10 `/music/profile/flac-before-mp3`: FLAC before MP3.
+- [ ] 2.11 `/music/profile/lower-after-wait`: A lower format after the wait.
+- [ ] 2.12 `/music/profile/size-check`: A size that does not fit the format.
+- [ ] 2.13 `/music/profile/discography`: A discography.
+- [ ] 2.14 `/music/match/other-album-same-artist`: Another album of the same artist.
+- [ ] 2.15 `/music/match/single`: A single in an album's search.
+- [ ] 2.16 `/music/match/remaster`: A remaster.
+- [ ] 2.17 `/music/schedule/pacing`: Pacing (and the search part of Added whole).
+- [ ] 2.18 `/music/schedule/twenty-searches`: Twenty searches.
+- [ ] 2.19 `/music/sources/usenet-first`: Usenet before torrents.
+- [ ] 2.20 `/music/sources/format-before-source`: A better format from a later source.
+
+Tests, `release-parsing`:
+
+- [ ] 2.30 `/release/music/scene`: A scene name.
+- [ ] 2.31 `/release/music/tracker`: A tracker name.
+- [ ] 2.32 `/release/music/two-discs`: Two discs.
+- [ ] 2.33 `/release/music/various-artists`: Various Artists.
+- [ ] 2.34 `/release/music/discography`: A discography.
+- [ ] 2.35 `/release/music/bitrate-alone`: A bitrate alone.
+- [ ] 2.36 `/release/music/too-long`: Too long.
+- [ ] 2.37 `/release/music/not-utf8`: Not UTF-8.
+- [ ] 2.38 `/release/music/table`: every row of the table in `design.md` section 5, read as the table says.
+
+Tests, `indexers`:
+
+- [ ] 2.40 `/indexer/sites/music-left-out`: Music in a feed (the existing test, unchanged).
+- [ ] 2.41 `/indexer/sites/books-out-of-film-search` and `/indexer/sites/book-search-keeps-books`: Books in a film's search, and A book's search (Books' tests, unchanged).
+- [ ] 2.42 `/indexer/sites/album-search-keeps-music`: An album's search.
+- [ ] 2.43 `/indexer/newznab/music-search-offered`: A music search offered.
+- [ ] 2.44 `/indexer/newznab/audio-search-name`: The other name of the capability.
+- [ ] 2.45 `/indexer/newznab/no-music-search`: No music search.
+- [ ] 2.46 `/indexer/newznab/music-categories-unread`: Music categories that cannot be read.
+- [ ] 2.47 `/indexer/newznab/compilation`: A compilation.
+- [ ] 2.48 `/indexer/cardigann/music-only-definition`: a definition whose only search mode is a music search is asked for albums only.
+
+## 3. Stage 1c: checking, tagging and filing an album (hard)
+
+In three pull requests: the helper's design (3.1), the helper with TagLib in the image (3.2 to 3.4), and the import (3.5 to 3.12).
+
+Build:
+
+- [ ] 3.1 The design of `axis-music-tag` written in full in `design.md` section 8 before any code: its line format on standard input, its descriptors, its self-test, its exit codes and messages, what it writes for each format (questions 7 and 8), the daemon's checks of its result, and each step of a write with what a crash at that step leaves. Reviewed by someone who did not write it, with its findings answered in `design.md`, before task 3.2 starts. Assumptions A13 to A18 and A35 to A37 checked as far as reading can check them.
+- [ ] 3.2 `clients/music-tag/`: the helper, linking TagLib's C binding, under the helpers' sandbox with the probe profile and the limits of the helper-sandbox delta; its self-test; TagLib in the image from Debian's package or a pinned submodule (A18); TagLib's licence texts and notice in the image, on Helper programs and in `COPYRIGHT`. Its fuzz target `tests/fuzz/fuzz-music-tag.c`, with seeds of MP3, FLAC, M4A, Ogg and Opus files made by the tests; `make check-music-tag-sanitizers`, as `make check-book-convert-sanitizers` is for the book converter; the build's check that `axisd` and `axis-worker` do not link TagLib.
+- [ ] 3.3 `src/probe/axis-probe-map.c`: the values of section 8 kept for audio files, under each format's names, within the bounds of the media-probe delta (A11 checked).
+- [ ] 3.4 The daemon's side of a write (`src/modules/music/axis-music-tag.c`): the copy in the volume's work area, the fields and the picture, the helper's run, the probe of its result, the check of the audio (the FLAC MD5, or a hash of the audio packets by a stream copy in the sandbox, A14 and A15), the gapless frame (A16), the rename into place through the volume write layer, the recycle folder for a replaced file, the tags' state; the job `music.tag-check`; the one notice when the helper cannot run.
+- [ ] 3.5 The import's fourth kind of run (`src/import/`): the owner says which file kinds it takes (audio), its folder kind (Music), its names and its checks; a run takes many files; the places that filter on video or on one file ask the owner. Migration `music_import`: `music_file`, `music_hold`; `music` in the checks of `import_file.kind` and `import_file.role`; the registry of each module's tables.
+- [ ] 3.6 The registry of each module's tables (`design.md` decision 17) for history's retention, the plugin triggers and the facts that notices read, with the rows of movies, TV, Books and Music; the statements for movies, TV and Books made from it give the same results, which their existing tests check; the plugin triggers on `music_grab` and `music_file`; the title kind `album` with its artist in the events, so that notices outside Axis tell of an album.
+- [ ] 3.7 `src/modules/music/axis-music-assign.c`: the cost of a file and a track, the Hungarian algorithm of Axis's own, within 200 files, 200 tracks and 50 candidates; the distance with the weights of section 6 and its grace.
+- [ ] 3.8 The import owner of music (`axis-music-import.c`): the walk to three levels and 500 files without links or archives; the probe's checks; grouping with disc folders; the candidates, refreshed when older than 7 days; the decision (take, hold, refuse) with its reasons; only what the album lacks; the matched release recorded; a grab by hand for an album In library refused.
+- [ ] 3.9 The hold and its question (`axis-music-ask.c`): the reasons `part`, `near`, `other_album` and `tags_say_other`; the answers "File these songs", "It is another album" and "Refuse this download", each with its confirmation that states the outcome; one notice for each hold, linking to it; a hold never blocks another import.
+- [ ] 3.10 Names and folders (`axis-music-names.c`): the four naming choices, disc folders, the safe names of section 7, an artist's folder that exists, a name that is taken, `cover.jpg` when the folder has none.
+- [ ] 3.11 Tagging at import: every file filed from a download is tagged from MusicBrainz and the matched release through 3.4; files already in a library are not written.
+- [ ] 3.12 Removing an album: Remove keeps the files; the second button of the danger kind moves them to the recycle folder, each with its confirmation.
+- [ ] 3.13 The test audio: a generator in `tests/tools/` that makes made-up albums as short tones with ffmpeg, in each format, with the tags a case needs, for the tests and the fuzz seeds.
+- [ ] 3.14 The guide page "Find and download music" (`docs/39-find-and-download-music.md`) replaces stage 1a's, with its **Verified** note: what a download goes through, what a held download asks, why a download is refused, how albums are named, what Axis writes into the tags it writes. Known limits: no image with a cue sheet; no archive; Fix tags not yet; a release of more than 200 tracks is held.
+
+Tests, `music`:
+
+- [ ] 3.20 `/music/import/complete`: A complete album.
+- [ ] 3.21 `/music/import/other-edition`: Another edition.
+- [ ] 3.22 `/music/import/does-not-decode`: A file that does not decode.
+- [ ] 3.23 `/music/import/lossless-claim`: A lossless claim over a lossy stream.
+- [ ] 3.24 `/music/import/cue-image`: An image with a cue sheet.
+- [ ] 3.25 `/music/import/archive`: An archive.
+- [ ] 3.26 `/music/import/only-what-lacks`: An album with some songs.
+- [ ] 3.27 `/music/import/every-song-already`: Every song already.
+- [ ] 3.28 `/music/hold/part`: Part of an album.
+- [ ] 3.29 `/music/hold/file-these`: File these songs.
+- [ ] 3.30 `/music/hold/refuse`: Refuse this download.
+- [ ] 3.31 `/music/hold/other-work-goes-on`: Other work goes on.
+- [ ] 3.32 `/music/names/one-disc`: One disc.
+- [ ] 3.33 `/music/names/two-discs`: Two discs.
+- [ ] 3.34 `/music/names/unsafe-characters`: Characters a file system refuses.
+- [ ] 3.35 `/music/names/taken`: A name that is taken.
+- [ ] 3.36 `/music/names/artist-folder`: An artist's folder that exists.
+- [ ] 3.37 `/music/setup/naming-changed`: The choice changed.
+- [ ] 3.38 `/music/state/partly-quiet`: Partly in library is quiet.
+- [ ] 3.39 `/music/state/in-library`: In library.
+- [ ] 3.40 `/music/import/chosen-release-only`: A chosen release (an import matches only the chosen release).
+- [ ] 3.41 `/web/music/remove-keeps-files`: Removing an album with files.
+- [ ] 3.42 `/web/music/remove-and-files`: Removing an album and its files.
+- [ ] 3.43 `/music/tags/downloaded`: A downloaded album is tagged.
+- [ ] 3.44 `/music/tags/audio-changed`: A result whose audio changed.
+- [ ] 3.45 `/music/tags/helper-cannot-run`: The helper cannot run.
+- [ ] 3.46 `/music/tags/library-files-untouched`: Files already in a library.
+- [ ] 3.47 `/music/notices/held`: A held download.
+- [ ] 3.48 `/music/notices/refused-none`: A refused download.
+- [ ] 3.49 `/music/import/table`: the tables of made-up albums, each with its expected decision: a missing track, an extra track, two discs, a deluxe edition, a vinyl rip with long gaps, files numbered wrongly, two album tags in one folder, a FLAC folder beside an MP3 folder, tags that name another album, a live album of the same name.
+- [ ] 3.50 `/music/assign/distance`: the assignment and the distance against hand-worked cases, with the grace for CD and vinyl.
+
+Tests, `media-probe`:
+
+- [ ] 3.60 `/probe/map/track-numbers`: The numbers of a track.
+- [ ] 3.61 `/probe/map/musicbrainz-vorbis`: MusicBrainz ids in Vorbis comments.
+- [ ] 3.62 `/probe/map/value-bounds`: A value that breaks a bound.
+- [ ] 3.63 `/probe/map/id-not-uuid`: An id that is not a UUID.
+
+Tests, `helper-sandbox`:
+
+- [ ] 3.70 `/music-tag/sandbox/allowed`: What the helper may do.
+- [ ] 3.71 The build's link check: Not linked into the daemon.
+- [ ] 3.72 `/music-tag/hostile/loop`: A hostile file.
+- [ ] 3.73 `make check-music-tag-sanitizers`: Under the sanitizers.
+- [ ] 3.74 `/music-tag/write/each-format`: the helper writes and reads back each field of section 8, `MUSICBRAINZ_ALBUMID` among them, in MP3, FLAC, M4A, Ogg and Opus (A35), and keeps ReplayGain tags.
+
+Tests, history and plugins:
+
+- [ ] 3.80 `/history/retention/music`: music's events and grabs are kept and pruned as the other modules' are; the existing tests of retention pass unchanged.
+- [ ] 3.81 `/plugins/triggers/music-grab-and-file`: a grab and a filed file of an album reach a plugin with the kind `album` and its artist.
+
+Review:
+
+- [ ] 3.90 The review of the helper's code (3.2 to 3.4) by someone who did not write it, as `design.md` "Independent review" says for 1c, before the import is built on it.
+- [ ] 3.91 The review of the import (3.5 to 3.12), with a crash at each step of a write, a full disk, a file changed between its copy and its rename, a helper that writes garbage, names from MusicBrainz that try to leave the library folder, and every table of 3.49; its findings fixed and tested.
+
+## 4. Stage 2: the player (simple)
+
+Build:
+
+- [ ] 4.1 The album's page gives each track that has a file an `<audio controls preload="none">` with one `<source>` of the file's play address and its type from the probe; a track without a file shows its title, length and "Not in the library".
+- [ ] 4.2 A track of a format that most browsers are believed not to play (`design.md` section 9) says so on its row and offers its play link.
+- [ ] 4.3 "Play in another player": a POST with the form's token that answers an `.m3u` list of the album's play links in order, each expiring as a file's play link does, not cached.
+- [ ] 4.4 One track after another: `hx-trigger="ended"` on each player, a route for the next track's player, and `autoplay` on it; the fallback (the next player appears, ready) where a browser does not start it. Tried in Chrome, Firefox and Safari, and the result for each written into the guide page (A20).
+- [ ] 4.5 The players share the preview's limit of streams at once; for administrators only (question 5). A21 and A41 checked.
+- [ ] 4.6 The guide page "Play music in Axis" (`docs/40-play-music-in-axis.md`): what plays in which browser, the outside player, and what happens when a track ends. Known limits: no transcoding; formats a browser cannot play; whether the next track starts by itself depends on the browser.
+
+Tests, `music`:
+
+- [ ] 4.10 `/web/music/player/play`: Play an album.
+- [ ] 4.11 `/web/music/player/unplayable`: A format most browsers cannot play.
+- [ ] 4.12 `/web/music/player/m3u`: Play in another player.
+- [ ] 4.13 `/web/music/player/not-admin`: Not an administrator.
+
+## 5. Stage 3: telling Navidrome (simple)
+
+Build:
+
+- [ ] 5.1 `src/compat/axis-compat-navidrome.c`: a third kind of media server through the notify layer of `src/compat/axis-compat-notify.h`; `getMusicFolders` for its libraries; the path map; `startScan` with `target=<library id>:<folder>`; a form body where `formPost` is offered; the credential (an API key, or a user name and password for the token sign-in) as a secret setting; retries as for Plex and Jellyfin. Migration `music_navidrome`.
+- [ ] 5.2 The form on Media servers: the address, the credential with where to get it (Navidrome's page about it, its host added to `NAMED_HOSTS`), the recommendation of a user made for Axis, the libraries mapped to Music folders, "Test the connection".
+- [ ] 5.3 The music module records each folder it changes (filed, tagged, renamed, removed) for the notify layer.
+- [ ] 5.4 `make check-navidrome`: a real Navidrome in a container (pinned by digest) with made-up music, as `make check-jellyfin` does, not part of `make test`; it checks A22 to A26, and what writing MusicBrainz ids into a made-up album's files does to Navidrome's ids for it.
+- [ ] 5.5 The guide page "Listen on a phone through Navidrome" (`docs/41-listen-on-a-phone-through-navidrome.md`), and `docs/21-use-plex-or-jellyfin-beside-axis.md` and `docs/15-use-axis-from-a-phone.md` updated. Known limits: Navidrome gives no evidence of devices; what Navidrome does with ids that Axis writes.
+
+Tests, `client-compatibility`:
+
+- [ ] 5.10 `/compat/navidrome/album-filed`: An album filed.
+- [ ] 5.11 `/compat/navidrome/merged`: Several changes to one folder.
+- [ ] 5.12 `/compat/navidrome/down`: Navidrome down.
+- [ ] 5.13 `/compat/navidrome/secret`: The credential is never shown.
+- [ ] 5.14 `/web/compat/navidrome-form`: The form.
+- [ ] 5.15 `/web/compat/navidrome-refused`: Testing the connection.
+
+Review:
+
+- [ ] 5.20 The review of stage 3 by someone who did not write it: the credential followed through every request, log line, page, notice and stored job; a server that answers slowly, wrongly or not at all.
+
+## 6. Stage 4: the music already there, and the import folder (hard)
+
+In two pull requests: recognition with Missing songs and Duplicates, then the import folder.
+
+- [ ] 6.1 The stage's spec deltas (`music`, `library-identification`, `import`) written from `design.md` section 11 before any code, with a scenario for each rule there.
+- [ ] 6.2 `src/modules/music/axis-music-identify.c`: the identification owner of the kind `album`: grouping, the order of evidence, sure, asked and not recognized; albums added with the switch off and `added_how` `on_disk`; artists and their folders; each file read once for each name, size and inode. Migration `music_identify`. Nothing is written to a file, which a test checks by the files' hashes and times.
+- [ ] 6.3 The job of recognition: albums with release ids first, its place kept across restarts, its progress on Music on disk, a person's searches first in MusicBrainz's queue.
+- [ ] 6.4 Music on disk (`/music/on-disk`): the progress, the albums that wait with their questions and their answers, the folders not recognized with "Search for its album"; one notice for each album that waits, grouped as the notice layer groups notices of one kind.
+- [ ] 6.5 Missing songs (`/music/missing`): the albums Partly in library that lack at most 3 songs by default, the filter, the switch on each row, "Get the missing songs" for the ticked albums with its confirmation.
+- [ ] 6.6 Duplicates: the module's hook lists two copies of one release group, with "Delete this copy" and its confirmation.
+- [ ] 6.7 The import folder for music (`src/import/axis-import-folder.c` and the watch): a Music folder of the kind import, its destination, its profile, whether it adds albums, "Tag what this folder brings in" off by default, "Clean up after filing"; settled, leased and moved as for books; checked as a download.
+- [ ] 6.8 The guide pages "Recognize the music you already have" and "Put music into an import folder", and `docs/06-identify-movies-and-series-on-disk.md` updated. Known limits: the time recognition takes at MusicBrainz's pace; folders not recognized.
+- [ ] 6.9 Tests named by the stage's scenarios, among them `/music/identify/release-id`, `/music/identify/two-groups-asked`, `/music/identify/nothing-written`, `/music/identify/switch-off`, `/music/identify/restart`, `/web/music/missing-songs`, `/music/duplicates/two-copies`, `/music/import-folder/files-an-album`, `/music/import-folder/tags-untouched`, `/music/import-folder/album-complete-already` and `/music/import-folder/missing-songs-only`.
+- [ ] 6.10 The review of stage 4 by someone who did not write it, as `design.md` "Independent review" says for 4.
+
+## 7. Stage 5: following an artist (simple)
+
+- [ ] 7.1 The stage's spec delta (`music`) written from `design.md` section 12 before any code.
+- [ ] 7.2 Migration `music_follow`: `music_follow` and `music_follow_skip`.
+- [ ] 7.3 Follow on an artist's page: the two modes, the album types (question 2), the profile and folder; "All albums" through the reviewed list.
+- [ ] 7.4 The job `music.refresh_follows`: daily, spread across the day, within `music.provider_share` of MusicBrainz's requests in an hour; new albums of the chosen types after the follow's date, with the switch on; never an album a person removed.
+- [ ] 7.5 Stop following, and Stop following and remove its albums without files, each with its confirmation.
+- [ ] 7.6 The guide page "Follow an artist". Known limits: an album appears when MusicBrainz lists it.
+- [ ] 7.7 Tests named by the stage's scenarios, among them `/music/follow/all-from-list`, `/music/follow/only-new`, `/music/follow/types`, `/music/follow/removed-not-again`, `/music/follow/share-of-budget` and `/music/follow/three-failures`.
+
+## 8. Stage 6: Fix tags, and names and folders (hard)
+
+In three pull requests: the design, Fix tags with undo, then names and folders.
+
+- [ ] 8.1 The stage's design written in full from `design.md` section 13, with its spec delta, and reviewed by someone who did not write it before any code: what a plan holds, each step of a run and what a crash leaves, the two kinds of undo, the order of a retag and a move with their rescans, what is shown to a person whose folders a Navidrome serves.
+- [ ] 8.2 Migration `music_tags`: `music_tag_plan`, `music_tag_change`, `music_move_plan`.
+- [ ] 8.3 `music.fix_tags`, off by default; the Tags card that shows differences while it is off.
+- [ ] 8.4 An album's plan, and a plan of many albums run as a job album by album; "Write these tags", "Skip this album" and "Keep as it is" with the album's list of tags to keep; the choice to clean ID3 in FLAC and APEv2 in MP3.
+- [ ] 8.5 Undo: byte for byte from the recycle folder for two days after checking the file in place, by the stored values after, of a whole run, and of renames and moves.
+- [ ] 8.6 The rename plan to the naming choice, within a volume and between volumes, with rescans after each step.
+- [ ] 8.7 "Replace this album's files with these" on a grab by hand for an album that has every song.
+- [ ] 8.8 The guide page "Fix tags, names and folders". Known limits: undo by values does not bring back a picture after two days.
+- [ ] 8.9 Tests named by the stage's scenarios, among them `/music/fix/off-by-default`, `/music/fix/preview-writes-nothing`, `/music/fix/keep-field`, `/music/fix/run-stops-album-at-error`, `/music/fix/undo-bytes`, `/music/fix/undo-values`, `/music/fix/undo-changed-file`, `/music/rename/plan`, `/music/rename/taken`, `/music/rename/rescan-order` and `/web/music/replace-files`.
+- [ ] 8.10 The review of the code by someone who did not write it, with a crash at each step of a plan and Undo after each.
+
+## 9. Stage 7: converting at import (hard)
+
+In three pull requests: the design, audio conversion of an album in the conversion layer, then the profiles and the import.
+
+- [ ] 9.1 The known limit first: why the music Space saver converted no files in a large generated library (`openspec/project.md`, "Estimates and profiles"), found on made-up music and fixed or written down.
+- [ ] 9.2 The stage's design written in full from `design.md` section 14, with its spec deltas (`music`, `conversion-execution`), and reviewed by someone who did not write it before any code: the audio plan, an album as one job of several steps, the checks of each result, what a crash at each step leaves, and where the lossless files go.
+- [ ] 9.3 The conversion layer: an audio plan for MP3 V0 and 320, Opus at 128 kbit/s and FLAC at 16 bits with dither and the rates of section 14; on the server's own worker or a conversion worker, never in the daemon's process.
+- [ ] 9.4 The checks of a result (decodes end to end, length within one frame, rate and channels, as many results as sources), the tags and cover written by the helper of stage 1c and compared by the probe, and the gapless frame and pre-skip (A16).
+- [ ] 9.5 The built-in profiles "Lossless source, kept as MP3", "Lossless source, kept as Opus" and "Lossless, kept as 16-bit FLAC", copying a profile, "Also keep the lossless files" with its Music folder, "Convert lossy releases too" behind its warning (question 3). Migration `music_convert`.
+- [ ] 9.6 The import converts before it files: the album whole or not at all; "Converting failed" with Try again; one notice after the third failure.
+- [ ] 9.7 The guide page "Keep lossless releases as MP3 or Opus". Known limits: a conversion takes a worker's time; nothing lossy is converted by default.
+- [ ] 9.8 Tests named by the stage's scenarios, among them `/conversion/audio/plan-mp3-v0`, `/conversion/audio/24-to-16`, `/conversion/audio/album-as-unit`, `/music/convert/at-import`, `/music/convert/failed-nothing-filed`, `/music/convert/tags-carried`, `/music/convert/lossless-kept-apart` and `/music/convert/no-lossy-to-lossy`.
+- [ ] 9.9 The review of the code by someone who did not write it, with an album half converted and a worker lost at each step.
+
+## 10. Stage 8: Soulseek through slskd (hard, outline)
+
+- [ ] 10.1 The revision that details the stage: read the slskd that the owner runs, with the owner's leave (its version, its key roles and its downloads folder); assumptions A27 to A29 and A39 checked; its tasks, tests and spec deltas (`music`, `downloaders`) written from `design.md` section 15.
+- [ ] 10.2 The client kind `slskd` and its form with where to get its key; the source of the module's own; the protocol `soulseek` in `music.protocol`; the checks of files from strangers; its fuzz target `fuzz-download-slskd`.
+- [ ] 10.3 The guide page "Get music from Soulseek", with sharing and slskd's own configuration.
+- [ ] 10.4 The review of stage 8 by someone who did not write it.
+
+## 11. Stage 9: single songs and missing songs (hard, outline)
+
+- [ ] 11.1 The revision that details the stage from `design.md` section 16 (question 6), with its tasks, tests and spec delta.
+- [ ] 11.2 A song wanted on its own (`music_song`), its album chosen by rank, filed into its album's folder; missing songs looked for one by one in the order of sources.
+- [ ] 11.3 The guide page "Get single songs and missing songs".
+- [ ] 11.4 The review of stage 9 by someone who did not write it.
+
+## 12. Stage 10: YouTube for single songs (hard, outline)
+
+- [ ] 12.1 The revision that details the stage from `design.md` section 17 (question 4), with its tasks, tests and spec deltas (`music`, `youtube`); assumptions A30 to A32 checked.
+- [ ] 12.2 The search written by Axis from MusicBrainz's words only, the score and its limits, the audio-only fetch kept as served and labelled.
+- [ ] 12.3 The guide page gains YouTube, with its risks and a link to YouTube's terms.
+- [ ] 12.4 The review of stage 10 by someone who did not write it.
+
+## 13. Stage 11: saving space in the library (simple, outline)
+
+- [ ] 13.1 The revision that details the stage from `design.md` section 18, with its tasks, tests and spec deltas (`conversion-runs`, `music`).
+- [ ] 13.2 Conversion runs of albums in a Music folder on the machinery of stage 7, the originals retired only after every check of the album passes.
+- [ ] 13.3 `docs/08-see-what-converting-would-save.md` and `docs/10-convert-a-whole-library.md` gain music.
+- [ ] 13.4 The review of stage 11 by someone who did not write it.
+
+## 14. Stage 12: requests for music (simple, outline)
+
+- [ ] 14.1 The revision that details the stage from `design.md` section 19, with its tasks, tests and spec deltas (`requests`, `portal`).
+- [ ] 14.2 Requests in Axis's own pages; then the portal's Music tab and the portal API, in a second pull request.
+- [ ] 14.3 `docs/20-let-other-people-ask-for-titles.md` gains music.
+- [ ] 14.4 The review of each of its two pull requests by someone who did not write it.
+
+## 15. Stage 13: listening outside the house (hard, outline)
+
+- [ ] 15.1 The stage's design from `design.md` section 20, reviewed by someone who did not write it before any code.
+- [ ] 15.2 "May listen to music"; a part of the portal API for a byte range of one file; the portal's player.
+- [ ] 15.3 The guide page "Listen to music outside the house".
+- [ ] 15.4 The review of the code by someone who did not write it.
+
+## 16. Stage 14: the Subsonic API served by Axis (hard, outline)
+
+- [ ] 16.1 The stage's design from `design.md` section 21, settling S1 to S6 with the owner, reviewed by someone who did not write it before any code; A33 and A34 checked.
+- [ ] 16.2 API keys for each app on a person's account page (`music_api_key`); the first calls; originals only; its request parser fuzzed.
+- [ ] 16.3 The guide page "Connect a phone app to Axis", with the apps tried.
+- [ ] 16.4 The review of the code by someone who did not write it.
+
+## 17. The adversarial check of the whole module (hard, before the release that carries Music, and again after stages 8 and 13)
+
+Done by someone who wrote none of the code under attack, as Books' section 12 was. What is attacked:
+
+- [ ] 17.1 A hostile audio file in every format a profile can take: a file made to crash, hang or exhaust the probe or the tag helper, tags made to break a path, to be refused by the database or to pass as another album, and a file whose stream contradicts its name.
+- [ ] 17.2 A hostile answer of MusicBrainz, the Cover Art Archive, an indexer, a download client and (from stage 8) slskd: names made to become a path outside the library folder or the name of another album's file, text made to be read as markup in a page or a notice, an answer without end, and a redirect into the local network.
+- [ ] 17.3 A person's files: every sequence that could replace, delete, move or orphan a file in a library or a download, with two imports of one album at once, the daemon stopped at each step between the check and the record of a file, a disk that fills, a library folder that goes away and comes back, and names that differ only by case or by Unicode form.
+- [ ] 17.4 The pages and forms of the module: each state-changing form without its token, from an account that is not an administrator, with the id of a film, a series or a book where an album's is expected, and the module switched off between the page and the form.
