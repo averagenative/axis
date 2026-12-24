@@ -617,6 +617,30 @@ axis_web_add_helper_card(
 GPtrArray *
 axis_web_helper_cards(AxisWeb *self);
 
+/* A module's card on a person's own account page: built on the main loop
+ * when the page is shown, for @request's person, with no I/O; %NULL for
+ * none (Send to Kindle's "Your devices", add-books-module). */
+typedef HtmxNode *(*AxisWebAccountCardFunc)(
+	HtmxRequest *request,
+	gpointer     user_data
+);
+
+/* From register_routes: the card goes with the module. */
+void
+axis_web_add_account_card(
+	AxisWeb                *self,
+	AxisWebAccountCardFunc  func,
+	gpointer                user_data
+);
+
+/* The cards of the modules that are on, for @request (transfer full:
+ * HtmxNode references). */
+GPtrArray *
+axis_web_account_cards(
+	AxisWeb     *self,
+	HtmxRequest *request
+);
+
 /**
  * AxisWebDuplicatesPart:
  * @collect: on a worker thread, never the main loop: reads what the part

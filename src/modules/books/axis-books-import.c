@@ -47,6 +47,7 @@
 #include "library/axis-library-hand.h"
 #include "library/axis-library-name.h"
 #include "modules/books/axis-books-convert.h"
+#include "modules/books/axis-books-mail.h"
 #include "release/axis-release.h"
 #include "release/axis-release-book.h"
 #include "storage/axis-storage-open.h"
@@ -728,8 +729,13 @@ link_file(
 
 	if (!one_file(conn, target, book, linked->handed_name != NULL ? "0" : file, error))
 		return FALSE;
-	if (linked->handed_name != NULL)
-		return link_handover(conn, target, linked, book, import, release, grab, error);
+	if (linked->handed_name != NULL) {
+		if (!link_handover(conn, target, linked, book, import, release, grab, error))
+			return FALSE;
+		/* A wish to send it to a Kindle ends unsent: Axis keeps no copy. */
+		axis_books_mail_handed_in(data, conn, target->owner_id);
+		return TRUE;
+	}
 	if (!no_open_handover(conn, target, book, import, error))
 		return FALSE;
 	axis_book_file_stored(linked->book, &said);
@@ -782,6 +788,14 @@ link_file(
 
 		axis_db_result_get_int64(linked_row, 0, 0, &book_file_id);
 		axis_books_convert_queue_in(data, conn, book_file_id, FALSE);
+	}
+	/* "Send to <device> when it arrives": after a savepoint, so that the
+	 * import never fails because of it (stage 2b). */
+	if (axis_db_result_get_n_rows(linked_row) > 0) {
+		gint64 book_file_id = 0;
+
+		axis_db_result_get_int64(linked_row, 0, 0, &book_file_id);
+		axis_books_mail_arrived_in(data, conn, target->owner_id, book_file_id);
 	}
 	/* (The book's history has "imported" from the import's own record of it,
 	 * through note_event().) */

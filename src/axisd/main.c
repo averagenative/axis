@@ -65,6 +65,7 @@
 #include "modules/movies/axis-movies.h"
 #include "modules/books/axis-books.h"
 #include "modules/books/axis-books-convert.h"
+#include "modules/books/axis-books-mail.h"
 #include "modules/books/axis-books-read.h"
 #include "modules/books/axis-books-source.h"
 #include "modules/tv/axis-tv.h"
@@ -716,6 +717,7 @@ static const gchar *const job_queues[] = {
 	AXIS_JOB_MAINTENANCE_QUEUE, AXIS_LIBRARY_SCAN_QUEUE, AXIS_PROBE_QUEUE, AXIS_ESTIMATE_SAMPLE_QUEUE,
 	AXIS_COMPAT_QUEUE, AXIS_META_QUEUE, AXIS_DOWNLOAD_QUEUE, AXIS_ACQUIRE_SEARCH_QUEUE, AXIS_CONVERSION_QUEUE,
 	AXIS_YOUTUBE_QUEUE, AXIS_BOOKS_CONVERT_QUEUE, AXIS_BOOKS_FETCH_QUEUE, AXIS_BOOKS_IRC_QUEUE,
+	AXIS_BOOKS_SEND_QUEUE,
 	NULL
 };
 
@@ -2494,7 +2496,9 @@ give_provider_keys(
 	} keys[] = {
 		{ "tmdb", AXIS_META_TMDB_SETTING_KEY, "TMDb's key" },
 		{ "tvdb", AXIS_META_TVDB_SETTING_KEY, "TheTVDB's key" },
-		{ "tvdb-pin", AXIS_META_TVDB_SETTING_PIN, "TheTVDB's PIN" }
+		{ "tvdb-pin", AXIS_META_TVDB_SETTING_PIN, "TheTVDB's PIN" },
+		/* Send to Kindle's mail password (add-books-module, section 6c). */
+		{ "books-smtp", "books.smtp_password", "The mail password" }
 	};
 	gboolean ok = TRUE;
 	guint i;

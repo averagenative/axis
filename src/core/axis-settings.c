@@ -436,6 +436,15 @@ value_check(
 				return FALSE;
 			}
 		}
+		/* A list's check is of each of its lines. */
+		{
+			AxisSettingValidateFunc validate = lookup_validator(info->key);
+
+			for (i = 0; validate != NULL && i < count; i++) {
+				if (!validate(value->list[i], reason))
+					return FALSE;
+			}
+		}
 		return TRUE;
 	}
 	}
