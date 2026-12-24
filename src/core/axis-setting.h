@@ -125,7 +125,7 @@ typedef struct
 /**
  * AxisSettingValidateFunc:
  * @text: a non-empty value of a string setting that passed the limits of
- *   its declaration
+ *   its declaration, or one item of a list setting's
  * @reason: (out): on refusal, a sentence fragment ("must be an http or
  *   https address") that does not contain the value
  *
@@ -141,7 +141,8 @@ typedef gboolean (*AxisSettingValidateFunc)(
 
 /**
  * axis_setting_set_validator:
- * @key: the string setting's key
+ * @key: the string setting's key, or a list setting's (each item is
+ *   checked)
  * @func: (nullable): the check; %NULL removes it
  *
  * Registers the check for @key.  Idempotent; a module calls it when it

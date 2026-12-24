@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "disc/axis-disc.h"
 #include "probe/axis-probe-json.h"
 
 /* ── Problems ───────────────────────────────────────────────────── */
@@ -242,6 +243,52 @@ check_waits(
 	return ok;
 }
 
+/* The audio check's languages: two-letter codes Axis knows, each once, only
+ * for the profile's own (add-region-rule). */
+static gboolean
+check_audio(
+	const AxisQualityProfile *profile,
+	GPtrArray                *problems
+){
+	guint i;
+	guint j;
+
+	if (profile->audio != AXIS_QUALITY_AUDIO_INSTALLATION && profile->audio != AXIS_QUALITY_AUDIO_OFF &&
+	    profile->audio != AXIS_QUALITY_AUDIO_OWN) {
+		axis_quality_problem_add(problems, "audio", "The audio check follows Region and language, is off, or names "
+			"its languages.");
+		return FALSE;
+	}
+	if (profile->audio != AXIS_QUALITY_AUDIO_OWN) {
+		if (profile->n_audio_languages != 0) {
+			axis_quality_problem_add(problems, "audio", "Languages apply only when the profile names its own.");
+			return FALSE;
+		}
+		return TRUE;
+	}
+	if (profile->n_audio_languages < 1 || profile->n_audio_languages > AXIS_QUALITY_MAX_AUDIO_LANGUAGES) {
+		axis_quality_problem_add(problems, "audio", "The audio check names 1 to 8 languages.");
+		return FALSE;
+	}
+	for (i = 0; i < profile->n_audio_languages; i++) {
+		const gchar *code = profile->audio_languages[i];
+		const gchar *two = axis_disc_language_two(code);
+
+		if (strnlen(code, sizeof(profile->audio_languages[i])) != 2 || two == NULL || strcmp(two, code) != 0) {
+			axis_quality_problem_add(problems, "audio", "A language of the audio check is a two-letter code such "
+				"as en, de or fr.");
+			return FALSE;
+		}
+		for (j = 0; j < i; j++) {
+			if (strcmp(profile->audio_languages[j], code) == 0) {
+				axis_quality_problem_add(problems, "audio", "A language of the audio check is there twice.");
+				return FALSE;
+			}
+		}
+	}
+	return TRUE;
+}
+
 gboolean
 axis_quality_profile_check(
 	const AxisQualityProfile *profile,
@@ -337,6 +384,8 @@ axis_quality_profile_check(
 		ok = FALSE;
 	}
 	if (!check_waits(profile, problems))
+		ok = FALSE;
+	if (!check_audio(profile, problems))
 		ok = FALSE;
 	if (!in_range(profile->allow_unknown, 0, 1) || !in_range(profile->allow_unwanted, 0, 1) ||
 	    !in_range(profile->upgrades, 0, 1) || !in_range(profile->upgrade_revisions, 0, 1) ||
@@ -814,6 +863,40 @@ axis_quality_profile_format_of(
 	return (gint)value;
 }
 
+/* The optional audio check (add-region-rule): absent follows Region and
+ * language; "off"; or the profile's own languages. */
+static void
+read_audio(
+	Reader             *r,
+	AxisQualityProfile *profile
+){
+	const AxisJsonNode *node = member(r, "audio");
+	guint i;
+
+	if (node == NULL)
+		return;
+	if (axis_json_type(node) == AXIS_JSON_STRING && g_strcmp0(axis_json_string(node), "off") == 0) {
+		profile->audio = AXIS_QUALITY_AUDIO_OFF;
+		return;
+	}
+	if (axis_json_type(node) != AXIS_JSON_ARRAY || axis_json_length(node) < 1 ||
+	    axis_json_length(node) > AXIS_QUALITY_MAX_AUDIO_LANGUAGES) {
+		fail(r, "audio", "This is \"off\" or a list of 1 to 8 two-letter language codes.");
+		return;
+	}
+	profile->audio = AXIS_QUALITY_AUDIO_OWN;
+	for (i = 0; i < axis_json_length(node); i++) {
+		const AxisJsonNode *item = axis_json_element(node, i);
+		const gchar *text = axis_json_type(item) == AXIS_JSON_STRING ? axis_json_string(item) : NULL;
+
+		if (text == NULL || strlen(text) != 2) {
+			fail(r, "audio", "A language of the audio check is a two-letter code such as en, de or fr.");
+			return;
+		}
+		memcpy(profile->audio_languages[profile->n_audio_languages++], text, 3);
+	}
+}
+
 gboolean
 axis_quality_profile_parse(
 	const gchar        *text,
@@ -823,7 +906,7 @@ axis_quality_profile_parse(
 ){
 	static const gchar *const known[] = {
 		"format", "qualities", "cutoff", "unknown", "unwanted", "sizes", "max_size_mb", "rules", "upgrades",
-		"players", "wait", "small", NULL
+		"players", "wait", "small", "audio", NULL
 	};
 	g_autoptr(AxisJsonDoc) doc = NULL;
 	AxisQualityProfile local;
@@ -878,6 +961,7 @@ axis_quality_profile_parse(
 	/* The optional preference for a small release: absent is off. */
 	if (member(&r, "small") != NULL)
 		read_boolean(&r, "small", &out->small_first);
+	read_audio(&r, out);
 	if (!r.ok || !axis_quality_profile_check(out, problems)) {
 		memset(out, 0, sizeof(*out));
 		return FALSE;
@@ -1039,6 +1123,22 @@ axis_quality_profile_canonical(const AxisQualityProfile *profile)
 	/* After the waits, and only when it is on. */
 	if (copy.small_first)
 		g_string_append(out, ",\"small\":true");
+	/* The audio check, last, only when it does not follow the installation
+	 * (add-region-rule); the languages in the profile's order. */
+	if (copy.audio == AXIS_QUALITY_AUDIO_OFF) {
+		g_string_append(out, ",\"audio\":\"off\"");
+	} else if (copy.audio != AXIS_QUALITY_AUDIO_INSTALLATION || copy.n_audio_languages > 0) {
+		g_string_append(out, ",\"audio\":[");
+		for (i = 0; i < copy.n_audio_languages && i < AXIS_QUALITY_MAX_AUDIO_LANGUAGES; i++) {
+			gchar code[3];
+
+			g_strlcpy(code, copy.audio_languages[i], sizeof(code));
+			if (i > 0)
+				g_string_append_c(out, ',');
+			append_string(out, code);
+		}
+		g_string_append_c(out, ']');
+	}
 	g_string_append_c(out, '}');
 	return g_string_free(out, FALSE);
 }
@@ -1114,6 +1214,30 @@ waits_words(const AxisQualityProfile *profile)
 	}
 }
 
+/* The audio check in words (add-region-rule). */
+static gchar *
+audio_words(const AxisQualityProfile *profile)
+{
+	GString *text;
+	guint i;
+
+	if (profile->audio == AXIS_QUALITY_AUDIO_OFF)
+		return g_strdup("not checked: a file is imported whatever the languages of its audio");
+	if (profile->audio != AXIS_QUALITY_AUDIO_OWN)
+		return g_strdup("as Region and language says (Settings)");
+	text = g_string_new("a file waits for you unless its audio is in ");
+	for (i = 0; i < profile->n_audio_languages && i < AXIS_QUALITY_MAX_AUDIO_LANGUAGES; i++) {
+		const gchar *name = axis_disc_language_name(profile->audio_languages[i]);
+
+		if (i > 0)
+			g_string_append(text, i + 1 == profile->n_audio_languages ? (i > 1 ? ", or " : " or ") : ", ");
+		g_string_append(text, name != NULL ? name : profile->audio_languages[i]);
+	}
+	g_string_append(text, ", in the title's original language, or says no language, whatever Region and language "
+		"says");
+	return g_string_free(text, FALSE);
+}
+
 GPtrArray *
 axis_quality_profile_describe(const AxisQualityProfile *profile)
 {
@@ -1176,6 +1300,7 @@ axis_quality_profile_describe(const AxisQualityProfile *profile)
 		fact(facts, "Within a place", g_strdup("the smaller release first, whatever its seeders or age (a release "
 			"below the minimum for its quality is never taken, and a torrent with no seeders still comes last)"));
 	fact(facts, "Waits for a better quality", waits_words(profile));
+	fact(facts, "Audio language at import", audio_words(profile));
 	return facts;
 }
 

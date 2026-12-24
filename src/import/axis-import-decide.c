@@ -12,7 +12,8 @@
  * another title (read once more without the grabbed release's group in
  * front, "grp-example.movie.2010", before it is held to: without_group()),
  * a runtime far from the title's, a quality the profile does not allow, a
- * file no better than the one in the library.  Those a person
+ * file no better than the one in the library, audio in none of the
+ * languages wanted (add-region-rule: audio_objection()).  Those a person
  * can override ("import anyway"); what cannot be decided by overriding (no
  * film, several films, a film in parts, an archive) needs the file chosen.
  */
@@ -21,6 +22,7 @@
 
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "library/axis-library-name.h"
 
 /* A file shorter than this and a quarter of the longest is clearly not the
@@ -128,6 +130,102 @@ kept_name(const gchar *name)
 		result = g_steal_pointer(&built.file);
 	axis_import_name_clear(&built);
 	return result;
+}
+
+/* ── The audio's languages (add-region-rule) ────────────────────── */
+
+/*
+ * Why @f waits for a person for its audio, in one sentence, or %NULL when it
+ * is fine or the check does not apply: off (the profile says so, or follows
+ * an installation whose check is off), no language wanted, no audio stream,
+ * no stream that states a language, or one in a wanted language or in the
+ * title's original language.  A code is read to its two-letter form (either
+ * ISO 639-2 form); one Axis does not know is a language of its own.
+ */
+static gchar *
+audio_objection(
+	const AxisImportExpect *expect,
+	const AxisImportFound  *f
+){
+	const AxisImportTarget *target = expect->target;
+	const AxisImportSettings *settings = expect->settings;
+	gchar own[AXIS_QUALITY_MAX_AUDIO_LANGUAGES][3];
+	const gchar *own_list[AXIS_QUALITY_MAX_AUDIO_LANGUAGES + 1];
+	const gchar *const *wanted;
+	gboolean profile_own = target->profile_ok && target->profile.audio == AXIS_QUALITY_AUDIO_OWN;
+	const gchar *original = axis_region_language_two(target->original_language);
+	g_autoptr(GPtrArray) heard = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *heard_words = NULL;
+	g_autofree gchar *wanted_words = NULL;
+	g_autofree gchar *unstated_words = NULL;
+	guint unstated = 0;
+	guint i;
+
+	if (f->audio_languages == NULL)
+		return NULL;
+	if (target->profile_ok && target->profile.audio == AXIS_QUALITY_AUDIO_OFF)
+		return NULL;
+	if (profile_own) {
+		guint n = MIN(target->profile.n_audio_languages, AXIS_QUALITY_MAX_AUDIO_LANGUAGES);
+
+		for (i = 0; i < n; i++) {
+			g_strlcpy(own[i], target->profile.audio_languages[i], sizeof(own[i]));
+			own_list[i] = own[i];
+		}
+		own_list[n] = NULL;
+		wanted = own_list;
+	} else {
+		if (settings == NULL || !settings->audio_check)
+			return NULL;
+		wanted = (const gchar *const *)settings->audio_languages;
+	}
+	if (wanted == NULL || wanted[0] == NULL)
+		return NULL;
+	for (i = 0; f->audio_languages[i] != NULL; i++) {
+		const gchar *said = f->audio_languages[i];
+		const gchar *two;
+		g_autofree gchar *key = NULL;
+		guint k;
+
+		if (axis_region_language_none(said)) {
+			unstated++;
+			continue;
+		}
+		two = axis_region_language_two(said);
+		key = two != NULL ? g_strdup(two) : g_ascii_strdown(said, -1);
+		if (g_strv_contains(wanted, key) || (original != NULL && strcmp(key, original) == 0))
+			return NULL;
+		for (k = 0; k < heard->len && strcmp(g_ptr_array_index(heard, k), key) != 0; k++)
+			;
+		if (k == heard->len)
+			g_ptr_array_add(heard, g_steal_pointer(&key));
+	}
+	/* Undetermined is not another language. */
+	if (heard->len == 0)
+		return NULL;
+	g_ptr_array_add(heard, NULL);
+	heard_words = axis_region_languages_words((const gchar *const *)heard->pdata, "and");
+	wanted_words = axis_region_languages_words(wanted, "or");
+	if (unstated > 0)
+		unstated_words = unstated == 1 ? g_strdup(", and one stream does not say its language") :
+			g_strdup_printf(", and %u streams do not say their language", unstated);
+	{
+		const gchar *noun = expect->owner != NULL && expect->owner->noun != NULL ? expect->owner->noun : "title";
+		const gchar *original_name = original != NULL ? axis_region_language_name(original) : NULL;
+		/* "the movie's", "the series'". */
+		g_autofree gchar *whose = g_str_has_suffix(noun, "s") ? g_strdup_printf("%s'", noun) :
+			g_strdup_printf("%s's", noun);
+		g_autofree gchar *after = NULL;
+
+		if (original == NULL)
+			after = g_strdup_printf(", and Axis does not know the %s original language", whose);
+		else if (!g_strv_contains(wanted, original))
+			after = g_strdup_printf(", or the %s original language, %s", whose, original_name != NULL ?
+				original_name : original);
+		return g_strdup_printf("Its audio is %s%s%s; %s %s%s.", heard_words, heard->len == 2 && unstated == 0 ?
+			" only" : "", unstated_words != NULL ? unstated_words : "", profile_own ? "its quality profile wants" :
+			"you want", wanted_words, after != NULL ? after : "");
+	}
 }
 
 /* ── Quality ────────────────────────────────────────────────────── */
@@ -1166,6 +1264,12 @@ check_film(
 			block(verdict, film, "runtime", TRUE, why);
 		}
 	}
+	if (film->probed && film->probe_ok) {
+		g_autofree gchar *why = audio_objection(expect, film);
+
+		if (why != NULL)
+			block(verdict, film, "audio_language", TRUE, why);
+	}
 	check_name(expect, film, verdict);
 	verdict->quality = derive_quality(expect, film, verdict->file_release, text, &fields);
 	verdict->quality_text = g_strdup(text->str);
@@ -1759,6 +1863,12 @@ plan_file(
 				"episode file is blocked only when it runs more than %d times as long, so it was not held for this.",
 				runs, unit->label, should, AXIS_IMPORT_EPISODE_LONG_TIMES);
 		}
+	}
+	if (!kept && f->probed && f->probe_ok) {
+		g_autofree gchar *why = audio_objection(expect, f);
+
+		if (why != NULL)
+			left = object(expect, f, objection, "audio_language", why) || left;
 	}
 	plan->quality = derive_quality(expect, f, plan->file_release, text, &plan->fields);
 	plan->quality_text = g_strdup(text->str);

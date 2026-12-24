@@ -131,12 +131,69 @@ The numbers on **Disk usage** fill in after the scan finishes and the file
 details have been read.
 
 The Setup guide (**System**, then **Health**, then **Setup guide**) lists
-eight steps:
+nine steps:
 **Details from TMDb**, **Disks and library folders**, **Indexers**,
-**Download clients**, **What to download**, **Media servers (Plex,
-Jellyfin)** (optional), **Letting Axis write** and **Identifying the movies
-already on disk** (optional). You do not need any of them to look at your
-library. Identifying covers movies and series, not books.
+**Download clients**, **What to download**, **Region and language**,
+**Media servers (Plex, Jellyfin)** (optional), **Letting Axis write** and
+**Identifying the movies already on disk** (optional). You do not need any
+of them to look at your library. Identifying covers movies and series, not
+books.
+
+## Choose your region and languages
+
+Axis works for one country and a list of languages, best first. A new
+installation starts with **United States** and **English**. The Setup guide
+step **Region and language** shows the three settings, and the
+**Region and language** card, first on the **Settings** page, holds them
+too:
+
+- **Region**: the country whose release dates and Discover lists TMDb gives,
+  such as **United States** or **Germany**.
+- **Languages you want**: two-letter codes, one per line, the one you want
+  most first, such as `en`, then `de`.
+- **Hold an import whose audio is in none of these languages**: **On** by
+  default. See
+  [An import that waits for its audio](05-imports-leftovers-and-cleanup-jobs.md#an-import-that-waits-for-its-audio).
+
+To change them:
+
+1. Open **System**, then **Health**, then **Setup guide**, and select
+   **Region and language**.
+2. Choose the **Region**, type the **Languages you want**, and choose
+   whether to hold an import whose audio is in none of them.
+3. Select **Save region and languages**. The guide comes back to the step
+   and says "Region and language has been saved".
+
+These settings follow the choice until you set them on their own:
+
+| Setting | Card on the Settings page | What it follows |
+| --- | --- | --- |
+| **Languages wanted in movie releases** | **Movies** | The languages you want |
+| **Languages wanted in TV releases** | **TV** | The languages you want |
+| **Languages Discover shows first** | **Discover** | The languages you want |
+| **Language (TMDb)** | **Movie and TV details** | The first language and the region, such as `en-US` |
+| **Region (TMDb)** | **Movie and TV details** | The region, such as `US` |
+| **Language (TheTVDB)** | **Movie and TV details** | The first language, such as `eng` |
+| The languages of a book format profile | **Books**, **Format profiles** | The languages you want |
+
+TMDb's language is the first language and the region only when the region
+is one of that language's own countries (English in the United States,
+German in Germany). Otherwise it is the first language alone, such as `en`
+for English in Germany.
+
+Each of those settings says on its card what it is now: "Follows Region and
+language: English", or "Set here, so Region and language does not change
+it". To set one on its own, type another value in its field and save its
+card. A card saved without a change keeps following. To follow the choice
+again, select **Follow Region and language again** under the card.
+
+An installation that was in use before this version keeps behaving as it
+did. Its **Languages you want** is empty and the audio check is off, so no
+release name and no file is checked that was not checked before, and the
+step **Region and language** is not done: "No language is chosen yet: Axis
+checks none, as before this version." The step's form is filled with
+English and the check on. Nothing changes until you select **Save region
+and languages**.
 
 ## Conversions on this server
 
@@ -161,6 +218,8 @@ out), and restart the stack.
 | "The setup token is not correct. Copy the newest one from the Axis log." | Restarting Axis prints a new token. Use the newest line. |
 | "The filesystem is mounted read-only and has no marker yet." followed by a reason, and "Mount it read-write once so that Axis can write its marker; it may be read-only after that." | Axis cannot recognize this kind of disk without a marker. Take `:ro` off its line, restart, add the disk, and then put `:ro` back. |
 | A container cannot read your files | The container user must be allowed to read your media. See [User and group](../deploy/README.md#user-and-group). On a host with SELinux enforcing, see [SELinux](../deploy/README.md#selinux). |
+| "Must be a two-letter language code on each line, such as en, de or fr" under **Languages you want** | A line is not a language that Axis knows, or has three letters. Use the two-letter code, such as `de` for German. |
+| A setting still says "Set here" after you changed **Region and language** | It was set on its own and wins. Select **Follow Region and language again** under its card. |
 
 ## Verified
 
@@ -176,3 +235,13 @@ out), and restart the stack.
   `add-volume-read-only`) is built and tested on generated data. It has not
   been seen on a real server. The example checks add a first disk through
   the web interface in every example they run.
+- **Region and language** (the change `add-region-rule`): the step of the
+  setup guide, the settings that follow it, **Follow Region and language
+  again** and the migration that leaves an installation from before as it
+  was have run in the tests only (`tests/test-region.c`,
+  `tests/test-web-setup.c`, `tests/test-web-settings.c`). The step and the
+  **Settings** page were looked at in a headless Chrome on the demo instance
+  (`tests/tools/axis-demo.c`), with made-up titles. They have not run on a
+  real server.
+  The languages TMDb is asked in were checked against a stand-in for TMDb,
+  not against the real service.

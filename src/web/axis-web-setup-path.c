@@ -19,6 +19,7 @@ static const struct
 	[AXIS_SETUP_INDEXERS] = { "indexers", AXIS_WEB_SETUP_PATH "/indexers", "Indexers", FALSE },
 	[AXIS_SETUP_CLIENTS] = { "clients", AXIS_WEB_SETUP_PATH "/clients", "Download clients", FALSE },
 	[AXIS_SETUP_QUALITY] = { "quality", AXIS_WEB_SETUP_PATH "/quality", "What to download", FALSE },
+	[AXIS_SETUP_REGION] = { "region", AXIS_WEB_SETUP_PATH "/region", "Region and language", FALSE },
 	[AXIS_SETUP_PLAYERS] = { "players", AXIS_WEB_SETUP_PATH "/players", "Media servers (Plex, Jellyfin)", TRUE },
 	[AXIS_SETUP_WRITING] = { "writing", AXIS_WEB_SETUP_PATH "/writing", "Letting Axis write", FALSE },
 	[AXIS_SETUP_EXISTING] = { "existing", AXIS_WEB_SETUP_PATH "/existing", "Identifying the movies already on disk",

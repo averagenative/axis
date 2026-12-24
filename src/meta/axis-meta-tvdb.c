@@ -7,6 +7,7 @@
 
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "meta/axis-meta-tvdb-assumed.h"
 #include "meta/axis-meta-tvdb-parse.h"
 
@@ -21,7 +22,8 @@ static const AxisSettingInfo tvdb_settings[] = {
 	  "TheTVDB's login request, and never shown again.", AXIS_SETTING_SECRET, NULL, 0, 255, 0, 0, NULL },
 	{ AXIS_META_TVDB_SETTING_LANGUAGE, AXIS_SETTING_STRING, "Language (TheTVDB)",
 	  "The language series' names, summaries and episode titles are asked for, as TheTVDB's three-letter code "
-	  "such as eng, deu or fra. Other names are kept whatever it is.", 0, DEFAULT_LANGUAGE, 3, 3, 0, 0, NULL }
+	  "such as eng, deu or fra. Other names are kept whatever it is. Follows Region and language until it is set "
+	  "here.", 0, DEFAULT_LANGUAGE, 3, 3, 0, 0, NULL }
 };
 
 static gboolean
@@ -49,6 +51,8 @@ prepare_settings(const AxisMetaProviderInfo *self)
 	axis_setting_set_validator(AXIS_META_TVDB_SETTING_KEY, secret_validate);
 	axis_setting_set_validator(AXIS_META_TVDB_SETTING_PIN, secret_validate);
 	axis_setting_set_validator(AXIS_META_TVDB_SETTING_LANGUAGE, language_validate);
+	axis_settings_follow_register(AXIS_META_TVDB_SETTING_LANGUAGE, axis_region_follow_tvdb_language,
+		AXIS_REGION_SOURCE);
 }
 
 static gchar *

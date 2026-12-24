@@ -15,6 +15,7 @@
 
 #include <string.h>
 
+#include "core/axis-region.h"
 #include "download/axis-download-sabnzbd.h"
 #include "import/axis-import.h"
 #include "indexer/axis-indexer-newznab.h"
@@ -288,7 +289,8 @@ done_text(
 	if (strcmp(done, "saved") == 0)
 		return step == AXIS_SETUP_TITLES ? "The token has been saved." : step == AXIS_SETUP_QUALITY ?
 			"The default quality profile has been saved." : step == AXIS_SETUP_PLAYERS ? "The connection has been saved." :
-			"Saved.";
+			step == AXIS_SETUP_REGION ? "Region and language has been saved: the settings that follow it use it from "
+			"now on." : "Saved.";
 	if (strcmp(done, "saved-restart") == 0)
 		return "Saved. It takes effect after the next restart.";
 	if (strcmp(done, "unchanged") == 0)
@@ -1154,7 +1156,61 @@ step_quality(
 	ADD(body, card);
 }
 
-/* ── Step 6: players ────────────────────────────────────────────── */
+/* ── Step 6: region and language ────────────────────────────────── */
+
+static void
+step_region(
+	AxisWebSetup     *self,
+	HtmxRequest      *request,
+	AxisSetupFigures *f,
+	HtmxNode         *body
+){
+	static const gchar *const keys[] = {
+		AXIS_REGION_SETTING_COUNTRY, AXIS_REGION_SETTING_LANGUAGES, AXIS_REGION_SETTING_AUDIO, NULL
+	};
+	const AxisSetupState *s = &f->states[AXIS_SETUP_REGION];
+	AxisModuleRegistry *registry = axis_web_setup_registry(self);
+	gint index = registry != NULL ? axis_module_registry_find(registry, AXIS_REGION_MODULE_ID) : -1;
+	const AxisSettingInfo *table = index >= 0 ? axis_module_registry_get_settings(registry, (guint)index) : NULL;
+	g_autoptr(GHashTable) suggested = NULL;
+	HtmxNode *card = state_card(s, AXIS_SETUP_REGION);
+	AxisWebSettingsForm form;
+
+	ADD(body, card);
+	if (s->off || table == NULL)
+		return;
+	card = card_new("Your region and your languages");
+	ADD(card, axis_web_setup_text(NULL, "One choice for the whole installation. The languages wanted in movie, TV and "
+		"book releases, the language TMDb and TheTVDB give titles and summaries in, TMDb's region, and the languages "
+		"Discover shows first follow it, unless one of them is set on its own on the Settings page, which then says "
+		"so."));
+	ADD(card, axis_web_setup_text(NULL, "With the check on, a movie or an episode whose audio is in none of your "
+		"languages, and not in the title's original language, waits for you on its import's page instead of being "
+		"filed: you import it anyway or block the release there. Nothing is deleted or replaced by the check. Audio "
+		"that does not say its language is let through."));
+	memset(&form, 0, sizeof(form));
+	form.keys = keys;
+	form.button = "Save region and languages";
+	form.return_path = axis_setup_step_path(AXIS_SETUP_REGION);
+	/* No language wanted (an installation from before): the fields are
+	 * filled with Axis's suggestion, and nothing is stored until saved. */
+	if (!s->done) {
+		suggested = g_hash_table_new(g_str_hash, g_str_equal);
+		g_hash_table_insert(suggested, (gpointer)AXIS_REGION_SETTING_COUNTRY, (gpointer)f->region_country);
+		g_hash_table_insert(suggested, (gpointer)AXIS_REGION_SETTING_LANGUAGES, (gpointer)"en");
+		g_hash_table_insert(suggested, (gpointer)AXIS_REGION_SETTING_AUDIO, (gpointer)"true");
+		form.texts = suggested;
+		ADD(card, axis_web_setup_text("help", "The form is filled with Axis's suggestion: English, and the check on. "
+			"Nothing changes until you save it."));
+	}
+	ADD(card, axis_web_settings_form_new(self->settings, request, AXIS_REGION_MODULE_ID,
+		axis_module_registry_get_name(registry, (guint)index), table, &form));
+	ADD(card, line_with_links("help", "Each setting that follows this is on the ", "/admin/settings", "Settings",
+		" page, where it says what it follows and can be set on its own.", NULL));
+	ADD(body, card);
+}
+
+/* ── Step 7: players ────────────────────────────────────────────── */
 
 static HtmxNode *
 server_check_form(
@@ -1248,7 +1304,7 @@ step_players(
 	ADD(body, card);
 }
 
-/* ── Step 7: letting Axis write ─────────────────────────────────── */
+/* ── Step 8: letting Axis write ─────────────────────────────────── */
 
 static void
 step_writing(
@@ -1279,7 +1335,7 @@ step_writing(
 	ADD(body, card);
 }
 
-/* ── Step 8: recognising what is already there ──────────────────── */
+/* ── Step 9: recognising what is already there ──────────────────── */
 
 static void
 step_existing(
@@ -1387,6 +1443,10 @@ step_intro(
 		return "Which releases of a title Axis takes: a quality profile lists the qualities it accepts, best first, "
 			"the sizes it allows, and when a better release is worth fetching over the file you have. A title gets "
 			"the default profile when it is added.";
+	case AXIS_SETUP_REGION:
+		return "The country and the languages Axis works for: which releases it takes, the language of titles and "
+			"summaries, the lists Discover shows first, and whether a file whose audio is in none of your languages "
+			"waits for you before it is filed.";
 	case AXIS_SETUP_PLAYERS:
 		return "Plex or Jellyfin, if you use one. Axis reads, and never changes, which devices play what and whether "
 			"they play it directly, so that a conversion never leaves a file your players cannot play. Finding and "
@@ -1442,6 +1502,9 @@ axis_web_setup_step_page(
 		break;
 	case AXIS_SETUP_QUALITY:
 		step_quality(self, request, f, HTMX_NODE(body));
+		break;
+	case AXIS_SETUP_REGION:
+		step_region(self, request, f, HTMX_NODE(body));
 		break;
 	case AXIS_SETUP_PLAYERS:
 		step_players(self, request, f, HTMX_NODE(body));

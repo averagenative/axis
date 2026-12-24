@@ -2735,6 +2735,86 @@ test_small_first(void)
 		cand_clear(&cands[i]);
 }
 
+/* Spec (quality-profiles, add-region-rule): a profile may switch the audio
+ * check off or name its own languages; absent, it follows Region and
+ * language, and a definition stored before is written back as it was; a
+ * list that is not of languages, a code twice or more than eight are
+ * refused. */
+static void
+test_audio_member(void)
+{
+	static const gchar *const refused[] = {
+		"\"on\"", "true", "[]", "[\"xx\"]", "[\"DE\"]", "[\"deu\"]", "[\"de\",\"de\"]", "[1]",
+		"[\"de\",\"en\",\"fr\",\"it\",\"es\",\"nl\",\"pt\",\"sv\",\"da\"]", NULL
+	};
+	AxisQualityProfile p = builtin("balanced");
+	AxisQualityProfile parsed;
+	g_autofree gchar *before = axis_quality_profile_canonical(&p);
+	g_autoptr(GPtrArray) facts = NULL;
+	gchar *text;
+	gchar *broken;
+	guint i;
+
+	/* Every definition from before follows the installation, unchanged. */
+	g_assert_cmpint(p.audio, ==, AXIS_QUALITY_AUDIO_INSTALLATION);
+	g_assert_null(strstr(before, "audio"));
+	g_assert_true(axis_quality_profile_parse(before, -1, &parsed, NULL));
+	g_assert_cmpint(parsed.audio, ==, AXIS_QUALITY_AUDIO_INSTALLATION);
+	facts = axis_quality_profile_describe(&p);
+	text = NULL;
+	for (i = 0; i < facts->len; i++) {
+		const AxisQualityFact *fact = g_ptr_array_index(facts, i);
+
+		if (g_strcmp0(fact->label, "Audio language at import") == 0)
+			text = fact->text;
+	}
+	g_assert_cmpstr(text, ==, "as Region and language says (Settings)");
+	g_clear_pointer(&facts, g_ptr_array_unref);
+
+	/* Off. */
+	p.audio = AXIS_QUALITY_AUDIO_OFF;
+	text = axis_quality_profile_canonical(&p);
+	g_assert_true(g_str_has_suffix(text, ",\"audio\":\"off\"}"));
+	g_assert_true(axis_quality_profile_parse(text, -1, &parsed, NULL));
+	g_assert_cmpint(parsed.audio, ==, AXIS_QUALITY_AUDIO_OFF);
+	g_free(text);
+
+	/* Its own languages, in their order. */
+	p.audio = AXIS_QUALITY_AUDIO_OWN;
+	p.n_audio_languages = 2;
+	memcpy(p.audio_languages[0], "de", 3);
+	memcpy(p.audio_languages[1], "en", 3);
+	text = axis_quality_profile_canonical(&p);
+	g_assert_true(g_str_has_suffix(text, ",\"audio\":[\"de\",\"en\"]}"));
+	g_assert_true(axis_quality_profile_parse(text, -1, &parsed, NULL));
+	g_assert_cmpint(parsed.audio, ==, AXIS_QUALITY_AUDIO_OWN);
+	g_assert_cmpuint(parsed.n_audio_languages, ==, 2);
+	g_assert_cmpstr(parsed.audio_languages[1], ==, "en");
+	g_free(text);
+	facts = axis_quality_profile_describe(&parsed);
+	for (i = 0; i < facts->len; i++) {
+		const AxisQualityFact *fact = g_ptr_array_index(facts, i);
+
+		if (g_strcmp0(fact->label, "Audio language at import") == 0)
+			g_assert_cmpstr(fact->text, ==, "a file waits for you unless its audio is in German or English, in the "
+				"title's original language, or says no language, whatever Region and language says");
+	}
+	g_clear_pointer(&facts, g_ptr_array_unref);
+
+	/* Refused. */
+	for (i = 0; refused[i] != NULL; i++) {
+		g_autoptr(GPtrArray) problems = axis_quality_problems_new();
+		g_autofree gchar *member = g_strdup_printf(",\"audio\":%s}", refused[i]);
+
+		broken = g_strndup(before, strlen(before) - 1);
+		text = g_strconcat(broken, member, NULL);
+		if (axis_quality_profile_parse(text, -1, &parsed, problems))
+			g_error("accepted \"audio\": %s", refused[i]);
+		g_free(broken);
+		g_free(text);
+	}
+}
+
 /* Small preferred: Small 1080p's choice first, then any other 1080p, then
  * 720p, rather than nothing; Small 1080p rejects what it takes after. */
 static void
@@ -2841,6 +2921,7 @@ main(int argc, char **argv)
 	g_test_add_func("/quality/wait/format", test_wait_format);
 	g_test_add_func("/quality/builtin/small-preferred", test_builtin_small_preferred);
 	g_test_add_func("/quality/builtin/small-first", test_small_first);
+	g_test_add_func("/quality/profile/audio", test_audio_member);
 	g_test_add_func("/quality/builtin/best-available", test_builtin_best_available);
 
 	return g_test_run();
