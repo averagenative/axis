@@ -721,6 +721,32 @@ test_history_private(
 	g_assert_null(strstr(other, "Kitchen tablet"));
 }
 
+/* Spec: From a followed series or author (the choice; its sends are
+ * test-books-kindle.c's /books/kindle/arrival-never-fails-import) */
+static void
+test_follow_wish(
+	Fixture       *fx,
+	gconstpointer  data
+){
+	gint64 follow = axis_test_library_n(fx->t, "INSERT INTO book_follow (kind, author_id, name, mode, profile_id,"
+		" root_id) SELECT 'author', (SELECT min(id) FROM meta_book_author), 'Ann Example', 'new', (SELECT min(id) FROM"
+		" book_profile), %" G_GINT64_FORMAT " RETURNING id", fx->books_root);
+	g_autofree gchar *path = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, follow);
+	g_autofree gchar *action = g_strdup_printf("%s/arrival", path);
+	g_autofree gchar *form = g_strdup_printf("device=%" G_GINT64_FORMAT "&on=yes", fx->device);
+	g_autofree gchar *body = page(fx, fx->reader, path, 200);
+	g_autofree gchar *viewer = page(fx, fx->viewer, path, 200);
+	g_autofree gchar *after = NULL;
+
+	g_assert_nonnull(strstr(body, "Send its new books to Kitchen tablet when they arrive"));
+	g_assert_null(strstr(viewer, "Send its new books"));
+	g_assert_cmpuint(post(fx, fx->reader, path, action, form, NULL, NULL), ==, 303);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM book_send_wish WHERE follow_id = %" G_GINT64_FORMAT
+		" AND user_id = 3 AND book_id IS NULL", follow), ==, 1);
+	after = page(fx, fx->reader, path, 200);
+	g_assert_nonnull(strstr(after, "Do not send its new books to Kitchen tablet"));
+}
+
 /* Spec: The Jobs page refuses Retry of a send */
 static void
 test_send_retry_elsewhere(
@@ -755,6 +781,7 @@ main(int argc, char **argv)
 	ADD_CASE("/web/books/send-state", test_send_state);
 	ADD_CASE("/web/books/history-private", test_history_private);
 	ADD_CASE("/web/jobs/send-retry-elsewhere", test_send_retry_elsewhere);
+	ADD_CASE("/books/kindle/send-when-it-arrives-series/choice", test_follow_wish);
 
 	return g_test_run();
 }

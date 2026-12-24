@@ -1598,6 +1598,45 @@ axis_books_wishes_of_follow(
 	return TRUE;
 }
 
+void
+axis_books_follow_send_clear(AxisBooksFollowSend *send)
+{
+	g_clear_pointer(&send->devices, g_ptr_array_unref);
+	g_clear_pointer(&send->wishes, g_ptr_array_unref);
+	memset(send, 0, sizeof(*send));
+}
+
+gboolean
+axis_books_follow_send_read(
+	AxisBooks            *self,
+	gint64                follow_id,
+	gint64                user_id,
+	AxisBooksFollowSend  *send,
+	GError              **error
+){
+	g_autoptr(GPtrArray) all = NULL;
+	MailSettings s;
+	guint i;
+
+	memset(send, 0, sizeof(*send));
+	mail_settings_read(self, &s);
+	send->on = mail_on(&s);
+	if (!axis_books_devices_list(self, user_id, &all, error) ||
+	    !axis_books_wishes_of_follow(self, follow_id, user_id, &send->wishes, error)) {
+		mail_settings_clear(&s);
+		return FALSE;
+	}
+	send->devices = g_ptr_array_new_with_free_func((GDestroyNotify)axis_books_device_free);
+	for (i = 0; i < all->len; i++) {
+		AxisBooksDevice *d = g_ptr_array_index(all, i);
+
+		if (device_reason(TRUE, d->state, d->address, (const gchar *const *)s.domains) == NULL)
+			g_ptr_array_add(send->devices, g_ptr_array_steal_index(all, i--));
+	}
+	mail_settings_clear(&s);
+	return TRUE;
+}
+
 /* ── An arrival ─────────────────────────────────────────────────── */
 
 /* The sends of the wishes of @book_id's file @book_file_id (one for each

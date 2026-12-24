@@ -1460,6 +1460,102 @@ handle_arrival(
 	return axis_books_web_dispatch(user_data, request, arrival_run, arrival_done, act, send_act_free);
 }
 
+/* ── A follow's own page ────────────────────────────────────────── */
+
+HtmxNode *
+axis_books_mail_follow_card(
+	HtmxRequest               *request,
+	gint64                     follow_id,
+	const AxisBooksFollowSend *send
+){
+	g_autofree gchar *action = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT "/arrival", follow_id);
+	HtmxNode *card;
+	guint i;
+
+	if (!axis_web_request_may_handle_books(request) || !send->on || send->devices == NULL)
+		return NULL;
+	card = axis_web_storage_card("Send to Kindle");
+	htmx_element_set_id(HTMX_ELEMENT(card), "send");
+	if (send->devices->len == 0) {
+		ADD(card, words_link("You have no approved device address: ", axis_web_browser_link(AXIS_BOOKS_DEVICES_PATH,
+			"add one on your devices"), "."));
+		return card;
+	}
+	ADD(card, para(NULL, "Axis can send each book that this follow adds to one of your devices once the book is "
+		"filed. A book handed to an ingest folder, or of a format that is not sent, is not sent."));
+	for (i = 0; i < send->devices->len; i++) {
+		const AxisBooksDevice *d = g_ptr_array_index(send->devices, i);
+		g_autofree gchar *value = g_strdup_printf("%" G_GINT64_FORMAT, d->id);
+		g_autofree gchar *label = NULL;
+		gboolean on = FALSE;
+		guint k;
+		HtmxNode *form;
+
+		for (k = 0; send->wishes != NULL && k < send->wishes->len; k++)
+			on = on || ((const AxisBooksDevice *)g_ptr_array_index(send->wishes, k))->id == d->id;
+		label = on ? g_strdup_printf("Do not send its new books to %s", d->name) :
+			g_strdup_printf("Send its new books to %s when they arrive", d->name);
+		form = axis_web_auth_post_form(request, action);
+		htmx_element_add_class(HTMX_ELEMENT(form), "inline-form");
+		ADD(form, axis_web_auth_hidden("device", value));
+		ADD(form, axis_web_auth_hidden("on", on ? "no" : "yes"));
+		ADD(form, axis_web_auth_button(label, "button-small"));
+		ADD(card, form);
+	}
+	return card;
+}
+
+static void
+follow_arrival_run(
+	AxisBooks *self,
+	gpointer   data
+){
+	SendAct *act = data;
+
+	(void)axis_books_wish_set(self, 0, act->book, &act->who, act->device, act->on, &act->found, &act->refused,
+		&act->error);
+}
+
+static HtmxResponse *
+follow_arrival_done(
+	AxisBooks   *self,
+	HtmxRequest *request,
+	gpointer     data
+){
+	SendAct *act = data;
+	g_autofree gchar *follow = g_strdup_printf("/books/follows/%" G_GINT64_FORMAT, act->book);
+
+	if (act->error != NULL)
+		return axis_web_internal_error(request, act->error);
+	if (!act->found)
+		return not_found(request);
+	if (act->refused != NULL)
+		return axis_web_error_respond_link(request, 409, "Not changed", act->refused, follow, "Back to the follow");
+	return axis_web_place_redirect(request, follow, NULL, "send");
+}
+
+/* (act->book holds the follow's id.) */
+static HtmxResponse *
+handle_follow_arrival(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	gint64 follow = param_number(params, "id");
+	SendAct *act;
+
+	if (follow == 0 || !axis_web_request_may_handle_books(request))
+		return not_found(request);
+	act = send_act_new(request, follow);
+	act->device = form_number(request, "device");
+	act->on = g_strcmp0(htmx_request_get_form_value(request, "on"), "no") != 0;
+	if (act->device == 0) {
+		send_act_free(act);
+		return not_found(request);
+	}
+	return axis_books_web_dispatch(user_data, request, follow_arrival_run, follow_arrival_done, act, send_act_free);
+}
+
 /* ── The notice ─────────────────────────────────────────────────── */
 
 static gboolean
@@ -1494,4 +1590,6 @@ axis_books_mail_register(
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/send", AXIS_WEB_ROUTE_DEFAULT, handle_send, self);
 	axis_web_route_full(web, HTMX_METHOD_GET, "/books/:id/sends", AXIS_WEB_ROUTE_DEFAULT, handle_sends, self);
 	axis_web_route_full(web, HTMX_METHOD_POST, "/books/:id/arrival", AXIS_WEB_ROUTE_DEFAULT, handle_arrival, self);
+	axis_web_route_full(web, HTMX_METHOD_POST, "/books/follows/:id/arrival", AXIS_WEB_ROUTE_DEFAULT,
+		handle_follow_arrival, self);
 }

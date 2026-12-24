@@ -455,6 +455,34 @@ axis_books_mail_card(
 	const AxisBooksSendOffer *offer
 );
 
+/* The card of a follow's own page: "Send its new books to <device> when they
+ * arrive", for a person who may take books (tasks 6.4 and 7.3). */
+typedef struct
+{
+	gboolean   on;	/* sending is on and set up */
+	GPtrArray *devices;	/* AxisBooksDevice: the person's approved ones */
+	GPtrArray *wishes;	/* AxisBooksDevice: those of the person's wishes for the follow */
+} AxisBooksFollowSend;
+
+void
+axis_books_follow_send_clear(AxisBooksFollowSend *send);
+
+gboolean
+axis_books_follow_send_read(
+	AxisBooks            *self,
+	gint64                follow_id,
+	gint64                user_id,
+	AxisBooksFollowSend  *send,
+	GError              **error
+);
+
+HtmxNode *
+axis_books_mail_follow_card(
+	HtmxRequest               *request,
+	gint64                     follow_id,
+	const AxisBooksFollowSend *send
+);
+
 /* ── For tests ─────────────────────────────────────────────────── */
 
 /**
