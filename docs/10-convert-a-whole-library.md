@@ -781,6 +781,8 @@ is done or paused.
   stopped this way. The card **Files skipped as the run went, and why** and
   the page of one reason's files have been checked in the tests as HTML,
   and have not been looked at in a browser.
-- A failed encode ending its conversion at once is tested with a real
-  `axis-worker` and a stand-in for ffmpeg.
+- A failed encode ending its conversion at once, and a run asking for its
+  next file at its next step after a failure and after a file that would
+  not have been smaller, are tested with a real `axis-worker` and a
+  stand-in for ffmpeg.
 - Planned and not built yet: a per-disk read limit.

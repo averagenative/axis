@@ -21,3 +21,7 @@ A worker's report that an encode failed for good, or was cancelled, SHALL end it
 #### Scenario: The report ends it
 - **WHEN** a worker reports that the encode of a conversion failed for good
 - **THEN** the conversion is failed, saying "The encode failed:" and the worker's reason, when its job is, before any tidy job runs
+
+#### Scenario: A run asks for the next file
+- **WHEN** a run with one worker asked for a file whose encode then failed for good, and the next file's encode would not have been smaller
+- **THEN** the run's next step after each result settles that file (failed, then skipped as not smaller) and, after the failure, asks for the next file, with no tidy job run

@@ -51,6 +51,7 @@
 #include "storage/axis-volume-marker.h"
 #include "storage/axis-volume-write.h"
 #include "transcode/axis-conversion.h"
+#include "transcode/axis-conversion-run.h"
 #include "transcode/axis-convert-caps.h"
 #include "transcode/axis-estimator.h"
 #include "transcode/axis-profile-store.h"
@@ -5377,6 +5378,98 @@ test_failure_ends_conversion(Fixture *fx, gconstpointer data)
 	stop_worker(fx, w);
 }
 
+/*
+ * Spec (conversion-execution): A failed encode ends its conversion at once,
+ * so a run with free workers asks for its next file at its next step.  A
+ * run of two movies with one worker: the encode of the first fails for good
+ * (stopped at the size limit before it wrote anything), and the run's next
+ * step, with no tidy and no lease run out, settles it as failed and asks for
+ * the second.  Before, the run waited for the tidy job (up to 15 minutes).
+ * The second would not have been smaller (the size limit, with output
+ * written): the step after its result settles it too, skipped as not
+ * smaller, and the run is finished, the failure in a row not counted again.
+ */
+static void
+test_run_next_after_failure(Fixture *fx, gconstpointer data)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *flag = NULL;
+	g_autofree gchar *ffmpeg = NULL;
+	g_autofree gchar *statement = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *settled = NULL;
+	AxisConversionRunStepReport report;
+	AxisConversionRuns *runs;
+	AxisTestWorker *w;
+	guint number;
+	gint64 conversion;
+	gint64 run = 0;
+
+	SKIP_UNLESS_READY(fx);
+	flag = g_build_filename(fx->t->dir, "fail-how", NULL);
+	ffmpeg = axis_test_failing_ffmpeg(fx->t->dir, flag);
+	axis_test_storage_write(flag, "XFSZ");
+	w = start_worker_with(fx, ffmpeg);
+	add_movie(fx, "movie.mkv", &number);
+	add_movie(fx, "movie.mkv", &number);
+	runs = axis_conversion_runs_new(fx->conv);
+	if (!axis_conversion_runs_create(runs, AXIS_CONVERSION_RUN_MOVIES, NULL, 0, 0, revision_of(fx, "space_saver"), "root",
+	                                 &run, &error) ||
+	    !axis_conversion_runs_build_list(runs, run, NULL, &error))
+		g_error("the run: %s", error->message);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT, run), ==, 2);
+	if (!axis_conversion_runs_start(runs, run, AXIS_CONVERSION_TRIAL, FALSE, "root", &error))
+		g_error("the start: %s", error->message);
+	g_assert_true(axis_conversion_runs_step(runs, &report, &error));
+	g_assert_no_error(error);
+	/* One worker: one file at a time. */
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND state = 'asked'", run), ==, 1);
+	first = axis_test_library_q(fx->t, "SELECT rel_path FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run);
+	conversion = axis_test_library_n(fx->t, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND state = 'asked'", run);
+	statement = g_strdup_printf("SELECT state FROM job WHERE id = %" G_GINT64_FORMAT, job_of(fx, conversion));
+	if (!axis_test_wait_query(fx->t->db, statement, "failed", LONG_WAIT_MS))
+		g_error("the encode of conversion %" G_GINT64_FORMAT " did not fail; the worker's log:\n%s", conversion,
+			axis_test_worker_get_log(w));
+	/* The next step: the first is settled, the second asked. */
+	g_assert_true(axis_conversion_runs_step(runs, &report, &error));
+	g_assert_no_error(error);
+	settled = axis_test_library_q(fx->t, "SELECT state || ' ' || coalesce(reason_code, '') FROM conversion_run_entry"
+		" WHERE run_id = %" G_GINT64_FORMAT " AND conversion_id = %" G_GINT64_FORMAT, run, conversion);
+	g_assert_cmpstr(settled, ==, "failed failed");
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT count(*) FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND state = 'asked'", run), ==, 1);
+	second = axis_test_library_q(fx->t, "SELECT rel_path FROM conversion_run_entry WHERE run_id = %" G_GINT64_FORMAT
+		" AND state = 'asked'", run);
+	g_assert_nonnull(second);
+	g_assert_cmpstr(second, !=, first);
+	g_assert_cmpint(axis_test_library_n(fx->t, "SELECT failed_in_row FROM conversion_run WHERE id = %" G_GINT64_FORMAT,
+		run), ==, 1);
+	/* The second: not smaller, from the worker; the first encode has ended,
+	 * so the stand-in's new way is the second's. */
+	axis_test_storage_write(flag, "toolarge 1000");
+	conversion = axis_test_library_n(fx->t, "SELECT conversion_id FROM conversion_run_entry WHERE run_id = %"
+		G_GINT64_FORMAT " AND state = 'asked'", run);
+	wait_state(fx, w, conversion, "rejected");
+	g_assert_true(axis_conversion_runs_step(runs, &report, &error));
+	g_assert_no_error(error);
+	g_clear_pointer(&settled, g_free);
+	settled = axis_test_library_q(fx->t, "SELECT state || ' ' || coalesce(reason_code, '') FROM conversion_run_entry"
+		" WHERE run_id = %" G_GINT64_FORMAT " AND conversion_id = %" G_GINT64_FORMAT, run, conversion);
+	g_assert_cmpstr(settled, ==, "skipped not_smaller");
+	g_clear_pointer(&settled, g_free);
+	settled = axis_test_library_q(fx->t, "SELECT state || ' ' || failed_in_row || ' ' || refused_in_row FROM"
+		" conversion_run WHERE id = %" G_GINT64_FORMAT, run);
+	g_assert_cmpstr(settled, ==, "finished 1 0");
+	g_assert_cmpint(g_unlink(flag), ==, 0);
+	stop_worker(fx, w);
+	axis_conversion_runs_unref(runs);
+}
+
 /* A daemon of the release before not-smaller-not-failed: it refuses a
  * result that says an encode was stopped as not smaller, as its parser
  * does for a member it does not have. */
@@ -7675,6 +7768,7 @@ main(int argc, char **argv)
 	ADD("encoder-crash-pauses", test_encoder_crash_pauses);
 	ADD("encoder-long-progress", test_encoder_long_progress);
 	ADD("not-smaller", test_not_smaller);
+	ADD("run-next-after-failure", test_run_next_after_failure);
 	ADD("failure-ends-conversion", test_failure_ends_conversion);
 	ADD("not-smaller-earlier-daemon", test_not_smaller_earlier_daemon);
 	ADD("quick-checks", test_quick_checks);
