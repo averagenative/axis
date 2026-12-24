@@ -594,6 +594,8 @@ static const struct
 	{ "POST", "/admin/notices/1", "name=Phone&url=https%3A%2F%2Fntfy.example.com%2Fother" },
 	{ "POST", "/admin/notices/1/remove", "confirm=yes" },
 	{ "POST", "/admin/notices/1/test", "" },
+	{ "POST", "/admin/notices/1/off", "" },
+	{ "POST", "/admin/notices/1/on", "" },
 	{ "POST", "/admin/notices/settings", "axis_address=https%3A%2F%2Faxis.example.com&timeout=9" }
 };
 
@@ -1548,6 +1550,126 @@ test_test_to_one(Fixture *fx, gconstpointer data)
 	g_assert_cmpuint(post(fx, "/admin/notices/2/test", "", &refused), ==, 409);
 	assert_has(refused, "Webhook notifier is not on, so nothing can be sent.");
 	g_assert_cmpuint(requests_of(a) + requests_of(b), ==, 2);
+	server_free(a);
+	server_free(b);
+}
+
+/* Spec: Switch off.  A destination can be switched off and on again, by
+ * an administrator and with the session's token, and nothing but that
+ * changes. */
+static void
+test_switch_off(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *first = url_of(a);
+	g_autofree gchar *second = url_of(b);
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *location = NULL;
+	g_autofree gchar *page = NULL;
+	g_autofree gchar *phone = NULL;
+	g_autofree gchar *desk = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *tested = NULL;
+	g_autofree gchar *token = token_of(fx, fx->user);
+	g_autofree gchar *on_page = NULL;
+	webhook_on(fx);
+	destination(fx, 1, "Desk", first, "download.failed");
+	destination(fx, 2, "Phone", second, "download.failed");
+	before = stored(fx);
+	page = get(fx, fx->admin, "/admin/notices", 200);
+	assert_has(page, "action=\"/admin/notices/2/off\"");
+	assert_has(page, "Switch off");
+	assert_lacks(page, "Switch on");
+	assert_has(page, "it gets only what happens from then on");
+	/* Not by one who is not an administrator, nor without the token. */
+	g_assert_cmpuint(post_with(fx, fx->user, "/admin/notices/2/off", "", token, NULL, NULL), ==, 403);
+	g_assert_cmpuint(post_with(fx, fx->admin, "/admin/notices/2/off", "", NULL, NULL, NULL), ==, 403);
+	g_clear_pointer(&kept, g_free);
+	kept = axis_test_plugins_data(&fx->p, ID, "off:2");
+	g_assert_cmpstr(kept, ==, "");
+	/* One that is not there. */
+	g_assert_cmpuint(post(fx, "/admin/notices/3/off", "", NULL), ==, 404);
+	g_assert_cmpuint(post_to(fx, "/admin/notices/2/off", "", &location), ==, 303);
+	assert_has(location, "/admin/notices?done=off");
+	g_clear_pointer(&page, g_free);
+	page = get(fx, fx->admin, location, 200);
+	assert_has(page, "The destination is switched off.");
+	phone = row_of(page, "Phone");
+	assert_has(phone, "Off since ");
+	assert_has(phone, " UTC, by root");
+	assert_lacks(phone, "Nothing sent yet");
+	assert_has(phone, "action=\"/admin/notices/2/on\"");
+	assert_has(phone, "Switch on");
+	desk = row_of(page, "Desk");
+	assert_has(desk, "Nothing sent yet");
+	assert_has(desk, "action=\"/admin/notices/1/off\"");
+	/* Its settings are as they were. */
+	{
+		g_autofree gchar *after = stored(fx);
+
+		g_assert_cmpstr(after, ==, before);
+	}
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices switched off: destination=2 by=root *"), ==, 1);
+	/* A test still goes to it, and says that it is off. */
+	g_assert_cmpuint(post(fx, "/admin/notices/2/test", "", &tested), ==, 200);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	assert_has(tested, "This destination is off, so only this test was sent.");
+	/* Not switched on by one who may not, nor without the token. */
+	g_assert_cmpuint(post_with(fx, fx->user, "/admin/notices/2/on", "", token, NULL, NULL), ==, 403);
+	g_assert_cmpuint(post_with(fx, fx->admin, "/admin/notices/2/on", "", NULL, NULL, NULL), ==, 403);
+	g_clear_pointer(&kept, g_free);
+	kept = axis_test_plugins_data(&fx->p, ID, "off:2");
+	assert_has(kept, "\"by\":\"root\"");
+	/* Switched off twice keeps the first time. */
+	{
+		g_autofree gchar *again = NULL;
+		g_autofree gchar *now = NULL;
+		g_autofree gchar *row = NULL;
+
+		put_answer(fx, 2, "{\"time\": 1964995200, \"event\": \"download.failed\", \"test\": false, \"text\": \"The server "
+			"answered 204.\"}");
+		g_assert_cmpuint(post(fx, "/admin/notices/2/off", "", NULL), ==, 303);
+		now = axis_test_plugins_data(&fx->p, ID, "off:2");
+		g_assert_cmpstr(now, ==, kept);
+		again = get(fx, fx->admin, "/admin/notices", 200);
+		row = row_of(again, "Phone");
+		assert_lacks(row, "The server answered 204");
+	}
+	g_clear_pointer(&location, g_free);
+	g_assert_cmpuint(post_to(fx, "/admin/notices/2/on", "", &location), ==, 303);
+	assert_has(location, "/admin/notices?done=on");
+	on_page = get(fx, fx->admin, location, 200);
+	assert_has(on_page, "The destination is switched on.");
+	g_clear_pointer(&phone, g_free);
+	phone = row_of(on_page, "Phone");
+	assert_lacks(phone, "Off since");
+	assert_has(phone, "The server answered 204, ");
+	assert_has(phone, "action=\"/admin/notices/2/off\"");
+	g_clear_pointer(&kept, g_free);
+	kept = axis_test_plugins_data(&fx->p, ID, "off:2");
+	g_assert_cmpstr(kept, ==, "");
+	g_assert_cmpuint(axis_test_log_count(G_LOG_LEVEL_MASK, "audit: notices switched on: destination=2 by=root *"), ==, 1);
+	/* Removed while off: the next destination in its place is on. */
+	g_assert_cmpuint(post(fx, "/admin/notices/2/off", "", NULL), ==, 303);
+	g_assert_cmpuint(post(fx, "/admin/notices/2/remove", "confirm=yes", NULL), ==, 303);
+	g_clear_pointer(&kept, g_free);
+	kept = axis_test_plugins_data(&fx->p, ID, "off:2");
+	g_assert_cmpstr(kept, ==, "");
+	g_assert_cmpuint(post(fx, "/admin/notices/2/off", "", NULL), ==, 404);
+	/* A value left in an empty place, by the plugin's own page or a crash, is not the next one's. */
+	{
+		const gchar *params[3] = { ID, "off:2", "{}" };
+
+		g_assert_true(axis_db_pool_exec(fx->p.pool, "INSERT INTO plugin_data (plugin_id, key, value) VALUES ($1, $2, $3)",
+			3, params, NULL, NULL));
+	}
+	g_assert_cmpuint(post(fx, "/admin/notices/new", "name=Watch&kind=Gotify&url=https%3A%2F%2Fgotify.example.com%2F"
+		"message&events%3Ashown=yes&events%3Aattention.raised=yes", NULL), ==, 303);
+	g_clear_pointer(&kept, g_free);
+	kept = axis_test_plugins_data(&fx->p, ID, "off:2");
+	g_assert_cmpstr(kept, ==, "");
+	g_assert_cmpuint(requests_of(a), ==, 0);
 	server_free(a);
 	server_free(b);
 }
@@ -2526,6 +2648,7 @@ main(int argc, char **argv)
 	ADD("matrix", NULL, test_matrix);
 	ADD("secrets-not-shown", NULL, test_secrets_not_shown);
 	ADD("test-to-one", NULL, test_test_to_one);
+	ADD("switch-off", NULL, test_switch_off);
 	ADD("remove", NULL, test_remove);
 	ADD("five-at-most", NULL, test_five_at_most);
 	ADD("forged-form", NULL, test_forged_form);

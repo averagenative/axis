@@ -1939,6 +1939,96 @@ test_webhook_test_to_one(Fixture *fx, gconstpointer data)
 	server_free(b);
 }
 
+/* The page's off:N, written as the page writes it. */
+static void
+switch_off(Fixture *fx, guint n)
+{
+	g_autofree gchar *sql = g_strdup_printf("INSERT INTO plugin_data (plugin_id, key, value) VALUES ('webhook', 'off:%u',"
+		" '{\"time\": 1964995200, \"by\": \"root\"}') ON CONFLICT (plugin_id, key) DO NOTHING", n);
+
+	axis_test_db_exec(fx->db, sql);
+}
+
+static void
+switch_on(Fixture *fx, guint n)
+{
+	g_autofree gchar *sql = g_strdup_printf("DELETE FROM plugin_data WHERE plugin_id = 'webhook' AND key = 'off:%u'", n);
+
+	axis_test_db_exec(fx->db, sql);
+}
+
+/* Spec (plugins): A destination that is switched off is sent nothing and has
+ * nothing held for it, and the others are sent as ever; switched on, it gets
+ * what happens from then on and not what happened in between. */
+static void
+test_webhook_switched_off(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *kept = NULL;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "JSON", "download.failed");
+	destination(fx, 2, b, "JSON", "download.failed");
+	switch_off(fx, 1);
+	emit(fx, "download.failed", "download:1", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 0);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	/* Done with it, as with a destination that is not there. */
+	state = last_state(fx);
+	g_assert_cmpstr(state, ==, "done");
+	kept = one(fx, "SELECT count(*) FROM plugin_data WHERE plugin_id = 'webhook' AND key LIKE 'tmp:%'");
+	g_assert_cmpstr(kept, ==, "0");
+	/* Switched on: from then on. */
+	switch_on(fx, 1);
+	g_assert_cmpuint(requests_of(a), ==, 0);
+	emit(fx, "download.failed", "download:2", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 2);
+	/* Off again: the next is not sent, and the one before stays sent. */
+	switch_off(fx, 1);
+	emit(fx, "download.failed", "download:3", "{}");
+	(void)axis_test_plugins_deliver(fx);
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 3);
+	server_free(a);
+	server_free(b);
+}
+
+/* Spec (plugins): A test that names a destination that is off is sent, and
+ * says that it is off; a test to every destination leaves it out and says so. */
+static void
+test_webhook_switched_off_test(Fixture *fx, gconstpointer data)
+{
+	Server *a = server_new();
+	Server *b = server_new();
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *none = NULL;
+
+	webhook_ready(fx);
+	destination(fx, 1, a, "JSON", "download.failed");
+	destination(fx, 2, b, "JSON", "download.failed");
+	set_of(fx, 1, "name", "Chat");
+	switch_off(fx, 1);
+	g_assert_true(axis_plugin_manager_test_to(fx->manager, "webhook", "attention.raised", "1", NULL, &text, NULL));
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	assert_has(text, "Chat: The server answered 204. This destination is off, so only this test was sent.");
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.finished", &all, NULL));
+	g_assert_cmpuint(requests_of(a), ==, 1);
+	g_assert_cmpuint(requests_of(b), ==, 1);
+	g_assert_cmpstr(all, ==, "Chat: Off, so no test was sent. Destination 2: The server answered 204.");
+	switch_off(fx, 2);
+	g_assert_true(axis_plugin_manager_test(fx->manager, "webhook", "download.finished", &none, NULL));
+	g_assert_cmpuint(requests_of(a) + requests_of(b), ==, 2);
+	g_assert_cmpstr(none, ==, "Chat: Off, so no test was sent. Destination 2: Off, so no test was sent.");
+	server_free(a);
+	server_free(b);
+}
+
 /* A destination in use that cannot be used keeps the plugin from starting, and
  * the reason names it. */
 static void
@@ -3254,6 +3344,28 @@ test_webhook_group_longest(Fixture *fx, gconstpointer data)
 	server_free(s);
 }
 
+/* Spec (plugins): What is held back for a destination that is switched off
+ * is dropped, not sent when it is switched on again. */
+static void
+test_webhook_switched_off_held(Fixture *fx, gconstpointer data)
+{
+	Server *s = grouped(fx, "ntfy", "download.failed");
+
+	failed_at(fx, 1, "incomplete", FALSE, AT0);
+	failed_at(fx, 2, "incomplete", FALSE, AT0 + 10);
+	failed_at(fx, 3, "incomplete", FALSE, AT0 + 20);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	g_assert_cmpuint(held_windows(fx), ==, 1);
+	switch_off(fx, 1);
+	tick_at(fx, AT0 + 1000);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	g_assert_cmpuint(held_windows(fx), ==, 0);
+	switch_on(fx, 1);
+	tick_at(fx, AT0 + 2000);
+	g_assert_cmpuint(requests_of(s), ==, 1);
+	server_free(s);
+}
+
 /* Spec (plugins): What is held is in the plugin's store, and a new start
  * sends it. */
 static void
@@ -3660,6 +3772,9 @@ main(
 	ADD("webhook/will-not-change", test_webhook_will_not_change);
 	ADD("webhook/own-events", test_webhook_own_events);
 	ADD("webhook/test-to-one", test_webhook_test_to_one);
+	ADD("webhook/switched-off", test_webhook_switched_off);
+	ADD("webhook/switched-off/test", test_webhook_switched_off_test);
+	ADD("webhook/switched-off/held", test_webhook_switched_off_held);
 	ADD("webhook/wrong-destination", test_webhook_wrong_destination);
 	ADD("webhook/notice-on-discord", test_webhook_notice_on_discord);
 	ADD("webhook/ended-reason", test_webhook_ended_reason);

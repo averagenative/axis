@@ -25,6 +25,15 @@
  *     the page gives the destination it adds in place N, which it deletes
  *     when it removes that destination.  The plugin neither reads nor writes
  *     a key that begins with "place:".
+ *   - off:N in the plugin's store is the page's, like place:N: while it is
+ *     there (a JSON object with "time" and "by", which the plugin does not
+ *     read), destination N is switched off.  Nothing is sent to it and no
+ *     event is held back for it, so that when it is switched on again it gets
+ *     only what happens from then on.  What the grouping holds for it is
+ *     dropped at the next tick.  A test to it that names it is still sent,
+ *     and says that it is off; a test to every destination leaves it out and
+ *     says so.  The page deletes the value when it switches the destination
+ *     on or removes it.  The plugin neither writes nor deletes it.
  *   - The checks of activate(), with address_problem() and matrix_problem():
  *     the page makes the same checks, word for word, before it saves, from a
  *     copy of its own (a plugin links nothing of Axis).  A check changed or
@@ -158,6 +167,20 @@ in_use(
 	g_autofree gchar *url = setting_of(host, "url", n);
 
 	return *url != '\0';
+}
+
+/* Whether the page switched destination @n off (off:N of the store).  An
+ * answer that data_get() cannot give is "not off": the destination is sent
+ * the event, as it was before the switch existed. */
+static gboolean
+is_off(
+	const AxisPluginHost *host,
+	guint                 n
+){
+	g_autofree gchar *key = g_strdup_printf("off:%u", n);
+	g_autofree gchar *value = host->data_get(host, key);
+
+	return value != NULL;
 }
 
 /* What destination @n is called where the plugin says what happened: its
@@ -1799,7 +1822,8 @@ flush_window(
 
 /* What destination @n holds that is due, sent; and the windows that are
  * closed, removed.  All of it at once when the destination no longer groups,
- * and none of it, with a word in the log, when it has no address any more.
+ * and none of it, with a word in the log, when it has no address any more or
+ * is switched off.
  * %FALSE when the time of the tick ran out. */
 static gboolean
 flush_destination(
@@ -1814,6 +1838,7 @@ flush_destination(
 	gint64 quiet = seconds_of(host, "group_quiet", n);
 	gint64 longest = seconds_of(host, "group_wait", n);
 	gboolean grouped = groups_by_title(host, n);
+	gboolean gone = FALSE;
 	gsize count = 0;
 	guint dropped = 0;
 	guint i;
@@ -1821,15 +1846,17 @@ flush_destination(
 	g_mutex_lock(&holding);
 	list = list_read(host, n);
 	groups = g_key_file_get_groups(list, &count);
-	if (count > 0 && !in_use(host, n)) {
+	if (count > 0)
+		gone = !in_use(host, n) || is_off(host, n);
+	if (gone) {
 		for (i = 0; groups[i] != NULL; i++) {
 			dropped += (guint)number_of(list, groups[i], "held");
 			window_drop(host, n, list, groups[i]);
 		}
 		g_mutex_unlock(&holding);
 		if (dropped > 0) {
-			g_autofree gchar *said = g_strdup_printf("destination %u has no address any more: %u event%s held back "
-				"for it %s dropped", n, dropped, dropped == 1 ? "" : "s", dropped == 1 ? "was" : "were");
+			g_autofree gchar *said = g_strdup_printf("destination %u has no address any more or is switched off: "
+				"%u event%s held back for it %s dropped", n, dropped, dropped == 1 ? "" : "s", dropped == 1 ? "was" : "were");
 
 			host->log(host, G_LOG_LEVEL_MESSAGE, said);
 		}
@@ -1925,11 +1952,24 @@ event(
 	for (n = 1; n <= DESTINATIONS && *only == '\0'; n++) {
 		g_autofree gchar *chosen = setting_of(host, "events", n);
 
-		if (in_use(host, n) && (call->test || has_line(chosen, call->name)))
-			wanted |= 1u << n;
+		if (!in_use(host, n) || !(call->test || has_line(chosen, call->name)))
+			continue;
+		/* One that is switched off is sent nothing, and nothing is kept for
+		 * it: it is done with the event as one that is not there. */
+		if (is_off(host, n)) {
+			if (call->test) {
+				g_autofree gchar *name = name_of(host, n);
+
+				g_ptr_array_add(parts, g_strdup_printf("%s: Off, so no test was sent.", name));
+			}
+			continue;
+		}
+		wanted |= 1u << n;
 	}
 	if (wanted == 0) {
-		if (call->test)
+		if (call->test && parts->len > 0)
+			tell(host, parts);
+		else if (call->test)
 			host->reason(host, "No address is set.");
 		return TRUE;
 	}
@@ -1984,6 +2024,13 @@ event(
 			took = status >= 200 && status < 300;
 			/* It will not take it later either: not worth an hour of trying. */
 			final = took || status == 400 || status == 401 || status == 403 || status == 404 || status == 410;
+		}
+		/* A test that names a destination that is off is sent, and says so. */
+		if (call->test && *only != '\0' && is_off(host, n)) {
+			g_autofree gchar *said = g_strdup_printf("%s This destination is off, so only this test was sent.", text);
+
+			g_free(text);
+			text = g_steal_pointer(&said);
 		}
 		all_took = all_took && took;
 		settled.took &= ~(1u << n);
