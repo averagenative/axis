@@ -718,7 +718,13 @@ test_add_from_search(Fixture *fx, gconstpointer data)
 	axis_test_reply_clear(&reply);
 	reply = get_as(fx, fx->admin, "/music/profiles");
 	g_assert_cmpuint(reply.status, ==, 200);
-	assert_contains(reply.body, "Lossless (new albums take it)");
+	/* New albums take MP3 first (the owner, 2026-12-25); Lossless stays a
+	 * choice. */
+	assert_contains(reply.body, "MP3 first (new albums take it)");
+	assert_contains(reply.body, "MP3 V0, MP3 320");
+	assert_contains(reply.body, "FLAC, FLAC 24-bit, MP3 V2");
+	assert_contains(reply.body, "MP3 first prefers MP3 V0 and MP3 320");
+	assert_lacks(reply.body, "Lossless (new albums take it)");
 	assert_contains(reply.body, "FLAC, FLAC 24-bit, ALAC, ALAC 24-bit");
 	assert_contains(reply.body, "MP3 for players");
 	axis_test_reply_clear(&reply);
@@ -2281,7 +2287,7 @@ test_refusals(Fixture *fx, gconstpointer data)
 	g_assert_cmpint(axis_music_naming_get(fx->music), ==, AXIS_MUSIC_NAMING_ALBUM_YEAR);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_album WHERE get_missing AND chosen_release_id IS NULL"
-		" AND profile_id = (SELECT id FROM music_profile WHERE name = 'Lossless')"), ==, 1);
+		" AND profile_id = (SELECT id FROM music_profile WHERE name = 'MP3 first')"), ==, 1);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_event"), ==, 1);
 	g_assert_cmpint(query_int(fx, RELEASES_PENDING), ==, 0);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"), ==, 0);

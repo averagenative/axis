@@ -61,8 +61,8 @@ static const AxisSettingInfo settings_table[] = {
 	  "How Axis names an album's folder and its files in a Music folder. The choice applies to what Axis files from "
 	  "then on: nothing already in a library is renamed or moved.", 0, "album-year", 0, 0, 0, 0, naming_values },
 	{ AXIS_MUSIC_SETTING_DEFAULT_PROFILE, AXIS_SETTING_INTEGER, "Format profile of new albums",
-	  "The format profile an album takes when none is chosen, by its number on Format profiles; 0 for the first "
-	  "built-in one, Lossless.", 0, "0", 0, G_MAXINT32, 0, 0, NULL },
+	  "The format profile an album takes when none is chosen, by its number on Format profiles; 0 for the built-in "
+	  "one that new albums take, MP3 first.", 0, "0", 0, G_MAXINT32, 0, 0, NULL },
 	{ AXIS_MUSIC_SETTING_CONTACT, AXIS_SETTING_STRING, "Contact for MusicBrainz",
 	  "An e-mail address or a web page by which MusicBrainz can reach the person who runs this Axis. Axis names it "
 	  "in each request to MusicBrainz, as MusicBrainz's rules for programs ask; without one it names the Axis "
@@ -1003,8 +1003,10 @@ axis_music_default_profile(
 	const gchar *params[1];
 
 	params[0] = chosen;
+	/* The profile the setting names, else the built-in one marked for new
+	 * albums (MP3 first), else the first built-in one. */
 	if (!axis_db_pool_exec(self->pool, "SELECT id FROM music_profile WHERE id = $1::bigint OR built_in"
-	        " ORDER BY id = $1::bigint DESC, id LIMIT 1", 1, params, &result, error))
+	        " ORDER BY id = $1::bigint DESC, new_albums DESC, id LIMIT 1", 1, params, &result, error))
 		return 0;
 	return axis_db_result_get_n_rows(result) == 1 ? int_at(result, 0, 0) : 0;
 }

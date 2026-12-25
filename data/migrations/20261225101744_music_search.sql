@@ -23,6 +23,11 @@
 --    the grab an event is about (as book_event has them).
 --  - music_profile.kept_as: the conversion targets of design.md section 4
 --    besides "fetched" (stage 7 converts; nothing does yet).
+--  - music_profile.new_albums and the built-in profile "MP3 first" (the
+--    owner's decision of 2026-12-25): MP3 V0 and MP3 320 preferred, FLAC
+--    and FLAC 24-bit, then MP3 V2, taken only after its wait of 7 days
+--    without a preferred one.  New albums take it when the setting
+--    music.default_profile names no profile; "Lossless" stays a choice.
 --  - indexer_source.music_categories: the categories an album is asked in
 --    at a native indexer whose capabilities cannot be read (3000, 3010 and
 --    3040); the capabilities' own music categories are used when they can
@@ -38,7 +43,9 @@
 -- (kept in the catalogue, no rewrite); checks dropped and added NOT VALID,
 -- then validated (a read of each table under a lock that lets reads and
 -- writes go on).  The new tables' foreign keys take a SHARE ROW EXCLUSIVE
--- lock on music_album and download for the moment they are created.
+-- lock on music_album and download for the moment they are created.  The
+-- index of the profile new albums take is built on music_profile, a table
+-- of three rows that only the Format profiles page writes, in a moment.
 
 -- ── Indexers ────────────────────────────────────────────────────────
 
@@ -74,6 +81,21 @@ ALTER TABLE music_profile DROP CONSTRAINT music_profile_kept_as;
 ALTER TABLE music_profile ADD CONSTRAINT music_profile_kept_as CHECK (cardinality(kept_as) = cardinality(formats)
 	AND kept_as <@ ARRAY['fetched', 'MP3 V0', 'MP3 320', 'Opus 128', 'FLAC 16-bit']::text[]) NOT VALID;
 ALTER TABLE music_profile VALIDATE CONSTRAINT music_profile_kept_as;
+
+-- ── The built-in profile new albums take ────────────────────────────
+
+-- At most one profile is the one new albums take when the setting names
+-- none (axis_music_default_profile()).
+ALTER TABLE music_profile ADD COLUMN new_albums boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX music_profile_new_albums ON music_profile (new_albums) WHERE new_albums;
+
+-- MP3 needs no converting to play everywhere (the owner, 2026-12-25: "I
+-- prefer mp3 v0/320 now, so we don't have to convert").  A lossless release
+-- is taken only when no preferred MP3 comes within the wait, and MP3 V2
+-- after it, as "MP3 for players" places it.
+INSERT INTO music_profile (name, formats, preferred, kept_as, wait_days, built_in, new_albums) VALUES
+	('MP3 first', ARRAY['MP3 V0', 'MP3 320', 'FLAC', 'FLAC 24-bit', 'MP3 V2'], 2,
+	 ARRAY['fetched', 'fetched', 'fetched', 'fetched', 'fetched'], 7, true, true);
 
 -- ── An album's searches ─────────────────────────────────────────────
 

@@ -449,7 +449,8 @@ axis_music_profile_change(
 );
 
 /* The default profile's id: music.default_profile when it names one, else
- * the first built-in one. */
+ * the built-in one marked for new albums (MP3 first), else the first
+ * built-in one. */
 gint64
 axis_music_default_profile(
 	AxisMusic  *self,

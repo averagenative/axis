@@ -263,6 +263,17 @@ lossless_rules(AxisMusicRules *rules)
 	rules->name = "Lossless";
 }
 
+/* The built-in profile "MP3 first" of migration music_search, which new
+ * albums take (the owner, 2026-12-25). */
+static void
+mp3_first_rules(AxisMusicRules *rules)
+{
+	static const gchar *const formats[] = { "MP3 V0", "MP3 320", "FLAC", "FLAC 24-bit", "MP3 V2", NULL };
+
+	rules_of(rules, formats, NULL, 2, 7);
+	rules->name = "MP3 first";
+}
+
 static void
 test_rules_read(void)
 {
@@ -500,6 +511,67 @@ test_profile_lower_after_wait(void)
 	g_assert_nonnull(strstr(reason(other.verdict, 0)->text, "MP3 V2"));
 }
 
+/*
+ * "MP3 first": MP3 V0 and MP3 320 are preferred, V0 first; FLAC, then FLAC
+ * 24-bit, then MP3 V2 are taken only once the wait is over without a
+ * preferred one, and an MP3 V0 still ranks above a FLAC after it.
+ */
+static void
+test_profile_mp3_first(void)
+{
+	static const gchar v0_name[] = "Bo Sample - Copperfen Nights (2019) [MP3 V0]";
+	static const gchar flac_name[] = "Bo Sample - Copperfen Nights (2019) [FLAC]";
+	AxisMusicRules rules;
+	gint64 since = NOW_US - 7 * DAY_US;
+	g_auto(Judged) v0 = { NULL };
+	g_auto(Judged) mp3 = { NULL };
+	g_auto(Judged) flac = { NULL };
+	g_auto(Judged) flac_later = { NULL };
+	g_auto(Judged) depth_later = { NULL };
+	g_auto(Judged) v2_later = { NULL };
+	g_auto(Judged) v0_later = { NULL };
+
+	mp3_first_rules(&rules);
+	judge(&v0, &rules, v0_name, AXIS_MUSIC_CATEGORY_ANY, 100 * MIB, 0, NOW_US);
+	judge(&mp3, &rules, "Bo Sample - Copperfen Nights (2019) [MP3 320]", AXIS_MUSIC_CATEGORY_ANY, 105 * MIB, 0,
+		NOW_US);
+	judge(&flac, &rules, flac_name, AXIS_MUSIC_CATEGORY_ANY, 300 * MIB, 0, NOW_US);
+	/* Both MP3s are preferred, V0 first. */
+	g_assert_true(v0.verdict->accepted);
+	g_assert_true(v0.judged.preferred);
+	g_assert_cmpuint(v0.verdict->keys.tier, ==, 0);
+	g_assert_true(mp3.verdict->accepted);
+	g_assert_true(mp3.judged.preferred);
+	g_assert_cmpuint(mp3.verdict->keys.tier, ==, 1);
+	/* FLAC waits on the first search. */
+	g_assert_false(flac.verdict->accepted);
+	g_assert_false(flac.verdict->safety);
+	g_assert_false(flac.judged.preferred);
+	g_assert_cmpuint(flac.verdict->reasons->len, ==, 1);
+	g_assert_cmpstr(reason(flac.verdict, 0)->code, ==, "wait");
+	g_assert_nonnull(strstr(reason(flac.verdict, 0)->text, "waits 7 days for MP3 V0, MP3 320"));
+	g_assert_cmpuint(v0.verdict->keys.tier, <, flac.verdict->keys.tier);
+
+	/* The wait over: FLAC, FLAC 24-bit and MP3 V2 are accepted, in that
+	 * order, and an MP3 V0 still comes first. */
+	judge(&flac_later, &rules, flac_name, AXIS_MUSIC_CATEGORY_ANY, 300 * MIB, since, NOW_US);
+	judge(&depth_later, &rules, "Bo Sample - Copperfen Nights (2019) [FLAC 24-96]", AXIS_MUSIC_CATEGORY_ANY,
+		900 * MIB, since, NOW_US);
+	judge(&v2_later, &rules, "Bo Sample - Copperfen Nights (2019) [MP3 V2]", AXIS_MUSIC_CATEGORY_ANY, 70 * MIB, since,
+		NOW_US);
+	judge(&v0_later, &rules, v0_name, AXIS_MUSIC_CATEGORY_ANY, 100 * MIB, since, NOW_US);
+	g_assert_true(flac_later.verdict->accepted);
+	g_assert_cmpint(flac_later.verdict->wait_until_us, ==, 0);
+	g_assert_cmpuint(flac_later.verdict->keys.tier, ==, 2);
+	g_assert_true(depth_later.verdict->accepted);
+	g_assert_cmpuint(depth_later.verdict->keys.tier, ==, 3);
+	g_assert_true(v2_later.verdict->accepted);
+	g_assert_cmpuint(v2_later.verdict->keys.tier, ==, 4);
+	g_assert_true(v0_later.verdict->accepted);
+	g_assert_cmpuint(v0_later.verdict->keys.tier, <, flac_later.verdict->keys.tier);
+	g_assert_cmpint(axis_quality_keys_compare(&v0_later.verdict->keys, &flac_later.verdict->keys, NULL), <, 0);
+}
+
 static void
 test_profile_size_check(void)
 {
@@ -640,6 +712,7 @@ main(int argc, char **argv)
 	g_test_add_func("/music/format/kept-and-words", test_kept_and_words);
 	g_test_add_func("/music/profile/flac-before-mp3", test_profile_flac_before_mp3);
 	g_test_add_func("/music/profile/lower-after-wait", test_profile_lower_after_wait);
+	g_test_add_func("/music/profile/mp3-first", test_profile_mp3_first);
 	g_test_add_func("/music/profile/size-check", test_profile_size_check);
 	g_test_add_func("/music/profile/discography", test_profile_discography);
 	g_test_add_func("/music/profile/unstated-and-words", test_profile_unstated_and_words);

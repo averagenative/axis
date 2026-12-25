@@ -2314,6 +2314,7 @@ column	music_profile.formats	type=text[]	null=no	default=	identity=	generated=
 column	music_profile.id	type=bigint	null=no	default=	identity=always	generated=
 column	music_profile.kept_as	type=text[]	null=no	default=	identity=	generated=
 column	music_profile.name	type=text	null=no	default=	identity=	generated=
+column	music_profile.new_albums	type=boolean	null=no	default=false	identity=	generated=
 column	music_profile.preferred	type=integer	null=no	default=	identity=	generated=
 column	music_profile.refused_words	type=text[]	null=no	default='{}'::text[]	identity=	generated=
 column	music_profile.unstated_ok	type=boolean	null=no	default=false	identity=	generated=
@@ -4390,6 +4391,7 @@ index	music_grab.music_grab_download	unique=no	definition=USING btree (download_
 index	music_grab.music_grab_hand_failed	unique=no	definition=USING btree (album_id, id) WHERE ((set_aside = 'hand'::text) AND (close_reason = ANY (ARRAY['failed'::text, 'stalled'::text, 'gone'::text, 'not_taken'::text, 'fake'::text])))	valid=yes
 index	music_grab.music_grab_one_open	unique=yes	definition=USING btree (album_id) WHERE (closed_at IS NULL)	valid=yes
 index	music_grab.music_grab_search	unique=no	definition=USING btree (search_id) WHERE (search_id IS NOT NULL)	valid=yes
+index	music_profile.music_profile_new_albums	unique=yes	definition=USING btree (new_albums) WHERE new_albums	valid=yes
 index	music_search.music_search_album	unique=no	definition=USING btree (album_id, id DESC)	valid=yes
 index	music_search.music_search_unfinished	unique=no	definition=USING btree (started_at) WHERE (finished_at IS NULL)	valid=yes
 index	plugin_delivery.plugin_delivery_event	unique=no	definition=USING btree (event_id)	valid=yes

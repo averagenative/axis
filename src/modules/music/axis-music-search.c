@@ -802,7 +802,7 @@ own_versus(
 	case AXIS_QUALITY_KEY_SCORE:
 		return g_strdup("naming every disc of the album");
 	case AXIS_QUALITY_KEY_PROTOCOL:
-		return g_strdup("the kind of source preferred in Music settings");
+		return g_strdup("the kind of source preferred in Settings");
 	case AXIS_QUALITY_KEY_AVAILABILITY:
 		if (a->protocol == AXIS_DOWNLOAD_TORRENT)
 			return g_strdup_printf("seeders: %d against %d", a->availability, b->availability);

@@ -355,11 +355,14 @@ torrents(
 }
 
 /* Copperfen Nights by Bo Sample stored from the stand-in MusicBrainz, its
- * releases too, and added with the Music folder (the default profile,
- * Lossless): the album's id.  Nothing is searched at the add. */
+ * releases too, and added with the Music folder and the format profile
+ * @profile (0: the one new albums take, MP3 first): the album's id.
+ * Nothing is searched at the add. */
 static gint64
-copperfen(Fixture *fx)
-{
+copperfen_as(
+	Fixture *fx,
+	gint64   profile
+){
 	g_autoptr(GError) error = NULL;
 	AxisMetaSearchAnswer answer;
 	AxisMusicAdd add;
@@ -375,6 +378,7 @@ copperfen(Fixture *fx)
 	memset(&add, 0, sizeof(add));
 	add.title_id = title;
 	add.root_id = fx->root_id;
+	add.profile_id = profile;
 	g_assert_true(axis_music_add(fx->music, &add, "root", &album, &error));
 	g_assert_no_error(error);
 	g_assert_cmpint(album, >, 0);
@@ -382,6 +386,14 @@ copperfen(Fixture *fx)
 	g_assert_no_error(error);
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM job WHERE kind = '" AXIS_MUSIC_SEARCH_KIND "'"), ==, 0);
 	return album;
+}
+
+/* Copperfen Nights added with the profile "Lossless", which most of these
+ * tests are about. */
+static gint64
+copperfen(Fixture *fx)
+{
+	return copperfen_as(fx, query_int(fx, "SELECT id FROM music_profile WHERE name = 'Lossless'"));
 }
 
 static AxisAcquireSearchReport
@@ -485,6 +497,39 @@ grabbed(
 #define MP3_320 "Bo Sample - Copperfen Nights (2019) [MP3 320]"
 #define MP3_V0 "Bo Sample - Copperfen Nights (2019) [MP3 V0]"
 
+/* The album's open grab, a Usenet one of @release, finishes at its client:
+ * its files are put where the client says, and the downloads are polled
+ * and followed.  The client's reference of the download. */
+static gchar *
+finish_grab(
+	Fixture     *fx,
+	gint64       album,
+	const gchar *release,
+	gint64       bytes
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *place = g_build_filename(fx->disk, "downloads", "complete", release, NULL);
+	g_autofree gchar *file = g_build_filename(place, "01 - Example Song.flac", NULL);
+	g_autofree gchar *path = g_strdup_printf("/data/downloads/complete/%s", release);
+	AxisAcquireFollowReport follow;
+	AxisDownloadPollReport poll;
+	gchar *ref = q(fx, "SELECT d.client_ref FROM music_grab g JOIN download d ON d.id = g.download_id"
+		" WHERE g.album_id = %" G_GINT64_FORMAT " AND g.closed_at IS NULL", album);
+
+	g_assert_nonnull(ref);
+	g_assert_cmpint(g_mkdir_with_parents(place, 0755), ==, 0);
+	g_assert_true(g_file_set_contents(file, "not really audio", -1, &error));
+	g_assert_true(axis_downloads_add_path_map(fx->downloads, fx->nzb_client, "/data/downloads", fx->volume_id,
+		"downloads", &error));
+	g_assert_no_error(error);
+	axis_test_download_fake_set(fx->fake, ref, "completed", bytes, path, NULL);
+	g_assert_true(axis_downloads_poll_client(fx->downloads, fx->nzb_client, NULL, &poll, &error));
+	g_assert_no_error(error);
+	g_assert_true(axis_music_run_follow(fx->music, &follow, &error));
+	g_assert_no_error(error);
+	return ref;
+}
+
 /* ── The format profile (2.10, 2.11) ────────────────────────────── */
 
 /*
@@ -509,7 +554,6 @@ test_flac_before_mp3(Fixture *fx, gconstpointer data)
 	g_autofree gchar *kinds = NULL;
 	AxisAcquireSearchReport report;
 	AxisAcquireFollowReport follow;
-	AxisDownloadPollReport poll;
 	const AxisAcquireCandidate *c;
 	gint64 album;
 
@@ -549,24 +593,7 @@ test_flac_before_mp3(Fixture *fx, gconstpointer data)
 
 	/* It finishes: To import, the grab open and marked completed, the
 	 * download at its client. */
-	ref = q(fx, "SELECT d.client_ref FROM music_grab g JOIN download d ON d.id = g.download_id"
-		" WHERE g.album_id = %" G_GINT64_FORMAT, album);
-	g_assert_nonnull(ref);
-	{
-		g_autofree gchar *place = g_build_filename(fx->disk, "downloads", "complete", FLAC, NULL);
-		g_autofree gchar *file = g_build_filename(place, "01 - Example Song.flac", NULL);
-
-		g_assert_cmpint(g_mkdir_with_parents(place, 0755), ==, 0);
-		g_assert_true(g_file_set_contents(file, "not really audio", -1, &error));
-		g_assert_true(axis_downloads_add_path_map(fx->downloads, fx->nzb_client, "/data/downloads", fx->volume_id,
-			"downloads", &error));
-		g_assert_no_error(error);
-	}
-	axis_test_download_fake_set(fx->fake, ref, "completed", FLAC_BYTES, "/data/downloads/complete/" FLAC, NULL);
-	g_assert_true(axis_downloads_poll_client(fx->downloads, fx->nzb_client, NULL, &poll, &error));
-	g_assert_no_error(error);
-	g_assert_true(axis_music_run_follow(fx->music, &follow, &error));
-	g_assert_no_error(error);
+	ref = finish_grab(fx, album, FLAC, FLAC_BYTES);
 	g_assert_cmpint(state_of(fx, album, &reason), ==, AXIS_ALBUM_TO_IMPORT);
 	g_assert_nonnull(strstr(reason, "finished downloading. It stays where the download client put it"));
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab WHERE closed_at IS NULL AND completed_at IS NOT"
@@ -635,6 +662,105 @@ test_lower_after_wait(Fixture *fx, gconstpointer data)
 	grab = grabbed(fx, album);
 	g_assert_cmpstr(grab, ==, MP3_V0 "|MP3 V0|usenet");
 	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_DOWNLOADING);
+}
+
+/*
+ * The owner's decision of 2026-12-25: new albums take "MP3 first".  An
+ * album added with no profile named takes it.  Of an MP3 V0, an MP3 320 and
+ * a FLAC release, the MP3 V0 one is grabbed at once, the MP3 320 one is
+ * accepted after it, and the FLAC one waits for the profile's wait.
+ */
+static void
+test_mp3_first(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *v0 = nzb_item(MP3_V0, "v1", 1, 3010, V0_BYTES);
+	g_autofree gchar *mp3 = nzb_item(MP3_320, "m1", 2, 3010, MP3_BYTES);
+	g_autofree gchar *flac = nzb_item(FLAC, "f1", 3, 3040, FLAC_BYTES);
+	g_autofree gchar *items = g_strconcat(flac, mp3, v0, NULL);
+	g_autofree gchar *profile = NULL;
+	g_autofree gchar *grab = NULL;
+	g_autoptr(GPtrArray) found = NULL;
+	AxisAcquireSearchReport report;
+	const AxisAcquireCandidate *c;
+	gint64 album;
+
+	(void)data;
+	album = copperfen_as(fx, 0);
+	profile = q(fx, "SELECT p.name FROM music_album a JOIN music_profile p ON p.id = a.profile_id WHERE a.id = %"
+		G_GINT64_FORMAT, album);
+	g_assert_cmpstr(profile, ==, "MP3 first");
+	usenet(fx, items);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	found = releases(fx, album, FALSE);
+	g_assert_cmpuint(found->len, ==, 3);
+	c = release_named(found, MP3_V0);
+	g_assert_true(c->accepted);
+	g_assert_cmpuint(c->rank, ==, 1);
+	c = release_named(found, MP3_320);
+	g_assert_true(c->accepted);
+	g_assert_cmpuint(c->rank, ==, 2);
+	c = release_named(found, FLAC);
+	g_assert_false(c->accepted);
+	g_assert_false(c->safety);
+	g_assert_true(has_reason(c, "wait", "waits 7 days for MP3 V0, MP3 320"));
+	grab = grabbed(fx, album);
+	g_assert_cmpstr(grab, ==, MP3_V0 "|MP3 V0|usenet");
+}
+
+/*
+ * "MP3 first" with a FLAC release alone: it waits for the profile's wait,
+ * and then the FLAC release is grabbed.  Once it has finished, an MP3 V0
+ * release found later is not taken, by the scheduler or by Search now:
+ * nothing Axis has is replaced.
+ */
+static void
+test_mp3_first_flac_after_wait(Fixture *fx, gconstpointer data)
+{
+	g_autofree gchar *flac = nzb_item(FLAC, "f1", 3, 3040, FLAC_BYTES);
+	g_autofree gchar *v0 = nzb_item(MP3_V0, "v1", 1, 3010, V0_BYTES);
+	g_autofree gchar *both = g_strconcat(flac, v0, NULL);
+	g_autofree gchar *grab = NULL;
+	g_autofree gchar *ref = NULL;
+	g_autoptr(GError) error = NULL;
+	AxisAcquireSearchReport report;
+	AxisMusicScheduleReport schedule;
+	gint64 album;
+
+	(void)data;
+	album = copperfen_as(fx, 0);
+	usenet(fx, flac);
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "waiting");
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_WANTED);
+	/* Seven days on, still no MP3: the FLAC one. */
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET waiting_since = now() - interval '7 days 1 hour',"
+		" next_search_at = NULL");
+	report = search(fx, album, "scheduled");
+	g_assert_cmpstr(report.outcome, ==, "grabbed");
+	grab = grabbed(fx, album);
+	g_assert_cmpstr(grab, ==, FLAC "|FLAC|usenet");
+	ref = finish_grab(fx, album, FLAC, FLAC_BYTES);
+	g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_TO_IMPORT);
+
+	/* An MP3 V0 release comes later: nothing takes it. */
+	{
+		g_autofree gchar *feed = axis_test_newznab_feed(both, 0, 0, 0, 0);
+
+		axis_test_newznab_set_search(fx->nzb, NULL, feed);
+	}
+	report = search(fx, album, "scheduled");
+	g_assert_nonnull(report.skipped);
+	report = search(fx, album, "manual");
+	g_assert_nonnull(report.skipped);
+	axis_test_db_exec(fx->t->db, "UPDATE music_album SET next_search_at = NULL");
+	g_assert_true(axis_music_run_schedule(fx->music, &schedule, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(schedule.queued, ==, 0);
+	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 1);
+	g_assert_true(axis_test_download_fake_has(fx->fake, ref));
+	g_assert_cmpuint(axis_test_download_fake_count(fx->fake, "remove", NULL), ==, 0);
 }
 
 /* ── The matching rules (2.14 to 2.16) ──────────────────────────── */
@@ -709,7 +835,7 @@ test_other_album_same_artist(Fixture *fx, gconstpointer data)
  * Spec (music): A single in an album's search.  A release of the artist and
  * the title that carries the mark SINGLE is refused as another kind of
  * release; it may be grabbed by force (a fixed rule a person can set
- * aside).
+ * aside), from Search by hand.
  */
 static void
 test_single(Fixture *fx, gconstpointer data)
@@ -735,6 +861,37 @@ test_single(Fixture *fx, gconstpointer data)
 		"Nights is an album"));
 	g_assert_true(axis_acquire_force_allowed(c, NULL));
 	g_assert_cmpint(query_int(fx, "SELECT count(*) FROM music_grab"), ==, 0);
+
+	/* Search by hand lists it with its verdict; its grab by force says what
+	 * becomes of the download, and is made. */
+	report = search(fx, album, "list");
+	g_assert_cmpstr(report.outcome, ==, "listed");
+	{
+		g_autoptr(GPtrArray) listed = releases(fx, album, TRUE);
+		g_autoptr(AxisAcquireHandPreview) preview = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *grab = NULL;
+		AxisAcquireForceTicks ticks;
+		AxisAcquireHandGrabbed done;
+		const AxisAcquireCandidate *one = release_named(listed, single);
+
+		g_assert_true(axis_music_force_preview(fx->music, album, one->id, &preview, &error));
+		g_assert_no_error(error);
+		g_assert_null(preview->refused);
+		g_assert_nonnull(preview->import_text);
+		g_test_message("import: %s", preview->import_text);
+		g_assert_nonnull(strstr(preview->import_text, "it stays where the download client put it"));
+		memset(&ticks, 0, sizeof(ticks));
+		ticks.checked = TRUE;
+		ticks.digest = preview->digest;
+		memset(&done, 0, sizeof(done));
+		g_assert_true(axis_music_grab_by_force(fx->music, album, one->id, &ticks, "root", &done, NULL, &error));
+		g_assert_no_error(error);
+		grab = q(fx, "SELECT release_name || '|' || manual || '|' || coalesce(set_aside, '') FROM music_grab"
+			" WHERE album_id = %" G_GINT64_FORMAT, album);
+		g_assert_cmpstr(grab, ==, "Bo_Sample-Copperfen_Nights-SINGLE-WEB-2019-GRP|true|hand");
+		g_assert_cmpint(state_of(fx, album, NULL), ==, AXIS_ALBUM_DOWNLOADING);
+	}
 }
 
 /*
@@ -974,6 +1131,8 @@ main(int argc, char *argv[])
 
 	AXIS_TEST_ADD_DB_CASE("/music/profile/flac-before-mp3", Fixture, NULL, test_flac_before_mp3);
 	AXIS_TEST_ADD_DB_CASE("/music/profile/lower-after-wait", Fixture, NULL, test_lower_after_wait);
+	AXIS_TEST_ADD_DB_CASE("/music/profile/mp3-first", Fixture, NULL, test_mp3_first);
+	AXIS_TEST_ADD_DB_CASE("/music/profile/mp3-first-flac-after-wait", Fixture, NULL, test_mp3_first_flac_after_wait);
 	AXIS_TEST_ADD_DB_CASE("/music/match/other-album-same-artist", Fixture, NULL, test_other_album_same_artist);
 	AXIS_TEST_ADD_DB_CASE("/music/match/single", Fixture, NULL, test_single);
 	AXIS_TEST_ADD_DB_CASE("/music/match/remaster", Fixture, NULL, test_remaster);
