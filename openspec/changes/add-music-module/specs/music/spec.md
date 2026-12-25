@@ -236,23 +236,35 @@ An album's files SHALL be named by the naming choice, with the artist as the alb
 - **THEN** the album goes into that folder
 
 ### Requirement: Axis tags what it downloads, and nothing else unless asked
-Axis SHALL write the tags of every file it files from a download, from MusicBrainz and the matched release, through the helper `axis-music-tag` on a copy in the volume's work area, and SHALL place the result only after the probe finds the same codec, channels, sample rate and duration, and the audio is found unchanged. It SHALL keep every tag it does not own, and SHALL NOT change a tag of a file already in a library unless an administrator switched Fix tags on and a person approved the plan. When the helper cannot run, a download's files SHALL be filed as they came with their tags pending, and one notice for administrators SHALL name the helper and link to Helper programs. A file whose tags are pending SHALL be tagged by the daily tag check once the helper runs.
+While the setting "Write tags at import" is on, which it is by default, Axis SHALL write the tags of every song it files from a download, from MusicBrainz and the matched release, with ffmpeg by a stream copy into the song's temporary file in the album's folder, and SHALL give that file the song's name only after the written file has the same streams, each with the same codec, header, packets and packet hashes, the same start and duration, the same chapters, decodes cleanly, reads back the fields as written, and keeps every other tag of the download's file. Otherwise it SHALL file the download's file as it came, say why in one line on the album's page, and raise one notice only when every song the import filed was filed without tags for a reason. It SHALL NOT change a file already in a library unless an administrator switched Fix tags on and a person approved the plan. With the setting off, songs SHALL be filed as they came, without a line or a notice.
 
 #### Scenario: A downloaded album is tagged
-- **WHEN** a download of "Copperfen Nights" is taken
-- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers, the album artist and the front cover, and keeps its ReplayGain tags
+- **WHEN** a download of "Copperfen Nights" in MP3, FLAC, Ogg Vorbis or Opus is taken
+- **THEN** each filed file carries the album's MusicBrainz release, release group and recording ids, its track and disc numbers with their totals, the album artist and the title, and keeps its ReplayGain tags, its pictures and its audio packets
+
+#### Scenario: An M4A album
+- **WHEN** a download of "Copperfen Nights" in M4A without freeform tags is taken
+- **THEN** each filed file carries its title, artist, album artist, album, track and disc numbers and date, and no MusicBrainz id
 
 #### Scenario: A result whose audio changed
-- **WHEN** the helper's result for a FLAC file has an MD5 of its audio other than the original's
-- **THEN** the result is discarded, the file is filed as it came with its tags pending, and the album's page says why
+- **WHEN** the file ffmpeg wrote for a song has an audio packet other than the download's
+- **THEN** the written file is removed, the download's file is filed as it came, and the album's page says "Filed without tags:" with the song and why
 
-#### Scenario: The helper cannot run
-- **WHEN** the helper cannot start, and a download is taken
-- **THEN** its files are filed as they came with their tags pending, and one notice for administrators links to Helper programs
+#### Scenario: ffmpeg cannot run
+- **WHEN** ffmpeg cannot start, and a download is taken
+- **THEN** its files are filed as they came, and the album has one notice that links to its page
+
+#### Scenario: A write that fails part-way
+- **WHEN** ffmpeg stops part-way through a song
+- **THEN** no file is left at the song's name or under a temporary name, and the song is filed as it came
 
 #### Scenario: Files already in a library
 - **WHEN** an album with files already in a library gains a song from a download
-- **THEN** only the new song's file is tagged, and the album's other files are not written
+- **THEN** only the new song's file is written, and the album's other files are not opened for writing
+
+#### Scenario: The setting off
+- **WHEN** "Write tags at import" is off and a download is taken
+- **THEN** each song is filed as it came, and the album's page has no line about tags
 
 ### Requirement: An album's tracks can be played on its page
 An album's page SHALL give each track that has a file its own audio player, which loads nothing until Play is pressed, through the file handler that serves byte ranges. A track whose format most browsers cannot play SHALL say so in words and offer its play link for another player. "Play in another player" SHALL make a list of the album's play links, in order, by a POST, with links that expire. When a track ends, the next track's player SHALL be loaded in its place, and where the browser allows, SHALL start. The player SHALL be for administrators until a switch for listening exists.
