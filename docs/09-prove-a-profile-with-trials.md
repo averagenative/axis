@@ -93,15 +93,18 @@ that load again by itself. Downloads, imports and scans go on.
    already, before the file reached Axis. Axis converts such a file all the
    same. When the decode fails only in copied tracks, Axis decodes each
    copied track alone, in the converted file and in the original. Check 5
-   passes when the same track of the original fails in the same way and the
-   converted file has its packets bit for bit. The check then says which
+   passes when the track is a sound track, the same track of the original
+   fails in the same way, the converted file has its packets bit for bit at
+   the same times, and the full decode found nothing else. The check then
+   says which
    track, for example "Sound track 2 (E-AC-3) has the same decode errors in
    the original; it was copied unchanged.", and the card **Request, state
    and sizes** shows **Damaged in the original**. The other nine checks are
    made as for any file. Check 5 still rejects the file when the picture,
    or a track that the conversion made anew, does not decode cleanly, when
-   the original's track decodes cleanly, or when the copied track is not the
-   original's. See
+   the original's track decodes cleanly, when the copied track is not the
+   original's, or when a decode of that second look could not be finished
+   and compared. See
    [When a track is already damaged in the original](10-convert-a-whole-library.md#when-a-track-is-already-damaged-in-the-original).
 
    When the output would not have been smaller than the original, the

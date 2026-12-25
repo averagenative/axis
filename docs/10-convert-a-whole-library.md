@@ -377,11 +377,18 @@ file, and check 5 looks again:
 
 1. It decodes the converted file without its copied tracks. The picture and
    every track that the conversion made anew must decode cleanly.
-2. It decodes each copied track alone in the converted file.
-3. For each copied track that fails, it decodes the same track of the
-   original in the same way. That track must fail in the same way, and the
-   converted file must have its packets bit for bit (the same SHA-256 of
-   their data in both files).
+2. It decodes each copied track alone in the converted file, to its end,
+   and lists its packets: their sizes, checksums, timestamps and durations.
+3. For each copied track that fails, it decodes and lists the same track of
+   the original in the same way. That track must fail in the same way, with
+   the same packets in the same order, at the same times, and the converted
+   file must have its packets bit for bit (the same SHA-256 of their data in
+   both files). A copy onto another container's clock, such as from an MP4
+   into a Matroska file, may move a time by up to one tick of the coarser
+   clock (a millisecond for Matroska), and no more.
+4. It decodes that track of the converted file alone up to its first error,
+   as the full decode does. The full decode must have said the same, and
+   nothing more, so that every fault it found is the original's.
 
 When all of that holds, check 5 passes and says which track, for example
 "Sound track 2 (E-AC-3) has the same decode errors in the original; it was
@@ -396,7 +403,12 @@ Check 5 still rejects the file when any of these is true:
   cleanly.
 - The original's track decodes cleanly. The conversion damaged it.
 - The copied track fails in another way than the original's, or its packets
-  are not the original's.
+  are not the original's: other data, fewer or more packets, or other times.
+- The track that fails is not a sound track, such as a copied subtitle.
+- The full decode found a fault that the copied track alone does not show.
+- A decode of the second look ran past its time limit, wrote more than Axis
+  reads, or could not be compared whole. Axis then cannot show that the
+  converted file is no worse, so it keeps the original.
 
 Axis does not repair the track. To see which files were converted this way:
 
@@ -808,8 +820,10 @@ is done or paused.
   ([Prove a conversion profile with trials](09-prove-a-profile-with-trials.md)).
 - Converting a file whose copied track is already damaged in the original
   has run in the tests only, on generated clips with bytes damaged inside
-  their E-AC-3 packets. Three such files in a row in a run were tested with
-  the tests standing in for the worker's results.
+  their E-AC-3 packets, copied into Matroska and, in the measurement's own
+  tests, between Matroska and MP4. Copies onto an MPEG-TS clock and from
+  other containers are not tested. Three such files in a row in a run were
+  tested with the tests standing in for the worker's results.
 - Converting kept files has run in the tests only: one kept movie file
   replaced by a real encode on a generated clip, the claim, the last check
   and the placement of a kept file with a stand-in output, and runs on

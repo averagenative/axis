@@ -2170,6 +2170,7 @@ damaged_case(
 	const gchar           *stream,
 	guint                  first,
 	guint                  count,
+	const gchar           *filter,
 	guint                 *number
 ){
 	g_autofree gchar *out = NULL;
@@ -2181,6 +2182,18 @@ damaged_case(
 	g_assert_true(encode_with(fx, job->convert, job->convert->args, job->convert->output));
 	if (stream != NULL)
 		g_assert_true(axis_test_media_damage(out, stream, first, count, 1));
+	/* A muxing fault's stand-in: the output copied again with the sound's
+	 * packets put through a bitstream filter. */
+	if (filter != NULL) {
+		g_autofree gchar *again = g_strconcat(out, ".again.mkv", NULL);
+		const gchar *argv[] = {
+			"ffmpeg", "-nostdin", "-v", "error", "-y", "-i", out, "-map", "0", "-c", "copy", "-bsf:a", filter, again,
+			NULL
+		};
+
+		g_assert_true(run(argv));
+		g_assert_cmpint(g_rename(again, out), ==, 0);
+	}
 	g_assert_cmpuint(complete(fx, job, job->convert->output, size_of(out)), ==, 200);
 	axis_worker_job_free(job);
 	finish_ok(fx, id);
@@ -2203,8 +2216,9 @@ check_detail(
  * convert-source-already-damaged): a file whose copied sound track is
  * damaged in the original is converted and replaces it, check 5 passing
  * with a note that the conversion keeps; a clean original whose conversion
- * damaged the copied track, a copied track that is not the original's, and
- * a damaged picture are rejected by check 5, the original as it was. */
+ * damaged the copied track, a copied track that is not the original's, a
+ * damaged picture, a copied track a second late part-way and one cut short
+ * are rejected by check 5, the original as it was. */
 static void
 test_damaged_in_original(Fixture *fx, gconstpointer data)
 {
@@ -2214,12 +2228,19 @@ test_damaged_in_original(Fixture *fx, gconstpointer data)
 		const gchar *stream;
 		guint        first;
 		guint        count;
+		const gchar *filter;
 		const gchar *said;
 	} bad[] = {
-		{ "eac3.mkv", "a:0", 40, 3, "the same track of the original decodes without an error, so the fault is the "
-		  "conversion's" },
-		{ "eac3-damaged.mkv", "a:0", 80, 2, "its packets are not the original's" },
-		{ "eac3-damaged.mkv", "v:0", 80, 3, "the picture and the tracks made anew did not end cleanly either" }
+		{ "eac3.mkv", "a:0", 40, 3, NULL, "the same track of the original decodes without an error, so the fault is "
+		  "the conversion's" },
+		{ "eac3-damaged.mkv", "a:0", 80, 2, NULL, "the same track of the original does not fail the same way" },
+		{ "eac3-damaged.mkv", "v:0", 80, 3, NULL, "the picture and the tracks made anew did not end cleanly either" },
+		/* The review's cases: the sound a second late from packet 60, and
+		 * cut short after packet 100, its packets the original's. */
+		{ "eac3-damaged.mkv", NULL, 0, 0, "setts=ts=if(gte(N\\,60)\\,TS+1000\\,TS)", "its packets' times are "
+		  "not the original's" },
+		{ "eac3-damaged.mkv", NULL, 0, 0, "noise=drop=gte(n\\,100)", "it has 100 packets and the same track of the "
+		  "original" }
 	};
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *detail = NULL;
@@ -2234,7 +2255,7 @@ test_damaged_in_original(Fixture *fx, gconstpointer data)
 	/* Damaged in the original and copied unchanged: every check passes,
 	 * check 5 by its second look and saying so, and the converted file
 	 * takes the original's place. */
-	id = damaged_case(fx, "eac3-damaged.mkv", AXIS_CONVERSION_REPLACE, NULL, 0, 0, &number);
+	id = damaged_case(fx, "eac3-damaged.mkv", AXIS_CONVERSION_REPLACE, NULL, 0, 0, NULL, &number);
 	assert_state(fx, id, "done");
 	assert_all_passed(fx, id);
 	detail = check_detail(fx, id, 5);
@@ -2269,7 +2290,7 @@ test_damaged_in_original(Fixture *fx, gconstpointer data)
 
 		g_test_message("damaged case %u", i);
 		id = damaged_case(fx, bad[i].clip, AXIS_CONVERSION_REPLACE, bad[i].stream, bad[i].first, bad[i].count,
-			&number);
+			bad[i].filter, &number);
 		assert_rejected_by(fx, id, 5);
 		g_clear_pointer(&detail, g_free);
 		detail = check_detail(fx, id, 5);

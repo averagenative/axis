@@ -1058,7 +1058,9 @@ not_measured_copied(
 		if ((evidence->output_alone[k].measured &&
 		     not_measured(job, &evidence->output_alone[k].run, "a copied track of the converted file")) ||
 		    (evidence->source_alone[k].measured &&
-		     not_measured(job, &evidence->source_alone[k].run, "a copied track of the original")))
+		     not_measured(job, &evidence->source_alone[k].run, "a copied track of the original")) ||
+		    (evidence->output_first[k].measured &&
+		     not_measured(job, &evidence->output_first[k].run, "a copied track to its first error")))
 			return TRUE;
 	}
 	if (evidence->hashed && not_measured(job, &evidence->tracks, "the original's tracks"))

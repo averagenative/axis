@@ -36,3 +36,11 @@
 - [x] 6.2 `tests/test-conversion.c`: damaged in the original converts and replaces; a clean original damaged by the conversion, other packets and a damaged picture are rejected; on a worker, and without the look as an earlier worker reports.
 - [x] 6.3 `tests/test-conversion-runs.c`: three in a row do not pause the run; `tests/test-web-conversion-runs.c` and `tests/test-web-conversions.c`: the pages.
 - [x] 6.4 Guide pages 09, 10 and 11.
+
+## 7. Review of pull request 196
+
+- [x] 7.1 Each failing copied track decoded alone to its end, without `-xerror`, in both files, and its packets listed in the same reading (`axis_verify_whole_argv()`, `AxisVerifyList`); each run bounded by the check's time limit, the output cap and a 256 KiB cap on standard error.
+- [x] 7.2 The packets' count, sizes, CRCs and times compared with the original's, within one tick of the coarser clock; the timestamp lines' path compared the same way.
+- [x] 7.3 The pass tied to the full decode: its signature equal to that of an excused track decoded up to its first error; only a copied sound track excused.
+- [x] 7.4 Tests: a limit in the second look, a list not read whole, a track cut short, timestamps moved forward and back, a failing subtitle beside a damaged sound track, a full decode that said more, and honest copies between Matroska and MP4.
+- [ ] 7.5 Follow-up, not in this change: check 6 measures every stream of a Matroska file by the container's duration, so it does not see a copied track that is shorter than the others. Measure each track's own duration.

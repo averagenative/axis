@@ -672,12 +672,21 @@ axis_verify_work_check(
  *  "packets": {"source": COUNT, "output": COUNT},
  *  "tracks": {"run": RUN, "hashes": [hex, ...] | null},
  *  "points": [{"run": RUN, "lowest": x | null, "frames": n}, ...],
- *  "copied": {"rest": RUN, "tracks": [{"output": ALONE | null,
- *             "source": ALONE | null}, ...]}}
+ *  "copied": {"rest": RUN, "decode": hex | null,
+ *             "tracks": [{"output": ALONE | null, "source": ALONE | null,
+ *                         "times": TIMES | null, "first": ALONE | null},
+ *                        ...]}}
  * RUN = {"status": "ok" | "exited" | "signalled" | "timeout" | "too-much",
  *        "code": n, "error_bytes": n, "said": null | text}
  * COUNT = {"run": RUN, "count": n | null, "bytes": n | null}
- * ALONE = {"run": RUN, "dts": n, "other_bytes": n, "signature": hex | null}
+ * ALONE = {"run": RUN, "dts": n, "other_bytes": n, "signature": hex | null,
+ *          "packets": n | null, "time_base": [num, den] | null,
+ *          "content": hex | null}
+ * TIMES = {"largest_ns": n, "unmatched": n}
+ * In "copied", "decode" is the full decode's signature, "output" and
+ * "source" the track decoded to its end in each file with its packets
+ * listed, "times" their comparison, and "first" the converted file's track
+ * decoded to its first error (AxisVerifyEvidence).
  * "copied" is check 5's second look (axis_verify_measure_copied()), present
  * only where it was made, and added without a new protocol version: a daemon
  * of an earlier release refuses a result with it as malformed, and the
