@@ -68,6 +68,8 @@ The proposal lists them with their dates. Where each is in this design:
 | 2026-12-24 | A single song is filed in its album's folder | Section 16 |
 | 2026-12-24 | 24-bit after 16-bit; profiles that convert a lossless release at import are first-class; that part of audio conversion comes before Soulseek | Sections 4 and 14 |
 | 2026-12-24 | Built-in naming choices, picked at setup; no rename of a library without a plan | Section 7 |
+| 2026-12-25 | MP3 V0 and MP3 320 preferred, so that nothing needs converting; a higher format only when that is all there is: the built-in profile "MP3 first", which new albums take | Section 4 |
+| 2026-12-25 | Questions 1, 2, 7 and 8 answered with their defaults: the earliest official release is the reference, an artist's list ticks studio albums and EPs, tags are written by the sandboxed TagLib helper, as ID3v2.3 for MP3 | Sections 2, 3 and 8, "Decisions for the owner" |
 
 ## Decisions
 
@@ -344,7 +346,8 @@ A format profile holds:
 
 Built in, in stage 1b, each keeping what is fetched:
 
-- **Lossless:** FLAC, FLAC 24-bit, ALAC, ALAC 24-bit preferred, in that order; MP3 320 and MP3 V0 accepted after them, not preferred; a wait of 7 days.
+- **MP3 first:** MP3 V0 and MP3 320 preferred, in that order; FLAC, FLAC 24-bit and MP3 V2 accepted after them, not preferred; a wait of 7 days. New albums take it (owner, 2026-12-25: "I prefer mp3 v0/320 now, so we don't have to convert. I want to prefer those when downloading but default to higher if needed if that's all that is available"). It is marked by `music_profile.new_albums` (migration `music_search`), which `music.default_profile` set to 0 resolves to.
+- **Lossless:** FLAC, FLAC 24-bit, ALAC, ALAC 24-bit preferred, in that order; MP3 320 and MP3 V0 accepted after them, not preferred; a wait of 7 days. A choice; new albums took it until 2026-12-25.
 - **MP3 for players:** MP3 320, MP3 V0, MP3 V2, all preferred; nothing else.
 
 24-bit ranks after 16-bit for its size; once Axis can convert down (stage 7), a profile can take a 24-bit release and keep it as FLAC at 16 bits (owner, 2026-12-24). Stage 7 adds the built-in profiles that convert at import, and copying a profile to change it: "Lossless source, kept as MP3" (FLAC, FLAC 24-bit and ALAC preferred and kept as MP3 V0; MP3 320 and MP3 V0 accepted after them and kept as fetched), "Lossless source, kept as Opus" (the same lossless formats kept as Opus at 128 kbit/s; MP3 320 and V0 kept as fetched), and "Lossless, kept as 16-bit FLAC". Question 3.
@@ -1143,12 +1146,24 @@ Departures of stage 1b's first part (the names, the words and the profiles' deci
 - A release that names no format, in a profile that takes one, is placed by its category at the profile's last MP3 or last lossless format, and with no category after every format the profile names, never preferred.
 - A word a profile refuses is matched by folded words, whatever separates them in the name ("live at the example hall" is in "Live_at_the_Example_Hall"), not as a pattern.
 - The Format profiles page changes a built-in profile's wait and words; a profile whose formats are all preferred has no wait to set. What each format is kept as is read from `music_profile.kept_as` and shown; widening its check to the conversion targets is in migration `music_search`.
-- Question 3: stage 1b takes its default for the built-in profiles, which the owner's decisions of 2026-12-24 bind (MP3 V0 the target of converting, 24-bit after 16-bit); the default profile stays "Lossless". Task 0.1 stays open for the owner's word on the rest, such as the wait of 7 days.
+- Question 3: stage 1b takes its default for the built-in profiles, which the owner's decisions of 2026-12-24 bind (MP3 V0 the target of converting, 24-bit after 16-bit); the default profile stayed "Lossless" until the owner's answer of 2026-12-25 made it "MP3 first" (see "Decisions for the owner"). Task 0.1 stays open for the owner's word on the rest, such as the wait of 7 days.
+
+Departures of stage 1b's second part (the indexers, the search and the grab) from this design:
+
+- An album with no Music folder stays Wanted, says "It has no Music folder yet", and is not searched; it is not Needs attention, since an album may be added without one. A folder that is gone is not told apart from none yet.
+- Needs attention after 20 searches is read from `music_album.searches_unfound`, which the search counts: no state is stored. The twentieth writes one event, `attention`, and the album's next search comes no sooner than a week. A change of profile sets the count to 0.
+- Between the grab and the import (stage 1c) a finished download stays at its client, its grab open and marked completed: the album is To import, and no search runs for it (no automatic one, no Search now). Nothing is moved, renamed or removed.
+- `music.protocol` is a choice of two orders, "Usenet, then torrent" and "Torrent, then Usenet", not a list a person orders; Soulseek and YouTube join it in stages 8 and 10.
+- A MusicBrainz id stated by an indexer is not read: a release is matched by its name alone. Task 2.4 named it; it is left for a later revision, with a stand-in indexer that states one.
+- A Newznab or Torznab indexer whose music search takes `q` alone is asked with `t=search` and the words "artist album", as one with no music search; no second request with the words in the other order is made, unlike a book's.
+- A person may grab by force a release refused as another kind, by a year before the album or by its category (the codes `music_kind`, `music_year` and `music_category` join the list in `src/acquire/axis-acquire-hand.c`); a discography and an image with a cue sheet stay refused for everyone, since the import of an album cannot take them.
+- The Search card is a card of its own on the album's page, "Search", since "Releases" lists MusicBrainz's releases.
+- No plugin event or notice is about an album yet: a grab of an album, and an album that needs attention, write the album's history only, and the Needs attention page lists no album.
 
 Indexers and names (stage 1b):
 
-- A9. How a music search appears in an indexer's capabilities: `music-search` in Prowlarr's definitions, `audio-search` in revisions of the Newznab and Torznab pages, and neither in the Newznab page's examples.
-- A10. The names of the categories 3050 and 3060 (Audio/Other and Audio/Foreign in Prowlarr's page and Axis's table; the Newznab attribute list stops at 3040).
+- A9. How a music search appears in an indexer's capabilities: `music-search` in Prowlarr's definitions, `audio-search` in revisions of the Newznab and Torznab pages, and neither in the Newznab page's examples. Checked on 2026-12-25 as far as the pages could be read: the Torznab 1.3 specification's example of capabilities writes `<audio-search available="no" supportedParams="q" />`, and the Servarr wiki's page of Cardigann definitions writes `music-search: [q, album, artist, label, track, year, genre]`; the Newznab API page answered 404. Axis reads both names.
+- A10. The names of the categories 3050 and 3060 (Audio/Other and Audio/Foreign in Prowlarr's page and Axis's table; the Newznab attribute list stops at 3040). Checked on 2026-12-25: the Servarr wiki's table of categories names 3000 Audio, 3010 MP3, 3020 Video, 3030 Audiobook, 3040 Lossless, 3050 Other and 3060 Foreign. Prowlarr's music type was not tried against a running Prowlarr.
 - A38. The 24-bit tag of scene WEB FLAC names (`24BIT`), inferred from the rule for the bit depth, since the rules show 16-bit examples only; and the trackers' marks in brackets and the genre prefix, whose shapes Lidarr's parser confirms but whose forms are from memory.
 
 Tags (stage 1c):
@@ -1229,7 +1244,7 @@ The questions that change the design are "Decisions for the owner" below. Smalle
 3. **The album artist's name.** Assumed: written by the artist's own name in MusicBrainz, so that one artist's albums land in one folder, while the track artist is written as credited (section 8).
 4. **Requests for a single song.** Assumed: not in stage 12; albums only.
 5. **The User-Agent's contact when none is set.** Assumed: the project's repository address, with the recommendation to set a contact of one's own (section 2).
-6. **The default format profile.** Assumed: asked at setup with the naming choice, with "Lossless" selected; albums recognized on disk take it for songs fetched later.
+6. **The default format profile.** Assumed: asked at setup with the naming choice, with "MP3 first" selected (the owner's choice of 2026-12-25 for new albums); albums recognized on disk take it for songs fetched later.
 7. **A group with no official release** (a bootleg, a broadcast). Assumed: all its releases are candidates, and its page says so (section 2).
 
 ## Decisions for the owner
@@ -1245,4 +1260,12 @@ Each question has the default that this design takes, and the owner may change i
 7. **Which tag writer?** Default: a sandboxed helper of Axis's own that links TagLib, taken under the LGPL-2.1. The alternative is an `ffmpeg` remux, with no new library and less control over what is written.
 8. **Which ID3 version for MP3?** Default: ID3v2.3 with UTF-16, and no ID3v1. The alternative is ID3v2.4, MusicBrainz's tagger's default, which some older players read badly.
 9. **When do fingerprints come?** Default: not in this module. AcoustID needs an application key and, from 2027-01-01, a key of each user, and is free only for non-commercial use; Chromaprint is LGPL-2.1 as a whole. Clean releases do not need it.
+
+The owner's answers of 2026-12-25:
+
+- Question 1: the default. The reference release is the earliest official release, then the fewest tracks.
+- Question 2: the default. An artist's list ticks studio albums and EPs.
+- Question 3: changed. Stage 1b adds the built-in profile "MP3 first" (MP3 V0 and MP3 320 preferred, V0 first; FLAC, FLAC 24-bit and MP3 V2 after the wait of 7 days), and new albums take it; "Lossless" and "MP3 for players" stay as choices. The owner's words: "I prefer mp3 v0/320 now, so we don't have to convert. I want to prefer those when downloading but default to higher if needed if that's all that is available". Converting at import (stage 7) stays in the plan as it is. The wait of 7 days is the project's, as for "Lossless".
+- Question 7: the default. Tags are written by a sandboxed helper of Axis's own that links TagLib.
+- Question 8: the default. MP3 files are tagged as ID3v2.3.
 

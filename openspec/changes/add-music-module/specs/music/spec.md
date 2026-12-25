@@ -88,7 +88,7 @@ Removing an album SHALL keep its files where they are, and its confirmation SHAL
 - **THEN** the confirmation says that the 12 files go to the recycle folder and are deleted after two days, and after it is confirmed they are there
 
 ### Requirement: A format profile decides which release is acceptable and which is best
-An album SHALL be judged by its format profile: its formats in order, each accepted or not and preferred or not, what each accepted format is kept as, the wait before a format that is not preferred is taken, whether a release that names no format is accepted, and words never accepted. A release SHALL be refused, with the rule named, when its name states a format the profile does not accept, when its size over the album's length gives fewer kilobits a second than its format allows or more than three times the top of its format, when its name says it is a discography or an image with a cue sheet, or when it is on the album's blocklist. A format that is accepted and not preferred SHALL be taken only after the album was searched for the profile's wait without a release of a preferred format. No profile SHALL upgrade a file. The built-in profiles SHALL be "Lossless" and "MP3 for players".
+An album SHALL be judged by its format profile: its formats in order, each accepted or not and preferred or not, what each accepted format is kept as, the wait before a format that is not preferred is taken, whether a release that names no format is accepted, and words never accepted. A release SHALL be refused, with the rule named, when its name states a format the profile does not accept, when its size over the album's length gives fewer kilobits a second than its format allows or more than three times the top of its format, when its name says it is a discography or an image with a cue sheet, or when it is on the album's blocklist. A format that is accepted and not preferred SHALL be taken only after the album was searched for the profile's wait without a release of a preferred format. No profile SHALL upgrade a file. The built-in profiles SHALL be "MP3 first", "Lossless" and "MP3 for players", and an album added with no profile named SHALL take "MP3 first" unless the setting of new albums names another.
 
 #### Scenario: FLAC before MP3
 - **WHEN** a search for an album of the profile "Lossless" finds a FLAC release and an MP3 320 release of the album
@@ -97,6 +97,14 @@ An album SHALL be judged by its format profile: its formats in order, each accep
 #### Scenario: A lower format after the wait
 - **WHEN** an album of the profile "Lossless" has been searched for 7 days and only an MP3 V0 release was found
 - **THEN** the MP3 V0 release is grabbed, and before those 7 days it was listed as waiting for a preferred format
+
+#### Scenario: MP3 first
+- **WHEN** a search for an album of the profile "MP3 first" finds an MP3 V0, an MP3 320 and a FLAC release of the album
+- **THEN** the MP3 V0 release is grabbed, and the FLAC release is listed as waiting for a preferred format
+
+#### Scenario: FLAC when it is all there is
+- **WHEN** an album of the profile "MP3 first" has been searched for 7 days and only a FLAC release was found
+- **THEN** the FLAC release is grabbed, and an MP3 V0 release found after it is not taken
 
 #### Scenario: A size that does not fit the format
 - **WHEN** a release named as FLAC for an album of 45 minutes is 40 MB

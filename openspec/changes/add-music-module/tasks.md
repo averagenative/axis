@@ -45,7 +45,7 @@ Every stage also does these, which are not repeated below:
 
 ## 0. Before stage 1a
 
-- [ ] 0.1 The owner's answers to questions 1, 2, 3, 7 and 8 of `design.md`, recorded at the end of `design.md` with their date. A question not answered keeps its default only once the owner says so.
+- [x] 0.1 The owner's answers to questions 1, 2, 3, 7 and 8 of `design.md`, recorded at the end of `design.md` with their date. A question not answered keeps its default only once the owner says so. Answered on 2026-12-25: questions 1, 2, 7 and 8 with their defaults (the earliest official release is the reference; an artist's list ticks studio albums and EPs; the sandboxed TagLib helper; ID3v2.3), and question 3 changed: the built-in profile "MP3 first" (MP3 V0 and MP3 320 preferred; FLAC, then FLAC 24-bit, after the wait), which new albums take, built in stage 1b with migration `music_search`; "Lossless" stays a choice, and converting at import (stage 7) stays as planned.
 - [x] 0.2 The rows of "Where shared code assumes a film, a series or a book" (`design.md`) that are not marked "read" are read against the code, and the table is corrected in this change's first revision.
 
 ## 1. Stage 1a: the module, MusicBrainz, the Cover Art Archive and adding albums (hard)
@@ -139,25 +139,26 @@ Build:
 
 - [x] 2.1 `src/release/axis-release-music.c`: the music name reader of `design.md` section 5 (the scene and the tracker forms, artists, album, edition's note, year, format with bitrate, LAME quality, bit depth and sample rate, source, discs, marks of a kind, discography, image with a cue sheet, catalogue number, group), sharing the title key's folding, `axis_release_music_parse_for()` for a reading with the wanted artist; at most 512 bytes of valid UTF-8. Its fuzz target `tests/fuzz/fuzz-release-music.c`, with a seed of each row of the table in section 5. Built in the first part of stage 1b. The reader reads; the format that a profile places (the scene's rule of a name with no codec, by its category) is `axis_music_format_of()` in `src/modules/music/axis-music-format.c`, not the reader. A scene name's fields after the album that are not understood are joined with spaces, not " - ", so that no text is longer than the name.
 - [x] 2.2 `src/modules/music/axis-music-words.c`: the rules of words for artists and titles (an article, "&" and "and", "feat.", Various Artists, an edition's note). Built in the first part of stage 1b. Folding is the release layer's, `axis_release_title_words()` beside the title key, which keeps the words apart; tested by tables in `tests/test-music-unit.c` (`/music/words/...`).
-- [ ] 2.3 `src/indexer/`: the query kind `music` with artist and album; `music-search` and `audio-search` and their `supportedParams` read from the capabilities; Migration `music_search` adds `music_categories` to each source (3000, 3010 and 3040 by default) and the tables `music_search`, `music_candidate`, `music_grab` and `music_blocklist`; Prowlarr's `music` type; the filter keeps music for an album's search and leaves it out of every other; a site definition whose only search mode is a music search is usable for music only. Assumptions A9 and A10 checked against the pages of Newznab, Torznab and Prowlarr.
-- [ ] 2.4 The acquire owner of music (`axis-music-search.c`): `prepare` builds the music query, a compilation by its album alone; `judge` decides by the format profile and the matching rules of section 5; the owner's reader and matcher of names in place of the film reader; a MusicBrainz id stated by an indexer as a stated identifier; the schedule and its pacing; `music.protocol` with Usenet and torrent; a manual search with every verdict and a grab by force.
+- [x] 2.3 `src/indexer/`: the query kind `music` with artist and album; `music-search` and `audio-search` and their `supportedParams` read from the capabilities; Migration `music_search` adds `music_categories` to each source (3000, 3010 and 3040 by default) and the tables `music_search`, `music_candidate`, `music_grab` and `music_blocklist`; Prowlarr's `music` type; the filter keeps music for an album's search and leaves it out of every other; a site definition whose only search mode is a music search is usable for music only. Assumptions A9 and A10 checked against the pages of Newznab, Torznab and Prowlarr. Built in stage 1b's second part: migration `music_search` (with `music_profile.new_albums` and the built-in profile "MP3 first", task 0.1); A9 and A10 checked against the Torznab 1.3 specification and the Servarr wiki on 2026-12-25 (the Newznab API page answered 404); Prowlarr's music type not tried against a running Prowlarr.
+- [x] 2.4 The acquire owner of music (`axis-music-search.c`): `prepare` builds the music query, a compilation by its album alone; `judge` decides by the format profile and the matching rules of section 5; the owner's reader and matcher of names in place of the film reader; a MusicBrainz id stated by an indexer as a stated identifier; the schedule and its pacing; `music.protocol` with Usenet and torrent; a manual search with every verdict and a grab by force. Built (`src/modules/music/axis-music-search.c`), but for a MusicBrainz id stated by an indexer, which is not read: a release is matched by its name alone (`design.md`, departures of stage 1b's second part). Search now and Search by hand are on the album's row of actions once it has a Music folder; a finished download stays at its client and the album is To import until stage 1c.
 - [x] 2.5 The format profiles of section 4 decide (question 3): order, accepted, preferred, the wait, a release that names no format, words never accepted, the size checks; the Format profiles page lets an administrator change the built-in profiles' wait and words. The decision on one release is `axis_music_judge()` (`src/modules/music/axis-music-judge.c`), built in the first part of stage 1b and called by the search with 2.4; a word refused is matched by folded words, whatever separates them in the name. The page changes the wait and the words (`POST /music/profiles/:id`, `/web/music/profiles-change`). What each format is kept as is read and shown; that a format can be kept as a conversion target needs the check of `music_profile.kept_as` widened, which migration `music_search` (2.3) does.
-- [ ] 2.6 Readiness: a Music folder and MusicBrainz in `axis-acquire-ready.c`.
-- [ ] 2.7 The guide page gains "Why Axis chose a release" for music, with each refusal's words.
+- [x] 2.6 Readiness: a Music folder and MusicBrainz in `axis-acquire-ready.c`. Music folder readiness existed; MusicBrainz is counted for albums.
+- [x] 2.7 The guide page gains "Why Axis chose a release" for music, with each refusal's words. `docs/39-find-and-add-music.md`, "Search for an album and download it" and "Read why Axis chose a release".
 
 Tests, `music`:
 
-- [ ] 2.10 `/music/profile/flac-before-mp3`: FLAC before MP3. The decision is tested in `tests/test-music-unit.c` (first part of stage 1b); the grab comes with 2.4.
-- [ ] 2.11 `/music/profile/lower-after-wait`: A lower format after the wait. The decision is tested in `tests/test-music-unit.c` (first part of stage 1b); the grab comes with 2.4.
+- [x] 2.10 `/music/profile/flac-before-mp3`: FLAC before MP3. The decision is tested in `tests/test-music-unit.c` (first part of stage 1b); the grab comes with 2.4.
+- [x] 2.11 `/music/profile/lower-after-wait`: A lower format after the wait. The decision is tested in `tests/test-music-unit.c` (first part of stage 1b); the grab comes with 2.4.
 - [x] 2.12 `/music/profile/size-check`: A size that does not fit the format. (The decision, in `tests/test-music-unit.c`.)
 - [x] 2.13 `/music/profile/discography`: A discography. (The decision, in `tests/test-music-unit.c`.)
-- [ ] 2.14 `/music/match/other-album-same-artist`: Another album of the same artist.
-- [ ] 2.15 `/music/match/single`: A single in an album's search.
-- [ ] 2.16 `/music/match/remaster`: A remaster.
-- [ ] 2.17 `/music/schedule/pacing`: Pacing (and the search part of Added whole).
-- [ ] 2.18 `/music/schedule/twenty-searches`: Twenty searches.
-- [ ] 2.19 `/music/sources/usenet-first`: Usenet before torrents.
-- [ ] 2.20 `/music/sources/format-before-source`: A better format from a later source.
+- [x] 2.14 `/music/match/other-album-same-artist`: Another album of the same artist.
+- [x] 2.15 `/music/match/single`: A single in an album's search.
+- [x] 2.16 `/music/match/remaster`: A remaster.
+- [x] 2.17 `/music/schedule/pacing`: Pacing (and the search part of Added whole).
+- [x] 2.18 `/music/schedule/twenty-searches`: Twenty searches.
+- [x] 2.19 `/music/sources/usenet-first`: Usenet before torrents.
+- [x] 2.20 `/music/sources/format-before-source`: A better format from a later source.
+- [x] 2.21 `/music/profile/mp3-first` and `/music/profile/mp3-first-flac-after-wait`: MP3 first, and FLAC when it is all there is (the owner's decision of 2026-12-25, task 0.1): an MP3 V0 is grabbed before a FLAC, a FLAC is grabbed once the wait is over with nothing else, and an MP3 V0 found after it is not taken. The decision is tested in `tests/test-music-unit.c` (`/music/profile/mp3-first`).
 
 Tests, `release-parsing`:
 
@@ -173,15 +174,15 @@ Tests, `release-parsing`:
 
 Tests, `indexers`:
 
-- [ ] 2.40 `/indexer/sites/music-left-out`: Music in a feed (the existing test, unchanged).
-- [ ] 2.41 `/indexer/sites/books-out-of-film-search` and `/indexer/sites/book-search-keeps-books`: Books in a film's search, and A book's search (Books' tests, unchanged).
-- [ ] 2.42 `/indexer/sites/album-search-keeps-music`: An album's search.
-- [ ] 2.43 `/indexer/newznab/music-search-offered`: A music search offered.
-- [ ] 2.44 `/indexer/newznab/audio-search-name`: The other name of the capability.
-- [ ] 2.45 `/indexer/newznab/no-music-search`: No music search.
-- [ ] 2.46 `/indexer/newznab/music-categories-unread`: Music categories that cannot be read.
-- [ ] 2.47 `/indexer/newznab/compilation`: A compilation.
-- [ ] 2.48 `/indexer/cardigann/music-only-definition`: a definition whose only search mode is a music search is asked for albums only.
+- [x] 2.40 `/indexer/sites/music-left-out`: Music in a feed (the existing test, unchanged).
+- [x] 2.41 `/indexer/sites/books-out-of-film-search` and `/indexer/sites/book-search-keeps-books`: Books in a film's search, and A book's search (Books' tests, unchanged).
+- [x] 2.42 `/indexer/sites/album-search-keeps-music`: An album's search.
+- [x] 2.43 `/indexer/newznab/music-search-offered`: A music search offered.
+- [x] 2.44 `/indexer/newznab/audio-search-name`: The other name of the capability.
+- [x] 2.45 `/indexer/newznab/no-music-search`: No music search.
+- [x] 2.46 `/indexer/newznab/music-categories-unread`: Music categories that cannot be read.
+- [x] 2.47 `/indexer/newznab/compilation`: A compilation.
+- [x] 2.48 `/indexer/cardigann/music-only-definition`: a definition whose only search mode is a music search is asked for albums only.
 
 ## 3. Stage 1c: checking, tagging and filing an album (hard)
 
